@@ -570,7 +570,15 @@ secrets:
   anthropicApiKey: ""
   openaiApiKey: ""
   googleApiKey: ""
+  # Slack (SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET) and Microsoft Teams
+  # (TEAMS_SECURITY_TOKEN). They land in the Secret every pod of this chart
+  # reads, but no default container here serves Slack or Teams: `loki slack
+  # serve` needs both Slack keys, and autonomy/trigger-server.py reads the
+  # signing secret and the Teams token. Run one of them (for example through
+  # queue.command) to use these.
   slackBotToken: ""
+  slackSigningSecret: ""
+  teamsSecurityToken: ""
   githubToken: ""
   # Bearer token for the Control Plane /v1 API (LOKI_CONTROL_TOKEN). The
   # Control Plane never runs open: when this is empty and existingSecret is

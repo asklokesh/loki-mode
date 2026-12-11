@@ -176,7 +176,7 @@ airgap (on top of enterprise):
 {{- if not (and .Values.secrets.existingSecret .Values.secrets.controlTokenFromExistingSecret) }}
 {{- fail "profile: the Control Plane token must come from an existing Secret. Create it (kubectl create secret generic <name> --from-literal=LOKI_CONTROL_TOKEN=...) and set secrets.existingSecret=<name> and secrets.controlTokenFromExistingSecret=true." }}
 {{- end }}
-{{- range $k := list "controlToken" "anthropicApiKey" "openaiApiKey" "googleApiKey" "slackBotToken" "githubToken" }}
+{{- range $k := list "controlToken" "anthropicApiKey" "openaiApiKey" "googleApiKey" "slackBotToken" "slackSigningSecret" "teamsSecurityToken" "githubToken" }}
 {{- if get $.Values.secrets $k }}
 {{- fail (printf "profile: secrets.%s is set as a plain value, which would put it in the rendered manifests and the Helm release record. Put it in the Secret named by secrets.existingSecret and leave secrets.%s empty." $k $k) }}
 {{- end }}

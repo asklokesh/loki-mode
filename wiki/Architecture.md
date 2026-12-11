@@ -496,60 +496,9 @@ Audit: ~/.loki/dashboard/audit/*.jsonl
 
 ---
 
-## Completion Council (v5.25.0)
+## Completion Council (removed)
 
-```
-                         +----------------+
-                         |   ITERATION N  |
-                         +-------+--------+
-                                 |
-                                 | Every COUNCIL_CHECK_INTERVAL iterations
-                                 v
-                         +-------+--------+
-                         | COUNCIL CHECK  |
-                         +-------+--------+
-                                 |
-         +-----------------------+-----------------------+
-         |                       |                       |
-         v                       v                       v
-+--------+--------+    +--------+--------+    +--------+--------+
-|   MEMBER 1      |    |   MEMBER 2      |    |   MEMBER 3      |
-|   Vote: Y/N     |    |   Vote: Y/N     |    |   Vote: Y/N     |
-+-----------------+    +-----------------+    +-----------------+
-         |                       |                       |
-         +-----------+-----------+-----------+-----------+
-                     |
-                     v
-              +------+------+
-              |  TALLY VOTES|
-              +------+------+
-                     |
-         +-----------+-----------+
-         |                       |
-         v                       v
-  +------+------+         +------+------+
-  |  >= 2/3     |         |  < 2/3      |
-  |  COMPLETE?  |         |  CONTINUE   |
-  +------+------+         +-------------+
-         |
-         | Unanimous?
-         v
-  +------+------+
-  | DEVIL'S     |
-  | ADVOCATE    |  (Anti-sycophancy check)
-  +------+------+
-         |
-    +----+----+
-    |         |
-    v         v
- CONFIRM    REJECT
- COMPLETE   CONTINUE
-
-State: .loki/council/state.json
-Votes: .loki/council/votes/
-Report: .loki/council/report.md
-Convergence: .loki/council/convergence.log
-```
+The 3-member completion vote ran inside the legacy loop, which was removed in 11.232.0; nothing runs it now. A Loki 10 run is labelled by its verify checks, the proof road, cross-review and the seal instead: see [[Completion Council]] and `skills/quality-gates.md`.
 
 ---
 

@@ -84,16 +84,14 @@ loki start [SPEC_FILE] [OPTIONS]
 | Option | Description |
 |--------|-------------|
 | `--provider {claude\|opencode}` | Select AI provider (default: claude). codex, cline, aider and gemini were removed and exit 2 |
-| `--parallel` | Enable parallel mode with git worktrees |
-| `--bg, --background` | Run in background |
-| `--simple` | Force simple complexity (3 phases) |
-| `--complex` | Force complex complexity (8 phases) |
-| `--github` | Enable GitHub issue import |
-| `--no-dashboard` | Disable web dashboard |
-| `--sandbox` | Run in Docker sandbox |
-| `--yes, -y` | Skip confirmation prompt |
+| `--parallel K` | With `--label` or several issue refs: K issues at once (a bare `--parallel` is refused) |
+| `--bg, --background` | Run in background (same as `--detach`) |
+| `--github` | With `--deploy`: run `loki github publish` after a good deploy (refused without `--deploy`) |
+| `--no-dashboard` | Accepted and ignored |
+| `--yes, -y` | Accepted and ignored |
 | `--budget AMOUNT` | Cost budget limit in USD |
-| `--skip-memory` | Skip memory context loading at startup |
+
+`--simple`, `--complex`, `--sandbox`, `--skip-memory`, `--max-iterations`, `--allow-haiku` and `--ship` belonged to the removed legacy loop: a plain `loki start` refuses them with exit 2.
 
 **Examples:**
 
@@ -107,20 +105,20 @@ loki start
 # Use opencode with an OpenRouter model (needs OPENROUTER_API_KEY)
 loki start ./prd.md --provider opencode --model openrouter/deepseek/deepseek-v3.2
 
-# Run in background with parallel mode
-loki start ./prd.md --background --parallel
+# Run in the background
+loki start ./prd.md --background
 
-# Run in Docker sandbox for isolation
-loki start ./prd.md --sandbox
+# Run in its own git worktree
+loki start ./prd.md --isolation worktree
 
 # Set a $5 budget limit
 loki start ./prd.md --budget 5.00
 
-# Import GitHub issues and work on them with sync-back
-LOKI_GITHUB_SYNC=true loki start --github
+# Work on a GitHub issue
+loki start owner/repo#123
 
-# Full featured: background, parallel, GitHub, budget
-loki start ./prd.md --bg --parallel --github --budget 10.00
+# Every open issue labelled bug, three at a time, with a budget
+loki start owner/repo --label bug --parallel 3 --budget 10.00
 ```
 
 ---
@@ -774,46 +772,7 @@ no handler logic moved during the consolidation.
 
 ## Completion Council
 
-### `loki council`
-
-Manage the Completion Council -- multi-agent voting system that decides when a project is done (v5.25.0).
-
-```bash
-loki council [SUBCOMMAND]
-```
-
-**Subcommands:**
-
-| Command | Description |
-|---------|-------------|
-| `status` | Show council state and vote summary |
-| `verdicts` | Display decision log (vote history) |
-| `convergence` | Show convergence tracking data |
-| `force-review` | Force an immediate council review |
-| `report` | Display the final completion report |
-| `config` | Show council configuration |
-
-**Examples:**
-
-```bash
-# Check council status
-loki council status
-
-# View vote history
-loki council verdicts
-
-# Check convergence data
-loki council convergence
-
-# Force immediate review (useful if you think it's done)
-loki council force-review
-
-# View the final report
-loki council report
-
-# View council config
-loki council config
-```
+`loki council` served the legacy loop and was removed; it exits 2 with a pointer to `loki start`. See [[Completion Council]].
 
 ---
 
@@ -1114,8 +1073,7 @@ that change set. Emits a single verdict plus a machine-readable evidence
 document. Designed as a CI gate: the exit code maps to the verdict.
 
 This MVP is DETERMINISTIC-ONLY. There is no LLM code review in this slice; the
-single-reviewer LLM stage and the blind multi-reviewer council are sequenced
-for a later phase. The evidence document records `llm_review.status = "skipped"`
+single-reviewer LLM stage is sequenced for a later phase. The evidence document records `llm_review.status = "skipped"`
 honestly.
 
 ```bash
@@ -1352,35 +1310,9 @@ loki grill docs/prd.md
 loki grill --apply prd.md
 ```
 
-### `loki trust-metrics`
+### `loki trust-metrics` (removed)
 
-Aggregate the trust-layer metrics of the CURRENT project from its `.loki/`
-artifacts and the durable `.loki/metrics/trust-events.jsonl` event log.
-
-```bash
-loki trust-metrics            # human-readable table + writes JSON
-```
-
-**Metrics reported** (definitions match the published benchmark program):
-
-| Metric | Meaning |
-|--------|---------|
-| Evidence-gate block rate | How often a completion claim was refused (empty diff or red tests) per instrumented run |
-| Gate failure distribution | Per-gate failure counts with median and p90 across runs |
-| Council rejection / split rate | Completion-council votes: rejections, and splits among rejections |
-| Cost per verified task | Spend divided by the verified-completion denominator |
-
-**Output:** `.loki/metrics/trust-metrics.json` plus a terminal table.
-
-**Honesty rule:** denominators count only instrumented runs. A project with no
-instrumentation reports `available: false` ("not instrumented"); it never
-fabricates a zero as if it were a measurement. Single project only
-(`--all-projects` is rejected).
-
-`loki trust detail` is the grouped form of `loki trust-metrics` (same output).
-The `detail` token is accepted in any position, so `loki trust detail --json`
-and `loki trust --json detail` behave identically on both the Bun and bash
-routes.
+`loki trust-metrics` read the event log the legacy loop wrote (`.loki/metrics/trust-events.jsonl`). Nothing writes it since that loop was removed, so the command was removed too and exits 2 with a pointer to `loki status --json`. `loki trust detail` was its grouped form and is gone with it: `loki trust` now prints the trust trajectory from the receipts Loki 10 seals, and `detail` is an unknown argument there (exit 1).
 
 ---
 
@@ -1711,7 +1643,7 @@ subcommand and the image-only rendering are Bun-only.
 ### Sharing a proof (v7.19.3)
 
 The proof HTML page contains a branded summary card built from the redacted
-run data (files changed, cost, council verdict, wall-clock time) and a row
+run data (files changed, cost, verdict, wall-clock time) and a row
 of share buttons. Buttons are rendered from the redacted JSON embedded in the
 page; no external URL appears in the static HTML until a button is clicked.
 

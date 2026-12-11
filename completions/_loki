@@ -14,9 +14,6 @@ function _loki {
                 start|quick)
                     _loki_start
                     ;;
-                council)
-                    _loki_council
-                    ;;
                 compound)
                     _loki_compound
                     ;;
@@ -318,8 +315,7 @@ function _loki_start {
         '--brief[Zero-config brief mode]:brief text:' \
         '--worktree[Short for --isolation worktree]' \
         '--isolation[Run in its own git worktree and branch]:level:(none worktree)' \
-        '--pr[Worktree plus auto-create PR]' \
-        '--ship[Worktree plus PR plus auto-merge]' \
+        '--pr[Accepted and ignored: a pull request opens by default]' \
         '--detach[Run in the background]' \
         '--workspace[Run a loki.yaml workspace for the brief]:workspace name:' \
         '--deploy[Deploy after a VERIFIED run via loki deploy --execute]' \
@@ -331,12 +327,8 @@ function _loki_start {
         '--env-file[With --deploy: env file pushed to the provider]:file:_files' \
         '--background[Background mode]' \
         '--bg[Background mode]' \
-        '--simple[Force simple complexity]' \
-        '--complex[Force complex complexity]' \
-        '--github[Enable GitHub issue import]' \
-        '--no-dashboard[Disable web dashboard]' \
-        '--sandbox[Run in Docker sandbox]' \
-        '--skip-memory[Skip loading memory context]' \
+        '--github[With --deploy: run loki github publish after a good deploy]' \
+        '--no-dashboard[Accepted and ignored]' \
         '--spec[Run against an edited spec file]:spec file:_files' \
         '--spec-first[Write an editable spec, then stop]' \
         '--dry-run[Validate flags and preflight, print provider, model and cap, spend nothing]' \
@@ -350,7 +342,6 @@ function _loki_start {
         '--max-cost[Spend cap in USD]:amount:' \
         '--no-pr[Build and verify without opening a pull request]' \
         '--explain-route[Print the route without running]' \
-        '--max-iterations[Max iterations]:number:' \
         '--attempts[Independent attempts in worktrees, 1-5]:number:(1 2 3 4 5)' \
         '*:spec file:_loki_spec_files'
 }
@@ -372,20 +363,6 @@ function _loki_claim {
         '--takeover[Take issue N over from a holder that stopped]:issue number:' \
         '--yes[With --takeover: skip the confirmation]' \
         '--help[Show help]'
-}
-
-function _loki_council {
-    local -a council_cmds
-    council_cmds=(
-        'status:Council status'
-        'verdicts:Show verdicts'
-        'convergence:Check convergence'
-        'force-review:Force a manual review'
-        'report:Generate report'
-        'config:Council configuration'
-        'help:Council help'
-    )
-    _describe -t council_cmds 'council subcommand' council_cmds
 }
 
 function _loki_compound {

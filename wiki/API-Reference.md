@@ -74,12 +74,11 @@ Get detailed session status. Reads from `.loki/` flat files (dashboard-state.jso
   "complexity": "standard",
   "mode": "autonomous",
   "provider": "claude",
-  "current_task": "implement-auth",
-  "claude_session_id": "1c92381f-8899-58e5-b77f-d8f822f158fb"
+  "current_task": "implement-auth"
 }
 ```
 
-`claude_session_id` (v7.34.1) is the deterministic per-run UUID stamped at run-start, a stable identifier for the run (correlation-only). With `LOKI_SESSION_STAMP=1`, Loki derives per-iteration UUIDs from it and passes them to Claude as `--session-id`, so the iteration JSONLs under `~/.claude/projects/` are predictably named and correlate back to this run id. Empty string when the run predates the field or uses a non-Claude provider.
+There is no `claude_session_id` field: it came from `.loki/state/claude-session.json`, and nothing writes that file now. `LOKI_SESSION_STAMP=1` currently has no effect either; no run passes a `--session-id` to Claude.
 
 **Status Values:**
 | Status | Description |

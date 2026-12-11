@@ -1056,9 +1056,9 @@ export async function runProof(argv: readonly string[]): Promise<number> {
       return mdProof(rest[0]);
     default:
       // DELEGATE, do not reject. The bash CLI owns the full `loki proof`
-      // surface and grows subcommands the TS runtime has not implemented --
-      // `phases` and `releases` shipped in 9.12.0 and were unreachable through
-      // bin/loki, which is the entry point npm users actually get. Rejecting
+      // surface and has subcommands the TS runtime has not implemented
+      // (`releases`, which shipped in 9.12.0 and was unreachable through
+      // bin/loki, the entry point npm users actually get). Rejecting
       // here made a command that exists report "Unknown subcommand".
       //
       // Delegation keeps bash the single source of truth for what the surface

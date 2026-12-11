@@ -45,21 +45,27 @@ The system is built around a few load-bearing principles:
 
 A build proceeds through these stages:
 
-1. **Ingest and classify.** A spec enters via `loki start`. The orchestrator
-   detects project complexity and selects a RARV tier (which maps iterations to
-   model strength: Opus for planning, Sonnet for development, Haiku for cheap
-   parallel work).
-2. **Plan.** An architect pass produces a plan. Scope is locked, and a checklist
-   is derived from the spec.
-3. **Iterate (RARV).** Each iteration builds a prompt (injecting RARV
-   instructions, SDLC phase, memory context, queued tasks, and checklist
-   status), invokes the provider, then runs checklist verification, app-runner
-   management, and smoke tests.
+1. **Intake.** A task (a goal, a PRD or an issue ref) enters via `loki start`.
+   Intake (`stages/intake.ts`) refuses a dirty tree, creates the run branch,
+   checks whether an issue is already done, and builds the repo map and test
+   map. The stage order is `FLOW` in `loki-ts/src/engine10/machine.ts`.
+2. **Plan, and the Wall.** A fast-tier session writes a plan from the task and
+   the most relevant files (`stages/plan.ts`). When the Wall is on
+   (`LOKI_E10_WALL`), a session that never sees the code writes tests from the
+   task in parallel (`stages/wall.ts`).
+3. **Implement, verify, fix.** One session makes the change
+   (`stages/implement.ts`); the proof road runs where it applies; verify
+   (`stages/verify.ts`) runs the touched tests, static checks of changed files,
+   the full suite and, on the high risk tier, a secret scan. After a verify
+   with failures, a fix session runs and verify runs again, for as long as the
+   rounds make progress. Then the change is committed.
 4. **Review.** Where the risk tier or settings call for it, one reviewer reads
    the committed diff read-only (`stages/xreview.ts`). A BLOCK caps the label at
    PARTIAL; a review can only lower the label.
-5. **Close (the "C").** Findings are injected into the next iteration, learnings
-   are written to memory, and a handoff document is produced.
+5. **Close (the "C").** Before seal, open items are judged and the ones marked
+   fix get a fix round (`machine.ts` closeOpenItems, when `LOKI_VERIFIED=1` or
+   the judge is on). What still holds the label is listed in
+   `.loki/review/HANDOFF.md`.
 6. **Seal.** `stages/seal.ts` labels the run VERIFIED only when every check
    passed, an agent-independent check ran and passed, and nothing is open;
    otherwise PARTIAL or FAILED. It writes and signs the receipt.
@@ -231,11 +237,6 @@ docker/                            Container distribution (Dockerfiles, compose)
   from facts alone. This is a deliberate stance against transcript-narrated
   "done." It guarantees a "complete" verdict is independently re-checkable, not a
   promise.
-
-- **Dual runtime with enforced parity.** Rather than a risky big-bang migration,
-  the modern Bun/TS runner runs as the default while the Bash engine remains a
-  fallback. Parity suites under `tests/` check identical
-  behavior across both routes; there is no continuous parity CI workflow.
 
 - **Filesystem state bus over in-process coupling.** Coordination through
   `.loki/` files (rather than shared memory or a message broker) buys

@@ -65,7 +65,7 @@ Complete reference for all Loki Mode environment variables.
 | `LOKI_STRICT_MCP` | `1` | When on (default), Loki adds `--strict-mcp-config` wherever it already passes an explicit `--mcp-config` bundle (v7.33.0), so a run loads MCP servers ONLY from that curated bundle (which includes your `~/.claude/mcp.json` overlay) and ignores all other MCP sources (an auto-discovered working-directory `.mcp.json` and any settings-injected configs), keeping runs reproducible. Set to `0` to let other MCP sources load. Gated on CLI support (older `claude` degrades to no-op). |
 | `LOKI_BARE_SUBCALLS` | `1` | When on (default), Loki passes `--bare` to its cheap, self-contained internal subcalls (USAGE generation, conflict resolution, the bash-route reviewer/adversarial/council votes, the grill) to skip hooks/LSP/auto-memory/CLAUDE.md auto-discovery for a faster, cheaper, cache-friendlier call (v7.33.0). Does NOT apply to the main RARV loop (so PRD/codebase analysis, which rides that loop, is unaffected) nor to the Bun-route council voter (it deliberately keeps auto-discovered context to preserve voter judgment). IMPORTANT: `--bare` reads Anthropic auth strictly from `ANTHROPIC_API_KEY` or an `apiKeyHelper` (it does not read OAuth/keychain), so Loki only enables it when one of those is present; on a subscription/OAuth login the subcalls run full-auth exactly as before (no behavior change). Set to `0` to disable entirely. Gated on CLI support. |
 | `LOKI_REVIEW_TOOL_GUARD` | `1` | When on (default), Loki passes `--disallowedTools` to reviewer/adversarial/council subcalls denying Edit/Write/NotebookEdit and the common git-mutation forms (commit/reset/push/checkout/clean/rm/stash, including the `git -C`/`--git-dir`/`-c` flag-prefixed forms) so a review agent does not casually mutate your tree (v7.33.0). Read-only git stays allowed. This is a guardrail, not a sandbox (a determined agent can still write via other shell commands); commit before agent waves. Set to `0` to disable. Gated on CLI support. |
-| `LOKI_SESSION_STAMP` | `0` | When `1`, Loki passes a deterministic per-iteration `--session-id` (UUIDv5 of the run id + iteration) to the main-loop Claude call so each iteration's session JSONL is predictably named (v7.34.0). Correlation-only: the ids are DISTINCT per iteration (never one pinned id across the run), so context is not accumulated. The per-run UUID is always written to `.loki/state/claude-session.json` and surfaced as `claude_session_id` on `/api/status` regardless of this knob; only the argv flag is gated. Default `0` keeps the Claude argv byte-identical to v7.33.0. Gated on CLI support. |
+| `LOKI_SESSION_STAMP` | `0` | Currently has no effect. It was meant to pass a deterministic per-iteration `--session-id` (UUIDv5 of the run id and iteration) to the main Claude call, but the provider call (`loki-ts/src/runner/providers.ts`) asks for the stamp without a run id, so no `--session-id` is ever added. Nothing writes `.loki/state/claude-session.json` either, so there is no per-run session id to read. |
 | `LOKI_NO_SESSION_PERSIST` | `0` | When `1`, Loki passes `--no-session-persistence` so a run leaves no Claude session state on disk (useful for ephemeral/CI runs) (v7.34.0). Default `0` (sessions persist as before). Gated on CLI support. |
 | `LOKI_AUDIT_LOG` | `true` | Enable audit logging |
 | `LOKI_AUDIT_DISABLED` | `false` | Disable audit logging |
@@ -162,27 +162,9 @@ export LOKI_COMPLETION_PROMISE="ALL TESTS PASSING 100%"
 
 ---
 
-## Completion Council (v5.25.0)
+## Completion Council (removed)
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_COUNCIL_ENABLED` | `true` | Enable the 3-member completion council |
-| `LOKI_COUNCIL_SIZE` | `3` | Number of council members |
-| `LOKI_COUNCIL_THRESHOLD` | `2` | Votes needed for completion decision |
-| `LOKI_COUNCIL_CHECK_INTERVAL` | `5` | Check every N iterations |
-| `LOKI_COUNCIL_MIN_ITERATIONS` | `3` | Minimum iterations before council runs |
-| `LOKI_COUNCIL_STAGNATION_LIMIT` | `5` | Max iterations with no git changes |
-
-**Example - Disable council:**
-```bash
-export LOKI_COUNCIL_ENABLED=false
-```
-
-**Example - More aggressive completion detection:**
-```bash
-export LOKI_COUNCIL_CHECK_INTERVAL=3
-export LOKI_COUNCIL_STAGNATION_LIMIT=3
-```
+`LOKI_COUNCIL_ENABLED`, `LOKI_COUNCIL_SIZE`, `LOKI_COUNCIL_THRESHOLD`, `LOKI_COUNCIL_CHECK_INTERVAL`, `LOKI_COUNCIL_MIN_ITERATIONS` and `LOKI_COUNCIL_STAGNATION_LIMIT` configured the completion council of the legacy loop, which was removed in 11.232.0. Nothing acts on them now. See [[Completion Council]].
 
 ---
 

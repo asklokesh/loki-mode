@@ -42,7 +42,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 | [[Getting Started]] | Install and run your first session |
 | [[CLI Reference]] | Complete command documentation |
 | [[API Reference]] | REST API and WebSocket endpoints |
-| [[Dashboard]] | Dark-themed web dashboard with council tab |
+| [[Dashboard]] | Dark-themed web dashboard |
 | [[Configuration]] | Config files and options |
 | [[Environment Variables]] | All environment variables |
 | [[Security]] | Security hardening and best practices |
@@ -61,6 +61,10 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Cross-Project Learning** - AI improves from every session
 - **Dark Dashboard** - Vercel/Linear-inspired dark theme with sidebar navigation (replaces the deprecated VS Code extension as of v7.2.0)
 
+### Run checks (Loki 10)
+
+- **Run checks** - Each Loki 10 run goes through verify checks (tests, static checks of changed files, full suite, secret scan on high risk), the proof road (an agent-independent proof), cross-review of the committed diff where the risk tier calls for it, and the seal that decides the label; see `skills/quality-gates.md`
+
 ### Enterprise controls (free, opt-in; legacy engine)
 
 - **Token Authentication** - Secure API access with scoped tokens
@@ -68,7 +72,6 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Docker Sandbox** - Isolated secure execution environment
 - **Project Registry** - Multi-project orchestration
 - **Staged Autonomy** - Approval gates for sensitive operations
-- **Run checks** - Each Loki 10 run goes through verify checks (tests, static checks of changed files, full suite, secret scan on high risk), the proof road (an agent-independent proof), cross-review of the committed diff where the risk tier calls for it, and the seal that decides the label; see `skills/quality-gates.md`
 - **Guided First Build** - `loki quickstart`: four questions to a running build, with the real cost estimate shown before any spend, and a consent-gated Claude Code install offer when no provider is found (v7.29.0)
 - **Anthropic Agent SDK route** - Opt-in, default-off claude-binary-free path: the RARV loop on `@anthropic-ai/claude-agent-sdk` and judges on the raw SDK, behind the single switch `LOKI_SDK_MODE` (`off`/`judges`/`full`). Unset is byte-identical to the claude-CLI route (v8.0.0)
 - **Harness intelligence** - Prompt-cache discipline (stable prefix / volatile tail at an explicit cache breakpoint) and hill-climbable goal scoring (flags a goal with no measurable success condition; advisory only) (v8.0.0)

@@ -30,7 +30,7 @@ Loki Mode includes an enterprise layer (since v5.51.0) for organizations that ne
 
 ### Observability (OTEL)
 
-OpenTelemetry instrumentation with zero-dependency OTLP/HTTP+JSON export. Provides distributed traces across the RARV cycle, quality gates, agent lifecycle, and completion council. Metrics include task duration histograms, quality gate counters, active agent gauges, and token consumption tracking.
+OpenTelemetry instrumentation with zero-dependency OTLP/HTTP+JSON export. Provides distributed traces across the RARV cycle, quality gates and agent lifecycle. Metrics include task duration histograms, quality gate counters, active agent gauges, and token consumption tracking.
 
 **Activate:** `export LOKI_OTEL_ENDPOINT="http://your-collector:4318"`
 

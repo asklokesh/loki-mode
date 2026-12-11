@@ -13,7 +13,6 @@ The Loki Mode dashboard features a dark Vercel/Linear-inspired design with purpl
 - Real-time session monitoring with overview cards
 - Sidebar navigation for all views
 - Kanban-style task management
-- Completion Council monitoring (votes, convergence, decision log)
 - Cross-project learnings view
 - Log streaming with filtering
 - Agent management (pause, resume, kill)
@@ -87,19 +86,6 @@ Browse cross-project learnings:
 - Filter by type (patterns, mistakes, successes)
 - Search learnings
 - View statistics
-
-### Completion Council
-
-Council monitoring with four tabs:
-
-| Tab | Description |
-|-----|-------------|
-| **Overview** | Current council state, enabled status, vote counts |
-| **Decision Log** | History of council verdicts (continue vs. complete) |
-| **Convergence** | Git diff hash tracking chart showing progress stagnation |
-| **Agents** | Active agent list with pause/resume/kill controls |
-
-The council uses a 3-member voting system with 2/3 majority required for completion decisions. When all members vote unanimously, an anti-sycophancy devil's advocate review is triggered to confirm the decision.
 
 ### Context Window (v5.40.0)
 

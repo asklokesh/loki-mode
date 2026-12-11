@@ -5435,7 +5435,7 @@ cmd_welcome_terminal() {
     echo -e "  Loki takes a spec (PRD, GitHub issue, or one-line brief) to a deployed"
     echo -e "  product via the RARV-C closure loop, until the work is actually done."
     echo ""
-    echo -e "  ${CYAN}Closure loop + council${NC}   Every change is verified by a unanimous council."
+    echo -e "  ${CYAN}Proof before done${NC}        A run is VERIFIED only when its checks pass, with a signed receipt."
     echo -e "  ${CYAN}Cross-project memory${NC}     Lessons compound, so agents stop repeating mistakes."
     echo -e "  ${CYAN}Provider-agnostic${NC}        Claude Code, or any model through opencode. Your keys, your infra."
     echo ""
@@ -10792,10 +10792,9 @@ cmd_doctor_json() {
 # Architectural-drift gate (v7.5.14, opt-in).
 #
 # Wraps the external sentrux Rust binary -- https://github.com/sentrux/sentrux --
-# to give users a deterministic per-iteration architecture-drift signal that
-# complements the existing 11 quality gates and 3-reviewer council. This is a
-# manual subcommand only in v7.5.14; iteration-loop integration is deferred
-# pending a real-PRD smoke test (tracked in CHANGELOG).
+# to give users a deterministic architecture-drift signal. It is a manual
+# subcommand only: no Loki 10 run calls it, and it is not one of the checks a
+# run's seal reads (skills/quality-gates.md lists those).
 #
 # Subcommands:
 #   loki sentrux baseline [<path>]   -- save .sentrux/baseline.json
@@ -22541,59 +22540,41 @@ for ev, props in s["events"].items():
     esac
 }
 
-# Visible trust trajectory (R4): is the agent earning autonomy on THIS repo?
-# Shows council pass-rate, gate pass-rate, iterations-to-completion, and human
-# interventions trending up/down/flat across the per-run proof-of-run history
-# in .loki/proofs/. Bash fallback for the Bun route (loki-ts/src/commands/
-# trust.ts); both derive from the same proof.json files. Shells out to the
-# shared derivation module (autonomy/lib/trust_trajectory.py) so the CLI, the
-# dashboard endpoint, and the tests all agree. Honest: with <2 runs it prints
-# "not enough history yet", never a fabricated trend.
+# loki trust: the trust trajectory from the signed receipts Loki 10 seals at
+# .loki/runs/<run id>/receipt.json. One implementation, loki-ts/src/commands/
+# trust.ts; this arm only hands off to the Bun CLI (bin/loki is the normal
+# route; this covers 'loki help trust' and a direct bash invocation).
 cmd_trust() {
-    local pass_args=()
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --help|-h)
-                echo -e "${BOLD}loki trust${NC} - Visible trust trajectory (R4)"
-                echo ""
-                echo "Usage: loki trust [options]"
-                echo ""
-                echo "Shows whether the agent is earning autonomy on THIS repo over"
-                echo "time: council pass-rate, gate pass-rate, iterations-to-completion,"
-                echo "and human interventions, each trending up/down/flat. Derived"
-                echo "read-only from proof-of-run history in .loki/proofs/."
-                echo ""
-                echo "Options:"
-                echo "  --json               Machine-readable JSON output"
-                echo "  --help, -h           Show this help"
-                echo ""
-                echo "With fewer than 2 recorded runs this prints 'not enough history"
-                echo "yet' rather than a fabricated trend. Complements 'loki kpis'"
-                echo "(single-run snapshot)."
-                exit 0
-                ;;
-            --json) pass_args+=("--json"); shift ;;
-            # Errors go to STDERR (not stdout) so a --json consumer's stdout
-            # stays clean, matching the Bun route (trust.ts writes to stderr).
-            *) echo -e "${RED}Unknown option: $1${NC}" >&2; echo "Run 'loki trust --help' for usage." >&2; exit 1 ;;
-        esac
-    done
-
-    if ! command -v python3 &>/dev/null; then
-        echo -e "${RED}python3 is required for the trust trajectory view${NC}"
-        exit 1
+    case "${1:-}" in
+        --help|-h|help)
+            echo -e "${BOLD}loki trust${NC} - Trust trajectory from your run receipts"
+            echo ""
+            echo "Usage: loki trust [--json | --check | --help]"
+            echo ""
+            echo "Reads .loki/runs/<run id>/receipt.json and shows run labels over"
+            echo "time (all receipts and the last 10), the VERIFIED rate and check"
+            echo "pass rate trend, checks passed, and recorded cost. Runs that"
+            echo "stopped before seal have no receipt and are not counted. With"
+            echo "fewer than 2 receipts it prints 'not enough history yet' rather"
+            echo "than a fabricated trend. Autonomy advice is advisory and never"
+            echo "writes the policy file. Needs the Bun runtime."
+            return 0
+            ;;
+    esac
+    local entry="${LOKI_TS_ENTRY:-}"
+    if [ -z "$entry" ]; then
+        if [ -f "$SKILL_DIR/loki-ts/dist/loki.js" ]; then
+            entry="$SKILL_DIR/loki-ts/dist/loki.js"
+        elif [ -f "$SKILL_DIR/loki-ts/src/cli.ts" ]; then
+            entry="$SKILL_DIR/loki-ts/src/cli.ts"
+        fi
     fi
-
-    local trust_mod="$_LOKI_SCRIPT_DIR/lib/trust_trajectory.py"
-    if [ ! -f "$trust_mod" ]; then
-        echo -e "${RED}trust_trajectory.py not found at $trust_mod${NC}"
-        exit 1
+    if [ -z "$entry" ] || [ ! -f "$entry" ] || ! command -v bun >/dev/null 2>&1; then
+        echo -e "${RED}loki trust requires the Bun runtime and is not available on the bash route.${NC}" >&2
+        echo "Install Bun (https://bun.sh) or remove LOKI_LEGACY_BASH=1." >&2
+        return 1
     fi
-
-    local loki_dir="${LOKI_DIR:-.loki}"
-    # Safe empty-array expansion (bash 3.2 + set -u): ${arr[@]+"${arr[@]}"}
-    # expands to nothing when pass_args is empty instead of an unbound error.
-    python3 "$trust_mod" --loki-dir "$loki_dir" ${pass_args[@]+"${pass_args[@]}"}
+    bun --no-env-file --config=/dev/null "$entry" trust "$@"
 }
 
 # loki estimate: one estimator. The estimate is loki-ts/src/runner/router/cost_preview.ts,

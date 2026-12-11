@@ -329,14 +329,6 @@ docker run -it \
 
 `LOKI_PHASE_UNIT_TESTS`, `LOKI_PHASE_API_TESTS`, `LOKI_PHASE_E2E_TESTS`, `LOKI_PHASE_SECURITY`, `LOKI_PHASE_INTEGRATION`, `LOKI_PHASE_CODE_REVIEW`, `LOKI_PHASE_WEB_RESEARCH`, `LOKI_PHASE_PERFORMANCE`, `LOKI_PHASE_ACCESSIBILITY`, `LOKI_PHASE_REGRESSION`, `LOKI_PHASE_UAT`
 
-### Completion Council
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `LOKI_COUNCIL_ENABLED` | Multi-agent verification council | `true` |
-| `LOKI_COUNCIL_SIZE` | Number of council members | `3` |
-| `LOKI_COUNCIL_THRESHOLD` | Votes required to pass | `2` |
-
 ### TLS/HTTPS (Dashboard)
 
 | Variable | Description |
@@ -359,7 +351,6 @@ docker run -it \
 | `dashboard <cmd>` | Dashboard server: start, stop, status, url, open |
 | `provider <cmd>` | Manage provider: show, set, list, info |
 | `memory <cmd>` | Cross-project learnings |
-| `council <cmd>` | Completion council status |
 | `config <cmd>` | Configuration: show, init, edit, path |
 | `docker <cmd>` | Run any loki command inside the published image (host wrapper, zero config) |
 | `sandbox <cmd>` | Docker sandbox: start, stop, status, logs, shell |
@@ -372,16 +363,13 @@ docker run -it \
 
 ```
 --provider NAME     AI provider: claude (default) or opencode
---parallel          Enable parallel mode with git worktrees
---bg, --background  Run in background
---simple            Force simple complexity tier
---complex           Force complex complexity tier
---github            Enable GitHub issue import
---no-dashboard      Disable web dashboard
---sandbox           Run in Docker sandbox
---skip-memory       Skip loading memory context
+--parallel K        With --label or several issue refs: K issues at once
+--bg, --background  Run in background (same as --detach)
 --budget USD        Set cost budget limit
---yes, -y           Skip confirmation prompts
+--max-cost USD      Spend cap in USD
+--no-pr             Build and verify without opening a pull request
+--dry-run           Print the provider, model and cap; spend nothing
+--yes, -y           Accepted and ignored
 ```
 
 ## Docker Compose Reference

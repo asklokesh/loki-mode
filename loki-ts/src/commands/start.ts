@@ -38,16 +38,11 @@ const ROLE_FLAGS = ROLE_FLAG_ENV;
 // RUNNER value-flags: consume the next token, map to a ParsedStartOpts field.
 const VALUE_FLAGS = new Set([
   ...ROLE_FLAGS.keys(),
-  "--max-iterations",
-  "--max-retries",
   "--budget-limit",
   "--budget", // alias of --budget-limit (bash uses --budget); closes the divergence
   "--provider",
   "--session-model",
   "--session", // BARE-SESSION: the build-session mode (full|bare|auto), exported as LOKI_SESSION; engine10's supervisor validates it
-  "--completion-promise",
-  "--base-wait",
-  "--max-wait",
   "--prd", // explicit spec path (overrides positional)
   "--brief", // one-liner spec text
   "--cost", // TEN-COST-01: cost profile (lean|off); also LOKI_COST_PROFILE
@@ -57,15 +52,11 @@ const VALUE_FLAGS = new Set([
 
 // TEN-STABILITY-33: free-text value flags. A missing, empty or dash-leading value is an error (use --flag=-x for a dash-leading value).
 // TEN-UX-48: --provider, --session-model, --cost and --spec take a required value too.
-const TEXT_VALUE_FLAGS = new Set(["--prd", "--brief", "--completion-promise", "--provider", "--session-model", "--session", "--cost", "--spec", ...ROLE_FLAGS.keys()]);
+const TEXT_VALUE_FLAGS = new Set(["--prd", "--brief", "--provider", "--session-model", "--session", "--cost", "--spec", ...ROLE_FLAGS.keys()]);
 
-// RUNNER boolean env-mapping flags: no value token; set an env var the runner
-// already reads (or, for --skip-memory, now reads -- see build_prompt/runner).
+// Boolean env-mapping flags: no value token; each sets an env var engine10 reads. The legacy loop's
+// --simple, --complex, --skip-memory and --allow-haiku are not here: autonomy/route.sh refuses them on a plain start.
 const BOOL_ENV_FLAGS = new Map<string, [string, string]>([
-  ["--allow-haiku", ["LOKI_ALLOW_HAIKU", "true"]],
-  ["--simple", ["LOKI_COMPLEXITY", "simple"]],
-  ["--complex", ["LOKI_COMPLEXITY", "complex"]],
-  ["--skip-memory", ["LOKI_SKIP_MEMORY", "true"]],
   ["--fresh", ["LOKI_NO_RESUME", "1"]], // SB-12: skip the interrupted-run offer; engine10 reads LOKI_NO_RESUME
   ["--base-current", ["LOKI_BASE_CURRENT", "1"]], // PR-BASE: build on the current branch; the pull request targets that branch (util/base_guard.ts prBasePlan)
 ]);
@@ -135,13 +126,8 @@ export interface ParsedStartOpts {
   /** --fresh: no resume offer (LOKI_NO_RESUME), and an issue with an open Loki draft starts over; its pull request names the one it replaces. */
   fresh?: boolean;
   provider?: ProviderName;
-  maxIterations?: number;
-  maxRetries?: number;
   budgetLimit?: number;
   sessionModel?: SessionTier;
-  completionPromise?: string;
-  baseWaitSeconds?: number;
-  maxWaitSeconds?: number;
   attempts?: number; // set only by --attempts; selects the engine10 attempts path
   specPath?: string; // SPEC-FIRST-INTENT: --spec FILE, forwarded to engine10
   specFirst?: boolean; // --spec-first: write the spec for editing and stop
@@ -151,11 +137,9 @@ export interface ParsedStartOpts {
 }
 
 export const START_USAGE =
-  "usage: loki start <spec> [--max-iterations N] [--max-retries N] [--budget-limit USD] [--max-time DUR] [--verify-max-time DUR]\n" +
+  "usage: loki start <spec> [--budget-limit USD] [--max-time DUR] [--verify-max-time DUR]\n" +
   "                        [--provider claude|opencode] [--session-model small|medium|high|opus|sonnet|haiku] [--session full|bare|auto]\n" +
-  "                        [--completion-promise TEXT] [--base-wait S] [--max-wait S]\n" +
-  "                        [--prd FILE | --brief TEXT] [--simple|--complex] [--allow-haiku]\n" +
-  "                        [--skip-memory] [--cost lean|off] [--haiku]\n" +
+  "                        [--prd FILE | --brief TEXT] [--cost lean|off] [--haiku]\n" +
   "                        [--spec FILE | --spec-first] [--dry-run]\n" +
   "                        [--plan-model M] [--dev-model M] [--test-model M] [--review-model M] [--advisor-model M]\n" +
   "                        [--helper-model M] [--escalate-model M] [--models plan=M,dev=M,...]\n" +
@@ -367,7 +351,7 @@ export function parseStartArgs(
   }
 
   // TEN-COST-36: a present numeric flag with a missing, non-numeric, zero or negative value is an error, not a silent default.
-  for (const f of ["--max-iterations", "--max-retries", "--budget-limit", "--budget", "--base-wait", "--max-wait"]) {
+  for (const f of ["--budget-limit", "--budget"]) {
     if (!accepted.has(f) || !args.some((a) => a === f || a.startsWith(`${f}=`))) continue;
     const v = argVal(args, f);
     if (posNum(v) === undefined) {
@@ -407,13 +391,8 @@ export function parseStartArgs(
     prdPath: resolvedSpec,
     ...(prdFlag === undefined && briefFlag !== undefined ? { brief: true as const } : {}),
     provider: providerRaw as ProviderName | undefined,
-    maxIterations: posNum(argVal(args, "--max-iterations")),
-    maxRetries: posNum(argVal(args, "--max-retries")),
     budgetLimit: budget,
     sessionModel: tierRaw as SessionTier | undefined,
-    completionPromise: argVal(args, "--completion-promise"),
-    baseWaitSeconds: posNum(argVal(args, "--base-wait")),
-    maxWaitSeconds: posNum(argVal(args, "--max-wait")),
   };
 }
 

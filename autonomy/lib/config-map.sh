@@ -199,7 +199,6 @@ LOKI_CONFIG_COMMENTS=(
 LOKI_ENV_EXTRA_ALLOWLIST=(
     LOKI_DURABLE_STATE       # engine10/output.ts exitCodeOf (durable-state opt-in)
     LOKI_DATA_DIR            # autonomy/loki delivery.json and receipt key lookup (default ~/.loki)
-    LOKI_RUN_ID              # set by the deploy/helm worker templates (consumer was checkpoint_sync.py)
     LOKI_SESSION_ID          # autonomy/loki session paths
     LOKI_DIR                 # the .loki directory (loki-ts/src/util/paths.ts, autonomy/loki)
     LOKI_BUDGET_LIMIT        # e10ext/budget_cap.ts (cost cap)

@@ -58,7 +58,7 @@ export LOKI_OTEL_ENDPOINT="http://localhost:4318"
 export LOKI_SERVICE_NAME="loki-mode-prod"
 ```
 
-**What you get:** Distributed traces for the RARV cycle, quality gates, agent lifecycle, and council reviews. Prometheus-compatible metrics (task duration, gate results, token consumption).
+**What you get:** Distributed traces for the RARV cycle, quality gates and agent lifecycle. Prometheus-compatible metrics (task duration, gate results, token consumption).
 
 **Verify:**
 ```bash

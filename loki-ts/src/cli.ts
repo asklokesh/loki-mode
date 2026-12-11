@@ -166,8 +166,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       // CLI consolidation (Phase B): `report kpis` is the canonical reporting
       // entry for the KPI snapshot. `report` is bash-routed for every other
       // subcommand (session/metrics/cost/export/share/dogfood); bin/loki
-      // two-token-routes ONLY `report kpis` to Bun (mirroring `trust detail`,
-      // including its flag-anywhere scan), because kpis is Bun-only. So this Bun
+      // two-token-routes ONLY `report kpis` to Bun (with a flag-anywhere scan),
+      // because kpis is Bun-only. So this Bun
       // `report` arm is reached solely when `kpis` is the report subcommand; it
       // emits NO deprecation pointer (it is the canonical form). `kpis` is
       // matched as the FIRST non-flag token after `report` (so `report kpis
@@ -208,12 +208,10 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "trust": {
-      // R4: visible trust trajectory. Read-only derivation from proof-of-run
-      // history (.loki/proofs/) showing whether the agent is earning autonomy
-      // on THIS repo over time (council pass-rate up, interventions down...).
-      // Complements `kpis` (single-run snapshot); does not duplicate it. The
-      // bin/loki shim allowlist includes "trust" so this is the live Bun route;
-      // bash cmd_trust is the no-bun fallback.
+      // Trust trajectory, read-only from the receipts Loki 10 seals at
+      // .loki/runs/<run id>/receipt.json (labels over time, VERIFIED rate,
+      // check pass rate, cost). The only implementation: bash cmd_trust hands
+      // off here and refuses without Bun.
       // D3: LOKI_OUTCOMES_SOURCE=control adds the Control Plane accuracy ledger; unset, the call below is the only one made
       const { runTrust, runTrustControl, outcomesFromControl } = await import("./commands/trust.ts");
       if (outcomesFromControl()) return runTrustControl(rest);

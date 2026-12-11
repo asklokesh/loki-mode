@@ -168,26 +168,6 @@ completion:
   # Ignore ALL completion signals
   perpetual_mode: false
 
-  # Completion Council settings (v5.25.0)
-  council:
-    # Enable the 3-member completion council
-    enabled: true
-
-    # Number of council members
-    size: 3
-
-    # Votes needed for completion decision
-    threshold: 2
-
-    # Check every N iterations
-    check_interval: 5
-
-    # Minimum iterations before council activates
-    min_iterations: 3
-
-    # Max iterations with no git changes before force-stop
-    stagnation_limit: 5
-
 #-------------------------------------------------------------------------------
 # Model Selection & Routing
 #-------------------------------------------------------------------------------
