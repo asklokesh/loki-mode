@@ -2453,8 +2453,10 @@ help_bad="$(cat "$T"/help-bad.* 2>/dev/null)"
 [ -z "$help_bad" ] && ok "all $count commands with --help (separate and as one argument) started no run" || bad "--help started a run or moved the checkout:$help_bad"
 # --- RW-03 CLOSURE ROUNDS: what a round works on, when it stops, when it is kept, what the receipt records -------------------------------------
 # Planted defects: closurePlan works a class c hold (1st field 3) or does not report it (2nd field ba|null); closureMoved accepts the same count (3rd field has true first); closureStop ignores
-# the dollar bound (4th field null); CLOSURE_ROUNDS_BUILT false (5th); machine.ts runs the rounds without --verified (6th false); fix.ts keeps the
-# exhausted-rounds skip for a closure session (7th false); the undo uses a reset (8th false).
+# the dollar bound (4th field null); CLOSURE_ROUNDS_BUILT false (5th); machine.ts runs the rounds with neither --verified nor the judge (6th false); fix.ts keeps the
+# exhausted-rounds skip for a closure session or applies the fix-round count with no budgets set (7th false); the undo loses its soft reset or revert fallback, or a
+# flat closure round ends closure at once again with no budgets set (8th false). L1 2026-12-11: fields 6, 7 and 8 read substrings that no longer existed at
+# 2fbde8bd9 (three of them grep to 0 there); they now read the code as it is.
 CR="$(cd "$ROOT/loki-ts" && bun -e '
 import * as c from "./src/engine10/closure.ts";
 import { buildClosureBrief } from "./src/engine10/stages/fix.ts";
@@ -2468,11 +2470,11 @@ const brief = buildClosureBrief("add x", [{ kind: "no fail-then-pass test", why:
 console.log([items.length, `${items.map((i) => i.class).join("")}|${plan.blocked}|${free.items.length}${free.blocked}`, [c.closureMoved(2, 2, "PARTIAL"), c.closureMoved(2, 1, "PARTIAL"), c.closureMoved(2, 0, "VERIFIED"), c.closureMoved(2, 0, "FAILED")].join("/"),
   `${c.closureStop(inf, { rounds: 99, elapsedS: 9e9, usd: 9e9, tokens: 9e9 })}|${c.closureStop({ ...inf, usd: 5 }, { rounds: 0, elapsedS: 0, usd: 5, tokens: 0 })}|${c.closureStop({ ...inf, usd: 5 }, { rounds: 0, elapsedS: 0, usd: null, tokens: 0 })}|${c.closureStop({ ...inf, rounds: 2 }, { rounds: 2, elapsedS: 0, usd: 0, tokens: 0 })}`,
   c.CLOSURE_ROUNDS_BUILT && c.verifiedReceiptBlock({ LOKI_VERIFIED: "1" }).verified_mode.rounds.length === 1 && c.verifiedReceiptBlock({}).verified_mode === undefined,
-  m.includes("if (todo[0] === \"seal\" && CLOSURE_ROUNDS_BUILT && verifiedOn() && !jumped && !capHit && !fatal && stopped === null") && m.includes("if (\"failed\" in ev || ev.verdict !== \"PARTIAL\") return;"),
-  f.includes("if (!replan && !closure && priorRound >= MAX_FIX_ROUNDS") && f.includes("round >= 2 && !closure && !signal.aborted") && m.includes("if (plan.blocked !== null)") && brief.includes("1. no fail-then-pass test\n   w1") && brief.trimEnd().endsWith(FINISH_LINE.trimEnd()),
-  m.includes("\"revert\", \"--no-edit\", head1]") && !m.slice(m.indexOf("const closeOpenItems"), m.indexOf("if (!moved || !read) return;")).includes("\"reset\"")].join(","));' 2>&1)"
+  m.includes("if (todo[0] === \"seal\" && CLOSURE_ROUNDS_BUILT && (verifiedOn() || !judgeOff()) && !jumped && !capHit && !fatal") && m.includes("if (\"failed\" in ev) { sealKept = null; return false; }"),
+  f.includes("if (defaultBudgetsOn() && !replan && !closure && priorRound >= MAX_FIX_ROUNDS") && f.includes("round >= 2 && !closure && !signal.aborted") && m.includes("if (legacy.blocked !== null)") && brief.includes("1. no fail-then-pass test\n   w1") && brief.trimEnd().endsWith(FINISH_LINE.trimEnd()),
+  ((c) => c.includes("\"revert\", \"--no-edit\", head1]") && c.includes("[\"reset\", \"-q\", \"--soft\", head0]") && c.includes("const flatGoOn = unbounded && !moved && read !== null && !untouched && !commitFail && measured && cleanUndo && flatRounds < noProgressRounds();") && c.includes("if (!moved || !read) break;"))(m.slice(m.indexOf("const closeOpenItems"), m.indexOf("if (judged.size)")))].join(","));' 2>&1)"
 [ "$CR" = '2,ba|open choice the issue does not decide|1null,false/true/true/false,null|dollar limit ($5.00)|null|round limit (2),true,true,true,true' ] \
-    && ok "closure rounds: a round works on class a and b holds only, once each, and not at all while a hold only a person can close is open; a reviewer note is not a hold; it is kept only when the label reaches VERIFIED or fewer holds stay open; bounds stop it only when set, dollars only when priced; the receipt records the rounds; nothing runs without --verified; a closure session is not cut by the fix-round limit; the undo is a revert" \
+    && ok "closure rounds: a round works on class a and b holds only, once each, and not at all while a hold only a person can close is open; a reviewer note is not a hold; it is kept only when the label reaches VERIFIED or fewer holds stay open; bounds stop it only when set, dollars only when priced; the receipt records the rounds; nothing runs with neither --verified nor the judge; a closure session is not cut by the fix-round limit, which applies only with budgets on; the undo is a soft reset with a revert fallback, and with no budgets a flat round that was undone cleanly is followed by another up to noProgressRounds()" \
     || bad "closure rounds gave: $CR"
 # RM1 begin
 # RETRY-WATCHDOG: a claude session on a 2.1.336 or newer binary waits out a short 429/529 or usage limit inside the session. The five values are set only for claude, only on a

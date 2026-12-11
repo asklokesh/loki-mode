@@ -164,6 +164,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const withTimeNote = (brief: string, limitS: number): string => brief.endsWith(FINISH_LINE) ? `${brief.slice(0, -FINISH_LINE.length)}${timeBudgetNote(limitS)}\n\n${FINISH_LINE}` : `${brief}\n\n${timeBudgetNote(limitS)}`;
   // USAGE-WAIT: a run with no time or dollar cap the user set waits out a plan usage limit and goes on by itself; a capped run pauses at the limit, resumable, as before.
   const userCapped = (): boolean => Number.isFinite(capAtMs) || Number(parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"])) > 0;
+  /** A session limit the user set (LOKI_E10_WALL_LIMIT_S, sizing.ts wallLimitS) is kept when Loki drops its own default limits (NO-DEFAULT-BUDGET). */
+  const userSessionLimit = (stage: string): boolean => stage === "wall" && Number(process.env["LOKI_E10_WALL_LIMIT_S"]) > 0;
   type SessionCall = Parameters<typeof ctx.sessions.run>[0]; type SessionRun = ReturnType<typeof ctx.sessions.run>;
   const withDiskNote = (brief: string): string => brief.includes(INTERRUPTED_BRIEF) ? brief : brief.endsWith(FINISH_LINE) ? `${brief.slice(0, -FINISH_LINE.length)}${INTERRUPTED_BRIEF}\n\n${FINISH_LINE}` : `${brief}\n\n${INTERRUPTED_BRIEF}`;
   const usageWait = (imp: SessionCall, call: (x: SessionCall) => SessionRun): UsageWait<Awaited<SessionRun>> => ({
@@ -186,7 +188,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const sessions = { run: async (o0: Parameters<typeof ctx.sessions.run>[0]) => {
     if (limited) return { exit: null, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: true }; // USAGE-LIMIT: no session starts after a limit
     startedIds.add(o0.iterationId);
-    const n0 = intentRevs.length, o = withSteer(unbounded ? { ...o0, limitS: Infinity } : o0, ctx.repoDir, intentRevs, { runId: ctx.runId, onDiscard: (d) => ctx.emit("steer.discarded", o0.stage, discardedData(d)) }); // operator steer (.loki/HUMAN_INPUT.md), consumed once; a Hub direction for another run is discarded
+    const n0 = intentRevs.length, o = withSteer(unbounded && !userSessionLimit(o0.stage) ? { ...o0, limitS: Infinity } : o0, ctx.repoDir, intentRevs, { runId: ctx.runId, onDiscard: (d) => ctx.emit("steer.discarded", o0.stage, discardedData(d)) }); // operator steer (.loki/HUMAN_INPUT.md), consumed once; a Hub direction for another run is discarded
     if (intentRevs.length > n0) ctx.emit("intent.revised", o.stage, { revisions: intentRevs }); // P12-07h will seed ctx from these on re-entry; durable in events.jsonl
     const left = implementStartMs === null ? Infinity : Math.max(1, implementBudgetS - (ctx.clock.now() - implementStartMs) / 1000), imp = o.stage === "implement" ? { ...o, limitS: Math.min(Math.max(o.limitS, implementBudgetS), left) } : o;
     const call = (x: SessionCall): SessionRun => ctx.sessions.run(x.stage === "implement" && typeof x.brief === "string" && x.limitS > 0 && Number.isFinite(x.limitS) && !issueRunBrief(ctx.provider, outputs.intake?.source) && timeNoteOn() ? { ...x, brief: withTimeNote(x.brief, x.limitS) } : x);
@@ -422,7 +424,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     outputs.fix ??= {}; // the holder every reading's snapshot shares: lines added to it below reach whichever reading is published
     const holder: Obj = outputs.fix;
     const note = (line: string): void => { const f = outputs.fix ?? holder; f.not_proven = [...((f.not_proven as string[] | undefined) ?? []), line]; };
-    const judged = new Map<string, import("./fix_in_run.ts").ItemJudgment>(); let roundsRun = 0, roundsKept = 0, firstVerdict = "";
+    const judged = new Map<string, import("./fix_in_run.ts").ItemJudgment>(); let roundsRun = 0, roundsKept = 0, firstVerdict = "", flatRounds = 0;
     let ev = await evaluateSeal(sctx, capCtl.signal);
     for (let round = 1; ; round++) {
       if ("failed" in ev) { sealKept = null; return false; } // the seal stage evaluates and fails as it always did
@@ -471,6 +473,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const next = measured && !commitFail ? await evaluateSeal(sctx, capCtl.signal) : null, read = next !== null && !("failed" in next) ? next : null;
       const afterOpen = read ? (legacy ? closurePlan(read.reasons).items.length : fir.openItemsOf(read.reasons).length) : before.open, verdictAfter = read ? read.verdict : next === null ? "not measured" : "FAILED";
       const moved = read !== null && (closureMoved(before.open, afterOpen, verdictAfter) || (!legacy && before.verdict === "FAILED" && (verdictAfter === "PARTIAL" || (verdictAfter === "FAILED" && afterOpen < before.open))));
+      let cleanUndo = false; // the round was taken back to the kept reading exactly (no revert commit on top, nothing left in the tree)
       if (!moved) { // undo: back to the head and the measurements of the last kept reading, so what is published is exactly that reading's head
         // Only what the round committed is undone: its reverse diff is applied to the index and the tree, then HEAD moves back with a soft reset, so a
         // file the user had modified outside the change (the run may be in their own checkout) is never touched. A round that did not commit is left
@@ -502,11 +505,17 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           }
         }
         if (reverted) sealKept = null;
+        cleanUndo = undone && !reverted;
         if (undone) { outputs.verify = saved.verify; outputs.prove = saved.prove; outputs.fix = saved.fix ?? holder; outputs.commit = saved.commit ? { ...saved.commit, ...(committed ? { scope_notes: [...((saved.commit.scope_notes as string[] | undefined) ?? []), `closure round ${round} closed nothing and was undone`] } : {}) } : saved.commit; }
         else { sealKept = null; note(`closure round ${round} closed nothing and could not be undone: its change is in this commit`); } // the seal stage then reads the tree as it is
         if (commitFail) note(commitFail);
       } else roundsKept++;
-      recordClosureRound({ round, open_before: kinds, session: work.length > 0, open_after: read ? fir.openItemsOf(read.reasons).map((i) => i.kind) : kinds, verdict_after: verdictAfter, kept: moved, seconds: Math.round((ctx.clock.now() - r0) / 1000), ...(moved ? {} : { stop: untouched ? "the builder changed nothing" : commitFail ? "the round's commit failed" : measured ? "the round closed nothing" : "the round's verify did not finish" }) });
+      // NO-DEFAULT-BUDGET: a round that closed nothing and was undone cleanly is followed by another, up to noProgressRounds() in a row (progress = fewer open items
+      // than the kept reading, which every undone round returns to); a round that changed no file, failed its commit, did not finish verify or could not be undone still ends it.
+      flatRounds = moved ? 0 : flatRounds + 1;
+      const flatGoOn = unbounded && !moved && read !== null && !untouched && !commitFail && measured && cleanUndo && flatRounds < noProgressRounds();
+      recordClosureRound({ round, open_before: kinds, session: work.length > 0, open_after: read ? fir.openItemsOf(read.reasons).map((i) => i.kind) : kinds, verdict_after: verdictAfter, kept: moved, seconds: Math.round((ctx.clock.now() - r0) / 1000), ...(moved || flatGoOn ? {} : { stop: untouched ? "the builder changed nothing" : commitFail ? "the round's commit failed" : measured ? "the round closed nothing" : "the round's verify did not finish" }) });
+      if (flatGoOn) { outputs.fix ??= holder; continue; } // ev stays the kept reading
       if (!moved || !read) break;
       ev = read; outputs.fix ??= holder;
     }

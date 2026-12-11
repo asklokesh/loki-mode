@@ -3,7 +3,7 @@
 import { withStagePrefix } from "../../features/lean_prefix.ts"; import { FINISH_LINE, fixedRules } from "../../e10ext/context.ts";
 import { routedFix, routerActive } from "../../runner/router/unit_model.ts"; import { roleModel } from "../../util/claude_model.ts";
 import { cascadeDowngrade, escalationModel } from "../sizing.ts";
-import { MAX_FIX_ROUNDS, replanOn, type RunContext, type Stage, type StageResult, taskBlock } from "../types.ts";
+import { defaultBudgetsOn, MAX_FIX_ROUNDS, replanOn, type RunContext, type Stage, type StageResult, taskBlock } from "../types.ts";
 import { environmentShaped, type FailureGroup } from "../failures.ts";
 import { attributedToChange, baseUnattributedOn, type ExogenousAttribution } from "../../runner/repo_profile.ts"; // read only (protected file)
 import { hooks } from "../hooks.ts";
@@ -141,7 +141,7 @@ export const fixStage: Stage = {
     const routed = routerActive(), stallEsc = routed && prior.fix?.stall_escalated === true; // R1-13: a stall escalation grants one extra round on the next rung
     const replan = prior.fix?.replan_pending === true; // VERIFY-PLAN V6: the one fresh round machine.ts runs past the cap at a stall
     const closure = prior.fix?.closure_pending as { round: number; items: { kind: string; why: string }[] } | undefined; // RW-03: one session on the open items, set by machine.ts closeOpenItems
-    if (!replan && !closure && priorRound >= MAX_FIX_ROUNDS + (stallEsc ? 1 : 0)) {
+    if (defaultBudgetsOn() && !replan && !closure && priorRound >= MAX_FIX_ROUNDS + (stallEsc ? 1 : 0)) { // NO-DEFAULT-BUDGET: the round count bounds the loop only with LOKI_E10_DEFAULT_BUDGETS=1; otherwise machine.ts ends it on no measured progress (noProgressRounds)
       return { status: "skipped", data: { round: priorRound }, reason: "fix rounds exhausted" };
     }
     const round = priorRound + 1;
