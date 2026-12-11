@@ -5271,4 +5271,22 @@ sr_run undone FIR_FIX=touch
 case "$SR_FACTS" in "FAILED verifies=4 scopes=complete,quick,quick,quick rounds=quick:1") ok "SR-d scoped rounds: a round that closes nothing stops at its failing scoped check (1 command, no complete verify) and is undone ($SR_FACTS)" ;; *) bad "SR-d scoped rounds gave: $SR_FACTS" ;; esac
 # ---- SCOPED ROUNDS end ----
 
+# ---- #801 RUNGS REASON: a github.com checkout whose gh is not signed in (a gh that only logs and exits 1) and no --no-pr: Loki turns pull requests off
+# itself (one_line_goal.ts publishPlan, gh_unauthenticated) and the rungs event names that cause, not "no pull request was asked for". Plant: drop
+# opts.noPrReason from the noPrRungs call in supervisor.ts and the reason reads "no pull request was asked for".
+l801_d="$(mktemp -d "$T/l801.XXXXXX")"; cp -R "$FIX/repo" "$l801_d/repo"
+git -C "$l801_d/repo" init -q -b main && git -C "$l801_d/repo" config user.name e2e && git -C "$l801_d/repo" config user.email e2e@example.invalid
+git -C "$l801_d/repo" add calc.ts calc.test.ts bunfig.toml && git -C "$l801_d/repo" commit -q -m base && git -C "$l801_d/repo" remote add origin https://github.com/acme/x.git
+mkdir -p "$l801_d/bin" && printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/gh.log"\nexit 1\n' "$l801_d" > "$l801_d/bin/gh" && chmod +x "$l801_d/bin/gh"
+(cd "$l801_d/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_RUNGS LOKI_CONTROL=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" \
+    PATH="$l801_d/bin:$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_LOG="$l801_d/stub.log" GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$l801_d/k.pem" \
+    ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start --brief "add a comment to calc.ts" > "$l801_d/out.log" 2>&1)
+L801="$(python3 -I -c 'import json, sys, glob
+ev = [json.loads(l) for f in glob.glob(sys.argv[1] + "/repo/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]
+rg = next((e["data"] for e in ev if e["type"] == "rungs"), {})
+note = "noted" if "gh is not logged in" in open(sys.argv[1] + "/out.log").read() else "silent"
+print("%s|%s|%s" % (rg.get("level"), ";".join(sorted(set(n.get("reason", "") for n in rg.get("not_reached", [])))), note))' "$l801_d")"
+case "$L801" in "0|gh is not signed in"*"|noted") ok "#801 rungs reason: gh not signed in turns pull requests off and the rungs event says so ($L801)" ;; *) bad "#801 rungs reason gave '$L801' ($(grep -E '^(Outcome|publish)' "$l801_d/out.log" | tr '\n' ' '))" ;; esac
+# ---- #801 RUNGS REASON end ----
+
 finish

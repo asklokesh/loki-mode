@@ -161,6 +161,7 @@ export interface SupervisorOptions {
   restoreBranch?: string | null; // P12-07i: the user's branch before a resume checkout, restored on stop instead of the run branch
   notProvenShown?: boolean; // the caller prints the summary's NOT PROVEN lines (not --json, not --quiet): the "ended FAILED" line then does not repeat the list
   sizedQuote?: boolean; // #694: print the second quote once the run is sized; the start line's caller sets it (off under --json and for callers that do not)
+  noPrReason?: string; // #801: why pr is absent when Loki turned pull requests off itself (gh not signed in); the rungs event records it instead of "no pull request was asked for"
   resume?: boolean; // P12-07i: re-enter an interrupted run: appends run.resumed instead of run.started and tells the worker to restore settled stages
 }
 export interface SupervisorResult {
@@ -248,7 +249,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   if (!opts.resume && env.LOKI_CHANGE_LINK) { // D2: an outside reference the starter named (the trigger server's incident), recorded by the supervisor inside the signed prefix; invalid is one stderr line, never a failed start
     try { const l = changeLinkFromEnv(env.LOKI_CHANGE_LINK); if (typeof l === "string") process.stderr.write(`loki: ignoring LOKI_CHANGE_LINK (${l})\n`); else recordChangeEvent(log, "change.linked", l); } catch { /* never fails a start */ }
   }
-  const rungsP = opts.resume || (env.LOKI_E10_RUNGS ?? process.env.LOKI_E10_RUNGS) === "0" ? Promise.resolve(null) : !opts.pr ? import("../e10ext/rungs.ts").then((m) => m.noPrRungs(origin, process.env["GH_HOST"])).catch(() => null) /* TRIAGE: a run that opens no pull request never pushes: L0 recorded, no gh call, no push probe, no line */ : import("../e10ext/rungs.ts").then(async (m) => { const r = await m.probeRungs(opts.repoDir, { ...process.env }); const l = m.rungsStartLine(r); if (l) process.stderr.write(`${l}\n`); return r; }).catch(() => null); // RUNGS (ADR-0007 capability ladder): no model call, bounded, never fails a run; recorded once before run.completed so the event never lands after the seal; LOKI_E10_RUNGS=0 skips it
+  const rungsP = opts.resume || (env.LOKI_E10_RUNGS ?? process.env.LOKI_E10_RUNGS) === "0" ? Promise.resolve(null) : !opts.pr ? import("../e10ext/rungs.ts").then((m) => m.noPrRungs(origin, process.env["GH_HOST"], opts.noPrReason)).catch(() => null) /* TRIAGE: a run that opens no pull request never pushes: L0 recorded, no gh call, no push probe, no line */ : import("../e10ext/rungs.ts").then(async (m) => { const r = await m.probeRungs(opts.repoDir, { ...process.env }); const l = m.rungsStartLine(r); if (l) process.stderr.write(`${l}\n`); return r; }).catch(() => null); // RUNGS (ADR-0007 capability ladder): no model call, bounded, never fails a run; recorded once before run.completed so the event never lands after the seal; LOKI_E10_RUNGS=0 skips it
   if (!opts.resume) void import("../integrations/writeback.ts").then((m) => m.writeBack({ phase: "started", verdict: "", prUrl: null, receiptSha256: null, task: "" }, env)); // P12-18: opt-in tracker "started" comment + transition, never throws
   if (opts.resume) { log.verify(); log.sealLog(); } // resume checkpoint: signs the log up to and including run.resumed, so a hard kill of the resumed part stays resumable from here
   const stuck = createStuckWatch(stuckMinutes(env), Date.now(), (f) => { // PG-24: one alert per silence, stderr always, Slack when configured
@@ -776,7 +777,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   let refusedAs: PreflightBlocker = "other"; // AN-08
   recS?.start(`loki/${runId}`);
   const res = await runSupervisor({
-    runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, sizedQuote: afterSizing, notProvenShown: !json && !quiet,
+    runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, sizedQuote: afterSizing, notProvenShown: !json && !quiet, ...(localReason === "gh_unauthenticated" ? { noPrReason: "gh is not signed in (run gh auth login to get a pull request next time)" } : {}),
     workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "worker", runId, provider, model, deep ? "deep" : "fast"], deepArgv: noPr ? undefined : [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model], status: statusStep,
     started: {
       task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), // CLEAN-TITLE road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd,
