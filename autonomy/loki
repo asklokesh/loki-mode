@@ -2778,6 +2778,12 @@ cmd_start() {
                 echo "                        --health-url URL, --health-match STR, --auto-rollback,"
                 echo "                        and, with --deploy, the flag --github runs loki github publish after a good deploy"
                 echo ""
+                # #777: registered start flags whose registry evidence is code-only and that no other line lists (cli-entrypoints compares).
+                echo "Experimental (not yet proven on a real run):"
+                echo "  --split               Build a text task the intake judge reads as several independent deliverables as ordered parts,"
+                echo "                        each with its own promise lines, verify and receipt (also LOKI_TEXT_SPLIT=1; off by default)"
+                echo "  --workspace NAME      Run a loki.yaml workspace (several repositories) for the brief"
+                echo ""
                 echo "Previous engine only (add --engine legacy; the default engine refuses these with exit 2):"
                 echo "  an existing directory (REPO mode), --issue URL|NUM, --remote URL, --allow-haiku, --simple, --complex,"
                 echo "  --api, --skip-memory, --fresh-prd, --compliance PRESET, --bmad-project PATH,"

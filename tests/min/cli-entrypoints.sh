@@ -35,6 +35,8 @@
 #   E2. autonomy/loki show_help_all: add `chat` to the "suite only:" line: the help-all evidence check fails.
 #   E3. registry.ts: give one FEATURES row the class "proven": the three-classes check fails.
 #   E4. ui/src/lib/pages.ts realGroups: put every released row in proven: the Hub real page check fails.
+#   E5. autonomy/loki start help: drop the --split line: the every-start-flag-in-help check fails (written 2026-12-11, not yet run).
+#   E6. autonomy/loki start help: list --fresh (real run) under Experimental: the Experimental-is-code-only check fails (written, not yet run).
 #   17. #747: autonomy/loki and mcp/magic_tools.py from ae83a6dfb (placement='${placement}' in the python -c source, no
 #       placement check in the MCP tool): the three magic generate legs fail (marker files written, placement "x3").
 #   #743 (loki-ts/src/commands/control.ts unless named; legs in fixtures/control-open.js unless named; dist rebuilt where the leg runs bin/loki):
@@ -179,6 +181,17 @@ reg_su="$(rb 'import { provenCommands } from "./src/cli/registry.ts"; console.lo
 [ -n "$reg_rr" ] && [ "$all_rr" = "$reg_rr" ] && [ "$all_su" = "$reg_su" ] && ok "loki help all names the real-run and suite-only commands exactly as the registry does" || bad "help all evidence: real run '$all_rr' vs '$reg_rr', suite '$all_su' vs '$reg_su'"
 hub_real="$(cd "$ROOT/packages/control-plane/ui" && bun -e 'import { REAL, REAL_FEATURES, realGroups } from "./src/lib/pages.ts"; import { FEATURES } from "../../../loki-ts/src/cli/registry.ts"; const g = realGroups(REAL); const same = REAL.length + REAL_FEATURES.length === FEATURES.length && FEATURES.every((f) => [...REAL, ...REAL_FEATURES].some((r) => r.part === f.part && r.evidence === f.evidence.cls && r.state === f.state)); console.log(same, g.experimental.every((r) => r.evidence === "code-only" && r.state !== "none"), g.proven.every((r) => r.evidence !== "code-only"))' 2>&1)"
 [ "$hub_real" = "true true true" ] && ok "Hub What is real today reads every registry feature, code-only released parts only under Experimental" || bad "Hub real page vs registry: $hub_real"
+# Every registered start flag is in loki start --help, and the Experimental section of that help lists only code-only flags.
+st_help="$(run bin/loki start --help)"
+st_missing=""
+for f in $(rb 'import { findCommand } from "./src/cli/registry.ts"; console.log(findCommand("start").flags.map((f) => f.name).join(" "))'); do
+    printf '%s\n' "$st_help" | grep -qE -- "(^|[ ,(])${f}([ ,=)]|$)" || st_missing="$st_missing $f"
+done
+[ -z "$st_missing" ] && ok "loki start --help names every start flag the registry declares" || bad "registered start flags missing from loki start --help:$st_missing"
+st_exp="$(printf '%s\n' "$st_help" | sed -n '/^Experimental (not yet proven on a real run):$/,/^$/p' | awk '/^  --/ { print $1 }' | words)"
+st_co="$(rb 'import { findCommand, evidenceOf } from "./src/cli/registry.ts"; console.log(findCommand("start").flags.filter((f) => evidenceOf(f).cls === "code-only").map((f) => f.name).join(" "))' | words)"
+st_bad=""; for f in $st_exp; do case " $st_co " in *" $f "*) ;; *) st_bad="$st_bad $f" ;; esac; done
+[ -n "$st_exp" ] && [ -z "$st_bad" ] && ok "loki start --help Experimental flags are all code-only in the registry" || bad "start help Experimental flags '$st_exp' not code-only:$st_bad"
 for c in chat undo deploy config claim knowledge; do
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "experimental loki $c --help still runs" || bad "experimental loki $c --help exited $rc"
