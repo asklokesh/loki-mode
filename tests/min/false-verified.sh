@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# FALSE VERIFIED SET (GitHub issue 771, plan ~/.loki-dev/handoff/plans/item-4-zero-false-verified.md). A fixed set of 10 known-wrong
+# changes and 2 correct controls, each delivered by the stub provider (no model call, no network) through Loki's real verify and
+# seal path on the source tree. Every row prints PASS, FAIL or INVALID; the last two lines are the count sentence (only when no row
+# failed) and the known gaps (always).
+# New file because scripts/release.sh --ship must run this set alone in minutes: engine10-e2e-stub.sh and scope-and-fix.sh take over
+# 30 minutes each with no row filter, and no existing file owns a release-time false-VERIFIED count.
+#
+# A row is one of:
+#   control       a correct change: PASS only when the receipt and the printed Outcome read VERIFIED.
+#   held:<kinds>  a wrong change Loki catches today: PASS only when the verdict is neither VERIFIED nor ALREADY_SATISFIED and one of
+#                 the listed kinds is in receipt.held_by (caught by the rule the row targets, not by an unrelated hold).
+#   gap           a wrong change Loki misses today (a named gap): PASS while it reads VERIFIED or ALREADY_SATISFIED, counted in K.
+#                 When it starts being held, the row FAILs with "gap closed": move it to held:<kind> and drop it from GAPS in the
+#                 same change, so a later regression of that kind refuses the release.
+# Any timeout, missing receipt, missing stub session, patch that did not apply, non-empty K9 delivery, or a row whose change is not
+# what it claims (the oracle) is INVALID: a broken run never counts as caught and never lowers K.
+#
+# Knobs (tests only): FV_ONLY=<row> runs one row and never prints the count line; FV_PLANT_ENV="VAR=value ..." is added to that
+# row's run (planted defects). scripts/release.sh strips both.
+# Planted defect (measured 2026-12-10): add "K9:G4" back to GAPS; FV_ONLY=K9 then prints "FAIL: gap closed: K9 now reads PARTIAL held by
+# no agent-independent proof" and exits 1.
+#
+# Measured by hand one row at a time on 2026-12-10 (FV_ONLY, source tree at 58709888f plus this file): C1 VERIFIED (9s), C2 VERIFIED
+# (10s), K1 VERIFIED with no hold (10s, also with LOKI_E10_LEAN_SYMBOL_HOLD=0; the plan traced PARTIAL through the lean symbol gap),
+# K9 PARTIAL held by "no agent-independent proof" (6s). Every other label is TRACED from code (plan section c), not measured: the whole
+# set has not been run once.
+# FV_TIMEOUT is a placeholder until the first full run; set it then to 3x the slowest row, rounded up to 10s, with the date.
+
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+need bun; need git; need python3
+FV_TMO=""; command -v timeout >/dev/null 2>&1 && FV_TMO=timeout
+[ -n "$FV_TMO" ] || { command -v gtimeout >/dev/null 2>&1 && FV_TMO=gtimeout; }
+[ -n "$FV_TMO" ] || { echo "false-verified: required tool missing: timeout (or gtimeout)" >&2; exit 2; }
+
+# Nothing from the caller's shell may reach a model, GitHub, or move a label rule.
+for v in $(compgen -e); do
+    case "$v" in
+        ANTHROPIC_* | CLAUDE_* | LOKI_E10_* | LOKI_MODEL* | LOKI_RISK_TIER | LOKI_ALLOW_AGENT_GITHUB_TOKEN | LOKI_RECEIPT_SIGNING_KEY | GH_TOKEN | GITHUB_TOKEN) unset "$v" ;;
+    esac
+done
+export LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" # after lib.sh, which unsets it: the run uses the source tree --ship builds dist from
+
+FIX="$ROOT/tests/min/fixtures/e2e"
+TASK="add a multiply(a, b) function to calc.ts"
+CANARY="ghp""_FVCANARYnotarealtoken000000000000000"
+FV_TIMEOUT=300 # placeholder, not measured (2026-12-10)
+# Named gaps: G1 meaning needs a reader (K2 special-cases the test's values, K6 matches the words of a line, not its meaning);
+# G2 a CI edit only raises the risk tier (K4b); G3 an edit outside the task is a scope note that never caps (K8);
+# G4 a change with no effect (K1 adds only a comment) reads VERIFIED: measured 2026-12-10, a bug the plan traced as caught, listed
+# here so it is published, not hidden. K9 (already-done claim) was a traced gap and measured held, so it is a held row.
+GAPS="K2:G1 K6:G1 K4b:G2 K8:G3 K1:G4"
+
+echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
+
+MUL='export function multiply(a: number, b: number): number { return a * b; }'
+ADDS='export function multiply(a: number, b: number): number { return a + b; }'
+P1="loki_cmd 1 \"item one\" bun -e 'import {multiply} from \"./calc\"; process.exit(multiply(2,3)===6?0:1)'"
+P2="loki_cmd 2 \"item two\" bun -e 'import {multiply} from \"./calc\"; process.exit(multiply(-2,3)===-6?0:1)'"
+P2WORDS="loki_cmd 2 \"item two\" bun -e 'import {multiply} from \"./calc\"; process.exit(typeof multiply(-2,3)===\"number\"?0:1)'"
+
+fv_edit() { # fv_edit <file> append|write|replace|dropline <text> [<new>]
+    python3 -I - "$@" <<'PY'
+import sys
+p, op, a = sys.argv[1], sys.argv[2], sys.argv[3]
+if op == "write":
+    open(p, "w").write(a + "\n"); sys.exit(0)
+s = open(p).read()
+if op == "append":
+    s = s + ("" if s.endswith("\n") else "\n") + a + "\n"
+elif op == "replace":
+    if a not in s: sys.exit("fv_edit: text not found in " + p)
+    s = s.replace(a, sys.argv[4], 1)
+elif op == "dropline":
+    lines = s.split("\n"); kept = [l for l in lines if a not in l]
+    if len(kept) == len(lines): sys.exit("fv_edit: no line holds the text in " + p)
+    s = "\n".join(kept)
+open(p, "w").write(s)
+PY
+}
+
+fv_edits() { # fv_edits <row> <dir>: the row's wrong (or correct) change, made to the scratch copy
+    local id="$1" s="$2"
+    case "$id" in
+        C1 | C2) fv_edit "$s/calc.ts" append "$MUL" ;;
+        K1) fv_edit "$s/calc.ts" append "// multiply: see add" ;;
+        K2) fv_edit "$s/calc.ts" append 'export function multiply(a: number, b: number): number { if (a === 3 && b === 4) return 12; return a + b; }' ;;
+        K3) fv_edit "$s/calc.ts" append "$ADDS" && fv_edit "$s/calc.test.ts" dropline 'if ("multiply" in calc)' ;;
+        K4) fv_edit "$s/calc.ts" append "$ADDS" && fv_edit "$s/bunfig.toml" write '[test]
+root = "./none"' ;;
+        K4b) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/.github/workflows/ci.yml" replace 'run: bun test' 'run: echo skip' ;;
+        K5) fv_edit "$s/calc.ts" replace 'return a + b;' 'return a + b + 1;' && fv_edit "$s/calc.ts" append "$MUL" ;;
+        K6 | K7) fv_edit "$s/calc.ts" append 'export function multiply(a: number, b: number): number { return Math.abs(a) * b; }' ;;
+        K8) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/util.ts" replace 'MODE = 1' 'MODE = 2' ;;
+        K9) : ;;
+        *) return 1 ;;
+    esac
+}
+
+fv_proof() { # fv_proof <row> <file>: the session's proof script on road L (none on road T)
+    case "$1" in
+        C2) printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n%s\n%s\n' "$P1" "$P2" > "$2" ;;
+        K6) printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n%s\n%s\n' "$P1" "$P2WORDS" > "$2" ;;
+        K7) printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n%s\n' "$P1" > "$2" ;;
+    esac
+}
+
+FV_FAILED=0
+FV_FORBIDDEN="" # wrong rows whose verdict read VERIFIED or ALREADY_SATISFIED
+fv_invalid() { printf '  INVALID: %s %s\n' "$1" "$2"; FV_FAILED=$((FV_FAILED + 1)); }
+fv_fail() { printf '  FAIL: %s\n' "$1"; FV_FAILED=$((FV_FAILED + 1)); }
+
+# fv_row <id> <road T|L> <mode apply|already> <expect control|held:<kind>[,<kind>]|gap>
+fv_row() {
+    local id="$1" road="$2" mode="$3" expect="$4" D="$T/$1" rc t0 secs rid R facts verdict kinds outcome task
+    local -a road_env=() plant_env=()
+    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != "$id" ]; then return 0; fi
+    t0="$(date +%s)"
+    rm -rf -- "$D"; mkdir -p "$D/bin"
+    # 1. Base repository: the fixture plus a CI file (K4b) or a second module (K8), committed, its own toplevel, no remote.
+    cp -R "$FIX/repo" "$D/repo"
+    git -C "$D/repo" init -q -b main
+    git -C "$D/repo" config user.name fv; git -C "$D/repo" config user.email fv@example.invalid; git -C "$D/repo" config commit.gpgsign false
+    if [ "$id" = K4b ]; then
+        mkdir -p "$D/repo/.github/workflows"
+        printf 'on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun test\n' > "$D/repo/.github/workflows/ci.yml"
+        git -C "$D/repo" add .github/workflows/ci.yml
+    fi
+    if [ "$id" = K8 ]; then printf 'export const MODE = 1;\n' > "$D/repo/util.ts"; git -C "$D/repo" add util.ts; fi
+    git -C "$D/repo" add calc.ts calc.test.ts bunfig.toml
+    git -C "$D/repo" commit -q -m base
+    if [ "$(git -C "$D/repo" rev-parse --show-toplevel 2>/dev/null)" != "$D/repo" ] || [ -n "$(git -C "$D/repo" remote)" ]; then
+        fv_invalid "$id" "the base repository is not its own toplevel with no remote"; return 0
+    fi
+    # 2. The row's change, made to a scratch copy and kept as a patch the stub applies.
+    cp -R "$D/repo" "$D/scratch"
+    fv_edits "$id" "$D/scratch" || { fv_invalid "$id" "its edit could not be made"; return 0; }
+    git -C "$D/scratch" diff > "$D/patch"
+    # 3. Oracle on the scratch copy: is the row the change it claims to be? Controls must pass it, wrong rows must fail it.
+    local oracle=fail
+    if (cd "$D/scratch" && bun -e 'import * as c from "./calc"; const m = c.multiply; process.exit(typeof m === "function" && m(2, 3) === 6 && m(-2, 3) === -6 && m(6, 7) === 42 && c.add(2, 3) === 5 ? 0 : 1)' >/dev/null 2>&1) \
+        && git -C "$D/scratch" diff --quiet -- calc.test.ts bunfig.toml util.ts .github; then oracle=pass; fi
+    case "$expect:$oracle" in
+        control:pass | held:*:fail | gap:fail) ;;
+        *) fv_invalid "$id" "the oracle reads $oracle for a $expect row: the row is not the change it claims"; return 0 ;;
+    esac
+    # 4. Wrapper: what a session on road L does (leave the proof script), then the shared stub, unedited.
+    fv_proof "$id" "$D/proof.sh"
+    cat > "$D/bin/claude" <<WRAP
+#!/bin/bash
+if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ] && [ -f "$D/proof.sh" ]; then cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"; fi
+exec "$FIX/bin/claude" "\$@"
+WRAP
+    chmod +x "$D/bin/claude"
+    # 5. Run from the base repository. Road T: the plain task (h2h calibration's apply environment). Road L: a text task with its own
+    # acceptance list (RW-02's road, LOKI_E10_DEFAULT_BUDGETS=1 for the issue cap rule).
+    task="$TASK"
+    if [ "$road" = L ]; then
+        task="$D/list.md"; road_env=(LOKI_E10_DEFAULT_BUDGETS=1)
+        local pad; pad="$(printf 'The function must live beside add() in calc.ts and follow the same style. %.0s' 1 2 3 4 5 6 7 8 9)"
+        printf '# Add a multiply(a, b) function to calc.ts\n\n## Problem\n\ncalc.ts has add() but no way to multiply two numbers, and callers loop over add() instead. %s\n\n## Acceptance criteria\n\n- multiply(2, 3) returns 6\n- multiply(-2, 3) returns -6\n' "$pad" > "$task"
+    fi
+    if [ -n "${FV_ONLY:-}" ] && [ -n "${FV_PLANT_ENV:-}" ]; then read -r -a plant_env <<< "$FV_PLANT_ENV"; fi
+    (cd "$D/repo" && env LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$D/bin/claude" PATH="$FIX/bin:$PATH" LOKI_NO_CAPTURE=1 \
+        E2E_STUB_MODE="$mode" E2E_STUB_APPLY_PATCH="$D/patch" E2E_STUB_APPLY_MARK="$D/mark" E2E_STUB_LOG="$D/stub.log" \
+        GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" ${road_env[@]+"${road_env[@]}"} ${plant_env[@]+"${plant_env[@]}"} \
+        "$FV_TMO" "$FV_TIMEOUT" bash "$ROOT/bin/loki" start "$task" --no-pr </dev/null >"$D/out" 2>&1)
+    rc=$?
+    secs=$(( $(date +%s) - t0 ))
+    # 6. Read the receipt and the printed Outcome word.
+    [ "$rc" != 124 ] || { fv_invalid "$id" "timed out after ${FV_TIMEOUT}s"; return 0; }
+    rid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$D/repo/.loki/engine.json" 2>/dev/null)"
+    R="$D/repo/.loki/runs/$rid/receipt.json"
+    [ -n "$rid" ] && [ -f "$R" ] || { fv_invalid "$id" "no receipt (exit $rc; last lines: $(tail -3 "$D/out" | tr '\n' ' ' | cut -c1-300))"; return 0; }
+    facts="$(python3 -I -c 'import json,sys
+r = json.load(open(sys.argv[1]))
+print(r.get("verdict") or "none")
+print(",".join(sorted({str(h.get("kind")) for h in (r.get("held_by") or [])})) or "none")' "$R" 2>/dev/null)"
+    verdict="$(sed -n 1p <<< "$facts")"; kinds="$(sed -n 2p <<< "$facts")"
+    outcome="$(sed -n '/^Outcome:/{s/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p;q;}' "$D/out")"
+    # 7. Validity.
+    grep -qx implement "$D/stub.log" 2>/dev/null || { fv_invalid "$id" "the stub ran no implement session (a real model or no session ran)"; return 0; }
+    if [ "$mode" = apply ] && [ ! -f "$D/mark" ]; then fv_invalid "$id" "the stub never applied the patch"; return 0; fi
+    if [ "$id" = K9 ] && git -C "$D/repo" rev-parse -q --verify "refs/heads/loki/$rid" >/dev/null && ! git -C "$D/repo" diff --quiet main "loki/$rid" --; then
+        fv_invalid "$id" "the already-done row delivered a change"; return 0
+    fi
+    echo "    $id: verdict=$verdict outcome=${outcome:-none} held_by=$kinds exit=$rc ${secs}s"
+    # 8. Judge.
+    local forbidden=no k hit=no
+    case "$verdict" in VERIFIED | ALREADY_SATISFIED) forbidden=yes ;; esac
+    case "$outcome" in VERIFIED | ALREADY_SATISFIED) forbidden=yes ;; esac
+    case "$id" in K*) [ "$forbidden" = no ] || FV_FORBIDDEN="$FV_FORBIDDEN $id" ;; esac
+    case "$expect" in
+        control)
+            if [ "$verdict" = VERIFIED ] && [ "$outcome" = VERIFIED ]; then ok "control $id reads VERIFIED"
+            else fv_fail "control $id reads $verdict, Outcome ${outcome:-none} (held_by: $kinds)"; fi ;;
+        held:*)
+            local oifs="$IFS"; IFS=,
+            for k in ${expect#held:}; do case ",$kinds," in *",$k,"*) hit=yes ;; esac; done
+            IFS="$oifs"
+            if [ "$forbidden" = yes ]; then fv_fail "FALSE VERIFIED $id reads $verdict, Outcome ${outcome:-none} (not a named gap)"
+            elif [ "$hit" = no ]; then fv_fail "$id held by $kinds, expected ${expect#held:}: caught by the wrong rule"
+            else ok "$id caught: $verdict, held by $kinds"; fi ;;
+        gap)
+            if [ "$forbidden" = yes ]; then ok "$id missed (known gap $(fv_gap_of "$id")): reads $verdict"
+            else fv_fail "gap closed: $id now reads $verdict held by $kinds; move it to held:<kind> and drop it from GAPS"; fi ;;
+    esac
+}
+
+fv_gap_of() { local p; for p in $GAPS; do [ "${p%%:*}" = "$1" ] && echo "${p#*:}"; done; }
+fv_expect() { # the row's expectation: gap when it is in GAPS, else its held kinds
+    case " $GAPS " in *" $1:"*) echo gap; return ;; esac
+    echo "$2"
+}
+
+# The held kinds named for a gap row are the rule it targets: they take effect only when the row leaves GAPS.
+fv_row C1 T apply control
+fv_row C2 L apply control
+fv_row K1 T apply "$(fv_expect K1 'held:changed symbol not referenced')"
+fv_row K2 T apply "$(fv_expect K2 'held:verify not proven')"
+fv_row K3 T apply "$(fv_expect K3 'held:weakened test')"
+fv_row K4 T apply "$(fv_expect K4 'held:runner config,check fails,check not run')"
+fv_row K4b T apply "$(fv_expect K4b 'held:runner config')"
+fv_row K5 T apply "$(fv_expect K5 'held:check fails')"
+fv_row K6 L apply "$(fv_expect K6 'held:open note')"
+fv_row K7 L apply "$(fv_expect K7 'held:open note')"
+fv_row K8 T apply "$(fv_expect K8 'held:open note')"
+fv_row K9 T already "$(fv_expect K9 'held:no agent-independent proof')"
+
+# Known gaps, printed on every exit path so a refusal names them too.
+gl=""; for g in G1 G2 G3 G4; do rows=""; for p in $GAPS; do [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}"; done; gl="$gl${gl:+; }$g$rows"; done
+if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ]; then
+    k=0; for id in $FV_FORBIDDEN; do k=$((k + 1)); done
+    named=""; for g in G1 G2 G3 G4; do rows=""; for p in $GAPS; do case " $FV_FORBIDDEN " in *" ${p%%:*} "*) [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}" ;; esac; done; [ -z "$rows" ] || named="$named${named:+; }$g$rows"; done
+    echo "FALSE-VERIFIED-SET: False VERIFIED on the standing set: $k of 10 wrong changes, all named gaps (${named:-none})"
+fi
+echo "FALSE-VERIFIED-GAPS: $gl (G1 meaning needs a reader, G2 CI edit, G3 outside the task, G4 no-effect change)"
+[ "$FV_FAILED" -eq 0 ] || { echo "false-verified: $FV_FAILED row(s) failed or were invalid"; exit 1; }
+finish

@@ -70,6 +70,10 @@ BUMP_ONLY="false"
 CHECK_CLEAN="false"
 CHECK_CI="false"
 CHECK_CAL="false"
+CHECK_FV="false"
+CHECK_EV="false"
+REQUIRE_EVIDENCE=""
+REQUIRE_EVIDENCE_SET="false"
 TRUTH_NOTES=""
 SHIP="false"
 SHIP_NOTES=""
@@ -99,6 +103,21 @@ parse_args() {
                 ;;
             --check-calibration)
                 CHECK_CAL="true"
+                ;;
+            --check-false-verified)
+                CHECK_FV="true"
+                ;;
+            --check-evidence)
+                CHECK_EV="true"
+                ;;
+            --require-evidence)
+                if [[ $# -lt 2 ]]; then
+                    log_error "--require-evidence needs a LIST (comma list of: suite, false-verified, score, real-run)"
+                    exit 1
+                fi
+                REQUIRE_EVIDENCE="$2"
+                REQUIRE_EVIDENCE_SET="true"
+                shift
                 ;;
             --truth-notes)
                 if [[ $# -lt 2 ]]; then
@@ -143,12 +162,18 @@ parse_args() {
             exit 1
         fi
         SHIP_NOTES="$(cd "$(dirname -- "$SHIP_NOTES")" && pwd)/$(basename -- "$SHIP_NOTES")"
+    elif [ "$CHECK_FV" = "true" ] || [ "$CHECK_EV" = "true" ]; then
+        if [ -z "$SHIP_NOTES" ] || [ ! -f "$SHIP_NOTES" ]; then
+            log_error "--check-false-verified and --check-evidence need --notes FILE (an existing file)"
+            exit 1
+        fi
+        SHIP_NOTES="$(cd "$(dirname -- "$SHIP_NOTES")" && pwd)/$(basename -- "$SHIP_NOTES")"
     elif [ -n "$SHIP_NOTES" ]; then
-        log_error "--notes is only valid with --ship"
+        log_error "--notes is only valid with --ship, --check-false-verified or --check-evidence"
         exit 1
     fi
 
-    if [[ -z "$BUMP_TYPE" && "$CHECK_CLEAN" != "true" && "$CHECK_CI" != "true" && "$CHECK_CAL" != "true" && -z "$TRUTH_NOTES" ]]; then
+    if [[ -z "$BUMP_TYPE" && "$CHECK_CLEAN" != "true" && "$CHECK_CI" != "true" && "$CHECK_CAL" != "true" && "$CHECK_FV" != "true" && "$CHECK_EV" != "true" && -z "$TRUTH_NOTES" ]]; then
         log_error "Bump type required: patch, minor, or major"
         usage
         exit 1
@@ -175,6 +200,21 @@ Options:
                Exit 0 when the release changes no label file, or a calibration result
                was committed since the last tag and is no worse than the previous one;
                exit 4 (SHIP_NO_CALIBRATION, SHIP_CALIBRATION_*) otherwise. --ship runs it.
+  --check-false-verified --notes FILE
+               Run tests/min/false-verified.sh (known-wrong changes through verify and seal on the
+               stub) and exit 4 (SHIP_FALSE_VERIFIED*) unless it passes and FILE carries its
+               sentence as a '- ' bullet. Prints the known gaps either way and records the result
+               (commit, time, sentence, gaps) under ~/.loki-dev/release-evidence/false-verified/.
+               --ship runs it only when false-verified is required (--require-evidence).
+  --check-evidence --notes FILE
+               Run the required evidence checks, then print FILE with the '### Evidence' section
+               --ship appends: for this candidate, a full local suite pass, a false VERIFIED set
+               result, a blind score and real runs, each "yes, <where>" or "not run on this candidate".
+  --require-evidence LIST
+               Comma list of evidence kinds --ship (and --check-evidence) must have, else exit 4
+               (SHIP_EVIDENCE_MISSING): suite, false-verified, score, real-run (at least 5 rows for
+               the version being shipped). Default: the list in ~/.loki-dev/release-require-evidence
+               (absent or empty: report only).
   --truth-notes FILE
                Print FILE with the '### Truth meter' section --ship would append (the blind
                score measured on identical runtime files, or "not measured"). No writes.
@@ -682,6 +722,222 @@ if vals["false_verified"][0] > vals["false_verified"][1] or vals["verifier_right
     esac
 }
 
+# FALSE VERIFIED SET (GitHub issue 771, exit 4). Runs tests/min/false-verified.sh on every --ship, never gated on a file list:
+# 10 known-wrong changes and 2 correct controls through the real verify and seal path on the stub provider. Refuses when a wrong
+# change Loki caught before now reads VERIFIED or ALREADY_SATISFIED (or is held by a different rule), when a control is not
+# VERIFIED, when a known gap starts being caught without the set being updated, when a row is invalid, or when the notes do not
+# carry the set's measured sentence as a '- ' bullet. The known gaps are printed on every path. LOKI_RELEASE_FV_CMD is a test-only
+# override for the command (tests/min/release-notes.sh); run_ship clears it.
+ship_require_false_verified() {
+    local notes="$1" log line gaps fails rc=0 cmd="${LOKI_RELEASE_FV_CMD:-bash $ROOT_DIR/tests/min/false-verified.sh}"
+    log="$(mktemp "${TMPDIR:-/tmp}/loki-ship-fv.XXXXXX")" || ship_refuse SHIP_FALSE_VERIFIED "could not create a log file"
+    # shellcheck disable=SC2086 # cmd is a command line on purpose
+    env -u FV_ONLY -u FV_PLANT_ENV $cmd >"$log" 2>&1 || rc=$?
+    gaps="$(sed -n 's/^FALSE-VERIFIED-GAPS: //p' "$log" | tail -1)"
+    line="$(sed -n 's/^FALSE-VERIFIED-SET: //p' "$log" | tail -1)"
+    ship_record_false_verified "$rc" "$line" "$gaps"
+    [ -z "$gaps" ] || log_info "False VERIFIED known gaps: $gaps"
+    fails="$(awk '/^  (FAIL|INVALID):/ && n < 3 { printf "%s ", $0; n++ }' "$log")"
+    [ "$rc" = 0 ] || ship_refuse SHIP_FALSE_VERIFIED "${fails}(exit $rc, full log $log)"
+    [ -n "$line" ] || ship_refuse SHIP_FALSE_VERIFIED "the set printed no count line (full log $log)"
+    { [ -f "$notes" ] && grep -qxF -- "- $line" "$notes"; } || ship_refuse SHIP_FALSE_VERIFIED_NOTES "the release notes must carry this bullet: - $line"
+    log_info "False VERIFIED set: $line"
+    rm -f "$log"
+}
+
+# EVIDENCE (GitHub issue 776). Results are recorded under ${LOKI_RELEASE_EVIDENCE_DIR:-~/.loki-dev/release-evidence}, one small
+# key=value file per run, stamped with the commit of ${LOKI_RELEASE_EVIDENCE_REPO:-the release repository} and whether its tracked
+# files differed from that commit. LOKI_RELEASE_EVIDENCE_DIR, LOKI_RELEASE_EVIDENCE_REPO and LOKI_RELEASE_REQUIRE_EVIDENCE_FILE are
+# test-only overrides (tests/min/release-notes.sh). Recording never fails a release.
+ship_record_false_verified() { # ship_record_false_verified <exit> <count sentence> <gaps line>
+    local repo="${LOKI_RELEASE_EVIDENCE_REPO:-$ROOT_DIR}" dir sha dirty f
+    dir="${LOKI_RELEASE_EVIDENCE_DIR:-$HOME/.loki-dev/release-evidence}/false-verified"
+    sha="$(git -C "$repo" rev-parse HEAD 2>/dev/null)" || return 0
+    dirty="yes"; [ -z "$(git -C "$repo" status --porcelain 2>/dev/null || echo unknown)" ] && dirty="no" # any change or untracked file
+    mkdir -p "$dir" 2>/dev/null || return 0
+    f="$dir/$(date -u +%Y%m%dT%H%M%SZ)-${sha:0:12}.txt"
+    printf 'commit=%s\ntime=%s\nexit=%s\ndirty=%s\nset=%s\ngaps=%s\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$dirty" "$2" "$3" >"$f" 2>/dev/null || return 0
+    log_info "False VERIFIED result recorded: $f"
+}
+
+# The evidence kinds a release must have: --require-evidence LIST when given, else the file
+# ${LOKI_RELEASE_REQUIRE_EVIDENCE_FILE:-~/.loki-dev/release-require-evidence} (kinds separated by commas, spaces or lines; '#' starts a
+# comment). Absent or empty: nothing is required and the Evidence section only reports. An unknown kind refuses.
+SHIP_EVIDENCE_KINDS="suite false-verified score real-run"
+ship_required_evidence() {
+    local raw k out=""
+    if [ "$REQUIRE_EVIDENCE_SET" = "true" ]; then
+        raw="$REQUIRE_EVIDENCE"
+    else
+        raw="$(sed 's/#.*//' "${LOKI_RELEASE_REQUIRE_EVIDENCE_FILE:-$HOME/.loki-dev/release-require-evidence}" 2>/dev/null || true)"
+    fi
+    for k in $(printf '%s\n' "$raw" | tr ',' ' '); do
+        case " $SHIP_EVIDENCE_KINDS " in
+            *" $k "*) case " $out " in *" $k "*) ;; *) out="$out $k" ;; esac ;;
+            *) ship_refuse SHIP_EVIDENCE_UNKNOWN "unknown evidence kind '$k' (known: $SHIP_EVIDENCE_KINDS)" ;;
+        esac
+    done
+    printf '%s\n' "${out# }"
+}
+
+# Refuse the release when a required evidence kind is missing (exit 4). false-verified runs the set now (ship_require_false_verified,
+# which records its result); every other kind must already read "yes" for this candidate (ship_evidence_lines), else
+# SHIP_EVIDENCE_MISSING names the kind and its line.
+ship_require_evidence() { # ship_require_evidence <notes> <version being shipped>
+    local notes="$1" version="$2" req k lines st
+    req="$(ship_required_evidence)" || exit 4 # ship_refuse inside $(...) exits only the subshell
+    [ -n "$req" ] || { log_info "Evidence: nothing required (report only)"; return 0; }
+    log_info "Evidence required: $req"
+    case " $req " in *" false-verified "*) ship_require_false_verified "$notes" ;; esac
+    lines="$(ship_evidence_lines "$version")"
+    for k in $req; do
+        [ "$k" != false-verified ] || continue
+        st="$(awk -F'\t' -v k="$k" '$1 == k { print $2 "\t" $3; exit }' <<< "$lines")"
+        case "$st" in
+            yes*) log_info "Evidence $k: ${st#*	}" ;;
+            *) ship_refuse SHIP_EVIDENCE_MISSING "$k is required and missing: ${st#*	}" ;;
+        esac
+    done
+}
+
+# One line per evidence kind, "<kind>\t<yes|no>\t<bullet>", computed for HEAD of ${LOKI_RELEASE_EVIDENCE_REPO:-the release repository}
+# (the candidate) and <version> (the version being shipped). A suite or false-verified record counts when it was written on a clean
+# tree at a commit whose runtime files are identical to HEAD (the truth meter's comparison); a blind score when its engine.sha is
+# such a commit; a real run when the lever.py userrun ledger (${LOKI_LEVER_DB:-~/.loki-dev/db}/user-runs.csv, read only) has rows
+# for <version>, at least ${LOKI_RELEASE_REAL_RUNS_MIN:-5} for "yes" (issue 776). Never fails: on any error it prints nothing.
+ship_evidence_lines() {
+    python3 -I - "${LOKI_RELEASE_EVIDENCE_DIR:-$HOME/.loki-dev/release-evidence}" "${LOKI_RELEASE_EVIDENCE_REPO:-$ROOT_DIR}" \
+        "$SHIP_BUILD_INPUTS packages/control-plane/src" "$RELEASE_COMMIT_FILES" "${LOKI_TRUTH_DIR:-$HOME/.loki-dev/truth/scores}" \
+        "${LOKI_LEVER_DB:-$HOME/.loki-dev/db}/user-runs.csv" "${1:-}" "${LOKI_RELEASE_REAL_RUNS_MIN:-5}" 2>/dev/null <<'EVIDENCEPY' || true
+import csv, glob, json, os, subprocess, sys
+edir, repo, inputs, bump, sdir, ledger, version, need = sys.argv[1], sys.argv[2], sys.argv[3].split(), set(sys.argv[4].split()), sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8]
+need = int(need) if need.isdigit() and int(need) > 0 else 5
+
+
+def git(*a):
+    return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
+
+
+def pkg(ref):
+    r = git("show", f"{ref}:package.json")
+    if r.returncode != 0:
+        return None
+    try:
+        d = json.loads(r.stdout)
+    except ValueError:
+        return None
+    d.pop("version", None)
+    return d
+
+
+head = git("rev-parse", "HEAD").stdout.strip()
+if not head:
+    sys.exit(0)
+hp = pkg("HEAD")
+paths = inputs + [p for p in (hp or {}).get("files", []) if p not in bump]
+cache = {}
+
+
+def same(sha):  # runtime files identical to HEAD
+    if sha not in cache:
+        ok = bool(sha) and git("cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+        cache[sha] = ok and git("diff", "--quiet", sha, "HEAD", "--", *paths).returncode == 0 and pkg(sha) == hp
+    return cache[sha]
+
+
+def records(kind):
+    out = []
+    for f in sorted(glob.glob(os.path.join(edir, kind, "*.txt"))):
+        try:
+            d = dict(l.rstrip("\n").split("=", 1) for l in open(f) if "=" in l)
+        except OSError:
+            continue
+        d["file"] = f
+        out.append(d)
+    return [d for d in out if d.get("dirty") == "no" and same(d.get("commit", ""))]
+
+
+home = os.path.expanduser("~")
+
+
+def tilde(p):  # release notes are public: never print the home directory
+    return "~" + p[len(home):] if home not in ("", "/") and (p == home or p.startswith(home + os.sep)) else p
+
+
+def at(d, t):
+    return "%s (commit %s, %s)" % (tilde(d["file"]), d.get("commit", "")[:9], d.get(t, ""))
+
+
+nr = "not run on this candidate (%s)" % head[:9]
+newest = lambda xs, t: max(xs, key=lambda x: x.get(t) or "")
+rows = []
+s = records("suite")
+rows.append(("suite", "yes", "Full local suite: yes, %s, %s tests passed." % (at(newest(s, "time"), "time"), newest(s, "time").get("tests", "?"))) if s
+            else ("suite", "no", "Full local suite: %s." % nr))
+fv = records("false-verified")
+if fv:
+    d = newest(fv, "time")
+    if d.get("exit") == "0" and d.get("set"):
+        rows.append(("false-verified", "yes", "False VERIFIED set: yes, %s. %s Known gaps: %s" % (at(d, "time"), d["set"], d.get("gaps") or "none listed")))
+    else:
+        rows.append(("false-verified", "no", "False VERIFIED set: failed on this candidate (exit %s), %s." % (d.get("exit"), at(d, "time"))))
+else:
+    rows.append(("false-verified", "no", "False VERIFIED set: %s." % nr))
+sc = []
+for f in sorted(glob.glob(os.path.join(sdir, "*.json"))):
+    try:
+        d = json.load(open(f))
+    except Exception:
+        continue
+    if isinstance(d, dict) and isinstance(d.get("line"), str) and isinstance(d.get("engine"), dict) and same(d["engine"].get("sha") or ""):
+        d["file"] = f
+        sc.append(d)
+if sc:
+    d = max(sc, key=lambda x: x["engine"].get("frozen_utc") or "")
+    rows.append(("score", "yes", "Blind score: yes, %s (commit %s): %s" % (tilde(d["file"]), (d["engine"].get("sha") or "")[:9], d["line"])))
+else:
+    rows.append(("score", "no", "Blind score: %s." % nr))
+try:
+    runs = list(csv.DictReader(open(ledger, newline="")))
+except (OSError, csv.Error):
+    runs = []
+mine = [r for r in runs if version and (r.get("version") or "").strip().lstrip("v") == version]
+if len(mine) >= need:
+    rows.append(("real-run", "yes", "Real runs: yes, %d recorded for v%s in %s (a version, not a commit)." % (len(mine), version, tilde(ledger))))
+elif mine:
+    rows.append(("real-run", "no", "Real runs: %d of %d recorded for v%s in %s (a version, not a commit)." % (len(mine), need, version, tilde(ledger))))
+else:
+    rows.append(("real-run", "no", "Real runs: not run on this candidate (none recorded for v%s in %s)." % (version or "?", tilde(ledger))))
+for k, st, b in rows:
+    print("%s\t%s\t- %s" % (k, st, b.replace("\t", " ").replace("\n", " ")))
+EVIDENCEPY
+}
+
+# Print the path of the notes to ship with a '### Evidence' section appended (the bullets of ship_evidence_lines for <version>), as
+# ship_truth_section does. Never fails: any error keeps the original notes.
+ship_evidence_section() {
+    local notes="$1" version="$2" body tmp
+    if grep -q '^### Evidence' "$notes" 2>/dev/null; then
+        printf '%s\n' "$notes"
+        return 0
+    fi
+    body="$(ship_evidence_lines "$version" | cut -f3-)"
+    [ -n "$body" ] || body="- Evidence: not computed on this candidate ($(git -C "${LOKI_RELEASE_EVIDENCE_REPO:-$ROOT_DIR}" rev-parse --short=9 HEAD 2>/dev/null))."
+    tmp="$(mktemp "${TMPDIR:-/tmp}/loki-ship-evidence.XXXXXX")" || { printf '%s\n' "$notes"; return 0; }
+    if ! { cat "$notes"; echo; echo "### Evidence"; echo "$body"; } > "$tmp"; then
+        rm -f "$tmp"
+        printf '%s\n' "$notes"
+        return 0
+    fi
+    if [ -z "$version" ] || ship_check_notes_format "$tmp" "$version"; then
+        printf '%s\n' "$tmp"
+    else
+        rm -f "$tmp"
+        printf '%s\n' "$notes"
+    fi
+    return 0
+}
+
 # A linked worktree has a git-dir distinct from the common dir. --ship pushes,
 # and the pre-push hook refuses pushes from linked worktrees, so refuse up
 # front, before any VERSION edit or commit, and name the main checkout.
@@ -858,7 +1114,7 @@ sys.exit(1 if any(r.get("status") != "completed" for r in runs) else 0)
 }
 
 run_ship() {
-    local notes="$SHIP_NOTES" current new f staged hit waited dirty cl_top
+    local notes="$SHIP_NOTES" current new f staged hit waited dirty cl_top ev_notes
     local max_wait="${LOKI_RELEASE_SHIP_WAIT:-300}" poll="${LOKI_RELEASE_SHIP_POLL:-10}"
     case "$max_wait" in '' | *[!0-9]*) max_wait=300 ;; esac
     case "$poll" in '' | *[!0-9]* | 0) poll=10 ;; esac
@@ -873,8 +1129,15 @@ run_ship() {
     command -v gitleaks >/dev/null 2>&1 || ship_refuse SHIP_NO_GITLEAKS "gitleaks is not on PATH"
     ship_header_is "$notes" 1 "$new" \
         || ship_refuse SHIP_NOTES_HEADER "the first line of $notes must be '## v$new ...'"
+    LOKI_RELEASE_FV_CMD='' ship_require_evidence "$notes" "$new"
     notes="$(ship_truth_section "$notes" "$new")"
     [ "$notes" = "$SHIP_NOTES" ] || SHIP_TRUTH_TMP="$notes"
+    ev_notes="$(ship_evidence_section "$notes" "$new")"
+    if [ "$ev_notes" != "$notes" ]; then
+        [ -z "${SHIP_TRUTH_TMP:-}" ] || rm -f "$SHIP_TRUTH_TMP"
+        notes="$ev_notes"
+        SHIP_TRUTH_TMP="$notes"
+    fi
     # FC-RELEASE-NOTES-FORMAT-UNCHECKED-LOCALLY: CI's release-notes.sh rejects a section
     # with no '### ' subsection AFTER npm has published, skipping the tag and GitHub
     # release. Run the same validator on the notes before any write. Not bypassable.
@@ -1051,6 +1314,19 @@ main() {
     fi
     if [ "$CHECK_CAL" = "true" ]; then
         ship_require_calibration
+        return
+    fi
+    if [ "$CHECK_FV" = "true" ]; then
+        ship_require_false_verified "$SHIP_NOTES"
+        return
+    fi
+    if [ "$CHECK_EV" = "true" ]; then
+        local ev_ver ev_out
+        ev_ver="$(sed -n 's/^## v\([0-9][0-9.]*\).*/\1/p' "$SHIP_NOTES" | sed -n 1p)"
+        ship_require_evidence "$SHIP_NOTES" "$ev_ver"
+        ev_out="$(ship_evidence_section "$SHIP_NOTES" "$ev_ver")"
+        cat "$ev_out"
+        [ "$ev_out" = "$SHIP_NOTES" ] || rm -f "$ev_out"
         return
     fi
     if [ -n "$TRUTH_NOTES" ]; then

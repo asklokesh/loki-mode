@@ -40,6 +40,8 @@ if [ ! -f loki-ts/dist/loki.js ] || [ ! -f loki-ts/dist/cockpit.js ] \
 fi
 
 out="$(mktemp -d "${TMPDIR:-/tmp}/loki-local-ci.XXXXXX")" || exit 2
+# EVIDENCE (GitHub issue 776): the commit and tree state at the start, for the record a full passing run leaves at the end.
+ev_sha0="$(git rev-parse HEAD 2>/dev/null || true)"; ev_st0="$(git status --porcelain 2>/dev/null || echo unknown)"
 pids=()
 kill_tree() { # kill_tree <pid>: stop a recorded pid and everything it started
     local c
@@ -116,3 +118,14 @@ if [ "${#failed[@]}" -gt 0 ]; then
     exit 1
 fi
 echo "local-ci: all ${#selected[@]} tests passed"
+# A FULL run (LOCAL_CI_ONLY unset) that passed leaves one record for scripts/release.sh's Evidence section: the commit, and dirty=no
+# only when the tree had no change or untracked file at the start and the end and HEAD did not move. Recording never fails the gate.
+if [ -z "${LOCAL_CI_ONLY:-}" ] && [ -n "$ev_sha0" ]; then
+    ev_dir="${LOKI_RELEASE_EVIDENCE_DIR:-$HOME/.loki-dev/release-evidence}/suite"
+    ev_dirty=yes
+    [ -z "$ev_st0" ] && [ -z "$(git status --porcelain 2>/dev/null || echo unknown)" ] && [ "$(git rev-parse HEAD 2>/dev/null)" = "$ev_sha0" ] && ev_dirty=no
+    if mkdir -p "$ev_dir" 2>/dev/null; then
+        printf 'commit=%s\ntime=%s\ndirty=%s\ntests=%s\n' "$ev_sha0" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ev_dirty" "${#selected[@]}" \
+            > "$ev_dir/$(date -u +%Y%m%dT%H%M%SZ)-${ev_sha0:0:12}.txt" 2>/dev/null || true
+    fi
+fi
