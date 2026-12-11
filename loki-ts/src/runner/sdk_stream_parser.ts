@@ -308,6 +308,7 @@ export async function consumeSdkStream(
   let productEditSeen = false, stopped: StopFired | undefined; // E5: an edit is any edit tool call (a fix round may repair its own test), or a Bash that writes (sed -i, redirect, tee, patch, git apply)
   let readsBeforeEdit = 0, firstEditSeen = false; // L022: Read/Grep/Glob/LS calls before the first file edit (how much exploring the brief left to do)
   let compactions = 0; // S1b: system/compact_boundary messages seen in this session
+  const readsByPath = new Map<string, Set<string>>(); // IMPLEMENT-COST: Read calls per file path, each call once (a tool_use can arrive in more than one frame)
   const toolTelemetry = (): Record<string, unknown> => {
     const perTurn = [...toolsByTurn.values()].map((t) => t.size);
     return {
@@ -317,6 +318,7 @@ export async function consumeSdkStream(
       ...(skillReads.length ? { skill_module_read: skillReads } : {}),
       ...(suiteCmds.length ? { full_suite_runs: suiteRuns } : {}),
       ...(perTurn.length ? { reads_before_first_edit: readsBeforeEdit, first_edit_seen: firstEditSeen } : {}),
+      ...(perTurn.length ? { re_reads: [...readsByPath.values()].reduce((a, ids) => a + Math.max(0, ids.size - 1), 0), repeated_read_paths: [...readsByPath.values()].filter((ids) => ids.size > 1).length } : {}), // IMPLEMENT-COST: Read calls on a path this session had already read
     };
   };
 
@@ -433,6 +435,7 @@ export async function consumeSdkStream(
           if (!firstEditSeen) { if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(tool)) firstEditSeen = true; else if (/^(Read|Grep|Glob|LS)$/.test(tool) && !(toolId && turnTools.has(toolId))) readsBeforeEdit++; }
           turnTools.add(toolId || `anon${turnTools.size}`); toolsByTurn.set(turnId, turnTools);
           const readPath = tool === "Read" ? input["file_path"] : undefined;
+          if (typeof readPath === "string") { const ids = readsByPath.get(readPath) ?? new Set<string>(); ids.add(toolId || `anon${ids.size}`); readsByPath.set(readPath, ids); }
           const mod = typeof readPath === "string" ? /(?:^|\/)((?:skills|references)\/[^/]+\.md)$/.exec(readPath)?.[1] : undefined;
           if (mod && !skillReads.includes(mod)) skillReads.push(mod);
           if (!productEditSeen) { if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(tool) || (tool === "Bash" && typeof input["command"] === "string" && BASH_WRITES.test(input["command"]))) productEditSeen = true; }

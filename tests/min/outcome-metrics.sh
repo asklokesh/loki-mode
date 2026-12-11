@@ -795,4 +795,27 @@ has "COST-SIZE: the batch line names how many issues are large and how each larg
 has "COST-SIZE: a batch of one large issue is that issue's own quote" "$CSZ" 'one=estimate for a large issue: about $12.18 (range $9.13-$15.22)'
 has "COST-SIZE: a batch with no large issue keeps its quote object" "$CSZ" '| none=true'
 
+
+# IMPLEMENT-COST (written 2026-12-10, not run: suites deferred to the final pass): the implement stage's cost split by why each session ran. Iteration ids map
+# to phases by a tag set at the hand-back (review findings, unmet lines, judged fix) else by suffix; each phase sums a field only when every session has it, a
+# CLI-invoker placeholder (unmetered) and a missing record read null, never 0; the SDK parser counts Read calls on an already-read path, each call once.
+# Plants: implement.ts phaseOfIteration maps "-pf" to other_resume (the phases row reads other_resume); cost_breakdown.ts implementCostSplit prices the
+# unmetered placeholder (proof_missing reads 0); sdk_stream_parser.ts counts a repeated frame of one call as a re-read (reread reads 3).
+ICS="$(cd "$ROOT/loki-ts" && T="$T" bun --no-env-file --config=/dev/null -e '
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+const fs = await import("node:fs"), cb = await import("./src/util/cost_breakdown.ts"), im = await import("./src/engine10/stages/implement.ts"), sp = await import("./src/runner/sdk_stream_parser.ts"), j = JSON.stringify, T = process.env.T + "/ics", m = T + "/.loki/metrics";
+fs.mkdirSync(m, { recursive: true });
+fs.writeFileSync(m + "/result-cost-r1-impl.json", j({ total_cost_usd: 3.9, input_tokens: 10, output_tokens: 20, cache_read_tokens: 900, num_turns: 41, tool_calls: 80, compactions: 1, re_reads: 7 }));
+fs.writeFileSync(m + "/result-cost-r1-impl-pf.json", j({ total_cost_usd: 1.3, input_tokens: 5, output_tokens: 9, cache_read_tokens: 400, num_turns: 6, tool_calls: 12, compactions: 0, re_reads: 2 }));
+fs.writeFileSync(m + "/result-cost-r1-impl-pf-pf.json", j({ total_cost_usd: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, model: "x", source: "cli-invoker-unmetered" }));
+const tags = new Map([["r1-impl-pf", { phase: "review_findings", items: 3 }]]);
+const ph = ["r1-impl", "r1-implf", "r1-impl-pf", "r1-impl-pf-pf", "r1-impl-pf-fin", "r1-impl-r", "r1-impl-wa", "r1-xr", "r1-impl-zz", "other"].map((id) => im.phaseOfIteration(id, "r1", tags, new Set(["r1-xr"]), new Set())).join(",");
+const s = cb.implementCostSplit(T + "/.loki", [{ id: "r1-impl", phase: "first_build" }, { id: "r1-impl-pf", phase: "review_findings", items: 3 }, { id: "r1-impl-pf-pf", phase: "proof_missing" }], [{ phase: "line_check", usd: 0.2 }]);
+const rd = (id, path) => ({ type: "assistant", uuid: id, message: { id: "msg-" + id, content: [{ type: "tool_use", id, name: "Read", input: { file_path: path } }] } });
+await sp.consumeSdkStream([rd("t1", "/a.ts"), rd("t1", "/a.ts"), rd("t2", "/a.ts"), rd("t3", "/b.ts"), rd("t4", "/a.ts"), { type: "result", subtype: "success", total_cost_usd: 0.5, usage: { input_tokens: 1, output_tokens: 1 }, num_turns: 3 }], { cwd: T, iteration: "r1-rr", write: () => {} });
+const rr = JSON.parse(fs.readFileSync(m + "/result-cost-r1-rr.json", "utf8"));
+console.log([ph, s.phases.map((r) => r.phase + ":" + r.usd + ":" + r.turns).join(","), String(s.total_usd), s.measured_usd, rr.re_reads + "/" + rr.repeated_read_paths].join("|"));' 2>&1)"
+[ "$ICS" = "first_build,retry,review_findings,proof_missing,finish,conflict,wall_referee,reviewer,other_resume,unattributed|first_build:3.9:41,review_findings:1.3:6,proof_missing:null:null,line_check:0.2:null|null|5.4|2/1" ] \
+    && ok "implement cost split: sessions named by why they ran, unmeasured fields null (never 0), measured_usd sums only what was measured, re-reads counted once per call" || bad "implement cost split gave: $ICS"
+
 finish

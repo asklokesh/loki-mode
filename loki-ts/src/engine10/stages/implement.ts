@@ -2,6 +2,7 @@
 import { execSpecBriefOf } from "../../features/exec_spec.ts"; import { recoverTournamentUndo, runTournamentGate, tournamentEnabled } from "../../features/tournament.ts"; import { nrdOverlapOn, runNrdGate, startNrdGate } from "../../features/no_regression.ts";
 import { installOwned, patchDepsInstall } from "../../project_model/install.ts";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { implementCostSplit } from "../../util/cost_breakdown.ts"; // IMPLEMENT-COST
 import { join, relative } from "node:path";
 import { withStagePrefix } from "../../features/lean_prefix.ts"; import { fragmentWriterOn, outOfRepoReask, outOfRepoTests } from "../../project_model/conventions.ts";
 import { runKnowledge as committedKnowledge } from "../../e10ext/knowledge_facts.ts"; import { knowledgeOn, knowledgePack, loadStandardsPacks, standardsBlock, standardsConfigured, writePackSnapshot } from "../../util/knowledge.ts"; import { standardsEventError } from "../events.ts"; import { learningsBlock, lessonsForBrief, orgKnowledgeBlock } from "../../util/pr_lessons.ts"; export { learningsBlock }; // learningsBlock lives with the other brief-note helpers
@@ -557,6 +558,7 @@ export const implementStage: Stage = {
       if (r.session.summary) session = { ...session, summary: `${session.summary ?? ""}\n\n[proof script turn]\n${r.session.summary}` };
     }
     const lineRounds: { met: number; unmet: number; usd: number | null; reader?: "review" | "follow" }[] = [];
+    const costPhases = new Map<string, { phase: string; items: number }>(); // IMPLEMENT-COST: iteration id to why the session ran, where its suffix does not say
     let reviewedTree = "", lastFound: string[] = [], followUps = 0, lastReviewRan = false, handBacks = 0, pendingFollow = false, lastReadFound: string[] = [], lastRead: { level: string; findings: number; follow: boolean; still_open: string[] | null; tree: string; read: ReviewRead } | null = null; /* handBacks: hand-backs that carried review findings; pendingFollow: the last such hand-back is not read yet; lastRead: the last model read, for review_state */ const reviewFollow: { round: number; level: string; findings: number }[] = [], followCosts: string[] = [], disclosed: string[] = []; // loki-mode#692: the tree the last review read, what it found, and the follow-ups that read what each fix turn changed
     // REVIEW-CONVERGE: the builder's written reasons from its last hand-back turn (DECLINED lines, by finding number), the questions the run puts to the person,
     // and the open holds of the draft this run continues (a finding that repeats one of them is a disagreement the moment it stays open after a builder turn)
@@ -629,6 +631,7 @@ export const implementStage: Stage = {
       const text = given ?? combinedHandBack(found, unmetText); if (!text) return false; keepFull(found);
       const r3 = await resumeForProofScript(ctx, { ...unchained(), iterationId: ids[ids.length - 1]! }, session, text);
       if (r3.iterationId !== ids[ids.length - 1]) ids.push(r3.iterationId); else return false;
+      costPhases.set(r3.iterationId, { phase: given ? "judged_fix" : found.length && unmetText ? "review_and_unmet_lines" : found.length ? "review_findings" : unmetText ? "unmet_lines" : "proof_missing", items: found.length }); // IMPLEMENT-COST: every hand-back is "-pf"; the reason is kept here
       if (found.length) { handBacks++; pendingFollow = true; lastAnswers = declinedLines(r3.session.summary ?? ""); } // REVIEW-CONVERGE: this turn's own reply only, numbered as the hand-back numbered the findings
       const tag = found.length && unmetText ? `after the independent review and Loki's acceptance check, round ${round + 1}` : unmetText ? `after Loki's acceptance check, round ${round + 1}` : "after the independent review";
       if (r3.session.summary) session = { ...session, summary: `${session.summary ?? ""}\n\n[${tag}]\n${r3.session.summary}` };
@@ -802,6 +805,7 @@ export const implementStage: Stage = {
       ...(fragmentWriterOn() && session.summary ? { summary_tail: session.summary.slice(-1500) } : {}), // the release-note writer reads the final message
     };
 
+    try { data["cost_split"] = implementSplitOf(ctx, data, costPhases, thinRec?.proof_author.iteration_ids ?? [], [...discardedCosts, ...(earlyReviewCost ? [earlyReviewCost] : []), ...followCosts], lineRounds); } catch { /* the split is a record only */ }
     if (exit !== "error") return { status: "completed", data };
 
     const stderrTail = session.stderrTail ?? ""; mkdirSync(ctx.runDir, { recursive: true }); const stderrPath = join(ctx.runDir, `${iterationId}.stderr.log`); writeFileSync(stderrPath, stderrTail, "utf8");
@@ -829,3 +833,22 @@ const TASK_LEAD = taskBlock("")[0]!;
   };
 }
 export const stage = implementStage;
+
+/** IMPLEMENT-COST: the stage's iteration ids, each with why it ran: a tag set where the session started (a hand-back's reason), else its suffix (the first build,
+ *  the fresh retry "f", the patch protocol "-p", a missing proof script "-pf", the finish line "-fin", a conflict correction "-r", the Wall referee "-w"),
+ *  the reviewer's and the thin prover's own sessions; anything else is "other_resume". Plus the tool-less calls the stage made: the line check (its
+ *  recorded dollars) and the review adjudicator (the child ledger's judge-review-adjudicate lines of this run). util/cost_breakdown.ts implementCostSplit sums them. */
+export function phaseOfIteration(id: string, runId: string, tags: ReadonlyMap<string, { phase: string }>, reviewer: ReadonlySet<string>, prover: ReadonlySet<string>): string {
+  const t = tags.get(id); if (t) return t.phase;
+  if (reviewer.has(id)) return "reviewer"; if (prover.has(id)) return "thin_prover";
+  if (id === `${runId}-impl`) return "first_build"; if (id === `${runId}-implf`) return "retry"; if (id === `${runId}-impl-p`) return "patch";
+  return /-pf$/.test(id) ? "proof_missing" : /-fin$/.test(id) ? "finish" : /-r$/.test(id) ? "conflict" : /-w[ab]?$/.test(id) ? "wall_referee" : id.startsWith(`${runId}-impl`) ? "other_resume" : "unattributed";
+}
+function implementSplitOf(ctx: RunContext, data: Record<string, unknown>, tags: ReadonlyMap<string, { phase: string; items: number }>, prover: readonly string[], reviewer: readonly string[], lineRounds: readonly { usd: number | null }[]): ReturnType<typeof implementCostSplit> {
+  const ids = Array.isArray(data["iteration_ids"]) ? (data["iteration_ids"] as unknown[]).map(String) : [], rv = new Set(reviewer), pv = new Set(prover), lokiRoot = join(ctx.repoDir, ".loki");
+  const sessions = [...new Set(ids)].map((id) => ({ id, phase: phaseOfIteration(id, ctx.runId, tags, rv, pv), items: tags.get(id)?.items ?? 0 }));
+  let judgeUsd: number | null = 0, judgeSeen = false;
+  try { for (const l of readFileSync(join(lokiRoot, "metrics", "child-sessions.jsonl"), "utf8").split("\n")) { if (!l.includes("judge-review-adjudicate")) continue; let r: Record<string, unknown>; try { r = JSON.parse(l) as Record<string, unknown>; } catch { continue; } if (r["run_id"] !== ctx.runId || r["phase"] !== "judge-review-adjudicate") continue; judgeSeen = true; judgeUsd = judgeUsd !== null && typeof r["usd"] === "number" ? judgeUsd + r["usd"] : null; } } catch { /* no ledger: no judge calls */ }
+  const calls = [...(lineRounds.length ? [{ phase: "line_check", usd: lineRounds.reduce<number | null>((a, x) => (a === null || x.usd === null ? null : a + x.usd), 0) }] : []), ...(judgeSeen ? [{ phase: "review_adjudicate", usd: judgeUsd }] : [])];
+  return implementCostSplit(lokiRoot, sessions, calls);
+}

@@ -593,6 +593,8 @@ function Cost({ r, d, folded, events, cut, running }: { r: RunRow; d: RunDetail 
           {`${running ? "Spent so far" : "Total"} ${money(r) === "unpriced" ? "has no dollar price" : money(r)}${r.model ? ` on ${r.model}` : ""}.`}{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}
           {!c ? " Cost per stage is read from the run's events, which have not loaded." : cut ? " This run has more events than the page reads, so the stage costs may be incomplete." : ""}
         </p>
+        {(() => { const sp = [...(events ?? [])].reverse().find((e) => e.type === "stage.completed" && e.stage === "implement")?.data?.["cost_split"] as { phases?: { phase: string; sessions: number; usd: number | null }[] } | undefined; // IMPLEMENT-COST: Build split by why each session ran
+          return sp?.phases?.length ? <p className="sub">Build by phase: {sp.phases.map((p) => `${p.phase.replace(/_/g, " ")} ${p.usd !== null ? usd(p.usd) : "not measured"} (${p.sessions})`).join("; ")}.</p> : null; })()}
       </div>
       <div className="grid2">
         <div className="card"><h3>{running ? "Spent so far" : "Spent"}</h3><div className="big">{money(r) === "unpriced" ? "No dollar price" : money(r)}</div>
