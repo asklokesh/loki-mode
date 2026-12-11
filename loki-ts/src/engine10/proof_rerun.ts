@@ -12,7 +12,7 @@ import { cleanupSessionScratch, createSessionScratch, scratchSessionEnv, TASK_ME
 import { run } from "../util/shell.ts";
 import { noteHarnessRestored, safeGit, treeSnapshot, withTrackedRestored } from "../util/safe_git.ts";
 import { CONNECTION_ENV } from "./session.ts";
-import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, optionalAsk } from "../util/intent_card.ts";
+import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, optionalAsk, readPromise } from "../util/intent_card.ts";
 import { neededServices } from "../util/stack_tools.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { issueRunBrief } from "./types.ts";
@@ -28,7 +28,16 @@ import { isTestFile } from "../util/test_file_text.ts";
  *  and passing checks of Loki's own run counted for nothing (playwright 44124 given as an issue file: 2 passing checks, proof.rerun statuses []). The title
  *  is on intake's record before the implement session starts, so the session cannot change it. */
 export const titleAcceptanceOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_TITLE_ACCEPTANCE"] ?? "").trim());
-export function fallbackLines(plan: unknown, intake: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv = process.env): { lines: string[]; source: "plan" | "title" } {
+/** RELEASE B2: the run's promise list (written before implement by the plan stage, util/intent_card.ts readPromise) is the first stand-in for a run
+ *  with no list of its own, so the proof loop, the line check, the reviewer and seal all read the one list the Hub shows. A line written as not
+ *  checkable keeps that mark, so it reads not checked and holds the run as an unproved line does. */
+export const NOT_CHECKABLE_MARK = " (not checkable as written)";
+export function promiseLines(env: NodeJS.ProcessEnv = process.env): string[] {
+  const d = (env["LOKI_E10_RUN_DIR"] ?? "").trim(); if (!d) return [];
+  return (readPromise(d)?.lines ?? []).map((l) => (l.check === "none" ? `${l.line}${NOT_CHECKABLE_MARK}` : l.line));
+}
+export function fallbackLines(plan: unknown, intake: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv = process.env): { lines: string[]; source: "promise" | "plan" | "title" } {
+  const promised = promiseLines(env); if (promised.length) return { lines: promised, source: "promise" };
   const fromPlan = acceptanceLines(plan as never); if (fromPlan.length || !titleAcceptanceOn(env)) return { lines: fromPlan, source: "plan" };
   const first = String(intake?.["task"] ?? "").split("\n").find((l) => l.trim() !== ""), raw = first ?? (typeof intake?.["title"] === "string" ? intake["title"] : ""); // the task's own first line, whole: intake's `title` is that line cut at 72 characters for display
   const t = raw.replace(/^\s*#+\s*/, "").replace(/[\x00-\x1f\x7f`]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 500);
@@ -36,7 +45,7 @@ export function fallbackLines(plan: unknown, intake: Record<string, unknown> | u
 }
 /** The lines the label is checked against: the issue's own checklist, else (an issue in prose) the plan's acceptance lines; plus the fresh-install line when
  *  the repository needs a database or another service. Empty when the check is off or nothing gives a line. */
-export function labelAsks(provider: string, intake: Record<string, unknown> | undefined, plan: unknown, repoDir: string, env: NodeJS.ProcessEnv = process.env): { asks: string[]; source: "issue" | "plan" | "title"; needs: string[] } {
+export function labelAsks(provider: string, intake: Record<string, unknown> | undefined, plan: unknown, repoDir: string, env: NodeJS.ProcessEnv = process.env): { asks: string[]; source: "issue" | "promise" | "plan" | "title"; needs: string[] } {
   if (!issueAcceptanceCapOn(env)) return { asks: [], source: "issue", needs: [] };
   const listed = issueAcceptanceOf(intake), own = listed.length ? listed : issueRunBrief(provider, intake?.["source"], env) ? fallbackLines(plan, intake, env).lines : [];
   let needs: string[] = []; if (own.length) { try { needs = neededServices(repoDir); } catch { needs = []; } }

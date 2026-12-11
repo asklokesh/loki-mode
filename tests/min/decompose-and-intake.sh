@@ -841,6 +841,24 @@ console.log([r.status, r.reason, p ? p.source + ":" + p.lines.map((l) => l.check
 [ "$PRM" = "skipped|small task: implementer plans; 2 promised lines written before the build|judge:test,none|{}|command=x works,unclassified=y|LOKI_JUDGE is off, so no model wrote the list" ] \
     && ok "Release B promise list: a skipped plan still records a model-written promise list with what checks each line, and says so; an issue's own list stands; plan card lines keep their check tags; judge off records why" \
     || bad "Release B promise list gave: $PRM"
+# --- RELEASE B2 (written, not run): the promise list is the run's lines on every road. fallbackLines returns promise.json's lines first (a line written as
+# not checkable keeps its mark, so it reads not checked and holds the run), labelAsks hands them to the proof loop and seal, the title line is used only
+# when no list exists, and every text task on the claude provider takes the work road except a large spec, another provider and the opt-outs.
+# Plants: (B2-1) fallbackLines skips promiseLines (the first row reads source title); (B2-2) workRoad keeps the 600-character gate (the road row starts false);
+# (B2-3) promiseLines drops the not-checkable mark (the second line lacks it).
+B2L="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), pr = await import(R + "/loki-ts/src/engine10/proof_rerun.ts"), sv = await import(R + "/loki-ts/src/engine10/supervisor.ts"), j = JSON.stringify;
+const d = T + "/b2l"; fs.mkdirSync(d, { recursive: true });
+fs.writeFileSync(d + "/promise.json", j({ source: "judge", lines: [{ line: "GET /api/providers lists every provider", check: "test" }, { line: "The settings page feels coherent", check: "none" }] }));
+const intake = { source: "text", task: "Add a providers settings page\nand make it nice" }, la = pr.labelAsks("claude", intake, undefined, d, { LOKI_E10_RUN_DIR: d, LOKI_E10_WORK_ROAD: "1" });
+const o = { spec: false, sealPatch: false, provider: "claude" };
+console.log([la.source, la.asks.join(" / "), pr.fallbackLines(undefined, intake, { LOKI_E10_RUN_DIR: d + "/none" }).source,
+  [sv.workRoad("fix the typo in README", o, {}), sv.workRoad("x", { ...o, provider: "opencode" }, {}), sv.workRoad("x", o, { LOKI_E10_ONE_ROAD: "0" }), sv.workRoad(process.env.EPIC_TITLE + "\n\n" + process.env.EPIC_BODY, o, {})].join(",")].join("|"));
+' 2>&1)"
+[ "$B2L" = "promise|GET /api/providers lists every provider / The settings page feels coherent (not checkable as written)|title|true,false,false,false" ] \
+    && ok "Release B2: the promise list is the run's lines (the not-checkable one marked), the title line only when no list exists; a short prose task takes the work road, another provider, the opt-out and a large spec do not" \
+    || bad "Release B2 lines gave: $B2L"
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode

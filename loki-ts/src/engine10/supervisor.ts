@@ -384,26 +384,31 @@ export async function runDisplay(events: readonly EventEnvelope[], verdict: stri
     return h.applyAdvice(dl, await endOfRunAdvice({ runDir, repoDir: dirname(dirname(dirname(runDir))) }, dl, dl.rest));
   } catch { return null; }
 }
-/** RW-02 ONE ROAD: whether a text task takes the proof and acceptance road an issue takes (types.ts WORK_ROAD_ENV). Decided once per run, from the task alone:
- *  - only a task that carries its own acceptance list (util/intent_card.ts issueAcceptance, the reader an issue gets) takes the road: it states what done
- *    means, so there are lines to prove and count. A task in prose stays on the plain road, byte for byte. The road was first keyed on length alone and that
- *    was wrong: on the same model it cost 4 to 6 times more per run than the plain road and bought accuracy once, and for a prose task it replaced mechanisms
- *    the plain road has (42 legs of tests/min/scope-and-fix.sh). LOKI_E10_ONE_ROAD=all puts prose tasks on it too, to measure before any default changes;
- *  - a spec run (--spec FILE), a --seal-existing run and a group unit (LOKI_UNIT_ID) keep their own road;
- *  - a task no longer than the small bar (LOKI_E10_SMALL_MAX_CHARS, 600) keeps the fast road: only such a task can size small (sizing.ts sizeTask), and the small
- *    path was measured to pay without a plan or a second session (E-45, E-64), so a one-line goal does not buy the proof loop's turns;
- *  - a task that sizes large by structure (features/decompose.ts deliverables, the one definition of large) is a spec with several deliverables and keeps the road it
- *    has: the group split entered before this is untouched, and so is what its sequential fallback gets.
- *  There is no content test for "a PRD": any file given to `loki start` is read into the task text, so these rules are what tells a description of work from a
- *  spec. LOKI_E10_ONE_ROAD=0 turns the road off for every text task. */
+/** RW-02 ONE ROAD: whether a text task takes the proof and acceptance road an issue takes (types.ts WORK_ROAD_ENV). Decided once per run, from the task alone.
+ *  RELEASE B2 (lead decision 2026-12-10, founder-delegated): a run's lines are proved and decide the label on every road, so every text task on the claude
+ *  provider with prove-by-running on takes this road; its lines are its own list, else the promise list the plan stage writes (proof_rerun.ts fallbackLines).
+ *  The 600-character bar and the own-checklist gate no longer decide whether a run gets lines. History kept for the cost check: keyed on length alone, the
+ *  road cost 4 to 6 times more per run than the plain road on the same model and bought accuracy once, and for a prose task it replaced mechanisms the plain
+ *  road has (42 legs of tests/min/scope-and-fix.sh). Still off the road, unchanged:
+ *  - LOKI_E10_ONE_ROAD=0, a spec run (--spec FILE), a --seal-existing run and a group unit (LOKI_UNIT_ID);
+ *  - another provider, or LOKI_E10_PROVE_BY_RUNNING=0 (no proof script is ever asked for there);
+ *  - a task that sizes large by structure (features/decompose.ts deliverables): a spec with several deliverables keeps its road and the group split. */
 export function workRoad(task: string, o: { spec: boolean; sealPatch: boolean; provider: string }, env: NodeJS.ProcessEnv = process.env): boolean {
   if (/^(0|off|false|no)$/i.test((env["LOKI_E10_ONE_ROAD"] ?? "").trim()) || o.spec || o.sealPatch || env["LOKI_UNIT_ID"]) return false;
   if (o.provider !== "claude" || !proveByRunningOn(env)) return false; // the road's brief exists only there (types.ts issueRunBrief): a run that is never asked for a proof script must not get lines read at intake or be held for leaving none
-  if (task.length <= smallMaxChars(env) || deliverables(task, []).large) return false;
-  return /^all$/i.test((env["LOKI_E10_ONE_ROAD"] ?? "").trim()) || issueAcceptance(task).length > 0;
+  if (deliverables(task, []).large) return false; // a spec with several deliverables keeps its own road and the group split (unchanged)
+  return true; // RELEASE B2: every other text task takes the proof and acceptance road, so its lines (its own list, else the promise list) are proved and decide the label; the 600-character and own-checklist gates no longer decide whether a run gets lines
 }
 /** The road a run takes, for run.started: "issue" (an issue ref, or an issue supplied as a file in LOKI_E10_ISSUE_JSON, which intake reads as the task),
  *  "spec" (--spec FILE), "work" (a text task on the issue's proof and acceptance road) or "text" (the plain road). */
+/** RELEASE B2: why a run took its road, recorded on run.started beside road so the first measured runs can be split by road. Pure. */
+export function roadReason(road: string, task: string, o: { spec: boolean; sealPatch: boolean; provider: string }, env: NodeJS.ProcessEnv = process.env): string {
+  if (road === "issue") return "an issue"; if (road === "spec") return "a --spec run"; if (road === "work") return "a text task: its lines are proved and decide the label (Release B2 default)";
+  if (/^(0|off|false|no)$/i.test((env["LOKI_E10_ONE_ROAD"] ?? "").trim())) return "LOKI_E10_ONE_ROAD=0 (the opt-out)";
+  if (o.sealPatch) return "--seal-existing"; if (env["LOKI_UNIT_ID"]) return "a group unit"; if (o.provider !== "claude") return `provider ${o.provider}`;
+  if (!proveByRunningOn(env)) return "LOKI_E10_PROVE_BY_RUNNING=0"; if (deliverables(task, []).large) return "a large spec (several deliverables): its own road and the group split";
+  return "plain road";
+}
 export function runRoad(task: string, o: { isIssue: boolean; spec: boolean; sealPatch: boolean; provider: string }, env: NodeJS.ProcessEnv = process.env): "issue" | "spec" | "work" | "text" {
   const supplied = env["LOKI_E10_ISSUE_JSON"];
   return o.isIssue || (!!supplied && existsSync(supplied)) ? "issue" : o.spec ? "spec" : workRoad(task, o, env) ? "work" : "text";
@@ -739,7 +744,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, sizedQuote: afterSizing, notProvenShown: !json && !quiet,
     workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "worker", runId, provider, model, deep ? "deep" : "fast"], deepArgv: noPr ? undefined : [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model], status: statusStep,
     started: {
-      task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd,
+      task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd,
       model_override_applied: !!process.env.LOKI_MODEL_OVERRIDE && provider === "claude", branch: `loki/${runId}`, ...runIntent(repoDir),
       ...(downgrades.length ? { downgrades } : {}), ...runIdentity(repoDir, process.env, model),
       ...(await import("../e10ext/runner_report.ts").then((m) => m.recordedRunner(process.env)).catch(() => ({}))), // RELEASE C: the runner and who started it, recorded in the signed log
