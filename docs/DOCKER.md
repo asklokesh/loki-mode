@@ -288,50 +288,32 @@ docker run -it \
 | `OPENROUTER_API_KEY` | OpenRouter key (for the opencode provider with an `openrouter/...` model, in a derived image) |
 | `GITHUB_TOKEN` | GitHub personal access token |
 
-### Core Configuration
+### Settings the image reads
 
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `LOKI_PROVIDER` | AI provider: `claude` or `opencode` | `claude` |
-| `LOKI_MAX_ITERATIONS` | Max autonomous iteration cycles | `1000` |
-| `LOKI_MAX_RETRIES` | Max retry attempts per iteration | `50` |
-| `LOKI_DASHBOARD` | Enable dashboard server | `true` |
+| `LOKI_BUDGET_LIMIT` | Per-run spend cap in USD (the run stops at it); `--max-cost` wins over it | unset (no cap) |
+| `LOKI_DASHBOARD` | `true` asks for the dashboard and its API (the container wrappers set it) | unset |
 | `LOKI_DASHBOARD_PORT` | Host port for a container's dashboard (`loki docker start --api`, `loki sandbox`, compose); the Control Plane listens on 47821 inside | `47822` |
 | `LOKI_CONTROL_TOKEN` | Dashboard/API bearer token; unset: one is written to `.loki/dashboard/control-token` (0600) | unset |
-| `LOKI_BUDGET_LIMIT` | Max USD spend before auto-pause (e.g. `50.00`) | unset |
-| `LOKI_NOTIFICATIONS` | Desktop notifications | `false` |
+| `LOKI_NOTIFICATIONS` | Desktop and webhook notifications (`autonomy/notify.sh`) | `true` |
 
-### Execution Control
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `LOKI_AUTONOMY_MODE` | `perpetual`, `checkpoint`, or `supervised` | `perpetual` |
-| `LOKI_COMPLETION_PROMISE` | Stop condition text (AI outputs this to halt) | unset |
-| `LOKI_PARALLEL_MODE` | Enable git worktree parallelism | `false` |
-| `LOKI_MAX_PARALLEL_AGENTS` | Limit concurrent sub-agents | `10` |
-| `LOKI_SKIP_MEMORY` | Skip loading memory context | `false` |
-| `LOKI_SKIP_PREREQS` | Skip prerequisite checks | `false` |
-
-### Security (Enterprise)
+### Sandbox (`loki sandbox`)
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `LOKI_STAGED_AUTONOMY` | Require approval before each action | `false` |
-| `LOKI_AUDIT_LOG` | Enable audit logging | `true` |
-| `LOKI_ALLOWED_PATHS` | SANDBOX-SCOPED: host paths the sandbox may mount writable (does NOT restrict agent writes) | all |
-| `LOKI_BLOCKED_COMMANDS` | SANDBOX-SCOPED: blocked `loki sandbox run` argv (does NOT filter agent commands) | `rm -rf /,dd if=,mkfs,...` |
-| `LOKI_SANDBOX_MODE` | Run in Docker-in-Docker sandbox | `false` |
+| `LOKI_SANDBOX_MODE` | Set inside the sandbox image | set by the image |
+| `LOKI_ALLOWED_PATHS` | Host paths the sandbox may mount writable (does NOT restrict agent writes) | all |
+| `LOKI_BLOCKED_COMMANDS` | Blocked `loki sandbox run` argv (does NOT filter agent commands) | `rm -rf /,dd if=,mkfs,...` |
 
-### SDLC Phases (all enabled by default, set to `false` to skip)
-
-`LOKI_PHASE_UNIT_TESTS`, `LOKI_PHASE_API_TESTS`, `LOKI_PHASE_E2E_TESTS`, `LOKI_PHASE_SECURITY`, `LOKI_PHASE_INTEGRATION`, `LOKI_PHASE_CODE_REVIEW`, `LOKI_PHASE_WEB_RESEARCH`, `LOKI_PHASE_PERFORMANCE`, `LOKI_PHASE_ACCESSIBILITY`, `LOKI_PHASE_REGRESSION`, `LOKI_PHASE_UAT`
-
-### TLS/HTTPS (Dashboard)
-
-| Variable | Description |
-|----------|-------------|
-| `LOKI_TLS_CERT` | Path to PEM certificate |
-| `LOKI_TLS_KEY` | Path to PEM private key |
+The legacy loop's settings that earlier versions of this page listed
+(`LOKI_MAX_ITERATIONS`, `LOKI_MAX_RETRIES`, `LOKI_AUTONOMY_MODE`,
+`LOKI_COMPLETION_PROMISE`, `LOKI_PARALLEL_MODE`, `LOKI_MAX_PARALLEL_AGENTS`,
+`LOKI_SKIP_MEMORY`, `LOKI_SKIP_PREREQS`, `LOKI_STAGED_AUTONOMY`,
+`LOKI_AUDIT_LOG`, the `LOKI_PHASE_*` switches and `LOKI_TLS_CERT` /
+`LOKI_TLS_KEY`) change nothing in a Loki 10 run. The full list of settings is
+[docs/environment-variables.md](environment-variables.md).
 
 ## CLI Commands
 

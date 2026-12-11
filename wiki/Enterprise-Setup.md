@@ -50,21 +50,28 @@ Check the features you need and set the corresponding environment variables.
 
 ### Observability (OTEL)
 
+`loki start` does not export traces by itself. The OTEL bridge does: a process
+you start by hand in the project directory and leave running.
+
 ```bash
-# Required: Point to your OTEL collector
+# Required: your OTLP/HTTP collector, and the per-run spans
 export LOKI_OTEL_ENDPOINT="http://localhost:4318"
+export LOKI_OTEL_GENAI=1
 
-# Optional: Custom service name (default: loki-mode)
+# Optional: custom service name (default: loki-mode)
 export LOKI_SERVICE_NAME="loki-mode-prod"
+
+node "$(npm root -g)/loki-mode/src/observability/otel-bridge.js"
 ```
 
-**What you get:** Distributed traces for the RARV cycle, quality gates and agent lifecycle. Prometheus-compatible metrics (task duration, gate results, token consumption).
+**What you get:** for every finished run under `.loki/runs/`, one trace with a
+span for the run (`invoke_agent loki`), one per stage (`stage <name>`) and one
+per tool call (`execute_tool <name>`). A run is exported once it has finished,
+not while it runs. No metrics are exported.
 
-**Verify:**
-```bash
-# Check OTEL is active
-curl http://127.0.0.1:47821/health | python3 -c "import sys,json; print(json.load(sys.stdin))"
-```
+**Verify:** after a run finishes, its spans appear in your collector or tracing
+backend. Collector config and vendor setup (Grafana, Honeycomb, Datadog):
+[docs/OTEL-COLLECTOR.md](https://github.com/asklokesh/loki-mode/blob/main/docs/OTEL-COLLECTOR.md).
 
 ### Policy Engine
 
@@ -191,7 +198,8 @@ curl -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_OTEL_ENDPOINT` | -- | OTLP/HTTP endpoint |
+| `LOKI_OTEL_ENDPOINT` | -- | OTLP/HTTP endpoint for the OTEL bridge |
+| `LOKI_OTEL_GENAI` | -- | `1`: the bridge exports each finished run's spans |
 | `LOKI_SERVICE_NAME` | `loki-mode` | OTEL service name |
 | `LOKI_CONTROL_TOKEN` | -- | Owner bearer token for the Control Plane `/v1` API |
 | `LOKI_TENANCY` | -- | `1` turns on organisations, roles and scoped API tokens (off by default) |

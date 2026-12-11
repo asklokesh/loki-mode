@@ -329,8 +329,9 @@ export LOKI_CEF_PRODUCT="Loki Mode"
 
 ## OTEL Vendor Templates (Datadog, Honeycomb)
 
-Loki Mode already emits OpenTelemetry traces/metrics when `LOKI_OTEL_ENDPOINT`
-is set (see `src/observability/otel.js`). Ready-to-use vendor templates live in
+The OTEL bridge (`src/observability/otel-bridge.js`, a process you start by
+hand; see [OTEL-COLLECTOR.md](OTEL-COLLECTOR.md)) sends OpenTelemetry traces of
+finished runs to `LOKI_OTEL_ENDPOINT`; `loki start` alone sends nothing. Ready-to-use vendor templates live in
 `src/observability/siem-export.js` (`OTEL_TEMPLATES`) and produce the exact set
 of env vars to ship to a vendor. They are recipes, not egress: copy the output
 into your shell.
