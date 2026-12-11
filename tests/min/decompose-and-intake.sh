@@ -2810,6 +2810,7 @@ case "$prompt" in
     case "$id" in
       ""|close-*) ;;
       *) export E2E_STUB_MODE=nochange; fn="part_$(printf '%s' "$id" | tr -c 'A-Za-z0-9_\n' '_')"; grep -q "export function $fn(" calc.ts || printf '\nexport function %s(): number {\n  return 1;\n}\n' "$fn" >> calc.ts
+         if [ "$id" = a ] && [ "$P4_MODE" = stop ]; then : > "$WAVES/sleeping"; sleep 120; fi
          if [ "$id" = b ] && [ "$P4_MODE" = break ]; then python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write(s.replace("export function part_a()", "function part_a_gone()"))'; fi
          if [ "$id" = b ] && [ "$P4_MODE" = kill ] && [ ! -f "$WAVES/killed" ]; then : > "$WAVES/killed"
            dp="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1] + "/.loki/run.lock"))["pid"])' "$REPO")"; pg="$(ps -o pgid= -p "$dp" | tr -d ' ')"; kill -9 -- "-$pg"; fi ;;
@@ -2863,6 +2864,34 @@ if [ "$(cat "$PE_W/waves/judge.log" 2>/dev/null)" = "intake-size size" ] && [ ! 
     ok "program PE4: a goal the judge reads as large and program, started without --program, takes the ordinary path: one judge question (no program question), no planner, no program record or branch, the split sentence and one run"
 else
     bad "program PE4: rc $RC, judge '$(cat "$PE_W/waves/judge.log" 2>/dev/null | tr '\n' ' ')', milestones $([ -e "$PE_R/.loki/milestones" ] && echo yes || echo no)"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'
+fi
+
+# PE5: plain `loki stop` in a folder with a program whose part is mid-session: the record is marked stopped ("stopped by loki stop") before the signal,
+# the driver stops its own live part run through the part's verified run.pid, and no part run is left alive.
+pe_setup stop stop
+( pe_run --program ) & PE_BG=$!
+for _ in $(seq 1 150); do [ -f "$PE_W/waves/sleeping" ] && break; sleep 1; done
+PE_LIVE="$(python3 -I -c 'import json, glob, sys
+for p in glob.glob(sys.argv[1] + "/.loki/milestones/[0-9a-f]*.json"):
+    r = json.load(open(p))
+    if "waves" not in r: continue
+    x = r["waves"][0]["parts"]["a"]
+    print(json.load(open(x["worktree"] + "/.loki/runs/" + x["run_id"] + "/run.pid"))["pid"])' "$PE_R" 2>/dev/null)" # the part run's supervisor, read while it runs
+PE_STOP="$(cd "$PE_R" && env -u LOKI_NO_RESUME PATH="$PE_W/bin:$T/bin:$FIX/bin:$PATH" bash "$ROOT/bin/loki" stop 2>&1)"; PE_STOP_RC=$?
+wait "$PE_BG" 2>/dev/null
+PE_PART="$(python3 -I -c 'import json, glob, sys
+for p in glob.glob(sys.argv[1] + "/.loki/milestones/[0-9a-f]*.json"):
+    r = json.load(open(p))
+    if "waves" not in r: continue
+    x = r["waves"][0]["parts"]["a"]
+    print(r.get("wanted"), "|", r.get("stop_reason"), "|", x.get("worktree"), "|", x.get("run_id"))' "$PE_R")"
+IFS='|' read -r PE_W1 PE_R1 PE_WT PE_RID <<< "$PE_PART"; PE_WT="$(printf '%s' "$PE_WT" | tr -d ' ')"; PE_RID="$(printf '%s' "$PE_RID" | tr -d ' ')"
+PE_PID="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["pid"])' "$PE_WT/.loki/runs/$PE_RID/run.pid" 2>/dev/null)"
+if [ -f "$PE_W/waves/sleeping" ] && [ "$PE_STOP_RC" = 0 ] && grep -q '^Program [0-9a-f]* marked stopped$' <<< "$PE_STOP" && [ "$(printf '%s' "$PE_W1" | tr -d ' ')" = stopped ] && [ "$(printf '%s' "$PE_R1" | sed 's/^ *//; s/ *$//')" = "stopped by loki stop" ] \
+    && [ -n "$PE_LIVE" ] && ! kill -0 "$PE_LIVE" 2>/dev/null; then
+    ok "program PE5: plain loki stop marks the open program stopped before it signals the driver, the driver stops its live part run through the part's run.pid, and no part run is left alive"
+else
+    bad "program PE5: stop rc $PE_STOP_RC ($PE_STOP), record '$PE_PART', part pid ${PE_LIVE:-none} alive $([ -n "$PE_LIVE" ] && kill -0 "$PE_LIVE" 2>/dev/null && echo yes || echo no)"
 fi
 
 finish

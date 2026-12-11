@@ -2134,7 +2134,8 @@ cmd_start() {
                 echo "  --split               Build a text task the intake judge reads as several independent deliverables as ordered parts,"
                 echo "                        each with its own promise lines, verify and receipt (also LOKI_TEXT_SPLIT=1; off by default)"
                 echo "  --program             Deliver a one-line goal as a program: rounds of planned parts, each its own run, landed on a"
-                echo "                        program branch, every goal line re-proved on the final tree; a bare loki start continues it"
+                echo "                        program branch, every goal line re-proved on the final tree; one part at a time unless"
+                echo "                        --parallel N (or LOKI_EPIC_PARALLEL) asks for more; a bare loki start continues it"
                 echo "  --workspace NAME      Run a loki.yaml workspace (several repositories) for the brief"
                 echo ""
                 echo "No longer accepted (they belonged to the legacy engine, which was removed; refused with exit 2):"
@@ -2854,6 +2855,8 @@ PYDASH
 # ("$1" = pause) additionally requires control-request.json to hold that action.
 _loki_e10_active_run() {
     local last="" d
+    # #827: a program driver records itself as .loki/runs/prog-<key>/run.pid (it has no event log); plain `loki stop` reaches it through stop-run
+    if [ -z "${1:-}" ]; then for d in "$LOKI_DIR"/runs/prog-*; do [ -f "$d/run.pid" ] && return 0; done; fi
     for d in "$LOKI_DIR"/runs/e10-*; do [ -d "$d" ] && last="$d"; done
     [ -n "$last" ] && [ -f "$last/events.jsonl" ] || return 1
     ! grep -q '"type":"run.completed"' "$last/events.jsonl" 2>/dev/null || return 1

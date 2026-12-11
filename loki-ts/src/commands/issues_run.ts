@@ -1407,7 +1407,7 @@ async function programStateOf(repoDir: string, progRef: string, rec: import("../
 /** #827 the program driver. Exit: the program label's code (programOutcome) when it ends; 130 when it waits or was cancelled (the record stays open and
  *  a bare `loki start` continues it); 1 when the record could not be written (the previous record stays whole); 2 when another live process holds this
  *  folder. `explicit`: started with `loki start --program` (a stopped program is restarted only then, and says so). */
-export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
+export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
   const env = o.env ?? process.env, goal = o.goal.trim(), rg = await import("../features/speed/run_group.ts"), ep = await import("./issues_epic.ts"), pid = await import("../util/run_pid.ts");
   const gi = await import("../util/group_integrate.ts"), fu = await import("../features/speed/fix_units.ts");
   const lokiDir = join(o.repoDir, ".loki"), key = rg.programKey(goal).slice(0, 16), progId = `prog-${key}`;
@@ -1461,7 +1461,19 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const childEnv: NodeJS.ProcessEnv = { ...userEnv, ...idn.env, [pid.RUN_OWNER_ENV]: progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${p.rec.spec_sha256.slice(0, 16)}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1", LOKI_MILESTONE: `program-${key}`, LOKI_PROVIDER: o.provider }; // a part never splits, re-decomposes into a group (LOKI_MILESTONE, as the milestone runner set it) or starts a program and never replays an earlier verdict; it runs on the program's provider; the Hub groups the parts as one item; the run is the managed worktree's own
     const capReached = async (): Promise<boolean> => cap > 0 && ((await import("../runner/budget.ts")).ledgerSum(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger) ?? 0) >= cap;
     const partsDir = p.path.replace(/\.json$/, ".parts"); // each part's issue file (its goal lines, word for word), named by part id, beside the record
-    const par = epicParallel(env, o.provider);
+    const par = o.parallel ?? (((n) => (Number.isInteger(n) && n >= 1 ? n : 1))(Number(env["LOKI_EPIC_PARALLEL"]))); // one part at a time unless --parallel N or LOKI_EPIC_PARALLEL asks for more (side by side has not been measured through the real engine yet)
+    // Stop ends the program's work, not only its driver: the driver's own run.pid (so `loki stop` here finds it), a SIGTERM handler that stops every live
+    // part run through its verified run.pid (never by name or process group) and records the stop, and the same on a "stopped" read at a boundary.
+    const liveParts = new Map<string, { wt: string; runId: string }>();
+    const stopParts = async (): Promise<void> => {
+      const rc = await import("../util/run_control.ts"), sent: number[] = [], alive = (n: number): boolean => { try { process.kill(n, 0); return true; } catch { return false; } };
+      for (const [id, x] of liveParts) { const dir = join(x.wt, ".loki", "runs", x.runId), r = rc.stopRunNow(dir, x.runId); if (r.ok) sent.push(r.pid); d.out(`loki: program ${progId}: part ${id}: ${r.ok ? `stopped (SIGTERM to pid ${r.pid})` : `not signalled (${r.reason})`}\n`); }
+      for (let t = 0; t < 600 && sent.some(alive); t++) await new Promise((r) => setTimeout(r, 100)); // the part supervisors end their workers gracefully; the driver waits for them (safety bound: 60 s) so no part run outlives the stop
+    };
+    const ownDir = join(o.repoDir, ".loki", "runs", progId); mkdirSync(ownDir, { recursive: true }); const dropPid = pid.writeRunPid(ownDir, progId);
+    process.once("exit", () => { try { dropPid(); rmSync(ownDir, { recursive: true, force: true }); } catch { /* gone */ } });
+    (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true;
+    process.once("SIGTERM", () => { void (async () => { try { await stopParts(); const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk?.wanted !== "stopped") wantedNow("stopped", "stopped by a signal"); } catch { /* exiting anyway */ } process.exit(143); })(); });
     let noProg = p.rec.no_progress_rounds ?? 0, stopped: string | null = null, peak = 0, landedSince = false; // landedSince: a part landed since the last closing check or base merge round
     /** A closing check or a base-merge round that follows no landed part is a round without progress: a planner that keeps answering complete on lines
      *  nothing proves, or a base that never merges, ends with the no-progress stop instead of paying for planner sessions without end. */
@@ -1521,11 +1533,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       rg.startPart(p!, x.id, { run_id: runId, worktree: wtPath }); // before the spawn, so a kill finds the attempt again
       let wt: string;
       try { wt = wts.create(runId, tip); } catch (e) { rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: `NOT RUN (its worktree could not be made: ${(e as Error).message.split("\n")[0]})`, rc: 1, head_sha: null, receipt: null }, progRef); return null; }
-      mkdirSync(partsDir, { recursive: true }); const file = join(partsDir, `${x.id}.json`); writeFileSync(file, JSON.stringify({ title, body }, null, 2) + "\n");
+      mkdirSync(partsDir, { recursive: true }); const file = join(partsDir, `${x.id}.json`); writeFileSync(file, JSON.stringify({ title, body }, null, 2) + "\n"); liveParts.set(x.id, { wt, runId });
       d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) starts on ${tip.slice(0, 12)} in ${wt}\n`);
       let r: RunResult; const since = Date.now() - 1000;
       try { r = await d.runner(x.slice, { pr: false, cwd: wt, logName: `program-${key}-${x.id}-${x.attempt}`, env: { ...childEnv, [PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
-      x.usd = typeof r.costUsd === "number" ? r.costUsd : null;
+      x.usd = typeof r.costUsd === "number" ? r.costUsd : null; liveParts.delete(x.id);
       const st = await partStop(wt, r, since);
       if (st) { Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); keep(wt, runId); return { part: x.id, ...st }; } // B2: not a result, not handed to the planner; its worktree is kept
       const runDir = join(wt, ".loki", "runs", runId), copy = copyRun(mb.record, runDir, runId);
@@ -1554,7 +1566,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (waits.some((dd) => { const y = rg.findPart(p!.rec, dd); return !y || y.state === "held" || y.state === "lost" || !wave.parts[dd]; })) { Object.assign(x, { state: "held", note: `waits on ${waits.join(", ")}, which did not land` }); rg.writeProgram(p!.path, p!.rec); continue; }
           if (waits.length) continue; // a dependency is still running or planned
           if (live().some((y) => scopesOverlap(x.write_scope ?? [], y.write_scope ?? []))) continue; // overlapping scopes stay serial
-          const bn = boundary(x.id); if (bn) { stopNote = bn; break; }
+          const bn = boundary(x.id); if (bn) { stopNote = bn; if (bn.kind === "cancel") await stopParts(); break; }
           running.set(x.id, attempt(x).finally(() => running.delete(x.id)));
           peak = Math.max(peak, running.size);
         }
@@ -1613,6 +1625,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         if (plan.kind === "complete") {
           // Item 6: the current target base is merged into the program branch first, then the closing check runs on that exact tree.
           const baseRef = p.rec.base_branch ? `refs/heads/${p.rec.base_branch}` : "", baseTip = baseRef ? g(o.repoDir, ["rev-parse", "--verify", "-q", `${baseRef}^{commit}`]) : "";
+          { const bn = boundary("base"); if (bn) { const r0 = await stopFor(bn); if (r0 !== null) return r0; if (stopped) break; } } // re-read before merging the target base
           if (baseTip && !safeGitSpawnOk(o.repoDir, ["merge-base", "--is-ancestor", baseTip, progRef])) {
             const m = await serial(() => gi.mergeOnePart({ wt: intWt, ref: progRef, expectOld: tipOf(), commit: baseTip, message: `loki program ${key}: merge ${p!.rec.base_branch} (${baseTip.slice(0, 12)})`, ident: identArgs, checks: async () => ({ ok: true }) }));
             if (m.kind === "lost_race") throw new Error(`the program branch moved under this driver (it is now ${m.tip.slice(0, 12)}); another driver changed it`);
