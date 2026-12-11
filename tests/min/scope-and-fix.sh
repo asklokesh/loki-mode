@@ -830,6 +830,24 @@ n="$(fix_sessions)"
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CONSULT=0
 [ "$(fix_sessions)" = 2 ] && [ "$(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")')" = 3 ] && [ "$(outcome)" = "STALLED" ] \
     && ok "no progress, no budget: two fix rounds without progress, then fixing stops; STALLED" || { bad "no progress, no budget: $(fix_sessions) fix sessions, outcome '$(outcome)'"; dump; }
+# RELEASE D2 (written, not run: suites deferred to the final pass): a fix round whose session changed no file ends the fix loop at once, with no re-verify of
+# the same tree, and its items are held with that reason (E2E_STUB_FIX=stepback changes nothing without a STEP BACK brief). Plant: machine.ts: drop the
+# one-no-op stop (verify runs 3 times, two fix sessions, and no hold line).
+run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=stepback LOKI_E10_OPUS_CONSULT=0
+d2v="$(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")')"; d2h="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(any(str(l).startswith("fix round 1 changed nothing for") for l in r.get("not_proven", [])))' "$RUNDIR/receipt.json" 2>/dev/null)"
+[ "$(fix_sessions)" = 1 ] && [ "$d2v" = 1 ] && [ "$(outcome)" = "STALLED" ] && [ "$d2h" = True ] \
+    && ok "D2 no-op fix round: one fix session, no re-verify of the unchanged tree, STALLED, and the item is held as 'fix round 1 changed nothing for'" || { bad "D2 no-op fix round: $(fix_sessions) fix sessions, $d2v verifies, outcome '$(outcome)', hold '$d2h'"; dump; }
+# RELEASE D1 (written, not run): a fix round is handed only the failures known to be the change's: a check whose base run could not be measured (attribution
+# not compared, no changed name in its output) is left out, a check with no record or a compared one is kept, LOKI_E10_BASE_UNATTRIBUTED=0 keeps an
+# unattributable one. Plant: fix.ts attributedGroups keeps every group (notHanded reads empty).
+D1F="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+const fx = await import("./src/engine10/stages/fix.ts"), g = (s) => ({ signature: s, count: 1, sample: s });
+const v = { blocking_checks: ["a", "b", "c", "d", "e"], exogenous_attribution: { a: { state: "compared", fresh: 1, names_changed: false }, b: { state: "not started", fresh: 0, names_changed: false }, c: { state: "unattributable", fresh: 0, names_changed: true }, d: { state: "not comparable", fresh: 0, names_changed: false } } };
+const r = fx.attributedGroups(v, ["a", "b", "c", "d", "e"].map(g));
+process.env.LOKI_E10_BASE_UNATTRIBUTED = "0"; const o = fx.attributedGroups({ ...v, exogenous_attribution: { c: { state: "unattributable", fresh: 0, names_changed: false } } }, [g("a"), g("b"), g("c")]);
+console.log([r.groups.map((x) => x.signature).join(","), r.notHanded.join(","), o.groups.length].join("|"));' 2>&1)"
+[ "$D1F" = "a,c,e|b,d|3" ] && ok "D1 fix input: base-unmeasured checks are not handed to a fix round; compared, named-change and unrecorded ones are; the opt-out keeps unattributable" || bad "D1 fix input gave: $D1F"
 
 run_engine "$TASK" E2E_STUB_MODE=wallphantom E2E_STUB_FIX=wallconflict E2E_STUB_WALL_SLEEP=3 LOKI_SESSION_MODEL=haiku E2E_STUB_ARGV_LOG="$T/argv.log"
 order="$(ev 'min([e["seq"] for e in E if e["type"]=="stage.started" and e["stage"]=="implement"] or [10**9]) < min([e["seq"] for e in E if e["type"] in ("stage.completed","stage.failed") and e["stage"]=="wall"] or [-1])')"

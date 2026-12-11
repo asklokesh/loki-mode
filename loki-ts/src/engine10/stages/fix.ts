@@ -5,6 +5,7 @@ import { routedFix, routerActive } from "../../runner/router/unit_model.ts"; imp
 import { cascadeDowngrade, escalationModel } from "../sizing.ts";
 import { MAX_FIX_ROUNDS, replanOn, type RunContext, type Stage, type StageResult, taskBlock } from "../types.ts";
 import { environmentShaped, type FailureGroup } from "../failures.ts";
+import { attributedToChange, baseUnattributedOn, type ExogenousAttribution } from "../../runner/repo_profile.ts"; // read only (protected file)
 import { hooks } from "../hooks.ts";
 import { treeFingerprint } from "../../util/anti_loop.ts";
 import { buildFixResumeBrief, currentDiff, holdoutNote, runFixSession } from "../../runner/session_resume.ts";
@@ -60,6 +61,15 @@ export function fixRoundModel(runModel: string, repeated: boolean, routed: boole
   return { ...(devPin ? { devPin } : {}), ...(escPin ? { escPin } : {}), ...(rolePin ? { rolePin } : {}), downgrade, ...(pinnedModel ? { pinnedModel } : {}) };
 }
 
+/** RELEASE D1: the failure groups a fix round is handed: a group whose check verify could not measure on the base commit (its exogenous attribution is
+ *  not "compared" and its output names no changed file or symbol: repo_profile.ts attributedToChange) is left out, since nothing shows the change broke
+ *  it; those checks still hold the label (seal reads the attribution, never these groups). A group with no attribution record is kept (fail safe). Pure. */
+export function attributedGroups(verify: Record<string, unknown> | undefined, groups: FailureGroup[]): { groups: FailureGroup[]; notHanded: string[] } {
+  const names = Array.isArray(verify?.["blocking_checks"]) ? (verify!["blocking_checks"] as unknown[]).map(String) : [], exo = (verify?.["exogenous_attribution"] ?? {}) as Record<string, ExogenousAttribution>;
+  const out: FailureGroup[] = [], notHanded: string[] = [];
+  groups.forEach((g, i) => { const n = names[i], a = n !== undefined ? exo[n] : undefined; if (a && !g.carried && !attributedToChange(a) && (a.state !== "unattributable" || baseUnattributedOn())) notHanded.push(n!); else out.push(g); }); // LOKI_E10_BASE_UNATTRIBUTED=0 keeps such a check FAILED, so it is fixed too
+  return { groups: out, notHanded };
+}
 export const fixStage: Stage = {
   name: "fix",
   targetS: 90,
@@ -77,8 +87,10 @@ export const fixStage: Stage = {
     const round = priorRound + 1;
 
     const task = (prior.intake?.task as string | undefined) ?? "";
-    const groups: FailureGroup[] = closure ? closure.items.map((i) => ({ signature: i.kind, count: 1, sample: i.why })) : ((prior.verify?.failures_grouped as FailureGroup[] | undefined) ?? []);
+    const allGroups: FailureGroup[] = closure ? closure.items.map((i) => ({ signature: i.kind, count: 1, sample: i.why })) : ((prior.verify?.failures_grouped as FailureGroup[] | undefined) ?? []);
     const holdoutFailed = (prior.verify?.holdout_failed as number | undefined) ?? 0;
+    const { groups, notHanded } = closure ? { groups: allGroups, notHanded: [] as string[] } : attributedGroups(prior.verify, allGroups); // RELEASE D1: only failures known to be the change's
+    if (!closure && !groups.length && notHanded.length && holdoutFailed === 0) return { status: "skipped", data: { round: priorRound, not_handed: notHanded }, reason: "no failing check is known to be caused by this change: every one could not be measured on the base commit" };
     const diffStat = currentDiff(ctx.repoDir, ctx.baseSha, 6000, true, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created)); // stat plus bounded hunks every round
     const treeBefore = treeFingerprint(ctx.repoDir, ctx.baseSha); // anti-loop: compared with tree_after in machine.ts
     // L1: escalation only goes up: a repeated test failure gets the strongest model (never below the run's) plus the prior diagnosis, before STALLED.

@@ -33,6 +33,14 @@ export function repeatedNoopFix(fix: Record<string, unknown> | undefined): boole
   return typeof a === "string" && a.length > 0 && a === b;
 }
 
+/** RELEASE D2: the hold lines for the items a fix round was handed when it changed nothing (machine.ts ends the loop there): one per failure group,
+ *  "fix round N changed nothing for: <one sample reason>", at most 20. A verify with no groups gives one line for the round. Pure. */
+export const NOOP_FIX_LEAD = "fix round changed nothing for";
+export function noopFixHolds(verify: Record<string, unknown> | undefined, round: unknown): string[] {
+  const n = typeof round === "number" ? ` ${round}` : "", gs = Array.isArray(verify?.["failures_grouped"]) ? (verify!["failures_grouped"] as { sample?: unknown; signature?: unknown }[]) : [];
+  const lines = gs.map((g) => String(g?.sample ?? g?.signature ?? "").replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean).slice(0, 20);
+  return (lines.length ? lines : ["the failing checks"]).map((l) => `${NOOP_FIX_LEAD.replace("round", `round${n}`)}: ${l}`);
+}
 export function untrackedList(cwd: string | undefined): string { // NUL-separated; read once per heartbeat tick and shared by diffShortstat and diffSignature (TEN-SPEED-21)
   try { return safeGit(cwd ?? process.cwd(), ["ls-files", "-z", "--others", "--exclude-standard", "--", ".", ":(exclude).loki"], { timeout: 10_000 }); } catch { return ""; }
 }
