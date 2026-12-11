@@ -20,6 +20,8 @@ export interface RunRow {
   origin_repo: string | null;
   issue_ref: string | null;
   change_id?: string; // the piece of work this run belongs to (#work/<change_id>); absent on an older server
+  runner?: { id: string; name: string | null; where: string | null; pool: string | null; version: string | null } | null; // RELEASE C: as run.started recorded it; null on an older Loki's run
+  actor?: string | null; started_by?: string | null; // RELEASE C: the person (LOKI_ACTOR or git user.name) and hub:<who>, queue:<item> or cli
   title?: string | null; // intake task title (or issue title); null until intake completes
   task_source: string | null;
   provider: string | null;
@@ -389,7 +391,7 @@ export interface WorkResponse { work: WorkItem[]; counts: WorkCounts; hidden: { 
 /** What this Hub can do (the caps GET /v1/work sends), read from the smallest list. Null from an older server that sends none. */
 export const getWorkCaps = (): Promise<WorkCaps | null> => getWork({ bucket: "running" }).then((w) => w.caps ?? null);
 export const getWorkItem = (id: string): Promise<{ work: WorkItem; caps?: WorkCaps }> => get(`/v1/work/${encodeURIComponent(id)}`);
-export interface WorkQuery { bucket?: WorkBucket; repo?: string | null; q?: string; include_hidden?: boolean }
+export interface WorkQuery { bucket?: WorkBucket; repo?: string | null; q?: string; include_hidden?: boolean; runner?: string; actor?: string; model?: string; since?: string } // RELEASE C: runner, actor, model, since
 /** GET /v1/work. */
 export function getWork(w: WorkQuery = {}): Promise<WorkResponse> {
   const q = new URLSearchParams();
@@ -397,6 +399,7 @@ export function getWork(w: WorkQuery = {}): Promise<WorkResponse> {
   if (w.repo) q.set("repo", w.repo);
   if (w.q && w.q.trim()) q.set("q", w.q.trim());
   if (w.include_hidden !== undefined) q.set("include_hidden", w.include_hidden ? "1" : "0");
+  for (const k of ["runner", "actor", "model", "since"] as const) if (w[k]) q.set(k, w[k]!);
   const s = q.toString();
   return get<WorkResponse>(`/v1/work${s ? `?${s}` : ""}`);
 }
@@ -430,11 +433,17 @@ export const publishRun = (source: string, run: string): Promise<{ ok: true; pr_
 export type RunnerState = "live" | "quiet" | "gone";
 export interface Runner {
   id: string; name: string; kind: "cli" | "queue" | "ci" | "unknown" | string; version: string | null; running: number; capacity: number | null; holding: number | null;
-  last_heard_at: string; state: RunnerState; version_behind: boolean; identity: "reported" | "none"; source: string | null;
+  last_heard_at: string; state: RunnerState; version_behind: boolean; source: string | null;
+  /** reported: live reports; recorded: from its runs' run.started only; local: this Hub's own machine; none: no identity reported (RELEASE C). */
+  identity: "reported" | "recorded" | "local" | "none";
+  where?: string | null; pool?: string | null; repos?: string[]; runs_total?: number; last_run_at?: string | null; // RELEASE C; absent on an older server
 }
-export interface RunnersResponse { runners: Runner[]; thresholds: { live_s: number; gone_s: number } }
-/** GET /v1/runners. */
-export const getRunners = (): Promise<RunnersResponse> => get<RunnersResponse>("/v1/runners");
+export interface RunnersResponse { runners: Runner[]; thresholds: { live_s: number; gone_s: number }; hidden_gone?: number }
+/** GET /v1/runners, with the RELEASE C filters (state, repo, kind, where, pool, version, q, include_gone=1); an older server ignores them. */
+export const getRunners = (f: Readonly<Record<string, string | undefined>> = {}): Promise<RunnersResponse> => {
+  const q = new URLSearchParams(); for (const [k, v] of Object.entries(f)) if (v) q.set(k, v);
+  const s = q.toString(); return get<RunnersResponse>(`/v1/runners${s ? `?${s}` : ""}`);
+};
 /** DELETE /v1/runners/:id: forget a gone runner (owner only; 409 runner_not_gone, 400 unnamed_runner, 403 owner_only). The route reads a JSON content type. */
 export async function forgetRunner(id: string): Promise<{ ok: true; forgotten: string }> {
   const res = await fetch(`${base()}/v1/runners/${encodeURIComponent(id)}`, { method: "DELETE", headers: authHeaders({ "content-type": "application/json" }) });

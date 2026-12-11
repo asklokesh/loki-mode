@@ -9,6 +9,7 @@ import { listRuns as listRecordRuns, repoId } from "../../../../loki-ts/src/util
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { HUB_URL_ENV, isLoopbackHttp } from "../shipper/discover.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
+import { actorLabel } from "./actor.ts";
 
 const ISSUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,8}$/;
 // A free-text task: whatever a person types to describe the work (quotes, colons, parentheses, "...", several lines). It reaches `loki start` as ONE
@@ -248,9 +249,11 @@ export interface StartView { id: string; kind: string; state: StartState; run_id
 export const START_WATCH_MS = 4000, START_FIND_MS = 15 * 60_000, START_KEEP = 200;
 export const ISSUE_OF = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 
-/** The child env that points a run at the Hub the click came from (discover.ts HUB_URL_ENV), when that Hub is on a loopback http address. */
+/** The child env that points a run at the Hub the click came from (discover.ts HUB_URL_ENV), when that Hub is on a loopback http address, and
+ *  (RELEASE C) LOKI_STARTED_BY=hub:<who clicked>, which the run records on run.started (e10ext/runner_report.ts startedBy). */
 export function hubEnv(requestUrl: string | undefined): Record<string, string> {
-  try { const o = new URL(requestUrl ?? "").origin; return isLoopbackHttp(o) ? { [HUB_URL_ENV]: o } : {}; } catch { return {}; }
+  const by = { LOKI_STARTED_BY: `hub:${actorLabel("local").replace(/[^\w@.:-]+/g, "-").slice(0, 60) || "local"}` };
+  try { const o = new URL(requestUrl ?? "").origin; return isLoopbackHttp(o) ? { [HUB_URL_ENV]: o, ...by } : by; } catch { return by; }
 }
 
 /** The last lines of a log, read from its end (at most 16 KB), secrets redacted, control characters dropped. */

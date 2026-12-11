@@ -1093,6 +1093,21 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     m = ""; await api.forgetRunner("rn_abcdefghijklmnop").catch((e: Error) => { m = e.message; });
     eq(m, "runner not found", "a coded 404 reads the server's sentence");
   });
+  // RELEASE C (written 2026-12-10, not run). Planted defects, each turning this leg red: router.ts parse ignores "?" (the query reads undefined);
+  // Runners.tsx groupRunners keys a runner by its first repository only (c/d lacks the runner); RunnersView drops the "Show gone" toggle (the page
+  // lacks "Show gone (2)"); WorkDetail.tsx ranOn ignores started_by (by reads "not recorded"); WorkList.tsx workSpecs drops the runner filter.
+  await leg("hub wiring: list filters live in the hash query, the Runners page groups by pool and repository with a Show gone count and the remote-name note, and a run shows where it ran and who started it", async () => {
+    const router = await import(join(ui, "lib/router.ts")), wd = await import(join(ui, "components/WorkDetail.tsx")), wl = await import(join(ui, "components/WorkList.tsx"));
+    eq([router.parse("#all?repo=a%2Fb&runner=rn_x").query, router.parse("#all").query, router.withQuery("#runners?x=1", { q: "rn_y", z: "" }), router.parse("#run/s/r/promised?x=1").run?.section], [{ repo: "a/b", runner: "rn_x" }, undefined, "#runners?q=rn_y", "promised"], "hash query");
+    const rn = (o: Record<string, unknown>) => ({ id: "rn_abcdefghijklmnop", name: "laptop", kind: "cli", version: "11.218.0", running: 0, capacity: null, holding: null, last_heard_at: "2026-12-10T10:00:00Z", state: "live", version_behind: false, identity: "reported", source: null, where: "machine", pool: null, repos: [], runs_total: 0, last_run_at: null, ...o });
+    const rows = [rn({ id: "rn_pppppppppppppppp", name: "pod-0", where: "pod", pool: "workers", repos: ["a/b", "c/d"] }), rn({ id: "rn_qqqqqqqqqqqqqqqq", name: "pod-1", where: "pod", pool: "workers", repos: ["a/b"] })];
+    eq([rv.groupRunners(rows, "pool").map((g: { key: string; live: number }) => [g.key, g.live]), rv.groupRunners(rows, "repo").map((g: { key: string; rows: { name: string }[] }) => [g.key, g.rows.map((r) => r.name)])], [[["workers", 2]], [["a/b", ["pod-0", "pod-1"]], ["c/d", ["pod-0"]]]], "groups");
+    const page = html(createElement(rv.RunnersView, { d: { rows, thresholds: { live_s: 180, gone_s: 86400 }, err: null, missing: false, fleet: null, hiddenGone: 2 }, origin: null, owner: true, query: { group: "pool" } }));
+    for (const t of ["workers", "2 live, 0 quiet", "Show gone (2)", "pod-0", "a/b, c/d", "A remote Hub never gets a user or host name by default"]) if (!page.includes(t)) throw new Error(`the runners page lacks: ${t}`);
+    eq(wd.ranOn({ runner: { id: "rn_pppppppppppppppp", name: "pod-0", where: "pod", pool: "workers", version: "11.218.0" }, actor: "ana", started_by: "hub:local" }), { name: "pod-0", detail: "pod, pool workers, Loki 11.218.0", by: "the Hub (local), ana", href: "#runners?q=rn_pppppppppppppppp" }, "ran on");
+    eq(wd.ranOn({ runner: null, actor: null, started_by: null }), null, "nothing recorded: no tile");
+    eq(wl.workSpecs([{ origin_repo: "a/b", runner: { id: "rn_pppppppppppppppp", name: "pod-0" }, actor: "ana", model: "sonnet" }] as never, 0).map((f: { key: string; options: unknown[] }) => [f.key, f.options.length]), [["repo", 1], ["runner", 1], ["actor", 1], ["model", 1], ["since", 3]], "work filters");
+  });
   // ---- Repository page: Open issues card (RepoIssues.tsx, lib/issues.ts) against GET /v1/repos/issues and POST /v1/repos/start-issues ----
   // Planted defects (Builder 4, 2026-12-10; each applied alone to a committed tree, run with a throwaway HOME, restored with git checkout):
   //   I1 lib/issues.ts startBody always sends checkout (null with managed): the "sends exactly the route's fields" leg turns red.

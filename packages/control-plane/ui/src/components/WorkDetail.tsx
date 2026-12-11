@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { continueRun, deleteRun, getDecisions, getPrState, getRunChecks, getRunDetail, getWork, getWorkItem, notServed, publishRun, stopRun, type CheckItem, type WorkCaps, type PrStateEntry, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, canContinue, canDo, continuesLine, continuesOf, earlierAttempts, fixableItems, fixNote, statusSentence, workCostLine, workHref, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
-import { href } from "../lib/router";
+import { href, withQuery } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
 import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Chip } from "./WorkList";
@@ -20,6 +20,13 @@ import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 
 /** RELEASE B: the honest sentence for a promise list (no line of it is proved by this run) and the words for what can check each line. */
 const PROMISE_NOT_PROVED = "This run does not prove these lines one by one: they say what the change is meant to do, so you can check it against them.";
+/** RELEASE C: who started a run and which runner ran it, from the run row (run.started); null when an older Loki recorded neither. Pure. */
+export function ranOn(r: Pick<RunRow, "runner" | "actor" | "started_by">): { name: string; detail: string; by: string; href: string | null } | null {
+  if (!r.runner && !r.started_by && !r.actor) return null;
+  const sb = r.started_by ?? "", by = sb.startsWith("hub:") ? `the Hub (${sb.slice(4)})` : sb.startsWith("queue:") ? `the work queue (item ${sb.slice(6)})` : sb === "cli" ? "the CLI" : "not recorded";
+  const x = r.runner, detail = x ? [x.where, x.pool ? `pool ${x.pool}` : null, x.version ? `Loki ${x.version}` : null].filter(Boolean).join(", ") : "no runner identity recorded";
+  return { name: x?.name || (x ? `runner ${x.id.slice(-6)}` : "not reported"), detail, by: `${by}${r.actor ? `, ${r.actor}` : ""}`, href: x ? withQuery("#runners", { q: x.id }) : null };
+}
 const PROMISE_CHECK_WORD: Record<string, string> = { test: "a test can check it", command: "a command can show it", read: "reading the code shows it", none: "not checkable", unclassified: "what checks it was not stated" };
 const LINE_WORD = { met: "PROVEN", unmet: "UNMET", waiting: "PENDING" } as const;
 const lineWord = (s: keyof typeof LINE_WORD, running: boolean): string => (s === "waiting" && !running ? "NOT CHECKED" : LINE_WORD[s]);
@@ -299,6 +306,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
             <div className="tiles">
               {promise ? <a className="card fact" href={to("promised")}><div className="k">Promised</div><div className="v">{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"}</div><div className="s">written before the build, not proved line by line</div></a> : null}
               {has.promised && !promise ? <a className={`card fact${proven === acc.length ? " t-ac" : ""}`} href={to("promised")}><div className="k">Promised</div><div className={`v${unmet ? " warn" : proven === acc.length ? " ok" : ""}`}>{contLine ? "Checked at the end" : `${proven} of ${acc.length}`}</div><div className="s">{contLine ?? (proven === acc.length ? "every line proven" : unmet ? `${unmet} not met` : `${acc.length - proven} not checked`)}</div></a> : null}
+              {(() => { const ro = ranOn(r); return ro ? <a className="card fact" href={ro.href ?? undefined}><div className="k">Ran on</div><div className="v" style={{ fontSize: 15 }}>{ro.name}</div><div className="s">{ro.detail}; started by {ro.by}</div></a> : null; })()}
               {has.open ? <a className={`card fact${holding ? " t-ink" : ""}`} href={to("open")}><div className="k">To check</div><div className={`v${holding ? " warn" : ""}`}>{holding}</div><div className="s">{holding ? `${holding === 1 ? "keeps" : "keep"} it from verified` : "nothing holds the label"}</div></a> : null}
               {has.change && r.diff_stat ? <a className="card fact" href={to("change")}><div className="k">Change</div><div className="v">{files.length} file{files.length === 1 ? "" : "s"}</div><div className="s"><span className="ok">+{r.diff_stat.added.toLocaleString("en-US")}</span> <span className="bad">-{r.diff_stat.removed.toLocaleString("en-US")}</span> lines</div></a> : null}
               <a className="card fact" href={to("cost")}><div className="k">Cost and time</div><div className="v">{money(r)}</div><div className="s">{typeof r.wall_s === "number" ? duration(r.wall_s) : r.model ?? "time not recorded"}</div></a>

@@ -11,6 +11,6 @@ export async function startShip(repoDir: string, eventsPath: string, env: NodeJS
   }
   if (!url) return;
   startShipLoop({ runDir: dirname(eventsPath), url, source: sourceId(repoDir), token: env.LOKI_CONTROL_TOKEN });
-  // Runner registry: identity goes only to an operator-named Control Plane (LOKI_CONTROL_URL), never to a discovered local one
-  if (shipEnabled(env)) void import("./runner_report.ts").then((m) => m.startRunReports({ env, source: sourceId(repoDir), runId: basename(dirname(eventsPath)) })).catch(() => {});
+  // Runner registry (RELEASE C): to an operator-named Control Plane (LOKI_CONTROL_URL), or to a discovered Hub on a loopback address (this machine)
+  void import("./runner_report.ts").then((m) => m.startRunReports({ env, source: sourceId(repoDir), runId: basename(dirname(eventsPath)), discovered: shipEnabled(env) ? null : url })).catch(() => {});
 }

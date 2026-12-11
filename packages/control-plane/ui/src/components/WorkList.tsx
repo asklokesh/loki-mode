@@ -4,7 +4,8 @@
 // attempt in full), an earlier attempt and an older server's row to #run/<source>/<run>: App's
 // keyboard handler steps J and K or the arrows over `.list a.row` by aria-selected, and Enter follows the focused link.
 import type { RunRow, WorkItem } from "../api";
-import { href } from "../lib/router";
+import { href, setQuery, useRoute } from "../lib/router";
+import { FilterBar, filterValues, sinceOptions, type FilterSpec } from "./FilterBar";
 import { useEffect, useMemo, useState } from "react";
 import { useWork } from "../lib/data";
 import {
@@ -45,8 +46,22 @@ type Props = {
   seen?: ReadonlySet<string>;
 };
 
+/** RELEASE C: the work list's filters, with choices from the runs on screen (a picked value stays listed): repository, runner, person, model, since. Pure. */
+export function workSpecs(rows: readonly RunRow[], now = Date.now()): FilterSpec[] {
+  const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
+  const runners = new Map<string, string>(); for (const r of rows) if (r.runner?.id) runners.set(r.runner.id, r.runner.name || r.runner.id);
+  return [
+    { key: "repo", label: "Repository", options: uniq(rows.map((r) => r.origin_repo)).map((v) => ({ value: v, label: v })) },
+    { key: "runner", label: "Runner", options: [...runners].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label })) },
+    { key: "actor", label: "Person", options: uniq(rows.map((r) => r.actor)).map((v) => ({ value: v, label: v })) },
+    { key: "model", label: "Model", options: uniq(rows.map((r) => r.model)).map((v) => ({ value: v, label: v })) },
+    { key: "since", label: "Since", options: sinceOptions(now) },
+  ];
+}
+
 export function WorkList(p: Props) {
   const b = p.bucket ?? bucketOfTitle(p.title);
+  const route = useRoute(), specs = useMemo(() => workSpecs(p.rows), [p.rows]), fv = filterValues(specs, route.query);
   const [q, setQ] = useState("");
   const [sent, setSent] = useState("");
   const [hidden, setHidden] = useState(false);
@@ -56,9 +71,9 @@ export function WorkList(p: Props) {
   // matches the runs: the name itself or any owner's repository of that name.
   // "Mark as seen" moves work between Needs you and Delivered on this side only, so those two lists ask for every bucket and pick their own rows.
   const ask = (b === "needs" || b === "delivered") && p.seen && p.seen.size > 0 ? "all" : b ?? "all";
-  const w = useWork({ bucket: ask, repo: p.filter && p.filter.includes("/") ? p.filter : null, q: sent, include_hidden: hidden }, sig, b !== null);
+  const w = useWork({ bucket: ask, repo: fv.repo ?? (p.filter && p.filter.includes("/") ? p.filter : null), q: sent, include_hidden: hidden, runner: fv.runner, actor: fv.actor, model: fv.model, since: fv.since }, sig, b !== null);
   if (b === null || !w.served) return <RunList {...p} />;
-  return <Work {...p} bucket={b} q={q} setQ={setQ} hidden={hidden} setHidden={setHidden} w={w} />;
+  return <Work {...p} bucket={b} q={q} setQ={setQ} hidden={hidden} setHidden={setHidden} w={w} bar={<FilterBar specs={specs} values={fv} onChange={setQuery} />} />;
 }
 
 function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { title: string; sub: string; q: string; setQ: (s: string) => void; filter: string | null; onClearFilter: () => void; children?: React.ReactNode }) {
@@ -73,8 +88,8 @@ function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { titl
   );
 }
 
-function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, seen }: Props & {
-  bucket: "needs" | "running" | "delivered" | "all"; q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; w: ReturnType<typeof useWork>;
+function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, seen, bar = null }: Props & {
+  bucket: "needs" | "running" | "delivered" | "all"; q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; w: ReturnType<typeof useWork>; bar?: React.ReactNode;
 }) {
   const [f, setF] = useState<WorkFilter>("all");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -134,6 +149,7 @@ function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter
   return (
     <section className="list" aria-label="Work" aria-busy={w.loading}>
       <Header title={title} sub={line} q={q} setQ={setQ} filter={filter} onClearFilter={onClearFilter}>
+        {bar}
         {pills && all.length > 0 ? (
           <div className="filters" role="group" aria-label="Filter by label">
             {WORK_FILTERS.map(([k, label]) => <button key={k} aria-pressed={f === k} onClick={() => setF(k)}>{label}</button>)}

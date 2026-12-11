@@ -5,7 +5,7 @@ import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
 import { openDb } from "../db/migrate.ts";
 import { ingest } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
-import { fillRun, listRuns, recomputeLegacy, runDetail } from "./runs.ts";
+import { fillRun, listRuns, recomputeLegacy, runDetail, runFilterQuery } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
 import { actorLabel, anyToken, currentActor, hostGuard, tokenMatches, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
 import { orgRepos } from "../db/tenancy.ts";
@@ -83,7 +83,8 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
 
   app.get("/v1/runs", (c) => {
     const q = c.req.query(), actor = currentActor(); // tenancy: a scoped token sees only its organisation's repositories
-    return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, repos: actor && actor.kind !== "owner" ? orgRepos(db, actor.orgId) : undefined }));
+    return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, repos: actor && actor.kind !== "owner" ? orgRepos(db, actor.orgId) : undefined,
+      ...runFilterQuery(q) })); // RELEASE C: runner, actor, model
   });
   const detail = (c: { json: (b: unknown, s?: 404) => Response }, source: string, run: string) => {
     const d = runDetail(db, source, run);

@@ -8,10 +8,27 @@ export type HubPage = "repo" | "runners" | "get-started" | "connect" | "real";
 export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", "get-started": "Get started", connect: "Deploy and connect", real: "What is real today" };
 const HUB_SET = new Set<string>(["runners", "get-started", "connect", "real"]);
 
-export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; change?: { id: string; section: ChangeSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string };
+export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; change?: { id: string; section: ChangeSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string;
+  /** RELEASE C: list filters after the path, #all?repo=a%2Fb&runner=rn_x, so a filtered list can be linked. Absent when the hash has no "?". */
+  query?: Record<string, string> };
 const VIEW_SET = new Set<string>(["needs", "running", "delivered", "all", "causes", "spend", "setup", "overview", "changes"]);
 
+/** The filters after "?" in a hash: keys and values decoded, empty values dropped, at most 20 keys of at most 200 characters. */
+export function parseQuery(qs: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of new URLSearchParams(qs)) if (k && v && k.length <= 40 && v.length <= 200 && Object.keys(out).length < 20) out[k] = v;
+  return out;
+}
+/** A hash with its filters: the path as given, then "?" and the non-empty values (none: the path alone). */
+export function withQuery(path: string, q: Readonly<Record<string, string | null | undefined>>): string {
+  const sp = new URLSearchParams(); for (const [k, v] of Object.entries(q)) if (v) sp.set(k, v);
+  const s = sp.toString(); return s ? `${path.split("?")[0]}?${s}` : path.split("?")[0]!;
+}
 export function parse(hash: string): Route {
+  const at = hash.indexOf("?"), r = parsePath(at < 0 ? hash : hash.slice(0, at)), q = at < 0 ? {} : parseQuery(hash.slice(at + 1));
+  return Object.keys(q).length ? { ...r, query: q } : r;
+}
+function parsePath(hash: string): Route {
   const p = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   if ((p[0] === "run" || p[0] === "runs") && p[1] && p[2]) return { view: "all", run: { source: p[1], run: p[2], section: isSection(p[3]) ? p[3] : "overview" } };
   if (p[0] === "work" && p[1]) return { view: "all", run: null, work: { id: p[1], section: isSection(p[2]) ? p[2] : "overview" } };
@@ -32,6 +49,8 @@ export const href = {
   repo: (name: string): string => `#repo/${encodeURIComponent(name)}`,
   hub: (page: Exclude<HubPage, "repo">): string => `#${page}`,
 };
+/** Rewrites the current hash's filters, keeping its path (a list's filter bar calls this). */
+export function setQuery(q: Readonly<Record<string, string | null | undefined>>): void { location.hash = withQuery(location.hash || "#", q); }
 export function useRoute(): Route {
   const [r, set] = useState<Route>(() => parse(location.hash));
   useEffect(() => {

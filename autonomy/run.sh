@@ -1713,6 +1713,11 @@ sys.path.insert(0, os.environ.get("LOKI_REG_SKILL", "."))
 try:
     from dashboard import registry
     target = os.path.abspath(os.environ["LOKI_REG_TARGET"])
+    # A temp or test folder is never registered (the Hub's project count read 1066 folders, 918 of them temp); same roots as discover.ts isThrowawayPath
+    import tempfile
+    real = os.path.realpath(target)
+    if any(real == r or real.startswith(r.rstrip("/") + "/") for r in {os.path.realpath(tempfile.gettempdir()), "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/private/var/folders", "/var/folders"}):
+        sys.exit(0)
     entry = registry.register_project(target)
     # Enrich with runtime fields the dashboard switcher uses.
     reg = registry._load_registry()
