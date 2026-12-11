@@ -11,9 +11,9 @@
 // Every external effect (gh, triage, runner, worktrees, prompt) is injectable so tests never call a provider.
 import { groupEnv, parseCapUsd } from "../e10ext/budget_cap.ts";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname as osHostname, tmpdir, userInfo } from "node:os";
-import { basename, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline"; import { createHash } from "node:crypto";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
 import { partialCostText } from "../engine10/output.ts";
@@ -1324,6 +1324,8 @@ export interface ProgramDeps {
   verifyReceipt?: (path: string) => Promise<{ verdict: string; reasons: string[] }>;
   /** The repository's test command run in a folder (the oracle's red-with-the-old-code-removed measurement); returns its exit code. */
   runTests?: (cwd: string, argv: string[]) => number;
+  /** Loki's own re-run of a part's kept proof script on the current tree (engine10/proof_rerun.ts rerunProof); the closing check's measurement. */
+  reprove?: (repoDir: string, runDir: string) => Promise<import("../engine10/proof_rerun.ts").ProofRerun | null>;
 }
 /** The tag a goal line carries in a part's acceptance list, so the part's receipt row names the line id it proved. */
 const lineTag = (id: string, text: string): string => `[${id}] ${text}`;
@@ -1346,6 +1348,21 @@ async function partStop(repoDir: string, r: RunResult, since: number): Promise<{
   if (done["cancelled"] || r.rc === 130) return { kind: "cancel", line: "cancelled; run loki start to continue" };
   if (r.rc === 3 || r.verdict === "BUDGET_STOP") return { kind: "cap", line: "the user's cap was reached" };
   return null;
+}
+/** Resume after a kill in the middle of a part: the checkout is left on that part's run branch (loki/e10-*) with its unfinished edits. They are committed
+ *  on that run branch (tracked files only; untracked files stay where they are), so nothing is lost and the program branch is clean again; the part,
+ *  still recorded as started, then runs again from the program branch's tip and is recorded once. A dirty checkout on any other branch is left alone. */
+function keepInterruptedPart(repoDir: string, rec: import("../features/speed/run_group.ts").ProgramRecord): string | null {
+  const g = (a: string[]): string => { try { return safeGit(repoDir, a).trim(); } catch { return ""; } };
+  const cur = g(["symbolic-ref", "-q", "--short", "HEAD"]), started = rec.waves.at(-1) ? Object.values(rec.waves.at(-1)!.parts).filter((x) => x.state === "started") : [];
+  if (!rec.branch || !/^loki\/e10-[A-Za-z0-9-]+$/.test(cur) || cur === rec.branch || !started.length) return null;
+  if (g(["status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude).loki"]) === "") return null;
+  const who = g(["config", "user.email"]) ? [] : ["-c", "user.name=Loki Mode", "-c", "user.email=loki@localhost"];
+  try {
+    safeGit(repoDir, ["add", "-u", "--", ".", ":(exclude).loki"]);
+    safeGit(repoDir, [...who, "commit", "-q", "--no-verify", "-m", `loki: unfinished work of interrupted program part ${started.map((x) => x.id).join(", ")} (kept, not landed)`]);
+  } catch (e) { return `the interrupted part left edits on ${cur} that could not be kept (${(e as Error).message.split("\n")[0]}); commit or set them aside, then run loki start again`; }
+  return `part ${started.map((x) => x.id).join(", ")} was interrupted; its unfinished edits are kept in a commit on ${cur}, and it runs again from ${rec.branch}`;
 }
 /** The program's branch: the one recorded at open, else this checkout's branch, else (on the default branch or a detached HEAD) a new loki/<program id>
  *  branch, so parts never land on main or master unannounced. Returns the line to print, or an error. */
@@ -1379,7 +1396,7 @@ async function programStateOf(repoDir: string, rec: import("../features/speed/ru
   }
   const state: import("./issues_epic.ts").ProgramState = {
     parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: x.result?.verdict ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
-      pr: null, cost: typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: typeof x.usd === "number" ? x.usd : null, landed: x.state === "done", superseded_by: x.superseded_by ?? null, lines: x.lines ?? [], receipt: x.result?.receipt ?? null, ...(x.closing ? { closing: true } : {}) })),
+      pr: null, cost: x.closing ? "-" : typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: !x.closing && typeof x.usd === "number" ? x.usd : null, /* the closing check runs no session */ landed: x.state === "done", superseded_by: x.superseded_by ?? null, lines: x.lines ?? [], receipt: x.result?.receipt ?? null, ...(x.closing ? { closing: true } : {}) })),
     acceptance: rec.acceptance.map((l) => ({ id: l.id, text: l.text, state: l.state, proven_by: l.proven_by?.receipt ?? null, reason: l.reason })),
     oracle, closing: closing ? { id: closing.id, outcome: closing.result?.verdict ?? "NOT RUN", integrated, receipt: closing.result?.receipt ?? null } : null,
     complete: rec.complete, uncovered: rg.inventoryAccount(rec).uncovered, stopped: o.stopped, nothingToCompare: nothing };
@@ -1388,7 +1405,7 @@ async function programStateOf(repoDir: string, rec: import("../features/speed/ru
 
 /** #827 the program driver. Exit: the program label's code (programOutcome) when it ends; 130 when it waits or was cancelled (the record stays open and
  *  a bare `loki start` continues it); 1 when the record could not be written (the previous record stays whole); 2 when another live process holds this folder. */
-export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
+export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
   const env = o.env ?? process.env, goal = o.goal.trim(), rg = await import("../features/speed/run_group.ts"), ep = await import("./issues_epic.ts"), pid = await import("../util/run_pid.ts");
   const lokiDir = join(o.repoDir, ".loki"), key = rg.programKey(goal).slice(0, 16), progId = `prog-${key}`;
   const d: ProgramDeps = { plan: ep.planWave, runner: makeDefaultRunner(lokiDir), out: (s) => void process.stdout.write(s), ...o.inject };
@@ -1398,8 +1415,22 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
   if (!fc.ok) { d.out(`loki: ${pid.folderBusyLine(o.repoDir, fc.owner, (await import("../util/base_guard.ts")).worktreeCommand(o.repoDir))}\n`); return 2; }
   let p: import("../features/speed/run_group.ts").Program | null = null;
   try {
+    if (o.fresh) { // --fresh: the open record for this goal is set aside (kept, renamed, never offered again) and a new program starts
+      const old = rg.openProgramFor(o.repoDir, goal);
+      if (old) {
+        const kept = keepInterruptedPart(o.repoDir, old.rec); if (kept) d.out(`loki: program ${progId}: ${kept}\n`);
+        const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z"), base = old.path.replace(/\.json$/, "");
+        for (const ext of [".json", ".parts", ".ledger", ".account.txt"]) { try { if (existsSync(base + ext)) renameSync(base + ext, `${base}.set-aside-${stamp}${ext}`); } catch (e) { throw new Error(`--fresh could not set the open program record aside (${(e as Error).message})`); } }
+        const g = (a: string[]): string => { try { return safeGit(o.repoDir, a).trim(); } catch { return ""; } }, ob = old.rec.branch ?? "";
+        const moved = ob && g(["rev-parse", "--verify", "-q", `refs/heads/${ob}`]) !== "" && (() => { try { safeGit(o.repoDir, ["branch", "-m", ob, `${ob}-set-aside-${stamp}`]); return true; } catch { return false; } })();
+        const cur = g(["symbolic-ref", "-q", "--short", "HEAD"]), dflt = [g(["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).replace(/^origin\//, ""), "main", "master"].find((b) => b && g(["rev-parse", "--verify", "-q", `refs/heads/${b}`]) !== "");
+        if (cur.startsWith("loki/") && dflt) { try { safeGit(o.repoDir, ["checkout", "-q", dflt]); } catch (e) { throw new Error(`--fresh could not leave ${cur} for ${dflt} (${(e as Error).message.split("\n")[0]})`); } }
+        d.out(`loki: --fresh: the open program for this goal was set aside as ${relPath(o.repoDir, `${base}.set-aside-${stamp}.json`)}${moved ? `, its branch kept as ${ob}-set-aside-${stamp}` : ""}; starting a new program\n`);
+      }
+    }
     p = rg.openProgram(o.repoDir, goal);
     p.rec.first_opened ??= p.rec.opened_by.at;
+    const kept = keepInterruptedPart(o.repoDir, p.rec); if (kept) d.out(`loki: program ${progId}: ${kept}\n`);
     const br = programBranch(o.repoDir, p.rec, progId);
     if ("error" in br) { d.out(`loki: program ${progId}: ${br.error}\n`); return 1; }
     p.rec.branch = br.branch; rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
@@ -1415,7 +1446,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       p = rg.readProgram(o.repoDir, goal) ?? p; // answers `loki answer` wrote to the record on disk reach this round
       rg.recoverProgram(o.repoDir, p, "HEAD"); // a part whose commit left HEAD is lost and its lines reopen
       if (await capReached()) { stopped = "the user's cap was reached"; break; }
-      const last = p.rec.waves.at(-1), resume = last ? Object.values(last.parts).filter((x) => x.state === "planned" || x.state === "started") : [];
+      const last = p.rec.waves.at(-1);
+      for (const x of Object.values(last?.parts ?? {})) if (x.closing && (x.state === "planned" || x.state === "started")) Object.assign(x, { state: "held", note: "the closing check was interrupted; the planner is asked again" }); // never run as a part
+      const resume = last ? Object.values(last.parts).filter((x) => x.state === "planned" || x.state === "started") : [];
       let wave: import("../features/speed/run_group.ts").RecordWave, before: import("../features/speed/run_group.ts").ProgramRecord;
       if (last && resume.length) { wave = last; before = structuredClone(p.rec); d.out(`loki: program ${progId}: continuing round ${wave.n} (${resume.map((x) => x.id).join(", ")})\n`); }
       else {
@@ -1438,14 +1471,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         for (const x of plan.exclude ?? []) { try { rg.excludeFromInventory(p, x.file, x.reason); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: exclude ${x.file} not applied (${(e as Error).message})\n`); } }
         for (const x of plan.dropped) { const l = p.rec.acceptance.find((a) => a.id === x.line); if (l && l.state !== "dropped") rg.dropLine(p, x.line, x.reason); else if (!l) d.out(`loki: program ${progId}: the planner dropped ${x.line}, which is not a goal line\n`); }
         before = structuredClone(p.rec); // the progress snapshot: goal lines are in it; lines a part adds below count from the next round
-        if (plan.kind === "complete") {
-          const lines = p.rec.acceptance.filter((l) => l.state !== "dropped");
-          const id = `close-${n}`;
-          wave = rg.addProgramWave(p, [{ id, title: `Re-prove every goal line on the final tree (${id})`, slice: ["This is the closing part of a larger goal that was built in earlier parts, all already in this folder.",
-            "Do not build anything new. Check each acceptance line below against this tree, prove it by running the code, and change code only where a line is not met. If every line already holds, make no change.",
-            `Whole goal: ${oneLineText(goal).slice(0, 2000)}`].join("\n\n") }]);
-          Object.assign(wave.parts[id]!, { closing: true, lines: lines.map((l) => l.id) }); rg.writeProgram(p.path, p.rec); // complete is written only when the closing part shows every line on the final tree, so a wait during it leaves the program open
-          d.out(`loki: program ${progId}: the planner answers complete; the closing part re-proves ${lines.length} goal line${lines.length === 1 ? "" : "s"} on the final tree\n`);
+        if (plan.kind === "complete") { // B5: the closing check, measured by Loki on the one final tree (no session: a run that changes nothing cannot show a line met)
+          wave = await closeOnFinal(o.repoDir, p, n, env, d);
+          const cx = Object.values(wave.parts)[0]!, rows = (cx.lines ?? []).length;
+          d.out(`loki: program ${progId}: the planner answers complete; the closing check re-ran each proving part's proof on the final tree: ${p.rec.acceptance.filter((l) => l.state === "proven").length} of ${rows} goal line${rows === 1 ? "" : "s"} green (${cx.result?.receipt})\n`);
         } else {
           const used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts))), ids = new Map<string, string>(); // B9: part ids are unique across rounds
           for (const s of plan.slices) { let id = /^[A-Za-z0-9]/.test(s.id) ? s.id : `p${s.id}`; for (let k = 1; used.has(id); k++) id = `w${n}-${s.id}${k > 1 ? `-${k}` : ""}`; used.add(id); ids.set(s.id, id); }
@@ -1493,14 +1522,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       }
       // B3: a goal line is proven only by a done part whose own receipt lists that line id as met; the closing part reopens every line it does not show met.
       for (const x of Object.values(wave.parts)) {
-        const okClose = x.closing && (x.result?.verdict === "VERIFIED" || x.result?.verdict === "ALREADY_SATISFIED");
-        if (!x.result?.receipt || !(x.state === "done" || okClose)) { if (x.closing) for (const l of p.rec.acceptance) if (l.state === "proven" && (x.lines ?? []).includes(l.id)) Object.assign(l, { state: "open", proven_by: null }); continue; }
+        if (x.closing || !x.result?.receipt || x.state !== "done") continue; // the closing check proves nothing itself: it keeps or reopens what parts proved
         let rows: { line?: unknown; status?: unknown }[] = [];
         try { const j = JSON.parse(readFileSync(resolve(o.repoDir, x.result.receipt), "utf8")) as { issue_acceptance?: unknown }; rows = Array.isArray(j.issue_acceptance) ? j.issue_acceptance as typeof rows : []; } catch { /* no rows: nothing proven */ }
         const met = new Set(rows.filter((r) => r.status === "met" && typeof r.line === "string").map((r) => /^\[(L\d+)\] /.exec(r.line as string)?.[1]).filter((v): v is string => !!v));
         for (const lid of x.lines ?? []) {
           const l = p.rec.acceptance.find((a) => a.id === lid); if (!l || l.state === "dropped") continue;
-          if (met.has(lid)) rg.proveLine(p, lid, { part: x.id, receipt: x.result.receipt }); else if (x.closing && l.state === "proven") Object.assign(l, { state: "open", proven_by: null });
+          if (met.has(lid)) rg.proveLine(p, lid, { part: x.id, receipt: x.result.receipt });
         }
         if (x.seals?.length && x.state === "done" && !p.rec.oracle && x.result.head_sha) { try { rg.sealProgramOracle(o.repoDir, p, { commit: x.result.head_sha, files: x.seals, sealed_by: { part: x.id, receipt: x.result.receipt } }); d.out(`loki: program ${progId}: old-behaviour tests sealed by ${x.id}: ${x.seals.join(", ")}\n`); await oracleStrength(o.repoDir, p, env, d); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the tests ${x.id} names could not be sealed (${(e as Error).message})\n`); } }
       }
@@ -1509,8 +1537,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (closed) {
         if (p.rec.oracle) await oracleOnFinal(o.repoDir, p, env, d); // the sealed tests on the final tree, old files removed (measured, not a goal line)
         const allProven = p.rec.acceptance.every((l) => l.state !== "open");
-        if (allProven && (closed.result?.verdict === "VERIFIED" || closed.result?.verdict === "ALREADY_SATISFIED")) { p.rec.complete = true; rg.closeWave(p, before); break; }
-        // a line not green on the final tree reopens; the planner plans again
+        if (allProven && closed.result?.verdict === "VERIFIED") { p.rec.complete = true; rg.closeWave(p, before); break; }
+        continue; // a line not green on the final tree reopens and the planner plans again; the check is Loki's measurement, not a round of work, so it is not counted for the stop rule
       }
       if (rg.closeWave(p, before)) noProg = 0; else if (++noProg >= noProgressRounds(env)) { stopped = `${noProg} rounds in a row closed no goal line that was open before the round`; break; }
     }
@@ -1558,6 +1586,32 @@ async function oracleOnFinal(repoDir: string, p: import("../features/speed/run_g
   if ("why" in r) { d.out(`loki: the old-behaviour tests were not run on the final tree (${r.why})\n`); p.rec.final_check = null; }
   else p.rec.final_check = { command: r.command, exit_code: r.exit_code, head };
   rg.writeProgram(p.path, p.rec);
+}
+/** B5, the closing check: on the one final tree, Loki re-runs the kept proof script of every part that proved a goal line (engine10/proof_rerun.ts rerunProof)
+ *  and reads that line's item in the result. A line stays proven only when its item has a passing check and no failing one there; any other line reopens
+ *  (no kept script, no row for it, a failing or missing item). A line no part proved stays open. No session runs: a run that changes nothing cannot show a
+ *  line met. The result is written beside the record (<record>.closing-<n>.json) and is the closing part's receipt; it reads VERIFIED only when every goal
+ *  line that is not dropped is green. */
+async function closeOnFinal(repoDir: string, p: import("../features/speed/run_group.ts").Program, n: number, env: NodeJS.ProcessEnv, d: ProgramDeps): Promise<import("../features/speed/run_group.ts").RecordWave> {
+  const rg = await import("../features/speed/run_group.ts");
+  const reprove = d.reprove ?? (async (repo: string, runDir: string) => (await import("../engine10/proof_rerun.ts")).rerunProof(repo, runDir, undefined, env));
+  const lines = p.rec.acceptance.filter((l) => l.state !== "dropped"), cache = new Map<string, import("../engine10/proof_rerun.ts").ProofRerun | null>(), rows: Record<string, unknown>[] = [];
+  const head = (() => { try { return safeGit(repoDir, ["rev-parse", "HEAD"]).trim(); } catch { return ""; } })();
+  for (const l of lines) {
+    if (l.state !== "proven" || !l.proven_by) { rows.push({ line: l.id, green: false, why: "no part proved it" }); continue; }
+    const by = l.proven_by, rp = resolve(repoDir, by.receipt), runDir = dirname(rp);
+    let item = 0; try { const j = JSON.parse(readFileSync(rp, "utf8")) as { issue_acceptance?: unknown }; item = (Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown }[] : []).findIndex((r) => typeof r.line === "string" && r.line.startsWith(`[${l.id}] `)) + 1; } catch { /* no receipt: reopens */ }
+    if (!cache.has(runDir) && item) { let r: import("../engine10/proof_rerun.ts").ProofRerun | null = null; try { r = await reprove(repoDir, runDir); } catch { r = null; } cache.set(runDir, r); }
+    const rr = item ? cache.get(runDir) ?? null : null, e = rr && !rr.refused ? rr.lines[String(item)] : undefined, green = !!e && e.proved > 0 && e.failed === 0;
+    rows.push({ line: l.id, part: by.part, receipt: by.receipt, item, proved: e?.proved ?? 0, failed: e?.failed ?? 0, green, ...(green ? {} : { why: !item ? "its receipt lists no row for it" : !rr ? "the part kept no proof script to re-run" : rr.refused ? `the kept script was not run: ${rr.refused}` : "its check did not pass on the final tree" }) });
+    if (!green) Object.assign(l, { state: "open", proven_by: null });
+  }
+  const all = rows.length > 0 && rows.every((r) => r["green"] === true), id = `close-${n}`, file = p.path.replace(/\.json$/, `.${id}.json`);
+  try { writeFileSync(file, JSON.stringify({ program: p.rec.spec_sha256.slice(0, 16), head, at: new Date().toISOString(), verdict: all ? "VERIFIED" : "PARTIAL", lines: rows }, null, 2) + "\n"); } catch (e) { throw new rg.ProgramWriteError(`the closing check could not be written (${(e as Error).message})`); }
+  const wave = rg.addProgramWave(p, [{ id, title: "Re-prove every goal line on the final tree", slice: "Loki re-ran each proving part's kept proof script on the final tree." }]);
+  Object.assign(wave.parts[id]!, { closing: true, lines: lines.map((l) => l.id), state: all ? "done" : "held", started_at: new Date().toISOString(), usd: 0, result: { verdict: all ? "VERIFIED" : "PARTIAL", rc: all ? 0 : 6, head_sha: head || null, receipt: relPath(repoDir, file) } });
+  rg.writeProgram(p.path, p.rec);
+  return wave;
 }
 /** E: the end-of-program account, printed and written beside the record (<record>.account.txt). */
 async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, p: import("../features/speed/run_group.ts").Program, a: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string }): Promise<number> {

@@ -1,5 +1,5 @@
 // loki-ts/src/engine10/stages/intake.ts -- E-04 Intake (ENGINE.md section 4). Deterministic: dirty-tree refusal, branch creation, .git/info/exclude, the issue already-done check, repo map / test map build, plus one cached Project Model discovery session (EL-W1-01). No PRD. Task arrives as literal text (LOKI_E10_TASK_TEXT) or issue.json (LOKI_E10_ISSUE_JSON, default <runDir>/issue.json); outputs task text, title, repo, resumed for later stages.
-import { clipWords, stderrIsTty, taskTitle } from "../../util/term_width.ts"; import { readJudgedSize } from "../sizing.ts";
+import { clipWords, stderrIsTty, taskTitle } from "../../util/term_width.ts"; import { readJudgedSize, SPLIT_PART_ENV } from "../sizing.ts";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { STAGE_BUDGETS, workRoadOn, type RunContext, type RunnerName, type Stage, type StageResult, type TestMap } from "../types.ts";
@@ -45,7 +45,7 @@ function loadIssue(path: string): IssueFields {
   return { state: typeof raw.state === "string" ? raw.state.toLowerCase() : null };
 }
 /** The separate already-done confirmation session runs for issue tasks (an issue can be stale) and when LOKI_E10_ALREADY_DONE_CHECK=1. A direct task skips it: the implement session already answers LOKI_ALREADY_DONE with file:line evidence, so the outcome stays reachable without a second session (h2h 2026-11-01: 20 of 48 runs paid for it, none was already done). */
-export const alreadyDoneCheckOn = (source: "text" | "issue", env: NodeJS.ProcessEnv = process.env): boolean => source === "issue" || env.LOKI_E10_ALREADY_DONE_CHECK === "1";
+export const alreadyDoneCheckOn = (source: "text" | "issue", env: NodeJS.ProcessEnv = process.env): boolean => (source === "issue" && !env[SPLIT_PART_ENV]) || env.LOKI_E10_ALREADY_DONE_CHECK === "1"; // #827: a part of a split or a program (its issue file is the driver's, never a stale issue) asks no separate already-done session; its implement session still answers LOKI_ALREADY_DONE
 /** True only on a deterministic, positive signal: a false negative (state unknown) must never claim already-done. */
 function isAlreadyDone(issue: IssueFields): boolean { return issue.state === "closed"; } // gh 2.105.0 reports no merged flag on closedByPullRequestsReferences, so the issue state is the only signal here (loki-mode#723); the preflight stop checks the merged pull request itself
 /** SPEED-EXEC-SPEC-PREFETCH: start the exec-spec generator call the Wall stage will make on the lean path (wall.ts wallRoute decides, for both), so the model writes while intake runs the
