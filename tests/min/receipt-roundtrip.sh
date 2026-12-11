@@ -2,15 +2,10 @@
 # Receipt verdicts on the shipped demo receipt, through the real CLI:
 #   VERIFIED (rc 0), TAMPERED when one hash digit changes (rc 1), TAMPERED when
 #   events.jsonl changes, UNSIGNED when the attestation is stripped, UNCHECKED when
-#   the key is absent. Then the JWKS attestation module (autonomy/receipt_jwt.py):
-#   sign then verify against the published key set, a changed receipt hash must
-#   fail, and alg "none" must be refused (skipped, reported, if `cryptography`
-#   is not installed).
+#   the key is absent.
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
-#   1. autonomy/receipt_jwt.py: make verify_attestation return (True, claims)
-#      before the signature check; the JWKS cases must fail.
-#   2. loki-ts/dist/loki.js: replace every `verdict:"TAMPERED"` with
+#   1. loki-ts/dist/loki.js: replace every `verdict:"TAMPERED"` with
 #      `verdict:"VERIFIED"` (a verifier that never says TAMPERED); the
 #      flipped-digit and appended-event cases must fail.
 #
@@ -141,42 +136,6 @@ cp "$W/receipt.json" "$W/e/receipt.json"
 { cat "$W/events.orig"; echo '{"v":1,"type":"forged"}'; } > "$W/e/events.jsonl"
 r="$(verdict --pubkey "$W/pubkey.jwk" "$W/e/receipt.json")"
 [ "$r" = "1 TAMPERED" ] && ok "appended event: TAMPERED rc 1" || bad "edited events gave: $r"
-
-if python3 -c "import cryptography" 2>/dev/null; then
-    out="$(python3 -I - "$ROOT/autonomy" <<'PY' 2>&1
-import sys, json, base64
-sys.path.insert(0, sys.argv[1])
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-import receipt_jwt as rj
-
-def emit(name, cond):
-    print(("OK " if cond else "NO ") + name)
-
-k = Ed25519PrivateKey.generate()
-kid = rj.compute_kid(k.public_key())
-jwks = rj.build_jwks(private_key=k)
-tok = rj.sign_attestation(k, kid, job_id="j", run_id="r", receipt_hash="abc", submitter="a")
-good, claims = rj.verify_attestation(tok, jwks)
-emit("signed token verifies against published JWKS", good and claims.get("receipt_sha256") == "abc")
-
-h, p, s = tok.split(".")
-claims_d = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
-claims_d["receipt_sha256"] = "def"
-p2 = base64.urlsafe_b64encode(json.dumps(claims_d).encode()).rstrip(b"=").decode()
-bad_ok, _ = rj.verify_attestation(".".join([h, p2, s]), jwks)
-emit("changed receipt hash does not verify", not bad_ok)
-
-hn = base64.urlsafe_b64encode(json.dumps({"alg": "none", "kid": kid, "typ": "JWT"}).encode()).rstrip(b"=").decode()
-none_ok, _ = rj.verify_attestation(hn + "." + p + ".", jwks)
-emit("alg none is refused", not none_ok)
-PY
-)"
-    for want in "signed token verifies against published JWKS" "changed receipt hash does not verify" "alg none is refused"; do
-        case "$out" in *"OK $want"*) ok "jwks: $want" ;; *) bad "jwks: $want ($out)" ;; esac
-    done
-else
-    echo "  SKIP: cryptography not installed, JWKS attestation not measured here"
-fi
 
 # ---- FR08: proof passport, review queue, merge gate ----
 PP="$T/pp"

@@ -538,8 +538,8 @@ def main(argv=None):
     # A workspace that does not EXIST is not the same fact as a workspace with
     # no cost history, and exit 0 collapsed them. A CI job doing
     # `model-advisor.py "$WS" && ...` on a mistyped or unmounted path saw green
-    # and carried on. Every sibling tool distinguishes these (run-replay 66,
-    # cost-guard 2, receipt-bundle 3); this one did not.
+    # and carried on. Sibling tools distinguish these (run-replay 66); this one
+    # did not.
     if not os.path.isdir(args.workspace):
         sys.stderr.write(
             "cannot advise: workspace does not exist: %s\n" % args.workspace)

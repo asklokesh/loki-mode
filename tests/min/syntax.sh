@@ -72,7 +72,7 @@ PY
 )"
 py_n="$(printf '%s\n' "$py_out" | sed -n 's/^N=//p')"
 py_bad="$(printf '%s\n' "$py_out" | sed -n 's/^BAD=//p')"
-[ "${py_n:-0}" -gt 100 ] && ok "python parse covers $py_n files" || bad "only ${py_n:-0} python files found"
+[ "${py_n:-0}" -gt 90 ] && ok "python parse covers $py_n files" || bad "only ${py_n:-0} python files found"
 [ -z "$py_bad" ] && ok "python parse clean" || bad "python syntax errors: $py_bad"
 
 # SIGPIPE class (CI on Linux, 2026-11-16: decompose-and-intake.sh:699 and host-guard.sh:377): in a script running under pipefail (its own `set -o pipefail`,

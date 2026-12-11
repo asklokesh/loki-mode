@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail a build when a run's TOKEN usage regressed. A token gate for CI.
 
-tools/cost-guard.py gates on dollars. Dollars are a derived unit: they depend
+A dollar gate is the wrong unit. Dollars are a derived unit: they depend
 on a per-provider price table that changes under you, so a fixed dollar
 ceiling silently LOOSENS the moment a cheaper model is swapped in and tightens
 on a dearer one, without the work having changed at all. Tokens are the
@@ -16,7 +16,7 @@ information about budget compliance. Exit 0 is reachable from exactly ONE
 place in this file (the end of evaluate()), and only downstream of a real
 measurement. No policy, no records, unmeasured tokens: all 2.
 
-WHICH FIELDS COUNT AS MEASURED, and why it is not cost-guard's five.
+WHICH FIELDS COUNT AS MEASURED.
 Whether a number is measured is record_is_measured() in
 autonomy/lib/efficiency_cost.py, imported and never restated. But that
 predicate is satisfied by cost OR tokens, and this gate is about tokens, so it

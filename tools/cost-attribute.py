@@ -215,8 +215,8 @@ def attribute(workspace):
     # efficiency records survive, would otherwise print a confident cost table
     # under the heading "cost attribution" while the thing being attributed TO
     # was never read. That is a report over-claiming its own subject, and it
-    # exits non-zero instead. cost-history.py and run-replay.py remain the
-    # right tools when only the cost axis is wanted.
+    # exits non-zero instead. run-replay.py remains the right tool when only
+    # the cost axis is wanted.
     if not events:
         return {
             "status": "nothing_to_attribute",
