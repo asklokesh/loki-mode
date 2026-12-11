@@ -624,7 +624,6 @@ _UNTRUSTED_FIELDS = {
     "loki_task_queue_list": ("tasks",),
     "loki_task_queue_update": ("task",),
     "loki_project_status": ("orchestrator", "project"),
-    "loki_counter_evidence_template": ("template",),
     "loki_quality_report": ("*",),
     "loki_state_get": ("*",),
     "loki_agent_metrics": ("agents", "aggregate", "token_economics"),
@@ -3035,16 +3034,15 @@ async def loki_get_doc_coverage() -> str:
 
 
 # ============================================================
-# Phase 1 artifact tools (v7.5.3) -- expose findings + learnings +
-# counter-evidence templates produced by the Bun runner under .loki/.
+# Phase 1 artifact tools (v7.5.3) -- expose findings + learnings
+# under .loki/.
 # ============================================================
 
 @mcp.tool()
 async def loki_findings(iteration: int = -1) -> str:
     """Read structured code-review findings for a given iteration.
     Use it to read the structured review findings of one iteration, newest by
-    default. Do not use it for gate and council summaries (use loki_quality_report)
-    or to prepare counter-evidence (use loki_counter_evidence_template).
+    default. Do not use it for gate and council summaries (use loki_quality_report).
 
     Args:
         iteration: iteration number (default -1 = most recent).
@@ -3329,68 +3327,6 @@ async def loki_verify_fast(path: str = ".", diff_base: str = "") -> str:
         raise LokiToolError(
             'internal_error', str(exc) or type(exc).__name__,
             'Verification did not run; treat the verdict as INCONCLUSIVE and retry.')
-
-
-@mcp.tool()
-async def loki_counter_evidence_template(iteration: int) -> str:
-    """Generate a counter-evidence file template for the given iteration.
-    Use it when you disagree with review findings and need a pre-filled file to
-    argue each one. Do not use it to read the findings themselves (use
-    loki_findings); it only generates the template for the iteration.
-
-    Pre-fills canonical findingId for each Critical/High finding so the
-    user only has to fill in `claim` + `proofType`. Save the template
-    body to .loki/state/counter-evidence-<iteration>.json to dispute
-    findings via the override council.
-    """
-    _emit_tool_event_async('loki_counter_evidence_template', 'start',
-                           parameters={'iteration': iteration})
-    try:
-        findings_data = json.loads(await loki_findings(iteration=iteration))
-        if 'error' in findings_data:
-            _emit_tool_event_async('loki_counter_evidence_template', 'complete',
-                                   result_status='error',
-                                   error=findings_data.get('error'))
-            return json.dumps(findings_data)
-        findings = findings_data.get('findings', [])
-        if not findings:
-            _emit_tool_event_async('loki_counter_evidence_template', 'complete',
-                                   result_status='success')
-            return json.dumps({"iteration": iteration, "template": None,
-                               "message": f"No findings for iteration {iteration}."})
-        evidence = []
-        for f in findings:
-            if f.get('severity') not in ('Critical', 'High'):
-                continue
-            head = (f.get('raw') or '').strip()[:80]
-            evidence.append({
-                "findingId": f"{f.get('reviewer', '')}::{head}",
-                "claim": "(describe why this finding is wrong, in one sentence)",
-                "proofType": "duplicate-code-path",
-                "artifacts": ["(file path or command output backing your claim)"],
-                "_finding_for_reference": {
-                    "severity": f.get('severity'),
-                    "description": f.get('description'),
-                    "file": f.get('file'),
-                    "line": f.get('line'),
-                },
-            })
-        result = {
-            "iteration": iteration,
-            "template": {"iteration": iteration, "evidence": evidence},
-            "usage": (f"Save to .loki/state/counter-evidence-{iteration}.json "
-                      "after filling in `claim` and `proofType`. proofType MUST "
-                      "be one of: file-exists, test-passes, grep-miss, "
-                      "reviewer-misread, duplicate-code-path, out-of-scope."),
-        }
-        _emit_tool_event_async('loki_counter_evidence_template', 'complete',
-                               result_status='success')
-        return json.dumps(result)
-    except Exception as e:
-        logger.error(f"loki_counter_evidence_template failed: {e}")
-        _emit_tool_event_async('loki_counter_evidence_template', 'complete',
-                               result_status='error', error=str(e))
-        raise
 
 
 # ============================================================
