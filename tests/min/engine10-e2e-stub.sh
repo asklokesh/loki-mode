@@ -5334,9 +5334,14 @@ console.log([p.startsWith("Receipt PARTIAL. Loki deep verify: no new failure"), 
 # ---- #683 DEEP STATUS end ----
 
 # ---- #756 ROUTE --session: the shell route refuses a missing, empty, flag-shaped or repeated --session value as commands/start.ts does, and never takes the
-# next flag as the mode. Plant: put back `--session) session_mode="$val"; continue ;;` in autonomy/route.sh and every refusal below reads empty.
+# next flag as the mode. Plant: put back `--session) session_mode="$val"; continue ;;` in autonomy/route.sh and no --session refusal is printed.
 L756="$(bash -c '. "$1/autonomy/route.sh"; for c in "--session" "--session=" "--session --no-pr" "--session bare --session full"; do read -ra a <<< "$c"; loki_route_resolve start "do a thing" "${a[@]}" 2>/dev/null; printf "%s|" "$R_ERR"; done' _ "$ROOT")"
 case "$L756" in "loki: --session needs a value, got nothing "*"|loki: --session needs a value, got an empty value "*"|loki: --session needs a value, got '--no-pr' "*"|loki: --session was given more than once; pass it a single time|") ok "#756 route --session: missing, empty, flag-shaped and repeated values are refused with the start.ts wording" ;; *) bad "#756 route --session gave '$L756'" ;; esac
+# The bare boundary keeps the issue rule's local bind and own-database sentences, and the guard sentence no longer reads as the guard's full list.
+# Plant: drop OWN_DB_SENTENCE from BARE_BOUNDARY in e10ext/context.ts.
+L756B="$(bun --no-env-file --config=/dev/null -e 'const cx = await import(process.argv[1] + "/loki-ts/src/e10ext/context.ts");
+console.log([cx.BARE_BOUNDARY.includes(cx.BIND_LOCAL_SENTENCE), cx.BARE_BOUNDARY.includes(cx.OWN_DB_SENTENCE), cx.ISSUE_RULE_LINE.includes(cx.BIND_LOCAL_SENTENCE) && cx.ISSUE_RULE_LINE.endsWith(cx.OWN_DB_SENTENCE), cx.OWN_DB_SENTENCE.includes("never apply migrations"), cx.GUARD_BODY_SENTENCE.includes("refuses some command shapes")].join(","));' "$ROOT" 2>&1)"
+[ "$L756B" = "true,true,true,true,true" ] && ok "#756 bare boundary: the bare brief keeps the local bind and own-database sentences of the issue rule, and the guard sentence says its list is not complete" || bad "#756 bare boundary gave '$L756B'"
 # ---- #756 ROUTE --session end ----
 
 finish
