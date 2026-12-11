@@ -714,7 +714,6 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal): Promi
     for (const rel of reprovedBad) { notProven.add(`Wall test fails at its committed path: ${rel}`); reasons.push({ kind: "Wall test fails at its committed path", detail: rel }); } // held_by names this hold too: it is the one publish adds
     if (reprovedBad.length > 0 && !wallDone) { await g(ctx)(["update-ref", "HEAD", "HEAD^"]); await g(ctx)(["read-tree", "HEAD"]); } // drop the child: nothing unproven is published
     const wallPub = wallPub0 && reprovedBad.length === 0, verdict: Verdict = reprovedBad.length > 0 ? "PARTIAL" : verdict3;
-    { const sx = o.implement?.sysedit as Obj | undefined, sites = (Array.isArray(sx?.rewrites) ? (sx!.rewrites as Obj[]) : []).map((r) => `${String(r.file)}:${String(r.line)}`); if (sites.length) notProven.add(`completed by rule, no model (LOKI_E10_SYSEDIT; a failing check now passes): ${sites.join(", ")}`); } // a disclosure of lines the run did not write itself, never an input to the verdict
     for (const n of unusedNotes) notProven.add(n);
     for (const n of baseNotes) notProven.add(n); for (const n of droppedNotes) notProven.add(n);
     if (allLinesMet) for (const n of unfinished) notProven.add(`${n} (outside the issue's acceptance lines, every one of which is met; disclosed, does not cap)`);
