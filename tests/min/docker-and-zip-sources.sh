@@ -514,6 +514,13 @@ if command -v helm >/dev/null 2>&1; then
     else
         ok "serverless with neither the Hub queue nor queue.command refuses to render"
     fi
+    for jobonly in workspace.initClone.enabled=true persistence.checkpoints.existingClaim=x; do
+        if helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=serverless --set "$jobonly" > /dev/null 2>&1; then
+            bad "serverless with the job-only $jobonly rendered (it would do nothing)"
+        else
+            ok "serverless with the job-only $jobonly refuses to render"
+        fi
+    done
     if helm template rel "$H" "${E[@]}" > "$T/ent.yaml" 2>"$T/ent.err"; then
         python3 -I - "$T/ent.yaml" > "$T/ent.res" 2>&1 <<'PY'
 import re, sys

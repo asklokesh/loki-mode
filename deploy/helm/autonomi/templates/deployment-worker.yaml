@@ -40,10 +40,9 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
-      # Kubernetes' default grace period is 30 seconds; a build takes minutes.
-      # This gives the running item time to finish after SIGTERM on a rolling
-      # upgrade, node drain or scale-down. An item cut off anyway is not lost:
-      # its Hub lease expires and another worker leases it again.
+      # On SIGTERM `loki queue work` stops the running item's run and leaves
+      # the item leased; its Hub lease expires and another worker leases it
+      # again (loki-ts/src/commands/queue.ts controlWork).
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
       {{- with .Values.worker.runtimeClassName }}
       runtimeClassName: {{ . | quote }}

@@ -308,6 +308,12 @@ multiple templates is harmless (the first failing one stops the render).
 {{- if and (has .Values.worker.mode (list "deployment" "serverless")) (not (include "autonomi.hubQueueOn" .)) (not .Values.queue.command) }}
 {{- fail (printf "worker.mode=%s takes its work from the Hub queue: set worker.hubQueue.enabled=true, or set queue.command to your own consumer." .Values.worker.mode) }}
 {{- end }}
+{{- if and (has .Values.worker.mode (list "deployment" "serverless")) .Values.workspace.initClone.enabled }}
+{{- fail (printf "workspace.initClone applies to worker.mode=job only; in mode %s each item is cloned by loki queue work into an emptyDir. Set workspace.initClone.enabled=false." .Values.worker.mode) }}
+{{- end }}
+{{- if and (has .Values.worker.mode (list "deployment" "serverless")) .Values.persistence.checkpoints.existingClaim }}
+{{- fail (printf "persistence.checkpoints.existingClaim applies to worker.mode=job only; in mode %s the work folder is an emptyDir and the Hub queue holds the work. Unset it." .Values.worker.mode) }}
+{{- end }}
 {{- end }}
 
 {{/*

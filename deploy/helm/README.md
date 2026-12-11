@@ -324,8 +324,8 @@ does not render or run them.
   |                                                   |
   |  podFailurePolicy:                                |
   |    exit 20  -> FailJob now (terminal, no retry)   |
-  |    eviction -> Ignore (resume, not a retry)       |
-  |    other nonzero / SIGKILL -> retry + resume      |
+  |    disruption -> Ignore (not counted)             |
+  |    other nonzero / SIGKILL -> retry               |
   +---------------------------------------------------+
                         |
                         | mounts WORKDIR /workspace
@@ -441,17 +441,21 @@ running with no worker at all and no error anywhere.
 - `keda.enabled=true` scales on queue depth via KEDA; `keda.triggers` defines
   the source, and `maxReplicaCount` bounds it. With the Hub queue on
   (`worker.hubQueue.scaleOnQueued`, default true) the chart adds a metrics-api
-  trigger on `GET /v1/queue/stats`. Give KEDA its own token through
-  `worker.hubQueue.statsTokenSecret` (`name` and `key`): a token that carries
-  only the Hub's `queue:stats` scope, so the autoscaler cannot lease, complete
-  or change work. Left empty, KEDA uses the worker token as before.
+  trigger on `GET /v1/queue/stats`. `worker.hubQueue.statsTokenSecret` (`name`
+  and `key`) gives KEDA its own token; left empty, KEDA uses the worker token as
+  before. At v11.236.0 the Hub serves that route to the owner token only, so a
+  narrower token gets a 401 and KEDA does not scale. Once the Hub has the
+  `queue:stats` scope (being added by another lane), use a token with only that
+  scope, so the autoscaler cannot lease, complete or change work.
 
 ### Worker sandbox and network
 
 - Every worker pod runs non-root with seccomp `RuntimeDefault`, no privilege
-  escalation and all capabilities dropped (Pod Security `restricted`). The root
-  filesystem stays writable, because the agent CLI writes its settings file in
-  `$HOME`; not proven on a cluster.
+  escalation and all capabilities dropped (the settings Pod Security
+  `restricted` asks for; the chart does not label the namespace). The same pod
+  context applies to the Control Plane. The worker root filesystem stays
+  writable: which paths the worker writes outside `/workspace` has not been
+  checked, so a read-only root is not offered for the worker yet.
 - `worker.runtimeClassName` (empty by default) selects a RuntimeClass your
   cluster already has, such as `gvisor` or `kata`. The chart does not install
   the runtime; a missing class leaves the pods unschedulable rather than

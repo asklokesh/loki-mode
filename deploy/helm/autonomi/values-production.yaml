@@ -36,7 +36,7 @@ worker:
       memory: 4Gi
 
 persistence:
-  # /workspace durable volume (per-build state + worker JSONL audit).
+  # Job-mode /workspace volume (the checkout and its .loki run folder).
   checkpoints:
     enabled: true
     size: 50Gi

@@ -33,7 +33,7 @@ controlplane:
 # do not apply and are intentionally omitted.
 
 persistence:
-  # /workspace durable volume. ReadWriteOnce is correct: a single Job pod (and
+  # Job-mode /workspace volume. ReadWriteOnce is correct: a single Job pod (and
   # its retry) mounts it. ReadWriteMany is NOT needed for the Job model and is
   # intentionally not set here.
   checkpoints:
