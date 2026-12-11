@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.228.0 (2026-12-10)
+
+Removed the rule-based "system edit". 361 lines deleted, 3 added.
+
+### Removed
+- The system edit: after a completed verify, a fixed rule with no model behind it could rewrite the change, and any rewrite forced a second complete verify. It is gone, with its switch `LOKI_E10_SYSEDIT`, which is now ignored.
+- Why: on a measured real task it rewrote one place, which cost a second complete verify of 82 minutes including the repository's whole test suite; the rewrite fixed 3 checks and broke 31 and was undone. No recorded run shows a system edit that was kept. Since v11.227.0 a failing check is handled by a model-led fix round in the same run.
+
+### Limits
+- Checked by typecheck and shell syntax checks. The test suites were not run, and no run was made on the changed path.
+- The measured run was on v11.216.1. The saving on current versions is not measured.
+- Two smaller repeats remain inside verify and are not changed here: the type check on the base commit runs again in each verify where the type check is failing, and a base suite record that was cut short by a timeout is run again.
+
+### Truth meter
+- Truth meter: not measured on this candidate (88e7cc6a8); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (88e7cc6a8).
+- False VERIFIED set: not run on this candidate (88e7cc6a8).
+- Blind score: not run on this candidate (88e7cc6a8).
+- Real runs: not run on this candidate (none recorded for v11.228.0).
+
 ## v11.227.0 (2026-12-10)
 
 A run that would end FAILED or PARTIAL now keeps working in the same run. A model reads each open item and decides whether Loki can fix it now.
