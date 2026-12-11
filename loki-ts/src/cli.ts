@@ -372,10 +372,6 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         const { runInternalSpecText } = await import("./commands/start.ts");
         return runInternalSpecText(rest.slice(1));
       }
-      if (subcmd === "exec-manifest") {
-        const { runInternalExecManifest } = await import("./commands/internal_exec_manifest.ts");
-        return runInternalExecManifest(rest.slice(1));
-      }
       if (subcmd === "triage") {
         const { runTriageCli } = await import("./features/triage.ts");
         return runTriageCli(rest.slice(1));

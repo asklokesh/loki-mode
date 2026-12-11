@@ -121,7 +121,7 @@ export async function questionCard(ctx: RunContext, task: string, reason: string
   if (signal?.aborted || process.env["LOKI_E10_QUESTION_CARD"] === "0") return null;
   if (!questionCallOverride && ctx.provider !== "claude") return null; // opencode on any model: the first-sentence fallback (this call runs on the Claude route only)
   try {
-    const call = questionCallOverride ?? ((sys: string, p: string) => consultCallFor(process.env["LOKI_E10_QUESTION_MODEL"] || roleModel("helper") || "claude-haiku-5-5", join(ctx.repoDir, ".loki"), process.env, 30_000, { maxTokens: 400, thinking: "off", role: "helper" })(sys, p, "question-card"));
+    const call = questionCallOverride ?? ((sys: string, p: string) => consultCallFor(roleModel("helper") || "claude-haiku-5-5", join(ctx.repoDir, ".loki"), process.env, 30_000, { maxTokens: 400, thinking: "off", role: "helper" })(sys, p, "question-card"));
     const prompt = [QUESTION_HEAD, `The task:\n${task.slice(0, 3000)}`, `The agent stopped and asked:\n${reason.slice(0, 2000)}`, `The end of its last message:\n${reply.slice(-1500)}`].join("\n\n");
     const r = await Promise.race([call(QUESTION_SYSTEM, prompt), new Promise<{ text: null }>((res) => setTimeout(() => res({ text: null }), 30_000).unref?.())]);
     return parseQuestionCard(r.text);

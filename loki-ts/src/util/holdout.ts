@@ -8,10 +8,9 @@ import { sealedWallDir } from "./check_result.ts";
 
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 
-/** Default Wall holdout ratio (D99 item 4, C-C4): on by default. LOKI_WALL_HOLDOUT=0 or LOKI_WALL_HOLDOUT_RATIO=0 opts out; LOKI_WALL_HOLDOUT_RATIO=0.4 holds out ~40%, capped at 0.9. An unparseable value falls back to the default, never to off. */
+/** Default Wall holdout ratio (D99 item 4, C-C4): on by default. LOKI_WALL_HOLDOUT_RATIO=0 opts out; LOKI_WALL_HOLDOUT_RATIO=0.4 holds out ~40%, capped at 0.9. An unparseable value falls back to the default, never to off. */
 export const WALL_HOLDOUT_DEFAULT_RATIO = 0.2;
 export function wallHoldoutRatio(env: NodeJS.ProcessEnv = process.env): number {
-  if (env["LOKI_WALL_HOLDOUT"]?.trim() === "0") return 0;
   const raw = env["LOKI_WALL_HOLDOUT_RATIO"]; if (raw === undefined || raw.trim() === "") return WALL_HOLDOUT_DEFAULT_RATIO;
   if (!/^(\d+\.?\d*|\.\d+)$/.test(raw.trim())) return WALL_HOLDOUT_DEFAULT_RATIO; // decimal only: hex (0x1), exponent, sign and words are garbage
   const r = Number(raw); return Number.isFinite(r) ? Math.min(r, 0.9) : WALL_HOLDOUT_DEFAULT_RATIO;
