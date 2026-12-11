@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.241.0 - `loki receipt list` and `show` read real receipts; the compose file and enterprise pages made true
+
+More of the cleanup (#777, #837). Nothing here was run through the test suites yet; see Limits.
+
+### Fixed
+- `loki receipt list` lists the default engine's receipts, newest first, with run id, sealed time, verdict and cost (`--json` gives the same rows). `loki receipt show <run id>` runs the same check as `loki verify` (`--json` prints the stored receipt). Both read a folder from older releases before and showed "No proofs found" to a person with real runs.
+
+### Removed
+- The Splunk and CEF exporter and its settings. Nothing called it, so those settings never sent anything; the page now says Loki has no built-in forwarding.
+- Bare `loki report`, which read only the removed engine's files. It now points to `loki status`, `loki receipt list`, `loki receipt show` and `loki report kpis`.
+- The webhook receiver from the Docker Compose file. Compose has no Hub queue or workers, and the receiver ran builds in a container with no credentials to build with. The compose service profile is a worker plus Redis; webhooks go to the chart's receiver or to `loki trigger` on a machine that holds the credentials.
+- Three undocumented settings: two old opt-outs (`LOKI_CONTINUE_FIX`, `LOKI_GROUP_RESUME`) and one duplicate of the host guard switch (`LOKI_WORKSPACE_ROOTS`).
+
+### Changed
+- Enterprise pages no longer tell people to configure TLS with a flag the product refuses (terminate TLS at a proxy), no longer show a port and settings that do not exist, and list the roles that exist (worker, intake).
+- The signed-receipts page says who signs: the worker that ran the build. It had described a separate signing receiver that was never offered.
+- Eight more settings users can set are documented.
+
+### Size
+- 16 files, 126 lines added and 1,474 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; the release syntax gate, version consistency and the secret scan pass; no label file changed.
+- `loki receipt list` and `show` were tried on a fixture: list in text and JSON, and show of an unknown id exits non-zero. `docker compose config` validates.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818).
+- `loki receipt open`, `md`, `badge`, `share` and `verify` still accept old proof ids; being fixed.
+- 19 undocumented settings are read inside calibration-protected files and were not touched.
+
+### Truth meter
+- Truth meter: not measured on this candidate (f5d94677c); no score exists on this machine.
+
 ## v11.240.0 - a narrow intake role for the webhook receiver; audit pages that describe what exists; a server database URL is refused
 
 Security and honesty fixes (#828, #831, #832, #835) and more deletion (#777). Nothing here was run through the test suites yet; see Limits.
