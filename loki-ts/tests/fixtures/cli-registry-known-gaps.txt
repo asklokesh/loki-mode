@@ -129,8 +129,6 @@ projects ls
 projects remove
 projects rm
 projects sync
-proof chain
-proof passport
 proof releases
 proof verify
 provider current

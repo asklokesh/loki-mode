@@ -172,20 +172,23 @@ export function costTimeline(lokiDir: string) {
   }
   const runs: Rec[] = [];
   let projectTotal = 0, runsMeasured = 0;
-  const proofs = join(lokiDir, "proofs");
+  // One row per sealed run receipt (.loki/runs/<id>/receipt.json); generated_at is when the receipt was written.
+  const runsDir = join(lokiDir, "runs");
   let entries: string[] = [];
-  try { entries = readdirSync(proofs).sort(); } catch { /* none */ }
+  try { entries = readdirSync(runsDir).sort(); } catch { /* none */ }
   for (const e of entries) {
-    try { if (!statSync(join(proofs, e)).isDirectory()) continue; } catch { continue; }
-    const p = readJson(join(proofs, e, "proof.json"));
+    const rp = join(runsDir, e, "receipt.json");
+    let sealed: string | null = null;
+    try { sealed = statSync(rp).mtime.toISOString(); } catch { continue; }
+    const p = readJson(rp);
     if (!isObj(p)) continue;
     const cost = isObj(p.cost) ? p.cost : {};
     const usd = isNum(cost.usd) ? cost.usd : null;
     if (usd !== null) { projectTotal += usd; runsMeasured++; }
     runs.push({
-      run_id: p.run_id ?? e, generated_at: p.generated_at ?? null, model: isObj(p.provider) ? (p.provider.model ?? null) : null,
-      cost_usd: usd !== null ? r6(usd) : null, cost_partial: cost.cost_partial === true,
-      files_changed: isObj(p.files_changed) ? (p.files_changed.count ?? null) : null, final_verdict: isObj(p.council) ? (p.council.final_verdict ?? null) : null,
+      run_id: p.run_id ?? e, generated_at: sealed, model: typeof p.model === "string" ? p.model : null,
+      cost_usd: usd !== null ? r6(usd) : null, cost_partial: isNum(cost.measured_sessions) && isNum(cost.total_sessions) && cost.measured_sessions < cost.total_sessions,
+      final_verdict: typeof p.verdict === "string" ? p.verdict : null,
     });
   }
   runs.sort((a, b) => String(b.generated_at ?? "").localeCompare(String(a.generated_at ?? "")));

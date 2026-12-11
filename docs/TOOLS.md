@@ -1,15 +1,15 @@
 # Bundled tools
 
-`tools/` holds 32 standalone scripts that ship with loki-mode. They read
+`tools/` holds 45 standalone scripts that ship with loki-mode. They read
 artifacts a run leaves behind and answer one question each. None of them starts
 a build or spends money on inference.
 
-Two qualifications to that, because "read-only" is not true of all 32:
+Two qualifications to that, because "read-only" is not true of all of them:
 `probe-model-catalog.py` makes network requests to provider documentation pages,
 and several write files (`gate-init.py`, `cost-history.py record`,
 `baseline-pin.py set`, `receipt-export.py --out`, `gate-log.py record`). Where a
 tool asserts read-only in its own help, this page repeats the assertion;
-`preflight.sh`, `gate-status.py`, `cost-attribute.py` and `run-replay.py` do.
+`preflight.sh`, `cost-attribute.py` and `run-replay.py` do.
 
 Every command and every output on this page was executed against loki-mode
 9.8.1 before being written down. Where a tool reports UNKNOWN or refuses to
@@ -249,26 +249,6 @@ Filters: `--min-usd`, `--max-usd`, `--failed-only`, `--since YYYY-MM-DD`.
 
 One exit code a CI job branches on, plus the tools that configure, render, and
 track it.
-
-### `gate-status.py`
-
-**Answers:** is this repo's merge gate actually set up and working? Start here.
-One screen, read-only.
-
-```
-$ python3 tools/gate-status.py /tmp/ws
-Merge gate status for /tmp/ws
-  (read-only: starts nothing, spends nothing, contacts no provider)
-
-COMPONENT      STATE     DETAIL
-policy         OK        /tmp/ws/.loki-policy.json is valid and enforces: --require-receipt
-baseline       PROBLEM   NO BASELINE: no baseline pinned. Pin one with: tools/baseline-pin.py set <workspace>
-cost_history   UNKNOWN   no measured cost history; record a run first.
-would_run      OK        yes: ci-gate would enforce the loaded policy on the next run
-
-GATE: UNKNOWN -- the merge gate cannot be fully verified from here, so it is not known to be working
-```
-Exit 2: a gate that is not known to be working is not reported as working.
 
 ### `gate-init.py`
 

@@ -14954,9 +14954,7 @@ main() {
             cmd_outcomes "$@"
             ;;
         own|handoff)
-            # Finish-and-own: a plain-English ownership handoff for a non-technical
-            # owner (what was built, is it working, how to run/deploy, what is left).
-            # `loki handoff` is an alias for `loki own`.
+            # The last run's handoff (.loki/review/HANDOFF.md); `loki handoff` is an alias.
             cmd_own "$@"
             ;;
         version|--version|-v)
@@ -20438,7 +20436,7 @@ cmd_cost() {
                 echo "Usage: loki cost [options]"
                 echo ""
                 echo "Shows the current run's spend (from .loki/metrics/efficiency/),"
-                echo "per-run history (from .loki/proofs/), model routing by spend, and"
+                echo "per-run history (the receipts in .loki/runs/), model routing by spend, and"
                 echo "budget status. Budgets warn at 80% and hard-stop at 100%."
                 echo ""
                 echo "Options:"
@@ -20538,6 +20536,7 @@ cmd_cost() {
 import json
 import os
 import sys
+from datetime import datetime, timezone
 
 loki_dir = os.environ.get("LOKI_DIR", ".loki")
 skill_dir = os.environ.get("LOKI_SKILL_DIR", "")
@@ -20624,18 +20623,18 @@ if lib_available:
     except Exception:
         current_cost = None
 
-# --- per-run history from .loki/proofs/ ----------------------------------
+# --- per-run history from the sealed receipts in .loki/runs/<id>/receipt.json ---
 runs = []
 project_total = 0.0
-proofs_dir = os.path.join(loki_dir, "proofs")
-if os.path.isdir(proofs_dir):
-    for name in sorted(os.listdir(proofs_dir)):
-        run_dir = os.path.join(proofs_dir, name)
-        proof_json = os.path.join(run_dir, "proof.json")
-        if not os.path.isfile(proof_json):
+runs_dir = os.path.join(loki_dir, "runs")
+if os.path.isdir(runs_dir):
+    for name in sorted(os.listdir(runs_dir)):
+        rp = os.path.join(runs_dir, name, "receipt.json")
+        if not os.path.isfile(rp):
             continue
         try:
-            d = json.load(open(proof_json))
+            d = json.load(open(rp))
+            sealed = datetime.fromtimestamp(os.path.getmtime(rp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         except Exception:
             continue
         if not isinstance(d, dict):
@@ -20650,11 +20649,10 @@ if os.path.isdir(proofs_dir):
                 run_cost_num = None
         runs.append({
             "run_id": d.get("run_id", name),
-            "generated_at": d.get("generated_at"),
-            "model": (d.get("provider") or {}).get("model"),
+            "generated_at": sealed,
+            "model": d.get("model"),
             "cost_usd": run_cost_num,
-            "files_changed": (d.get("files_changed") or {}).get("count"),
-            "final_verdict": (d.get("council") or {}).get("final_verdict"),
+            "final_verdict": d.get("verdict"),
         })
 if cost_month:
     runs = [r for r in runs if (r.get("generated_at") or "").startswith(cost_month)]
@@ -25131,12 +25129,12 @@ cmd_outcomes() {
             echo "Usage: loki outcomes [--json] [--run-id <id>]"
             echo "       loki outcomes canary <command> [options]"
             echo ""
-            echo "Follows each Evidence Receipt past the moment it was written and"
+            echo "Follows each run receipt (.loki/runs) past the moment it was sealed and"
             echo "reports, from local git only: was it reverted, did its lines survive,"
             echo "how much was reworked, and the change-failure rate across receipts."
             echo ""
-            echo "A receipt is measured ONLY when sha algebra proves base..head is that"
-            echo "change. Everything else reads UNKNOWN with a named reason -- never 0,"
+            echo "A receipt is measured ONLY when base..head re-derives to its diff_sha256"
+            echo "and head is reachable from HEAD. Everything else reads UNKNOWN with a named reason -- never 0,"
             echo "never a pass. Read-only: it never writes to the repo it analyses."
             echo ""
             echo "'loki outcomes canary' runs the local plan, record, evaluate, receipt,"
@@ -27187,64 +27185,43 @@ loki_tier_gate() {
     return 0
 }
 
-# loki own - finish-and-own (v7.88.0): a plain-English ownership handoff for a
-# NON-technical owner. A pure render (autonomy/lib/own-render.py) over the data
-# Loki already captured -- the Evidence Receipt, the completion summary, and
-# USAGE.md -- so it cannot fabricate: the "is it working?" verdict comes verbatim
-# from the receipt's honest headline and is never green unless the receipt is
-# VERIFIED. Default prints the doc; --md writes HANDOFF.md; --json for tooling.
-# `loki handoff` is an alias.
+# loki own (alias loki handoff): print the handoff the last `loki start` run wrote at
+# .loki/review/HANDOFF.md (engine10/output.ts and supervisor.ts write it). It used to render one from
+# the legacy loop's proof page, completion summary and USAGE.md (own-render.py), none of which Loki 10 writes.
 cmd_own() {
-    local renderer="${_LOKI_SCRIPT_DIR}/lib/own-render.py"
-    if [ ! -f "$renderer" ]; then
-        echo -e "${RED}Finish-and-own renderer not found (autonomy/lib/own-render.py).${NC}" >&2
-        exit 2
-    fi
+    local src="${LOKI_DIR:-.loki}/review/HANDOFF.md"
     case "${1:-}" in
         --help|-h|help)
-            echo -e "${BOLD}loki own${NC} - a plain-English ownership handoff (alias: loki handoff)"
+            echo -e "${BOLD}loki own${NC} - the handoff of the last run (alias: loki handoff)"
             echo ""
-            echo "Usage: loki own [--md | --json]"
+            echo "Usage: loki own [--md]"
             echo ""
-            echo "Explains, in plain language for a non-technical owner: what was"
-            echo "built, whether Loki verified it works, how to run it, how to put"
-            echo "it online, what a developer needs to know, and what is left to do."
-            echo "It reads the last build's Evidence Receipt + completion summary;"
-            echo "the 'is it working' verdict is the receipt's honest headline (never"
-            echo "green unless the build is VERIFIED)."
-            echo ""
-            echo "Options:"
-            echo "  --md     Write HANDOFF.md to the project root"
-            echo "  --json   Emit the structured handoff as JSON"
+            echo "Prints .loki/review/HANDOFF.md, which a 'loki start' run writes: the"
+            echo "reviewer notes and the lines that hold nothing. --md copies it to"
+            echo "HANDOFF.md at the project root. For one run's verdict and evidence:"
+            echo "loki receipt md <run id>."
             exit 0
             ;;
+        --json)
+            echo "loki own: --json rendered the legacy proof page and is removed; for one run as JSON: loki receipt show <run id> --json" >&2
+            exit 2
+            ;;
     esac
-    # --md writes HANDOFF.md at the project root (matches the help). The renderer
-    # prints markdown on stdout; the CLI places it as a file, atomically (temp+mv)
-    # so a partial write never leaves a truncated HANDOFF.md. Any other args
-    # (--json, default) pass through and print.
+    if [ ! -f "$src" ]; then
+        echo "loki own: no handoff yet; a 'loki start' run writes ${src}. For a run's evidence: loki receipt list, then loki receipt md <run id>." >&2
+        exit 1
+    fi
     if [ "${1:-}" = "--md" ]; then
         local _handoff="${TARGET_DIR:-.}/HANDOFF.md"
-        local _handoff_tmp="${TARGET_DIR:-.}/.HANDOFF.md.tmp"
-        if python3 "$renderer" --loki-dir "${LOKI_DIR:-.loki}" --md > "$_handoff_tmp" 2>/dev/null; then
-            mv -f "$_handoff_tmp" "$_handoff" && \
-                echo -e "${GREEN}Wrote ${_handoff}${NC} - open it or hand it to whoever owns this build." || \
-                { rm -f "$_handoff_tmp" 2>/dev/null; echo -e "${RED}Could not write HANDOFF.md${NC}" >&2; exit 1; }
-        else
-            rm -f "$_handoff_tmp" 2>/dev/null
-            echo -e "${RED}Could not render the ownership handoff${NC}" >&2
-            exit 1
-        fi
+        cp -f "$src" "$_handoff" || { echo -e "${RED}Could not write ${_handoff}${NC}" >&2; exit 1; }
+        echo -e "${GREEN}Wrote ${_handoff}${NC} (a copy of ${src})."
         exit 0
     fi
-    python3 "$renderer" --loki-dir "${LOKI_DIR:-.loki}" "$@"
-    exit $?
+    cat "$src"
 }
 
 # loki receipt (alias loki proof): receipts are named by run id; the Bun CLI implements them.
 cmd_proof() {
-    local loki_dir="${LOKI_DIR:-.loki}"
-    local proofs_dir="${loki_dir}/proofs"
     local sub="${1:-}"
     [ $# -gt 0 ] && shift
 
@@ -27273,10 +27250,6 @@ cmd_proof() {
             echo "  bundle <run-id>      Write a portable receipt bundle for offline verification"
             echo "  releases [--json]    Release history from git tags; version_is_ahead"
             echo "                       reads UNKNOWN when it cannot be computed"
-            echo "  passport <contract> <id|proof.json> <output.json>"
-            echo "                       Bind work from any agent to a portable Outcome Contract"
-            echo "                       and independently rechecked Evidence Receipt"
-            echo "  chain                The whole verification chain, one verdict (tools/verify-chain.py)"
             echo ""
             echo "Signing: receipts are Ed25519-signed automatically (key auto-generated at"
             echo "~/.loki/keys/receipt-ed25519.pem). To use your own key set"
@@ -27350,89 +27323,14 @@ PYREL
             if [ "$_rc_rc" -ne 0 ] && [ -n "${_LOKI_DELEGATE_WHY:-}" ]; then echo "loki receipt $sub needs the Bun engine: $_LOKI_DELEGATE_WHY" >&2; fi
             exit "$_rc_rc"
             ;;
-        passport)
-            # EXEC-PROOF-01: make the provider-neutral Proof Passport reachable
-            # from the installed product. The Python implementation already
-            # binds the executor/verifier identities, exact contract digest,
-            # exact receipt bytes, and independently re-derived verdict. Before
-            # this subcommand, users had to know the repository-only tools/
-            # path, so the portable proof workflow was not actually a product
-            # workflow for npm consumers.
-            #
-            # The second positional accepts either a local proof id or an
-            # explicit receipt path. That lets a Loki run use its short id while
-            # Claude Code, opencode, Cursor, or any other executor can hand
-            # over a provider-neutral proof.json without copying it into .loki.
-            local contract="${1:-}"
-            local receipt_ref="${2:-}"
-            local output="${3:-}"
-            if [ -z "$contract" ] || [ -z "$receipt_ref" ] || [ -z "$output" ]; then
-                echo -e "${RED}Usage: loki proof passport <contract.json> <proof-id|proof.json> <output.json> [options]${NC}" >&2
-                echo "Options: --repo-dir DIR --markdown-output FILE --force" >&2
-                exit 64
-            fi
-            shift 3
-
-            local receipt_path="$receipt_ref"
-            if [ ! -f "$receipt_path" ]; then
-                receipt_path="${proofs_dir}/${receipt_ref}/proof.json"
-            fi
-            if [ ! -f "$receipt_path" ]; then
-                echo -e "${RED}Receipt not found: ${receipt_ref}${NC}" >&2
-                echo "Pass a proof id from 'loki proof list' or a path to proof.json." >&2
-                exit 2
-            fi
-
-            local passport_tool="${SKILL_DIR}/tools/proof-passport.py"
-            if [ ! -f "$passport_tool" ]; then
-                echo -e "${RED}Proof Passport tool not found: ${passport_tool}${NC}" >&2
-                exit 3
-            fi
-            python3 -E "$passport_tool" "$contract" "$receipt_path" "$output" "$@"
-            exit $?
-            ;;
-        chain)
-            # The whole verification chain, one verdict. tools/verify-chain.py
-            # shipped in files[] and NO loki command surfaced it, so the command
-            # a buyer runs to check our output without trusting us was
-            # undiscoverable. That is the wedge, so it gets a front door.
-            #
-            # The tool's exit contract is preserved EXACTLY:
-            #   0 PASSED  1 FAILED  2 UNAVAILABLE  3 NOTHING
-            # Collapsing 2 or 3 into 1 would destroy the measured / unreadable /
-            # no-records distinction that makes the verdict worth anything: a
-            # chain that could not be checked is not a chain that failed.
-            local chain_tool="${SKILL_DIR}/tools/verify-chain.py"
-            if [ ! -f "$chain_tool" ]; then
-                echo -e "${RED}Chain verifier not found: ${chain_tool}${NC}" >&2
-                exit 2
-            fi
-            if ! command -v python3 >/dev/null 2>&1; then
-                echo -e "${RED}python3 unavailable: the chain could not be verified (UNAVAILABLE, not a pass)${NC}" >&2
-                exit 2
-            fi
-            # A verifier never exits 0 without a verdict: -h/--help (before any
-            # "--") shows usage on stderr and exits 64, where argparse would
-            # exit 0 with nothing checked. The tool itself keeps its exit-0
-            # --help for direct use (tests/test_tool_exit_contract.py).
-            local _ca
-            for _ca in "$@"; do
-                [ "$_ca" = "--" ] && break
-                # argparse also treats --h/--he/--hel and any short-option
-                # cluster containing h (-hq) as help.
-                case "$_ca" in
-                    -h*|--h|--he|--hel|--help|-[!-]*h*)
-                        python3 -E "$chain_tool" --help >&2 || true
-                        echo "Nothing was checked (exit 64). Full help: loki proof help" >&2
-                        exit 64
-                        ;;
-                esac
-            done
-            # `set -e` is active (loki:22) and a FAILED verdict is a NORMAL
-            # result here, so a bare call would abort before the status is read.
-            local _chain_rc=0
-            python3 -E "$chain_tool" "$@" || _chain_rc=$?
-            exit $_chain_rc
+        passport|chain)
+            # passport bound a legacy proof.json to an Outcome Contract (tools/proof-passport.py); chain rolled up the
+            # proof.json gate tools (tools/verify-chain.py). Neither reads the run receipts Loki 10 seals.
+            case "$sub" in
+                passport) echo "loki receipt passport: it bound the legacy proof pages to a contract and is removed. A run's portable proof: loki verify <run id> --export-dsse (also in the PR receipt comment; docs/PROOF-PASSPORT.md)." >&2 ;;
+                chain) echo "loki receipt chain: it rolled up the legacy proof-page gates and is removed. Check a run's receipt with: loki verify <run id>." >&2 ;;
+            esac
+            exit 2
             ;;
         *)
             echo -e "${RED}Unknown subcommand: ${sub}${NC}"

@@ -205,23 +205,8 @@ verify`'s options (`--pubkey`, `--explain`, `--json`, `--max-age`,
 64 and 66 are not verdicts: they say the question was never asked, so neither
 is a pass, and neither accuses the receipt the way 1 does.
 
-`proof chain` ranks 2 above 1 on purpose: it rolls up many stages, and an
-operator who fixes the named FAILED stage and re-runs would see green while
-still blind on the stage that never ran (`tools/verify-chain.py`, rule 4).
-
-## `loki proof chain [workspace]`
-
-Runs the whole verification chain (`tools/verify-chain.py`) and passes its exit
-code through unchanged.
-
-| Code | Meaning |
-|---|---|
-| 0 | Every stage was checked and passed |
-| 1 | A stage FAILED |
-| 2 | A stage could not be evaluated (UNAVAILABLE outranks FAILED) |
-| 3 | Nothing to check anywhere: zero receipts is not a pass |
-| 64 | Usage error: an unknown flag, or `-h`/`--help` (a verifier never exits 0 without a verdict; full help is `loki proof help`) |
-| 66 | The workspace does not exist |
+`loki receipt chain` and `loki receipt passport` were removed with the
+legacy proof pages; each prints one line and exits 2.
 
 ## `loki ci`
 

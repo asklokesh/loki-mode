@@ -90,7 +90,7 @@ ANCHOR_REASONS = {
     "change_not_committed": "base_sha == head_sha, so the work was never committed",
     "sha_not_in_history": "a sha is not resolvable in this clone",
     "not_reachable_from_head": "head_sha is not an ancestor of HEAD (never merged)",
-    "diff_range_mismatch": "the base..head diff does not match the receipt's file set",
+    "diff_range_mismatch": "the base..head diff does not re-derive to the receipt's diff_sha256",
 }
 
 
@@ -284,35 +284,65 @@ def detect_rework(head_sha, files, cwd, since_days=None):
     }
 
 
-def outcome_for_receipt(proof_path, cwd):
-    """Compute the full outcome record for one receipt."""
+def _run_receipt_files(base_sha, head_sha, diff_sha256, cwd):
+    """The files of a run receipt's change, or None when base..head does not
+    re-derive to the diff_sha256 the receipt seals (the exact command
+    loki-ts/src/engine10/stages/seal.ts hashes). A run receipt lists no files;
+    its diff hash is what ties base..head to this change."""
+    if not (base_sha and head_sha and diff_sha256):
+        return None
     try:
-        with open(proof_path, "r", encoding="utf-8") as fh:
-            proof = json.load(fh)
+        p = subprocess.run(["git", "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev",
+                            "-O/dev/null", base_sha, head_sha, "--", ".", ":(exclude).loki"],
+                           cwd=cwd, capture_output=True, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    import hashlib
+    if p.returncode != 0 or hashlib.sha256(p.stdout).hexdigest() != diff_sha256:
+        return None
+    # The range is now proven to be this change, so its numstat is the change's own insertion counts.
+    rc, out = _git(["diff", "--numstat", "--no-renames", f"{base_sha}..{head_sha}", "--", ".", ":(exclude).loki"], cwd)
+    if rc != 0:
+        return None
+    files = []
+    for line in out.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) == 3 and parts[2]:
+            files.append({"path": parts[2], "insertions": int(parts[0]) if parts[0].isdigit() else None})
+    return files
+
+
+def outcome_for_receipt(receipt_path, cwd):
+    """Compute the full outcome record for one run receipt (.loki/runs/<id>/receipt.json)."""
+    try:
+        with open(receipt_path, "r", encoding="utf-8") as fh:
+            receipt = json.load(fh)
+        sealed = datetime.fromtimestamp(os.path.getmtime(receipt_path), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except (OSError, ValueError) as exc:
         return {"status": UNKNOWN, "reason": f"receipt unreadable: {exc}",
-                "proof_path": proof_path}
+                "receipt_path": receipt_path}
 
-    run_id = proof.get("run_id") or os.path.basename(os.path.dirname(proof_path))
-    git_facts = (proof.get("facts") or {}).get("git") or {}
-    head_sha = git_facts.get("head_sha")
-    base_sha = git_facts.get("base_sha")
-    files = ((git_facts.get("diff") or {}).get("files")) or []
+    run_id = receipt.get("run_id") or os.path.basename(os.path.dirname(receipt_path))
+    head_sha = receipt.get("head_sha")
+    base_sha = receipt.get("base_sha")
+    files = _run_receipt_files(base_sha, head_sha, receipt.get("diff_sha256"), cwd)
 
     rec = {
         "run_id": run_id,
-        "generated_at": proof.get("generated_at"),
-        "headline": (proof.get("verification") or {}).get("headline")
-                    or proof.get("headline"),
+        "generated_at": sealed,
+        "headline": receipt.get("verdict"),
         "base_sha": base_sha,
         "head_sha": head_sha,
-        "files_changed": len(files),
+        "files_changed": len(files) if files is not None else UNKNOWN,
     }
 
     # THE GATE. No metric runs unless sha algebra proves base..head IS this
-    # change. Without it, 8 of this repo's 9 receipts would have been scored
-    # against an unrelated 2-file commit and reported as a change-failure rate.
-    state, reason = resolve_anchor(base_sha, head_sha, files, cwd)
+    # change: the range must re-derive to the receipt's diff_sha256, and head
+    # must be reachable from HEAD.
+    if files is None and base_sha and head_sha and _commit_exists(base_sha, cwd) and _commit_exists(head_sha, cwd):
+        state, reason = "unanchored", "diff_range_mismatch"
+    else:
+        state, reason = resolve_anchor(base_sha, head_sha, files or [], cwd)
     rec["anchor"] = {"state": state, "reason": reason}
     if state != "anchored":
         rec["outcome"] = UNKNOWN
@@ -345,16 +375,16 @@ def outcome_for_receipt(proof_path, cwd):
 
 
 def collect(loki_dir, cwd, run_id=None):
-    """Compute outcomes for every receipt under <loki_dir>/proofs."""
-    proofs_dir = os.path.join(loki_dir, "proofs")
+    """Compute outcomes for every run receipt under <loki_dir>/runs."""
+    runs_dir = os.path.join(loki_dir, "runs")
     records = []
-    if not os.path.isdir(proofs_dir):
-        return records, "no .loki/proofs directory in this project"
+    if not os.path.isdir(runs_dir):
+        return records, "no .loki/runs directory in this project (a loki start run seals one receipt there)"
 
-    for entry in sorted(os.listdir(proofs_dir)):
+    for entry in sorted(os.listdir(runs_dir)):
         if run_id and entry != run_id:
             continue
-        p = os.path.join(proofs_dir, entry, "proof.json")
+        p = os.path.join(runs_dir, entry, "receipt.json")
         if os.path.isfile(p):
             records.append(outcome_for_receipt(p, cwd))
     if not records:
