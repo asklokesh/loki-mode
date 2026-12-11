@@ -1432,15 +1432,14 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         d.out(`loki: --fresh: the open program for this goal was set aside as ${relPath(o.repoDir, `${base}.set-aside-${stamp}.json`)}${moved ? `, its branch kept as ${ob}-set-aside-${stamp}` : ""}; starting a new program\n`);
       }
     }
-    const existed = rg.readProgram(o.repoDir, goal) !== null;
     p = rg.openProgram(o.repoDir, goal);
     p.rec.first_opened ??= p.rec.opened_by.at;
     if (p.rec.wanted === "stopped" && !p.rec.complete) { // a stopped program is restarted only by an explicit `loki start --program`
       if (!o.explicit) { d.out(`loki: program ${progId} is stopped (${p.rec.stop_reason ?? "no reason recorded"}); start it again with: loki start --program ${shq(goal)}\n`); return 0; }
       d.out(`loki: program ${progId} was stopped (${p.rec.stop_reason ?? "no reason recorded"}); --program restarts it with the no-progress counts at zero\n`);
       Object.assign(p.rec, { no_progress_rounds: 0, resumes_without_progress: 0 });
-    } else if (existed) p.rec.resumes_without_progress = (p.rec.resumes_without_progress ?? 0) + 1; // reset to 0 by the first round that makes progress
-    wantedNow("running", null);
+    }
+    if (p.rec.wanted !== "running") wantedNow("running", null); // the one writer of "running": a new program, an explicit restart, or a person's own start of a held one (the helper resumes only a record that already says running)
     const br = programBranch(o.repoDir, p.rec, progId);
     if ("error" in br) { d.out(`loki: program ${progId}: ${br.error}\n`); return 1; }
     p.rec.branch = br.branch; rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
@@ -1470,7 +1469,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     let gate: Promise<unknown> = Promise.resolve();
     const serial = <T>(f: () => Promise<T>): Promise<T> => { const r = gate.then(f, f); gate = r.catch(() => undefined); return r; };
     const rowsOf = (receipt: string | null): { line?: unknown; status?: unknown }[] => { try { const j = JSON.parse(readFileSync(resolve(o.repoDir, receipt ?? ""), "utf8")) as { issue_acceptance?: unknown }; return Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown; status?: unknown }[] : []; } catch { return []; } };
-    const integrate = (x: import("../features/speed/run_group.ts").ProgramPart, head: string, receipt: string, runId: string, wt: string): Promise<void> => serial(async () => {
+    const integrate = (x: import("../features/speed/run_group.ts").ProgramPart, head: string, receipt: string, runId: string, wt: string): Promise<ProgramStopNote | null> => serial(async () => {
+      const bn = boundary(x.id);
+      if (bn) { Object.assign(x, { state: "planned", started_at: null }); x.result = { verdict: "VERIFIED", rc: 0, head_sha: head, receipt }; history(x, `VERIFIED on its own base, not merged: the program was ${bn.kind === "cancel" ? "stopped" : "held"} before its merge; it runs again when the program continues`); rg.writeProgram(p!.path, p!.rec); keep(wt, runId); return bn; }
       const tip = tipOf(), proofDir = dirname(resolve(o.repoDir, receipt)), rows = rowsOf(receipt);
       const met = rows.map((r, i) => ({ k: i + 1, id: r.status === "met" && typeof r.line === "string" ? /^\[(L\d+)\] /.exec(r.line)?.[1] ?? null : null })).filter((r): r is { k: number; id: string } => !!r.id && (x.lines ?? []).includes(r.id));
       let green: string[] = [];
@@ -1494,7 +1495,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         x.merge = { state: m.kind === "conflict" ? "conflict" : "red", at, why: m.kind === "conflict" ? `merge conflict in ${m.files.join(", ") || "unknown files"}` : m.why, ...(m.kind === "conflict" ? { files: m.files } : {}) };
         rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, progRef); // VERIFIED on its own base, not landed: held
         history(x, `VERIFIED on its own base but not landed: ${x.merge.why}; a fix part rebuilds it next round`); keep(wt, runId);
-        return;
+        return null;
       }
       x.merge = { state: "merged", at, tree: m.tree };
       rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, progRef);
@@ -1504,6 +1505,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       history(x, `landed on ${br.branch} at ${m.head.slice(0, 12)} (checks green on the merged tree)`);
       const f = finishManaged(mb, wt, runId, { landed: progRef }); if (f.worktree !== "removed") d.out(`loki: program ${progId}: part ${x.id}: ${f.line}\n`);
       if (x.seals?.length && !p!.rec.oracle) { try { rg.sealProgramOracle(o.repoDir, p!, { commit: head, files: x.seals, sealed_by: { part: x.id, receipt } }); d.out(`loki: program ${progId}: old-behaviour tests sealed by ${x.id}: ${x.seals.join(", ")}\n`); await oracleStrength(o.repoDir, p!, env, d); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the tests ${x.id} names could not be sealed (${(e as Error).message})\n`); } }
+      return null;
     });
     /** One attempt of one part: its own worktree and branch cut from the program tip, an ordinary run, the scope fence, then the integrator. */
     const attempt = async (x: import("../features/speed/run_group.ts").ProgramPart): Promise<ProgramStopNote | null> => {
@@ -1535,8 +1537,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         Object.assign(x, { state: "planned", write_scope: [], started_at: null }); history(x, `${x.merge.why}; not merged, it runs again alone`); rg.writeProgram(p!.path, p!.rec); keep(wt, runId);
         return null;
       }
-      await integrate(x, head, receipt, runId, wt);
-      return null;
+      return integrate(x, head, receipt, runId, wt);
     };
     /** One round: every unfinished part, side by side where scopes are disjoint and no dependency joins them, up to `par` at a time. */
     const runRound = async (wave: import("../features/speed/run_group.ts").RecordWave): Promise<ProgramStopNote | null> => {
@@ -1550,7 +1551,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (waits.some((dd) => { const y = rg.findPart(p!.rec, dd); return !y || y.state === "held" || y.state === "lost" || !wave.parts[dd]; })) { Object.assign(x, { state: "held", note: `waits on ${waits.join(", ")}, which did not land` }); rg.writeProgram(p!.path, p!.rec); continue; }
           if (waits.length) continue; // a dependency is still running or planned
           if (live().some((y) => scopesOverlap(x.write_scope ?? [], y.write_scope ?? []))) continue; // overlapping scopes stay serial
-          if (wanted() === "stopped") { stopNote = { part: x.id, kind: "cancel", held: false, line: p!.rec.stop_reason ?? "stopped" }; break; }
+          const bn = boundary(x.id); if (bn) { stopNote = bn; break; }
           running.set(x.id, attempt(x).finally(() => running.delete(x.id)));
           peak = Math.max(peak, running.size);
         }
@@ -1559,10 +1560,12 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       }
       return stopNote;
     };
-    const wanted = (): string | undefined => { const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk?.wanted === "stopped" && p!.rec.wanted !== "stopped") Object.assign(p!.rec, { wanted: "stopped", stop_reason: disk.stop_reason ?? "stopped by loki control stop" }); return p!.rec.wanted; }; // `loki control stop --all` writes the record
+    const wanted = (): string | undefined => { const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk) Object.assign(p!.rec, { wanted: disk.wanted, stop_reason: disk.stop_reason, resumes_without_progress: disk.resumes_without_progress }); return p!.rec.wanted; }; // `loki control stop --all` or the helper may have written these on disk: the disk copy wins
+    const boundary = (id: string): ProgramStopNote | null => { const w = wanted(); return w === "stopped" ? { part: id, kind: "cancel", held: false, line: p!.rec.stop_reason ?? "stopped" } : w === "held" ? { part: id, kind: "wait", held: true, line: `held: ${p!.rec.stop_reason ?? "it waits for a person"}` } : null; }; // re-read at each part boundary and before each merge
     for (;;) {
       p = rg.readProgram(o.repoDir, goal) ?? p; // answers `loki answer` wrote to the record on disk reach this round
       if (p.rec.wanted === "stopped") { stopped = p.rec.stop_reason ?? "stopped by loki control stop"; break; }
+      if (p.rec.wanted === "held") { d.out(`loki: program ${progId} is held: ${p.rec.stop_reason ?? "it waits for a person"}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start there yourself to continue.\n`); return EXIT_WAIT; }
       rg.recoverProgram(o.repoDir, p, progRef); // a part whose commit left the program branch is lost and its lines reopen
       if (await capReached()) { stopped = "the user's cap was reached"; break; }
       const last = p.rec.waves.at(-1);
@@ -1666,7 +1669,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     /** A part stopped the driver: the cap ends with the account; a wait or a cancel exits with the record open and wanted set. Null: go on to the account. */
     async function stopFor(sn: ProgramStopNote): Promise<number | null> {
       if (sn.kind === "cap") { stopped = sn.line; wantedNow("held", sn.line); return null; }
-      wantedNow(sn.kind === "cancel" ? "stopped" : sn.held ? "held" : "running", sn.kind === "cancel" ? p!.rec.stop_reason ?? "cancelled" : sn.line);
+      if (!(sn.kind === "cancel" && p!.rec.wanted === "stopped") && !(sn.held && p!.rec.wanted === "held")) wantedNow(sn.kind === "cancel" ? "stopped" : sn.held ? "held" : "running", sn.kind === "cancel" ? p!.rec.stop_reason ?? "cancelled" : sn.line); // a stop or hold written by someone else keeps its own reason
       d.out(`loki: program ${progId} ${sn.kind === "cancel" ? "was" : "is"} ${sn.line}. The record ${relPath(o.repoDir, p!.path)} is kept.\n`);
       return EXIT_WAIT;
     }

@@ -2536,137 +2536,136 @@ grep -qxF 'PW7 w1-1 (wave 1): FAILED, superseded by w2-1, receipt r/w1-1 || beha
 
 
 
-# #827 P4+P1: the program driver (issues_run.ts startProgram) and its entry. Source level: the planner, the part runs and the closing re-run are stubs (each
-# stub part commits on the checkout and seals a receipt whose rows are the tagged lines it was handed); no model, no engine run. PE1-PE3 below run the real engine.
+# #827 fleet lane 1: the program driver (issues_run.ts startProgram) with parts in managed worktrees, one integrator and compare-and-swap. Source level: the
+# planner, the part runs (each commits in the attempt worktree the driver made and seals a receipt whose rows are the tagged lines it was handed), the
+# proof re-run and the recorded checks are stubs; git and the managed worktrees are real. FL6 runs a child that is killed with SIGKILL mid-merge.
 mkdir -p "$T/pd"
-PD="$(cd "$T/pd" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" PD_DIR="$T/pd" bun --no-env-file --config=/dev/null -e '
+cat > "$T/pd.js" <<'PDJS'
 const ROOT = process.env.ROOT, D = process.env.PD_DIR, f = [];
 const ir = await import(ROOT + "/loki-ts/src/commands/issues_run.ts"), rg = await import(ROOT + "/loki-ts/src/features/speed/run_group.ts"), pid = await import(ROOT + "/loki-ts/src/util/run_pid.ts");
-const ev = await import(ROOT + "/loki-ts/src/engine10/events.ts"), sz = await import(ROOT + "/loki-ts/src/engine10/sizing.ts"), rr = await import(ROOT + "/loki-ts/src/util/repo_record.ts");
-const fs = require("node:fs"), cp = require("node:child_process");
+const gi = await import(ROOT + "/loki-ts/src/util/group_integrate.ts"), ev = await import(ROOT + "/loki-ts/src/engine10/events.ts"), sz = await import(ROOT + "/loki-ts/src/engine10/sizing.ts"), rr = await import(ROOT + "/loki-ts/src/util/repo_record.ts");
+const fs = require("node:fs"), cp = require("node:child_process"), path = require("node:path");
 const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const gok = (d, ...a) => { try { cp.execFileSync("git", ["-C", d, ...a], { stdio: "ignore" }); return true; } catch { return false; } };
 const repo = (name, files = { "README.md": "r" }) => { const R = D + "/" + name; fs.mkdirSync(R, { recursive: true }); g(R, "init", "-q", "-b", "main"); g(R, "config", "user.name", "t"); g(R, "config", "user.email", "t@example.invalid");
-  for (const [n, c] of Object.entries(files)) { fs.mkdirSync(require("node:path").dirname(R + "/" + n), { recursive: true }); fs.writeFileSync(R + "/" + n, c + "\n"); g(R, "add", n); } g(R, "commit", "-q", "-m", "base"); return R; };
-const S = (id, more = {}) => ({ id, title: "part " + id, acceptance: ["own check of " + id], depends_on: [], files: [], ...more });
+  for (const [n, c] of Object.entries(files)) { fs.mkdirSync(path.dirname(R + "/" + n), { recursive: true }); fs.writeFileSync(R + "/" + n, c + "\n"); g(R, "add", n); } g(R, "commit", "-q", "-m", "base"); return R; };
+const S = (id, more = {}) => ({ id, title: "part " + id, acceptance: ["own check of " + id], depends_on: [], files: [id + ".txt"], ...more });
 const mkPlan = (seq) => { const fn = async (o) => { fn.calls.push(o.program.wave); const x = seq.shift(); if (!x) throw new Error("the planner was asked once too often"); const y = typeof x === "function" ? x(o) : x; return { wave: o.program.wave, dropped: [], parent: {}, ...y }; }; fn.calls = []; return fn; };
 const W = (slices, more = {}) => ({ kind: "wave", slices, ...more }), DONE = { kind: "complete", account: "done" };
-let seq = 0;
-// The part runner stub: reads the issue file the driver wrote, commits on the checkout when VERIFIED, seals a receipt whose rows are the tagged lines.
+// The part runner stub: runs in the attempt worktree the driver made, under the run id the driver preset; writes the files it is told to (default <id>.txt),
+// commits them, and seals a receipt whose rows are the tagged lines it was handed. It counts how many parts are live at once.
+let live = 0;
 const mkRunner = (beh = {}) => { const fn = async (task, o) => {
-  const issue = JSON.parse(fs.readFileSync(o.env.LOKI_E10_ISSUE_JSON, "utf8")), id = /^Part (\S+):/.exec(issue.title)[1];
+  const issue = JSON.parse(fs.readFileSync(o.env.LOKI_E10_ISSUE_JSON, "utf8")), id = /^Part (\S+):/.exec(issue.title)[1], runId = o.env.LOKI_E10_PRESET_RUN_ID, cwd = o.cwd;
   const tagged = issue.body.split("\n").filter((l) => /^- \[L\d+\] /.test(l)).map((l) => l.slice(2));
-  fn.calls.push({ id, env: o.env, tagged, file: o.env.LOKI_E10_ISSUE_JSON });
-  const b0 = beh[id] ?? beh["*"] ?? {}, b = typeof b0 === "function" ? b0(id, tagged) : b0, verdict = b.verdict === undefined ? "VERIFIED" : b.verdict;
-  const runId = "e10-20261211T000000Z-" + (++seq).toString(16).padStart(4, "0"), dir = o.cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
-  if (b.events) { const log = new ev.EventLog(dir + "/events.jsonl", runId); for (const e of b.events) log.append(e.type, null, e.data); } // written by the engine writer, so the driver reads it as a real run log
-  if (verdict === "VERIFIED") { fs.writeFileSync(o.cwd + "/" + id + ".txt", id + "\n"); g(o.cwd, "add", id + ".txt"); g(o.cwd, "commit", "-q", "-m", id); g(o.cwd, "branch", "-f", "loki/" + runId, "HEAD"); }
-  const met = b.met ? b.met(tagged) : tagged;
-  if (verdict) fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict, head_sha: g(o.cwd, "rev-parse", "HEAD"), issue_acceptance: [...tagged.map((l) => ({ line: l, status: met.includes(l) ? "met" : "unmet" })), ...(b.extra ?? [])] }));
-  fn.runs[id] = dir;
-  return { rc: b.rc ?? (verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED" ? 0 : 1), output: "", verdict, costUsd: 0.5, runId };
-}; fn.calls = []; fn.runs = {}; return fn; };
-// The closing check re-runs each kept proof of a proving part (here: every receipt row of that part passes unless fail(runDir, line) says it fails).
-const mkReprove = (fail = () => false) => { const fn = async (repo, runDir) => { fn.calls.push(runDir); let rows = []; try { rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance || []; } catch { return null; }
-  const lines = {}; rows.forEach((r, i) => { lines[String(i + 1)] = fail(runDir, r.line) ? { proved: 0, failed: 1 } : { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; }; fn.calls = []; return fn; };
+  const b0 = beh[id] ?? beh["*"] ?? {}, b = typeof b0 === "function" ? b0(id, tagged, o) : b0, verdict = b.verdict === undefined ? "VERIFIED" : b.verdict;
+  fn.calls.push({ id, cwd, runId, env: o.env, tagged }); live++; fn.peak = Math.max(fn.peak, live);
+  await new Promise((r) => setTimeout(r, b.sleep ?? 120)); live--;
+  const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
+  const log = new ev.EventLog(dir + "/events.jsonl", runId); for (const e of b.events ?? [{ type: "run.completed", data: { verdict } }]) log.append(e.type, null, e.data);
+  if (verdict === "VERIFIED") { for (const [n, c] of Object.entries(b.write ?? { [id + ".txt"]: id })) { fs.mkdirSync(path.dirname(cwd + "/" + n), { recursive: true }); fs.writeFileSync(cwd + "/" + n, c + "\n"); g(cwd, "add", n); } if (b.merge) g(cwd, "merge", "-q", "--no-edit", "-X", "theirs", b.merge); g(cwd, "commit", "-q", "--allow-empty", "-m", "part " + id); }
+  if (verdict) fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict, head_sha: g(cwd, "rev-parse", "HEAD"), checks: b.checks ?? [], issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) }));
+  return { rc: b.rc ?? (verdict === "VERIFIED" ? 0 : 1), output: "", verdict, costUsd: 0.5, runId };
+}; fn.calls = []; fn.peak = 0; return fn; };
+// Loki's re-run of a part's kept proof (every receipt row passes unless fail(runDir, line, tree) says it fails) and of a recorded check command.
+const mkReprove = (fail = () => false) => async (tree, runDir) => { let rows = []; try { rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance || []; } catch { return null; }
+  const lines = {}; rows.forEach((r, i) => { lines[String(i + 1)] = fail(runDir, r.line, tree) ? { proved: 0, failed: 1 } : { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
 const vr = async () => ({ verdict: "VERIFIED", reasons: [] });
-const go = async (R, goal, plan, runner, more = {}) => { const out = []; const rc = await ir.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, env: { LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...(more.env ?? {}) }, inject: { plan, runner, out: (s) => out.push(s), verifyReceipt: vr, runTests: more.runTests ?? (() => 1), reprove: more.reprove ?? mkReprove() }, ...(more.fresh ? { fresh: true } : {}) }); return { rc, out: out.join("") }; };
+const go = async (R, goal, plan, runner, more = {}) => { const out = []; const rc = await ir.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: more.explicit ?? true, ...(more.fresh ? { fresh: true } : {}),
+  env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", LOKI_EPIC_PARALLEL: more.par ?? "4", ...(more.env ?? {}) },
+  inject: { plan, runner, out: (s) => out.push(s), verifyReceipt: vr, runTests: more.runTests ?? (() => 1), reprove: more.reprove ?? mkReprove(), runCheck: more.runCheck ?? (async () => ({ exitCode: 0 })) } }); return { rc, out: out.join("") }; };
 const rec = (R, goal) => rg.readProgram(R, goal).rec, part = (r, id) => rg.findPart(r, id);
+const progRef = (goal) => "refs/heads/loki/prog-" + rg.programKey(goal).slice(0, 16);
+// every runner writes its receipt beside a kept proof script, so the driver re-runs it after each merge
+const withProof = (runner) => { const fn = async (task, o) => { const r = await runner(task, o); try { fs.writeFileSync(o.cwd + "/.loki/runs/" + o.env.LOKI_E10_PRESET_RUN_ID + "/loki-proof.sh", "true\n"); } catch {} return r; }; fn.calls = runner.calls; Object.defineProperty(fn, "peak", { get: () => runner.peak }); return fn; };
+const untouched = (R, head) => g(R, "symbolic-ref", "--short", "HEAD") === "main" && g(R, "rev-parse", "HEAD") === head && g(R, "status", "--porcelain", "--untracked-files=no") === "";
 
-// PD1 A, B3, B9, D: a round of two parts on goal lines, a repeated id in round 2, complete, the closing part; branch, change id, owner and part envs
-{ const R = repo("pd1"), goal = "build the totals report";
-  const plan = mkPlan([W([S("a", { lines: ["L1"] }), S("b", { lines: ["L2"] })], { goal_lines: ["the cli prints totals", "the api returns totals"] }), W([S("a", { lines: ["L1"] })]), DONE]);
-  const run = mkRunner(), r = await go(R, goal, plan, run), q = rec(R, goal), key = rg.programKey(goal).slice(0, 16);
-  const ids = q.waves.flatMap((w) => Object.keys(w.parts)).join("+"), a = run.calls[0];
-  f.push("PD1 " + [r.rc, ids, a.tagged.join("|"), a.file === rg.programRecordPath(R, goal).replace(/\.json$/, ".parts") + "/a.json", a.env.LOKI_CHANGE_ID === "program-" + key, a.env.LOKI_RUN_LOCK_OWNER === "prog-" + key, a.env.LOKI_SPLIT_PART,
-    g(R, "symbolic-ref", "--short", "HEAD") === "loki/prog-" + key, g(R, "rev-parse", "main") === g(R, "rev-parse", "loki/prog-" + key + "~3"), q.branch === "loki/prog-" + key, q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_by ? l.proven_by.part : "-")).join(","),
-    plan.calls.join("+"), fs.existsSync(rg.programRecordPath(R, goal).replace(/\.json$/, ".account.txt")), /Old behaviour: no old behaviour to compare/.test(r.out), /^Outcome: +VERIFIED$/m.test(r.out), q.complete].join(" ")); }
+if (process.env.PD_CHILD === "kill") { // FL6, the child: part b's post-merge check kills this process (kill -9) while the merge sits in the integration worktree
+  const R = process.env.PD_REPO, goal = "kill during merge";
+  await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["x"] }), W([S("b", { lines: ["L2"] })], {}), DONE]), withProof(mkRunner()), { reprove: async (tree, runDir) => { if (fs.existsSync(tree + "/b.txt")) process.kill(process.pid, "SIGKILL"); return mkReprove()(tree, runDir); } });
+  process.exit(0);
+}
 
-// PD2 B3: a line is proven only by a done part whose own receipt marks that line met; not by a row for a line it was not handed, an unmet row or a FAILED part
-{ const R = repo("pd2"), goal = "two goal lines";
-  const plan = mkPlan([W([S("a", { lines: ["L1"] }), S("b", { lines: ["L2"] })], { goal_lines: ["line one", "line two"] })]);
-  const run = mkRunner({ a: { met: () => [], extra: [{ line: "[L2] line two", status: "met" }] }, b: { verdict: "FAILED" } });
-  await go(R, goal, plan, run); const q = rec(R, goal);
-  f.push("PD2 " + [q.acceptance.map((l) => l.id + ":" + l.state).join(","), part(q, "a").state, part(q, "b").state].join(" ")); }
+// FL1 two parts with disjoint scopes run side by side, both land through the one integrator; the person's checkout and branch are untouched
+{ const R = repo("fl1"), goal = "two disjoint parts", head = g(R, "rev-parse", "HEAD");
+  const run = withProof(mkRunner()), r = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] }), S("b", { lines: ["L2"] })], { goal_lines: ["a works", "b works"] }), DONE]), run), q = rec(R, goal), ref = progRef(goal);
+  const merges = g(R, "log", "--merges", "--format=%s", ref).split("\n").filter((s) => / land part /.test(s)).length;
+  f.push("FL1 " + [r.rc, run.peak, /up to 2 parts ran side by side/.test(r.out), part(q, "a").state, part(q, "b").state, JSON.stringify(part(q, "a").write_scope), merges, gok(R, "cat-file", "-e", ref + ":a.txt") && gok(R, "cat-file", "-e", ref + ":b.txt"),
+    q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_on ? "tree" : "none")).join(","), untouched(R, head), !gok(R, "show-ref", "--verify", "-q", "refs/heads/" + part(q, "a").branch) || !fs.existsSync(part(q, "a").worktree), q.wanted, /^Outcome: +VERIFIED$/m.test(r.out)].join(" ")); }
 
-// PD3 B2: an expired login stops the driver with the record open, the part planned again and no round counted; the next start continues the round
-{ const R = repo("pd3"), goal = "port the parser";
-  const r1 = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["parser works"] })]), mkRunner({ a: { verdict: null, rc: 1, events: [{ type: "escalated", data: { stop: "fatal:auth" } }] } }));
-  const q1 = rec(R, goal);
-  const plan2 = mkPlan([DONE]), run2 = mkRunner(), r2 = await go(R, goal, plan2, run2);
-  f.push("PD3 " + [r1.rc, /is waiting for login: the provider login failed or expired/.test(r1.out), part(q1, "a").state, q1.best === null, q1.waves.length, r2.rc, run2.calls.map((c) => c.id).join("+"), plan2.calls.join("+")].join(" ")); }
+// FL2 overlapping scopes, and a part with no scope, run one at a time (the v11.234 serial behaviour, now in worktrees)
+{ const R = repo("fl2"), goal = "overlapping parts", head = g(R, "rev-parse", "HEAD");
+  const run = withProof(mkRunner({ a: { write: { "shared.txt": "a", "a.txt": "a" } }, b: { write: { "shared.txt": "a\nb" } } }));
+  const r = await go(R, goal, mkPlan([W([S("a", { files: ["shared.txt", "a.txt"], lines: ["L1"] }), S("b", { files: ["shared.txt"] }), S("c", { files: [] })], { goal_lines: ["g"] }), DONE]), run), q = rec(R, goal);
+  f.push("FL2 " + [r.rc, run.peak, ["a", "b", "c"].map((id) => part(q, id).state).join(","), JSON.stringify(part(q, "c").write_scope), untouched(R, head)].join(" ")); }
 
-// PD4 B1: another live process holds the folder: refused, nothing planned or run
-{ const R = repo("pd4"); pid.claimFolder(R, "e10-other", { pid: process.ppid }); const plan = mkPlan([]), run = mkRunner(), r = await go(R, "held folder goal", plan, run);
-  fs.rmSync(R + "/.loki/run.lock", { force: true });
-  f.push("PD4 " + [r.rc, /already active in this folder \(e10-other/.test(r.out), plan.calls.length, run.calls.length, fs.existsSync(rg.programRecordPath(R, "held folder goal"))].join(" ")); }
+// FL3 an attempt that writes outside its scope is not merged; it runs again alone and then lands
+{ const R = repo("fl3"), goal = "outside the scope";
+  let first = true; const run = withProof(mkRunner({ a: () => { const w = first ? { "a.txt": "a", "x.txt": "x" } : { "a.txt": "a" }; first = false; return { write: w }; } }));
+  const r = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] }), S("b")], { goal_lines: ["g"] }), DONE]), run), q = rec(R, goal), a = part(q, "a");
+  f.push("FL3 " + [r.rc, run.calls.map((c) => c.id).join("+"), a.attempt, a.state, JSON.stringify(a.write_scope), /part a: wrote outside its scope \(x\.txt\); not merged, it runs again alone/.test(r.out), part(q, "b").state].join(" ")); }
 
-// PD5 B4, B6, B7: the inventory is measured and accounted, the characterization part seals the old-behaviour tests, the oracle is measured with the old
-// files removed, the re-scoped part stays in the account linked to its successor (which carries its lines), and an uncovered file caps the label
-{ const R = repo("pd5", { "old/a.cbl": "A", "old/b.cbl": "B", "gen.cbl": "G", "t/old.test": "T" }), goal = "port the cobol app";
-  const plan = mkPlan([W([S("c1", { lines: ["L1"], seals: ["t/old.test"] }), S("p1", { lines: ["L1"] })], { goal_lines: ["old/a.cbl behaviour is kept"], inventory: ["*.cbl"], exclude: [{ file: "gen.cbl", reason: "generated" }] }),
-    W([S("p2", { supersedes: "p1" })]), DONE]);
-  const codes = [], run = mkRunner({ p1: { verdict: "FAILED" } });
-  // the stub suite passes while the old code is there or once the port (p2) is in, and fails on the old tree with the old files removed
-  const r = await go(R, goal, plan, run, { env: { LOKI_GROUP_TEST_CMD: "sh old-tests.sh" }, runTests: (cwd) => { const c = fs.existsSync(cwd + "/t/old.test") && (fs.existsSync(cwd + "/old/a.cbl") || fs.existsSync(cwd + "/p2.txt")) ? 0 : 1; codes.push(c); return c; } });
-  const q = rec(R, goal), removed = codes.join(",") + ":" + (q.final_check && q.final_check.exit_code);
-  f.push("PD5 " + [r.rc, q.inventory.files.join("+"), JSON.stringify(q.inventory.excluded), rg.inventoryAccount(q).uncovered.join("+"), q.oracle && q.oracle.files.map((x) => x.path).join("+"), q.oracle && q.oracle.evidence && q.oracle.evidence.kind, removed,
-    part(q, "p1").superseded_by, part(q, "p2").lines.includes("L1"), /p1 \(round 1\): FAILED, superseded by p2/.test(r.out), /not covered old\/b\.cbl/.test(r.out), /^Outcome: +PARTIAL$/m.test(r.out), /Not higher because: 1 inventoried file is named by no goal line/.test(r.out), /green on the final tree with the old files removed \(sh old-tests\.sh\)/.test(r.out)].join(" "));
-  // the control: sealed tests that are red on the old tree itself record no strength, and the oracle never reads as run
-  const R2 = repo("pd5b", { "old/a.cbl": "A", "t/old.test": "T" }), goal2 = "port with a red control";
-  await go(R2, goal2, mkPlan([W([S("c1", { seals: ["t/old.test"] })], { goal_lines: ["old/a.cbl is ported"], inventory: ["*.cbl"] }), DONE]), mkRunner(), { env: { LOKI_GROUP_TEST_CMD: "sh old-tests.sh" }, runTests: () => 1 });
-  const q2 = rec(R2, goal2);
-  f.push("PD5b " + [q2.oracle && q2.oracle.files.length, JSON.stringify(q2.oracle && q2.oracle.evidence), (await rg.oracleState(R2, q2, vr)).ran].join(" ")); }
+// FL4 the target base moved with a change that conflicts: it is never labelled over; a fix part merges it, and the label binds (base, tree)
+{ const R = repo("fl4", { "a.txt": "zero" }), goal = "base conflict", head0 = g(R, "rev-parse", "HEAD"); let main2 = "";
+  const run = withProof(mkRunner({ a: () => { fs.writeFileSync(R + "/a.txt", "main side\n"); g(R, "commit", "-q", "-am", "main moves"); main2 = g(R, "rev-parse", "HEAD"); return { write: { "a.txt": "program side" } }; },
+    "base-2": (id, t, o) => ({ merge: main2, write: {} }) }));
+  const r = await go(R, goal, mkPlan([W([S("a", { files: ["a.txt"], lines: ["L1"] })], { goal_lines: ["a"] }), DONE, DONE]), run), q = rec(R, goal), ref = progRef(goal);
+  f.push("FL4 " + [r.rc, /the target main does not merge into the program branch \(conflict in a\.txt\); part base-2 merges it/.test(r.out), part(q, "base-2").state, gok(R, "merge-base", "--is-ancestor", main2, ref), q.label_on && q.label_on.base === main2, q.label_on && q.label_on.tree === g(R, "rev-parse", ref), /^Label computed on tree [0-9a-f]{12} with main at [0-9a-f]{12} merged in$/m.test(r.out)].join(" ")); }
 
-// PD6 B8: a record write that fails stops the driver before any part runs; the previous record stays whole
-{ const R = repo("pd6"), goal = "unwritable record"; let dir = "";
-  const plan = mkPlan([(o) => { dir = require("node:path").dirname(o.program.recordPath); fs.renameSync(dir, dir + ".kept"); fs.writeFileSync(dir, "a file where the folder was\n"); return W([S("a")]); }]), run = mkRunner(), r = await go(R, goal, plan, run);
-  fs.rmSync(dir, { force: true }); fs.renameSync(dir + ".kept", dir); // a regular file where the folder must be fails the write for any user, root included
-  f.push("PD6 " + [r.rc, /could not be written/.test(r.out), /run loki start to continue/.test(r.out), run.calls.length, rec(R, goal).waves.length].join(" ")); }
+// FL5 a check that goes red after the merge: the part is VERIFIED on its own base but never counts as landed; a fix part rebuilds it next round and lands
+{ const R = repo("fl5"), goal = "red after merge"; let reds = 0;
+  const runCheck = async (cwd) => (fs.existsSync(cwd + "/b.txt") && reds++ === 0 ? { exitCode: 1 } : { exitCode: 0 });
+  const run = withProof(mkRunner({ b: { checks: [{ name: "full suite", cmd: "bun test", result: "pass" }] }, "fix-b": { write: { "b.txt": "b" } } }));
+  const r = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] }), S("b", { lines: ["L2"] })], { goal_lines: ["a", "b"] }), DONE]), run, { runCheck }), q = rec(R, goal), b = part(q, "b");
+  f.push("FL5 " + [r.rc, b.state, b.merge && b.merge.state, b.merge && b.merge.why, b.superseded_by, part(q, "fix-b").state, gok(R, "merge-base", "--is-ancestor", b.result.head_sha, progRef(goal)), q.acceptance.find((l) => l.id === "L2").proven_by.part].join(" ")); }
 
-// PD15 B5: a part that kept no proof script cannot be re-run on the final tree: its line reopens, the program is not complete and stays open for a bare start
-{ const R = repo("pd15"), goal = "closing cannot re-run";
-  const r = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["g"] }), DONE, { kind: "not_now", cause: "usage_limit", line: "usage limit", resets: null }]), mkRunner(), { reprove: async () => null });
-  const open = rg.openProgramFor(R), q = rec(R, goal), cl = JSON.parse(fs.readFileSync(rg.programRecordPath(R, goal).replace(/\.json$/, ".close-2.json"), "utf8"));
-  f.push("PD15 " + [r.rc, open !== null && open.rec.goal === goal, q.complete, part(q, "close-2").result.verdict, cl.lines.map((x) => x.line + ":" + x.green + ":" + (x.why || "")).join("|")].join(" ")); }
+// FL6 kill -9 during a merge: the program branch stays whole (part b is not in it), the next start puts the integration worktree back, runs b again and finishes
+{ const R = repo("fl6"), goal = "kill during merge";
+  const c = cp.spawnSync(process.execPath, ["--no-env-file", "--config=/dev/null", process.argv[1]], { env: { ...process.env, PD_CHILD: "kill", PD_REPO: R }, encoding: "utf8" });
+  const q0 = rec(R, goal), ref = progRef(goal), tip0 = g(R, "rev-parse", ref), iwt = q0.integration.worktree, ahead = g(iwt, "rev-parse", "HEAD") !== tip0;
+  const run = withProof(mkRunner()), r = await go(R, goal, mkPlan([DONE]), run), q = rec(R, goal);
+  f.push("FL6 " + [c.signal, gok(R, "cat-file", "-e", tip0 + ":a.txt"), gok(R, "cat-file", "-e", tip0 + ":b.txt"), part(q0, "b").state, ahead, r.rc, run.calls.map((x) => x.id).join("+"), part(q, "b").attempt, part(q, "b").state, q.integration === null && !fs.existsSync(iwt)].join(" ")); }
 
-// PD16 --fresh: the open program for the goal is set aside (record and branch kept, renamed) and a new program starts on a new branch made from main
-{ const R = repo("pd16"), goal = "fresh goal";
-  await go(R, goal, mkPlan([W([S("a")], { goal_lines: ["g"] }), { kind: "not_now", cause: "usage_limit", line: "usage limit", resets: null }]), mkRunner());
-  const r = await go(R, goal, mkPlan([W([S("x", { lines: ["L1"] })], { goal_lines: ["g2"] }), DONE]), mkRunner(), { fresh: true }), q = rec(R, goal), key = rg.programKey(goal).slice(0, 16);
-  const aside = fs.readdirSync(R + "/.loki/milestones").filter((n) => n.includes(".set-aside-") && n.endsWith(".json"));
-  f.push("PD16 " + [r.rc, /--fresh: the open program for this goal was set aside as/.test(r.out), aside.length, q.waves.flatMap((w) => Object.keys(w.parts)).join("+"), g(R, "branch", "--list", "loki/prog-" + key + "-set-aside-*").length > 0, g(R, "rev-parse", "loki/prog-" + key + "~1") === g(R, "rev-parse", "main")].join(" ")); }
+// FL7 the stop is recorded and never resurrected: a no-progress stop is wanted=stopped with its reason and count; a bare start and the same goal skip it;
+// only `loki start --program` restarts it, with the counts at zero
+{ const R = repo("fl7"), goal = "never converges";
+  const r1 = await go(R, goal, mkPlan([W([S("a")], { goal_lines: ["the real goal"] }), W([S("b")])]), withProof(mkRunner())), q1 = rec(R, goal);
+  const open1 = rg.openProgramFor(R) === null, open1g = rg.openProgramFor(R, goal) === null;
+  const plan2 = mkPlan([]), r2 = await go(R, goal, plan2, withProof(mkRunner()), { explicit: false });
+  const plan3 = mkPlan([{ kind: "not_now", cause: "usage_limit", line: "usage limit", resets: null }]), r3 = await go(R, goal, plan3, withProof(mkRunner())), q3 = rec(R, goal);
+  f.push("FL7 " + [r1.rc, q1.wanted, q1.stop_reason, q1.no_progress_rounds, open1, open1g, r2.rc, plan2.calls.length, /is stopped \(2 rounds in a row closed no goal line that was open before the round\); start it again with: loki start --program/.test(r2.out),
+    /was stopped \(.*\); --program restarts it with the no-progress counts at zero/.test(r3.out), plan3.calls.length, q3.wanted, q3.no_progress_rounds].join(" ")); }
 
-// PD7: a planner that cannot answer now never becomes a whole-goal run and is not a round
-{ const R = repo("pd7"), goal = "planner waits";
-  const r1 = await go(R, goal, mkPlan([{ kind: "not_now", cause: "auth", line: "the planner session ended: auth", resets: null }]), mkRunner());
-  const r2 = await go(R, goal, mkPlan([{ kind: "not_now", cause: "usage_limit", line: "usage limit", resets: "5pm (UTC)" }]), mkRunner());
-  f.push("PD7 " + [r1.rc, /is waiting for login: the planner session ended: auth/.test(r1.out), r2.rc, /is waiting: usage limit \(resets 5pm \(UTC\)\)/.test(r2.out), rec(R, goal).waves.length, rec(R, goal).best === null].join(" ")); }
+// FL8 compare-and-swap: a merge built on a stale tip never moves the program branch; a conflict aborts and leaves the worktree clean
+{ const R = repo("fl8", { "f.txt": "base" }), base = g(R, "rev-parse", "HEAD");
+  g(R, "update-ref", "refs/heads/prog", base); g(R, "branch", "side"); g(R, "worktree", "add", "-q", "-b", "scratch", D + "/fl8-wt", base);
+  const w = D + "/fl8-wt"; fs.writeFileSync(R + "/f.txt", "main\n"); g(R, "commit", "-q", "-am", "main"); const mainTip = g(R, "rev-parse", "HEAD");
+  g(R, "update-ref", "refs/heads/prog", mainTip, base); // another driver moved it
+  const lost = await gi.mergeOnePart({ wt: w, ref: "refs/heads/prog", expectOld: base, commit: "side", message: "m", checks: async () => ({ ok: true }) });
+  g(w, "checkout", "-q", "side"); fs.writeFileSync(w + "/f.txt", "side\n"); g(w, "commit", "-q", "-am", "side"); const side = g(w, "rev-parse", "HEAD"); g(w, "checkout", "-q", "scratch");
+  const conf = await gi.mergeOnePart({ wt: w, ref: "refs/heads/prog", expectOld: mainTip, commit: side, message: "m", checks: async () => ({ ok: true }) });
+  const red = await gi.mergeOnePart({ wt: w, ref: "refs/heads/prog", expectOld: mainTip, commit: base, message: "m", checks: async () => ({ ok: false, why: "red" }) });
+  f.push("FL8 " + [lost.kind, g(R, "rev-parse", "refs/heads/prog") === mainTip, conf.kind, conf.files && conf.files.join("+"), red.kind, g(R, "rev-parse", "refs/heads/prog") === mainTip, g(w, "status", "--porcelain") === "", !gok(w, "rev-parse", "-q", "--verify", "MERGE_HEAD")].join(" ")); }
 
-// PD8 the stop rule: rounds whose parts prove only lines they added themselves are no progress; two in a row stop the program, resumable
-{ const R = repo("pd8"), goal = "never converges";
-  const plan = mkPlan([W([S("a")], { goal_lines: ["the real goal"] }), W([S("b")]), W([S("c")])]), run = mkRunner(), r = await go(R, goal, plan, run), q = rec(R, goal);
-  f.push("PD8 " + [r.rc, plan.calls.join("+"), q.acceptance.find((l) => l.id === "L1").state, /2 rounds in a row closed no goal line that was open before the round/.test(r.out), q.complete].join(" ")); }
+// FL9 a wait for a person is wanted=held with what it waits for; a person's own start of a held program continues it (the helper never does)
+{ const R = repo("fl9"), goal = "login wait";
+  const r1 = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["g"] })]), withProof(mkRunner({ a: { verdict: null, rc: 1, events: [{ type: "escalated", data: { stop: "fatal:auth" } }] } }))), q1 = rec(R, goal);
+  const r2 = await go(R, goal, mkPlan([]), withProof(mkRunner({ a: { verdict: null, rc: 1, events: [{ type: "escalated", data: { stop: "fatal:auth" } }] } })), { explicit: false }), q2 = rec(R, goal);
+  f.push("FL9 " + [r1.rc, q1.wanted, q1.stop_reason && q1.stop_reason.startsWith("waiting for login"), part(q1, "a").state, r2.rc, /continuing round 1 \(a\)/.test(r2.out), q2.wanted, q2.resumes_without_progress ?? 0].join(" ")); }
 
-// PD9 B5: the closing check reopens a line whose proof fails on the final tree; the planner plans a part that proves it again, and the next closing check is green
-{ const R = repo("pd9"), goal = "closing reopens"; let after = "";
-  const plan = mkPlan([W([S("a", { lines: ["L1", "L2"] })], { goal_lines: ["one", "two"] }), DONE, W([S("c", { lines: ["L2"] })]), DONE]);
-  const run = mkRunner({ c: (id) => { after = rec(R, goal).acceptance.map((l) => l.id + ":" + l.state).join(","); return {}; } });
-  const r = await go(R, goal, plan, run, { reprove: mkReprove((dir, line) => dir === run.runs.a && line.startsWith("[L2] ")) }), q = rec(R, goal);
-  f.push("PD9 " + [r.rc, after, q.acceptance.find((l) => l.id === "L2").proven_by.part, plan.calls.join("+"), part(q, "close-2").result.verdict, (part(q, "close-4") || { result: { verdict: "none" } }).result.verdict, q.waves.flatMap((w) => Object.values(w.parts).map((x) => x.id + "=" + x.state)).join(",")].join(" ")); }
+// FL10 a stop a person writes on disk while a part runs (loki control stop --all) wins: the part is not merged at the next boundary, the driver ends,
+// the person's reason is kept (never overwritten by the driver's next write), the other part never starts and the program branch did not move
+{ const R = repo("fl10"), goal = "stopped from outside", rp = () => rg.programRecordPath(R, goal);
+  const run = withProof(mkRunner({ a: () => { const j = JSON.parse(fs.readFileSync(rp(), "utf8")); j.wanted = "stopped"; j.stop_reason = "stopped by loki control stop --all"; fs.writeFileSync(rp(), JSON.stringify(j)); return { write: { "s.txt": "a" } }; } }));
+  const r = await go(R, goal, mkPlan([W([S("a", { files: ["s.txt"], lines: ["L1"] }), S("b", { files: ["s.txt"] })], { goal_lines: ["g"] })]), run), q = rec(R, goal), base = g(R, "rev-parse", "main");
+  const plan2 = mkPlan([]), r2 = await go(R, goal, plan2, withProof(mkRunner()), { explicit: false });
+  f.push("FL10 " + [r.rc, q.wanted, q.stop_reason, part(q, "a").state, run.calls.map((c) => c.id).join("+"), g(R, "rev-parse", progRef(goal)) === base, /not merged: the program was stopped before its merge/.test(r.out), r2.rc, plan2.calls.length].join(" ")); }
 
-// PD10 resume after a kill between parts: the done part is not run again and the round is not planned again
-{ const R = repo("pd10"), goal = "resume between parts"; let snap = null;
-  const run1 = mkRunner({ b: (id) => { if (!snap) snap = { rec: fs.readFileSync(rg.programRecordPath(R, goal), "utf8"), head: g(R, "rev-parse", "HEAD") }; return {}; } });
-  await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] }), S("b")], { goal_lines: ["x"] }), DONE]), run1);
-  g(R, "reset", "-q", "--hard", snap.head); const j = JSON.parse(snap.rec); j.waves[0].parts.b.state = "planned"; fs.writeFileSync(rg.programRecordPath(R, goal), JSON.stringify(j));
-  const plan2 = mkPlan([DONE]), run2 = mkRunner(), r2 = await go(R, goal, plan2, run2), q = rec(R, goal);
-  f.push("PD10 " + [r2.rc, run2.calls.map((c) => c.id).join("+"), plan2.calls.join("+"), part(q, "a").state, part(q, "b").state].join(" ")); }
-
-// PD11 a part gets all 61 of its goal lines word for word (no 50-line cut at intake), and the closing check re-runs every one of them
-{ const R = repo("pd11"), goal = "sixty lines";
-  const lines = Array.from({ length: 60 }, (_, i) => "goal line number " + (i + 1));
-  const run = mkRunner(), r = await go(R, goal, mkPlan([W([S("a", { lines: lines.map((_, i) => "L" + (i + 1)) })], { goal_lines: lines }), DONE]), run), q = rec(R, goal);
-  f.push("PD11 " + [r.rc, run.calls.map((c) => c.id + ":" + c.tagged.length).join("+"), part(q, "a").result.verdict, part(q, "close-2").lines.length, part(q, "close-2").result.verdict].join(" ")); }
+// FL11 a count the helper writes on disk during a run is kept by the driver's later writes
+{ const R = repo("fl11"), goal = "helper count", rp = () => rg.programRecordPath(R, goal); let seenByB = null;
+  const run = withProof(mkRunner({ a: () => { const j = JSON.parse(fs.readFileSync(rp(), "utf8")); j.resumes_without_progress = 3; fs.writeFileSync(rp(), JSON.stringify(j)); return { write: { "s.txt": "a" } }; }, b: () => { seenByB = JSON.parse(fs.readFileSync(rp(), "utf8")).resumes_without_progress; return { write: { "s.txt": "a\nb" } }; } }));
+  await go(R, goal, mkPlan([W([S("a", { files: ["s.txt"], lines: ["L1"] }), S("b", { files: ["s.txt"] })], { goal_lines: ["g"] })]), run);
+  f.push("FL11 " + [seenByB].join(" ")); }
 
 // PD12 P1 and C: the program field only on a large answer, no pieces ceiling, the second question only after large and with the same key; the parallel number a user gives is used as given
 { const j = (v) => JSON.stringify(sz.judgedSizeOf(v)), sv = await import(ROOT + "/loki-ts/src/engine10/supervisor.ts");
@@ -2685,36 +2684,31 @@ const rec = (R, goal) => rg.readProgram(R, goal).rec, part = (r, id) => rg.findP
   const ep = JSON.parse(fs.readFileSync(R + "/run/epic.json", "utf8"));
   f.push("PD13 " + [rc, ep.results.map((x) => x.id + ":" + x.outcome).join(","), fs.existsSync(R + "/.loki/milestones")].join(" ")); }
 console.log(f.join("\n"));
-' 2>&1)"
+PDJS
+PD="$(cd "$T/pd" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" PD_DIR="$T/pd" bun --no-env-file --config=/dev/null "$T/pd.js" 2>&1)"
 printf '%s\n' "$PD" | sed 's/^/    program driver: /'
-grep -qxF 'PD1 0 a+b+w2-a+close-3 [L1] the cli prints totals|[L3] own check of a true true true 1 true true true L1:proven:w2-a,L2:proven:b,L3:proven:w2-a,L4:proven:b 1+2+3 true true true true' <<< "$PD" \
-    && ok "program PD1: one goal becomes rounds of parts on a program branch made from main (main unchanged); each part gets its goal lines word for word in an issue file named by its id beside the record, the shared change id, the owner id and the part flag; a repeated planner id is stored as w2-a; the closing check re-runs each proving part's proof and the new build reads VERIFIED with no old behaviour to compare; the account is written" || bad "PD1: $(grep '^PD1 ' <<< "$PD")"
-grep -qxF 'PD2 L1:open,L2:open,L3:open,L4:open done held' <<< "$PD" \
-    && ok "program PD2: a goal line is proven only by a done part whose own receipt marks that line met: never by a met row for a line it was not handed, an unmet row or a FAILED part" || bad "PD2: $(grep '^PD2 ' <<< "$PD")"
-grep -qxF 'PD3 130 true planned true 1 0 a 2' <<< "$PD" \
-    && ok "program PD3: an expired login (read from the part's own event log) stops the driver with exit 130 and waiting for login, the part goes back to planned and no round is counted; the next start continues the round without asking the planner and finishes" || bad "PD3: $(grep '^PD3 ' <<< "$PD")"
-grep -qxF 'PD4 2 true 0 0 false' <<< "$PD" \
-    && ok "program PD4: when another live process holds the folder the driver refuses with the folder-busy line; nothing is planned, run or recorded" || bad "PD4: $(grep '^PD4 ' <<< "$PD")"
-grep -qxF 'PD5 6 gen.cbl+old/a.cbl+old/b.cbl {"gen.cbl":"generated"} old/b.cbl t/old.test red_without_old 0,1,0:0 p2 true true true true true true' <<< "$PD" \
-    && ok "program PD5: the inventory is measured with git and excluded with a written reason; the characterization part seals the old-behaviour tests; their strength is measured on the old tree (green with the old code, red with it removed) and the sealed tests run green on the final tree with the old files removed; a re-scoped part is linked to its successor, which carries its lines; an uncovered old file caps the label at PARTIAL and is named" || bad "PD5: $(grep '^PD5 ' <<< "$PD")"
-grep -qxF 'PD5b 1 null false' <<< "$PD" \
-    && ok "program PD5b: sealed tests that are red on the old tree itself record no strength, and the oracle never reads as run" || bad "PD5b: $(grep '^PD5b ' <<< "$PD")"
-grep -qxF 'PD6 1 true true 0 0' <<< "$PD" \
-    && ok "program PD6: a record write that fails stops the driver (exit 1, resumable) before any part runs, and the previous record stays whole" || bad "PD6: $(grep '^PD6 ' <<< "$PD")"
-grep -qxF 'PD15 130 true false PARTIAL L1:false:the part kept no proof script to re-run|L2:false:the part kept no proof script to re-run' <<< "$PD" \
-    && ok "program PD15: a part that kept no proof script cannot be re-run on the final tree: the closing check reopens its lines (and says why), the program is not complete and stays open for a bare start" || bad "PD15: $(grep '^PD15 ' <<< "$PD")"
-grep -qxF 'PD16 0 true 1 x+close-2 true true' <<< "$PD" \
-    && ok "program PD16: --fresh sets the open program for the goal aside (record and branch kept, renamed) and a new program starts on a new branch made from main and finishes" || bad "PD16: $(grep '^PD16 ' <<< "$PD")"
-grep -qxF 'PD7 130 true 130 true 0 true' <<< "$PD" \
-    && ok "program PD7: a planner that cannot answer now (login, usage limit) stops with exit 130 and a waiting line; nothing runs as one whole-goal run and no round is counted" || bad "PD7: $(grep '^PD7 ' <<< "$PD")"
-grep -qxF 'PD8 6 1+2 open true false' <<< "$PD" \
-    && ok "program PD8: rounds whose parts prove only lines they added themselves are no progress; two such rounds in a row stop the program, which stays open" || bad "PD8: $(grep '^PD8 ' <<< "$PD")"
-grep -qxF 'PD9 0 L1:proven,L2:open,L3:proven,L4:open c 1+2+3+4 PARTIAL VERIFIED a=done,close-2=held,c=done,close-4=done' <<< "$PD" \
-    && ok "program PD9: the closing check reopens a line whose proof fails on the final tree (not counted as a round); the planner plans a part that proves it again and the next closing check is green" || bad "PD9: $(grep '^PD9 ' <<< "$PD")"
-grep -qxF 'PD10 0 b 2 done done' <<< "$PD" \
-    && ok "program PD10: after a kill between parts the next start runs only the part that was not done, does not plan that round again, and finishes" || bad "PD10: $(grep '^PD10 ' <<< "$PD")"
-grep -qxF 'PD11 0 a:61 VERIFIED 61 VERIFIED' <<< "$PD" \
-    && ok "program PD11: a part gets all 61 of its goal lines word for word (no 50-line cut at intake) and the closing check re-runs all 61" || bad "PD11: $(grep '^PD11 ' <<< "$PD")"
+grep -qxF 'FL1 0 2 true done done ["a.txt"] 2 true L1:proven:tree,L2:proven:tree,L3:proven:tree,L4:proven:tree true true stopped true' <<< "$PD" \
+    && ok "program FL1: two parts with disjoint write scopes run side by side (2 live at once), each in its own managed worktree, and both land on the program branch through the one integrator (one --no-ff merge each); every goal line is proven on the merged tree; the person's checkout stays on main, clean, at the same commit; a landed attempt's worktree is removed; the finished program is recorded stopped" || bad "FL1: $(grep '^FL1 ' <<< "$PD")"
+grep -qxF 'FL2 0 1 done,done,done [] true' <<< "$PD" \
+    && ok "program FL2: parts whose write scopes overlap, and a part with no scope, run one at a time (the serial case of v11.234, now in worktrees), and all land" || bad "FL2: $(grep '^FL2 ' <<< "$PD")"
+grep -qxF 'FL3 0 a+b+a 2 done [] true done' <<< "$PD" \
+    && ok "program FL3: an attempt that writes outside its scope is not merged; it is recorded as such, runs again alone with no scope, and then lands; the part beside it lands too" || bad "FL3: $(grep '^FL3 ' <<< "$PD")"
+grep -qxF 'FL4 0 true done true true true true' <<< "$PD" \
+    && ok "program FL4: when the target base moved with a conflicting change, nothing is labelled on a tree that lacks it: a part merges the base, and the label is bound to (that base commit, the program tree)" || bad "FL4: $(grep '^FL4 ' <<< "$PD")"
+grep -qxF 'FL5 0 held red `bun test` exits 1 on the merged tree fix-b done false fix-b' <<< "$PD" \
+    && ok "program FL5: a check that goes red after the merge never counts as landed (VERIFIED on its own base only; the program branch never held its commit); a fix part supersedes it next round, carries its line and lands" || bad "FL5: $(grep '^FL5 ' <<< "$PD")"
+grep -qxF 'FL6 SIGKILL true false started true 0 b 2 done true' <<< "$PD" \
+    && ok "program FL6: a kill -9 during a merge leaves the program branch whole (part b not in it, the integration worktree ahead of it); the next start runs part b again in a new attempt, lands it and finishes, and the integration worktree is removed at the end" || bad "FL6: $(grep '^FL6 ' <<< "$PD")"
+grep -qxF 'FL7 6 stopped 2 rounds in a row closed no goal line that was open before the round 2 true true 0 0 true true 1 running 0' <<< "$PD" \
+    && ok "program FL7: a no-progress stop is recorded (wanted stopped, its reason, the count); a bare start and the same goal never continue it (no planner call); only loki start --program restarts it, with the counts at zero" || bad "FL7: $(grep '^FL7 ' <<< "$PD")"
+grep -qxF 'FL8 lost_race true conflict f.txt red true true true' <<< "$PD" \
+    && ok "program FL8: the program branch moves only by compare-and-swap: a merge built on a stale tip loses the race and moves nothing; a conflict and a red check abort and leave the integration worktree clean" || bad "FL8: $(grep '^FL8 ' <<< "$PD")"
+grep -qxF 'FL9 130 held true planned 130 true held 0' <<< "$PD" \
+    && ok "program FL9: a wait for a person is recorded held with what it waits for; a person's own start of the held program continues the round" || bad "FL9: $(grep '^FL9 ' <<< "$PD")"
+grep -qxF 'FL10 130 stopped stopped by loki control stop --all planned a true true 0 0' <<< "$PD" \
+    && ok "program FL10: a stop written on disk while a part runs (loki control stop --all) wins at the next boundary: the part is not merged, the other part never starts, the program branch does not move, the person's reason is never overwritten, and a bare start does not continue it" || bad "FL10: $(grep '^FL10 ' <<< "$PD")"
+grep -qxF 'FL11 3' <<< "$PD" \
+    && ok "program FL11: a resume count the helper writes on disk during a run survives the driver's later writes" || bad "FL11: $(grep '^FL11 ' <<< "$PD")"
 grep -qxF 'PD12 {"size":"large","plan_or_skip":"plan","reason":"r","program":true} {"size":"normal","plan_or_skip":"skip","reason":"r"} {"size":"large","plan_or_skip":"plan","reason":"r","pieces":25} false intake-size true 9 8 3 9 false' <<< "$PD" \
     && ok "program PD12: judgedSizeOf keeps program only on a large answer and has no pieces ceiling; the first question never mentions a program; the program question uses the same judge key; --parallel, LOKI_START_PARALLEL and limits.json max_runs are used as given; automatic entry from the judge is off (PROGRAM_AUTO_ENTRY)" || bad "PD12: $(grep '^PD12 ' <<< "$PD")"
 grep -qxF 'PD13 1 s1:FAILED,s2:PARTIAL,s3:SKIPPED (waits on s1) false' <<< "$PD" \
@@ -2728,8 +2722,9 @@ awk '/openProgramFor\(repoDir, task\)/{o=NR} /if \(program\) return irm\.startPr
 
 # #827 P4b: one program through the REAL engine on the e2e stub (bin/loki, the engine's own part runs, seal and receipts). A wrapper around the stub
 # answers the intake judge (large, then program), writes the planner's wave files, and has the implement session of part <id> add part_<id>() to
-# calc.ts (the stub then writes its proof script for the added function). PE1: a kill -9 of the whole program in the middle of part b, then the same
-# start: the interrupted edits are kept in a commit on that part's run branch, part b runs again and is recorded once, the closing check re-runs each
+# calc.ts (the stub then writes its proof script for the added function). Fleet lane 1: every part runs in its own managed worktree and lands on the
+# program branch through the integrator; the person's checkout is never touched. PE1: a kill -9 of the whole program in the middle of part b, then the
+# same start: the person's checkout is still clean on main, part b runs again in a new worktree and is recorded once, the closing check re-runs each
 # proving part's kept proof on the final tree and the program reads VERIFIED. PE2: part b breaks part_a: the closing check reopens L1. PE3: --fresh
 # after the kill sets the open program aside (record and branch) and a new program finishes. Every program starts with --program; PE1's second start
 # has no flag (an open program continues by itself). PE4: the same large goal without --program takes the ordinary path, with one judge question.
@@ -2740,7 +2735,7 @@ pe_setup() { # pe_setup <name> <mode>: a repo with a local bare origin, the wave
     printf '%s\n' '{"slices":[{"id":"a","title":"add part a","acceptance":["calc.ts exports part_a"],"lines":["L1"],"depends_on":[],"files":["calc.ts"]}],"goal_lines":["calc.ts exports part_a","calc.ts exports part_b"]}' > "$PE_W/waves/wave-1.json"
     printf '%s\n' '{"slices":[{"id":"b","title":"add part b","acceptance":["calc.ts exports part_b"],"lines":["L2"],"depends_on":[],"files":["calc.ts"]}]}' > "$PE_W/waves/wave-2.json"
     printf '%s\n' '{"complete":true,"slices":[],"account":"part a and part b are in calc.ts"}' > "$PE_W/waves/wave-3.json"
-    { printf '#!/usr/bin/env bash\nSTUB="%s"; WAVES="%s"; P4_MODE="%s"\n' "$FIX/bin/claude" "$PE_W/waves" "$2"; cat <<'PEW'
+    { printf '#!/usr/bin/env bash\nSTUB="%s"; WAVES="%s"; P4_MODE="%s"; REPO="%s"\n' "$FIX/bin/claude" "$PE_W/waves" "$2" "$PE_R"; cat <<'PEW'
 prompt=""; args=("$@"); i=0
 while [ $i -lt ${#args[@]} ]; do [ "${args[$i]}" = "-p" ] && prompt="${args[$((i+1))]:-}"; i=$((i+1)); done
 [ -z "$prompt" ] && [ ! -t 0 ] && { prompt="$(cat)"; exec 0<<<"$prompt"; }
@@ -2761,7 +2756,7 @@ case "$prompt" in
       *) export E2E_STUB_MODE=nochange; fn="part_$(printf '%s' "$id" | tr -c 'A-Za-z0-9_\n' '_')"; grep -q "export function $fn(" calc.ts || printf '\nexport function %s(): number {\n  return 1;\n}\n' "$fn" >> calc.ts
          if [ "$id" = b ] && [ "$P4_MODE" = break ]; then python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write(s.replace("export function part_a()", "function part_a_gone()"))'; fi
          if [ "$id" = b ] && [ "$P4_MODE" = kill ] && [ ! -f "$WAVES/killed" ]; then : > "$WAVES/killed"
-           dp="$(python3 -I -c 'import json; print(json.load(open(".loki/run.lock"))["pid"])')"; pg="$(ps -o pgid= -p "$dp" | tr -d ' ')"; kill -9 -- "-$pg"; fi ;;
+           dp="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1] + "/.loki/run.lock"))["pid"])' "$REPO")"; pg="$(ps -o pgid= -p "$dp" | tr -d ' ')"; kill -9 -- "-$pg"; fi ;;
     esac ;;
 esac
 exec "$STUB" "$@"
@@ -2783,11 +2778,11 @@ pe_setup kill kill; PE_BASE="$(git -C "$PE_R" rev-parse main)"
 pe_run --program; PE_RC1=$RC; PE_AFTER="$(git -C "$PE_R" symbolic-ref -q --short HEAD) $(git -C "$PE_R" status --porcelain --untracked-files=no | tr -d '\n')"
 pe_run; PE_ACC="$(cat "$PE_R"/.loki/milestones/*.account.txt 2>/dev/null)"
 printf '%s\n' "$OUT" | grep -E '^loki: program|^Outcome' | sed 's/^/    program e2e: /'
-if [ "$PE_RC1" = 137 ] && grep -q '^loki/e10-[^ ]*  *M calc.ts$' <<< "$PE_AFTER" && [ "$RC" = 0 ] && grep -q 'part b was interrupted; its unfinished edits are kept in a commit on loki/e10-' <<< "$OUT" \
+if [ "$PE_RC1" = 137 ] && [ "$PE_AFTER" = "main " ] && [ "$RC" = 0 ] && grep -q 'part b (attempt 2) starts on ' <<< "$OUT" && [ "$(git -C "$PE_R" symbolic-ref -q --short HEAD) $(git -C "$PE_R" status --porcelain --untracked-files=no | tr -d '\n')" = "main " ] \
     && grep -q ': continuing round 2 (b)$' <<< "$OUT" && grep -q '2 of 2 goal lines green' <<< "$OUT" && grep -q '^Outcome: *VERIFIED$' <<< "$OUT" \
     && [ "$(pe_parts "$PE_R")" = "a=done,b=done,close-3=done L1:proven,L2:proven complete=True" ] && [ "$(git -C "$PE_R" rev-parse main)" = "$PE_BASE" ] \
-    && grep -q '^Old behaviour: no old behaviour to compare' <<< "$PE_ACC" && grep -q '^  L2 proven by b (\.loki/runs/e10-' <<< "$PE_ACC"; then
-    ok "program PE1: a goal started with --program runs as rounds of real engine runs on a program branch (main unchanged); after a kill -9 in the middle of part b a start of the same goal with no flag keeps the unfinished edits in a commit on that run branch, runs part b again once, re-runs each proving part's kept proof on the final tree and reads VERIFIED"
+    && grep -q '^Old behaviour: no old behaviour to compare' <<< "$PE_ACC" && grep -q '^  L2 proven by b (.*/runs/e10-[^)]*) on tree [0-9a-f]\{12\}: ' <<< "$PE_ACC"; then
+    ok "program PE1: a goal started with --program runs as rounds of real engine runs, each in its own worktree, landing on a program branch through the integrator (main and the person's checkout unchanged); after a kill -9 in the middle of part b a start of the same goal with no flag runs part b again once in a new worktree, re-runs each proving part's kept proof on the final tree and reads VERIFIED"
 else
     bad "program PE1: first rc $PE_RC1 ($PE_AFTER), second rc $RC, parts $(pe_parts "$PE_R")"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'
 fi

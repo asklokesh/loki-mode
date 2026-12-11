@@ -537,16 +537,25 @@ const nowIso = (): string => new Date().toISOString();
 const opener = (): ProgramRecord["opened_by"] => ({ host: hostname(), pid: process.pid, pid_start: processStartTime(process.pid), at: nowIso() });
 
 /** Writes the record; throws ProgramWriteError when it cannot (full disk, unwritable folder). A caller never goes on as if it were written. */
+/** The fields other writers set on disk while a driver holds the record in memory (`loki control stop --all`, the unattended helper): a value on disk
+ *  that differs from what this process last read or wrote was written by someone else, and wins over the memory copy. A stop a person wrote is never
+ *  overwritten by the driver's next write. */
+const SHARED_FIELDS = ["wanted", "stop_reason", "resumes_without_progress"] as const;
+const lastSeen = new Map<string, string>();
+const sharedOf = (r: Record<string, unknown>): string => JSON.stringify(SHARED_FIELDS.map((k) => r[k] ?? null));
 export function writeProgram(path: string, rec: ProgramRecord): void {
   // `loki answer` appends to the record on disk while a driver holds it in memory: keep every answer row on disk the memory copy lacks (matched on at and text)
   const disk = readJson(path);
   if (disk?.["spec_sha256"] === rec.spec_sha256 && Array.isArray(disk["answers"])) for (const a of disk["answers"] as ProgramAnswer[]) if (a && typeof a.text === "string" && !rec.answers.some((x) => x.at === a.at && x.text === a.text)) rec.answers.push(a);
+  const seen = lastSeen.get(path);
+  if (disk?.["spec_sha256"] === rec.spec_sha256 && seen !== undefined) { const was = JSON.parse(seen) as unknown[]; SHARED_FIELDS.forEach((k, i) => { const v = disk[k] ?? null; if (JSON.stringify(v) !== JSON.stringify(was[i])) (rec as unknown as Record<string, unknown>)[k] = v ?? undefined; }); }
   try { mkdirSync(dirname(path), { recursive: true }); atomicWriteJson(path, rec); } catch (e) { throw new ProgramWriteError(`the program record ${path} could not be written (${(e as Error).message}); the previous record is unchanged`); }
+  lastSeen.set(path, sharedOf(rec as unknown as Record<string, unknown>));
 }
 /** The record for this goal, else (planText given) an old milestone record keyed by its plan text, adopted as wave 1 (not written). */
 export function readProgram(repoDir: string, goal: string, planText?: string): Program | null {
   const path = programRecordPath(repoDir, goal), r = readJson(path);
-  if (isProgram(r) && r.spec_sha256 === programKey(goal)) return { path, rec: r };
+  if (isProgram(r) && r.spec_sha256 === programKey(goal)) { lastSeen.set(path, sharedOf(r as unknown as Record<string, unknown>)); return { path, rec: r }; }
   const old = planText === undefined ? null : readMilestoneRecord(milestoneRecordPath(repoDir, planText), sha256(planText));
   if (!old) return null;
   const parts: Record<string, ProgramPart> = {};
