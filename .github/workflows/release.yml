@@ -457,7 +457,7 @@ jobs:
                    events templates learning mcp completions integrations; do
             cp -r "$d" release/loki-mode/
           done
-          # Runtime-read files only (run.sh quality gates, sandbox verify, queue governor); no test suites.
+          # Runtime-read files only (the tests/detect-*.sh quality-gate detectors, sandbox verify, queue governor); no test suites.
           mkdir -p release/loki-mode/tests release/loki-mode/scripts
           cp tests/detect-*.sh release/loki-mode/tests/
           cp -r scripts/vpr-pytest-boot scripts/verify-pr-sandbox.sh scripts/usage-governor.py release/loki-mode/scripts/
