@@ -331,8 +331,9 @@ badge for the newest sealed run (or the next step when there is none).
 The "Per-path Seal record" block and --check count, per changed path, the
 receipts whose run changed it (git diff of the receipt's base and head
 commits; a receipt whose commits are not in this clone counts for nothing),
-and apply the earned-merge policy (LOKI_EARNED_MERGE_MIN_VERIFIED, default 20,
-and zero reverts).
+and apply the earned-merge policy. It counts VERIFIED receipts for the path; it
+does not check that the run's pull request was merged. The policy:
+LOKI_EARNED_MERGE_MIN_VERIFIED (default 20) and zero reverts.
 `;
 
 /** `extra` (D3, only with LOKI_OUTCOMES_SOURCE=control, through runTrustControl): a key added to the --json object and a block appended after the
