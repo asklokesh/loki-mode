@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.237.0 - program parts run in their own worktrees with one integrator; sessions get no secrets; Hub halt switch, quota and worker role
+
+First lanes of the fleet architecture (#828), the rest of the program road (#827) and a fourth deletion batch (#777). Nothing here was run through the test suites or a real model run yet; see Limits.
+
+### Programs (`loki start --program`)
+- Your checkout and branch are never touched. Every part runs in its own managed worktree on a branch cut from the program branch, which is never checked out anywhere and moves only by compare-and-swap after the merged code passes its checks.
+- One integrator merges finished parts one at a time and re-runs that part's tests and kept proof on the merged tree. A conflict, or a check that goes red after the merge, is never counted as landed: a fix part rebuilds it the next round. A line counts as proven only by a check on the merged tree. Before the label, the current target is merged in and the closing check runs on that exact tree; the label names the base and tree it describes.
+- Parts whose files do not overlap can run side by side with `--parallel N`; the default is one at a time. A part that writes outside the files it declared is not merged and runs again alone.
+- A program records whether it is running, stopped or held, and why. A stop written to disk wins over the driver, which re-reads it before every part and every merge. A stopped program is never continued by a bare start; `loki start --program` restarts it deliberately. Stopping a program stops its part runs.
+- With this release the opt-in login helper (`loki control unattended install`) can resume a program marked running after a reboot or logout.
+
+### Security
+- Agent sessions no longer receive secret-shaped environment variables (keys, tokens, passwords, credentials, cloud provider variables, URLs with an embedded password). Kept: the model provider's own login, and package-registry credentials, so dependency installs on private registries keep working; both are counted on the session record, never shown.
+- Sessions cannot read Loki's receipt signing key, the Hub token, or the usual credential stores (`~/.ssh`, `~/.aws`, `~/.kube`, `~/.npmrc`, `~/.netrc`, Docker, GitHub CLI and Claude credential files): the read is denied in the session's permissions and refused by the command guard.
+- The command guard takes its settings from a private file Loki writes before the session starts, checked by a digest, with fixed interpreter paths; it no longer trusts the session's environment.
+- Every run states its isolation level at the start ("process, no OS sandbox" or "process with OS sandbox") and records it. `LOKI_OS_SANDBOX=auto` is decided by running one command inside the sandbox; there is no silent fallback, and `on` is refused when the sandbox is unavailable.
+- `loki verify` counts a signature only under a key on the project's `receipts.trusted_keys` list when that list has a usable key; a valid signature by an unlisted key reads "signed by a key that is not registered here". With no list, behaviour is unchanged.
+
+### Hub
+- A global halt switch: while set, the Hub hands out no new work; queueing still succeeds.
+- A cap on open items, global or per organisation, checked when work is queued (429 with the cap when exceeded). No cap by default.
+- A `worker` role whose tokens can only lease and complete queue work for their own organisation and read queue depth. Workers and autoscalers no longer need the owner token.
+
+### Cluster chart
+- The chart matches the code: no references to the removed engine; workers run `loki queue work` against the Hub queue by default; a restricted seccomp profile; a value to select a sandboxed runtime class; a pod disruption does not count as a failed job; with the network policy on, worker egress is denied except DNS, the Hub and public HTTPS; a separate token for the autoscaler. What happens when a worker pod is lost is stated as it is: the lease expires and another worker takes the item.
+
+### Fixed
+- `loki start --verify-max-time` is accepted, as its help says (the router refused it).
+- `loki trust` reads the default engine's receipts. It read a folder nothing writes and always said "not enough history".
+
+### Removed
+- About 4,500 lines of code nothing called (including a folder of protocol server and client code that never shipped), 16 settings nothing set, a setting documented as working that never reached a run (`LOKI_SESSION_STAMP`), a Python script behind `loki trust`, and the remaining text describing the removed completion council and bash engine as running.
+
+### Size
+- About 110 files, 2,150 lines added and 6,950 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; the chart lints and renders in three worker modes; the release syntax gate passes; no label file changed.
+- Through the real engine on the test stub: an ordinary task ended VERIFIED and opened its pull request on both routes with the secret filter, the guard file and the deny rules in place; a session's read of the signing key was refused in every session and the run still finished; a program ran, was killed with kill -9, continued and ended VERIFIED with the person's checkout clean on its branch.
+- The secret filter was run over one real machine's variable names: three withheld, all tokens, no false positive.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818).
+- No real model has planned a program. Side-by-side parts were seen landing with stand-in parts only, never through the real engine, which is why the default is one at a time.
+- The chart has never been installed on a real cluster.
+- A session runs as the same user, so it can still edit Loki's own files; a credential path built at run time is not seen by the guard. Strong isolation for an untrusted repository needs the container tier, which is not built.
+- A Hub halt stops new leases; it does not interrupt work already running. There is no per-organisation halt and no rate limit per token.
+- The Hub does not yet record each runner's signing key; the trusted list is the project's file.
+- `loki trust --check` still refuses every path. A program opens no pull request; it prints the push and pull request commands.
+- Not built yet from the architecture: remote part workers, the container and microVM executors, the Hub on a server database, several repositories in one program.
+
+### Truth meter
+- Truth meter: not measured on this candidate (eefdab725); no score exists on this machine.
+
 ## v11.236.0 - one kill switch, opt-in unattended restart, `loki run` builds again
 
 Third deletion batch (#777) and the first lane of the fleet architecture (#828). Nothing here was run through the test suites yet; see Limits.
