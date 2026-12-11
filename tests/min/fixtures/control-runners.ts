@@ -385,5 +385,16 @@ await leg("RN25 the machine's project count skips folders that are gone or tempo
   eq([f.total_runs, f.running_runs, f.skipped_folders], [1, 0, 2], "counts");
 });
 
+// RELEASE C privacy (written, not run). run.started is sealed and travels unchanged to any Hub (live ship, watcher, backfill), so the name recorded there
+// is never user@host: LOKI_RUNNER_NAME, else runner-<6 chars of the id>; only the unsigned live report to a loopback Hub carries user@host.
+// Defect: runner_report.ts recordedRunner drops the neutral flag (the recorded name reads user@host).
+await leg("RN26 the signed run.started never records user@host: neutral without a Hub, with a loopback Hub and with a remote one; LOKI_RUNNER_NAME is kept; the live loopback report stays readable", async () => {
+  const home = join(T, "home-rn26"); mkdirSync(home, { recursive: true });
+  const names = [{}, { LOKI_CONTROL_URL: "http://127.0.0.1:47821" }, { LOKI_CONTROL_URL: "http://10.1.2.3:47821" }].map((e) => RR.recordedRunner({ HOME: home, ...e }).runner!.name);
+  const id = RR.recordedRunner({ HOME: home }).runner!.id, neutral = `runner-${id.replace(/[^A-Za-z0-9]/g, "").slice(-6)}`;
+  eq([...names, RR.recordedRunner({ HOME: home, LOKI_RUNNER_NAME: "build box" }).runner!.name], [neutral, neutral, neutral, "build box"], "recorded names");
+  ok(/^[^@\s]+@[^@\s.]+$/.test(RR.runnerIdentity({ HOME: home }, "cli", {}, () => "1.0.0", "http://127.0.0.1:47821")!.name), "the live loopback report keeps user@host");
+});
+
 process.stdout.write(out.join("\n") + "\n");
 process.exit(0);

@@ -3,8 +3,8 @@
 // and on a fixed timer: a random id stored once under ~/.loki, a display name, the Loki version, the kind, and for a queue worker its capacity and
 // the items it holds, where it runs (machine, container, pod, ci) and an optional pool label. Sent when the caller's env sets LOKI_CONTROL_URL, or
 // (RELEASE C) to a discovered Hub on a loopback address, which is this machine. The name: LOKI_RUNNER_NAME when set; else user@shorthost (a pod's
-// HOSTNAME) only when nothing leaves the machine (no Hub, or a loopback one); toward a remote Hub a neutral name made from the id. The same identity is
-// recorded on run.started (recordedRunner), so a run that reaches the Hub through the watcher or a backfill is still attributed. Never throws.
+// HOSTNAME) only in the live report to a loopback Hub; toward a remote Hub a neutral name made from the id. The same identity, always with the neutral
+// name (or LOKI_RUNNER_NAME), is recorded on run.started (recordedRunner), so a run that reaches a Hub through the watcher or a backfill is still attributed. Never throws.
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
@@ -92,15 +92,19 @@ export function runnerBaseId(env: NodeJS.ProcessEnv): string | null {
 }
 
 /** The identity this process reports. The id is per kind (a worker and a plain run on one machine are two rows). */
-export function runnerIdentity(env: NodeJS.ProcessEnv, kind: RunnerKind, extra: { capacity?: number; holding?: number } = {}, version: () => string = getVersion, url?: string | null): RunnerIdentity | null {
+export function runnerIdentity(env: NodeJS.ProcessEnv, kind: RunnerKind, extra: { capacity?: number; holding?: number } = {}, version: () => string = getVersion, url?: string | null, neutral = false): RunnerIdentity | null {
   const base = runnerBaseId(env);
   if (!base) return null;
   const id = kind === "cli" ? base : `${base}.${kind}`, pool = runnerPool(env);
-  return { id, name: runnerName(env, id, readableNameOk(env, url)), kind, version: version(), where: runnerWhere(env), ...(pool ? { pool } : {}), ...extra };
+  return { id, name: runnerName(env, id, !neutral && readableNameOk(env, url)), kind, version: version(), where: runnerWhere(env), ...(pool ? { pool } : {}), ...extra };
 }
-/** RELEASE C: the runner and who started the run, for run.started (supervisor.ts), so the run is attributed however it reaches a Hub. {} when no id can be made. */
+/** RELEASE C: the runner and who started the run, for run.started (supervisor.ts), so the run is attributed however it reaches a Hub. {} when no id can be made.
+ *  PRIVACY: run.started is hash-chained and sealed, and the same bytes travel to whatever Hub later receives the run (live ship, the Hub's watcher, a
+ *  backfill to a remote LOKI_CONTROL_URL); rewriting them at send time would read as tampering. So the recorded name is never user@host: it is
+ *  LOKI_RUNNER_NAME when the operator set it, else the neutral runner-<6 chars of the id>. The readable name goes only in the unsigned live report to a
+ *  loopback Hub (startRunReports), which never leaves the machine. */
 export function recordedRunner(env: NodeJS.ProcessEnv): { runner?: RunnerIdentity; started_by: string } {
-  try { const id = runnerIdentity(env, runnerKind(env)); return { ...(id ? { runner: id } : {}), started_by: startedBy(env) }; } catch { return { started_by: startedBy(env) }; }
+  try { const id = runnerIdentity(env, runnerKind(env), {}, getVersion, null, true); return { ...(id ? { runner: id } : {}), started_by: startedBy(env) }; } catch { return { started_by: startedBy(env) }; }
 }
 
 /** One POST. Returns the HTTP status, or 0 when nothing answered. Never throws. */
