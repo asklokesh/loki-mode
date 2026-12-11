@@ -6,7 +6,7 @@ Release steps and local CI details for maintainers.
 
 `bash scripts/local-ci.sh` runs the hermetic tests under `tests/min/` (see `docs/TESTING.md`); it
 is the pre-push gate and the only test gate (GitHub runs distribution workflows only). `.githooks/pre-push`
-enforces the repo-identity check, `bash -n` on `autonomy/run.sh` and `autonomy/loki`, the secret scan,
+enforces the repo-identity check, `bash -n` on `autonomy/loki`, the secret scan,
 and the red-main warning; a push is not "done" until `git ls-remote origin refs/heads/main` matches
 the local HEAD. `scripts/release.sh` runs no test gate: run `bash scripts/local-ci.sh` before
 cutting a release.
@@ -78,7 +78,6 @@ A leftover `web-app/` folder with no tracked file (an old build or local copy) m
 ### 3. Run Tests
 
 ```bash
-bash -n autonomy/run.sh
 bash -n autonomy/loki
 python3 -c "import ast, os; [ast.parse(open(f'dashboard/{f}').read()) for f in os.listdir('dashboard') if f.endswith('.py')]"
 python3 -c "import json; json.load(open('package.json')); print('JSON OK')"

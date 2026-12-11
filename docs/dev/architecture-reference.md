@@ -113,7 +113,7 @@ Bump 2026-11-26 (11.187.0, Dependabot #641 and #642): agent-sdk 0.3.318 -> 0.3.3
 
 ## Phase 1 / RARV-C Closure Env Vars
 
-These ran only on the bash loop (`autonomy/run.sh`), which was removed: `loki internal phase1-hooks` (`loki-ts/src/commands/internal_phase1.ts`) has no caller now, so `LOKI_INJECT_FINDINGS`, `LOKI_OVERRIDE_COUNCIL`, `LOKI_AUTO_LEARNINGS` and `LOKI_HANDOFF_MD` change nothing on a Loki 10 run.
+These ran only on the bash loop (`autonomy/run.sh`), which was removed with its `loki internal phase1-hooks` bridge and the findings, learnings, counter-evidence and handoff writers it drove: `LOKI_INJECT_FINDINGS`, `LOKI_OVERRIDE_COUNCIL`, `LOKI_AUTO_LEARNINGS` and `LOKI_HANDOFF_MD` have no reader.
 
 - `LOKI_REVIEW_ADVISORY` -- default on (`0` restores blocking). architecture-strategist, maintainer-mergeability and test-coverage-auditor are mandatory to run, not to block: they still run and their findings are recorded (`advisory: true` per reviewer plus `advisory_critical` / `advisory_high` in the review `aggregate.json`, one display-only row in the Evidence Receipt), but they carry no veto. `has_blocking` ignores them; security-sentinel and the other reviewers still block. maintainer-mergeability and test-coverage-auditor are routed to haiku at every tier. The advisory (non-blocking) arm lived in the removed bash loop; on Loki 10 the knob keeps only the haiku routing in `loki-ts/src/providers/claude_flags.ts`.
 

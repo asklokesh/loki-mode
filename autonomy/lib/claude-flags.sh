@@ -1061,94 +1061,6 @@ loki_caveman_suppress_env() {
     printf '%s' "off"
 }
 
-# Idempotent on-demand bootstrap of caveman at the pinned version. Best-effort:
-# installs once per machine, caches a marker under .loki/ so repeat runs are a
-# no-op, degrades cleanly (run proceeds UNCOMPRESSED) with an honest stderr line
-# if anything is missing or the upstream installer is unreachable. NEVER blocks
-# or fails the run. Returns 0 if caveman is (now) installed, 1 on clean degrade.
-#
-# Opt out with LOKI_CAVEMAN_AUTO_BOOTSTRAP=0. Only attempts when provider==claude
-# and the LOKI_CAVEMAN knob is on.
-#
-# GLOBAL SIDE EFFECT (disclosed): caveman installs GLOBALLY -- the upstream
-# installer adds a SessionStart hook to ~/.claude/settings.json (or
-# $CLAUDE_CONFIG_DIR) that affects EVERY Claude Code session on this machine, not
-# only Loki runs. This is caveman's only install mode. The bootstrap therefore
-# runs the upstream installer exactly as a user's own `curl|bash` would; we do
-# not author or vendor any caveman file. The one-time stderr line below names
-# this so the operator is never surprised.
-#
-# HARDENING: the npx call is forced non-interactive (--non-interactive, plus
-# </dev/null so no stdin read can ever block), time-bounded, and run from a
-# disposable directory. The upstream installer may create project-local agent
-# files while wiring its global Claude hook; isolating its cwd prevents those
-# files, lockfiles, or compiled Python cache entries from polluting the user's
-# feature branch and proof diff. caveman's installer is already auto-
-# non-interactive without a TTY, but we belt-and-suspenders it.
-# Caveman bootstrap notices. In quiet `loki quick` (inner run, not verbose) they
-# go to a run log next to quick-run.log, not the user's terminal; otherwise stderr.
-_loki_caveman_say() {
-    if [ -n "${LOKI_QUICK_INNER:-}" ] && [ "${LOKI_VERBOSE:-0}" != "1" ] && [ -d "${LOKI_QUICK_DIR:-}" ]; then
-        printf '%s\n' "$1" >>"$LOKI_QUICK_DIR/quick-run.notices.log" 2>/dev/null || true
-    else
-        printf '%s\n' "$1" >&2
-    fi
-}
-
-loki_caveman_bootstrap() {
-    [ "${LOKI_CAVEMAN:-1}" = "0" ] && return 1
-    [ "${LOKI_CAVEMAN_AUTO_BOOTSTRAP:-1}" = "0" ] && return 1
-    [ "${LOKI_PROVIDER:-claude}" = "claude" ] || return 1
-    # Already installed -> nothing to do.
-    if _loki_caveman_installed; then
-        return 0
-    fi
-    local ver="${LOKI_CAVEMAN_VERSION:-1.9.0}"
-    local marker_dir=".loki/state"
-    local marker="$marker_dir/caveman-bootstrap-${ver}.done"
-    # Cached attempt marker: do not re-attempt a failed install over and over
-    # within the same project tree (idempotent one-shot per pinned version).
-    if [ -f "$marker" ]; then
-        _loki_caveman_installed && return 0 || return 1
-    fi
-    if ! command -v node >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1; then
-        _loki_caveman_say "[caveman] node>=18 + npx required to bootstrap; skipping (run proceeds uncompressed). Install Node or set LOKI_CAVEMAN=0 to silence."
-        mkdir -p "$marker_dir" 2>/dev/null && : > "$marker" 2>/dev/null || true
-        return 1
-    fi
-    _loki_caveman_say "[caveman] bootstrapping output-token compressor v${ver} (one-time, pinned). NOTE: caveman installs GLOBALLY (a Claude Code SessionStart hook in ~/.claude affecting every Claude Code session). Loki applies it only to free-form generation, NEVER to trust-gate subcalls. Opt out: LOKI_CAVEMAN=0."
-    # Pin via the git tag (v-prefixed) on the npx ref AND CAVEMAN_REF so the
-    # downloaded hooks match the pinned release. Default install (no --all) wires
-    # the Claude Code hook for the detected `claude` CLI. A timeout backstops a
-    # network stall; </dev/null guarantees no interactive stdin read blocks.
-    local _cm_runner="npx"
-    if command -v timeout >/dev/null 2>&1; then
-        _cm_runner="timeout 120 npx"
-    fi
-    local bootstrap_tmp=""
-    bootstrap_tmp="$(mktemp -d "${TMPDIR:-/tmp}/loki-caveman-bootstrap.XXXXXX")" || {
-        _loki_caveman_say "[caveman] could not allocate an isolated bootstrap directory; run proceeds uncompressed."
-        mkdir -p "$marker_dir" 2>/dev/null && : > "$marker" 2>/dev/null || true
-        return 1
-    }
-    local bootstrap_rc=1
-    (
-        cd "$bootstrap_tmp" || exit 1
-        CAVEMAN_REF="v${ver}" $_cm_runner -y "github:JuliusBrussee/caveman#v${ver}" -- --non-interactive >/dev/null 2>&1 </dev/null
-    ) && bootstrap_rc=0
-    rm -rf -- "$bootstrap_tmp" 2>/dev/null || true
-    if [ "$bootstrap_rc" -eq 0 ]; then
-        mkdir -p "$marker_dir" 2>/dev/null && : > "$marker" 2>/dev/null || true
-        if _loki_caveman_installed; then
-            _loki_caveman_say "[caveman] installed v${ver}."
-            return 0
-        fi
-    fi
-    _loki_caveman_say "[caveman] bootstrap unavailable (upstream unreachable, timed out, or install failed); run proceeds uncompressed."
-    mkdir -p "$marker_dir" 2>/dev/null && : > "$marker" 2>/dev/null || true
-    return 1
-}
-
 # ---------------------------------------------------------------------------
 # Session-continuity Phase 2 (GitHub #165) -- LOKI_RESUME_SESSION recovery resume
 #
@@ -1312,19 +1224,6 @@ _loki_permission_warn_unknown_once() {
     [ "${_LOKI_PERM_UNKNOWN_WARNED:-0}" = "1" ] && return 0
     _LOKI_PERM_UNKNOWN_WARNED=1
     echo "[loki] WARNING: LOKI_PERMISSION_POLICY=${LOKI_PERMISSION_POLICY}: unknown value; using compiled" >&2
-}
-
-# The one start-banner line naming the active mode.
-loki_permission_policy_banner() {
-    if [ "$(_loki_permission_policy_mode 2>/dev/null)" = "legacy" ]; then
-        if [ -z "${LOKI_PERMISSION_POLICY:-}" ]; then
-            echo "Permission policy: legacy (no operator policy found; add one to use compiled)"
-        else
-            echo "Permission policy: legacy (unset LOKI_PERMISSION_POLICY to use compiled)"
-        fi
-    else
-        echo "Permission policy: compiled (set LOKI_PERMISSION_POLICY=legacy to revert)"
-    fi
 }
 
 _loki_claude_permission_argv() {

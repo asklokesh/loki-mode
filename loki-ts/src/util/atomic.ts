@@ -1,18 +1,14 @@
 // v7.5.3: shared atomic-write + per-target append serialization util.
 //
-// Extracted from loki-ts/src/runner/learnings_writer.ts so the same
-// proven primitive is available to other call sites that suffer from
-// concurrent read-mutate-write races on .loki/ JSON files (bug-hunt H2 /
-// honest-audit gap #5).
+// Shared by the call sites that suffer from concurrent read-mutate-write
+// races on .loki/ JSON files (bug-hunt H2 / honest-audit gap #5).
 //
 // Provides:
 //   - atomicWriteJson(target, data): tmp+rename. Per-process counter
 //     suffix on tmp paths so concurrent writes within one process do
 //     not collide.
-//   - withAppendLock(target, fn): per-target async mutex that
-//     serializes read-mutate-write sequences. Absorbs upstream
-//     rejections so a poisoned predecessor does not block successors
-//     (council R1 fix B4 carried forward).
+//   - withFileLockSync(target, fn): cross-process advisory lock on a
+//     `<target>.lock` sentinel (below).
 
 import {
   closeSync,
@@ -172,38 +168,9 @@ export function atomicWriteText(
   durableWriteThenRename(target, body);
 }
 
-const _appendChains = new Map<string, Promise<void>>();
-
-export async function withAppendLock<T>(
-  target: string,
-  fn: () => Promise<T> | T,
-): Promise<T> {
-  const prev = _appendChains.get(target) ?? Promise.resolve();
-  let release: () => void = () => {};
-  const next = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  // Capture the chained promise so the GC equality check actually matches,
-  // and absorb any rejection in `prev` so a single failed append does not
-  // poison the whole chain for this target.
-  const chained = prev.catch(() => {}).then(() => next);
-  _appendChains.set(target, chained);
-  try {
-    await prev.catch(() => {});
-    return await fn();
-  } finally {
-    release();
-    if (_appendChains.get(target) === chained) {
-      _appendChains.delete(target);
-    }
-  }
-}
-
 // --- Cross-process advisory lock ------------------------------------------
 //
-// withAppendLock above only serializes within one Bun process. Parallel
-// worktrees / `loki internal phase1-hooks` invocations / dashboard writers
-// can race on the same on-disk JSON file from separate processes. Plan
+// Parallel worktrees and dashboard writers can race on the same on-disk JSON file from separate processes. Plan
 // item #201: add a POSIX advisory file lock using O_CREAT|O_EXCL on a
 // `<target>.lock` sentinel file. Cross-process safe; stale-lock detection
 // breaks deadlocks if a holder crashed.
@@ -344,47 +311,6 @@ function reapStaleLock(lockFile: string, staleMs: number): boolean {
       closeSync(fd);
     } catch {
       // ignore
-    }
-  }
-}
-
-export async function withFileLock<T>(
-  target: string,
-  fn: () => Promise<T> | T,
-  opts: FileLockOptions = {},
-): Promise<T> {
-  const timeoutMs = opts.timeoutMs ?? 10_000;
-  const pollMs = opts.pollMs ?? 25;
-  const staleMs = opts.staleMs ?? 30_000;
-  const lockFile = lockFilePath(target);
-  const deadline = Date.now() + timeoutMs;
-  let fd: number | null = null;
-  let attempt = 0;
-  while (fd === null) {
-    fd = tryAcquire(lockFile);
-    if (fd !== null) break;
-    if (Date.now() > deadline) {
-      throw new Error(
-        `withFileLock: timed out after ${timeoutMs}ms acquiring ${lockFile}`,
-      );
-    }
-    if (reapStaleLock(lockFile, staleMs)) continue;
-    const wait = Math.min(pollMs * 2 ** Math.min(attempt, 4), BACKOFF_CAP_MS);
-    attempt += 1;
-    await new Promise((r) => setTimeout(r, wait));
-  }
-  try {
-    return await fn();
-  } finally {
-    try {
-      closeSync(fd);
-    } catch {
-      // ignore
-    }
-    try {
-      rmSync(lockFile, { force: true });
-    } catch {
-      // ignore -- best-effort cleanup
     }
   }
 }

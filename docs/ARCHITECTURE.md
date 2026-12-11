@@ -160,9 +160,8 @@ autonomy/                  Bash CLI and shared shell helpers
 
 loki-ts/                   Default Bun/TypeScript runtime
   src/cli.ts               TS CLI entry
-  src/runner/              RARV-C loop: autonomous, build_prompt, rarv, council,
-                           quality_gates, completion, findings_injector,
-                           learnings_writer, proof, checkpoint, providers, state
+  src/runner/              Session runners and run state: providers, state,
+                           checkpoint
   src/council/             Voter agents and finding schema
   src/providers/           Provider flag/config helpers (claude, mcp config)
   src/commands/            Subcommands: doctor, status, memory, trust, wiki, ...
@@ -265,12 +264,6 @@ docker/                            Container distribution (Dockerfiles, compose)
   with optional vector search and RAG injection means lessons learned on one
   build surface on the next, with token-economics tracking to keep retrieval
   cheap.
-
-- **Closure loop (RARV-C) wiring.** Findings injection, override council,
-  auto-learnings, and structured handoff are wired together (gated by
-  `LOKI_INJECT_FINDINGS`, `LOKI_OVERRIDE_COUNCIL`, `LOKI_AUTO_LEARNINGS`,
-  `LOKI_HANDOFF_MD`) so each iteration closes on the last instead of starting
-  cold.
 
 ## Technology Choices
 

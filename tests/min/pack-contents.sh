@@ -58,7 +58,7 @@ res("every package.json files entry resolves on disk", not missing, " ".join(mis
 
 required = [
     "bin/loki", "bin/loki-mode.js", "SKILL.md", "VERSION", "package.json",
-    "loki-ts/dist/loki.js", "loki-ts/dist/cockpit.js", "providers/model_catalog.json", "autonomy/run.sh", "autonomy/loki",
+    "loki-ts/dist/loki.js", "loki-ts/dist/cockpit.js", "providers/model_catalog.json", "autonomy/loki",
     "skills/fixtures/demo-receipt/receipt.json", "skills/fixtures/demo-receipt/pubkey.jwk",
     "benchmarks/seeded-defects/manifest.json",
     "scripts/verify-pr-sandbox.sh",

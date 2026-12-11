@@ -97,8 +97,7 @@ has "loki --help says there is no default spend cap" "$help_out" "Default spend 
 start_help="$(run bash autonomy/loki start --help)$(run bash autonomy/loki help all)$(run bash autonomy/loki run --help)$(run bash autonomy/loki factory --help)"
 case "$help_out$start_help" in
     *"cap per run: 1"[0-9]*|*"(default 100"*|*"Cost cap in USD (default 100"*) bad "a help screen still states a 100 USD default cap for the default engine" ;;
-    *"--engine legacy defaults to"*) ok "start, help all and run help name no default cap and give 100 USD only for --engine legacy" ;;
-    *) bad "start/help all/run help lost the --engine legacy default" ;;
+    *) ok "start, help all and run help name no default cap" ;;
 esac
 case "$start_help" in
     *"Default is the provider model"*|*"keeps the provider model"*) bad "--haiku help still says the default is the provider model" ;;
@@ -252,7 +251,7 @@ db_hint="$(grep -cE 'Start it with: loki dashboard|Unset it and run: loki dashbo
 [ -z "$ui_hits" ] && [ "$db_hint" -ge 3 ] && ok "CLI hints point at loki dashboard, never the unknown loki ui ($db_hint dashboard hints)" || bad "CLI still hints loki ui or lost the dashboard hint ($db_hint): $ui_hits"
 
 # #677 one backend: no command starts the classic Python dashboard server; its files are gone; its flags refuse (rc 2) and start nothing.
-py_launch="$(grep -nF -e '-m dashboard.server' -e 'dashboard.server:app' -e 'ensure_dashboard_venv' "$ROOT/autonomy/loki" "$ROOT/autonomy/run.sh" "$ROOT/bin/loki" 2>/dev/null | head -3)"
+py_launch="$(grep -nF -e '-m dashboard.server' -e 'dashboard.server:app' -e 'ensure_dashboard_venv' "$ROOT/autonomy/loki" "$ROOT/bin/loki" 2>/dev/null | head -3)"
 py_left="$(cd "$ROOT" && ls dashboard/server.py dashboard/requirements.txt dashboard/Dockerfile collab 2>/dev/null | head -3)"
 [ -z "$py_launch" ] && [ -z "$py_left" ] && ok "no CLI path launches dashboard.server, and server.py, requirements.txt, the dashboard Dockerfile and collab/ are deleted" || bad "classic server still launched or shipped: $py_launch $py_left"
 (cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "."); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import dashboard.registry, dashboard.api_phases, dashboard.api_releases, dashboard.migration_engine, dashboard.prompt_optimizer, dashboard.rigour_integration, dashboard.audit' 2>"$T/pylib.err") && ok "the dashboard/ library modules the CLI imports load with no web framework installed" || bad "dashboard library import: $(head -c 300 "$T/pylib.err")"
@@ -261,16 +260,6 @@ for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.
     r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?
     [ "$r_rc" = 2 ] && grep -q 'not supported' <<< "$r_out" && [ ! -e "$HOME/.loki/control/instance.json" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $refusal refuses with rc 2 and starts nothing" || bad "loki $refusal: rc $r_rc: $(head -c 300 <<< "$r_out")"
 done
-# run.sh start_dashboard (legacy-engine runs): starts or reuses the Control Plane through `loki dashboard start --no-open` off a TTY,
-# starts nothing under CI, and publishes the URL for the background banner. Extracted and run against a stub loki that records its argv.
-mkdir -p "$T/sd/bin" "$T/sd/proj"
-sed -n '/^_loki_publish_dashboard_url() {/,/^}/p;/^start_dashboard() {/,/^}/p' "$ROOT/autonomy/run.sh" > "$T/sd/fns.sh"
-printf '#!/bin/bash\necho "$*" >> "%s/sd/argv"\n[ "$1 $2" = "dashboard url" ] && echo http://127.0.0.1:4999\nexit 0\n' "$T" > "$T/sd/bin/loki"; chmod +x "$T/sd/bin/loki"
-sd_run() { (cd "$T/sd/proj" && env -u CI -u LOKI_TEST -u BATS_VERSION -u PYTEST_CURRENT_TEST "$@" bash -c '. "$1/sd/fns.sh"; loki_background_services_enabled() { return 0; }; log_info() { :; }; SCRIPT_DIR="$1/sd/bin"; start_dashboard' _ "$T" </dev/null >/dev/null 2>&1); }
-rm -f "$T/sd/argv"; sd_run LOKI_CONTROL=1
-[ "$(cat "$T/sd/argv" 2>/dev/null)" = "$(printf 'dashboard start --no-open\ndashboard url')" ] && [ "$(cat "$T/sd/proj/.loki/dashboard/url" 2>/dev/null)" = "http://127.0.0.1:4999" ] && ok "run.sh start_dashboard starts or reuses the Control Plane (loki dashboard start --no-open) and publishes its URL" || bad "run.sh start_dashboard called: $(tr '\n' '|' < "$T/sd/argv" 2>/dev/null), published: $(cat "$T/sd/proj/.loki/dashboard/url" 2>/dev/null)"
-rm -f "$T/sd/argv"; sd_run LOKI_CONTROL=1 CI=1
-[ "$(cat "$T/sd/argv" 2>/dev/null)" = "dashboard url" ] && ok "run.sh start_dashboard starts nothing under CI (it only reads the URL)" || bad "run.sh start_dashboard under CI called: $(tr '\n' '|' < "$T/sd/argv" 2>/dev/null)"
 # A leftover ~/.loki/dashboard/dashboard.pid (nothing writes it any more) that names an unrelated live process is never signalled.
 mkdir -p "$HOME/.loki/dashboard"; sleep 60 & sp=$!; echo "$sp" > "$HOME/.loki/dashboard/dashboard.pid"
 (cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" dashboard stop </dev/null >/dev/null)
@@ -493,8 +482,7 @@ fi
 # Each "Renamed" target of `loki help all`, each flag and example of `loki start --help` and each flag of help all's
 # "Options for 'start'" runs as its --help or a dry route (--explain-route, --dry-run, or loki route: no model call) in
 # a temp repo. Exit 2, "Unknown ...", "unknown flag" or "is not supported" fails, and so does a target or flag with no
-# probe here, so a new help line needs a probe. Flags help lists as previous-engine only must be refused by the default
-# engine and accepted with --engine legacy.
+# probe here, so a new help line needs a probe. start --help has no previous-engine section (that engine was removed).
 # Planted defects (each committed first, then reverted by file):
 #   H1. route.sh: drop the --parallel arm: the --label/--limit/--parallel target and flag fail (exit 2).
 #   H2. proof.ts and autonomy/loki cmd_proof: drop the key arm: the receipt key target fails (Unknown subcommand).
@@ -573,18 +561,17 @@ ht_flag() { # FLAG PLACEHOLDER
     esac
 }
 ht_start="$(run bin/loki start --help)"
-while read -r f p _; do ht_flag "$f" "$p"; done < <(printf '%s\n' "$ht_start" | sed -n '/^Explicit input flags/,/^Previous engine only/p' | sed -n 's/^  \(--[a-z-]*\),\{0,1\} *\([^ ]*\).*/\1 \2/p')
+while read -r f p _; do ht_flag "$f" "$p"; done < <(printf '%s\n' "$ht_start" | sed -n '/^Explicit input flags/,/^No longer accepted/p' | sed -n 's/^  \(--[a-z-]*\),\{0,1\} *\([^ ]*\).*/\1 \2/p')
 while read -r f p _; do ht_flag "$f" "$p"; done < <(printf '%s\n' "$ht_all" | sed -n "/^Options for 'start'/,/^\$/p" | sed -n 's/^  \(--[a-z-]*\) *\([^ ]*\).*/\1 \2/p')
-# Previous-engine flags: refused by the default engine, accepted with --engine legacy.
-ht_legacy="$(printf '%s\n' "$ht_start" | sed -n '/^Previous engine only/,/^$/p' | sed '1d' | tr ',' '\n' | sed -n 's/^ *\(--[a-z-]*\) *\([A-Z][A-Z|]*\)\{0,1\}.*/\1 \2/p')"
-[ "$(printf '%s\n' "$ht_legacy" | grep -c .)" -ge 20 ] && ok "start --help names the previous-engine-only flags in one section" || bad "previous-engine section parsed to: $ht_legacy"
+# Flags of the removed engine: start --help lists them as no longer accepted, and the default engine refuses each with exit 2.
+ht_legacy="$(printf '%s\n' "$ht_start" | sed -n '/^No longer accepted/,/^$/p' | sed '1d' | tr ',' '\n' | sed -n 's/^ *\(--[a-z-]*\) *\([A-Z][A-Z|]*\)\{0,1\}.*/\1 \2/p')"
+[ "$(printf '%s\n' "$ht_legacy" | grep -c .)" -ge 20 ] && ok "start --help names the flags no longer accepted in one section" || bad "no-longer-accepted section parsed to: $ht_legacy"
 while read -r f p; do
     [ -n "$f" ] || continue
     v="$(ht_val "${p%%|*}")"; [ "$p" = "URL|NUM" ] && v=1
     out="$(ht "$HT/repo" "\"\$L\" start $f $v $G --explain-route")"; ht_n=$((ht_n + 1))
     case "$out" in *$'\nrc=2'*"is not supported"*|*"is not supported"*$'\nrc=2') ;; *) ht_bad="$ht_bad
-    previous-engine flag $f is not refused by the default engine: $(printf '%s' "$out" | sed -n '1,2p' | tr '\n' ' ')" ;; esac
-    ht_probe "$f (--engine legacy)" "\"\$L\" start --engine legacy $f $v $G --explain-route" "engine:   legacy"
+    flag $f of the removed engine is not refused: $(printf '%s' "$out" | sed -n '1,2p' | tr '\n' ' ')" ;; esac
 done <<< "$ht_legacy"
 # Examples: each runs as a dry route; the ISSUE mode ones are read as issues.
 while IFS= read -r line; do
@@ -592,7 +579,7 @@ while IFS= read -r line; do
     want="engine10"; case "$line" in *"ISSUE mode"*) want="input:    issue" ;; *"--answer"*) want="engine:   answer" ;; esac
     ht_probe "example: $cmd" "$cmd --explain-route" "$want"
 done < <(printf '%s\n' "$ht_start" | sed -n '/^Examples:/,/^$/p' | grep 'loki start')
-[ -z "$ht_bad" ] && ok "help is true: $ht_n advertised targets, start flags and examples run on the default engine (previous-engine flags only with --engine legacy)" || bad "advertised but not working ($ht_n probed):$ht_bad"
+[ -z "$ht_bad" ] && ok "help is true: $ht_n advertised targets, start flags and examples run on the default engine" || bad "advertised but not working ($ht_n probed):$ht_bad"
 # The wiring behind those targets, end to end without a model:
 ht_o="$(ht "$HT/repo" '"$L" start --answer "use Postgres"')"
 [[ "$ht_o" == *"nothing is BLOCKED"* ]] && ok "start --answer runs loki answer (no runs: nothing is BLOCKED)" || bad "start --answer did not reach loki answer: $ht_o"
