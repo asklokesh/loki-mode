@@ -44,11 +44,42 @@ export interface Watchdog {
   tick(bytes: number, diff: string, alive?: boolean): { cls: ProgressClass; idleS: number; stalledNow: boolean; diffIdleS: number };
 }
 
+/** HOST-SLEEP: a gap between two of a clock's own ticks of more than SUSPEND_TICKS times its normal gap is a host suspend (a laptop asleep), not silence. */
+export const SUSPEND_TICKS = 3;
+export interface SuspendClock {
+  /** Feed one tick's time; returns how many ms of the gap since the previous tick were a suspend (the gap less one normal tick), else 0. */
+  gap(t: number): number;
+}
+const SUSPEND_SAMPLES = 5;
+/** `knownMs`: the caller's own poll period when it has one; it is then the normal gap, fixed (the supervisor's hang beat). Without it the normal gap is
+ *  learned from the clock's own ticks (the watchdog, ticked by session.ts's heartbeat) as the median of the last SUSPEND_SAMPLES gaps that were not a
+ *  suspend (the lower middle while there are two), so neither one short gap (a slow git call before one tick, a fast one before the next) nor one long one
+ *  moves it, and a first gap that held a sleep is outvoted by the next normal tick. Limit: ticks that slow down past SUSPEND_TICKS times the median at once
+ *  (a starved event loop) also read as a suspend, so the silence clock waits longer rather than killing early. */
+export function createSuspendClock(knownMs?: number): SuspendClock {
+  const fixed = knownMs !== undefined && knownMs > 0 ? knownMs : null, seen: number[] = [];
+  let last: number | null = null;
+  const normal = (): number | null => { if (fixed !== null) return fixed; if (seen.length === 0) return null; const o = [...seen].sort((x, y) => x - y); return o[Math.floor((o.length - 1) / 2)]!; };
+  return {
+    gap(t) {
+      if (last === null) { last = t; return 0; }
+      const d = t - last; last = t;
+      if (!(d > 0)) return 0;
+      const n = normal();
+      if (n !== null && d > SUSPEND_TICKS * n) return d - n;
+      if (fixed === null) { seen.push(d); if (seen.length > SUSPEND_SAMPLES) seen.shift(); }
+      return 0;
+    },
+  };
+}
+
 export function createWatchdog(now: () => number, stallS: number = stallThresholdS()): Watchdog {
   let lastBytes = 0, lastDiff = "", lastChange = now(), lastDiffChange = now(), loopTicks = 0, stalled = false; // lastDiffChange: NO-DEFAULT-BUDGET loop guard (output alone is not progress)
+  const suspend = createSuspendClock(); suspend.gap(lastChange); // HOST-SLEEP: the creation time is the first tick
   return {
     tick(bytes, diff, alive = false) {
-      const t = now();
+      const t = now(), slept = suspend.gap(t);
+      if (slept > 0) { lastChange = Math.min(t, lastChange + slept); lastDiffChange = Math.min(t, lastDiffChange + slept); } // HOST-SLEEP: time asleep is neither silence nor looping
       const moreOutput = bytes > lastBytes, diffMoved = diff !== lastDiff;
       lastBytes = bytes;
       if (diffMoved) { lastDiff = diff; loopTicks = 0; lastChange = t; lastDiffChange = t; stalled = false; }

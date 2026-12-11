@@ -6875,4 +6875,45 @@ l4n="$(grep -c '^OK ' <<< "$out")"
 [ "$l4n" = 15 ] || bad "L4 no-limits unit script produced $l4n passing legs, want 15"
 # L4 NO-LIMITS end
 
+# L4 HOST-SLEEP (2026-12-11): a laptop that sleeps is not killed on wake as silent, looping or hung. Fake clocks only. Plants: watchdog.ts tick drops the
+# slept shift (the session row goes red); worker_proc.ts createHangCheck adds no credit (the hang row goes red); SUSPEND_TICKS compared with >= (the
+# exactly-three-ticks row goes red); createSuspendClock learns the smallest gap instead of the median (the one-short-gap row goes red).
+cat > "$T/l4-sleep.ts" <<'TS'
+const root = process.argv[2]!;
+const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") + name);
+const wd = await import(root + "/loki-ts/src/runner/watchdog.ts"), wp = await import(root + "/loki-ts/src/runner/worker_proc.ts");
+const TICK = 5000, STALL = 900;
+const drive = (gaps: number[]) => { let t = 1_000_000; const w = wd.createWatchdog(() => t, STALL); let last = w.tick(0, "d"); for (const g of gaps) { t += g; last = w.tick(0, "d"); } return last; };
+const asleep = drive([TICK, TICK, TICK, 3_600_000, TICK]);
+res("L4 sleep: a one-hour gap between watchdog ticks (more than three ticks) is not silence or no tree change", asleep.idleS < 30 && asleep.diffIdleS < 30 && asleep.cls !== "stalled");
+const three = drive([TICK, TICK, 3 * TICK]);
+res("L4 sleep: a gap of exactly three ticks still counts as silence", three.idleS === 25);
+const silent = drive(Array.from({ length: 200 }, () => TICK));
+res("L4 sleep: a session silent on normal ticks still reaches the stall (the rule forgives only gaps)", silent.cls === "stalled" && silent.idleS >= STALL);
+const firstSlept = drive([3_600_000, TICK, TICK]);
+res("L4 sleep: a sleep before the interval is learned counts once, then the clock learns the real tick", firstSlept.idleS > 3_600 && drive([3_600_000, TICK, 3_600_000]).idleS < 3_700);
+const shortOnce = drive([TICK, TICK, 200, ...Array.from({ length: 200 }, () => TICK)]);
+res("L4 sleep: one short gap among normal ticks does not make every later tick read as a sleep (silent normal ticks still stall)", shortOnce.cls === "stalled" && shortOnce.idleS >= STALL);
+let now = 0, ev = 0; const POLL = 30_000, SIL = 1800;
+const hc = wp.createHangCheck(SIL, () => ev, POLL, () => now), poll = (ms: number): boolean => { now += ms; return hc.due(); };
+poll(POLL); poll(POLL); const woke = poll(4 * 3_600_000);
+res("L4 sleep: the supervisor's hang check does not stop a worker that slept four hours in a usage wait", woke === false);
+let hung = false; for (let i = 0; i < 70 && !hung; i++) hung = poll(POLL);
+res("L4 sleep: after the wake a worker silent for the window on normal polls is still stopped as hung", hung === true);
+now = 0; ev = 0; const hc2 = wp.createHangCheck(SIL, () => ev, POLL, () => now), p2 = (ms: number): boolean => { now += ms; return hc2.due(); };
+p2(POLL); p2(2 * 3_600_000); ev = now; let h2 = false, n2 = 0; while (!h2 && n2 < 200) { h2 = p2(POLL); n2++; }
+res("L4 sleep: a new worker event drops the sleep credit, so the next silence is measured from that event", h2 === true && n2 === SIL * 1000 / POLL);
+now = 0; ev = 0; const hc3 = wp.createHangCheck(SIL, () => ev, POLL, () => now), p3 = (ms: number): boolean => { now += ms; return hc3.due(); };
+p3(100); let h3 = false, n3 = 0; while (!h3 && n3 < 200) { h3 = p3(POLL); n3++; }
+res("L4 sleep: one short poll does not stop the hang check from firing at the window (its period is fixed, not learned)", h3 === true && n3 === SIL * 1000 / POLL);
+TS
+out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/l4-sleep.ts" "$ROOT" 2>&1; echo "EXIT $?")"
+grep -q '^EXIT 0$' <<< "$out" || bad "L4 sleep unit script crashed or exited non-zero: $(tail -5 <<< "$out")"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
+l4s="$(grep -c '^OK ' <<< "$out")"
+[ "$l4s" = 9 ] || bad "L4 sleep unit script produced $l4s passing legs, want 9"
+# L4 HOST-SLEEP end
+
 finish

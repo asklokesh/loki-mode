@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { providerCause } from "./retry_class.ts";
 import { armTimer } from "../engine10/types.ts";
 import { cmpVersion } from "../commands/doctor.ts";
-import { sessionKillsS, stallThresholdS } from "./watchdog.ts";
+import { createSuspendClock, sessionKillsS, stallThresholdS } from "./watchdog.ts";
 
 const CANCEL_GRACE_MS = Number(process.env["LOKI_E10_CANCEL_GRACE_MS"]) > 0 ? Number(process.env["LOKI_E10_CANCEL_GRACE_MS"]) : 10000; // SIGINT/SIGTERM: time the worker gets to stop sessions and record usage before SIGKILL
 const DRAIN_MS = 2000; // after the worker exits, how long P0 waits for stdout to drain before closing it
@@ -131,6 +131,20 @@ const HANG_POLL_MS = 30_000;
 export function hasChildProcess(pid: number): boolean {
   try { const r = spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8", timeout: 5000 }); return r.status === 1 && r.stdout.trim() === "" ? false : true; } catch { return true; }
 }
+/** The supervisor's hang test, pure and clock-injected: true when no worker event came for silenceS. HOST-SLEEP: a gap between polls of more than three
+ *  poll periods is a host suspend (createSuspendClock) and is credited, so a laptop that slept through a usage wait is not stopped as hung on wake. The
+ *  supervisor owns lastEventMs, so the credit is kept here and dropped at the next worker event; a suspend that ended before that event is not credited. */
+export function createHangCheck(silenceS: number, lastEventMs: () => number, pollMs: number, now: () => number = Date.now): { due(): boolean } {
+  const clock = createSuspendClock(pollMs); let seen = lastEventMs(), credit = 0, prevT = now(); clock.gap(prevT);
+  return {
+    due() {
+      const t = now(), ev = lastEventMs(); let slept = clock.gap(t);
+      if (ev !== seen) { seen = ev; credit = 0; if (ev >= prevT) slept = 0; }
+      prevT = t; credit += slept;
+      return t - (ev + credit) >= silenceS * 1000;
+    },
+  };
+}
 export function spawnWorker(
   argv: string[], env: NodeJS.ProcessEnv, cwd: string, backstopMs: number, escalateMs: number, onLine: (l: string) => void,
   hang?: { silenceS: number; lastEventMs: () => number }, onStopped: (stopped: boolean) => void = () => {},
@@ -199,7 +213,8 @@ export function spawnWorker(
     // NO-DEFAULT-BUDGET hang guard (only when there is no backstop): no worker event for hang.silenceS while the worker runs no process of its own. A long
     // test suite or a model session is a child process with its own silence guard, so it never trips this.
     let hung = false;
-    const hangBeat = hang ? setInterval(() => { if (!killed && Date.now() - hang.lastEventMs() >= hang.silenceS * 1000 && child.pid !== undefined && !hasChildProcess(child.pid)) { hung = true; stopWorker(); } }, Math.max(100, Math.min(HANG_POLL_MS, Math.floor(hang.silenceS * 500)))) : null;
+    const pollMs = hang ? Math.max(100, Math.min(HANG_POLL_MS, Math.floor(hang.silenceS * 500))) : 0, hangCheck = hang ? createHangCheck(hang.silenceS, hang.lastEventMs, pollMs) : null;
+    const hangBeat = hangCheck ? setInterval(() => { if (!killed && hangCheck.due() && child.pid !== undefined && !hasChildProcess(child.pid)) { hung = true; stopWorker(); } }, pollMs) : null;
     hangBeat?.unref();
     child.on("error", () => finish(null));
     child.on("exit", (code) => {
