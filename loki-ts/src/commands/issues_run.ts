@@ -1666,7 +1666,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const said = (await import("../features/receipt_dsse.ts")).outcomeOf(rj), wrongRun = typeof rj["run_id"] === "string" && rj["run_id"] !== runId;
       const kid = receiptKid(rj), who = reg.hub.find((k) => k.kid === kid) ?? null, runnerLine = who ? `runner ${who.name} (${who.id}), its key ${who.state} on the Hub` : "no runner on the Hub reported this key";
       if (v.verdict === "UNCHECKED" && /signed by a key that is not registered|^no key for kid /.test(v.reasons[0] ?? "")) { // a person must vouch for the key; the attempt is kept and lands on the next start once it is trusted
-        const line = `held: part ${x.id} was signed by a key that is not registered (kid ${kid ?? "unknown"}; ${runnerLine}). Trust it on the Hub (POST /v1/runners/${who?.id ?? "<runner id>"}/key with this kid and state trusted) or list it in loki.yaml receipts.trusted_keys, then run loki start to land it`;
+        const line = `held: part ${x.id} was signed by a key that is not registered (kid ${kid ?? "unknown"}; ${runnerLine}). Trust it with: loki control runners trust ${who?.id ?? "<runner id>"} ${kid ?? "<kid>"} (or list it in loki.yaml receipts.trusted_keys), then run loki start to land it`;
         history(x, line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, kind: "wait", held: true, line };
       }
       if (v.verdict === "VERIFIED" && kid) x.signed_by = { kid, runner: who?.id ?? null }; // the key that vouched for this landing, kept after any later revocation

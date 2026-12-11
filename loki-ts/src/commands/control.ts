@@ -22,7 +22,7 @@ import { noProgressRounds } from "../engine10/types.ts";
 import { atomicWriteJson, atomicWriteText } from "../util/atomic.ts";
 import { safeGit } from "../util/safe_git.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "stop", "status", "unattended", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "stop", "status", "unattended", "runners", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -50,6 +50,9 @@ Commands:
   unattended <install|uninstall|status|resume>
                                  Opt-in login helper: open programs that should be running continue after a reboot, logout or
                                  closed terminal (\`loki control unattended help\`). Works with LOKI_CONTROL=0 too
+  runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
+                                 The receipt keys Hub runners reported (runner, key id, claimed, trusted or revoked); trust or revoke one
+                                 with the owner token. A program run with --hub counts a remote part only under a trusted key
   stop --all                     The kill switch (same as loki stop --all): mark every registered open program stopped, set the stop
                                  marker the unattended helper checks first, and stop every live Loki 10 run in the registered checkouts
                                  (works with LOKI_CONTROL=0 too; undo the marker: loki control unattended resume)
@@ -1291,6 +1294,34 @@ function tenancy(args: string[], env: NodeJS.ProcessEnv): number {
   } finally { opened?.sqlite.close(); }
 }
 
+/** Fleet lane 5 (#828): `loki control runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>`, against GET /v1/runners/keys and
+ *  POST /v1/runners/:id/key with the owner token (LOKI_CONTROL_TOKEN). A key a runner reported is only a claim until the owner trusts it here. */
+export async function runnersCmd(rest: string[], env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch, out: (s: string) => void = (s) => void process.stdout.write(s), err: (s: string) => void = (s) => void process.stderr.write(s)): Promise<number> {
+  const usage = "Usage: loki control runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>\n";
+  const [act, id, kid, ...extra] = rest, url = baseUrl(env);
+  const headers = { ...(env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}), "content-type": "application/json" };
+  const call = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
+    try { const r = await fetchImpl(`${url}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(10_000) }); return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> }; }
+    catch (e) { return { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
+  };
+  const said = (r: { status: number; body: Record<string, unknown> }): string => r.status === 0 ? `nothing answered at ${url} (${String(r.body.error)})` : `HTTP ${r.status}${typeof r.body.error === "string" ? `: ${r.body.error}` : ""}`;
+  if (act === "keys" && id === undefined) {
+    const r = await call("GET", "/v1/runners/keys");
+    if (r.status !== 200 || !Array.isArray(r.body.keys)) { err(`loki control runners keys: ${said(r)}\n`); return 1; }
+    const keys = r.body.keys as { id: string; name: string; kid: string; state: string; state_at: string | null }[];
+    if (!keys.length) { out("No runner has reported a receipt key to this Hub.\n"); return 0; }
+    for (const k of keys) out(`${k.id}  ${k.name}  ${k.kid}  ${k.state}${k.state_at ? ` (${k.state_at})` : ""}\n`);
+    return 0;
+  }
+  if ((act === "trust" || act === "revoke") && id && kid && !extra.length) {
+    const r = await call("POST", `/v1/runners/${encodeURIComponent(id)}/key`, { kid, state: act === "trust" ? "trusted" : "revoked" });
+    if (r.status !== 200) { err(`loki control runners ${act}: ${said(r)}\n`); return 1; }
+    out(`${id}: key ${kid} is ${act === "trust" ? "trusted" : "revoked"}${act === "trust" ? "; parts it signed count from the next landing (loki start continues a held program)" : "; parts it signs no longer count, parts already landed keep their record"}\n`);
+    return 0;
+  }
+  err(usage); return 2;
+}
+
 // stop and status take no positional args; status takes only --json. Anything else is a typo, not something to ignore.
 function rejectExtra(sub: "stop" | "status", rest: string[]): boolean {
   const bad = rest.find((a) => !(sub === "status" && a === "--json"));
@@ -1315,6 +1346,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "stop": return rejectExtra("stop", rest) ? 2 : stopControlPlane(env);
     case "status": return rejectExtra("status", rest) ? 2 : status(rest, env);
     case "prune": return prune(rest, env);
+    case "runners": return runnersCmd(rest, env);
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());

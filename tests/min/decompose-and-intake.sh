@@ -3059,6 +3059,18 @@ fs.mkdirSync(D + "/wk", { recursive: true });
     b1.note.includes("signed by a key that is not registered (kid " + B.kid + "; runner worker-b (" + idB + "), its key claimed on the Hub)"),
     trustB, r2.rc, b2.state, b2.signed_by?.kid === B.kid, (await items(h)).length === before, /^Outcome: +VERIFIED$/m.test(r2.out), rec(R, goal) && part(rec(R, goal), "a").signed_by?.kid === A.kid, keys1].join(" ")); h.a.close(); }
 
+// RP10 a person trusts a key without curl: `loki control runners keys` lists runner, key id and state; trust and revoke need the reported kid; a wrong
+// kid is refused (exit 1) and bad usage exits 2. The held-program line names this exact command.
+{ const ctl = await import(ROOT + "/loki-ts/src/commands/control.ts"), { kidOf } = await import(ROOT + "/loki-ts/src/util/receipt_signer.ts"), crypto = require("node:crypto"), h = hub();
+  const { publicKey } = crypto.generateKeyPairSync("ed25519"), kid = kidOf(publicKey), id = "rn_cccccccccccccccccccc.queue";
+  await h.call("POST", "/v1/runners/report", { runner: { id, name: "worker-c", kind: "queue", version: "1.0.0", capacity: 1, holding: 0, key: { kid, jwk: { kty: "OKP", crv: "Ed25519", x: publicKey.export({ format: "jwk" }).x } } } });
+  const run = async (args) => { const o = [], e = []; const rc = await ctl.runnersCmd(args, { LOKI_CONTROL_URL: "http://127.0.0.1:9" }, h.fetchImpl, (s) => o.push(s), (s) => e.push(s)); return { rc, out: o.join(""), err: e.join("") }; };
+  const k1 = await run(["keys"]), bad = await run(["trust", id, "not-the-kid"]), t = await run(["trust", id, kid]), k2 = await run(["keys"]), v = await run(["revoke", id, kid]), u = await run(["trust", id]);
+  f.push("RP10 " + [k1.rc, k1.out === id + "  worker-c  " + kid + "  claimed (" + (k1.out.match(/\((.*)\)/) || [])[1] + ")\n", bad.rc, /HTTP 409: this runner now reports kid/.test(bad.err), t.rc, / is trusted;/.test(t.out), / trusted \(/.test(k2.out), v.rc, / is revoked;/.test(v.out), u.rc,
+    fs.readFileSync(ROOT + "/loki-ts/src/commands/issues_run.ts", "utf8").includes("Trust it with: loki control runners trust ${who?.id"),
+    / --hub /.test(fs.readFileSync(ROOT + "/autonomy/route.sh", "utf8").split("\n").find((l) => l.startsWith("_ROUTE_E10_FLAGS=")) ?? ""), fs.readFileSync(ROOT + "/loki-ts/src/cli/registry.ts", "utf8").includes('bool("--hub", "Experimental.'),
+    fs.readFileSync(ROOT + "/loki-ts/src/engine10/supervisor.ts", "utf8").includes('else if (a === "--hub") remote = true;')].join(" ")); h.a.close(); }
+
 for (const l of f) console.log(l);
 process.exit(0);
 RPJS
@@ -3083,5 +3095,7 @@ grep -qxF 'RP9a verified unchecked unchecked tampered' <<< "$RP" \
     && ok "remote RP9a: a registered key given as kid to public key verifies a signature from another machine; a kid list alone, or another key, leaves it unchecked; a signature over another hash is tampered" || bad "RP9a: $(grep '^RP9a ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP9 400 200 worker-a:trusted,worker-b:claimed 0 0 done true true 130 held started true 200 0 done true true true true worker-a:claimed,worker-b:trusted' <<< "$RP" \
     && ok "remote RP9: a reported runner key is only a claim (a kid that is not its key's is refused); the owner trusts worker A, whose part lands with its key kept on the part; worker B's part is held with the plain reason naming its runner and the program waits; after the owner trusts B the next start lands B's attempt without running it again and the program closes VERIFIED; a revocation or a new key never rewrites what landed" || bad "RP9: $(grep '^RP9 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP10 0 true 1 true 0 true true 0 true 2 true true true true' <<< "$RP" \
+    && ok "remote RP10: loki control runners keys lists runner, key id and state; trust and revoke need the reported kid (a wrong kid exits 1, bad usage 2); the held-program line names that command; --hub crosses the router, the registry (experimental) and the supervisor" || bad "RP10: $(grep '^RP10 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 
 finish
