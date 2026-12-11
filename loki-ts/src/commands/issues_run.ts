@@ -24,7 +24,7 @@ import { calculateRateLimitBackoff, isRateLimited, parseRetryAfter } from "../ru
 import { safeGit } from "../util/safe_git.ts"; import { deepPid, stackedOnLokiRun } from "../util/base_guard.ts"; import { SAFE_BUN_FLAGS, spawnDetached } from "../runner/worker_proc.ts";
 import { resolveModel } from "../engine10/session.ts";
 import { resolveRunProvider } from "../runner/state.ts";
-import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { issueAcceptance } from "../util/intent_card.ts"; import { noProgressRounds } from "../engine10/types.ts";
+import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { issueAcceptance } from "../util/intent_card.ts"; import { noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
 import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, listRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
@@ -1434,6 +1434,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const br = programBranch(o.repoDir, p.rec, progId);
     if ("error" in br) { d.out(`loki: program ${progId}: ${br.error}\n`); return 1; }
     p.rec.branch = br.branch; rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
+    if (o.provider !== "claude" || !proveByRunningOn(env)) d.out(`loki: program ${progId}: provider ${o.provider}${o.provider === "claude" ? " with LOKI_E10_PROVE_BY_RUNNING off" : ""} has no proof road, so no part keeps a proof script Loki can re-run on the final tree; the program still runs, and every goal line will end open (PARTIAL)\n`); // said at the start, not only in the account
     const own = issueAcceptance(goal); // the lines the goal text states itself are goal lines from the start
     if (own.length) rg.addAcceptance(p, 0, own.map((text) => ({ text })));
     const ledger = p.path.replace(/\.json$/, ".ledger"), cap = o.capUsd ?? 0; // one cap across every round, kept beside the record so a restart does not reset it
@@ -1530,6 +1531,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           const l = p.rec.acceptance.find((a) => a.id === lid); if (!l || l.state === "dropped") continue;
           if (met.has(lid)) rg.proveLine(p, lid, { part: x.id, receipt: x.result.receipt });
         }
+        const noKept = (x.lines ?? []).filter((lid) => met.has(lid)); // said as soon as it is known: a line proven by a part with no kept proof script cannot be re-run at the end
+        if (noKept.length && !existsSync(join(dirname(resolve(o.repoDir, x.result.receipt)), "loki-proof.sh"))) d.out(`loki: program ${progId}: part ${x.id} proved ${noKept.join(", ")} without a kept proof script; the closing check cannot re-run ${noKept.length === 1 ? "it" : "them"} on the final tree, so ${noKept.length === 1 ? "it" : "they"} will reopen and the program will end PARTIAL on ${noKept.length === 1 ? "it" : "them"}\n`);
         if (x.seals?.length && x.state === "done" && !p.rec.oracle && x.result.head_sha) { try { rg.sealProgramOracle(o.repoDir, p, { commit: x.result.head_sha, files: x.seals, sealed_by: { part: x.id, receipt: x.result.receipt } }); d.out(`loki: program ${progId}: old-behaviour tests sealed by ${x.id}: ${x.seals.join(", ")}\n`); await oracleStrength(o.repoDir, p, env, d); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the tests ${x.id} names could not be sealed (${(e as Error).message})\n`); } }
       }
       rg.writeProgram(p.path, p.rec);
@@ -1549,6 +1552,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     return 1;
   }
 }
+/** One shell word: single-quoted, with any single quote closed, escaped and reopened. */
+const shq = (v: string): string => /^[A-Za-z0-9_./:=@+-]+$/.test(v) ? v : `'${v.replace(/'/g, "'\\''")}'`;
+/** The branch a program's pull request targets: the origin's HEAD branch, else main or master when it exists, else main. */
+const baseOf = (repoDir: string): string => { const g = (a: string[]): string => { try { return safeGit(repoDir, a).trim(); } catch { return ""; } }; return [g(["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).replace(/^origin\//, ""), "main", "master"].find((b) => b && g(["rev-parse", "--verify", "-q", `refs/heads/${b}`]) !== "") ?? "main"; };
 const relPath = (repoDir: string, p: string): string => (p.startsWith(`${repoDir}${sep}`) ? p.slice(repoDir.length + 1) : p);
 /** Runs the repository's test command in a throwaway worktree beside the record (never the OS temp folder) at `at`, with the sealed tests restored from the
  *  sealed commit and, when `removeOld`, every inventoried file that is not excluded removed. null: there is no test command or nothing to remove. */
@@ -1634,7 +1641,7 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     `Time: ${secs(secsSince)} since the program was opened`,
     ...res.lines.trimEnd().split("\n"),
     ...(res.outcome === "VERIFIED" ? [] : [`Not higher because: ${res.caps[0] ?? "see the reasons above"}${res.caps.length > 1 ? ` (and ${res.caps.length - 1} more: ${res.caps.slice(1, 6).join("; ")})` : ""}`]),
-    ...(origin && !o.noPr ? [`Pull request: not opened by the program; push the branch and open one: git push -u origin ${rec.branch ?? "<branch>"}`] : []),
+    ...(origin && !o.noPr ? [`Pull request: not opened by the program; push the branch and open one: git push -u origin ${shq(rec.branch ?? "<branch>")} && gh pr create --head ${shq(rec.branch ?? "<branch>")} --base ${shq(baseOf(o.repoDir))} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".account.txt")))}`] : []),
   ];
   const text = `${L.join("\n")}\n`;
   try { writeFileSync(p.path.replace(/\.json$/, ".account.txt"), text); } catch { /* printed below */ }

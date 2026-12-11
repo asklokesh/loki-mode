@@ -2454,8 +2454,8 @@ delete process.env.LOKI_JUDGE; delete process.env.LOKI_E10_RUN_ID;
 const j = await sv.textIntakeSize(process.cwd(), process.cwd() + "/.loki/runs/" + run, "redesign the UI and add a chat agent");
 console.log("cost " + (j && j.pieces) + " " + seen + " " + (process.env.LOKI_E10_RUN_ID ?? "unset") + " " + cl.sumChildLedger(process.cwd() + "/.loki", run).partialUsd);
 console.log("flags " + JSON.stringify(sp.runFlags({ split: true }).flags) + " " + sp.runFlags({ split: "yes" }).ok + " " + JSON.stringify(sp.runFlags({}).flags));' 2>&1)"
-grep -qxF 'cost 2 e10-20261211T000000Z-abcd unset 0.0246' <<< "$TS7" && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/NewWork.tsx" \
-    && ok "text split TS7: the pre-worker intake judge's ledger lines (the size question and, on a large answer, the #827 program question) carry the run's id (so the Cost line and ledger total include it) and the id is put back; the Hub's Split box sends --split through /v1/start and /v1/contract, and only a boolean is accepted" || bad "text split TS7: $TS7"
+grep -qxF 'cost 2 e10-20261211T000000Z-abcd unset 0.0123' <<< "$TS7" && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/NewWork.tsx" \
+    && ok "text split TS7: the pre-worker intake judge's ledger line carries the run's id (so the Cost line and ledger total include it) and the id is put back; the Hub's Split box sends --split through /v1/start and /v1/contract, and only a boolean is accepted" || bad "text split TS7: $TS7"
 
 # #827 P2: the program planner (planWave, decomposeBrief program mode, parseDecomposition program mode) and the program label (programOutcome).
 # Source level, stub sessions only: no model is called. PW5 is the attack-blocker leg: a planner that cannot answer is never "run as one run".
@@ -2669,11 +2669,11 @@ const rec = (R, goal) => rg.readProgram(R, goal).rec, part = (r, id) => rg.findP
   f.push("PD11 " + [r.rc, run.calls.map((c) => c.id + ":" + c.tagged.length).join("+"), part(q, "a").result.verdict, part(q, "close-2").lines.length, part(q, "close-2").result.verdict].join(" ")); }
 
 // PD12 P1 and C: the program field only on a large answer, no pieces ceiling, the second question only after large and with the same key; the parallel number a user gives is used as given
-{ const j = (v) => JSON.stringify(sz.judgedSizeOf(v));
+{ const j = (v) => JSON.stringify(sz.judgedSizeOf(v)), sv = await import(ROOT + "/loki-ts/src/engine10/supervisor.ts");
   const L = { size: "large", plan_or_skip: "plan", reason: "r" }, first = sz.intakeSizeAsk("t", { size: "normal", reasons: [] }, []), second = sz.intakeProgramAsk("t", L);
   fs.mkdirSync(D + "/lim", { recursive: true }); fs.writeFileSync(D + "/lim/limits.json", JSON.stringify({ v: 1, max_runs: 9 }));
   f.push("PD12 " + [j({ ...L, program: true }), j({ size: "normal", plan_or_skip: "skip", reason: "r", program: true }), j({ ...L, pieces: 25 }), /program/i.test(first.question), second.key, /"program":true\|false/.test(second.question),
-    ir.parseIssuesArgs(["--parallel", "9"]).parallel, ir.startParallel({ LOKI_START_PARALLEL: "8" }), ir.startParallel({}), rr.limits(D + "/lim").repo].join(" ")); }
+    ir.parseIssuesArgs(["--parallel", "9"]).parallel, ir.startParallel({ LOKI_START_PARALLEL: "8" }), ir.startParallel({}), rr.limits(D + "/lim").repo, sv.PROGRAM_AUTO_ENTRY].join(" ")); }
 
 // PD13 C: the local parts of a split task are keyed by id; a part that fails holds only its dependents, an independent part still runs
 { const R = repo("pd13"); fs.mkdirSync(R + "/run", { recursive: true }); let out = "";
@@ -2715,22 +2715,24 @@ grep -qxF 'PD10 0 b 2 done done' <<< "$PD" \
     && ok "program PD10: after a kill between parts the next start runs only the part that was not done, does not plan that round again, and finishes" || bad "PD10: $(grep '^PD10 ' <<< "$PD")"
 grep -qxF 'PD11 0 a:61 VERIFIED 61 VERIFIED' <<< "$PD" \
     && ok "program PD11: a part gets all 61 of its goal lines word for word (no 50-line cut at intake) and the closing check re-runs all 61" || bad "PD11: $(grep '^PD11 ' <<< "$PD")"
-grep -qxF 'PD12 {"size":"large","plan_or_skip":"plan","reason":"r","program":true} {"size":"normal","plan_or_skip":"skip","reason":"r"} {"size":"large","plan_or_skip":"plan","reason":"r","pieces":25} false intake-size true 9 8 3 9' <<< "$PD" \
-    && ok "program PD12: judgedSizeOf keeps program only on a large answer and has no pieces ceiling; the first question never mentions a program; the program question uses the same judge key; --parallel, LOKI_START_PARALLEL and limits.json max_runs are used as given" || bad "PD12: $(grep '^PD12 ' <<< "$PD")"
+grep -qxF 'PD12 {"size":"large","plan_or_skip":"plan","reason":"r","program":true} {"size":"normal","plan_or_skip":"skip","reason":"r"} {"size":"large","plan_or_skip":"plan","reason":"r","pieces":25} false intake-size true 9 8 3 9 false' <<< "$PD" \
+    && ok "program PD12: judgedSizeOf keeps program only on a large answer and has no pieces ceiling; the first question never mentions a program; the program question uses the same judge key; --parallel, LOKI_START_PARALLEL and limits.json max_runs are used as given; automatic entry from the judge is off (PROGRAM_AUTO_ENTRY)" || bad "PD12: $(grep '^PD12 ' <<< "$PD")"
 grep -qxF 'PD13 1 s1:FAILED,s2:PARTIAL,s3:SKIPPED (waits on s1) false' <<< "$PD" \
     && ok "program PD13: the local parts of a split task are keyed by id; a FAILED part holds only the part that depends on it, an independent part still runs, and no program record is left under .loki/milestones" || bad "PD13: $(grep '^PD13 ' <<< "$PD")"
-awk '/openProgramFor\(repoDir, task\)/{o=NR} /const judged = await textIntakeSize\(repoDir, runDir, task\)/{j=NR} /if \(judged\?\.program\) return irm\.startProgram/{p=NR} /if \(judged\?\.size === "large"\) \{$/{l=NR} END{exit !(o && j && p && l && o < j && j < p && p < l)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
-    && grep -qF 'if (judged?.size === "large" && !process.env[sz.SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { const pg = await judge({ runDir, repoDir }, sz.intakeProgramAsk(task, judged))' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+awk '/openProgramFor\(repoDir, task\)/{o=NR} /if \(program\) return irm\.startProgram/{f=NR} /const judged = await textIntakeSize\(repoDir, runDir, task\)/{j=NR} /if \(PROGRAM_AUTO_ENTRY && judged\?\.program\) return irm\.startProgram/{p=NR} /if \(judged\?\.size === "large"\) \{$/{l=NR} END{exit !(o && f && j && p && l && o < f && f < j && j < p && p < l)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+    && grep -qF 'if (PROGRAM_AUTO_ENTRY && judged?.size === "large" && !process.env[sz.SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { const pg = await judge({ runDir, repoDir }, sz.intakeProgramAsk(task, judged))' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+    && grep -qxF 'export const PROGRAM_AUTO_ENTRY = false;' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q ' --split --program "' "$ROOT/autonomy/route.sh" && grep -q 'bool("--program"' "$ROOT/loki-ts/src/cli/registry.ts" \
     && grep -qF 'openProgramFor(rd)' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -qF 'if (!plan.ok && plan.blocked) {' "$ROOT/loki-ts/src/commands/issues_run.ts" \
     && grep -qF '(source === "issue" && !env[SPLIT_PART_ENV])' "$ROOT/loki-ts/src/engine10/stages/intake.ts" \
-    && ok "program PD14: the supervisor continues (or with --fresh replaces) an open program for the same goal before the intake judge, asks the program question only after a large answer, enters the driver on program before the large branch, a bare start continues the open program, a blocked split planner is never run as one run, and a program part asks no separate already-done session" || bad "program PD14: supervisor, split or intake wiring wrong"
+    && ok "program PD14: the supervisor continues (or with --fresh replaces) an open program for the same goal before the intake judge, enters the driver on --program before the judge, keeps the program question and automatic entry behind PROGRAM_AUTO_ENTRY (off), --program crosses the shell router and the registry, a bare start continues the open program, a blocked split planner is never run as one run, and a program part asks no separate already-done session" || bad "program PD14: supervisor, split or intake wiring wrong"
 
 # #827 P4b: one program through the REAL engine on the e2e stub (bin/loki, the engine's own part runs, seal and receipts). A wrapper around the stub
 # answers the intake judge (large, then program), writes the planner's wave files, and has the implement session of part <id> add part_<id>() to
 # calc.ts (the stub then writes its proof script for the added function). PE1: a kill -9 of the whole program in the middle of part b, then the same
 # start: the interrupted edits are kept in a commit on that part's run branch, part b runs again and is recorded once, the closing check re-runs each
 # proving part's kept proof on the final tree and the program reads VERIFIED. PE2: part b breaks part_a: the closing check reopens L1. PE3: --fresh
-# after the kill sets the open program aside (record and branch) and a new program finishes.
+# after the kill sets the open program aside (record and branch) and a new program finishes. Every program starts with --program; PE1's second start
+# has no flag (an open program continues by itself). PE4: the same large goal without --program takes the ordinary path, with one judge question.
 pe_setup() { # pe_setup <name> <mode>: a repo with a local bare origin, the wave files and the wrapper; sets PE_R and PE_W
     PE_W="$T/pe-$1"; PE_R="$PE_W/repo"; mkdir -p "$PE_W/bin" "$PE_W/waves" "$PE_R"; cp -R "$FIX/repo/." "$PE_R/"
     git -C "$PE_R" init -q -b main; git -C "$PE_R" config user.name e2e; git -C "$PE_R" config user.email e2e@example.invalid; git -C "$PE_R" add -A; git -C "$PE_R" commit -q -m base
@@ -2744,6 +2746,7 @@ while [ $i -lt ${#args[@]} ]; do [ "${args[$i]}" = "-p" ] && prompt="${args[$((i
 [ -z "$prompt" ] && [ ! -t 0 ] && { prompt="$(cat)"; exec 0<<<"$prompt"; }
 case "$prompt" in
   "Question (intake-size)"*)
+    printf '%s\n' "$prompt" | grep -q "Now say whether it is a program" && echo "intake-size program" >> "$WAVES/judge.log" || echo "intake-size size" >> "$WAVES/judge.log"
     if printf '%s' "$prompt" | grep -q "Now say whether it is a program"; then r='{\"size\":\"large\",\"plan_or_skip\":\"plan\",\"reason\":\"a goal built in rounds\",\"program\":true}'
     else r='{\"size\":\"large\",\"plan_or_skip\":\"plan\",\"reason\":\"two parts\",\"pieces\":2,\"title\":\"calc parts\"}'; fi
     echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$r\",\"total_cost_usd\":0.001,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}"; exit 0 ;;
@@ -2755,12 +2758,11 @@ case "$prompt" in
     id="$(printf '%s\n' "$prompt" | sed -n 's/.*Part \([A-Za-z0-9_-]*\): .*/\1/p' | head -1)"
     case "$id" in
       ""|close-*) ;;
-      *) fn="part_$(printf '%s' "$id" | tr -c 'A-Za-z0-9_\n' '_')"; grep -q "export function $fn(" calc.ts || printf '\nexport function %s(): number {\n  return 1;\n}\n' "$fn" >> calc.ts
+      *) export E2E_STUB_MODE=nochange; fn="part_$(printf '%s' "$id" | tr -c 'A-Za-z0-9_\n' '_')"; grep -q "export function $fn(" calc.ts || printf '\nexport function %s(): number {\n  return 1;\n}\n' "$fn" >> calc.ts
          if [ "$id" = b ] && [ "$P4_MODE" = break ]; then python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write(s.replace("export function part_a()", "function part_a_gone()"))'; fi
          if [ "$id" = b ] && [ "$P4_MODE" = kill ] && [ ! -f "$WAVES/killed" ]; then : > "$WAVES/killed"
            dp="$(python3 -I -c 'import json; print(json.load(open(".loki/run.lock"))["pid"])')"; pg="$(ps -o pgid= -p "$dp" | tr -d ' ')"; kill -9 -- "-$pg"; fi ;;
-    esac
-    export E2E_STUB_MODE=nochange ;;
+    esac ;;
 esac
 exec "$STUB" "$@"
 PEW
@@ -2778,29 +2780,38 @@ for p in sorted(glob.glob(sys.argv[1] + "/.loki/milestones/[0-9a-f]*.json")):
     if "waves" not in r or ".set-aside-" in p or ".close-" in p: continue
     print(",".join(x["id"] + "=" + x["state"] for w in r["waves"] for x in w["parts"].values()) + " " + ",".join(l["id"] + ":" + l["state"] for l in r["acceptance"]) + " complete=" + str(r["complete"]))' "$1"; }
 pe_setup kill kill; PE_BASE="$(git -C "$PE_R" rev-parse main)"
-pe_run; PE_RC1=$RC; PE_AFTER="$(git -C "$PE_R" symbolic-ref -q --short HEAD) $(git -C "$PE_R" status --porcelain --untracked-files=no | tr -d '\n')"
+pe_run --program; PE_RC1=$RC; PE_AFTER="$(git -C "$PE_R" symbolic-ref -q --short HEAD) $(git -C "$PE_R" status --porcelain --untracked-files=no | tr -d '\n')"
 pe_run; PE_ACC="$(cat "$PE_R"/.loki/milestones/*.account.txt 2>/dev/null)"
 printf '%s\n' "$OUT" | grep -E '^loki: program|^Outcome' | sed 's/^/    program e2e: /'
 if [ "$PE_RC1" = 137 ] && grep -q '^loki/e10-[^ ]*  *M calc.ts$' <<< "$PE_AFTER" && [ "$RC" = 0 ] && grep -q 'part b was interrupted; its unfinished edits are kept in a commit on loki/e10-' <<< "$OUT" \
     && grep -q ': continuing round 2 (b)$' <<< "$OUT" && grep -q '2 of 2 goal lines green' <<< "$OUT" && grep -q '^Outcome: *VERIFIED$' <<< "$OUT" \
     && [ "$(pe_parts "$PE_R")" = "a=done,b=done,close-3=done L1:proven,L2:proven complete=True" ] && [ "$(git -C "$PE_R" rev-parse main)" = "$PE_BASE" ] \
     && grep -q '^Old behaviour: no old behaviour to compare' <<< "$PE_ACC" && grep -q '^  L2 proven by b (\.loki/runs/e10-' <<< "$PE_ACC"; then
-    ok "program PE1: a goal judged large and program runs as rounds of real engine runs on a program branch (main unchanged); after a kill -9 in the middle of part b the same start keeps the unfinished edits in a commit on that run branch, runs part b again once, re-runs each proving part's kept proof on the final tree and reads VERIFIED"
+    ok "program PE1: a goal started with --program runs as rounds of real engine runs on a program branch (main unchanged); after a kill -9 in the middle of part b a start of the same goal with no flag keeps the unfinished edits in a commit on that run branch, runs part b again once, re-runs each proving part's kept proof on the final tree and reads VERIFIED"
 else
     bad "program PE1: first rc $PE_RC1 ($PE_AFTER), second rc $RC, parts $(pe_parts "$PE_R")"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'
 fi
-pe_setup break break; pe_run
+pe_setup break break; pe_run --program
 if [ "$RC" = 130 ] && grep -q '1 of 2 goal lines green' <<< "$OUT" && [ "$(pe_parts "$PE_R")" = "a=done,b=done,close-3=held L1:open,L2:proven complete=False" ]; then
     ok "program PE2: part b removes part_a and still seals VERIFIED; the closing check re-runs part a's kept proof on the final tree, reopens L1, and the program stays open for the planner"
 else
     bad "program PE2: rc $RC, parts $(pe_parts "$PE_R")"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'
 fi
-pe_setup fresh kill; pe_run; pe_run --fresh
+pe_setup fresh kill; pe_run --program; pe_run --fresh --program
 if [ "$RC" = 0 ] && grep -q -- '--fresh: the open program for this goal was set aside as \.loki/milestones/[0-9a-f]*\.set-aside-[0-9TZ]*\.json, its branch kept as loki/prog-' <<< "$OUT" && grep -q '^Outcome: *VERIFIED$' <<< "$OUT" \
     && [ "$(pe_parts "$PE_R")" = "a=done,b=done,close-3=done L1:proven,L2:proven complete=True" ] && [ "$(git -C "$PE_R" branch --list 'loki/prog-*-set-aside-*' | grep -c .)" = 1 ]; then
     ok "program PE3: --fresh on a goal with an open program sets the record and its branch aside (kept, renamed) and a new program finishes VERIFIED"
 else
     bad "program PE3: rc $RC, parts $(pe_parts "$PE_R")"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'
+fi
+
+pe_setup plain none; pe_run
+if [ "$(cat "$PE_W/waves/judge.log" 2>/dev/null)" = "intake-size size" ] && [ ! -e "$PE_R/.loki/milestones" ] && [ ! -e "$PE_W/waves/planner.log" ] \
+    && grep -q '^Loki reads this as 2 separate pieces of work; it is building them as one\. Start it with --split to build them as ordered parts\.$' <<< "$OUT" && grep -q '^Outcome: ' <<< "$OUT" \
+    && [ "$(git -C "$PE_R" for-each-ref --format='%(refname)' 'refs/heads/loki/prog-*' | grep -c .)" = 0 ]; then
+    ok "program PE4: a goal the judge reads as large and program, started without --program, takes the ordinary path: one judge question (no program question), no planner, no program record or branch, the split sentence and one run"
+else
+    bad "program PE4: rc $RC, judge '$(cat "$PE_W/waves/judge.log" 2>/dev/null | tr '\n' ' ')', milestones $([ -e "$PE_R/.loki/milestones" ] && echo yes || echo no)"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'
 fi
 
 finish

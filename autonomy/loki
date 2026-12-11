@@ -2507,6 +2507,8 @@ cmd_start() {
                 echo "Experimental (not yet proven on a real run):"
                 echo "  --split               Build a text task the intake judge reads as several independent deliverables as ordered parts,"
                 echo "                        each with its own promise lines, verify and receipt (also LOKI_TEXT_SPLIT=1; off by default)"
+                echo "  --program             Deliver a one-line goal as a program: rounds of planned parts, each its own run, landed on a"
+                echo "                        program branch, every goal line re-proved on the final tree; a bare loki start continues it"
                 echo "  --workspace NAME      Run a loki.yaml workspace (several repositories) for the brief"
                 echo ""
                 echo "No longer accepted (they belonged to the legacy engine, which was removed; refused with exit 2):"

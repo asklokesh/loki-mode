@@ -114,6 +114,7 @@ const startFlags: FlagSpec[] = [
   bool("--skip-memory", "Skip loading memory context at startup"),
   bool("--fresh-prd", "Regenerate the PRD from the codebase"),
   { ...bool("--fresh", "Skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); on an issue with an open Loki draft, start over instead of continuing it"), evidence: realRun("11.216.1: a fresh start on an issue with an open draft opened a new pull request that names the one it replaces") },
+  { ...bool("--program", "Deliver a one-line goal as a program: rounds of planned parts, each its own run, landed on a program branch, every goal line re-proved on the final tree (a bare loki start continues an open program; --fresh --program starts a new one)"), evidence: codeOnly("#827: driver legs on stub parts and three real-engine runs on the stub; no real-model program run measured, and no pull request is opened at the end") },
   { ...bool("--split", "Build a text task the intake judge reads as several independent deliverables as ordered parts, each with its own promise lines, verify and receipt (also LOKI_TEXT_SPLIT=1; off by default)"), evidence: codeOnly("#815: written with legs on an injected judge and split; no real split run measured, and the one measured issue split did worse than the whole run") },
   { name: "--compliance", type: "enum", values: ["default", "healthcare", "fintech", "government"], desc: "Compliance preset" },
   str("--budget", "<usd>", "Cost budget limit in USD"),

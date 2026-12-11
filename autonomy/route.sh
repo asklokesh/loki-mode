@@ -20,7 +20,7 @@ _ROUTE_OPTVAL_FLAGS=" --mirofish "
 # engine rather than configure it: the route still resolves (R_FRONT=1) but the dispatcher leaves the call to the front end.
 _ROUTE_FRONT_FLAGS=" --workspace --deploy --health-url --health-match --auto-rollback --destination --canary --domain "
 # Flags engine10 honors as-is.
-_ROUTE_E10_FLAGS=" --no-pr --deep --verified --json --verbose --quiet --resume --fresh --provider --max-cost --spec --attempts --seal-existing --detach -d --base-current --split "
+_ROUTE_E10_FLAGS=" --no-pr --deep --verified --json --verbose --quiet --resume --fresh --provider --max-cost --spec --attempts --seal-existing --detach -d --base-current --split --program "
 # The largest PRD handed to engine10 word for word (loki-ts/src/util/spec_file.ts SPEC_INLINE_MAX): Linux caps one argv or
 # environment string at 128 KiB, so a bigger PRD goes as its file (--prd PATH) and the run reads it from there. No size is refused.
 _ROUTE_PRD_MAX=100000
