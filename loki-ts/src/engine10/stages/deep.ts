@@ -13,7 +13,7 @@ import { harnessLoad } from "../../runner/load_owner.ts";
 import { assertWorkerEnv } from "../worker.ts";
 import { canonicalJson, sha256, signReceipt } from "./seal.ts";
 import { baseMemo, changedFiles } from "./verify.ts";
-import { fullSuiteSpecs, NA_PREFIX, naNote, naText, runPackageSuites, suiteEnv, suiteTimeoutOn } from "../../project_model/package_suite.ts";
+import { fullSuiteSpecs, NA_PREFIX, naNote, naText, runPackageSuites, scopeJudgmentOf, type ScopeJudgment, suiteEnv, suiteTimeoutOn } from "../../project_model/package_suite.ts";
 import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, type StartFacts, firstError, fullSuiteCmd, goRunner, NO_TESTS_REASON, stripAnsi } from "../../util/check_result.ts"; import { errorsById, failIds, unhandledBlock, lineNamesChange, changeLines, failedCount, unstartedSignature } from "../failures.ts"; import { asyncShellRunner, attributeFullSuite, baselineSuiteOnDemand, baseRedIds, BASELINE_CMD_TIMEOUT_S, changedForLines, suiteEmptyOnBase, type AsyncBaselineRunner } from "../../runner/repo_profile.ts";
 import { baseDepsLinker, baseDepsView, manifestBlocksBaseLink, zeroGate } from "../../util/base_guard.ts"; import { safeGit } from "../../util/safe_git.ts"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts";
 import { defaultBudgetsOn, cmdSilenceS, deepCapS, type ReceiptCheck, type RunContext, type RunnerName, type SessionRunner, type Stage, type StageResult, STAGE_BUDGETS } from "../types.ts";
@@ -56,9 +56,21 @@ export interface DeepOptions {
 }
 export const DEFAULT_SECRET_SCAN_SH = join(REPO_ROOT, "autonomy/lib/secret-scan.sh"); // HONEST-VERIFIED: a fixed depth from import.meta.url pointed outside the package in the dist bundle, so the security scan never ran there (NOT PROVEN on every high-risk run)
 const fullSuiteMs = (): number => (defaultBudgetsOn() ? BASELINE_CMD_TIMEOUT_S * 1000 : Infinity); // NO-DEFAULT-BUDGET: no time limit means no suite timeout (shell.run's silence guard ends a silent suite); with budgets, 5 min per runner, the same budget its base run gets (repo_profile.ts); deep's own stage limit (2700s) is the outer bound
+/** RELEASE D3: the verify-scope judgment (package_suite.ts runPackageSuites asks it only when workspace-wide files alone would run every suite): one judge
+ *  call (features/opus_consult.ts, key verify-scope) over those files' hunks (bounded), the package dirs, and the other changed files. Null (every suite
+ *  runs) when the judge is off, fails or answers off schema. A verify that runs again on the same files reads the run's recorded judgment. */
+export const verifyScopeJudge = (ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit">) => async (wide: string[], dirs: string[]): Promise<ScopeJudgment | null> => {
+  const { judge } = await import("../../features/opus_consult.ts");
+  let hunks = ""; try { hunks = safeGit(ctx.repoDir, ["diff", "--no-color", "--no-ext-diff", "-U2", ctx.baseSha, "--", ...wide], { maxBuffer: 4 * 1024 * 1024 }).slice(0, 8000); } catch { hunks = "(the diff could not be read)"; }
+  let others: string[] = []; try { others = changedFiles(ctx.repoDir, ctx.baseSha).filter((f) => !wide.includes(f)).slice(0, 60); } catch { others = []; }
+  return judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "verify", emit: (t, st, d) => ctx.emit(t as "judge", st as "verify" | null, d) }, { key: "verify-scope", schema: (v) => scopeJudgmentOf(v, dirs), timeoutMs: 30_000, maxTokens: 800,
+    question: "A code change touched the workspace-level files below (lockfiles, root manifests or shared configs) of a multi-package repository. Decide whether those changes can change the behaviour of every package, so every package's tests must run (full: true), or only of some packages (full: false, and list in packages the package directories, from the list given, that they can affect; the packages the other changed files are in are checked anyway). A dependency added or bumped for one package, or a config entry for one package, is not every package. When unsure, answer full: true. " +
+      'Reply with one JSON object: {"full":true|false,"packages":["dir"],"reason":"one sentence"}',
+    evidence: [`Workspace-level files changed:\n${wide.join("\n")}`, `Their diff (bounded):\n${hunks || "(empty)"}`, `Package directories:\n${dirs.join("\n")}`, `Other changed files:\n${others.join("\n") || "(none)"}`] });
+};
 /** One check per detected runner, run to completion (no retry: flaky-rerun  is a fast-verify concept, ENGINE.md never asks for it in deep verify). */
 export async function runFullSuite(ctx: RunContext, signal: AbortSignal, opts: DeepOptions, checks: DeepCheck[], notProven: Set<string>): Promise<void> {
-  if (await runPackageSuites(ctx.repoDir, signal, { path: opts.path, timeoutMs: opts.suiteTimeoutMs ?? opts.fullSuiteTimeoutMs ?? fullSuiteMs(), baseSha: ctx.baseSha, skip: installOwned(ctx.repoDir, ctx.outputs().intake?.install_created), changed: opts.changed, symbols: opts.symbols, proofFiles: opts.proofFiles, wallBaseRed: opts.wallBaseRed, targetPassed: opts.targetPassed, ...(opts.ownedOnly ? { ownedOnly: true } : {}), ...(opts.scope ? { scope: true } : {}), ...(opts.ensureBase ? { ensureBase: opts.ensureBase } : {}), ...(opts.reuse ? { reuse: opts.reuse } : {}) }, checks, notProven)) return;
+  if (await runPackageSuites(ctx.repoDir, signal, { scopeJudge: verifyScopeJudge(ctx), path: opts.path, timeoutMs: opts.suiteTimeoutMs ?? opts.fullSuiteTimeoutMs ?? fullSuiteMs(), baseSha: ctx.baseSha, skip: installOwned(ctx.repoDir, ctx.outputs().intake?.install_created), changed: opts.changed, symbols: opts.symbols, proofFiles: opts.proofFiles, wallBaseRed: opts.wallBaseRed, targetPassed: opts.targetPassed, ...(opts.ownedOnly ? { ownedOnly: true } : {}), ...(opts.scope ? { scope: true } : {}), ...(opts.ensureBase ? { ensureBase: opts.ensureBase } : {}), ...(opts.reuse ? { reuse: opts.reuse } : {}) }, checks, notProven)) return;
   const map = await ctx.tests.detect(ctx.repoDir);
   if (map.runners.length === 0) {
     notProven.add("full suite (no test runner detected)");
