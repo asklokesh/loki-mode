@@ -195,12 +195,13 @@ export function runKnowledge(repoDir: string, baseSha: string | undefined, env: 
 
 /** #773 READ RECORD: <runDir>/knowledge-read.json, written at implement whether or not knowledge was read, so recorded runs can be compared with
  *  and without it (metrics/compare_arms.ts; the record's run copy carries the file). switch: LOKI_KNOWLEDGE; bytes: the facts block the brief got
- *  (0 when nothing was read); pages: the knowledge files the kept facts came from; comparison_id: LOKI_COMPARE_ID, shared by a with/without pair.
+ *  (0 when nothing was read); pages: the knowledge files the kept facts came from; docs_passages and docs_chars: the project-docs passages
+ *  (util/knowledge.ts knowledgePack), which the same LOKI_KNOWLEDGE switch turns off; comparison_id: LOKI_COMPARE_ID, shared by a with/without pair.
  *  Never throws. */
 export const READ_RECORD_FILE = "knowledge-read.json";
-export function recordKnowledgeRead(runDir: string, kf: ReturnType<typeof runKnowledge>, env: NodeJS.ProcessEnv = process.env): void {
+export function recordKnowledgeRead(runDir: string, kf: ReturnType<typeof runKnowledge>, env: NodeJS.ProcessEnv = process.env, docs: { passages: number; chars: number } | null = null): void {
   try {
-    writeFileSync(join(runDir, READ_RECORD_FILE), `${JSON.stringify({ v: 1, switch: knowledgeOn(env) ? "on" : "off", read: !!kf?.text, pages: kf?.record.pages ?? [], facts: kf?.record.kept ?? 0, bytes: kf?.text ? kf.record.bytes : 0, comparison_id: comparisonId(env) })}\n`, "utf8");
+    writeFileSync(join(runDir, READ_RECORD_FILE), `${JSON.stringify({ v: 1, switch: knowledgeOn(env) ? "on" : "off", read: !!kf?.text, pages: kf?.record.pages ?? [], facts: kf?.record.kept ?? 0, bytes: kf?.text ? kf.record.bytes : 0, docs_passages: docs?.passages ?? 0, docs_chars: docs?.chars ?? 0, comparison_id: comparisonId(env) })}\n`, "utf8");
   } catch { /* evidence only */ }
 }
 
@@ -300,42 +301,68 @@ export function learnedFacts(repoDir: string, ref: string, checks: { name?: unkn
   } catch { /* no card */ }
   return { facts: out, uncited };
 }
-/** #796 SETUP STEPS: the machine card's setup is a whole bash script. Each command line of it becomes one "Setup step N" fact, in order, at most
- *  MAX_SETUP_STEPS: comments, the shebang, `set` options, a bare `cd` back to the root, variable assignments and exports, and shell control words
- *  (if, then, fi, for, do, done, else, esac, case, {, }) are left out, as is any line longer than MAX_TEXT. A step is kept only when it can be cited
- *  (citeCommand, else citeText); the rest count as uncited. The page then reads as steps a person can follow. */
+/** #796 SETUP STEPS: the machine card's setup is a whole bash script (often Loki's own proof harness). Only the lines a person would run to set the
+ *  repository up become facts, one "Setup step N" each, in order, with the folder they run in: comments, the shebang, `set`, assignments and exports,
+ *  shell control words, function definitions with their bodies, heredoc bodies, Loki's own helpers (loki_*), and harness plumbing (mkdir, source,
+ *  exec, echo, cat, rm, kill, trap, tests with [ ], anything touching $WORK) are left out; a standalone `cd "$REPO/dir"` sets the folder for the next
+ *  lines; redirections and `|| ...` tails are cut. A step is kept only when it can be cited to the repository (citeStep), at most MAX_SETUP_STEPS. */
 export const MAX_SETUP_STEPS = 8;
-export function setupSteps(script: string): string[] {
-  const out: string[] = [];
+const ROOT_VAR = /^"?\$\{?(?:LOKI_REPO_ROOT|REPO|LOKI_REPO|ROOT)\}?\/?/;
+const PLUMBING = /^(mkdir|source|\.|exec|echo|printf|cat|rm|kill|pkill|trap|local|return|exit|wait|sleep|test|\[\[?|:|true|false|shift|unset|read|declare|readonly|loki_[A-Za-z_]+|chk)(\s|$)/;
+/** The folder a `cd` target names, relative to the repository root, or null when it is outside it or not a literal path. */
+function cdTarget(arg: string): string | null {
+  const a = arg.trim().replace(/^"|"$/g, "");
+  if (ROOT_VAR.test(`"${a}"`) || ROOT_VAR.test(a)) { const rest = a.replace(/^\$\{?(?:LOKI_REPO_ROOT|REPO|LOKI_REPO|ROOT)\}?\/?/, "").replace(/\/+$/, ""); return rest === "" ? "." : relOk(rest) ? rest : null; }
+  if (a === "." ) return ".";
+  return /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(a) && relOk(a.replace(/\/+$/, "")) ? a.replace(/\/+$/, "") : null;
+}
+export function setupSteps(script: string): { line: string; cwd: string }[] {
+  const out: { line: string; cwd: string }[] = [];
+  let cwd = ".", heredoc: string | null = null, fnDepth = 0;
   for (const raw of stripInvisible(script).split(/\r?\n/)) {
-    const l = raw.trim().replace(/\s+#.*$/, "").replace(/\s*(\|\|\s*true|;)\s*$/, "").trim();
-    if (!l || l.startsWith("#") || /^set\s+[-+]/.test(l) || /^(export\s+)?[A-Za-z_][A-Za-z0-9_]*=/.test(l) || /^cd\s+("?\$\{?LOKI_REPO_ROOT\}?"?|\.)\s*$/.test(l)) continue;
-    if (/^(if|then|fi|for|do|done|else|elif|esac|case|while|until|[{}]|\(|\))(\s|$)/.test(l) || l.length > MAX_TEXT - 20) continue;
-    if (!out.includes(l)) out.push(l);
-    if (out.length >= MAX_SETUP_STEPS) break;
+    if (heredoc !== null) { if (raw.trim() === heredoc) heredoc = null; continue; }
+    const hd = /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/.exec(raw); if (hd) { heredoc = hd[1]!; continue; }
+    let l = raw.trim().replace(/\s+#.*$/, "").trim();
+    if (fnDepth > 0) { fnDepth += (l.match(/\{/g) ?? []).length - (l.match(/\}/g) ?? []).length; continue; }
+    if (/^[A-Za-z_][A-Za-z0-9_]*\s*\(\)\s*\{?/.test(l) || /^function\s/.test(l)) { const d = (l.match(/\{/g) ?? []).length - (l.match(/\}/g) ?? []).length; if (d > 0) fnDepth = d; continue; }
+    l = l.replace(/\s*\|\|\s*(\{.*\}|.*)$/, "").replace(/\s+\d?>>?\s*\S+(\s+2>&1)?/g, "").replace(/\s+2>&1/g, "").replace(/\s*;\s*$/, "").trim();
+    if (!l || l.startsWith("#") || /^set\s+[-+]/.test(l) || /^(export\s+)?[A-Za-z_][A-Za-z0-9_]*=/.test(l)) continue;
+    if (/^(if|then|fi|for|do|done|else|elif|esac|case|while|until|[{}]|\(|\))(\s|$)/.test(l) || PLUMBING.test(l) || /\$\{?WORK\b/.test(l) || l.length > MAX_TEXT - 40) continue;
+    const cd = /^cd\s+(\S+)$/.exec(l); if (cd) { const t = cdTarget(cd[1]!); if (t !== null) cwd = t; continue; }
+    if (!out.some((x) => x.line === l && x.cwd === cwd)) out.push({ line: l, cwd });
   }
   return out;
 }
-/** A step's citation: each part of a `a && b` chain in turn, in the folder a `cd <dir>` part before it moved to (`cd backend && npm ci` cites
- *  backend/package.json), else a file and symbol the whole line names. */
-function citeStep(repoDir: string, ref: string, step: string): Citation | null {
-  let cwd = ".";
+/** A step's citation, in the folder it runs in: each part of a `a && b` chain in turn, after any `cd <dir>` part before it (`cd backend && npm ci`
+ *  cites backend/package.json); an install cites the manifest it installs from; a command a manifest script runs word for word cites that script
+ *  (`node_modules/.bin/tsx src/migrations/run.ts` cites "tsx src/migrations/run.ts" in the folder's package.json); else a repository file the line
+ *  names (relative to the folder) with an identifier of the line that occurs in it. */
+export function citeStep(repoDir: string, ref: string, step: string, at = "."): Citation | null {
+  let cwd = at;
+  const holds = (c: Citation): boolean => citationHolds(repoDir, null, c) || citationHolds(repoDir, ref, c);
   for (const part of step.split("&&").map((x) => x.trim())) {
-    const cd = /^cd\s+"?([A-Za-z0-9_./-]+?)\/?"?$/.exec(part);
-    if (cd) { const d = cd[1]!.replace(/^\.\//, ""); cwd = d === "." ? "." : relOk(d) ? (cwd === "." ? d : `${cwd}/${d}`) : cwd; continue; }
+    const cd = /^cd\s+(\S+)$/.exec(part);
+    if (cd) { const t = cdTarget(cd[1]!); if (t !== null) cwd = t === "." ? "." : cwd === "." || ROOT_VAR.test(cd[1]!) ? t : `${cwd}/${t}`; continue; }
     const c = citeCommand(repoDir, ref, part, cwd); if (c) return c;
     if (/^(npm (ci|install|i)|pnpm (i|install)|yarn( install)?|bun install)(\s|$)/.test(part)) { // an install names no script: cite the manifest it installs from
-      const m = { path: cwd === "." ? "package.json" : `${cwd}/package.json`, symbol: '"name"' };
-      if (citationHolds(repoDir, null, m) || citationHolds(repoDir, ref, m)) return m;
+      const m = { path: cwd === "." ? "package.json" : `${cwd}/package.json`, symbol: '"name"' }; if (holds(m)) return m;
     }
   }
-  return citeText(repoDir, ref, step);
+  const bare = step.replace(/^(\.\/)?node_modules\/\.bin\//, "").replace(/^npx\s+(--no-install\s+)?/, "").trim(); // the same command as a manifest script runs it
+  if (bare.length >= 3 && bare.length <= 120) { const m = { path: cwd === "." ? "package.json" : `${cwd}/package.json`, symbol: `"${bare}"` }; if (holds(m)) return m; }
+  const idents = [...new Set(step.match(/[A-Za-z_][A-Za-z0-9_]{3,}/g) ?? [])];
+  for (const p of [...new Set(step.match(/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]+/g) ?? [])]) {
+    const path = cwd === "." ? p : `${cwd}/${p}`; if (!relOk(path) || path.includes("node_modules/")) continue;
+    for (const sym of idents) { if (p.includes(sym)) continue; const c = { path, symbol: sym }; if (holds(c)) return c; }
+  }
+  return null;
 }
-function setupStepFacts(repoDir: string, ref: string, script: string): { facts: NewFact[]; uncited: number } {
-  const facts: NewFact[] = []; let uncited = 0, n = 0;
-  for (const step of setupSteps(script)) {
-    const cite = citeStep(repoDir, ref, step); if (!cite) { uncited++; continue; }
-    facts.push({ kind: "setup", scope: ".", text: `Setup step ${++n}: ${squash(step)}`, citation: cite, source: "code" });
+export function setupStepFacts(repoDir: string, ref: string, script: string): { facts: NewFact[]; uncited: number } {
+  const facts: NewFact[] = []; let uncited = 0;
+  for (const s of setupSteps(script)) {
+    if (facts.length >= MAX_SETUP_STEPS) break;
+    const cite = citeStep(repoDir, ref, s.line, s.cwd); if (!cite) { uncited++; continue; }
+    facts.push({ kind: "setup", scope: ".", text: `Setup step ${facts.length + 1}: ${squash(s.line)}${s.cwd === "." ? "" : ` (in ${s.cwd})`}`.slice(0, MAX_TEXT), citation: cite, source: "code" });
   }
   return { facts, uncited };
 }
@@ -361,7 +388,7 @@ export function initialFacts(repoDir: string, ref: string, env: NodeJS.ProcessEn
   try {
     for (const f of mergedCard(repoDir).card.facts) {
       if (f.kind !== "command") continue;
-      const cite = citeCommand(repoDir, ref, f.text); if (!cite) continue;
+      const cite = citeStep(repoDir, ref, f.text.trim().replace(/^\((.*)\)$/s, "$1").trim()); if (!cite) continue; // #796: "(cd backend && npm test)" cites backend/package.json
       out.push({ kind: "test", scope: ".", text: `A check that passed: ${squash(f.text).slice(0, MAX_TEXT - 22)}`, citation: cite, source: "code" });
     }
   } catch { /* no card */ }

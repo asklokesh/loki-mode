@@ -760,11 +760,11 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
 {
   const ca = await import(join(ROOT, "loki-ts/src/metrics/compare_arms.ts"));
   const { EventLog } = await import(join(ROOT, "loki-ts/src/engine10/events.ts"));
-  type Seed = { id: string; arm: "with" | "off" | "none" | "unknown" | "nocopy" | "pack"; label: string; usd?: number | null; wall?: number; fixes?: number; pair?: string };
+  type Seed = { id: string; arm: "with" | "off" | "none" | "unknown" | "nocopy" | "pack"; label: string; usd?: number | null; wall?: number; fixes?: number; pair?: string; issue?: number };
   const seedCompare = (name: string, input: "knowledge" | "outcomes", runs: Seed[]) => {
     const d = mkRepo(name, true, `https://github.com/acme/${name}.git`), r = rr.repoRecord(d, { env: { ...process.env, LOKI_RECORD_LOOKUP: "0" } });
     for (const x of runs) {
-      rr.appendRun(r.dir, { ev: "start", run_id: x.id, host_id: "h", source_id: "0123456789abcdef", path: "", kind: "user", issue: 1, branch: "loki/issue-1", started_at: "2026-12-01T00:00:00Z" });
+      rr.appendRun(r.dir, { ev: "start", run_id: x.id, host_id: "h", source_id: "0123456789abcdef", path: "", kind: "user", issue: x.issue ?? 1, branch: `loki/issue-${x.issue ?? 1}`, started_at: "2026-12-01T00:00:00Z" });
       let copy: string | null = null;
       if (x.arm !== "nocopy") {
         copy = `runs/${x.id}`; const cd = join(r.dir, copy); mkdirSync(cd, { recursive: true });
@@ -797,13 +797,13 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const { dir } = seedCompare("cm2", "knowledge", runs), c = ca.compare("knowledge", "x", ca.armRuns(dir, "knowledge"));
     eq([c.with.n, c.with.finished, c.with.median_usd, c.with.priced, c.with.median_seconds, c.with.mean_fix_rounds], [5, 4, 2.5, 4, 180, 0.4], "with");
     eq([c.without.n, c.without.finished, c.without.median_usd, c.without.median_seconds, c.without.mean_fix_rounds, c.without_off, c.without_none, c.unknown, c.no_copy, c.enough], [5, 2, 2, 300, 1.8, 3, 2, 1, 1, true], "without");
-    yes(/^Measured over 5 runs with shared knowledge and 5 without: these are counts and medians, not a significance test/.test(c.verdict), c.verdict);
+    yes(/^Measured over 5 runs with shared knowledge and 5 without; only the 0 pairs ran the same issue, the arm totals mix different issues and times\. These are counts and medians, not a significance test/.test(c.verdict), c.verdict);
   });
-  await leg("CM3 pairs: two runs sharing LOKI_COMPARE_ID, one in each arm, count as a pair; better means finished where the other did not; 5 pairs are enough on their own", () => {
+  await leg("CM3 pairs: two runs of the same issue sharing LOKI_COMPARE_ID, one in each arm, count as a pair (two different issues with one id do not); better means finished where the other did not; 5 pairs are enough on their own", () => {
     const runs: Seed[] = [];
     for (const [i, a, b] of [[1, "VERIFIED", "PARTIAL"], [2, "VERIFIED", "VERIFIED"], [3, "PARTIAL", "VERIFIED"], [4, "VERIFIED", "FAILED"], [5, "PARTIAL", "PARTIAL"]] as [number, string, string][])
-      runs.push({ id: `e10-p${i}w`, arm: "with", label: a, pair: `k${i}` }, { id: `e10-p${i}o`, arm: "off", label: b, pair: `k${i}` });
-    runs.push({ id: "e10-lone", arm: "with", label: "VERIFIED", pair: "k9" });
+      runs.push({ id: `e10-p${i}w`, arm: "with", label: a, pair: `k${i}`, issue: 10 + i }, { id: `e10-p${i}o`, arm: "off", label: b, pair: `k${i}`, issue: 10 + i });
+    runs.push({ id: "e10-lone", arm: "with", label: "VERIFIED", pair: "k9" }, { id: "e10-xa", arm: "with", label: "VERIFIED", pair: "k8", issue: 20 }, { id: "e10-xb", arm: "off", label: "FAILED", pair: "k8", issue: 21 });
     const { dir } = seedCompare("cm3", "knowledge", runs), c = ca.compare("knowledge", "x", ca.armRuns(dir, "knowledge"));
     eq([c.pairs, c.enough_pairs, c.enough], [{ n: 5, with_better: 2, without_better: 1, same: 2 }, true, true], "pairs");
   });

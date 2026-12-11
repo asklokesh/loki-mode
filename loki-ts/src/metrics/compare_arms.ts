@@ -5,7 +5,7 @@
 // outcomes.jsonl); no model call, no network call; it never changes a label, a switch or a default. It states numbers, never that an input helps.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readEvents, runCostUsd } from "../engine10/events.ts";
+import { readEvents } from "../engine10/events.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { listRuns, readOutcomes, recordDir, repoId, type RunOutcome } from "../util/repo_record.ts";
 
@@ -19,7 +19,7 @@ export const MIN_PER_ARM = 5, MIN_PAIRS = 5;
 export type Input = "knowledge" | "outcomes";
 /** Which arm a run is in: with (the input reached its brief), off (switched off for the run), none (on but nothing to read), unknown (no record). */
 export type Arm = "with" | "off" | "none" | "unknown";
-export interface ArmRun { run_id: string; arm: Arm; comparison: string | null; label: string | null; finished: boolean; usd: number | null; seconds: number | null; fix_rounds: number; outcome: RunOutcome | null }
+export interface ArmRun { run_id: string; issue: number | null; arm: Arm; comparison: string | null; label: string | null; finished: boolean; usd: number | null; seconds: number | null; fix_rounds: number; outcome: RunOutcome | null }
 
 const readJson = (p: string): Record<string, unknown> | null => { try { const j: unknown = JSON.parse(readFileSync(p, "utf8")); return j && typeof j === "object" && !Array.isArray(j) ? j as Record<string, unknown> : null; } catch { return null; } };
 /** The arm of one run copy for an input, from the file the run wrote at implement. A run from before that file (knowledge only) is "with" when its
@@ -35,12 +35,12 @@ export function armOf(input: Input, runCopy: string, events: readonly EventEnvel
   return { arm: (typeof j["bytes"] === "number" && j["bytes"] > 0) ? "with" : "none", comparison };
 }
 const FINISHED = new Set(["VERIFIED", "ALREADY_SATISFIED"]);
-/** One run's measures from its copied events: label (the record's end line first), cost and wall time of run.completed (cost from the cost events
- *  when run.completed has none), and the fix rounds it took. */
+/** One run's measures from its copied events: label (the record's end line first), cost and wall time of run.completed (null cost when run.completed
+ *  has none), and the fix rounds it took. */
 export function measures(events: EventEnvelope[], endVerdict: string | null): Pick<ArmRun, "label" | "finished" | "usd" | "seconds" | "fix_rounds"> {
   const done = events.findLast((e) => e.type === "run.completed"), d = (done?.data ?? {}) as Record<string, unknown>;
   const label = endVerdict ?? (typeof d["verdict"] === "string" ? d["verdict"] : null);
-  const usd = typeof d["cost_usd"] === "number" && Number.isFinite(d["cost_usd"]) ? d["cost_usd"] : done ? runCostUsd(events) : null;
+  const usd = typeof d["cost_usd"] === "number" && Number.isFinite(d["cost_usd"]) ? d["cost_usd"] : null; // a run that did not price itself stays unpriced: the cost events alone can undercount
   const started = events.find((e) => e.type === "run.started");
   const seconds = typeof d["wall_s"] === "number" && d["wall_s"] > 0 ? d["wall_s"] : started && done ? Math.max(0, (Date.parse(done.ts) - Date.parse(started.ts)) / 1000) : null;
   return { label, finished: label !== null && FINISHED.has(label.toUpperCase().replace(/ /g, "_")), usd, seconds, fix_rounds: events.filter((e) => e.type === "fix.round").length };
@@ -52,7 +52,7 @@ export function armRuns(record: string, input: Input): { runs: ArmRun[]; noCopy:
     if (!end) continue;
     if (!end.copy) { noCopy++; continue; }
     const copy = join(record, end.copy), events = readEvents(join(copy, "events.jsonl")), { arm, comparison } = armOf(input, copy, events);
-    out.push({ run_id: start.run_id, arm, comparison, ...measures(events, end.verdict), outcome: outcomes.get(start.run_id) ?? null });
+    out.push({ run_id: start.run_id, issue: start.issue, arm, comparison, ...measures(events, end.verdict), outcome: outcomes.get(start.run_id) ?? null });
   }
   return { runs: out, noCopy };
 }
@@ -69,15 +69,15 @@ export interface Comparison {
   input: Input; repo: string; with: ArmStats; without: ArmStats; without_off: number; without_none: number; unknown: number; no_copy: number;
   pairs: { n: number; with_better: number; without_better: number; same: number }; enough: boolean; enough_pairs: boolean; verdict: string;
 }
-/** The comparison for one input. "without" joins the off and none arms (each count is shown). A pair is two runs that share a comparison id, one in
- *  each arm; better means finished where the other did not. `enough` needs MIN_PER_ARM in each arm; the sentence says plainly when there are too few. */
+/** The comparison for one input. "without" joins the off and none arms (each count is shown). A pair is two runs of the same issue that share a
+ *  comparison id, one in each arm; better means finished where the other did not. Only pairs hold the issue fixed: the arm totals mix issues and times. `enough` needs MIN_PER_ARM in each arm; the sentence says plainly when there are too few. */
 export function compare(input: Input, repo: string, all: { runs: ArmRun[]; noCopy: number }): Comparison {
   const w = all.runs.filter((r) => r.arm === "with"), wo = all.runs.filter((r) => r.arm === "off" || r.arm === "none");
   const byId = new Map<string, ArmRun[]>();
   for (const r of all.runs) if (r.comparison && r.arm !== "unknown") byId.set(r.comparison, [...(byId.get(r.comparison) ?? []), r]);
   const pairs = { n: 0, with_better: 0, without_better: 0, same: 0 };
   for (const rs of byId.values()) {
-    const a = rs.find((r) => r.arm === "with"), b = rs.find((r) => r.arm === "off" || r.arm === "none");
+    const a = rs.find((r) => r.arm === "with"), b = rs.find((r) => (r.arm === "off" || r.arm === "none") && a !== undefined && r.issue !== null && r.issue === a.issue);
     if (!a || !b) continue;
     pairs.n++;
     if (a.finished === b.finished) pairs.same++; else if (a.finished) pairs.with_better++; else pairs.without_better++;
@@ -85,7 +85,7 @@ export function compare(input: Input, repo: string, all: { runs: ArmRun[]; noCop
   const ws = armStats(w), wos = armStats(wo), enough = ws.n >= MIN_PER_ARM && wos.n >= MIN_PER_ARM, enoughPairs = pairs.n >= MIN_PAIRS;
   const name = input === "knowledge" ? "shared knowledge" : "the earlier-outcomes block";
   const verdict = enough || enoughPairs
-    ? `Measured over ${ws.n} runs with ${name} and ${wos.n} without${enoughPairs ? ` (${pairs.n} pairs)` : ""}: these are counts and medians, not a significance test; read them, do not take them as proof.`
+    ? `Measured over ${ws.n} runs with ${name} and ${wos.n} without; only the ${pairs.n} pair${pairs.n === 1 ? "" : "s"} ran the same issue, the arm totals mix different issues and times. These are counts and medians, not a significance test; read them, do not take them as proof.`
     : `Too few runs to say anything about ${name}: ${ws.n} with and ${wos.n} without (${pairs.n} pair${pairs.n === 1 ? "" : "s"}); at least ${MIN_PER_ARM} in each arm, or ${MIN_PAIRS} pairs, are needed, because with fewer one run moves the finish rate by 20 points or more.`;
   return { input, repo, with: ws, without: wos, without_off: all.runs.filter((r) => r.arm === "off").length, without_none: all.runs.filter((r) => r.arm === "none").length,
     unknown: all.runs.filter((r) => r.arm === "unknown").length, no_copy: all.noCopy, pairs, enough, enough_pairs: enoughPairs, verdict };

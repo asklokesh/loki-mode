@@ -74,6 +74,8 @@
 #   C2 a pair's better side inverted                               -> CM3 red
 #   C3 a switched-off run not read as off                          -> CM2, CM4 red
 #   C4 an older run's knowledge.pack kept facts not read as with   -> CM1 red
+#   C5 a pair counted across two different issues                 -> CM3 red
+#   C6 an unpriced run given a cost                                -> CM2 red
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
