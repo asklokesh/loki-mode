@@ -7,8 +7,7 @@ This document shows how all Loki Mode tools work together to create a unified au
 | Tool | Entry Point | Purpose | Communication |
 |------|-------------|---------|---------------|
 | **CLI** | `loki` | User interface for all operations | File-based state |
-| **API** | `loki api start` | Remote control, SSE events (dashboard API, not the Control Plane UI) | HTTP/REST |
-| **VS Code** | Extension | IDE integration | API client |
+| **Hub API** | `loki control serve` (`loki api start`) | Runs, start, stop, events, metrics (the Control Plane) | HTTP `/v1/*` |
 | **MCP** | Claude tools | Claude Code integration | STDIO/MCP protocol |
 | **SKILL** | SKILL.md | Autonomy rules and behavior | File reads |
 | **Memory** | `memory/` | Cross-session learning | File storage |
@@ -25,7 +24,7 @@ This document shows how all Loki Mode tools work together to create a unified au
          |         |         |         |         |
          v         v         v         v         v
      +------+  +------+  +------+  +------+  +------+
-     | CLI  |  |VSCode|  | API  |  | MCP  |  |SKILL |
+     | CLI  |  | Hub  |  | API  |  | MCP  |  |SKILL |
      +--+---+  +--+---+  +--+---+  +--+---+  +--+---+
         |         |         |         |         |
         |         +---------+---------+---------+
@@ -78,39 +77,14 @@ loki api start
 loki dashboard open
 ```
 
-### 2. API -> State + Events
+### 2. Hub API -> runs
 
-The API server (`api/server.ts`) bridges external tools to internal state:
-
-```
-HTTP Request -> API Server -> State Files -> Response
-                    |
-                    +-> Event Bus -> Other Tools
-```
-
-**Key Endpoints:**
-- `POST /api/sessions` - Start session (emits session:start event)
-- `GET /api/events` - SSE stream (subscribes to Event Bus)
-- `GET /api/memory/*` - Memory access (reads from Memory Engine)
-- `POST /api/sessions/:id/input` - Inject input (writes to .loki/messages/)
-
-### 3. VS Code -> API -> State
-
-VS Code Extension communicates via the API:
-
-```typescript
-// extension.ts
-const response = await apiRequest('/api/sessions', 'POST', {
-    provider: 'claude',
-    prd: '/path/to/prd.md'
-});
-```
-
-**Features:**
-- Session tree view (polls `/api/sessions`)
-- Task list (polls `/api/tasks`)
-- Status bar (subscribes to `/api/events`)
-- Chat panel (uses `/api/sessions/:id/input`)
+The Control Plane (`loki control serve`, also started by `loki dashboard` and
+`loki api start`) serves the HTTP API under `/v1/*`: runs and their events,
+`POST /v1/start` to start a run, stop and steer, `/v1/audit` and `/v1/metrics`.
+See docs/control-plane-migration.md. The older Deno API server (`api/`,
+`autonomy/serve.sh`) was removed: nothing started it, and the Hub covers what
+it offered.
 
 ### 4. MCP -> State + Memory
 
@@ -189,18 +163,6 @@ Tool Action -> Memory Store -> Pattern Consolidation -> Tool Query
 | `.loki/events/*` | Event Bus | All |
 
 ## Synergy Examples
-
-### Example 1: User Edits File in VS Code
-
-```
-1. User edits file
-2. VS Code extension detects change (workspace watcher)
-3. Extension emits 'user:file_edit' event via API
-4. Event Bus propagates to Memory Engine
-5. Memory stores as episodic trace
-6. Later: MCP retrieves "user was editing auth.ts"
-7. Claude prioritizes auth-related suggestions
-```
 
 ### Example 2: Claude Queries Memory via MCP
 

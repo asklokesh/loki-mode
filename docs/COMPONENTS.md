@@ -19,7 +19,6 @@ gates. It runs on Claude Code (CLI or Anthropic Agent SDK) and opencode (any mod
 | `dashboard/` | Python (FastAPI) | Web dashboard API and control plane |
 | `packages/control-plane/` | TypeScript | Control Plane (browser UI and service) |
 | `mcp/` | Python | MCP server (tools, resources, prompts) |
-| `api/` | TypeScript (Deno) | REST API surface and services |
 | `events/` | Python + TS + Bash | Unified event bus |
 | `agents/` | Python + JSON | Agent type registry and hub install |
 | `skills/` | Markdown | On-demand skill modules (progressive disclosure) |
@@ -229,33 +228,6 @@ search) to MCP clients.
 - `memory/` for memory tools.
 - ChromaDB for code search.
 - On-PATH language servers for the LSP proxy.
-
----
-
-## api/
-
-The REST API surface (Deno/TypeScript): routes, middleware, and services that
-bridge to the CLI and event bus.
-
-**Purpose:** Programmatic HTTP access to runs, memory, learning, and events.
-
-**Key files:**
-- `server.ts`, `mod.ts`, `client.ts` - Server, module entry, client.
-- `routes/` - `events.ts`, `health.ts`, `learning.ts`, `memory.ts`,
-  `sessions.ts`, `tasks.ts`.
-- `middleware/` - `auth.ts`, `cors.ts`, `error.ts`, `timing.ts`.
-- `services/` - `cli-bridge.ts`, `event-bus.ts`, `learning-collector.ts`,
-  `state-notifications.ts`, `state-watcher.ts`.
-- `types/` - `api.ts`, `events.ts`, `memory.ts`.
-- `openapi.yaml` - API specification.
-
-**Public interface:**
-- HTTP routes documented in `openapi.yaml`.
-
-**Dependencies:**
-- `autonomy/` CLI via `cli-bridge.ts`.
-- `events/` via `event-bus.ts`.
-- `memory/` via the memory route.
 
 ---
 

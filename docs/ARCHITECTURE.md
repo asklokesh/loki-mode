@@ -88,8 +88,8 @@ The previous Bash loop (`autonomy/run.sh`) was removed.
                                             |
                     +-----------------------+-----------------------+
                     |                       |                       |
-              loki CLI                 MCP server               REST API
-          (autonomy/loki)            (mcp/server.py)         (api/server.ts)
+              loki CLI                 MCP server               Hub API
+          (autonomy/loki)            (mcp/server.py)    (packages/control-plane)
                     |                       |                       |
                     +-----------+-----------+-----------+-----------+
                                 |                       |
@@ -202,12 +202,6 @@ dashboard/                 Python library modules the CLI imports (registry, rel
                            migrate, rigour scan); audit.py only verifies audit logs
                            older installs wrote (the FastAPI server was removed)
 packages/control-plane/    Control Plane: browser UI and service (Bun)
-
-api/                       REST API (TypeScript/Deno-style)
-  server.ts / mod.ts       Server entry and module map
-  routes/                  events, health, learning, memory, sessions, tasks
-  services/                cli-bridge, event-bus, learning-collector, state-*
-  middleware/              auth, cors, error, timing
 
 events/                    Unified event bus (py + ts + sh emitter)
 

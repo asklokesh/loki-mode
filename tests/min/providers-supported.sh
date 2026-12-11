@@ -4,7 +4,7 @@
 # aider and gemini were removed. Asserts:
 #   removed:  each removed name exits 2 with the one migration line, through
 #             --provider X, --provider=X, LOKI_PROVIDER=X, `loki provider show|info|models X`
-#             and `loki estimate --provider X`; api/ restates the same lists and message; the bash and Bun messages are
+#             and `loki estimate --provider X`; the bash and Bun messages are
 #             byte-identical; an unknown name still gets the supported list.
 #   saved:    a removed name saved in .loki/state/provider gets the same line plus how to clear it
 #             (`loki provider set claude`) from `loki start`, `loki quick`, `--engine engine10`, `loki route`
@@ -136,26 +136,6 @@ sh="$(bash -c '. "$1/providers/loader.sh"; for p in codex cline aider gemini; do
 ts_list="$(cd "$ROOT/loki-ts" && bun -e 'const t = await import("./src/runner/types.ts"); console.log([...t.VALID_PROVIDERS].join(" ") + "|" + [...t.REMOVED_PROVIDERS].join(" "))' 2>&1)"
 sh_list="$(bash -c '. "$1/providers/loader.sh"; echo "${SUPPORTED_PROVIDERS[*]}|${REMOVED_PROVIDERS[*]}"' _ "$ROOT")"
 [ "$ts_list" = "$sh_list" ] && [ "$sh_list" = "claude opencode|codex cline aider gemini" ] && ok "one provider list on both sides: $sh_list" || bad "lists differ: ts=$ts_list sh=$sh_list"
-# Restatements in files that ship without loki-ts/src or providers/ (api/): same lists, same bytes.
-# Read from source without importing (the servers start on import): the TS/JS template and the Python function via ast.
-rest="$(python3 -I - "$ROOT" "$sh_list" "$sh" <<'PY'
-import ast, re, sys
-root, want_list, want_msg = sys.argv[1], sys.argv[2], sys.argv[3]
-names = ["codex", "cline", "aider", "gemini"]
-def arr(src, name):
-    m = re.search(r"const %s(?:: string\[\])? = \[([^\]]*)\]" % name, src)
-    return " ".join(re.findall(r"['\"]([a-z]+)['\"]", m.group(1))) if m else "?"
-out = []
-for f in ("api/routes/sessions.ts", "api/server.js"):
-    src = open(f"{root}/{f}").read()
-    m = re.search(r"removedProviderMessage = \(\w+(?:: string)?\)(?:: string)? =>\s*`([^`]*)`", src)
-    msg = "".join(re.sub(r"\$\{\w+\}", n, m.group(1)) + "\n" for n in names) if m else "?"
-    lst = arr(src, "SUPPORTED_PROVIDERS" if f.endswith(".ts") else "VALID_PROVIDERS") + "|" + arr(src, "REMOVED_PROVIDERS")
-    out.append(f"{f}: list={'ok' if lst == want_list else lst} msg={'ok' if msg.rstrip(chr(10)) == want_msg.rstrip(chr(10)) else 'DIFF'}")
-print("\n".join(out))
-PY
-)"
-[ "$(printf '%s\n' "$rest" | grep -c 'list=ok msg=ok')" -eq 2 ] && ok "api/ restates the same lists and byte-identical message" || { bad "restated provider lists or message drifted:"; printf '%s\n' "$rest" | sed 's/^/    | /'; }
 out="$(cd "$T/empty" && bash "$ROOT/bin/loki" estimate --provider foo </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 1 ] && grep -q "use one of: claude, opencode" <<< "$out" && ok "unknown provider: the supported list (estimate exit 1)" || bad "unknown provider: rc=$rc out=$out"
 

@@ -94,7 +94,6 @@
     "packages/control-plane/dist/server.js",
     "packages/control-plane/dist/ask-tools-server.js",
     "packages/control-plane/ui/dist/",
-    "api/",
     "events/",
     "memory/",
     "learning/",
