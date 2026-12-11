@@ -231,7 +231,13 @@ await leg("review 3 decision: no scoped token may ingest (refused at the scope c
   eq((await call(t, "GET", `/v1/changes/${CH}`, { tok: OWNER })).json.approval_count, ap, "beta's Change is unchanged");
   for (const p of ["/v1/changes", `/v1/changes/${CH}`]) eq((await call(t, "GET", p, { tok: tk.ada.token })).json.code, "scope_missing", `scoped GET ${p}`);
   eq((await call(t, "POST", "/v1/import", { tok: tk.ada.token, body: {} })).json.code, "scope_missing", "import is the owner's");
-  eq(auth.requiredScope("POST", "/v1/ingest"), "machine", "ingest needs the machine scope");
+  eq(auth.requiredScope("POST", "/v1/ingest"), "runs:ingest", "ingest needs runs:ingest (#792), which only a queue worker's run token holds");
+  for (const role of ten.ROLES as readonly string[]) { // #792: no role holds runs:ingest, so an API token of every role is still refused, and none can ask for it
+    const st = ten.createToken(t.db, { orgId: "acme", name: `ingest-try-${role}`, role });
+    const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", authorization: `Bearer ${st.token}`, "content-type": "application/json" }, body: garbage }), LOOP);
+    eq([r.status, ((await r.json()) as { code?: string }).code], [403, "scope_missing"], `a ${role} service token is refused on ingest`);
+    ok(/more than the .* role allows/.test((() => { try { ten.createToken(t.db, { orgId: "acme", name: `ingest-ask-${role}`, role, scopes: ["runs:ingest"] }); return ""; } catch (e) { return (e as Error).message; } })()), `a ${role} token cannot be minted with runs:ingest`);
+  }
   ok(!(ten.SCOPES as readonly string[]).includes("ingest") && ten.ROLES.every((r: string) => !(ten.ROLE_SCOPES[r] as readonly string[]).includes("ingest")), "no role or scope list holds ingest");
   ok(/unknown scope 'ingest'/.test((() => { try { ten.createToken(t.db, { orgId: "acme", name: "ship-try", role: "member", scopes: ["ingest"] }); return ""; } catch (e) { return (e as Error).message; } })()), "a token cannot be minted with ingest");
   for (const sub of [["source", "list"], ["source", "release", "x"], ["source", "assign", "x", "acme"]]) eq(ten.runTenancyCommand(t.db, sub, { out: () => {}, err: () => {} }), 2, `loki control tenancy ${sub.join(" ")} no longer exists (usage, exit 2)`);
