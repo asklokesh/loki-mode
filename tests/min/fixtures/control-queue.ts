@@ -1199,6 +1199,22 @@ await leg("GP1 a brief start item: queued for its GitHub repository; a dash-lead
   eq(Q.enqueueHubBrief(db, { brief: "x", repo: "checkout.local/abc", via: "start" }).body.code, "not_queueable", "no GitHub origin");
   eq(Q.enqueue(db, { kind: "start", ref: "Add a health check", repo: "acme/api" }).body.code, "bad_ref", "free text as a ref is still refused");
 });
+// E4: a person's realistic instruction (long, double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) is accepted as a
+// campaign instruction through POST /v1/campaigns and as a brief start item. Red if instructionProblem or briefTextOk gains a character allowlist
+// (each text is stored as data and reaches loki start as one argv element), or refuses the newline.
+await leg("E4 a realistic sentence is accepted as a campaign instruction (POST /v1/campaigns) and as a queued brief, kept unchanged", async () => {
+  const S = `Please keep the "Save" button where it is: it's what people click first (see docs/ui/settings.md)... and don't change the public API, because two other teams call it from their own services.\nSecond line: also check the mobile layout (iOS 26/27) and the "Cancel" link.`;
+  const b = mk({ queue: true });
+  const r = await call(b, "POST", "/v1/campaigns", { body: { name: "ui", kind: "instruction", instruction: S, spec_sha256: K.specSha256(["acme/api\t/tmp/a"], S), items_expected: 1 } });
+  eq([r.status, (r.body.campaign as { instruction?: string } | undefined)?.instruction], [201, S], "campaign instruction");
+  b.close();
+  const db = store(), q = Q.enqueueHubBrief(db, { brief: S, repo: "acme/api", via: "start" });
+  eq([q.status, (q.body.item as { request: { brief: string } }).request.brief], [201, S], "brief");
+  const h = mk({ queue: true, token: "own" });
+  const e = await call(h, "POST", "/v1/queue/items", { tok: "own", body: { kind: "start", ref: Q.briefRef("acme/api", S), repo: "acme/api", request: { brief: S } } });
+  eq([e.status, (e.body.item as { request?: { brief?: string } } | undefined)?.request?.brief], [201, S], "brief through POST /v1/queue/items");
+  h.close();
+});
 await leg("GP2 --any-repo: a worker of acme/api never leases an acme/web issue without the switch; with it, the issue runs from an empty folder of its own", async () => {
   const a = mk({ queue: true }), d = checkout("gp2"), c = cli(a, d), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
   ok([200, 201].includes(add(db, "acme/web#7").status), "queued");

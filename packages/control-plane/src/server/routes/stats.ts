@@ -442,6 +442,8 @@ export function mount(ctx: { app: Hono; db: Db }): void {
     const k = typeof b?.pr_url === "string" ? prKeyOf(b.pr_url) : null;
     if (!k) return c.json({ error: "pr_url must be a GitHub pull request URL" }, 400);
     if (b.outcome !== "reverted" && b.outcome !== "not_reverted" && b.outcome !== "clear") return c.json({ error: "outcome must be reverted, not_reverted or clear" }, 400);
+    // E4: a reason typed on two lines is one reason: line breaks and tabs become spaces before the check (it is stored as data, never run)
+    if (typeof b.reason === "string") b.reason = b.reason.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
     if (typeof b.reason !== "string" || !/^[^\u0000-\u001f\u007f]{1,300}$/.test(b.reason)) return c.json({ error: "reason must be 1 to 300 printable characters" }, 400);
     if (b.by !== undefined && (typeof b.by !== "string" || !/^[A-Za-z0-9._@-]{1,64}$/.test(b.by))) return c.json({ error: "by must be 1 to 64 of A-Z a-z 0-9 . _ @ -" }, 400);
     const at = new Date().toISOString(), who = `${actorLabel("owner")}${b.by ? ` (${b.by})` : ""}`;

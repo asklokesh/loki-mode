@@ -382,6 +382,12 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       writeFileSync(mark, createHash("sha256").update("another answer\n").digest("hex"));
       eq(readAnswerFile(adir, "e10-q746model")?.decide, false, "foreign marker");
     });
+    // E4: red if writeAnswer gains a character allowlist (the answer is stored as a file the run reads as data, never run).
+    await leg("answer: a realistic sentence (quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) is accepted and stored whole", async () => {
+      const S = `Follow the task: it's what the "billing" team asked for (see docs/api/v2.md)... keep multiply(3, 4) at 13 for now.\nSecond line: the old test can go once v1.2 is retired.`;
+      const r = await answer("e10-q746old", { answer: S });
+      eq([r.status, readAnswerFile(adir, "e10-q746old")?.text], [200, S], "accepted, stored unchanged");
+    });
     await leg("answer file (tenancy M2, review 2 item 7): tenancy off reads as before; on, one directory is read as before, several: only this repository's own source id counts", async () => {
       const { mkdirSync } = await import("node:fs");
       const two = mkdtempSync(join(tmpdir(), "q-m2-"));
