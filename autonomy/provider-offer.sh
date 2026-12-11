@@ -58,10 +58,10 @@ _PO_INSTALL_CMD="npm install -g @anthropic-ai/claude-code"
 # Extracted verbatim from the loki doctor detection loop (design 1.2).
 #
 # DELIBERATELY PATH-ONLY. Do NOT fold the bundled-SDK predicate below into this
-# function. Its callers include cmd_demo (loki:12369 -> bash cmd_start) and
-# cmd_quick (loki:12701 -> execs run.sh), both of which stay on the BASH route
-# even under LOKI_SDK_MODE=full and therefore genuinely require a binary on PATH
-# (providers/claude.sh:108 provider_detect is `command -v claude`). Opening this
+# function. Its callers are provider_offer_gate (used by cmd_demo in
+# autonomy/loki and by quickstart.sh) and quickstart.sh directly. The rationale
+# dates from the removed legacy loop, which ran the provider binary from PATH
+# (providers/claude.sh provider_detect is `command -v claude`). Opening this
 # gate for them would be a fail-open: a green pre-flight followed by a runner
 # that cannot invoke anything.
 # The list must match auto_detect_provider() in providers/loader.sh, which is
@@ -161,22 +161,21 @@ sdk_binary_present() {
 #
 # Any doubt -> return 1 and the caller keeps today's behavior verbatim.
 detect_bundled_sdk_provider() {
-    # MATCH bin/loki:255 EXACTLY -- only "1" and "true" fork to the Bun SDK loop.
-    # bin/loki's own comment concedes it cannot cheaply reproduce truthy()'s
-    # yes/on spellings, so accepting a wider set here is a proven fail-open:
-    # LOKI_SDK_LOOP=yes made doctor print PASS while the very next `loki start`
-    # stayed on the bash route and exited 2 at the provider gate. Doctor green,
-    # build dead. Keep these two sets byte-identical; widening either one alone
-    # reopens the hole.
+    # Only "1" and "true", the same set bin/loki matches. The separate Bun SDK
+    # loop those values once selected is gone (bin/loki now only prints that
+    # LOKI_SDK_LOOP no longer selects a loop). When it existed, accepting a
+    # wider set here was a proven fail-open: LOKI_SDK_LOOP=yes made doctor
+    # print PASS while the very next `loki start` stayed on the legacy bash
+    # loop and exited 2 at the provider gate. Doctor green, build dead.
     case "${LOKI_SDK_LOOP:-}" in
         1|true) : ;;
         *) return 1 ;;
     esac
 
-    # The Bun runtime must actually exist. bin/loki:200-203 silently execs the
-    # BASH CLI when `command -v bun` fails ("keeps users on systems without Bun
-    # working"), and the bash route needs a binary on PATH. Without this check a
-    # bun-less machine with the SDK + a key would pass doctor and then die.
+    # The Bun runtime must actually exist. Without bun, bin/loki refuses
+    # `loki start` (the Loki 10 engine needs bun) and sends other commands to
+    # the bash CLI. Without this check a bun-less machine with the SDK + a key
+    # would pass doctor and then fail to start.
     command -v bun >/dev/null 2>&1 || return 1
 
     if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ] \

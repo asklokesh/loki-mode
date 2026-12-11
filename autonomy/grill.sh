@@ -2,14 +2,12 @@
 # autonomy/grill.sh - Loki spec interrogation (loki grill).
 #
 # Net-new capability (internal/SDD-PANEL-A.md ranks it HIGHEST: no Claude Code
-# equivalent, no Loki equivalent). It exposes the Devil's-Advocate /
-# anti-sycophancy posture that today fires only INSIDE the build loop
-# (run.sh:7807) as a standalone PRE-build interrogation of a spec.
+# equivalent, no Loki equivalent). It applies a Devil's-Advocate /
+# anti-sycophancy posture as a standalone PRE-build interrogation of a spec.
 #
-# What it does: invokes the provider ONCE (claude -p, the same single-shot
-# pattern used for in-loop adversarial review and the haiku USAGE regen at
-# run.sh:9832) with a Devil's-Advocate prompt that produces the 10-15 hardest
-# questions exposing ambiguities, missing acceptance criteria, unstated
+# What it does: invokes the provider ONCE (claude -p, single-shot and
+# non-interactive) with a Devil's-Advocate prompt that produces the 10-15
+# hardest questions exposing ambiguities, missing acceptance criteria, unstated
 # assumptions, and security/scale blind spots. Output is a structured markdown
 # report at .loki/grill/report.md. With --apply it appends a "Grill findings"
 # section to the spec itself.
@@ -165,8 +163,8 @@ grill_check_provider() {
     return 0
 }
 
-# Run a command under a timeout when one is available. Mirrors the
-# invoke_with_timeout fallback chain in run.sh: GNU timeout, then gtimeout
+# Run a command under a timeout when one is available. Fallback chain: GNU
+# timeout, then gtimeout
 # (homebrew coreutils on macOS), then bare execution. Stock macOS ships
 # NEITHER, and the prior hard dependency made grill fail there with a
 # misleading "provider returned no output" (the command-not-found was
@@ -231,8 +229,7 @@ grill_invoke_provider() {
                 return $GRILL_EXIT_ERROR
             fi
             local out
-            # Single-shot, non-interactive. Same pattern as the in-loop
-            # adversarial reviewer (run.sh:7807) and USAGE regen (run.sh:9832).
+            # Single-shot, non-interactive.
             # EMBED 2 + 3 (v7.33.0). The devil's-advocate grill is a cheap
             # self-contained adversarial subcall (the entire spec + interrogation
             # instructions are in $prompt, piped via -p -; output captured). So:

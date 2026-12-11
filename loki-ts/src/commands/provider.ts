@@ -127,8 +127,8 @@ export async function runProviderList(): Promise<number> {
     process.stdout.write(`  ${label} ${statusOf.get(p)}${marker}\n`);
   }
 
-  // Hints go to STDERR so stdout stays byte-identical with the bash route
-  // (bun-parity gate captures stdout only).
+  // Hints go to STDERR so stdout carries only the status lines (a choice
+  // kept from the former bun-parity gate, which captured stdout only).
   for (const [p, isInstalled] of installed) {
     if (!isInstalled && PROVIDER_INSTALL[p]) {
       process.stderr.write(`  ${YELLOW}Install ${p}: ${PROVIDER_INSTALL[p]}${NC}\n`);

@@ -446,7 +446,7 @@ export async function defaultGovernor(): Promise<GovernorReading> {
   }
 }
 
-// Engine10 writes .loki/runs/<id>/receipt.json; the legacy loops write .loki/proofs/<id>/proof.json.
+// Engine10 writes .loki/runs/<id>/receipt.json; the removed legacy loop wrote .loki/proofs/<id>/proof.json (older runs).
 // Both carry a top-level verdict and cost.usd. Newest file modified since `since` wins; runs/ first.
 export function newestRecord(lokiDir: string, since: number): { verdict: string | null; costUsd: number | null; partial?: { usd: number; measured: number; total: number } | null; runId?: string | null; didWork?: boolean | null } {
   for (const [sub, file] of [["runs", "receipt.json"], ["proofs", "proof.json"]] as const) {

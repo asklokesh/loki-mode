@@ -284,9 +284,9 @@ def project_id_hash(git_remote):
 # caller cannot smuggle free text through this whitelisted field.
 _FRICTION_KINDS = ("retry_loop", "rate_limit_loop", "gate_failure")
 
-# Allowed RARV phase labels (uppercase), verified from autonomy/run.sh
-# get_rarv_phase_name and its callers. The literal lowercase "iteration"
-# default (run.sh:9437) is handled separately so it can be kept lowercase.
+# Allowed RARV phase labels (uppercase), taken from get_rarv_phase_name in the
+# removed autonomy/run.sh. The literal lowercase "iteration" default of that
+# loop is handled separately so it can be kept lowercase.
 _RARV_PHASES = frozenset(
     ("REASON", "ACT", "REFLECT", "VERIFY", "UNKNOWN", "CONVERGE", "CLOSE")
 )
@@ -331,15 +331,15 @@ def sanitize_error_class(value):
 def sanitize_rarv_phase(value):
     """Allowlist rarv_phase to the known RARV phase set, else None.
 
-    rarv_phase is a closed enum (verified from autonomy/run.sh
-    get_rarv_phase_name and its callers), so allowlist it rather than
+    rarv_phase is a closed enum (taken from get_rarv_phase_name in the
+    removed autonomy/run.sh), so allowlist it rather than
     shape-sanitize: a leading-token sanitize would keep a leading token even
     when the token itself is a short secret. An allowlist makes it impossible
     for any free text or secret to ride in rarv_phase.
 
     Matching is case-insensitive and normalized to uppercase (the TS route
-    uppercases too), EXCEPT the literal lowercase "iteration" default used in
-    run.sh:9437 is kept lowercase. Anything not in the set becomes None.
+    uppercases too), EXCEPT the literal lowercase "iteration" default of the
+    removed legacy loop is kept lowercase. Anything not in the set becomes None.
     """
     if not isinstance(value, str):
         return None

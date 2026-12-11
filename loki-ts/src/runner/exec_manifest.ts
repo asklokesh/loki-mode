@@ -19,8 +19,8 @@
 //   - Exactly ONE integration owner per manifest performs merges. The recovery
 //     policy (feature 8) does NOT own merges.
 //   - The manifest READS the repo-profile snapshot (feature 6) and never writes
-//     learned memory. This matters concretely: create_worktree
-//     (autonomy/run.sh create_worktree()) does `cp -r .loki` into each worktree, so a
+//     learned memory. This mattered concretely: create_worktree() in the former
+//     autonomy/run.sh did `cp -r .loki` into each worktree, so a
 //     worktree-local profile write would fork the profile per stream.
 //
 // DEFAULT OFF (LOKI_EXEC_MANIFEST). With the flag unset, planManifest() returns

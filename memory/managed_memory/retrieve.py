@@ -1,8 +1,9 @@
 """
 Loki Managed Agents Memory - Retrieve path (v6.83.0 Phase 1).
 
-Used by the REASON phase (retrieve_memory_context in autonomy/run.sh) and by
-the completion council (augment prompts with prior verdicts). Also provides
+Was used by the REASON phase (retrieve_memory_context in the removed
+autonomy/run.sh) and by the completion council (augment prompts with prior
+verdicts). Also provides
 hydrate_patterns() which pulls semantic patterns updated after a local mtime
 floor and merges them into .loki/memory/semantic/patterns.json via the
 existing MemoryStorage._atomic_write.

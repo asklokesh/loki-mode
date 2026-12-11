@@ -213,7 +213,7 @@ class EventBus extends EventEmitter {
 const eventBus = new EventBus();
 
 //=============================================================================
-// Process Manager (run.sh lifecycle)
+// Process Manager (`bin/loki start` lifecycle)
 //=============================================================================
 
 class ProcessManager {

@@ -15,11 +15,11 @@ THE SOURCES, and what each can and cannot tell us:
 
   .loki/metrics/trust-events.jsonl   append-only, one record per trust event,
       each carrying run_id (minted per run as run-<ts>-<pid>-<rand> by
-      _loki_trust_run_id in autonomy/run.sh). THE ONLY source that survives
-      across runs, and therefore the only reason list_runs can be plural.
+      _loki_trust_run_id in the removed autonomy/run.sh). THE ONLY source that
+      survives across runs, and therefore the only reason list_runs can be plural.
   .loki/state/trust-run-id           the CURRENT run's minted id.
   .loki/metrics/efficiency/iteration-*.json   per-iteration cost and tokens.
-      WIPED at run start (autonomy/run.sh:6212), so these describe the current
+      WIPED at run start by the legacy loop, so these describe the current
       run ONLY. A historical run's row therefore reports cost UNKNOWN -- not
       zero -- because the evidence was deleted, which is a real absence of
       measurement and must read as one.

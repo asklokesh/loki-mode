@@ -204,8 +204,8 @@ loki_crash_friction() {
 #   1. a single line on the one-time welcome screen (cmd_welcome_terminal), shown
 #      only when diagnostics are actually on, and
 #   2. docs/PRIVACY.md (canonical), plus `loki telemetry` status/off.
-# Kept as a callable no-op so existing callers (run.sh) do not break, and still
-# records the DISCLOSURE_SHOWN sentinel for back-compat with any reader of it.
+# Kept as a callable no-op (its only caller, autonomy/run.sh, was removed), and
+# still records the DISCLOSURE_SHOWN sentinel for back-compat with any reader of it.
 loki_show_disclosure_once() {
     local config_root="${LOKI_DIR:-${HOME}/.loki}"
     local config="${config_root}/config"

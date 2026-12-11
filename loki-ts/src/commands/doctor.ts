@@ -288,7 +288,7 @@ type SentruxCheck = {
 // Provider availability: install state of every provider in
 // providers/loader.sh SUPPORTED_PROVIDERS, plus the one auto_detect_provider
 // would choose. Produced by autonomy/provider-offer.sh (providers-json), the
-// SAME helper the bash route calls, so the two cannot drift. Not counted in the
+// SAME helper autonomy/loki sources, so the two cannot drift. Not counted in the
 // summary tally: it is informational, and a missing optional provider must
 // never flip doctor exit code.
 export type ProviderAvailability = {
@@ -316,7 +316,7 @@ export type DoctorJson = {
   checks: ToolCheck[];
   // Which provider a build would actually auto-select, plus the install state
   // of every supported provider. Null when providers/loader.sh is unavailable,
-  // matching the bash route, which omits the section rather than erroring.
+  // so the section is omitted rather than erroring.
   provider_availability: ProviderAvailability | null;
   disk: DiskCheck;
   ai_provider: AiProviderCheck;
@@ -664,7 +664,7 @@ function helperTimedOut(r: SpawnSyncReturns<unknown>): boolean {
 }
 
 // The provider id a build would actually use. Read from provider-offer.sh --
-// the SAME helper the bash route calls -- rather than re-deriving the priority
+// the SAME helper autonomy/loki sources -- rather than re-deriving the priority
 // list here, which is how the provider lists in this repo have drifted before.
 // Null when nothing resolves, which makes every dangling link non-blocking.
 export function readEffectiveProvider(): string | null {
@@ -813,7 +813,7 @@ async function runAllToolChecks(): Promise<ToolRow[]> {
 //
 // Both fail closed and silently: a missing script, a spawn error, or any
 // non-zero status yields null / no output, and doctor carries on. That is the
-// same graceful skip the bash route performs when loader.sh cannot be sourced.
+// same graceful skip as when loader.sh cannot be sourced at all.
 function providerOfferScript(): string | null {
   const p = resolve(REPO_ROOT, "autonomy/provider-offer.sh");
   return existsSync(p) ? p : null;
@@ -1475,7 +1475,7 @@ function formatToolLine(c: ToolRow): string {
 }
 
 // blockers carries WHY each required check failed, not just how many did.
-// The bash route has always named them; this route only counted, so its
+// The former bash doctor named them; this route only counted, so its
 // trailer could say "some prerequisites are missing" without saying which --
 // the exact dead end a first-run user hits.
 export type Tally = {
@@ -1580,9 +1580,8 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     const c = byCmd.get(cmd)!;
     process.stdout.write(formatToolLine(c) + "\n");
     bump(tally, c.status);
-    // Blocker wording mirrors the bash route's _doctor_block calls exactly
-    // (the former bash route, removed from autonomy/loki) so the two trailers stay byte-identical
-    // under the bun-parity gate.
+    // Blocker wording is carried over from the former bash doctor's
+    // _doctor_block calls (removed from autonomy/loki).
     if (c.status === "fail") {
       if (!c.found) {
         tally.blockers.push(`${c.name} is not installed`);
@@ -1596,14 +1595,11 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   // AI Providers
   process.stdout.write(`${CYAN}AI Providers:${NC}\n`);
   const providerCmds = [...PROVIDERS];
-  // Per-provider install hint, byte-matching the bash route's
-  // doctor_provider_install_cmd (removed from autonomy/loki with the bash doctor). The bash route writes this
-  // hint to STDERR (run.sh doctor_check_provider, `>&2`), so it must go to STDERR
-  // here too: the canonical bun-parity gate (.github/workflows/bun-parity.yml)
-  // captures STDOUT only (`>out 2>/dev/null`), so a stdout hint would appear on
-  // the Bun route but not bash and break parity. On stderr it is invisible to the
-  // stdout-only gate AND aligned under local-ci's 2>&1 capture. The user still
-  // sees the hint (stderr is shown on a real terminal).
+  // Per-provider install hint, carried over from the former bash doctor's
+  // doctor_provider_install_cmd (removed from autonomy/loki), which wrote it to
+  // STDERR. It stays on STDERR here, so a stdout-only capture of doctor does
+  // not change with the set of installed providers. The user still sees the
+  // hint (stderr is shown on a real terminal).
   const providerInstall = PROVIDER_INSTALL;
   let anyProvider = false;
   let sdkOnly = false;
@@ -1637,9 +1633,8 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     // The bundled Claude Agent SDK runs the main loop with no separate CLI, but
     // only when genuinely usable (binary extracted + credentials + SDK loop
     // active). Parity by construction: rather than reimplement that predicate in
-    // TypeScript (this provider block is already an independent reimplementation
-    // of the bash loop, and a second copy would drift), shell out to the SAME
-    // shared helper the bash doctor calls. Fails closed: a missing helper, a
+    // TypeScript (a second copy would drift), shell out to the SAME shared
+    // helper autonomy/loki sources. Fails closed: a missing helper, a
     // spawn error, or any non-zero status all keep today's blocker verbatim.
     let sdkUsable = claudeSdkReady(process.env); // L034: loki "<goal>" runs on the bundled SDK with only a key
     const sdkOfferScript = resolve(REPO_ROOT, "autonomy/provider-offer.sh");
@@ -1649,7 +1644,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     }
     if (sdkUsable) {
       sdkOnly = true;
-      // Byte-mirrors the bash route. "No separate CLI needed" was true for
+      // Wording carried over from the former bash doctor. "No separate CLI needed" was true for
       // `loki start` and false for demo/quick/quickstart, which stay on bash and
       // require a binary on PATH -- so a green doctor was followed by exit 2.
       process.stdout.write(
@@ -1673,7 +1668,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
       tally.blockers.push("No AI provider CLI. Fix: npm install -g @anthropic-ai/claude-code");
       // v7.29.0: consent-gated install offer. Parity by construction: rather than
       // re-implementing the prompt copy in TypeScript (which would drift from the
-      // bash route), invoke the single shared helper autonomy/provider-offer.sh
+      // bash callers of the same copy), invoke the single shared helper autonomy/provider-offer.sh
       // via child_process with inherited stdio. The helper's "report" mode is a
       // no-op on non-TTY/CI, so doctor's non-interactive and --json output stay
       // byte-identical (this is the only path; --json never reaches runText).
@@ -1689,8 +1684,8 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   process.stdout.write(`\n`);
 
   // A-123: an EXPLICIT LOKI_PROVIDER names the CLI a build will launch, so that
-  // CLI is required even when another provider is installed. Byte-mirrors the
-  // bash route in cmd_doctor. Bundled-SDK claude stays allowed.
+  // CLI is required even when another provider is installed. Carried over from
+  // the former bash cmd_doctor. Bundled-SDK claude stays allowed.
   const explicitProvider = process.env["LOKI_PROVIDER"] ?? "";
   if (
     explicitProvider !== "" &&
@@ -1704,10 +1699,9 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     tally.blockers.push(`Selected provider ${explicitProvider} CLI not found. Fix: ${install}`);
   }
 
-  // Provider Availability. Rendered by the shared bash helper so these bytes
-  // are the bash route bytes by construction. Empty string when loader.sh is
-  // unavailable, in which case nothing (not even the blank line) is printed --
-  // exactly what the bash route does.
+  // Provider Availability. Rendered by the shared bash helper
+  // (autonomy/provider-offer.sh). Empty string when loader.sh is
+  // unavailable, in which case nothing (not even the blank line) is printed.
   const availability = renderProviderAvailability();
   if (availability) {
     process.stdout.write(availability);
@@ -1728,7 +1722,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     // Keychain login), then fall back to the file-expiry check for older CLIs.
     // This fixes the Bun route reporting "login EXPIRED" for a Keychain-logged-in
     // user (native install writes no .credentials.json). Zero-network, no refresh
-    // attempt (that needs the network), mirroring run.sh's fail-fast preflight.
+    // attempt (that needs the network).
     // FC-DOCTOR-COUNT: one retry on an inconclusive probe, then an explicit
     // UNKNOWN. The outcome depends only on what the probe said, never on the
     // clock (the old fallback failed whenever the cached access token happened
@@ -1787,7 +1781,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   // Router: advisor availability and the bundled Claude Code version. Not
   // tallied; the advisor is optional and falls back to plan-on-Opus. Printed
   // only when the router flag is on: the router ships OFF and the default
-  // output must stay byte-identical to the bash route (bun-parity).
+  // output stays unchanged.
   if (routerEnabled(process.env)) {
     const provider = process.env["LOKI_PROVIDER"] || readEffectiveProvider() || "none";
     const ccVersion = bundledClaudeCodeVersion();
@@ -2024,7 +2018,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   // is a WARN that names the real, narrow impact -- never a FAIL. It stays
   // badge-only and does NOT touch the pass/fail/warn tally, so it can never flip
   // doctor's exit code and block a working user (fail-open), and it keeps the
-  // summary counts identical across the bun and bash routes.
+  // summary counts unchanged.
   const py = await findPython3();
   if (py !== null) {
     const verRes = await run([py, "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')"], { timeoutMs: 5000 });
@@ -2118,7 +2112,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   }
   process.stdout.write(`\n`);
 
-  // Install integrity. The bash route has checked this since v8.38.0; the Bun
+  // Install integrity. The former bash doctor checked this since v8.38.0; the Bun
   // route -- the DEFAULT runtime -- did not, so the users most likely to hit
   // the failure were the ones who could not see it.
   //
@@ -2226,20 +2220,20 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   );
 
   if (tally.fail > 0) {
-    // Byte-identical to the bash route (removed from autonomy/loki with the bash doctor). This route
+    // Same wording as the former bash doctor (removed from autonomy/loki). This route
     // used to print "Some required prerequisites are missing / Install missing
     // dependencies", which names nothing and offers no way forward -- a
-    // first-run user with no provider CLI hit a dead end. The bash route has
+    // first-run user with no provider CLI hit a dead end. The bash doctor had
     // long named each blocker and pointed at `loki tour`, which needs no
     // provider, no key and no spend; that is the one path that turns a failed
     // first run into a result instead of an uninstall.
     process.stdout.write(
       `${RED}Blocking (${tally.fail}). Everything else above is optional.${NC}\n`,
     );
-    // Leading blank line: bash accumulates blockers into a string that already
-    // begins with "\n" and prints it with printf '%b\n' (former bash route, removed from
-    // autonomy/loki), so its output carries one. bun-parity compares byte for byte,
-    // so this cosmetic newline is load-bearing.
+    // Leading blank line: the former bash doctor (removed from autonomy/loki)
+    // accumulated blockers into a string that already began with "\n" and
+    // printed it with printf '%b\n', so its output carried one. This route
+    // keeps that blank line.
     process.stdout.write(`\n`);
     for (const b of tally.blockers) {
       process.stdout.write(`  - ${b}\n`);

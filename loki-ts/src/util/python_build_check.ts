@@ -1,7 +1,7 @@
 // Python test invocation and build fact for the engine10 / TS gate path.
-// Mirrors autonomy/run.sh (S3, cost program): _loki_run_pytest_with_timeout
-// (python3 -m pytest, unittest fallback on exit 5) and the enforce_build_check
-// python3 -m compileall arm. Change both together.
+// Ported from the former autonomy/run.sh (S3, cost program; removed in
+// v11.232.0): _loki_run_pytest_with_timeout (python3 -m pytest, unittest
+// fallback on exit 5) and the enforce_build_check python3 -m compileall arm.
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { run } from "./shell.ts";
@@ -18,7 +18,7 @@ export type PytestOutcome = {
 const SKIP_DIRS = new Set([".loki", ".git", "node_modules", ".venv", "venv", "__pycache__"]);
 const ZERO_TESTS_MARKER = /^(Ran 0 tests|NO TESTS RAN$)/m;
 
-/** True when output positively says zero tests ran (run.sh grep -qE '^(Ran 0 tests|NO TESTS RAN$)'). */
+/** True when output positively says zero tests ran (the former run.sh grep -qE '^(Ran 0 tests|NO TESTS RAN$)'). */
 export function ranZeroTests(output: string): boolean {
   return ZERO_TESTS_MARKER.test(output);
 }
@@ -40,7 +40,7 @@ function walk(dir: string, depth: number, pred: (name: string) => boolean): bool
   return false;
 }
 
-/** Any .py file within four levels, outside tooling dirs (run.sh build-check find -maxdepth 4). */
+/** Any .py file within four levels, outside tooling dirs (the former run.sh build-check find -maxdepth 4). */
 export function hasPythonSources(cwd: string): boolean {
   return walk(cwd, 3, (n) => n.endsWith(".py"));
 }

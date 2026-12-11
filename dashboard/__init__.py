@@ -1,5 +1,5 @@
 """
-Loki Mode dashboard library modules, imported by the CLI (autonomy/loki, autonomy/run.sh).
+Loki Mode dashboard library modules, imported by the CLI (autonomy/loki).
 
 There is no server here: the dashboard and its API are the Control Plane
 (packages/control-plane, `loki dashboard`). The classic FastAPI server was removed (#677).

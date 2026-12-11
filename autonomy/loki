@@ -94,7 +94,7 @@ fi
 # this is just the lazy-source wrapper. Degrades to empty (bare invocation, byte-
 # identical to pre-caveman) when the lib is missing or the helper is unavailable.
 # NEVER use this for captured-output / parsed subcalls -- those HARD-SUPPRESS with
-# CAVEMAN_DEFAULT_MODE=off (see _docs_invoke_provider and run.sh:3286).
+# CAVEMAN_DEFAULT_MODE=off (see _docs_invoke_provider).
 _loki_caveman_narration_level() {
     if ! declare -F loki_caveman_activate_env >/dev/null 2>&1; then
         local _cm_lib=""
@@ -186,9 +186,8 @@ if [ -f "$_LOKI_SCRIPT_DIR/quickstart.sh" ]; then
 fi
 
 # Shared PRINT-ONLY pull-request advisory (provides print_pr_advice and its
-# origin/compare-URL helpers). Single source of truth sourced by BOTH this CLI
-# (cmd_deploy CI/CD path) and autonomy/run.sh (create_session_pr) so the two
-# surfaces print byte-identical, correct git push + PR commands and cannot drift.
+# origin/compare-URL helpers). Single source of truth sourced by this CLI
+# (cmd_deploy CI/CD path) so it prints correct git push + PR commands.
 # Self-guarded against double-source. Existence-guarded matching the pattern above.
 if [ -f "$_LOKI_SCRIPT_DIR/lib/git-pr-advisory.sh" ]; then
     # shellcheck source=autonomy/lib/git-pr-advisory.sh
@@ -206,15 +205,15 @@ fi
 # Unified config-file support (#691). Canonical LOKI_CONFIG_MAP + the config-file
 # loader (loki_maybe_apply_config_file / loki_apply_config_file) and the
 # example/schema/validate generators. Side-effect-free on source: defines the
-# array + functions, exports nothing. The main() pre-pass and run.sh's YAML
-# parsers both call into this single lib so the mapping cannot drift.
+# array + functions, exports nothing. The main() pre-pass calls into this
+# single lib so the mapping lives in one place.
 if [ -f "$_LOKI_SCRIPT_DIR/lib/config-map.sh" ]; then
     # shellcheck source=autonomy/lib/config-map.sh
     source "$_LOKI_SCRIPT_DIR/lib/config-map.sh"
 fi
 
 # v8.1: one-switch SDK activation resolver (LOKI_SDK_MODE=off|judges|full,
-# default off). Idempotent; run.sh sources+resolves it too. Sourced here so any
+# default off). Idempotent; bin/loki sources+resolves it too. Sourced here so any
 # in-CLI SDK judge site sees the resolved per-site flags. No-op when mode unset.
 if [ -f "$_LOKI_SCRIPT_DIR/lib/sdk-mode.sh" ]; then
     # shellcheck source=autonomy/lib/sdk-mode.sh
@@ -1442,7 +1441,6 @@ emit_learning_signal() {
 SESSION_START_TIME=""
 # Load memory context at startup (SYN-008)
 # Retrieves task-aware memories and writes to .loki/state/memory-context.json
-# Note: Uses different file than get_relevant_learnings() in run.sh which writes to relevant-learnings.json
 # Usage: load_memory_context [prd_path]
 load_memory_context() {
     local prd_path="${1:-}"
@@ -2606,19 +2604,18 @@ cmd_start() {
                 ;;
             --allow-haiku)
                 # Enable Haiku for the fast tier. Mirrors the LOKI_ALLOW_HAIKU=true
-                # env var (consumed by providers/claude.sh and run.sh). Documented in
-                # loki --help and run.sh; previously only the env var worked here, so
+                # env var (consumed by providers/claude.sh). Documented in
+                # loki --help; previously only the env var worked here, so
                 # `loki start ./prd.md --allow-haiku` aborted with "Unknown option".
-                # Export reaches the runner; also forward as an arg so the run.sh
-                # parser (run.sh:15015) sees it on every route.
+                # Exported, and also kept as an arg.
                 export LOKI_ALLOW_HAIKU=true
                 args+=("--allow-haiku")
                 shift
                 ;;
             --regen-prd|--regenerate-prd|--regen|--fresh-prd)
                 # v7.8.1: force a fresh generated PRD on a no-PRD run, overriding
-                # the staleness-aware reuse (decide_generated_prd_action in
-                # run.sh reads LOKI_PRD_REGEN). Exported so the runner sees it.
+                # the staleness-aware reuse (decide_generated_prd_action in the
+                # removed legacy loop read LOKI_PRD_REGEN; nothing reads it now).
                 # --fresh-prd is the documented alias surfaced in the reuse
                 # disclosure line ("pass --fresh-prd to regenerate").
                 export LOKI_PRD_REGEN=1
@@ -3035,7 +3032,7 @@ cmd_start() {
             # #691: unified config-file aliases. Already applied by the main()
             # pre-pass (loki_maybe_apply_config_file); these arms only consume
             # the flag+path so the loop does not misread the path as the PRD
-            # positional, and do NOT forward it to the run.sh exec target.
+            # positional, and do NOT forward it.
             --config|--vars|--env-file)
                 # Guard the shift 2: a dangling flag (path omitted, flag is the
                 # last arg) would underflow shift 2 and, under set -euo pipefail,
@@ -3141,7 +3138,7 @@ is_session_running() {
         return 1
     fi
 
-    # Check global PID files (loki.pid from run.sh, run.pid legacy)
+    # Check global PID files (loki.pid from the removed legacy loop, run.pid older)
     local pid_files=("$LOKI_DIR/loki.pid" "$LOKI_DIR/run.pid")
     for pid_file in "${pid_files[@]}"; do
         if [ -f "$pid_file" ]; then
@@ -3419,10 +3416,10 @@ cmd_stop() {
             # autonomous agent (claude/opencode) -- which shares the
             # orchestrator's process group -- to reparent to init and keep editing
             # files. That is exactly the v7.7.34 orphaned-agent bug, reopened on
-            # the by-id path. The pgid is session-scoped: run.sh writes it next to
-            # the session pid as ${pid_file%.pid}.pgid, so we only ever touch THIS
-            # session's group (modern sessions/<id>/loki.pgid + legacy
-            # run-<id>.pgid), never a sibling session or another folder.
+            # the by-id path. The pgid is session-scoped: the removed legacy loop
+            # wrote it next to the session pid as ${pid_file%.pid}.pgid, so we only
+            # ever touch THIS session's group (modern sessions/<id>/loki.pgid +
+            # legacy run-<id>.pgid), never a sibling session or another folder.
             #
             # Deliberately NOT mirrored from the no-arg path: the docker reap,
             # session.json->stopped, and dashboard registry mark are folder/global
@@ -3539,7 +3536,7 @@ cmd_stop() {
         done
 
         # Mark session.json as stopped (skill-invoked sessions)
-        # BUG-ST-008: Atomic session.json update via temp file + mv (matches run.sh)
+        # BUG-ST-008: Atomic session.json update via temp file + mv
         if [ -f "$LOKI_DIR/session.json" ]; then
             _LOKI_SESSION_FILE="$LOKI_DIR/session.json" python3 -c "
 import json, os, tempfile
@@ -3559,7 +3556,7 @@ except (json.JSONDecodeError, OSError): pass
 
         # v7.7.30: mark THIS project stopped in the shared dashboard registry
         # so the multi-project switcher reflects it. Best-effort, never fatal.
-        # Honors LOKI_SKIP_PROJECT_REGISTRY (matches run.sh registration).
+        # Honors LOKI_SKIP_PROJECT_REGISTRY.
         if [ -z "${LOKI_SKIP_PROJECT_REGISTRY:-}" ] && command -v python3 >/dev/null 2>&1; then
             LOKI_REG_TARGET="$(pwd)" LOKI_REG_SKILL="${SKILL_DIR:-$PROJECT_DIR}" \
             python3 - <<'PYSTOP' >/dev/null 2>&1 || true
@@ -3632,7 +3629,7 @@ PYDASH
             fi
         done
 
-        # Kill any remaining registered processes (2s graceful window matches run.sh)
+        # Kill any remaining registered processes (2s graceful window)
         if [ -d "$LOKI_DIR/pids" ]; then
             for entry_file in "$LOKI_DIR/pids"/*.json; do
                 [ -f "$entry_file" ] || continue
@@ -3816,7 +3813,6 @@ cmd_pause() {
 # RUN-25 iter 22 (Wave D #3): `loki steer "<note>"` writes an operator directive
 # to .loki/HUMAN_INPUT.md. engine10 reads it before the next plan or implement
 # session (default on; only LOKI_PROMPT_INJECTION=0/false opts out, steer.ts).
-# The legacy loop injects it only when LOKI_PROMPT_INJECTION=true.
 # Each steer is a numbered revision: `## Operator directive rev N (ts) actor=A source=S`.
 # engine10 (util/steer.ts) archives the file and appends the revisions to
 # .loki/intent-revisions.jsonl. Actor and source come from LOKI_STEER_ACTOR
@@ -3841,8 +3837,7 @@ cmd_steer() {
             echo ""
             echo "  loki steer \"focus on the auth flow, skip the docs for now\""
             echo ""
-            echo "Opt out with LOKI_PROMPT_INJECTION=0. The legacy loop reads the note"
-            echo "only when LOKI_PROMPT_INJECTION=true."
+            echo "Opt out with LOKI_PROMPT_INJECTION=0."
             [ -z "${1:-}" ] && return 2
             return 0
             ;;
@@ -3889,12 +3884,12 @@ cmd_steer() {
 # it is their run and not a stale directory. Returns 0 when a hint was printed,
 # 1 when there is nothing resumable (caller then prints its own message).
 #
-# Keyed on status == "interrupted" ONLY, deliberately. run.sh's load_state
-# preserves iterationCount for exactly paused|interrupted|budget_exceeded|
-# stopped and RESETS it to 0 for everything else -- including "running", which
-# is what an uncatchable SIGKILL leaves behind. Printing "resume from iteration
-# 7" on a "running" record would promise progress that load_state is about to
-# throw away, on a dev box without LOKI_DURABLE_STATE=1. A hint pointing at
+# Keyed on status == "interrupted" ONLY, deliberately. The removed legacy
+# loop's load_state preserved iterationCount for exactly paused|interrupted|
+# budget_exceeded|stopped and RESET it to 0 for everything else -- including
+# "running", which is what an uncatchable SIGKILL leaves behind. Printing "resume
+# from iteration 7" on a "running" record would promise progress that load_state
+# would throw away, on a dev box without LOKI_DURABLE_STATE=1. A hint pointing at
 # nothing is worse than silence, so the narrow key is the point, not an
 # oversight. budget_exceeded / max_iterations_reached already get their own
 # tailored guidance from _loki_next_action (raise the cap FIRST, then resume);
@@ -3938,7 +3933,7 @@ try:
     d = json.load(open(os.environ['_LOKI_RH_STATE']))
 except Exception:
     d = {}
-# save_state() writes "iteration" (autonomy/run.sh:6707). Reading only
+# The removed legacy loop's save_state() wrote "iteration". Reading only
 # "iterationCount" made every REAL interrupted run report iteration 0 -- the
 # one number that makes this message reassuring rather than alarming. The
 # fixture that first exercised this used the other spelling, so the test
@@ -3966,8 +3961,8 @@ print('\t'.join([
     case "$status" in
         max_iterations_reached)
             # Deliberately does NOT print the iteration it reached.
-            # `load_state` resets ITERATION_COUNT=0 for this terminal status
-            # (autonomy/run.sh, the failure-terminals case arm), so a fresh
+            # The removed legacy loop's `load_state` reset ITERATION_COUNT=0 for
+            # this terminal status (its failure-terminals case arm), so a fresh
             # `loki start` is a NEW session from iteration 0. Advertising the
             # old number would promise a continuation the runtime will not
             # honour -- the exact false claim tests/test-resume-discoverability.sh
@@ -3980,7 +3975,7 @@ print('\t'.join([
             echo -e "  ${BOLD}LOKI_MAX_ITERATIONS=<higher> ${resume_cmd}${NC}"
             ;;
         budget_exceeded)
-            # Same reasoning as max_iterations_reached: this terminal status is
+            # Same reasoning as max_iterations_reached: this terminal status was
             # in load_state's reset list, so the prior iteration count is gone.
             echo -e "${YELLOW}Budget limit reached.${NC} (last activity: ${last_run})."
             echo "The committed work is intact, but this starts a NEW session from"
@@ -4435,14 +4430,14 @@ cmd_next() {
 # `failed` run got the same "read the logs" line whether the cause was a 401 or
 # a timeout; this is what makes the two cases differ.
 #
-# run.sh WRITES the classification (_loki_classify_iteration_error, :1857) and
-# injects a heal hint naming the class (:1889), but neither carries remediation
-# text -- so there is no second surface to mirror. This is the sole home for the
-# wording. If run.sh ever gains one, keep them in lockstep.
+# The removed legacy loop WROTE the classification
+# (_loki_classify_iteration_error) and carried no remediation text, so there is
+# no second surface to mirror. This is the sole home for the wording.
 #
 # HONESTY. last_error_action() returns None for any class not in the map --
-# including "unknown", which run.sh writes when it will not guess. A None means
-# the caller must print the recorded brief verbatim and infer NOTHING. Never add
+# including "unknown", which the legacy writer used when it would not guess. A
+# None means the caller must print the recorded brief verbatim and infer
+# NOTHING. Never add
 # a fallback action here: a generic string on an unknown class is a fabricated
 # diagnosis wearing an action's clothes.
 read -r -d '' _LOKI_WHY_ACTIONS_PY <<'WHYACTIONS' || true
@@ -4514,7 +4509,7 @@ cmd_why() {
     esac
 
     local loki_dir="${LOKI_DIR:-.loki}"
-    # Session-namespaced state when LOKI_SESSION_ID is set (mirrors run.sh A6).
+    # Session-namespaced state when LOKI_SESSION_ID is set.
     local state_file="$loki_dir/autonomy-state.json"
     if [ -n "${LOKI_SESSION_ID:-}" ] && [ -f "$loki_dir/sessions/${LOKI_SESSION_ID}/autonomy-state.json" ]; then
         state_file="$loki_dir/sessions/${LOKI_SESSION_ID}/autonomy-state.json"
@@ -4872,14 +4867,14 @@ if _unc and os.path.exists(_unc):
         except Exception:
             pass
     print("  Unstick it   : give the loop a concrete next step:")
-    print("                   loki steer \"<what to try next>\"   (Loki 10 engine; legacy loop needs LOKI_PROMPT_INJECTION=true)")
+    print("                   loki steer \"<what to try next>\"   (Loki 10 engine)")
     print("                 or narrow the spec / fix the blocker, then loki resume.")
 
 # Surface the structured per-iteration error record, if one exists at
-# .loki/state/LAST_ERROR.json (the run.sh writer that produces it ships in the
-# SAME v7.92.0 release; on an older engine the file is simply absent and this
-# block stays dormant - never fabricated). run.sh clears it at the start of every
-# fresh run, so a present record belongs to the CURRENT run. We still only show it
+# .loki/state/LAST_ERROR.json (its only writer was the removed legacy loop; when
+# the file is absent this block stays dormant - never fabricated). That writer
+# cleared it at the start of every fresh run, so a present record belonged to the
+# run that wrote it. We still only show it
 # when THIS run's outcome is itself a failure - never beside a success verdict
 # (that would be a fake-green-adjacent lie) - using the same SUCCESS set below.
 SUCCESS_STATUSES = {"council_approved", "completion_promise_fulfilled", "complete", "completed"}
@@ -4921,8 +4916,8 @@ if isinstance(le, dict) and le.get("error_class") and status not in SUCCESS_STAT
     #
     # Kept in lockstep with LAST_ERROR_ACTIONS in the --json path above -- the
     # two must not drift (same norm as the GUIDE / _loki_next_action pair).
-    # run.sh classifies the error but carries NO remediation wording, so this is
-    # the sole home for these strings.
+    # The legacy writer classified the error but carried NO remediation wording,
+    # so this is the sole home for these strings.
     _act = last_error_action(le, os.environ.get("LOKI_PROVIDER", ""))
     if _act:
         for _i, _line in enumerate(_act.splitlines()):
@@ -9885,9 +9880,9 @@ print(json.dumps({'provider': 'brief', 'number': 'b' + os.environ['LOKI_BRIEF_TS
             "$_issue_journey_started_epoch" 2>/dev/null || true
     fi
 
-    # Per-session locking (v6.4.0): export session ID so run.sh uses
-    # per-session PID/lock files instead of the global lock. This allows
-    # multiple concurrent `loki run` sessions (e.g., loki run 52 -d && loki run 54 -d).
+    # Per-session locking (v6.4.0): export session ID. The removed legacy loop
+    # used it for per-session PID/lock files instead of the global lock, which
+    # allowed concurrent `loki run` sessions (e.g., loki run 52 -d && loki run 54 -d).
     local session_id="${number:-$(date +%s)}"
     export LOKI_SESSION_ID="$session_id"
 
@@ -9995,10 +9990,10 @@ INNER_SCRIPT_EOF
 
         # Propagate the nested-agent signal into the detached run. CLAUDECODE (set
         # by Claude Code / the Loki Mode skill) is NOT in the curated env list the
-        # inner script inherits, so run.sh's nested guard would never see it once
-        # detached. Forward it as LOKI_NESTED_AGENT (which run.sh honors) so the
-        # testing/docs worktree sub-streams stay OFF when nested even after the
-        # nohup fork. Already-set LOKI_NESTED_AGENT wins.
+        # inner script inherits. Forward it as LOKI_NESTED_AGENT, which the
+        # removed legacy loop honored to keep its testing/docs worktree
+        # sub-streams OFF when nested; nothing reads it now. Already-set
+        # LOKI_NESTED_AGENT wins.
         local _loki_nested_pass="${LOKI_NESTED_AGENT:-}"
         if [ -z "$_loki_nested_pass" ] && [ -n "${CLAUDECODE:-}" ]; then
             _loki_nested_pass=1
@@ -12071,7 +12066,7 @@ _loki_airgap_audit() {
     # the project's saved choice (.loki/state/provider, `loki provider set`)
     # wins over LOKI_PROVIDER. Reading only the env var reported a saved claude
     # project as air-gap ready. A --provider flag at start time is not visible
-    # here; with nothing set, run.sh may auto-detect another installed CLI.
+    # here; with nothing set, claude is assumed.
     local provider="" provider_src="$LOKI_DIR/state/provider"
     [ -f "$LOKI_DIR/state/provider" ] && provider=$(cat "$LOKI_DIR/state/provider" 2>/dev/null)
     if [ -z "$provider" ]; then
@@ -12817,8 +12812,9 @@ cmd_logs() {
     # readers of it exist in examples/api/, equally dead). So
     # `loki logs`, the
     # most natural "what is it doing?" command, reported "No log file found"
-    # while the real logs sat in that same directory. run.sh:22409 writes
-    # .loki/logs/autonomy-YYYYMMDD.log per day, plus agent.log for the dashboard.
+    # while the real logs sat in that same directory. The removed legacy loop
+    # wrote .loki/logs/autonomy-YYYYMMDD.log per day, plus agent.log for the
+    # dashboard; nothing in loki-ts writes either file now.
     #
     # Newest dated log first; agent.log as the fallback. Both are listed in the
     # not-found message so the user can see where we looked rather than being
@@ -14526,8 +14522,8 @@ if manifests:
         #   - the task schema already has `blocked` as a first-class state
         #     alongside `completed` (mcp/server.py:888), so "some units did not
         #     finish" is already expressible
-        #   - run.sh carries 562 best-effort sites: the house style is degrade
-        #     honestly, do not abort
+        #   - the removed legacy loop carried 562 best-effort sites: the house
+        #     style is degrade honestly, do not abort
         #   - fail-closed is reserved for DEPENDENCY violations (a migrate phase
         #     refusing to run without its predecessor's artifacts, :17575), and
         #     independent repositories have no such dependency on each other
@@ -14846,7 +14842,7 @@ Tasks:
             # caveman ACTIVATION (free-form narration): the phase exec writes its
             # deliverables via tools; stdout is piped to python and only DISPLAYED,
             # never captured/parsed for a verdict. So compress the narration tokens
-            # at the configured level when warranted (mirrors run.sh:13167 main loop).
+            # at the configured level when warranted.
             # An EMPTY CAVEMAN_DEFAULT_MODE is NOT inert (caveman falls back to the
             # user global default), so when activation is not warranted we must NOT
             # set the var at all (bare branch), keeping the call byte-identical to
@@ -16879,26 +16875,26 @@ legacy_tier_switching = (os.environ.get('LOKI_LEGACY_TIER_SWITCHING', 'false') o
 # two session-level levers (LOKI_MODEL was estimator-only and is removed):
 #   1. A pending mid-flight override file (.loki/state/model-override) -- the
 #      most specific, just-requested intent; it wins.
-#   2. LOKI_SESSION_MODEL (the session pin the runner reads at run.sh:12309).
-# Canonical normalization is shared with run.sh + the dashboard: trim +
-# lowercase + EXACT allowlist match. A value with interior whitespace (fab le)
-# is rejected everywhere, so the three readers agree.
+#   2. LOKI_SESSION_MODEL (the session pin the runner reads).
+# Canonical normalization (canonicalSessionPin in loki-ts/src/util/claude_model.ts):
+# trim + lowercase + EXACT allowlist match. A value with interior whitespace
+# (fab le) is rejected everywhere, so the readers agree.
 def _loki_norm_alias(raw):
     raw = (raw or '').strip().lower()
     return raw if raw in ('haiku', 'sonnet', 'opus', 'fable') else ''
 
 # Session-pin normalization is BROADER than the override-file allowlist above.
-# run.sh's session-pin case (run.sh:12331) accepts the four model aliases AND
+# The session pin (canonicalSessionPin) accepts the four model aliases AND
 # the three raw tier names (planning|development|fast) -- documented at
 # skills/model-selection.md:8 -- mapping each through resolve_model_for_tier.
 # The OVERRIDE file path (_loki_norm_alias) stays narrow because that value is
 # fed straight to 'claude --model', where tier names are not valid. The session
 # pin is a tier route, so tier names ARE valid pins. This normalizer mirrors
-# run.sh's trim+lowercase (interior whitespace preserved, so 'fab le' stays junk
+# its trim+lowercase (interior whitespace preserved, so 'fab le' stays junk
 # and falls through to the default tier exactly like the runner's '*' arm).
 #
 # GENERIC TIER VOCABULARY (small|medium|high): translated onto the canonical
-# tier names before the allowlist check, mirroring run.sh's entry-point case.
+# tier names before the allowlist check, mirroring canonicalSessionPin.
 # The estimator runs in its own process and reads LOKI_SESSION_MODEL directly,
 # so without this a 'medium' pin would fall through to the '' default and the
 # quote would silently price a different model than the run dispatches -- the
@@ -16991,7 +16987,7 @@ def _loki_clamp_alias(alias):
 
 # Session-pin tier route (the runner's NO-OVERRIDE path). When there is no
 # mid-flight override file, the runner does NOT feed the session alias straight
-# to --model. It maps the alias to an abstract TIER (run.sh:12331 -- opus->
+# to --model. It maps the alias to an abstract TIER (opus->
 # planning, sonnet->development, haiku->fast, fable->fable) and resolves that
 # tier through resolve_model_for_tier (claude.sh:353), which reads
 # PROVIDER_MODEL_PLANNING/DEVELOPMENT/FAST and then applies
@@ -17002,12 +16998,13 @@ def _loki_clamp_alias(alias):
 # the session-pin path and override path now agree on sonnet for dev/planning
 # tiers (they diverge only when the tier defaults are overridden by env).
 #
-# SYNC: byte-faithful with run.sh's session-pin case + claude.sh
-# resolve_model_for_tier + loki_apply_max_tier_clamp. Locked by the
+# SYNC: byte-faithful with claude.sh resolve_model_for_tier +
+# loki_apply_max_tier_clamp (the session-pin case it also mirrored was in the
+# removed legacy loop). Locked by the
 # session-pin parity matrix and the no-cap stock cross-route cases in
 # tests/test-model-override.sh.
 def _resolve_session_pin(alias):
-    # v7.104.0 opus-pin fix: mirror run.sh. Post the Sonnet-5 default flip, NO
+    # v7.104.0 opus-pin fix. Post the Sonnet-5 default flip, NO
     # tier resolves to opus, so an opus SESSION pin must dispatch opus directly
     # (not route through planning->sonnet). Clamped by LOKI_MAX_TIER so the
     # ceiling still binds. sonnet/haiku pins stay on the tier route (preserving
@@ -17021,14 +17018,14 @@ def _resolve_session_pin(alias):
         if _max_tier == 'sonnet':
             return _provider_model_development()
         return 'opus'  # opus cap (or any higher): opus stands.
-    # alias -> abstract tier (run.sh:12331). Unknown -> development (the runner's
+    # alias -> abstract tier. Unknown -> development (the runner's
     # '*' arm passes CURRENT_TIER through to resolve_model_for_tier, whose '*'
     # default is PROVIDER_MODEL_DEVELOPMENT, i.e. the development tier).
     _pin_tier = {
         'sonnet': 'development',
         'haiku': 'fast',
         'fable': 'fable',
-        # Raw tier-name pins (run.sh:12336 passthrough arm) map to their own
+        # Raw tier-name pins (the passthrough arm) map to their own
         # tier, NOT through the alias table. So pin=fast -> fast tier ->
         # PROVIDER_MODEL_FAST (sonnet stock / haiku ALLOW_HAIKU), matching the
         # runner's dispatch instead of collapsing onto development.
@@ -17044,7 +17041,7 @@ def _resolve_session_pin(alias):
     elif _pin_tier == 'fable':
         # fable unavailable, collapse to opus. Claude Fable 5 is not available at
         # the Claude API (advises use Opus 4.8); the runner dispatches opus for a
-        # fable pin (claude.sh resolve_model_for_tier, run.sh dispatch backstop).
+        # fable pin (claude.sh resolve_model_for_tier).
         # Quote opus pricing (\$4/\$20) so the estimator agrees with dispatch and
         # the dashboard (v7.39.1).
         _m = 'opus'
@@ -17093,7 +17090,7 @@ if _is_override:
 else:
     _dispatched_model = _resolve_session_pin(session_model_env)
 
-# fable unavailable, collapse to opus (final dispatch backstop, mirrors run.sh).
+# fable unavailable, collapse to opus (final dispatch backstop).
 # The override-path clamp (_loki_clamp_alias) leaves an uncapped fable override as
 # 'fable', but the runner's dispatch backstop collapses tier_param=='fable' to
 # opus before --model. Apply the same collapse here so the OVERRIDE route quotes
@@ -17117,8 +17114,8 @@ if _max_tier and _dispatched_model != session_model_env:
 if _max_tier and _fable_architect and _loki_clamp_alias('fable') != 'fable':
     _fable_architect = False
 
-# v7.29.0: Honor LOKI_COMPLEXITY -- the SAME env var the runner honors at
-# run.sh:920 -- so a forced-tier run (e.g. 'loki demo' / 'loki start --simple'
+# v7.29.0: Honor LOKI_COMPLEXITY -- the SAME env var the runner honors
+# -- so a forced-tier run (e.g. 'loki demo' / 'loki start --simple'
 # which export LOKI_COMPLEXITY=simple) quotes the tier it will actually run,
 # not the content-derived tier. Without this the estimate diverges from
 # execution (audit finding #9). Runner vocabulary is auto|simple|standard|complex;
@@ -17142,7 +17139,7 @@ _session_tier_map = {
     'sonnet': 'development',
     'haiku': 'fast',
     # Raw tier-name pins key off their own work tier directly (they ARE tier
-    # names), mirroring run.sh's session-pin passthrough arm.
+    # names), mirroring the session-pin passthrough arm.
     'planning': 'planning',
     'development': 'development',
     'fast': 'fast',
@@ -17392,8 +17389,8 @@ tokens_per_tier = {
 # corrected to the published Opus 5.5 \$4/\$20 (platform.claude.com pricing, 2026-10-08), and the Haiku
 # row from a stale \$0.25/\$1.25 (Haiku 3.5) to Haiku 5.5 \$0.10/\$0.50 (the haiku alias target
 # in the model catalog, up to 100K prompt tokens), so all four rows now
-# match the three canonical model-keyed tables (run.sh pricing.json, run.sh
-# check_budget_limit, dashboard _DEFAULT_PRICING). The Fable row (\$10/\$50) is
+# match the canonical model-keyed table (loki-ts/data/model-pricing.json,
+# read by loki-ts/src/runner/budget.ts). The Fable row (\$10/\$50) is
 # kept as the reference price, but since v7.39.1 fable is unavailable at the API
 # and a fable pin RESOLVES to Opus everywhere -- so a fable-pinned run both
 # dispatches AND quotes Opus (\$4/\$20), matching the runner. The Fable price row
@@ -17457,7 +17454,7 @@ for i in range(estimated_iterations):
     elif _fable_architect and i == 0:
         # Architect opt-in iter-0: fable unavailable, the runner dispatches opus
         # for the architecture pass (LOKI_FABLE_ARCHITECT collapses to opus in
-        # run.sh / claude.sh). Token VOLUME stays the advisor/planning tier
+        # claude.sh). Token VOLUME stays the advisor/planning tier
         # (50k/8k), but the priced model is Opus, not Fable (v7.39.1).
         model = 'Opus'
     else:
@@ -18087,13 +18084,13 @@ main() {
 
     # Unified config-file pre-pass (#691). For session commands ONLY, honor
     # LOKI_CONFIG_FILE / --config|--vars|--env-file and load the file BEFORE the
-    # per-command arg loop runs. Running here means: config exports survive the
-    # exec into run.sh, and the subsequent CLI arg loop still overrides them
+    # per-command arg loop runs. Running here means: config exports are set
+    # before the command runs, and the subsequent CLI arg loop still overrides them
     # (CLI > config). The pre-pass SCANS without consuming; the per-command
     # loops carry consume-and-ignore arms for the three aliases. Gated to
     # start/run/quick so status/config/stop never trigger a config load.
     # T5-D2 (FC-38 sweep): the bash entries have no attempts engine. --attempts (any value) is refused
-    # here, before cmd_start / cmd_run / cmd_quick / cmd_demo can reach the legacy loop. bin/loki sends
+    # here, before cmd_start / cmd_run / cmd_quick / cmd_demo, none of which runs an attempts engine. bin/loki sends
     # `start --attempts N` to the Bun start command and never gets here with it.
     case "$command" in
         start|run|quick|demo|tour)
@@ -19933,10 +19930,9 @@ print(RigourIntegration().export_report(fmt="json"))
         link-manifest)
             # Fold the run manifest (.loki/loki-run.json bill-of-materials) into
             # the agent audit chain so it becomes hash-chained and verifiable
-            # against the evidence chain. Explicit, on-demand command: cmd_start
-            # execs run.sh and replaces the loki process, so there is no
-            # post-completion return point in this CLI wrapper to auto-invoke
-            # from. Honest no-op (exit 0) when the manifest is absent.
+            # against the evidence chain. Explicit, on-demand command: this CLI
+            # wrapper has no post-completion return point to auto-invoke from.
+            # Honest no-op (exit 0) when the manifest is absent.
             shift
             local target_dir="${1:-$PWD}"
             cmd_audit_link_manifest "$target_dir"
@@ -22764,7 +22760,7 @@ else:
             # Route the read-modify-write through dashboard/registry.py so the
             # mutation is serialized under its fcntl lock and written atomically
             # (tempfile + os.replace), matching the v7.45.1 hardening that
-            # run.sh registration and mark_project_stopped already use. The
+            # register_project and mark_project_stopped already use. The
             # inline open(...,'w') path here was unlocked and truncating, which
             # could lose a concurrent writer's entry or expose a 0-byte file to
             # a reader. Falls back to an atomic temp-file write if registry.py
@@ -24760,8 +24756,8 @@ if budget_limit is not None:
 
 # Prefer the recorded cumulative spend; fall back to the current run only when
 # the state file carries no figure. Never silently substitute 0.0 for "unknown".
-# A recorded ZERO is not a reading: run.sh check_budget_limit writes
-# "budget_used": 0 for a run it never measured. Same rule as the dashboard
+# A recorded ZERO is not a reading: the removed legacy loop's check_budget_limit
+# wrote "budget_used": 0 for a run it never measured. Same rule as the dashboard
 # (server.py budget readers): only a positive recorded figure counts, and a
 # measured zero comes from current_cost, which collect_efficiency leaves None
 # unless a record passes record_is_measured.
@@ -25800,7 +25796,8 @@ for a in agents:
 
             echo -e "${BOLD}Starting autonomous session as: $agent_type${NC}"
 
-            # Set agent persona as env var for run.sh to pick up
+            # Set agent persona as env var (the removed legacy loop read it;
+            # nothing reads it now)
             export LOKI_AGENT_PERSONA="$persona"
             export LOKI_AGENT_TYPE="$agent_type"
 
@@ -25809,9 +25806,10 @@ for a in agents:
                 cmd_start "$prd"
             else
                 # Treat as inline prompt - create temp PRD
-                # BUG-PU-003: Use .loki/ directory instead of /tmp so run.sh
-                # can find it after exec replaces this process. The temp file
-                # in /tmp was never cleaned because cmd_start uses exec.
+                # BUG-PU-003: Use .loki/ directory instead of /tmp so the
+                # removed legacy loop could find it after exec replaced this
+                # process. The temp file in /tmp was never cleaned because
+                # cmd_start used exec.
                 mkdir -p "$LOKI_DIR"
                 local tmp_prd="$LOKI_DIR/agent-prd-$$.md"
                 echo "# Agent Task: $agent_type" > "$tmp_prd"
@@ -27608,8 +27606,7 @@ _docs_invoke_provider() {
             # markdown file by both callers (loki:23869, loki:24239). A globally
             # active caveman would compress this stdout, corrupting the generated
             # CLAUDE.md / DECISIONS.md / README into caveman-speak. So disable
-            # caveman unconditionally on this site (mirrors run.sh:3286, the
-            # structurally identical captured `claude -p` resolution subcall).
+            # caveman unconditionally on this site.
             # env-prefix form because of the optional $t_prefix timeout wrapper.
             # No-op when caveman is absent.
             # Model pin (v9.25.0). This site makes EIGHT sequential provider
@@ -27617,9 +27614,9 @@ _docs_invoke_provider() {
             # on whatever the account default is -- Opus for many users, at 5x
             # Sonnet's input price and 5x its output price. Documentation is
             # summarization over a context this code already assembled; it is
-            # not the workload that needs the top tier. Pinned to the same
-            # default the review subcall uses (run.sh:13762), and overridable
-            # for anyone who wants a different trade.
+            # not the workload that needs the top tier. Pinned to sonnet
+            # (LOKI_DOCS_MODEL), overridable for anyone who wants a different
+            # trade.
             # S6 lean child: text-only role, so the lean flag set (from
             # claude-flags.sh, lazily sourced) drops user hooks, MCP and tools.
             # When the child ledger helper exists the call uses
@@ -32799,8 +32796,7 @@ print(json.dumps(json.load(open(os.environ['LOKI_PROOF_JSON'])), indent=2))
                 echo "Use 'loki proof list' to see available proofs."
                 exit 66  # input missing; 1 is reserved for tamper/drift
             fi
-            # The verifier ships beside the generator under autonomy/lib/ (same
-            # dir resolution run.sh uses for proof-generator.py).
+            # The verifier ships beside the generator under autonomy/lib/.
             local verifier="${_LOKI_SCRIPT_DIR}/lib/proof-verify.py"
             if [ ! -f "$verifier" ]; then
                 echo -e "${RED}Verifier not found (autonomy/lib/proof-verify.py).${NC}"
@@ -33421,7 +33417,7 @@ cmd_docker() {
 
     # Is this docker run launched in background mode? Mirrors the loki `start`
     # background flags (--bg/--background/--detach/-d) that get forwarded into
-    # the container. Used to gate dashboard auto-open exactly like run.sh:~10088.
+    # the container. Used to gate dashboard auto-open.
     local _docker_bg=0
     for _ft in "${fwd[@]}"; do
         case "$_ft" in

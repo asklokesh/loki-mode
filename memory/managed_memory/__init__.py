@@ -8,8 +8,8 @@ this package is gated on the two environment variables:
     LOKI_MANAGED_MEMORY   child switch  (default: false)
 
 Both must be "true" for any API call to be issued. If the child is "true" while
-the parent is "false", the loki runner fails fast at startup (see
-autonomy/run.sh). If the flags are off, every exported function is a cheap
+the parent is "false", the legacy runner (the removed autonomy/run.sh) failed
+fast at startup. If the flags are off, every exported function is a cheap
 no-op -- importing this package will NOT trigger any network or SDK import
 side-effects.
 

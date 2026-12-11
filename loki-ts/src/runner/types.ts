@@ -31,8 +31,8 @@ export type ProviderInvocation = {
   iterationOutputPath: string;
   // v7.34.0: true ONLY for the main RARV-loop call. The session stamp
   // (--session-id, opt-in via LOKI_SESSION_STAMP) attaches only here, never on
-  // subcalls (e.g. the override-council judge), mirroring the bash route which
-  // confines --session-id to the main-loop argv. Defaults to false (no stamp).
+  // subcalls (e.g. the override-council judge), as the former bash route
+  // confined --session-id to the main-loop argv. Defaults to false (no stamp).
   mainLoop?: boolean;
   // Session-continuity Phase 2 (GitHub #165): true on the FIRST main-loop call
   // of a RESTARTED run (the prior run was interrupted, non-terminal). With
@@ -58,7 +58,7 @@ export interface ProviderInvoker {
 export type ProviderResult = {
   exitCode: number;
   // Path to the per-iteration captured output (used for completion-promise
-  // detection and rate-limit detection -- see run.sh BUG-RUN-001/002).
+  // detection and rate-limit detection -- see the former run.sh BUG-RUN-001/002).
   capturedOutputPath: string;
   // The provider's own stderr, in memory (never a file the agent can write); only the claude CLI invoker sets it (A-113b).
   stderr?: string;

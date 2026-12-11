@@ -18,7 +18,7 @@ import { envWithPwd } from "./worker_proc.ts";
 import { permissionPolicyMode } from "../providers/claude_flags.ts";
 import { allowFor, appendDenial, fenceDenied, fenceEnabled, harnessOutputs } from "../util/config_fence.ts";
 
-// Host-guard hook timeout, seconds. Mirrors _loki_hook_timeout in autonomy/run.sh (same env var, same default, same validation).
+// Host-guard hook timeout, seconds. Ported from _loki_hook_timeout in the former autonomy/run.sh (same env var, same default, same validation).
 export const HOOK_TIMEOUT_DEFAULT_S = 30;
 export function hookTimeoutSeconds(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env["LOKI_HOOK_TIMEOUT"] ?? "";

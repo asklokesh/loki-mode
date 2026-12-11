@@ -535,7 +535,7 @@ export const FIRST_PASS_EXCELLENCE_TEXT =
 //
 // Mirror of autonomy/lib/claude-flags.sh _loki_claude_session_uuid /
 // _loki_claude_iteration_session_uuid / loki_session_stamp_enabled. The uuids
-// MUST be byte-identical to the bash route (which derives them via python3's
+// MUST be byte-identical to the bash helper in claude-flags.sh (which derives them via python3's
 // uuid.uuid5) for the same trust-run-id. RFC-4122 UUIDv5 = SHA-1 over the
 // namespace bytes + the UTF-8 name, with version/variant bits forced. The
 // namespace constant below is the EXACT same literal as the bash helper; never
@@ -596,7 +596,7 @@ export function sessionStampEnabled(): boolean {
 
 // The per-iteration --session-id argv slice for the main-loop invocation, or []
 // when disabled / no run id. The Bun runner appends this to the claude argv on
-// the MAIN loop only (never on subcalls). Mirrors the run.sh main-loop block.
+// the MAIN loop only (never on subcalls). Ported from the former run.sh main-loop block.
 export function sessionStampArgv(runId?: string, iteration?: number): string[] {
   if (!sessionStampEnabled()) return [];
   const uuid = claudeIterationSessionUuid(runId, iteration);
@@ -703,8 +703,8 @@ export function resumeTargetUuid(targetDir?: string): string | null {
 // The --resume (+ optional --fork-session) argv slice for the ONE recovery
 // resume call, or [] when disabled / no stored uuid. The Bun runner appends this
 // on the first main-loop call of a restarted run, INSTEAD of sessionStampArgv()
-// (mutual exclusion: --session-id and --resume never co-occur). Mirrors the
-// run.sh main-loop resume block.
+// (mutual exclusion: --session-id and --resume never co-occur). Ported from the
+// former run.sh main-loop resume block.
 export function sessionResumeArgv(targetDir?: string): string[] {
   if (!resumeSessionEnabled()) return [];
   const uuid = resumeTargetUuid(targetDir);
@@ -721,8 +721,8 @@ export function sessionResumeArgv(targetDir?: string): string[] {
 // opt-in env knob (LOKI_USE_CLAUDE_WORKFLOWS=1, default OFF) that turns ON the
 // Phase 2 read-only-analysis workflow dispatch. It is intentionally a pure env
 // check here; the provider gate (Claude-only) and the "ultracode: " prompt
-// prefixing live in the bash build_prompt (autonomy/run.sh), the one place the
-// analysis prompt is composed. Workflows
+// prefixing lived in the bash build_prompt of the former autonomy/run.sh
+// (removed in v11.232.0), and no TypeScript caller reads this today. Workflows
 // are Claude-provider-only and never touch the council, the 8 gates, the
 // evidence gate, or the RARV loop -- only the read-only codebase-analysis prompt.
 // ---------------------------------------------------------------------------
@@ -738,7 +738,7 @@ export function workflowsEnabled(): boolean {
 // (env CAVEMAN_DEFAULT_MODE: lite|full|ultra|wenyan*; "off" suppresses). The
 // activate hook reads CAVEMAN_DEFAULT_MODE > repo config > user config > "full".
 //
-// MOAT RISK + DESIGN (kept byte-identical in intent to the bash route):
+// MOAT RISK + DESIGN (kept byte-identical in intent to autonomy/lib/claude-flags.sh):
 //   - ACTIVATE compression on FREE-FORM generation only (main RARV dev loop +
 //     read-only analysis): the runner sets CAVEMAN_DEFAULT_MODE=<level> on the
 //     claude spawn env for those calls.
@@ -787,7 +787,7 @@ export function cavemanSupported(): boolean {
 
 // Activation knob: default ON (LOKI_CAVEMAN unset or != "0"). Disabled when the
 // legacy completion-prose match is active (compressing the main loop would break
-// the run.sh check_completion_promise() grep), mirroring loki_caveman_enabled's cross-coupling guard.
+// the former run.sh check_completion_promise() grep), mirroring loki_caveman_enabled's cross-coupling guard.
 export function cavemanEnabled(): boolean {
   if (process.env["LOKI_CAVEMAN"] === "0") return false;
   if (process.env["LOKI_LEGACY_COMPLETION_MATCH"] === "true") return false;
@@ -842,7 +842,7 @@ export function cavemanActivateEnv(tier?: string): string | null {
   if (!cavemanSupported()) return null;
   if (!cavemanEnabled()) return null;
   // Explicit user value overrides inference; else infer from the RARV tier.
-  // Branch on SET-ness, not truthiness: the bash route captures
+  // Branch on SET-ness, not truthiness: the bash helper captures
   // LOKI_CAVEMAN_LEVEL_USERSET="${LOKI_CAVEMAN_LEVEL+set}" (claude-flags.sh:543-544),
   // which is "set" even for an exported-empty LOKI_CAVEMAN_LEVEL="" -> bash uses
   // the override branch (level="${LOKI_CAVEMAN_LEVEL:-full}" -> "full"). A

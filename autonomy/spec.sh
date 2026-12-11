@@ -3,10 +3,10 @@
 #
 # "The spec is the contract; we keep it true."
 #
-# This is a STANDALONE module (like autonomy/verify.sh). It deliberately does
-# NOT source run.sh: the in-loop GENERATED_PRD reconcile (run.sh:10432/:10439)
-# is welded to the autonomous build loop, fires only as an LLM prompt, and
-# silently rewrites the PRD without producing a divergence report a human can
+# This is a STANDALONE module (like autonomy/verify.sh). It was written apart
+# from the in-loop GENERATED_PRD reconcile of the removed autonomy/run.sh, which
+# was welded to the autonomous build loop, fired only as an LLM prompt, and
+# silently rewrote the PRD without producing a divergence report a human can
 # read or a gate can block on (see internal/SDD-PANEL-B.md section 2).
 #
 # What this module adds (the gap Panel B identified):

@@ -9,7 +9,7 @@ completion claim name real work (claim grounding), and which model decided
 looking at a pull request reads none of them.
 
 A moat nobody sees is not a moat. The Evidence Receipt is already attached to
-PRs by default (LOKI_PROVEN_PR, autonomy/run.sh:3849), so the surface exists and
+PRs by default (LOKI_PROVEN_PR, autonomy/loki), so the surface exists and
 this fills it: one block, five lines, each of which is either a measured fact or
 an explicit UNKNOWN.
 

@@ -2,7 +2,7 @@
 // Loki's memory/, mcp/, and dashboard/ packages stay in Python; the Bun
 // runner shells out exactly the way bash does today.
 //
-// Detection priority mirrors autonomy/run.sh's expectations:
+// Detection priority:
 //   1. /opt/homebrew/bin/python3.12  (macOS, required by chromadb / sentence-transformers)
 //   2. python3.12 on PATH
 //   3. python3 on PATH (fallback for distros where 3.12 is the system default)
@@ -55,7 +55,7 @@ export async function runInline(
   return run([py, "-c", source], opts);
 }
 
-// Resolve an interpreter the way autonomy/run.sh _loki_snapshot_py_tool does:
+// Resolve an interpreter the way the former run.sh _loki_snapshot_py_tool did:
 // /usr/bin/python3 and /bin/python3 first, then python3 in each ABSOLUTE PATH
 // dir, each probed with `-I -S -c ''`. Callers run it with -I -S so neither
 // PYTHON* env, the cwd, nor a user-site .pth can load code. Not cached: the

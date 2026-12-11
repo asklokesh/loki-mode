@@ -8,13 +8,14 @@ each invented segment a randomized duration:
     const duration = segmentDuration * (0.8 + Math.random() * 0.4);
 
 An operator read plausible phase boundaries for work that never happened. The
-runtime records the real thing -- autonomy/run.sh:6562 emits
+legacy runtime recorded the real thing -- the removed autonomy/run.sh emitted
 
     emit_event_json "phase_change" "from=$LAST_KNOWN_PHASE" \\
         "to=$current_phase" "iteration=$ITERATION_COUNT"
 
-and emit_event_json (autonomy/run.sh:2435) appends to .loki/events.jsonl with a
-UTC timestamp. So the fix is to READ the record, not to render UNKNOWN.
+and its emit_event_json appended to .loki/events.jsonl with a UTC timestamp.
+So the fix is to READ the record, not to render UNKNOWN. (Nothing in the Loki
+10 engine emits phase_change, so a current run has no phase history here.)
 
 THE FILE IS events.jsonl, NOT metrics/trust-events.jsonl. Those are two
 different append-only logs. api_runs.py documents the trust log and finds no
@@ -47,9 +48,9 @@ shorter than one poll interval never produced an event and is absent from this
 history. `sampled: True` says so in the envelope. Absence of a segment is not
 evidence the phase did not occur.
 
-PHASE NAMES ARE PASSED THROUGH VERBATIM. The runtime writes UPPERCASE values
-(BOOTSTRAP, BUILDING, COMPLETED, FAILED -- autonomy/run.sh:6229, :25537,
-:25645, :25653) via _advance_current_phase, and the set is open: any string a
+PHASE NAMES ARE PASSED THROUGH VERBATIM. The legacy runtime wrote UPPERCASE
+values (BOOTSTRAP, BUILDING, COMPLETED, FAILED) via _advance_current_phase in
+the removed autonomy/run.sh, and the set is open: any string a
 caller passes to that function becomes a phase. Mapping an unrecognized name
 onto a known label is how "BOOTSTRAP" renders as "Idle", which is the same
 class of lie as the simulation. Normalization is the renderer's problem and it

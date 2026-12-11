@@ -6,8 +6,9 @@
  * LOKI_SDK_MODE (off|judges|full, default off), that sets the default for all of
  * them at once. LOKI_SDK is an alias (1|on|judges -> judges; full -> full).
  *
- * WHY A TS COPY (not just the bash resolver): the bash resolver runs in run.sh
- * and its resolved env is inherited by child processes. But the Bun CLI
+ * WHY A TS COPY (not just the bash resolver): the bash resolver runs in bin/loki
+ * and autonomy/loki (both source autonomy/lib/sdk-mode.sh) and its resolved env
+ * is inherited by child processes. But the Bun CLI
  * (cli.ts) runs IN-PROCESS -- its SDK sites (providers.ts) read LOKI_SDK_*
  * fresh from process.env. Without this, an operator who sets only
  * LOKI_SDK_MODE=full and reaches a Bun command would see the per-site flags

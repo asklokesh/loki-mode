@@ -220,14 +220,14 @@ export function claudeTierToModel(tier: SessionTier): string {
 // Resolve the model one claude call dispatches. Shared by claudeProvider and
 // sdkQueryProvider so the two cannot fork.
 //
-// Opus session pin (run.sh main loop, v7.104.0): no tier defaults to opus, so a
+// Opus session pin (from the former run.sh main loop, v7.104.0): no tier defaults to opus, so a
 // session pinned to opus maps to the planning tier and would silently dispatch
-// SONNET. Like run.sh, the pin sets the model to opus directly: main loop only,
+// SONNET. As in the former run.sh, the pin sets the model to opus directly: main loop only,
 // never under LOKI_LEGACY_TIER_SWITCHING, not complexity-routed, and still
 // clamped by LOKI_MAX_TIER at the planning level. It applies only while the tier
 // is still planning, so a capability-router or recovery tier change wins.
 // Known divergence: LOKI_MODEL_OVERRIDE (below) still wins over the pin here;
-// run.sh lets the pin overwrite the override.
+// the former run.sh let the pin overwrite the override.
 // TEN-COST-12: engine10 stage sessions last 10-17s, so the 1-hour cache TTL ($4/M write) buys nothing over
 // 5 minutes ($2.50/M). Claude Code honors FORCE_PROMPT_CACHING_5M=1. Engine10 children only (LOKI_E10_STAGE is
 // set by engine10/session.ts); the main RARV loop is untouched.
@@ -342,8 +342,8 @@ function applyMaxTierCeiling(tier: SessionTier, model: string): string {
   }
 }
 
-// Ensure parent dir exists for the captured-output path. Bash equivalent is
-// the implicit `mkdir -p` in run.sh prior to teeing into the log file.
+// Ensure parent dir exists for the captured-output path (the former run.sh
+// relied on an implicit `mkdir -p` before teeing into the log file).
 function ensureParentDir(path: string): void {
   const parent = dirname(path);
   if (!parent || parent === "." || parent === "/") return;
@@ -547,7 +547,7 @@ async function writeCaptured(
   stderr: string,
 ): Promise<void> {
   ensureParentDir(path);
-  // stderr first then stdout matches the run.sh `2>&1 | tee` ordering well
+  // stderr first then stdout matches the former run.sh `2>&1 | tee` ordering well
   // enough for downstream regex scans (rate-limit messages typically arrive
   // on stderr; completion-promise text on stdout).
   const body = stderr.length > 0 ? `${stderr}\n${stdout}` : stdout;
@@ -624,19 +624,19 @@ export function claudeProvider(): ProviderInvoker {
       // v7.34.0 Phase 1 (correlation-only): per-iteration --session-id, OPT-IN
       // via LOKI_SESSION_STAMP=1. Default OFF keeps this argv byte-identical to
       // v7.33. Distinct deterministic UUIDv5("<run-id>:<iteration>") per
-      // iteration (never a pinned id), gated on CLI support. Mirrors the run.sh
-      // main-loop block; run id + iteration read from env exactly as bash does.
+      // iteration (never a pinned id), gated on CLI support. Ported from the former
+      // run.sh main-loop block; run id + iteration read from env as it did.
       // Session stamp attaches ONLY to the main RARV-loop call (call.mainLoop),
       // never to subcalls like the override-council judge (council R1: the Bun
       // claudeProvider backs both, so an ungated stamp leaked the same
       // --session-id onto the judge subcall, breaking the main-loop-only
-      // invariant). Mirrors the bash route confining it to _loki_claude_argv.
+      // invariant). The former bash route confined it to _loki_claude_argv the same way.
       //
       // Session-continuity Phase 2 (GitHub #165): on the FIRST main-loop call of
       // a RESTARTED run (call.resumeFirstCall) with LOKI_RESUME_SESSION=1, emit
       // `--resume <stored-uuid>` (+ optional --fork-session) INSTEAD of the stamp
       // (--session-id and --resume are mutually exclusive on one invocation).
-      // Both default OFF -> []. Mirrors the run.sh main-loop resume-or-stamp
+      // Both default OFF -> []. Ported from the former run.sh main-loop resume-or-stamp
       // decision. resumeFirstCall is set by the caller only on that one call.
       let sessionArgv: string[] = [];
       if (call.mainLoop) {
@@ -671,7 +671,7 @@ export function claudeProvider(): ProviderInvoker {
       const onStdin = Buffer.byteLength(prompt) > ARGV_PROMPT_MAX;
       if (!onStdin) argv.push(prompt);
 
-      // caveman output-token compression. Mirrors the run.sh main-loop wiring.
+      // caveman output-token compression. Ported from the former run.sh main-loop wiring.
       // The MAIN RARV loop (call.mainLoop) is FREE-FORM generation -> ACTIVATE
       // at the configured level (when warranted). Every OTHER claudeProvider
       // call is a parsed-output subcall (council judge, etc.) -> HARD-SUPPRESS
@@ -681,21 +681,21 @@ export function claudeProvider(): ProviderInvoker {
       let cavemanEnv: Record<string, string> | undefined;
       if (call.mainLoop) {
         // #593: pass the RARV tier so the level is inferred from the work (the
-        // same signal the bash route reads from LOKI_CURRENT_TIER). Keeps both
-        // routes inferring identically; an explicit LOKI_CAVEMAN_LEVEL overrides.
+        // same signal the former bash route read from LOKI_CURRENT_TIER); an
+        // explicit LOKI_CAVEMAN_LEVEL overrides.
         const lvl = cavemanActivateEnv(call.tier);
         if (lvl) cavemanEnv = { CAVEMAN_DEFAULT_MODE: lvl };
       } else {
         cavemanEnv = { CAVEMAN_DEFAULT_MODE: cavemanSuppressEnv() };
       }
 
-      // Bound the provider call, matching the bash route.
+      // Bound the provider call, as the former bash route did.
       //
       // This called shellRun with no timeoutMs, so the Bun route had NO upper
       // bound on a provider call: a hung provider ran forever, and because
       // .loki/STOP is only read at the top of an iteration, a STOP file was
-      // never observed either. The bash route has always honored
-      // LOKI_PROVIDER_CALL_TIMEOUT (autonomy/run.sh _loki_with_deadline(), default 7200s).
+      // never observed either. The former bash route honored
+      // LOKI_PROVIDER_CALL_TIMEOUT (run.sh _loki_with_deadline(), default 7200s).
       // shellRun already implements SIGTERM then SIGKILL after a 2s grace;
       // it just was not being asked to. See docs/stop-latency.md.
       //
@@ -1185,7 +1185,7 @@ export function sdkQueryProvider(): ProviderInvoker {
       // from the captured-text `[rate_limit]` marker (budget.ts::isRateLimited),
       // not this field, so it is presently a no-op consumer-side. We still emit
       // it because it is part of the ProviderResult contract (types.ts) and the
-      // bash route's structured signal; a future runner that prefers the
+      // former bash route's structured signal; a future runner that prefers the
       // structured value over the text scan gets it for free. Harmless when unread.
       if (rateLimit?.resetSeconds && rateLimit.resetSeconds > 0) {
         out.rateLimitWaitSeconds = rateLimit.resetSeconds;

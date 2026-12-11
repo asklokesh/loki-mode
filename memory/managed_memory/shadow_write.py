@@ -289,8 +289,8 @@ def shadow_write_pattern(pattern: Dict[str, Any]) -> bool:
 def shadow_write_episode(episode_path: str) -> bool:
     """
     Shadow-write a high-importance episode trace JSON. Logical path is
-    `/episodes/<episode_id>.json`. Called from autonomy/run.sh's
-    auto_capture_episode ONLY when importance >= 0.6. Never raises.
+    `/episodes/<episode_id>.json`. Was called from auto_capture_episode in
+    the removed autonomy/run.sh ONLY when importance >= 0.6. Never raises.
     """
     if not is_enabled():
         return False

@@ -151,7 +151,7 @@ export function claudeThinkingHasAdaptive(model: string): boolean {
   return Array.isArray(types) && types.includes("adaptive");
 }
 
-/** Session-pin values run.sh's LOKI_SESSION_MODEL case accepts: the three tier names plus the Claude aliases (opus is the top-only setting; bash dispatches it as opus, not as the sonnet-defaulted planning tier). */
+/** Session-pin values LOKI_SESSION_MODEL accepts (the same set the former run.sh case took): the three tier names plus the Claude aliases (opus is the top-only setting; it is dispatched as opus, not as the sonnet-defaulted planning tier). */
 export const VALID_TIERS = new Set(["planning", "development", "fast", "opus", "sonnet", "haiku", "fable"]);
 
 /** Generic capability tiers: small|medium|high -> the canonical tier names, so downstream consumers only ever see the names in VALID_TIERS. Mirrors loki_tier_alias() in providers/models.sh. */
@@ -162,7 +162,7 @@ export const GENERIC_TIERS: Record<string, string> = {
 };
 
 /**
- * The canonical session pin for a raw LOKI_SESSION_MODEL: trim and lowercase (run.sh's session-pin rule), generic tiers translated.
+ * The canonical session pin for a raw LOKI_SESSION_MODEL: trim and lowercase (the former run.sh session-pin rule), generic tiers translated.
  * Undefined when unset or blank. Throws on any other value, naming the valid set, so a pin is run or refused and never replaced by the provider default.
  */
 export function canonicalSessionPin(raw: string | undefined): string | undefined {

@@ -171,8 +171,8 @@ JOB_STATUS_FAILED = "failed"
 JOB_STATUS_UNKNOWN = "unknown"
 JOB_TERMINAL_STATUSES = (JOB_STATUS_PASSED, JOB_STATUS_FAILED, JOB_STATUS_UNKNOWN)
 
-# A run id names a directory under .loki/proofs/. run.sh mints it as
-# "run-<utc>-<pid>-<rand>" or "proof-<utc>-<pid>-<rand>"; this is the alphabet
+# A run id names a directory under .loki/proofs/. The removed run.sh minted it
+# as "run-<utc>-<pid>-<rand>" or "proof-<utc>-<pid>-<rand>"; this is the alphabet
 # those forms use. Applied to the pointer file's contents (never to a request
 # path) so a corrupt pointer cannot name an arbitrary path.
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -304,10 +304,11 @@ def get_loki_dir():
 def read_proof_pointer():
     """Return the run id in .loki/state/last-proof-id.txt, or "" if absent.
 
-    run.sh's generate_proof_of_run writes this pointer atomically after emitting
-    a receipt, naming the directory it wrote (.loki/proofs/<run_id>/). It is the
-    ONLY durable link from a finished build to its proof: the run id is minted
-    inside run.sh and is deliberately NOT derivable from LOKI_SESSION_ID (the
+    generate_proof_of_run in the removed autonomy/run.sh wrote this pointer
+    atomically after emitting a receipt, naming the directory it wrote
+    (.loki/proofs/<run_id>/); nothing in the repo writes it now. It was the
+    ONLY durable link from a finished build to its proof: the run id was minted
+    inside run.sh and was deliberately NOT derivable from LOKI_SESSION_ID (the
     persisted per-run id file wins over the env var), so the server cannot
     predict it and must observe it instead.
 
@@ -1043,7 +1044,7 @@ def handle_pull_request_event(payload, dry_run=False):
         return None, "rejected (invalid PR number)"
     if repo_full_name and not valid_repo_full_name(repo_full_name):
         return None, "rejected (invalid repository full_name)"
-    # Every loki/ head is Loki's own push (loki/e10-<run> from Loki 10, loki/session-<ts>-<pid> from autonomy/run.sh), so the
+    # Every loki/ head is Loki's own push (loki/e10-<run> from Loki 10, loki/session-<ts>-<pid> from the removed autonomy/run.sh), so the
     # prefix is wider than LOKI_RUN_BRANCH_RE on purpose: no Loki push of either kind may start another run.
     if str((pr.get("head") or {}).get("ref") or "").startswith("loki/"):
         return None, "skipped (Loki's own branch: its pushes never start another run; reviews use the review loop)"

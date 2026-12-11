@@ -4,9 +4,9 @@
 # Verification-as-a-Service MVP, 30-day cut per
 # internal/VERIFICATION-BOT-SPEC-2026-06.md Section 6.
 #
-# This is a STANDALONE module. It deliberately does NOT source run.sh or
-# completion-council.sh: those functions are welded to the autonomous
-# iteration loop (TARGET_DIR / ITERATION_COUNT globals, scattered
+# This is a STANDALONE module. It was ported from the legacy loop's run.sh and
+# completion-council.sh (both since removed), whose functions were welded to the
+# autonomous iteration loop (TARGET_DIR / ITERATION_COUNT globals, scattered
 # .loki/quality/* outputs, and the wrong diff base -- HEAD~1 / --cached /
 # run-start SHA). This module FAITHFULLY PORTS the deterministic detection
 # patterns (same runner-detection order, same globs) but re-bases the diff
@@ -14,19 +14,18 @@
 #
 # Entanglement refactors implemented here (spec Section 2.3):
 #   1. Diff base: verify_diff_base() resolves merge-base(base, HEAD)..HEAD,
-#      NOT HEAD~1 (run.sh:6305) or run-start SHA (completion-council.sh:1203).
+#      NOT HEAD~1 or run-start SHA (the bases the legacy loop used).
 #   2. Inverted verdict policy: inconclusive maps to CONCERNS, never VERIFIED.
-#      The build loop's council_evidence_gate is pass-through-on-inconclusive
-#      by design (completion-council.sh:1216-1221); a verifier wants the
-#      opposite.
+#      The legacy loop's council_evidence_gate was pass-through-on-inconclusive
+#      by design; a verifier wants the opposite.
 #   3. Consolidated output: one evidence.json + one report.md, not the
 #      scattered .loki/quality/*.json / .loki/council/*.json artifacts.
 #
-# Reuse map (faithful ports, source cited):
-#   - test runner detection: enforce_test_coverage (run.sh:6624)
-#   - static analysis detection: enforce_static_analysis (run.sh:6299)
+# Reuse map (faithful ports of the removed legacy loop):
+#   - test runner detection: enforce_test_coverage (run.sh)
+#   - static analysis detection: enforce_static_analysis (run.sh)
 #   - diff+test evidence mechanic: council_evidence_gate
-#     (completion-council.sh:1189) -- mechanic reused, policy inverted.
+#     (completion-council.sh) -- mechanic reused, policy inverted.
 #
 # NO LLM review in this MVP (deterministic-only first slice). The spec
 # sequences the single-reviewer LLM stage and the blind council later
@@ -78,9 +77,8 @@ VERIFY_SCHEMA_VERSION="1.0"
 # run through _verify_py, which resolves the interpreter with
 # _loki_snapshot_py_tool and runs it -I -S. When none resolves it exits 127
 # with no output, exactly as a missing python3 did, so no reader reads as pass.
-# This module does not source run.sh, so it carries a guarded copy; run.sh is
-# the source of truth: keep it byte-identical. Pinned by
-# tests/test-verify-no-cwd-shadow.sh and tests/test-council-py-tool-identity.sh.
+# This module carries its own guarded copy (the run.sh definition it mirrored
+# was removed); keep it byte-identical to the copy in autonomy/lib/proof-pr.sh.
 # Only the unittest run stays on bare python3: it runs the reviewed tree's own
 # tests on purpose. py_compile is a stdlib verdict, so it runs isolated too.
 declare -F _loki_snapshot_py_tool >/dev/null 2>&1 || \
@@ -478,7 +476,7 @@ verify_scope_record() {
 }
 
 # ---------------------------------------------------------------------------
-# Gate: build (faithful extension of run.sh language detection).
+# Gate: build (extends the removed run.sh language detection).
 #
 # A build is run only when a build command is DETECTABLE. If none is
 # detectable, the gate is `skipped` (not-applicable), which does NOT degrade
@@ -534,11 +532,11 @@ verify_gate_build() {
     return 0
 }
 
-# _verify_zero_tests_executed -- "no real tests ran" detector (#82), mirrors
-# _loki_zero_tests_executed in run.sh. Returns 0 (true) ONLY on positive
-# detection of a runner that exited 0 yet executed ZERO actual tests; any
-# unrecognized shape returns 1 (false) so a legitimate suite is never
-# false-downgraded.  $1=runner  $2=raw output  $3..=node --test file paths.
+# _verify_zero_tests_executed -- "no real tests ran" detector (#82), ported
+# from _loki_zero_tests_executed in the removed run.sh. Returns 0 (true) ONLY
+# on positive detection of a runner that exited 0 yet executed ZERO actual
+# tests; any unrecognized shape returns 1 (false) so a legitimate suite is
+# never false-downgraded.  $1=runner  $2=raw output  $3..=node --test file paths.
 #
 # node --test: a *.test.js with no test() calls still emits `# tests 1 # pass 1`
 #   (node counts the FILE as one passing pseudo-test: `ok N - <file-basename>`),
@@ -629,7 +627,7 @@ ZT_MATCHES_EOF
             # "Ran 0 tests" + "NO TESTS RAN". On older Python it EXITS 0 (a silent
             # fake-green), on newer it exits 5 (already not-pass). POSITIVE detection
             # so it is inconclusive on BOTH. A real run prints "Ran N test(s)" (N>=1)
-            # + "OK"/"FAILED" -> never downgraded. Mirrors run.sh's guard exactly.
+            # + "OK"/"FAILED" -> never downgraded. Ported from the removed run.sh.
             if printf '%s' "$_zt_out" | grep -qE '^Ran 0 tests' 2>/dev/null \
                || printf '%s' "$_zt_out" | grep -qE '^NO TESTS RAN$' 2>/dev/null; then
                 return 0
@@ -667,7 +665,7 @@ if isinstance(s, dict) and isinstance(s.get("test"), str):
 ' "$tree/package.json" 2>/dev/null || true
 }
 
-# Gate: tests (faithful port of enforce_test_coverage detection, run.sh:6624).
+# Gate: tests (port of enforce_test_coverage detection from the removed run.sh).
 #
 # Detection order mirrors the source: vitest -> jest -> mocha (package.json),
 # then python (pytest), then go test, then cargo test.
@@ -688,7 +686,7 @@ verify_gate_tests() {
     # neither is on PATH (bare macOS, or a shadowed PATH). A bare `timeout ...`
     # would exit 127 (command not found) and be misread as a test FAILURE ->
     # spurious BLOCKED verdict. Degrade to running without a wall-clock cap
-    # instead. Mirrors run.sh's with_timeout discipline.
+    # instead. Same discipline as the removed run.sh with_timeout.
     local _vt_bin _vt
     _vt_bin="$(_verify_runtime_timeout_bin)"
     if [ -n "$_vt_bin" ]; then _vt="$_vt_bin $timeout_s"; else _vt=""; fi
@@ -713,9 +711,9 @@ verify_gate_tests() {
         #
         # scripts.test is the project's own declaration of its runner, so it is
         # the signal with authority here. A declared script that names none of
-        # the three is still RUN, via `npm test` -- mirroring run.sh's npm-test
-        # fallback. Falling through instead would be its own defect: this repo
-        # declares `bash -n ... && node --test ...`, and without the fallback
+        # the three is still RUN, via `npm test` -- the npm-test fallback of the
+        # removed run.sh. Falling through instead would be its own defect: this
+        # repo declares `bash -n ... && node --test ...`, and without the fallback
         # verify skipped it and ran PYTEST over a bash/node project.
         local _test_script=""
         _test_script="$(_verify_pkg_test_script "$tree")"
@@ -746,7 +744,7 @@ verify_gate_tests() {
     fi
 
     if [ "$runner" = "none" ]; then
-        # Python project? (mirrors run.sh:6729-6742 detection)
+        # Python project? (ported from the removed run.sh detection)
         local has_python=false
         if [ -f "$tree/setup.py" ] || [ -f "$tree/pyproject.toml" ] \
            || [ -f "$tree/setup.cfg" ] || [ -f "$tree/pytest.ini" ] \
@@ -765,9 +763,9 @@ verify_gate_tests() {
         # them so the gate runs (or goes inconclusive -> CONCERNS when no
         # runner is installed), never silently skipped.
         if [ "$has_python" = "false" ]; then
-            # maxdepth 2 (was 1) + exclusions to MIRROR run.sh's enforce_test_coverage
-            # detection exactly (#139 parity): a shallow-but-not-root test_*.py (e.g.
-            # a src/-adjacent test) is now seen by BOTH gates, not just run.sh. Still
+            # maxdepth 2 (was 1) + exclusions to MIRROR the removed run.sh
+            # enforce_test_coverage detection (#139 parity): a shallow-but-not-root
+            # test_*.py (e.g. a src/-adjacent test) is seen here too. Still
             # the safe direction (under-detect only, never a fake-green): worst case a
             # deeper test dir is inconclusive, never falsely VERIFIED.
             if find "$tree" -maxdepth 2 -type f \
@@ -786,10 +784,10 @@ verify_gate_tests() {
                 # #139 parity: pytest ABSENT but a Python suite exists -> run it with
                 # stdlib unittest (zero third-party deps) instead of going blindly
                 # inconclusive. A real passing test_*.py suite is now VERIFIED here
-                # too, matching run.sh's enforce_test_coverage. Zero-discovery is
-                # handled below (unittest exits 5 on newer Python = fail-not-pass, or
-                # a "Ran 0 tests" line detected by the zero-test guard on the run.sh
-                # mirror) so this never green-washes an empty suite.
+                # too, as the removed run.sh enforce_test_coverage did. Zero-discovery
+                # is handled below (unittest exits 5 on newer Python = fail-not-pass,
+                # or a "Ran 0 tests" line detected by the zero-test guard) so this
+                # never green-washes an empty suite.
                 runner="unittest"
                 out="$(cd "$tree" && $_vt python3 -m unittest discover -p 'test_*.py' 2>&1)" || rc=$?
             else
@@ -856,7 +854,7 @@ verify_gate_tests() {
             # check-mark lines the count parser + zero-tests detector below do NOT
             # match; they expect TAP "# pass N" / "ok N - ". TAP is stable since
             # Node 18, so forcing it restores a version-independent format with no
-            # parser change. Parity with autonomy/run.sh:9662.
+            # parser change.
             out="$(cd "$tree" && $_vt node --test --test-reporter=tap "${_nt_files[@]}" 2>&1)" || rc=$?
         fi
     fi
@@ -906,8 +904,8 @@ verify_gate_tests() {
 }
 
 # ---------------------------------------------------------------------------
-# Gate: static analysis / lint (faithful port of enforce_static_analysis,
-# run.sh:6299). Runs only on files in the PR diff (merge-base..HEAD).
+# Gate: static analysis / lint (port of enforce_static_analysis from the
+# removed run.sh). Runs only on files in the PR diff (merge-base..HEAD).
 #
 # skipped = no changed files OR no lint-capable files in the diff.
 # fail    = a configured/available linter reported errors -> Medium finding.
@@ -1144,7 +1142,7 @@ verify_gate_nomock() {
 #
 # FOLLOW-UP (deferred, honest): a true pre-WRITE hook that scans generated bytes
 #   BEFORE they touch disk would be stronger still, but it must hook every write
-#   path in run.sh (out of scope for this verify.sh slice). The gate here is the
+#   path of the engine (out of scope for this verify.sh slice). The gate here is the
 #   strong post-generation / pre-completion scan; the pre-write hook is tracked
 #   as a follow-up and is NOT claimed to exist.
 #
@@ -1464,15 +1462,15 @@ print(n)
 # with a hard timeout, probes a health/root path, records the HTTP status (and
 # a screenshot artifact when playwright is available), and tears the app down.
 #
-# REUSE (deterministic port of run.sh smoke machinery, source cited):
+# REUSE (deterministic port of the legacy loop's smoke machinery):
 #   - start-command detection order: app_runner_init (app-runner.sh:757-912).
 #     Faithfully ported here (compose/Dockerfile EXCLUDED: docker boots are slow,
 #     need a running daemon, and are out of scope for a fast verify gate).
 #   - default-port map: _detect_port (app-runner.sh:641-731).
 #   - optional screenshot: the inline chromium smoke script from
-#     playwright_verify_app (playwright-verify.sh:118-224), same arg contract.
-#   - bounded-run / liveness discipline: _loki_test_provenance
-#     (completion-council.sh:1587-1600) -- if no timeout binary exists we do NOT
+#     playwright_verify_app (the removed playwright-verify.sh), same arg contract.
+#   - bounded-run / liveness discipline: _loki_test_provenance (the removed
+#     completion-council.sh) -- if no timeout binary exists we do NOT
 #     boot unbounded; we mark inconclusive and never hang.
 #
 # VERDICT MAPPING (mirrors this module's inconclusive->CONCERNS policy):
@@ -1497,8 +1495,7 @@ print(n)
 # ---------------------------------------------------------------------------
 
 # Resolve a bounded-exec wrapper (GNU timeout, then gtimeout). Echoes the binary
-# name, or nothing if neither exists. Mirrors the fallback chain used across the
-# codebase (run.sh:8814, completion-council.sh:1595).
+# name, or nothing if neither exists. Same fallback chain as autonomy/grill.sh.
 _verify_runtime_timeout_bin() {
     if command -v timeout >/dev/null 2>&1; then
         echo "timeout"
@@ -2952,7 +2949,7 @@ PYEOF
 # stays authoritative. The embedded engine is a dependency-free bundle built
 # from the private Autonomi Verify repo, shipped under a commercial license at
 # vendor/autonomi-verify/embed.js, and run via bun -- the SAME bun-gated,
-# optional, fallback-to-current-behavior pattern run.sh uses for loki-ts.
+# optional, fallback-to-current-behavior pattern bin/loki uses for loki-ts.
 #
 # Fail-open is total. Every one of these degrades to "leave evidence.json
 # untouched, change nothing": bun absent, bundle absent, engine nonzero exit,

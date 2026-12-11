@@ -22,10 +22,10 @@
 // Interventions: steer.consumed or intervention events when present, else .loki/state/interventions.json
 // (count, by_type, waited_s as written at the pause site); waited is wall-clock blocked time, an upper
 // bound. Absent file and no events read "not recorded".
-// Known gaps: legacy bash engine does not write a handoff; hunk summaries are the hunk header or first
+// Known gaps: the removed legacy bash engine did not write a handoff; hunk summaries are the hunk header or first
 // added line.
 // OC-OUTPUT: one shared end-of-run summary, same format as autonomy/lib/run-summary.sh
-// (legacy engine). Pure formatting; callers supply already-measured facts. Null is never shown as 0.
+// (used by autonomy/edit.sh). Pure formatting; callers supply already-measured facts. Null is never shown as 0.
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";

@@ -19,9 +19,8 @@
 # --files-from   read changed file paths from FILE (one per line). Used by
 #                the selector's own tests to drive fixed scenarios without a
 #                real commit. In this mode R3's "changed hunks" refinement for
-#                autonomy/run.sh and autonomy/loki is not available (no git
-#                history to diff), so those two files fall back to the plain
-#                path/basename grep every other source file gets -- a superset,
+#                autonomy/loki is not available (no git history to diff), so
+#                that file falls back to the plain path/basename grep every other source file gets -- a superset,
 #                never a miss. ponytail: acceptable for a test-only code path.
 # --files -      same, reading paths from stdin.
 # --run          also execute every selected suite (bash -n, shellcheck,
@@ -604,8 +603,8 @@ grep_word_and_emit() {
     done < <(printf '%s\n' "$candidates" | tr '\n' '\0' | xargs -0 grep -lE -- "(^|[^A-Za-z0-9])${needle}($|[^A-Za-z0-9])" 2>/dev/null)
 }
 
-# Function names touched by a diff's changed hunks, for autonomy/run.sh and
-# autonomy/loki. NOT implemented via git's hunk-header context line: git has
+# Function names touched by a diff's changed hunks, for autonomy/loki. NOT
+# implemented via git's hunk-header context line: git has
 # no shell funcname pattern configured for this repo (no .gitattributes
 # entry), so that context line is just "nearest preceding non-blank line",
 # almost never an actual "name() {" -- verified directly against a real
@@ -830,8 +829,8 @@ for f in "${CHANGED[@]}"; do
             ;;
     esac
 
-    # R3: changed source file -> every test that references it. run.sh and
-    # loki are referenced by nearly every suite by path, so a plain grep
+    # R3: changed source file -> every test that references it. autonomy/loki
+    # is referenced by nearly every suite by path, so a plain grep
     # would select almost the whole tree; use the function names touched in
     # the diff's hunks instead.
     case "$f" in

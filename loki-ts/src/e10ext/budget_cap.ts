@@ -23,7 +23,7 @@ export function yamlPerRun(text: string): number | null { return parseCapUsd(yam
 export function resolveCap(cli: string | null, repoDir: string, env: NodeJS.ProcessEnv = process.env): { usd: number; source: CapSource } | { error: string } {
   if (cli !== null) { const n = parseCapUsd(cli); return n === null ? { error: "--max-cost must be a positive number of US dollars" } : { usd: n, source: "--max-cost" }; }
   const envRaw = (env.LOKI_BUDGET_LIMIT ?? "").trim(), envCap = parseCapUsd(envRaw); if (envCap !== null) return { usd: envCap, source: "env" };
-  if (envRaw !== "" && !isZeroCap(envRaw)) return { error: `LOKI_BUDGET_LIMIT must be a positive number of US dollars (got "${envRaw}")` }; // same variable the bash route reads; flag > env > loki.yaml > default
+  if (envRaw !== "" && !isZeroCap(envRaw)) return { error: `LOKI_BUDGET_LIMIT must be a positive number of US dollars (got "${envRaw}")` }; // same variable the bash front end (autonomy/loki) sets for --budget; flag > env > loki.yaml > default
   for (const text of lokiYamlTexts(repoDir)) {
     const n = yamlPerRun(text);
     if (n !== null) return { usd: n, source: "loki.yaml" };

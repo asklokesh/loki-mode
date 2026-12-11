@@ -6,7 +6,8 @@ Loki Mode emits events in two formats:
    {"id", "type", "source", "timestamp", "payload": {"action", ...}}
    Here "type" is a category (e.g. "session") and payload.action is the verb.
 
-2. JSONL entries in .loki/events.jsonl (via emit_event_json in run.sh):
+2. JSONL entries in .loki/events.jsonl (via emit.sh; formerly also
+   emit_event_json in the removed run.sh):
    {"timestamp", "type", "data": {...}}
    Here "type" is already compound (e.g. "session_start", "phase_change").
 

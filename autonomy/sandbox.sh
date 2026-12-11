@@ -124,16 +124,16 @@ log_error() {
 #===============================================================================
 # A5: ALLOWED_PATHS + BLOCKED_COMMANDS enforcement (sandbox-local)
 #
-# sandbox.sh runs as its own process (set -euo pipefail) and does NOT source
-# run.sh, so the run.sh helpers are out of scope. These are self-contained
-# mirrors that read the same env vars (LOKI_ALLOWED_PATHS / LOKI_BLOCKED_COMMANDS)
-# so the sandbox -- the real security boundary -- enforces them at the point
-# where run.sh/sandbox.sh actually controls the surface: which host paths get
+# sandbox.sh runs as its own process (set -euo pipefail) and sources no other
+# engine helpers. These are self-contained checks that read the env vars
+# LOKI_ALLOWED_PATHS / LOKI_BLOCKED_COMMANDS (once mirrored from the removed
+# run.sh) so the sandbox -- the real security boundary -- enforces them at the
+# point where sandbox.sh actually controls the surface: which host paths get
 # bind-mounted, and the operator-supplied `loki sandbox run <cmd>` argv.
 #
 # HONEST SCOPE: this does NOT restrict provider-driven agent writes inside the
 # container (those are contained by cap-drop/seccomp/read-only mounts, not a
-# path allowlist). It is defense-in-depth on the surfaces run.sh owns.
+# path allowlist). It is defense-in-depth on the surfaces sandbox.sh owns.
 #===============================================================================
 
 # Return 0 if target is within LOKI_ALLOWED_PATHS (or the allowlist is unset/
@@ -182,7 +182,7 @@ _sandbox_path_within_allowed() {
 }
 
 # Return 1 (block) if the command string contains a blocked pattern. Mirrors
-# run.sh check_command_allowed; default list matches run.sh's BLOCKED_COMMANDS.
+# check_command_allowed and the BLOCKED_COMMANDS default of the removed run.sh.
 _sandbox_command_allowed() {
     local command="$1"
     # NOTE: the default list is assigned to a separate var first. It cannot be an
@@ -1518,7 +1518,7 @@ start_sandbox() {
                 if [[ -e "$c_host" ]]; then
                     # A5: when LOKI_ALLOWED_PATHS is set, reject a custom mount
                     # whose host path is outside the allowlist. This is a write
-                    # surface run.sh/sandbox.sh genuinely controls (we decide what
+                    # surface sandbox.sh genuinely controls (we decide what
                     # to bind into the container), so the allowlist is enforced
                     # here rather than only documented.
                     if ! _sandbox_path_within_allowed "$c_host"; then

@@ -84,18 +84,19 @@ class LokiEvent:
         Tolerates two on-disk schemas:
           - The pending/archive schema written by bus.py / bus.ts / emit.sh:
             ``{id, type, source, timestamp, payload, version}``.
-          - The flat events.jsonl schema written by run.sh's emit_event /
-            emit_event_json (and read by the dashboard):
+          - The flat events.jsonl schema written by emit.sh (and formerly by
+            the removed run.sh emit_event / emit_event_json), read by the
+            dashboard:
             ``{timestamp, type, data: {...}}`` -- here ``source`` lives inside
             ``data`` (or is absent) and the body is ``data``, not ``payload``.
         Without this fallback, import_from_jsonl() would coerce every
-        run.sh-written line to source=cli with an empty payload, silently
+        flat line to source=cli with an empty payload, silently
         dropping the source attribution and the entire event body.
         """
         raw_type = data.get('type', '')
 
         # Body: prefer the canonical `payload`; fall back to the flat
-        # events.jsonl `data` object so run.sh-written lines keep their fields.
+        # events.jsonl `data` object so flat lines keep their fields.
         payload = data.get('payload')
         nested = data.get('data')
         if payload is None:
@@ -124,8 +125,8 @@ class LokiEvent:
         except ValueError:
             event_source = EventSource.CLI
 
-        # ID: prefer the canonical `id`. Flat events.jsonl lines (run.sh
-        # emit_event / emit_event_json) carry NO id, so __post_init__ would mint
+        # ID: prefer the canonical `id`. Flat events.jsonl lines (emit.sh, and
+        # the removed run.sh emit_event / emit_event_json) carry NO id, so __post_init__ would mint
         # a fresh random uuid on every parse -- defeating import_from_jsonl()
         # dedup (_processed_ids + pending-file glob) and re-importing every flat
         # line on each call. Derive a DETERMINISTIC id from the record content
@@ -522,7 +523,7 @@ class EventBus:
         """Bridge: read events from events.jsonl and import as pending events.
 
         This bridges the gap between the append-only events.jsonl log
-        (written by emit.sh and run.sh) and the pending/ directory
+        (written by emit.sh, formerly also run.sh) and the pending/ directory
         consumed by subscribers.
 
         Args:

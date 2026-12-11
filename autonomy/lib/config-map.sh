@@ -2,11 +2,11 @@
 # config-map.sh -- single-source config mapping + config-file loader (FEAT-CONFIG, #691)
 #
 # This library is the ONE home of the YAML/config-file key mapping and the
-# parse-and-export logic. It is sourced by BOTH:
-#   - autonomy/loki main() pre-pass  (loki_maybe_apply_config_file, override=1)
-#   - autonomy/run.sh YAML parsers   (loki_config_export_key, override=0)
-# collapsing the formerly-3 tables (parse_simple_yaml, parse_yaml_with_yq,
-# config.example.yaml) to ONE canonical array.
+# parse-and-export logic. It is sourced by autonomy/loki, whose main() pre-pass
+# calls loki_maybe_apply_config_file (override=1). The second caller, the
+# removed autonomy/run.sh YAML parsers (override=0), is gone. It collapsed the
+# formerly-3 tables (parse_simple_yaml, parse_yaml_with_yq, config.example.yaml)
+# to ONE canonical array.
 #
 # DESIGN CONSTRAINT: SIDE-EFFECT-FREE ON SOURCE. Sourcing this file only DEFINES
 # the array + functions. It exports nothing and runs nothing. Callers invoke the
@@ -15,7 +15,7 @@
 #
 # Precedence (the keystone): an `override` parameter on the shared per-key export
 # decides config-vs-env. override=1 (pre-pass) -> config BEATS ambient env;
-# override=0 (run.sh auto-discovery) -> ambient env wins (shipped contract).
+# override=0 -> ambient env wins (the removed run.sh auto-discovery contract).
 
 # Double-source guard. Re-sourcing must not redefine or re-cost anything.
 if [ -n "${_LOKI_CONFIG_MAP_SOURCED:-}" ]; then
@@ -26,8 +26,8 @@ _LOKI_CONFIG_MAP_SOURCED=1
 #===============================================================================
 # 2a. Canonical mapping array (64 keys)
 #
-# Copied verbatim from parse_simple_yaml's set_from_yaml calls (run.sh:271-354)
-# so env-var names are guaranteed correct. model.compaction_interval is EXCLUDED
+# Copied verbatim from parse_simple_yaml's set_from_yaml calls in the removed
+# autonomy/run.sh, so env-var names matched the legacy loop. model.compaction_interval is EXCLUDED
 # (no runtime consumer). This is the YAML/config-file surface ONLY; the
 # settings.json schema (_load_json_settings) stays separate by design.
 #===============================================================================
@@ -197,7 +197,7 @@ LOKI_CONFIG_COMMENTS=(
 # deployments. Each entry below cites its consumer; do NOT add a var here without
 # one.
 LOKI_ENV_EXTRA_ALLOWLIST=(
-    LOKI_DURABLE_STATE       # run.sh:9583 (durable-state opt-in)
+    LOKI_DURABLE_STATE       # engine10/output.ts exitCodeOf (durable-state opt-in)
     LOKI_STORAGE_BACKEND     # checkpoint_sync.py:48, lokistore/factory.py:51
     LOKI_STORAGE_BUCKET      # lokistore/factory.py:54
     LOKI_STORAGE_PREFIX      # lokistore/factory.py:57
@@ -206,18 +206,18 @@ LOKI_ENV_EXTRA_ALLOWLIST=(
     LOKI_METADATA_URL        # lokistore/factory.py:181
     LOKI_DATA_DIR            # lokistore/factory.py:169
     LOKI_RUN_ID              # checkpoint_sync.py:56 (per-run object-store namespace)
-    LOKI_SESSION_ID          # checkpoint_sync.py:56, run.sh session paths
+    LOKI_SESSION_ID          # checkpoint_sync.py:56, autonomy/loki session paths
     LOKI_DIR                 # checkpoint_sync.py:61, lokistore/factory.py:41
-    LOKI_BUDGET_LIMIT        # run.sh:484 (cost cap)
-    LOKI_PROVIDER            # run.sh:837 (provider select)
-    LOKI_ISSUE_PROVIDER      # run.sh:455 settings mapping (issue provider)
-    LOKI_MAX_TIER            # run.sh:448 settings mapping (model tier cap)
-    LOKI_SLACK_WEBHOOK       # run.sh:452 settings mapping (notify)
-    LOKI_DISCORD_WEBHOOK     # run.sh:453 settings mapping (notify)
-    LOKI_BLIND_VALIDATION    # run.sh:456 settings mapping
-    LOKI_ADVERSARIAL_TESTING # run.sh:457 settings mapping
-    LOKI_SPAWN_TIMEOUT       # run.sh:458 settings mapping
-    LOKI_SPAWN_RETRIES       # run.sh:459 settings mapping
+    LOKI_BUDGET_LIMIT        # e10ext/budget_cap.ts (cost cap)
+    LOKI_PROVIDER            # engine10/supervisor.ts (provider select)
+    LOKI_ISSUE_PROVIDER      # autonomy/loki config show (consumer was run.sh)
+    LOKI_MAX_TIER            # util/claude_model.ts, providers/claude.sh (tier cap)
+    LOKI_SLACK_WEBHOOK       # autonomy/notify.sh (notify)
+    LOKI_DISCORD_WEBHOOK     # autonomy/notify.sh (notify)
+    LOKI_BLIND_VALIDATION    # autonomy/loki config show (consumer was run.sh)
+    LOKI_ADVERSARIAL_TESTING # autonomy/loki config show (consumer was run.sh)
+    LOKI_SPAWN_TIMEOUT       # no consumer since run.sh was removed
+    LOKI_SPAWN_RETRIES       # no consumer since run.sh was removed
 )
 
 # Return 0 if an .env LOKI_ key is a recognized var (config-map member OR an
@@ -235,15 +235,15 @@ loki_env_key_is_known() {
 }
 
 #===============================================================================
-# Self-contained validators (the loki process has no run.sh validate_yaml_value)
+# Self-contained validators (validate_yaml_value lived in the removed run.sh)
 #===============================================================================
 
 # Validate a resolved config value before export. Rejects empty, over-length,
 # newlines, and shell metacharacters.
 #
-# NOTE: this intentionally does NOT reuse run.sh's validate_yaml_value regex
-# verbatim. That shipped regex (run.sh:358, a bash `[[ =~ [\$\`...] ]]` bracket
-# expression) silently matches NOTHING -- the backslash-escapes inside the
+# NOTE: this intentionally did NOT reuse the removed run.sh validate_yaml_value
+# regex. That regex (a bash `[[ =~ [\$\`...] ]]` bracket expression) silently
+# matched NOTHING -- the backslash-escapes inside the
 # character class are taken literally, so it never rejects a metachar. On this
 # NEW security-sensitive config-file surface, the injection contract (#691 SS7
 # case 8) requires real rejection, so we use a `case` glob character class,
@@ -398,11 +398,11 @@ loki_expand_refs() {
 # 2a-0. The keystone: shared per-key export with override-mode precedence
 #===============================================================================
 # loki_config_export_key <env_var> <value> <override>
-#   override != 1 AND env already set -> return 0 (env-wins guard; run.sh path)
+#   override != 1 AND env already set -> return 0 (env-wins guard)
 #   else: ${VAR}-expand -> validate -> export
 # Returns non-zero (without exporting) on unresolved ref or validation failure,
 # so callers can warn. A "null"/empty post-strip value is skipped silently
-# (matches run.sh's existing behavior).
+# (matches the removed run.sh behavior).
 loki_config_export_key() {
     local env_var="$1"
     local value="$2"
@@ -440,8 +440,8 @@ loki_config_export_key() {
 #===============================================================================
 # Returns 0 if VALUE (a single literal, NOT a ${VAR} ref) looks like a secret.
 # A ${VAR}-ref value is correctly IGNORED (handled by the deny filter, same as
-# run.sh _commit_scan_secret_file). Used by config-file load (warn) and
-# `config validate` (error).
+# _commit_scan_secret_file in autonomy/lib/secret-scan.sh). Used by config-file
+# load (warn) and `config validate` (error).
 loki_value_looks_secret() {
     local value="${1:-}"
     [ -n "$value" ] || return 1
@@ -465,7 +465,7 @@ loki_value_looks_secret() {
         fi
     done
 
-    # Deny filter (same as run.sh): ${VAR} refs and placeholders are NOT secrets.
+    # Deny filter (same as secret-scan.sh): ${VAR} refs and placeholders are NOT secrets.
     local deny='(\$\{|\$[A-Za-z_]|process\.env|os\.(environ|getenv)|%[A-Za-z_]+%|your[-_]|redacted|changeme|change[-_]me|placeholder|example|dummy|sample|fake|<[^>]*>|x{4,}|\*{4,})'
     local tier2='(api[_-]?key|secret|token|password|passwd|access[_-]?key|client[_-]?secret|auth)[A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9_/+.=-]{16,}'
     local bearer='[Bb]earer[[:space:]]+[A-Za-z0-9_.\-]{20,}'
@@ -595,9 +595,10 @@ loki_parse_yaml_file() {
 # 4. JSON parsing (yq native, else audited python3 pattern from _load_json_settings)
 #===============================================================================
 # Emits "env_var<TAB>value" lines for nested.path keys present in the file.
-# Modeled on run.sh:_load_json_settings (json.load, isinstance(str) guard). The
-# shell side then routes each value through loki_config_export_key, so ${VAR}
-# expansion / validation / secret-warning happen uniformly with the other formats.
+# Modeled on _load_json_settings in the removed run.sh (json.load,
+# isinstance(str) guard). The shell side then routes each value through
+# loki_config_export_key, so ${VAR} expansion / validation / secret-warning
+# happen uniformly with the other formats.
 loki_parse_json_file() {
     local file="$1"
     local override="${2:-1}"

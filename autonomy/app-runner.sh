@@ -158,9 +158,8 @@ HEALTH_EOF
     # a later restart cannot overwrite the genuine first-preview time with a
     # warm-start number that flatters the metric.
     #
-    # Baseline is the runner's EXISTING _LOKI_RUN_START_EPOCH (exported at
-    # run.sh:20014) -- deliberately reusing it rather than adding a second
-    # start-time variable that could drift out of agreement with the first.
+    # Baseline is _LOKI_RUN_START_EPOCH, which the removed legacy loop
+    # (autonomy/run.sh) exported; nothing in the Loki 10 engine sets it now.
     # Absent (a direct app-runner call outside a run), this is skipped entirely
     # rather than guessed: a fabricated baseline is worse than no measurement.
     if [ "$ok" = "true" ] \
@@ -278,7 +277,7 @@ _rewrite_detection_port() {
 # fallback (BUG 1): the app is started as `( ... ) &` WITHOUT setsid, so on stock
 # macOS the whole tree (subshell -> bash -lc -> npm -> sh -> node -> workers)
 # inherits the ORCHESTRATOR's process group. A `kill -- -PGID` would therefore
-# signal run.sh and the Claude agent driving it (self-termination), so we MUST
+# signal the orchestrator and the agent driving it (self-termination), so we MUST
 # walk parent->child links from OUR pid only. This guarantees we never signal a
 # process outside our own subtree: every returned pid has our root as an ancestor.
 #
@@ -344,7 +343,7 @@ _app_runner_collect_descendants() {
 # only ever follows parent->child links from OUR pid, so the list can never
 # contain a process outside our own subtree. We signal pids individually (never
 # a process group) because in the non-setsid path the app inherits the
-# orchestrator's process group; a group signal would kill run.sh and the agent.
+# orchestrator's process group; a group signal would kill the orchestrator too.
 # Pids are signaled in REVERSE capture order so descendants (captured after the
 # root) are signaled before the root.
 _app_runner_signal_pids() {
@@ -548,8 +547,8 @@ _rotate_app_log() {
 # Identify the primary web service of a docker compose project and its
 # published host port. Uses `docker compose config --format json` (fully
 # resolved: env-interpolated, overrides merged) parsed with python3, so we do
-# NOT hand-parse YAML. Precedence MATCHES the contract in COMPOSE_INSTRUCTION
-# (run.sh build_prompt): (1) label loki.primary=true, (2) service named
+# NOT hand-parse YAML. Precedence matches the COMPOSE_INSTRUCTION contract of
+# the removed legacy loop: (1) label loki.primary=true, (2) service named
 # web/app, (3) service publishing a common web port, (4) first service with any
 # published port. Echoes "service_name|published_port" on success, nothing on
 # failure (caller falls back to legacy behavior). Never hard-fails.
@@ -1457,8 +1456,9 @@ app_runner_stop() {
         kill -TERM "-$_APP_RUNNER_PID" 2>/dev/null || kill -TERM "$_APP_RUNNER_PID" 2>/dev/null || true
     else
         # Group-kill is NOT used here: in this path the app inherits the
-        # orchestrator's process group, so a group signal would kill run.sh and
-        # the agent driving it. Signal the frozen snapshot, descendants first.
+        # orchestrator's process group, so a group signal would kill the
+        # orchestrator and the agent driving it. Signal the frozen snapshot,
+        # descendants first.
         _app_runner_signal_pids TERM "${_stop_snapshot[@]}"
     fi
 

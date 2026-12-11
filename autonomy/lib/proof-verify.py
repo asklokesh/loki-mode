@@ -249,9 +249,10 @@ _ADVISORY_GATES = frozenset((
 def _gate_key(name):
     """Normalize a gate name for provenance lookup (mirrors the generator).
 
-    run.sh emits the same gate under multiple spellings (`static-analysis` vs
-    `static_analysis`) and track_gate_failure appends `_PAUSED`/`_ESCALATED`,
-    so an exact-match lookup would misfile real gates.
+    Gate names arrive under multiple spellings (`static-analysis` vs
+    `static_analysis`) and the removed legacy loop's track_gate_failure
+    appended `_PAUSED`/`_ESCALATED`, so an exact-match lookup would misfile
+    real gates.
     """
     s = str(name or "").strip().lower().replace("-", "_")
     return re.sub(r"_(paused|escalated|not_run|blocked)$", "", s)

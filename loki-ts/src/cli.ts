@@ -73,7 +73,7 @@ Unknown commands exit 2 with a suggestion; run 'loki help' for the full list.
 async function dispatch(argv: readonly string[]): Promise<number> {
   // v8.1: resolve the one-switch SDK mode (LOKI_SDK_MODE=off|judges|full) into
   // the per-site LOKI_SDK_* flags before any Bun SDK site reads them. Mirror of
-  // the bash resolver (run.sh sources autonomy/lib/sdk-mode.sh). No-op when the
+  // the bash resolver (bin/loki and autonomy/loki source autonomy/lib/sdk-mode.sh). No-op when the
   // mode is unset; an explicit per-site flag always wins. See runner/sdk_mode.ts.
   resolveSdkMode();
   const cmd = argv[0];
@@ -364,7 +364,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         return 0;
       }
       if (subcmd === "reviewer-git-env") {
-        // FC-REVIEWER-GIT-CONFIG-EXEC: the bash reviewer dispatch (run.sh) spawns claude with the shared git allowlist; this prints the
+        // FC-REVIEWER-GIT-CONFIG-EXEC: the bash reviewer dispatch in run.sh (removed) spawned claude with the shared git allowlist; this prints the
         // GIT_* env reviewerGitEnv() adds, NUL-separated KEY=VALUE, for `env`. Fail-closed: non-zero + no stdout.
         try {
           const { reviewerGitEnv } = await import("./util/safe_git.ts");

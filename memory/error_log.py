@@ -1,7 +1,7 @@
 """v7.7.17: structured error log for memory subsystem failures.
 
-Replaces the silent-fail (`except Exception: pass`) pattern in
-`autonomy/run.sh` memory call sites with explicit error logging to
+Replaced the silent-fail (`except Exception: pass`) pattern in the memory
+call sites of the removed `autonomy/run.sh` with explicit error logging to
 `.loki/memory/.errors.log`. Surfaces in `loki doctor --json` so
 developers see regressions early.
 
@@ -37,7 +37,7 @@ TAIL_READ_BYTES = 64 * 1024  # 64 KB
 # exception messages before writing to .errors.log. Doctor --json is
 # commonly pasted into bug reports / chats; without this scrub, a stray
 # `RuntimeError: Bearer sk-...` would leak.
-# Mirrors the v7.7.10 USAGE.md regen scrubber (autonomy/run.sh).
+# Mirrors the v7.7.10 USAGE.md regen scrubber (in the removed autonomy/run.sh).
 _CREDENTIAL_KEYWORD_RE = re.compile(
     r"(?i)(api[_-]?key|secret|password|token|private[_-]?key|credential|bearer)"
 )

@@ -30,9 +30,9 @@
  * unset or 0), maybeGenerateSnapshot is a no-op and adds zero behavior for
  * existing users.
  *
- * NOT YET AUTO-INVOKED: this wave ships the tested helper only. It is not
- * wired into run.sh or any live loop here (that is integration, owned by the
- * run.sh owners). See "How to invoke" below for the intended call site.
+ * NOT AUTO-INVOKED: no run calls it. The on-demand caller is
+ * `loki compliance snapshot` in autonomy/loki. See "How to invoke" below
+ * for the API.
  *
  * How to invoke (intended integration, not yet wired):
  *   var scheduler = require('./src/audit/compliance-scheduler');

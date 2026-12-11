@@ -1,6 +1,7 @@
 // v8 Phase 4: consume the Agent SDK's query() AsyncGenerator<SDKMessage> and
-// write the SAME .loki state the embedded bash stream-json parser writes
-// (the stream-json parser heredoc in autonomy/run.sh run_autonomous()). This is a faithful TRANSLATION of that Python
+// write the SAME .loki state the embedded bash stream-json parser wrote
+// (the stream-json parser heredoc in the former autonomy/run.sh run_autonomous(),
+// removed in v11.232.0). This is a faithful TRANSLATION of that Python
 // parser, not a new design -- the .loki contract must stay byte-compatible so
 // every downstream consumer (dashboard, efficiency writer, event bus, council)
 // is unchanged whether the loop ran on the bash `claude` binary or the SDK.
@@ -206,7 +207,7 @@ export interface StreamResult {
   // The load-bearing capture: concatenated final assistant text + result.result
   // + any rate-limit error string. The provider writes this to
   // capturedOutputPath so the existing completion-promise / rate-limit /
-  // council text scanners fire exactly as on the bash route.
+  // council text scanners fire exactly as they did on the former bash route.
   capturedText: string;
   // Structural rate-limit signal (assistant error 'rate_limit'/'overloaded' or
   // an SDKRateLimitEvent). resetSeconds is the wait if the SDK reported one.

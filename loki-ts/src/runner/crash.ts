@@ -80,7 +80,7 @@ export type CrashOpts = {
 };
 
 // Resolve the standalone capture script relative to the repo root (matches
-// run.sh's "$SCRIPT_DIR/lib/crash_capture.py" and proof.ts:27).
+// proof.ts:27).
 function capturePath(): string {
   return resolve(REPO_ROOT, "autonomy", "lib", "crash_capture.py");
 }

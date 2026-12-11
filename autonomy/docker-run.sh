@@ -206,7 +206,7 @@ loki_docker_build_argv() {
     argv+=(-e "GIT_CONFIG_COUNT=$((_gc_n + 1))"
         -e "GIT_CONFIG_KEY_${_gc_n}=safe.directory"
         -e "GIT_CONFIG_VALUE_${_gc_n}=/workspace")
-    # Multi-repo unified dashboard (Option B): the in-container run.sh must NOT
+    # Multi-repo unified dashboard (Option B): the in-container run must NOT
     # register into the project registry. A container only sees /workspace, not
     # the real host path, and registry.register_project() hard-fails on a path
     # that does not exist inside the container -- so in-container registration

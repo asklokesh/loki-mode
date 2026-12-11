@@ -153,8 +153,8 @@ elif [ -f "$REPO_ROOT/loki-ts/dist/loki.js" ]; then
         BUN_CLI="$REPO_ROOT/loki-ts/src/cli.ts"
     fi
 elif [ -f "$REPO_ROOT/loki-ts/src/cli.ts" ]; then
-    # Git clone: loki-ts/dist is built, never committed. Build it once (autonomy/run.sh and the
-    # control plane call dist/loki.js directly), then run it. The build is atomic, so a failure
+    # Git clone: loki-ts/dist is built, never committed. Build it once (the control plane
+    # calls dist/loki.js directly), then run it. The build is atomic, so a failure
     # leaves no dist and the run falls back to src as it always did.
     BUN_CLI="$REPO_ROOT/loki-ts/src/cli.ts"
     if command -v bun >/dev/null 2>&1; then
@@ -441,7 +441,7 @@ _loki_print_autonomy() {
 # WHY HERE. This shim runs for BOTH routes before any exec, so one emit at this
 # point covers all four dispositions of a start: the Bun SDK fork, the
 # needs-bash divert, LOKI_LEGACY_BASH, and the no-Bun fallthrough. An emit down
-# in run.sh would be bash-route-only and would report installs climbing while
+# in autonomy/loki would be bash-route-only and would report installs climbing while
 # starts sat near zero under LOKI_SDK_MODE=full, which is exactly the blind spot
 # this is meant to close. Placed after the removed-provider guard (that path exits) and
 # before the LOKI_LEGACY_BASH check (which execs).
@@ -522,7 +522,7 @@ _loki_role_preview() {
 }
 # FR02: --detach/-d on a Loki 10 run. Re-launches the same engine10 argv in its own session, so closing the terminal
 # sends it no SIGHUP (a foreground run stops on SIGHUP by design, runner/worker_proc.ts). stdin /dev/null, output to a log.
-# Same launcher ladder as autonomy/loki _loki_new_session_exec and run.sh (legacy copies bin/loki cannot source).
+# Same launcher ladder as autonomy/loki _loki_new_session_exec (a copy, since bin/loki cannot source it).
 _loki_e10_detach() { # $1 = bun, rest = engine10 args with --detach/-d already removed
     local lb="$1" top ldir log pid rc=0 settle i=0
     shift

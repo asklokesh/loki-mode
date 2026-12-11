@@ -32,7 +32,8 @@ def _excluded(path):
     return path == ".loki" or path.startswith(".loki/")
 
 
-# Written by run.sh setup_agent_branch (_loki_snapshot_preexisting): the paths
+# Written by setup_agent_branch (_loki_snapshot_preexisting) in the removed
+# autonomy/run.sh; nothing in the repo writes it now. The paths
 # git did not track when the session started, untracked and gitignored,
 # NUL-delimited and relative to the repo top. An entry ending in "/" is an
 # ignored directory and covers its subtree. The sibling holds "<sha256> <path>"
@@ -257,7 +258,8 @@ __all__ = ["collect_workspace_diff", "write_snapshot_hashes"]
 
 
 if __name__ == "__main__":
-    # run.sh: python3 -E workspace_diff.py hash-snapshot <repo top> <snapshot>
+    # CLI (its only caller was the removed run.sh):
+    #   python3 -E workspace_diff.py hash-snapshot <repo top> <snapshot>
     if len(sys.argv) != 4 or sys.argv[1] != "hash-snapshot":
         sys.exit("usage: workspace_diff.py hash-snapshot <repo top> <snapshot>")
     write_snapshot_hashes(sys.argv[2], sys.argv[3])

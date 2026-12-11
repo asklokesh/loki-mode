@@ -77,7 +77,8 @@ SCHEMA_VERSION = 1
 _PASS_TOKENS = ("APPROVE", "APPROVED", "COMPLETE", "PASS", "PASSED")
 
 # Event types written to trust-events.jsonl. Kept as constants so the writer
-# (run.sh sites) and reader cannot drift apart silently.
+# and reader cannot drift apart silently. (The writer sites were in the removed
+# autonomy/run.sh; no caller of record_trust_event remains.)
 EVENT_RUN_START = "run_start"
 EVENT_EVIDENCE_BLOCK = "evidence_block"
 EVENT_COUNCIL_VOTE = "council_vote"

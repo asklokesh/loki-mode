@@ -5,10 +5,10 @@
 # `git push`, NEVER runs `gh pr create`, NEVER mutates the repo, NEVER posts a
 # check-run. It reads ONLY the already-redacted proof.json passed to it (past the
 # redaction chokepoint at proof-generator.py:1086) and prints a markdown block
-# that gets appended into a PR body. It is the single source of truth sourced by
-# autonomy/run.sh (the three create_session_pr / body-file / delegate PR sites)
-# and autonomy/loki (cmd_github) so every PR surface renders a byte-identical,
-# correct receipt and cannot drift. Mirrors the contract of git-pr-advisory.sh.
+# that gets appended into a PR body. It is sourced by autonomy/loki (cmd_github
+# and its other PR sites; the removed autonomy/run.sh PR sites were the other
+# caller) so every PR surface renders a byte-identical, correct receipt.
+# Mirrors the contract of git-pr-advisory.sh.
 #
 # HONESTY GATE (R-HON-1): the ONLY input that may produce a green/VERIFIED claim
 # is honesty.headline == "VERIFIED" read from the redacted proof.json. The
@@ -18,15 +18,15 @@
 # DETERMINISM (R-DET-2): when an expected_head_sha is supplied AND the proof is
 # VERIFIED, the renderer cross-checks it against facts.git.head_sha; on mismatch
 # it does NOT render green, it prints an honest "does not match this branch head"
-# line. Production callers pass an empty expected_head_sha (the session commit at
-# run.sh sits BETWEEN proof generation and PR creation, so the post-commit branch
+# line. Production callers pass an empty expected_head_sha (the session commit
+# sits BETWEEN proof generation and PR creation, so the post-commit branch
 # head is structurally offset from the proof's pre-commit head; feeding it would
 # false-degrade every legitimate receipt). The anti-stale guarantee on the
 # production path is R-DET-1: the persisted run_id pointer (.loki/state/
 # last-proof-id.txt), not a head comparison. The R-DET-2 capability stays intact
 # and is exercised by the SDET fixtures.
 #
-# set -e SAFE: this lib may be sourced under `set -uo pipefail` (run.sh) AND
+# set -e SAFE: this lib may be sourced under `set -uo pipefail` or
 # `set -euo pipefail` (loki). Every fallible command ends with `|| true` or sits
 # in a guarded `if`; no bare `((..))`; every var defaulted with `${VAR:-}`;
 # every optional tool is `command -v`-guarded. All print paths `return 0` so a
@@ -36,9 +36,8 @@
 # cwd first on sys.path, so a committed json.py forged the headline. The
 # renderer resolves its interpreter through _loki_snapshot_py_tool and runs it
 # -I -S. The copy below only serves callers that source this file on its own;
-# run.sh's definition is the source of truth: keep this copy byte-identical to
-# it. Pinned by tests/test-proof-pr-no-cwd-shadow.sh and
-# tests/test-council-py-tool-identity.sh.
+# keep it byte-identical to the copy in autonomy/verify.sh (the run.sh
+# definition it once mirrored was removed; the tests that pinned it are gone).
 declare -F _loki_snapshot_py_tool >/dev/null 2>&1 || \
 _loki_snapshot_py_tool() {
     local c

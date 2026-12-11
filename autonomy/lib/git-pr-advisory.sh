@@ -4,11 +4,10 @@
 # LOAD-BEARING INVARIANT: every function here is pure and print-only. It NEVER
 # runs `git push`, NEVER runs `gh pr create`, NEVER mutates the repo. It only
 # prints the commands a user would run, plus a best-effort clipboard copy of the
-# push line. This is the single source of truth sourced by BOTH autonomy/run.sh
-# (LOCK A3 create_session_pr) and autonomy/loki (cmd_deploy) so the two surfaces
-# print byte-identical, correct commands and cannot drift.
+# push line. It is sourced by autonomy/loki (cmd_deploy). The other caller,
+# create_session_pr in the removed autonomy/run.sh, is gone.
 #
-# set -e SAFE: this lib may be sourced under `set -uo pipefail` (run.sh) AND
+# set -e SAFE: this lib may be sourced under `set -uo pipefail` or
 # `set -euo pipefail` (loki). Every fallible command ends with `|| true` or sits
 # in a guarded `if`; no bare `((..))`; every var defaulted with `${VAR:-}`;
 # every optional tool is `command -v`-guarded. All print paths `return 0` so a
@@ -50,7 +49,7 @@ _git_pr_advisory_compare_url() {
         *) printf '%s' ""; return 0 ;;
     esac
 
-    # Reuse the run.sh:2123-2133 idiom: extract owner/repo from ssh or https forms.
+    # Extract owner/repo from ssh or https forms.
     local repo=""
     repo="$(printf '%s' "$origin_url" | sed -E 's/.*github\.com[:/]([^/]+\/[^/]+)(\.git)?$/\1/' 2>/dev/null || true)"
     repo="${repo%.git}"

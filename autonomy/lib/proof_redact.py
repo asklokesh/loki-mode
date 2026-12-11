@@ -126,7 +126,8 @@ _AWS_SECRET_ASSIGN = re.compile(
 )
 
 # Secret assignments: keep the key, redact the value. Mirrors the bash privacy
-# guard at autonomy/run.sh:9047, extended to tolerate JSON / YAML-quoted forms.
+# guard of the removed autonomy/run.sh, extended to tolerate JSON / YAML-quoted
+# forms.
 #
 # Three shapes are covered by one pattern:
 #   bare        DB_PASSWORD=hunter2          DB_PASSWORD: hunter2

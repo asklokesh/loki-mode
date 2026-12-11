@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-A3: object-store checkpoint sync shim for run.sh.
+A3: object-store checkpoint sync shim.
 
-This is the thin bridge between run.sh (bash) and the LokiStore object-store
-backends (S3 / GCS / Azure). It is invoked ONLY when LOKI_STORAGE_BACKEND is set
-to a non-local backend; when the backend is local/unset, run.sh never calls this
-and behavior is unchanged.
+This is the thin bridge between a bash caller and the LokiStore object-store
+backends (S3 / GCS / Azure). Its only caller was the legacy loop (autonomy/run.sh,
+removed); nothing in the repo invokes it now. It is meant to run only when
+LOKI_STORAGE_BACKEND is set to a non-local backend.
 
 Honest scope
 ------------
@@ -24,8 +24,7 @@ Honest scope
   skips this part. Honest remaining limit: snapshots capture TRACKED changes only
   (the same limit as create_checkpoint's `git stash create`).
 - All operations are best-effort. A sync/hydrate error never raises to the
-  caller's control flow (run.sh treats a nonzero exit as "skip, continue").
-  The bash side logs and continues a build on any failure.
+  caller's control flow (a caller treats a nonzero exit as "skip, continue").
 
 Run identity
 ------------
@@ -54,7 +53,7 @@ import sys
 import tempfile
 
 # Local-first guard: this shim is only meaningful for a non-local backend. If the
-# backend is local/unset, do nothing (run.sh should not even call us, but be
+# backend is local/unset, do nothing (a caller should not even call us, but be
 # defensive so a stray call is a no-op rather than a needless local copy).
 _BACKEND = (os.environ.get("LOKI_STORAGE_BACKEND") or "local").strip().lower()
 

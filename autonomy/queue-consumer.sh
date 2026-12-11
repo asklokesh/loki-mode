@@ -61,7 +61,8 @@
 #   LOKI_QUEUE_DIR       file backend root   (default: .loki/queue)
 #   LOKI_QUEUE_POLL_SEC  loop-mode empty-poll wait, seconds (default: 5)
 #   LOKI_QUEUE_BLOCK_SEC redis BLPOP block timeout, seconds (default: 5)
-#   LOKI_TERMINAL_EXIT   run.sh terminal-failure exit code (default: 20)
+#   LOKI_TERMINAL_EXIT   `loki start` terminal-failure exit code (default: 20, the
+#                        engine10 code under LOKI_DURABLE_STATE=1)
 #===============================================================================
 
 set -uo pipefail

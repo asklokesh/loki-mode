@@ -328,7 +328,7 @@ export function parseSince(raw: string, nowMs: number = Date.now()): number | nu
   return null;
 }
 
-// Efficiency records at or after sinceMs. A record's own "timestamp" (written by run.sh) wins; records without one
+// Efficiency records at or after sinceMs. A record's own "timestamp" (written by the former run.sh, so older records only) wins; records without one
 // (the Bun writer) fall back to the file mtime. Malformed files are skipped like readEfficiencyDir does.
 function readEfficiencyDirSince(dir: string, sinceMs: number): EfficiencyRecord[] {
   const out: EfficiencyRecord[] = [];

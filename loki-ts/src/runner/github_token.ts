@@ -6,12 +6,12 @@
 // git); the actual security boundary is a CI job holding no write token and
 // no SSH agent while the agent runs.
 //
-// Mirrors _loki_withhold_github_tokens in autonomy/run.sh. The runner reads
-// spec text and spawns agents (claude CLI, the Agent SDK query(), opencode,
-// council voters) that all inherit process.env, so a token left
-// there is one prompt injection away from a push. Unlike bash, the Bun runner
-// has no post-session push or PR step of its own (issue refs and PR creation
-// run on the bash route), so the token is dropped from the process outright.
+// Ported from _loki_withhold_github_tokens in the former autonomy/run.sh
+// (removed in v11.232.0). The engine10 supervisor applies it to a copy of the
+// env it hands its workers, which read spec text and spawn agents (claude CLI,
+// the Agent SDK query(), opencode, council voters) that all inherit that env,
+// so a token left there is one prompt injection away from a push. The
+// supervisor's own env, used for its push and PR step, is left untouched.
 //
 // LOKI_ALLOW_AGENT_GITHUB_TOKEN=1 (exact value) keeps the old inheritance and
 // prints one stderr line saying the agent holds the token.
@@ -66,8 +66,8 @@
 // gh/git call of its own to re-grant this to (see module comment above); if
 // one is ever added here, it must restore the operator's original GH_TOKEN
 // family values, GH_CONFIG_DIR, and GIT_CONFIG_COUNT/KEY/VALUE state (or their
-// absence) around that one call, the same way the bash route's
-// _loki_with_github_tokens does.
+// absence) around that one call, the same way the former run.sh
+// _loki_with_github_tokens did.
 //
 // BACKLOG 149 (round 3, REJECT rework): round 2's fix is HTTPS-only. Neither
 // SSH_AUTH_SOCK nor GIT_SSH_COMMAND/core.sshCommand was touched, so the
@@ -75,9 +75,9 @@
 // this design's own stated intent of keeping the environment live for
 // Claude's own OAuth) -- an agent can `git remote set-url origin
 // git@github.com:<owner>/<repo>.git && git push` and authenticate exactly as
-// an unrestricted session. Mirrors autonomy/run.sh's
-// _loki_withhold_github_tokens fix (see its header comment for the git-docs
-// citation and the full residual-gap list): SSH_AUTH_SOCK is deleted (not
+// an unrestricted session. Ported from the former run.sh
+// _loki_withhold_github_tokens fix (its header comment, now in git history, held
+// the git-docs citation and the full residual-gap list): SSH_AUTH_SOCK is deleted (not
 // sentineled -- a present-but-wrong socket does not stop ssh's fallbacks
 // either: ssh still tries ~/.ssh/id_* default keys and any ~/.ssh/config
 // IdentityAgent, so a sentinel buys nothing over unset), and GIT_SSH_COMMAND
@@ -122,12 +122,12 @@ export const GIT_VERSION_FLOOR_WARNING =
 
 // GIT_CONFIG_COUNT/GIT_CONFIG_KEY_n/GIT_CONFIG_VALUE_n were introduced in git
 // 2.31.0 (2021-03-15); an older git silently ignores them, leaving the
-// credential.helper reset a no-op with no error signal. Mirrors the bash
-// route's git-version detection in _loki_gh_capture (autonomy/run.sh) -- this
+// credential.helper reset a no-op with no error signal. Ported from the
+// git-version detection in _loki_gh_capture (former autonomy/run.sh) -- this
 // was previously missing on the Bun route entirely (a secondary, non-blocking
 // finding from the round-2 rework). Best-effort: any failure to invoke or
 // parse `git --version` is treated as "cannot tell", which does not warn
-// (matching the bash route's fail-silent-on-unparseable behavior).
+// (matching the former bash route's fail-silent-on-unparseable behavior).
 function isGitVersionBelowFloor(): boolean {
   try {
     const out = safeGit(process.cwd(), ["--version"]);

@@ -7,7 +7,7 @@
 // success; non-zero + no stdout on ANY failure so the bash caller falls back to
 // its existing claude/deterministic path (fail-closed, identical to today).
 //
-// Usage (driven by run.sh; not user-facing):
+// Usage (driven by bash judge sites such as autonomy/verify.sh; not user-facing):
 //   loki internal sdk-judge --prompt-file P --schema-file S \
 //     [--model M] [--effort low|medium|high|xhigh|max] [--max-tokens N] [--thinking disabled|adaptive] [--timeout-ms N]
 //

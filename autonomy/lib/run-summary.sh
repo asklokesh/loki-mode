@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# OC-OUTPUT: unified end-of-run summary for the legacy engine. Same format as
+# OC-OUTPUT: unified end-of-run summary for bash commands. Same format as
 # loki-ts/src/util/run_summary.ts (Result, Files, Cost, Elapsed, Receipt, next).
-# Sourced by autonomy/run.sh; defines functions only.
+# Sourced by autonomy/edit.sh; defines functions only.
 #
 #   loki_run_summary RESULT_CODE [START_SHA]
 # Honors NO_COLOR and LOKI_SUMMARY_JSON=1 (machine summary). LOKI_QUIET=1 is applied by the

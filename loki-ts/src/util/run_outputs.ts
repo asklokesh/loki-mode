@@ -784,7 +784,7 @@ function decisionRecord(x: unknown): PolicyDecision | undefined {
   const r = x as Partial<PolicyDecision> | null;
   return r && typeof r === "object" && typeof r.id === "string" && /^[0-9a-f]{64}$/.test(r.id) && typeof r.action === "string" && r.action !== "" && (r.decision === "allow" || r.decision === "deny" || r.decision === "require_approval") ? r as PolicyDecision : undefined;
 }
-/** Autonomy/policy gate before an engine10 action (pr). No policy file: allow, byte-identical to before. File present and node or check.js missing: deny (fail-closed, mirrors run.sh check_policy). Exit 0 allow, 2 approval, anything else deny.
+/** Autonomy/policy gate before an engine10 action (pr). No policy file: allow, byte-identical to before. File present and node or check.js missing: deny (fail-closed, as the former run.sh check_policy was). Exit 0 allow, 2 approval, anything else deny.
  *  `subject` (the run id for pr) binds a recorded approval to this one decision; `record` is the decision record when a policy file was evaluated. */
 export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessEnv = process.env, checkJs: string = join(REPO_ROOT, "src/policies/check.js"), timeoutMs: number = 30000, subject?: string): PolicyGate { // REPO_ROOT, not import.meta.dir: from the bundle (loki-ts/dist) "../../../src" left the repo and every run with a policies file read check.js as missing
   if (policyFile(repoDir, env) === null) return { decision: "allow", reason: "no policy file" };

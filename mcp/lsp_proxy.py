@@ -1333,12 +1333,10 @@ async def lsp_find_definition_by_name(symbol: str,
 #
 # The LSP-diagnostics quality gate (formerly also the Bun gate runner,
 # runLSPDiagnostics) READS <lokiDir>/quality/lsp-diagnostics.json but nothing
-# wrote it -- the gate was inert. This is the WRITER, invoked the same way on
-# both routes (Bun gate calls `python3 -m mcp.lsp_proxy --write-diagnostics`;
-# the bash route, when wired by the run.sh owner, calls the identical command),
-# so a single program produces byte-identical output for both. NO TS/bash
-# re-implementation of the aggregation -- that is the whole point of putting it
-# here.
+# wrote it -- the gate was inert. This is the WRITER: one program, run as
+# `python3 -m mcp.lsp_proxy --write-diagnostics`, so every caller gets
+# byte-identical output. NO TS/bash re-implementation of the aggregation --
+# that is the whole point of putting it here.
 #
 # It enumerates the changed files itself (HEAD~1 -> --cached -> ls-files,
 # the same chain the bash static-analysis gate uses, so file selection

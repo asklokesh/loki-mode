@@ -165,8 +165,8 @@ export const START_USAGE =
   "                        [--helper-model M] [--escalate-model M] [--models plan=M,dev=M,...]\n" +
   "                        [--workspace NAME | --deploy [--health-url URL [--health-match STR]] [--auto-rollback]\n" +
   "                                  [--destination preview|staging|production] [--canary] [--env-file FILE] [--domain HOST] [--github]]\n" +
-  "  <spec> = a PRD path, or a one-line brief. (Issue refs / --github / --parallel /\n" +
-  "  --sandbox, opencode, and other shell-adapter paths run on the bash route automatically.)\n" +
+  "  <spec> = a PRD path, an issue ref, or a one-line brief. Every spec runs on the Loki 10\n" +
+  "  engine; --workspace and --deploy go through the bash front end (autonomy/loki start).\n" +
   "  --workspace NAME  run the loki.yaml workspace NAME for the brief; --deploy deploys after the run through the gated loki deploy --execute\n" +
   "  --cost lean|off   opt-in cost profile (also LOKI_COST_PROFILE=lean): sets LOKI_ROUTER=auto, LOKI_E10_TRIM=1, LOKI_E10_SMALL_NO_RUNNER=1 and LOKI_E10_SMALL_MAX_CHARS=1200 unless already set; recorded in .loki/cost-profile.json\n" +
   "  --haiku          opt in to Haiku for implement and fix (LOKI_ROUTER=auto, the lean levers, plus LOKI_COST_FIRST=1). A failed check climbs to Sonnet. Without it the model is the provider default, same as a raw session\n" +
@@ -329,7 +329,7 @@ export function parseStartArgs(
   }
   // Generic capability vocabulary (small|medium|high) is translated onto the
   // canonical tier names before validation. Mirrors loki_tier_alias() in
-  // providers/models.sh and run.sh's entry-point case.
+  // providers/models.sh.
   const tierRaw = GENERIC_TIERS[argVal(args, "--session-model") ?? ""]
     ?? argVal(args, "--session-model");
   if (tierRaw && !VALID_TIERS.has(tierRaw)) {
@@ -339,7 +339,7 @@ export function parseStartArgs(
     );
     return 2;
   }
-  // Export the pin the way run.sh does (translated, e.g. high -> planning), so
+  // Export the pin translated (e.g. high -> planning), as the former run.sh did, so
   // the provider's opus pin and every child process read the same value.
   if (tierRaw) applyEnv("LOKI_SESSION_MODEL", tierRaw);
   const sessionMode = argVal(args, "--session"); if (sessionMode !== undefined) applyEnv("LOKI_SESSION", sessionMode); // BARE-SESSION: validated in one place, engine10/supervisor.ts
@@ -525,7 +525,7 @@ export function textSpecPath(spec: string, cwd: string, env: NodeJS.ProcessEnv =
   return { path: resolve(out) };
 }
 
-/** FC-BINARY-SPEC-READ-AS-UTF8: the bash-diverted start (--workspace/--deploy) takes its spec as a positional arg; every .pdf/.docx arg is swapped for its extracted text path, so autonomy/run.sh never reads binary bytes. */
+/** FC-BINARY-SPEC-READ-AS-UTF8: the bash-diverted start (--workspace/--deploy) takes its spec as a positional arg; every .pdf/.docx arg is swapped for its extracted text path, so the bash front end (autonomy/loki start) never reads binary bytes. */
 export function textifyBashArgs(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv = process.env): { args: string[] } | { error: string } {
   const out: string[] = [];
   for (const a of args) {

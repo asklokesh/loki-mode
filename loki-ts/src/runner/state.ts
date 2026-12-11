@@ -1,11 +1,12 @@
 // State persistence for the autonomous runner.
 //
-// Source-of-truth (bash):
-//   save_state()             autonomy/run.sh  (atomic .tmp.$$ + mv)
-//   load_state()             autonomy/run.sh  (validation, corrupt-backup,
+// Ported from the bash autonomy/run.sh (removed in v11.232.0; "bash" below means
+// that former code, and this module is now the only implementation):
+//   save_state()             (atomic .tmp.$$ + mv)
+//   load_state()             (validation, corrupt-backup,
 //                                                       orphan tmp cleanup)
-//   orchestrator.json shape  autonomy/run.sh init_loki_dir()  (initial write)
-//   provider state file      autonomy/run.sh "Save provider for future runs"  (single-line provider name)
+//   orchestrator.json shape  init_loki_dir()  (initial write)
+//   provider state file      "Save provider for future runs"  (single-line provider name)
 //
 // Schema preservation contract: docs/phase4-research/dashboard_schema_contract.md.
 // The dashboard reads .loki/state/orchestrator.json (currentPhase, iteration,
@@ -67,7 +68,7 @@ export function __setFsForTesting(overrides: {
 
 // --- public types ----------------------------------------------------------
 
-// Mirrors the JSON written by save_state() in run.sh save_state().
+// Matches the JSON the former run.sh save_state() wrote.
 // Fields ordered to match bash output for diff-friendly review (the wire
 // representation uses 4-space indent like the bash heredoc).
 export interface AutonomyState {
@@ -145,7 +146,7 @@ function providerStatePath(dir: string): string {
 // matching `mv -f` behavior. We swallow ENOENT on cleanup so a kill -9 mid-
 // write leaves only the tmp file, which load_state's orphan sweep collects.
 //
-// Source: autonomy/run.sh save_state() ("$$" -> process.pid here).
+// Ported from the former run.sh save_state() ("$$" -> process.pid here).
 //
 // Cross-device fallback (EXDEV): renameSync fails when tmpPath and targetPath
 // span different filesystems (bind mounts, tmpfs overlays in containers,
@@ -158,7 +159,7 @@ function providerStatePath(dir: string): string {
 // target concurrently, one writer's `${path}.tmp.${pid}` could race with the
 // other's rename. We acquire a per-target lockfile via O_EXCL|O_CREAT before
 // the write and release it after the rename, mirroring the flock pattern in
-// autonomy/run.sh "Portable lock helper (v7.5.12)".
+// the former run.sh "Portable lock helper (v7.5.12)".
 //
 // v7.5.10 (L5 BUG-3): the prior in-line lock used a 120s mtime threshold and
 // did `statSync(lockPath)` followed by `unlinkSync(lockPath)`, which gave a
@@ -267,7 +268,7 @@ export function atomicWriteFileSync(targetPath: string, contents: string): void 
 // --- save_state ------------------------------------------------------------
 
 // Format ISO-8601 UTC with second precision -- matches `date -u
-// +%Y-%m-%dT%H:%M:%SZ` (autonomy/run.sh save_state()).
+// +%Y-%m-%dT%H:%M:%SZ` (the former run.sh save_state()).
 function isoUtcSeconds(d: Date): string {
   // toISOString() emits e.g. 2026-04-25T12:34:56.789Z; trim millis to match
   // the bash format byte-for-byte.
@@ -276,14 +277,14 @@ function isoUtcSeconds(d: Date): string {
   return dot >= 0 ? `${s.slice(0, dot)}Z` : s;
 }
 
-// Bash escapes prdPath via `sed 's/\\/\\\\/g; s/"/\\"/g'` (run.sh save_state()).
+// Bash escapes prdPath via `sed 's/\\/\\\\/g; s/"/\\"/g'` (the former run.sh save_state()).
 // JSON.stringify handles both backslash and quote escaping correctly, so we
 // rely on it for safety while still matching the resulting on-disk content.
 function jsonString(value: string): string {
   return JSON.stringify(value);
 }
 
-// Mirror save_state(retry_count, status, exit_code) at run.sh save_state().
+// Port of save_state(retry_count, status, exit_code) from the former run.sh.
 // Returns the path written (caller may want to log it).
 export function saveState(ctx: SaveStateContext): string {
   const dir = resolveLokiDir(ctx.lokiDirOverride);
@@ -295,7 +296,7 @@ export function saveState(ctx: SaveStateContext): string {
   const pid = ctx.pid ?? process.pid;
 
   // Build JSON with 4-space indent to match the bash heredoc layout
-  // (run.sh save_state()). The dashboard parses this with json.load, so the
+  // (the former run.sh save_state()). The dashboard parses this with json.load, so the
   // exact indent doesn't matter for it -- but our parity tests rely on it.
   const body =
     `{\n` +
@@ -333,7 +334,7 @@ export interface LoadStateResult {
   resetForNewSession: boolean;
 }
 
-// Terminal-status set mirrored from the reset case at run.sh load_state()
+// Terminal-status set ported from the reset case in the former run.sh load_state()
 // (`case "$prev_status" in failed|max_iterations_reached|max_retries_exceeded|exited|council_approved|council_force_approved|completion_promise_fulfilled|running)`).
 // Bash resets RETRY_COUNT and ITERATION_COUNT to 0 for any of these statuses on
 // the next load_state. Previously this set omitted council_approved,
@@ -355,7 +356,7 @@ const TERMINAL_STATUSES = new Set([
   "running",
 ]);
 
-// Validate the parsed JSON the way the inline python at run.sh load_state() does.
+// Validate the parsed JSON the way the inline python in the former run.sh load_state() did.
 function isValidAutonomyState(d: unknown): d is Partial<AutonomyState> {
   if (typeof d !== "object" || d === null) return false;
   const rec = d as Record<string, unknown>;
@@ -373,7 +374,7 @@ function isValidAutonomyState(d: unknown): d is Partial<AutonomyState> {
 // quality/, logs/, memory/, checkpoints/) would leak orphan tmp files.
 // v7.4.10 walks every subdirectory of `.loki/` recursively up to a depth
 // cap of 4 to bound runtime on huge .loki/ trees. Bash equivalent at
-// run.sh load_state() uses `find -mmin +5` which is unbounded; we cap depth
+// the former run.sh load_state() used `find -mmin +5` which is unbounded; we cap depth
 // for safety.
 function sweepOrphanTmpFiles(dir: string, now: Date): void {
   const cutoffMs = now.getTime() - 5 * 60 * 1000;
@@ -419,7 +420,7 @@ function sweepOrphanTmpFiles(dir: string, now: Date): void {
   visit(dir, 0);
 }
 
-// Mirror load_state() at run.sh load_state(). Pure function -- never mutates
+// Port of load_state() from the former run.sh. Pure function -- never mutates
 // globals; caller decides what to do with the returned counters.
 export function loadState(opts: { lokiDirOverride?: string; now?: Date } = {}): LoadStateResult {
   const dir = resolveLokiDir(opts.lokiDirOverride);
@@ -429,7 +430,7 @@ export function loadState(opts: { lokiDirOverride?: string; now?: Date } = {}): 
 
   const target = autonomyStatePath(dir);
   if (!existsSync(target)) {
-    // Bash sets RETRY_COUNT=0 (run.sh load_state()). ITERATION_COUNT stays whatever
+    // Bash set RETRY_COUNT=0 (the former run.sh load_state()). ITERATION_COUNT stays whatever
     // the caller initialized (usually 0). We surface both as 0 for clarity.
     return {
       retryCount: 0,
@@ -494,7 +495,7 @@ export function loadState(opts: { lokiDirOverride?: string; now?: Date } = {}): 
     baseWait: typeof rec.baseWait === "number" ? rec.baseWait : 0,
   };
 
-  // Apply the terminal-status reset (run.sh load_state()).
+  // Apply the terminal-status reset (as the former run.sh load_state() did).
   let retryCount = state.retryCount;
   let iterationCount = state.iterationCount;
   let resetForNewSession = false;
@@ -507,8 +508,8 @@ export function loadState(opts: { lokiDirOverride?: string; now?: Date } = {}): 
   return { retryCount, iterationCount, state, corrupted: false, resetForNewSession };
 }
 
-// Bash backs up corrupt state with a unix-epoch suffix
-// (run.sh load_state()). We match that exactly so log scrapers continue to work.
+// Bash backed up corrupt state with a unix-epoch suffix
+// (the former run.sh load_state()). We match that exactly so log scrapers continue to work.
 function backupCorruptState(target: string, now: Date): void {
   const epoch = Math.floor(now.getTime() / 1000);
   const backupPath = `${target}.corrupt.${epoch}`;
@@ -555,7 +556,7 @@ export function readOrchestratorState(opts: { lokiDirOverride?: string } = {}): 
 // Atomic write of orchestrator.json. Preserves any extra fields the caller
 // passes in (forward-compat with future dashboard fields).
 //
-// We use 4-space indent to match the existing bash heredoc style at
+// We use 4-space indent to match the bash heredoc style of the former
 // run.sh init_loki_dir(), which keeps `git diff` output stable across runs.
 export function writeOrchestratorState(
   state: OrchestratorState,
@@ -610,7 +611,7 @@ export function updateCurrentPhase(
 // --- provider --------------------------------------------------------------
 
 // Read the saved provider name (single line, trailing newline trimmed).
-// Source: autonomy/run.sh "Save provider for future runs", mirrored by status.ts:96-101.
+// Ported from the former run.sh "Save provider for future runs", mirrored by status.ts:96-101.
 export function readProviderName(opts: { lokiDirOverride?: string } = {}): string | null {
   const dir = resolveLokiDir(opts.lokiDirOverride);
   const target = providerStatePath(dir);

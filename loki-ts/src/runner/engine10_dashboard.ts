@@ -186,7 +186,7 @@ export function getCliVersion(): string | null {
 }
 
 /** Anchored on the interpreter plus the exact route tokens, never a bare name
- *  match (mirrors autonomy/run.sh's _loki_pid_looks_like_dashboard): a
+ *  match (ported from the former run.sh _loki_pid_looks_like_dashboard): a
  *  process merely mentioning "dashboard" in an argument cannot forge
  *  identity. Matches the legacy `python -m dashboard.server` and v10's own
  *  `bun <cli.ts> engine10 dashboard`. */
@@ -277,7 +277,7 @@ async function isPortFree(port: number, timeoutMs: number): Promise<boolean> {
 }
 
 /** TERM then, if the port is still held, KILL -- same fallback order as
- *  autonomy/run.sh's shared-dashboard teardown. */
+ *  the former run.sh shared-dashboard teardown. */
 async function stopAndWaitFree(pid: number, port: number): Promise<void> {
   try {
     process.kill(pid, "SIGTERM");

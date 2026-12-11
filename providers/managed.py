@@ -7,7 +7,7 @@ council) and Phase 4 (completion council) to replace the existing
 CLI-invocation fan-out with a single managed session where each council
 agent is a callable_agent.
 
-Public API (consumed by autonomy/run.sh Phases 3 and 4 in Wave 2):
+Public API (once consumed by Phases 3 and 4 of the removed autonomy/run.sh):
 
     is_enabled() -> bool
         True iff the parent flag LOKI_MANAGED_AGENTS is "true" AND the
@@ -39,9 +39,9 @@ Design constraints:
        10s; the multiagent session budget is the caller-supplied
        timeout_s (default 300s council, 180s completion council).
     3. SDK shape errors (AttributeError / TypeError) on the beta API are
-       caught and translated into ManagedUnavailable. Outer callers in
-       autonomy/run.sh translate ManagedUnavailable into "fall back to
-       CLI fan-out" without aborting the iteration.
+       caught and translated into ManagedUnavailable. A caller translates
+       ManagedUnavailable into "fall back to CLI fan-out" (as the removed
+       autonomy/run.sh did) without aborting the iteration.
     4. Every failure mode emits a structured event to
        .loki/managed/events.ndjson via memory.managed_memory.events.
 
@@ -181,7 +181,7 @@ def is_enabled() -> bool:
     Return True only if both flags are on AND the anthropic SDK is importable.
 
     Does NOT trigger the import of anthropic itself -- callers must be
-    able to cheaply check this from hot paths (run.sh iteration loop).
+    able to cheaply check this from hot paths.
     """
     if not _flags_on():
         return False

@@ -9,8 +9,8 @@
  *   - iteration_start / iteration_complete (RARV iteration lifecycle)
  *   - session_start / session_end (session lifecycle)
  *
- * Requires LOKI_OTEL_ENDPOINT to be set. Intended to run as a background
- * process launched by autonomy/run.sh.
+ * Requires LOKI_OTEL_ENDPOINT to be set. Its launcher, autonomy/run.sh, was
+ * removed in v11.232.0, so nothing starts it now; run it by hand as below.
  *
  * Usage:
  *   LOKI_OTEL_ENDPOINT=http://localhost:4318 node src/observability/otel-bridge.js

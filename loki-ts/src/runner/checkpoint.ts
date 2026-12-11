@@ -1,5 +1,6 @@
 // Checkpoint subsystem -- byte-identical port of bash create_checkpoint().
-// Source of truth: autonomy/run.sh create_checkpoint(). Rollback on the bash
+// Ported from the former autonomy/run.sh create_checkpoint() (run.sh was removed
+// in v11.232.0; "bash" below means that former code). Rollback on the bash
 // route is the CLI cmd_rollback in autonomy/loki (the standalone bash
 // rollback_to_checkpoint/list_checkpoints helpers in run.sh were removed as dead
 // code in v7.78.0; cmd_rollback is the live path).
@@ -78,11 +79,11 @@ export type CreateCheckpointResult =
   | { created: true; id: string; metadata: CheckpointMetadata; dir: string }
   | { created: false; reason: string };
 
-// Bash sources at autonomy/run.sh create_checkpoint(). Max checkpoints per session before
-// retention prunes oldest. Keep in lockstep with bash.
+// Ported from the former run.sh create_checkpoint(). Max checkpoints per session before
+// retention prunes oldest.
 const RETENTION_LIMIT = 50;
 
-// Truncation matches bash autonomy/run.sh create_checkpoint() (`${task_desc:0:200}`).
+// Truncation matches the former run.sh create_checkpoint() (`${task_desc:0:200}`).
 const TASK_DESC_MAX = 200;
 
 // In-process serialization for concurrent createCheckpoint() calls. The bash
@@ -110,21 +111,21 @@ function indexPath(base: string): string {
   return join(checkpointsRoot(base), "index.jsonl");
 }
 
-// Mirror bash autonomy/run.sh create_checkpoint() -- `git rev-parse HEAD || echo no-git`.
+// Port of the former run.sh create_checkpoint() -- `git rev-parse HEAD || echo no-git`.
 async function gitSha(cwd: string): Promise<string> {
   const r = await safeGitRun(cwd, ["rev-parse", "HEAD"], { timeoutMs: 5000 });
   if (r.exitCode !== 0) return "no-git";
   return r.stdout.trim() || "no-git";
 }
 
-// Mirror bash autonomy/run.sh create_checkpoint() -- `git branch --show-current || echo unknown`.
+// Port of the former run.sh create_checkpoint() -- `git branch --show-current || echo unknown`.
 async function gitBranch(cwd: string): Promise<string> {
   const r = await safeGitRun(cwd, ["branch", "--show-current"], { timeoutMs: 5000 });
   if (r.exitCode !== 0) return "unknown";
   return r.stdout.trim() || "unknown";
 }
 
-// Mirror bash autonomy/run.sh create_checkpoint() -- skip if no uncommitted changes.
+// Port of the former run.sh create_checkpoint() -- skip if no uncommitted changes.
 // Returns true if there is at least one uncommitted (worktree or staged) change.
 async function hasUncommittedChanges(cwd: string): Promise<boolean> {
   // `git diff --quiet` exits 1 if there are unstaged changes, 0 otherwise.
@@ -138,7 +139,7 @@ async function hasUncommittedChanges(cwd: string): Promise<boolean> {
   return wtChanged || idxChanged;
 }
 
-// Read currentPhase from .loki/state/orchestrator.json (autonomy/run.sh create_checkpoint()).
+// Read currentPhase from .loki/state/orchestrator.json (as the former run.sh create_checkpoint() did).
 function readPhase(base: string): string {
   const p = join(base, "state", "orchestrator.json");
   if (!existsSync(p)) return "unknown";
@@ -151,7 +152,7 @@ function readPhase(base: string): string {
   }
 }
 
-// Files copied into the checkpoint directory (autonomy/run.sh create_checkpoint()).
+// Files copied into the checkpoint directory (as in the former run.sh create_checkpoint()).
 // R6: CONTINUITY.md added so a rollback can also restore the iteration /
 // conversation handoff context, not just machine state. Additive -- metadata.json
 // keys are unchanged, so byte-for-byte parity (checkpoint.test.ts:62-91) holds.
@@ -180,7 +181,7 @@ function copyStateFiles(base: string, cpDir: string): void {
 }
 
 // metadata.json must match bash json.dump(indent=2) output exactly so cross-
-// runtime checkpoints are byte-identical (autonomy/run.sh create_checkpoint()).
+// runtime checkpoints are byte-identical (the former run.sh create_checkpoint()).
 // Python's json.dump(indent=2) uses ", " item separator and ": " key
 // separator -- JSON.stringify(obj, null, 2) produces identical output for
 // flat objects of strings/numbers, which is what metadata.json is.
@@ -303,7 +304,7 @@ function listCheckpointDirs(base: string): readonly string[] {
 }
 
 // Sort cp-{iter}-{epoch} by epoch (numeric, ascending). Mirrors bash:
-// `sort -t'-' -k3 -n` (autonomy/run.sh create_checkpoint()).
+// `sort -t'-' -k3 -n` (the former run.sh create_checkpoint()).
 function sortByEpoch(ids: readonly string[]): string[] {
   return [...ids].sort((a, b) => {
     const ea = parseEpoch(a);

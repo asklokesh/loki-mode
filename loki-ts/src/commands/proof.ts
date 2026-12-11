@@ -859,7 +859,7 @@ async function shareProof(argv: readonly string[]): Promise<number> {
     }
   }
 
-  // Copy to a temp file so the gist description matches the bash route and
+  // Copy to a temp file so the gist description matches the former bash route and
   // we never hand gh a path inside .loki/.
   const dir = mkdtempSync(join(tmpdir(), "loki-proof-"));
   const tmpfile = join(dir, "index.html");

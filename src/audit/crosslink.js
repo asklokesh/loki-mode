@@ -410,8 +410,9 @@ function verifyUnified(opts) {
 }
 
 /**
- * Resolve the path to the run manifest (bill-of-materials) written by
- * autonomy/run.sh at <project>/.loki/loki-run.json. Override via
+ * Resolve the path to the run manifest (bill-of-materials) at
+ * <project>/.loki/loki-run.json. Its writer was the former autonomy/run.sh
+ * (removed in v11.232.0), so only manifests from older runs exist. Override via
  * opts.manifestPath for tests / non-standard layouts (mirrors the
  * explicit-override idiom used by witnessFile / dashboardAuditDir).
  */
@@ -422,9 +423,9 @@ function defaultManifestPath(opts) {
 }
 
 /**
- * Hash the manifest exactly as run.sh's _loki_sha256 does: sha256 over the
+ * Hash the manifest exactly as the former run.sh _loki_sha256 did: sha256 over the
  * raw file BYTES. We deliberately do NOT JSON.parse-then-re-stringify
- * (that would diverge from the on-disk bytes run.sh hashes and be fragile
+ * (that would diverge from the on-disk bytes and be fragile
  * to formatting). We additionally best-effort parse the bytes only to lift
  * the manifest `schema` field into anchor metadata; a malformed manifest
  * still hashes its bytes and records schema:null rather than aborting.
@@ -452,14 +453,14 @@ function hashManifest(manifestPath) {
  * verifiable against the evidence chain.
  *
  * The manifest already embeds sha256 hashes of the evidence files
- * (test_results, coverage, ...) computed by run.sh. By recording the
+ * (test_results, coverage, ...) computed by its writer. By recording the
  * manifest's OWN byte-hash as an `audit_manifest_link` entry, the anchor
  * is protected by the agent chain's hash linkage, and the evidence hashes
  * inside the manifest become transitively hash-chained (mutating the
  * manifest to point at different evidence changes its byte-hash, which no
  * longer matches the anchored hash; mutating the anchor breaks chain
  * verification). We hash the manifest itself only -- we do NOT re-hash the
- * evidence files here (run.sh already did, and the manifest pins them).
+ * evidence files here (the writer already did, and the manifest pins them).
  *
  * HONEST behavior:
  *   - Manifest absent  -> no-op, returns { linked:false, present:false }.
@@ -471,12 +472,9 @@ function hashManifest(manifestPath) {
  * tamper-PROOF against a full downstream chain rewrite -- that is what
  * writeWitness (external witness) is for.
  *
- * NOT auto-invoked from run.sh in this wave (integration is the run.sh
- * owner's territory). Intended call site: after run.sh writes
- * .loki/loki-run.json in build_completion_summary (autonomy/run.sh ~2895,
- * just after os.replace(tmp, out)), call
- *   node -e "require('./src/audit').linkManifest({projectDir:'<dir>'})"
- * (or the JS API audit.linkManifest()) on every terminal path.
+ * NOT auto-invoked by any run. The live caller is the on-demand
+ * `loki audit link-manifest` command in autonomy/loki, which calls
+ * audit.linkManifest({ projectDir }) through node.
  *
  * @param {object} [opts]
  * @param {string} [opts.projectDir]   project dir for the agent log + manifest

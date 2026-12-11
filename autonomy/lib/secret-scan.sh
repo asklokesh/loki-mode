@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # secret-scan.sh -- RUN-25 iter 21 (Wave D #2): the two-tier secret matcher,
-# extracted to ONE sourceable location so the commit-time gate (autonomy/run.sh)
-# and the completion EVIDENCE gate (autonomy/completion-council.sh) share a
-# single implementation. Previously the matcher lived only in run.sh and ran only
-# on the auto-commit path, so a completion-promise / dirty-tree / non-commit route
+# extracted to ONE sourceable location. It was first shared by the commit-time
+# gate of autonomy/run.sh and the completion EVIDENCE gate of
+# autonomy/completion-council.sh (both removed); the Loki 10 security scan
+# (loki-ts/src/engine10/stages/deep.ts) sources it now. Before the extraction the
+# matcher ran only on the legacy auto-commit path, so a completion-promise / dirty-tree / non-commit route
 # could ship a leaked credential in a "done" deliverable -- a hole in the exact
 # trust moat Loki sells. Both functions are pure (take a file path); no external
 # state. Patterns are kept in lockstep with autonomy/verify.sh verify_secret_scan_file.
