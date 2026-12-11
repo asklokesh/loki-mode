@@ -1441,7 +1441,7 @@ async function createInstructionCampaign(o: CampOpts, d: QueueDeps, ci: ControlI
 }
 
 /** B2 task mode of controlWork: what to run for a leased task item, or why it fails. The instruction is read from its campaign (stored once there),
- *  checked again with the create rule (a dash-leading or secret-looking text planted in the store fails and the runner is never called), and passed
+ *  checked again with the create rule (a secret-looking or control-character text planted in the store fails and the runner is never called), and passed
  *  as the one argv element --brief=TEXT (route.sh takes the value after the first "=" verbatim). The checkout is checked again and is only the
  *  run's working directory. */
 async function prepareTask(cp: Cp, item: CpItem, env: NodeJS.ProcessEnv): Promise<{ ref: string; cwd: string; lokiDir: string; logName: string } | { fail: string }> {

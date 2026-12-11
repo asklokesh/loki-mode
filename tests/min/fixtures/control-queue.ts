@@ -1124,7 +1124,7 @@ await leg("KI1 an instruction reaches the runner byte for byte as one argument -
     a.close();
   }
 });
-await leg("KI2 create refuses, each with the entry named: a repository not in the map, a path that is not a checkout, an origin mismatch, a repository listed twice, and a dash-leading, secret-looking, control-character or empty instruction; nothing is created", async () => {
+await leg("KI2 create refuses, each with the entry named: a repository not in the map, a path that is not a checkout, an origin mismatch, a repository listed twice, and a secret-looking, control-character or empty instruction; nothing is created; a dash-leading instruction is task text (#759)", async () => {
   const a = mk({ queue: true });
   const x = instrSetup("bad", "Fix it", [["acme/api", "https://github.com/acme/api.git"], ["acme/web", "https://github.com/acme/other.git"]], { repoLines: ["acme/api", "acme/web", "acme/ops", "acme/api", "acme/tmp"] });
   const notCo = join(x.d, "plain-dir"); mkdirSync(notCo, { recursive: true });
@@ -1133,13 +1133,17 @@ await leg("KI2 create refuses, each with the entry named: a repository not in th
   eq(await c.run(["campaign", "create", "bad", ...x.args]), 2, "refused");
   const e = c.errs.join("");
   for (const want of [`repos.txt:2: acme/web: ${x.dirs["acme/web"]} is a checkout of acme/other, not acme/web (${join(x.d, "map.txt")}:2)`, "repos.txt:3: acme/ops is not in the path map", "repos.txt:4: acme/api is a duplicate of", `repos.txt:5: acme/tmp: ${notCo} is not the top of a git checkout`]) ok(e.includes(want), `missing ${want} in ${e}`);
-  for (const [text, want] of [["-h", "starts with a dash"], ["  --dangerously-skip-permissions do it", "starts with a dash"], ["use ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789AB", "secret-looking"], ["a\u0007b", "control character"], ["\n\n", "empty"], ["x".repeat(8001), "at most 8000"]] as [string, string][]) {
+  for (const [text, want] of [["use ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789AB", "secret-looking"], ["a\u0007b", "control character"], ["\n\n", "empty"], ["x".repeat(8001), "at most 8000"]] as [string, string][]) {
     writeFileSync(join(x.d, "instr.txt"), text); writeFileSync(join(x.d, "repos.txt"), "acme/api\n");
     c.errs.length = 0; eq(await c.run(["campaign", "create", "bad2", ...x.args]), 2, want); ok(c.errs.join("").includes(want) && c.errs.join("").includes("instr.txt"), `${want}: ${c.errs.join("")}`);
   }
   eq((camps(a).query("select count(*) n from campaigns").get() as { n: number }).n, 0, "nothing created");
-  const K2 = K.createCampaign(camps(a), { name: "srv", kind: "instruction", instruction: "-h", spec_sha256: "0".repeat(64), items_expected: 1 });
+  const K2 = K.createCampaign(camps(a), { name: "srv", kind: "instruction", instruction: "a\u0007b", spec_sha256: "0".repeat(64), items_expected: 1 });
   eq(K2.body.code, "bad_instruction", "the server refuses it too");
+  // #759: the router passes a --brief value after `--`, so the stopgap that refused a dash-leading instruction is gone, at create and on the server
+  eq(K.createCampaign(camps(a), { name: "dash", kind: "instruction", instruction: "-h", spec_sha256: "0".repeat(64), items_expected: 1 }).status, 201, "a dash-leading instruction is accepted by the server");
+  writeFileSync(join(x.d, "instr.txt"), "--dangerously-skip-permissions is the flag to remove"); writeFileSync(join(x.d, "repos.txt"), "acme/api\n");
+  c.errs.length = 0; eq(await c.run(["campaign", "create", "dash2", ...x.args, "--dry-run"]), 0, `a dash-leading instruction passes the create checks: ${c.errs.join("")}`);
   a.close();
 });
 await leg("KI3 the dry run lists each repository with its checkout path and the instruction's first line, names refusals, and sends nothing", async () => {
@@ -1150,15 +1154,15 @@ await leg("KI3 the dry run lists each repository with its checkout path and the 
   eq(c.calls.filter((k) => k.startsWith("POST")), [], "no POST");
   a.close();
 });
-await leg("KI4 the worker re-checks before it runs: a dash-leading instruction written into the store, or a checkout that moved, fails the item and the runner is never called", async () => {
+await leg("KI4 the worker re-checks before it runs: a secret-looking instruction written into the store, or a checkout that moved, fails the item and the runner is never called", async () => {
   const a = mk({ queue: true }), x = instrSetup("plant", "Fix it", [["acme/api", "https://github.com/acme/api.git"], ["acme/web", "https://github.com/acme/web.git"]]), c = cli(a, x.d);
   await c.run(["campaign", "create", "pl", ...x.args, "--concurrency", "1"]); await c.run(["campaign", "start", "pl"]);
-  camps(a).query("update campaigns set instruction = '-h'").all();
+  camps(a).query("update campaigns set instruction = ?").run("use ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789AB");
   let called = 0;
   eq(await c.run(["campaign", "work", "--once"], { runner: async () => { called++; return { rc: 0, output: "" }; } }), 1, "failed");
   eq(called, 0, "runner never called");
   const f = camps(a).query("select state, last_error from campaign_items where seq = 0").get() as { state: string; last_error: string };
-  ok(f.state === "failed" && f.last_error.includes("starts with a dash"), JSON.stringify(f));
+  ok(f.state === "failed" && f.last_error.includes("secret-looking"), JSON.stringify(f));
   camps(a).query("update campaigns set instruction = 'Fix it'").all();
   git(x.dirs["acme/web"]!, "remote", "set-url", "origin", "https://github.com/evil/web.git");
   eq(await c.run(["campaign", "work", "--once"], { runner: async () => { called++; return { rc: 0, output: "" }; } }), 1, "failed");
