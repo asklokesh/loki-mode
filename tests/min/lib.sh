@@ -44,6 +44,22 @@ if [ -z "${FV_REAL_CLAUDE:-}" ]; then
     export CLAUDE_CONFIG_DIR="$HOME/.claude"
 fi
 
+# stub_stack_road VAR=value...: the e2e stub's arguments for one run; prints LOKI_E10_ONE_ROAD=0 when they put the stub in stack mode on a change it
+# writes no proof script for (fixtures/e2e/bin/claude _stub_proof proves only a function the change adds to calc.ts or calc.py), else nothing. Stack leg:
+# tests the stack's checks, the stub writes no proof for this language. Use it unquoted after `env` and before the leg's own arguments, so a leg that
+# passes LOKI_E10_ONE_ROAD itself still wins.
+stub_stack_road() {
+    local a mode="" tgt="" snip="" repl="" n
+    for a in "$@"; do case "$a" in E2E_STUB_MODE=*) mode="${a#*=}" ;; E2E_STUB_TARGET=*) tgt="${a#*=}" ;; E2E_STUB_SNIPPET=*) snip="${a#*=}" ;; E2E_STUB_REPLACE=*) repl="${a#*=}" ;; esac; done
+    [ "$mode" = stack ] || return 0
+    case "$tgt" in calc.ts | calc.py)
+        for n in $(printf '%s\n' "$snip" | sed -n -e 's/^export function \([A-Za-z0-9_]*\)(.*/\1/p' -e 's/^def \([A-Za-z0-9_]*\)(.*/\1/p'); do
+            case "$repl" in *"function $n("* | *"def $n("*) ;; *) return 0 ;; esac # a function the change adds: the stub proves it
+        done ;;
+    esac
+    printf '%s\n' LOKI_E10_ONE_ROAD=0
+}
+
 ok()  { printf '  PASS: %s\n' "$1"; _min_pass=$((_min_pass + 1)); }
 bad() { printf '  FAIL: %s\n' "$1"; _min_fail=$((_min_fail + 1)); }
 

@@ -96,7 +96,7 @@ run_loki() {
         E2E_STUB_MODE=stack E2E_STUB_TARGET="$TARGET" E2E_STUB_SNIPPET="$SNIPPET" E2E_STUB_LOG="$T/$name/stub.log" \
         LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/$name/k.pem" \
         DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 MSBUILDDISABLENODEREUSE=1 UseSharedCompilation=false \
-        "$@" ${TO[@]+"${TO[@]}"} "$BASH_BIN" "$ROOT/bin/loki" "$TASK" --no-pr 2>&1)"
+        $(stub_stack_road E2E_STUB_MODE=stack "E2E_STUB_TARGET=$TARGET" "E2E_STUB_SNIPPET=$SNIPPET") "$@" ${TO[@]+"${TO[@]}"} "$BASH_BIN" "$ROOT/bin/loki" "$TASK" --no-pr 2>&1)" # stub_stack_road (lib.sh): stack leg: tests the stack's checks, the stub writes no proof for this language
     RC=$?
     RECEIPT="$(ls "$REPO"/.loki/runs/*/receipt.json 2>/dev/null | head -1)"
 }

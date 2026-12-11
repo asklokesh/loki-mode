@@ -758,9 +758,10 @@ run_e2e() { # run_e2e <name> [env...] -> REPO RUNDIR OUT
     [ -n "${E2E_PREP:-}" ] && "$E2E_PREP" "$REPO"
     git -C "$REPO" init -q -b main && git -C "$REPO" config user.name e2e && git -C "$REPO" config user.email e2e@example.invalid
     git -C "$REPO" add -A . && git -C "$REPO" commit -q -m base
+    # LOKI_E10_ONE_ROAD=0 below: stack leg: tests the stack's checks, the stub writes no proof for this language (src/invoice.ts)
     OUT="$(cd "$REPO" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SESSION_MODEL \
         LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" \
-        E2E_STUB_MODE=stack E2E_STUB_TARGET=src/invoice.ts E2E_STUB_SNIPPET='export const GST_RATE = 0.05;' \
+        E2E_STUB_MODE=stack E2E_STUB_TARGET=src/invoice.ts E2E_STUB_SNIPPET='export const GST_RATE = 0.05;' LOKI_E10_ONE_ROAD=0 \
         E2E_STUB_LOG="$T/$name.stub.log" E2E_STUB_PROMPT_LOG="$T/$name.prompt" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/$name.pem" \
         "$@" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr 2>&1)"
     RUNDIR="$(dirname "$(ls "$REPO"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"
