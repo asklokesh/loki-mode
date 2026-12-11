@@ -457,6 +457,20 @@ export function isolationMode(flag: string | null, env: NodeJS.ProcessEnv = proc
   if ("error" in p) return { error: `${from} must be none, worktree, container or worktree,container: ${p.error}` }; // fail closed: never a weaker isolation than asked for
   return { mode: raw === "" ? ISOLATION_DEFAULT : p.worktree ? "worktree" : "none", container: p.container };
 }
+/** The run's isolation, settled once: the value parsed and written back into LOKI_ISOLATION so every child and session reads it, and, for a container,
+ *  the tier checked (CONTAINER #828: refused before a worktree, an issue fetch or any spend; the default image is built once when it is missing).
+ *  A number: the exit code of a refusal, already printed. */
+async function settleIsolation(isoFlag: string | null, provider: string): Promise<{ mode: "none" | "worktree"; container: boolean } | number> {
+  const iso = isolationMode(isoFlag, process.env);
+  if ("error" in iso) { process.stderr.write(`loki: ${iso.error}\n`); noteRefusal("unsupported_flag"); return 2; }
+  if (iso.container) {
+    if ((process.env[ISOLATED_ENV] ?? "") === "" && (process.env.LOKI_UNIT_ID ?? "") === "") process.env[ISOLATION_ENV] = iso.mode === "worktree" ? "worktree,container" : "container"; // a nested run keeps the value it was given
+    const pv = await import("../runner/providers.ts"); let t = pv.isolationTier(provider, process.env);
+    if (t.refuse?.includes("is not on this machine") && pv.sandboxImage(process.env) === pv.SANDBOX_IMAGE_DEFAULT) { process.stderr.write(`loki: building the session image ${pv.SANDBOX_IMAGE_DEFAULT} with loki sandbox build (once; a few minutes)\n`); if (pv.buildSandboxImage(process.env)) t = pv.isolationTier(provider, process.env); }
+    if (t.refuse) { process.stderr.write(`loki: ${t.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }
+  } else if ((process.env[ISOLATION_ENV] ?? "") !== "" && (process.env[ISOLATED_ENV] ?? "") === "") process.env[ISOLATION_ENV] = iso.mode; // a flag that drops the container also clears an inherited container setting
+  return iso;
+}
 /** ISOLATION: runs this start as a child engine10 in its own managed worktree (Builder 2, plan 2026-12-09 section 5): <record>/worktrees/<run id> on
  *  branch loki/<run id>, made from this checkout's object store at origin's default branch after a fetch (never HEAD, never the uncommitted edits),
  *  through autonomy/lib/worktree_prep.py (the deps a checkout ignores are copied, never linked, so nothing the run installs lands in the user's tree).
@@ -567,7 +581,8 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (!task && !fresh && process.env.LOKI_NO_RESUME !== "1" && !process.env[SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { // #827: a bare `loki start` continues the open program in this checkout (the note above named it)
     let rd = ""; try { rd = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { /* not a repo */ }
     const open = rd && existsSync(join(rd, ".loki", "milestones")) ? (await import("../features/speed/run_group.ts")).openProgramFor(rd) : null;
-    if (open) { const cap = resolveCap(maxCost, rd); if ("error" in cap) { process.stderr.write(`engine10: ${cap.error}\n`); return 2; } return (await import("../commands/issues_run.ts")).startProgram({ repoDir: rd, noPr, provider, capUsd: cap.usd, goal: open.rec.goal }); }
+    if (open) { const iso = await settleIsolation(isoFlag, provider); if (typeof iso === "number") return iso; // #828: the resumed program's parts keep an asked-for container
+      const cap = resolveCap(maxCost, rd); if ("error" in cap) { process.stderr.write(`engine10: ${cap.error}\n`); return 2; } return (await import("../commands/issues_run.ts")).startProgram({ repoDir: rd, noPr, provider, capUsd: cap.usd, goal: open.rec.goal }); }
   }
   if (!task) { process.stderr.write('loki: no goal given.\nusage: loki "<goal>"   (or: loki start <prd.md | owner/repo#N>)\n'); noteRefusal("prd_missing"); return 64; } // L009: a bare `loki start` or `loki quick` ends here (after the interrupted-run offer), never in the legacy loop
   if (spec === null) { const r = (await import("../util/one_line_goal.ts")).refuseCommandGoal(task); if (r !== null) return r; } // run safety: "status --help" passed as one argument is a command typed in quotes, never a run
@@ -626,14 +641,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     if (rp.source === "saved") { provider = rp.provider; providerNamed = true; process.env.LOKI_PROVIDER = rp.provider; }
   }
   { // ISOLATION (#232): after the provider is settled (the child inherits it) and before the many-issue split, the folder lock and any run state
-    const iso = isolationMode(isoFlag, process.env);
-    if ("error" in iso) { process.stderr.write(`loki: ${iso.error}\n`); noteRefusal("unsupported_flag"); return 2; }
-    if (iso.container) { // CONTAINER (#828): refused here, before a worktree, an issue fetch or any spend; the default image is built once when it is missing
-      process.env[ISOLATION_ENV] = iso.mode === "worktree" ? "worktree,container" : "container";
-      const pv = await import("../runner/providers.ts"); let t = pv.isolationTier(provider, process.env);
-      if (t.refuse?.includes("is not on this machine") && pv.sandboxImage(process.env) === pv.SANDBOX_IMAGE_DEFAULT) { process.stderr.write(`loki: building the session image ${pv.SANDBOX_IMAGE_DEFAULT} with loki sandbox build (once; a few minutes)\n`); if (pv.buildSandboxImage(process.env)) t = pv.isolationTier(provider, process.env); }
-      if (t.refuse) { process.stderr.write(`loki: ${t.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }
-    } else if ((process.env[ISOLATION_ENV] ?? "") !== "") process.env[ISOLATION_ENV] = iso.mode; // a flag that drops the container also clears an inherited container setting
+    const iso = await settleIsolation(isoFlag, provider); if (typeof iso === "number") return iso;
     if (iso.mode === "worktree") { const r = await runIsolated({ repoDir, args: args.filter((_, k) => !isoDrop.has(k)), task, label, words: briefWords, spec: spec !== null, sealPatch: sealPatch !== null, json }); if (r !== null) return r; }
   }
   { // BARE-SESSION F10: what the environment alone decides, before any child run, issue fetch, preflight read or epic split: the unknown-value warning, the scope (full

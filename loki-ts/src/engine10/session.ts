@@ -216,13 +216,25 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
       const cwd = resolve(o.cwd ?? process.cwd()), flags = sandboxHardeningFlags();
       if (typeof flags === "string") throw new Error(`container session refused: ${flags}`); // the run start refused this already; never started with less
       const name = `loki-session-${(o.sessionId ?? "s").replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 40)}-${randomUUID().slice(0, 8)}`;
-      const plan = containerRunArgv({ image: sandboxImage(o.env), name, cwd, uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000, hardening: flags, mounts: containerMounts(cwd, o.env), env: o.env });
+      const plan = containerRunArgv({ image: sandboxImage(o.env), name, cwd, uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000, hardening: flags, mounts: containerMounts(cwd, o.env), env: { ...gitIdentity(cwd, o.env), ...o.env } });
       const child = spawn("docker", plan.argv, { env: plan.clientEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-      // killGroupWithGrace signals the docker client, which passes the signal on; a client killed outright would leave the container, so every end removes it by name
-      child.on("exit", () => { spawn("docker", ["rm", "-f", name], { env: plan.clientEnv, stdio: "ignore" }).on("error", () => { /* docker gone: --rm still removes it when it stops */ }); });
+      if (plan.dropped.length > 0) containerDropped.set(child, plan.dropped);
+      // killGroupWithGrace signals the docker client, which passes the signal on; a client killed outright would leave the container, so every end removes
+      // it by name, synchronously: this listener runs before the runner's own "close", so the fence restore and work recovery never race a live container
+      child.on("exit", () => { spawnSync("docker", ["rm", "-f", name], { env: plan.clientEnv, stdio: "ignore", timeout: 30000 }); });
       return child;
     }
   }
+}
+/** The names a container session did not get because their value is a path the container cannot see (session.started env_not_in_container). */
+export const containerDropped = new WeakMap<ChildProcess, string[]>();
+/** The person's git identity for a container session that has none in its environment: the container sees no ~/.gitconfig, so `git config user.name`
+ *  and `user.email` are read here, in the session's folder, and passed as the author and committer names (a managed worktree run already sets them). */
+function gitIdentity(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (env["GIT_AUTHOR_NAME"] && env["GIT_AUTHOR_EMAIL"]) return {};
+  const get = (k: string): string => { const r = spawnSync("git", ["-C", cwd, "config", k], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }); return r.status === 0 ? r.stdout.trim() : ""; };
+  const n = get("user.name"), e = get("user.email");
+  return n && e ? { GIT_AUTHOR_NAME: n, GIT_AUTHOR_EMAIL: e, GIT_COMMITTER_NAME: n, GIT_COMMITTER_EMAIL: e } : {};
 }
 export const CONTAINER_LOKI = "/opt/loki-mode/loki-ts/dist/loki.js"; // docker/Dockerfile.sandbox: COPY loki-ts/dist to /opt/loki-mode/loki-ts/dist
 const CONTAINER_TMP = "/tmp"; // a tmpfs in the container: HOME and TMPDIR (Claude Code's own state, caches); gone with the container
@@ -246,7 +258,7 @@ export function containerMounts(cwd: string, env: NodeJS.ProcessEnv, git: (args:
   const deny = env["LOKI_E10_FENCE_DENYLOG"]; if (deny && deny.startsWith("/")) { try { if (!exists(deny)) writeFileSync(deny, "", { mode: 0o600 }); rw(deny); } catch { /* the denial record is lost, the restore after the session still runs */ } }
   const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]), own = git(["rev-parse", "--absolute-git-dir"]);
   if (common && own) {
-    if (!within(common, cwd)) rw(common);
+    rw(common); // its own mount even inside the folder: a mount point cannot be renamed, so a session cannot swap in a .git of its own for host git
     for (const f of ["config", "hooks", "info", "modules"]) ro(join(common, f));
     if (own !== common) { ro(join(common, "worktrees")); rw(own); ro(join(own, "commondir")); ro(join(own, "gitdir")); ro(join(own, "config.worktree")); ro(join(cwd, ".git")); }
   }
@@ -274,7 +286,7 @@ export function containerRunArgv(o: { image: string; name: string; cwd: string; 
   const argv = ["run", "--rm", "--init", "--name", o.name, "--label", "loki.session=1", ...o.hardening, "--read-only", "--tmpfs", `${CONTAINER_TMP}:rw,exec,nosuid,nodev,size=2g,mode=1777`,
     "--user", `${o.uid}:${o.gid}`, "--network", "bridge", "--workdir", o.cwd,
     ...o.mounts.flatMap((m) => ["--mount", `type=bind,src=${m.src},dst=${m.dst}${m.ro ? ",readonly" : ""}`]),
-    "--env", `HOME=${CONTAINER_TMP}`, "--env", `TMPDIR=${CONTAINER_TMP}`, ...names.flatMap((k) => ["--env", k]),
+    "--env", `HOME=${CONTAINER_TMP}`, "--env", `TMPDIR=${o.env["LOKI_SCRATCH"] && inMount(o.env["LOKI_SCRATCH"]) ? o.env["LOKI_SCRATCH"] : CONTAINER_TMP}`, ...names.flatMap((k) => ["--env", k]),
     "--entrypoint", "bun", o.image, ...SAFE_BUN_FLAGS, CONTAINER_LOKI, "engine10", "session"];
   return { argv, clientEnv, names, dropped };
 }
@@ -390,7 +402,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       };
       const uc = ultracodeDecision(opts, cfg), ultra = uc?.on === true; let lastDone = 0, lastDoneMs: number | null = null; // ULTRACODE: the decision childEnv made; the watchdog credit below
       const startedRole = opts.role ?? stageRole(opts.stage); noteRoleModel(startedRole, startedModelOf(opts, cfg.provider)); // ROLE-MODELS: the receipt's models_by_role
-      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), ...(opts.roleModel ? { role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
+      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
       const onAbort = () => kill("aborted");
       const limitTimer = armTimer(() => kill("limit"), opts.limitS * 1000); // NO-DEFAULT-BUDGET: limitS Infinity (no time limit) arms nothing
       const capUsd = parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"]), effDir = cfg.lokiRoot ? join(cfg.lokiRoot, "metrics", "efficiency") : null, effBase = effDir !== null && capUsd !== null ? calculateCostFromRecords(readEfficiencyDir(effDir)) : 0; const stopBudgetWatch = isGuarded(cfg.provider) && capUsd !== null ? watchBudget(() => (cfg.remaining?.() ?? 1) <= 0 || (effDir !== null && calculateCostFromRecords(readEfficiencyDir(effDir)) - effBase >= capUsd), () => { cfg.emit?.("guard.budget_stop", opts.stage, { provider: cfg.provider }); kill("limit"); }) : () => {}; // PARITY-ENFORCE: live kill on the run cap (LOKI_E10_MAX_COST_USD), not the unset BUDGET_LIMIT
