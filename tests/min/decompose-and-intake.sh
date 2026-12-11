@@ -3180,6 +3180,7 @@ grep -qxF 'MPR2b 0 0 true false true https://github.com/acme/prog/pull/8' <<< "$
 grep -qxF 'MPR3 0 true true true' <<< "$MP" \
     && ok "program MPR3: --no-pr pins no origin, pushes nothing and prints no pull request line" || bad "MPR3: $(grep '^MPR3 ' <<< "$MP" || printf '%s' "$MP" | tail -5)"
 
+
 # Fleet lane 10 (#828): a program over several repositories (issues_run.ts startProgram repos, record.repos, closeOnFinal's side-by-side workspace,
 # repoAccount; status.ts programStatus repos). Source level as above: stub planner, parts and proof re-run; real git, real managed worktrees, real local
 # bare origins and the real push script. MPR0 is the single-repository program's record and output, normalised (paths, shas, times, run ids) and hashed:
@@ -3204,12 +3205,13 @@ const mkRunner = () => { const fn = async (task, o) => { const issue = JSON.pars
   new ev.EventLog(dir + "/events.jsonl", runId).append("run.completed", null, { verdict: "VERIFIED" });
   fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
   fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
+  if (o.env.LOKI_BUDGET_LEDGER) fs.appendFileSync(o.env.LOKI_BUDGET_LEDGER, JSON.stringify({ pid: 1, usd: 0.5 }) + "\n"); // what a real run spends, for the user's cap
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; }; fn.calls = []; return fn; };
 // a goal line "... needs FILE in FOLDER" passes only when FOLDER/FILE sits beside the tree it runs in (the workspace); every other line passes
 const reprove = async (tree, runDir) => { const rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance; const lines = {};
   rows.forEach((r, i) => { const m = / needs (\S+) in (\S+)$/.exec(r.line); const ok = !m || fs.existsSync(path.join(tree, "..", m[2], m[1])); lines[String(i + 1)] = ok ? { proved: 1, failed: 0 } : { proved: 0, failed: 1 }; });
   return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
-const go = async (R, goal, plan, runner, more = {}) => { const out = []; const rc = await ir.startProgram({ repoDir: R, noPr: more.noPr ?? false, provider: "claude", goal, explicit: true, ...(more.repos ? { repos: more.repos } : {}),
+const go = async (R, goal, plan, runner, more = {}) => { const out = []; const rc = await ir.startProgram({ repoDir: R, noPr: more.noPr ?? false, provider: "claude", goal, explicit: more.explicit ?? true, ...(more.repos ? { repos: more.repos } : {}), ...(more.cap ? { capUsd: more.cap } : {}),
   env: { ...process.env, HOME: process.env.MP_HOME || process.env.HOME, LOKI_E10_NO_PROGRESS_ROUNDS: "2", LOKI_EPIC_PARALLEL: "1" },
   inject: { plan, runner, out: (s) => out.push(s), verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove, runCheck: async () => ({ exitCode: 0 }) } }); return { rc, out: out.join("") }; };
 const rec = (R, goal) => rg.readProgram(R, goal).rec, part = (r, id) => rg.findPart(r, id);
@@ -3226,6 +3228,8 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     new RegExp("^Pull request: local://" + esc(A + "-origin.git") + "#" + esc(br) + " ").test(r.out.split("\n").find((l) => l.startsWith("Pull request: ")) || ""), new RegExp("^Pull request \\(lib\\): local://" + esc(L + "-origin.git") + "#" + esc(br) + " \\(ready for review; pushed\\)$", "m").test(r.out),
     g(L + "-origin.git", "rev-parse", br) === g(L, "rev-parse", br), /^Merge order: app \(this checkout\), then lib /m.test(r.out), /^  lib: loki\/prog-[0-9a-f]{16} at [0-9a-f]{12} in .*; label on tree [0-9a-f]{12} with main at [0-9a-f]{12} merged in: VERIFIED/m.test(r.out),
     /^Outcome: +VERIFIED$/m.test(r.out), q.complete, q.publish.url && lr.publish && lr.publish.url ? "urls" : "nourl", JSON.stringify(plan.calls[0].repos.map((x) => x.name))].join(" "));
+  const rp = rg.programRecordPath(A, goal), hb = fs.readFileSync(rp.replace(/\.json$/, ".pr-body.md"), "utf8"), lb2 = fs.readFileSync(rp.replace(/\.json$/, ".pr-body-lib.md"), "utf8");
+  f.push("MPR4b " + [/^## Loki program prog-[0-9a-f]{16}: VERIFIED \(repository lib\)$/m.test(lb2), /^### Repositories$/m.test(hb) && /^### Repositories$/m.test(lb2), !hb.includes(D) && !lb2.includes(D) && !hb.includes(process.env.MP_HOME || process.env.HOME) && !lb2.includes(process.env.MP_HOME || process.env.HOME), lb2.includes("of " + br + ", with main at ")].join(" "));
   const st = await (await import(ROOT + "/loki-ts/src/commands/status.ts")).programStatus(A, { ...process.env, HOME: process.env.MP_HOME || process.env.HOME });
   f.push("MPR4s " + [st && st.status.repos && st.status.repos.map((x) => x.name + ":" + x.parts_done + "/" + x.parts + ":" + (x.pull_request ? "pr" : "none")).join(","), /^  Repositories: 2 /m.test(st ? st.text : ""), /^    lib: loki\/prog-[0-9a-f]{16} at [0-9a-f]{12} in .*; 1 of 1 parts done; labelled on [0-9a-f]{12}; pull request local:\/\//m.test(st ? st.text : ""), /^    done +b \(round 1\) in lib /m.test(st ? st.text : "")].join(" ")); }
 
@@ -3239,20 +3243,42 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   f.push("MPR5 " + [r.rc, /^Outcome: +PARTIAL/m.test(r.out), JSON.stringify(l1.needs), l1.state, l1.proven_across ? Object.keys(l1.proven_across).sort().join("+") : "none", row("L1").green, l3.state, /no final tree in this program/.test(row("L3").why || ""),
     ["a", "b", "c"].map((id) => part(q, id).state).join(","), /^  app2 \(this checkout\): .*: PARTIAL \(/m.test(r.out), !fs.existsSync(rg.programWorktreeRoot({ path: rg.programRecordPath(A, goal) }) + "/span-2-L1")].join(" ")); }
 
+// MPR5b the program stops (the user's cap) before any closing check: a line that needs both repositories was shown green on one tree only, so it is open in
+// the account and the record's label, and no repository reads VERIFIED
+{ const A = repo("app5"), L = repo("lib5"), goal = "stopped before the close";
+  const plan = mkPlan([W([S("a", { lines: ["L1"], needs: [".", "lib5"] }), S("b", { repo: "lib5", lines: ["L2"] })], { goal_lines: ["client calls server needs b.txt in lib5", "lib5 stands alone"] }), DONE]);
+  const r = await go(A, goal, plan, mkRunner(), { repos: [L], cap: 0.9 }), q = rec(A, goal), l1 = q.acceptance.find((l) => l.id === "L1");
+  f.push("MPR5b " + [l1.state, l1.proven_across || "none", /^  L1 open \(shown green by a on its own repository's tree only; it counts once it passes with \., lib5 side by side\) \(needs \., lib5 together\): /m.test(r.out), /^Outcome: +(PARTIAL|FAILED)/m.test(r.out), !/: VERIFIED \(/.test(r.out.split("Repositories:")[1] || ""), q.complete].join(" ")); }
+
 // MPR6 a repository Loki cannot find is a question for the person: the program is held with the answer command, nothing runs in any other folder; after
 // `loki answer --text "repo NAME: FOLDER"` (the record's answers) a start continues and lands the part in that checkout
 { const A = repo("app3", false), X = repo("ext3", false), goal = "unknown repository";
   const run = mkRunner(), plan = mkPlan([W([S("a", { repo: "elsewhere", lines: ["L1"] })], { goal_lines: ["elsewhere works"] }), DONE]);
   const r1 = await go(A, goal, plan, run), q1 = rec(A, goal);
-  const p = rg.readProgram(A, goal); p.rec.answers.push({ wave: 1, at: new Date().toISOString(), source: "loki answer", text: "repo elsewhere: " + X }); rg.writeProgram(p.path, p.rec);
+  const ans = await (await import(ROOT + "/loki-ts/src/features/blocked_answer.ts")).recordProgramAnswer(A, "repo elsewhere: " + X, "loki answer"); // what loki answer --text writes for a held program
   const r2 = await go(A, goal, plan, run), q2 = rec(A, goal);
-  f.push("MPR6 " + [r1.rc, q1.wanted, /^held: a part names the repository "elsewhere", which is not a checkout you named with --repo or registered on this machine\. Tell Loki where its checkout is: loki answer --text "repo elsewhere: <checkout folder>", then run loki start$/.test(q1.stop_reason), run.calls.length === 1 ? "ran-after" : run.calls.length,
+  f.push("MPR6 " + [typeof ans === "object", r1.rc, q1.wanted, /^held: a part names the repository "elsewhere", which is not a checkout you named with --repo or registered on this machine\. Tell Loki where its checkout is: loki answer --text "repo elsewhere: <checkout folder>", then run loki start$/.test(q1.stop_reason), run.calls.length === 1 ? "ran-after" : run.calls.length,
     r2.rc, part(q2, "a").state, q2.repos && q2.repos.elsewhere && q2.repos.elsewhere.path === fs.realpathSync(X), gok(X, "cat-file", "-e", q2.branch + ":a.txt"), /^Outcome: +VERIFIED$/m.test(r2.out)].join(" ")); }
 
 // MPR7 --repo is refused before anything is written when the folder is not a checkout of its own (a linked worktree, or not a checkout)
 { const A = repo("app4", false), Lk = D + "/app4-linked"; g(A, "worktree", "add", "-q", "--detach", Lk, "HEAD");
   const r1 = await go(A, "refused repo", mkPlan([]), mkRunner(), { repos: [Lk] }), r2 = await go(A, "refused repo", mkPlan([]), mkRunner(), { repos: [D + "/nowhere"] });
   f.push("MPR7 " + [r1.rc, /is a linked worktree, not a checkout of its own; nothing was run/.test(r1.out), r2.rc, /does not exist; nothing was run/.test(r2.out), !fs.existsSync(A + "/.loki/milestones")].join(" ")); }
+
+// MPR4c --repo is kept in the record: a later start of the same program without it (what a bare loki start or the login helper runs) still finds it
+{ const A = repo("app6", false), L = repo("lib6", false), goal = "kept folders";
+  const plan = mkPlan([{ kind: "not_now", cause: "usage_limit", line: "usage limit", resets: null }, W([S("a", { repo: "lib6", lines: ["L1"] })], { goal_lines: ["lib6 works"] }), DONE]);
+  const r1 = await go(A, goal, plan, mkRunner(), { repos: [L] }), q1 = rec(A, goal), r2 = await go(A, goal, plan, mkRunner(), { explicit: false }), q2 = rec(A, goal);
+  f.push("MPR4c " + [r1.rc, JSON.stringify(q1.repo_folders) === JSON.stringify([fs.realpathSync(L)]), r2.rc, part(q2, "a").state, gok(L, "cat-file", "-e", q2.branch + ":a.txt")].join(" ")); }
+
+// MPR9 the planner side: the brief of a single-repository program is the one measured on v11.238.0 (both rounds); with another repository it names it and
+// the repo and needs fields; the parser keeps repo and needs in program mode and refuses a repo that is not a name
+{ const ep = await import(ROOT + "/loki-ts/src/commands/issues_epic.ts"), h = (x) => require("node:crypto").createHash("sha256").update(x).digest("hex");
+  const b = (k, more = {}) => ep.decomposeBrief("", { number: 0, title: "g", body: "goal body", labels: [] }, "", "/out.json", "", {}, { wave: k, recordPath: "/r.json", mustKeepGreen: ["t.test"], ...more });
+  const ok1 = h(b(1)) === "b6adf759166f76c4fc4573e7f54fcfb7a33e6d8cb28c13c35a963e6c76f9769a" && h(b(2)) === "7ec51ba2bd28f5cc5026f5c9ebc66317526f022d2383211de805f6009502728d";
+  const withRepo = b(2, { repos: [{ name: "lib", path: "/x/lib" }] }), pd = ep.parseDecomposition(JSON.stringify({ slices: [{ id: "a", title: "a", acceptance: ["x"], repo: "lib", needs: [".", "lib"] }] }), {}, { program: true });
+  const bad = ep.parseDecomposition(JSON.stringify({ slices: [{ id: "a", title: "a", acceptance: ["x"], repo: "../lib" }] }), {}, { program: true });
+  f.push("MPR9 " + [ok1, /the others are "lib" \(\/x\/lib\)/.test(withRepo) && /"needs"/.test(withRepo), pd.ok && pd.slices[0].repo, pd.ok && JSON.stringify(pd.slices[0].needs), bad.ok === false && /repo must be the name of one repository/.test(bad.reason)].join(" ")); }
 
 for (const l of f) console.log(l);
 process.exit(0);
@@ -3273,28 +3299,36 @@ const runner = async (task, o) => { const issue = JSON.parse(fs.readFileSync(o.e
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; };
 const reprove = async (tree, runDir) => { const rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance; const lines = {}; rows.forEach((r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
 const R = repo("base1"), goal = "baseline two parts", out = [];
-const rc = await ir.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env, HOME: process.env.HOME, LOKI_EPIC_PARALLEL: "1" },
+const rc = await ir.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env, HOME: process.env.MP_HOME || process.env.HOME, LOKI_EPIC_PARALLEL: "1" },
   inject: { plan: mkPlan([{ kind: "wave", slices: [S("a", { lines: ["L1"] }), S("b", { lines: ["L2"], depends_on: ["a"] })], goal_lines: ["a works", "b works"] }, { kind: "complete", account: "done" }]), runner, out: (s) => out.push(s), verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove, runCheck: async () => ({ exitCode: 0 }) } });
-const norm = (s) => s.replace(/e10-[0-9]{8}T[0-9]{6}Z?-[0-9a-f]+/g, "<RUN>").split(D).join("<D>").split(process.env.HOME).join("<H>").replace(/[0-9a-f]{40,64}/g, "<SHA>").replace(/[0-9a-f]{12,16}/g, "<S12>").replace(/\d{4}-\d\d-\d\dT[0-9:.]+Z/g, "<T>").replace(/\d{8}T\d{6}Z?/g, "<TS>").replace(/e10-[A-Za-z0-9-]+/g, "<RUN>").replace(/"pid": \d+/g, '"pid": 0').replace(/"pid_start": ("[^"]*"|null)/g, '"pid_start": ""').replace(/"host": "[^"]*"/g, '"host": ""').replace(/^Time: .*$/gm, "Time: <t>");
+const norm = (s) => s.replace(/e10-[0-9]{8}T[0-9]{6}Z?-[0-9a-f]+/g, "<RUN>").split(D).join("<D>").split(process.env.MP_HOME || process.env.HOME).join("<H>").replace(/[0-9a-f]{40,64}/g, "<SHA>").replace(/[0-9a-f]{12,16}/g, "<S12>").replace(/\d{4}-\d\d-\d\dT[0-9:.]+Z/g, "<T>").replace(/\d{8}T\d{6}Z?/g, "<TS>").replace(/e10-[A-Za-z0-9-]+/g, "<RUN>").replace(/"pid": \d+/g, '"pid": 0').replace(/"pid_start": ("[^"]*"|null)/g, '"pid_start": ""').replace(/"host": "[^"]*"/g, '"host": ""').replace(/^Time: .*$/gm, "Time: <t>");
 const q = rg.readProgram(R, goal);
 const all = norm(String(rc) + "\n" + out.join("") + "\n" + JSON.stringify(q.rec, null, 1));
 console.log("MPR0 " + require("node:crypto").createHash("sha256").update(all).digest("hex"));
 process.exit(0);
 MPBJS
-MP2="$(cd "$T/mp2" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u LOKI_PR_BOT_TOKEN GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" MP_DIR="$T/mp2" bun --no-env-file --config=/dev/null "$T/mp2.js" 2>&1)"
+MP2="$(cd "$T/mp2" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u LOKI_PR_BOT_TOKEN -u LOKI_BUDGET_LEDGER GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" MP_DIR="$T/mp2" bun --no-env-file --config=/dev/null "$T/mp2.js" 2>&1)"
 MPB="$(cd "$T/mpb" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" MP_DIR="$T/mpb" bun --no-env-file --config=/dev/null "$T/mpb.js" 2>&1)"
 grep -qxF 'MPR0 2502eecfe2f94eb0c1a613fa6792e3c933e5d97acb8396a8e42189dcbfe04672' <<< "$MPB" \
     && ok "program MPR0: a single-repository program's record and output are byte for byte those recorded on v11.238.0 (normalised for paths, shas, times and run ids)" || bad "MPR0: $(grep '^MPR0 ' <<< "$MPB" || printf '%s' "$MPB" | tail -5)"
 grep -qxF 'MPR4 0 a+b true lib true true true true true true true true true true true urls ["lib"]' <<< "$MP2" \
     && ok "program MPR4: part b in a second repository waits for part a in the first, each runs in a worktree of its own repository, lands on that repository's own program branch, and each repository gets its own pull request; neither checkout moves; the account gives each repository's label and the merge order" || bad "MPR4: $(grep '^MPR4 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
+grep -qxF 'MPR4b true true true true' <<< "$MP2" \
+    && ok "program MPR4b: each repository's pull request has its own body (its own label sentence, branch and target) with the repositories listed and no local path" || bad "MPR4b: $(grep '^MPR4b ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
 grep -qxF 'MPR4s .:1/1:pr,lib:1/1:pr true true true' <<< "$MP2" \
     && ok "program MPR4s: loki status lists the program's repositories with branch, tip, parts done, label tree and pull request, and each part's repository" || bad "MPR4s: $(grep '^MPR4s ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
+grep -qxF 'MPR4c 130 true 0 done true' <<< "$MP2" \
+    && ok "program MPR4c: --repo folders are kept in the record, so a later start of the same program without the flag still finds the repository" || bad "MPR4c: $(grep '^MPR4c ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
 grep -qxF 'MPR5 6 true [".","lib2"] proven .+lib2 true open true done,done,done true true' <<< "$MP2" \
     && ok "program MPR5: a line that needs both repositories is green only with both final trees side by side; a line that needs a repository with no final tree stays open, so the program is PARTIAL with every part VERIFIED and landed" || bad "MPR5: $(grep '^MPR5 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
-grep -qxF 'MPR6 130 held true ran-after 0 done true true true' <<< "$MP2" \
-    && ok "program MPR6: a repository Loki cannot find holds the program with the answer command and runs nothing; after the answer names a checkout, a start lands the part there" || bad "MPR6: $(grep '^MPR6 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
+grep -qxF 'MPR5b proven none true true true false' <<< "$MP2" \
+    && ok "program MPR5b: a program stopped before any closing check shows a line that needs both repositories as open (green on one tree only), and no repository reads VERIFIED" || bad "MPR5b: $(grep '^MPR5b ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
+grep -qxF 'MPR6 true 130 held true ran-after 0 done true true true' <<< "$MP2" \
+    && ok "program MPR6: a repository Loki cannot find holds the program with the answer command and runs nothing; after the answer (as loki answer writes it) names a checkout, a start lands the part there" || bad "MPR6: $(grep '^MPR6 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
 grep -qxF 'MPR7 2 true 2 true true' <<< "$MP2" \
     && ok "program MPR7: --repo naming a linked worktree or a missing folder is refused before any record is written" || bad "MPR7: $(grep '^MPR7 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
+grep -qxF 'MPR9 true true lib [".","lib"] true' <<< "$MP2" \
+    && ok "program MPR9: a single-repository planner brief is the one measured on v11.238.0 (both rounds); with another repository it names it; the parser keeps repo and needs and refuses a repo that is not a name" || bad "MPR9: $(grep '^MPR9 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
 grep -q 'else if (a === "--repo" || a.startsWith("--repo="))' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q 'give it with --program' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && grep -qF -- '--repo) passthru+=(--repo "$val")' "$ROOT/autonomy/route.sh" && grep -q ' --limit --repo "' "$ROOT/autonomy/route.sh" && grep -q 'str("--repo", "<dir>", "Experimental. With --program' "$ROOT/loki-ts/src/cli/registry.ts" \
     && ok "program MPR8: --repo crosses the shell router (with its value), the registry (experimental) and the supervisor, which refuses it without --program" || bad "program MPR8: --repo wiring missing"

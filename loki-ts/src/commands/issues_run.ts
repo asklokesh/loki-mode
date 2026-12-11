@@ -1424,8 +1424,13 @@ async function remoteSetup(repoDir: string, env: NodeJS.ProcessEnv, fetchImpl: t
   const gh = (await import("../util/engine_origin.ts")).githubRepoFromUrl(origin)?.toLowerCase().replace(/\.git$/, "");
   return { hub, origin, repo: gh ?? `origin.local/${createHash("sha256").update(origin).digest("hex").slice(0, 16)}` };
 }
+/** Fleet lane 10: a goal line counts as proven only when it is; a line that needs several repositories only once a check passed with their final trees side
+ *  by side (proven_across). Until then it was shown green on one repository's tree at most, which is not proof. */
+const lineProven = (l: import("../features/speed/run_group.ts").AcceptanceLine): boolean => l.state === "proven" && (!(l.needs ?? []).length || !!l.proven_across);
+const lineText = (l: import("../features/speed/run_group.ts").AcceptanceLine, ref: (r: string) => string): string => lineProven(l) ? `proven by ${l.proven_by!.part} (${ref(l.proven_by!.receipt)})${l.proven_on ? ` on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? ` with ${Object.entries(l.proven_across).map(([k, t]) => `${k} at tree ${t.slice(0, 12)}`).join(", ")} side by side` : ""}`
+  : l.state === "proven" ? `open (shown green by ${l.proven_by!.part} on its own repository's tree only; it counts once it passes with ${(l.needs ?? []).join(", ")} side by side)` : l.state === "dropped" ? `dropped: ${l.reason}` : "open";
 /** The account's inputs from the record (issues_epic.ts programOutcome reads ProgramState). `progRef` is the program branch every landing is measured against. */
-async function programStateOf(repoDir: string, progRef: string, rec: import("../features/speed/run_group.ts").ProgramRecord, o: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; where?: (x: import("../features/speed/run_group.ts").ProgramPart) => { repoDir: string; target: string } }): Promise<{ state: import("./issues_epic.ts").ProgramState; oracleNote: string; closingId: string | null }> {
+async function programStateOf(repoDir: string, progRef: string, rec: import("../features/speed/run_group.ts").ProgramRecord, o: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; where?: (x: import("../features/speed/run_group.ts").ProgramPart) => { repoDir: string; target: string }; complete?: boolean }): Promise<{ state: import("./issues_epic.ts").ProgramState; oracleNote: string; closingId: string | null }> {
   const rg = await import("../features/speed/run_group.ts");
   const parts = rec.waves.flatMap((w) => Object.values(w.parts).map((x) => ({ w: w.n, x })));
   const closing = parts.filter((p) => p.x.closing).at(-1)?.x ?? null;
@@ -1441,9 +1446,9 @@ async function programStateOf(repoDir: string, progRef: string, rec: import("../
   const state: import("./issues_epic.ts").ProgramState = {
     parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: x.result?.verdict ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
       pr: null, cost: x.closing ? "-" : typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: !x.closing && typeof x.usd === "number" ? x.usd : null, /* the closing check runs no session */ landed: x.state === "done", superseded_by: x.superseded_by ?? null, lines: x.lines ?? [], receipt: x.result?.receipt ?? null, ...(x.closing ? { closing: true } : {}) })),
-    acceptance: rec.acceptance.map((l) => ({ id: l.id, text: l.text, state: l.state, proven_by: l.proven_by?.receipt ?? null, reason: l.reason })),
+    acceptance: rec.acceptance.map((l) => ({ id: l.id, text: l.text, state: lineProven(l) ? "proven" : l.state === "proven" ? "open" : l.state, proven_by: lineProven(l) ? l.proven_by?.receipt ?? null : null, reason: l.reason })),
     oracle, closing: closing ? { id: closing.id, outcome: closing.result?.verdict ?? "NOT RUN", integrated, receipt: closing.result?.receipt ?? null } : null,
-    complete: rec.complete, uncovered: rg.inventoryAccount(rec).uncovered, stopped: o.stopped, nothingToCompare: nothing };
+    complete: o.complete ?? rec.complete, uncovered: rg.inventoryAccount(rec).uncovered, stopped: o.stopped, nothingToCompare: nothing };
   return { state, oracleNote, closingId: closing?.id ?? null };
 }
 
@@ -1482,6 +1487,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       }
     }
     p = rg.openProgram(o.repoDir, goal);
+    if (named.length) p.rec.repo_folders = [...new Set([...(p.rec.repo_folders ?? []), ...named])]; // fleet lane 10: kept, so a bare start that continues the program finds them
+    for (const f0 of p.rec.repo_folders ?? []) { const c0 = ownCheckout(f0); if ("dir" in c0 && !named.includes(c0.dir)) named.push(c0.dir); }
     p.rec.first_opened ??= p.rec.opened_by.at;
     if (p.rec.wanted === "stopped" && !p.rec.complete) { // a stopped program is restarted only by an explicit `loki start --program`
       if (!o.explicit) { d.out(`loki: program ${progId} is stopped (${p.rec.stop_reason ?? "no reason recorded"}); start it again with: loki start --program ${shq(goal)}\n`); return 0; }
@@ -1601,7 +1608,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     // The one integrator: merges run one at a time, in the order attempts finish (a dependent starts only after its dependencies landed).
     let gate: Promise<unknown> = Promise.resolve();
     const serial = <T>(f: () => Promise<T>): Promise<T> => { const r = gate.then(f, f); gate = r.catch(() => undefined); return r; };
-    const cOf = (x: import("../features/speed/run_group.ts").ProgramPart): Ctx => (x.repo && x.repo !== "." ? ctxs.get(x.repo) : home) ?? home; // a part runs only after ctxOf joined its repository
+    const cOf = (x: import("../features/speed/run_group.ts").ProgramPart): Ctx => { if (!x.repo || x.repo === ".") return home; const c = ctxs.get(x.repo); if (!c) throw new Error(`part ${x.id} changes repository ${x.repo}, which this driver has not joined; nothing of it runs or lands in another repository`); return c; }; // runRound joins first
     const rowsOf = (receipt: string | null): { line?: unknown; status?: unknown }[] => { try { const j = JSON.parse(readFileSync(resolve(o.repoDir, receipt ?? ""), "utf8")) as { issue_acceptance?: unknown }; return Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown; status?: unknown }[] : []; } catch { return []; } };
     const integrate = (x: import("../features/speed/run_group.ts").ProgramPart, head: string, receipt: string, runId: string, wt: string | null): Promise<ProgramStopNote | null> => serial(async () => {
       const bn = boundary(x.id);
@@ -1994,9 +2001,9 @@ async function closeOnFinal(repoDir: string, treeDir: string, p: import("../feat
 /** E: the end-of-program account, printed and written beside the record (<record>.account.txt). */
 async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, progRef: string, p: import("../features/speed/run_group.ts").Program, a: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string; completing?: boolean; where?: (x: import("../features/speed/run_group.ts").ProgramPart) => { repoDir: string; target: string } }): Promise<number> {
   const rg = await import("../features/speed/run_group.ts"), ep = await import("./issues_epic.ts"), env = o.env ?? process.env;
-  // The program reads complete on disk only together with its pull request url: both are written below, in one write when a pull request is opened.
-  if (a.completing) Object.assign(p.rec, { complete: true, wanted: "stopped", stop_reason: "complete: every goal line was proven on the final tree" });
-  const { state, oracleNote } = await programStateOf(o.repoDir, progRef, p.rec, { stopped: a.stopped, verifyReceipt: a.verifyReceipt, ...(a.where ? { where: a.where } : {}) });
+  // The program reads complete on disk only after every pull request url was written: each push writes its url (complete still false), and complete
+  // is written last, below. A crash between leaves a running program that a bare start continues; push-pr then finds the open pull requests.
+  const { state, oracleNote } = await programStateOf(o.repoDir, progRef, p.rec, { stopped: a.stopped, verifyReceipt: a.verifyReceipt, ...(a.where ? { where: a.where } : {}), ...(a.completing ? { complete: true } : {}) });
   const res = ep.programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec), rec = p.rec;
   const secsSince = rec.first_opened ? (Date.now() - Date.parse(rec.first_opened)) / 1000 : 0;
   const origin = readOriginUrl(o.repoDir), g = (a: string[]): string => { try { return safeGit(o.repoDir, a).trim(); } catch { return ""; } };
@@ -2009,7 +2016,7 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     "Parts:",
     ...state.parts.map((x) => { const r = rg.findPart(rec, x.id); return `  ${x.id} (round ${x.wave})${r?.repo ? ` in ${r.repo}` : ""}: ${x.outcome}${x.landed ? ", landed" : ""}${r?.merge && r.merge.state !== "merged" ? `, not landed: ${r.merge.why ?? r.merge.state}` : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}, receipt ${x.receipt ?? "none"}, cost ${x.cost}`; }),
     "Goal lines:",
-    ...rec.acceptance.map((l) => `  ${l.id} ${l.state === "proven" ? `proven by ${l.proven_by!.part} (${l.proven_by!.receipt})${l.proven_on ? ` on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? ` with ${Object.entries(l.proven_across).map(([k, t]) => `${k} at tree ${t.slice(0, 12)}`).join(", ")} side by side` : ""}` : l.state === "dropped" ? `dropped: ${l.reason}` : "open"}${l.needs?.length ? ` (needs ${l.needs.join(", ")} together)` : ""}: ${l.text}`),
+    ...rec.acceptance.map((l) => `  ${l.id} ${lineText(l, (r) => r)}${l.needs?.length ? ` (needs ${l.needs.join(", ")} together)` : ""}: ${l.text}`),
     `Inventory: ${!inv.measured ? "none taken" : `${rec.inventory!.files.length} file(s) for ${rec.inventory!.patterns.join(", ")}: ${inv.covered.length} covered by a goal line, ${inv.excluded.length} excluded, ${inv.uncovered.length} not covered`}`,
     ...inv.excluded.map((f) => `  excluded ${f}: ${rec.inventory!.excluded[f]}`), ...inv.uncovered.slice(0, 50).map((f) => `  not covered ${f}`),
     `Old behaviour: ${oracleNote}`,
@@ -2023,7 +2030,7 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   if (multi) L.push(...multi.lines);
   // Fleet lane 10: the program's one pull request (programPublish). With no origin pinned (none at the start, or --no-pr) nothing is pushed, as before.
   const target = baseOf(o.repoDir, rec.base_branch), commands = `git push -u origin ${shq(rec.branch ?? "<branch>")} && gh pr create --head ${shq(rec.branch ?? "<branch>")} --base ${shq(target)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".pr-body.md")))}`;
-  const body = programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target, baseNow, tipNow, ...(multi ? { multi: multi.lines } : {}) });
+  const body = programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target, baseNow, tipNow, ...(multi ? { multi: repoAccount(o.repoDir, rec, res.outcome, false).lines } : {}) });
   try { writeFileSync(p.path.replace(/\.json$/, ".pr-body.md"), body); } catch { /* the push below says it has no body file */ }
   if (rec.publish && !o.noPr) {
     const pub = await programPublish(o.repoDir, p, { target, tipNow, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile: p.path.replace(/\.json$/, ".pr-body.md") });
@@ -2032,12 +2039,14 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   for (const [nm, rp] of others) { // each repository's own pull request, from its own program branch into its own target
     if (o.noPr) break;
     const gr = (x: string[]): string => { try { return safeGit(rp.path, x).trim(); } catch { return ""; } }, tgt = baseOf(rp.path, rp.base_branch), tip2 = rp.branch ? gr(["rev-parse", "--verify", "-q", `refs/heads/${rp.branch}`]) : "";
-    const cmd2 = `git -C ${shq(rp.path)} push -u origin ${shq(rp.branch ?? "<branch>")} && gh pr create --head ${shq(rp.branch ?? "<branch>")} --base ${shq(tgt)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".pr-body.md")))}`;
+    const bodyFile = p.path.replace(/\.json$/, `.pr-body-${nm.replace(/[^A-Za-z0-9_.-]/g, "-")}.md`), base2 = rp.base_branch ? gr(["rev-parse", "--verify", "-q", `refs/heads/${rp.base_branch}^{commit}`]) : "";
+    try { writeFileSync(bodyFile, programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target: tgt, baseNow: base2, tipNow: tip2, multi: repoAccount(o.repoDir, rec, res.outcome, false).lines, repoName: nm, st: rp })); } catch { /* the push says it has no body file */ }
+    const cmd2 = `git -C ${shq(rp.path)} push -u origin ${shq(rp.branch ?? "<branch>")} && gh pr create --head ${shq(rp.branch ?? "<branch>")} --base ${shq(tgt)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, bodyFile))}`;
     if (!rp.publish) { L.push(`Pull request (${nm}): not opened: that checkout had no origin when it joined the program; push the branch and open one: ${cmd2}`); continue; }
-    const pub = await programPublish(rp.path, p, { target: tgt, tipNow: tip2, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile: p.path.replace(/\.json$/, ".pr-body.md"), st: rp });
+    const pub = await programPublish(rp.path, p, { target: tgt, tipNow: tip2, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile, st: rp });
     L.push(pub.ok ? `Pull request (${nm}): ${pub.url} (${pub.draft ? "draft" : "ready for review"}; ${pub.existing === true ? "the open pull request for this branch, its body updated" : pub.existing === false ? "opened" : "pushed"})${pub.note ? `; ${pub.note}` : ""}` : `Pull request (${nm}): not opened: ${pub.why}; push the branch and open one yourself: ${cmd2}`);
   }
-  if (a.completing) rg.writeProgram(p.path, p.rec); // complete on disk (with the url, when a pull request was opened above, already in the same record)
+  if (a.completing) { Object.assign(p.rec, { complete: true, wanted: "stopped", stop_reason: "complete: every goal line was proven on the final tree" }); rg.writeProgram(p.path, p.rec); } // last: after every url above
   const text = `${L.join("\n")}\n`;
   try { writeFileSync(p.path.replace(/\.json$/, ".account.txt"), text); } catch { /* printed below */ }
   a.out(`\n${text}`);
@@ -2046,21 +2055,21 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
 /** Fleet lane 10: one line per repository of a program (its branch and tip, the (base, tree) its label was computed on, and its own label: the goal lines
  *  its parts carry, proven on its own final tree), the order to merge them in (a repository a part depends on before the repository of that part), and
  *  the overall line. Never one label for all: a repository's VERIFIED says nothing about the others, and no cross-repository merge is atomic. */
-function repoAccount(repoDir: string, rec: import("../features/speed/run_group.ts").ProgramRecord, overall: string): { lines: string[]; order: string[] } {
+function repoAccount(repoDir: string, rec: import("../features/speed/run_group.ts").ProgramRecord, overall: string, paths = true): { lines: string[]; order: string[] } {
   const parts = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing), repoOf = (x: { repo?: string }): string => (x.repo && x.repo !== "." ? x.repo : ".");
   const names = [".", ...Object.keys(rec.repos ?? {})], after = new Map<string, Set<string>>(names.map((n) => [n, new Set<string>()]));
   for (const x of parts) for (const dd of x.depends_on) { const y = parts.find((z) => z.id === dd); if (y && repoOf(y) !== repoOf(x)) after.get(repoOf(x))?.add(repoOf(y)); }
   const order: string[] = [], left = [...names];
   while (left.length) { const i = left.findIndex((n) => [...after.get(n)!].every((m) => order.includes(m) || !names.includes(m))); const k = i < 0 ? 0 : i; order.push(left[k]!); left.splice(k, 1); } // a cycle keeps the listed order
-  const label = (n: string): string => {
-    const ids = [...new Set(parts.filter((x) => repoOf(x) === n && !x.superseded_by).flatMap((x) => x.lines ?? []))], ls = rec.acceptance.filter((l) => ids.includes(l.id) && l.state !== "dropped"), proven = ls.filter((l) => l.state === "proven");
-    return !ls.length ? "no goal line of its own" : proven.length === ls.length ? `VERIFIED (${ls.length} of its goal lines proven on its final tree)` : proven.length ? `PARTIAL (${proven.length} of ${ls.length} of its goal lines proven; open: ${ls.filter((l) => l.state !== "proven").map((l) => l.id).join(", ")})` : `FAILED (none of its ${ls.length} goal lines proven)`;
+  const label = (n: string, onTip: boolean): string => {
+    const ids = [...new Set(parts.filter((x) => repoOf(x) === n && !x.superseded_by).flatMap((x) => x.lines ?? []))], ls = rec.acceptance.filter((l) => ids.includes(l.id) && l.state !== "dropped"), proven = ls.filter(lineProven);
+    return !ls.length ? "no goal line of its own" : proven.length === ls.length && !onTip ? `PARTIAL (its lines were proven, but not on its current tip: ${rec.label_on || rec.repos?.[n]?.label_on ? "its branch moved after the label" : "no closing check ran"})` : proven.length === ls.length ? `VERIFIED (${ls.length} of its goal lines proven on its final tree)` : proven.length ? `PARTIAL (${proven.length} of ${ls.length} of its goal lines proven; open: ${ls.filter((l) => l.state !== "proven").map((l) => l.id).join(", ")})` : `FAILED (none of its ${ls.length} goal lines proven)`;
   };
   const show = (n: string): string => (n === "." ? `${basename(repoDir)} (this checkout)` : n);
   const lines = ["Repositories:", ...names.map((n) => {
     const r = n === "." ? { path: repoDir, branch: rec.branch ?? null, base_branch: rec.base_branch ?? null, label_on: rec.label_on ?? null } : rec.repos![n]!;
     const tip = (() => { try { return r.branch ? safeGit(r.path, ["rev-parse", "--verify", "-q", `refs/heads/${r.branch}`]).trim() : ""; } catch { return ""; } })(), lb = r.label_on;
-    return `  ${show(n)}: ${r.branch ?? "(no branch)"}${tip ? ` at ${tip.slice(0, 12)}` : ""}${n === "." ? "" : ` in ${r.path}`}; ${lb ? `label on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${r.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}` : "not labelled"}: ${label(n)}`;
+    return `  ${show(n)}: ${r.branch ?? "(no branch)"}${tip ? ` at ${tip.slice(0, 12)}` : ""}${n === "." || !paths ? "" : ` in ${r.path}`}; ${lb ? `label on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${r.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}` : "not labelled"}: ${label(n, !!lb && !!tip && lb.tree === tip)}`;
   }), `Merge order: ${order.map(show).join(", then ")} (no merge across repositories is atomic; merge each pull request only after the ones before it)`,
     `Overall: ${overall}${overall === "VERIFIED" ? " (every repository's lines proven on its final tree, and every line that needs several repositories proven with them side by side)" : ""}`];
   return { lines, order };
@@ -2075,18 +2084,18 @@ function receiptRef(repoDir: string, path: string | null | undefined): string {
 /** Fleet lane 10: the pull request body of a program, from the same state the account reads: the goal, the label and the (base, tree) it was computed
  *  on, every part with its outcome and receipt, every goal line with the receipt that proved it on which tree, and what is not proven. No local paths. */
 function programPrBody(repoDir: string, progId: string, goal: string, rec: import("../features/speed/run_group.ts").ProgramRecord, state: import("./issues_epic.ts").ProgramState,
-  res: { outcome: string; caps: string[] }, w: { target: string; baseNow: string; tipNow: string; multi?: string[] }): string {
-  const lb = rec.label_on ?? null, open = rec.acceptance.filter((l) => l.state !== "proven");
+  res: { outcome: string; caps: string[] }, w: { target: string; baseNow: string; tipNow: string; multi?: string[]; repoName?: string; st?: { branch?: string | null; base_branch?: string | null; label_on?: { base: string | null; tree: string } | null } }): string {
+  const st = w.st ?? rec, lb = st.label_on ?? null, open = rec.acceptance.filter((l) => !lineProven(l));
   return [
-    `## Loki program ${progId}: ${res.outcome}`, "",
+    `## Loki program ${progId}: ${res.outcome}${w.repoName ? ` (repository ${w.repoName})` : ""}`, "",
     `Asked: ${oneLineText(goal).slice(0, 1000)}`, "",
-    lb ? `The label was computed on tree ${lb.tree.slice(0, 12)} of ${rec.branch}${lb.base ? `, with ${rec.base_branch ?? w.target} at ${lb.base.slice(0, 12)} merged in` : ""}.${lb.base && w.baseNow && w.baseNow !== lb.base ? ` ${rec.base_branch} has moved to ${w.baseNow.slice(0, 12)} since, so the label describes that tree, not the newest ${rec.base_branch}.` : ""}${w.tipNow && w.tipNow !== lb.tree ? " The program branch has moved since, so this pull request is a draft." : ""}`
+    lb ? `The label was computed on tree ${lb.tree.slice(0, 12)} of ${st.branch}${lb.base ? `, with ${st.base_branch ?? w.target} at ${lb.base.slice(0, 12)} merged in` : ""}.${lb.base && w.baseNow && w.baseNow !== lb.base ? ` ${st.base_branch} has moved to ${w.baseNow.slice(0, 12)} since, so the label describes that tree, not the newest ${st.base_branch}.` : ""}${w.tipNow && w.tipNow !== lb.tree ? " The program branch has moved since, so this pull request is a draft." : ""}`
       : "No closing check ran, so no tree carries a label.", "",
     ...(w.multi ? ["### Repositories", ...w.multi.map((x) => `- ${x.trim()}`), ""] : []),
     "### Parts",
     ...state.parts.map((x) => `- ${x.id} (round ${x.wave}): ${oneLineText(x.outcome)}${x.landed ? ", landed" : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}; ${receiptRef(repoDir, x.receipt)}`), "",
     "### Goal lines",
-    ...rec.acceptance.map((l) => `- ${l.id} ${l.state === "proven" && l.proven_by ? `proven by part ${l.proven_by.part}, ${receiptRef(repoDir, l.proven_by.receipt)}${l.proven_on ? `, on tree ${l.proven_on.tree.slice(0, 12)}` : ""}` : l.state === "dropped" ? `dropped: ${oneLineText(l.reason ?? "no reason")}` : "open"}: ${oneLineText(l.text)}`), "",
+    ...rec.acceptance.map((l) => `- ${l.id} ${lineProven(l) && l.proven_by ? `proven by part ${l.proven_by.part}, ${receiptRef(repoDir, l.proven_by.receipt)}${l.proven_on ? `, on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? `, with ${Object.keys(l.proven_across).join(" and ")} side by side` : ""}` : l.state === "dropped" ? `dropped: ${oneLineText(l.reason ?? "no reason")}` : l.state === "proven" ? `open (it needs ${(l.needs ?? []).join(", ")} side by side and was not proven so)` : "open"}: ${oneLineText(l.text)}`), "",
     ...(res.outcome === "VERIFIED" ? [] : ["### Not proven", ...open.map((l) => `- ${l.id} ${l.state}: ${oneLineText(l.text)}`), ...res.caps.slice(0, 20).map((c) => `- ${oneLineText(c)}`), ""]),
     `Merge into ${w.target}. Written by Loki from the program record; every line above is read from it.`, "",
   ].join("\n");

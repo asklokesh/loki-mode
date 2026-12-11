@@ -547,8 +547,9 @@ export interface ProgramRecord extends MilestoneRecord {
    *  script refuses an origin changed since); url, draft and head are written once a pull request was opened or updated for that head. Absent: no
    *  pull request is wanted (--no-pr) or the checkout had no origin. */
   publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string };
-  /** Fleet lane 10: the other repositories this program changes, by name. Absent for a program of one repository. */
-  repos?: Record<string, ProgramRepo>;
+  /** Fleet lane 10: the other repositories this program changes, by name, and the checkout folders the person named with --repo (kept, so a bare start
+   *  that continues the program finds them again). Both absent for a program of one repository. */
+  repos?: Record<string, ProgramRepo>; repo_folders?: string[];
 }
 export interface Program { path: string; rec: ProgramRecord }
 export class ProgramWriteError extends Error {}
