@@ -1331,6 +1331,61 @@ await leg("L2c loki queue run --parallel: the user's number is used as given (6 
   await run;
   eq(most, 6, "items in flight at once");
 });
+// #828 F4: the Hub halt switch and the stored open-item caps (POST /v1/queue/settings), kept as actions rows the retention sweep never removes.
+await leg("F4a halt: lease hands out nothing (reason halted, the worker keeps polling) while enqueue still works; clearing it leases again", () => {
+  const db = store();
+  eq(Q.queueSettings(db).halted, false, "not halted with no row");
+  eq(add(db, "acme/api#1").status, 201, "queued");
+  const h = Q.setQueueSettings(db, { halt: true, reason: "incident 42" }, { now: at(1) });
+  eq([h.status, h.body.settings.halted, h.body.settings.reason], [200, true, "incident 42"], "halted");
+  const l = Q.lease(db, { owner: "w" }, { now: at(2), limits: LIM });
+  eq([l.status, l.body.item, l.body.reason, l.body.halt_reason], [200, null, "halted", "incident 42"], "lease while halted");
+  eq(add(db, "acme/api#2", {}, 3).status, 201, "enqueue while halted");
+  // the retention sweep (kind queue.%) far in the future still keeps the halt
+  eq(add(db, "acme/web#1", { repo: "acme/web" }, 86_400 * 400).status, 201, "an enqueue a year later");
+  eq(Q.queueSettings(db).halted, true, "the halt survives the retention sweep");
+  eq(Q.setQueueSettings(db, { halt: false }, { now: at(4) }).body.settings, { ...Q.queueSettings(db), halted: false, reason: null }, "cleared");
+  ok(Q.lease(db, { owner: "w" }, { now: at(5), limits: LIM }).body.item?.id, "leases again once cleared");
+  eq(Q.setQueueSettings(db, { halt: "yes" }).status, 400, "halt must be a boolean");
+  eq(Q.setQueueSettings(db, {}).status, 400, "nothing to set");
+  eq(Q.setQueueSettings(db, { org: "acme", halt: true }).status, 400, "the halt is global");
+});
+await leg("F4b caps: the global stored cap and, with tenancy on, an organisation's cap refuse an enqueue with 429 and the cap in the message; null removes it", () => {
+  const db = store();
+  eq(Q.setQueueSettings(db, { max_open: 2 }, { now: at(0) }).body.settings.max_open, 2, "global cap set");
+  eq([add(db, "acme/api#1").status, add(db, "acme/api#2").status], [201, 201], "two under the cap");
+  const r = add(db, "acme/api#3");
+  eq([r.status, r.body.code, r.body.max_open], [429, "queue_quota", 2], "third refused");
+  ok(/caps open queue items at 2/.test(String(r.body.error)), `message names the cap: ${r.body.error}`);
+  eq(Q.setQueueSettings(db, { max_open: null }).body.settings.max_open, null, "cap removed");
+  eq(add(db, "acme/api#3").status, 201, "queued once the cap is removed");
+  eq(Q.setQueueSettings(db, { org: "acme", max_open: 1 }).status, 404, "an unknown organisation is refused");
+  db.query("insert into orgs (id, name, created_at) values ('acme', 'Acme', ?)").run(at(0).toISOString());
+  db.query("insert into projects (org_id, id, name, created_at) values ('acme', 'p', 'P', ?)").run(at(0).toISOString());
+  db.query("insert into project_repos (org_id, project_id, repo) values ('acme', 'p', 'acme/api')").run();
+  eq(Q.setQueueSettings(db, { org: "acme", max_open: 3 }).status, 200, "organisation cap set");
+  const was = process.env.LOKI_TENANCY;
+  try {
+    delete process.env.LOKI_TENANCY;
+    eq(add(db, "acme/api#4").status, 201, "tenancy off: the organisation cap is not read");
+    process.env.LOKI_TENANCY = "1";
+    const o = add(db, "acme/api#5");
+    eq([o.status, o.body.code, o.body.org, o.body.max_open], [429, "queue_quota", "acme", 3], "organisation over its cap");
+    eq(add(db, "other/svc#1", { repo: "other/svc" }).status, 201, "another organisation's repository is not counted");
+  } finally { if (was === undefined) delete process.env.LOKI_TENANCY; else process.env.LOKI_TENANCY = was; }
+});
+await leg("F4c the settings routes are the owner's: declared machine, a halted Hub says so in stats and lease", async () => {
+  eq([auth.requiredScope("GET", "/v1/queue/settings"), auth.requiredScope("POST", "/v1/queue/settings")], ["machine", "machine"], "owner only");
+  const a = mk({ queue: true, token: "own" });
+  eq((await call(a, "POST", "/v1/queue/settings", { body: { halt: true } })).status, 401, "no token");
+  const s = await call(a, "POST", "/v1/queue/settings", { tok: "own", body: { halt: true, reason: "stop now" } });
+  eq([s.status, (s.body.settings as { halted: boolean }).halted], [200, true], "set");
+  eq((await call(a, "GET", "/v1/queue/stats", { tok: "own" })).body.halted, true, "stats shows the halt");
+  eq((await call(a, "POST", "/v1/queue/items", { tok: "own", body: { kind: "start", ref: "acme/api#1", repo: "acme/api" } })).status, 201, "enqueue works");
+  eq((await call(a, "POST", "/v1/queue/lease", { tok: "own", body: { owner: "w" } })).body.reason, "halted", "lease answers halted");
+  eq(((await call(a, "GET", "/v1/queue/settings", { tok: "own" })).body.settings as { reason: string }).reason, "stop now", "read back");
+  a.close();
+});
 
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)

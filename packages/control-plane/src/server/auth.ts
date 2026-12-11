@@ -192,6 +192,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/queue/items/:id/fail", "machine"],
   ["POST", "/v1/queue/items/:id/cancel", "machine"],
   ["POST", "/v1/queue/items/:id/release", "machine"],
+  ["GET", "/v1/queue/settings", "machine"], // F4 (#828): the Hub halt switch and open-item caps, owner only
+  ["POST", "/v1/queue/settings", "machine"],
   // lane B2 campaigns (mounted only with LOKI_QUEUE=control on the server, behind the queue's guard): owner only in this release
   ["GET", "/v1/campaigns", "machine"],
   ["POST", "/v1/campaigns", "machine"],

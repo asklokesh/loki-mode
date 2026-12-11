@@ -13,7 +13,7 @@ import type { Database } from "bun:sqlite";
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel } from "../actor.ts";
-import { isLoopbackHost } from "../auth.ts";
+import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
@@ -108,6 +108,62 @@ function record(sqlite: Database, at: string, kind: string, id: string, result: 
     .run(at, actorLabel("local"), `queue.${kind}`, id, result, clip(redactSecrets(JSON.stringify(detail)), 2000));
 }
 
+// F4 (#828): the Hub's queue settings, a global halt and caps on open (queued plus leased) items, global or per organisation. Kept as rows of the
+// actions table (kind hub.queue_settings, target "*" or an organisation id; the newest row of a target is its setting), so every server on one store
+// reads the same value inside its own transaction and the history of who halted or capped is the audit trail. The retention sweep in enqueue
+// removes only queue.% rows, never these. No row: not halted and no cap (the server's own LOKI_QUEUE_MAX_OPEN still applies).
+const SETTINGS_KIND = "hub.queue_settings";
+export type QueueSettings = { halted: boolean; reason: string | null; max_open: number | null; at: string | null; by: string | null };
+export function queueSettings(sqlite: Database, target = "*"): QueueSettings {
+  const r = sqlite.query("select ts, actor, detail from actions where kind = ? and target = ? order by id desc limit 1").get(SETTINGS_KIND, target) as { ts: string; actor: string; detail: string | null } | null;
+  const d = (r ? parseJson(r.detail) : null) as { halted?: unknown; reason?: unknown; max_open?: unknown } | null;
+  const cap = d && Number.isInteger(d.max_open) && (d.max_open as number) >= 0 ? (d.max_open as number) : null;
+  return { halted: d?.halted === true, reason: typeof d?.reason === "string" ? d.reason : null, max_open: cap, at: r?.ts ?? null, by: r?.actor ?? null };
+}
+/** Set the global halt or a cap. Body: { halt?: boolean, reason?: string, max_open?: integer >= 0 or null (no cap), org?: id }. With org only max_open
+ *  is taken (the halt is global). A field left out keeps its value. Answers the settings now in force. */
+export function setQueueSettings(sqlite: Database, b: Record<string, unknown>, o: { now?: Date } = {}): QueueResult {
+  const org = b.org === undefined || b.org === null ? null : typeof b.org === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(b.org) ? b.org : undefined;
+  if (org === undefined) return bad("org must be an organisation id");
+  if (b.halt !== undefined && typeof b.halt !== "boolean") return bad("halt must be true or false");
+  if (org && (b.halt !== undefined || b.reason !== undefined)) return bad("the halt is global: set it without org");
+  if (b.reason !== undefined && (typeof b.reason !== "string" || b.reason.length > 500)) return bad("reason must be a string of at most 500 characters");
+  const cap = b.max_open === undefined ? undefined : b.max_open === null ? null : Number.isInteger(b.max_open) && (b.max_open as number) >= 0 && (b.max_open as number) <= 1_000_000 ? (b.max_open as number) : NaN;
+  if (Number.isNaN(cap)) return bad("max_open must be an integer from 0 to 1000000, or null for no cap");
+  if (b.halt === undefined && cap === undefined) return bad("give halt or max_open");
+  const now = (o.now ?? new Date()).toISOString(), target = org ?? "*";
+  let out: QueueResult = { status: 503, body: { error: "not written" } };
+  sqlite.transaction(() => {
+    if (org && !sqlite.query("select 1 from orgs where id = ?").get(org)) { out = { status: 404, body: { error: `no organisation ${org}`, code: "org_not_found" } }; return; }
+    const cur = queueSettings(sqlite, target);
+    const halted = b.halt === undefined ? cur.halted : (b.halt as boolean);
+    const reason = !halted ? null : typeof b.reason === "string" ? b.reason : b.halt === undefined ? cur.reason : null;
+    const next = { halted, reason, max_open: cap === undefined ? cur.max_open : cap };
+    sqlite.query("insert into actions (ts, actor, kind, target, result, detail) values (?, ?, ?, ?, ?, ?)")
+      .run(now, actorLabel("local"), SETTINGS_KIND, target, "ok", clip(redactSecrets(JSON.stringify(next)), 2000));
+    out = { status: 200, body: { target, settings: queueSettings(sqlite, target) } };
+  }).immediate();
+  return out;
+}
+/** The 429 for an enqueue over a stored cap, or null. The global cap counts every open item; with tenancy on, each organisation holding the item's
+ *  repository (project_repos) is checked against its own cap over the open items of its repositories. Called inside the enqueue transaction. */
+function capRefusal(sqlite: Database, repo: string | null): QueueResult | null {
+  const g = queueSettings(sqlite, "*");
+  if (g.max_open !== null) {
+    const n = (sqlite.query(`select count(*) n from queue_items where state in ${OPEN}`).get() as { n: number }).n;
+    if (n >= g.max_open) return { status: 429, body: { error: `the Hub caps open queue items at ${g.max_open} and ${n} are open; retry when some finish`, code: "queue_quota", max_open: g.max_open } };
+  }
+  if (repo === null || !tenancyOn(process.env)) return null;
+  const orgIds = (sqlite.query("select distinct org_id from project_repos where lower(repo) = ?").all(repo) as { org_id: string }[]).map((r) => r.org_id);
+  for (const org of orgIds) {
+    const c = queueSettings(sqlite, org);
+    if (c.max_open === null) continue;
+    const n = (sqlite.query(`select count(*) n from queue_items where state in ${OPEN} and repo in (select lower(repo) from project_repos where org_id = ?)`).get(org) as { n: number }).n;
+    if (n >= c.max_open) return { status: 429, body: { error: `organisation ${org} caps open queue items at ${c.max_open} and ${n} are open; retry when some finish`, code: "queue_quota", org, max_open: c.max_open } };
+  }
+  return null;
+}
+
 export type EnqueueIn = { kind?: unknown; ref?: unknown; repo?: unknown; request?: unknown; dedupe_key?: unknown; priority?: unknown; max_attempts?: unknown };
 export type QueueResult = { status: 200 | 201 | 400 | 403 | 404 | 409 | 429 | 503; body: Record<string, unknown> };
 const bad = (error: string, code = "bad_request"): QueueResult => ({ status: 400, body: { error, code } });
@@ -198,6 +254,8 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     }
     const open = (sqlite.query(`select count(*) n from queue_items where state in ${OPEN}`).get() as { n: number }).n;
     if (open >= lim.maxOpen) { out = { status: 429, body: { error: `the queue holds ${open} open items (limit ${lim.maxOpen}); retry later`, code: "queue_full" } }; return; }
+    const capped = capRefusal(sqlite, repo); // F4 (#828): the stored caps (POST /v1/queue/settings)
+    if (capped) { out = capped; return; }
     const id = `q-${randomUUID()}`;
     const changeId = o.internal ? o.internal.changeId : changeIdFor({ issueRef: ref, originRepo: repo, runId: id });
     sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at)
@@ -238,6 +296,9 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
   let out: QueueResult = { status: 200, body: { item: null, reason: "empty" } };
   sqlite.transaction(() => {
     sweepExpired(sqlite, now);
+    // F4 (#828): while the owner has halted the Hub nothing is leased; a worker gets this answer and keeps polling, and enqueue still works
+    const halt = queueSettings(sqlite, "*");
+    if (halt.halted) { out = { status: 200, body: { item: null, reason: "halted", ...(halt.reason ? { halt_reason: halt.reason } : {}) } }; return; }
     // B2: top every running campaign up to its concurrency before the pick (a savepoint of its own; a failure changes nothing here)
     campaignTick(sqlite, now, null, lim);
     const active = (sqlite.query("select count(*) n from queue_items where state = 'leased'").get() as { n: number }).n;
@@ -432,7 +493,10 @@ export function mount(ctx: RouteCtx): void {
     const r = sqlite.query("select * from queue_items where id = ?").get(c.req.param("id")) as Row | null;
     return r ? { status: 200, body: { item: itemOut(r), view: itemView(sqlite, r) } } : { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
   })));
-  app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => { const s = queueStats(sqlite); return { status: s.status, body: { ...s.body, runners: runnersHeard(sqlite) } }; })));
+  app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => { const s = queueStats(sqlite); return { status: s.status, body: { ...s.body, halted: queueSettings(sqlite).halted, runners: runnersHeard(sqlite) } }; })));
+  // F4 (#828): the halt switch and the open-item caps (owner only, auth.ts ROUTE_SCOPES)
+  app.get("/v1/queue/settings", async (c) => send(c, await guard(c, () => { const org = c.req.query("org"); return { status: 200, body: { settings: queueSettings(sqlite), ...(org ? { org: queueSettings(sqlite, org) } : {}) } }; })));
+  app.post("/v1/queue/settings", async (c) => send(c, await guard(c, (b) => setQueueSettings(sqlite, b))));
   app.post("/v1/queue/lease", async (c) => send(c, await guard(c, (b) => lease(sqlite, b))));
   app.post("/v1/queue/items/:id/heartbeat", async (c) => send(c, await guard(c, (b) => heartbeat(sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/complete", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "complete", b))));
