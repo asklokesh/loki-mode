@@ -73,54 +73,28 @@ increasing order of strength:
    custody; on a developer laptop where the agent runs as the user, there is
    often nowhere to put such a key that the agent cannot reach.
 2. **An external witness**: periodically pin the chain tip somewhere append-only
-   that the agent cannot rewrite. `writeWitness` already exists at
-   `src/audit/crosslink.js:234` and has zero production callers.
+   that the agent cannot rewrite. Nothing in Loki does this today.
 3. **A signature over the tip** with a key held off the machine.
 
 Only 2 and 3 survive an adversary who controls the machine, which is the case
 that matters for a receipt a third party is meant to trust.
 
-## What is closed as of v9.30.0
+## What exists today
 
-`writeWitness` is now wired and, more importantly, **reconciled**. The gap was
-not only that nothing called it: `verifyUnified` called `verifyWitnessFile`,
-which checks the witness file's own monotonicity and never compares a witnessed
-tip to the live chain. Measured before the fix, with a witness file present and
-valid:
-
-```
-witnessed tip : 337d47ce70...      live tip now : d376cdd97d...
-verifyUnified : {"valid":true, "witness":{"present":true,"valid":true}}
-```
-
-A witness nobody reconciles is not a control. `reconcileWitnessedPrefix`
-(`src/audit/crosslink.js`) now compares each witnessed tip against the chain
-entry at that position, and `verifyUnified` folds the result into its verdict.
-The same forgery now returns `valid:false` with the entry named.
-
-The comparison is prefix-based rather than tip-equality on purpose: a chain
-legitimately grows after a witness, so requiring the tips to match would fire on
-normal operation, and a guard that fires on normal operation gets turned off.
-Both directions are mutation-tested.
-
-**What is still open, precisely.** A local witness file is itself rewritable by
-the same adversary. What the reconciliation buys is that forging now requires
-rewriting the chain AND every witness consistently, rather than the chain alone.
-That is a higher bar, not a closed door. The closed door is an external witness
-command (`writeWitness` with `witnessCommand` in `src/audit/crosslink.js`), which
-ships the witness line off the machine to a WORM mount or timestamping
-authority: an out-of-band copy is the only form that survives an adversary who
-controls this host. Nothing passes one today: `LOKI_AUDIT_WITNESS_COMMAND` was
-read only by the deleted subscriber.
-
-Two honest limits that remain:
-
-- Nothing writes an agent chain or a witness: the event subscriber that did
-  (`src/audit/subscriber.js`, started only by the legacy loop removed in
-  11.232.0) was deleted. The dashboard audit log
-  (`dashboard/audit.py`) is separate: on by default, off with
-  `LOKI_AUDIT_DISABLED=true`.
-- Nothing yet witnesses on the Bun route.
+- `reconcileWitnessedPrefix` (`src/audit/crosslink.js`) compares each witnessed
+  tip in `.loki/audit/witness.jsonl` against the agent chain entry at that
+  position, and `loki audit verify-manifest` folds the result into its verdict.
+  The comparison is prefix-based on purpose: a chain grows after a witness.
+- Nothing writes a witness. The writer (`writeWitness`) and the unified
+  agent-plus-dashboard verifier (`crossLink`, `verifyUnified`) had no caller and
+  were removed, and `LOKI_AUDIT_WITNESS_COMMAND` was read only by the deleted
+  event subscriber.
+- Nothing writes an agent chain either: that subscriber (`src/audit/subscriber.js`,
+  started only by the legacy loop removed in 11.232.0) was deleted.
+- The dashboard audit log writer (`log_event` in `dashboard/audit.py`) is
+  imported by nothing since the Python dashboard server was removed. Its
+  `verify_log_integrity` and the `python3 dashboard/audit.py verify|tip|prefix|prune`
+  commands still read logs written by older installs.
 
 ## Current honest claim
 

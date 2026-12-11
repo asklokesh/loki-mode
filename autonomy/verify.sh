@@ -2300,8 +2300,6 @@ verify_emit_evidence() {
     _V_START="$started_at" \
     _V_DONE="$completed_at" \
     _V_BLOCKON="$block_on" \
-    _V_LEDGER_SHA="${_VERIFY_EXPECT_LEDGER_SHA:-}" \
-    _V_LEDGER_HASHOK="${_VERIFY_EXPECT_LEDGER_HASH_OK:-}" \
     _V_SCOPE_FILES="${VERIFY_SCOPE_FILES:-}" \
     _V_SCOPE_NET="${VERIFY_SCOPE_NET_LINES:-}" \
     _V_SCOPE_VERDICT="${VERIFY_SCOPE_VERDICT:-}" \
@@ -2403,18 +2401,6 @@ doc = {
     "findings": findings,
     "suppressed": [],
 }
-
-# Annotate-before-act ledger hash embed (additive; ONLY when a ledger was
-# present this run). Embedding the ledger_sha256 into evidence.json makes an
-# expectation edited after the fact detectable from the evidence document, the
-# same tamper-evidence proof.json carries. When no ledger existed the env var is
-# empty and this key is omitted, so evidence.json stays byte-identical to today.
-_ledger_sha = os.environ.get("_V_LEDGER_SHA") or ""
-if _ledger_sha:
-    doc["expectation_ledger"] = {
-        "ledger_sha256": _ledger_sha,
-        "hash_ok": (os.environ.get("_V_LEDGER_HASHOK") == "true"),
-    }
 
 # Code-scope / locality record (rank 10, advisory-first). Additive top-level
 # "scope" object; the verdict here is a LABEL only and never affects the
@@ -2743,200 +2729,6 @@ verify_spec_drift_gate() {
     else
         _verify_add_gate "spec_drift" "pass" "loki-spec" "spec is in sync with its lock" "true"
     fi
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# Annotate-before-act expectation-ledger gate (autonomy/lib/expectation-ledger.py).
-#
-# When a pre-committed expectation ledger exists at .loki/expectations/<iter>.json
-# (written BEFORE the act/verify), diff its predicted outcomes against the actual
-# observations recorded at .loki/expectations/<iter>.observed.json. Any predicted
-# check that was silently DROPPED (never executed) or CONTRADICTED (actual !=
-# expected) becomes a finding; an UNEVALUABLE prediction -> inconclusive ->
-# CONCERNS (never VERIFIED). A ledger whose recorded hash no longer matches its
-# own entries (edited after the fact) is a tamper finding.
-#
-# ADDITIVE + fail-open. Nothing writes a ledger yet in the common case, so:
-#   - No ledger file present  -> this returns immediately, adds NO gate row and
-#     NO finding, so evidence.json is BYTE-IDENTICAL to today.
-#   - LOKI_EXPECTATION_LEDGER=0 -> disabled entirely (same byte-identical result).
-#   - python3 missing, module missing, or any error -> a single inconclusive
-#     gate row at most, never an abort, never a silent pass.
-#
-# The embedded ledger_sha256 is folded into evidence.json (verify_emit_evidence
-# reads _VERIFY_EXPECT_LEDGER_SHA / _VERIFY_EXPECT_LEDGER_HASH_OK) so an
-# expectation edited after write is detectable from the evidence document too.
-# ---------------------------------------------------------------------------
-verify_expectation_ledger_gate() {
-    local tree="${1:-.}"
-
-    # Opt-out knob, consistent with other verify env knobs. Default ON, but the
-    # gate is a total no-op unless a ledger file actually exists, so default-ON is
-    # byte-identical to today for every run that has no ledger.
-    if [ "${LOKI_EXPECTATION_LEDGER:-1}" = "0" ]; then
-        return 0
-    fi
-
-    local expect_dir="$tree/.loki/expectations"
-    expect_dir="${expect_dir#./}"
-    # No ledger directory at all -> byte-identical no-op (no gate row emitted).
-    [ -d "$expect_dir" ] || return 0
-
-    # Pick the most recent ledger (highest-numbered / newest .json that is not an
-    # .observed.json sidecar). No ledger file -> byte-identical no-op.
-    local ledger_file=""
-    local _f
-    for _f in "$expect_dir"/*.json; do
-        [ -f "$_f" ] || continue
-        case "$_f" in
-            *.observed.json) continue ;;
-        esac
-        if [ -z "$ledger_file" ] || [ "$_f" -nt "$ledger_file" ]; then
-            ledger_file="$_f"
-        fi
-    done
-    [ -n "$ledger_file" ] || return 0
-
-    # Derive the iteration token from the ledger filename (<iter>.json).
-    local iter
-    iter="$(basename "$ledger_file" .json)"
-    local observed_file="$expect_dir/$iter.observed.json"
-    [ -f "$observed_file" ] || observed_file=""
-
-    local mod
-    mod="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/expectation-ledger.py"
-    if [ ! -f "$mod" ]; then
-        _verify_add_gate "expectation_ledger" "inconclusive" "loki-ledger" "ledger present but expectation-ledger module not found" "true"
-        return 0
-    fi
-    if ! command -v python3 >/dev/null 2>&1; then
-        _verify_add_gate "expectation_ledger" "inconclusive" "loki-ledger" "ledger present but python3 not on PATH" "true"
-        return 0
-    fi
-
-    # Compare via the module. It prints TAB-separated finding lines (verify TSV
-    # shape) on stdout for contradicted/dropped/tamper, a GATE:<status>:<summary>
-    # control line for the gate row, and SHA:/HASHOK: control lines for the
-    # evidence embed. Any failure degrades to a single inconclusive gate.
-    local compare_out
-    compare_out="$(
-        _LK_LOKI_DIR="$expect_dir/.." \
-        _LK_ITER="$iter" \
-        _LK_OBSERVED="$observed_file" \
-        _LK_MOD="$mod" \
-        _verify_py - <<'PYEOF' 2>/dev/null
-import importlib.util, json, os, sys
-
-mod_path = os.environ["_LK_MOD"]
-loki_dir = os.environ["_LK_LOKI_DIR"]
-iteration = os.environ["_LK_ITER"]
-observed_path = os.environ.get("_LK_OBSERVED") or ""
-
-spec = importlib.util.spec_from_file_location("expectation_ledger", mod_path)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-
-observed = {}
-if observed_path and os.path.isfile(observed_path):
-    try:
-        with open(observed_path) as f:
-            observed = json.load(f)
-    except Exception:
-        observed = {}
-    if not isinstance(observed, dict):
-        observed = {}
-
-res = mod.compare(loki_dir, iteration, observed)
-
-def emit_finding(sev, source, fpath, msg):
-    # verify TSV: severity \t category \t source \t file \t line \t message
-    line = str(msg).replace("\t", " ").replace("\n", " ")
-    print("\t".join([sev, "expectation_ledger", source, fpath or "", "null", line]))
-
-# Tamper check: a broken ledger hash means an expectation was edited after it
-# was sealed. That is a High finding regardless of the compare outcome.
-if res.get("ledger_hash_ok") is False:
-    emit_finding("High", "deterministic:ledger-tamper",
-                 ".loki/expectations/%s.json" % iteration,
-                 "expectation ledger hash mismatch (ledger edited after it was sealed)")
-
-for row in res.get("results", []):
-    outcome = row.get("outcome")
-    stmt = row.get("statement") or row.get("id")
-    if outcome == "contradicted":
-        emit_finding("High", "deterministic:ledger-contradicted", "",
-                     "predicted outcome contradicted: %s (expected=%r actual=%r)"
-                     % (stmt, row.get("expected"), row.get("actual")))
-    elif outcome == "dropped":
-        # Medium (CONCERNS, not BLOCKED): a predicted-but-unobserved check is a
-        # gap, but until observed-capture is wired into the run loop (follow-up)
-        # every un-observed expectation would land here -- blocking on it would
-        # be a footgun. Record-and-surface, do not hard-block. A contradicted
-        # prediction (actively disproven) stays High above.
-        emit_finding("Medium", "deterministic:ledger-dropped", "",
-                     "predicted check never executed (silently dropped): %s" % stmt)
-
-# Gate control line. An inconclusive prediction, OR a tamper, forces
-# at-least-CONCERNS via an inconclusive gate. Contradicted/dropped already emit
-# findings above (which drive BLOCKED/CONCERNS through the finding severity).
-n_c = res.get("contradicted", 0)
-n_d = res.get("dropped", 0)
-n_i = res.get("inconclusive", 0)
-n_m = res.get("met", 0)
-tamper = res.get("ledger_hash_ok") is False
-
-if tamper:
-    gate_status = "fail"
-    summary = "ledger tampered (hash mismatch); %d met / %d contradicted / %d dropped / %d inconclusive" % (n_m, n_c, n_d, n_i)
-elif n_c or n_d:
-    gate_status = "fail"
-    summary = "%d met / %d contradicted / %d dropped / %d inconclusive" % (n_m, n_c, n_d, n_i)
-elif n_i:
-    # Unevaluable prediction -> inconclusive -> CONCERNS (never VERIFIED).
-    gate_status = "inconclusive"
-    summary = "%d met / %d inconclusive (unevaluable predictions)" % (n_m, n_i)
-else:
-    gate_status = "pass"
-    summary = "all %d predicted outcomes met" % n_m
-
-print("GATE:%s:%s" % (gate_status, summary))
-print("SHA:%s" % (res.get("ledger_sha256") or ""))
-print("HASHOK:%s" % ("true" if res.get("ledger_hash_ok") else "false"))
-PYEOF
-    )"
-
-    if [ -z "$compare_out" ]; then
-        _verify_add_gate "expectation_ledger" "inconclusive" "loki-ledger" "ledger present but comparison could not run" "true"
-        return 0
-    fi
-
-    # Parse the module output: finding TSV lines, then GATE:/SHA:/HASHOK: controls.
-    local gate_status="inconclusive"
-    local gate_summary="ledger comparison produced no gate verdict"
-    local line
-    while IFS= read -r line; do
-        case "$line" in
-            GATE:*)
-                # GATE:<status>:<summary>
-                local rest="${line#GATE:}"
-                gate_status="${rest%%:*}"
-                gate_summary="${rest#*:}"
-                ;;
-            SHA:*)
-                _VERIFY_EXPECT_LEDGER_SHA="${line#SHA:}"
-                ;;
-            HASHOK:*)
-                _VERIFY_EXPECT_LEDGER_HASH_OK="${line#HASHOK:}"
-                ;;
-            *)
-                # A finding TSV line (severity has no leading control prefix).
-                [ -n "$line" ] && printf '%s\n' "$line" >>"$_VERIFY_FINDINGS_FILE"
-                ;;
-        esac
-    done <<<"$compare_out"
-
-    _verify_add_gate "expectation_ledger" "$gate_status" "loki-ledger" "$gate_summary" "true"
     return 0
 }
 
@@ -3407,11 +3199,6 @@ verify_main() {
     # spec machinery is unavailable -- verify must never fail to complete
     # because the optional spec module is missing.
     verify_spec_drift_gate "$tree"
-
-    # Annotate-before-act ledger: diff pre-committed expected outcomes against
-    # observed results. Total no-op (no gate row, no finding, byte-identical
-    # evidence) when no ledger exists -- the common case today.
-    verify_expectation_ledger_gate "$tree"
 
     verify_compute_verdict "$block_on"
 

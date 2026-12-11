@@ -30,7 +30,7 @@ if [ "${1:-}" = "--config" ]; then
     elif [ -x /usr/bin/shasum ]; then _vb_got=$(printf '%s' "$_vb_body" | /usr/bin/env -i /usr/bin/shasum -a 256)
     else _vb_config_refuse; fi
     [ "${_vb_got%% *}" = "$_VB_SHA" ] || _vb_config_refuse
-    unset LOKI_HOST_GUARD LOKI_TARGET_DIR LOKI_SCRATCH LOKI_RUN_TMP LOKI_PERMISSION_POLICY LOKI_E10_STAGE LOKI_SUPERVISED_BUILD LOKI_BUILD_PROFILE LOKI_RM_GUARD_BUDGET_SECS
+    unset LOKI_HOST_GUARD LOKI_TARGET_DIR LOKI_SCRATCH LOKI_RUN_TMP LOKI_PERMISSION_POLICY LOKI_E10_STAGE LOKI_SUPERVISED_BUILD LOKI_BUILD_PROFILE
     _vb_version=""
     while IFS= read -r _vb_line || [ -n "$_vb_line" ]; do
         _vb_key="${_vb_line%%=*}"
@@ -1437,8 +1437,7 @@ _segment_rm_hits_temp_root() {
 }
 
 _RM_T0=$SECONDS
-_RM_BUDGET="${LOKI_RM_GUARD_BUDGET_SECS:-20}"
-case "$_RM_BUDGET" in ""|*[!0-9]*) _RM_BUDGET=20 ;; esac
+_RM_BUDGET=20
 # P12-26g-d: inspect only real command words. Quoted data of a final-in-pipeline
 # printf/echo/cat (and a cat heredoc body) is masked; any construct that can run
 # data as code (eval, shells, $( ), backticks, pipes into them) disables masking.

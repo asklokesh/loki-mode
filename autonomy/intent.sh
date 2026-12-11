@@ -30,11 +30,10 @@
 # with no model in the loop. `content_hash_at_link` is the entire design -- store
 # only a requirement id and every verdict collapses to UNKNOWN.
 #
-# WHAT ALREADY EXISTED (checked before building, not assumed). Three of the four
+# WHAT ALREADY EXISTED (checked before building, not assumed). Two of the
 # things this was scoped to do are already shipped and are NOT rebuilt here:
 #   - ASSUMED-BUT-NOT-STATED    -> spec-interrogation.sh:284 (.loki/assumptions/)
 #   - spec-vs-built divergence  -> spec.sh + verify.sh:2161 (spec.lock, drift gate)
-#   - pre-committed predictions -> lib/expectation-ledger.py
 # This file references the assumption store by id. A second store would drift
 # from the first.
 

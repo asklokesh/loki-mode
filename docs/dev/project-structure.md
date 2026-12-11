@@ -90,8 +90,6 @@ Verified against v7.5.13 source on 2026-04-29. Line numbers drift; re-verify wit
 | `cmd_start()` | `autonomy/loki` | Start autonomous execution |
 | `main()` (CLI) | `autonomy/loki` | CLI dispatch |
 | `cmd_heal()` | `autonomy/loki` | Legacy system healing |
-| `hook_pre_healing_modify()` | `autonomy/hooks/migration-hooks.sh` | Friction safety gate |
-| `hook_post_healing_modify()` | `autonomy/hooks/migration-hooks.sh` | Characterization test verification |
 | `hook_healing_phase_gate()` | `autonomy/hooks/migration-hooks.sh` | Healing phase transition gate |
 
 ### `loki improve` modules (why runs fail)

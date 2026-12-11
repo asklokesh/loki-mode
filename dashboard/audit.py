@@ -48,9 +48,9 @@ AUDIT_DIR = Path.home() / ".loki" / "dashboard" / "audit"
 MAX_LOG_SIZE_MB = int(os.environ.get("LOKI_AUDIT_MAX_SIZE_MB", "10"))
 MAX_LOG_FILES = int(os.environ.get("LOKI_AUDIT_MAX_FILES", "10"))
 
-# Retention: audit files whose UTC date is older than this many days are pruned
-# (on the first write of each UTC day, or via prune_logs()). 0 or negative
-# disables pruning. Pruning writes a checkpoint so the chain still verifies.
+# Retention: `python3 dashboard/audit.py prune <dir> [days]` (prune_logs) removes
+# audit files whose UTC date is older than this many days. 0 or negative disables
+# pruning. Pruning writes a checkpoint so the chain still verifies.
 DEFAULT_RETENTION_DAYS = 90
 CHECKPOINT_NAME = "audit-checkpoint.json"
 
@@ -267,7 +267,6 @@ def _cleanup_old_logs() -> None:
 _GENESIS = "0" * 64
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _FILE_DATE = re.compile(r"^audit-(\d{4}-\d{2}-\d{2})")
-_last_prune_day: str = ""
 
 
 def _checkpoint_digest(cp: dict) -> str:
@@ -368,14 +367,6 @@ def _prune_files(audit_dir, targets) -> dict:
     return {"status": "pruned", "pruned_files": len(targets), "pruned_entries": entries}
 
 
-def _retention_days() -> int:
-    raw = os.environ.get("LOKI_AUDIT_RETENTION_DAYS", "").strip()
-    try:
-        return int(raw) if raw else DEFAULT_RETENTION_DAYS
-    except ValueError:
-        return DEFAULT_RETENTION_DAYS
-
-
 def _prune_expired_locked(audit_dir, days: int, now: datetime) -> dict:
     if days <= 0:
         return {"status": "disabled", "pruned_files": 0}
@@ -398,27 +389,15 @@ def prune_logs(retention_days: Optional[int] = None, audit_dir=None,
                now: Optional[datetime] = None) -> dict:
     """Prune audit files older than the retention window, keeping the chain
     verifiable via a checkpoint. `retention_days` defaults to
-    LOKI_AUDIT_RETENTION_DAYS (default 90); 0 disables. Returns a dict with
+    DEFAULT_RETENTION_DAYS (90); 0 disables. Returns a dict with
     `status` (pruned, nothing_to_prune, disabled, refused_*) and counts."""
-    days = _retention_days() if retention_days is None else int(retention_days)
+    days = DEFAULT_RETENTION_DAYS if retention_days is None else int(retention_days)
     with _hash_lock:
         return _prune_expired_locked(
             audit_dir if audit_dir is not None else AUDIT_DIR,
             days, now or datetime.now(timezone.utc))
 
 
-def _maybe_prune_daily_locked() -> None:
-    """Prune once per UTC day per process, on the write path. Never raises:
-    losing an audit entry is worse than a late prune."""
-    global _last_prune_day
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    if _last_prune_day == today:
-        return
-    _last_prune_day = today
-    try:
-        _prune_expired_locked(AUDIT_DIR, _retention_days(), datetime.now(timezone.utc))
-    except Exception as exc:  # noqa: BLE001
-        print(f"[loki-audit] WARNING: retention prune failed: {exc}", file=sys.stderr)
 
 # Recover chain hash from existing logs on startup
 if INTEGRITY_ENABLED:
@@ -513,7 +492,6 @@ def log_event(
     global _last_hash
     with _hash_lock:
         log_file = _get_current_log_file()
-        _maybe_prune_daily_locked()
         _rotate_logs_if_needed(log_file)
 
         if not INTEGRITY_ENABLED:
