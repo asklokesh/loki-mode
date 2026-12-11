@@ -185,7 +185,7 @@ hub_real="$(cd "$ROOT/packages/control-plane/ui" && bun -e 'import { REAL, REAL_
 st_help="$(run bin/loki start --help)"
 st_missing=""
 for f in $(rb 'import { findCommand } from "./src/cli/registry.ts"; console.log(findCommand("start").flags.map((f) => f.name).join(" "))'); do
-    printf '%s\n' "$st_help" | grep -qE -- "(^|[ ,(])${f}([ ,=)]|$)" || st_missing="$st_missing $f"
+    grep -qE -- "(^|[ ,(])${f}([ ,=)]|$)" <<< "$st_help" || st_missing="$st_missing $f"
 done
 [ -z "$st_missing" ] && ok "loki start --help names every start flag the registry declares" || bad "registered start flags missing from loki start --help:$st_missing"
 st_exp="$(printf '%s\n' "$st_help" | sed -n '/^Experimental (not yet proven on a real run):$/,/^$/p' | awk '/^  --/ { print $1 }' | words)"
