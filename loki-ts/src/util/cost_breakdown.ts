@@ -4,6 +4,9 @@
 // Logic lives here because engine10/cost.ts is at the core line cap. Fails closed: a record whose dollar figure is
 // missing, non-finite, negative or all-zero-usage (E-69, same rule as sumResultCosts) makes its stage's usd (and the total) null, never a silent 0.
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { UNMETERED } from "../providers/provider_cost.ts"; // IMPLEMENT-COST: the CLI invoker's placeholder marker
 import pricingJson from "../../data/model-pricing.json" with { type: "json" };
 export interface StageCost {
   usd: number | null;
@@ -189,4 +192,26 @@ function cacheTtlText(events: { type: string; stage: string | null; ts?: string;
   }
   const slow = order.filter((s) => cacheTtlFor(median(gaps.get(s)!)) === "1h");
   return slow.length > 0 ? `cache ttl: ${slow.map((s) => `${s} (median gap ${Math.round(median(gaps.get(s)!) / 60_000)}m)`).join(", ")}; LOKI_E10_CACHE_TTL=1h` : null;
+}
+
+/** IMPLEMENT-COST: the implement stage's cost split by phase, from each session's own record (<lokiRoot>/metrics/result-cost-<id>.json) and the stage's
+ *  tool-less calls. A number a session or route did not record is null, never a guess: the CLI invoker writes an unmetered placeholder (usd, tokens,
+ *  turns, tool counts all null), and a phase sums a field only when every one of its sessions has it. `total_usd` is null when any phase is (`measured_usd` sums only the phases that were measured); `unattributed`
+ *  lists session ids whose phase could not be named (never priced into another phase). Never throws. */
+export interface CostPhaseRow { phase: string; sessions: number; items: number; usd: number | null; input_tokens: number | null; output_tokens: number | null; cache_read_tokens: number | null; turns: number | null; tool_calls: number | null; compactions: number | null; re_reads: number | null }
+export function implementCostSplit(lokiRoot: string, sessions: readonly { id: string; phase: string; items?: number }[], calls: readonly { phase: string; usd: number | null }[] = []): { phases: CostPhaseRow[]; total_usd: number | null; measured_usd: number; unattributed: string[] } {
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const rows = new Map<string, CostPhaseRow>(), add = (a: number | null, b: number | null): number | null => (a === null || b === null ? null : a + b);
+  const row = (phase: string): CostPhaseRow => { const r = rows.get(phase) ?? { phase, sessions: 0, items: 0, usd: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, turns: 0, tool_calls: 0, compactions: 0, re_reads: 0 }; rows.set(phase, r); return r; };
+  for (const s of sessions) {
+    let rec: Record<string, unknown> | null = null; try { rec = JSON.parse(readFileSync(join(lokiRoot, "metrics", `result-cost-${s.id}.json`), "utf8")) as Record<string, unknown>; } catch { rec = null; }
+    const metered = !!rec && rec["source"] !== UNMETERED && num(rec["total_cost_usd"]) !== null;
+    const r = row(s.phase); r.sessions++; r.items += s.items ?? 0;
+    r.usd = add(r.usd, metered ? num(rec!["total_cost_usd"]) : null);
+    for (const k of ["input_tokens", "output_tokens", "cache_read_tokens"] as const) r[k] = add(r[k], metered ? num(rec![k]) : null);
+    r.turns = add(r.turns, num(rec?.["num_turns"])); r.tool_calls = add(r.tool_calls, num(rec?.["tool_calls"])); r.compactions = add(r.compactions, num(rec?.["compactions"])); r.re_reads = add(r.re_reads, num(rec?.["re_reads"]));
+  }
+  for (const c of calls) { const r = row(c.phase); r.sessions++; r.usd = add(r.usd, c.usd); for (const k of ["input_tokens", "output_tokens", "cache_read_tokens", "turns", "tool_calls", "compactions", "re_reads"] as const) r[k] = null; }
+  const phases = [...rows.values()];
+  return { phases, total_usd: phases.reduce<number | null>((a, r) => add(a, r.usd), 0), measured_usd: Math.round(phases.reduce((a, r) => a + (r.usd ?? 0), 0) * 1e6) / 1e6, unattributed: sessions.filter((s) => s.phase === "unattributed").map((s) => s.id) };
 }
