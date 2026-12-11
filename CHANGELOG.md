@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.229.0 (2026-12-10)
+
+A free-text task now gets a short, clean title written by the model, instead of the whole request used as the title.
+
+### Changed
+- When you start work from a sentence or a paragraph, the model that already reads the task at intake also writes a short title for it (about 8 words, naming what is to be built). No extra model call is made.
+- The Hub shows that title as the heading of the work page and in the All work list. The full request appears under the heading as "What was asked", collapsed after a few lines with Show more.
+- The same title is used by `loki runs`, the Outcome header, the receipt and the draft pull request title. Before, a long request gave a pull request title cut at 100 characters.
+- An issue keeps its issue title, and a task whose first line is a markdown heading keeps that heading.
+- Runs made before this release, and runs where the model gives no usable title, show the first clause of the request cut at a word to about 60 characters.
+
+### Limits
+- Runs started with `--deep` or `--json`, continued drafts and the parts of a split task skip the intake judgment, so they get the cut title, not a model title.
+- Checked by typecheck, the Hub build, and stand-in runs with an injected model answer (title present, title absent, an older run, an issue, a heading). The page was checked as rendered markup, not in a browser. No model-written title from a real run has been looked at. The test suites were not run.
+
+### Truth meter
+- Truth meter: not measured on this candidate (0a3d8b1e5); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (0a3d8b1e5).
+- False VERIFIED set: not run on this candidate (0a3d8b1e5).
+- Blind score: not run on this candidate (0a3d8b1e5).
+- Real runs: not run on this candidate (none recorded for v11.229.0).
+
 ## v11.228.0 (2026-12-10)
 
 Removed the rule-based "system edit". 361 lines deleted, 3 added.
