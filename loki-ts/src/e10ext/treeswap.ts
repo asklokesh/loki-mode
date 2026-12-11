@@ -6,21 +6,7 @@
 // Base is a git commit (the primary's HEAD before attempts started), not a filesystem snapshot: "clean" is defined by `git status`, and diffing
 // against a real commit is the only way to tell tracked-changed from ignored. Snapshots stay in memory; this module never uses `git stash` (the stash stack is shared across worktrees, D42).
 
-import {
-  closeSync,
-  constants as fsc,
-  fchmodSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, constants as fsc, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 
@@ -387,54 +373,4 @@ export function restoreFromUndo(primaryRoot: string, runDir: string, excludes: s
   step(() => applyDiff(primaryRoot, dec(rec.pre), excludes));
   step(() => applyDiff(primaryRoot, entries, excludes));
   if (errors.length > 0) throw new AggregateError(errors, "treeswap: rollback incomplete");
-}
-
-// Removes a losing attempt's tree by exact path only (no glob). Refuses anything that is not a direct child of <runDir>/attempts, a symlink, or
-// owned by another user. If the attempt is a linked git worktree (has a .git file, not directory), it is removed with `git worktree remove` so
-// its registration under primaryRoot's .git/worktrees/ does not leak; otherwise it is a plain recursive delete.
-export function cleanupAttempt(primaryRoot: string, runDir: string, attemptDir: string): void {
-  // realpath only the run dir; the attempts dir and the attempt itself are lstat'ed UNRESOLVED, since lstat on a realpath can never see a symlink.
-  const attemptsRoot = join(realpathSync(resolve(runDir)), "attempts");
-  let attemptsLst;
-  try {
-    attemptsLst = lstatSync(attemptsRoot);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw err;
-  }
-  if (attemptsLst.isSymbolicLink() || !attemptsLst.isDirectory()) {
-    throw new TreeSwapUnsafePathError(`refusing a symlinked or non-directory attempts dir: ${attemptsRoot}`);
-  }
-  const realPrimary = realpathSync(resolve(primaryRoot));
-  const isPrimaryOrAncestor = (p: string) => p === realPrimary || realPrimary.startsWith(p + sep);
-  if (isPrimaryOrAncestor(realpathSync(attemptsRoot))) throw new TreeSwapUnsafePathError(`attempts dir ${attemptsRoot} resolves to the primary tree`);
-  const lexical = resolve(attemptDir);
-  const parent = dirname(lexical);
-  let real: string;
-  try {
-    real = join(realpathSync(parent), lexical.slice(parent.length + 1));
-    lstatSync(real);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return; // already gone
-    throw err;
-  }
-  if (dirname(real) !== attemptsRoot) throw new TreeSwapUnsafePathError(`${attemptDir} is not a direct child of ${attemptsRoot}`);
-  if (isPrimaryOrAncestor(real)) throw new TreeSwapUnsafePathError(`${attemptDir} is or contains the primary tree`);
-  const lst = lstatSync(real);
-  if (lst.isSymbolicLink()) throw new TreeSwapUnsafePathError(`refusing a symlinked attempt dir: ${attemptDir}`);
-  if (!lst.isDirectory()) throw new TreeSwapUnsafePathError(`${attemptDir} is not a directory`);
-  if (process.getuid && lst.uid !== process.getuid()) throw new TreeSwapUnsafePathError(`refusing to remove ${attemptDir}: not owned by the current user`);
-
-  const gitFile = join(real, ".git");
-  let isLinkedWorktree = false;
-  try {
-    isLinkedWorktree = lstatSync(gitFile).isFile();
-  } catch {
-    isLinkedWorktree = false;
-  }
-  if (isLinkedWorktree) {
-    git(primaryRoot, ["worktree", "remove", "--force", "--", real]);
-  } else {
-    rmSync(real, { recursive: true, force: true });
-  }
 }

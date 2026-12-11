@@ -285,12 +285,6 @@ loki_validate_value() {
     return 0
 }
 
-# Mirror of run.sh escape_regex (run.sh:387) for the grep/sed YAML fallback.
-loki_escape_regex() {
-    local input="$1"
-    printf '%s' "$input" | sed 's/[.[\*?+^${}|()\\]/\\&/g'
-}
-
 # YAML scalar extractor for the no-yq fallback. Resolves a FULL nested dotted
 # path (e.g. completion.council.enabled) by descending indentation, so keys
 # that share a last segment (dashboard.enabled vs notifications.enabled) never

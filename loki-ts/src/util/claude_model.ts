@@ -396,7 +396,6 @@ export const roleModelsUsed = (): Partial<Record<Role, string[]>> => Object.from
 /** ROLE-MODELS: a model call this run skipped on opencode, with the reason, in call order: { call, reason }. Read by the seal into tool_calls_skipped. */
 const roleSkips: { call: string; reason: string }[] = [];
 export function noteRoleSkip(call: string, reason: string): void { if (!roleSkips.some((x) => x.call === call && x.reason === reason)) roleSkips.push({ call, reason }); }
-export const __resetRoleModelsForTests = (): void => { roleUsed.clear(); roleSkips.length = 0; };
 /** ROLE-MODELS: { pinSource: "specific" } when an older per-call variable chose this call's model and its role is also set, so the narrower setting
  *  wins in the session runner; {} otherwise (with no role set the call's options are unchanged). */
 export const specificPin = (role: Role, varName: string, e: NodeJS.ProcessEnv = process.env): { pinSource?: "specific" } => ((e[varName] ?? "").trim() !== "" && roleModel(role, e) !== undefined ? { pinSource: "specific" } : {});

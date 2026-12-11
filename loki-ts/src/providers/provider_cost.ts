@@ -9,8 +9,6 @@ import type { CostResult } from "../engine10/cost.ts";
 import { median } from "../util/cost_breakdown.ts";
 import { estimateTokens, priceFor, usdFor } from "../providers/price_table.ts";
 
-export interface ParsedUsage { input: number; output: number; cached: number; usd: number | null }
-
 export const ESTIMATED_PROVIDERS: ReadonlySet<string> = new Set(["opencode"]);
 
 export interface ProviderCostRecord {

@@ -1,7 +1,7 @@
 """App graph -- shared memory + CLAUDE.md across sibling project members.
 
 Phase F cross-project context. Reads `.loki/app.json` manifests written by
-the bash route (or the Bun route in `loki-ts/src/project_graph.ts`) and
+the bash route (autonomy/lib/project-graph.sh) and
 exposes the resulting graph to Python consumers. The graph is informational:
 the actual shared-memory plumbing happens via the `LOKI_MEMORY_BASE_PATH`
 env override which `MemoryStorage` honors transparently.

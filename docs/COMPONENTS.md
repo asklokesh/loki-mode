@@ -98,7 +98,6 @@ provider abstraction, and metrics.
 - `src/council/` - Reviewer council and verdict logic.
 - `src/commands/` - Command implementations.
 - `src/metrics/` - Efficiency and reward metrics.
-- `src/project_graph.ts` - Project/codebase graph.
 - `src/util/` - Shared utilities.
 - `tests/` - Bun test suite; `stryker.config.json` for mutation testing.
 

@@ -144,8 +144,6 @@ async function readGoEnv(cwd: string): Promise<Record<string, string>> {
 }
 
 let injected: Resolver | null = null;
-/** Test seam: replace the resolver (null restores the real tooling). */
-export function setSupplyResolver(f: Resolver | null): void { injected = f; }
 
 export async function supplyGuard(repoDir: string, changedFiles: string[], declared: { deps: DeclaredDep[]; problem: string | null }, env: NodeJS.ProcessEnv, opts: { resolver?: Resolver; now?: number; goEnv?: Record<string, string> } = {}): Promise<SupplyResult> {
   const none: SupplyResult = { block: null, notProven: [], blocked: false };

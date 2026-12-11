@@ -578,8 +578,8 @@ _lpg_memory_file() {
 # member, subdir, and scope layers) as <!-- LOKI_LAYER --> blocks.
 #
 # NOTE (route asymmetry, conscious + pre-existing): the TS route has NO port of
-# this function. loki-ts/src/project_graph.ts is a membership graph, not a
-# doc-layer text emitter, so this layered AGENTS.md/CLAUDE.md walker is BASH-ONLY
+# this function (its membership-graph mirror was never imported and was removed),
+# so this layered AGENTS.md/CLAUDE.md walker is BASH-ONLY
 # by design (the layered-CLAUDE.md doc walker was never ported to TS). The
 # AGENTS.md precedence added here therefore lives only in bash; do not add a TS
 # walker to "fix" the asymmetry.

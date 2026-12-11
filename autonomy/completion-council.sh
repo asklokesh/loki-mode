@@ -4923,18 +4923,3 @@ except (json.JSONDecodeError, FileNotFoundError, OSError):
 #===============================================================================
 # Dashboard Integration - Expose council state to dashboard
 #===============================================================================
-
-council_get_dashboard_state() {
-    # Returns JSON fragment for dashboard-state.json
-    if [ "$COUNCIL_ENABLED" != "true" ]; then
-        echo '"council": {"enabled": false}'
-        return
-    fi
-
-    local state_json="{}"
-    if [ -f "$COUNCIL_STATE_DIR/state.json" ]; then
-        state_json=$(cat "$COUNCIL_STATE_DIR/state.json" 2>/dev/null || echo "{}")
-    fi
-
-    echo "\"council\": {\"enabled\": true, \"size\": $COUNCIL_SIZE, \"threshold\": $COUNCIL_THRESHOLD, \"check_interval\": $COUNCIL_CHECK_INTERVAL, \"consecutive_no_change\": $COUNCIL_CONSECUTIVE_NO_CHANGE, \"done_signals\": $COUNCIL_DONE_SIGNALS, \"iteration\": $ITERATION_COUNT, \"severity_threshold\": \"$COUNCIL_SEVERITY_THRESHOLD\", \"error_budget\": $COUNCIL_ERROR_BUDGET, \"state\": $state_json}"
-}

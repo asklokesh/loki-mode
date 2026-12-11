@@ -729,31 +729,3 @@ export async function executeRollbackWithSnapshot(
   const result = executeRollback(plan);
   return { preRollbackSnapshotId, restored: result.restored, errors: result.errors };
 }
-
-// Test/debug helper: read the index.jsonl and parse each line.
-//
-// v7.4.3 (BUG-11): wrap the readFileSync in try/catch to close the TOCTOU
-// race -- if the file is deleted between existsSync and readFileSync, the
-// previous code would throw synchronously into the caller. Now we treat
-// "file disappeared" as "no entries".
-export function readIndex(lokiDirOverride?: string): CheckpointIndexEntry[] {
-  const base = lokiDirOverride ?? lokiDir();
-  const path = indexPath(base);
-  if (!existsSync(path)) return [];
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf-8");
-  } catch {
-    return [];
-  }
-  const out: CheckpointIndexEntry[] = [];
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      out.push(JSON.parse(line) as CheckpointIndexEntry);
-    } catch {
-      // Skip malformed lines.
-    }
-  }
-  return out;
-}

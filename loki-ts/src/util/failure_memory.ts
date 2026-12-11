@@ -12,17 +12,6 @@ export interface FailureSignature {
   count: number;
   sample: string;
 }
-function isFailureSignature(v: unknown): v is FailureSignature {
-  const r = v as Partial<FailureSignature> | null;
-  return (
-    typeof r === "object" &&
-    r !== null &&
-    typeof r.signature === "string" &&
-    typeof r.count === "number" &&
-    Number.isFinite(r.count) &&
-    typeof r.sample === "string"
-  );
-}
 /** VERIFY-PLAN V8: the per-repo flaky quarantine (flaky-quarantine.json in the E-18 per-repo cache dir). A check is quarantined when it came back flaky
  *  on the change and also flipped between pass and fail on the base commit; it leaves the list after QUARANTINE_CLEAN_RUNS verifies in a row where it
  *  passed on its first try. Reads never throw: missing or corrupt is empty. */
@@ -60,35 +49,6 @@ export function recordFailures(dir: string, groups: readonly FailureSignature[])
   const lines = `${groups.map((g) => JSON.stringify(g)).join("\n")}\n`;
   // O_APPEND write: no read-modify-write window, so concurrent runs cannot drop each other's lines.
   appendFileSync(failuresPath(dir), lines);
-}
-/** The top `n` failure signatures by total count across all recorded runs
- *  (ENGINE.md section 13: "the top 3 past failure signatures go into the
- *  implementer brief"). Missing file or all-corrupt lines yield []; a single
- *  bad line is skipped rather than sinking the whole read -- valid JSON of
- *  the wrong shape (null, a number, a record with no count) is exactly as
- *  corrupt as unparseable text and is skipped the same way. */
-export function topFailures(dir: string, n = 3): FailureSignature[] {
-  const path = failuresPath(dir);
-  if (!existsSync(path)) return [];
-  const totals = new Map<string, FailureSignature>();
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    if (line.trim() === "") continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!isFailureSignature(parsed)) continue;
-    const rec = parsed;
-    const prior = totals.get(rec.signature);
-    totals.set(rec.signature, {
-      signature: rec.signature,
-      count: (prior?.count ?? 0) + rec.count,
-      sample: rec.sample, // most recent sample wins
-    });
-  }
-  return [...totals.values()].sort((a, b) => b.count - a.count).slice(0, n);
 }
 
 /** P12-11 (FC-REQ): cross-run failure fingerprints, append-only, bounded. Extends this module (flaky.json holds
@@ -143,21 +103,10 @@ export function cleanTreeId(cwd: string): string {
     return safeGit(cwd, ["rev-parse", "HEAD^{tree}"]).trim();
   } catch { return ""; }
 }
-export function flakyRerunSignal(dir: string, tree: string): { test: string; failTree: string; passTree: string } | undefined {
-  if (tree === "") return undefined;
-  const row = readFingerprints(dir).findLast((r) => r.cls === "flaky" && r.tree === tree);
-  return row ? { test: row.name, failTree: tree, passTree: tree } : undefined;
-}
 /** FC-LINT-PRE-RED: the one definition of a blocking failure: result "fail" and not excused by verify's pre_red_checks (the check also fails on base). */
 export const isBlockingFail = (c: unknown, preRed: readonly string[] = []): boolean => !!c && typeof c === "object" && (c as { result?: unknown }).result === "fail" && !preRed.includes(String((c as { name?: unknown }).name));
 /** Q17-03: names of verify checks whose result is "fail" (flaky and not_run excluded; FC-LINT-PRE-RED: checks in preRed excluded). Junk input gives []. */
 export function failedCheckNames(checks: unknown, preRed: readonly string[] = []): string[] {
   if (!Array.isArray(checks)) return [];
   return checks.flatMap((c) => (isBlockingFail(c, preRed) && typeof (c as { name?: unknown }).name === "string" ? [(c as { name: string }).name] : []));
-}
-/** Q17-03: failed-check rows recorded on THIS known tree, for decideRecovery's failedChecks. undefined (no evidence) on an unknown tree or no rows, which keeps today's behavior. */
-export function failedChecksSignal(dir: string, tree: string): string[] | undefined {
-  if (tree === "") return undefined;
-  const names = readFingerprints(dir).filter((r) => r.cls === "failed" && r.tree === tree).map((r) => r.name);
-  return names.length > 0 ? [...new Set(names)] : undefined;
 }

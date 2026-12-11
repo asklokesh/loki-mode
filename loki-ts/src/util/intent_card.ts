@@ -62,14 +62,6 @@ export interface ConfirmIo {
 }
 export type ConfirmResult = "yes" | "no" | "skipped";
 
-/** LOKI_CONFIRM=1 gate. No TTY never blocks. */
-export async function confirmIntent(card: string[] | null, io: ConfirmIo): Promise<ConfirmResult> {
-  if (!io.tty) { io.say("Intent confirmation skipped (LOKI_CONFIRM=1 but no interactive TTY)"); return "skipped"; }
-  const ans = await io.ask(renderIntent(card));
-  if (ans === "n") { io.say("Stopped at the intent card: you answered n. Nothing was implemented."); return "no"; }
-  return "yes";
-}
-
 /** Worker side: the worker has no TTY, so it waits for the supervisor (which owns the terminal) to write the answer file. Unanswered within waitMs is null (skipped), never a block. */
 export async function readAnswerFile(runDir: string, waitMs: number, pollMs = 100): Promise<"y" | "n" | null> {
   const p = join(runDir, INTENT_ANSWER_FILE);

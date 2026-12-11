@@ -129,18 +129,6 @@ spinner_stop() {
     fi
 }
 
-spinner_fail() {
-    local reason="${1:-failed}"
-    if [ -n "$_SPINNER_PID" ]; then
-        kill "$_SPINNER_PID" 2>/dev/null
-        wait "$_SPINNER_PID" 2>/dev/null
-        _SPINNER_PID=""
-    fi
-    if [ -t 1 ]; then
-        printf "\r${TUI_RED}${CROSS_MARK}${TUI_NC} %s ${TUI_RED}(%s)${TUI_NC}\n" "$_SPINNER_MSG" "$reason" >&2
-    fi
-}
-
 #--- Progress Bar --------------------------------------------------------------
 
 progress_bar() {
@@ -169,10 +157,6 @@ progress_bar() {
     fi
 
     printf "\r  %s ${color}[%s]${TUI_NC} %3d%% (%d/%d)" "$label" "$bar" "$pct" "$current" "$total"
-}
-
-progress_bar_done() {
-    echo ""  # newline after progress bar
 }
 
 #--- Context Window Gauge ------------------------------------------------------
@@ -312,34 +296,6 @@ table_render() {
 
 #--- Diff Display (colored) ----------------------------------------------------
 
-diff_colored() {
-    local file1="$1"
-    local file2="$2"
-
-    if command -v delta &>/dev/null; then
-        delta "$file1" "$file2"
-    elif command -v diff &>/dev/null; then
-        diff -u "$file1" "$file2" | while IFS= read -r line; do
-            case "$line" in
-                ---*) echo -e "${TUI_BOLD}${line}${TUI_NC}" ;;
-                +++*) echo -e "${TUI_BOLD}${line}${TUI_NC}" ;;
-                @@*) echo -e "${TUI_CYAN}${line}${TUI_NC}" ;;
-                +*) echo -e "${TUI_GREEN}${line}${TUI_NC}" ;;
-                -*) echo -e "${TUI_RED}${line}${TUI_NC}" ;;
-                *) echo "$line" ;;
-            esac
-        done
-    fi
-}
-
-# Inline diff from string
-diff_inline() {
-    local label="$1"
-    local old_val="$2"
-    local new_val="$3"
-    echo -e "  ${label}: ${TUI_RED}${old_val}${TUI_NC} ${ARROW_R} ${TUI_GREEN}${new_val}${TUI_NC}"
-}
-
 #--- Status Line ---------------------------------------------------------------
 
 status_line() {
@@ -385,40 +341,6 @@ section_header() {
 
 #--- Token Cost Display --------------------------------------------------------
 
-display_token_cost() {
-    local model="$1"
-    local input_tokens="$2"
-    local output_tokens="$3"
-
-    # Pricing per 1M tokens (2026-10-08 rates, loki-ts/data/model-pricing.json)
-    local input_rate=0
-    local output_rate=0
-    case "$model" in
-        *opus*)   input_rate=4.0;   output_rate=20.0 ;;
-        *sonnet*) input_rate=2.0;   output_rate=10.0 ;;
-        # Haiku 5.5 up to 100K prompt tokens (no over-100K tier here)
-        *haiku*)  input_rate=0.10;  output_rate=0.50 ;;
-        *gpt-4o-mini*) input_rate=0.15; output_rate=0.6 ;;
-        *gpt-4o*) input_rate=2.5;   output_rate=10.0 ;;
-        *)        input_rate=2.0;   output_rate=10.0 ;;  # default sonnet-like
-    esac
-
-    local input_cost
-    local output_cost
-    input_cost=$(echo "scale=4; $input_tokens * $input_rate / 1000000" | bc 2>/dev/null || echo "0")
-    output_cost=$(echo "scale=4; $output_tokens * $output_rate / 1000000" | bc 2>/dev/null || echo "0")
-    local total_cost
-    total_cost=$(echo "scale=4; $input_cost + $output_cost" | bc 2>/dev/null || echo "0")
-
-    local in_fmt out_fmt
-    in_fmt=$(format_tokens "$input_tokens")
-    out_fmt=$(format_tokens "$output_tokens")
-
-    echo -e "  ${TUI_DIM}Input:${TUI_NC}  ${in_fmt} tokens  (\$${input_cost})"
-    echo -e "  ${TUI_DIM}Output:${TUI_NC} ${out_fmt} tokens  (\$${output_cost})"
-    echo -e "  ${TUI_DIM}Total:${TUI_NC}  \$${total_cost}"
-}
-
 #--- Tree Display --------------------------------------------------------------
 
 # Display a directory tree (simple, no external deps)
@@ -458,19 +380,3 @@ tree_display() {
 }
 
 #--- Notification Banner -------------------------------------------------------
-
-banner_info() {
-    echo -e "${TUI_BLUE}${BOX_H}${BOX_H}${BOX_H} ${TUI_BOLD}$*${TUI_NC}"
-}
-
-banner_warn() {
-    echo -e "${TUI_YELLOW}${BOX_H}${BOX_H}${BOX_H} ${TUI_BOLD}$*${TUI_NC}"
-}
-
-banner_error() {
-    echo -e "${TUI_RED}${BOX_H}${BOX_H}${BOX_H} ${TUI_BOLD}$*${TUI_NC}"
-}
-
-banner_success() {
-    echo -e "${TUI_GREEN}${BOX_H}${BOX_H}${BOX_H} ${TUI_BOLD}$*${TUI_NC}"
-}

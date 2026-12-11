@@ -18,22 +18,3 @@ export function envsForUnit(routes: RouteMap, unitId: string): readonly string[]
   const status = routes[unitId]?.status as PyRouteStatus | undefined;
   return ENVS_FOR_STATUS[status ?? "py2"];
 }
-
-/** Generates a tox.ini body: one envlist entry per env any unit currently claims, and one
- *  testenv section per env listing the units that run under it. */
-export function generateToxIni(routes: RouteMap, unitIds: readonly string[]): string {
-  const unitsByEnv = new Map<string, string[]>();
-  for (const id of unitIds) {
-    for (const env of envsForUnit(routes, id)) {
-      const list = unitsByEnv.get(env) ?? [];
-      list.push(id);
-      unitsByEnv.set(env, list);
-    }
-  }
-  const envlist = [...unitsByEnv.keys()].sort();
-  const sections = envlist.map((env) => {
-    const units = (unitsByEnv.get(env) ?? []).sort().join(", ");
-    return `[testenv:${env}]\n# units: ${units}\ncommands = pytest`;
-  });
-  return [`[tox]`, `envlist = ${envlist.join(", ")}`, ...sections].join("\n\n") + "\n";
-}

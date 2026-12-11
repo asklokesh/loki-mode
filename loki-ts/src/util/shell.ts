@@ -157,23 +157,6 @@ export async function run(
   }
 }
 
-// Strict variant: throws ShellError on non-zero exit.
-export async function runOrThrow(
-  argv: readonly string[],
-  opts: ShellOpts = {},
-): Promise<ShellResult> {
-  const r = await run(argv, opts);
-  if (r.exitCode !== 0) {
-    throw new ShellError(
-      `command failed (${r.exitCode}): ${argv.join(" ")}`,
-      r.exitCode,
-      r.stdout,
-      r.stderr,
-    );
-  }
-  return r;
-}
-
 // Mirror of bash `command -v <name> &>/dev/null`.
 // Returns the resolved path or null on missing command. Throws on suspicious
 // input (anything outside [A-Za-z0-9._/-]) to keep callers from passing user

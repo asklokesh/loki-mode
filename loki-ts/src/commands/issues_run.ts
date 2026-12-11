@@ -512,7 +512,6 @@ export function continueTaskBlock(c: ContinueRecord): string {
 // lease only. A continued draft is a takeover of the draft's branch leased on its observed tip, said in the run's output.
 export const CLAIM_FILE = "claim.json";
 export const claimBranch = (n: number): string => `loki/issue-${n}`;
-export const CLAIM_BRANCH_RE = /^loki\/issue-(\d+)$/;
 export interface ClaimRecord { branch: string; issue: number; tip: string; base: string; run_id: string; mode: "created" | "continue" | "takeover"; released?: boolean; at: string; claim_sha?: string } // claim_sha: the bare claim commit this run pushed (tip moves on to the work it pushes)
 const SHA_ANY = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export function readClaim(runDir: string): ClaimRecord | null {

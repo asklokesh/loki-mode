@@ -179,39 +179,3 @@ export function loadPreviousFindings(lokiDir: string, iter?: number): LoadFindin
 
   return { reviewDir, reviewId, iteration, findings };
 }
-
-// Render findings as a prompt-ready block. Format chosen to be greppable and short so it
-// does not blow up the token budget.
-export function renderFindingsForPrompt(findings: readonly Finding[]): string {
-  if (findings.length === 0) return "";
-  const order: Severity[] = ["Critical", "High", "Medium", "Low"];
-  const groups = new Map<Severity, Finding[]>();
-  for (const sev of order) groups.set(sev, []);
-  for (const f of findings) {
-    const arr = groups.get(f.severity);
-    if (arr) arr.push(f);
-  }
-  const lines: string[] = [];
-  lines.push("PREVIOUS REVIEWER FINDINGS (must address each, or supply counter-evidence in .loki/state/counter-evidence-<iter>.json):");
-  for (const sev of order) {
-    const arr = groups.get(sev) ?? [];
-    if (arr.length === 0) continue;
-    lines.push(`  [${sev}] (${arr.length}):`);
-    for (const f of arr) {
-      const loc = f.file ? ` (${f.file}${f.line !== null ? ":" + f.line : ""})` : "";
-      lines.push(`    - ${f.description}${loc} -- via ${f.reviewer}`);
-    }
-  }
-  return lines.join("\n");
-}
-
-// Test-only: parse a single reviewer body in isolation. Exposed so unit tests
-// can pin the regex without touching disk.
-export function _parseReviewerOutputForTests(
-  text: string,
-  reviewer: string,
-  reviewId = "review-test",
-  iteration = 0,
-): Finding[] {
-  return parseReviewerOutput(text, reviewer, reviewId, iteration);
-}

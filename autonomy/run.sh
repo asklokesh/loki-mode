@@ -7040,29 +7040,6 @@ merge_worktree() {
     fi
 }
 
-# Check and process all pending merge signals (v6.7.0)
-process_pending_merges() {
-    local signals_dir="${TARGET_DIR:-.}/.loki/signals"
-    local merged=0
-    local failed=0
-
-    for signal_file in "$signals_dir"/MERGE_REQUESTED_*; do
-        case "$signal_file" in *.ack) continue ;; esac
-        [ -f "$signal_file" ] || continue
-        local stream_name
-        stream_name=$(basename "$signal_file" | sed 's/MERGE_REQUESTED_//')
-        if merge_worktree "$stream_name"; then
-            ((merged++))
-        else
-            ((failed++))
-        fi
-    done
-
-    if [ $merged -gt 0 ] || [ $failed -gt 0 ]; then
-        log_info "Merge results: $merged successful, $failed failed"
-    fi
-}
-
 # List all active worktrees
 list_worktrees() {
     log_header "Active Worktrees"

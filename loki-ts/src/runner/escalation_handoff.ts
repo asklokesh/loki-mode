@@ -19,7 +19,6 @@
 // intentionally NOT touched -- they remain on the legacy bare-PAUSE path
 // under LOKI_LEGACY_BASH=1. That is a Phase 6-of-Part-A concern.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { durableWriteThenRename } from "../util/atomic.ts";
@@ -156,28 +155,4 @@ export function writeEscalationHandoff(
   );
   _atomicWrite(path, body);
   return { path, bytes: body.length };
-}
-
-// Read the most recent handoff doc back -- used by the dashboard / status
-// command to surface the "what the human must decide" block to the operator.
-// Returns the latest by lexicographic name (timestamps embedded in filenames).
-export function readLatestHandoff(lokiDir: string): { path: string; body: string } | null {
-  const dir = join(lokiDir, "escalations");
-  if (!existsSync(dir)) return null;
-  let entries: string[];
-  try {
-    entries = readdirSync(dir).filter((n) => n.endsWith(".md"));
-  } catch {
-    return null;
-  }
-  if (entries.length === 0) return null;
-  entries.sort();
-  const last = entries[entries.length - 1];
-  if (!last) return null;
-  const path = join(dir, last);
-  try {
-    return { path, body: readFileSync(path, "utf-8") };
-  } catch {
-    return null;
-  }
 }

@@ -258,7 +258,6 @@ export function patchBrief(ctx: RunContext, task: string, impacted: string[]): s
 }
 /** Test seam: the e2e drives the protocol with a recorded reply instead of a model. */
 let patchCallOverride: PatchCall | null = null;
-export function __setPatchCallForTests(c: PatchCall | null): void { patchCallOverride = c; }
 
 /** THIN-WRAP (#712) T1 to T7: the independent proof, one review and at most one fix turn. `author` is the one author turn after the first session (null when no
  *  author session exists, as on --seal-existing): it is given the hand-back text and says whether the session was resumed. The caller owns the review closure

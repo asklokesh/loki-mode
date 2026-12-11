@@ -187,8 +187,6 @@ export function parseLineCheck(text: string | null, n: number): { met: number[];
 }
 export interface LineCheckRecord { model: string; outcome: string; usd: number | null; calls: number; input_chars: number; diff_cut: string[]; diff_truncated: boolean; marks?: { met: number[]; unmet: number[] }; evidence?: Record<string, string>; reasons?: Record<string, string>; not_reviewed?: string }
 let lineCheckOverride: ConsultCall | null = null;
-/** TEST SEAM: replace the line check call. Production code must never call this. */
-export function __setLineCheckCallForTests(c: ConsultCall | null): void { lineCheckOverride = c; }
 export const lineCheckModel = (ctxModel: string | undefined, env: NodeJS.ProcessEnv = process.env): string => (env["LOKI_E10_ISSUE_ACCEPTANCE_MODEL"] ?? "").trim() || roleModel("review", env) || (ctxModel && /^claude-/.test(ctxModel) ? ctxModel : ctxModel && /^(opus|sonnet|haiku)$/.test(ctxModel) ? `claude-${ctxModel}-5-5` : "claude-sonnet-5-5"); // the label judge runs on the run's own model (an alias is mapped), never silently on a weaker one
 /** Runs the check once, and once more when no line parses; a call that cannot run or still parses nothing records not_reviewed (the seal caps on it). */
 export async function issueLineCheck(ctx: RunContext, asks: string[], head: string, checks: { name: string; result: string }[], reply: string, facts: string[] = []): Promise<LineCheckRecord> {

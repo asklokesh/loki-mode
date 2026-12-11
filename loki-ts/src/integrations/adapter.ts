@@ -58,15 +58,6 @@ export interface SourceControlAdapter {
   setStatus(a: { repoDir: string; sha: string; state: "success" | "failure"; description: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }): AdapterResult;
 }
 
-/** Paging (PagerDuty and the like). A typed seam for the incident lane; no implementation in this lane. */
-export interface PagingAdapter {
-  readonly system: string;
-  enabled(): boolean;
-  acknowledge?(incidentId: string): Promise<AdapterResult>;
-  note?(incidentId: string, text: string): Promise<AdapterResult>;
-  resolve?(incidentId: string): Promise<AdapterResult>;
-}
-
 /** Pipelines (GitHub Actions, Harness, Jenkins). C2 built one read-only implementation, the GitHub Actions observer (github.ts
  *  githubActionsObserver, used by integrations/delivery.ts); Harness and Jenkins are not built. */
 export interface PipelineAdapter {

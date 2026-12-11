@@ -59,5 +59,3 @@ export function classifyRunnerOutput(out: string): RunnerOutcome {
   }
   return { kind: "test_failure", owner: "code" };
 }
-
-export const isRunnerLoadError = (out: string): boolean => classifyRunnerOutput(out).kind === "load_error";

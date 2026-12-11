@@ -179,10 +179,6 @@ run_build() {
 # =============================================================================
 # Redis backend
 # =============================================================================
-redis_cli() {
-    redis-cli -u "$QUEUE_URL" "$@"
-}
-
 # Pop one item from the redis list. In loop mode use BLPOP (blocks up to
 # BLOCK_SEC, then returns empty so we can check the stop flag); in one-shot use
 # LPOP (non-blocking, exits immediately on an empty queue).

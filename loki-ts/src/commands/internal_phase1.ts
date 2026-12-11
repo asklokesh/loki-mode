@@ -296,7 +296,5 @@ function parseIter(raw: string | undefined): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
-// stable export for tests + the CLI dispatcher
-export const _internalPhase1HooksHelp = HELP;
 // Re-export resolve so the CLI test harness can use the same path module.
 export { resolve as _resolveForTests };

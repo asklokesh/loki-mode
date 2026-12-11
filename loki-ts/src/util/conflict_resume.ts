@@ -110,8 +110,6 @@ const QUESTION_SYSTEM = "You turn a coding agent's blocking question into plain 
   "No file paths, line numbers, test ids, commit ids, code or backticks. Under 240 characters for SUMMARY and 80 for each CHOICE.";
 type QuestionCall = (system: string, prompt: string) => Promise<{ text: string | null }>;
 let questionCallOverride: QuestionCall | null = null;
-/** TEST SEAM: replace the question card call. Production code must never call this. */
-export function __setQuestionCallForTests(c: QuestionCall | null): void { questionCallOverride = c; }
 /** SUMMARY and CHOICE lines of a reply; null when there is no SUMMARY (the card then falls back to the first sentence of the reason). */
 export function parseQuestionCard(text: string | null): { summary: string; choices: string[] } | null {
   if (!text) return null;

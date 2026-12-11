@@ -219,9 +219,3 @@ export function validateResult(m: ExecManifest, r: StreamResult): ValidationOutc
 
   return { verdict: "accepted", detail: `stream "${r.name}" validated against ${m.base_sha}` };
 }
-
-// May `who` integrate results for this manifest? Exactly one owner, by design:
-// two integrators racing on the same set of results is the failure this prevents.
-export function isIntegrationOwner(m: ExecManifest, who: string): boolean {
-  return m.integration_owner === who && who !== "";
-}

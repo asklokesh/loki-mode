@@ -10,28 +10,11 @@ export interface Route { executor: RouteExecutor; reason: string; risk: RouteRis
 export interface ParsedRoute { route: Route; notProven: string | null }
 
 const EXECUTORS: readonly string[] = ["haiku", "sonnet"];
-const RISKS: readonly string[] = ["low", "medium", "high"];
-const SOURCES: readonly string[] = ["advisor", "opus-plan"];
 const MAX_REASON = 200;
 
 /** Fallback when no valid route came back: the run default is Sonnet (founder refinement 21:45Z). */
 export function defaultRoute(_advisorAvailable: boolean, reason = "no route returned"): Route {
   return { executor: "sonnet", source: "default", risk: "medium", reason };
-}
-
-/** Parse a route (JSON text, an object, or plan-scope.json content holding `route`). Invalid or missing -> default + NOT PROVEN (L2). */
-export function parseRoute(input: unknown, advisorAvailable: boolean): ParsedRoute {
-  const fail = (why: string): ParsedRoute => ({ route: defaultRoute(advisorAvailable), notProven: `NOT PROVEN (owner model): routing decision ${why}` });
-  let v: unknown = input;
-  if (typeof v === "string") { try { v = JSON.parse(v); } catch { return fail("is not valid JSON"); } }
-  if (typeof v !== "object" || v === null) return fail("is missing");
-  const holder = v as Record<string, unknown>;
-  const r = (typeof holder.route === "object" && holder.route !== null ? holder.route : holder) as Record<string, unknown>;
-  if (typeof r.executor !== "string" || !EXECUTORS.includes(r.executor)) return fail("has an invalid executor");
-  if (typeof r.risk !== "string" || !RISKS.includes(r.risk)) return fail("has an invalid risk");
-  if (typeof r.reason !== "string" || r.reason.trim() === "" || r.reason.length > MAX_REASON) return fail("has an invalid reason");
-  if (typeof r.source !== "string" || !SOURCES.includes(r.source)) return fail("has an invalid source");
-  return { route: { executor: r.executor as RouteExecutor, reason: r.reason, risk: r.risk as RouteRisk, source: r.source as RouteSource }, notProven: null };
 }
 
 const RANK = ["haiku", "sonnet", "opus"];
@@ -156,6 +139,3 @@ export function parseUnits(input: unknown, advisorAvailable: boolean): ParsedUni
 export function unitRedo(executor: RouteExecutor, owner: "harness" | "env" | "provider" | "code"): "redo-sonnet" | "none" {
   return executor === "haiku" && owner === "code" ? "redo-sonnet" : "none";
 }
-
-/** Opus assigned the Wall acceptance tests to haiku: an Opus advisor review of the Wall must be recorded before implement. */
-export const wallReviewRequired = (units: readonly UnitRoute[]): boolean => units.some((u) => u.id === WALL_UNIT_ID && u.executor === "haiku");

@@ -263,10 +263,6 @@ export async function assessAttempt(worktree: string, verify: (receiptPath: stri
   }
 }
 
-export async function readRecordedChecks(worktree: string, verify: (receiptPath: string) => Promise<{ verdict: string }> = verifyReceipt): Promise<AttemptCheck[] | null> {
-  return (await assessAttempt(worktree, verify)).checks;
-}
-
 /** Run id, receipt hash and outcome of the newest engine10 receipt, shown on the attempts receipt. */
 export function readEngine10Ref(worktree: string): AttemptOutcome["engine10"] | undefined {
   try {

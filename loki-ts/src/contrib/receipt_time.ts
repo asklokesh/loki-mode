@@ -4,8 +4,6 @@
 import { readFileSync } from "node:fs";
 import type { ReceiptTime, RunContext, StageName } from "../engine10/types.ts";
 
-/** Overhead buckets, a stage name, or a parallel group joined with "+" (for example "plan+wall"). */
-export type TimeBucket = string;
 export type { ReceiptTime };
 export const RECONCILE_TOLERANCE = 0.01;
 const OVERHEAD = new Set(["setup", "orchestration", "seal"]);

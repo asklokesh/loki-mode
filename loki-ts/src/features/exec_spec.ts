@@ -253,9 +253,6 @@ export const EMITTERS: Record<SpecRunner, Emitter> = {
   },
 };
 
-/** Atom id a case covers, read from its name (TestLokiSpec_S3_X, test_loki_spec_s3_x, LokiSpec_S3_X). */
-export const atomIdOf = (e: Emitter, name: string): string => (name.slice(e.prefix.length).split("_")[0] ?? "").toUpperCase();
-
 export function buildGeneratorBrief(e: Emitter, atoms: SpecAtom[], sites: ResolvedSite[], header: string, styleSample: string): string {
   const atomLines = atoms.filter((a) => a.kind !== "location").map((a) => `[${a.id}] ${a.kind}${a.section ? ` (section: ${a.section})` : ""}: ${a.kind === "example" ? `\n${a.text}` : a.text}`);
   const siteLines = sites.map((s) => `--- ${s.symbol} at ${s.file}:${s.line}\n${s.source}`);
@@ -654,8 +651,6 @@ export function prefetchExecSpec(o: ExecSpecInput, env: NodeJS.ProcessEnv = proc
     return true;
   } catch { return false; }
 }
-/** Test seam: forget any pending prefetch. */
-export const resetExecSpecPrefetch = (): void => { prefetched.clear(); };
 /** `probe` (features/tournament.ts probeIntake, passed by wall.ts only when LOKI_E10_TOURNAMENT is not 0): for Go, its rules are appended to the generator brief and the reply may carry a second block of probe cases, kept apart from the spec. */
 export async function execSpecAuthor(o: { task: string; repoDir: string; runners: string[]; existingTests: string[]; sessions: Parameters<typeof sessionGenerator>[0]; iterationId: string; signal: AbortSignal; probe?: { rules: string; /** dynamic lines appended after the rules (the no-regression keep ledger), "" for none */ ledger?(sites: ResolvedSite[], repoDir: string): string; take(reply: string, pkg: string): { reply: string; probe?: string; refused?: string } } }): Promise<ExecSpecOutcome> {
   let priced: number | null | undefined; // the generator call's dollars when it prices itself (toolLessCall); undefined: read from the session's iteration id

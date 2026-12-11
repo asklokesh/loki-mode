@@ -138,10 +138,6 @@ function providerStatePath(dir: string): string {
   return join(dir, "state", "provider");
 }
 
-function statusTxtPath(dir: string): string {
-  return join(dir, "STATUS.txt");
-}
-
 // --- atomic write primitive ------------------------------------------------
 
 // Mirror of bash idiom: write to "<path>.tmp.$$" then `mv -f`. Node's
@@ -636,19 +632,4 @@ export function resolveRunProvider(flag: string | undefined, env: Record<string,
   if (saved === null) return { provider: "claude", source: "default" };
   return VALID_PROVIDERS.has(saved) ? { provider: saved, source: "saved" }
     : { provider: saved, source: "saved", refusal: unsupportedProviderMessage("loki", "saved provider", saved) + removedSavedProviderHint(saved) };
-}
-
-// --- STATUS.txt ------------------------------------------------------------
-
-// Plain text status marker the user inspects with `cat .loki/STATUS.txt`.
-// No schema beyond "free-form text" -- we only guarantee atomic write and
-// directory creation.
-export function updateStatusTxt(text: string, opts: { lokiDirOverride?: string } = {}): string {
-  const dir = resolveLokiDir(opts.lokiDirOverride);
-  mkdirSync(dir, { recursive: true });
-  const target = statusTxtPath(dir);
-  // STATUS.txt is read by humans; ensure trailing newline.
-  const body = text.endsWith("\n") ? text : `${text}\n`;
-  atomicWriteFileSync(target, body);
-  return target;
 }

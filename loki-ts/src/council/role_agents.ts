@@ -59,10 +59,6 @@ export function explicitReview(repoDir: string, env: NodeJS.ProcessEnv): ReviewP
 export const xvendorDefault = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|true|yes|on)$/i.test(env["LOKI_XVENDOR_DEFAULT"]?.trim() ?? "");
 /** The CLI for a provider is on PATH (same resolution as engine10/preflight.ts: LOKI_<NAME>_CLI override, else the provider name). */
 export const reviewCli = (p: ReviewProvider, env: NodeJS.ProcessEnv = process.env): string => env[`LOKI_${p.toUpperCase()}_CLI`]?.trim() || p;
-export function vendorAvailable(p: ReviewProvider, env: NodeJS.ProcessEnv = process.env): boolean {
-  const cli = reviewCli(p, env);
-  return !!Bun.which(cli, { PATH: env["PATH"] ?? process.env["PATH"] ?? "" });
-}
 /** Explicit setting always wins (including `off`). Nothing set: null (off). The XV-1 other-vendor default had one pair, and its non-Claude half is a removed provider, so there is no other vendor to default to. */
 export function reviewProvider(repoDir: string, env: NodeJS.ProcessEnv = process.env, _builder?: string): ReviewProvider | null {
   const x = explicitReview(repoDir, env); return x && x !== "off" ? x : null;

@@ -241,56 +241,6 @@ export function readEfficiencyDir(dir: string, stats?: { skipped: number }): Eff
   return records;
 }
 
-// ---------------------------------------------------------------------------
-// Budget state I/O (atomic write via tmp + rename)
-// ---------------------------------------------------------------------------
-
-// Runtime validator for parsed budget.json content. Mirrors BudgetState shape.
-// Required: limit, budget_limit, budget_used (finite numbers), exceeded (bool).
-// Optional: exceeded_at, created_at (strings if present).
-function isValidBudgetState(v: unknown): v is BudgetState {
-  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
-  const o = v as Record<string, unknown>;
-  if (typeof o["limit"] !== "number" || !Number.isFinite(o["limit"])) return false;
-  if (typeof o["budget_limit"] !== "number" || !Number.isFinite(o["budget_limit"])) return false;
-  if (typeof o["budget_used"] !== "number" || !Number.isFinite(o["budget_used"])) return false;
-  if (typeof o["exceeded"] !== "boolean") return false;
-  if (o["exceeded_at"] !== undefined && typeof o["exceeded_at"] !== "string") return false;
-  if (o["created_at"] !== undefined && typeof o["created_at"] !== "string") return false;
-  return true;
-}
-
-const warnedCorruptBudget = new Set<string>();
-
-// A corrupt budget.json must not reset spend to zero and disarm the cap. Rebuild
-// budget_used from the efficiency records beside it; null only when there is
-// nothing to rebuild from. Warns once per file.
-function rebuildBudgetState(fp: string, efficiencyDir?: string): BudgetState | null {
-  const stats = { skipped: 0 };
-  const records = readEfficiencyDir(efficiencyDir ?? join(dirname(fp), "efficiency"), stats);
-  if (!warnedCorruptBudget.has(fp)) {
-    warnedCorruptBudget.add(fp);
-    console.warn(`[budget] malformed budget state at ${fp}; rebuilding spend from ${records.length} efficiency record(s), skipped ${stats.skipped} malformed`);
-  }
-  if (records.length === 0) return null;
-  const used = calculateCostFromRecords(records);
-  const limit = parseBudgetLimit(process.env["BUDGET_LIMIT"] ?? null) ?? 0;
-  return { limit, budget_limit: limit, budget_used: used, exceeded: limit > 0 && used >= limit };
-}
-
-export function readBudgetState(file?: string, efficiencyDir?: string): BudgetState | null {
-  const fp = file ?? join(lokiDir(), "metrics", "budget.json");
-  if (!existsSync(fp)) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(fp, "utf8"));
-  } catch {
-    return rebuildBudgetState(fp, efficiencyDir);
-  }
-  if (!isValidBudgetState(parsed)) return rebuildBudgetState(fp, efficiencyDir);
-  return parsed;
-}
-
 export function writeBudgetState(state: BudgetState, file?: string): void {
   const fp = file ?? join(lokiDir(), "metrics", "budget.json");
   mkdirSync(dirname(fp), { recursive: true });

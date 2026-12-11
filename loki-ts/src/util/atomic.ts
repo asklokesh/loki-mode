@@ -199,13 +199,6 @@ export async function withAppendLock<T>(
   }
 }
 
-// Test-only: reset internal state so per-target locks from one test do
-// not leak across afterEach boundaries. Exposed for the unit tests.
-export function _resetAtomicForTests(): void {
-  _appendChains.clear();
-  _tmpCounter = 0;
-}
-
 // --- Cross-process advisory lock ------------------------------------------
 //
 // withAppendLock above only serializes within one Bun process. Parallel

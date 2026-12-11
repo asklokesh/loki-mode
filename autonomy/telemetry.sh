@@ -161,11 +161,6 @@ _loki_telemetry_id_load() {
     return 0
 }
 
-_loki_telemetry_id() {
-    _loki_telemetry_id_load
-    printf '%s' "$_LOKI_TID"
-}
-
 _loki_detect_channel() {
     local dir="${PROJECT_DIR:-${SKILL_DIR:-${SCRIPT_DIR:-}}}"
     if [ -f "/.dockerenv" ] 2>/dev/null; then printf 'docker'; return; fi

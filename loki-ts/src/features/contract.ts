@@ -91,27 +91,6 @@ export function freezeGroupContract(repoDir: string, groupId: string, units: Pic
   atomicWriteJson(path, gc);
   return { ok: true, path, contract: gc };
 }
-/** Freeze first, then call launch with each unit's own criteria. A failed freeze never calls spawn. */
-export async function spawnWithContract<T>(repoDir: string, groupId: string, units: Pick<Unit, "id" | "items">[], contract: Contract, launch: (unitId: string, acceptance: string[]) => Promise<T> | T): Promise<{ ok: true; results: T[] } | { ok: false; reason: string }> {
-  const f = freezeGroupContract(repoDir, groupId, units, contract);
-  if (!f.ok) return { ok: false, reason: f.reason };
-  const results: T[] = [];
-  for (const u of f.contract.units) results.push(await launch(u.id, u.criteria.map((c) => c.text)));
-  return { ok: true, results };
-}
-/** Problems with typed constraints, empty when valid: known kind, and at least one wall case id that exists in wallCaseIds. */
-export function validateConstraints(constraints: Constraint[], wallCaseIds: Iterable<string>): string[] {
-  const known = new Set(wallCaseIds);
-  const errs: string[] = [];
-  for (const c of constraints) {
-    const id = sanitizeCriterion(String(c.id));
-    if (!(CONSTRAINT_KINDS as readonly string[]).includes(c.kind)) errs.push(`constraint ${id} has unknown kind ${sanitizeCriterion(String(c.kind))}`);
-    if (!Array.isArray(c.wall_cases) || c.wall_cases.length === 0) { errs.push(`constraint ${id} names no wall case id`); continue; }
-    const missing = c.wall_cases.filter((w) => !known.has(w));
-    if (missing.length > 0) errs.push(`constraint ${id} names unknown wall case id: ${missing.map(sanitizeCriterion).join(", ")}`);
-  }
-  return errs;
-}
 const STOP = new Set(["the", "and", "for", "with", "that", "this", "must", "should", "shall", "when", "then", "are", "was", "all", "any", "can", "not", "has", "have", "from", "into", "each", "user", "users"]);
 function words(s: string): string[] {
   return [...new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !STOP.has(w)))];
@@ -183,9 +162,6 @@ export function readContract(repoDir: string): ContractRead {
 export function snapshotContract(repoDir: string, env: NodeJS.ProcessEnv = process.env): ContractSnapshot | undefined {
   if (!contractEnabled(env)) return undefined;
   try { return readContract(repoDir); } catch { return { contract: null, notes: ["contract unreadable: snapshot failed"], sha256: null }; }
-}
-export function loadContract(repoDir: string): Contract | null {
-  return readContract(repoDir).contract;
 }
 export function renderContract(c: Contract): string {
   if (c.criteria.length === 0) return "No acceptance criteria found.\n";
@@ -323,11 +299,6 @@ export function writeRequirementsMap(repoDir: string, lokiDir: string, reqs: Req
     return m;
   } catch { return null; }
 }
-/** Runner and legacy-shaped runs: the checklist is both the requirement source and the check record. */
-export function writeFromChecklist(repoDir: string, lokiDir: string): RequirementsMap | null {
-  const c = fromChecklist(lokiDir);
-  return c ? writeRequirementsMap(repoDir, lokiDir, c.reqs, c.ran) : null;
-}
 /** engine10: spec snapshot criteria, else multi-unit task text; checks are the run's test.result events. */
 export function writeFromEngine10(repoDir: string, lokiDir: string, runDir: string, task: string | null, events: { type: string; data: Record<string, unknown> }[]): RequirementsMap | null {
   let reqs: Requirement[] | null = null;
@@ -344,17 +315,4 @@ export function writeFromEngine10(repoDir: string, lokiDir: string, runDir: stri
   const m = writeRequirementsMap(repoDir, lokiDir, reqs, [...last.values()]);
   if (!m) { try { rmSync(mapPath, { force: true }); } catch { /* best effort */ } }
   return m;
-}
-/** Reads the written map for the summary line; null when absent or malformed. */
-export function readRequirementsMap(lokiDir: string): RequirementsMap | null {
-  try {
-    const m = JSON.parse(readFileSync(join(lokiDir, "state", "requirements-map.json"), "utf8")) as RequirementsMap;
-    return m.version === 1 && Array.isArray(m.requirements) ? m : null;
-  } catch { return null; }
-}
-export function renderRequirementsMap(m: RequirementsMap): string {
-  const cov = m.requirements.filter((r) => r.status === "covered").length;
-  const lines = [`Requirements: ${cov}/${m.requirements.length} covered (revision ${m.revision.slice(0, 12)})`];
-  for (const r of m.requirements) lines.push(`  ${r.id} ${r.status.padEnd(9)} ${r.method.padEnd(9)} ${r.text.slice(0, 80)}${r.checks.length ? `  <- ${r.checks.join(", ")}` : ""}`);
-  return `${lines.join("\n")}\n`;
 }

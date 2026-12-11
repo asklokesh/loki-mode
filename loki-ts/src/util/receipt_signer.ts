@@ -110,11 +110,7 @@ function toolVersion(bin: string): string | null {
   } catch { return null; }
 }
 let probeRuns = 0;
-/** Times the default probe spawned its tool processes this process; the memo keeps it at one per process. */
-export const toolchainProbeRuns = (): number => probeRuns;
 let memo: Toolchain | null = null;
-/** Drops the per-process memo (tests only). */
-export const resetToolchainMemo = (): void => { memo = null; probeRuns = 0; };
 /** node, python3 and git probed together in one shell with concurrent jobs; each prints one atomic `bin=line` record. */
 function probeAll(): Record<string, string | null> {
   const out: Record<string, string | null> = { node: null, python3: null, git: null };

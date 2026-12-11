@@ -6,7 +6,7 @@
 // New file because no module owns model-written edit blocks; implement.ts only wires it (see the stage).
 import { noteRoleModel } from "../util/claude_model.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, normalize, relative, sep } from "node:path";
+import { basename, dirname, join, normalize, sep } from "node:path";
 import { LOCK_RULES } from "../util/lock_ecosystems.ts";
 import { WALL_FILE, taskWantsLockChange } from "../e10ext/commit_filter.ts";
 import { steersRunner } from "./runner_config.ts";
@@ -249,7 +249,6 @@ export async function runPatchProtocol(d: PatchDeps): Promise<PatchOutcome> {
 
 /** Repo-relative paths of `applied` that are test files (their checks run even when the test map does not list them yet). */
 export const appliedTests = (applied: string[]): string[] => applied.filter((f) => isTestFile(f));
-export const relTo = (repoDir: string, p: string): string => (p.startsWith(`${repoDir}/`) ? relative(repoDir, p) : p);
 
 /** One turn of history flattened into a single prompt: the tool-less primitive takes one prompt, so a repair carries the brief, the earlier reply and the harness's message. */
 export function flattenMessages(messages: PatchMessage[]): string {

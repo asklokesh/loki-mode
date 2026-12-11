@@ -1036,7 +1036,6 @@ const fileList = (fs: string[]): string => `${fs.slice(0, 5).map((f) => maskName
 const maskName = (f: string): string => f.replace(/[\u0000-\u001f\u007f<>`"]/g, "?").slice(0, 200);
 /** The hold, word for word; F2 matches the prefix "does not merge into ". */
 export const mergeHoldNote = (m: MergeState): string => `does not merge into ${tname(m.target)}: conflicts in ${fileList(m.conflicts)}`;
-export const MERGE_HOLD_PREFIX = "does not merge into ";
 /** The result line, said before the other holds. */
 export function mergeLine(m: MergeState): string {
   if (m.state === true) return `Merges into ${tname(m.target)}: yes`;

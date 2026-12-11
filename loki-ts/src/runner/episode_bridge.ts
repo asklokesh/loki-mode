@@ -104,12 +104,3 @@ except Exception as e:
   }
   return { stored: false, reason: r.stderr.trim() || "unknown" };
 }
-
-// Test-only: deterministic path without the python subprocess. Used by
-// unit tests so they do not require python3.12 + chromadb + memory/ vendored.
-export function _stubStoreEpisodeTraceForTests(
-  _lokiDir: string,
-  _input: EpisodeBridgeInput,
-): EpisodeBridgeResult {
-  return { stored: true, reason: "stub" };
-}

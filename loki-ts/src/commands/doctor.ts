@@ -506,9 +506,6 @@ export async function pythonImportOk(module: string, useMlPython = false): Promi
 // is observed inside runText() without touching the export shape.
 type PythonImportOk = (module: string, useMlPython?: boolean) => Promise<boolean>;
 const pyImpl = { fn: pythonImportOk as PythonImportOk };
-export function _setPythonImportOkForTest(fn: PythonImportOk | null): void {
-  pyImpl.fn = fn ?? pythonImportOk;
-}
 
 // Test seam for the non-python Integration probes (http, PATH lookup, sentrux
 // version) so a test can inject slow probes and time the concurrent gather.
@@ -540,11 +537,6 @@ const integrationImpl: IntegrationProbeFns = {
   command: (cmd) => commandExists(cmd),
   sentruxVersion: defaultSentruxVersion,
 };
-export function _setIntegrationProbesForTest(fns: Partial<IntegrationProbeFns> | null): void {
-  integrationImpl.http = fns?.http ?? ((url) => httpReachable(url));
-  integrationImpl.command = fns?.command ?? ((cmd) => commandExists(cmd));
-  integrationImpl.sentruxVersion = fns?.sentruxVersion ?? defaultSentruxVersion;
-}
 
 export interface IntegrationProbes {
   mcpOk: boolean;
@@ -610,9 +602,6 @@ export function evaluateClaudeCliCompat(version: string | null, range: ClaudeCli
 
 type ClaudeVersionProbe = () => string | null;
 const claudeVersionImpl: { fn: ClaudeVersionProbe | null } = { fn: null };
-export function _setClaudeVersionForTest(fn: ClaudeVersionProbe | null): void {
-  claudeVersionImpl.fn = fn;
-}
 
 // ---------- Router advisor (ROUTER-1 R1-20) -----------------------------------
 
@@ -1077,9 +1066,6 @@ async function fetchModelCapabilities(id: string, apiKey: string): Promise<Model
 }
 
 const modelsRetrieveImpl: { fn: ModelsRetrieve } = { fn: fetchModelCapabilities };
-export function _setModelsRetrieveForTest(fn: ModelsRetrieve | null): void {
-  modelsRetrieveImpl.fn = fn ?? fetchModelCapabilities;
-}
 
 function sameSet(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((x) => b.includes(x));
@@ -1156,11 +1142,6 @@ const jsonProbeImpl: {
   memory: () => Promise<MemoryHealth>;
   requirements: () => Promise<RequirementsReport & { first_task_ready: boolean }>;
 } = { sentrux: checkSentrux, memory: checkMemoryHealth, requirements: requirementsSection };
-export function _setJsonProbesForTest(fns: Partial<typeof jsonProbeImpl> | null): void {
-  jsonProbeImpl.sentrux = fns?.sentrux ?? checkSentrux;
-  jsonProbeImpl.memory = fns?.memory ?? checkMemoryHealth;
-  jsonProbeImpl.requirements = fns?.requirements ?? requirementsSection;
-}
 
 export async function buildDoctorJson(): Promise<DoctorJson> {
   const rows = await runAllToolChecks();
@@ -1372,9 +1353,6 @@ export function providerAutodetected(checks: { command: string; found: boolean; 
 // logged-out state is never hidden. Keyed on the CLI path; a missing or
 // corrupt file means probe.
 export const CLAUDE_LOGIN_TTL_MS = 10 * 60 * 1000;
-export function claudeLoginProbeCached(cli: string, env: NodeJS.ProcessEnv = process.env, now = Date.now()): "yes" | "no" | "" {
-  return claudeLoginProbeDetailed(cli, env, now).loggedIn;
-}
 // Same probe and 10-minute reuse; the cache also keeps the method and sign-in end time of the one answer (RM6), never an identity.
 export function claudeLoginProbeDetailed(cli: string, env: NodeJS.ProcessEnv = process.env, now = Date.now()): ClaudeAuthAnswer {
   const file = join(env.HOME || homedir(), ".loki", "claude-login-ok.json");

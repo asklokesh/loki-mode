@@ -549,7 +549,6 @@ export const probeIntake = {
     return { reply: s.spec, ...("file" in p ? { probe: p.file } : { refused: p.refused }) };
   },
 };
-export type ProbeIntake = typeof probeIntake;
 
 // ---------- the gate: wiring into the implement stage ----------
 export interface TournamentInput { program: string; spec?: string; targetRel?: string; pkg: string; pkgRel: string; /** named sites no binding spec case covers */ unchecked?: string[]; /** why no probe program exists: the gate reports it on the receipt */ skip?: string }

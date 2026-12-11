@@ -255,10 +255,6 @@ function protectedReason(path: string, policy: EarnedPolicy): string | null {
   return null;
 }
 
-export function isProtectedPath(path: string, policy: EarnedPolicy): boolean {
-  return protectedReason(path, policy) !== null;
-}
-
 // Order is the gate's order: protected, no record, reverts, then the floor.
 export function earnedMergeDecision(path: string, seal: PathSeal | undefined, policy: EarnedPolicy): EarnedDecision {
   const refuse = (code: EarnedCode, reason: string, needed: number): EarnedDecision => ({ path, eligible: false, code, reason, needed });

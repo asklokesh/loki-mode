@@ -53,11 +53,6 @@ function flatten(n: Node): Node[] {
   return [n, ...n.children.flatMap(flatten)];
 }
 
-/** Every flag spec reachable in the tree, for the guard. */
-export function allTreeFlags(): { key: string; flag: FlagSpec }[] {
-  return flatten(completionTree()).flatMap((n) => n.flags.map((flag) => ({ key: n.key, flag })));
-}
-
 const sq = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`;
 const fq = (s: string): string => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 

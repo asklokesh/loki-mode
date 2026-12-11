@@ -152,8 +152,3 @@ T
             ;;
     esac
 }
-
-# Print the topic, or return 1 when $1 is not a topic.
-help_topic() {
-    help_topic_text "$1"
-}

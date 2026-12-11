@@ -3,11 +3,9 @@
 // Anything else is INCOMPLETE and names the blocking units and waves. Fail closed: an empty unit list
 // or a missing wave verdict is never COMPLETE. Sealed like other receipts: sha256 over the canonical
 // body plus an Ed25519 JWT through signReceipt; no key means UNSIGNED, never presented as attested.
-import { createPublicKey, verify } from "node:crypto";
-import type { KeyObject } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { canonicalJson, loadSigningKey, signReceipt } from "../../util/receipt_signer.ts";
+import { canonicalJson, signReceipt } from "../../util/receipt_signer.ts";
 import { sha256 } from "../stages/seal.ts";
 import { clean } from "../pr_body.ts";
 import type { ModernizeLog } from "./log.ts";
@@ -64,7 +62,6 @@ export function buildReport(o: BuildReportOpts): ReportBody {
 }
 
 const hashOf = (b: ReportBody): string => sha256(canonicalJson(b));
-const bodyOf = (r: SealedReport): ReportBody => { const { report_sha256: _h, signature: _s, ...b } = r; return b; };
 
 export function sealReport(body: ReportBody, sign: Signer = signReceipt): SealedReport {
   const hash = hashOf(body);
@@ -73,21 +70,6 @@ export function sealReport(body: ReportBody, sign: Signer = signReceipt): Sealed
 }
 
 export interface ReportCheck { ok: boolean; signed: boolean; reason: string | null }
-/** Recomputes the hash; if signed, the JWT must bind the same hash and verify against the public key. */
-export function verifyReport(r: SealedReport, key: KeyObject | null = loadSigningKey(false)): ReportCheck {
-  if (hashOf(bodyOf(r)) !== r.report_sha256) return { ok: false, signed: false, reason: "report was edited: sha256 mismatch" };
-  if (!r.signature) return { ok: true, signed: false, reason: null };
-  try {
-    if (typeof r.signature.jwt !== "string") return { ok: false, signed: true, reason: "malformed signature" };
-    const parts = r.signature.jwt.split(".");
-    if (parts.length !== 3) return { ok: false, signed: true, reason: "malformed signature" };
-    const payload = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")) as { receipt_sha256?: unknown };
-    if (payload.receipt_sha256 !== r.report_sha256) return { ok: false, signed: true, reason: "signature does not bind this report" };
-    if (!key) return { ok: false, signed: true, reason: "no key to verify the signature" };
-    if (!verify(null, Buffer.from(`${parts[0]}.${parts[1]}`), key.type === "private" ? createPublicKey(key) : key,Buffer.from(parts[2]!, "base64url"))) return { ok: false, signed: true, reason: "signature does not verify" };
-  } catch { return { ok: false, signed: true, reason: "malformed signature" }; }
-  return { ok: true, signed: true, reason: null };
-}
 
 const cell = (v: string): string => clean(String(v)).replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
 const num = (v: number | null, f: (n: number) => string): string => (typeof v === "number" && Number.isFinite(v) ? f(v) : "n/a");

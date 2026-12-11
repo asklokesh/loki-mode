@@ -39,12 +39,6 @@ export interface AiBom {
 
 const nz = (s: unknown): string => (typeof s === "string" && s.trim() !== "" ? s.trim() : UNKNOWN);
 
-/** Server names only, from a `{ mcpServers: { name: {...} } }` bundle. Config bodies (env, args) are never read out. */
-export function mcpServerNames(bundle: unknown): string[] {
-  const s = bundle && typeof bundle === "object" ? (bundle as Record<string, unknown>)["mcpServers"] : undefined;
-  return s && typeof s === "object" && !Array.isArray(s) ? Object.keys(s as object) : [];
-}
-
 /** A v4-shaped UUID derived from the receipt hash so the same receipt always yields the same serialNumber. */
 function serialFrom(sha: string): string {
   const h = createHash("sha256").update(sha).digest("hex");

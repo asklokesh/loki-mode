@@ -13,17 +13,6 @@ import { effortArgv } from "../providers/model_routes.ts";
 import { GUIDANCE_BASE_NOTE, GUIDANCE_FILE_CAP, GUIDANCE_LEAD, PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
 import type { ProviderInvocation, ProviderInvoker, ProviderResult } from "./types.ts";
 
-export const OPENCODE_CAPABILITIES = {
-  subagents: false,
-  parallel: false,
-  taskTool: false,
-  mcp: true,
-  maxParallel: 1,
-  degraded: false,
-  costMeasured: false,
-  killBlockingEnforced: false,
-} as const;
-
 /** Pure argv builder so the invocation shape is unit-testable without spawning. */
 export function buildOpencodeArgv(prompt: string, env: Record<string, string | undefined> = process.env): string[] {
   const cliOverride = env["LOKI_OPENCODE_CLI"];

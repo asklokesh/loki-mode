@@ -34,12 +34,6 @@ export function modernizeRoot(repoDir: string, mid: string): string {
 export function modernizeEventsPath(repoDir: string, mid: string): string {
   return join(modernizeRoot(repoDir, mid), "events.jsonl");
 }
-export function inventoryPath(repoDir: string, mid: string): string {
-  return join(modernizeRoot(repoDir, mid), "inventory.json");
-}
-export function estimatePath(repoDir: string, mid: string): string {
-  return join(modernizeRoot(repoDir, mid), "estimate.json");
-}
 export function planPath(repoDir: string, mid: string): string {
   return join(modernizeRoot(repoDir, mid), "plan.json");
 }
@@ -62,9 +56,6 @@ export function encodeUnitId(unit: string): string {
 
 export function oracleDir(repoDir: string, mid: string, unit: string): string {
   return join(modernizeRoot(repoDir, mid), "oracle", encodeUnitId(unit));
-}
-export function unitCardPath(repoDir: string, mid: string, unit: string): string {
-  return join(modernizeRoot(repoDir, mid), "units", `${encodeUnitId(unit)}.md`);
 }
 export function routesPath(repoDir: string, mid: string): string {
   return join(modernizeRoot(repoDir, mid), "routes.json");

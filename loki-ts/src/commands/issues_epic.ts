@@ -156,8 +156,6 @@ export const overCapNote = (got: number, env: NodeJS.ProcessEnv = process.env): 
 export const invalidSplitNote = (reason: string): string =>
   `Your previous split was refused: ${oneLine(reason)}. Fix that and write the corrected JSON object to the file, in the same form.`;
 
-/** #815: issue number 0 is a split text task (startTextEpic): no GitHub issue, so no "#0" anywhere a person reads. */
-export const TEXT_TASK_N = 0;
 export const epicTag = (n: number): string => (n > 0 ? `#${n}` : "task");
 export function decomposeBrief(slug: string, i: GhIssue, triageReason: string, outPath: string, note = "", env: NodeJS.ProcessEnv = process.env): string {
   const MAX_SLICES = maxSlices(env);

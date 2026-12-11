@@ -643,14 +643,6 @@ export function reviewAllowlistEnabled(): boolean {
   return claudeFlagSupported("--allowedTools");
 }
 
-// The --allowedTools argv slice for a reviewer/voter subcall, or [] when
-// disabled / unsupported. One comma-separated token so the following -p prompt
-// is never swallowed as additional tool names. Mirrors the bash call-site shape.
-export function reviewAllowlistArgv(): string[] {
-  if (!reviewAllowlistEnabled()) return [];
-  return ["--allowedTools", REVIEW_ALLOWLIST_TOKEN];
-}
-
 // ---------------------------------------------------------------------------
 // Session-continuity Phase 2 (GitHub #165) -- LOKI_RESUME_SESSION recovery resume
 //
@@ -758,10 +750,6 @@ export function workflowsEnabled(): boolean {
 // Disclosure: output-token-only savings, bounded, no price API -> savings CLASS
 // only, never a dollar figure (same posture as workflows/ultrareview).
 // ---------------------------------------------------------------------------
-
-// Version pin (vendor-less). Mirrors LOKI_CAVEMAN_VERSION default in bash.
-export const CAVEMAN_PINNED_VERSION =
-  process.env["LOKI_CAVEMAN_VERSION"] || "1.9.0";
 
 // Default compression level for free-form activation. Mirrors LOKI_CAVEMAN_LEVEL.
 export function cavemanLevel(): string {
@@ -881,47 +869,12 @@ export function cavemanActivateEnv(tier?: string): string | null {
   return lokiLevel;
 }
 
-// One-time capture of the user's pre-existing global caveman mode into
-// LOKI_CAVEMAN_USER_MODE, so the no-raise / opt-out guard in cavemanActivateEnv
-// has something to read on the Bun route.
-//
-// PARITY: mirrors autonomy/lib/claude-flags.sh:574-577 BYTE-FOR-BYTE in intent.
-// The bash route, at source time, runs:
-//     if [ -z "${LOKI_CAVEMAN_USER_MODE+x}" ]; then
-//         LOKI_CAVEMAN_USER_MODE="${CAVEMAN_DEFAULT_MODE:-}"
-//     fi
-//     export LOKI_CAVEMAN_USER_MODE
-// and then exports CAVEMAN_DEFAULT_MODE=off tree-wide. On the Bun route we do NOT
-// clobber CAVEMAN_DEFAULT_MODE globally (the runner sets it per-spawn in
-// providers.ts), so only the capture half is mirrored here.
-//
-// Two semantics matter and both mirror bash exactly:
-//   - Guard on UNSET, not falsy (`${var+x}` is empty only when genuinely unset):
-//     an inherited empty LOKI_CAVEMAN_USER_MODE="" (user had no global mode) must
-//     NOT be recaptured. So branch on `=== undefined`, never on truthiness.
-//   - Capture to "" when CAVEMAN_DEFAULT_MODE is absent (`${CAVEMAN_DEFAULT_MODE:-}`),
-//     so the var is genuinely set afterward and the guard never re-fires.
-//
-// UNCONDITIONAL (no supported/enabled gate): bash captures at source time before
-// any caveman predicate runs, so this must too. Idempotent and process-wide:
-// safe to call once at runner startup; a second call is a no-op (already set).
-export function cavemanCaptureUserMode(): void {
-  if (process.env["LOKI_CAVEMAN_USER_MODE"] === undefined) {
-    process.env["LOKI_CAVEMAN_USER_MODE"] = process.env["CAVEMAN_DEFAULT_MODE"] ?? "";
-  }
-}
-
 // The suppression env VALUE for a parsed-output subcall: ALWAYS "off",
 // UNCONDITIONALLY (not gated on supported/enabled). The runner sets
 // CAVEMAN_DEFAULT_MODE="off" on every trust-gate claude spawn. Harmless no-op
 // when caveman is absent; essential when it is globally present.
 export function cavemanSuppressEnv(): string {
   return "off";
-}
-
-// Test-only reset. Not exported in production typings.
-export function _resetClaudeHelpCacheForTest(text: string | null = null): void {
-  _claudeHelpCache = text;
 }
 
 // ---------------------------------------------------------------------------
@@ -954,10 +907,6 @@ function loadPermissionsModule(): PermissionsModule {
 }
 
 let permissionUnknownWarned = false;
-/** Test hook: re-arm the once-per-process unknown-value warning. */
-export function resetPermissionPolicyWarning(): void {
-  permissionUnknownWarned = false;
-}
 
 export function permissionPolicyMode(
   env: NodeJS.ProcessEnv = process.env,
@@ -978,16 +927,6 @@ export function permissionPolicyMode(
     warn(`LOKI_PERMISSION_POLICY=${v}: unknown value; using compiled`);
   }
   return "compiled";
-}
-
-// The one start-banner line naming the active mode (byte-identical to the bash banner).
-export function permissionPolicyBanner(env: NodeJS.ProcessEnv = process.env): string {
-  if (permissionPolicyMode(env, () => {}) === "legacy") {
-    return (env["LOKI_PERMISSION_POLICY"] ?? "") === ""
-      ? "Permission policy: legacy (no operator policy found; add one to use compiled)"
-      : "Permission policy: legacy (unset LOKI_PERMISSION_POLICY to use compiled)";
-  }
-  return "Permission policy: compiled (set LOKI_PERMISSION_POLICY=legacy to revert)";
 }
 
 export function permissionArgv(

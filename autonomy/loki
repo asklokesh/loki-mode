@@ -1485,17 +1485,6 @@ record_session_start() {
     SESSION_START_TIME=$(date +%s%3N 2>/dev/null || echo $(($(date +%s) * 1000)))
 }
 
-# Calculate session duration in milliseconds
-get_session_duration_ms() {
-    if [ -n "$SESSION_START_TIME" ]; then
-        local end_time
-        end_time=$(date +%s%3N 2>/dev/null || echo $(($(date +%s) * 1000)))
-        echo $((end_time - SESSION_START_TIME))
-    else
-        echo "0"
-    fi
-}
-
 # Load memory context at startup (SYN-008)
 # Retrieves task-aware memories and writes to .loki/state/memory-context.json
 # Note: Uses different file than get_relevant_learnings() in run.sh which writes to relevant-learnings.json
@@ -16114,27 +16103,6 @@ send_webhook_notification() {
         "$webhook_url" > /dev/null 2>&1
 }
 
-# Broadcast notification to all configured channels
-# Used by run.sh for automated notifications
-broadcast_notification() {
-    local message="$1"
-    local event_type="${2:-Notification}"
-    local channels="${LOKI_NOTIFY_CHANNELS:-all}"
-
-    # Send to each enabled channel (silently, for background use)
-    if [[ "$channels" == "all" || "$channels" == *"slack"* ]]; then
-        send_slack_notification "$message" "$event_type" 2>/dev/null || true
-    fi
-
-    if [[ "$channels" == "all" || "$channels" == *"discord"* ]]; then
-        send_discord_notification "$message" "$event_type" 2>/dev/null || true
-    fi
-
-    if [[ "$channels" == "all" || "$channels" == *"webhook"* ]]; then
-        send_webhook_notification "$message" "$event_type" 2>/dev/null || true
-    fi
-}
-
 # Sandbox management (delegates to sandbox.sh)
 # sandbox.sh handles detection: Docker Desktop Sandbox > Docker Container > Worktree
 cmd_sandbox() {
@@ -17971,11 +17939,6 @@ cmd_dogfood() {
     fi
 
     bash "$stats_script" $json_flag
-}
-
-# List available templates (legacy helper, kept for backward compat)
-_list_templates() {
-    cmd_init --list
 }
 
 # Watchdog: process health monitoring
@@ -28653,13 +28616,6 @@ for check, passed in checks.items():
             exit 1
             ;;
     esac
-}
-
-# Voice input commands
-cmd_voice() {
-    # Voice mode is planned for a future release (#85)
-    echo "Voice mode is planned for a future release. Track progress at github.com/asklokesh/loki-mode/issues/85"
-    return 0
 }
 
 # LOKI_TENANCY is on for exactly 1, true, TRUE or True, here and in TypeScript (packages/control-plane/src/db/tenancy.ts tenancyOn).

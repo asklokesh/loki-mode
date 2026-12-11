@@ -37,27 +37,6 @@ export async function findPython3(): Promise<string | null> {
   return py3;
 }
 
-export async function pythonAvailable(): Promise<boolean> {
-  return (await findPython3()) !== null;
-}
-
-// Run a Python module: equivalent to `python3 -m <module> <args>`.
-export async function runModule(
-  module: string,
-  args: readonly string[] = [],
-  opts: { cwd?: string; timeoutMs?: number; env?: Record<string, string> } = {},
-): Promise<ShellResult> {
-  const py = await findPython3();
-  if (!py) {
-    return {
-      stdout: "",
-      stderr: `python3 not found (looked for /opt/homebrew/bin/python3.12, python3.12, python3)`,
-      exitCode: 127,
-    };
-  }
-  return run([py, "-m", module, ...args], opts);
-}
-
 // Run an inline Python script: equivalent to `python3 -c '<source>'`.
 // Use this for the small inline blocks that bash uses today (e.g., budget gauge,
 // JSON aggregation in cmd_status_json, cmd_stats, cmd_doctor_json).
@@ -97,16 +76,6 @@ export async function findIsolatedPython3(): Promise<string | null> {
     }
   }
   return null;
-}
-
-// Test-only override of the fixed candidates (null restores the default).
-export function _setIsolatedPythonFixedForTests(c: readonly string[] | null): void {
-  _isolatedFixed = c ?? ISOLATED_FIXED;
-}
-
-// Test-only reset for the cache. Used by python.test.ts.
-export function _resetPythonCacheForTests(): void {
-  _pythonCache = undefined;
 }
 
 // Signature-only python heads for the Wall manifest (moved from features/wall_manifest.ts to keep features under its D66 cap).
