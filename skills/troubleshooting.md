@@ -196,13 +196,10 @@ rate_limit_handling:
 
 The circuit breaker prevents cascading failures by temporarily disabling operations that are repeatedly failing.
 
-Loki ships three circuit breakers, and all of them hold state IN MEMORY for the
-life of the run. None persists to a state file:
+Loki's circuit breakers hold state IN MEMORY for the life of the run. None
+persists to a state file:
 
-- `council_circuit_breaker_triggered()` (`autonomy/completion-council.sh:397`) --
-  stagnation and repeated done-signals
-- the budget breaker (`loki-ts/src/runner/budget.ts:296`,
-  `check_budget_limit()` in `autonomy/run.sh`), which writes
+- the budget breaker (`loki-ts/src/runner/budget.ts:296`), which writes
   `.loki/metrics/budget.json` and `.loki/signals/BUDGET_EXCEEDED`
 
 #### Reference schema (DESIGN PATTERN -- not an artifact Loki writes)
@@ -518,8 +515,7 @@ A task should be permanently abandoned when:
 | Human explicitly abandons | Documented decision to deprioritize |
 
 When abandoning, move the task to `.loki/queue/dead-letter.json` with the reason
-documented. That is the real terminal queue (`autonomy/run.sh:6536`); there is
-no `abandoned.json`.
+documented. There is no `abandoned.json`.
 
 ### Recovery Strategies
 

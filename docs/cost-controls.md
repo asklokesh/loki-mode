@@ -19,7 +19,7 @@ They bound different things, and a run that stalls needs all three.
 
 | Cap | Bounds | Default |
 |---|---|---|
-| `LOKI_BUDGET_LIMIT` | Total spend, in USD | none on the Loki 10 engine; `100.00` on the previous loop (breaching pauses the run) |
+| `LOKI_BUDGET_LIMIT` | Total spend, in USD | none |
 | `LOKI_MAX_ITERATIONS` | Number of iterations | 1000 |
 | `LOKI_MAX_DURATION` | Wall-clock time | unset (no cap) |
 

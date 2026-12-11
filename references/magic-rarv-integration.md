@@ -44,7 +44,6 @@ This reference describes which phase does what.
   3. If any persona returns `severity: block`, Gate 12 fails and the
      iteration does not close. Agent receives the block reasons in the
      next REASON phase and refines the spec.
-- Controllable via `LOKI_GATE_MAGIC_DEBATE=false` for prototyping.
 
 ## COMPOUND (after iteration or run completes)
 - `_magic_compound_capture()` calls
@@ -83,4 +82,4 @@ PRD says: "Add a login form with email, password, and submit button."
 - `skills/magic-modules.md` -- skill module for agents
 - `references/magic-modules-patterns.md` -- full API and pattern reference
 - `references/memory-system.md` -- memory engine details
-- `skills/quality-gates.md` -- all 8 deterministic quality gates documented
+- `skills/quality-gates.md` -- the numbered quality gates

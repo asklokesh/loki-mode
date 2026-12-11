@@ -49,7 +49,7 @@ The council tracks git diff hashes between iterations to detect stagnation:
 ### Confidence-Spike Re-Check (v8.0.0)
 
 Removed. The confidence-spike re-check (`LOKI_CONFIDENCE_SPIKE`, `_DELTA`, `_MIN`) lived only in the
-separate Bun loop, which was removed in v11.119.0; neither the bash loop nor Loki 10 reads these variables.
+separate Bun loop, which was removed in v11.119.0; nothing reads these variables.
 
 ### Anti-Sycophancy
 
@@ -83,7 +83,6 @@ fail / pending semantics.
 | `LOKI_COUNCIL_THRESHOLD` | `2` | Votes needed for completion |
 | `LOKI_COUNCIL_CHECK_INTERVAL` | `5` | Check every N iterations |
 | `LOKI_COUNCIL_MIN_ITERATIONS` | `3` | Minimum iterations before council runs |
-| `LOKI_COUNCIL_CONVERGENCE_WINDOW` | `3` | Iterations to track for convergence |
 | `LOKI_COUNCIL_STAGNATION_LIMIT` | `5` | Max iterations with no git changes |
 
 ### Config File

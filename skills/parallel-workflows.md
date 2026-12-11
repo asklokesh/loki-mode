@@ -15,9 +15,6 @@
   - [When the supervisor runs](#when-the-supervisor-runs)
   - [Inputs and outputs](#inputs-and-outputs)
   - [Resource state as input](#resource-state-as-input)
-- [Dynamic Resource-Aware Session Concurrency](#dynamic-resource-aware-session-concurrency)
-  - [Env knobs (all read in `autonomy/run.sh`)](#env-knobs-all-read-in-autonomyrunsh)
-  - [Honest ceiling: dozens, not thousands](#honest-ceiling-dozens-not-thousands)
 - [Claude Session Per Worktree](#claude-session-per-worktree)
 - [Inter-Stream Communication](#inter-stream-communication)
   - [Signal Files](#signal-files)
@@ -203,10 +200,8 @@ supervisor:
     - PIVOT      # current approach is not converging; change strategy
 ```
 
-The closest implemented analog is the completion council (`council_should_stop()`
-in `autonomy/completion-council.sh`), which decides COMPLETE vs CONTINUE from
-evidence rather than a single self-report. The supervisor pattern extends that
-mental model to the parallel case: it also reads `.loki/state/resources.json` so a
+The supervisor decides COMPLETE vs CONTINUE from evidence rather than a single
+self-report. It also reads `.loki/state/resources.json` so a
 machine under load steers toward CONTINUE-with-fewer-sessions (or ESCALATE) instead
 of oversubscribing the host.
 
@@ -214,57 +209,7 @@ of oversubscribing the host.
 
 The orchestrator persists a best-effort snapshot to
 `.loki/state/resources.json` (CPU usage percent, memory usage percent, and an
-`overall_status`). The dynamic-concurrency logic below reads the same file, so the
-supervisor's "can I spawn more?" decision and the spawn cap stay consistent.
-
----
-
-## Dynamic Resource-Aware Session Concurrency
-
-By default Loki Mode caps parallel Claude sessions at a fixed
-`LOKI_MAX_PARALLEL_SESSIONS` (default 3). Opt-in dynamic concurrency lets that cap
-scale DOWN under load instead of oversubscribing the machine. It only ever reduces
-the cap; it never raises it above the configured ceiling.
-
-`effective_session_cap()` (`autonomy/run.sh`) is the single source of truth:
-
-- Default off (`LOKI_DYNAMIC_CONCURRENCY` unset or not `1`): returns exactly
-  `LOKI_MAX_PARALLEL_SESSIONS` with no file reads and no subprocesses, so the spawn
-  decision is byte-identical to the pre-feature behavior.
-- Enabled: starts from `LOKI_MAX_PARALLEL_SESSIONS_CEILING` and reads
-  `.loki/state/resources.json`. At/above the CPU or memory threshold (default 85
-  percent), or when `overall_status` is not `ok`, it halves the cap. At/above the
-  critical threshold (default 95 percent) it forces the cap to 1. The result is
-  always clamped to `[1, ceiling]`. A missing, empty, or unparseable resources file
-  is treated as no-pressure and leaves the cap at the ceiling.
-
-### Env knobs (all read in `autonomy/run.sh`)
-
-```bash
-LOKI_DYNAMIC_CONCURRENCY=1            # opt in; default 0 (off = today's behavior)
-LOKI_MAX_PARALLEL_SESSIONS_CEILING=N # upper bound when dynamic is on;
-                                     #   default = LOKI_MAX_PARALLEL_SESSIONS (3)
-LOKI_CONCURRENCY_CPU_THRESHOLD=85    # CPU percent at/above which the cap halves
-LOKI_CONCURRENCY_MEM_THRESHOLD=85    # memory percent at/above which the cap halves
-LOKI_CONCURRENCY_CRITICAL_THRESHOLD=95  # CPU or memory percent at/above which
-                                        #   the cap is forced to 1
-```
-
-### Honest ceiling: dozens, not thousands
-
-Raising `LOKI_MAX_PARALLEL_SESSIONS_CEILING` is safe because the system
-auto-throttles under pressure, but the realistic target is dozens of adaptive
-concurrent sessions, not hundreds or thousands. Two hard limits cap the useful
-ceiling on a single host:
-
-- The 3-reviewer council is a serialization point: every non-trivial change funnels
-  through blind review before merge, so review throughput, not spawn count, sets the
-  end-to-end pace.
-- Local resources (CPU, memory, API rate limits, disk for worktrees) bound how many
-  Claude sessions a single developer machine can usefully run at once.
-
-So treat dynamic concurrency as a way to set a higher ceiling safely and let the
-host throttle down, not as a path to a thousand subagents.
+`overall_status`).
 
 ---
 

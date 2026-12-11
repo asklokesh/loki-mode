@@ -32,7 +32,6 @@ The following security fixes were applied in v5.25.0 - v5.38.0:
 | **CORS Wildcard** | Runtime warning | Warning logged when LOKI_DASHBOARD_CORS=* (overly permissive) |
 | **Log Tampering** | Chain hashing | SHA-256 hash chain on audit entries, verify_log_integrity() |
 | **Shell Injection** | Input validation | Budget limit check uses numeric validation + sys.argv passing |
-| **Direct Main Commits** | Branch protection | Agent sessions auto-create feature branches (LOKI_BRANCH_PROTECTION) |
 
 ### Configuring CORS
 

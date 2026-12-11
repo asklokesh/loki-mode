@@ -12,10 +12,6 @@
 - [PR Creation Workflow](#pr-creation-workflow)
   - [PR Body Template](#pr-body-template)
 - [Status Sync Workflow](#status-sync-workflow)
-- [Usage Examples](#usage-examples)
-  - [Import Issues and Create PR](#import-issues-and-create-pr)
-  - [Sync with Specific Repo](#sync-with-specific-repo)
-  - [Filter by Milestone](#filter-by-milestone)
 - [Multiple issues at once (parallel, reliably)](#multiple-issues-at-once-parallel-reliably)
   - [Sequential (simplest, one process, one checkout)](#sequential-simplest-one-process-one-checkout)
   - [Concurrent (one isolated run PER issue)](#concurrent-one-isolated-run-per-issue)
@@ -162,38 +158,6 @@ gh issue comment 123 --body "Loki Mode: Implementation complete. PR #456 created
 
 # Close issue with PR
 gh issue close 123 --reason "completed" --comment "Fixed via #456"
-```
-
----
-
-## Usage Examples
-
-### Import Issues and Create PR
-
-```bash
-# Import issues with "enhancement" label and create PR when done
-LOKI_GITHUB_IMPORT=true \
-LOKI_GITHUB_PR=true \
-LOKI_GITHUB_LABELS=enhancement \
-./autonomy/run.sh
-```
-
-### Sync with Specific Repo
-
-```bash
-# Work on issues from a different repo
-LOKI_GITHUB_REPO=org/other-repo \
-LOKI_GITHUB_IMPORT=true \
-./autonomy/run.sh
-```
-
-### Filter by Milestone
-
-```bash
-# Only import issues for v2.0 milestone
-LOKI_GITHUB_MILESTONE=v2.0 \
-LOKI_GITHUB_IMPORT=true \
-./autonomy/run.sh
 ```
 
 ---

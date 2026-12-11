@@ -399,8 +399,6 @@ decision. Claude-provider-only; on opencode the run is unaffected.
 ```bash
 export LOKI_CAVEMAN=0                 # opt out (default on)
 export LOKI_CAVEMAN_LEVEL=full        # lite | full (default) | ultra | wenyan*
-export LOKI_CAVEMAN_VERSION=1.9.0     # pinned version (vendor-less; upgrade by bumping)
-export LOKI_CAVEMAN_AUTO_BOOTSTRAP=0  # disable the on-demand pinned install
 ```
 
 Savings are output-token-only and bounded; Loki discloses the savings class and

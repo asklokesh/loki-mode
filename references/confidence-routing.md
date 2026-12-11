@@ -4,8 +4,8 @@
 > into the runtime. Do not configure against it.
 >
 > Verified against source at v9.8.1:
-> - `LOKI_CONFIDENCE_ROUTING` is read once (`autonomy/run.sh:1319`) and only
->   printed to a log line (`autonomy/run.sh:21182`). No code branches on it.
+> - `LOKI_CONFIDENCE_ROUTING` was read only by the legacy loop, which printed it
+>   to a log line and never branched on it. That loop was removed in 11.232.0.
 > - `LOKI_CONFIDENCE_AUTO_APPROVE`, `LOKI_CONFIDENCE_DIRECT`,
 >   `LOKI_CONFIDENCE_SUPERVISOR` and `LOKI_CONFIDENCE_CALIBRATION_DAYS` are
 >   read nowhere in the repo.
@@ -15,7 +15,7 @@
 >
 > The Python and bash blocks below are illustrative pseudocode for a proposed
 > design. They are kept as a design record. For the routing that actually runs,
-> see `skills/model-selection.md` and `get_rarv_tier()` in `autonomy/run.sh`.
+> see `skills/model-selection.md`.
 
 Design pattern drawn from HN discussions and the Claude Agent SDK guide.
 
@@ -329,13 +329,6 @@ Track calibration metrics:
 # Enable confidence-based routing (default: true)
 LOKI_CONFIDENCE_ROUTING=${LOKI_CONFIDENCE_ROUTING:-true}
 
-# Confidence thresholds (can be tuned)
-LOKI_CONFIDENCE_AUTO_APPROVE=${LOKI_CONFIDENCE_AUTO_APPROVE:-0.95}
-LOKI_CONFIDENCE_DIRECT=${LOKI_CONFIDENCE_DIRECT:-0.70}
-LOKI_CONFIDENCE_SUPERVISOR=${LOKI_CONFIDENCE_SUPERVISOR:-0.40}
-
-# Calibration frequency (days)
-LOKI_CONFIDENCE_CALIBRATION_DAYS=${LOKI_CONFIDENCE_CALIBRATION_DAYS:-7}
 ```
 
 ### Override Per Task

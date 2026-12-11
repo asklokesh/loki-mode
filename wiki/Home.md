@@ -16,7 +16,7 @@ loki owner/repo#123             # an issue to a pull request, with a signed rece
 loki verify                     # re-check the newest receipt
 ```
 
-`loki start owner/repo#N` still routes to the legacy engine; use `loki owner/repo#N`. The legacy engine is being removed. Everything in Loki Mode is free: there are no paid editions. Guide: [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
+`loki start owner/repo#N` and `loki owner/repo#N` both run the Loki 10 engine; the legacy engine was removed. Everything in Loki Mode is free: there are no paid editions. Guide: [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
 
 ---
 

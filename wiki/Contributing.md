@@ -32,7 +32,6 @@ cd loki-mode
 
 ```bash
 loki --version
-bash -n autonomy/run.sh
 bash -n autonomy/loki
 ```
 
@@ -46,7 +45,7 @@ loki-mode/
   VERSION                 # Version number
   CHANGELOG.md           # Release history
 
-  autonomy/              # Runtime and CLI (run.sh, loki, completion-council.sh)
+  autonomy/              # Runtime and CLI (loki, route.sh)
   providers/             # Provider support (Claude, opencode)
   skills/                # On-demand skill modules
   references/            # Detailed documentation
@@ -80,7 +79,6 @@ git checkout -b feature/my-feature
 
 ```bash
 # Shell syntax validation (required for all shell scripts)
-bash -n autonomy/run.sh
 bash -n autonomy/loki
 
 # Repository test set (hermetic, offline)
@@ -133,7 +131,7 @@ gh pr create
 
 | Category | Tool | Command |
 |----------|------|---------|
-| Shell syntax | `bash -n` | `bash -n autonomy/run.sh` |
+| Shell syntax | `bash -n` | `bash -n autonomy/loki` |
 | Repository tests | bash | `bash scripts/local-ci.sh` |
 
 ### Shell Syntax Validation
@@ -141,9 +139,7 @@ gh pr create
 All shell scripts must pass `bash -n` before submission:
 
 ```bash
-bash -n autonomy/run.sh
 bash -n autonomy/loki
-bash -n autonomy/completion-council.sh
 ```
 
 ### Repository Tests

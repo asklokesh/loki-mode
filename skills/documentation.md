@@ -135,7 +135,6 @@ context (what problem was being solved), decision (what was chosen), rationale
 
 | Skill | Interaction |
 |-------|-------------|
-| `quality-gates.md` | Gate 7 checks documentation freshness |
 | `artifacts.md` | Documentation generation uses artifact patterns |
 | `healing.md` | Healing archaeology feeds into institutional knowledge docs |
 | `agents.md` | `documentation-writer` agent type for parallel doc generation |

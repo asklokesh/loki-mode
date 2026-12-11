@@ -290,5 +290,4 @@ These phases can be invoked individually or as part of the full RARV+C cycle:
 | `review` | REFLECT + VERIFY | 3 specialist reviewers on recent changes |
 | `compound` | COMPOUND | Extract structured solutions from learnings |
 
-When running via `autonomy/run.sh`, the full cycle executes automatically.
 When running via Claude Code skill directly, invoke phases as needed.

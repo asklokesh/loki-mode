@@ -7,8 +7,7 @@ this document cannot quietly rot into fiction.
 ## What this page is not
 
 The codebase references a few hundred `LOKI_*` tokens. Most are internal
-plumbing between the CLI and the runner (`LOKI_REG_TARGET`,
-`LOKI_CI_JSON_FINDINGS`, and similar), or prefix fragments that are never a
+plumbing between the CLI and the runner (`LOKI_REG_TARGET` and similar), or prefix fragments that are never a
 whole variable. Publishing that number as an "operator surface" would be
 misleading, so this page covers only what an operator would deliberately set.
 
@@ -89,8 +88,7 @@ interact and why hitting one is a failure rather than a success.
 | `LOKI_EDIT_MODEL` | unset | Model for `loki edit`. |
 | `LOKI_ROLE_PLAN`, `LOKI_ROLE_DEV`, `LOKI_ROLE_TEST`, `LOKI_ROLE_REVIEW`, `LOKI_ROLE_ADVISOR`, `LOKI_ROLE_HELPER`, `LOKI_ROLE_ESCALATE` | unset | The model for one role of a Loki 10 run (`--plan-model`, `--dev-model`, ... on `loki start`). See "A model per role" below. |
 | `LOKI_MODELS` | unset | All roles on one line, `plan=opus,dev=haiku,test=haiku,review=sonnet,advisor=opus` (`--models`). A `LOKI_ROLE_<ROLE>` variable wins over its entry here. |
-| `LOKI_ENGINE` | unset | `legacy` forces the previous loop; the `--engine` flag wins over it. |
-| `LOKI_SUMMARY_JSON` | unset | `1` prints the end-of-run summary as one JSON line on the previous loop. |
+| `LOKI_ENGINE` | unset | `legacy` is refused with one line: the previous loop was removed. |
 | `LOKI_TIER` | `oss` | **Not a model setting.** The open-core licensing seam. Leave it unset. |
 | `LOKI_E10_STABLE_PREFIX` | on | Applies only when `LOKI_E10_PREFIX` is not `lean` (lean is the default for claude sessions and replaces the preset outright): engine10 sessions then send the `claude_code` preset with `excludeDynamicSections: true`, so the system prompt is byte-identical across stages and runs and hits the prompt cache. `0` restores the previous preset. |
 | `LOKI_E10_INSTALL` | on | Up-front dependency install at intake. `0` disables it (same as `verify.install_deps: false` in loki.yaml); the run then reports the missing dependencies as NOT PROVEN. When on, each package whose dependencies are absent is installed once per run before the baseline, using the lockfile-frozen form when the package has a lockfile: `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --immutable` (Yarn Berry) or `--frozen-lockfile`, `bun install --frozen-lockfile`, `uv sync --locked`, `poetry install` (already lock-honoring, kept as written), `pipenv install --deploy`, `cargo fetch --locked`, `BUNDLE_FROZEN=true bundle install`, `composer install`. These never rewrite the lockfile. A lockfile governs a package only when it sits in the package directory, or in an ancestor that declares a workspace containing it (package.json `workspaces`, pnpm-workspace.yaml, Cargo `[workspace]`, uv `tool.uv.workspace`); a standalone sub-project beside a root lockfile keeps its own install command. The install command is rewritten only if it is simple enough to reason about without a shell parser; otherwise it is left as written and recorded `locked: false`: a `||` anywhere (lock_note "fallback masks install failure"); any character outside letters, digits, space, tab and `_./=:@+,%~-` besides the separators `&&`, `;` and newline, or anything before the first install other than `cd <path>`, `export VAR=value` or plain VAR=value assignments, or any assignment to PATH, NODE_OPTIONS, BASH_ENV or ENV (lock_note "unparsed shell construct"); and an install followed by a `;` or newline command, which would mask its failure (lock_note "later command masks install failure"), so after the install only `&&` is allowed. If the locked install fails (for example the lockfile is out of sync with the manifest), the run reports NOT PROVEN with the real error and does not retry with a mutating install. With no lockfile, or no matching rule, the project's own install command runs and the receipt records `locked: false`. The project's own install scripts (for example npm postinstall) run just as they do for a developer, so disable the install for a repo you do not trust. |
@@ -133,7 +131,7 @@ whole run with `--model`), a role above `LOKI_MAX_TIER`, or any Claude role whil
 role or the route) exits 2 before any session, naming the role. On opencode, a call that only runs on the Anthropic API
 (the consult, the votes, the acceptance check, the attempt pick, the tournament, the executable spec) is skipped when its role names a
 non-Claude model, and the receipt's `tool_calls_skipped` names each skipped call with the reason (as it does for `LOKI_E10_PATCH`, which runs on
-claude only). The legacy engine refuses the role flags.
+claude only).
 
 `loki start ... --dry-run` runs the same checks for every input form (a task, a spec file, an issue reference) and exits 2 on a bad value; for an
 issue reference nothing is printed on stdout (the check runs before the route), a task or spec preview has already printed its preflight lines. A valid call prints the `models:` line (when a role is set) and one line per role: `review: haiku (claude-haiku-5-5)` for a role
@@ -274,24 +272,14 @@ To turn web access back on:
 
 ## Steering the loop
 
-These control how the engine decides what to do next. Every one is on by
-default and takes `0` to turn it off, so an operator who needs the older
-behaviour has a switch rather than a fork.
+These control how the engine decides what to do next.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LOKI_EVAL_TREND` | on | Injects the run's own cost, duration and cache-hit trend into the next prompt, so the agent can steer on its own efficiency. `0` removes the block. |
-| `LOKI_INJECT_FINDINGS` | on | Injects the previous iteration's reviewer findings, by severity and file:line. `0` makes the next iteration a blind retry. |
-| `LOKI_ITERATION_GRACE` | on | When the agent reports done and no gate is failing, grants ONE extra iteration past the cap to land the work. Granted at most once per run. `0` restores a pure counter. |
-| `LOKI_SCOPED_CHANGE` | auto | Forces the scoped-change profile on (`1`) or off (`0`). Auto-detected from an issue-sourced spec on a repository with real history. Never disables a trust gate; it skips phases irrelevant to a scoped fix. |
 | `LOKI_RISK_TIER` | computed | Raises the verification tier (`low`, `medium`, `high`) above the one computed from the diff. Lowering is ignored unless `LOKI_RISK_OVERRIDE_REASON` is also set. |
 | `LOKI_RISK_OVERRIDE_REASON` | unset | Recorded reason that lets `LOKI_RISK_TIER` lower the computed tier. Stored in the risk record and shown in the run summary. |
 | `LOKI_E10_PUBLIC_GAP` | off | `1` caps a run at PARTIAL when an added public function is called by no agent-independent passing test (experimental: line numbers can shift in files with multi-line docstrings or template literals). |
 | `LOKI_E10_ALREADY_DONE_CHALLENGE` | on | `0` believes an implement session's first LOKI_ALREADY_DONE without the one challenge resume. |
-
-`LOKI_INJECT_FINDINGS=0` is the one to think twice about. Without it the model
-is told to fix problems without being told which, so it re-derives them from
-scratch every iteration -- the slowest and least accurate way to converge.
 
 ### Opt-in extras
 
@@ -360,20 +348,18 @@ passing. Record shape: `{version, tier, computed, reasons[], stats{files, lines,
 sensitive[], tests_modified[], tests_deleted[], api[]}, checks_selected[],
 checks_deferred[], override?, override_ignored?, summary}`.
 
-Known gaps: the bash `run.sh` council triggers and the outcome record do not
-yet use this tier; public API detection is path-based, not a semantic diff of
+Known gaps: the outcome record does not yet use this tier; public API detection is path-based, not a semantic diff of
 exports; a full-test failure that also fails on the base is not subtracted.
 
 ## Timeouts
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LOKI_PROVIDER_IDLE_TIMEOUT` | `120` (seconds) | Kills a provider call that has produced NO output for this long. Idle, not total: a coding agent streams constantly, so silence is the signal, and a long legitimate iteration is never interrupted. |
 | `LOKI_PROVIDER_CALL_TIMEOUT` | `7200` (seconds); unset for an engine session unless `LOKI_E10_DEFAULT_BUDGETS` is on | Hard ceiling on a single claude CLI call, as a backstop against a process that streams forever without converging. An engine session with no time limit has no call ceiling by default; the session runner's silence and loop kills still end a hung one. `0` means no ceiling. |
 
-Setting either to `0` disables that guard entirely, which is the pre-v8.12
-behaviour: a hung provider then has nothing to stop it. Neither timeout
-retries. Re-running a coding agent that may already have edited files is not
+Setting it to `0` disables that guard entirely, which is the pre-v8.12
+behaviour: a hung provider then has nothing to stop it. The timeout does not
+retry. Re-running a coding agent that may already have edited files is not
 protective, so a timed-out call fails to the normal failure path instead.
 
 ## Output volume

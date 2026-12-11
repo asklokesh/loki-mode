@@ -158,7 +158,7 @@ one-line migration message (`loki_removed_provider_message` in `loader.sh`).
 
 **Public interface:**
 - `--provider <name>` flag, `LOKI_PROVIDER` env var.
-- Sourceable shell functions consumed by `autonomy/run.sh`.
+- Sourceable shell functions.
 
 **Dependencies:**
 - Consumed by `autonomy/` and `loki-ts/src/runner/providers.ts`.

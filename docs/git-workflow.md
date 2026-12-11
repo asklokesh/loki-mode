@@ -6,68 +6,17 @@ Branch protection and Git best practices for Loki Mode.
 
 Loki Mode includes branch protection features that prevent direct commits to main/master branches and enforce a clean PR-based workflow. This ensures code review, quality gates, and audit trails for all changes made by autonomous agents.
 
-## Branch Protection
-
-### Enable Branch Protection
-
-```bash
-export LOKI_BRANCH_PROTECTION=true
-loki start ./prd.md
-```
-
-When enabled, Loki Mode automatically:
-
-1. Creates a feature branch: `loki/session-<timestamp>-<pid>`
-2. Performs all agent work on the feature branch
-3. Creates a PR at session end when `LOKI_AUTO_PR=1` (and GitHub CLI is available)
-4. Requires manual review and merge to main
-
-### Feature Branch Naming
-
-Branches are automatically named using this pattern:
-
-```
-loki/session-<timestamp>-<pid>
-```
-
-Examples:
-- `loki/session-20260215-143022-12345`
-- `loki/session-20260215-150430-67890`
-
-### Workflow
-
-```
-Session Start
-    ↓
-Create feature branch (loki/session-*)
-    ↓
-Agent makes changes on feature branch
-    ↓
-Commit changes to feature branch
-    ↓
-Session Complete
-    ↓
-Create PR: feature branch → main
-    ↓
-Manual Review & Approval
-    ↓
-Merge to main (squash commit)
-    ↓
-Delete feature branch
-```
-
 ## Configuration
 
 ### Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_BRANCH_PROTECTION` | `true` | Run agent work on an auto-created `loki/session-<timestamp>-<pid>` branch |
 | `LOKI_AUTO_PR` | off | Set to `1` to push the session branch and open a PR at session end |
 
 ## Manual Git Workflow
 
-If branch protection is disabled, follow these best practices:
+To work by hand, follow these best practices:
 
 ### 1. Create Feature Branch
 
@@ -214,12 +163,7 @@ fi
 
 ### For Loki Mode Sessions
 
-1. **Always enable branch protection in production**:
-```bash
-export LOKI_BRANCH_PROTECTION=true
-```
-
-2. **Review changes before merging**:
+1. **Review changes before merging**:
 ```bash
 # Check PR diff
 gh pr diff 123
@@ -228,12 +172,12 @@ gh pr diff 123
 gh pr view 123 --web
 ```
 
-3. **Use squash merge** to keep history clean:
+2. **Use squash merge** to keep history clean:
 ```bash
 gh pr merge 123 --squash
 ```
 
-4. **Delete feature branches after merge**:
+3. **Delete feature branches after merge**:
 ```bash
 gh pr merge 123 --delete-branch
 ```

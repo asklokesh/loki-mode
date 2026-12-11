@@ -21,7 +21,7 @@ loki owner/repo#123                          # a GitHub, GitLab or Jira issue to
 loki verify                                  # re-check the newest signed receipt
 ```
 
-`loki start` still runs the legacy engine, which is being removed; the walkthrough below uses it and is a legacy path. See [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
+The legacy engine was removed; the walkthrough below was written for it and may not match what `loki start` does now. See [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
 
 ---
 

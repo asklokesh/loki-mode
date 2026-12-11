@@ -6,8 +6,6 @@
 - [What is actually extensible today](#what-is-actually-extensible-today)
 - [The reviewer seam (R10)](#the-reviewer-seam-r10)
   - [Install](#install)
-  - [When it fires](#when-it-fires)
-- [Three invariants you cannot override](#three-invariants-you-cannot-override)
 - [Manifests are data, never code](#manifests-are-data-never-code)
 - [`src/plugins/` is NOT a seam (status: unwired)](#srcplugins-is-not-a-seam-status-unwired)
 - [Adding a real gate](#adding-a-real-gate)
@@ -23,22 +21,15 @@ Read this before writing an extension. Every claim below is cited to source.
 | Surface | Extend without editing engine files? | Mechanism |
 |---|---|---|
 | Code-review reviewer pool | **Yes** | `loki agent install` -> `.loki/agents/installed.json` |
-| Numbered quality gates 1-8 | No | Compiled into `autonomy/run.sh` phases; opt-out flags only |
-| RARV phases | No | Phase sequence lives in `run_autonomous()` (`autonomy/run.sh`) |
 | MCP tools | Yes | Standard MCP server config (see `references/mcp-integration.md`) |
 
-Only the reviewer pool has a supported, tested, data-only extension seam. The
-rest are opt-out (disable) surfaces, not opt-in (add) surfaces. If you need a new
-blocking gate, that is an engine change, not an extension.
+Only the reviewer pool has a supported, tested, data-only extension seam. If you
+need a new blocking gate, that is an engine change, not an extension.
 
 ## The reviewer seam (R10)
 
-`autonomy/run.sh:14002-14036` loads user-installed agents into a dict named
-`INSTALLED_SPECIALISTS` (declared at `:14013`), separate from the built-in
-`SPECIALISTS` pool.
-
-Line numbers drift. Re-anchor with
-`grep -n "R10 extension seam" autonomy/run.sh` before relying on them.
+The loader that added user-installed agents to the code-review pool lived in
+the legacy loop (`autonomy/run.sh`), which was removed in 11.232.0.
 
 ### Install
 
@@ -62,46 +53,6 @@ loki agent install ./my-agent/manifest.json
 # Stored in .loki/agents/installed.json
 ```
 
-`focus` is load-bearing: those strings become the keywords that decide whether
-your reviewer fires on a given diff. An agent with an empty `focus` is skipped
-rather than made always-on (`autonomy/run.sh:14027`).
-
-### When it fires
-
-Your reviewer only fires when one of its `focus` keywords appears in the diff or
-changed-file list, so a backend-only change does not pay for an a11y auditor.
-Verified by running the real selector block extracted from `run.sh` against a
-diff containing `aria-label`, `contrast`, `keyboard`:
-
-```
-REVIEWERS: ['architecture-strategist', 'maintainer-mergeability',
-            'eng-frontend', 'security-sentinel', 'a11y-auditor']
-```
-
-The silent case: a diff matching none of the agent's keywords leaves it out of
-the pool.
-
-## Three invariants you cannot override
-
-These are deliberate. An extension can only ADD scrutiny.
-
-1. **Never displaces a built-in reviewer.** Installed agents are kept in a
-   separate dict and APPENDED after the built-in `ranked[:want]` selection
-   (`autonomy/run.sh:14011` records that an earlier version displaced
-   `security-sentinel`, which is why the dicts are split). In the run above,
-   `security-sentinel` is still present alongside the installed agent.
-2. **Never shadows a built-in type.** An installed agent whose `type` collides
-   with a built-in is skipped (`autonomy/run.sh:14022-14024`).
-3. **Capped at 2 installed reviewers per run.** `_MAX_INSTALLED_REVIEWERS = 2`
-   (`autonomy/run.sh:14104`). Each appended agent costs one more LLM reviewer
-   call every iteration. Verified: three installed agents whose keywords all
-   match one diff yield exactly two appended reviewers
-   (`['a11y-one', 'a11y-two']`, the third dropped).
-
-A corrupt or absent `installed.json` is swallowed and leaves the normal battery
-intact (`autonomy/run.sh:14035-14036`) -- extensions must never be able to break
-code review.
-
 ## Manifests are data, never code
 
 `hub_install.py` stores manifest fields; it never executes anything from them.
@@ -122,7 +73,7 @@ The command in that field did not run. Covered by the test
 
 **Status: not wired.** No engine file calls any of it, and the loop will never
 call it. There is no `require` of `src/plugins` in
-`autonomy/run.sh`, `autonomy/loki`, or anywhere outside its own files.
+`autonomy/loki` or anywhere outside its own files.
 
 Do not register a gate through `GatePlugin` expecting the loop to execute it.
 Registration succeeds and nothing ever calls the gate. It is documented here so
@@ -130,7 +81,5 @@ the next reader does not mistake a green test suite for a working feature.
 
 ## Adding a real gate
 
-If you need a new blocking gate, it is an engine change: add the phase to
-`autonomy/run.sh`, give it an opt-out flag matching the `LOKI_GATE_*` convention
-in `skills/quality-gates.md`, and mirror it on the Bun route. A new gate is a
+If you need a new blocking gate, it is an engine change. A new gate is a
 non-trivial change and needs council review.

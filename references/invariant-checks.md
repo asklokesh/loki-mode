@@ -93,20 +93,8 @@ as an alternative to relying on the exit code.
 
 ## Wiring as a gate
 
-The detector IS wired into `autonomy/run.sh`. The wrapper is
-`_invariant_gate_and_surface()` (`autonomy/run.sh:12715`), invoked from the
-completion path (`autonomy/run.sh:23889`). It:
-
-- honors `LOKI_SCAN_DIR=TARGET_DIR` (the detector scans the target, not loki-mode)
-- treats detector-not-found and timeout (exit 124) as inconclusive (does not block)
-- persists findings to `${TARGET_DIR}/.loki/quality/invariant-findings.txt`
-
-Two flags control it, both PLURAL:
-
-| Flag | Default | Effect |
-|------|---------|--------|
-| `LOKI_GATE_INVARIANTS` | `true` | Run and surface findings as advisory (`autonomy/run.sh:23333`) |
-| `LOKI_GATE_INVARIANTS_BLOCK` | `false` | Opt in to letting CRITICAL/HIGH block completion (`autonomy/run.sh:23889`) |
+The detector was wired as a gate only by the legacy loop (`autonomy/run.sh`),
+which was removed in 11.232.0.
 
 There is no `LOKI_GATE_INVARIANT` (singular). That name appears only in the
 superseded proposal comment in the header of

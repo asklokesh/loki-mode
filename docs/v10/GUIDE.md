@@ -10,8 +10,8 @@ the same v10 path as `loki <ref>`. `loki keys` and `loki verify --pubkey`
 always run on Loki 10. Bare `loki verify` follows the newest run: when the
 newest entry in .loki/runs/ is a v10 run newer than the newest legacy proof
 it runs the v10 verify, otherwise the legacy verify. If bun is missing or
-LOKI_PROVIDER is unsupported, the default mode falls back to the bash path
-and prints one stderr line saying why. In 11.0.0 (LEGACY-ZERO W1-01) `loki
+LOKI_PROVIDER is unsupported, the run exits 2 with one stderr line saying
+why. In 11.0.0 (LEGACY-ZERO W1-01) `loki
 legacy` was removed (it exits 2 with a removal message), and later the
 previous loop itself: `--engine legacy` and `LOKI_ENGINE=legacy` are refused
 (see Routing below).
@@ -197,9 +197,7 @@ Flags, from the engine's own `--help`:
   starts and each session is limited to what is left; the closing stages seal
   what exists (PARTIAL with the work on `loki/<runId>`, or BUDGET_STOP with exit
   code 3 when no receipt was sealed; see docs/cost-controls.md). Sessions with no
-  provider price never count toward the cap. On the previous loop the same cap
-  is `LOKI_BUDGET_LIMIT` (default 100.00 USD; set it to an empty string for
-  unlimited), and a breach pauses the run instead of killing it.
+  provider price never count toward the cap.
 
 `--no-pr`, `--deep` and `--provider` are parsed by the supervisor
 (`loki-ts/src/engine10/supervisor.ts`) and take effect on a real run.
@@ -314,7 +312,7 @@ an empty diff or a non-git directory.
 
 ## The summary
 
-Every run on both engines also ends with one unified block: `Result:`
+Every run also ends with one unified block: `Result:`
 (verified, done-unverified, failed or stopped), `Files:` (N changed, +ins
 -del), `Cost:` (`$X.XX`, marked `(estimated)` when not provider-reported,
 `not measured` when unknown), `Elapsed:`, `Receipt:` (path, when one exists)
@@ -322,8 +320,7 @@ and one `next:` line naming the suggested command (`loki diff`, `loki verify`,
 `loki undo`, `loki status`, `loki doctor`, or `loki chat --attach`). Pass
 `--quiet` to print only this block and `--json` to add a `summary` object to
 the JSON output. `NO_COLOR=1` disables color, which is also off when stdout is
-not a TTY. On the previous loop, `LOKI_SUMMARY_JSON=1` prints the summary as
-one JSON line, and its cost is always an estimate from the context tracker.
+not a TTY.
 
 A finished engine10 run prints the start line, then one label per line (Outcome,
 PR, Receipt, NOT PROVEN, Cost, Time; a Reason line is added for any
@@ -586,7 +583,7 @@ included. Explicit `LOKI_MODEL_OVERRIDE`, `LOKI_CLAUDE_MODEL_DEVELOPMENT`,
 win and bypass the router. `LOKI_SESSION_MODEL` and `LOKI_MODEL_DEVELOPMENT`
 joined this list in the auto-preset change, so a `LOKI_ROUTER=1` run with
 `--model` set now runs every session on that model instead of routing. The other knobs are `LOKI_ROUTER_EXECUTOR` (post-flip
-default sonnet; haiku only by earned evidence), `LOKI_ROUTER_ESCALATE` (default sonnet) and `LOKI_ROUTER_ADVISOR`
+default sonnet; haiku only by earned evidence) and `LOKI_ROUTER_ADVISOR`
 (default opus; `off` disables the advisor). The router engine itself lands in
 11.2.0; the pieces below marked "shipped in 11.1.0" are already in the code.
 

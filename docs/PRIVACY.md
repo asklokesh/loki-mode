@@ -78,8 +78,9 @@ switch as crash reporting, so a single opt-out (`loki telemetry off` /
 `DO_NOT_TRACK=1`) disables everything, and it never sends your code, prompts,
 paths, keys, or repo names -- only anonymous diagnostics.
 
-- Which events are default-on: `installed`, `cli_command`, and (legacy bash
-  engine only) `session_start` and `session_end`. Every other event below
+- Which events are default-on: `installed` and `cli_command`
+  (`session_start` and `session_end` were sent only by the removed bash loop).
+  Every other event below
   (`first_start_attempted`, `first_run_blocked`, `seal_hook_decision`,
   `run_started`, `run_finished`, `build_verified`, and the `activation_*`
   events) needs the second opt-in described in section 4.
@@ -114,8 +115,6 @@ paths, keys, or repo names -- only anonymous diagnostics.
   |---|---|---|
   | `installed` | first command ever run | `first_command` (a known loki subcommand, else `other`) |
   | `cli_command` | each command | `command` (a known loki subcommand, else `other`) |
-  | `session_start` | a run starts (legacy engine) | `provider` (claude, opencode), `complexity` (simple, standard, complex), `parallel` (true or false) |
-  | `session_end` | a run ends (legacy engine) | `provider`, `duration` (seconds), `iterations` (count), `result` (exit code 0 to 255) |
   | `first_start_attempted` | first `loki start`, strict opt-in (section 4) | `entry` (a known loki subcommand, else `other`) |
   | `first_run_blocked` | first run stopped, strict opt-in (section 5) | `blocker` (fixed enum, section 5) |
   | `activation_install`, `activation_first_start`, `activation_first_run_finished`, `activation_first_verified`, `activation_second_run_within_7d` | once per machine per milestone, strict opt-in (section 4) | `since_install` (lt_1h, lt_1d, lt_7d, lt_30d, ge_30d; a bucket, never a date) |

@@ -113,7 +113,7 @@ export LOKI_AUDIT_MAX_FILES="10"
 # the full list of kinds is in Enterprise-Features, Tracked Actions
 curl "http://127.0.0.1:47821/v1/audit?limit=5"
 
-# There is no HTTP route that verifies the hash chain: that chain is written only on the legacy engine route
+# There is no HTTP route that verifies the hash chain
 ```
 
 ### Authentication
@@ -174,7 +174,6 @@ export LOKI_GITHUB_SYNC="true"
 ```bash
 export LOKI_SLACK_BOT_TOKEN="xoxb-your-bot-token"
 export LOKI_SLACK_SIGNING_SECRET="your-signing-secret"
-export LOKI_SLACK_CHANNEL="#loki-alerts"
 ```
 
 **Verify:**
@@ -208,7 +207,6 @@ curl -X POST "$LOKI_TEAMS_WEBHOOK_URL" \
 | `LOKI_TENANCY` | -- | `1` turns on organisations, roles and scoped API tokens (off by default) |
 | `LOKI_TLS_CERT` | -- | TLS certificate path |
 | `LOKI_TLS_KEY` | -- | TLS key path |
-| `LOKI_DASHBOARD_CORS` | localhost | Allowed CORS origins (comma-separated) |
 
 ### Audit
 
@@ -235,14 +233,10 @@ login; on a Control Plane without `LOKI_CONTROL_TOKEN` they only make the legacy
 | `LOKI_JIRA_URL` | -- | Jira base URL |
 | `LOKI_JIRA_EMAIL` | -- | Jira user email for the API token |
 | `LOKI_JIRA_TOKEN` | -- | Jira API token |
-| `LOKI_JIRA_EPIC_KEY` | -- | Epic to attach updates to |
 | `LOKI_LINEAR_TOKEN` | -- | Linear API key |
-| `LOKI_LINEAR_TEAM_ID` | -- | Linear team ID |
-| `LOKI_LINEAR_PROJECT_ID` | -- | Linear project ID |
 | `LOKI_GITHUB_SYNC` | -- | Enable GitHub sync |
 | `LOKI_SLACK_BOT_TOKEN` | -- | Slack bot token |
 | `LOKI_SLACK_SIGNING_SECRET` | -- | Slack signing secret |
-| `LOKI_SLACK_CHANNEL` | -- | Default Slack channel |
 | `LOKI_SLACK_WEBHOOK` | -- | Slack webhook URL |
 | `LOKI_TEAMS_WEBHOOK_URL` | -- | Teams webhook URL |
 | `LOKI_TEAMS_WEBHOOK_SECRET` | -- | Teams webhook secret |

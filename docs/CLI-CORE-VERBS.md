@@ -37,9 +37,9 @@ provider; other providers and model routes are additions selected with
 `--isolation none|worktree` (`-w` for worktree; setting `LOKI_ISOLATION`: the whole run works in its own git
 worktree under `~/.loki/worktrees`, so your checkout and branch are never touched; the worktree is removed after
 its pull request opens and kept, named in the summary, otherwise). Flags that
-only the previous loop honors (`--simple`, `--complex`, `--parallel`,
-`--isolation docker`, `--sandbox`, `--max-iterations`, `--compliance`, ...) send that
-one call to the previous loop with a one-line notice.
+only the removed previous loop honored (`--simple`, `--complex`, `--parallel`,
+`--isolation docker`, `--sandbox`, `--max-iterations`, `--compliance`, ...) are
+refused with one line.
 
 ### Run in the background
 

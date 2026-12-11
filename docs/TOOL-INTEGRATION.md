@@ -32,7 +32,7 @@ This document shows how all Loki Mode tools work together to create a unified au
         |                   |
         v                   v
     +---+---+         +-----+-----+
-    |run.sh |         | Event Bus |
+    |engine |         | Event Bus |
     +---+---+         +-----+-----+
         |                   |
         +-------------------+
@@ -59,7 +59,7 @@ This document shows how all Loki Mode tools work together to create a unified au
 The CLI (`autonomy/loki`) is the primary entry point and can:
 
 ```bash
-# Start autonomous execution (triggers run.sh -> Memory -> Events)
+# Start autonomous execution (runs the Loki 10 engine)
 loki start ./prd.md
 
 # Control session (triggers Events)
@@ -183,12 +183,10 @@ Tool Action -> Memory Store -> Pattern Consolidation -> Tool Query
 
 | File | Primary Writer | Readers |
 |------|---------------|---------|
-| `.loki/state/orchestrator.json` | run.sh | All |
-| `.loki/queue/*.json` | SKILL/run.sh | All |
+| `.loki/queue/*.json` | SKILL | All |
 | `.loki/CONTINUITY.md` | SKILL | SKILL, MCP |
 | `.loki/memory/*` | Memory Engine | All |
 | `.loki/events/*` | Event Bus | All |
-| `.loki/autonomy-state.json` | run.sh | CLI, API |
 
 ## Synergy Examples
 
@@ -204,19 +202,7 @@ Tool Action -> Memory Store -> Pattern Consolidation -> Tool Query
 7. Claude prioritizes auth-related suggestions
 ```
 
-### Example 2: CLI Starts Session
-
-```
-1. User runs: loki start ./prd.md
-2. CLI emits 'session:start' event
-3. run.sh loads SKILL.md, starts Claude
-4. Hooks load memory context (session-init.sh)
-5. API server sees event, updates /status
-6. VS Code sees SSE event, updates tree view
-7. Dashboard shows new session
-```
-
-### Example 3: Claude Queries Memory via MCP
+### Example 2: Claude Queries Memory via MCP
 
 ```
 1. Claude needs context about previous errors
@@ -233,7 +219,7 @@ Tool Action -> Memory Store -> Pattern Consolidation -> Tool Query
 |------|---------|---------|
 | `.mcp.json` | MCP server config | Claude Code |
 | `.claude/settings.json` | Hook configuration | Claude Code |
-| `.loki/config/` | Provider settings | CLI, run.sh |
+| `.loki/config/` | Provider settings | CLI |
 
 ---
 

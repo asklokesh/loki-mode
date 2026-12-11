@@ -25,8 +25,6 @@ loki dashboard start
 LOKI_DIR=.loki PYTHONPATH=/path/to/loki-mode python3 -m uvicorn dashboard.server:app --host 127.0.0.1 --port 57374
 ```
 
-The server is started automatically when you run `loki start` or `./autonomy/run.sh`.
-
 ### Configuration
 
 | Environment Variable | Default | Description |
@@ -34,7 +32,6 @@ The server is started automatically when you run `loki start` or `./autonomy/run
 | `LOKI_DASHBOARD_PORT` | `57374` | Server port |
 | `LOKI_DASHBOARD_HOST` | `127.0.0.1` | Bind address (localhost-only by default) |
 | `LOKI_DIR` | `.loki` | State directory |
-| `LOKI_DASHBOARD_CORS` | `http://localhost:57374,http://127.0.0.1:57374` | Comma-separated allowed CORS origins |
 | `LOKI_TLS_CERT` | - | PEM certificate file path (enables HTTPS) |
 | `LOKI_TLS_KEY` | - | PEM private key file path (enables HTTPS) |
 
@@ -973,29 +970,6 @@ Get information about enabled authentication methods.
   "auth_methods": ["token"]
 }
 ```
-
----
-
-## CORS
-
-CORS is restricted to localhost by default for security:
-```
-Access-Control-Allow-Origin: http://localhost:57374, http://127.0.0.1:57374
-Access-Control-Allow-Methods: *
-Access-Control-Allow-Headers: *
-```
-
-To allow additional origins, use the `LOKI_DASHBOARD_CORS` environment variable:
-
-```bash
-# Allow specific origins (comma-separated)
-export LOKI_DASHBOARD_CORS="http://localhost:57374,https://dashboard.example.com"
-```
-
-| Environment Variable | Default | Description |
-|---------------------|---------|-------------|
-| `LOKI_DASHBOARD_CORS` | `http://localhost:57374,http://127.0.0.1:57374` | Comma-separated list of allowed CORS origins |
-| `LOKI_DASHBOARD_HOST` | `127.0.0.1` | Server bind address (localhost-only by default) |
 
 ---
 

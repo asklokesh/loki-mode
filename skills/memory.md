@@ -5,12 +5,6 @@
 
 - [Flag hierarchy](#flag-hierarchy)
 - [Schema mapping](#schema-mapping)
-- [How RARV-C uses managed memory](#how-rarv-c-uses-managed-memory)
-  - [REASON phase (read augment)](#reason-phase-read-augment)
-  - [REFLECT/VERIFY phase (shadow-write)](#reflectverify-phase-shadow-write)
-  - [Completion council (augment + verdict)](#completion-council-augment--verdict)
-  - [Session-boot hydrate](#session-boot-hydrate)
-- [Multiagent council (research preview)](#multiagent-council-research-preview)
 - [Cross-session learning](#cross-session-learning)
 - [PII redaction](#pii-redaction)
 - [Observability](#observability)
@@ -37,13 +31,8 @@ history and cross-project visibility.
 LOKI_MANAGED_AGENTS=false              <- parent (required for any managed path)
   |
   +-- LOKI_MANAGED_MEMORY=false        <- memory shadow-write + REASON augment
-  |     |
-  |     +-- LOKI_MANAGED_MEMORY_HYDRATE=false  <- session-boot pull from store
   |
   +-- LOKI_EXPERIMENTAL_MANAGED_AGENTS=false   <- umbrella for multiagent (research preview)
-        |
-        +-- LOKI_EXPERIMENTAL_MANAGED_REVIEW=false    <- code-review council via callable_agents
-        +-- LOKI_EXPERIMENTAL_MANAGED_COUNCIL=false   <- completion council via callable_agents
 ```
 
 **Every child on + parent off is fail-fast (exit 2).** Do not silent-downgrade.
@@ -62,65 +51,6 @@ Loki's local schemas map 1:1 to paths inside a Managed Agents memory store:
 
 **Never ship a read_write `semantic` store.** Prompt injection into a
 read_write shared store poisons every future session.
-
-## How RARV-C uses managed memory
-
-### REASON phase (read augment)
-
-`autonomy/run.sh::retrieve_memory_context` (around line 7865) always runs
-local retrieval first. When `LOKI_MANAGED_AGENTS=true` and
-`LOKI_MANAGED_MEMORY=true`, it then runs a 5-second subprocess that calls
-`python3 -m memory.managed_memory.retrieve --query "$goal"` and appends
-any related prior learnings AFTER the local results (local wins on
-duplicate paths).
-
-Failures emit a `managed_agents_fallback` event and the harness continues
-with local-only augment. Timeouts emit a distinct event and never block
-the iteration.
-
-### REFLECT/VERIFY phase (shadow-write)
-
-`autonomy/run.sh::auto_capture_episode` (around line 8110) writes the
-episode to `.loki/memory/` first, then reads the `importance` score from
-the EpisodeTrace. If `importance >= 0.6` AND both flags on, a background
-subprocess runs
-
-```
-timeout 15 python3 -m memory.managed_memory.shadow_write --path $episode
-```
-
-Non-blocking (`& disown`). On 409 (`content_sha256` precondition
-mismatch), the shadow-writer re-reads, merges, retries once, and on final
-failure emits a `managed_agents_fallback` event.
-
-### Completion council (augment + verdict)
-
-`autonomy/completion-council.sh::council_should_stop` (line 1359)
-optionally augments its prompt with related prior verdicts from the
-managed store, and shadow-writes the approved verdict at the write site.
-Same flag gates as memory.
-
-### Session-boot hydrate
-
-`autonomy/run.sh::init_loki_dir` (around line 3049) pulls semantic
-patterns + skills from the managed store ONCE at session startup when
-`LOKI_MANAGED_MEMORY_HYDRATE=true`. Idempotent via
-`.loki/managed/hydrate.lock` sentinel. Local wins on conflict.
-
-## Multiagent council (research preview)
-
-When `LOKI_EXPERIMENTAL_MANAGED_REVIEW=true`, `run_code_review()` routes
-through `providers/managed.py::run_council(pool, context, timeout_s)`.
-Each reviewer runs in its own Managed Agents session thread with isolated
-context; tool-confirmation payloads replace the file-polling aggregation
-from v6.83.1. Verdicts are still written to the legacy
-`.loki/quality/reviews/$id/*.txt` layout so the dashboard reviews panel
-keeps working (single-writer invariant).
-
-Same pattern for `LOKI_EXPERIMENTAL_MANAGED_COUNCIL` on completion
-council (`council_managed_should_stop` in completion-council.sh).
-
-Both are **research preview**. Expect beta-header churn. Never default on.
 
 ## Cross-session learning
 
@@ -192,7 +122,6 @@ Dashboard endpoints (read-only, view-layer merge):
 | `ERROR: ... requires LOKI_MANAGED_AGENTS=true` | Set parent flag to true. |
 | No managed events in `.loki/managed/events.ndjson` | Check all flags on; check `ANTHROPIC_API_KEY` set; check SDK installed (`pip show anthropic`). |
 | 400 on startup beta-header probe | Beta header rotated by Anthropic. Update `memory/managed_memory/_beta.py::BETA_HEADER`. |
-| Hydrate runs every iteration instead of once | Sentinel file `.loki/managed/hydrate.lock` missing write permission. |
 
 ## References
 

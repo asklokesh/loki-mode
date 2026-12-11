@@ -19,7 +19,6 @@ Enhanced memory architecture based on 2025 research (MIRIX, A-Mem, MemGPT, AriGr
 | Zettelkasten Links | Implemented | memory/consolidation.py |
 | CLI Commands | Implemented | autonomy/loki |
 | API Endpoints | Implemented | api/routes/memory.ts |
-| RARV Integration | Implemented | autonomy/run.sh |
 
 ---
 

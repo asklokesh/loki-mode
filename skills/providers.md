@@ -113,7 +113,7 @@ fixtures diverge:
 
 | Route | Site |
 |---|---|
-| bash | `providers/claude.sh:520`, `autonomy/run.sh:693` |
+| bash | `providers/claude.sh:520` |
 | Bun  | `loki-ts/src/runner/providers.ts:328` |
 | doctor | `loki-ts/src/commands/doctor.ts:652` |
 
@@ -418,8 +418,7 @@ To add a new provider:
    - `provider_get_tier_param()`
 3. Add to `SUPPORTED_PROVIDERS` array in `loader.sh`
 4. Update `validate_provider()` regex
-5. Add provider case in `run.sh` invocation switch
-6. Add tests for new provider
+5. Add tests for new provider
 
 ### Provider Template
 

@@ -168,23 +168,7 @@ refuse every request. Use `LOKI_CONTROL_TOKEN` and, for several people or servic
 
 ---
 
-## Branch Protection (v5.38.0)
-
-Auto-create feature branches for agent sessions to prevent direct commits to main.
-
-### Enable Branch Protection
-
-```bash
-export LOKI_BRANCH_PROTECTION=true
-```
-
-When enabled:
-1. Agent sessions create a feature branch: `loki/session-<timestamp>-<pid>`
-2. All agent work happens on the feature branch
-3. On session end, a PR is created via `gh pr create` (if GitHub CLI is available)
-4. Manual review and merge to main
-
-### Agent Action Audit Trail
+## Agent Action Audit Trail
 
 All agent actions are logged to `.loki/logs/agent-audit.jsonl`:
 
@@ -440,7 +424,7 @@ export LOKI_ALLOWED_PATHS="/app/src,/app/tests"
 `autonomy/sandbox.sh:1222` refuses to bind-mount a workspace outside the
 allowlist, and `:1315` refuses a custom `--mount` whose host path is outside
 it. It does **not** restrict writes the AI provider agent makes inside the
-workspace, because `autonomy/run.sh` never observes those commands. Requires
+workspace. Requires
 `LOKI_SANDBOX_MODE=true` (default `false`); with sandbox mode off this
 variable enforces nothing.
 
@@ -490,7 +474,6 @@ services:
       - LOKI_DASHBOARD_HOST=0.0.0.0
       - LOKI_TLS_CERT=/certs/cert.pem
       - LOKI_TLS_KEY=/certs/key.pem
-      - LOKI_BRANCH_PROTECTION=true
     volumes:
       - loki-data:/home/appuser/.loki
       - ./projects:/projects:ro
@@ -566,7 +549,6 @@ spec:
 - [ ] Rotate tokens regularly
 - [ ] Review audit logs periodically
 - [ ] Enable `LOKI_TLS_CERT` and `LOKI_TLS_KEY` for HTTPS
-- [ ] Enable `LOKI_BRANCH_PROTECTION` for feature branch workflow
 - [ ] Set up `/metrics` endpoint monitoring
 - [ ] Configure syslog forwarding for SIEM integration
 

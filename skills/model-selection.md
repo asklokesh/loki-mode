@@ -45,10 +45,6 @@ Since v6.81.0, the main RARV loop uses **one pinned model per session** instead 
 
 **Rollback (legacy RARV tier rotation in the main loop):**
 
-```bash
-LOKI_LEGACY_TIER_SWITCHING=true ./autonomy/run.sh ./prd.md
-```
-
 Set `LOKI_LEGACY_TIER_SWITCHING=true` to restore the previous per-iteration `get_rarv_tier "$ITERATION_COUNT"` behavior in the main loop.
 
 ---
@@ -140,12 +136,6 @@ one `provider/model` for every tier (`LOKI_OPENCODE_MODEL`).
 To enable Haiku for fast-tier tasks (cost optimization at potential quality trade-off):
 
 ```bash
-# Via environment variable
-LOKI_ALLOW_HAIKU=true ./autonomy/run.sh ./prd.md
-
-# Via CLI flag
-./autonomy/run.sh --allow-haiku ./prd.md
-
 # Via loki CLI wrapper
 loki start --allow-haiku ./prd.md
 ```
@@ -190,7 +180,7 @@ Task(subagent_type="general-purpose", model="haiku", description="Check service 
 ### Provider Detection in Code
 
 ```bash
-# In run.sh, check provider before using Task tool
+# Check provider before using Task tool
 if [ "${PROVIDER_HAS_TASK_TOOL:-false}" = "true" ]; then
     # Claude: Use Task tool with parallel agents
     Task(model="haiku", description="Run tests", prompt="...")

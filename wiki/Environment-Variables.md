@@ -64,7 +64,6 @@ Complete reference for all Loki Mode environment variables.
 | `LOKI_SETTING_SOURCES` | `on` | When `on` (default), Loki passes `--setting-sources user,project,local` to the Claude provider (when supported) to pin which settings sources load, so the invocation does not drift with Claude Code's implicit default (v7.8.0). Behavior-neutral. Set to `off` to use Claude Code's default. |
 | `LOKI_PARTIAL_MESSAGES` | `on` | When `on` (default), Loki passes `--include-partial-messages` so the agent output streams to the dashboard/terminal in real time (v7.8.0). The stream-json parser de-dupes the final message so text is not printed twice. Set to `off` to receive output only at message boundaries. |
 | `LOKI_PRD_REGEN` | (unset) | Set to `1` to force a no-PRD `loki start` to regenerate the PRD from scratch, overriding the v7.8.1 staleness-aware reuse (which reuses `.loki/generated-prd.md` when the codebase is unchanged and updates it incrementally when changed). Equivalent to `loki start --fresh-prd` (aliases: `--regen-prd`, `--regenerate-prd`, `--regen`). |
-| `LOKI_PRD_SIG_CONTENT_BUDGET` | `52428800` | Byte budget for content-hashing the codebase signature in NON-GIT projects (v7.32.3). Under the budget (default 50MB), file content is hashed so even a same-size edit is detected before reusing a generated PRD. Over the budget, Loki falls back to a fast path+size listing, where a same-size content edit is NOT detected and an unchanged-looking PRD may be reused; use git (recommended) or `--fresh-prd` if that matters for your tree. Git projects are unaffected (git status detects all edits). |
 | `LOKI_STRICT_MCP` | `1` | When on (default), Loki adds `--strict-mcp-config` wherever it already passes an explicit `--mcp-config` bundle (v7.33.0), so a run loads MCP servers ONLY from that curated bundle (which includes your `~/.claude/mcp.json` overlay) and ignores all other MCP sources (an auto-discovered working-directory `.mcp.json` and any settings-injected configs), keeping runs reproducible. Set to `0` to let other MCP sources load. Gated on CLI support (older `claude` degrades to no-op). |
 | `LOKI_BARE_SUBCALLS` | `1` | When on (default), Loki passes `--bare` to its cheap, self-contained internal subcalls (USAGE generation, conflict resolution, the bash-route reviewer/adversarial/council votes, the grill) to skip hooks/LSP/auto-memory/CLAUDE.md auto-discovery for a faster, cheaper, cache-friendlier call (v7.33.0). Does NOT apply to the main RARV loop (so PRD/codebase analysis, which rides that loop, is unaffected) nor to the Bun-route council voter (it deliberately keeps auto-discovered context to preserve voter judgment). IMPORTANT: `--bare` reads Anthropic auth strictly from `ANTHROPIC_API_KEY` or an `apiKeyHelper` (it does not read OAuth/keychain), so Loki only enables it when one of those is present; on a subscription/OAuth login the subcalls run full-auth exactly as before (no behavior change). Set to `0` to disable entirely. Gated on CLI support. |
 | `LOKI_REVIEW_TOOL_GUARD` | `1` | When on (default), Loki passes `--disallowedTools` to reviewer/adversarial/council subcalls denying Edit/Write/NotebookEdit and the common git-mutation forms (commit/reset/push/checkout/clean/rm/stash, including the `git -C`/`--git-dir`/`-c` flag-prefixed forms) so a review agent does not casually mutate your tree (v7.33.0). Read-only git stays allowed. This is a guardrail, not a sandbox (a determined agent can still write via other shell commands); commit before agent waves. Set to `0` to disable. Gated on CLI support. |
@@ -118,14 +117,6 @@ This is not complete secret-file protection: `Read` denies do not stop `Bash(cat
 
 OIDC and SSO login are not implemented; the classic server's OIDC login was removed in #677. `LOKI_OIDC_ISSUER`, `LOKI_OIDC_CLIENT_ID` and `LOKI_OIDC_AUDIENCE` enable no login. The only effect of `LOKI_OIDC_ISSUER` with `LOKI_OIDC_CLIENT_ID` (or `LOKI_ENTERPRISE_AUTH`) is that, on a Control Plane with no `LOKI_CONTROL_TOKEN`, the legacy `/api/*` routes refuse every request. See `docs/authentication.md`.
 
-### Branch Protection & Monitoring (v5.38.0)
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_BRANCH_PROTECTION` | `false` | Auto-create feature branches for agent sessions |
-
----
-
 ## Budget Control (v5.37.0)
 
 | Variable | Default | Description |
@@ -166,8 +157,6 @@ export LOKI_PHASE_E2E_TESTS=false
 | `LOKI_COMPLETION_PROMISE` | - | Explicit stop condition text |
 | `LOKI_MAX_ITERATIONS` | `1000` | Maximum loop iterations |
 | `LOKI_PERPETUAL_MODE` | `false` | Ignore ALL completion signals |
-| `LOKI_HELDOUT_GATE` | `1` | Held-out spec evals (v7.28.0). When checklist items have been reserved as held-out, the completion council blocks completion if a held-out item is failing. Set to `0` to opt out (the gate never blocks). The gate is inert anyway when no held-out items were reserved (checklists with fewer than 4 items reserve nothing). See [[Quality Gates]]. |
-| `LOKI_GOAL_SCORING` | `1` (on) | Goal-measurability advisory (v8.0.0). A `COMPLETION_PROMISE` with no measurable target (no number with a unit, comparison threshold, named metric, or verifiable artifact) gets a prompt advisory asking for a checkable success condition, because a goal the loop cannot measure gives it no gradient to climb. Advisory ONLY: it never blocks a build, never fails a gate, and never rewrites the goal. Suppressed when the goal is absent and in perpetual mode, where open-endedness is the chosen configuration. Set `0` to opt out. |
 
 **Example - Custom completion promise:**
 ```bash
@@ -185,7 +174,6 @@ export LOKI_COMPLETION_PROMISE="ALL TESTS PASSING 100%"
 | `LOKI_COUNCIL_THRESHOLD` | `2` | Votes needed for completion decision |
 | `LOKI_COUNCIL_CHECK_INTERVAL` | `5` | Check every N iterations |
 | `LOKI_COUNCIL_MIN_ITERATIONS` | `3` | Minimum iterations before council runs |
-| `LOKI_COUNCIL_CONVERGENCE_WINDOW` | `3` | Iterations to track for convergence |
 | `LOKI_COUNCIL_STAGNATION_LIMIT` | `5` | Max iterations with no git changes |
 
 **Example - Disable council:**
@@ -197,28 +185,6 @@ export LOKI_COUNCIL_ENABLED=false
 ```bash
 export LOKI_COUNCIL_CHECK_INTERVAL=3
 export LOKI_COUNCIL_STAGNATION_LIMIT=3
-```
-
----
-
-## Accuracy & Verification Gates (v7.41.x)
-
-These are default-on accuracy knobs. They make the verification path refuse to
-pass on missing or empty evidence rather than passing silently. Each is opt-OUT:
-the default keeps the gate strict, and the listed value relaxes it. See
-[[Quality Gates]] for the prose semantics and honest limits.
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_REVIEW_INCONCLUSIVE_BLOCK` | `1` | When on (default), a code-review round in which zero reviewers returned a usable verdict (all NO_OUTPUT / empty) BLOCKS the iteration instead of silently passing. An all-empty review proves nothing, so it cannot stand in for a real review. A bounded single retry runs first (`LOKI_REVIEW_RETRY=1`, default on) to absorb a transient empty-output blip. Set to `0` to record the inconclusive result and pass through without blocking. |
-| `LOKI_COMPLETION_TEST_CAPTURE` | `1` | When on (default), the verified-completion gate captures fresh test evidence before it scores when no `test-results.json` exists for the current iteration. It runs the project's own detected test command (via `enforce_test_coverage`), which persists real PASS/FAIL results the gate then reads. Cheap: it reuses this iteration's results if already fresh, and stays pass-through when no test runner truly exists (records `runner:none`). Set to `0` to skip the fresh capture; the gate then scores only on whatever evidence already exists. |
-| `LOKI_AUTO_DOCS` | `true` | When on (default), Loki auto-generates the `.loki/docs/` suite in the loop before the documentation gate evaluates, so the gate scores on real generated docs instead of nagging you to run `loki docs generate` by hand. Bounded: it runs at most once when docs are missing, and again only when existing docs are more than 10 commits stale. Provider-agnostic (falls back to template docs when no provider CLI is present) and best-effort (never fails the iteration loop). Set to `false` to disable auto-generation. |
-
-**Example - relax all three (not recommended; weakens verification):**
-```bash
-export LOKI_REVIEW_INCONCLUSIVE_BLOCK=0
-export LOKI_COMPLETION_TEST_CAPTURE=0
-export LOKI_AUTO_DOCS=false
 ```
 
 ---
@@ -386,9 +352,6 @@ export LOKI_AUTO_MERGE=true
 # Syslog forwarding
 export LOKI_AUDIT_SYSLOG_HOST=syslog.example.com
 export LOKI_AUDIT_SYSLOG_PORT=514
-
-# Branch protection
-export LOKI_BRANCH_PROTECTION=true
 
 # Budget limit
 export LOKI_BUDGET_LIMIT=10.00
