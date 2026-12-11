@@ -44,7 +44,7 @@ export function splitFlags(xr: CrossReview | null | undefined, ctx: { touched: r
   return { held, disclosed };
 }
 export type ReviewedBy = "model" | "deterministic" | "none";
-export interface CrossReview { provider: ReviewProvider; level: ReviewLevel; notes: string[]; kinds?: (ReviewKind | null)[]; same_vendor_default?: boolean; hygiene?: string[]; reviewed_by?: ReviewedBy; reviewer_model?: string; cost_iteration?: string; reasons?: string[]; still_open?: number[] | null; questions?: Record<string, string>; requalified?: number; judged?: FindingVerdict[]; reused?: "implement loop"; rules?: { chars: number; files: number }; }
+export interface CrossReview { provider: ReviewProvider; level: ReviewLevel; notes: string[]; kinds?: (ReviewKind | null)[]; same_vendor_default?: boolean; hygiene?: string[]; reviewed_by?: ReviewedBy; reviewer_model?: string; cost_iteration?: string; reasons?: string[]; still_open?: number[] | null; questions?: Record<string, string>; requalified?: number; judged?: FindingVerdict[]; reused?: "implement loop"; rules?: { chars: number; files: number }; parts?: number /* NO-LIMITS (#827): the diff was reviewed in this many parts by file */; }
 /** True only when a model reviewer really returned a verdict; a deterministic-only result never credits "one reviewer". */
 export const modelReviewRan = (xr: CrossReview | null | undefined): xr is CrossReview => !!xr && xr.level !== "not_run" && xr.reviewed_by !== "deterministic" && xr.reviewed_by !== "none"; // a hygiene flag can lift level off not_run with no model call (reviewed_by none)
 // Compiled or bytecode cache files by extension or dir (generic across stacks). Any other run-added path counts only when the repo's own ignore rules ignore it (it was force-added); legit source such as src/build/index.ts never counts.
@@ -65,7 +65,7 @@ export const reviewRanWording = (xr: CrossReview | null | undefined): string => 
 export const reviewRulesObservations = (xr: CrossReview | null | undefined): string[] => xr?.rules ? [`review rules (REVIEW.md) were used: ${xr.rules.chars} characters from ${xr.rules.files} file${xr.rules.files === 1 ? "" : "s"}`, ...xr.notes.filter((n) => /^cross-review (block|flag) /.test(n) && citesReviewRule(n)).map((n) => `from the repository's review rules: ${cleanQuoted(n.replace(/^cross-review \w+ \([^)]*\):\s*/, ""), 200)}`)] : [];
 const hintSeen = new Set<string>();
 export function reviewReceipt(builder: string, xr: CrossReview | null, env: NodeJS.ProcessEnv = process.env): { review?: { provider: string | null; vendor_differs: boolean; same_vendor?: boolean; defaulted?: boolean; level?: ReviewLevel; ran?: string; reviewer_model?: string; observations?: string[] }; notProven: string[] } {
-  const rl = [...reviewRulesObservations(xr), ...judgedObservations(xr)], hyObs = xr?.hygiene?.map((f) => `committed build or cache artifact: ${f}`) ?? [], obs = hyObs.length + rl.length ? { observations: [...hyObs, ...rl] } : {}; // an observation, never a not-proven claim
+  const rl = [...reviewRulesObservations(xr), ...judgedObservations(xr), ...(xr?.parts && xr.parts > 1 ? [`the diff was reviewed in ${xr.parts} parts, by file, because it is too large for one read`] : [])], hyObs = xr?.hygiene?.map((f) => `committed build or cache artifact: ${f}`) ?? [], obs = hyObs.length + rl.length ? { observations: [...hyObs, ...rl] } : {}; // an observation, never a not-proven claim
   if (xr?.same_vendor_default && !xvendorDefault(env)) return { review: { provider: xr.provider, vendor_differs: false, same_vendor: true, defaulted: true, level: xr.level, ran: reviewRanWording(xr), ...obs }, notProven: [] }; // medium default review: same-vendor, disclosed on the receipt
   if (!xvendorDefault(env)) return xr ? { review: { provider: xr.provider, vendor_differs: false, level: xr.level, ran: reviewRanWording(xr), ...obs }, notProven: [] } : { notProven: [] };
   const differs = modelReviewRan(xr) && xr.provider !== builder && builder === "claude"; // a review that did not run is not cross-vendor evidence
@@ -159,6 +159,44 @@ export const reviewExtraLimitS = (ctx: RunContext): number => (pickReviewer(ctx,
 export const LINE_CHECK_HEAD = "Loki acceptance line check.";
 export const LINE_CHECK_SYSTEM = "You check a code change against an issue's acceptance lines. You have no tools: read only what is below. Answer for every numbered line, one line each, nothing else.";
 export const LINE_CHECK_DIFF_MAX = 240_000; // a 9-item feature diff ran to 127K characters; at 60K the check never saw the UI half
+/** NO-LIMITS (#827): without LOKI_E10_DEFAULT_BUDGETS=1 a diff over LINE_CHECK_DIFF_MAX is checked in parts of at most that size (one call's input), and an
+ *  acceptance list over LINE_CHECK_ASK_GROUP lines in groups of that many (one call's answer fits its token bound); nothing is cut. */
+export const LINE_CHECK_ASK_GROUP = 40;
+/** The reviewer CLI gets its prompt as one argument, and Linux bounds one argument at 128 KiB (MAX_ARG_STRLEN): a review prompt stays under this many bytes. */
+export const REVIEW_ARG_BYTES = 120_000;
+/** NO-LIMITS (#827): the diff in parts of at most `max` (measured by `size`), split by file: whole file sections packed in order, and a section larger than
+ *  `max` split at line ends into pieces that each repeat the section's header (a longer line is split inside). Nothing is dropped. Pure. */
+export function diffParts(diff: string, max: number, size: (t: string) => number = (t) => t.length): { text: string; files: string[] }[] {
+  const units: { text: string; file: string }[] = [];
+  for (const sec of diff.split(/(?=^diff --git )/m)) {
+    if (!sec) continue;
+    const file = /^diff --git a\/(\S+)/.exec(sec)?.[1] ?? "(diff header)";
+    if (size(sec) <= max) { units.push({ text: sec, file }); continue; }
+    const lines = sec.split("\n"), at = lines.findIndex((l) => l.startsWith("@@")), head = `${(at > 0 ? lines.slice(0, at) : lines.slice(0, 1)).join("\n")}\n`, body = at > 0 ? lines.slice(at) : lines.slice(1);
+    const room = Math.max(64, max - size(head));
+    let cur = "", curSize = 0;
+    for (const [i, l0] of body.entries()) {
+      let l = i < body.length - 1 ? `${l0}\n` : l0;
+      while (l.length) {
+        let n = l.length; while (n > 1 && size(l.slice(0, n)) > room) n = Math.floor(n / 2);
+        const piece = l.slice(0, n), ps = size(piece); l = l.slice(n);
+        if (cur && curSize + ps > room) { units.push({ text: head + cur, file }); cur = ""; curSize = 0; }
+        cur += piece; curSize += ps;
+      }
+    }
+    if (cur) units.push({ text: head + cur, file });
+  }
+  const parts: { text: string; files: string[] }[] = []; let text = "", files: string[] = [], used = 0;
+  for (const u of units) {
+    const us = size(u.text);
+    if (text && used + us > max) { parts.push({ text, files }); text = ""; files = []; used = 0; }
+    text += u.text; used += us; if (!files.includes(u.file)) files.push(u.file);
+  }
+  if (text) parts.push({ text, files });
+  return parts;
+}
+/** A comma list of file names bounded at `max` characters, naming how many more there are. Pure. */
+const fileList = (files: readonly string[], max = 8000): string => { const out: string[] = []; let used = 0; for (const f of files) { if (used + f.length + 2 > max) return `${out.join(", ")} (and ${files.length - out.length} more)`; out.push(f); used += f.length + 2; } return out.join(", "); };
 const CUT_FIRST = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|Pipfile\.lock|go\.sum|composer\.lock|Gemfile\.lock)$|\.snap$|(^|\/)__snapshots__\/|(^|\/)(dist|build|generated)\/|\.min\.(js|css)$|\.generated\./;
 /** The diff for the check: whole file sections, the cut-first ones dropped before anything else, then the rest cut at `max` characters. */
 export function lineCheckDiff(diff: string, max = LINE_CHECK_DIFF_MAX): { text: string; cut: string[]; truncated: boolean } {
@@ -166,36 +204,54 @@ export function lineCheckDiff(diff: string, max = LINE_CHECK_DIFF_MAX): { text: 
   const kept = parts.filter((p) => { const m = /^diff --git a\/(\S+)/.exec(p); if (m && CUT_FIRST.test(m[1]!)) { cut.push(m[1]!); return false; } return true; }).join("");
   return { text: kept.slice(0, max), cut, truncated: kept.length > max };
 }
-export function lineCheckPrompt(asks: string[], diff: string, files: string[], checks: { name: string; result: string }[], reply: string, facts: string[] = []): string {
+/** One part of a line check done in parts (#827): which part this is and which files it holds. */
+export interface LineCheckPart { k: number; n: number; files: string[]; from?: number; lines?: number }
+export const lineCheckPartNote = (part: LineCheckPart): string => `This check is done in parts${part.n > 1 ? `: the change is too large for one read, so its diff is split by file into ${part.n} parts, and this is part ${part.k}, holding ${fileList(part.files)}` : ""}${part.lines && part.lines > 1 ? `${part.n > 1 ? "; also" : ":"} the acceptance list is long, so its lines are asked in groups, and the lines above are lines ${part.from} to ${(part.from ?? 1) + (part.lines ?? 1) - 1} of it (numbered here from 1)` : ""}. The other parts are checked separately.`;
+/** The answer rule of a check done in parts: three answers, so a line whose code is in another part is never UNMET here. */
+const LINE_CHECK_PART_RULE = "For every number write exactly one line: `MET <n>: <evidence>` when the code in this part of the diff delivers that line, or its share of it; `UNMET <n>: <reason>` only when the code in this part for that line is wrong or was never exercised; or `ABSENT <n>` when nothing in this part of the diff is for that line (another part may hold it). A MET with no evidence counts as not delivered.";
+export function lineCheckPrompt(asks: string[], diff: string, files: string[], checks: { name: string; result: string }[], reply: string, facts: string[] = [], part?: LineCheckPart): string {
   return [LINE_CHECK_HEAD, "The issue's acceptance lines (verbatim):", ...asks.map((a, i) => `${i + 1}. ${a}`),
-    "For every number write exactly one line: `MET <n>: <evidence>` when the change delivers that line, or `UNMET <n>: <reason>` when it does not. A MET with no evidence counts as not delivered.",
+    part ? LINE_CHECK_PART_RULE : "For every number write exactly one line: `MET <n>: <evidence>` when the change delivers that line, or `UNMET <n>: <reason>` when it does not. A MET with no evidence counts as not delivered.",
     "What counts as evidence. A line that asks for behavior (a feature, an endpoint, a page, a fix, performance) is MET only when both hold: the diff contains the code for it, and it was exercised: either a check in the list below passes that covers it, or the session's reply shows the command or request it ran against the running product and what came back. Code that was written but never run is `UNMET <n>: not proved by running`. A line that asks for a page or other user interface is MET when its page or component is in the diff, its own tests pass in the check list, and the requests it sends (the exact paths in the client code) were proved against the running product; say in the evidence that no browser was used. A line that asks only for documentation or for tests needs the file in the diff (and, for tests, a passing check that ran them). When the facts below include Loki's own re-run of the proof script, only that run counts as proof from running: a behavior line is MET only if that run's real output shows it proved (and the script really sends the request or runs the command for it), or a passing check covers it; what the reply says about its own earlier runs is not evidence. A claim in the reply with no command and result beside it is never evidence. If the diff changes how records are created or stored (a migration, a new column, a new table) and nothing shows a new record being created through the product's own code after the change, the lines that depend on it are UNMET.",
     ...(facts.length ? [`Facts recorded by Loki itself (not by the session):\n${facts.join("\n")}`] : []),
     `Changed files:\n${files.join("\n") || "(none)"}`, `Checks run by verify (name: result):\n${checks.map((c) => `${c.name}: ${c.result}`).join("\n") || "(none)"}`,
-    `The implement session's final reply:\n${reply.slice(-16000) || "(none)"}`, "```diff", diff, "```"].join("\n\n");
+    `The implement session's final reply:\n${reply.slice(-16000) || "(none)"}`, ...(part ? [lineCheckPartNote(part)] : []), "```diff", diff, "```"].join("\n\n");
 }
 /** The per-line answers, or null when no line parses. A MET with an empty evidence phrase is not counted as met. */
-export function parseLineCheck(text: string | null, n: number): { met: number[]; unmet: number[]; evidence: Record<string, string>; reasons: Record<string, string> } | null {
+export function parseLineCheck(text: string | null, n: number, part = false): { met: number[]; unmet: number[]; evidence: Record<string, string>; reasons: Record<string, string>; absent?: number[] } | null {
   if (!text) return null;
-  const met: number[] = [], unmet: number[] = [], evidence: Record<string, string> = {}, reasons: Record<string, string> = {};
+  const met: number[] = [], unmet: number[] = [], evidence: Record<string, string> = {}, reasons: Record<string, string> = {}, absent: number[] = [];
   for (const l of text.split("\n")) {
+    const a = part ? /^\s*(?:[-*+]\s+)?\**ABSENT\**\s+(\d{1,3})\b/i.exec(l) : null; if (a) { const k = Number(a[1]); if (k >= 1 && k <= n && !absent.includes(k)) absent.push(k); continue; } // a part of a check done in parts: nothing in this part is for line k
     const x = /^\s*(?:[-*+]\s+)?\**(UNMET|MET)\**\s+(\d{1,3})\s*[:.-]?\s*(.*)$/i.exec(l); if (!x) continue;
     const k = Number(x[2]), why = x[3]!.replace(/[\x00-\x1f\x7f`]+/g, " ").trim().slice(0, 300); if (k < 1 || k > n || unmet.includes(k)) continue; // a number answered twice: an UNMET wins (the model corrected itself), so the label fails closed
     if (x[1]!.toUpperCase() === "MET" && why) { if (!met.includes(k)) { met.push(k); evidence[String(k)] = why; } } else { const i = met.indexOf(k); if (i >= 0) { met.splice(i, 1); delete evidence[String(k)]; } unmet.push(k); reasons[String(k)] = why || "MET with no evidence"; }
   }
-  return met.length + unmet.length ? { met: met.sort((a, b) => a - b), unmet: unmet.sort((a, b) => a - b), evidence, reasons } : null;
+  return met.length + unmet.length + absent.length ? { met: met.sort((a, b) => a - b), unmet: unmet.sort((a, b) => a - b), evidence, reasons, ...(part ? { absent } : {}) } : null;
 }
-export interface LineCheckRecord { model: string; outcome: string; usd: number | null; calls: number; input_chars: number; diff_cut: string[]; diff_truncated: boolean; marks?: { met: number[]; unmet: number[] }; evidence?: Record<string, string>; reasons?: Record<string, string>; not_reviewed?: string }
+export interface LineCheckRecord { model: string; outcome: string; usd: number | null; calls: number; input_chars: number; diff_cut: string[]; diff_truncated: boolean; marks?: { met: number[]; unmet: number[] }; evidence?: Record<string, string>; reasons?: Record<string, string>; not_reviewed?: string; parts?: number; line_groups?: number }
 let lineCheckOverride: ConsultCall | null = null;
 export const lineCheckModel = (ctxModel: string | undefined, env: NodeJS.ProcessEnv = process.env): string => (env["LOKI_E10_ISSUE_ACCEPTANCE_MODEL"] ?? "").trim() || roleModel("review", env) || (ctxModel && /^claude-/.test(ctxModel) ? ctxModel : ctxModel && /^(opus|sonnet|haiku)$/.test(ctxModel) ? `claude-${ctxModel}-5-5` : "claude-sonnet-5-5"); // the label judge runs on the run's own model (an alias is mapped), never silently on a weaker one
-/** Runs the check once, and once more when no line parses; a call that cannot run or still parses nothing records not_reviewed (the seal caps on it). */
+/** Runs the check once, and once more when no line parses; a call that cannot run or still parses nothing records not_reviewed (the seal caps on it).
+ *  NO-LIMITS (#827): without LOKI_E10_DEFAULT_BUDGETS=1 a diff over LINE_CHECK_DIFF_MAX, or a list over LINE_CHECK_ASK_GROUP lines, is checked in parts (by
+ *  file, then by line group), the same call per part. A line is unmet when any part says UNMET (fail closed, as a line answered twice is), else met when a
+ *  part says MET with evidence, else unmet when every part says nothing here is for it; a part that still answers nothing records not_reviewed for the whole
+ *  check, naming the part, so the label never rests on a part of the diff nobody read. The record says how many parts. */
 export async function issueLineCheck(ctx: RunContext, asks: string[], head: string, checks: { name: string; result: string }[], reply: string, facts: string[] = []): Promise<LineCheckRecord> {
   const model = lineCheckModel(ctx.model);
   const d = await safeGitRun(ctx.repoDir, ["diff", "--no-color", ctx.baseSha, head, "--", ".", ":(exclude).loki"], { timeoutMs: 20000 }).catch(() => null);
   const n = await safeGitRun(ctx.repoDir, ["diff", "--name-only", ctx.baseSha, head, "--", ".", ":(exclude).loki"], { timeoutMs: 20000 }).catch(() => null);
   if (!d || d.exitCode !== 0) return { model, outcome: "no_diff", usd: null, calls: 0, input_chars: 0, diff_cut: [], diff_truncated: false, not_reviewed: "the diff could not be read" };
-  const cd = lineCheckDiff(d.stdout), prompt = lineCheckPrompt(asks, cd.text, (n?.stdout ?? "").split("\n").filter(Boolean), checks, reply, facts);
+  const budgets = defaultBudgetsOn(), cd = lineCheckDiff(d.stdout, budgets ? LINE_CHECK_DIFF_MAX : Infinity), files = (n?.stdout ?? "").split("\n").filter(Boolean);
   const call = lineCheckOverride ?? consultCallFor(model, join(ctx.repoDir, ".loki"), process.env, 120_000, { maxTokens: 8000, thinking: "off", role: "review" }); // 2500 cut a ten-line answer short on the smallest model ("truncated", twice), which left the label with no second reader
+  // One call's input: LINE_CHECK_DIFF_MAX characters of diff, and on the CLI invoker (the prompt is one `claude -p` argument) REVIEW_ARG_BYTES bytes of prompt.
+  const cli = (process.env["LOKI_E10_INVOKER"] ?? "") === "cli", firstGroup = asks.slice(0, LINE_CHECK_ASK_GROUP);
+  const fits = (t: string): boolean => t.length <= LINE_CHECK_DIFF_MAX && (!cli || Buffer.byteLength(lineCheckPrompt(firstGroup, t, files, checks, reply, facts)) <= REVIEW_ARG_BYTES);
+  const partMax = cli ? Math.max(20_000, Math.min(LINE_CHECK_DIFF_MAX, REVIEW_ARG_BYTES - Buffer.byteLength(lineCheckPrompt(firstGroup, "", files, checks, reply, facts, { k: 1, n: 2, files, from: 1, lines: firstGroup.length })))) : LINE_CHECK_DIFF_MAX;
+  const dparts = budgets || fits(cd.text) ? [{ text: cd.text, files }] : diffParts(cd.text, partMax, cli ? (t) => Buffer.byteLength(t) : undefined), groups: { from: number; asks: string[] }[] = [];
+  for (let i = 0; i < asks.length; i += budgets ? Math.max(1, asks.length) : LINE_CHECK_ASK_GROUP) groups.push({ from: i + 1, asks: asks.slice(i, i + (budgets ? Math.max(1, asks.length) : LINE_CHECK_ASK_GROUP)) });
+  if (dparts.length > 1 || groups.length > 1) return lineCheckInParts(call, model, asks, dparts, groups, files, checks, reply, facts, cd.cut);
+  const prompt = lineCheckPrompt(asks, dparts[0]?.text ?? cd.text, files, checks, reply, facts);
   let usd: number | null = null, calls = 0, outcome = "failed", parsed: ReturnType<typeof parseLineCheck> = null;
   for (let i = 0; i < 2 && !parsed; i++) {
     let r: { text: string | null; usd: number | null; outcome: string }; try { r = await call(LINE_CHECK_SYSTEM, prompt, "issue-acceptance"); } catch { r = { text: null, usd: null, outcome: "transport" }; }
@@ -203,6 +259,32 @@ export async function issueLineCheck(ctx: RunContext, asks: string[], head: stri
   }
   const base = { model, outcome, usd, calls, input_chars: LINE_CHECK_SYSTEM.length + prompt.length, diff_cut: cd.cut, diff_truncated: cd.truncated };
   return parsed ? { ...base, marks: { met: parsed.met, unmet: parsed.unmet }, evidence: parsed.evidence, reasons: parsed.reasons } : { ...base, not_reviewed: outcome === "ok" ? "the check returned no answer for any line" : `the check call did not complete (${outcome})` };
+}
+/** The line check in parts (#827, see issueLineCheck): every diff part against every line group, the same call each, merged per line. */
+export async function lineCheckInParts(call: ConsultCall, model: string, asks: string[], dparts: { text: string; files: string[] }[], groups: { from: number; asks: string[] }[], files: string[], checks: { name: string; result: string }[], reply: string, facts: string[], cut: string[]): Promise<LineCheckRecord> {
+  let usd: number | null = null, calls = 0, outcome = "ok", inputChars = 0;
+  const met = new Map<number, string>(), unmet = new Map<number, string>(), absent = new Map<number, number>(), unread: string[] = [];
+  for (const [pi, dp] of dparts.entries()) for (const g of groups) {
+    const prompt = lineCheckPrompt(g.asks, dp.text, files, checks, reply, facts, { k: pi + 1, n: dparts.length, files: dp.files, from: g.from, lines: groups.length > 1 ? g.asks.length : 1 }); inputChars += LINE_CHECK_SYSTEM.length + prompt.length;
+    let parsed: ReturnType<typeof parseLineCheck> = null, last = "failed";
+    for (let i = 0; i < 2 && !parsed; i++) {
+      let r: { text: string | null; usd: number | null; outcome: string }; try { r = await call(LINE_CHECK_SYSTEM, prompt, "issue-acceptance"); } catch { r = { text: null, usd: null, outcome: "transport" }; }
+      calls++; last = r.outcome; if (typeof r.usd === "number") usd = (usd ?? 0) + r.usd; parsed = parseLineCheck(r.text, g.asks.length, true);
+    }
+    if (!parsed) { outcome = last; unread.push(`part ${pi + 1} of ${dparts.length}${groups.length > 1 ? `, lines ${g.from} to ${g.from + g.asks.length - 1}` : ""} (${fileList(dp.files, 300)})`); continue; }
+    for (const k of parsed.unmet) unmet.set(g.from + k - 1, parsed.reasons[String(k)] ?? "");
+    for (const k of parsed.met) if (!met.has(g.from + k - 1)) met.set(g.from + k - 1, parsed.evidence[String(k)] ?? "");
+    for (const k of parsed.absent ?? []) absent.set(g.from + k - 1, (absent.get(g.from + k - 1) ?? 0) + 1);
+  }
+  const base = { model, outcome, usd, calls, input_chars: inputChars, diff_cut: cut, diff_truncated: false, parts: dparts.length, ...(groups.length > 1 ? { line_groups: groups.length } : {}) };
+  if (unread.length) return { ...base, not_reviewed: `the check returned no answer for ${unread.join("; ")}` };
+  const marks = { met: [] as number[], unmet: [] as number[] }, evidence: Record<string, string> = {}, reasons: Record<string, string> = {};
+  for (let k = 1; k <= asks.length; k++) {
+    if (unmet.has(k)) { marks.unmet.push(k); reasons[String(k)] = unmet.get(k) || "MET with no evidence"; }
+    else if (met.has(k)) { marks.met.push(k); evidence[String(k)] = met.get(k)!; }
+    else if ((absent.get(k) ?? 0) >= dparts.length) { marks.unmet.push(k); reasons[String(k)] = "no part of the diff holds code for it"; }
+  }
+  return { ...base, marks, evidence, reasons };
 }
 /** One list for every judge: the issue's own acceptance lines when the issue has them (and the check is on), else the plan card's lines. */
 const reviewAcceptance = (ctx: RunContext): string[] => { const o = ctx.outputs?.() ?? {}, il = issueAcceptanceCapOn() ? issueAcceptanceOf(o.intake) : []; return il.length ? il : acceptanceLines(o.plan); };
@@ -294,27 +376,64 @@ export async function crossReview(ctx: RunContext, verdict: Verdict, head: strin
   if (!d || d.exitCode !== 0) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: diff unavailable for ${p}`] });
   const unchanged = !!follow && !d.stdout.trim(); if (unchanged && !follow!.answers?.size) return null; // nothing changed since the earlier review and the author wrote no reason: no call (REVIEW-CONVERGE: with written reasons the read judges them)
   const asked = !early && !follow ? reviewQuestionsOf((ctx.outputs?.() ?? {}).implement?.review_state) : []; // REVIEW-CONVERGE: the seal review hears what the run already asked the person
-  const rd = lineCheckDiff(d.stdout), changedList = [...d.stdout.matchAll(/^diff --git a\/(\S+)/gm)].map((m) => m[1]!).slice(0, 80).join(", ");
+  const budgets = defaultBudgetsOn(), rd = lineCheckDiff(d.stdout, budgets ? LINE_CHECK_DIFF_MAX : Infinity), changedList = [...d.stdout.matchAll(/^diff --git a\/(\S+)/gm)].map((m) => m[1]!).slice(0, 80).join(", ");
   const changedAll = [...d.stdout.matchAll(/^diff --git a\/(.+?) b\//gm)].map((m) => m[1]!);
   if (reviewRulesOn()) rules = readReviewRules(ctx.repoDir, ctx.baseSha, changedAll);
   else if (!hintSeen.has(`${ctx.repoDir}\0${ctx.baseSha}`) && baseHasReviewMd(ctx.repoDir, ctx.baseSha, changedAll)) { hintSeen.add(`${ctx.repoDir}\0${ctx.baseSha}`); process.stderr.write(`${REVIEW_RULES_HINT}\n`); }
-  const prompt = [agent ? `${agent.prompt}\nReview ONLY the diff below. Do not modify files.` : "You are an independent code reviewer. Review ONLY the diff below for correctness bugs, spec violations and missing tests. Do not modify files.",
+  const lead = [agent ? `${agent.prompt}\nReview ONLY the diff below. Do not modify files.` : "You are an independent code reviewer. Review ONLY the diff below for correctness bugs, spec violations and missing tests. Do not modify files.",
     REVIEW_TOOLS_NOTE,
-    "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (reviewKindsOn() ? " Start each reason with its kind and a colon: `DEFECT:` (the change is wrong), `UNMET:` (an asked-for line is not delivered), `LIMIT:` (something you could not check or a coverage limit, with no defect found) or `INFO:` (an observation that states no defect). A failing test in a file this diff does not touch is `INFO:`. " + REVIEW_QUESTION_RULE : ""), ...(rules ? reviewRulesBlock(rules) : []), ...(follow ? followBlock(follow.earlier, follow.answers, unchanged) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...reviewChecksBlock(ctx), ...askedBlock(asked)]), ...(rd.truncated || rd.cut.length ? [`The diff below is NOT the whole change: ${rd.truncated ? "it is cut at its end" : "it is complete except for the files named next"}${rd.cut.length ? `; lockfile, snapshot and generated files are left out (${rd.cut.slice(0, 8).join(", ")})` : ""}. Every changed file is listed here; read any you need with your tools before saying something is missing: ${changedList}`] : []), "", "```diff", rd.text, "```"].join("\n");
-  try {
-    if (p === "claude") await ensureClaudeHelpCache();
-    if (p === "claude") noteRoleModel("review", agent?.model || pin || ctx.model); // ROLE-MODELS: the receipt's models_by_role
-    const live = new AbortController(), relay = (): void => live.abort(); if (signal?.aborted) live.abort(); else signal?.addEventListener("abort", relay, { once: true }); LIVE_REVIEWS.add(live);
-    const r = await withChildLedger(run, join(ctx.repoDir, ".loki"), "xreview")(reviewArgv(p, prompt, process.env, p === "claude" ? agent?.model || pin : undefined), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal })
-      .finally(() => { LIVE_REVIEWS.delete(live); signal?.removeEventListener("abort", relay); });
-    const costId = `${ctx.runId}-xreview-${p}${follow ? `-follow${follow.n ?? 1}` : early ? `-early${costTag}` : ""}`; // costTag: REVIEW-BESIDE-PROOF's serial reread after a discarded early read keeps its own file; the reviewer's own result-cost file, so seal's cost read includes it
-    writeReviewerCost(join(ctx.repoDir, ".loki"), costId, { reviewer: `xreview-${p}`, provider: p, model: p === "claude" ? agent?.model || pin : undefined, stdout: r.stdout, stderr: r.stderr });
-    if (r.exitCode !== 0) return { ...tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} exited ${r.exitCode}`] }), cost_iteration: costId };
-    const parsed = { ...tag(parseReview(p, r.stdout, !!follow)), cost_iteration: costId, ...(follow ? { still_open: stillOpen(replyText(p, r.stdout), follow.earlier.length) } : {}) }, qs = follow ? questionLines(replyText(p, r.stdout), follow.earlier.length) : new Map<number, string>();
-    if (qs.size) (parsed as CrossReview).questions = Object.fromEntries([...qs].map(([k, v]) => [String(k), v]));
-    const out = asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;
-    return !early && !follow ? await sealAdjudicate(ctx, out, signal) : out;
-  } catch { return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`] }); }
+    "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (reviewKindsOn() ? " Start each reason with its kind and a colon: `DEFECT:` (the change is wrong), `UNMET:` (an asked-for line is not delivered), `LIMIT:` (something you could not check or a coverage limit, with no defect found) or `INFO:` (an observation that states no defect). A failing test in a file this diff does not touch is `INFO:`. " + REVIEW_QUESTION_RULE : ""), ...(rules ? reviewRulesBlock(rules) : []), ...(follow ? followBlock(follow.earlier, follow.answers, unchanged) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...reviewChecksBlock(ctx), ...askedBlock(asked)])];
+  const cutNote = rd.truncated || rd.cut.length ? [`The diff below is NOT the whole change: ${rd.truncated ? "it is cut at its end" : "it is complete except for the files named next"}${rd.cut.length ? `; lockfile, snapshot and generated files are left out (${rd.cut.slice(0, 8).join(", ")})` : ""}. Every changed file is listed here; read any you need with your tools before saying something is missing: ${changedList}`] : [];
+  const promptOf = (text: string, notes: string[]): string => [...lead, ...notes, "", "```diff", text, "```"].join("\n");
+  // NO-LIMITS (#827): without LOKI_E10_DEFAULT_BUDGETS=1 nothing of the diff is cut. A prompt over REVIEW_ARG_BYTES (the reviewer CLI takes it as one argument)
+  // is reviewed in parts by file, the same review per part; the worst part's level is the review's (a part that did not run is never a pass), and the record
+  // says how many parts (parts, and an observation on the receipt).
+  const room = REVIEW_ARG_BYTES - Buffer.byteLength(promptOf("", [...cutNote, partNoteOf(1, 2, [], changedAll)])) - 8200, parts = budgets || Buffer.byteLength(promptOf(rd.text, cutNote)) <= REVIEW_ARG_BYTES ? [{ text: rd.text, files: [] as string[] }] : diffParts(rd.text, Math.max(20_000, room), (t) => Buffer.byteLength(t));
+  const costId = `${ctx.runId}-xreview-${p}${follow ? `-follow${follow.n ?? 1}` : early ? `-early${costTag}` : ""}`; // costTag: REVIEW-BESIDE-PROOF's serial reread after a discarded early read keeps its own file; the reviewer's own result-cost file, so seal's cost read includes it
+  const results: CrossReview[] = [], outs: { stdout: string; stderr: string }[] = []; let threw = 0;
+  if (p === "claude") noteRoleModel("review", agent?.model || pin || ctx.model); // ROLE-MODELS: the receipt's models_by_role
+  for (const [i, part] of parts.entries()) {
+    const tagN = parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : "";
+    if (i > 0 && signal?.aborted) { results.push({ provider: p, level: "not_run", notes: [`cross-review not run: the run was stopped before part ${i + 1} of ${parts.length}`] }); continue; }
+    try {
+      if (p === "claude") await ensureClaudeHelpCache();
+      const live = new AbortController(), relay = (): void => live.abort(); if (signal?.aborted) live.abort(); else signal?.addEventListener("abort", relay, { once: true }); LIVE_REVIEWS.add(live);
+      const prompt = promptOf(part.text, parts.length > 1 ? [...cutNote, partNoteOf(i + 1, parts.length, part.files, changedAll)] : cutNote);
+      const r = await withChildLedger(run, join(ctx.repoDir, ".loki"), "xreview")(reviewArgv(p, prompt, process.env, p === "claude" ? agent?.model || pin : undefined), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal })
+        .finally(() => { LIVE_REVIEWS.delete(live); signal?.removeEventListener("abort", relay); });
+      outs.push({ stdout: r.stdout, stderr: r.stderr });
+      if (r.exitCode !== 0) { results.push({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} exited ${r.exitCode}${tagN}`] }); continue; }
+      const one: CrossReview = { ...parseReview(p, r.stdout, !!follow), ...(follow ? { still_open: stillOpen(replyText(p, r.stdout), follow.earlier.length) } : {}) }, qs = follow ? questionLines(replyText(p, r.stdout), follow.earlier.length) : new Map<number, string>();
+      if (qs.size) one.questions = Object.fromEntries([...qs].map(([k, v]) => [String(k), v]));
+      results.push(one);
+    } catch { threw++; results.push({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable${tagN}`] }); }
+  }
+  if (threw === parts.length) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`] });
+  writeReviewerCost(join(ctx.repoDir, ".loki"), costId, { reviewer: `xreview-${p}`, provider: p, model: p === "claude" ? agent?.model || pin : undefined, stdout: outs.length === 1 ? outs[0]!.stdout : summedCostJson(outs.map((o) => o.stdout)), stderr: outs.map((o) => o.stderr).join("\n") });
+  const merged = mergeReviews(p, results, follow ? follow.earlier.length : null);
+  if (merged.level === "not_run") return { ...tag(merged), cost_iteration: costId };
+  const parsed = { ...tag(merged), cost_iteration: costId };
+  const out = asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;
+  return !early && !follow ? await sealAdjudicate(ctx, out, signal) : out;
+}
+/** The review's note for one part of a diff reviewed in parts (#827). Pure. */
+export const partNoteOf = (k: number, n: number, files: readonly string[], all: readonly string[]): string => `This change is too large for one read, so its diff is reviewed in ${n} parts by file and each part is read on its own; this is part ${k}, holding ${fileList(files)}. The other changed files are reviewed in the other parts; read any of them with your tools when this part depends on them (all changed files: ${fileList(all)}). File an acceptance line as UNMET only when the code in this part for it is wrong, or the line belongs to a file this part holds and is not delivered; a line delivered by another part's files is not UNMET here.`;
+/** Parts of one review merged (#827): the worst level (block, then flag, then not run, then pass: a part that did not run is never a pass), every part's notes
+ *  with their kinds index-aligned, every reason, the union of STILL OPEN (null when any part gave none) and every question; `parts` when more than one. Pure. */
+export function mergeReviews(p: ReviewProvider, rs: CrossReview[], earlier: number | null): CrossReview {
+  if (rs.length === 1) return rs[0]!;
+  const rank: Record<ReviewLevel, number> = { block: 3, flag: 2, not_run: 1, pass: 0 } as Record<ReviewLevel, number>;
+  const level = rs.reduce<ReviewLevel>((a, r) => (rank[r.level] > rank[a] ? r.level : a), "pass" as ReviewLevel);
+  const notes = rs.flatMap((r) => r.notes), kinds = rs.flatMap((r) => r.notes.map((_, i) => r.kinds?.[i] ?? null)), reasons = rs.flatMap((r) => r.reasons ?? []);
+  const open = earlier === null ? undefined : rs.some((r) => r.still_open === null || r.still_open === undefined) ? null : [...new Set(rs.flatMap((r) => r.still_open ?? []))].sort((a, b) => a - b);
+  const questions = Object.assign({}, ...rs.map((r) => r.questions ?? {})) as Record<string, string>;
+  return { provider: p, level, notes, ...(kinds.some((k) => k !== null) ? { kinds } : {}), ...(reasons.length ? { reasons } : {}), ...(open !== undefined ? { still_open: open } : {}), ...(Object.keys(questions).length ? { questions } : {}), parts: rs.length };
+}
+/** The reviewer CLI's JSON results of the parts summed into one (cost and usage), so the one cost file seal reads holds the whole review. Pure. */
+export function summedCostJson(outs: string[]): string {
+  let usd = 0, any = false, modelUsage: unknown; const usage: Record<string, number> = {};
+  for (const o of outs) { try { const j = JSON.parse(o) as { total_cost_usd?: unknown; usage?: Record<string, unknown>; modelUsage?: unknown }; if (typeof j.total_cost_usd === "number" && Number.isFinite(j.total_cost_usd)) { usd += j.total_cost_usd; any = true; } for (const [k, v] of Object.entries(j.usage ?? {})) if (typeof v === "number") usage[k] = (usage[k] ?? 0) + v; modelUsage ??= j.modelUsage; } catch { /* a part with no JSON adds nothing */ } }
+  return JSON.stringify({ ...(any ? { total_cost_usd: usd } : {}), usage, ...(modelUsage ? { modelUsage } : {}) });
 }
 
 /** JUDGE ADJUDICATOR (implement.ts): one verdict per finding still open after the builder's turn. "decision" at confidence 0.7 or more becomes a question for
