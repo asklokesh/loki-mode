@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.236.0 - one kill switch, opt-in unattended restart, `loki run` builds again
+
+Third deletion batch (#777) and the first lane of the fleet architecture (#828). Nothing here was run through the test suites yet; see Limits.
+
+### Added
+- `loki control unattended install | uninstall | status | resume` (opt-in). Install writes one login helper and prints the file it wrote, how to remove it and its limits: a LaunchAgent on macOS (at login and every 15 minutes, no KeepAlive) or a systemd user service and timer on Linux (it prints the `loginctl enable-linger` line for you to run). The helper makes one short pass: for each registered folder with an open program marked running, it starts the same `loki start` you would type, then exits. It never resumes a program that is stopped or held, or one whose record carries no explicit running mark, or a folder a live process already holds; a stop marker wins over everything. After repeated resumes with no new commit and no newly proven line it marks the program held, records why and stops resuming. Nothing is installed unless you ask.
+
+### Fixed
+- `loki stop --all` now stops every live run you own. It used to kill by a process-name pattern that matched only the removed engine's scripts, so it never stopped a current run. `loki stop --all` and `loki control stop --all` are one command: it first marks every registered open program stopped and writes the stop marker, then stops every live run in this folder, registered checkouts, registered projects and Loki's own checkouts, each through its verified pid file. Never by name or pattern. `loki control unattended resume` clears the marker.
+- `loki run <issue>` builds the issue. It had been a flow that always ended in a refusal; it is again the documented alias of `loki start`.
+
+### Removed
+- Commands and outputs that showed nothing true on the default engine, because nothing writes their data any more: `loki trust detail` and trust-metrics (bare `loki trust` stays), the "phase1" block of the status JSON, the Hub's council read routes (the old paths answer 410), `loki proof phases`, the `lokistore` package with its helm storage settings and Dockerfile copies. An `.env` file that still sets those storage variables now fails `loki config validate`.
+- The remote submit client, which no command could reach, and start flags the router refuses.
+
+### Changed
+- The Slack, Teams and audit settings documents name the variables the code reads (`SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `TEAMS_SECURITY_TOKEN`; audit is on by default and `LOKI_AUDIT_DISABLED` turns it off). The names documented before did nothing.
+- 15 settings users need are documented. Remaining documents that cited the removed engine's eight gates point at the checks the default engine runs.
+
+### Size
+- 69 files, 779 lines added, 4,353 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; shell, Python and JSON syntax clean; the release syntax gate passes; no label file changed.
+- The kill switch was tried in a throwaway home folder with stand-in processes: the program record said stopped, the marker existed and the stand-in ended. The helper's 14 in-process checks pass with stand-ins for the system service commands, and five planted defects each made a named check fail. The helm chart renders in three worker modes.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818).
+- The login helper was never loaded as a real service: that it fires at login and on its timer, and that a resumed run continues with the helper's minimal environment, is not verified. On macOS it starts after login, not at a bare reboot. No work happens while a machine sleeps. An expired login still needs a person.
+- Until the next release marks programs as running, the helper resumes nothing.
+- No real build was stopped with the kill switch.
+- Two header comments in the verify stage describe behaviour the code does not have (deep verify also runs after PARTIAL; the secret scan runs on the high tier only); the documents follow the code.
+
+### Truth meter
+- Truth meter: not measured on this candidate (8b0e82f9d); no score exists on this machine.
+
 ## v11.235.0 - `loki stop` and the Hub's pause, resume and stop now reach a running build
 
 A fault fix and a second deletion batch (#777). Nothing here was run through the test suites yet; see Limits.
