@@ -67,7 +67,7 @@ export function mount(ctx: RouteCtx): void {
   // One allowlisted artifact file. Loopback peer only; a non-loopback bind never registers this route (act is detached).
   act.get("/v1/runs/:source/:run/artifact/*", (c: Context) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
-    const source = c.req.param("source"), run = c.req.param("run");
+    const source = c.req.param("source") ?? "", run = c.req.param("run") ?? ""; // the route always binds both; an empty one is not a known run
     const path = new URL(c.req.url).pathname;
     const at = path.indexOf("/artifact/");
     const raw = at < 0 ? "" : path.slice(at + "/artifact/".length);

@@ -296,7 +296,7 @@ export function mount(ctx: RouteCtx): void {
       const trav = traversalPaths(next, prev);
       if (trav.length) return refuse(422, "repo paths must not contain .. segments", { paths: trav });
       if (shellLocked(prev, next)) return refuse(422, "edit shell commands in loki.yaml directly");
-      if (doc.contents === null) doc.contents = doc.createNode({}) as typeof doc.contents;
+      if (doc.contents === null) (doc as { contents: unknown }).contents = doc.createNode({});
       sync(doc, [], prev, next);
       const out = renderVerified(doc, next);
       if (out === null) return refuse(400, "could not render the config safely");

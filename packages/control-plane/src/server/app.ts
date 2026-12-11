@@ -52,7 +52,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   // Malformed percent-encoding is a client error on every route, not a 500 (or a misleading 404).
   app.use("*", async (c, next) => {
     try { decodeURIComponent(new URL(c.req.url).pathname); } catch { return c.json({ error: "malformed URL encoding" }, 400); }
-    await next();
+    return next();
   });
 
   // version = what this process started as; installed_version = what is on disk now. They differ after an upgrade while the CP kept running.

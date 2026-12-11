@@ -198,7 +198,7 @@ export function mount(ctx: RouteCtx): void {
     const lim = c.req.query("limit") === undefined ? 50 : Number(c.req.query("limit"));
     return Number.isInteger(lim) && lim >= 1 && lim <= 1000 ? c.json(memoryEpisodes(l, lim)) : c.json({ error: "limit must be 1..1000" }, 422);
   });
-  read("/v1/memory/episodes/:id", (c, l) => { const e = memoryEpisode(l, c.req.param("id")); return e ? c.json(e) : c.json({ error: "Episode not found" }, 404); });
+  read("/v1/memory/episodes/:id", (c, l) => { const e = memoryEpisode(l, c.req.param("id") ?? ""); return e ? c.json(e) : c.json({ error: "Episode not found" }, 404); });
   read("/v1/memory/patterns", (c, l) => c.json(memoryPatterns(l)));
   read("/v1/memory/patterns/:id", (c, l) => { const p = memoryPatterns(l).find((x) => x.id === c.req.param("id")); return p ? c.json(p) : c.json({ error: "Pattern not found" }, 404); });
   read("/v1/memory/skills", (c, l) => c.json(memorySkills(l)));

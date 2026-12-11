@@ -84,12 +84,12 @@ export function originSlug(dir: string): string | null {
   let cfg = "";
   try {
     let gitDir = join(dir, ".git");
-    if (statSync(gitDir).isFile()) { const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitDir, "utf8")); if (!m) return null; gitDir = resolve(dir, m[1].trim()); const common = join(gitDir, "commondir"); if (existsSync(common)) gitDir = resolve(gitDir, readFileSync(common, "utf8").trim()); }
+    if (statSync(gitDir).isFile()) { const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitDir, "utf8")); if (!m) return null; gitDir = resolve(dir, m[1]!.trim()); const common = join(gitDir, "commondir"); if (existsSync(common)) gitDir = resolve(gitDir, readFileSync(common, "utf8").trim()); }
     cfg = readFileSync(join(gitDir, "config"), "utf8");
   } catch { return null; }
-  const sec = /\[remote "origin"\]([^[]*)/.exec(cfg), url = sec && /^\s*url\s*=\s*(\S+)/m.exec(sec[1]);
-  const m = url && /[/:]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(url[1]);
-  return m ? m[1].toLowerCase() : null;
+  const sec = /\[remote "origin"\]([^[]*)/.exec(cfg), url = sec && /^\s*url\s*=\s*(\S+)/m.exec(sec[1] ?? "");
+  const m = url && /[/:]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(url[1] ?? "");
+  return m?.[1] ? m[1].toLowerCase() : null;
 }
 export const repoDirOf = (db: Db, name: string): string | null => repoDirsOf(db, name)[0] ?? null;
 const INSTRUCTION_FILES = ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "AGENTS.md"] as const;
