@@ -3,12 +3,14 @@
 // Each view is a pure component (drawn in tests from props) plus a small loader. Every server string is rendered as text; a pull request is a link
 // only through safePrHref.
 import { useEffect, useMemo, useState } from "react";
-import { getChange, getStats, HttpError, listChanges, type ChangeDetail, type ChangeRow, type ChangesResponse, type StatsReport } from "../api";
+import { getChange, getStats, HttpError, listChanges, type ViewFilter, type ChangeDetail, type ChangeRow, type ChangesResponse, type StatsReport } from "../api";
 import {
   accessText, ago, CHANGE_SECTIONS, CHANGE_STATUSES, changeChip, changeCost, changeMatches, changeStatusText, changeTitle, changeTone, factFields,
   money, PERIODS, safePrHref, signedLine, sinceOf, splitFacts, tone, UNSIGNED_KIND, type ChangeSection, type KindFact,
 } from "../lib/model";
-import { href } from "../lib/router";
+import { href, setQuery, useRoute } from "../lib/router";
+import { FilterBar, filterValues, viewSpecs } from "./FilterBar";
+import { useFilterChoices } from "../lib/data";
 import { Chip, Dot } from "./WorkList";
 import { Icon } from "./Icon";
 
@@ -24,8 +26,8 @@ const PrRef = ({ url, label }: { url: string | null; label: string }) => { const
 
 export interface ListState { status: string; repo: string; q: string; cursors: (string | null)[] }
 /** The list pane, pure: filters, a page of Changes and the paging buttons. Rows are links to #change/<id>; j and k step through them. */
-export function ChangeList({ page, err, loading, st, set, repos, selected }: {
-  page: ChangesResponse | null; err: Err | null; loading: boolean; st: ListState; set: (s: ListState) => void; repos: string[]; selected: string | null;
+export function ChangeList({ page, err, loading, st, set, repos, selected, bar = null }: {
+  page: ChangesResponse | null; err: Err | null; loading: boolean; st: ListState; set: (s: ListState) => void; repos: string[]; selected: string | null; bar?: React.ReactNode;
 }) {
   const at = st.cursors.length - 1, first = Number(st.cursors[at] ?? 0) || 0;
   const rows = (page?.changes ?? []).filter((c) => changeMatches(c, st.q));
@@ -44,6 +46,7 @@ export function ChangeList({ page, err, loading, st, set, repos, selected }: {
             <option value="">All</option>{repos.map((r) => <option key={r} value={r}>{r}</option>)}
           </select></label></div>
         ) : null}
+        {bar}
       </div>
       {err ? <div className="err" role="status">{accessText("the list of changes", OWNER_ONLY, err)}</div> : null}
       {!err && page && page.changes.length === 0 ? <div className="empty">{st.status || st.repo ? "No change matches these filters." : "No change recorded yet. A change appears when a run starts."}</div> : null}
@@ -70,25 +73,26 @@ export function ChangeList({ page, err, loading, st, set, repos, selected }: {
 }
 
 /** Loads one page of Changes for the filters; again when a run finishes (finished changes), never on every stream tick. */
-export function useChangePage(st: ListState, finished: number): { page: ChangesResponse | null; err: Err | null; loading: boolean } {
+export function useChangePage(st: ListState, finished: number, f: ViewFilter = {}): { page: ChangesResponse | null; err: Err | null; loading: boolean } {
   const [page, setPage] = useState<ChangesResponse | null>(null);
   const [err, setErr] = useState<Err | null>(null);
   const [loading, setLoading] = useState(true);
   const cursor = st.cursors[st.cursors.length - 1] ?? null;
   useEffect(() => {
     let live = true; setLoading(true); setPage(null); // the old filter's rows never sit under the new filter's chip
-    listChanges({ status: st.status, repo: st.repo, limit: PAGE, cursor }).then((p) => { if (live) { setPage(p); setErr(null); } }).catch((e) => { if (live) { setErr(errOf(e)); setPage(null); } }).finally(() => { if (live) setLoading(false); });
+    listChanges({ status: st.status, repo: st.repo, limit: PAGE, cursor, ...f }).then((p) => { if (live) { setPage(p); setErr(null); } }).catch((e) => { if (live) { setErr(errOf(e)); setPage(null); } }).finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [st.status, st.repo, cursor, finished]);
+  }, [st.status, st.repo, cursor, finished, JSON.stringify(f)]); // eslint-disable-line react-hooks/exhaustive-deps
   return { page, err, loading };
 }
 
 /** The Changes body: the list pane and the open Change (or a hint), mounted only on #changes, so no other page fetches a Change. */
 export function ChangesArea({ st, set, repos, change, finished }: { st: ListState; set: (s: ListState) => void; repos: string[]; change: { id: string; section: ChangeSection } | null; finished: number }) {
-  const p = useChangePage(st, finished);
+  const route = useRoute(), choices = useFilterChoices(), specs = viewSpecs(choices, ["runner", "actor", "model", "since"]), fv = filterValues(specs, route.query); // HUB FILTERS R2
+  const p = useChangePage(st, finished, fv);
   return (
     <div className="body" id="body">
-      <ChangeList page={p.page} err={p.err} loading={p.loading} st={st} set={set} repos={repos} selected={change?.id ?? null} />
+      <ChangeList page={p.page} err={p.err} loading={p.loading} st={st} set={set} repos={repos} selected={change?.id ?? null} bar={<FilterBar specs={specs} values={fv} onChange={(v) => { set({ ...st, cursors: [null] }); setQuery(v); }} />} />
       {change
         ? <ChangeDetailPane id={change.id} section={change.section} tick={finished} back={<a className="back" href={href.view("changes")}><Icon id="back" />Changes</a>} />
         : <section className="detail" aria-live="polite"><div className="empty" style={{ paddingTop: 120 }}>Pick a change to see its runs, its signed record and what it cost.</div></section>}

@@ -273,7 +273,7 @@ export interface ProviderRow { id: string; installed: boolean; version: string |
 export const getProviders = (): Promise<{ providers: ProviderRow[]; catalog_updated: string | null }> => get("/v1/providers");
 
 export interface CostPerVerified { value: number | null; n: number; label: string; spend_usd: number | null; priced_runs: number; unpriced_runs: number; verified_runs: number }
-export const getOutcomes = (): Promise<{ cost_per_verified_usd?: CostPerVerified; runs_finished?: number }> => get("/v1/stats/outcomes");
+export const getOutcomes = (f: ViewFilter = {}): Promise<{ cost_per_verified_usd?: CostPerVerified; runs_finished?: number }> => get(`/v1/stats/outcomes${filterQs({ repo: f.repo, runner: f.runner, actor: f.actor, model: f.model, since: f.since })}`);
 
 /** GET /v1/improve/causes: why runs end below VERIFIED, grouped and ranked (loki improve). The shape of loki-ts metrics/improve_causes.ts CausesReport. */
 export interface CauseGroup {
@@ -283,7 +283,7 @@ export interface CauseGroup {
   fix: string; fix_plain: string; next_step: string;
 }
 export interface CausesReport { schema: string; window: { runs_read: number; ok: number; blamed: number; skipped: Record<string, number> }; groups: CauseGroup[] }
-export const getCauses = (repo: string | null): Promise<CausesReport> => get<CausesReport>(`/v1/improve/causes${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`);
+export const getCauses = (repo: string | null, f: ViewFilter = {}): Promise<CausesReport> => get<CausesReport>(`/v1/improve/causes${filterQs({ runner: f.runner, actor: f.actor, model: f.model, since: f.since }, { repo })}`); // HUB FILTERS R2
 
 /** GET /v1/pr-state: the last GitHub state read for each run's pull request. A url absent from states is unknown (or being checked while `checking` is true). */
 export interface PrStateEntry { state: "merged" | "open" | "closed"; merged_at: string | null; checked_at: string }
@@ -336,7 +336,7 @@ export interface ChangeDetail extends ChangeRow {
   unsigned_decision_count: number; unsigned_approval_count: number; unsigned_deploy_count: number; unsigned_link_count: number;
   policy_decisions: ChangeFact[]; approvals: ChangeFact[]; deploys: ChangeFact[]; links: ChangeFact[];
 }
-export interface ChangeQuery { status?: string; repo?: string; since?: string; limit?: number; cursor?: string | null }
+export interface ChangeQuery { status?: string; repo?: string; since?: string; until?: string; runner?: string; actor?: string; model?: string; limit?: number; cursor?: string | null } // HUB FILTERS R2: until, runner, actor, model
 export function listChanges(q: ChangeQuery = {}): Promise<ChangesResponse> {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
@@ -350,7 +350,10 @@ export interface StatsReport {
   breakdown: { verified: number; failed: number; already_satisfied: number; other: number }; verified_unchecked: number;
   cost: { measured_usd: number | null; measured_runs: number; partial_usd: number | null; partial_runs: number; label: string };
 }
-export const getStats = (since: string | null): Promise<StatsReport> => get<StatsReport>(`/v1/stats${since ? `?since=${encodeURIComponent(since)}` : ""}`);
+/** HUB FILTERS R2: a list route's query string from the filters a view sets (empty values dropped), "" when none. */
+export type ViewFilter = Readonly<Partial<Record<"repo" | "runner" | "actor" | "model" | "since" | "until" | "kind" | "label", string>>>;
+export const filterQs = (f: ViewFilter = {}, extra: Record<string, string | null | undefined> = {}): string => { const p = new URLSearchParams(); for (const [k, v] of Object.entries({ ...extra, ...f })) if (v) p.set(k, v); const s = p.toString(); return s ? `?${s}` : ""; };
+export const getStats = (since: string | null, f: ViewFilter = {}): Promise<StatsReport> => get<StatsReport>(`/v1/stats${filterQs(f, { since })}`);
 
 // ---- Organisation (lane A4 routes, mounted only with LOKI_TENANCY=1). Read only: members and tokens change through `loki control tenancy`. ----
 export interface WhoAmI { kind: "owner" | "user" | "service"; actor?: string; org?: string; user?: string | null; role?: string; scopes?: string[]; token_id?: string }
@@ -367,8 +370,8 @@ export const getMembers = (): Promise<{ org: string; members: Member[] }> => get
 export interface TokenRow { id: string; name: string; org_id: string; user_id: string | null; role: string | null; scopes: string[]; created_at: string; expires_at: string | null; revoked_at: string | null; last_used_at: string | null }
 export const getTokens = (): Promise<{ org: string; tokens: TokenRow[] }> => get("/v1/org/tokens");
 export interface AuditRow { id: number; ts: string; actor: string; kind: string; target: string | null; result: string; detail: string | null }
-export const listAudit = (cursor: string | null, limit = 50): Promise<{ actions: AuditRow[]; total: number; next_cursor: string | null }> =>
-  get(`/v1/audit?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+export const listAudit = (cursor: string | null, limit = 50, f: ViewFilter = {}): Promise<{ actions: AuditRow[]; total: number; next_cursor: string | null }> =>
+  get(`/v1/audit${filterQs({ actor: f.actor, kind: f.kind, since: f.since, until: f.until }, { limit: String(limit), cursor })}`); // HUB FILTERS R2: actor, kind, since, until
 
 // Loki Hub contract (fixed API; the Server lane implements the routes). Every call rejects with HttpError, and a view reads status 404 as
 // "this control service does not serve this yet": an older server answers 404 for all four, and the page says so instead of crashing.

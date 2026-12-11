@@ -3,8 +3,8 @@
 // work with this repository set when the shell passes onHandIn; without it the button is not drawn. Its open GitHub issues, with a start of several,
 // are the Open issues card (RepoIssues.tsx), drawn above the work list.
 import { useEffect, useState, type ReactNode } from "react";
-import { getKnowledge, getWork, HttpError, notServed, type RepoKnowledge, type WorkItem } from "../api";
-import { href } from "../lib/router";
+import { getKnowledge, getRunners, getWork, HttpError, notServed, type RepoKnowledge, type Runner, type WorkItem } from "../api";
+import { href, withQuery } from "../lib/router";
 import { ago, workHref } from "../lib/model";
 import { labelClass, labelText, piecesCaption, spentCaption, usd, workMoney, workTotals } from "../lib/pages";
 import { Icon } from "./Icon";
@@ -12,7 +12,7 @@ import { IssuesCard } from "./RepoIssues";
 
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 
-export interface RepoData { work: WorkItem[] | null; workErr: string | null; workMissing: boolean; know: RepoKnowledge | null; knowErr: string | null }
+export interface RepoData { work: WorkItem[] | null; workErr: string | null; workMissing: boolean; know: RepoKnowledge | null; knowErr: string | null; runners?: Runner[] | null } // runners: HUB FILTERS R2, the runners seen for this repository (null: not loaded or not served)
 
 /** The Open issues card of one repository, keyed by it: going to another repository's page mounts a new card (fresh list, selection and result),
  *  so a start still in flight on the old one can never fill the new page with the old repository's issues or answer. */
@@ -59,6 +59,12 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
             </>
           )}
 
+        {d.runners && d.runners.length ? (
+          <div className="card">
+            <h3>Runners</h3>
+            <p className="plain">{d.runners.map((r) => `${r.name}${r.where ? ` (${r.where})` : ""}, ${r.state}${r.version ? `, Loki ${r.version}` : ""}`).join("; ")}. <a href={withQuery(href.hub("runners"), { repo: name, include_gone: "1" })}>See them on Runners</a></p>
+          </div>
+        ) : null}
         <div className="card">
           <h3>What Loki knows about this repository</h3>
           {d.knowErr ? <p className="plain">{d.knowErr}</p> : !d.know ? <div className="empty">Loading</div> : (
@@ -102,5 +108,6 @@ export function Repo({ name, onShowWork, onHandIn, tick = 0 }: { name: string; o
       .catch((e: unknown) => put({ know: null, knowErr: e instanceof HttpError && e.code === "repo_unknown" ? "Loki has no checkout of this repository on the machine that serves this page, so it cannot read its instructions here." : (e as Error).message }));
     return () => { alive = false; };
   }, [name]);
+  useEffect(() => { if (!name) return; let alive = true; getRunners({ repo: name, include_gone: "1" }).then((r) => { if (alive) setD((o) => ({ ...o, runners: r.runners })); }).catch(() => { if (alive) setD((o) => ({ ...o, runners: null })); }); return () => { alive = false; }; }, [name, tick]); // HUB FILTERS R2
   return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} issues={issuesCard(name)} />;
 }

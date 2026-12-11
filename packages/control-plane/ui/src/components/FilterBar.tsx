@@ -18,6 +18,25 @@ export function sinceOptions(now = Date.now()): FilterOption[] {
   return [7, 30, 90].map((d) => ({ value: new Date(now - d * 86_400_000).toISOString().slice(0, 10), label: `last ${d} days` }));
 }
 
+/** HUB FILTERS R2: the choices every list view offers, from the newest runs this Hub holds (lib/data.ts useFilterChoices), and the specs for the keys a
+ *  view supports, in one order: repository, runner, person, model, since. Pure. */
+export interface FilterChoices { repos: string[]; runners: [string, string][]; actors: string[]; models: string[] }
+export function viewSpecs(c: FilterChoices, keys: readonly ("repo" | "runner" | "actor" | "model" | "since")[], now = Date.now()): FilterSpec[] {
+  const all: Record<string, FilterSpec> = {
+    repo: { key: "repo", label: "Repository", options: c.repos.map((v) => ({ value: v, label: v })) },
+    runner: { key: "runner", label: "Runner", options: c.runners.map(([value, label]) => ({ value, label })) },
+    actor: { key: "actor", label: "Person", options: c.actors.map((v) => ({ value: v, label: v })) },
+    model: { key: "model", label: "Model", options: c.models.map((v) => ({ value: v, label: v })) },
+    since: { key: "since", label: "Since", options: sinceOptions(now) },
+  };
+  return keys.map((k) => all[k]!);
+}
+/** The choices from a list of runs: distinct repositories, runners (id to name), people and models, sorted. Pure. */
+export function choicesOf(rows: readonly { origin_repo?: string | null; runner?: { id: string; name: string | null } | null; actor?: string | null; model?: string | null }[]): FilterChoices {
+  const u = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
+  const rn = new Map<string, string>(); for (const r of rows) if (r.runner?.id) rn.set(r.runner.id, r.runner.name || r.runner.id);
+  return { repos: u(rows.map((r) => r.origin_repo)), runners: [...rn].sort((a, b) => a[1].localeCompare(b[1])), actors: u(rows.map((r) => r.actor)), models: u(rows.map((r) => r.model)) };
+}
 export function FilterBar({ specs, values, onChange, textKey = null, textLabel = "Search" }: {
   specs: readonly FilterSpec[]; values: Readonly<Record<string, string>>; onChange: (next: Record<string, string>) => void; textKey?: string | null; textLabel?: string;
 }) {

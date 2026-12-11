@@ -4,7 +4,8 @@ import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { changes, prState, runs } from "../../db/schema.ts";
 import { changeFacts, type ChangeFact } from "../changes.ts";
-import { parseRun } from "../runs.ts";
+import { parseRun, runFilterQuery, runFilterSql } from "../runs.ts";
+import { readRunnerBaseId } from "../../../../../loki-ts/src/e10ext/runner_report.ts";
 import type { RouteCtx } from "./index.ts";
 
 type ChangeRow = typeof changes.$inferSelect;
@@ -24,12 +25,17 @@ export const parseChange = (r: ChangeRow, pr: ReturnType<typeof prStates>) => ({
   first_seen: r.firstSeen, last_seen: r.lastSeen,
 });
 
-export interface ChangeQuery { repo?: string; status?: string; since?: string; until?: string; limit?: number; cursor?: string }
+export interface ChangeQuery { repo?: string; status?: string; since?: string; until?: string; limit?: number; cursor?: string; runner?: string; actor?: string; model?: string } // HUB FILTERS R2: runner, actor, model
+/** HUB FILTERS R2: a Change matches a runner, person or model filter when one of its runs does (runs.ts runFilterSql, the run list's own rule). */
+function changeRunsMatch(q: ChangeQuery) {
+  const w = runFilterSql({ ...(q.runner ? { runner: q.runner, localId: readRunnerBaseId(process.env) } : {}), ...(q.actor ? { actor: q.actor } : {}), ...(q.model ? { model: q.model } : {}) });
+  return w ? sql`exists (select 1 from ${runs} where ${runs.changeId} = ${changes.changeId} and ${w})` : undefined;
+}
 export function listChanges(db: Db, q: ChangeQuery) {
   const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.floor(q.limit!) : 50, 1), 200); // review N1: a fraction or junk never reaches SQL
   const offset = Math.min(Math.max(Number.parseInt(q.cursor ?? "0", 10) || 0, 0), 1_000_000_000); // opaque offset, as GET /v1/runs; clamped so SQLite never sees an out-of-range integer
   const where = and(q.repo ? eq(changes.repo, q.repo) : undefined, q.status ? eq(changes.status, q.status) : undefined,
-    q.since ? gte(changes.lastSeen, q.since) : undefined, q.until ? lt(changes.lastSeen, q.until) : undefined);
+    q.since ? gte(changes.lastSeen, q.since) : undefined, q.until ? lt(changes.lastSeen, q.until) : undefined, changeRunsMatch(q));
   const total = db.select({ n: sql<number>`count(*)` }).from(changes).where(where).get()?.n ?? 0;
   const rows = db.select().from(changes).where(where).orderBy(desc(changes.lastSeen), asc(changes.changeId)).limit(limit).offset(offset).all();
   const pr = prStates(db, rows.map((r) => r.prUrl));
@@ -61,7 +67,8 @@ export function changeDetail(db: Db, id: string) {
 export function mount(ctx: RouteCtx): void {
   ctx.app.get("/v1/changes", (c) => {
     const q = c.req.query();
-    return c.json(listChanges(ctx.db, { repo: q.repo, status: q.status, since: q.since, until: q.until, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }));
+    const rf = runFilterQuery({ runner: q.runner, actor: q.actor, model: q.model });
+    return c.json(listChanges(ctx.db, { repo: q.repo, status: q.status, since: q.since, until: q.until, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, ...(rf.runner ? { runner: rf.runner } : {}), ...(rf.actor ? { actor: rf.actor } : {}), ...(rf.model ? { model: rf.model } : {}) }));
   });
   ctx.app.get("/v1/changes/:id", (c) => {
     const d = changeDetail(ctx.db, c.req.param("id"));
