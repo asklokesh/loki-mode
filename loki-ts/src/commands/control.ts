@@ -3,7 +3,7 @@
 // 127.0.0.1. backfill ships .loki/runs through the same shipper the live hook uses. status probes /health.
 import { spawn as nodeSpawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { homedir } from "node:os";
@@ -16,8 +16,13 @@ import { openReadOnly, parseBefore, pruneRuns, type PruneFilter } from "../../..
 import { runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
+import { registeredCheckouts } from "../util/repo_record.ts";
+import { folderLockPath, processStartTime, runLockOn } from "../util/run_pid.ts";
+import { noProgressRounds } from "../engine10/types.ts";
+import { atomicWriteJson, atomicWriteText } from "../util/atomic.ts";
+import { safeGit } from "../util/safe_git.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "stop", "status", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "stop", "status", "unattended", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -42,6 +47,11 @@ Commands:
                                  restarts (--json: one JSON object)
   tenancy <command> [--db PATH]  Organisations, users, roles and API tokens in the control plane store (needs
                                  LOKI_TENANCY=1; \`loki control tenancy help\` lists the commands)
+  unattended <install|uninstall|status|resume>
+                                 Opt-in login helper: open programs that should be running continue after a reboot, logout or
+                                 closed terminal (\`loki control unattended help\`). Works with LOKI_CONTROL=0 too
+  stop --all                     Mark every registered open program stopped and set the stop marker the unattended helper checks
+                                 first (works with LOKI_CONTROL=0 too; undo the marker: loki control unattended resume)
 
 The control plane URL comes from LOKI_CONTROL_URL, else http://127.0.0.1:\${LOKI_CONTROL_PORT:-${DEFAULT_PORT}}.
 Runs on this machine ship to a running control plane automatically (~/.loki/control/instance.json); LOKI_CONTROL_URL overrides.
@@ -899,6 +909,321 @@ export function startKeeping(env: NodeJS.ProcessEnv, repoDir: string, o: Partial
   return () => { done = true; clearInterval(t); };
 }
 
+// ---------- `loki control unattended` and `loki control stop --all` (#827 fleet lane 2) ----------
+// An opt-in login helper: nothing is installed unless a person runs `unattended install`. The unit (a LaunchAgent on macOS, a systemd user service
+// and timer on Linux) runs one short pass, `unattended reconcile`, at login and every 15 minutes; it is never kept alive, so it cannot crash-loop.
+// The pass resumes a program only when every one of these holds: no stop marker (~/.loki/control/STOP, written by `stop --all`); the program is
+// the one a bare `loki start` in that folder would continue (the newest open record), and its record says wanted "running" (a missing field is not
+// a yes); no live process holds the folder (its .loki/run.lock); and fewer than noProgressRounds resumes in a row made no progress (no new commit
+// on the program branch and no newly proven line). It writes only wanted, stop_reason and resumes_without_progress in a record (re-read, merged,
+// written atomically); its own progress baselines and its last pass live in ~/.loki/control/unattended.json.
+
+export const UNATTENDED_LABEL = "dev.autonomi.loki.unattended";
+export const UNATTENDED_INTERVAL_S = 900;
+const UNATTENDED_USAGE = `Usage: loki control unattended <install | uninstall | status | resume>
+
+Opt-in: lets an open program continue after a reboot, a logout or a closed terminal. Nothing is installed unless you run install.
+  install     Write a login helper (macOS: a LaunchAgent; Linux: a systemd user service and timer) that, at login and every 15 minutes,
+              runs one pass: for each folder whose open program says it should be running, and where no run is active, it runs a
+              non-interactive \`loki start\` there and exits. It never keeps anything running by itself.
+  uninstall   Unload the helper and remove exactly the file(s) install wrote
+  status      Whether it is installed, the stop marker, and when it last ran and what it did
+  resume      Clear the stop that \`loki control stop --all\` set (it changes no program; a program that was stopped stays stopped)
+  reconcile   The one pass the helper runs (you can run it by hand)
+
+\`loki control stop --all\` marks every registered open program stopped and sets a stop marker the helper checks before anything else.
+`;
+const UNATTENDED_LIMITS = [
+  "What it cannot do:",
+  "  - On macOS it starts after you log in, not at a bare reboot with nobody logged in.",
+  "  - No work happens while the machine sleeps.",
+  "  - An expired login (claude, gh) or a provider usage limit still needs time or a person.",
+  "  - A program that resumes without progress is held after a few tries; it then waits for you.",
+  "  - The helper carries only PATH and HOME: a key or setting you export in your shell is not there, so a program that needs one fails and is held.",
+];
+
+const controlDir = (env: NodeJS.ProcessEnv): string => join(env.HOME || homedir(), ".loki", "control");
+export const stopMarkerPath = (env: NodeJS.ProcessEnv): string => join(controlDir(env), "STOP");
+const unattendedStatePath = (env: NodeJS.ProcessEnv): string => join(controlDir(env), "unattended.json");
+const unattendedLogPath = (env: NodeJS.ProcessEnv): string => join(controlDir(env), "unattended.log");
+
+/** The files the helper consists of on this platform, under HOME only (an inherited XDG_CONFIG_HOME could point outside it), or null when unsupported. */
+export function unattendedFiles(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] | null {
+  const home = env.HOME || homedir();
+  if (platform === "darwin") return [join(home, "Library", "LaunchAgents", `${UNATTENDED_LABEL}.plist`)];
+  if (platform === "linux") { const d = join(home, ".config", "systemd", "user"); return [join(d, "loki-unattended.service"), join(d, "loki-unattended.timer")]; }
+  return null;
+}
+
+/** The command the helper runs and the one it starts in a folder: bun with the safe flags and this install's entry, absolute paths (a login
+ *  service starts with a bare PATH). Null when this install has no entry. */
+export function lokiEntryArgv(env: NodeJS.ProcessEnv): string[] | null {
+  const entry = [join(REPO_ROOT, "loki-ts/dist/loki.js"), join(REPO_ROOT, "loki-ts/src/cli.ts")].find((p) => existsSync(p));
+  const bun = Bun.which("bun", { PATH: env.PATH ?? "" }) ?? process.execPath;
+  return entry && bun ? [bun, ...SAFE_BUN_FLAGS, entry] : null;
+}
+
+const xml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+/** The LaunchAgent: RunAtLoad plus StartInterval 900, no KeepAlive. Only PATH and HOME go in its environment (no token, no other variable). */
+export function launchdPlist(entry: string[], env: NodeJS.ProcessEnv): string {
+  const home = env.HOME || homedir(), log = unattendedLogPath(env), file = unattendedFiles(env, "darwin")![0]!;
+  const args = [...entry, "control", "unattended", "reconcile"].map((a) => `    <string>${xml(a)}</string>`).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by \`loki control unattended install\`. Remove it with: loki control unattended uninstall
+     (by hand: launchctl bootout gui/$(id -u) ${xml(file)}; rm ${xml(file)}) -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${UNATTENDED_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+${args}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>${xml(env.PATH ?? "/usr/bin:/bin")}</string>
+    <key>HOME</key>
+    <string>${xml(home)}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>${UNATTENDED_INTERVAL_S}</integer>
+  <key>StandardOutPath</key>
+  <string>${xml(log)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xml(log)}</string>
+</dict>
+</plist>
+`;
+}
+
+const sdq = (s: string): string => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, "$$$$")}"`;
+/** The systemd user service (oneshot, no Restart) and its timer (1 minute after the user manager starts, then every 15 minutes). */
+export function systemdUnits(entry: string[], env: NodeJS.ProcessEnv): { service: string; timer: string } {
+  const [svc, tim] = unattendedFiles(env, "linux")!, home = env.HOME || homedir(), log = unattendedLogPath(env);
+  const head = `# Written by \`loki control unattended install\`. Remove it with: loki control unattended uninstall\n# (by hand: systemctl --user disable --now loki-unattended.timer; rm ${svc} ${tim})\n`;
+  return {
+    service: `${head}[Unit]\nDescription=Loki Mode: resume open programs that should be running (one pass)\n\n[Service]\nType=oneshot\nEnvironment=${sdq(`PATH=${env.PATH ?? "/usr/bin:/bin"}`)}\nEnvironment=${sdq(`HOME=${home}`)}\nExecStart=${[...entry, "control", "unattended", "reconcile"].map(sdq).join(" ")}\nStandardOutput=append:${log}\nStandardError=append:${log}\n`,
+    timer: `${head}[Unit]\nDescription=Loki Mode: unattended resume pass every 15 minutes\n\n[Timer]\nOnStartupSec=1min\nOnUnitActiveSec=${UNATTENDED_INTERVAL_S / 60}min\nUnit=loki-unattended.service\n\n[Install]\nWantedBy=timers.target\n`,
+  };
+}
+
+/** Why this process must not load a service or start a run on its own, or null. A CI or test run, or a HOME in a temp folder, never does. */
+export function unattendedRefusal(env: NodeJS.ProcessEnv): string | null {
+  if (env.CI || env.LOKI_TEST || env.BATS_VERSION || env.BATS_TEST_FILENAME || env.PYTEST_CURRENT_TEST) return "a CI or test run";
+  if (isThrowawayPath(env.HOME || homedir())) return "HOME is in a temporary folder";
+  return null;
+}
+
+export interface UnattendedDeps {
+  platform?: NodeJS.Platform;
+  /** runs launchctl or systemctl (tests record the call; the default refuses under unattendedRefusal) */
+  run?: (argv: string[]) => { ok: boolean; out: string };
+  /** starts `loki start` detached in a folder (tests record the call; the default refuses under unattendedRefusal) */
+  spawn?: (argv: string[], o: { cwd: string; env: NodeJS.ProcessEnv; log: string }) => number | undefined;
+  entry?: string[];
+  uid?: number;
+  now?: () => number;
+  out?: (s: string) => void;
+}
+
+function defaultRun(env: NodeJS.ProcessEnv): (argv: string[]) => { ok: boolean; out: string } {
+  return (argv) => {
+    const why = unattendedRefusal(env);
+    if (why) return { ok: false, out: `not run here (${why})` };
+    try { const r = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe", timeout: 15_000 }); return { ok: r.exitCode === 0, out: `${r.stdout.toString()}${r.stderr.toString()}`.trim().split("\n")[0] ?? "" }; } catch (e) { return { ok: false, out: (e as Error).message.split("\n")[0]! }; }
+  };
+}
+
+interface UnattendedState { v: 1; baselines: Record<string, { head: string | null; proven: number; at: string }>; last: { at: string; stop_marker: boolean; actions: { folder: string; record: string | null; action: string; reason: string }[] } | null }
+function readUnattendedState(env: NodeJS.ProcessEnv): UnattendedState {
+  try {
+    const j = JSON.parse(readFileSync(unattendedStatePath(env), "utf8")) as Partial<UnattendedState>;
+    return { v: 1, baselines: j.baselines && typeof j.baselines === "object" ? j.baselines : {}, last: j.last && typeof j.last === "object" ? j.last : null };
+  } catch { return { v: 1, baselines: {}, last: null }; }
+}
+function writeUnattendedState(env: NodeJS.ProcessEnv, s: UnattendedState): void {
+  mkdirSync(controlDir(env), { recursive: true, mode: 0o700 });
+  atomicWriteJson(unattendedStatePath(env), s);
+}
+
+/** The program records in a folder (.loki/milestones/<16 hex>.json holding waves, acceptance and a goal), read as plain JSON, open ones only
+ *  (complete is not true), newest first: the first is the one a bare `loki start` there continues. */
+export function openProgramRecords(folder: string): { path: string; mtime: number; rec: Record<string, unknown> }[] {
+  const dir = join(folder, ".loki", "milestones"), out: { path: string; mtime: number; rec: Record<string, unknown> }[] = [];
+  let names: string[] = [];
+  try { names = readdirSync(dir); } catch { return out; }
+  for (const n of names) {
+    if (!/^[0-9a-f]{16}\.json$/.test(n)) continue;
+    const path = join(dir, n);
+    try {
+      const r = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      if (!r || typeof r !== "object" || !Array.isArray(r.waves) || !Array.isArray(r.acceptance) || typeof r.goal !== "string" || r.complete === true) continue;
+      out.push({ path, mtime: statSync(path).mtimeMs, rec: r });
+    } catch { /* unreadable: not a program */ }
+  }
+  return out.sort((a, b) => b.mtime - a.mtime);
+}
+
+/** Sets only the given shared fields (wanted, stop_reason, resumes_without_progress) in a program record: re-read from disk, merged, written
+ *  atomically, so every other field (and a driver's newer write) is kept. False when the record is gone or now belongs to another goal. */
+export function setProgramFields(path: string, spec: unknown, f: { wanted?: "stopped" | "held"; stop_reason?: string; resumes_without_progress?: number }): boolean {
+  try {
+    const disk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    if (!disk || typeof disk !== "object" || disk.spec_sha256 !== spec) return false;
+    atomicWriteJson(path, { ...disk, ...f });
+    return true;
+  } catch { return false; }
+}
+
+/** A live process holds the folder: its .loki/run.lock names a pid whose start time still matches (read only, never taken). */
+function folderHolder(folder: string): number | null {
+  try {
+    const j = JSON.parse(readFileSync(folderLockPath(folder), "utf8")) as { pid?: unknown; start?: unknown };
+    return typeof j.pid === "number" && typeof j.start === "string" && processStartTime(j.pid) === j.start ? j.pid : null;
+  } catch { return null; }
+}
+
+const progressOf = (folder: string, rec: Record<string, unknown>): { head: string | null; proven: number } => {
+  const ref = typeof rec.branch === "string" && rec.branch.trim() ? rec.branch.trim() : "HEAD";
+  let head: string | null = null;
+  try { head = safeGit(folder, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { timeout: 5000 }).trim() || null; } catch { head = null; }
+  const proven = (rec.acceptance as unknown[]).filter((l) => !!l && typeof l === "object" && (l as { state?: unknown }).state === "proven").length;
+  return { head, proven };
+};
+
+/** One pass of the helper. Never throws for one folder; each decision is one line and is kept as the last pass in unattended.json. */
+export function reconcileUnattended(env: NodeJS.ProcessEnv, d: UnattendedDeps = {}): number {
+  const out = d.out ?? ((s: string) => void process.stdout.write(s)), now = new Date((d.now ?? Date.now)()).toISOString();
+  const state = readUnattendedState(env), actions: NonNullable<UnattendedState["last"]>["actions"] = [];
+  const say = (folder: string, record: string | null, action: string, reason: string): void => { actions.push({ folder, record, action, reason }); out(`loki unattended: ${action} ${folder}: ${reason}\n`); };
+  const stopped = existsSync(stopMarkerPath(env));
+  if (stopped) out(`loki unattended: stopped by \`loki control stop --all\` (${stopMarkerPath(env)}); nothing resumed. Clear it with: loki control unattended resume\n`);
+  else {
+    const entry = d.entry ?? lokiEntryArgv(env), n = noProgressRounds(env);
+    const spawn = d.spawn ?? ((argv: string[], o: { cwd: string; env: NodeJS.ProcessEnv; log: string }): number | undefined => { const why = unattendedRefusal(env); if (why) throw new Error(`not started here (${why})`); return startDetached(argv, o); });
+    for (const folder of registeredCheckouts(env)) {
+      const progs = openProgramRecords(folder);
+      if (!progs.length) continue;
+      const top = progs[0]!, rec = top.rec, wanted = rec.wanted;
+      if (wanted !== "running") { say(folder, top.path, "skipped", wanted === undefined ? "its program record does not say it should be running" : `its program is ${String(wanted)}${typeof rec.stop_reason === "string" && rec.stop_reason ? ` (${rec.stop_reason})` : ""}`); continue; }
+      if (!runLockOn(env)) { say(folder, top.path, "skipped", "the one-run-per-folder lock is off (LOKI_RUN_LOCK=0), so a live run there cannot be told apart"); continue; }
+      const holder = folderHolder(folder);
+      if (holder !== null) { say(folder, top.path, "skipped", `a run is already active there (process ${holder})`); continue; }
+      if (!entry) { say(folder, top.path, "skipped", "this install has no loki entry to start"); continue; }
+      const cur = progressOf(folder, rec), base = state.baselines[top.path];
+      const prev = typeof rec.resumes_without_progress === "number" && Number.isInteger(rec.resumes_without_progress) && rec.resumes_without_progress >= 0 ? rec.resumes_without_progress : 0;
+      const count = base ? (cur.head !== base.head || cur.proven > base.proven ? 0 : prev + 1) : 0; // no baseline: this helper has not resumed it since a person last did, so counting starts again
+      if (count >= n) {
+        const reason = `resumed ${n} times with no progress`;
+        if (setProgramFields(top.path, rec.spec_sha256, { wanted: "held", stop_reason: reason, resumes_without_progress: count })) say(folder, top.path, "held", `${reason}; it waits for you (run loki start there yourself)`);
+        else say(folder, top.path, "skipped", "its program record changed or could not be written");
+        delete state.baselines[top.path];
+        continue;
+      }
+      if (count !== prev && !setProgramFields(top.path, rec.spec_sha256, { resumes_without_progress: count })) { say(folder, top.path, "skipped", "its program record changed or could not be written"); continue; }
+      const childEnv: NodeJS.ProcessEnv = { ...env, LOKI_NONINTERACTIVE: "1" };
+      delete childEnv.LOKI_NO_RESUME;
+      try {
+        const pid = spawn([...entry, "start"], { cwd: folder, env: childEnv, log: unattendedLogPath(env) });
+        state.baselines[top.path] = { ...cur, at: now };
+        say(folder, top.path, "resumed", `loki start${pid ? ` (process ${pid})` : ""}${count ? `; ${count} earlier resume${count === 1 ? "" : "s"} in a row made no progress` : ""}`);
+      } catch (e) { say(folder, top.path, "skipped", `could not start: ${(e as Error).message.split("\n")[0]}`); }
+    }
+    if (!actions.length) out("loki unattended: no open program to resume\n");
+  }
+  state.last = { at: now, stop_marker: stopped, actions };
+  try { writeUnattendedState(env, state); } catch (e) { out(`loki unattended: could not record this pass: ${(e as Error).message.split("\n")[0]}\n`); }
+  return 0;
+}
+
+/** `loki control stop --all`: the stop marker first (the helper reads it before anything else), then wanted "stopped" in every registered open program. */
+export function stopAllPrograms(env: NodeJS.ProcessEnv, d: UnattendedDeps = {}): number {
+  const out = d.out ?? ((s: string) => void process.stdout.write(s)), at = new Date((d.now ?? Date.now)()).toISOString();
+  mkdirSync(controlDir(env), { recursive: true, mode: 0o700 });
+  atomicWriteJson(stopMarkerPath(env), { at, by: "loki control stop --all" });
+  let n = 0, failed = 0, left = 0;
+  for (const folder of registeredCheckouts(env)) for (const p of openProgramRecords(folder).reverse()) { // oldest first, so the folder keeps its newest record (the one a bare start continues)
+    if (p.rec.wanted === "stopped" || p.rec.wanted === "held") { left++; continue; } // already stopped or held: its own reason is kept
+    if (setProgramFields(p.path, p.rec.spec_sha256, { wanted: "stopped", stop_reason: `stopped by you (loki control stop --all, ${at})` })) n++; else failed++;
+  }
+  out(`loki control: stop marker set (${stopMarkerPath(env)}); ${n} open program${n === 1 ? "" : "s"} marked stopped${left ? `, ${left} already stopped or held (left as they were)` : ""}${failed ? `, ${failed} could not be written` : ""}.\n`);
+  out("A run that is active now is not signalled; stop it in its terminal. The unattended helper starts nothing until: loki control unattended resume\n");
+  return failed ? 1 : 0;
+}
+
+export function unattended(args: string[], env: NodeJS.ProcessEnv, d: UnattendedDeps = {}): number {
+  const [sub, ...rest] = args, out = d.out ?? ((s: string) => void process.stdout.write(s)), err = (s: string): void => void process.stderr.write(s);
+  if (!sub || ["help", "--help", "-h"].includes(sub)) { out(UNATTENDED_USAGE); return sub ? 0 : 2; }
+  if (rest.length) { err(`loki control unattended ${sub}: unexpected argument '${rest[0]}'\n${UNATTENDED_USAGE}`); return 2; }
+  const platform = d.platform ?? process.platform, files = unattendedFiles(env, platform), run = d.run ?? defaultRun(env);
+  const uid = d.uid ?? process.getuid?.() ?? 0, gui = `gui/${uid}`;
+  switch (sub) {
+    case "reconcile": return reconcileUnattended(env, d);
+    case "resume": {
+      const m = stopMarkerPath(env);
+      if (!existsSync(m)) { out("loki control: no stop marker is set; nothing to clear.\n"); return 0; }
+      rmSync(m, { force: true });
+      out(`loki control: removed the stop marker (${m}). The helper may resume programs whose record says they should be running; a program marked stopped or held stays that way.\n`);
+      return 0;
+    }
+    case "status": {
+      if (!files) { out(`loki control unattended: not available on ${platform} (macOS and Linux only).\n`); return 0; }
+      const have = files.filter((f) => existsSync(f)), st = readUnattendedState(env);
+      out(have.length === files.length ? `installed: ${have.join(", ")}\n` : have.length ? `partly installed (${have.join(", ")}); run install again or uninstall\n` : "not installed (opt-in: loki control unattended install)\n");
+      out(existsSync(stopMarkerPath(env)) ? `stop marker: set (${stopMarkerPath(env)}); nothing is resumed until: loki control unattended resume\n` : "stop marker: none\n");
+      if (!st.last) out("last pass: never\n");
+      else {
+        out(`last pass: ${st.last.at}${st.last.stop_marker ? " (stopped by the marker)" : ""}${st.last.actions.length ? "" : ", nothing to do"}\n`);
+        for (const a of st.last.actions) out(`  ${a.action} ${a.folder}: ${a.reason}\n`);
+      }
+      return 0;
+    }
+    case "install": {
+      if (!files) { err(`loki control unattended: not available on ${platform}; it supports macOS (launchd) and Linux (systemd user units). Nothing was written.\n`); return 2; }
+      const entry = d.entry ?? lokiEntryArgv(env);
+      if (!entry) { err("loki control unattended: this install has no loki entry (loki-ts/dist/loki.js or loki-ts/src/cli.ts). Nothing was written.\n"); return 1; }
+      mkdirSync(controlDir(env), { recursive: true, mode: 0o700 }); // the helper's log goes here
+      if (platform === "darwin") {
+        const f = files[0]!;
+        mkdirSync(dirname(f), { recursive: true });
+        atomicWriteText(f, launchdPlist(entry, env));
+        out(`loki control: wrote ${f}\n`);
+        run(["launchctl", "bootout", gui, f]); // a reinstall replaces a loaded copy; not loaded is fine
+        const r = run(["launchctl", "bootstrap", gui, f]);
+        out(r.ok ? "Loaded it: it runs now, at every login, and every 15 minutes.\n" : `Not loaded (${r.out}). It loads at your next login, or now with: launchctl bootstrap ${gui} ${f}\n`);
+      } else {
+        const u = systemdUnits(entry, env), [svc, tim] = files as [string, string];
+        mkdirSync(dirname(svc), { recursive: true });
+        atomicWriteText(svc, u.service); atomicWriteText(tim, u.timer);
+        out(`loki control: wrote ${svc}\nloki control: wrote ${tim}\n`);
+        const a = run(["systemctl", "--user", "daemon-reload"]), b = a.ok ? run(["systemctl", "--user", "enable", "--now", "loki-unattended.timer"]) : a;
+        out(b.ok ? "Enabled the timer: it runs a minute after you log in and every 15 minutes.\n" : `Not enabled (${b.out}). Enable it with: systemctl --user daemon-reload && systemctl --user enable --now loki-unattended.timer\n`);
+        out(`To keep it running after you log out and start it at boot, run this yourself once: loginctl enable-linger ${env.USER || env.LOGNAME || "$USER"}\n`);
+      }
+      out("Remove it with: loki control unattended uninstall\n");
+      for (const l of UNATTENDED_LIMITS) out(`${l}\n`);
+      return 0;
+    }
+    case "uninstall": {
+      if (!files) { err(`loki control unattended: not available on ${platform}; nothing to remove.\n`); return 2; }
+      const have = files.filter((f) => existsSync(f));
+      if (!have.length) { out("loki control unattended: not installed; nothing was removed.\n"); return 0; }
+      if (platform === "darwin") run(["launchctl", "bootout", gui, files[0]!]);
+      else run(["systemctl", "--user", "disable", "--now", "loki-unattended.timer"]);
+      for (const f of have) { rmSync(f, { force: true }); out(`loki control: removed ${f}\n`); }
+      if (platform !== "darwin") run(["systemctl", "--user", "daemon-reload"]);
+      return 0;
+    }
+    default:
+      err(`loki control unattended: unknown command '${sub}'\n${UNATTENDED_USAGE}`);
+      return 2;
+  }
+}
+
 // prune opens the SQLite file directly (WAL, 5 s busy timeout, one BEGIN IMMEDIATE transaction) instead of calling the server:
 // it works with the server stopped, and a running server only ever waits on this short write lock, never sees a half-delete.
 function prune(args: string[], env: NodeJS.ProcessEnv): number {
@@ -968,6 +1293,9 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   if (sub === "open" && (rest.includes("--help") || rest.includes("-h"))) { process.stdout.write(OPEN_USAGE); return 0; }
   // tenancy edits only the store file and starts nothing, so it runs with LOKI_CONTROL=0 too (an operator can prepare a store offline)
   if (sub === "tenancy") return tenancy(rest, env);
+  // the unattended helper and the kill switch for it work with the Hub off too: a person who turned the Hub off still gets a helper that works and stops
+  if (sub === "unattended") return unattended(rest, env);
+  if (sub === "stop" && rest[0] === "--all") return rest.length === 1 ? stopAllPrograms(env) : (process.stderr.write(`loki control stop --all: unexpected argument '${rest[1]}'\nUsage: loki control stop [--all]\n`), 2);
   if (env.LOKI_CONTROL === "0") { process.stdout.write(`${OFF_LINE}\n`); return 0; }
   switch (sub) {
     case "serve": return serve(rest, env);

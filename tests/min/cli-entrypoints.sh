@@ -706,4 +706,103 @@ done
     && ok "sign-in guard: no caller key or token, a throwaway CLAUDE_CONFIG_DIR, and ${#sg_bins[@]} real Claude Code binary(ies) report loggedIn false under the suite environment" \
     || bad "sign-in guard: config dir $sg_cfg, keys set:${sg_keys:- none}, signed in:${sg_bad:- none}"
 
+
+# UNATTENDED HELPER (#827 fleet lane 2): `loki control unattended` and `loki control stop --all`, driven in-process with recording fakes, so no launchctl,
+# systemctl or `loki start` ever runs (the default runners also refuse under CI and a temp HOME). Every file goes into a throwaway HOME under $T.
+# Legs: install writes only the unit file(s) (plist: RunAtLoad, StartInterval 900, no KeepAlive; Linux: service plus timer and the enable-linger line,
+# never run); an unsupported platform writes nothing; a stopped program and one with no wanted field are not resumed; a running one is, once per pass,
+# with LOKI_NONINTERACTIVE=1 in its folder; the stop marker wins over a running program and resume clears it; N resumes with no progress set wanted
+# "held" with the reason and keep every other field; a live holder of .loki/run.lock is skipped with the counter unchanged and a dead one is not;
+# a person setting wanted "running" again restarts the count, and a new commit resets it; stop --all marks the record stopped and leaves a held one
+# as it was; uninstall removes exactly the helper file. Plants (each run once by the builder, 2026-12-11; each failed the leg named): add KeepAlive to
+# launchdPlist (install_mac); drop the wanted check in reconcileUnattended (no_field); never read the stop marker (marker); count from prev when there
+# is no baseline (rerun); make uninstall remove the LaunchAgents folder (uninstall). The CLI legs run status under LOKI_CONTROL=0 through bin/loki
+# and through the bash CLI (both gates exempt it); written, not yet run.
+ua_home="$T/ua-home"; mkdir -p "$ua_home"
+ua_repo="$T/ua-repo"; mkdir -p "$ua_repo" && git -C "$ua_repo" init -q -b main && git -C "$ua_repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+cat > "$T/ua-legs.ts" <<'UAEOF'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+const [root, home, repo] = process.argv.slice(2) as [string, string, string];
+const c = await import(join(root, "loki-ts/src/commands/control.ts")), rr = await import(join(root, "loki-ts/src/util/repo_record.ts"));
+const env: NodeJS.ProcessEnv = { HOME: home, PATH: process.env.PATH, LOKI_RECORD_LOOKUP: "0", LOKI_CONTROL: "0", CI: "true" };
+const res: Record<string, string> = {};
+const files = (d: string): string[] => { const o: string[] = []; const w = (p: string): void => { for (const n of readdirSync(p)) { const f = join(p, n); if (statSync(f).isDirectory()) w(f); else o.push(relative(home, f)); } }; if (existsSync(d)) w(d); return o.sort(); };
+const runs: string[][] = [], run = (a: string[]): { ok: boolean; out: string } => { runs.push(a); return { ok: true, out: "" }; };
+const sink: string[] = [], out = (s: string): void => { sink.push(s); };
+const entry = ["/x/bun", "--no-env-file", "--config=/dev/null", "/x/loki.js"];
+// install, macOS
+let rc = c.unattended(["install"], env, { platform: "darwin", run, out, entry, uid: 501 });
+const plist = join(home, "Library/LaunchAgents/dev.autonomi.loki.unattended.plist"), pl = existsSync(plist) ? readFileSync(plist, "utf8") : "";
+res.install_mac = rc === 0 && JSON.stringify(files(home)) === JSON.stringify(["Library/LaunchAgents/dev.autonomi.loki.unattended.plist"]) && /<key>RunAtLoad<\/key>\s*<true\/>/.test(pl) && /<key>StartInterval<\/key>\s*<integer>900<\/integer>/.test(pl)
+  && !pl.includes("KeepAlive") && pl.includes("<string>reconcile</string>") && !/TOKEN|API_KEY/.test(pl) && runs.every((a) => a[0] === "launchctl") && sink.join("").includes(`wrote ${plist}`) && sink.join("").includes("after you log in") ? "ok" : `rc ${rc} files ${files(home)} runs ${JSON.stringify(runs)}`;
+// install, Linux (a second HOME so the file list is only its own)
+const lh = join(home, "..", "ua-home-linux"); mkdirSync(lh, { recursive: true }); runs.length = 0; sink.length = 0;
+rc = c.unattended(["install"], { ...env, HOME: lh, USER: "u", XDG_CONFIG_HOME: "/nowhere" }, { platform: "linux", run, out, entry });
+const lfiles: string[] = []; const lw = (p: string): void => { for (const n of readdirSync(p)) { const f = join(p, n); if (statSync(f).isDirectory()) lw(f); else lfiles.push(relative(lh, f)); } }; lw(lh);
+const svc = existsSync(join(lh, ".config/systemd/user/loki-unattended.service")) ? readFileSync(join(lh, ".config/systemd/user/loki-unattended.service"), "utf8") : "";
+res.install_linux = rc === 0 && JSON.stringify(lfiles.sort()) === JSON.stringify([".config/systemd/user/loki-unattended.service", ".config/systemd/user/loki-unattended.timer"]) && /Type=oneshot/.test(svc) && !/Restart=/.test(svc)
+  && sink.join("").includes("loginctl enable-linger u") && !runs.some((a) => a.includes("loginctl")) && !existsSync("/nowhere") ? "ok" : `rc ${rc} files ${lfiles} runs ${JSON.stringify(runs)}`;
+// unsupported platform
+const wh = join(home, "..", "ua-home-win"); mkdirSync(wh, { recursive: true });
+rc = c.unattended(["install"], { ...env, HOME: wh }, { platform: "win32" as NodeJS.Platform, run, out, entry });
+res.refuse_other = rc === 2 && readdirSync(wh).length === 0 ? "ok" : `rc ${rc} ${readdirSync(wh)}`;
+// reconcile: one registered checkout with one program record
+rr.repoRecord(repo, { env });
+const rec = join(repo, ".loki/milestones/0123456789abcdef.json"); mkdirSync(join(repo, ".loki/milestones"), { recursive: true });
+const put = (extra: Record<string, unknown>): void => writeFileSync(rec, JSON.stringify({ spec_sha256: "s1", goal: "g", waves: [], acceptance: [], complete: false, keep: 7, ...extra }));
+const get = (): Record<string, unknown> => JSON.parse(readFileSync(rec, "utf8"));
+const spawned: { argv: string[]; cwd: string; ni: string | undefined }[] = [], spawn = (argv: string[], o: { cwd: string; env: NodeJS.ProcessEnv }): number => { spawned.push({ argv, cwd: o.cwd, ni: o.env.LOKI_NONINTERACTIVE }); return 4242; };
+const tick = (): number => { const n = spawned.length; c.reconcileUnattended(env, { spawn, entry, out }); return spawned.length - n; };
+put({ wanted: "stopped", stop_reason: "stopped by you" }); res.stopped = tick() === 0 ? "ok" : "a stopped program was resumed";
+put({}); res.no_field = tick() === 0 ? "ok" : "a program with no wanted field was resumed";
+writeFileSync(c.stopMarkerPath(env), "{}"); put({ wanted: "running" });
+res.marker = tick() === 0 ? "ok" : "the stop marker did not win";
+c.unattended(["resume"], env, { out }); put({ wanted: "running" });
+const n1 = tick(), real = (p: string): string => { try { return require("node:fs").realpathSync(p); } catch { return p; } };
+res.resume = n1 === 1 && real(spawned.at(-1)!.cwd) === real(repo) && spawned.at(-1)!.ni === "1" && spawned.at(-1)!.argv.at(-1) === "start" && !existsSync(c.stopMarkerPath(env)) ? "ok" : `spawned ${n1} ${JSON.stringify(spawned.at(-1))}`;
+// a live holder of the folder (this process, with its real start time) is skipped and the counter is untouched; a dead one is not a holder
+const pidm = await import(join(root, "loki-ts/src/util/run_pid.ts")), lock = pidm.folderLockPath(repo);
+writeFileSync(lock, JSON.stringify({ pid: process.pid, start: pidm.processStartTime(process.pid), argv: [], run_id: "live" }));
+const nl = tick(), rl = get();
+res.live_holder = pidm.processStartTime(process.pid) !== null && nl === 0 && (rl.resumes_without_progress ?? 0) === 0 ? "ok" : `spawned ${nl} rec ${JSON.stringify(rl)}`;
+writeFileSync(lock, JSON.stringify({ pid: 2147483646, start: "Thu Jan  1 00:00:00 1970", argv: [], run_id: "dead" }));
+// no progress: N = noProgressRounds (2 by default); the pass above set the baseline
+const N = (await import(join(root, "loki-ts/src/engine10/types.ts"))).noProgressRounds(env);
+let more = 0; for (let i = 1; i < N; i++) more += tick();
+const before = tick(), r = get();
+res.no_progress = more === N - 1 && before === 0 && r.wanted === "held" && r.stop_reason === `resumed ${N} times with no progress` && r.resumes_without_progress === N && r.keep === 7 && r.goal === "g" && tick() === 0 ? "ok" : `more ${more} last ${before} rec ${JSON.stringify(r)}`;
+// a person sets wanted "running" again (the counter and reason stay in the record): counting starts again, so it resumes; a new commit resets the count
+writeFileSync(rec, JSON.stringify({ ...get(), wanted: "running" }));
+const a1 = tick(), r1 = get();
+res.rerun = a1 === 1 && r1.wanted === "running" && r1.resumes_without_progress === 0 ? "ok" : `spawned ${a1} rec ${JSON.stringify(r1)}`;
+const a2 = tick(), r2 = get();
+require("node:child_process").spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "progress"]);
+const a3 = tick(), r3 = get();
+res.progress_resets = a2 === 1 && r2.resumes_without_progress === 1 && a3 === 1 && r3.resumes_without_progress === 0 && r3.wanted === "running" ? "ok" : `spawned ${a2},${a3} counters ${r2.resumes_without_progress},${r3.resumes_without_progress}`;
+// status names the last pass
+sink.length = 0; c.unattended(["status"], env, { platform: "darwin", out }); const st = sink.join("");
+res.status = st.includes("installed:") && st.includes("last pass:") && st.includes("resumed") ? "ok" : st;
+// stop --all
+put({ wanted: "running" }); c.stopAllPrograms(env, { out }); const s2 = get();
+put({ wanted: "held", stop_reason: "kept reason" }); c.stopAllPrograms(env, { out }); const s3 = get();
+res.stop_all = s2.wanted === "stopped" && typeof s2.stop_reason === "string" && s2.keep === 7 && existsSync(c.stopMarkerPath(env)) && s3.wanted === "held" && s3.stop_reason === "kept reason" ? "ok" : `${JSON.stringify(s2)} ${JSON.stringify(s3)}`;
+// uninstall removes exactly the plist
+writeFileSync(join(home, "Library/LaunchAgents/other.plist"), "x"); runs.length = 0;
+rc = c.unattended(["uninstall"], env, { platform: "darwin", run, out, uid: 501 });
+res.uninstall = rc === 0 && !existsSync(plist) && existsSync(join(home, "Library/LaunchAgents/other.plist")) && runs.length === 1 && runs[0]![1] === "bootout" ? "ok" : `rc ${rc} runs ${JSON.stringify(runs)}`;
+console.log(JSON.stringify(res));
+UAEOF
+ua_out="$(cd "$ROOT/loki-ts" && run bun --no-env-file --config=/dev/null "$T/ua-legs.ts" "$ROOT" "$ua_home" "$ua_repo" | tail -1)"
+for ua_k in install_mac install_linux refuse_other stopped no_field marker resume live_holder no_progress rerun progress_resets status stop_all uninstall; do
+    ua_v="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]) if sys.argv[1].startswith("{") else {}; print(d.get(sys.argv[2], "missing: " + sys.argv[1][:300]))' "$ua_out" "$ua_k" 2>&1)"
+    [ "$ua_v" = ok ] && ok "unattended helper: $ua_k" || bad "unattended helper: $ua_k: $ua_v"
+done
+for ua_via in shim bash; do
+    if [ "$ua_via" = shim ]; then ua_cli="$(HOME="$T/ua-home-cli" LOKI_CONTROL=0 run "$ROOT/bin/loki" control unattended status)"
+    else ua_cli="$(HOME="$T/ua-home-cli" LOKI_CONTROL=0 LOKI_LEGACY_BASH=1 run "$ROOT/bin/loki" control unattended status)"; fi
+    case "$ua_cli" in *"not installed"*) ok "unattended helper: status works with LOKI_CONTROL=0 through the $ua_via route and reports not installed" ;; *) bad "unattended helper: status under LOKI_CONTROL=0 ($ua_via route): $ua_cli" ;; esac
+done
+[ ! -e "$T/ua-home-cli/Library" ] && [ ! -e "$T/ua-home-cli/.config" ] && ok "unattended helper: status writes no unit file" || bad "unattended helper: status wrote a unit file"
+
 finish

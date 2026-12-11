@@ -214,6 +214,22 @@ function listRecords(env: NodeJS.ProcessEnv = process.env): string[] {
   return out;
 }
 
+/** Every folder registered in any record's checkouts/ (each `loki start` registers its checkout), deduplicated by real path, existing folders only.
+ *  Read only: never creates a record. Never throws. The unattended helper (commands/control.ts) reads these to find open programs. */
+export function registeredCheckouts(env: NodeJS.ProcessEnv = process.env): string[] {
+  const out = new Set<string>();
+  for (const dir of listRecords(env)) {
+    let names: string[] = [];
+    try { names = readdirSync(join(dir, "checkouts")).filter((n) => n.endsWith(".json")).sort(); } catch { continue; }
+    for (const n of names) {
+      const j = readJson(join(dir, "checkouts", n)), p = isObj(j) ? j["path"] : null;
+      if (typeof p !== "string" || !isAbsolute(p)) continue;
+      try { if (statSync(p).isDirectory()) out.add(realOr(p)); } catch { /* gone */ }
+    }
+  }
+  return [...out];
+}
+
 export function registerCheckout(dir: string, repoDir: string, kind: "user" | "managed"): void {
   const path = realOr(repoDir), sid = shipSourceId(repoDir);
   const body = { path, source_id: sid, kind, head: git(repoDir, ["rev-parse", "HEAD"]), last_seen: new Date().toISOString() };

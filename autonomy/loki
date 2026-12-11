@@ -28594,6 +28594,9 @@ cmd_control() {
             echo "                                 Delete matching runs, their events and orphaned sources"
             echo "  stop                           Stop the running control plane; it stays down until the next loki start or loki dashboard"
             echo "  status [--json]                Show whether the control plane is reachable, a stop or a give-up, and recent restarts (--json: one JSON object)"
+            echo "  unattended <install|uninstall|status|resume>"
+            echo "                                 Opt-in login helper: open programs that should be running continue after a reboot or logout"
+            echo "  stop --all                     Mark every registered open program stopped and set the stop marker the helper checks first"
             echo ""
             echo "loki start brings the dashboard up when none is running and restarts it after a crash (5 tries in 10 minutes)."
             echo "LOKI_CONTROL_AUTOSTART=0 leaves it alone; LOKI_CONTROL_RESTART_MAX=0 never restarts it."
@@ -28601,8 +28604,10 @@ cmd_control() {
             ;;
     esac
     # tenancy only edits the store file and starts nothing, so it runs with LOKI_CONTROL=0 too (an "off" line with exit 0 would make a
-    # revoke that did nothing look like it worked)
-    if [ "${LOKI_CONTROL:-}" = "0" ] && [ "${1:-}" != "tenancy" ]; then
+    # revoke that did nothing look like it worked). The unattended helper and its kill switch (stop --all) work with the Hub off too.
+    local _ctl_exempt=""
+    case "${1:-}" in tenancy|unattended) _ctl_exempt=1 ;; stop) [ "${2:-}" = "--all" ] && _ctl_exempt=1 ;; esac
+    if [ "${LOKI_CONTROL:-}" = "0" ] && [ -z "$_ctl_exempt" ]; then
         echo "loki control is off (LOKI_CONTROL=0). Unset it to turn the Control Plane back on."
         return 0
     fi
