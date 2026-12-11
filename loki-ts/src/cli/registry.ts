@@ -227,7 +227,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("release-notes", "Changes in a <from>..<to> range", { flags: [str("--format", "<text|json>", "Output format")] }),
     ],
   }),
-  cmd("trust", "FOLD", "both", "Trust trajectory from proof history", "Trust trajectory surface", { migrate: "loki status --json", flags: [bool("--json", "Print the trust trajectory as JSON")] }),
+  cmd("trust", "FOLD", "both", "Trust trajectory from run receipts: labels over time, VERIFIED rate, check pass rate, cost", "Trust trajectory surface", { migrate: "loki status --json", flags: [bool("--json", "Print the trust trajectory as JSON")] }),
   cmd("crash", "HIDE", "both", "Inspect or submit scrubbed crash reports", "Local-only crash plumbing", {
     subcommands: [sub("list", "List stored crash reports"), sub("show", "Show one scrubbed crash report"), sub("submit", "Submit a scrubbed crash report"),sub("help", "Show crash usage")],
   }),
