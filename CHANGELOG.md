@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.242.0 - every `loki receipt` command acts on a run id and its receipt; the MCP registry job passes on a rerun
+
+More of the cleanup (#777, #837). Nothing here was run through the test suites yet; see Limits.
+
+### Fixed
+- `loki receipt open`, `md`, `badge`, `share`, `verify` and `show` read the default engine's receipt for a run id. An id with no receipt gets one line saying receipts are named by run id and how to list them.
+- `loki receipt verify <run id>` is `loki verify <run id>`, with its options and exit codes. Two options it used to drop silently for a run id (`--jwks`, `--human`) are refused with one line.
+- `loki receipt md` prints a short summary: verdict, signature check, commits, check counts, what was not proven, cost, the verify command and the badge if earned. A tampered receipt prints only TAMPERED.
+- `loki share` and `loki report share` always failed. Each now points at `loki receipt share <run id>`.
+- The release workflow's MCP registry job passes when the registry already has the version, and a real failure prints the publisher's message. A rerun of a release showed that job red for a version it had already published.
+- The example config file shipped with Loki passes `loki config validate`. Its blocked-commands line held characters no config value may hold, so a copied example printed a rejection on every load and the value never applied; the line only restated the built-in default. A second key in it that nothing reads is removed.
+
+### Removed
+- The proof-page readers behind the receipt commands, `loki receipt share --hosted` (it only ever published proof pages) and the hosted-proof settings.
+- A helper nothing called that set a three-iteration limit nothing read, with the help and Docker lines that described it.
+
+### Changed
+- A config file that still sets the removed completion keys (promise, max iterations, the uncertainty keys) validates with a line per key saying it is ignored.
+- The exit-code page matches the code: FAILED, PARTIAL, BUDGET_STOP, BLOCKED and STALLED exit 20 under durable state; VERIFIED and ALREADY_SATISFIED exit 0; a signal cancel keeps 130 or 143.
+- The signed-receipts page describes checking a receipt on another machine (`loki receipt key`, `loki verify --pubkey`) in place of a section about a removed remote-start mode.
+
+### Size
+- 17 files, 348 lines added and 2,383 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; the release syntax gate, version consistency and the secret scan pass; no label file changed.
+- The receipt commands were tried on a temporary folder: old ids, usage errors, a tampered receipt and an unsigned one. The registry job's step was run with a stand-in publisher in four cases: already published, refused then found, refused and absent, fresh publish.
+
+### Limits
+- No test suite was run on this release, and no suite leg covers the receipt subcommands. One full pass over all releases since 11.216.1 is owed (#818).
+- The registry job has not yet run on GitHub in its new form; this release is its first run.
+- Known and being fixed: `loki deploy` and `loki github publish` look for a receipt in a folder from older releases and refuse every run by the default engine with "no Evidence Receipt found". `loki own`, `loki outcomes` and the per-run history in `loki cost` show nothing for the same reason. `loki status --json` leaves its phase and iteration fields empty.
+
+### Truth meter
+- Truth meter: not measured on this candidate (4d6753887); no score exists on this machine.
+
 ## v11.241.0 - `loki receipt list` and `show` read real receipts; the compose file and enterprise pages made true
 
 More of the cleanup (#777, #837). Nothing here was run through the test suites yet; see Limits.
