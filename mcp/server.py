@@ -3223,7 +3223,7 @@ def _run_http_transport(port):
 # ============================================================
 # READ-ONLY MODE (CP-ASK slice 1)
 # ============================================================
-# `--read-only` (or LOKI_MCP_READ_ONLY=1) keeps ONLY the tools named here.
+# `--read-only` keeps ONLY the tools named here.
 # Everything else is removed from the registry, so a tool added later is absent
 # in read-only mode until someone classifies it and adds it to this list (fail
 # closed). Tools that spawn processes or write, even ones that sound like a
@@ -3251,12 +3251,6 @@ READ_ONLY_TOOL_ALLOWLIST = frozenset({
     "cp_cost",
     "cp_repos_list",
 })
-
-
-def read_only_env_enabled() -> bool:
-    """LOKI_MCP_READ_ONLY accepts 1, true, yes (case-insensitive)."""
-    return os.environ.get('LOKI_MCP_READ_ONLY', '').strip().lower() in (
-        '1', 'true', 'yes')
 
 
 def apply_read_only_mode(server=None):
@@ -3299,8 +3293,7 @@ def main():
                              'Does not start a server.'))
     parser.add_argument('--read-only', action='store_true',
                        help=('Register only the read allowlist '
-                             '(READ_ONLY_TOOL_ALLOWLIST). Also enabled by '
-                             'LOKI_MCP_READ_ONLY=1.'))
+                             '(READ_ONLY_TOOL_ALLOWLIST).'))
     args = parser.parse_args()
 
     # --check-sdk: if we reached here, the module-level loader already imported
@@ -3313,7 +3306,7 @@ def main():
             sys.exit(0)
         sys.exit(1)
 
-    if args.read_only or read_only_env_enabled():
+    if args.read_only:
         apply_read_only_mode()
 
     # Register cleanup to prevent file handle leaks on shutdown/restart

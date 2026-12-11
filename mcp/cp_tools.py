@@ -4,7 +4,7 @@ Plain functions returning dicts so they are testable without the MCP SDK; the
 thin tool wrappers are attached by register_cp_tools(), called from
 mcp/server.py. Every tool is a GET. Nothing here writes to disk, spawns a
 process, or returns the CP URL or token: the connection comes from the MCP
-child env (LOKI_CP_URL or LOKI_CONTROL_URL, and LOKI_CONTROL_TOKEN), and every
+child env (LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN), and every
 result and error passes through scrub() before it leaves this module. Run,
 event and artifact text is untrusted data and is returned as data.
 """
@@ -42,7 +42,7 @@ def _err(msg: str) -> dict:
 
 
 def _config() -> Tuple[str, str]:
-    url = os.environ.get("LOKI_CP_URL") or os.environ.get("LOKI_CONTROL_URL") or ""
+    url = os.environ.get("LOKI_CONTROL_URL") or ""
     return url.strip().rstrip("/"), os.environ.get("LOKI_CONTROL_TOKEN", "")
 
 

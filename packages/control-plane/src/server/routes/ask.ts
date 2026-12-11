@@ -62,7 +62,7 @@ export function mount(ctx: RouteCtx): void {
       if (threadBusy(db, t.id)) return c.json({ error: "this thread is still answering" }, 409);
       threadId = t.id; provider = t.provider; model = t.model; repo = t.repo;
     } else {
-      provider = typeof body.provider === "string" && body.provider ? body.provider : process.env.LOKI_ASK_PROVIDER || "claude";
+      provider = typeof body.provider === "string" && body.provider ? body.provider : "claude";
       if (!PROVIDERS.has(provider)) return c.json({ error: REMOVED_PROVIDERS.has(provider) ? removedProviderMessage(provider).trim() : "provider must be claude" }, 400);
       model = typeof body.model === "string" && body.model ? body.model : null;
       if (model !== null && !MODEL_RE.test(model)) return c.json({ error: "model must match [A-Za-z0-9][A-Za-z0-9._/-]{0,79}" }, 400);

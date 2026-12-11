@@ -391,6 +391,8 @@ exports; a full-test failure that also fails on the base is not subtracted.
 |---|---|---|
 | `LOKI_PROVIDER_CALL_TIMEOUT` | `7200` (seconds); unset for an engine session unless `LOKI_E10_DEFAULT_BUDGETS` is on | Hard ceiling on a single claude CLI call, as a backstop against a process that streams forever without converging. An engine session with no time limit has no call ceiling by default; the session runner's silence and loop kills still end a hung one. `0` means no ceiling. |
 | `LOKI_GATE_TIMEOUT` | `300` | Seconds the bash `loki verify` (`autonomy/verify.sh`; see `LOKI_APP_COMMAND` for when it runs) gives its build gate (`npm run build`, `go build ./...` or `cargo build`) and its test gate. The test gate runs without a limit when neither `timeout` nor `gtimeout` is installed. |
+| `LOKI_PROVIDER_PROBE_TIMEOUT_MS` | `3000` | Milliseconds the Hub waits for each provider CLI's version probe on its providers page. |
+| `LOKI_SEAL_DIFF_TIMEOUT_S` | `1800` | Seconds the MCP tool `loki_seal_diff` waits for the seal before it gives up. |
 | `LOKI_E10_WALL_LIMIT_S` | `90` small tasks, `180` otherwise | Seconds one Wall session may run. |
 | `LOKI_E10_REVIEW_BOX_S` | no limit (`300` with `LOKI_E10_DEFAULT_BUDGETS=1`) | Seconds one independent review may run. |
 | `LOKI_E10_HYGIENE_BOX_MS` | `20000` | Milliseconds the review's scan for ignored or build files a run added may take; past it the review says the scan could not finish. |
@@ -418,6 +420,7 @@ protective, so a timed-out call fails to the normal failure path instead.
 |---|---|---|
 | `LOKI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
 | `LOKI_QUIET` | `0` | `1` is shorthand for `warn`. |
+| `LOKI_MCP_MAX_RESULT_BYTES` | `24000` | Largest MCP tool result Loki returns before cutting it and marking it truncated; values under 1000 are ignored. |
 | `LOKI_SIGNIN_WARN` | on | `0` turns off the warning that a claude.ai sign-in is about to expire. |
 | `LOKI_FORECAST` | on | `0` turns off the usage forecast `loki queue` prints. |
 | `LOKI_MCP_TOOL_TOKEN_WARN` | `10000` | Estimated tokens of attached MCP tool definitions above which Loki prints a warning. |
@@ -448,6 +451,20 @@ banners you might expect. These variables control the remaining `[INFO]` and
 | `LOKI_RUNNER_ID` | unset (a stored random id) | A fixed runner id for this machine, for example a StatefulSet pod name; a value that is not an `rn_` id is hashed into one, the same every time. |
 | `LOKI_RUNNER_POOL` | unset (in CI: the repository and `:ci`) | A pool label shown on this runner in the Hub. |
 | `LOKI_RUNNER_WHERE` | detected | Where the runner runs, shown in the Hub: `machine`, `container`, `pod` or `ci`. |
+| `LOKI_ASK_BIN` | `claude` on PATH | With the Hub's Ask on (`LOKI_CP_ASK=1`): the program it runs to answer a question. |
+| `LOKI_ASK_MAX_JOBS` | `2` | With Ask on: questions the Hub answers at once; more get a 429. |
+| `LOKI_ASK_MAX_USD` | `1` | With Ask on: the dollar budget of one answer. |
+| `LOKI_ASK_TIMEOUT_S` | `600` | With Ask on: seconds one answer may run. |
+| `LOKI_CONTROL_STREAM_HEARTBEAT_MS` | `15000` | Milliseconds between keep-alive lines on the Hub's live run and Ask streams; lower it behind a proxy that closes idle connections. |
+| `LOKI_CONTROL_STREAM_MAX` | `32` | Most live run and Ask streams the Hub keeps open at once; more are refused. |
+| `LOKI_CP_ACCURACY_MIN_AGE_DAYS` | `7` | With the Hub's accuracy ledger on (`LOKI_CP_ACCURACY=1`): days a merged change must age before "no revert found" counts it as kept. |
+| `LOKI_WORKSPACE_FILE` | `~/.loki/control/workspace.json` | Where the Hub saves its orgs, projects and their repositories. |
+| `LOKI_CHROMA_HOST` | `localhost` | ChromaDB host for the MCP code search tool and the code indexer; the MCP read-only mode allows only a local host. |
+| `LOKI_CHROMA_PORT` | `8100` | ChromaDB port for MCP code search and the code indexer. |
+| `LOKI_CHROMA_COLLECTION` | `loki-codebase` | ChromaDB collection for MCP code search and the code indexer. |
+| `LOKI_MANAGED_SETTINGS` | the Claude Code managed-settings paths | With the compiled permission policy: the managed-settings.json whose permission cap and deny rules Loki applies. |
+| `LOKI_PARENT_SPAN_ID` | unset | A 16 character hex span id; the OTEL bridge makes each exported run a child of it. |
+| `LOKI_COMPLIANCE_SNAPSHOT_INTERVAL_HOURS` | unset (off) | Minimum hours between compliance evidence snapshots taken by `loki compliance snapshot`. |
 | `LOKI_PR_BOT_TOKEN` | unset | GitHub token used only for the push and pull request when `LOKI_PR_AUTHOR=bot` or `pr.author: bot`; unset, Loki says so and opens the pull request as you. |
 | `LOKI_WATCH_LABEL` | `loki` | The issue label `loki issues watch` follows; `--label` wins. |
 | `LOKI_SLACK_ALLOWED_USERS_FILE` | unset | File of allowed Slack user ids for `loki slack` (commas or whitespace), read again on every event; an unreadable file rejects everyone. |
