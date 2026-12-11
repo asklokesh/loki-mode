@@ -15,7 +15,18 @@ import { getVersion } from "../version.ts";
 export type RunnerKind = "cli" | "queue" | "ci";
 export type RunnerWhere = "machine" | "container" | "pod" | "ci";
 export interface RunnerIdentity { id: string; name: string; kind: RunnerKind; version: string; where?: RunnerWhere; pool?: string; capacity?: number; holding?: number }
-export interface RunnerReport { runner: RunnerIdentity; source?: string; run_id?: string }
+export interface RunnerReport { runner: RunnerIdentity & { key?: KeyClaim }; source?: string; run_id?: string }
+/** Fleet lane 5: the public half of the key this machine signs receipts with (its kid and Ed25519 JWK). Sent in a queue worker's live report only (never on
+ *  run.started, whose bytes are sealed), so the Hub owner can mark it trusted; the Hub stores it as a claim, never as trusted. */
+export interface KeyClaim { kid: string; jwk: { kty: "OKP"; crv: "Ed25519"; x: string } }
+export async function signingKeyClaim(): Promise<KeyClaim | null> {
+  try {
+    const { loadSigningKey, kidOf } = await import("../util/receipt_signer.ts"), { createPublicKey } = await import("node:crypto");
+    const k = loadSigningKey(false); if (!k) return null; // never creates a key
+    const pub = createPublicKey(k), x = pub.export({ format: "jwk" }).x;
+    return typeof x === "string" ? { kid: kidOf(pub), jwk: { kty: "OKP", crv: "Ed25519", x } } : null;
+  } catch { return null; }
+}
 
 /** Every 60 s while a run or a worker lives. The server's live window is three of these. */
 export const REPORT_EVERY_MS = 60_000;
@@ -136,7 +147,8 @@ export function startWorkerReports(o: { env: NodeJS.ProcessEnv; holding: () => n
   if (!url) return null;
   const id = runnerIdentity(o.env, "queue", {}, getVersion, url);
   if (!id) return null;
-  return loop(url, o.env.LOKI_CONTROL_TOKEN, () => ({ runner: { ...id, capacity: 1, holding: Math.max(0, Math.min(1, o.holding())) } }), o.fetchImpl, o.everyMs);
+  let key: KeyClaim | null = null; void signingKeyClaim().then((k) => { key = k; }); // read once; the next report carries it
+  return loop(url, o.env.LOKI_CONTROL_TOKEN, () => ({ runner: { ...id, capacity: 1, holding: Math.max(0, Math.min(1, o.holding())), ...(key ? { key } : {}) } }), o.fetchImpl, o.everyMs);
 }
 
 /** Sends at once, then whenever REPORT_EVERY_MS has passed or the report changed (a worker taking or finishing an item), checked each second. */

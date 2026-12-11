@@ -5,8 +5,10 @@
 // A run link names a source and a run id the caller chose; it is stored as a claim and counted only where the server's own runs table holds that
 // run, and a scoped reader's organisation comes from that runs row (origin_repo), never from report text. First claim of a run wins.
 // Mounted as the work queue is: a non-loopback bind needs the owner token (else nothing is mounted); a loopback bind answers loopback requests only.
-// Nothing here touches a receipt, a verdict or a gate.
+// Nothing here touches a receipt, a verdict or a gate. F5 (#828): a queue worker's report may carry its receipt key; it is stored as a claim, and only the
+// owner marks it trusted or revoked (POST /v1/runners/:id/key); a driver of a remote program reads the trusted keys (GET /v1/runners/keys).
 import type { Database } from "bun:sqlite";
+import { createPublicKey } from "node:crypto";
 import type { Context } from "hono";
 import { audit } from "../audit.ts";
 import { currentActor } from "../actor.ts";
@@ -16,6 +18,7 @@ import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 import { sameOrigin } from "./session_control.ts";
 import { readRunnerBaseId, runnerName } from "../../../../../loki-ts/src/e10ext/runner_report.ts";
+import { kidOf } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 
 /** live: heard within 3 report intervals (the CLI and the worker report every 60 s). quiet: heard within a day. gone: older; only gone can be forgotten. */
 export const LIVE_MS = 3 * 60_000;
@@ -67,6 +70,8 @@ export function report(sqlite: Database, db: RouteCtx["db"], b: Record<string, u
   if (capacity === null || holding === null) return bad("runner.capacity and runner.holding must be integers from 0 to 1000");
   if (r.kind !== "queue" && (capacity !== undefined || holding !== undefined)) return bad("only a queue runner reports capacity and holding");
   if (capacity !== undefined && holding !== undefined && holding > capacity) return bad("runner.holding is over runner.capacity");
+  const key = r.key === undefined ? undefined : keyClaim(r.key);
+  if (key === null) return bad("runner.key must be { kid, jwk } with a public Ed25519 JWK whose kid it is");
   const hasRun = b.source !== undefined || b.run_id !== undefined;
   if (hasRun && (typeof b.source !== "string" || !SOURCE_RE.test(b.source) || typeof b.run_id !== "string" || !RUN_RE.test(b.run_id))) return bad("source must be 16 hex and run_id a run id (both or neither)");
   const now = (o.now ?? new Date()).toISOString(), org = o.orgId ?? "";
@@ -88,11 +93,50 @@ export function report(sqlite: Database, db: RouteCtx["db"], b: Record<string, u
         audit(db, { kind: "runner.changed", target: r.id as string, result: "ok", detail: changed });
       }
     }
+    if (key) { // F5 (#828): a reported key is a claim. The same kid keeps its state (trusted stays trusted); a new kid replaces the key, unmarked.
+      const cur = sqlite.query("select key_kid from runners where org_id = ? and id = ?").get(org, r.id as string) as { key_kid: string | null } | null;
+      if (cur?.key_kid !== key.kid) {
+        sqlite.query("update runners set key_kid = ?, key_jwk = ?, key_state = 'claimed', key_state_at = ? where org_id = ? and id = ?").run(key.kid, JSON.stringify(key.jwk), now, org, r.id as string);
+        audit(db, { kind: "runner.key", target: r.id as string, result: "claimed", detail: `kid ${key.kid}${cur?.key_kid ? ` (replaces ${cur.key_kid})` : ""}` });
+      }
+    }
     if (hasRun) sqlite.query("insert or ignore into runner_runs (org_id, source_id, run_id, runner_id, linked_at) values (?, ?, ?, ?, ?)").run(org, b.source as string, b.run_id as string, r.id as string, now);
   }).immediate();
   if (refused) return { status: 429, body: { error: `this store already holds ${MAX_RUNNERS} runners; forget gone ones first`, code: "runner_limit" } };
   pruneClaims(sqlite, o.now ?? new Date());
   return { status: 200, body: { ok: true, id: r.id, first_seen: first } };
+}
+
+/** F5 (#828): a reported receipt key, checked: a public Ed25519 JWK (no private part) and the kid the signer derives from it (receipt_signer.ts kidOf),
+ *  so a report cannot pair a key with another key's kid. null: malformed. */
+function keyClaim(v: unknown): { kid: string; jwk: { kty: "OKP"; crv: "Ed25519"; x: string } } | null {
+  const k = v as { kid?: unknown; jwk?: Record<string, unknown> } | null;
+  if (!k || typeof k !== "object" || typeof k.kid !== "string" || !k.jwk || typeof k.jwk !== "object") return null;
+  const j = k.jwk;
+  if (j.kty !== "OKP" || j.crv !== "Ed25519" || typeof j.x !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(j.x) || "d" in j) return null;
+  try { return kidOf(createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: j.x }, format: "jwk" })) === k.kid ? { kid: k.kid, jwk: { kty: "OKP", crv: "Ed25519", x: j.x } } : null; } catch { return null; }
+}
+export type RunnerKey = { id: string; name: string; kid: string; jwk: { kty: string; crv: string; x: string }; state: "claimed" | "trusted" | "revoked"; state_at: string | null };
+/** Every runner key the Hub holds (owner only): claimed, trusted and revoked, so a driver can name the runner behind an unregistered kid. */
+export function runnerKeys(sqlite: Database): RunnerKey[] {
+  return (sqlite.query("select id, name, key_kid, key_jwk, key_state, key_state_at from runners where org_id = '' and key_kid is not null order by id").all() as { id: string; name: string; key_kid: string; key_jwk: string; key_state: string; key_state_at: string | null }[])
+    .flatMap((r) => { try { return [{ id: r.id, name: r.name, kid: r.key_kid, jwk: JSON.parse(r.key_jwk), state: (["claimed", "trusted", "revoked"].includes(r.key_state) ? r.key_state : "claimed") as RunnerKey["state"], state_at: r.key_state_at }]; } catch { return []; } });
+}
+/** The owner marks a runner's reported key trusted or revoked. The kid must be the one the runner reported (a key replaced since is never trusted by an
+ *  old click). One actions row (audit) per change. */
+export function setRunnerKey(sqlite: Database, db: RouteCtx["db"], id: string, b: Record<string, unknown>, o: { now?: Date } = {}): Result {
+  if (typeof b.kid !== "string" || (b.state !== "trusted" && b.state !== "revoked")) return bad("give the kid the runner reported and state trusted or revoked");
+  const now = (o.now ?? new Date()).toISOString();
+  let out: Result = { status: 404, body: { error: "runner not found", code: "runner_not_found" } };
+  sqlite.transaction(() => {
+    const r = sqlite.query("select key_kid, key_state from runners where org_id = '' and id = ?").get(id) as { key_kid: string | null; key_state: string | null } | null;
+    if (!r) return;
+    if (r.key_kid !== b.kid) { out = { status: 409, body: { error: r.key_kid ? `this runner now reports kid ${r.key_kid}, not ${String(b.kid)}` : "this runner reported no key", code: "kid_mismatch" } }; audit(db, { kind: "runner.key", target: id, result: "refused", detail: `kid ${String(b.kid)} is not the reported kid` }); return; }
+    sqlite.query("update runners set key_state = ?, key_state_at = ? where org_id = '' and id = ?").run(b.state as string, now, id);
+    audit(db, { kind: "runner.key", target: id, result: b.state as string, detail: `kid ${String(b.kid)}${r.key_state ? ` (was ${r.key_state})` : ""}` });
+    out = { status: 200, body: { id, kid: b.kid, state: b.state, state_at: now } };
+  }).immediate();
+  return out;
 }
 
 let lastPrune = 0;
@@ -238,6 +282,23 @@ export function registerRunners(ctx: RouteCtx): void {
     const localId = readRunnerBaseId(process.env); // RELEASE C: this Hub's own machine; read only, a GET never writes the id file
     return safe(c, () => ({ status: 200, body: listRunners(sqlite, ctx.db, { orgId: a && a.kind !== "owner" ? a.orgId : null, filter, localId, ...(localId ? { localName: runnerName(process.env, localId, loopback) } : {}) }) as unknown as Record<string, unknown> }));
   });
+  // F5 (#828): the runners' receipt keys (a driver of a remote program reads them with the owner token) and the owner's trust or revocation of one
+  app.get("/v1/runners/keys", (c) => {
+    const no = refusal(c, "read");
+    if (no) return c.json({ error: no, code: "refused" }, 403);
+    const a = currentActor();
+    if (a && a.kind !== "owner") return c.json({ error: "runner keys are the owner's", code: "owner_only" }, 403);
+    return safe(c, () => ({ status: 200, body: { keys: runnerKeys(sqlite) } }));
+  });
+  app.post("/v1/runners/:id/key", async (c) => {
+    const no = refusal(c, "forget");
+    if (no) return c.json({ error: no, code: "refused" }, 403);
+    const a = currentActor();
+    if (a && a.kind !== "owner") return c.json({ error: "only the owner can trust or revoke a runner's key", code: "owner_only" }, 403);
+    let body: unknown; try { body = JSON.parse(await c.req.text()); } catch { return c.json({ error: "invalid JSON", code: "bad_request" }, 400); }
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be a JSON object", code: "bad_request" }, 400);
+    return safe(c, () => setRunnerKey(sqlite, ctx.db, c.req.param("id"), body as Record<string, unknown>));
+  });
   app.delete("/v1/runners/:id", (c) => {
     const no = refusal(c, "forget");
     if (no) return c.json({ error: no, code: "refused" }, 403);
@@ -249,4 +310,4 @@ export function registerRunners(ctx: RouteCtx): void {
 
 /** The lines for auth.ts ROUTE_SCOPES: a scoped token may read the list (filtered to its organisation here); the report is the owner's or a run token's
  *  (runs:ingest, #792: a queue worker's run reports itself without the worker's own token); forget is the owner's. */
-export const RUNNER_ROUTE_SCOPES = [["GET", "/v1/runners", "runs:read"], ["POST", "/v1/runners/report", "runs:ingest"], ["DELETE", "/v1/runners/:id", "machine"]] as const;
+export const RUNNER_ROUTE_SCOPES = [["GET", "/v1/runners", "runs:read"], ["POST", "/v1/runners/report", "runs:ingest"], ["DELETE", "/v1/runners/:id", "machine"], ["GET", "/v1/runners/keys", "machine"], ["POST", "/v1/runners/:id/key", "machine"]] as const;

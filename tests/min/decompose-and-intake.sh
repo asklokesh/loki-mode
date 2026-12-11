@@ -3028,6 +3028,37 @@ fs.mkdirSync(D + "/wk", { recursive: true });
   setWanted(R, goal, "held", "a person looks"); const r = await pd, q = rec(R, goal);
   f.push("RP8 " + [w.rc, it.state, it.attempts, it.lease_expires_at === resets, again.body.item === null, /handed back to the queue until .*, not counted as an attempt/.test(w.err), r.rc, part(q, "a").state, part(q, "a").attempt].join(" ")); h.a.close(); }
 
+// RP9 runner keys: each stand-in worker signs its receipts with its own Ed25519 key and reports that key to the Hub, where it is only a claim; the owner
+// trusts worker A's key. A's part lands (the key that vouched is kept on the part); B's part is held with the plain reason naming its runner, and the
+// program waits for a person. After the owner trusts B's key, the next start lands B's attempt without running it again. A report never makes a key
+// trusted (the same kid keeps its state, a new kid is a claim again), and a revocation does not rewrite what already landed. The verifier is a stand-in
+// that runs the real signature check (verify_cmd.ts checkAttestation) with the registered keys the driver passes; RP9a checks that check directly.
+{ const vc = await import(ROOT + "/loki-ts/src/engine10/verify_cmd.ts"), { kidOf } = await import(ROOT + "/loki-ts/src/util/receipt_signer.ts"), crypto = require("node:crypto");
+  const mk = () => { const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519"); return { priv: privateKey, pub: publicKey, kid: kidOf(publicKey), jwk: { kty: "OKP", crv: "Ed25519", x: publicKey.export({ format: "jwk" }).x } }; };
+  const jwt = (k, h) => { const b = (o) => Buffer.from(JSON.stringify(o)).toString("base64url"), hp = b({ alg: "EdDSA", kid: k.kid }) + "." + b({ receipt_sha256: h }); return hp + "." + crypto.sign(null, Buffer.from(hp), k.priv).toString("base64url"); };
+  const A = mk(), B = mk(), X = mk(), t = jwt(X, "h1");
+  const rp9a = [vc.checkAttestation(t, "h1", undefined, new Map([[X.kid, X.pub]])).status, vc.checkAttestation(t, "h1", undefined, new Set([X.kid])).status, vc.checkAttestation(t, "h1", undefined, new Map([[A.kid, A.pub]])).status, vc.checkAttestation(t, "h2", undefined, new Map([[X.kid, X.pub]])).status];
+  f.push("RP9a " + rp9a.join(" "));
+  const signing = (k) => { const run = partRunner(); const fn = async (task, o) => { const r = await run(task, o), p = o.cwd + "/.loki/runs/" + o.env.LOKI_E10_PRESET_RUN_ID + "/receipt.json", j = JSON.parse(fs.readFileSync(p, "utf8")); j.receipt_sha256 = "h-" + o.env.LOKI_E10_PRESET_RUN_ID; j.verification = { jwt: jwt(k, j.receipt_sha256) }; fs.writeFileSync(p, JSON.stringify(j)); return r; }; fn.calls = run.calls; return fn; };
+  const vr9 = async (p, deps) => { const j = JSON.parse(fs.readFileSync(p, "utf8")), o = vc.checkAttestation(j.verification.jwt, j.receipt_sha256, undefined, deps?.trustedKids); return o.status === "verified" ? { verdict: "VERIFIED", reasons: [] } : { verdict: o.status === "tampered" ? "TAMPERED" : "UNCHECKED", reasons: [o.reason] }; };
+  const R = repo("rp9"), goal = "two workers, one trusted", h = hub(), idA = "rn_aaaaaaaaaaaaaaaaaaaa.queue", idB = "rn_bbbbbbbbbbbbbbbbbbbb.queue";
+  const say = (id, name, k) => h.call("POST", "/v1/runners/report", { runner: { id, name, kind: "queue", version: "1.0.0", capacity: 1, holding: 0, key: { kid: k.kid, jwk: k.jwk } } });
+  await say(idA, "worker-a", A); await say(idB, "worker-b", B);
+  const forged = (await h.call("POST", "/v1/runners/report", { runner: { id: idB, name: "worker-b", kind: "queue", version: "1.0.0", key: { kid: A.kid, jwk: B.jwk } } })).status;
+  const trustA = (await h.call("POST", "/v1/runners/" + idA + "/key", { kid: A.kid, state: "trusted" })).status; await say(idA, "worker-a", A);
+  const keys0 = (await h.call("GET", "/v1/runners/keys")).body.keys.map((k) => k.name + ":" + k.state).join(",");
+  const pd = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] }), S("b", { lines: ["L2"] })], { goal_lines: ["a works", "b works"] }), DONE]), h, { vr: vr9, env: { LOKI_EPIC_PARALLEL: "1" } });
+  await until(async () => (await items(h)).some((i) => i.state === "queued")); const wA = await work(h, signing(A), { owner: "wA" });
+  await until(async () => (await items(h)).filter((i) => i.state === "queued").length === 1, 30000); const wB = await work(h, signing(B), { owner: "wB" });
+  const r1 = await pd, q1 = rec(R, goal), a1 = part(q1, "a"), b1 = part(q1, "b");
+  const trustB = (await h.call("POST", "/v1/runners/" + idB + "/key", { kid: B.kid, state: "trusted" })).status, before = (await items(h)).length;
+  const r2 = await go(R, goal, mkPlan([DONE]), h, { vr: vr9, env: { LOKI_EPIC_PARALLEL: "1" } }), q2 = rec(R, goal), b2 = part(q2, "b");
+  await h.call("POST", "/v1/runners/" + idA + "/key", { kid: A.kid, state: "revoked" }); const C = mk(); await say(idA, "worker-a", C);
+  const keys1 = (await h.call("GET", "/v1/runners/keys")).body.keys.map((k) => k.name + ":" + k.state).join(",");
+  f.push("RP9 " + [forged, trustA, keys0, wA.rc, wB.rc, a1.state, a1.signed_by?.kid === A.kid, a1.signed_by?.runner === idA, r1.rc, q1.wanted, b1.state,
+    b1.note.includes("signed by a key that is not registered (kid " + B.kid + "; runner worker-b (" + idB + "), its key claimed on the Hub)"),
+    trustB, r2.rc, b2.state, b2.signed_by?.kid === B.kid, (await items(h)).length === before, /^Outcome: +VERIFIED$/m.test(r2.out), rec(R, goal) && part(rec(R, goal), "a").signed_by?.kid === A.kid, keys1].join(" ")); h.a.close(); }
+
 for (const l of f) console.log(l);
 process.exit(0);
 RPJS
@@ -3048,5 +3079,9 @@ grep -qxF 'RP7 130 stopped cancelled true true true false true' <<< "$RP" \
     && ok "remote RP7: a program stopped while a worker runs its part cancels the Hub item; the worker's next heartbeat is refused, its run is stopped, and it never pushes or completes (the attempt branch stays at its base, no evidence)" || bad "RP7: $(grep '^RP7 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP8 75 queued 0 true true true 130 started 1' <<< "$RP" \
     && ok "remote RP8: a usage limit on the worker hands the item back as a non-counting event with the reset time (no attempt counted, no worker leases it before the reset); the driver keeps the part's attempt and counts nothing as failed" || bad "RP8: $(grep '^RP8 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP9a verified unchecked unchecked tampered' <<< "$RP" \
+    && ok "remote RP9a: a registered key given as kid to public key verifies a signature from another machine; a kid list alone, or another key, leaves it unchecked; a signature over another hash is tampered" || bad "RP9a: $(grep '^RP9a ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP9 400 200 worker-a:trusted,worker-b:claimed 0 0 done true true 130 held started true 200 0 done true true true true worker-a:claimed,worker-b:trusted' <<< "$RP" \
+    && ok "remote RP9: a reported runner key is only a claim (a kid that is not its key's is refused); the owner trusts worker A, whose part lands with its key kept on the part; worker B's part is held with the plain reason naming its runner and the program waits; after the owner trusts B the next start lands B's attempt without running it again and the program closes VERIFIED; a revocation or a new key never rewrites what landed" || bad "RP9: $(grep '^RP9 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 
 finish

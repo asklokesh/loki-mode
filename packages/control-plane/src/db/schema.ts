@@ -430,6 +430,12 @@ export const runners = sqliteTable("runners", {
   holding: integer("holding"),
   whereKind: text("where_kind"), // RELEASE C: machine, container, pod or ci, as the runner reported it
   pool: text("pool"), // RELEASE C: the pool label the runner reported (LOKI_RUNNER_POOL, or the CI repository)
+  // F5 (#828, migration 0018): the receipt signing key the runner reported (its kid and public JWK). A report is a claim and stores the key as "claimed";
+  // only the owner marks it "trusted" or "revoked" (POST /v1/runners/:id/key). A report of a different kid replaces the key and sets it back to claimed.
+  keyKid: text("key_kid"),
+  keyJwk: text("key_jwk"),
+  keyState: text("key_state"),
+  keyStateAt: text("key_state_at"),
   firstSeen: text("first_seen").notNull(),
   lastHeardAt: text("last_heard_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.id] })]);

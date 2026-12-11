@@ -502,7 +502,9 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
   merge?: { state: "merged" | "conflict" | "red" | "outside_scope"; at: string; tree?: string; why?: string; files?: string[] } | null; fix_of?: string | null;
   /** Fleet lane 5: the attempt runs on a Hub worker. Written before the enqueue (key, branch, base, run id), the item id once the Hub answers; a restart
    *  looks the item up by key instead of enqueueing again. */
-  remote?: { key: string; attempt: number; item: string | null; at: string } | null }
+  remote?: { key: string; attempt: number; item: string | null; at: string } | null;
+  /** Fleet lane 5: the key (kid) whose signature on the remote receipt was accepted when the part landed, and the Hub runner that reported it. */
+  signed_by?: { kid: string; runner: string | null } | null }
 export interface RecordWave { n: number; parts: Record<string, ProgramPart> }
 export interface AcceptanceLine { id: string; text: string; covers: string[]; added_wave: number; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null;
   /** Fleet lane 1: the tree the line was last shown green on (a check run on the integration tree after a merge, or the closing check), and the target base commit merged into it then. */

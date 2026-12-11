@@ -1326,7 +1326,7 @@ export interface ProgramDeps {
   plan: (o: import("./issues_epic.ts").PlanWaveOpts) => Promise<import("./issues_epic.ts").WavePlan>;
   runner: QueueDeps["runner"];
   out: (s: string) => void;
-  verifyReceipt?: (path: string) => Promise<{ verdict: string; reasons: string[] }>;
+  verifyReceipt?: (path: string, deps?: { trustedKids?: ReadonlyMap<string, import("node:crypto").KeyObject> }) => Promise<{ verdict: string; reasons: string[] }>; // deps: a remote part's registered keys (fleet lane 5)
   /** The repository's test command run in a folder (the oracle's red-with-the-old-code-removed measurement); returns its exit code. */
   runTests?: (cwd: string, argv: string[]) => number;
   /** Loki's own re-run of a part's kept proof script on a tree (engine10/proof_rerun.ts rerunProof): after each merge, and the closing check. */
@@ -1388,6 +1388,14 @@ function programBranch(repoDir: string, rec: import("../features/speed/run_group
  *  provider; the Hub groups the parts as one change; the run is its worktree's own. The caller adds the preset run id and the issue file. */
 export function partRunEnv(base: NodeJS.ProcessEnv, o: { progId: string; key: string; provider: string }): NodeJS.ProcessEnv {
   return { ...base, [RUN_OWNER_ENV]: o.progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${o.key}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1", LOKI_MILESTONE: `program-${o.key}`, LOKI_PROVIDER: o.provider };
+}
+/** The kid a receipt was signed with: its attestation's header kid (the signed truth; verification.kid is display only), or a DSSE envelope's first signature keyid. */
+export function receiptKid(rj: Record<string, unknown>): string | null {
+  try {
+    const jwt = (rj["verification"] as { jwt?: unknown } | undefined)?.jwt;
+    if (typeof jwt === "string") { const k = (JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid; return typeof k === "string" ? k : null; }
+    const sig = (rj["signatures"] as { keyid?: unknown }[] | undefined)?.[0]?.keyid; return typeof sig === "string" ? sig : null;
+  } catch { return null; }
 }
 /** Fleet lane 5: what a remote program needs before anything runs: a Hub whose work queue answers (the one `loki queue` uses: LOKI_CONTROL_URL or the
  *  recorded instance, with LOKI_CONTROL_TOKEN), and an origin a worker on another machine can fetch from and push to. The queue's repository for the
@@ -1470,7 +1478,17 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       d.out(`loki: program ${progId}: parts run on Hub workers (${rs.hub.url}), fetched from and pushed to ${rs.origin}; this machine merges, checks and labels them\n`);
     }
     const pollMs = (await import("./queue.ts")).itemPollMs(env["LOKI_QUEUE_POLL_SEC"]);
-    const verifyRemote = d.verifyReceipt ?? (async (path: string) => { const t = trustedKeys(o.repoDir); return (await import("../engine10/verify_cmd.ts")).verifyReceipt(path, t.keys.size ? { trustedKids: new Set(t.keys.keys()) } : {}); }); // loki verify's registered-key rule when loki.yaml lists keys
+    // Fleet lane 5: a remote part's receipt counts only under a registered key: loki.yaml receipts.trusted_keys (loki verify's list) plus the Hub's trusted
+    // runner keys, read with this driver's own token at each landing (a key revoked since stops counting from that landing on). Neither list: the
+    // verifier as before. The Hub's other keys (claimed, revoked) only name the runner behind a kid that is not registered.
+    const verifyRemote = d.verifyReceipt ?? (async (path: string, deps?: { trustedKids?: ReadonlyMap<string, import("node:crypto").KeyObject> }) => (await import("../engine10/verify_cmd.ts")).verifyReceipt(path, deps ?? {}));
+    const registeredKeys = async (): Promise<{ keys: Map<string, import("node:crypto").KeyObject> | null; hub: { id: string; name: string; kid: string; state: string; jwk: { x?: unknown } }[] }> => {
+      const t = trustedKeys(o.repoDir), keys = new Map(t.keys), { createPublicKey } = await import("node:crypto");
+      const r = hub ? await hub.call("GET", "/v1/runners/keys").catch(() => null) : null, list = r?.status === 200 && Array.isArray(r.body.keys) ? r.body.keys as { id: string; name: string; kid: string; state: string; jwk: { x?: unknown } }[] : [];
+      for (const k of list) if (k.state === "trusted" && typeof k.jwk?.x === "string") { try { keys.set(k.kid, createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: k.jwk.x }, format: "jwk" })); } catch { /* not a key */ } }
+      return { keys: keys.size || t.bad.length ? keys : null, hub: list };
+    };
+    if (hub) { const k0 = await registeredKeys(); d.out(`loki: program ${progId}: remote receipts count under ${k0.keys ? `${k0.keys.size} registered key${k0.keys.size === 1 ? "" : "s"} (loki.yaml and the Hub's trusted runners)` : "this machine's own keys only (no key is registered in loki.yaml or trusted on the Hub)"}\n`); }
     if (p.rec.wanted !== "running") wantedNow("running", null); // the one writer of "running": a new program, an explicit restart, or a person's own start of a held one (the helper resumes only a record that already says running)
     const br = programBranch(o.repoDir, p.rec, progId);
     if ("error" in br) { d.out(`loki: program ${progId}: ${br.error}\n`); return 1; }
@@ -1643,9 +1661,15 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (item.state !== "done") return notRun(x, runId, `the remote attempt ended ${item.state} on the Hub${item.last_error ? `: ${item.last_error}` : ""}`);
       const fa = await gi.fetchAttempt(o.repoDir, rm.origin, names, runId, join(mb.record, "remote", runId), env);
       if ("why" in fa) return notRun(x, runId, fa.why);
-      const receipt = join(fa.runDir, "receipt.json"), v = await verifyRemote(receipt);
+      const receipt = join(fa.runDir, "receipt.json"), reg = await registeredKeys(), v = await verifyRemote(receipt, reg.keys ? { trustedKids: reg.keys } : {});
       let rj: Record<string, unknown> = {}; try { rj = JSON.parse(readFileSync(receipt, "utf8")) as Record<string, unknown>; } catch { /* no readable receipt: not VERIFIED below */ }
       const said = (await import("../features/receipt_dsse.ts")).outcomeOf(rj), wrongRun = typeof rj["run_id"] === "string" && rj["run_id"] !== runId;
+      const kid = receiptKid(rj), who = reg.hub.find((k) => k.kid === kid) ?? null, runnerLine = who ? `runner ${who.name} (${who.id}), its key ${who.state} on the Hub` : "no runner on the Hub reported this key";
+      if (v.verdict === "UNCHECKED" && /signed by a key that is not registered|^no key for kid /.test(v.reasons[0] ?? "")) { // a person must vouch for the key; the attempt is kept and lands on the next start once it is trusted
+        const line = `held: part ${x.id} was signed by a key that is not registered (kid ${kid ?? "unknown"}; ${runnerLine}). Trust it on the Hub (POST /v1/runners/${who?.id ?? "<runner id>"}/key with this kid and state trusted) or list it in loki.yaml receipts.trusted_keys, then run loki start to land it`;
+        history(x, line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, kind: "wait", held: true, line };
+      }
+      if (v.verdict === "VERIFIED" && kid) x.signed_by = { kid, runner: who?.id ?? null }; // the key that vouched for this landing, kept after any later revocation
       const verdict = v.verdict !== "VERIFIED" ? `${said} (receipt ${v.verdict}${v.reasons[0] ? `: ${v.reasons[0]}` : ""}; not counted)` : wrongRun ? `${said} (the receipt names run ${String(rj["run_id"])}, not ${runId}; not counted)` : said;
       const cost = typeof item.result?.cost_usd === "number" ? item.result.cost_usd : undefined; // the worker's measure of what it spent; never part of the label
       const rr: RunResult = { rc: verdict === "VERIFIED" ? 0 : 1, output: "", verdict, runId, ...(cost !== undefined ? { costUsd: cost } : {}) };

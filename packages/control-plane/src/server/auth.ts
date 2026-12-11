@@ -220,6 +220,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runners", "runs:read"],
   ["POST", "/v1/runners/report", "runs:ingest"], // the owner, or a run token reporting its run (#792); the handler refuses any other scoped actor
   ["DELETE", "/v1/runners/:id", "machine"],
+  ["GET", "/v1/runners/keys", "machine"], // F5 (#828): the runners' receipt keys and their trust; the owner marks one trusted or revoked
+  ["POST", "/v1/runners/:id/key", "machine"],
   // contract before spending (routes/contract.ts): it spawns a dry run and starts a run, as /v1/start does, so the owner's
   ["POST", "/v1/contract", "machine"],
   ["GET", "/v1/contract/:id", "machine"],

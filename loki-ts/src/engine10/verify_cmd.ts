@@ -21,19 +21,21 @@ export interface VerifyDeps {
   pubkey?: KeyObject; // --pubkey: check against this key only, never the local JWKS
   now?: () => number; // --max-age clock in ms, for tests; default Date.now
   read?: (path: string) => string; // reads the receipt file (tests count reads); default readFileSync utf8
-  trustedKids?: ReadonlySet<string>; // `loki verify` only: the kids of loki.yaml receipts.trusted_keys in the checkout it runs in, when that list has any entry; a signature by any other key reads UNCHECKED. Unset: no list, today's behaviour.
+  trustedKids?: Trusted; // the registered keys: loki.yaml receipts.trusted_keys of the checkout (`loki verify`), plus the Hub's trusted runner keys (a remote program's driver, fleet lane 5); a signature by any other key reads UNCHECKED. A Map also supplies the public key for its kid (a key registered from another machine then verifies here). Unset: no list, today's behaviour.
   inFlight?: boolean; // the PR receipt comment only: the run is publishing, so its log ends at the signed checkpoint right after this receipt's receipt.sealed and has no run.completed yet; that state is VERIFIED with inFlight set on the result. Plain `loki verify` never sets it and keeps UNCHECKED.
 }
+/** Registered keys: kids only, or kid to public key. */
+export type Trusted = ReadonlySet<string> | ReadonlyMap<string, KeyObject>;
 interface AttestationOutcome { status: "verified" | "tampered" | "unchecked"; reason: string | null }
 /** Native EdDSA check against the local key's public half plus LOKI_RECEIPT_RETIRED_PUBKEYS (colon-separated PEM paths). Selection is by kid; an unknown kid is refused, never tried against every key. */
-export function checkAttestation(jwt: string, expectedHash: string, given?: KeyObject, trusted?: ReadonlySet<string>): AttestationOutcome {
+export function checkAttestation(jwt: string, expectedHash: string, given?: KeyObject, trusted?: Trusted): AttestationOutcome {
   const bad = (reason: string): AttestationOutcome => ({ status: "tampered", reason });
   const [h, p, s, ...rest] = jwt.split(".");
   if (!h || !p || !s || rest.length > 0) return bad("malformed token");
   let header: { alg?: unknown; kid?: unknown }, payload: { receipt_sha256?: unknown };
   try { header = JSON.parse(Buffer.from(h, "base64url").toString()); payload = JSON.parse(Buffer.from(p, "base64url").toString()); } catch { return bad("malformed token"); }
   if (header?.alg !== "EdDSA") return bad(`unexpected alg: ${String(header?.alg)}`);
-  const pub = pubFor(header.kid, given);
+  const pub = pubFor(header.kid, given) ?? (!given && trusted instanceof Map ? trusted.get(String(header.kid)) : undefined);
   // An unknown kid (other machine, CI, after a rotation) cannot be checked here; that is not evidence of tampering.
   if (!pub) return { status: "unchecked", reason: `no key for kid ${String(header.kid)} on this machine (set LOKI_RECEIPT_SIGNING_KEY_FILE or LOKI_RECEIPT_RETIRED_PUBKEYS)` };
   if (!verify(null, Buffer.from(`${h}.${p}`), pub, Buffer.from(s, "base64url"))) return bad("signature does not verify");
@@ -123,8 +125,8 @@ function checkLogSeal(receiptPath: string, hash: string, kid: unknown, given?: K
   return null;
 }
 /** A DSSE envelope held in memory (a PR comment, not a file): the same check `loki verify <envelope file>` runs. pubkey: that key only; absent: the local JWKS. */
-export function verifyEnvelopeWith(env: Parameters<typeof verifyDsseReceipt>[0], pubkey?: KeyObject, trusted?: ReadonlySet<string>): VerifyResult {
-  return verifyDsseReceipt(env, { pubFor: (kid) => pubFor(kid, pubkey), hash: computeReceiptHash, attest: (j, h) => checkAttestation(j, h, pubkey, trusted) });
+export function verifyEnvelopeWith(env: Parameters<typeof verifyDsseReceipt>[0], pubkey?: KeyObject, trusted?: Trusted): VerifyResult {
+  return verifyDsseReceipt(env, { pubFor: (kid) => pubFor(kid, pubkey) ?? (!pubkey && trusted instanceof Map ? trusted.get(String(kid)) : undefined), hash: computeReceiptHash, attest: (j, h) => checkAttestation(j, h, pubkey, trusted) });
 }
 export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}): Promise<VerifyResult> {
   if (!existsSync(receiptPath)) return { verdict: "UNCHECKED", reasons: [`receipt not found: ${receiptPath}`] };
@@ -219,7 +221,7 @@ async function withRegisteredKeys(deps: VerifyDeps): Promise<VerifyDeps> {
   const { trustedKeys } = await import("../util/receipt_record.ts");
   const t = trustedKeys(process.cwd());
   if (t.bad.length) process.stderr.write(`loki verify: skipped ${t.bad.length} loki.yaml receipts.trusted_keys item${t.bad.length === 1 ? "" : "s"} that ${t.bad.length === 1 ? "is" : "are"} not a public Ed25519 JWK\n`);
-  return t.keys.size === 0 && t.bad.length === 0 ? deps : { ...deps, trustedKids: new Set(t.keys.keys()) };
+  return t.keys.size === 0 && t.bad.length === 0 ? deps : { ...deps, trustedKids: t.keys }; // the keys themselves, so a listed key from another machine verifies
 }
 /** `loki verify --seal-composite <run_dir>`: writes a signed composite.json, refusing unless every child repo has a receipt. */
 function sealCompositeCmd(runDir: string): number {
