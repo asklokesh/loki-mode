@@ -1006,13 +1006,7 @@ export function sdkQueryProvider(): ProviderInvoker {
         if (extra.settings?.autoMemoryDirectory) delete env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; // TASK MEMORY: a session with Loki's task memory drops an inherited off switch; every other session's env is unchanged
         for (const [k, v] of Object.entries(extra.authEnv ?? {})) if (env[k] === undefined) env[k] = v; // user-settings auth and proxy env, never over a value the process has
 
-        // SLICE 6b note: the Agent SDK query() prompt contract is a plain
-        // string (or a stream of SDKUserMessage objects), NOT raw content
-        // blocks, so the sdk_invoker buildUserContent([CACHE_BREAKPOINT]) split
-        // does not apply here. The Agent SDK/CLI already applies prompt caching
-        // to the system prompt and conversation history internally. Explicit
-        // per-block cache_control is only wired on the raw-SDK judge path
-        // (sdk_invoker.ts) where messages.create accepts content blocks.
+        // The Agent SDK query() prompt is a plain string; the Agent SDK/CLI applies prompt caching to the system prompt and history itself.
         // MW-2: LOKI_E10_RESUME_SESSION is set only by engine10 session.ts from a per-call resumeSessionId: the default spec-conflict
         // (FC-19) and empty-done (FC-43) resumes on claude, and the CH-03 chain (plan -> implement default on, fix rounds opt-in via LOKI_E10_FIX_RESUME=1). It is read from process.env here, before the LOKI_E10_* strip above applies to the child's env.
         const resumeId = process.env["LOKI_E10_RESUME_SESSION"] || undefined;

@@ -52,15 +52,11 @@ Four measured-harness disciplines on the trust core. None can weaken a gate.
   `<loki_system>` prefix and a volatile `<dynamic_context>` tail at
   `[CACHE_BREAKPOINT]`. **Any new always-on instruction MUST go in the prefix**
   or it busts the cache every iteration.
-  Two accuracy notes, because an earlier version of this bullet overstated it:
-  explicit `cache_control` on that split lives in `sdk_invoker.ts` (the raw-SDK
-  judge path) and is **opt-in, default OFF** behind `LOKI_SDK_PROMPT_CACHE=1`.
-  On the main agent path the Agent SDK's `query()` takes a plain string, so the
-  split is not applied there and the SDK/CLI does its own caching internally.
-  On the bash route the `[CACHE_BREAKPOINT]` marker is a documentation anchor
-  that orders the prompt; it sets no `cache_control` header. The ordering rule
-  above still matters on every route -- a stable prefix is what any cache, ours
-  or the CLI's, can reuse.
+  Loki sets no `cache_control` itself on any route: the Agent SDK's `query()`
+  takes a plain string and the SDK/CLI caches internally, the raw-SDK judge path
+  (`sdk_invoker.ts`) sends the prompt as one plain string, and on the bash route
+  the `[CACHE_BREAKPOINT]` marker only orders the prompt. The ordering rule still
+  matters: a stable prefix is what the CLI's cache can reuse.
 - **Confidence-spike re-check**: removed. It lived only in the separate Bun loop
   (removed in v11.119.0); `LOKI_CONFIDENCE_SPIKE` and its `_DELTA` / `_MIN` have no reader.
 - **Goal scoring** (`autonomy/run.sh`): flags a
