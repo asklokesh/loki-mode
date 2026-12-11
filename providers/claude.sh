@@ -53,8 +53,7 @@ PROVIDER_MAX_PARALLEL=10
 #   haiku  -> latest Haiku  (e.g. claude-haiku-4-5)
 # Override per tier with LOKI_CLAUDE_MODEL_PLANNING, _DEVELOPMENT, _FAST.
 # v7.104.0: Sonnet 5 is the default execution model (was opus for planning+dev).
-# Cheaper + faster near-frontier builder; the trust gate is unchanged by default
-# and a strong Opus judge is opt-in via LOKI_ADVISOR_MODEL (see _dispatch_reviewer).
+# Cheaper + faster near-frontier builder; the trust gate is unchanged by default.
 # To restore Opus execution: LOKI_CLAUDE_MODEL_DEVELOPMENT=opus (and _PLANNING=opus),
 # or the dashboard "set all to opus". Planning-on-Opus is a one-line revert here.
 CLAUDE_DEFAULT_PLANNING="sonnet"

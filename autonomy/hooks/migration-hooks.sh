@@ -24,9 +24,6 @@ HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Kept as a no-op because autonomy/loki cmd_heal still calls it. The hooks that
 # read .loki/migration-hooks.yaml (pre/post file edit, post step, pre phase gate,
 # on agent stop) had no caller and were removed; no remaining hook reads a config.
-load_migration_hook_config() {
-    :
-}
 
 # Auto-detect test command for the codebase
 detect_test_command() {

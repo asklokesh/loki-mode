@@ -70,7 +70,7 @@ const validUsd = (v: unknown): v is number => typeof v === "number" && Number.is
 const tok = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 // E-69: a dollar figure with all-zero usage is a session that never ran (unless explicitly unmetered), so unknown, not $0
 const noUsage = (r: Record<string, unknown>): boolean => r["source"] !== "cli-invoker-unmetered" && ["input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"].every((k) => tok(r[k]) === 0);
-const isRetry = (r: Record<string, unknown>): boolean => r["retry"] === true || (typeof r["attempt"] === "number" && r["attempt"] > 1);
+const isRetry = (r: Record<string, unknown>): boolean => r["retry"] === true; // the per-record attempt number is no longer written
 const add = (a: number | null, c: number | null): number | null => (a === null || c === null ? null : a + c);
 
 /** `missing` are the run's iterations without a usable dollar figure (absent file, ambiguous resume): any one makes every total unknown. */
