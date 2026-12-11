@@ -19,8 +19,8 @@ TWO DESIGN CONSTRAINTS, both decided by code that already exists rather than by
 preference.
 
 1. THE RECEIVER SIGNS. NEVER THE WORKER. The worker executes model-directed
-   code and already holds ANTHROPIC_API_KEY and GITHUB_TOKEN
-   (helm/loki-mode/templates/worker-deployment.yaml). A signing key there would
+   code and already holds ANTHROPIC_API_KEY and GITHUB_TOKEN (the worker
+   pods of deploy/helm/autonomi). A signing key there would
    let a build sign its own receipt, and a self-attested receipt attests to
    nothing. The private key lives only in the receiver Deployment, matching the
    rule stated at the top of templates/secret.yaml.

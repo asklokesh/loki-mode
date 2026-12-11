@@ -6,7 +6,6 @@
 # Targets:
 #   SKILL.md                     block  generated:commands
 #   README.md                    block  generated:facts
-#   helm/loki-mode/Chart.yaml    appVersion
 #   deploy/helm/*/Chart.yaml     appVersion
 #   wiki/*.md                    'still ships in X.Y.Z' version stamp
 #   docs/CLI-REFERENCE.md        whole file
@@ -68,7 +67,7 @@ replace_block SKILL.md commands "$WORK/inline.md"
 } >"$WORK/facts.md"
 replace_block README.md facts "$WORK/facts.md"
 
-for chart in helm/loki-mode/Chart.yaml deploy/helm/*/Chart.yaml; do
+for chart in deploy/helm/*/Chart.yaml; do
     [ -f "$chart" ] || continue
     sed -E "s/^appVersion: \"[0-9]+\.[0-9]+\.[0-9]+\"/appVersion: \"${VERSION}\"/" "$chart" >"$WORK/chart.yaml"
     cmp -s "$WORK/chart.yaml" "$chart" || cat "$WORK/chart.yaml" >"$chart"

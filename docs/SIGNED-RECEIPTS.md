@@ -158,19 +158,14 @@ Export rules:
 
 ### In a Kubernetes cluster
 
-The Helm chart wires this for you. Generate a key and pass it as a file:
-
-```bash
-openssl genpkey -algorithm ed25519 -out receipt-signing-key.pem
-helm upgrade --install loki ./helm/loki-mode \
-  --set-file secrets.receiptSigningKey=receipt-signing-key.pem
-```
-
-The chart mounts it **into the receiver only**, read-only at mode `0400`, and
-sets `LOKI_RECEIPT_SIGNING_KEY_FILE` to the projected path. The worker never
-receives it, and that asymmetry is enforced by the chart rather than left to
-convention: a worker runs model-directed code, so a key there would let a build
-sign its own receipt.
+The chart (`deploy/helm/autonomi`) does not wire a receipt signing key today.
+The older `helm/loki-mode` chart mounted one into its receiver only; that chart
+was removed, and in the current shape the worker pods seal the receipts, so a
+key given to them would sit next to model-directed code. With no key set, each
+worker pod signs with a machine-local key it generates on first use
+(`~/.loki/keys/receipt-ed25519.pem` in the pod), which is gone with the pod, so
+those signatures cannot be checked against a key you hold. A cluster-wide
+signer that is not the worker is not offered yet.
 
 Left unset, the receiver never auto-generates a key (a container-layer key would be lost on `docker compose down/up`, orphaning old receipts). It serves receipts unsigned and `/.well-known/jwks.json`
 returns an empty key set -- honest, but a `--remote` submitter then has no way
