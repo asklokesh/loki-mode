@@ -2696,5 +2696,19 @@ D3S="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const ps = await import("./src/project_model/package_suite.ts"), all = [{ cwd: "packages/a" }, { cwd: "packages/b" }, { cwd: "packages/c" }, { cwd: "." }], roots = all.map((s) => s.cwd), dep = (r) => (r === "packages/c" ? ["packages/a"] : []);
 console.log([["packages/a/x.ts"], ["yarn.lock"]].map((ch) => ps.scopeLine(all, ps.scopedSuites(all, ch, dep, roots).run, ch, roots)).join("|"));' 2>&1)"
 [ "$D3S" = "n/a: verify scope: 2 of 4 package suites checked; owned: packages/a; dependents of those: 1 (packages/c)|n/a: verify scope: 4 of 4 package suites checked; every suite: workspace-wide file yarn.lock" ] && ok "D3 scope reason: the receipt says how many suites ran and why" || bad "D3 scope reason gave: $D3S"
+# RELEASE D3 dependents (written, not run): a package in scope only as a dependent of a touched one does not run its whole suite when its tests that reach
+# the change already ran per file or the judge reads the change as not reaching it; an owned package always runs in full; each skip says why; the surface
+# evidence keeps declarations, exports and the hunk headers that name a changed body's function. Plants: applyDependentPlan applies the plan to every suite
+# (core reads skipped); splitDependents counts an owned package as a dependent (owned reads []); deep.ts dependentSurface drops the hunk
+# headers (the surface row reads 2).
+D3D="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const ps = await import("./src/project_model/package_suite.ts"), dp = await import("./src/engine10/stages/deep.ts"), j = JSON.stringify;
+const run = [{ cwd: "packages/core", name: "core", cmd: "c" }, { cwd: "packages/web/", name: "web", cmd: "w" }, { cwd: "packages/cli", name: "cli", cmd: "l" }];
+const sp = ps.splitDependents(run, ["packages/core/a.ts"], run.map((s) => s.cwd), (r) => (r === "packages/web" ? ["packages/core"] : []));
+const plan = new Map([["packages/web", { action: "skip", why: "ran per file" }], ["packages/core", { action: "skip", why: "x" }], ["packages/cli", { action: "full", why: "f" }]]);
+const r = ps.applyDependentPlan(run, sp.dependents, plan), surf = dp.dependentSurface(["+++ b/a.ts", "@@ -1 +1 @@ export function area(r) {", "-  return r;", "+export const U = 1;"]);
+console.log([j(sp.owned), sp.dependents.map((d) => d.cwd + ":" + d.edge.join("+")).join(","), r.run.map((s) => s.name).join(","), j(r.skipped), surf.length].join("|"));' 2>&1)"
+[ "$D3D" = '["packages/core"]|packages/web:packages/core,packages/cli:|core,cli|[{"name":"web","cmd":"w","why":"ran per file"}]|3' ] \
+    && ok "D3 dependents: owned runs in full, a dependent marked skip leaves the run with its reason, full or no entry stays; the surface keeps exports and hunk headers" || bad "D3 dependents gave: $D3D"
 
 finish

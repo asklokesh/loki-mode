@@ -74,6 +74,27 @@ export function scopeLine(all: readonly { cwd: string }[], run: readonly { cwd: 
   const why = quoted ? `every suite: an unreadable changed path (${quoted.slice(0, 80)})` : ww.files.length && run.length === all.length ? `every suite: workspace-wide file ${ww.files.slice(0, 3).join(", ")}` : `owned: ${owned.slice(0, 8).join(", ") || "none"}${deps.length ? `; dependents of those: ${deps.length} (${deps.slice(0, 5).join(", ")}${deps.length > 5 ? ", ..." : ""})` : ""}`;
   return `${NA_PREFIX}verify scope: ${run.length} of ${all.length} package suites checked; ${why}`;
 }
+/** RELEASE D3 dependents: the in-scope suites split into the packages that own a changed file (always run in full) and those in scope only as dependents,
+ *  each with the in-scope packages it depends on (its edge). Pure. */
+export interface DependentSuite { cwd: string; name: string; cmd: string; edge: string[] }
+export function splitDependents(run: readonly { cwd: string; name: string; cmd: string }[], changed: readonly string[], roots: readonly string[], dependsOn: (root: string) => readonly string[]): { owned: string[]; dependents: DependentSuite[] } {
+  const clean = (d: string): string => d.replace(/\/+$/, "") || ".", dirs = [...new Set([...run.map((s) => clean(s.cwd)), ...roots.map(clean)])];
+  const ownerOf = (f: string): string | undefined => dirs.filter((d) => d === "." || f === d || f.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
+  const owned = [...new Set(changed.map(ownerOf).filter((d): d is string => d !== undefined))], inRun = new Set(run.map((s) => clean(s.cwd)));
+  return { owned, dependents: run.filter((s) => !owned.includes(clean(s.cwd))).map((s) => ({ cwd: clean(s.cwd), name: s.name, cmd: s.cmd, edge: [...new Set(dependsOn(clean(s.cwd)).map(clean))].filter((d) => inRun.has(d) && d !== clean(s.cwd)) })) };
+}
+/** What runs for each dependent: "full" (its whole suite) or "skip" with why (its tests that reach the change already ran per file, or a model reading the
+ *  change said none of its tests can be affected). A dependent with no entry runs in full. */
+export type DependentPlan = Map<string, { action: "full" | "skip"; why: string }>;
+/** The suites that run after a dependent plan: a dependent the plan marks skip leaves the run (with its reason); an owned suite never does, and a dependent
+ *  with no entry or "full" stays. Pure. */
+export function applyDependentPlan<T extends { cwd: string; name: string; cmd: string }>(run: readonly T[], dependents: readonly DependentSuite[], plan: DependentPlan | null): { run: T[]; skipped: { name: string; cmd: string; why: string }[] } {
+  if (!plan) return { run: [...run], skipped: [] };
+  const skip = new Map(dependents.filter((d) => plan.get(d.cwd)?.action === "skip").map((d) => [d.cwd, plan.get(d.cwd)!.why] as const));
+  const keyOf = (s: { cwd: string }): string => s.cwd.replace(/\/+$/, "") || ".";
+  return { run: run.filter((s) => !skip.has(keyOf(s))), skipped: run.filter((s) => skip.has(keyOf(s))).map((s) => ({ name: s.name, cmd: s.cmd, why: skip.get(keyOf(s))! })) };
+}
+export const dependentSkipNote = (d: { name: string; cmd: string }, why: string): string => `${NA_PREFIX}${d.name} (\`${d.cmd}\`) not run: in scope only as a dependent; ${why}`;
 /** RELEASE D3: a model's reading of workspace-wide changes: whether every package must be checked, and if not which packages (by dir) they can affect. */
 export interface ScopeJudgment { full: boolean; packages: string[]; reason: string }
 export function scopeJudgmentOf(v: unknown, dirs: readonly string[]): ScopeJudgment | null {
@@ -167,7 +188,7 @@ export const suiteTimeoutOn = (env: NodeJS.ProcessEnv = process.env): boolean =>
 export async function runPackageSuites(
   repoDir: string,
   signal: AbortSignal,
-  opts: { path?: string | undefined; timeoutMs: number | (() => number); scopeJudge?: ((wide: string[], packages: string[]) => Promise<ScopeJudgment | null>) | undefined; baseSha?: string; skip?: (f: string) => boolean; changed?: string[] | undefined; symbols?: readonly string[] | undefined; proofFiles?: string[] | undefined; wallBaseRed?: boolean | undefined; targetPassed?: boolean | undefined; ownedOnly?: boolean; scope?: boolean; ensureBase?: (spec: SuiteSpec) => Promise<void>; reuse?: (s: { name: string; cmd: string; cwd: string }) => SuiteCheck | null }, // RW-01: timeoutMs as a function is asked before each suite (the time left of the stage; 0: the suite is not started); scope: scopedSuites; ensureBase: measure this suite on base now (the base record is no longer taken at intake)
+  opts: { path?: string | undefined; timeoutMs: number | (() => number); dependentPlan?: ((dependents: DependentSuite[], owned: string[]) => Promise<DependentPlan | null>) | undefined; scopeJudge?: ((wide: string[], packages: string[]) => Promise<ScopeJudgment | null>) | undefined; baseSha?: string; skip?: (f: string) => boolean; changed?: string[] | undefined; symbols?: readonly string[] | undefined; proofFiles?: string[] | undefined; wallBaseRed?: boolean | undefined; targetPassed?: boolean | undefined; ownedOnly?: boolean; scope?: boolean; ensureBase?: (spec: SuiteSpec) => Promise<void>; reuse?: (s: { name: string; cmd: string; cwd: string }) => SuiteCheck | null }, // RW-01: timeoutMs as a function is asked before each suite (the time left of the stage; 0: the suite is not started); scope: scopedSuites; ensureBase: measure this suite on base now (the base record is no longer taken at intake)
   checks: SuiteCheck[],
   notProven: Set<string>,
 ): Promise<boolean> {
@@ -186,10 +207,20 @@ export async function runPackageSuites(
       if (narrow && narrow.run.length) sc = narrow;
     }
   }
+  // RELEASE D3 dependents: a package in scope only because it depends on a touched one does not run its whole suite by default. The caller's plan says, per
+  // dependent, whether its tests that reach the change already ran per file, or (one judge call) whether any of its tests can be affected; no plan, no
+  // answer or cannot tell runs it in full (fail safe). Owned packages always run in full. Each skip is recorded on the receipt with its reason.
+  const depSkipped: { name: string; cmd: string; why: string }[] = [];
+  if (sc && opts.changed && opts.dependentPlan) {
+    const roots = api.packages().map((p) => p.root), sp = splitDependents(sc.run, opts.changed, roots, (r) => api.dependsOn(r) ?? []);
+    const plan = sp.dependents.length ? await opts.dependentPlan(sp.dependents, sp.owned).catch(() => null) : null;
+    const ap = applyDependentPlan(sc.run, sp.dependents, plan); depSkipped.push(...ap.skipped); if (ap.skipped.length) sc = { run: ap.run, skipped: sc.skipped };
+  }
   const specs = sc ? sc.run : opts.ownedOnly ? ownedSuites(all, opts.changed ?? []) : all; // NTF: the suites of the packages that own the changed files, never the whole workspace
   if (!specs.length && !sc) return false;
   for (const s of sc?.skipped ?? []) notProven.add(scopedOutNote(s));
-  notProven.add(sc && opts.changed ? scopeLine(all, sc.run, opts.changed, api.packages().map((p) => p.root)) : `${NA_PREFIX}verify scope: ${specs.length} of ${all.length} package suites checked; ${opts.ownedOnly ? "the packages that own the changed files" : "scoping off (LOKI_E10_BASE_ON_DEMAND=0, or no changed-file list)"}`); // RELEASE D3: say why
+  for (const d of depSkipped) notProven.add(dependentSkipNote(d, d.why));
+  notProven.add(sc && opts.changed ? `${scopeLine(all, sc.run, opts.changed, api.packages().map((p) => p.root))}${depSkipped.length ? `; dependents not run: ${depSkipped.length} (each line says why)` : ""}` : `${NA_PREFIX}verify scope: ${specs.length} of ${all.length} package suites checked; ${opts.ownedOnly ? "the packages that own the changed files" : "scoping off (LOKI_E10_BASE_ON_DEMAND=0, or no changed-file list)"}`); // RELEASE D3: say why
   for (const spec of specs) {
     const { name, cmd, cwd, run: line, go } = spec, timeoutMs = typeof opts.timeoutMs === "function" ? opts.timeoutMs() : opts.timeoutMs;
     const reused = opts.reuse?.({ name, cmd, cwd }) ?? null;
