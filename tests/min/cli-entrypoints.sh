@@ -30,6 +30,11 @@
 #   15. help-core.sh: print "Default spend cap per run: 100 USD" again: the no-default-cap help check fails (#744).
 #   16. autonomy/loki start help: say "Default is the provider model" for --haiku again: the Sonnet-default help check fails (#744).
 #   9. bin/loki: make `plan` exit 2 (hidden command removed early): the hidden-commands-still-run check fails.
+#   #777 evidence legs (written; not yet run in this suite):
+#   E1. registry.ts: drop the evidence from `verify` (code-only): the Experimental-rows and evidence-line checks fail.
+#   E2. autonomy/loki show_help_all: add `chat` to the "suite only:" line: the help-all evidence check fails.
+#   E3. registry.ts: give one FEATURES row the class "proven": the three-classes check fails.
+#   E4. ui/src/lib/pages.ts realGroups: put every released row in proven: the Hub real page check fails.
 #   17. #747: autonomy/loki and mcp/magic_tools.py from ae83a6dfb (placement='${placement}' in the python -c source, no
 #       placement check in the MCP tool): the three magic generate legs fail (marker files written, placement "x3").
 #   #743 (loki-ts/src/commands/control.ts unless named; legs in fixtures/control-open.js unless named; dist rebuilt where the leg runs bin/loki):
@@ -158,6 +163,26 @@ all_fold="$(printf '%s\n' "$all_out" | awk '/^  [a-z][a-z0-9-]* +->/ { print $1 
 [ "$all_core" = "$core_sorted" ] && ok "loki help all starts with the same 11" || bad "loki help all core rows: '$all_core'"
 [ "$all_hide" = "$reg_hide" ] && ok "loki help all hidden list equals the registry HIDE class" || bad "help all hidden list differs from registry HIDE: '$all_hide' vs '$reg_hide'"
 [ "$all_fold" = "$reg_fold" ] && ok "loki help all renamed list equals the registry FOLD class" || bad "help all renamed list differs from registry FOLD: '$all_fold' vs '$reg_fold'"
+# #777 evidence: one registry (registry.ts evidence and FEATURES); the help text is hand-written and compared here.
+ev_bad="$(rb 'import { REGISTRY, FEATURES, GLOBAL_FLAGS, evidenceOf } from "./src/cli/registry.ts"; const ok = ["real-run", "suite", "code-only"]; const out = []; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; if (!ok.includes(evidenceOf(c).cls) || !evidenceOf(c).basis) out.push(n); for (const f of c.flags ?? []) if (!ok.includes(evidenceOf(f).cls) || !evidenceOf(f).basis) out.push(n + " " + f.name); for (const s of c.subcommands ?? []) walk(s, n); }; REGISTRY.forEach((c) => walk(c, "")); for (const f of FEATURES) if (!ok.includes(f.evidence.cls) || !f.evidence.basis || !["live", "prev", "none"].includes(f.state)) out.push(f.part); console.log(out.join(" | "))')"
+[ -z "$ev_bad" ] && ok "registry: every command, flag and feature has one of the three evidence classes and a basis" || bad "registry entries with a bad evidence class or no basis: $ev_bad"
+reg_exp="$(rb 'import { experimentalCoreCommands } from "./src/cli/registry.ts"; console.log(experimentalCoreCommands().map((c) => c.name).join(" "))' | words)"
+help_exp="$(printf '%s\n' "$help_out" | sed -n '/^Experimental (not yet proven on a real run):$/,/^$/p' | awk '/^  [a-z]/ { print $1 }' | words)"
+[ -n "$reg_exp" ] && [ "$help_exp" = "$reg_exp" ] && ok "loki --help Experimental rows equal the registry's code-only core commands" || bad "loki --help Experimental rows '$help_exp' vs registry code-only core '$reg_exp'"
+help_ev="$(printf '%s\n' "$help_out" | sed -n 's/^Evidence: start was shown working on real runs; \(.*\) passed test suites only\.$/\1/p' | sed 's/, and / /; s/ and / /; s/,//g' | words)"
+reg_core_su="$(rb 'import { visibleCommands, evidenceOf } from "./src/cli/registry.ts"; console.log(visibleCommands().filter((c) => evidenceOf(c).cls === "suite").map((c) => c.name).join(" "))' | words)"
+reg_core_rr="$(rb 'import { visibleCommands, evidenceOf } from "./src/cli/registry.ts"; console.log(visibleCommands().filter((c) => evidenceOf(c).cls === "real-run").map((c) => c.name).join(" "))' | words)"
+[ "$help_ev" = "$reg_core_su" ] && [ "$reg_core_rr" = "start " ] && ok "loki --help evidence line: start on real runs, the suite-only core commands as the registry has them" || bad "loki --help evidence line '$help_ev' (registry suite '$reg_core_su', real run '$reg_core_rr')"
+all_rr="$(printf '%s\n' "$all_out" | sed -n 's/^  real run: //p' | words)"; all_su="$(printf '%s\n' "$all_out" | sed -n 's/^  suite only: //p' | words)"
+reg_rr="$(rb 'import { provenCommands } from "./src/cli/registry.ts"; console.log(provenCommands("real-run").map((c) => c.name).join(" "))' | words)"
+reg_su="$(rb 'import { provenCommands } from "./src/cli/registry.ts"; console.log(provenCommands("suite").map((c) => c.name).join(" "))' | words)"
+[ -n "$reg_rr" ] && [ "$all_rr" = "$reg_rr" ] && [ "$all_su" = "$reg_su" ] && ok "loki help all names the real-run and suite-only commands exactly as the registry does" || bad "help all evidence: real run '$all_rr' vs '$reg_rr', suite '$all_su' vs '$reg_su'"
+hub_real="$(cd "$ROOT/packages/control-plane/ui" && bun -e 'import { REAL, REAL_FEATURES, realGroups } from "./src/lib/pages.ts"; import { FEATURES } from "../../../loki-ts/src/cli/registry.ts"; const g = realGroups(REAL); const same = REAL.length + REAL_FEATURES.length === FEATURES.length && FEATURES.every((f) => [...REAL, ...REAL_FEATURES].some((r) => r.part === f.part && r.evidence === f.evidence.cls && r.state === f.state)); console.log(same, g.experimental.every((r) => r.evidence === "code-only" && r.state !== "none"), g.proven.every((r) => r.evidence !== "code-only"))' 2>&1)"
+[ "$hub_real" = "true true true" ] && ok "Hub What is real today reads every registry feature, code-only released parts only under Experimental" || bad "Hub real page vs registry: $hub_real"
+for c in chat undo deploy config claim knowledge; do
+    run bin/loki "$c" --help >/dev/null; rc=$?
+    [ "$rc" -eq 0 ] && ok "experimental loki $c --help still runs" || bad "experimental loki $c --help exited $rc"
+done
 case "$help_out$all_out" in *"review queue"*) bad "help lists a review queue command (it is a section of loki status, not a command)" ;; *) ok "help does not list a review queue command" ;; esac
 bash_words="$(sed -n 's/^    local main_commands="\(.*\)"$/\1/p' "$ROOT/completions/loki.bash" | words)"
 [ "$bash_words" = "$core_sorted" ] && ok "completions/loki.bash top-level words are the 11" || bad "completions/loki.bash top-level words: '$bash_words'"

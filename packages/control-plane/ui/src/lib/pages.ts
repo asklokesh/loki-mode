@@ -1,7 +1,8 @@
 // Pure helpers for the Hub pages (Repo, Runners, Spend, Get started, What is real today): label colours, totals from GET /v1/work, the first-run
-// step states and the release's live, preview and not built list. New file: model.ts owns one run's words; these read the Hub contract's shapes.
+// step states and the release's live, preview and not built list (read from the CLI's evidence registry, the one import from loki-ts). New file: model.ts owns one run's words; these read the Hub contract's shapes.
 // Only hubGet fetches; everything else is pure, so each page's numbers can be checked from fixed inputs.
 import { authToken, failIfNotOk, type WorkItem } from "../api";
+import { EVIDENCE_WORD, EXPERIMENTAL_HEADING, FEATURES, type EvidenceClass, type FeatureSpec, type FeatureState } from "../../../../../loki-ts/src/cli/registry";
 
 /** GET a route api.ts has no function for (doctor, fleet summary), with the same token header and the same error sentences api.ts uses. */
 export async function hubGet<T>(path: string): Promise<T> {
@@ -88,38 +89,22 @@ export const GLOSSARY: [string, string][] = [
   ["TAMPERED", "The run's files no longer match its signed receipt. Nothing it says can be trusted."],
 ];
 
-export type RealState = "live" | "prev" | "none";
-/** The release as it is: [part, state, what is behind it]. Preview switch names are the ones the code reads (queue.ts queueOn, tenancy.ts
- *  tenancyOn, serve.ts LOKI_CP_ACCURACY, ask.ts askEnabled, outbox.ts outboxOn). */
-export const REAL: [string, RealState, string][] = [
-  ["Runs, labels, acceptance lines, proof, cost and signed receipts", "live", "GET /v1/runs, /v1/runs/:source/:run"],
-  ["Live progress of a run", "live", "GET /v1/runs/:source/:run/events, /v1/runs/:source/:run/stream"],
-  ["Stop, retry and answer a question from a run's page", "live", "POST /v1/runs/:source/:run/stop, /retry, /answer"],
-  ["Start new work", "live", "POST /v1/start"],
-  ["See the contract before spending, then start with it", "live", "POST /v1/contract, /v1/contract/:id/start (loki start --dry-run --json; loopback bind)"],
-  ["One row per piece of work, earlier attempts folded in", "live", "GET /v1/work"],
-  ["Loki commands recorded as runs kept out of the work list", "live", "GET /v1/work (hidden)"],
-  ["What holds a label, with each named file's change", "live", "GET /v1/runs/:source/:run/checks"],
-  ["Whether a run's branch merges into its target", "live", "merge in GET /v1/runs/:source/:run"],
-  ["Runner registry: kind, version and version behind, running and capacity, last heard, live, quiet or gone", "live", "GET /v1/runners, POST /v1/runners/report, DELETE /v1/runners/:id"],
-  ["Decide each item that holds READY FOR REVIEW, then mark the pull request ready", "live", "GET and POST /v1/runs/:source/:run/decisions, POST /v1/runs/:source/:run/ready (ready: loopback bind)"],
-  ["Tell a running run something, or stop it after its current step", "live", "POST /v1/runs/:source/:run/steer, /stop-after-step (loopback bind)"],
-  ["Spend, cost per verified change and cost per repository", "live", "GET /v1/stats, /v1/stats/outcomes, /v1/cost/repos"],
-  ["Why runs fail", "live", "GET /v1/improve/causes"],
-  ["Checking this machine", "live", "GET /v1/doctor (loki doctor --json)"],
-  ["A CLI reporting to a remote Hub", "live", "LOKI_CONTROL_URL, LOKI_CONTROL_TOKEN; loki control backfill"],
-  ["Changes and the leader overview", "live", "GET /v1/changes, /v1/changes/:id, /v1/stats"],
-  ["Work queue that workers lease from, and campaigns", "prev", "LOKI_QUEUE=control on the Hub"],
-  ["Organisations, roles, scoped tokens and the audit list", "prev", "LOKI_TENANCY=1 on the Hub"],
-  ["Did merged changes last", "prev", "LOKI_CP_ACCURACY=1 on the Hub"],
-  ["Ask Loki about the record", "prev", "LOKI_CP_ASK=1 on the Hub"],
-  ["Tracker and pull request updates survive an outage", "prev", "LOKI_OUTBOX=1 on the runner"],
-  ["A container image of the Hub", "prev", "deploy/hub/Dockerfile and deploy/hub/compose.yaml; built from this repository, not published"],
-  ["Helm chart for the Hub", "prev", "deploy/helm/control-plane; not exercised on a real cluster"],
-  ["Editing a contract's acceptance lines in the Hub", "none", "not built; the engine reads them from the issue or task, so edit the issue and preview again"],
-  ["A note carried by Send back", "none", "not built; the retry route starts the same issue or task and reads no note"],
-  ["Repository rules edited from the Hub", "none", "not built"],
-  ["Single sign-on", "none", "not built"],
-  ["A database other than the local file", "none", "not built"],
-];
+export type RealState = FeatureState;
+export interface RealRow { part: string; state: RealState; behind: string; evidence: EvidenceClass; basis: string }
+const realRow = (f: FeatureSpec): RealRow => ({ part: f.part, state: f.state, behind: f.behind, evidence: f.evidence.cls, basis: f.evidence.basis });
+/** The release as it is, read from the one evidence registry (loki-ts/src/cli/registry.ts FEATURES, #777): the Hub parts, then the
+ *  documented features. Nothing here is hand-kept, so this page and `loki --help` cannot disagree about what is proven. */
+export const REAL: RealRow[] = FEATURES.filter((f) => f.surface === "hub").map(realRow);
+export const REAL_FEATURES: RealRow[] = FEATURES.filter((f) => f.surface === "feature").map(realRow);
+export interface RealGroups { proven: RealRow[]; experimental: RealRow[]; notBuilt: RealRow[] }
+/** Released rows with evidence beyond code, released rows with code only (shown under the Experimental heading), and not built. */
+export function realGroups(rows: readonly RealRow[]): RealGroups {
+  const released = rows.filter((r) => r.state !== "none");
+  return {
+    proven: released.filter((r) => r.evidence !== "code-only"),
+    experimental: released.filter((r) => r.evidence === "code-only"),
+    notBuilt: rows.filter((r) => r.state === "none"),
+  };
+}
+export { EVIDENCE_WORD, EXPERIMENTAL_HEADING };
 export const REAL_WORD: Record<RealState, string> = { live: "live", prev: "preview", none: "not built" };

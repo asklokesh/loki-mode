@@ -3,7 +3,10 @@
 # defines functions only. The front page lists exactly the 11 KEEP commands of
 # loki-ts/src/cli/registry.ts (tests/min/cli-entrypoints.sh compares them). The
 # hidden and renamed commands stay in show_help_all (autonomy/loki), reached
-# with `loki help all`.
+# with `loki help all`. #777: the core commands whose registry evidence is
+# code-only sit under the Experimental heading (registry EXPERIMENTAL_HEADING and
+# experimentalCoreCommands); the evidence line names the rest by class. Both are
+# hand-written here and compared to the registry by tests/min/cli-entrypoints.sh.
 
 # Topics reachable as `loki help <topic>`. Keep in sync with help_topic_text.
 LOKI_HELP_TOPICS="providers exit-codes"
@@ -13,22 +16,24 @@ help_core_commands() {
     echo "Build:"
     echo "  loki \"<goal>\"              Build it: a goal, a PRD file, or an issue (owner/repo#N)"
     echo "  start [input] [options]    Same, with options (--no-pr, --max-cost USD, --model, --provider, --dry-run, --deploy)"
-    echo "  chat [--attach]            Talk it through instead; --attach joins the running build"
     echo ""
     echo "Check:"
     echo "  status [--json]            What is running, how it ended, what to do next"
     echo "  verify [base] [--fast]     Deterministic verification with CI exit codes (--json)"
-    echo "  receipt [run]              The signed proof of a run (share, badge, bundle)"
     echo ""
-    echo "Control:"
+    echo "Control and setup:"
     echo "  stop                       Stop the running build"
+    echo "  doctor [--fix]             Check and repair your setup (first run: loki doctor --fix)"
+    echo "  control serve              The local UI"
+    echo ""
+    echo "Experimental (not yet proven on a real run):"
+    echo "  chat [--attach]            Talk it through instead; --attach joins the running build"
+    echo "  receipt [run]              The signed proof of a run (share, badge, bundle)"
     echo "  undo <run>                 Plan (--plan) or apply an undo of a run"
     echo "  deploy                     Deploy a VERIFIED run"
-    echo ""
-    echo "Setup:"
-    echo "  doctor [--fix]             Check and repair your setup (first run: loki doctor --fix)"
     echo "  config list|get|set        Show or change settings (config list --json)"
-    echo "  control serve              The local UI"
+    echo ""
+    echo "Evidence: start was shown working on real runs; status, verify, stop, doctor and control passed test suites only."
 }
 
 help_core_screen() {

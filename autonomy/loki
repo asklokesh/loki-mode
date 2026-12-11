@@ -1822,6 +1822,11 @@ show_help_all() {
     echo "  run          -> loki start"
     echo "  serve        -> loki control serve"
     echo ""
+    # #777: the commands with evidence beyond code, by class (registry provenCommands; cli-entrypoints compares).
+    echo "Evidence beyond code (every other command above is experimental, not yet proven on a real run; all still run when called):"
+    echo "  real run: start"
+    echo "  suite only: status doctor control improve issues verify stop"
+    echo ""
     echo "Options for 'start' (the full list: loki start --help):"
     echo "  --provider NAME  AI provider: claude (default) or opencode"
     echo "  --model ID       Model tier or id (small, opus, ollama/qwen3-coder, openrouter/<id>); a route can also be set with LOKI_MODEL_ROUTE"
