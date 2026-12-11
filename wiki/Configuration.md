@@ -161,12 +161,6 @@ model:
   # Enable Haiku for fast tier
   allow_haiku: false
 
-  # Prompt repetition for Haiku
-  prompt_repetition: true
-
-  # Confidence-based model routing
-  confidence_routing: true
-
 #-------------------------------------------------------------------------------
 # Parallel Workflows
 #-------------------------------------------------------------------------------

@@ -72,15 +72,6 @@ phases:
   uat: true
 
 #===============================================================================
-# Model & Routing Settings
-#===============================================================================
-model:
-  # Enable prompt repetition for Haiku agents
-  prompt_repetition: true
-  # Enable confidence-based routing
-  confidence_routing: true
-
-#===============================================================================
 # Parallel Execution (Git Worktrees)
 #===============================================================================
 parallel:

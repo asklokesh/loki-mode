@@ -24,7 +24,7 @@ fi
 _LOKI_CONFIG_MAP_SOURCED=1
 
 #===============================================================================
-# 2a. Canonical mapping array (49 keys)
+# 2a. Canonical mapping array (47 keys)
 #
 # Copied verbatim from parse_simple_yaml's set_from_yaml calls in the removed
 # autonomy/run.sh, so env-var names matched the legacy loop. model.compaction_interval is EXCLUDED
@@ -65,8 +65,6 @@ LOKI_CONFIG_MAP=(
     # completion
     # completion.uncertainty
     # model (model.planning/development/fast are T1-only; verified env vars)
-    "model.prompt_repetition:LOKI_PROMPT_REPETITION"
-    "model.confidence_routing:LOKI_CONFIDENCE_ROUTING"
     "model.planning:LOKI_MODEL_PLANNING"
     "model.development:LOKI_MODEL_DEVELOPMENT"
     "model.fast:LOKI_MODEL_FAST"
@@ -123,8 +121,6 @@ LOKI_CONFIG_COMMENTS=(
     "phases.accessibility:Enable accessibility phase"
     "phases.regression:Enable regression phase"
     "phases.uat:Enable UAT phase"
-    "model.prompt_repetition:Enable prompt repetition for Haiku agents"
-    "model.confidence_routing:Enable confidence-based routing"
     "model.planning:Model for the planning tier"
     "model.development:Model for the development tier"
     "model.fast:Model for the fast tier"
@@ -173,6 +169,8 @@ LOKI_CONFIG_IGNORED=(
     "completion|LOKI_MAX_ITERATIONS|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
     "completion|LOKI_UNCERTAINTY_|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
     "completion.perpetual_mode|LOKI_PERPETUAL_MODE|perpetual mode belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
+    "model.prompt_repetition|LOKI_PROMPT_REPETITION|prompt repetition was read only by the removed legacy loop; nothing reads it"
+    "model.confidence_routing|LOKI_CONFIDENCE_ROUTING|confidence routing was read only by the removed legacy loop, which never acted on it; nothing reads it"
     "model.autonomy_mode|LOKI_AUTONOMY_MODE|autonomy modes belonged to the removed legacy loop; nothing reads this"
     "security.audit_log|LOKI_AUDIT_LOG|the dashboard audit log was removed; a run's record is .loki/runs/<id>/events.jsonl and its receipt"
 )
