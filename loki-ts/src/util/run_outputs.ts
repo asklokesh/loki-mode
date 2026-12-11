@@ -797,7 +797,7 @@ export function stackBase(env: NodeJS.ProcessEnv): string | null | undefined {
   return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(b) && !b.includes("..") && !b.includes("//") && !b.endsWith("/") && !b.endsWith(".lock") ? b : null;
 }
 /** MASS-2: the first line of a slice's task (issues_epic.ts sliceTask writes it, the PR title reads it back): one format, one parser. */
-export const sliceHeadLine = (id: string, total: number, slug: string, n: number, title: string): string => `Slice ${id} of ${total} for ${slug}#${n}: ${title}`;
+export const sliceHeadLine = (id: string, total: number, slug: string, n: number, title: string): string => n > 0 ? `Slice ${id} of ${total} for ${slug}#${n}: ${title}` : `Part ${id} of ${total} of a split task: ${title}`; // #815: n 0 is a split text task (no issue)
 export function parseSliceHead(line: string): { id: string; slug: string; n: number; title: string } | null {
   const m = /^Slice (\S+) of \d+ for ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+): (.+)$/.exec(line.trim());
   return m ? { id: m[1]!, slug: m[2]!, n: Number(m[3]), title: m[4]!.trim() } : null;
