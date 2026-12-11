@@ -12381,7 +12381,6 @@ set_ttfv_lightweight_profile() {
     local max_iter="${1:-${LOKI_MAX_ITERATIONS:-3}}"
     export LOKI_MAX_ITERATIONS="$max_iter"
     export LOKI_COMPLEXITY=simple
-    export LOKI_COUNCIL_ENABLED=false
     export LOKI_PHASE_CODE_REVIEW=false
     export LOKI_PHASE_PERFORMANCE=false
     export LOKI_PHASE_ACCESSIBILITY=false

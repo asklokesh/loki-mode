@@ -163,7 +163,7 @@ export LOKI_COMPLETION_PROMISE="ALL TESTS PASSING 100%"
 
 ## Completion Council (removed)
 
-`LOKI_COUNCIL_ENABLED`, `LOKI_COUNCIL_SIZE`, `LOKI_COUNCIL_THRESHOLD`, `LOKI_COUNCIL_CHECK_INTERVAL`, `LOKI_COUNCIL_MIN_ITERATIONS` and `LOKI_COUNCIL_STAGNATION_LIMIT` configured the completion council of the legacy loop, which was removed in 11.232.0. Nothing acts on them now. See [[Completion Council]].
+`LOKI_COUNCIL_ENABLED`, `LOKI_COUNCIL_SIZE`, `LOKI_COUNCIL_THRESHOLD`, `LOKI_COUNCIL_CHECK_INTERVAL`, `LOKI_COUNCIL_MIN_ITERATIONS` and `LOKI_COUNCIL_STAGNATION_LIMIT` configured the completion council of the legacy loop, which was removed in 11.232.0. Nothing acts on them now. A config file that still sets them (or `completion.council.*` in loki.yaml) is accepted: `loki config validate` prints one line saying the key is ignored. See [[Completion Council]].
 
 ---
 

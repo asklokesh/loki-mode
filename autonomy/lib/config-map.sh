@@ -24,7 +24,7 @@ fi
 _LOKI_CONFIG_MAP_SOURCED=1
 
 #===============================================================================
-# 2a. Canonical mapping array (64 keys)
+# 2a. Canonical mapping array (58 keys)
 #
 # Copied verbatim from parse_simple_yaml's set_from_yaml calls in the removed
 # autonomy/run.sh, so env-var names matched the legacy loop. model.compaction_interval is EXCLUDED
@@ -67,13 +67,6 @@ LOKI_CONFIG_MAP=(
     "completion.promise:LOKI_COMPLETION_PROMISE"
     "completion.max_iterations:LOKI_MAX_ITERATIONS"
     "completion.perpetual_mode:LOKI_PERPETUAL_MODE"
-    # completion.council
-    "completion.council.enabled:LOKI_COUNCIL_ENABLED"
-    "completion.council.size:LOKI_COUNCIL_SIZE"
-    "completion.council.threshold:LOKI_COUNCIL_THRESHOLD"
-    "completion.council.check_interval:LOKI_COUNCIL_CHECK_INTERVAL"
-    "completion.council.min_iterations:LOKI_COUNCIL_MIN_ITERATIONS"
-    "completion.council.stagnation_limit:LOKI_COUNCIL_STAGNATION_LIMIT"
     # completion.uncertainty
     "completion.uncertainty.escalation:LOKI_UNCERTAINTY_ESCALATION"
     "completion.uncertainty.rounds:LOKI_UNCERTAINTY_ROUNDS"
@@ -143,12 +136,6 @@ LOKI_CONFIG_COMMENTS=(
     "completion.promise:Explicit stop condition text (empty = runs until stopped)"
     "completion.max_iterations:Max loop iterations before exit"
     "completion.perpetual_mode:Ignore ALL completion signals (runs forever)"
-    "completion.council.enabled:Enable completion council voting"
-    "completion.council.size:Number of council reviewers"
-    "completion.council.threshold:Approval threshold for council stop"
-    "completion.council.check_interval:Run the council every N iterations"
-    "completion.council.min_iterations:Minimum iterations before council can stop"
-    "completion.council.stagnation_limit:No-change rounds before circuit-breaker"
     "completion.uncertainty.escalation:Uncertainty-gated escalation toggle (0/1)"
     "completion.uncertainty.rounds:Consecutive rounds before escalating"
     "completion.uncertainty.nochange_min:No-change proxy threshold"
@@ -196,6 +183,22 @@ LOKI_CONFIG_COMMENTS=(
 # runtime consumer and are legitimately set via .env in enterprise/durable
 # deployments. Each entry below cites its consumer; do NOT add a var here without
 # one.
+# Removed settings that an existing config file may still hold: accepted and ignored with one line, so the file
+# still validates. Each entry is <yaml key prefix>|<env var prefix>|<why it does nothing>.
+LOKI_CONFIG_IGNORED=(
+    "completion.council|LOKI_COUNCIL_|the completion council was removed with the legacy loop; nothing reads it"
+)
+
+# The ignored entry for a dotted YAML key or a LOKI_ env name, or nothing.
+loki_config_ignored_reason() {
+    local key="$1" entry yk ek
+    for entry in "${LOKI_CONFIG_IGNORED[@]}"; do
+        yk="${entry%%|*}"; ek="${entry#*|}"; ek="${ek%%|*}"
+        case "$key" in "$yk"|"$yk".*|"$ek"*) printf '%s\n' "${entry##*|}"; return 0 ;; esac
+    done
+    return 1
+}
+
 LOKI_ENV_EXTRA_ALLOWLIST=(
     LOKI_DURABLE_STATE       # engine10/output.ts exitCodeOf (durable-state opt-in)
     LOKI_DATA_DIR            # autonomy/loki delivery.json and receipt key lookup (default ~/.loki)
@@ -507,7 +510,7 @@ loki_detect_config_format() {
 # rejected with a visible warning (never a silent skip).
 loki_parse_env_file() {
     local file="$1"
-    local override="${2:-1}"
+    local override="${2:-1}" _ign
     local line key val
     while IFS= read -r line || [ -n "$line" ]; do
         # Skip blank and comment lines.
@@ -539,6 +542,10 @@ loki_parse_env_file() {
         # is a typo or an unadvertised key; warn and skip it rather than export.
         if [[ ! "$key" =~ ^LOKI_[A-Z0-9_]+$ ]]; then
             printf 'loki: config: ignoring non-allowlisted key %s (only LOKI_* keys are accepted)\n' "$key" >&2
+            continue
+        fi
+        if _ign="$(loki_config_ignored_reason "$key")"; then
+            printf 'loki: config: %s is ignored: %s\n' "$key" "$_ign" >&2
             continue
         fi
         if ! loki_env_key_is_known "$key"; then
@@ -1042,9 +1049,13 @@ loki_config_validate_file() {
                     "$path" "$fmt" >&2
             fi
             if [ -n "$unknown_keys" ]; then
-                local ukey
+                local ukey _ign
                 while IFS= read -r ukey; do
                     [ -n "$ukey" ] || continue
+                    if _ign="$(loki_config_ignored_reason "$ukey")"; then
+                        printf 'loki: config validate: %s is ignored: %s\n' "$ukey" "$_ign" >&2
+                        continue
+                    fi
                     printf 'loki: config validate: ERROR unknown key %s (not a recognized config key -- typo?)\n' "$ukey" >&2
                     rc=1
                 done <<UNKNOWN_KEYS
@@ -1065,6 +1076,10 @@ UNKNOWN_KEYS
             if [[ ! "$env_var" =~ ^LOKI_[A-Z0-9_]+$ ]]; then
                 printf 'loki: config validate: ERROR non-allowlisted key %s\n' "$env_var" >&2
                 rc=1
+                continue
+            fi
+            if _ign="$(loki_config_ignored_reason "$env_var")"; then
+                printf 'loki: config validate: %s is ignored: %s\n' "$env_var" "$_ign" >&2
                 continue
             fi
             if ! loki_env_key_is_known "$env_var"; then
