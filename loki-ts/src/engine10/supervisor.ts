@@ -11,7 +11,7 @@ import { kidOf, loadSigningKey, secretPushLine, secretPushRefusal } from "./stag
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"; import { homedir } from "node:os";
 import { deliverables, ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { cascadeEnabled, planMode, smallMaxChars, wallEnabled } from "./sizing.ts";
 import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } from "../features/attempts.ts"; import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { verifiedFinishOn } from "../features/self_review.ts"; import { selectClaudeInvokerKind } from "../runner/providers.ts"; // BARE-SESSION scope and conflicts
-import { dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
+import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
 import { loadSpecFile, type LoadedSpec } from "../util/spec_file.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
@@ -419,7 +419,12 @@ export async function textIntakeSize(repoDir: string, runDir: string, task: stri
     const recorded = sz.readJudgedSize(runDir); if (recorded) return recorded;
     let map: import("./repomap.ts").RepoMap | null = null; try { map = (await import("./repomap.ts")).buildRepoMap(repoDir); } catch { /* sized from the text alone */ }
     mkdirSync(runDir, { recursive: true });
-    const judged = await judge({ runDir, repoDir }, sz.intakeSizeAsk(task, sz.sizeTask(task, map, null), sz.namedFiles(task, map)));
+    // The call's ledger line must carry this run's id (util/child_ledger.ts appendChildLedger reads LOKI_E10_RUN_ID), or the run's Cost line and ledger
+    // total would leave it out: the worker sets the id only later. Set for the call alone, then put back.
+    const prevRun = process.env["LOKI_E10_RUN_ID"]; process.env["LOKI_E10_RUN_ID"] = basename(runDir);
+    let judged: import("./sizing.ts").JudgedSize | null;
+    try { judged = await judge({ runDir, repoDir }, sz.intakeSizeAsk(task, sz.sizeTask(task, map, null), sz.namedFiles(task, map))); }
+    finally { if (prevRun === undefined) delete process.env["LOKI_E10_RUN_ID"]; else process.env["LOKI_E10_RUN_ID"] = prevRun; }
     if (judged) writeFileSync(join(runDir, sz.JUDGED_SIZE_FILE), JSON.stringify(judged), "utf8");
     return judged;
   } catch { return null; }

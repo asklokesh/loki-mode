@@ -40,6 +40,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
   const [checking, setChecking] = useState(false);
   const [contract, setContract] = useState<ContractView | null>(null);
   const [budget, setBudget] = useState("");
+  const [split, setSplit] = useState(false); // #815: --split, off by default
   const [providers, setProviders] = useState<ProviderRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -59,7 +60,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
     }
     if (!open && d.open) d.close();
   }, [open, defaultRepo, origins]);
-  const options = () => { const r = pickRoles(roles); return { repo, ...(provider ? { provider } : {}), ...(Object.keys(r).length ? { roles: r } : {}), ...(budget.trim() ? { budget: budget.trim() } : {}) }; };
+  const options = () => { const r = pickRoles(roles); return { repo, ...(provider ? { provider } : {}), ...(Object.keys(r).length ? { roles: r } : {}), ...(budget.trim() ? { budget: budget.trim() } : {}), ...(split ? { split: true } : {}) }; };
   const showContract = async (): Promise<void> => {
     setChecking(true); setErr(null); setOk(null); setContract(null);
     try {
@@ -114,6 +115,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
               <select value={provider} onChange={(e) => setProvider(e.target.value)}><option value="">Default</option>{providers.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}</select>
             </label>
             {ROLES.filter((r) => r.key !== "dev").map((r) => <label key={r.key}>{r.label} model{model(r.key, `${r.label} model`)}</label>)}
+            <label><input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} /> Split: when Loki reads the task as several separate pieces of work, build them as ordered parts</label>
           </div>
         </details>
         <div className="btns" style={{ marginTop: 0 }}>

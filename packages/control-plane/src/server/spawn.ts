@@ -60,7 +60,7 @@ export function registryRepos(env: NodeJS.ProcessEnv = process.env): string[] {
 
 /** Validate a start request. The repo must be one the server already knows (registry or cwd), never an arbitrary path. */
 export function planStart(body: unknown, known: string[], bin = "loki", env: NodeJS.ProcessEnv = process.env): StartPlan {
-  const b = (body && typeof body === "object" ? body : {}) as { target?: unknown; repo?: unknown; model?: unknown; provider?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown };
+  const b = (body && typeof body === "object" ? body : {}) as { target?: unknown; repo?: unknown; model?: unknown; provider?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown; split?: unknown };
   if (typeof b.target !== "string") return { ok: false, error: "target must be a string" };
   const target = b.target.trim();
   const issue = ISSUE.test(target);
@@ -94,7 +94,7 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
 /** The run options a start carries (provider, model, budget, workspace, per-role models), each validated against its allowlist. flags holds
  *  --provider, --budget and the --<role>-model pairs; env holds the model variable (opencode reads its model only from LOKI_OPENCODE_MODEL). planStart
  *  uses it for a new run and the retry route (routes/control.ts) for the options it carries from the run it retries. */
-export type RunOpts = { provider?: unknown; model?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown };
+export type RunOpts = { provider?: unknown; model?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown; split?: unknown /* #815: true adds --split */ };
 export function runFlags(b: RunOpts, env: NodeJS.ProcessEnv = process.env): { ok: true; flags: string[]; roleArgs: string[]; env: Record<string, string>; provider?: string; model?: string; budget?: string; workspace?: string } | { ok: false; error: string } {
   const opt = (v: unknown): string | undefined => (v === undefined || v === null || v === "" ? undefined : typeof v === "number" && Number.isFinite(v) ? String(v) : typeof v === "string" ? v : "\0bad");
   const provider = opt(b.provider), model = opt(b.model), budget = opt(b.budget), workspace = opt(b.workspace);
@@ -103,6 +103,7 @@ export function runFlags(b: RunOpts, env: NodeJS.ProcessEnv = process.env): { ok
   if (model !== undefined && !(opencode ? OPENCODE_MODEL : MODEL).test(model)) return { ok: false, error: opencode ? "model must be an opencode provider/model id such as openrouter/deepseek/deepseek-v3.2" : "model must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}" };
   if (budget !== undefined && (!BUDGET.test(budget) || Number(budget) <= 0)) return { ok: false, error: "budget must be a positive USD amount such as 5 or 5.00" };
   if (workspace !== undefined && !WORKSPACE.test(workspace)) return { ok: false, error: "workspace must be a workspace name from loki.yaml (letters, digits, _ -)" };
+  if (b.split !== undefined && b.split !== null && typeof b.split !== "boolean") return { ok: false, error: "split must be true or false" };
   // Per-role models: one fixed `--<role>-model V` pair each, validated like `model`. An unknown role key is refused, never passed on.
   const roleArgs: string[] = [];
   if (b.roles !== undefined && b.roles !== null) {
@@ -116,7 +117,7 @@ export function runFlags(b: RunOpts, env: NodeJS.ProcessEnv = process.env): { ok
     }
   }
   const runEnv: Record<string, string> = model === undefined ? {} : opencode ? { LOKI_OPENCODE_MODEL: model } : { LOKI_SESSION_MODEL: model };
-  const flags = [...(provider !== undefined ? ["--provider", provider] : []), ...(budget !== undefined ? ["--budget", budget] : []), ...roleArgs];
+  const flags = [...(provider !== undefined ? ["--provider", provider] : []), ...(budget !== undefined ? ["--budget", budget] : []), ...roleArgs, ...(b.split === true ? ["--split"] : [])];
   return { ok: true, flags, roleArgs, env: runEnv, ...(provider !== undefined ? { provider } : {}), ...(model !== undefined ? { model } : {}), ...(budget !== undefined ? { budget } : {}), ...(workspace !== undefined ? { workspace } : {}) };
 }
 

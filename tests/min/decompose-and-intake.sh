@@ -2384,6 +2384,8 @@ fi
 #  44. issues_run.ts runPartsLocal: drop the SKIPPED rows for parts never run (TS3 reads 1 part in epic.json).
 #  45. supervisor.ts: gate the split on `!sz.textSplitOn(process.env)` (TS5 wiring fails).
 #  46. server/runs.ts runDetail: drop split_note (TS6 fails).
+#  47. supervisor.ts textIntakeSize: drop the LOKI_E10_RUN_ID set around the call (TS7 reads the judge's ledger line outside the run's total).
+#  48. control-plane spawn.ts runFlags: drop the --split push, or accept a non-boolean split (TS7 fails).
 TS="$(ROOT="$ROOT" PT="$T/ts" bun --no-env-file --config=/dev/null -e '
 const sz = await import(process.env.ROOT + "/loki-ts/src/engine10/sizing.ts");
 const ir = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
@@ -2439,5 +2441,20 @@ const r = await import(process.env.ROOT + "/packages/control-plane/src/server/ru
 console.log(r.splitNoteView([{ type: "stage.completed", stage: "plan", data: { split_note: "Loki reads this as 2 separate pieces of work" } }]) + " | " + r.splitNoteView([{ type: "stage.completed", stage: "plan", data: {} }]));' 2>&1)"
 [ "$TS6" = "Loki reads this as 2 separate pieces of work | null" ] && grep -q '...(splitNote ? { split_note: splitNote } : {})' "$ROOT/packages/control-plane/src/server/runs.ts" && grep -q 'd?.split_note ? <p className="sub">{d.split_note}</p>' "$ROOT/packages/control-plane/ui/src/components/WorkDetail.tsx" \
     && ok "text split TS6: the Hub reads the sentence from the plan event and shows it on the Promised card" || bad "text split TS6: Hub wiring wrong: $TS6"
+
+TS7="$(cd "$T" && mkdir -p ts7 && git -C ts7 init -q -b main && cd ts7 && ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const oc = await import(process.env.ROOT + "/loki-ts/src/features/opus_consult.ts");
+const cl = await import(process.env.ROOT + "/loki-ts/src/util/child_ledger.ts");
+const sv = await import(process.env.ROOT + "/loki-ts/src/engine10/supervisor.ts");
+const sp = await import(process.env.ROOT + "/packages/control-plane/src/server/spawn.ts");
+const run = "e10-20261211T000000Z-abcd";
+let seen = "";
+oc.__setJudgeCallForTests(async (sys, prompt, phase) => { seen = process.env.LOKI_E10_RUN_ID ?? "unset"; cl.appendChildLedger(process.cwd() + "/.loki", { phase, model: "m", usd: 0.0123, input_tokens: 10, output_tokens: 5, source: "ts-spawn" }); return { text: "{\"size\":\"large\",\"plan_or_skip\":\"plan\",\"reason\":\"two products\",\"pieces\":2}", usd: 0.0123, outcome: "ok" }; });
+delete process.env.LOKI_JUDGE; delete process.env.LOKI_E10_RUN_ID;
+const j = await sv.textIntakeSize(process.cwd(), process.cwd() + "/.loki/runs/" + run, "redesign the UI and add a chat agent");
+console.log("cost " + (j && j.pieces) + " " + seen + " " + (process.env.LOKI_E10_RUN_ID ?? "unset") + " " + cl.sumChildLedger(process.cwd() + "/.loki", run).partialUsd);
+console.log("flags " + JSON.stringify(sp.runFlags({ split: true }).flags) + " " + sp.runFlags({ split: "yes" }).ok + " " + JSON.stringify(sp.runFlags({}).flags));' 2>&1)"
+grep -qxF 'cost 2 e10-20261211T000000Z-abcd unset 0.0123' <<< "$TS7" && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/NewWork.tsx" \
+    && ok "text split TS7: the pre-worker intake judge's ledger line carries the run's id (so the Cost line and ledger total include it) and the id is put back; the Hub's Split box sends --split through /v1/start and /v1/contract, and only a boolean is accepted" || bad "text split TS7: $TS7"
 
 finish

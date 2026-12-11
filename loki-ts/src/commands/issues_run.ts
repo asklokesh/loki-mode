@@ -1174,7 +1174,7 @@ export async function startIssueEpic(o: { repoDir: string; runDir: string; noPr:
 }
 
 type EpicCoreIn = { repoDir: string; runDir: string; noPr: boolean; provider: string; capUsd?: number; env: NodeJS.ProcessEnv; parallel: number; inject?: Partial<EpicDeps & { decompose: IssuesRunDeps["decompose"]; combineIo: Partial<CombineIo> }>;
-  slug: string; issue: GhIssue; why: string; announce: string; childEnv?: NodeJS.ProcessEnv; key?: string; preview?: boolean; local?: boolean };
+  slug: string; issue: GhIssue; why: string; announce: string; childEnv?: NodeJS.ProcessEnv; key?: string; preview?: boolean; local?: boolean; priorUsd?: (number | null)[] };
 /** #815: the parts as a person reads them before any build: order, what each waits for, and its acceptance lines. */
 export function splitPreview(slices: readonly Slice[]): string {
   return slices.map((s, k) => `  ${k + 1}. ${s.id} ${oneLineText(s.title)}${s.depends_on.length ? ` (after ${s.depends_on.join(", ")})` : ""}\n${s.acceptance.map((a) => `       - ${oneLineText(a)}`).join("\n")}`).join("\n") + "\n";
@@ -1227,7 +1227,8 @@ export async function startTextEpic(o: { repoDir: string; runDir: string; noPr: 
   const { originSlug } = await import("../features/speed/run_group.ts");
   const slug = originSlug(o.repoDir) ?? "";
   const why = `the intake judge read it as ${o.pieces ?? "several"} independent deliverables: ${oneLineText(o.reason)}`;
-  return runEpicCore({ ...o, env, parallel: epicParallel(env, o.provider), slug: slug || "local", issue, why, key: `t-${basename(o.runDir).replace(/[^A-Za-z0-9-]+/g, "-")}`, preview: true, local: o.noPr || !slug,
+  const { readJudgments } = await import("../features/opus_consult.ts"), priorUsd = readJudgments(o.runDir).filter((r) => r.key === "intake-size" && r.outcome !== "started").map((r) => r.usd);
+  return runEpicCore({ ...o, env, parallel: epicParallel(env, o.provider), slug: slug || "local", issue, why, priorUsd, key: `t-${basename(o.runDir).replace(/[^A-Za-z0-9-]+/g, "-")}`, preview: true, local: o.noPr || !slug,
     childEnv: { [SPLIT_PART_ENV]: "1" }, announce: `loki: ${why}; asking for a split into ordered parts, each built and proved on its own\n` });
 }
 
@@ -1260,6 +1261,7 @@ async function runEpicCore(o: EpicCoreIn): Promise<number | null> {
     if (planUsd.length) d.out(`Split planning: ${splitCostText(splitCost([], planUsd))}\n`); // the single run's own Cost line never includes it
     return null;
   }
+  planUsd.push(...(o.priorUsd ?? [])); // #815: the intake judge that asked for this split is part of the split's one cost sum (on a refusal it stays on the single run's own Cost line)
   d.out(`${tag} split into ${plan.slices.length} ${n > 0 ? "slices" : "parts"}: ${plan.slices.map((s) => s.id + (plan.parent[s.id] ? `<-${plan.parent[s.id]}` : "")).join(", ")}; up to ${parallel} at once\n`);
   if (o.preview) d.out(splitPreview(plan.slices));
   if (o.local) return runPartsLocal(o, d, plan, planUsd); // #815: no origin or --no-pr: the parts run in order in this folder (the milestone runner)

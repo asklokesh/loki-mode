@@ -228,7 +228,7 @@ export function watchRuns(onChange: () => void, retryMs = 3000, health: { onDown
 }
 /** Start a run: target is owner/repo#N or a plain task. */
 export type RoleModels = Partial<Record<"plan" | "dev" | "test" | "review" | "advisor", string>>;
-export interface StartOptions { repo: string; provider?: string; model?: string; budget?: string; roles?: RoleModels }
+export interface StartOptions { repo: string; provider?: string; model?: string; budget?: string; roles?: RoleModels; split?: boolean }
 export const startRun = (target: string, o: StartOptions): Promise<StartAck & { ok: true; pid: number; command: string }> => postJson("/v1/start", { target, ...o });
 
 /** Remove one run and its events. Resolves with what the server says was removed; rejects with the server's own error text. */
