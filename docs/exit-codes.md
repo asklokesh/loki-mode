@@ -92,7 +92,7 @@ unchanged.
 | 64 | Usage error: no task description, or an unknown leading `--option` (from 11.5.0; before that it was taken as task text and started a paid run) |
 | other nonzero | The run itself failed; this code is passed through unchanged (a 6 means PARTIAL, see the `loki start` run outcomes table) |
 
-`loki quick` has no `--json` flag; its structured result is `loki why --json`, schema: `schemas/why-result.schema.json` (`state.lastExitCode` carries the ladder above).
+`loki quick` has no `--json` flag; its structured result is `loki status --json`.
 
 Code 3 only ever raises an exit of 0, in quiet and `--verbose` modes alike;
 it never lowers another nonzero code. Edited assertion lines are disclosed in
