@@ -298,7 +298,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
     // A sealed FAILED run is the one exception: its draft may carry the backstop commit of what the run left uncommitted (supervisor.ts guardedBackstop), and it vouches for nothing.
     const rc = ((): Record<string, unknown> | null => { try { return seal.receipt_path ? JSON.parse(readFileSync(seal.receipt_path, "utf8")) as Record<string, unknown> : null; } catch { return null; } })();
     const hp = rc && seal.verdict !== "FAILED" ? branchHeadProblem(ctx.repoDir, ctx.runId, rc, ctx.branch) : null;
-    if (hp) return { status: "failed", data: {}, reason: `the pull request was not opened: ${hp}. Nothing was pushed; the work is kept on ${ctx.branch}` };
+    if (hp) return { status: "failed", data: {}, reason: `${hp}; nothing was pushed` }; // callers add their own lead ("PR not opened: ") and where the work is
   }
   mkdirSync(ctx.runDir, { recursive: true });
   // #687 CONTINUE: a run that continued a draft (commands/issues_run.ts prepareContinue) publishes on that draft's branch, so the same pull request

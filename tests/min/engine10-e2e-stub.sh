@@ -5289,6 +5289,21 @@ print("%s|%s|%s" % (rg.get("level"), ";".join(sorted(set(n.get("reason", "") for
 case "$L801" in "0|gh is not signed in"*"|noted") ok "#801 rungs reason: gh not signed in turns pull requests off and the rungs event says so ($L801)" ;; *) bad "#801 rungs reason gave '$L801' ($(grep -E '^(Outcome|publish)' "$l801_d/out.log" | tr '\n' ' '))" ;; esac
 # ---- #801 RUNGS REASON end ----
 
+# ---- #230 SEALED HEAD: branchHeadProblem (util/run_outputs.ts, called by stages/pr.ts runPr before any push) passes a branch at the receipt's head_sha
+# and names a branch one commit past it, on any branch name. This leg covers the check, not the runPr call site. Plant: return null at the end of branchHeadProblem.
+l230_d="$(mktemp -d "$T/l230.XXXXXX")"
+L230="$(bun --no-env-file --config=/dev/null -e 'const [root, d] = process.argv.slice(1), { branchHeadProblem } = await import(root + "/loki-ts/src/util/run_outputs.ts");
+const { execFileSync } = await import("node:child_process"), { writeFileSync } = await import("node:fs");
+const g = (...a) => execFileSync("git", ["-C", d, ...a], { encoding: "utf8" }).trim(), id = "e10-20261211T000000Z-0230";
+g("init", "-q", "-b", "main"); g("config", "user.name", "e2e"); g("config", "user.email", "e2e@example.invalid");
+writeFileSync(d + "/a.txt", "a\n"); g("add", "a.txt"); g("commit", "-q", "-m", "base"); g("checkout", "-q", "-b", "loki/" + id);
+writeFileSync(d + "/a.txt", "b\n"); g("commit", "-q", "-am", "work"); const sealed = g("rev-parse", "HEAD"), r = { run_id: id, verdict: "PARTIAL", head_sha: sealed };
+const at = branchHeadProblem(d, id, r); g("branch", "-q", "loki/issue-230", sealed); const other = branchHeadProblem(d, id, r, "loki/issue-230");
+writeFileSync(d + "/a.txt", "c\n"); g("commit", "-q", "-am", "after the seal"); const past = branchHeadProblem(d, id, r) ?? "";
+console.log([at === null, other === null, past.includes(sealed.slice(0, 12)) && past.includes("a commit added after the seal is never published")].join(","));' "$ROOT" "$l230_d" 2>&1)"
+[ "$L230" = "true,true,true" ] && ok "#230 sealed head: a branch at the sealed head passes on any branch name, one commit past it is named and refused" || bad "#230 sealed head gave '$L230'"
+# ---- #230 SEALED HEAD end ----
+
 # ---- #353 KEPT WORK: the stop line names the run branch only when it changes something against the run's base; an empty branch (or one holding only an
 # empty claim commit) lists the changed working-tree paths instead. Plant: return the branch line whenever the branch exists in run_outputs.ts keptWork.
 l353_d="$(mktemp -d "$T/l353.XXXXXX")"
