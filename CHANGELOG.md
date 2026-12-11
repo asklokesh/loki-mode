@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.238.1 - a keep list for variables your tests need inside agent sessions
+
+Closes a gap opened in 11.237.0, where secret-looking environment variables stopped reaching agent sessions with no way to keep one a project's tests need (#836, #834). Nothing here was run through the test suites yet; see Limits.
+
+### Added
+- A keep list that belongs to the person, never to the repository. Set it once with `loki config set --global session.keep_env 'PGPASSWORD,CLOUD_*'` (exact names, or a prefix ending in `*`); it is stored in your user settings file, `~/.config/loki-mode/settings.json`. Names on it reach every agent session of a run, including database connection settings and sessions run in a container. Nothing in a repository is read for this: a list placed in the repository's own config or `.env` is not honoured, and `loki config set` without `--global` refuses the key and says why.
+- The run tells you once, at the start, how many secret-looking variables are not passed to agent sessions and the exact way to pass one. Not printed under `--json` or `--quiet`.
+- Each session records how many variables were kept at your request and their names (never values), so a reviewer can see what the agent could read.
+
+### Changed
+- An agent session cannot read or write the user settings file that holds the keep list, so a session cannot widen the list for a later run.
+- One-turn model calls with no tools (judges, consults), the command-line judge and patch calls, and the review agent now get the same filtered environment as build sessions: the model provider's login and package-registry credentials, and nothing else secret-looking. Before, they received the full environment.
+- Database connection settings removed from a session are now counted as withheld, so the number in the hint is right.
+
+### Size
+- 10 files, 242 lines added, 19 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; the release syntax gate and the secret scan pass; no label file changed.
+- Three runs through the real engine on the test stub: with a database password name and a token name listed, both reached the build session, an unlisted one did not, and the run ended VERIFIED; with an empty list, exactly one hint line was printed; with `--json`, no hint and valid JSON on standard output.
+- The keep-list checks pass, and ten planted defects were each caught.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818). Two suites that exercise changed code (the judge through a stub CLI, and the container arguments) were not rerun.
+- No real container was started with a kept name; the container check builds the arguments only.
+- The guard that protects the settings file works on the text of a command, so a path built in pieces at run time is not caught by it; the session's own permission rules still deny Read and Edit of the file.
+- `claude --version`, `claude --help` and `claude auth status`, which send no prompt, still run with the full environment.
+
+### Truth meter
+- Truth meter: not measured on this candidate (e1399cc9e); no score exists on this machine.
+
 ## v11.238.0 - a container isolation tier; program parts on remote workers; 116 settings documented, 25 removed
 
 Fleet architecture lanes 5 and 7 and the rest of lane 6 (#828), and a settings pass (#777). Nothing here was run through the test suites or a real model run yet; see Limits.
