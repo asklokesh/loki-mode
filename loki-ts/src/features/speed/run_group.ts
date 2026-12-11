@@ -504,11 +504,23 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
    *  looks the item up by key instead of enqueueing again. */
   remote?: { key: string; attempt: number; item: string | null; at: string } | null;
   /** Fleet lane 5: the key (kid) whose signature on the remote receipt was accepted when the part landed, and the Hub runner that reported it. */
-  signed_by?: { kid: string; runner: string | null } | null }
+  signed_by?: { kid: string; runner: string | null } | null;
+  /** Fleet lane 10: the repository the part changes, by its name in record.repos; absent for the program's home repository (the record's checkout). */
+  repo?: string }
 export interface RecordWave { n: number; parts: Record<string, ProgramPart> }
 export interface AcceptanceLine { id: string; text: string; covers: string[]; added_wave: number; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null;
   /** Fleet lane 1: the tree the line was last shown green on (a check run on the integration tree after a merge, or the closing check), and the target base commit merged into it then. */
-  proven_on?: { tree: string; base: string | null } | null }
+  proven_on?: { tree: string; base: string | null } | null;
+  /** Fleet lane 10: the repositories this line needs built together (names in record.repos, "." for the home repository), as the planner marked them on
+   *  the part that carries it. Such a line is proven only by a check run with those repositories' final trees side by side; absent: one repository. */
+  needs?: string[];
+  /** Fleet lane 10: the final tree of each repository a spanning line was shown green with, side by side. */
+  proven_across?: Record<string, string> | null }
+/** Fleet lane 10: a repository other than the home one that a program changes: the checkout it was found at, its own program branch (made there without
+ *  being checked out, moved only by compare-and-swap), its target base, its integration worktree, the (base, tree) its lines were labelled on, and its
+ *  own pull request. */
+export interface ProgramRepo { path: string; branch: string | null; base_branch: string | null; integration: { id: string; worktree: string } | null; label_on: { base: string | null; tree: string; at: string } | null;
+  publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } }
 export interface ProgramInventory { patterns: string[]; commit: string | null; files: string[]; excluded: Record<string, string>; measured_at: string }
 /** How the oracle was shown to test something: the modernize oracle's own seal (its coverage floor), or the sealed tests run with the old units removed. */
 export type OracleEvidence = { kind: "coverage"; mid: string; unit: string } | { kind: "red_without_old"; command: string; exit_code: number; removed: string[] };
@@ -535,6 +547,8 @@ export interface ProgramRecord extends MilestoneRecord {
    *  script refuses an origin changed since); url, draft and head are written once a pull request was opened or updated for that head. Absent: no
    *  pull request is wanted (--no-pr) or the checkout had no origin. */
   publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string };
+  /** Fleet lane 10: the other repositories this program changes, by name. Absent for a program of one repository. */
+  repos?: Record<string, ProgramRepo>;
 }
 export interface Program { path: string; rec: ProgramRecord }
 export class ProgramWriteError extends Error {}
@@ -643,12 +657,13 @@ export function finishPart(repoDir: string, p: Program, id: string, r: PartResul
 }
 /** Resume (a new process on this checkout): a done part whose commit is no longer in target is lost (a history rewrite), never counted VERIFIED, and
  *  the lines it proved are open again; a started part is in flight (resume its run_id in its worktree); held, lost and planned parts are for the planner. */
-export function recoverProgram(repoDir: string, p: Program, target: string): { done: string[]; inFlight: { id: string; run_id: string | null; worktree: string | null }[]; toPlan: string[]; lost: string[] } {
+export function recoverProgram(repoDir: string, p: Program, target: string, where?: (x: ProgramPart) => { repoDir: string; target: string }): { done: string[]; inFlight: { id: string; run_id: string | null; worktree: string | null }[]; toPlan: string[]; lost: string[] } {
   const res = { done: [] as string[], inFlight: [] as { id: string; run_id: string | null; worktree: string | null }[], toPlan: [] as string[], lost: [] as string[] };
   const latest = new Set<ProgramPart>(p.rec.waves.flatMap((w) => Object.values(w.parts)).map((x) => findPart(p.rec, x.id)!));
   for (const x of latest) {
-    if (x.state === "done" && !(x.result?.verdict === "VERIFIED" && partLanded(repoDir, x.result.head_sha, target))) {
-      x.state = "lost"; x.note = `its commit ${x.result?.head_sha ?? "(none recorded)"} is not in ${target}`; res.lost.push(x.id);
+    const at = where ? where(x) : { repoDir, target }; // fleet lane 10: a part of another repository is measured against that repository's program branch
+    if (x.state === "done" && !(x.result?.verdict === "VERIFIED" && partLanded(at.repoDir, x.result.head_sha, at.target))) {
+      x.state = "lost"; x.note = `its commit ${x.result?.head_sha ?? "(none recorded)"} is not in ${at.target}`; res.lost.push(x.id);
       for (const l of p.rec.acceptance) if (l.state === "proven" && l.proven_by?.part === x.id) { l.state = "open"; l.proven_by = null; }
     }
     if (x.state === "done") res.done.push(x.id);

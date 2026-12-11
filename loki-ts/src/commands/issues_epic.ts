@@ -25,6 +25,10 @@ export interface Slice {
   supersedes?: string;
   /** Program mode: the old-behaviour test files this (characterization) part writes; sealed once the part is done and landed. */
   seals?: string[];
+  /** Program mode, several repositories (fleet lane 10): the repository this part changes (a name; absent: the home repository), and the repositories
+   *  its acceptance needs built together (its lines are proven only with their final trees side by side). */
+  repo?: string;
+  needs?: string[];
 }
 /** Program mode: a goal line the planner dropped, with its written reason. */
 export interface DroppedLine { line: string; reason: string }
@@ -155,14 +159,18 @@ export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = proces
     const files = o.files === undefined ? [] : strList(o.files, 50);
     if (!files) return { ok: false, reason: `${o.id}: files must be a list of paths` };
     const listed = Array.isArray(o.files) ? new Set(o.files.filter((x): x is string => typeof x === "string").map(oneLine).filter((x) => x !== "")).size : 0, dropped = listed - files.length;
-    let prog: Pick<Slice, "lines" | "supersedes" | "seals"> = {};
+    let prog: Pick<Slice, "lines" | "supersedes" | "seals" | "repo" | "needs"> = {};
     if (program) {
       const lines = o.lines === undefined ? [] : strList(o.lines, Infinity);
       if (!lines) return { ok: false, reason: `${o.id}: lines must be a list of goal line ids` };
       if (o.supersedes !== undefined && o.supersedes !== null && (typeof o.supersedes !== "string" || !ID_RE.test(o.supersedes))) return { ok: false, reason: `${o.id}: supersedes must be the id of an earlier part` };
       const seals = o.seals === undefined || o.seals === null ? [] : strList(o.seals, Infinity);
       if (!seals) return { ok: false, reason: `${o.id}: seals must be a list of test file paths` };
-      prog = { ...(lines.length ? { lines } : {}), ...(typeof o.supersedes === "string" ? { supersedes: o.supersedes } : {}), ...(seals.length ? { seals } : {}) };
+      if (o.repo !== undefined && o.repo !== null && (typeof o.repo !== "string" || !REPO_NAME_RE.test(o.repo.trim()))) return { ok: false, reason: `${o.id}: repo must be the name of one repository` };
+      const needs = o.needs === undefined || o.needs === null ? [] : strList(o.needs, Infinity);
+      if (!needs || needs.some((n) => !REPO_NAME_RE.test(n))) return { ok: false, reason: `${o.id}: needs must be a list of repository names` };
+      const repo = typeof o.repo === "string" && o.repo.trim() !== "" ? o.repo.trim() : null;
+      prog = { ...(lines.length ? { lines } : {}), ...(typeof o.supersedes === "string" ? { supersedes: o.supersedes } : {}), ...(seals.length ? { seals } : {}), ...(repo ? { repo } : {}), ...(needs.length ? { needs: [...new Set(needs)] } : {}) };
     }
     slices.push({ id: o.id, title: oneLine(o.title), acceptance, depends_on: [...new Set(deps)], files, ...(dropped > 0 ? { files_dropped: dropped } : {}), ...prog });
   }
@@ -214,7 +222,11 @@ export const invalidSplitNote = (reason: string): string =>
 export const epicTag = (n: number): string => (n > 0 ? `#${n}` : "task");
 /** Program mode (a goal delivered as waves of parts): the wave being planned, the program record the planner reads, and the sealed old-behaviour
  *  tests every part must keep green. The record is written by the program driver; the planner only reads it. */
-export interface ProgramWave { wave: number; recordPath: string; mustKeepGreen?: readonly string[] }
+export interface ProgramWave { wave: number; recordPath: string; mustKeepGreen?: readonly string[];
+  /** Fleet lane 10: the repositories the program knows besides this one ("." names this one). Absent or empty: one repository, and the brief is unchanged. */
+  repos?: readonly { name: string; path: string }[] }
+/** A repository name a planner may give: a folder or repository name, or owner/name. */
+export const REPO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99})?$|^\.$/;
 const PLAN_RULES = [
   "When a criterion changes behavior an existing test asserts (for example replacing ILIKE search with full-text search), search the repository's tests for it, put that test file in the slice's files, and say in the criterion that the test is updated to the new behavior. Never write \"existing tests still pass\" for behavior the slice replaces: the implementer treats an unnamed existing test as read-only and stops on the contradiction.",
   "Never write a criterion that requires a whole test suite, lint or build to pass (for example \"npm run test passes\"): the repository may already have failures the slice did not cause. Write the slice's own checks (named test files, typecheck of its files) and \"no new failures\", because the harness excuses failures already present on the base commit.",
@@ -233,6 +245,7 @@ function programBrief(slug: string, i: GhIssue, outPath: string, p: ProgramWave,
     "Earlier waves are already in the tree: depends_on names only parts of this wave. Give each part ids unique across the program, for example w" + k + "-1.",
     `Use at most ${max} parts in this wave; one part is fine. Prefer parts that can be built at the same time over a chain.`,
     'List in "files" every path the part will write: that list is its write scope. Parts whose lists share no path and that do not depend on each other are built at the same time; a part with an empty list runs alone. A part that writes outside its list is not merged and is built again alone.',
+    ...(p.repos?.length ? [`This program changes several repositories. You are in the home repository, named "."; the others are ${p.repos.map((r) => `"${r.name}" (${r.path})`).join(", ")}. A part changes exactly one repository: give "repo": "<name>" on a part that changes another one, and leave it out for the home repository. Its "files" are paths in that repository. A part may depend on a part in another repository; the dependency lands first. A part whose acceptance can only be checked with several repositories built together (for example a client here and its server there) lists them in "needs": ["<name>", "."]; its lines count only when a check passes with those repositories' final trees side by side. Naming a repository not listed here makes the program ask the person where it is before that part runs.`] : []),
     'Name in "lines" the goal line ids from the record that each part proves. A part that ended FAILED or PARTIAL may be re-scoped as a new part with a new id and "supersedes": "<old id>"; the new part carries every goal line the old one held. Never drop a goal line silently: a line you drop goes in "dropped" with a written reason.',
     "When every goal line is proven, or dropped with a reason, and nothing is left to build, answer complete instead of planning a wave.",
     ...PLAN_RULES,

@@ -1368,7 +1368,7 @@ export async function partStop(cwd: string, r: RunResult, since: number): Promis
 }
 /** The program's branch, loki/prog-<key>: created at the person's HEAD commit WITHOUT being checked out (git refuses one branch in two worktrees, and the
  *  person's checkout is never touched), by compare-and-swap from nothing. A checkout that an earlier Loki left on a program branch is refused, never moved. */
-function programBranch(repoDir: string, rec: import("../features/speed/run_group.ts").ProgramRecord, progId: string): { branch: string; line: string } | { error: string } {
+function programBranch(repoDir: string, rec: { branch?: string | null; base_branch?: string | null }, progId: string): { branch: string; line: string } | { error: string } {
   const g = (a: string[]): string => { try { return safeGit(repoDir, a).trim(); } catch { return ""; } };
   const cur = g(["symbolic-ref", "-q", "--short", "HEAD"]), name = `loki/${progId}`;
   if (cur.startsWith("loki/prog-")) return { error: `your checkout is on the program branch ${cur} (an earlier Loki checked it out); switch to another branch (for example git switch ${rec.base_branch ?? "main"}), then run loki start again` };
@@ -1382,6 +1382,20 @@ function programBranch(repoDir: string, rec: import("../features/speed/run_group
     return { branch: name, line: `loki: program ${progId} works on branch ${name}, made from ${(from ? rec.branch : cur) || "the detached HEAD"} at ${start.slice(0, 12)}; your checkout is not changed` };
   }
   return { branch: name, line: `loki: program ${progId} works on branch ${name}; your checkout stays on ${cur || "its detached HEAD"}` };
+}
+/** Fleet lane 10: a folder that is a checkout of its own: the top of a git working tree whose .git is a directory (a linked worktree, which Loki's managed
+ *  worktrees are, is refused), named by its real path. */
+function ownCheckout(dir: string): { dir: string } | { error: string } {
+  let real = ""; try { real = realpathSync(dir); } catch { return { error: `${dir} does not exist` }; }
+  try { if (!statSync(join(real, ".git")).isDirectory()) return { error: `${real} is a linked worktree, not a checkout of its own` }; } catch { return { error: `${real} is not a git checkout` }; }
+  let top = ""; try { top = realpathSync(safeGit(real, ["rev-parse", "--show-toplevel"]).trim()); } catch { /* not a working tree */ }
+  return top === real ? { dir: real } : { error: `${real} is not the top folder of a git checkout` };
+}
+/** Fleet lane 10: the names a repository answers to: its folder name, and its origin's repository name and owner/name when the origin is on GitHub. */
+function repoNames(dir: string): string[] {
+  const out = [basename(dir).toLowerCase()], o = readOriginUrl(dir), m = o ? /[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(o) : null;
+  if (m) out.push(m[2]!.toLowerCase(), `${m[1]}/${m[2]}`.toLowerCase());
+  return [...new Set(out)];
 }
 /** The env every part attempt runs under, on the driver's machine or on a Hub worker (fleet lane 5, commands/queue.ts): a part never splits, re-decomposes
  *  into a group (LOKI_MILESTONE, as the milestone runner set it) or starts a program and never replays an earlier verdict; it runs on the program's
@@ -1411,11 +1425,11 @@ async function remoteSetup(repoDir: string, env: NodeJS.ProcessEnv, fetchImpl: t
   return { hub, origin, repo: gh ?? `origin.local/${createHash("sha256").update(origin).digest("hex").slice(0, 16)}` };
 }
 /** The account's inputs from the record (issues_epic.ts programOutcome reads ProgramState). `progRef` is the program branch every landing is measured against. */
-async function programStateOf(repoDir: string, progRef: string, rec: import("../features/speed/run_group.ts").ProgramRecord, o: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]> }): Promise<{ state: import("./issues_epic.ts").ProgramState; oracleNote: string; closingId: string | null }> {
+async function programStateOf(repoDir: string, progRef: string, rec: import("../features/speed/run_group.ts").ProgramRecord, o: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; where?: (x: import("../features/speed/run_group.ts").ProgramPart) => { repoDir: string; target: string } }): Promise<{ state: import("./issues_epic.ts").ProgramState; oracleNote: string; closingId: string | null }> {
   const rg = await import("../features/speed/run_group.ts");
   const parts = rec.waves.flatMap((w) => Object.values(w.parts).map((x) => ({ w: w.n, x })));
   const closing = parts.filter((p) => p.x.closing).at(-1)?.x ?? null;
-  const integrated = parts.every((p) => p.x.state !== "done" || rg.partLanded(repoDir, p.x.result?.head_sha ?? null, progRef));
+  const integrated = parts.every((p) => { const w = o.where ? o.where(p.x) : { repoDir, target: progRef }; return p.x.state !== "done" || rg.partLanded(w.repoDir, p.x.result?.head_sha ?? null, w.target); });
   const nothing = !rec.inventory || rec.inventory.files.length === 0;
   let oracle: import("./issues_epic.ts").ProgramOracle | null = null, oracleNote = nothing ? (rec.inventory ? `the inventory patterns (${rec.inventory.patterns.join(", ")}) matched no tracked file` : "no old behaviour to compare (no existing code to keep)") : "old behaviour was not sealed";
   if (rec.oracle) {
@@ -1438,11 +1452,14 @@ async function programStateOf(repoDir: string, progRef: string, rec: import("../
  *  folder. `explicit`: started with `loki start --program` (a stopped program is restarted only then, and says so). `remote` (fleet lane 5): every part
  *  attempt runs on a Hub worker; kept in the record, so a start that continues the program stays remote. Refused (exit 2, nothing enqueued) when no
  *  Hub work queue answers or the checkout has no origin a worker can fetch: never a silent fallback to running the parts here. */
-export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
+export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
   const env = o.env ?? process.env, goal = o.goal.trim(), rg = await import("../features/speed/run_group.ts"), ep = await import("./issues_epic.ts"), pid = await import("../util/run_pid.ts");
   const gi = await import("../util/group_integrate.ts"), fu = await import("../features/speed/fix_units.ts");
   const lokiDir = join(o.repoDir, ".loki"), key = rg.programKey(goal).slice(0, 16), progId = `prog-${key}`;
   const d: ProgramDeps = { plan: ep.planWave, runner: makeDefaultRunner(lokiDir), out: (s) => void process.stdout.write(s), ...o.inject };
+  // Fleet lane 10: each --repo folder must be a checkout of its own (not a linked worktree, not this one); refused before anything is written.
+  const named: string[] = [];
+  for (const r of o.repos ?? []) { const c = ownCheckout(resolve(o.repoDir, r)); if ("error" in c) { d.out(`loki: --repo ${r}: ${c.error}; nothing was run\n`); return 2; } const hc = ownCheckout(o.repoDir); if ("dir" in hc && c.dir === hc.dir) { d.out(`loki: --repo ${r} is this checkout itself; nothing was run\n`); return 2; } named.push(c.dir); }
   const verifyReceipt = d.verifyReceipt ?? (await import("../engine10/verify_cmd.ts")).verifyReceipt;
   const reprove = d.reprove ?? (async (repo: string, runDir: string) => (await import("../engine10/proof_rerun.ts")).rerunProof(repo, runDir, undefined, env));
   const runCheck = d.runCheck ?? (async (cwd: string, cmd: string) => (await import("../util/shell.ts")).run(["sh", "-c", cmd], { cwd, group: true, timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
@@ -1460,6 +1477,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         for (const ext of [".json", ".parts", ".ledger", ".account.txt"]) { try { if (existsSync(base + ext)) renameSync(base + ext, `${base}.set-aside-${stamp}${ext}`); } catch (e) { throw new Error(`--fresh could not set the open program record aside (${(e as Error).message})`); } }
         const ob = `loki/${progId}`, cur = g(o.repoDir, ["symbolic-ref", "-q", "--short", "HEAD"]);
         const moved = cur !== ob && g(o.repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${ob}`]) !== "" && (() => { try { safeGit(o.repoDir, ["branch", "-m", ob, `${ob}-set-aside-${stamp}`]); return true; } catch { return false; } })();
+        for (const [nm, rp] of Object.entries(old.rec.repos ?? {})) if (g(rp.path, ["rev-parse", "--verify", "-q", `refs/heads/${ob}`]) !== "") { try { safeGit(rp.path, ["branch", "-m", ob, `${ob}-set-aside-${stamp}`]); } catch (e) { throw new Error(`--fresh could not set the program branch in repository ${nm} aside (${(e as Error).message.split("\n")[0]})`); } } // fleet lane 10: a new program never inherits the set-aside one's commits in another repository
         d.out(`loki: --fresh: the open program for this goal was set aside as ${relPath(o.repoDir, `${base}.set-aside-${stamp}.json`)}${moved ? `, its branch kept as ${ob}-set-aside-${stamp}` : ""}; starting a new program\n`);
       }
     }
@@ -1472,7 +1490,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     }
     // Fleet lane 10: a complete program whose pull request was never recorded (a crash between the push and the record) publishes it again from the
     // account, without a planner session or a part: push-pr finds the open pull request for the branch before it would create one.
-    if (p.rec.complete && !o.noPr && p.rec.publish && !p.rec.publish.url && p.rec.branch) return await programAccount(o, `refs/heads/${p.rec.branch}`, p, { stopped: null, verifyReceipt, out: d.out, progId });
+    if (p.rec.complete && !o.noPr && p.rec.branch && [p.rec.publish, ...Object.values(p.rec.repos ?? {}).map((r) => r.publish)].some((x) => x && !x.url)) {
+      const rec0 = p.rec, hb = `refs/heads/${p.rec.branch}`;
+      return await programAccount(o, hb, p, { stopped: null, verifyReceipt, out: d.out, progId, where: (x) => { const r = x.repo ? rec0.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: hb }; } });
+    }
     let hub: import("./queue.ts").Cp | null = null;
     if (o.remote || p.rec.remote) { // checked before the record says running, so a refused start changes nothing
       const rs = await remoteSetup(o.repoDir, env, d.hubFetch ?? fetch);
@@ -1515,6 +1536,46 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const userEnv = cap > 0 ? groupEnv({ ...env, LOKI_BUDGET_LEDGER: env["LOKI_BUDGET_LEDGER"] || ledger }, cap, o.repoDir) : env;
     const childEnv = partRunEnv({ ...userEnv, ...idn.env }, { progId, key, provider: o.provider });
     const capReached = async (): Promise<boolean> => cap > 0 && ((await import("../runner/budget.ts")).ledgerSum(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger) ?? 0) >= cap;
+    // Fleet lane 10: one context per repository the program changes. The home repository is this checkout (the record's own fields); another one has its
+    // own program branch (same name, made there without being checked out, moved only by compare-and-swap), managed worktrees, identity, integration
+    // worktree and pull request, kept under record.repos[name]. A part runs and lands only in its own repository's context; the integrator stays one.
+    type Ctx = { name: string | null; dir: string; ref: string; branch: string; tipOf: () => string; mb: typeof mb; wts: typeof wts; identArgs: string[]; childEnv: NodeJS.ProcessEnv; intWt: string;
+      st: () => { base_branch?: string | null; label_on?: { base: string | null; tree: string; at: string } | null; integration?: { id: string; worktree: string } | null; publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } } };
+    const home: Ctx = { name: null, dir: o.repoDir, ref: progRef, branch: br.branch, tipOf, mb, wts, identArgs, childEnv, intWt, st: () => p!.rec };
+    const ctxs = new Map<string, Ctx>();
+    /** Where a repository name points: one the program joined, a person's answer ("repo <name>: <folder>"), a --repo folder, else a registered checkout
+     *  of its own whose folder or origin name matches exactly once. Anything else is a question for the person. */
+    const findRepo = async (name: string): Promise<{ dir: string } | { question: string }> => {
+      const joined = p!.rec.repos?.[name]; if (joined) return { dir: joined.path };
+      const ask = (why: string): { question: string } => ({ question: `a part names the repository "${name}", ${why}. Tell Loki where its checkout is: loki answer --text "repo ${name}: <checkout folder>", then run loki start` });
+      for (const a of [...p!.rec.answers].reverse()) { const m = /^\s*repo\s+(\S+)\s*:\s*(.+?)\s*$/im.exec(a.text); if (m && m[1] === name) { const c = ownCheckout(resolve(o.repoDir, m[2]!)); return "error" in c ? ask(`and the answer names ${m[2]}, which ${c.error.replace(/^\S+ /, "")}`) : c.dir === home.dir ? ask("and the answer names this checkout itself") : c; } }
+      const homeReal = ownCheckout(o.repoDir), want = name.toLowerCase(), pick = (dirs: string[]): string[] => [...new Set(dirs.filter((x) => !("dir" in homeReal) || x !== homeReal.dir).filter((x) => repoNames(x).includes(want)))];
+      const own = pick(named); if (own.length === 1) return { dir: own[0]! }; if (own.length > 1) return ask(`which matches ${own.length} --repo folders (${own.join(", ")})`);
+      const reg = pick((await import("../util/repo_record.ts")).registeredCheckouts(env).flatMap((x) => { const c = ownCheckout(x); return "dir" in c ? [c.dir] : []; }));
+      return reg.length === 1 ? { dir: reg[0]! } : ask(reg.length ? `which matches ${reg.length} registered checkouts (${reg.join(", ")})` : "which is not a checkout you named with --repo or registered on this machine");
+    };
+    /** The context of a repository by name, joining it to the program on first use: its program branch, its managed worktrees and identity, its integration
+     *  worktree, its pinned origin. A failure is a question for the person (the program is held), never a silent fallback to another repository. */
+    const ctxOf = async (name: string | null | undefined): Promise<Ctx | { question: string }> => {
+      if (!name || name === ".") return home;
+      const have = ctxs.get(name); if (have) return have;
+      const f = await findRepo(name); if ("question" in f) return f;
+      const st0: import("../features/speed/run_group.ts").ProgramRepo = p!.rec.repos?.[name] ?? { path: f.dir, branch: null, base_branch: null, integration: null, label_on: null };
+      const b2 = programBranch(f.dir, st0, progId); if ("error" in b2) return { question: `repository ${name} (${f.dir}): ${b2.error}` };
+      st0.branch = b2.branch;
+      if (!o.noPr && !st0.publish) { const og = readOriginUrl(f.dir); if (og) st0.publish = { origin: og }; }
+      p!.rec.repos = { ...(p!.rec.repos ?? {}), [name]: st0 }; rg.writeProgram(p!.path, p!.rec);
+      const rmb = checkoutBase(f.dir, env), rwts = makeWorktrees(f.dir, { managed: rmb, say: d.out }), ridn = managedIdentity(rmb);
+      if (!ridn.ok) return { question: `repository ${name} (${f.dir}): ${ridn.error}` };
+      const ref = `refs/heads/${b2.branch}`, tip = (): string => g(f.dir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+      const cur = st0.integration, iwt = cur && existsSync(join(cur.worktree, ".git")) && g(cur.worktree, ["rev-parse", "--is-inside-work-tree"]) === "true" ? cur.worktree : (() => { const id = freshRunId(), wt = rwts.create(id, tip()); st0.integration = { id, worktree: wt }; rg.writeProgram(p!.path, p!.rec); return wt; })();
+      const c: Ctx = { name, dir: f.dir, ref, branch: b2.branch, tipOf: tip, mb: rmb, wts: rwts, identArgs: ["-c", `user.name=${ridn.name}`, "-c", `user.email=${ridn.email}`], childEnv: partRunEnv({ ...userEnv, ...ridn.env }, { progId, key, provider: o.provider }), intWt: iwt, st: () => p!.rec.repos![name]! };
+      ctxs.set(name, c); d.out(`loki: program ${progId}: repository ${name}: ${b2.line.replace(/^loki: program \S+ /, "")} (${f.dir})\n`);
+      return c;
+    };
+    /** Where a part's landing is measured without joining anything: its repository's program branch, or the home one. */
+    const landWhere = (x: import("../features/speed/run_group.ts").ProgramPart): { repoDir: string; target: string } => { const r = x.repo ? p!.rec.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: progRef }; };
+    const known = (): { name: string; path: string }[] => { const m = new Map<string, string>(Object.entries(p!.rec.repos ?? {}).map(([k, v]) => [k, v.path])); for (const x of named) { const nm = basename(x); if (![...m.values()].includes(x) && !m.has(nm)) m.set(nm, x); } return [...m].map(([name, path]) => ({ name, path })); };
     const partsDir = p.path.replace(/\.json$/, ".parts"); // each part's issue file (its goal lines, word for word), named by part id, beside the record
     const par = o.parallel ?? (((n) => (Number.isInteger(n) && n >= 1 ? n : 1))(Number(env["LOKI_EPIC_PARALLEL"]))); // one part at a time unless --parallel N or LOKI_EPIC_PARALLEL asks for more (side by side has not been measured through the real engine yet)
     // Stop ends the program's work, not only its driver: the driver's own run.pid (so `loki stop` here finds it), a SIGTERM handler that stops every live
@@ -1531,52 +1592,55 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     process.once("exit", () => { try { dropPid(); rmSync(ownDir, { recursive: true, force: true }); } catch { /* gone */ } });
     (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true;
     process.once("SIGTERM", () => { void (async () => { try { await stopParts(); const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk?.wanted !== "stopped") wantedNow("stopped", "stopped by a signal"); } catch { /* exiting anyway */ } process.exit(143); })(); });
-    let noProg = p.rec.no_progress_rounds ?? 0, stopped: string | null = null, peak = 0, landedSince = false; // landedSince: a part landed since the last closing check or base merge round
+    let noProg = p.rec.no_progress_rounds ?? 0, stopped: string | null = null, peak = 0, landedSince = false, completing = false; // landedSince: a part landed since the last closing check or base merge round
     /** A closing check or a base-merge round that follows no landed part is a round without progress: a planner that keeps answering complete on lines
      *  nothing proves, or a base that never merges, ends with the no-progress stop instead of paying for planner sessions without end. */
     const idleRound = (): boolean => { if (landedSince) { landedSince = false; return false; } ++noProg; p!.rec.no_progress_rounds = noProg; rg.writeProgram(p!.path, p!.rec); if (noProg < noProgressRounds(env)) return false; stopped = `${noProg} rounds in a row closed no goal line that was open before the round`; wantedNow("stopped", stopped); return true; };
-    const keep = (wt: string | null, runId: string): void => { if (wt) try { finishManaged(mb, wt, runId); } catch { /* the worktree simply stays */ } }; // the run's end line in the repo record; a worktree that did not land is kept with its reason
+    const keep = (wt: string | null, runId: string, b = mb): void => { if (wt) try { finishManaged(b, wt, runId); } catch { /* the worktree simply stays */ } }; // the run's end line in the repo record; a worktree that did not land is kept with its reason
     const history = (x: import("../features/speed/run_group.ts").ProgramPart, line: string): void => { x.note = line; d.out(`loki: program ${progId}: part ${x.id}: ${line}\n`); };
     // The one integrator: merges run one at a time, in the order attempts finish (a dependent starts only after its dependencies landed).
     let gate: Promise<unknown> = Promise.resolve();
     const serial = <T>(f: () => Promise<T>): Promise<T> => { const r = gate.then(f, f); gate = r.catch(() => undefined); return r; };
+    const cOf = (x: import("../features/speed/run_group.ts").ProgramPart): Ctx => (x.repo && x.repo !== "." ? ctxs.get(x.repo) : home) ?? home; // a part runs only after ctxOf joined its repository
     const rowsOf = (receipt: string | null): { line?: unknown; status?: unknown }[] => { try { const j = JSON.parse(readFileSync(resolve(o.repoDir, receipt ?? ""), "utf8")) as { issue_acceptance?: unknown }; return Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown; status?: unknown }[] : []; } catch { return []; } };
     const integrate = (x: import("../features/speed/run_group.ts").ProgramPart, head: string, receipt: string, runId: string, wt: string | null): Promise<ProgramStopNote | null> => serial(async () => {
       const bn = boundary(x.id);
-      if (bn) { Object.assign(x, { state: "planned", started_at: null }); x.result = { verdict: "VERIFIED", rc: 0, head_sha: head, receipt }; history(x, `VERIFIED on its own base, not merged: the program was ${bn.kind === "cancel" ? "stopped" : "held"} before its merge; it runs again when the program continues`); rg.writeProgram(p!.path, p!.rec); keep(wt, runId); return bn; }
-      const tip = tipOf(), proofDir = dirname(resolve(o.repoDir, receipt)), rows = rowsOf(receipt);
+      const c = cOf(x);
+      if (bn) { Object.assign(x, { state: "planned", started_at: null }); x.result = { verdict: "VERIFIED", rc: 0, head_sha: head, receipt }; history(x, `VERIFIED on its own base, not merged: the program was ${bn.kind === "cancel" ? "stopped" : "held"} before its merge; it runs again when the program continues`); rg.writeProgram(p!.path, p!.rec); keep(wt, runId, c.mb); return bn; }
+      const tip = c.tipOf(), proofDir = dirname(resolve(o.repoDir, receipt)), rows = rowsOf(receipt);
       const met = rows.map((r, i) => ({ k: i + 1, id: r.status === "met" && typeof r.line === "string" ? /^\[(L\d+)\] /.exec(r.line)?.[1] ?? null : null })).filter((r): r is { k: number; id: string } => !!r.id && (x.lines ?? []).includes(r.id));
       let green: string[] = [];
+      const spans = (lid: string): boolean => (p!.rec.acceptance.find((l) => l.id === lid)?.needs ?? []).some((n) => n !== (c.name ?? ".")); // fleet lane 10: not judged on one repository's tree
       const checks = async (iwt: string): Promise<{ ok: boolean; why?: string }> => {
         let rec0: { checks?: { name?: unknown; cmd?: unknown; result?: unknown }[] } = {}; try { rec0 = JSON.parse(readFileSync(resolve(o.repoDir, receipt), "utf8")) as typeof rec0; } catch { /* no recorded checks */ }
         const named = (Array.isArray(rec0.checks) ? rec0.checks : []).filter((c) => c.result === "pass" && typeof c.cmd === "string" && c.cmd.trim() !== "" && /test|suite/i.test(String(c.name ?? ""))).map((c) => String(c.cmd));
         const cmds = named.length ? [...new Set(named)] : ((tc) => (tc.length ? [tc.join(" ")] : []))(rg.testCommand(iwt, env)); // the suite the part's receipt names, else the repo profile's test command
         for (const c of cmds) { const r = await runCheck(iwt, c); if (r.exitCode !== 0) return { ok: false, why: r.silent ? `\`${c}\` printed nothing for ${cmdSilenceS(env)}s on the merged tree and was stopped` : `\`${c}\` exits ${r.exitCode} on the merged tree` }; }
         if (existsSync(join(proofDir, "loki-proof.sh"))) {
-          const rr = await reprove(iwt, proofDir), bad = met.filter((m) => { const e = rr && !rr.refused ? rr.lines[String(m.k)] : undefined; return !(e && e.proved > 0 && e.failed === 0); });
+          const rr = await reprove(iwt, proofDir), bad = met.filter((m) => !spans(m.id)).filter((m) => { const e = rr && !rr.refused ? rr.lines[String(m.k)] : undefined; return !(e && e.proved > 0 && e.failed === 0); });
           if (!rr || rr.refused) return { ok: false, why: `its kept proof could not run on the merged tree${rr?.refused ? `: ${rr.refused}` : ""}` };
           if (bad.length) return { ok: false, why: `its proof no longer passes on the merged tree for ${bad.map((b) => b.id).join(", ")}` };
           green = met.map((m) => m.id);
         }
         return { ok: true };
       };
-      const m = await gi.mergeOnePart({ wt: intWt, ref: progRef, expectOld: tip, commit: head, message: `loki program ${key}: land part ${x.id}`, ident: identArgs, checks });
+      const m = await gi.mergeOnePart({ wt: c.intWt, ref: c.ref, expectOld: tip, commit: head, message: `loki program ${key}: land part ${x.id}`, ident: c.identArgs, checks });
       const at = new Date().toISOString();
       if (m.kind === "lost_race") throw new Error(`the program branch moved under this driver (it is now ${m.tip.slice(0, 12)}); another driver changed it`);
       if (m.kind !== "merged") {
         x.merge = { state: m.kind === "conflict" ? "conflict" : "red", at, why: m.kind === "conflict" ? `merge conflict in ${m.files.join(", ") || "unknown files"}` : m.why, ...(m.kind === "conflict" ? { files: m.files } : {}) };
-        rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, progRef); // VERIFIED on its own base, not landed: held
-        history(x, `VERIFIED on its own base but not landed: ${x.merge.why}; a fix part rebuilds it next round`); keep(wt, runId);
+        rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, c.ref); // VERIFIED on its own base, not landed: held
+        history(x, `VERIFIED on its own base but not landed: ${x.merge.why}; a fix part rebuilds it next round`); keep(wt, runId, c.mb);
         return null;
       }
       x.merge = { state: "merged", at, tree: m.tree }; landedSince = true;
-      rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, progRef);
-      for (const lid of green) { const l = p!.rec.acceptance.find((a) => a.id === lid); if (l && l.state !== "dropped") { rg.proveLine(p!, lid, { part: x.id, receipt }); l.proven_on = { tree: m.tree, base: null }; } } // proven only by its check on the merged tree
+      rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, c.ref);
+      for (const lid of green) { const l = p!.rec.acceptance.find((a) => a.id === lid); if (l && l.state !== "dropped") { rg.proveLine(p!, lid, { part: x.id, receipt }); l.proven_on = spans(lid) ? null : { tree: m.tree, base: null }; } } // a line that needs other repositories is shown green only by the closing check, with them side by side // proven only by its check on the merged tree
       if (met.length && !green.length) d.out(`loki: program ${progId}: part ${x.id} landed but kept no proof script, so ${met.map((r) => r.id).join(", ")} ${met.length === 1 ? "is" : "are"} not proven on the merged tree and will end open\n`);
       rg.writeProgram(p!.path, p!.rec);
-      history(x, `landed on ${br.branch} at ${m.head.slice(0, 12)} (checks green on the merged tree)`);
-      const f = wt ? finishManaged(mb, wt, runId, { landed: progRef }) : null; if (f && f.worktree !== "removed") d.out(`loki: program ${progId}: part ${x.id}: ${f.line}\n`);
-      if (x.seals?.length && !p!.rec.oracle) { try { rg.sealProgramOracle(o.repoDir, p!, { commit: head, files: x.seals, sealed_by: { part: x.id, receipt } }); d.out(`loki: program ${progId}: old-behaviour tests sealed by ${x.id}: ${x.seals.join(", ")}\n`); await oracleStrength(o.repoDir, p!, env, d); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the tests ${x.id} names could not be sealed (${(e as Error).message})\n`); } }
+      history(x, `landed on ${c.branch}${c.name ? ` in ${c.name}` : ""} at ${m.head.slice(0, 12)} (checks green on the merged tree)`);
+      const f = wt ? finishManaged(c.mb, wt, runId, { landed: c.ref }) : null; if (f && f.worktree !== "removed") d.out(`loki: program ${progId}: part ${x.id}: ${f.line}\n`);
+      if (x.seals?.length && !p!.rec.oracle && !c.name) { try { rg.sealProgramOracle(o.repoDir, p!, { commit: head, files: x.seals, sealed_by: { part: x.id, receipt } }); d.out(`loki: program ${progId}: old-behaviour tests sealed by ${x.id}: ${x.seals.join(", ")}\n`); await oracleStrength(o.repoDir, p!, env, d); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the tests ${x.id} names could not be sealed (${(e as Error).message})\n`); } }
       return null;
     });
     /** One attempt of one part: its own worktree and branch cut from the program tip, an ordinary run, the scope fence, then the integrator. */
@@ -1585,36 +1649,36 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const title = `Part ${x.id}: ${x.title}`, body = lines.length ? `${x.slice}\n\nAcceptance criteria:\n${lines.map((l) => `- ${lineTag(l.id, l.text)}`).join("\n")}` : x.slice;
       const want = lines.map((l) => lineTag(l.id, l.text)), got = issueAcceptance(`${title}\n\n${body}`);
       if (lines.length && JSON.stringify(got) !== JSON.stringify(want)) { rg.finishPart(o.repoDir, p!, x.id, { run_id: null, verdict: `NOT RUN (its ${want.length} goal lines would reach the run as ${got.length}${got.length < want.length ? ": intake cut the list" : ""})`, rc: 1, head_sha: null, receipt: null }, progRef); return null; } // B3: word for word, or the part does not run
-      if (hub) return remoteAttempt(x, title, body); // fleet lane 5: where the attempt runs changes; nothing after it does
-      const tip = tipOf(), runId = freshRunId(), wtPath = join(mb.record, "worktrees", runId);
+      if (hub) return x.repo && x.repo !== "." ? notRun(x, x.run_id ?? freshRunId(), `remote parts run only in the home repository; part ${x.id} changes ${x.repo}`) : remoteAttempt(x, title, body); // fleet lane 5: where the attempt runs changes; nothing after it does. Lane 10: never run here instead
+      const c = cOf(x), tip = c.tipOf(), runId = freshRunId(), wtPath = join(c.mb.record, "worktrees", runId);
       Object.assign(x, { attempt: (x.attempt ?? 0) + 1, branch: `loki/${runId}`, base_sha: tip, merge: null, touched: [] });
       rg.startPart(p!, x.id, { run_id: runId, worktree: wtPath }); // before the spawn, so a kill finds the attempt again
       let wt: string;
-      try { wt = wts.create(runId, tip); } catch (e) { rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: `NOT RUN (its worktree could not be made: ${(e as Error).message.split("\n")[0]})`, rc: 1, head_sha: null, receipt: null }, progRef); return null; }
+      try { wt = c.wts.create(runId, tip); } catch (e) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: `NOT RUN (its worktree could not be made: ${(e as Error).message.split("\n")[0]})`, rc: 1, head_sha: null, receipt: null }, c.ref); return null; }
       mkdirSync(partsDir, { recursive: true }); const file = join(partsDir, `${x.id}.json`); writeFileSync(file, JSON.stringify({ title, body }, null, 2) + "\n"); liveParts.set(x.id, { wt, runId });
       d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) starts on ${tip.slice(0, 12)} in ${wt}\n`);
       let r: RunResult; const since = Date.now() - 1000;
-      try { r = await d.runner(x.slice, { pr: false, cwd: wt, logName: `program-${key}-${x.id}-${x.attempt}`, env: { ...childEnv, [PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
+      try { r = await d.runner(x.slice, { pr: false, cwd: wt, logName: `program-${key}-${x.id}-${x.attempt}`, env: { ...c.childEnv, [PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
       liveParts.delete(x.id);
       const st = await partStop(wt, r, since);
-      if (st) { x.usd = typeof r.costUsd === "number" ? r.costUsd : null; Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); keep(wt, runId); return { part: x.id, ...st }; } // B2: not a result, not handed to the planner; its worktree is kept
-      const runDir = join(wt, ".loki", "runs", runId), copy = copyRun(mb.record, runDir, runId);
-      const receipt = copy ? join(mb.record, copy, "receipt.json") : existsSync(join(runDir, "receipt.json")) ? join(runDir, "receipt.json") : null;
+      if (st) { x.usd = typeof r.costUsd === "number" ? r.costUsd : null; Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); keep(wt, runId, c.mb); return { part: x.id, ...st }; } // B2: not a result, not handed to the planner; its worktree is kept
+      const runDir = join(wt, ".loki", "runs", runId), copy = copyRun(c.mb.record, runDir, runId);
+      const receipt = copy ? join(c.mb.record, copy, "receipt.json") : existsSync(join(runDir, "receipt.json")) ? join(runDir, "receipt.json") : null;
       return settle(x, r, { runId, receipt, head: g(wt, ["rev-parse", "HEAD"]), tip, wt });
     };
     /** A finished attempt, local or remote, from here on the same: its verdict, the scope fence, then the one integrator. `wt` null: a remote attempt (no
      *  worktree here; its commits were fetched into this checkout). */
     const settle = (x: import("../features/speed/run_group.ts").ProgramPart, r: RunResult, a: { runId: string; receipt: string | null; head: string; tip: string; wt: string | null }): Promise<ProgramStopNote | null> | null => {
-      const { runId, receipt, head, tip, wt } = a;
+      const { runId, receipt, head, tip, wt } = a, c = cOf(x);
       x.usd = typeof r.costUsd === "number" ? r.costUsd : null;
       d.out(`loki: program ${progId}: part ${x.id}: ${r.verdict ?? `exit ${r.rc}`}, cost ${typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "not measured"}\n`);
-      if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, progRef); if (wt) keep(wt, runId); return null; } // held; its worktree stays for a look
+      if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, c.ref); if (wt) keep(wt, runId, c.mb); return null; } // held; its worktree stays for a look
       x.touched = g(wt ?? o.repoDir, ["diff", "--name-only", `${tip}..${head}`, "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
       const outside = (x.write_scope ?? []).length ? x.touched.filter((t) => !inScope(t, x.write_scope!)) : [];
       if (outside.length) { // the scope is a fence, not a promise: never merged; it runs again alone, behind the parts it could overlap
         x.merge = { state: "outside_scope", at: new Date().toISOString(), files: outside, why: `wrote outside its scope (${outside.slice(0, 5).join(", ")}${outside.length > 5 ? ", ..." : ""})` };
         x.result = { verdict: r.verdict, rc: r.rc, head_sha: head, receipt };
-        Object.assign(x, { state: "planned", write_scope: [], started_at: null }); history(x, `${x.merge.why}; not merged, it runs again alone`); rg.writeProgram(p!.path, p!.rec); if (wt) keep(wt, runId);
+        Object.assign(x, { state: "planned", write_scope: [], started_at: null }); history(x, `${x.merge.why}; not merged, it runs again alone`); rg.writeProgram(p!.path, p!.rec); if (wt) keep(wt, runId, c.mb);
         return null;
       }
       return integrate(x, head, receipt, runId, wt);
@@ -1695,6 +1759,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (waits.length) continue; // a dependency is still running or planned
           if (live().some((y) => scopesOverlap(x.write_scope ?? [], y.write_scope ?? []))) continue; // overlapping scopes stay serial
           const bn = boundary(x.id); if (bn) { stopNote = bn; if (bn.kind === "cancel") await stopParts(); break; }
+          if (x.repo && x.repo !== "." && !hub) { const cx = await ctxOf(x.repo); if ("question" in cx) { history(x, `held: ${cx.question}`); rg.writeProgram(p!.path, p!.rec); stopNote = { part: x.id, kind: "wait", held: true, line: `held: ${cx.question}` }; break; } } // fleet lane 10
           running.set(x.id, attempt(x).finally(() => running.delete(x.id)));
           peak = Math.max(peak, running.size);
         }
@@ -1709,7 +1774,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       p = rg.readProgram(o.repoDir, goal) ?? p; // answers `loki answer` wrote to the record on disk reach this round
       if (p.rec.wanted === "stopped") { stopped = p.rec.stop_reason ?? "stopped by loki control stop"; break; }
       if (p.rec.wanted === "held") { d.out(`loki: program ${progId} is held: ${p.rec.stop_reason ?? "it waits for a person"}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start there yourself to continue.\n`); return EXIT_WAIT; }
-      rg.recoverProgram(o.repoDir, p, progRef); // a part whose commit left the program branch is lost and its lines reopen
+      rg.recoverProgram(o.repoDir, p, progRef, p.rec.repos ? landWhere : undefined); // a part whose commit left its program branch is lost and its lines reopen
       if (await capReached()) { stopped = "the user's cap was reached"; break; }
       const last = p.rec.waves.at(-1);
       for (const x of Object.values(last?.parts ?? {})) if (x.closing && (x.state === "planned" || x.state === "started")) Object.assign(x, { state: "held", note: "the closing check was interrupted; the planner is asked again" }); // never run as a part
@@ -1722,18 +1787,18 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         before = structuredClone(p.rec);
         const specs = unlanded.map((u) => {
           let id = `fix-${u.id}`; for (let k = 2; used.has(id); k++) id = `fix-${u.id}-${k}`; used.add(id);
-          const c = u.merge?.state === "conflict" && u.branch ? fu.conflictInfo(o.repoDir, progRef, `refs/heads/${u.branch}`) : null;
+          const lw = landWhere(u), c = u.merge?.state === "conflict" && u.branch ? fu.conflictInfo(lw.repoDir, lw.target, `refs/heads/${u.branch}`) : null;
           return { u, id, slice: `${u.slice}\n\nAn earlier attempt of part ${u.id} was VERIFIED on its own base but could not land on the program branch: ${u.merge?.why ?? "unknown"}.${c && c.files.length ? `\nConflicted files: ${c.files.join(", ")}\n${c.hunks}` : ""}\nBuild this part again on the current program branch, keeping what the other parts already landed, so that it lands.`, files: c?.files ?? [] };
         });
         wave = rg.addProgramWave(p, specs.map((s) => ({ id: s.id, title: `Rebuild ${s.u.title}`, slice: s.slice, depends_on: [] })));
-        for (const s of specs) { Object.assign(wave.parts[s.id]!, { lines: [...(s.u.lines ?? [])], write_scope: (s.u.write_scope ?? []).length ? [...new Set([...s.u.write_scope!, ...s.files])] : [], fix_of: s.u.id }); s.u.superseded_by = s.id; }
+        for (const s of specs) { Object.assign(wave.parts[s.id]!, { lines: [...(s.u.lines ?? [])], write_scope: (s.u.write_scope ?? []).length ? [...new Set([...s.u.write_scope!, ...s.files])] : [], fix_of: s.u.id, ...(s.u.repo ? { repo: s.u.repo } : {}) }); s.u.superseded_by = s.id; }
         rg.writeProgram(p.path, p.rec);
         d.out(`loki: program ${progId}: round ${n}: fix parts ${specs.map((s) => s.id).join(", ")} (parts that did not land)\n`);
       } else {
         const n = p.rec.waves.length + 1;
         if (rg.takeSteer(o.repoDir, p, n, env) !== null) d.out(`loki: program ${progId}: operator direction recorded for round ${n}\n`);
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, slug: "", goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
-          program: { wave: n, recordPath: p.path, ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}) },
+          program: { wave: n, recordPath: p.path, ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(known().length ? { repos: known() } : {}) },
           onCost: (usd) => { p!.rec.plan_usd = [...(p!.rec.plan_usd ?? []), usd]; if (cap > 0 && typeof usd === "number" && usd > 0) { try { writeFileSync(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger, JSON.stringify({ pid: process.pid, usd }) + "\n", { flag: "a" }); } catch { /* the parts' own ledger lines still count */ } } } });
         rg.writeProgram(p.path, p.rec);
         if (plan.kind === "not_now") { // never a whole-goal run, and not a round without progress
@@ -1751,29 +1816,36 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         for (const x of plan.dropped) { const l = p.rec.acceptance.find((a) => a.id === x.line); if (l && l.state !== "dropped") rg.dropLine(p, x.line, x.reason); else if (!l) d.out(`loki: program ${progId}: the planner dropped ${x.line}, which is not a goal line\n`); }
         before = structuredClone(p.rec); // the progress snapshot: goal lines are in it; lines a part adds below count from the next round
         if (plan.kind === "complete") {
-          // Item 6: the current target base is merged into the program branch first, then the closing check runs on that exact tree.
-          const baseRef = p.rec.base_branch ? `refs/heads/${p.rec.base_branch}` : "", baseTip = baseRef ? g(o.repoDir, ["rev-parse", "--verify", "-q", `${baseRef}^{commit}`]) : "";
+          // Item 6: the current target base is merged into the program branch first, then the closing check runs on that exact tree. Fleet lane 10: in
+          // every repository the program changes, each on its own branch; a base that does not merge in any of them is a fix part in that repository.
+          const all: Ctx[] = [home];
+          for (const nm of Object.keys(p.rec.repos ?? {})) { const cx0 = await ctxOf(nm); if ("question" in cx0) { const r0 = await stopFor({ part: nm, kind: "wait", held: true, line: `held: ${cx0.question}` }); if (r0 !== null) return r0; } else all.push(cx0); }
           { const bn = boundary("base"); if (bn) { const r0 = await stopFor(bn); if (r0 !== null) return r0; if (stopped) break; } } // re-read before merging the target base
-          if (baseTip && !safeGitSpawnOk(o.repoDir, ["merge-base", "--is-ancestor", baseTip, progRef])) {
-            const m = await serial(() => gi.mergeOnePart({ wt: intWt, ref: progRef, expectOld: tipOf(), commit: baseTip, message: `loki program ${key}: merge ${p!.rec.base_branch} (${baseTip.slice(0, 12)})`, ident: identArgs, checks: async () => ({ ok: true }) }));
-            if (m.kind === "lost_race") throw new Error(`the program branch moved under this driver (it is now ${m.tip.slice(0, 12)}); another driver changed it`);
-            if (m.kind !== "merged") { // the target base does not merge: a fix part merges it next round; nothing is labelled on a tree that lacks it
-              const id = `base-${n}`, files = m.kind === "conflict" ? m.files : [];
-              wave = rg.addProgramWave(p, [{ id, title: `Merge ${p.rec.base_branch} into the program`, depends_on: [], slice: `Merge the branch ${p.rec.base_branch} (commit ${baseTip}) into this branch with git merge, resolve every conflict keeping the intent of both sides, and commit the merge. ${m.kind === "conflict" ? `Conflicted files: ${files.join(", ")}.` : m.why}\n\nWhole goal: ${oneLineText(goal).slice(0, 2000)}` }]);
-              Object.assign(wave.parts[id]!, { write_scope: [] }); rg.writeProgram(p.path, p.rec);
-              d.out(`loki: program ${progId}: the target ${p.rec.base_branch} does not merge into the program branch (${m.kind === "conflict" ? `conflict in ${files.join(", ")}` : m.why}); part ${id} merges it\n`);
-              const sn = await runRound(wave); if (sn) { const r0 = await stopFor(sn); if (r0 !== null) return r0; if (stopped) break; }
-              if (idleRound()) break;
-              continue;
-            }
-            d.out(`loki: program ${progId}: merged ${p.rec.base_branch} (${baseTip.slice(0, 12)}) into the program branch\n`);
+          const bases = new Map<Ctx, string>(), fixes: { c: Ctx; id: string; base: string; tip: string; why: string; files: string[] }[] = [];
+          for (const c of all) {
+            const bb = c.st().base_branch ?? null, baseTip = bb ? g(c.dir, ["rev-parse", "--verify", "-q", `refs/heads/${bb}^{commit}`]) : ""; bases.set(c, baseTip);
+            if (!baseTip || safeGitSpawnOk(c.dir, ["merge-base", "--is-ancestor", baseTip, c.ref])) continue;
+            const m = await serial(() => gi.mergeOnePart({ wt: c.intWt, ref: c.ref, expectOld: c.tipOf(), commit: baseTip, message: `loki program ${key}: merge ${bb} (${baseTip.slice(0, 12)})`, ident: c.identArgs, checks: async () => ({ ok: true }) }));
+            if (m.kind === "lost_race") throw new Error(`the program branch${c.name ? ` in ${c.name}` : ""} moved under this driver (it is now ${m.tip.slice(0, 12)}); another driver changed it`);
+            if (m.kind !== "merged") fixes.push({ c, id: c.name ? `base-${n}-${c.name.replace(/[^A-Za-z0-9_.-]/g, "-")}` : `base-${n}`, base: bb!, tip: baseTip, why: m.kind === "conflict" ? "" : m.why, files: m.kind === "conflict" ? m.files : [] });
+            else d.out(`loki: program ${progId}: merged ${bb} (${baseTip.slice(0, 12)}) into the program branch${c.name ? ` in ${c.name}` : ""}\n`);
           }
-          const tip = tipOf();
-          if (g(intWt, ["reset", "-q", "--hard", tip]) === "" && g(intWt, ["rev-parse", "HEAD"]) !== tip) throw new Error(`the integration worktree cannot be put at ${tip.slice(0, 12)}`);
-          wave = await closeOnFinal(o.repoDir, intWt, p, n, env, d);
-          p.rec.label_on = { base: baseTip || null, tree: tip, at: new Date().toISOString() }; rg.writeProgram(p.path, p.rec);
+          if (fixes.length) { // the target base does not merge: a fix part merges it next round; nothing is labelled on a tree that lacks it
+            wave = rg.addProgramWave(p, fixes.map((f) => ({ id: f.id, title: `Merge ${f.base} into the program${f.c.name ? ` in ${f.c.name}` : ""}`, depends_on: [], slice: `Merge the branch ${f.base} (commit ${f.tip}) into this branch with git merge, resolve every conflict keeping the intent of both sides, and commit the merge. ${f.why ? f.why : `Conflicted files: ${f.files.join(", ")}.`}\n\nWhole goal: ${oneLineText(goal).slice(0, 2000)}` })));
+            for (const f of fixes) { Object.assign(wave.parts[f.id]!, { write_scope: [], ...(f.c.name ? { repo: f.c.name } : {}) }); d.out(`loki: program ${progId}: the target ${f.base} does not merge into the program branch${f.c.name ? ` in ${f.c.name}` : ""} (${f.why ? f.why : `conflict in ${f.files.join(", ")}`}); part ${f.id} merges it\n`); }
+            rg.writeProgram(p.path, p.rec);
+            const sn = await runRound(wave); if (sn) { const r0 = await stopFor(sn); if (r0 !== null) return r0; if (stopped) break; }
+            if (idleRound()) break;
+            continue;
+          }
+          for (const c of all) { const t = c.tipOf(); if (g(c.intWt, ["reset", "-q", "--hard", t]) === "" && g(c.intWt, ["rev-parse", "HEAD"]) !== t) throw new Error(`the integration worktree${c.name ? ` of ${c.name}` : ""} cannot be put at ${t.slice(0, 12)}`); }
+          const tip = tipOf(), baseTip = bases.get(home) ?? "";
+          wave = await closeOnFinal(o.repoDir, intWt, p, n, env, d, all.length > 1 || p.rec.acceptance.some((l) => (l.needs ?? []).length) ? { treeOf: (x) => cOf(x).intWt, nameOf: (x) => cOf(x).name ?? ".", trees: Object.fromEntries(all.map((c) => [c.name ?? ".", c.intWt])) } : undefined);
+          const at = new Date().toISOString();
+          for (const c of all) { const st = c.st(), b0 = bases.get(c) ?? ""; st.label_on = { base: b0 || null, tree: c.tipOf(), at }; }
+          rg.writeProgram(p.path, p.rec);
           const cx = Object.values(wave.parts)[0]!, rows = (cx.lines ?? []).length;
-          d.out(`loki: program ${progId}: the planner answers complete; the closing check re-ran each proving part's proof on the final tree ${tip.slice(0, 12)}${baseTip ? ` (with ${p.rec.base_branch} at ${baseTip.slice(0, 12)})` : ""}: ${p.rec.acceptance.filter((l) => l.state === "proven").length} of ${rows} goal line${rows === 1 ? "" : "s"} green (${cx.result?.receipt})\n`);
+          d.out(`loki: program ${progId}: the planner answers complete; the closing check re-ran each proving part's proof on the final tree ${tip.slice(0, 12)}${baseTip ? ` (with ${p.rec.base_branch} at ${baseTip.slice(0, 12)})` : ""}${all.length > 1 ? ` and on ${all.slice(1).map((c) => `${c.name}'s at ${c.tipOf().slice(0, 12)}`).join(", ")}` : ""}: ${p.rec.acceptance.filter((l) => l.state === "proven").length} of ${rows} goal line${rows === 1 ? "" : "s"} green (${cx.result?.receipt})\n`);
         } else {
           const used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts))), ids = new Map<string, string>(); // B9: part ids are unique across rounds
           for (const s of plan.slices) { let id = /^[A-Za-z0-9]/.test(s.id) ? s.id : `p${s.id}`; for (let k = 1; used.has(id); k++) id = `w${n}-${s.id}${k > 1 ? `-${k}` : ""}`; used.add(id); ids.set(s.id, id); }
@@ -1789,6 +1861,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
             x.lines = [...new Set([...known, ...own2, ...(old && old.id !== id ? old.lines ?? [] : [])])];
             x.write_scope = s.files.length && !s.files_dropped ? [...s.files] : []; // a part with no (or a cut) file list overlaps everything: it runs alone
             if (s.seals?.length) x.seals = s.seals;
+            if (s.repo && s.repo !== ".") x.repo = s.repo; // fleet lane 10: the repository this part changes
+            if (s.needs?.length) { const nd = [...new Set([...s.needs, x.repo ?? "."])].sort(); if (nd.length > 1) for (const lid of x.lines) { const l = p.rec.acceptance.find((a) => a.id === lid); if (l) l.needs = [...new Set([...(l.needs ?? []), ...nd])].sort(); } } // lines that need several repositories together
           }
           rg.writeProgram(p.path, p.rec);
           d.out(`loki: program ${progId}: round ${n}: ${Object.keys(wave.parts).join(", ")}\n`);
@@ -1800,7 +1874,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (closed) {
         if (p.rec.oracle) await oracleOnFinal(o.repoDir, progRef, p, env, d); // the sealed tests on the final tree, old files removed (measured, not a goal line)
         const allProven = p.rec.acceptance.every((l) => l.state !== "open");
-        if (allProven && closed.result?.verdict === "VERIFIED") { p.rec.complete = true; rg.closeWave(p, before); Object.assign(p.rec, { no_progress_rounds: 0, resumes_without_progress: 0 }); try { const i = p.rec.integration; if (i && ["removed", "unused"].includes(finishManaged(mb, i.worktree, i.id).worktree)) p.rec.integration = null; } catch { /* the integration worktree simply stays */ } wantedNow("stopped", "complete: every goal line was proven on the final tree"); break; }
+        if (allProven && closed.result?.verdict === "VERIFIED") { rg.closeWave(p, before); Object.assign(p.rec, { no_progress_rounds: 0, resumes_without_progress: 0 }); for (const c of [home, ...ctxs.values()]) { try { const i = c.st().integration; if (i && ["removed", "unused"].includes(finishManaged(c.mb, i.worktree, i.id).worktree)) c.st().integration = null; } catch { /* the integration worktree simply stays */ } } completing = true; break; } // complete is written by the account, with the pull request url, in one write
         if (idleRound()) break; // a closing check right after another one, with no part landed between, is a round without progress
         continue; // a line not green on the final tree reopens and the planner plans again
       }
@@ -1810,7 +1884,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     }
     if (stopped && p.rec.wanted === "running") wantedNow(stopped.startsWith("the user's cap") ? "held" : "stopped", stopped);
     if (peak > 1) d.out(`loki: program ${progId}: up to ${peak} parts ran side by side\n`);
-    return await programAccount(o, progRef, p, { stopped, verifyReceipt, out: d.out, progId });
+    return await programAccount(o, progRef, p, { stopped, verifyReceipt, out: d.out, progId, completing, where: landWhere });
 
     /** A part stopped the driver: the cap ends with the account; a wait or a cancel exits with the record open and wanted set. Null: go on to the account. */
     async function stopFor(sn: ProgramStopNote): Promise<number | null> {
@@ -1873,31 +1947,56 @@ async function oracleOnFinal(repoDir: string, progRef: string, p: import("../fea
  *  proof script of every part that proved a goal line (engine10/proof_rerun.ts rerunProof) and reads that line's item. A line stays proven only when its item
  *  has a passing check and no failing one there, and is then bound to that tree; any other line reopens. No session runs. The result is written beside the
  *  record (<record>.close-<n>.json) and is the closing part's receipt; it reads VERIFIED only when every goal line that is not dropped is green. */
-async function closeOnFinal(repoDir: string, treeDir: string, p: import("../features/speed/run_group.ts").Program, n: number, env: NodeJS.ProcessEnv, d: ProgramDeps): Promise<import("../features/speed/run_group.ts").RecordWave> {
+async function closeOnFinal(repoDir: string, treeDir: string, p: import("../features/speed/run_group.ts").Program, n: number, env: NodeJS.ProcessEnv, d: ProgramDeps,
+  multi?: { treeOf: (x: import("../features/speed/run_group.ts").ProgramPart) => string; nameOf: (x: import("../features/speed/run_group.ts").ProgramPart) => string; trees: Record<string, string> }): Promise<import("../features/speed/run_group.ts").RecordWave> {
   const rg = await import("../features/speed/run_group.ts");
+  // Fleet lane 10: with several repositories each line is re-proved on the final tree of the repository its proving part changed; a line that needs
+  // several repositories (needs) only in a workspace that holds each of their final trees side by side, under its checkout folder name, with the proving
+  // part's repository as the working folder. A repository the line needs that has no final tree here leaves it open: proven in one is not proven.
+  const sha = (dir: string, rev: string): string => { try { return safeGit(dir, ["rev-parse", rev]).trim(); } catch { return ""; } };
+  const spans: string[] = [], made: { from: string; wt: string }[] = [];
+  const workspace = (l: import("../features/speed/run_group.ts").AcceptanceLine, own: string): { dir: string; trees: Record<string, string> } | { why: string } => {
+    const need = [...new Set([...(l.needs ?? []), own])], missing = need.filter((x) => !multi?.trees[x]);
+    if (missing.length) return { why: `it needs ${missing.join(", ")} built with ${own === "." ? "this repository" : own}, and ${missing.length === 1 ? "that repository has" : "those repositories have"} no final tree in this program` };
+    const root = join(rg.programWorktreeRoot(p), `span-${n}-${l.id}`), folder = (x: string): string => basename(x === "." ? repoDir : p.rec.repos?.[x]?.path ?? x), trees: Record<string, string> = {};
+    if (new Set(need.map(folder)).size !== need.length) return { why: `two of the repositories it needs (${need.join(", ")}) share a folder name, so they cannot sit side by side` };
+    try {
+      rmSync(root, { recursive: true, force: true }); mkdirSync(root, { recursive: true });
+      for (const x of need) { const src = multi!.trees[x]!, tip = sha(src, "HEAD"), wt = join(root, folder(x)); safeGit(src, ["worktree", "add", "-q", "--detach", wt, tip]); made.push({ from: src, wt }); trees[x] = sha(wt, "HEAD^{tree}"); }
+    } catch (e) { return { why: `the workspace could not be made (${(e as Error).message.split("\n")[0]})` }; }
+    spans.push(root); return { dir: join(root, folder(own)), trees };
+  };
+
   const reprove = d.reprove ?? (async (repo: string, runDir: string) => (await import("../engine10/proof_rerun.ts")).rerunProof(repo, runDir, undefined, env));
   const lines = p.rec.acceptance.filter((l) => l.state !== "dropped"), cache = new Map<string, import("../engine10/proof_rerun.ts").ProofRerun | null>(), rows: Record<string, unknown>[] = [];
   const head = (() => { try { return safeGit(treeDir, ["rev-parse", "HEAD"]).trim(); } catch { return ""; } })(), tree = (() => { try { return safeGit(treeDir, ["rev-parse", "HEAD^{tree}"]).trim(); } catch { return ""; } })();
   for (const l of lines) {
     if (l.state !== "proven" || !l.proven_by) { rows.push({ line: l.id, green: false, why: "no part proved it" }); continue; }
-    const by = l.proven_by, rp = resolve(repoDir, by.receipt), runDir = dirname(rp);
+    const by = l.proven_by, rp = resolve(repoDir, by.receipt), runDir = dirname(rp), bx = multi ? rg.findPart(p.rec, by.part) : null;
+    const own = bx ? multi!.nameOf(bx) : ".", spanning = !!multi && (l.needs ?? []).some((x) => x !== own), ws = spanning ? workspace(l, own) : null;
+    if (ws && "why" in ws) { rows.push({ line: l.id, part: by.part, receipt: by.receipt, green: false, needs: l.needs, why: ws.why }); Object.assign(l, { state: "open", proven_by: null, proven_on: null, proven_across: null }); continue; }
+    const td = ws ? ws.dir : bx ? multi!.treeOf(bx) : treeDir, ck = `${td}\u0000${runDir}`;
     let item = 0; try { const j = JSON.parse(readFileSync(rp, "utf8")) as { issue_acceptance?: unknown }; item = (Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown }[] : []).findIndex((r) => typeof r.line === "string" && r.line.startsWith(`[${l.id}] `)) + 1; } catch { /* no receipt: reopens */ }
-    if (!cache.has(runDir) && item) { let r: import("../engine10/proof_rerun.ts").ProofRerun | null = null; try { r = await reprove(treeDir, runDir); } catch { r = null; } cache.set(runDir, r); }
-    const rr = item ? cache.get(runDir) ?? null : null, e = rr && !rr.refused ? rr.lines[String(item)] : undefined, green = !!e && e.proved > 0 && e.failed === 0;
-    rows.push({ line: l.id, part: by.part, receipt: by.receipt, item, proved: e?.proved ?? 0, failed: e?.failed ?? 0, green, ...(green ? {} : { why: !item ? "its receipt lists no row for it" : !rr ? "the part kept no proof script to re-run" : rr.refused ? `the kept script was not run: ${rr.refused}` : "its check did not pass on the final tree" }) });
-    if (!green) Object.assign(l, { state: "open", proven_by: null, proven_on: null }); else l.proven_on = { tree, base: null };
+    if (!cache.has(ck) && item) { let r: import("../engine10/proof_rerun.ts").ProofRerun | null = null; try { r = await reprove(td, runDir); } catch { r = null; } cache.set(ck, r); }
+    const rr = item ? cache.get(ck) ?? null : null, e = rr && !rr.refused ? rr.lines[String(item)] : undefined, green = !!e && e.proved > 0 && e.failed === 0;
+    rows.push({ line: l.id, part: by.part, receipt: by.receipt, item, proved: e?.proved ?? 0, failed: e?.failed ?? 0, green, ...(multi ? { repo: own } : {}), ...(ws ? { needs: l.needs, across: ws.trees } : {}), ...(green ? {} : { why: !item ? "its receipt lists no row for it" : !rr ? "the part kept no proof script to re-run" : rr.refused ? `the kept script was not run: ${rr.refused}` : ws ? "its check did not pass with the repositories it needs side by side" : "its check did not pass on the final tree" }) });
+    if (!green) Object.assign(l, { state: "open", proven_by: null, proven_on: null, ...(multi ? { proven_across: null } : {}) }); else { l.proven_on = { tree: bx ? sha(td, "HEAD^{tree}") : tree, base: null }; if (ws) l.proven_across = ws.trees; }
   }
+  for (const m of made) { try { safeGit(m.from, ["worktree", "remove", "--force", m.wt]); } catch { /* removed with its folder below */ } }
+  for (const r of spans) rmSync(r, { recursive: true, force: true });
   const all = rows.length > 0 && rows.every((r) => r["green"] === true), id = `close-${n}`, file = p.path.replace(/\.json$/, `.${id}.json`);
-  try { writeFileSync(file, JSON.stringify({ program: p.rec.spec_sha256.slice(0, 16), head, tree, at: new Date().toISOString(), verdict: all ? "VERIFIED" : "PARTIAL", lines: rows }, null, 2) + "\n"); } catch (e) { throw new rg.ProgramWriteError(`the closing check could not be written (${(e as Error).message})`); }
+  try { writeFileSync(file, JSON.stringify({ program: p.rec.spec_sha256.slice(0, 16), head, tree, at: new Date().toISOString(), verdict: all ? "VERIFIED" : "PARTIAL", lines: rows, ...(multi ? { repos: Object.fromEntries(Object.entries(multi.trees).map(([k, v]) => [k, { head: sha(v, "HEAD"), tree: sha(v, "HEAD^{tree}") }])) } : {}) }, null, 2) + "\n"); } catch (e) { throw new rg.ProgramWriteError(`the closing check could not be written (${(e as Error).message})`); }
   const wave = rg.addProgramWave(p, [{ id, title: "Re-prove every goal line on the final tree", slice: "Loki re-ran each proving part's kept proof script on the final tree." }]);
   Object.assign(wave.parts[id]!, { closing: true, lines: lines.map((l) => l.id), state: all ? "done" : "held", started_at: new Date().toISOString(), usd: 0, result: { verdict: all ? "VERIFIED" : "PARTIAL", rc: all ? 0 : 6, head_sha: head || null, receipt: relPath(repoDir, file) } });
   rg.writeProgram(p.path, p.rec);
   return wave;
 }
 /** E: the end-of-program account, printed and written beside the record (<record>.account.txt). */
-async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, progRef: string, p: import("../features/speed/run_group.ts").Program, a: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string }): Promise<number> {
+async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, progRef: string, p: import("../features/speed/run_group.ts").Program, a: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string; completing?: boolean; where?: (x: import("../features/speed/run_group.ts").ProgramPart) => { repoDir: string; target: string } }): Promise<number> {
   const rg = await import("../features/speed/run_group.ts"), ep = await import("./issues_epic.ts"), env = o.env ?? process.env;
-  const { state, oracleNote } = await programStateOf(o.repoDir, progRef, p.rec, { stopped: a.stopped, verifyReceipt: a.verifyReceipt });
+  // The program reads complete on disk only together with its pull request url: both are written below, in one write when a pull request is opened.
+  if (a.completing) Object.assign(p.rec, { complete: true, wanted: "stopped", stop_reason: "complete: every goal line was proven on the final tree" });
+  const { state, oracleNote } = await programStateOf(o.repoDir, progRef, p.rec, { stopped: a.stopped, verifyReceipt: a.verifyReceipt, ...(a.where ? { where: a.where } : {}) });
   const res = ep.programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec), rec = p.rec;
   const secsSince = rec.first_opened ? (Date.now() - Date.parse(rec.first_opened)) / 1000 : 0;
   const origin = readOriginUrl(o.repoDir), g = (a: string[]): string => { try { return safeGit(o.repoDir, a).trim(); } catch { return ""; } };
@@ -1908,9 +2007,9 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     `Branch: ${rec.branch ?? "(unknown)"}${tipNow ? ` at ${tipNow.slice(0, 12)}` : ""}; your checkout was not changed (it is on ${g(["symbolic-ref", "-q", "--short", "HEAD"]) || "a detached HEAD"})`,
     ...(lb ? [`Label computed on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${rec.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}${lb.base && baseNow && baseNow !== lb.base ? `; ${rec.base_branch} has moved to ${baseNow.slice(0, 12)} since, so the label describes that tree, not the newest ${rec.base_branch}` : ""}${tipNow && tipNow !== lb.tree ? `; the program branch has moved since` : ""}`] : []),
     "Parts:",
-    ...state.parts.map((x) => { const r = rg.findPart(rec, x.id); return `  ${x.id} (round ${x.wave}): ${x.outcome}${x.landed ? ", landed" : ""}${r?.merge && r.merge.state !== "merged" ? `, not landed: ${r.merge.why ?? r.merge.state}` : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}, receipt ${x.receipt ?? "none"}, cost ${x.cost}`; }),
+    ...state.parts.map((x) => { const r = rg.findPart(rec, x.id); return `  ${x.id} (round ${x.wave})${r?.repo ? ` in ${r.repo}` : ""}: ${x.outcome}${x.landed ? ", landed" : ""}${r?.merge && r.merge.state !== "merged" ? `, not landed: ${r.merge.why ?? r.merge.state}` : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}, receipt ${x.receipt ?? "none"}, cost ${x.cost}`; }),
     "Goal lines:",
-    ...rec.acceptance.map((l) => `  ${l.id} ${l.state === "proven" ? `proven by ${l.proven_by!.part} (${l.proven_by!.receipt})${l.proven_on ? ` on tree ${l.proven_on.tree.slice(0, 12)}` : ""}` : l.state === "dropped" ? `dropped: ${l.reason}` : "open"}: ${l.text}`),
+    ...rec.acceptance.map((l) => `  ${l.id} ${l.state === "proven" ? `proven by ${l.proven_by!.part} (${l.proven_by!.receipt})${l.proven_on ? ` on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? ` with ${Object.entries(l.proven_across).map(([k, t]) => `${k} at tree ${t.slice(0, 12)}`).join(", ")} side by side` : ""}` : l.state === "dropped" ? `dropped: ${l.reason}` : "open"}${l.needs?.length ? ` (needs ${l.needs.join(", ")} together)` : ""}: ${l.text}`),
     `Inventory: ${!inv.measured ? "none taken" : `${rec.inventory!.files.length} file(s) for ${rec.inventory!.patterns.join(", ")}: ${inv.covered.length} covered by a goal line, ${inv.excluded.length} excluded, ${inv.uncovered.length} not covered`}`,
     ...inv.excluded.map((f) => `  excluded ${f}: ${rec.inventory!.excluded[f]}`), ...inv.uncovered.slice(0, 50).map((f) => `  not covered ${f}`),
     `Old behaviour: ${oracleNote}`,
@@ -1918,18 +2017,53 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     ...res.lines.trimEnd().split("\n"),
     ...(res.outcome === "VERIFIED" ? [] : [`Not higher because: ${res.caps[0] ?? "see the reasons above"}${res.caps.length > 1 ? ` (and ${res.caps.length - 1} more: ${res.caps.slice(1, 6).join("; ")})` : ""}`]),
   ];
+  // Fleet lane 10: several repositories. No merge across repositories is atomic, so the label is one line per repository (its own lines on its own final
+  // tree) plus the overall Outcome above, and the account says in what order the pull requests should be merged (a repository another depends on first).
+  const others = Object.entries(rec.repos ?? {}), multi = others.length > 0 ? repoAccount(o.repoDir, rec, res.outcome) : null;
+  if (multi) L.push(...multi.lines);
   // Fleet lane 10: the program's one pull request (programPublish). With no origin pinned (none at the start, or --no-pr) nothing is pushed, as before.
   const target = baseOf(o.repoDir, rec.base_branch), commands = `git push -u origin ${shq(rec.branch ?? "<branch>")} && gh pr create --head ${shq(rec.branch ?? "<branch>")} --base ${shq(target)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".pr-body.md")))}`;
-  const body = programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target, baseNow, tipNow });
+  const body = programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target, baseNow, tipNow, ...(multi ? { multi: multi.lines } : {}) });
   try { writeFileSync(p.path.replace(/\.json$/, ".pr-body.md"), body); } catch { /* the push below says it has no body file */ }
   if (rec.publish && !o.noPr) {
     const pub = await programPublish(o.repoDir, p, { target, tipNow, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile: p.path.replace(/\.json$/, ".pr-body.md") });
     L.push(pub.ok ? `Pull request: ${pub.url} (${pub.draft ? "draft" : "ready for review"}; ${pub.existing === true ? "the open pull request for this branch, its body updated" : pub.existing === false ? "opened" : "pushed"})${pub.note ? `; ${pub.note}` : ""}` : `Pull request: not opened: ${pub.why}; push the branch and open one yourself: ${commands}`);
   } else if (origin && !o.noPr) L.push(`Pull request: not opened: the checkout had no origin when the program started; push the branch and open one: ${commands}`);
+  for (const [nm, rp] of others) { // each repository's own pull request, from its own program branch into its own target
+    if (o.noPr) break;
+    const gr = (x: string[]): string => { try { return safeGit(rp.path, x).trim(); } catch { return ""; } }, tgt = baseOf(rp.path, rp.base_branch), tip2 = rp.branch ? gr(["rev-parse", "--verify", "-q", `refs/heads/${rp.branch}`]) : "";
+    const cmd2 = `git -C ${shq(rp.path)} push -u origin ${shq(rp.branch ?? "<branch>")} && gh pr create --head ${shq(rp.branch ?? "<branch>")} --base ${shq(tgt)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".pr-body.md")))}`;
+    if (!rp.publish) { L.push(`Pull request (${nm}): not opened: that checkout had no origin when it joined the program; push the branch and open one: ${cmd2}`); continue; }
+    const pub = await programPublish(rp.path, p, { target: tgt, tipNow: tip2, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile: p.path.replace(/\.json$/, ".pr-body.md"), st: rp });
+    L.push(pub.ok ? `Pull request (${nm}): ${pub.url} (${pub.draft ? "draft" : "ready for review"}; ${pub.existing === true ? "the open pull request for this branch, its body updated" : pub.existing === false ? "opened" : "pushed"})${pub.note ? `; ${pub.note}` : ""}` : `Pull request (${nm}): not opened: ${pub.why}; push the branch and open one yourself: ${cmd2}`);
+  }
+  if (a.completing) rg.writeProgram(p.path, p.rec); // complete on disk (with the url, when a pull request was opened above, already in the same record)
   const text = `${L.join("\n")}\n`;
   try { writeFileSync(p.path.replace(/\.json$/, ".account.txt"), text); } catch { /* printed below */ }
   a.out(`\n${text}`);
   return res.rc;
+}
+/** Fleet lane 10: one line per repository of a program (its branch and tip, the (base, tree) its label was computed on, and its own label: the goal lines
+ *  its parts carry, proven on its own final tree), the order to merge them in (a repository a part depends on before the repository of that part), and
+ *  the overall line. Never one label for all: a repository's VERIFIED says nothing about the others, and no cross-repository merge is atomic. */
+function repoAccount(repoDir: string, rec: import("../features/speed/run_group.ts").ProgramRecord, overall: string): { lines: string[]; order: string[] } {
+  const parts = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing), repoOf = (x: { repo?: string }): string => (x.repo && x.repo !== "." ? x.repo : ".");
+  const names = [".", ...Object.keys(rec.repos ?? {})], after = new Map<string, Set<string>>(names.map((n) => [n, new Set<string>()]));
+  for (const x of parts) for (const dd of x.depends_on) { const y = parts.find((z) => z.id === dd); if (y && repoOf(y) !== repoOf(x)) after.get(repoOf(x))?.add(repoOf(y)); }
+  const order: string[] = [], left = [...names];
+  while (left.length) { const i = left.findIndex((n) => [...after.get(n)!].every((m) => order.includes(m) || !names.includes(m))); const k = i < 0 ? 0 : i; order.push(left[k]!); left.splice(k, 1); } // a cycle keeps the listed order
+  const label = (n: string): string => {
+    const ids = [...new Set(parts.filter((x) => repoOf(x) === n && !x.superseded_by).flatMap((x) => x.lines ?? []))], ls = rec.acceptance.filter((l) => ids.includes(l.id) && l.state !== "dropped"), proven = ls.filter((l) => l.state === "proven");
+    return !ls.length ? "no goal line of its own" : proven.length === ls.length ? `VERIFIED (${ls.length} of its goal lines proven on its final tree)` : proven.length ? `PARTIAL (${proven.length} of ${ls.length} of its goal lines proven; open: ${ls.filter((l) => l.state !== "proven").map((l) => l.id).join(", ")})` : `FAILED (none of its ${ls.length} goal lines proven)`;
+  };
+  const show = (n: string): string => (n === "." ? `${basename(repoDir)} (this checkout)` : n);
+  const lines = ["Repositories:", ...names.map((n) => {
+    const r = n === "." ? { path: repoDir, branch: rec.branch ?? null, base_branch: rec.base_branch ?? null, label_on: rec.label_on ?? null } : rec.repos![n]!;
+    const tip = (() => { try { return r.branch ? safeGit(r.path, ["rev-parse", "--verify", "-q", `refs/heads/${r.branch}`]).trim() : ""; } catch { return ""; } })(), lb = r.label_on;
+    return `  ${show(n)}: ${r.branch ?? "(no branch)"}${tip ? ` at ${tip.slice(0, 12)}` : ""}${n === "." ? "" : ` in ${r.path}`}; ${lb ? `label on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${r.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}` : "not labelled"}: ${label(n)}`;
+  }), `Merge order: ${order.map(show).join(", then ")} (no merge across repositories is atomic; merge each pull request only after the ones before it)`,
+    `Overall: ${overall}${overall === "VERIFIED" ? " (every repository's lines proven on its final tree, and every line that needs several repositories proven with them side by side)" : ""}`];
+  return { lines, order };
 }
 /** A receipt named without this machine's paths: its run folder name and the sha256 of its bytes (a repository-relative path is kept as it is). */
 function receiptRef(repoDir: string, path: string | null | undefined): string {
@@ -1941,13 +2075,14 @@ function receiptRef(repoDir: string, path: string | null | undefined): string {
 /** Fleet lane 10: the pull request body of a program, from the same state the account reads: the goal, the label and the (base, tree) it was computed
  *  on, every part with its outcome and receipt, every goal line with the receipt that proved it on which tree, and what is not proven. No local paths. */
 function programPrBody(repoDir: string, progId: string, goal: string, rec: import("../features/speed/run_group.ts").ProgramRecord, state: import("./issues_epic.ts").ProgramState,
-  res: { outcome: string; caps: string[] }, w: { target: string; baseNow: string; tipNow: string }): string {
+  res: { outcome: string; caps: string[] }, w: { target: string; baseNow: string; tipNow: string; multi?: string[] }): string {
   const lb = rec.label_on ?? null, open = rec.acceptance.filter((l) => l.state !== "proven");
   return [
     `## Loki program ${progId}: ${res.outcome}`, "",
     `Asked: ${oneLineText(goal).slice(0, 1000)}`, "",
     lb ? `The label was computed on tree ${lb.tree.slice(0, 12)} of ${rec.branch}${lb.base ? `, with ${rec.base_branch ?? w.target} at ${lb.base.slice(0, 12)} merged in` : ""}.${lb.base && w.baseNow && w.baseNow !== lb.base ? ` ${rec.base_branch} has moved to ${w.baseNow.slice(0, 12)} since, so the label describes that tree, not the newest ${rec.base_branch}.` : ""}${w.tipNow && w.tipNow !== lb.tree ? " The program branch has moved since, so this pull request is a draft." : ""}`
       : "No closing check ran, so no tree carries a label.", "",
+    ...(w.multi ? ["### Repositories", ...w.multi.map((x) => `- ${x.trim()}`), ""] : []),
     "### Parts",
     ...state.parts.map((x) => `- ${x.id} (round ${x.wave}): ${oneLineText(x.outcome)}${x.landed ? ", landed" : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}; ${receiptRef(repoDir, x.receipt)}`), "",
     "### Goal lines",
@@ -1960,9 +2095,9 @@ function programPrBody(repoDir: string, progId: string, goal: string, rec: impor
  *  run's own pull request uses (engine10/stages/pr.ts runPushPr, runPrReady): the pinned origin, the default-branch refusal, the open-pull-request lookup
  *  before a create (safe to repeat after a crash). A draft unless the label is VERIFIED and was computed on the tip being pushed. Never pushes a branch
  *  that changes nothing against the target. The result is written to the record. */
-async function programPublish(repoDir: string, p: import("../features/speed/run_group.ts").Program, a: { target: string; tipNow: string; outcome: string; title: string; bodyFile: string }):
+async function programPublish(repoDir: string, p: import("../features/speed/run_group.ts").Program, a: { target: string; tipNow: string; outcome: string; title: string; bodyFile: string; st?: { branch?: string | null; label_on?: { tree: string } | null; publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } } }):
   Promise<{ ok: true; url: string; draft: boolean; existing: boolean | null; note: string | null } | { ok: false; why: string }> {
-  const rec = p.rec, pub = rec.publish!, branch = rec.branch ?? "", g = (x: string[]): string => { try { return safeGit(repoDir, x).trim(); } catch { return ""; } };
+  const rec = a.st ?? p.rec, pub = rec.publish!, branch = rec.branch ?? "", g = (x: string[]): string => { try { return safeGit(repoDir, x).trim(); } catch { return ""; } };
   if (!branch.startsWith("loki/prog-") || branch === a.target) return { ok: false, why: `the program branch ${branch || "(none)"} is not a Loki program branch, and Loki never pushes to the target ${a.target}` };
   if (!a.tipNow) return { ok: false, why: `the program branch ${branch} does not exist in this checkout` };
   const baseSha = g(["rev-parse", "--verify", "-q", `refs/heads/${a.target}^{commit}`]);
@@ -1976,7 +2111,7 @@ async function programPublish(repoDir: string, p: import("../features/speed/run_
   let note: string | null = null;
   if (r.existing === true) { const u = pr.runPrReady({ repoDir, branch, bodyFile: a.bodyFile, url: r.url, pinnedOrigin: pub.origin, keepDraft: draft, title: a.title }); if (!u.ok) note = `its body was not updated: ${u.reason}`; }
   rec.publish = { origin: pub.origin, url: r.url, draft, head: a.tipNow, at: new Date().toISOString() };
-  try { (await import("../features/speed/run_group.ts")).writeProgram(p.path, rec); } catch (e) { note = `${note ? `${note}; ` : ""}the record could not be written (${(e as Error).message}); a later start finds the same pull request`; }
+  try { (await import("../features/speed/run_group.ts")).writeProgram(p.path, p.rec); } catch (e) { note = `${note ? `${note}; ` : ""}the record could not be written (${(e as Error).message}); a later start finds the same pull request`; }
   return { ok: true, url: r.url, draft, existing: r.existing, note };
 }
 
