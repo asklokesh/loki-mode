@@ -775,7 +775,7 @@ export function cavemanInferLevel(tier?: string): string {
 }
 
 // Capability gate: provider is Claude AND the opt-out knob is not set. (The bash
-// route additionally checks `claude` on PATH + installed/bootstrappable; on the
+// front end additionally checks `claude` on PATH and an existing caveman install; on the
 // Bun route the CLI presence is established by the runner before this is reached,
 // so this predicate is the env-policy surface, matching the workflowsEnabled
 // convention of a pure env check with the provider gate enforced at the call.)

@@ -80,16 +80,15 @@ PYEOF
 # Spend lives in .loki/metrics/budget.json under "budget_used".
 #
 # It was read as "current_spend" until v9.50.0, a key NO production writer has
-# ever emitted. All six writers of that file (run.sh:6581,17851,17869,
-# loki-ts/src/runner/budget.ts:267, dashboard/server.py:7953, autonomy/loki)
-# write "budget_used". The old citation pointed at run.sh:8167+, which is
-# per-iteration token parsing and writes no budget key at all.
+# ever emitted. Every writer of that file (loki-ts/src/runner/budget.ts and
+# autonomy/loki now; the former run.sh and classic dashboard server too) wrote
+# "budget_used".
 #
 # Effect of the bug: spend always read 0, so --max-budget-usd was handed the
 # FULL cap on every call instead of the remainder, and the per-call backstop
 # never tightened as spend accumulated. Only reachable for users who set
-# LOKI_BUDGET_LIMIT explicitly (run.sh sets BUDGET_LIMIT, not LOKI_*), i.e.
-# exactly the cost-conscious users who asked for the cap.
+# LOKI_BUDGET_LIMIT explicitly, i.e. exactly the cost-conscious users who asked
+# for the cap.
 # "current_spend" is still accepted as a fallback so a budget.json written by
 # an in-flight older run still parses.
 # Emit empty string when budget is unlimited (LOKI_BUDGET_LIMIT unset or 0).
@@ -840,11 +839,6 @@ loki_workflows_enabled() {
 # so we disclose the savings CLASS, never a dollar amount (same posture as the
 # ultrareview/workflows gates).
 
-# Version pin (vendor-less). Upgrade by bumping this. The upstream installer pins
-# its hook downloads to PINNED_REF = CAVEMAN_REF || 'v1.9.0' (a git tag), and the
-# curl|bash path delegates to `npx -y github:JuliusBrussee/caveman#<ref>`. We
-# default to 1.9.0 and derive the `v`-prefixed tag in the bootstrap helper.
-LOKI_CAVEMAN_VERSION="${LOKI_CAVEMAN_VERSION:-1.9.0}"
 
 # The compression level for free-form activation. Maps directly to caveman's
 # CAVEMAN_DEFAULT_MODE values: lite | full | ultra | wenyan | wenyan-lite |
@@ -873,16 +867,12 @@ LOKI_CAVEMAN_LEVEL="${LOKI_CAVEMAN_LEVEL:-full}"
 # exits 0 with mangled prose and the `|| REJECT` fallback never fires), we flip
 # the ENTIRE process tree to suppressed at the one module every tree sources.
 #
-# claude-flags.sh is sourced by EVERY tree that can spawn a parsed claude
-# subcall: the run.sh orchestrator (via providers/claude.sh), grill.sh (standalone
-# `loki grill`), lib/voter-agents.sh (Phase C agent-dispatch voters), and the
-# loki standalone review/workflows commands (on-demand). council-v2.sh carries no
-# source of its own but only ever runs inside completion-council.sh, which is in
-# the run.sh tree, so it inherits this export too. Exporting off HERE makes the
+# claude-flags.sh is sourced by EVERY bash tree that can spawn a parsed claude
+# subcall: providers/claude.sh, grill.sh (standalone `loki grill`), and the loki
+# standalone review/workflows commands (on-demand). Exporting off HERE makes the
 # whole spawned subprocess tree inherit suppression -- caveman's SessionStart
-# hook reads process.env CAVEMAN_DEFAULT_MODE -- closing council-v2.sh,
-# voter-agents.sh, grill.sh, every existing parsed subcall, and any FUTURE one by
-# construction. ACTIVATION on the handful of free-form generation sites overrides
+# hook reads process.env CAVEMAN_DEFAULT_MODE -- closing grill.sh, every existing
+# parsed subcall, and any FUTURE one by construction. ACTIVATION on the handful of free-form generation sites overrides
 # this per-invocation (CAVEMAN_DEFAULT_MODE=<level> claude ...).
 #
 # Capture the user's pre-existing global CAVEMAN_DEFAULT_MODE BEFORE we clobber
@@ -962,8 +952,8 @@ _loki_caveman_installed() {
 }
 
 # Capability gate: can caveman compression be USED on this run? Provider is
-# Claude AND the claude CLI is present AND caveman is installed-or-bootstrappable
-# AND it is not disabled by the LOKI_CAVEMAN knob. Returns 0 when usable, 1
+# Claude AND the claude CLI is present AND caveman is already installed (Loki no
+# longer installs it) AND it is not disabled by the LOKI_CAVEMAN knob. Returns 0 when usable, 1
 # otherwise (callers emit an honest message + degrade to an uncompressed run).
 # Mirrors loki_workflows_supported's shape (provider + CLI + not-disabled).
 loki_caveman_supported() {
@@ -972,25 +962,17 @@ loki_caveman_supported() {
     command -v claude >/dev/null 2>&1 || return 1
     # Opt-out knob also suppresses the capability (no activation when off).
     [ "${LOKI_CAVEMAN:-1}" = "0" ] && return 1
-    # Installed now, OR bootstrappable (node + npx present so the pin can install
-    # on demand). Either way activation can take effect this run or the next.
-    if _loki_caveman_installed; then
-        return 0
-    fi
-    command -v node >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 && return 0
-    return 1
+    # Only an install the user made counts: nothing in Loki installs caveman.
+    _loki_caveman_installed
 }
 
 # Activation knob: is caveman compression ENABLED for free-form subcalls?
 # DEFAULT ON (LOKI_CAVEMAN unset or 1). Opt out with LOKI_CAVEMAN=0.
 #
-# CROSS-COUPLING GUARD (moat safety): when LOKI_LEGACY_COMPLETION_MATCH=true the
-# runner detects completion by grepping the MAIN-loop prose for the completion
-# promise (run.sh:9641). Compressing the main loop would mangle that prose and
-# break the legacy detector, so caveman activation is DISABLED whenever the
-# legacy prose-match path is in use. The default completion path (the
-# loki_complete_task MCP tool / COMPLETION_REQUESTED signal file) is immune to
-# compression, so the default config keeps caveman on.
+# CROSS-COUPLING GUARD: LOKI_LEGACY_COMPLETION_MATCH=true still turns activation
+# off, as it did when the removed legacy loop detected completion by grepping
+# its main-loop prose for the completion promise (compression would have mangled
+# that prose). Nothing greps that prose now; the guard only keeps the old opt-out.
 loki_caveman_enabled() {
     [ "${LOKI_CAVEMAN:-1}" = "0" ] && return 1
     [ "${LOKI_LEGACY_COMPLETION_MATCH:-false}" = "true" ] && return 1
@@ -1085,8 +1067,9 @@ loki_caveman_suppress_env() {
 #
 # MUTUAL EXCLUSION: --session-id and --resume are mutually exclusive on one
 # claude invocation (claude rejects a session-id already in use, and resume
-# replaces the fresh-session intent). The run.sh main-loop block emits the
-# resume slice INSTEAD of the stamp slice on the one resumed call, never both.
+# replaces the fresh-session intent). The caller (loki-ts/src/runner/providers.ts
+# claudeProvider) emits the resume slice INSTEAD of the stamp slice on the one
+# resumed call, never both.
 # ---------------------------------------------------------------------------
 
 # Predicate: is recovery resume enabled AND supported? CONSERVATIVE DEFAULT OFF.
@@ -1111,7 +1094,7 @@ loki_session_fork_enabled() {
 # survives into a restart). Emits the stored uuid on stdout, or nothing when the
 # file is absent / unreadable / has no uuid (caller then skips resume and runs a
 # normal fresh call -- safe degrade). Pure read, no side effects. Honors LOKI_DIR
-# / TARGET_DIR exactly like the rest of run.sh.
+# / TARGET_DIR like the other helpers here.
 _loki_resume_target_uuid() {
     local loki_dir="${LOKI_DIR:-${TARGET_DIR:-.}/.loki}"
     local cs_file="$loki_dir/state/claude-session.json"
