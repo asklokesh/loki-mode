@@ -1847,8 +1847,8 @@ oneh H | grep -q '^H rc0 prs1 lines[1-8] commits\[s1: part s1|s2: part s2|s3: pa
     && ok "one pr: an 8-slice split (LOKI_SPLIT_MAX_SLICES default 8: two 3-deep chains and two roots) runs and ends in 1 PR with 8 commits" || bad "one pr: case H wrong: $(oneh H)"
 oneh I | grep -q '^I rc0 prs5 lines8 ' && oneb I | grep -Eq '^I  PR: +\(\+4 more, one per slice; listed in the epic tree above\)$' \
     && ok "one pr: 8 slices all falling back print 4 PR URLs and a count line, so the block stays at 8 lines" || bad "one pr: case I wrong: $(oneh I)"
-grep -q '^M 8 12 8 8 32 p9=false/true brief=true note=true$' <<< "$ONE" \
-    && ok "split cap: LOKI_SPLIT_MAX_SLICES defaults to 8 (12 honored, 1 and x ignored, 99 capped at 32); 9 slices are refused by default and accepted at 9; the brief and re-ask name 8" || bad "split cap wrong: $(printf '%s\n' "$ONE" | grep '^M ')"
+grep -q '^M 8 12 8 8 99 p9=false/true brief=true note=true$' <<< "$ONE" \
+    && ok "split cap: LOKI_SPLIT_MAX_SLICES defaults to 8 (12 and 99 honored as given, 1 and x ignored; no 32 clamp, #827); 9 slices are refused by default and accepted at 9; the brief and re-ask name 8" || bad "split cap wrong: $(printf '%s\n' "$ONE" | grep '^M ')"
 oneh J | grep -q '^J rc0 prs1 lines[1-8] commits\[earlier run\] ' && oneb J | grep -Eq '^J  PR: +local:///.+#loki/24-combined-epic$' && oneb J | grep -Eq '^J  Combined: +2 slices in one PR on loki/24-combined-epic$' \
     && oneb J | grep -q '^J  say #24 loki/24-combined already exists on the origin from an earlier run; this run.s change is on loki/24-combined-epic$' \
     && oneb J | grep -q '^J  refs origin\[loki/24-combined,loki/24-combined-epic,main\] ' \
@@ -2456,5 +2456,82 @@ console.log("cost " + (j && j.pieces) + " " + seen + " " + (process.env.LOKI_E10
 console.log("flags " + JSON.stringify(sp.runFlags({ split: true }).flags) + " " + sp.runFlags({ split: "yes" }).ok + " " + JSON.stringify(sp.runFlags({}).flags));' 2>&1)"
 grep -qxF 'cost 2 e10-20261211T000000Z-abcd unset 0.0123' <<< "$TS7" && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/NewWork.tsx" \
     && ok "text split TS7: the pre-worker intake judge's ledger line carries the run's id (so the Cost line and ledger total include it) and the id is put back; the Hub's Split box sends --split through /v1/start and /v1/contract, and only a boolean is accepted" || bad "text split TS7: $TS7"
+
+# #827 P2: the program planner (planWave, decomposeBrief program mode, parseDecomposition program mode) and the program label (programOutcome).
+# Source level, stub sessions only: no model is called. PW5 is the attack-blocker leg: a planner that cannot answer is never "run as one run".
+mkdir -p "$T/pw"
+PW="$(cd "$T/pw" && ROOT="$ROOT" PT="$T/pw" bun --no-env-file --config=/dev/null -e '
+const ep = await import(process.env.ROOT + "/loki-ts/src/commands/issues_epic.ts");
+const PT = process.env.PT, goal = { number: 0, title: "Port the billing system to Go", body: "the whole billing system", labels: [] };
+const part = (id, more = {}) => ({ id, title: "p " + id, acceptance: ["a " + id], depends_on: [], files: [], ...more });
+const P = (t, env = {}) => ep.parseDecomposition(JSON.stringify(t), env, { program: true });
+// PW1 parse: one part is a wave; complete needs an account; a dropped line needs a reason; lines and supersedes kept; split mode unchanged
+const one = P({ slices: [part("w2-1", { lines: ["L1", "L2"], supersedes: "w1-2" })] });
+console.log("PW1 " + [one.ok && one.slices.length, one.ok && one.slices[0].lines.join("+"), one.ok && one.slices[0].supersedes,
+  P({ complete: true, slices: [], account: "all ported" }).complete, P({ complete: true, slices: [] }).ok, P({ complete: true, slices: [part("x")], account: "a" }).ok,
+  P({ slices: [part("a")], dropped: [{ line: "L3" }] }).ok, JSON.stringify(P({ slices: [part("a")], dropped: [{ line: "L3", reason: "out of scope per answer 2" }] }).dropped),
+  ep.parseDecomposition(JSON.stringify({ slices: [part("a")] }), {}).ok, "supersedes" in (ep.parseDecomposition(JSON.stringify({ slices: [part("a", { supersedes: "z" }), part("b")] }), {}).slices[0])].join(" "));
+// PW2 brief: wave, record path, wave-1 characterization rule, must-keep-green list, re-scope and drop rules, complete form; split brief unchanged
+const b1 = ep.decomposeBrief("", goal, "", "/o.json", "", {}, { wave: 1, recordPath: "/r/rec.json", mustKeepGreen: ["t/old_a.py"] });
+const b3 = ep.decomposeBrief("", goal, "", "/o.json", "", {}, { wave: 3, recordPath: "/r/rec.json" });
+const plain = ep.decomposeBrief("a/b", { number: 1, title: "t", body: "", labels: [] }, "big", "/o.json");
+console.log("PW2 " + [b1.includes("This is wave 1. The program record is /r/rec.json"), /characterization parts that pin the current behaviour/.test(b1), b1.includes("must stay green; no part may edit, move or delete them: t/old_a.py"),
+  /characterization/.test(b3), b3.includes("\"supersedes\": \"<old id>\""), b3.includes("written reason"), b3.includes("{\"complete\":true,\"slices\":[],\"account\""), b3.includes("Use at most 8 parts"),
+  /wave|program record/i.test(plain), plain.includes("Split it into an ordered list")].join(" "));
+// PW3 no Loki limit: no 32 clamp; the planner session has no time limit unless budgets are on
+const seen = [];
+const stub = (replies) => ({ run: async (o) => { seen.push(o.limitS); const r = replies.length > 1 ? replies.shift() : replies[0]; if (r.file) (await import("node:fs")).writeFileSync(o.outputs[0], r.file); return { exit: r.exit ?? 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: r.tail ?? "", summary: "" }; } });
+const base = { repoDir: PT, lokiDir: PT + "/.loki", provider: "stub", slug: "", goal, program: { wave: 2, recordPath: PT + "/rec.json" }, clock: { now: () => 0, sleep: async () => {} } };
+let nk = 0; const B = () => ({ ...base, lokiDir: PT + "/l" + (++nk) + "/.loki" }); // one .loki per call: the output file name is stamped to the millisecond
+const w = await ep.planWave({ ...B(), sessions: stub([{ file: JSON.stringify({ slices: [part("w2-1")] }) }]), env: {} });
+await ep.planWave({ ...B(), sessions: stub([{ file: JSON.stringify({ slices: [part("w2-1")] }) }]), env: { LOKI_E10_DEFAULT_BUDGETS: "1" } });
+console.log("PW3 " + [ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "40" }), w.kind, String(seen[0]), seen[1]].join(" "));
+// PW4 the planner goes through the engine wait: exhausted credit is waited out (no cap) and the answer is used
+const q = "[sdk-loop error: credit balance is too low]";
+const w4 = await ep.planWave({ ...B(), sessions: stub([{ exit: 1, tail: q }, { exit: 1, tail: q }, { file: JSON.stringify({ complete: true, slices: [], account: "done" }) }]), env: {} });
+console.log("PW4 " + [w4.kind, w4.kind === "complete" && w4.account].join(" "));
+// PW5 could not plan now: a usage limit, a failed login, no reply, a reply refused twice, a stop; never a bare null
+const lim = "[sdk-loop error: usage limit: You have hit your limit, resets 5pm (UTC)]";
+const r5 = [];
+// the usage-limit case runs under a cap already reached (untilMs 1 on a clock at 0), so the leg holds whether or not the engine waits out a usage limit
+for (const [replies, untilMs] of [[[{ exit: 1, tail: lim }], 1], [[{ exit: 1, tail: "[sdk-loop error: Failed to authenticate. API Error: 401]" }]], [[{}]], [[{ file: "{\"slices\":[]}" }, { file: "{\"slices\":[]}" }]]]) {
+  const x = await ep.planWave({ ...B(), sessions: stub(replies), env: {}, ...(untilMs ? { untilMs } : {}) }); r5.push(x.kind + ":" + (x.cause ?? "") + (x.resets ? "@" + x.resets : ""));
+}
+const ac = new AbortController(); ac.abort();
+const st = await ep.planWave({ ...B(), signal: ac.signal, sessions: stub([{ exit: 1, tail: q }]), env: {} }); r5.push(st.kind + ":" + st.cause);
+console.log("PW5 " + r5.join(" "));
+// PW6 programOutcome: exact labels; every cap reason is named; superseded parts stay in the account
+const V = (id, more = {}) => ({ id, title: id, parent: null, outcome: "VERIFIED", pr: null, cost: "$1.00", usd: 1, wave: 1, landed: true, receipt: "r/" + id, lines: ["L1"], ...more });
+const good = { parts: [V("w1-1"), V("close", { wave: 2 })], acceptance: [{ id: "L1", text: "x", state: "proven", proven_by: "r/close" }], oracle: { files: [{ path: "t/a", sha256: "ab" }], sealed_commit: "c0", ran: true, green_on_final: true }, closing: { id: "close", outcome: "VERIFIED", integrated: true }, complete: true };
+const lab = (s) => ep.programOutcome(s, [], {}).outcome;
+const g = ep.programOutcome(good, [0.5], {});
+console.log("PW6 " + [g.outcome, g.rc, g.caps.length, /Cost: +\$2\.50 \(2 slice runs \+ 1 planning session\)/.test(g.lines),
+  lab({ ...good, parts: [V("w1-1", { outcome: "VERIFIED (not merged)" }), V("close")] }), lab({ ...good, parts: [V("w1-1", { landed: undefined }), V("close")] }),
+  lab({ ...good, parts: [V("w1-1", { outcome: "SKIPPED (an earlier part did not pass)", landed: false }), V("close")] }), lab({ ...good, parts: [] }),
+  lab({ ...good, parts: [V("w1-1", { outcome: "FAILED", landed: false, superseded_by: "w2-1" }), V("w2-1", { wave: 2 }), V("close")] }),
+  lab({ ...good, parts: [V("w1-1", { outcome: "FAILED", landed: false, superseded_by: "w2-1", lines: ["L1", "L2"] }), V("w2-1", { wave: 2 }), V("close")] }),
+  lab({ ...good, parts: [V("a", { outcome: "FAILED", landed: false, superseded_by: "b" }), V("b", { outcome: "FAILED", landed: false, superseded_by: "a" }), V("close")] }),
+  lab({ ...good, acceptance: [] }), lab({ ...good, acceptance: [{ id: "L1", text: "x", state: "proven" }] }), lab({ ...good, acceptance: [{ id: "L1", text: "x", state: "dropped", reason: "r" }] }),
+  lab({ ...good, oracle: null }), lab({ ...good, oracle: { ...good.oracle, ran: false } }), lab({ ...good, closing: null }), lab({ ...good, closing: { ...good.closing, integrated: false } }),
+  lab({ ...good, complete: false }), lab({ ...good, uncovered: ["src/x.cbl"] }), lab({ ...good, stopped: "no progress in 2 waves" }),
+  lab({ ...good, parts: [V("w1-1", { outcome: "FAILED", landed: false })], acceptance: [{ id: "L1", text: "x", state: "open" }] })].join(" "));
+const sup = ep.programOutcome({ ...good, parts: [V("w1-1", { outcome: "FAILED", landed: false, superseded_by: "w2-1" }), V("w2-1", { wave: 2 }), V("close")] }, [], {});
+console.log("PW7 " + sup.account.join(" | ") + " || " + ep.programOutcome({ ...good, oracle: { ...good.oracle, ran: false } }, [], {}).caps.join(" | "));
+' 2>&1)"
+printf '%s\n' "$PW" | sed 's/^/    program: /'
+grep -qxF 'PW1 1 L1+L2 w1-2 true false false false [{"line":"L3","reason":"out of scope per answer 2"}] false false' <<< "$PW" \
+    && ok "program PW1: in program mode one part is a wave, complete needs an account and no parts, a dropped goal line needs a written reason, lines and supersedes are kept; split mode still refuses one slice and ignores supersedes" || bad "program PW1: $(grep '^PW1' <<< "$PW")"
+grep -qxF 'PW2 true true true false true true true true false true' <<< "$PW" \
+    && ok "program PW2: the program brief names the wave and the record path, asks for characterization parts in wave 1 only, lists the must-keep-green tests, the re-scope and written-reason drop rules and the complete form; the split brief is unchanged" || bad "program PW2: $(grep '^PW2' <<< "$PW")"
+grep -qxF 'PW3 40 wave Infinity 600' <<< "$PW" \
+    && ok "program PW3: LOKI_SPLIT_MAX_SLICES is used as given (no 32 clamp), and the planner session has no time limit unless LOKI_E10_DEFAULT_BUDGETS=1 restores 600 s" || bad "program PW3: $(grep '^PW3' <<< "$PW")"
+grep -qxF 'PW4 complete done' <<< "$PW" \
+    && ok "program PW4: the planner goes through the engine's quota wait: exhausted credit twice is waited out with no cap and the third answer is used" || bad "program PW4: $(grep '^PW4' <<< "$PW")"
+grep -qxF 'PW5 not_now:usage_limit@5pm (UTC) not_now:auth not_now:no_reply not_now:refused not_now:stopped' <<< "$PW" \
+    && ok "program PW5: a usage limit (with its reset), a failed login, no reply, a wave refused twice and a stop each return could-not-plan-now, never a null a caller reads as one whole run" || bad "program PW5: $(grep '^PW5' <<< "$PW")"
+grep -qxF 'PW6 VERIFIED 0 0 true PARTIAL PARTIAL PARTIAL PARTIAL VERIFIED PARTIAL PARTIAL PARTIAL PARTIAL PARTIAL PARTIAL PARTIAL PARTIAL PARTIAL PARTIAL PARTIAL PARTIAL FAILED' <<< "$PW" \
+    && ok "program PW6: VERIFIED only with exact labels and every proof (landed parts, receipts on every line, oracle run green, closing part on one integrated tree, complete, no stop); not merged, unlanded, SKIPPED, no part at all, a superseded part whose successor misses its lines, a supersede cycle, an open, unreceipted or dropped line, no oracle, oracle not run, no or unintegrated closing part, not complete, an uncovered file or an early stop each cap at PARTIAL; nothing proven is FAILED" || bad "program PW6: $(grep '^PW6' <<< "$PW")"
+grep -qxF 'PW7 w1-1 (wave 1): FAILED, superseded by w2-1, receipt r/w1-1 || behaviour not compared (the old system could not be run here)' <<< "$PW" \
+    && ok "program PW7: a superseded part stays in the account with its superseded_by link and receipt; an oracle that could not run says behaviour not compared" || bad "program PW7: $(grep '^PW7' <<< "$PW")"
 
 finish
