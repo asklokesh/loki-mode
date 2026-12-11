@@ -96,6 +96,10 @@ export interface StreamMsg {
   elapsed_time_seconds?: number;
   description?: string;
   task_type?: string;
+  // NESTED (ultracode): system task_started / task_progress / task_notification frames of a nested agent or workflow, keyed by task_id
+  task_id?: string;
+  status?: string; // task_notification: completed | failed | stopped
+  ambient?: boolean; // task_started: housekeeping, not activity
 }
 
 // RM5: what the session is running right now. The parser runs in the session's child; the engine's heartbeat runs in its parent, so the
@@ -104,7 +108,10 @@ export const runningLineOn = (env: NodeJS.ProcessEnv = process.env): boolean => 
 export const RUNNING_STALE_S = 75; // tool_progress frames arrive every 30 s (measured on SDK 0.3.330); two missed frames and the tool is no longer called running
 export const runningFilePath = (repoDir: string, iterationId: string): string => join(dirname(sessionFilePath(repoDir, iterationId)), `e10-running-${iterationId}.json`);
 export interface RunningCommand { tool: string; seconds: number; what?: string }
-export interface RunningState { running?: { tool: string; elapsed_s: number; what?: string; at: number }; commands: RunningCommand[] }
+/** NESTED (ultracode): the session's nested agents and workflows (any task that is not a shell and not ambient): how many started, how many completed,
+ *  and the time of the last task frame of any of them. Absent until the first such frame, so a session without one writes the same file as before. */
+export interface NestedTasks { started: number; done: number; at: number }
+export interface RunningState { running?: { tool: string; elapsed_s: number; what?: string; at: number }; commands: RunningCommand[]; nested?: NestedTasks }
 export function readRunning(repoDir: string, iterationId: string): RunningState | null {
   try {
     const v = JSON.parse(readFileSync(runningFilePath(repoDir, iterationId), "utf8")) as RunningState;
@@ -324,12 +331,13 @@ export async function consumeSdkStream(
 
   // RM5: tool_progress frames never write to stdout, so they never move the byte counter the watchdog reads (the heartbeat's stall rules are untouched).
   const runOn = runningLineOn(), runFile = runningFilePath(ctx.cwd, ctx.iteration), whatById = new Map<string, string>(), shells = new Set<string>(), cmds = new Map<string, RunningCommand>();
-  let runNow: (NonNullable<RunningState["running"]> & { id: string }) | undefined;
+  let runNow: (NonNullable<RunningState["running"]> & { id: string }) | undefined, nested: NestedTasks | undefined;
+  const taskKind = new Map<string, "shell" | "ambient" | "nested">(); // NESTED: task_id -> what its task_started said it is
   const saveRunning = (): void => {
     try {
       const commands = [...cmds.values()].sort((a, b) => b.seconds - a.seconds).slice(0, 5), tmp = `${runFile}.tmp`;
       mkdirSync(dirname(runFile), { recursive: true });
-      writeFileSync(tmp, JSON.stringify({ ...(runNow ? { running: { tool: runNow.tool, elapsed_s: runNow.elapsed_s, at: runNow.at, ...(runNow.what ? { what: runNow.what } : {}) } } : {}), commands }));
+      writeFileSync(tmp, JSON.stringify({ ...(runNow ? { running: { tool: runNow.tool, elapsed_s: runNow.elapsed_s, at: runNow.at, ...(runNow.what ? { what: runNow.what } : {}) } } : {}), commands, ...(nested ? { nested } : {}) }));
       renameSync(tmp, runFile);
     } catch { /* best-effort: a status file never breaks the loop */ }
   };
@@ -339,6 +347,15 @@ export async function consumeSdkStream(
     const msgType = data.type ?? "";
     if (runOn) {
       const rid = typeof data.tool_use_id === "string" ? data.tool_use_id : "";
+      const tid = typeof data.task_id === "string" ? data.task_id : "";
+      if (msgType === "system" && tid && (data.subtype === "task_started" || data.subtype === "task_progress" || data.subtype === "task_notification")) { // NESTED: the engine's watchdog reads this (session.ts)
+        if (data.subtype === "task_started") taskKind.set(tid, data.task_type === "local_bash" ? "shell" : data.ambient === true ? "ambient" : "nested");
+        const kind = taskKind.get(tid) ?? (rid && shells.has(rid) ? "shell" : "nested"); // a task first seen mid-run is nested unless it is a known shell
+        if (kind === "nested") {
+          nested = { started: (nested?.started ?? 0) + (data.subtype === "task_started" ? 1 : 0), done: (nested?.done ?? 0) + (data.subtype === "task_notification" && data.status === "completed" ? 1 : 0), at: Date.now() };
+          saveRunning();
+        }
+      }
       if (msgType === "tool_progress" && rid && typeof data.tool_name === "string" && typeof data.elapsed_time_seconds === "number") {
         const what = whatById.get(rid) ?? (typeof data.description === "string" && data.description ? cleanWhat(data.description) : undefined);
         runNow = { id: rid, tool: data.tool_name, elapsed_s: data.elapsed_time_seconds, at: Date.now(), ...(what ? { what } : {}) };
