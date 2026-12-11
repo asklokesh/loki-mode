@@ -27,11 +27,6 @@
 #                                  element to satisfy Claude's variadic flag.
 #                                  Returns 0 on success, 1 if the bundle
 #                                  emission fails.
-#   loki_mcp_launch_for         -- emit the per-provider MCP launch as one compact JSON
-#                                  object {"argv":[..],"env":{..}[,"reason":".."]}
-#                                  for claude|opencode. Mirror of
-#                                  mcpLaunchFor in loki-ts/src/providers/mcp_config.ts;
-#                                  tests/providers parity test reads both.
 #
 # No side effects beyond writing .loki/mcp-config.json (idempotent;
 # regenerated each call).
@@ -147,11 +142,6 @@ with os.fdopen(fd, 'w') as f:
         return 1
     fi
 
-    # Test hook, test-mode only (LOKI_TEST): die between the temp write and the rename.
-    if [ -n "${LOKI_TEST:-}" ] && [ "${LOKI_TEST_DIE_AFTER_MCP_TMP:-}" = "1" ]; then
-        kill -9 $$
-    fi
-
     # Idempotent write: only replace the file when bytes differ. cmp -s
     # exits 0 when identical, so we keep the existing file in that case.
     if [ -f "$mcp_path" ] && cmp -s "$tmp_bundle" "$mcp_path" 2>/dev/null; then
@@ -227,103 +217,4 @@ loki_mcp_config_argv() {
         printf '%s' "$loki_path"
     fi
     return 0
-}
-
-# ---------- Per-provider MCP launch (CW-10) ----------
-# Usage: loki_mcp_launch_for <provider> [target_dir]
-# claude: the pre-CW-10 --mcp-config paths, unchanged. opencode: env
-# OPENCODE_CONFIG_CONTENT. unknown: empty launch plus a reason. Servers for
-# opencode: Loki bundle, project
-# <target_dir>/.mcp.json only when LOKI_MCP_PROJECT=1, ~/.claude/mcp.json overlay;
-# bundle wins a name collision, then project over overlay. `${...}` stays literal.
-loki_mcp_launch_for() {
-    local provider="${1:-}" target="${2:-${TARGET_DIR:-.}}"
-    local claude_argv="" user_path="" project_path="" lsp_detected=0 lsp_bin
-    case "$provider" in
-        claude)
-            claude_argv=$(TARGET_DIR="$target" loki_mcp_config_argv) || return 1
-            ;;
-        opencode)
-            TARGET_DIR="$target" loki_mcp_config_path >/dev/null || return 1
-            user_path=$(loki_user_mcp_config_path)
-            if [ "${LOKI_MCP_PROJECT:-}" = "1" ]; then
-                project_path="${target}/.mcp.json"
-            fi
-            for lsp_bin in typescript-language-server pyright-langserver pylsp gopls rust-analyzer jdtls; do
-                if command -v "$lsp_bin" >/dev/null 2>&1; then
-                    lsp_detected=1
-                    break
-                fi
-            done
-            ;;
-    esac
-    _MCP_PROVIDER="$provider" _MCP_CLAUDE_ARGV="$claude_argv" _MCP_USER="$user_path"         _MCP_PROJECT="$project_path" _MCP_LSP="$lsp_detected"         python3 -c '
-import json, os, re
-prov = os.environ["_MCP_PROVIDER"]
-NAME = re.compile(r"^[A-Za-z0-9_-]+$")
-MAXB = 1024 * 1024
-
-def norm(raw):
-    out = {}
-    if not isinstance(raw, dict):
-        return out
-    for name, e in raw.items():
-        if not NAME.match(name) or not isinstance(e, dict):
-            continue
-        cmd = e.get("command")
-        if not isinstance(cmd, str) or not cmd:
-            continue
-        args = e.get("args", [])
-        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-            continue
-        env = e.get("env", {})
-        if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
-            continue
-        out[name] = {"command": cmd, "args": args, "env": env}
-    return out
-
-def load(p):
-    if not p:
-        return {}
-    try:
-        if not os.path.isfile(p) or os.path.getsize(p) > MAXB:
-            return {}
-        with open(p, encoding="utf-8") as h:
-            v = json.load(h)
-        return norm(v.get("mcpServers")) if isinstance(v, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-def dumps(v):
-    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
-
-def servers():
-    merged = {}
-    merged.update(load(os.environ["_MCP_USER"]))
-    merged.update(load(os.environ["_MCP_PROJECT"]))
-    bundle = {"loki-mode": {"command": "python3", "args": ["-m", "mcp.server"]}}
-    if os.environ["_MCP_LSP"] == "1":
-        bundle["lsp-proxy"] = {"command": "python3", "args": ["-m", "mcp.lsp_proxy"]}
-    merged.update(norm(bundle))
-    ordered = {k: merged[k] for k in bundle}
-    for k, v in merged.items():
-        if k not in ordered:
-            ordered[k] = v
-    return ordered
-
-res = {"argv": [], "env": {}}
-if prov == "claude":
-    res["argv"] = ["--mcp-config"] + os.environ["_MCP_CLAUDE_ARGV"].split()
-elif prov == "opencode":
-    mcp = {}
-    for n, s in servers().items():
-        e = {"type": "local", "command": [s["command"]] + s["args"], "enabled": True}
-        if s["env"]:
-            e["environment"] = s["env"]
-        mcp[n] = e
-    res["env"] = {"OPENCODE_CONFIG_CONTENT": dumps({"mcp": mcp})}
-else:
-    res["reason"] = "mcp: unsupported (provider %s)" % prov
-print(dumps(res))
-'
 }

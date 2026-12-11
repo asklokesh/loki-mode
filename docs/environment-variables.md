@@ -46,6 +46,12 @@ with nowhere to look them up.
 | `LOKI_E10_ISSUE_ACCEPTANCE` | on | On an issue run, the label is checked against the issue's own acceptance lines: one short check marks each line met (with evidence that it was exercised) or not met, and any line not met makes the run PARTIAL. `0` turns the check and the cap off. `LOKI_E10_ISSUE_ACCEPTANCE_MODEL` picks the model for the check (default: the run's own model). |
 | `LOKI_PR_LABEL` | on | Loki sets a GitHub label on the pull request and the issue: `loki: safe to merge` on VERIFIED, `loki: needs you` otherwise. `0` turns it off. |
 | `LOKI_PR_FOOTER` | on | The pull request body ends with a "Built with Loki Mode" line and link. `0` leaves it out. |
+| `LOKI_RUNTIME_GATE` | `1` | `0` skips the app boot check of the bash `loki verify`. |
+| `LOKI_RUNTIME_HEALTH_PATH` | `/` | URL path the bash `loki verify` requests on the booted app to call it healthy. |
+| `LOKI_SCOPE_SOFT_FILES` | `25` | Changed files above which the scope record of the bash `loki verify` reads warn. |
+| `LOKI_SCOPE_SOFT_NET_LINES` | `500` | Net changed lines above which that scope record reads warn. |
+| `LOKI_SCOPE_MAX_FILES` | unset | Changed files above which that scope record reads block. |
+| `LOKI_SCOPE_MAX_NET_LINES` | unset | Net changed lines above which that scope record reads block. |
 | `LOKI_BEFORE_AFTER` | on | `0` leaves the before and after section out of the pull request body. |
 | `LOKI_MIN_FREE_MB` | `200` | Free megabytes the volume holding the repository needs before a run starts; preflight blocks the run below it. |
 | `LOKI_PREFLIGHT_PROBE` | on | `0` skips the preflight check that the provider CLI is signed in. |
@@ -97,6 +103,9 @@ interact and why hitting one is a failure rather than a success.
 | `LOKI_MODEL_API_KEY` | unset | Token for a `custom/<id>` route (optional). OpenRouter reads `OPENROUTER_API_KEY`. |
 | `LOKI_OPENCODE_MODEL` | unset | `provider/model` id passed to opencode (for example `openrouter/deepseek/deepseek-v3.2`). Also `LOKI_OPENCODE_FLAGS` and `LOKI_OPENCODE_CLI`. |
 | `LOKI_CLAUDE_CLI` | `claude` | The claude command Loki runs with `LOKI_E10_INVOKER=cli`: the sessions, the tool-less consult and patch calls, and the version check. The start preflight looks it up on PATH for every claude run; when it is not found, a run with an API key and the bundled Agent SDK binary still starts on the SDK. |
+| `LOKI_VERIFY_LLM_MODEL` | `sonnet` | Model of the advisory diff review in the bash `loki verify` (`--no-llm` skips it). |
+| `LOKI_VERIFY_LLM_DIFF_BYTES` | `200000` | Largest diff in bytes that review reads; a longer one is cut and the cut is recorded. |
+| `LOKI_SDK_GRILL_MODEL` | `sonnet` | Model `loki grill` uses with `LOKI_SDK_GRILL=1`. |
 | `LOKI_E10_IMPLEMENT_EFFORT` | provider default | Reasoning effort of implement sessions, for example `medium` or `high`. |
 | `LOKI_LEAN` | off | `1` starts small and normal implement units on Sonnet and moves up one model after the first failed verify; needs `LOKI_ROUTER=1` or `auto`. |
 | `LOKI_INFERENCE_GEO` | unset | `us` asks for US-only inference (priced 1.1x in cost reports), `global` for global; Agent SDK route only. |
@@ -391,6 +400,15 @@ exports; a full-test failure that also fails on the base is not subtracted.
 |---|---|---|
 | `LOKI_PROVIDER_CALL_TIMEOUT` | `7200` (seconds); unset for an engine session unless `LOKI_E10_DEFAULT_BUDGETS` is on | Hard ceiling on a single claude CLI call, as a backstop against a process that streams forever without converging. An engine session with no time limit has no call ceiling by default; the session runner's silence and loop kills still end a hung one. `0` means no ceiling. |
 | `LOKI_GATE_TIMEOUT` | `300` | Seconds the bash `loki verify` (`autonomy/verify.sh`; see `LOKI_APP_COMMAND` for when it runs) gives its build gate (`npm run build`, `go build ./...` or `cargo build`) and its test gate. The test gate runs without a limit when neither `timeout` nor `gtimeout` is installed. |
+| `LOKI_VERIFY_LLM_TIMEOUT_S` | `120` | Seconds the advisory diff review of the bash `loki verify` may take. |
+| `LOKI_RUNTIME_BOOT_TIMEOUT` | `45` | Seconds the bash `loki verify` waits for the app to boot and answer. |
+| `LOKI_APP_PORT_RECONCILE_SECS` | `12` | Seconds Loki watches a booted app's log for the port it really listens on. |
+| `LOKI_PREP_LOCK_TIMEOUT` | `120` | Seconds a run waits for another run's worktree preparation lock. |
+| `LOKI_PUSH_RETRY_S` | `5` | Seconds before a failed push or fetch of the run branch is tried once more (0 to 60). |
+| `LOKI_BACKLOG_STOP_GRACE_S` | `30` | Seconds `loki backlog` waits for its runs to stop after Ctrl-C or a time limit before killing them. |
+| `LOKI_CHAT_START_WAIT` | `15` | Seconds `loki chat` waits for a run started with `/run` to show up. |
+| `LOKI_WORKSPACE_PLAN_TIMEOUT` | `600` | Seconds the planning call of a multi-repository workspace run may take. |
+| `LOKI_QUICKSTART_CLASSIFY_TIMEOUT` | `15` | Seconds quickstart waits for the model to classify a request before it scores keywords instead. |
 | `LOKI_PROVIDER_PROBE_TIMEOUT_MS` | `3000` | Milliseconds the Hub waits for each provider CLI's version probe on its providers page. |
 | `LOKI_SEAL_DIFF_TIMEOUT_S` | `1800` | Seconds the MCP tool `loki_seal_diff` waits for the seal before it gives up. |
 | `LOKI_E10_WALL_LIMIT_S` | `90` small tasks, `180` otherwise | Seconds one Wall session may run. |
@@ -451,6 +469,16 @@ banners you might expect. These variables control the remaining `[INFO]` and
 | `LOKI_RUNNER_ID` | unset (a stored random id) | A fixed runner id for this machine, for example a StatefulSet pod name; a value that is not an `rn_` id is hashed into one, the same every time. |
 | `LOKI_RUNNER_POOL` | unset (in CI: the repository and `:ci`) | A pool label shown on this runner in the Hub. |
 | `LOKI_RUNNER_WHERE` | detected | Where the runner runs, shown in the Hub: `machine`, `container`, `pod` or `ci`. |
+| `LOKI_E10_KEEP_USER_SHELL` | unset | `1` keeps your own `SHELL` for Claude sessions instead of `/bin/bash` (a shell alias such as `ls=eza` can hang agent commands). |
+| `LOKI_NO_SKILL_LINK_HEAL` | unset | `1` stops Loki repairing a provider skill link that points at a removed or different install. |
+| `LOKI_FAST_VERIFY_CACHE_DIR` | `~/.loki/cache/fast-verify` | Where `loki verify --fast` keeps its per-repository cache. |
+| `LOKI_DOCKER_IMAGE` | `asklokesh/loki-mode:latest` | Image `loki docker` runs; `--image` sets it for one call. |
+| `LOKI_DOCKER_TTY` | `auto` | `1` always gives `loki docker` a terminal, `0` never. |
+| `LOKI_TERMINAL_EXIT` | `20` | Exit code of `loki start` that the queue consumer treats as final and does not retry. |
+| `LOKI_PAGERDUTY_WEBHOOK_SECRET` | unset | Turns on `POST /pagerduty` on the trigger server and checks PagerDuty v3 signatures with it. |
+| `LOKI_PAGERDUTY_SERVICE_MAP` | unset | JSON file mapping a PagerDuty service id to a repository checkout; without it an incident starts no run. |
+| `LOKI_INCIDENT_MAX_COST` | `10` | Dollar limit passed as `--max-cost` to each incident run of the trigger server; `0` means none. |
+| `LOKI_INCIDENT_MAX_TIME` | `30m` | Time limit passed as `--max-time` to each incident run (seconds, `Nm` or `Nh`); `0` means none. |
 | `LOKI_ASK_BIN` | `claude` on PATH | With the Hub's Ask on (`LOKI_CP_ASK=1`): the program it runs to answer a question. |
 | `LOKI_ASK_MAX_JOBS` | `2` | With Ask on: questions the Hub answers at once; more get a 429. |
 | `LOKI_ASK_MAX_USD` | `1` | With Ask on: the dollar budget of one answer. |

@@ -16780,9 +16780,9 @@ main() {
 #   - The disclosure ALWAYS prints (paid cloud op + may take up to 30 min).
 #   - There is NO price API: we disclose the cost-CLASS, never a dollar figure.
 #   - Interactive TTY without --yes: prompt, default NO.
-#   - Non-TTY/CI without --yes (and no LOKI_ULTRAREVIEW=1): REFUSE with exit 2
+#   - Non-TTY/CI without --yes: REFUSE with exit 2
 #     and ZERO ultrareview calls (the no-silent-bill guard). Never hang on read.
-#   - --yes or LOKI_ULTRAREVIEW=1 proceeds without prompting (this command only).
+#   - --yes proceeds without prompting (this command only).
 # Args: <format> <assume_yes> <timeout_minutes> <target> <trust_workspace>
 _review_ultra() {
     local fmt="${1:-text}"
@@ -16832,12 +16832,9 @@ _review_ultra() {
     echo "Findings are advisory only and do not block Loki's completion gate." >&2
     echo "" >&2
 
-    # 4. Consent. LOKI_ULTRAREVIEW=1 is the non-interactive opt-in equivalent of
-    #    --yes for THIS command only (never a council auto-trigger).
+    # 4. Consent: --yes, or a yes at the prompt.
     local proceed=false
     if [ "$assume_yes" = true ]; then
-        proceed=true
-    elif declare -F loki_ultrareview_enabled >/dev/null 2>&1 && loki_ultrareview_enabled; then
         proceed=true
     else
         # Interactive only when stdin is a real TTY and CI is not forcing
@@ -16859,7 +16856,7 @@ _review_ultra() {
         else
             # Non-TTY/CI without --yes: never hang; refuse with exit 2 and make
             # ZERO ultrareview calls (the no-silent-bill guard).
-            echo "ultrareview needs confirmation; re-run with --yes (or set LOKI_ULTRAREVIEW=1) to proceed non-interactively" >&2
+            echo "ultrareview needs confirmation; re-run with --yes to proceed non-interactively" >&2
             return 2
         fi
     fi
@@ -16942,7 +16939,7 @@ cmd_review() {
                 echo "  --ultra              Run an OPTIONAL cloud multi-agent review via"
                 echo "                       'claude ultrareview' (PAID cloud op, opt-in,"
                 echo "                       default OFF, advisory only). Requires"
-                echo "                       confirmation; --yes or LOKI_ULTRAREVIEW=1 to"
+                echo "                       confirmation; --yes to"
                 echo "                       skip the prompt. Optional [file-or-dir] is"
                 echo "                       passed as the ultrareview target (branch / PR"
                 echo "                       number / base branch)."

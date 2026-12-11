@@ -18,11 +18,11 @@
 #   LOKI_SDK=1  is an alias for LOKI_SDK_MODE=judges; LOKI_SDK=full == full.
 #
 # DESIGN (write-once, zero call-site edits): every existing site reads its flag AT
-# CALL TIME as `[ "${LOKI_SDK_X:-0}" = "1" ]` (bash) / `=== "1"` (TS). So we only
+# CALL TIME as `[ "${<flag>:-0}" = "1" ]` (bash) / `=== "1"` (TS). So we only
 # need to EXPORT the resolved "0"/"1" into the env ONCE, before the loop runs, and
 # every existing read honors it. We write a var ONLY when it is UNSET (`+set`
 # guard), so an explicit per-site flag ALWAYS wins over the mode (INV-OVERRIDE) --
-# even an explicit `LOKI_SDK_X=0` under `LOKI_SDK_MODE=full`.
+# even an explicit per-site `=0` under `LOKI_SDK_MODE=full`.
 #
 # Call loki_sdk_resolve_mode ONCE, early, after this file is sourced and before any
 # judge lib or the main loop runs.

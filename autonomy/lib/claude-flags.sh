@@ -579,21 +579,6 @@ loki_review_guard_denylist() {
 # in-context tool surface to the allowlisted set while the denylist hard-blocks
 # the dangerous forms. echo>/sed -i/python -c style writes are not enumerable and
 # remain possible; the real net is commit-before-agent-wave (see CLAUDE.md).
-#
-# DEFAULT ON (safety-additive least-privilege; opt OUT with LOKI_REVIEW_ALLOWLIST=0).
-# Flipped default-on because deny precedence (verified live) means the denylist
-# still hard-blocks every mutation form while this allowlist only narrows the
-# reviewer surface to read/inspect tools -- pure safety win, no surprise spend, no
-# egress. The escape hatch (LOKI_REVIEW_ALLOWLIST=0) restores the prior off state.
-# Gated on CLI support so an older claude degrades gracefully (emits nothing).
-# Predicate + token so call sites append uniformly:
-#   if loki_review_allowlist_enabled; then
-#       argv+=("--allowedTools" "$(loki_review_allowlist)")
-#   fi
-loki_review_allowlist_enabled() {
-    [ "${LOKI_REVIEW_ALLOWLIST:-1}" = "0" ] && return 1
-    loki_claude_flag_supported "--allowedTools"
-}
 loki_review_allowlist() {
     # Comma-separated single token (the flag is variadic; one token keeps the
     # following -p prompt from being swallowed as additional tool names). Grants
@@ -619,7 +604,7 @@ loki_review_allowlist() {
 #     an automatic completion-council voice. The council runs many times per
 #     build; auto-running a paid cloud call there would be a silent-billing
 #     footgun. The user typing "ultra" IS the consent signal; a confirmation
-#     prompt (or --yes / LOKI_ULTRAREVIEW=1) is still required before any spend.
+#     prompt (or --yes) is still required before any spend.
 #   - There is NO price API, so we CANNOT show a dollar figure. We disclose the
 #     cost-CLASS (paid cloud op) and require confirmation. Never claim to show
 #     an estimated dollar amount here (that would be a lie).
@@ -630,15 +615,6 @@ loki_review_allowlist() {
 # when supported, 1 otherwise (so callers can emit an honest upgrade message).
 loki_ultrareview_supported() {
     loki_claude_flag_supported "ultrareview"
-}
-
-# Non-interactive opt-in: is LOKI_ULTRAREVIEW=1 set? This is the env equivalent
-# of passing --yes to THIS command only. It is deliberately NOT wired into the
-# completion council or any auto path -- it only suppresses the interactive
-# confirmation prompt for an explicit `loki review --ultra` invocation. Any
-# other value (unset, 0, "true", etc.) returns 1 so only the exact "1" opts in.
-loki_ultrareview_enabled() {
-    [ "${LOKI_ULTRAREVIEW:-0}" = "1" ]
 }
 
 # ---------- v7.x caveman output-token compressor gates ----------
@@ -731,10 +707,9 @@ export CAVEMAN_DEFAULT_MODE=off
 # Infer the caveman compression level from the run's existing RARV-tier signal,
 # so the level is DECIDED by inspecting the work rather than asked of the user.
 # No new user input is introduced: the tier already drives effort/model selection
-# (loki_effort_for_tier, get_rarv_tier). On the bash route the tier is read from
-# LOKI_CURRENT_TIER (exported by run_autonomous each iteration); the TS mirror
-# (cavemanActivateEnv) receives the same tier vocabulary (planning|development|
-# fast) via call.tier, so both routes infer identically from the same signal.
+# (loki_effort_for_tier, get_rarv_tier). The bash route passes the tier as $1;
+# the TS mirror (cavemanActivateEnv) receives the same tier vocabulary
+# (planning|development|fast) via call.tier.
 #
 # INFERENCE RULE (deterministic, conservative-for-accuracy):
 #   planning    (Reason phase -- architecture / design / nuanced reasoning) -> lite
@@ -747,9 +722,9 @@ export CAVEMAN_DEFAULT_MODE=off
 # "lite" on planning protects the highest-nuance output (architecture/design);
 # everything else stays at the established "full" default. When the tier is
 # unknown we pick the SAFER (established) "full", never something more aggressive.
-# shellcheck disable=SC2120  # $1 is optional; callers rely on the global fallback
+# shellcheck disable=SC2120  # $1 is optional; no tier means "full"
 _loki_caveman_infer_level() {
-    local tier="${1:-${LOKI_CURRENT_TIER:-}}"
+    local tier="${1:-}"
     case "$tier" in
         planning) printf '%s' "lite" ;;
         *)        printf '%s' "full" ;;

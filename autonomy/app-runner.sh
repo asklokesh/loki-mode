@@ -19,7 +19,6 @@
 #
 # Environment Variables:
 #   LOKI_APP_RUNNER              - Enable/disable (default: true)
-#   LOKI_APP_RUNNER_ENABLED      - Alias for LOKI_APP_RUNNER
 #   LOKI_APP_PORT                - Override detected port
 #   LOKI_APP_COMMAND             - Override app start command
 #
@@ -33,7 +32,7 @@
 #===============================================================================
 
 # Configuration
-APP_RUNNER_ENABLED="${LOKI_APP_RUNNER:-${LOKI_APP_RUNNER_ENABLED:-true}}"
+APP_RUNNER_ENABLED="${LOKI_APP_RUNNER:-true}"
 
 # Internal state
 _APP_RUNNER_DIR=""

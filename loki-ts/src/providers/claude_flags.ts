@@ -509,7 +509,7 @@ export function sessionStampArgv(): string[] {
 // ---------------------------------------------------------------------------
 // EMBED 3b (v7.35.0, GitHub #167) -- --allowedTools POSITIVE ALLOWLIST for the
 // reviewer / adversarial / council subcalls. Mirror of
-// loki_review_allowlist_enabled / loki_review_allowlist in
+// loki_review_allowlist in
 // autonomy/lib/claude-flags.sh.
 //
 // Complements the v7.33 --disallowedTools denylist with a least-privilege grant:
@@ -523,8 +523,7 @@ export function sessionStampArgv(): string[] {
 // every mutation form; the allowlist additionally narrows the surface). They are
 // NOT mutually exclusive.
 //
-// DEFAULT ON (safety-additive least-privilege; opt OUT with LOKI_REVIEW_ALLOWLIST=0).
-// Deny precedence (verified live) means the denylist still hard-blocks every
+// Always on. Deny precedence (verified live) means the denylist still hard-blocks every
 // mutation form while this allowlist only narrows the reviewer surface to
 // read/inspect tools -- pure safety win, no surprise spend, no egress. Gated on
 // CLI support (graceful degrade). The token MUST stay byte-identical to
@@ -538,13 +537,6 @@ export const REVIEW_ALLOWLIST_TOKEN =
 // reviewer that must not mutate the worktree gets no git at all (FC-XREVIEW-BLIND-TOOLS).
 export const REVIEW_ALLOWLIST_NO_GIT = REVIEW_ALLOWLIST_TOKEN.split(",").filter((t) => !t.startsWith("Bash(git ")).join(",");
 
-// Emit the --allowedTools least-privilege grant on reviewer/voter subcalls?
-// DEFAULT ON; opt OUT with LOKI_REVIEW_ALLOWLIST=0; gated on CLI support.
-// Mirrors loki_review_allowlist_enabled in autonomy/lib/claude-flags.sh.
-export function reviewAllowlistEnabled(): boolean {
-  if (process.env["LOKI_REVIEW_ALLOWLIST"] === "0") return false;
-  return claudeFlagSupported("--allowedTools");
-}
 
 // ---------------------------------------------------------------------------
 // Session-continuity Phase 2 (GitHub #165) -- LOKI_RESUME_SESSION recovery resume
@@ -657,7 +649,7 @@ export function cavemanLevel(): string {
 // only via an explicit LOKI_CAVEMAN_LEVEL override. "lite" on planning protects
 // the highest-nuance output; unknown tiers fall back to the SAFER "full".
 export function cavemanInferLevel(tier?: string): string {
-  const t = tier ?? process.env["LOKI_CURRENT_TIER"] ?? "";
+  const t = tier ?? "";
   return t === "planning" ? "lite" : "full";
 }
 
