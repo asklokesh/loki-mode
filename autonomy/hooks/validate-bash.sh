@@ -1533,7 +1533,8 @@ for pattern in "${BLOCKED_PATTERNS[@]}"; do
 done
 
 # Log command to audit trail
-LOG_DIR="$CWD/.loki/logs"
+LOKI_ROOT="${LOKI_TARGET_DIR:-$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$CWD")}" # RELEASE D4: Loki's folder lives at the repository root, never under the cwd of one tool call (a <crates>/.loki/logs made Cargo read .loki as a workspace member)
+LOG_DIR="$LOKI_ROOT/.loki/logs"
 mkdir -p "$LOG_DIR"
 printf '%s' "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"command\":$(echo "$COMMAND" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')}" >> "$LOG_DIR/bash-audit.jsonl"
 echo >> "$LOG_DIR/bash-audit.jsonl"

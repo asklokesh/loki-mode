@@ -16,12 +16,13 @@ if [[ ! "$CWD" =~ ^[a-zA-Z0-9/_.-]+$ ]]; then
 fi
 
 # Initialize .loki directory if needed
-mkdir -p "$CWD/.loki/state" "$CWD/.loki/memory" "$CWD/.loki/logs"
+LOKI_ROOT="${LOKI_TARGET_DIR:-$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$CWD")}" # RELEASE D4: Loki's folder lives at the repository root, never under the cwd of one tool call (a <crates>/.loki/logs made Cargo read .loki as a workspace member)
+mkdir -p "$LOKI_ROOT/.loki/state" "$LOKI_ROOT/.loki/memory" "$LOKI_ROOT/.loki/logs"
 
 # Load memory context using environment variables (safe from injection)
-if [ -f "$CWD/.loki/memory/index.json" ]; then
+if [ -f "$LOKI_ROOT/.loki/memory/index.json" ]; then
     # Memory context is loaded for side effects (engine initialization)
-    LOKI_CWD="$CWD" LOKI_MEMORY_PATH="$CWD/.loki/memory" python3 -c '
+    LOKI_CWD="$LOKI_ROOT" LOKI_MEMORY_PATH="$LOKI_ROOT/.loki/memory" python3 -c '
 import json
 import os
 import sys

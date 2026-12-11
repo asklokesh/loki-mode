@@ -231,7 +231,7 @@ export function createHostGuardHook(cwd: string, env: NodeJS.ProcessEnv = proces
     if (rule !== null) { onScript?.(rule); return runHostGuardScript(input, cwd, compiled, scratchReal ?? undefined); }
     const roots = scratchReal === null ? [root!] : [root!, scratchReal];
     if (!roots.some((r) => within(real!, r)) && !recoveryCd(command, roots)) return cwdRefusal(root!);
-    appendAudit(inputCwd, command);
+    appendAudit(cwd, command); // RELEASE D4: the audit log lives in the workspace root's .loki, never under the cwd of one call (a <crates>/.loki/logs broke cargo's member glob)
     return compiled ? {} : ALLOW;
   };
 }

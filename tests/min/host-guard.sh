@@ -808,4 +808,19 @@ else
     printf '  SKIP: /bin/bash is not 3.x: the bash 3.2 verdict leg runs on macOS only\n'
 fi
 
+
+# RELEASE D4 (written 2026-12-10, not run: suites deferred to the final pass): a Bash tool call whose cwd is a subfolder creates no .loki there; the audit
+# line goes to the repository root's .loki (LOKI_TARGET_DIR, else the git top level). A <crates>/.loki/logs made Cargo read .loki as a workspace member.
+# Plants: validate-bash.sh LOG_DIR back to "$CWD/.loki/logs" (sub reads yes); host_guard.ts appendAudit(inputCwd) (the in-process row reads yes).
+D4R="$T/d4-repo"; mkdir -p "$D4R/crates/a"; git -C "$D4R" init -q
+printf '{"tool_name":"Bash","tool_input":{"command":"ls"},"cwd":"%s"}' "$D4R/crates" > "$T/d4-in.json"
+(cd "$D4R" && env -u LOKI_TARGET_DIR bash "$ROOT/autonomy/hooks/validate-bash.sh" < "$T/d4-in.json" >/dev/null 2>&1)
+d4a="$([ -e "$D4R/crates/.loki" ] && echo yes || echo no) $([ -s "$D4R/.loki/logs/bash-audit.jsonl" ] && echo yes || echo no)"
+rm -rf "$D4R/.loki"
+d4b="$(cd "$ROOT/loki-ts" && D4R="$D4R" bun --no-env-file --config=/dev/null -e '
+const hg = await import("./src/runner/host_guard.ts"), fs = await import("node:fs"), r = process.env.D4R;
+await hg.createHostGuardHook(r, { ...process.env, LOKI_TARGET_DIR: r })({ tool_name: "Bash", tool_input: { command: "ls" }, cwd: r + "/crates" });
+console.log(fs.existsSync(r + "/crates/.loki") ? "yes" : "no", fs.existsSync(r + "/.loki/logs/bash-audit.jsonl") ? "yes" : "no");' 2>&1 | tail -1)"
+[ "$d4a|$d4b" = "no yes|no yes" ] && ok "D4: a tool call in a subfolder writes its audit line at the repository root's .loki and creates no .loki in the subfolder (script and in-process guard)" || bad "D4 gave: script '$d4a' in-process '$d4b'"
+
 finish
