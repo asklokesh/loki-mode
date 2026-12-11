@@ -2,7 +2,7 @@
 // to go wrong, plus the never-stop policy. New file: no existing module owns a strong-model advisory call (tournament.ts and
 // patch_protocol.ts own their own Haiku calls; this one reuses their call path and the child ledger).
 //
-// Triggers, at most LOKI_E10_CONSULT_MAX (default 1) per run, counted in <runDir>/opus-consult.json:
+// Triggers, as many as LOKI_E10_CONSULT_MAX allows when set (no count by default; 1 with LOKI_E10_DEFAULT_BUDGETS=1), counted in <runDir>/opus-consult.json:
 //   stop        the run would end SPEC_CONFLICT (implement or a fix round)
 //   red-verify  verify is still red after the first fix round
 //   open-choice intake recorded an either/or the run settles by itself (no maintainer, preference or pinned test decides it)
@@ -22,6 +22,10 @@ import { keptUnderLean } from "../util/cost_profile.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { withChildLedger } from "../util/child_ledger.ts";
 import { run } from "../util/shell.ts";
+import { createHash } from "node:crypto";
+import { treeFingerprint } from "../util/anti_loop.ts";
+import { safeGit } from "../util/safe_git.ts";
+import { defaultBudgetsOn } from "../engine10/types.ts";
 
 export type ConsultTrigger = "stop" | "red-verify" | "open-choice";
 export const CONSULT_FILE = "opus-consult.json";
@@ -38,7 +42,9 @@ export const consultEnabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
 /** Never-stop is on with the knob unless the run explicitly asks a person (LOKI_E10_INTAKE_ASK=1). */
 export const neverStopActive = (env: NodeJS.ProcessEnv = process.env): boolean => consultEnabled(env) && env.LOKI_E10_INTAKE_ASK !== "1";
 export const consultModel = (env: NodeJS.ProcessEnv = process.env): string => env.LOKI_E10_CONSULT_MODEL || roleModel("advisor", env) || CONSULT_MODEL_DEFAULT; // ROLE-MODELS: the advisor role after the older name (it picks the model; the consult stays off or on as before)
-const consultMax = (env: NodeJS.ProcessEnv): number => { const n = Number(env.LOKI_E10_CONSULT_MAX); return Number.isInteger(n) && n >= 0 ? n : 1; };
+/** A count of judge or consult calls: the user's value when set, else `dflt` with LOKI_E10_DEFAULT_BUDGETS=1, else no count (NO-DEFAULT-BUDGET: the loop around the call bounds it). */
+const countOf = (raw: string | undefined, dflt: number, env: NodeJS.ProcessEnv): number => { const v = (raw ?? "").trim(), n = Number(v); return v !== "" && Number.isInteger(n) && n >= 0 ? n : defaultBudgetsOn(env) ? dflt : Infinity; };
+const consultMax = (env: NodeJS.ProcessEnv): number => countOf(env.LOKI_E10_CONSULT_MAX, 1, env);
 
 export interface ConsultRecord { trigger: ConsultTrigger; stage: string; model: string; outcome: string; usd: number | null; advice: string | null }
 export function readConsults(runDir: string): ConsultRecord[] {
@@ -127,8 +133,10 @@ export function consultNotes(runDir: string): string[] {
 // Contract (copied from commands/verify_pr.ts wants(): a schema-checked last answer, null means unjudged): judge() returns the checked answer or null,
 // never throws, and the caller's rule decides on null. Measured facts never reach it as a decision: test results, hashes, signatures, label and hold
 // rules, cleanup, security floors, caps and the watchdog stay rules; a judge only adds a question, an instruction, a reason or display advice.
-// LOKI_JUDGE=off turns every call off. LOKI_JUDGE_MAX (default 6) bounds calls per run in <runDir>/judgments.jsonl; past it a call returns null and the
-// rule decides. That limit is never a cost stop for the run. Dollars go to the child ledger (phase judge-<key>), so the run total counts them.
+// LOKI_JUDGE=off turns every call off. LOKI_JUDGE_MAX, when the user sets it, bounds calls per run in <runDir>/judgments.jsonl (no count by default; 6 with
+// LOKI_E10_DEFAULT_BUDGETS=1); past it a call returns null and the rule decides. That limit is never a cost stop for the run. REUSE: the same key asking the
+// same question over the same evidence on an unchanged tree (HEAD and the working tree, .loki left out) is answered from judgments.jsonl with no new call, so a
+// long fix or closure loop does not pay twice for one question. Only a schema-checked model answer is reused; with no git tree nothing is. Dollars go to the child ledger (phase judge-<key>), so the run total counts them.
 // Both invokers judge by default. On the CLI invoker (LOKI_E10_INVOKER=cli) the call is consultCallFor's `claude -p` with no tools, no MCP, no hooks and a
 // bounded timeout, priced by withChildLedger like patch_protocol.ts; a failure or timeout is null and the rule decides. The hermetic suites (tests/min/lib.sh) run with the judges on; their stub claude answers every judge question with no usable answer, so the rule decides.
 export const JUDGE_FILE = "judgments.jsonl";
@@ -138,7 +146,7 @@ export function __setJudgeCallForTests(c: ConsultCall | null): void { judgeOverr
 const FAMILIES = ["haiku", "sonnet", "opus", "fable"] as const;
 const familyOf = (m: string | undefined): number => { const f = /haiku|sonnet|opus|fable/i.exec(m ?? "")?.[0]?.toLowerCase(); return f ? FAMILIES.indexOf(f as (typeof FAMILIES)[number]) : -1; };
 export const judgeOff = (env: NodeJS.ProcessEnv = process.env): boolean => /^(0|off|false|no)$/i.test((env.LOKI_JUDGE ?? "").trim());
-const judgeMax = (env: NodeJS.ProcessEnv): number => { const n = Number(env.LOKI_JUDGE_MAX); return Number.isInteger(n) && n >= 0 ? n : 6; };
+const judgeMax = (env: NodeJS.ProcessEnv): number => countOf(env.LOKI_JUDGE_MAX, 6, env);
 /** The builder's model as the run configured it (the dev role, then the whole-run pins); "sonnet" when nothing is set (util/claude_model.ts DEFAULT_SESSION_MODEL). */
 export function builderModel(env: NodeJS.ProcessEnv = process.env): string {
   return roleModel("dev", env) || [env.LOKI_MODEL_OVERRIDE, env.LOKI_SESSION_MODEL, env.LOKI_CLAUDE_MODEL_DEVELOPMENT, env.LOKI_MODEL_DEVELOPMENT].map((v) => (v ?? "").trim()).find((v) => familyOf(v) >= 0) || "sonnet";
@@ -159,7 +167,11 @@ export function judgeModel(env: NodeJS.ProcessEnv = process.env, floor?: string)
 }
 export interface JudgeCtx { runDir: string; repoDir: string; stage?: string; emit?(type: string, stage: string | null, data: Record<string, unknown>): void }
 export interface JudgeAsk<T> { question: string; evidence: string[]; schema: (v: unknown) => T | null; tier?: string; key: string; maxTokens?: number; timeoutMs?: number; eventData?: (v: T) => Record<string, unknown> }
-export interface JudgeRecord { key: string; model: string; outcome: string; usd: number | null; tokens: number | null; used: "model" | "rule" }
+export interface JudgeRecord { key: string; model: string; outcome: string; usd: number | null; tokens: number | null; used: "model" | "rule"; ask?: string; answer?: unknown } // ask: sha256 of the model, the prompt and the tree (null tree: absent); answer: the parsed JSON a model answer was checked from
+/** The tree a judge question is asked over: HEAD and every working-tree change against it (anti_loop.ts treeFingerprint), or null (no git tree, or unreadable). */
+function judgeTree(repoDir: string): string | null {
+  try { const head = safeGit(repoDir, ["rev-parse", "HEAD"], { timeout: 10_000 }).trim(), fp = treeFingerprint(repoDir, "HEAD"); return head && fp ? `${head}:${fp}` : null; } catch { return null; }
+}
 export function readJudgments(runDir: string): JudgeRecord[] {
   try { return readFileSync(join(runDir, JUDGE_FILE), "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l) as JudgeRecord]; } catch { return []; } }); } catch { return []; }
 }
@@ -191,16 +203,24 @@ export async function judge<T>(ctx: JudgeCtx, ask: JudgeAsk<T>, env: NodeJS.Proc
     const model = judgeModel(env, ask.tier);
     if (!model) return null;
     const prior = readJudgments(ctx.runDir);
-    if (prior.filter((x) => x.outcome === "started").length >= judgeMax(env)) return null; // the per-run limit on judge calls, never a cost stop: the rule decides
     const file = join(ctx.runDir, JUDGE_FILE), slot = (r: JudgeRecord): void => { try { mkdirSync(ctx.runDir, { recursive: true }); appendFileSync(file, `${JSON.stringify(r)}\n`, "utf8"); } catch { /* best effort */ } };
+    const prompt = [`Question (${ask.key}):\n${ask.question}`, ...ask.evidence.map((e, i) => `Evidence ${i + 1}:\n${e}`)].join("\n\n");
+    const tree = judgeTree(ctx.repoDir), askHash = tree ? createHash("sha256").update(`${model}\0${ask.key}\0${prompt}\0${tree}`).digest("hex") : undefined;
+    const hit = askHash ? prior.findLast((x) => x.ask === askHash && x.used === "model" && x.answer !== undefined) : undefined;
+    const reused = hit ? ask.schema(hit.answer) : null;
+    if (reused !== null) { // REUSE: no call, no "started" slot (a user's LOKI_JUDGE_MAX counts calls), a measured $0 (the first call's line already holds its dollars)
+      slot({ key: ask.key, model, outcome: "reused", usd: 0, tokens: 0, used: "model", ask: askHash });
+      try { ctx.emit?.("judge", ctx.stage ?? null, { key: ask.key, tier: model, tokens: 0, usd: 0, outcome: "reused", used: "model", ...(ask.eventData ? ask.eventData(reused) : {}) }); } catch { /* display only */ }
+      return reused;
+    }
+    if (prior.filter((x) => x.outcome === "started").length >= judgeMax(env)) return null; // the per-run limit on judge calls the user set, never a cost stop: the rule decides
     slot({ key: ask.key, model, outcome: "started", usd: null, tokens: null, used: "rule" }); // the slot is taken before the call: a crash mid-call never buys another
     const lokiDir = join(ctx.repoDir, ".loki"), phase = `judge-${ask.key}`;
     const call = judgeOverride ?? consultCallFor(model, lokiDir, env, ask.timeoutMs ?? 120_000, { maxTokens: ask.maxTokens ?? 1500, thinking: /haiku/i.test(model) ? "off" : "low", role: "advisor" });
-    const prompt = [`Question (${ask.key}):\n${ask.question}`, ...ask.evidence.map((e, i) => `Evidence ${i + 1}:\n${e}`)].join("\n\n");
     const before = ledgerSize(lokiDir), r = await call(JUDGE_SYSTEM, prompt, phase);
-    const value = r.text ? ask.schema(lastJsonObject(r.text)) : null, tokens = ledgerTokens(lokiDir, phase, before);
+    const parsed = r.text ? lastJsonObject(r.text) : null, value = r.text ? ask.schema(parsed) : null, tokens = ledgerTokens(lokiDir, phase, before);
     const outcome = r.text && value === null ? "schema" : r.outcome;
-    slot({ key: ask.key, model, outcome, usd: r.usd, tokens, used: value === null ? "rule" : "model" });
+    slot({ key: ask.key, model, outcome, usd: r.usd, tokens, used: value === null ? "rule" : "model", ...(askHash && value !== null ? { ask: askHash, answer: parsed } : {}) });
     try { ctx.emit?.("judge", ctx.stage ?? null, { key: ask.key, tier: model, tokens, usd: r.usd, outcome, used: value === null ? "rule" : "model", ...(value !== null && ask.eventData ? ask.eventData(value) : {}) }); } catch { /* display only */ }
     return value;
   } catch { return null; }
