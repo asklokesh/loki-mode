@@ -243,7 +243,7 @@ export async function deleteRun(source: string, run: string): Promise<{ ok: true
 export interface AcceptanceRow { line: string; status: "met" | "unmet" | "waiting"; checks: number; reason: string | null }
 /** RELEASE B: what a run with no acceptance list of its own promised before the build (server runs.ts promiseView), or why no list was written. Shown apart from acceptance: no line of it is proved by the run. */
 export type PromiseView = { source: string; lines: { line: string; check: string }[] } | { none: string };
-export interface RunDetail extends RunDetailResponse { acceptance?: AcceptanceRow[]; acceptance_source?: "issue" | "plan"; promise?: PromiseView; proof?: { round: number; exit: number | null; proved: number; failed: number; seconds: number } | null; stop_reason?: string | null }
+export interface RunDetail extends RunDetailResponse { split_note?: string /* #815: the judge read the task as several pieces of work */; acceptance?: AcceptanceRow[]; acceptance_source?: "issue" | "plan"; promise?: PromiseView; proof?: { round: number; exit: number | null; proved: number; failed: number; seconds: number } | null; stop_reason?: string | null }
 export const getRunDetail = (source: string, run: string): Promise<RunDetail> => get<RunDetail>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}`);
 
 /** Every run, page by page through next_cursor (200 a page). */
