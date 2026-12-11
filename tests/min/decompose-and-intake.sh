@@ -2746,8 +2746,8 @@ while [ $i -lt ${#args[@]} ]; do [ "${args[$i]}" = "-p" ] && prompt="${args[$((i
 [ -z "$prompt" ] && [ ! -t 0 ] && { prompt="$(cat)"; exec 0<<<"$prompt"; }
 case "$prompt" in
   "Question (intake-size)"*)
-    printf '%s\n' "$prompt" | grep -q "Now say whether it is a program" && echo "intake-size program" >> "$WAVES/judge.log" || echo "intake-size size" >> "$WAVES/judge.log"
-    if printf '%s' "$prompt" | grep -q "Now say whether it is a program"; then r='{\"size\":\"large\",\"plan_or_skip\":\"plan\",\"reason\":\"a goal built in rounds\",\"program\":true}'
+    case "$prompt" in *"Now say whether it is a program"*) echo "intake-size program" >> "$WAVES/judge.log" ;; *) echo "intake-size size" >> "$WAVES/judge.log" ;; esac
+    if case "$prompt" in *"Now say whether it is a program"*) true ;; *) false ;; esac; then r='{\"size\":\"large\",\"plan_or_skip\":\"plan\",\"reason\":\"a goal built in rounds\",\"program\":true}'
     else r='{\"size\":\"large\",\"plan_or_skip\":\"plan\",\"reason\":\"two parts\",\"pieces\":2,\"title\":\"calc parts\"}'; fi
     echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$r\",\"total_cost_usd\":0.001,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}"; exit 0 ;;
   *"You are planning the next wave of a program"*)
