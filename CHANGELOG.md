@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.220.0 (2026-12-10)
+
+Runners have an identity. Every run says which runner ran it and who started it, the Runners page and the work lists can be filtered, and the counts on the Runners page are true.
+
+### Added
+- Every run on this release reports which runner ran it, with no setup: a stable runner id, a name, where it ran (machine, container, pod or CI), a pool and the Loki version. A run on your own machine shows as user@host on a Hub on that machine.
+- Each run records who started it: a person through the Hub, a queue item, or the command line. The work page shows "Ran on" with the runner, where it ran, its pool, its version and who started it.
+- Runners page: where, pool and repositories for each runner; filters for state, repository, kind, where, pool, version and text; grouping by pool, repository or where; runners not heard from for a long time are hidden behind a "Show gone" count.
+- Work lists: filters for repository, runner, person, model and date. Filters are part of the page link, so a filtered view can be shared.
+- `LOKI_RUNNER_NAME` names a runner, `LOKI_RUNNER_POOL` groups replicas of one pool, and `LOKI_RUNNER_ID` gives a pod a stable identity. A CI run defaults its pool to the repository.
+
+### Fixed
+- A run started from the Hub's New work form, or from a terminal that found a Hub on the same machine, was listed as "unnamed runner (older Loki)" with no version. Only a run with the Hub address set by hand reported itself. Such runs now report, and a run with no identity reads "no runner identity reported".
+- The Runners page counted every folder Loki had ever run in, including temporary folders that no longer exist, and counted unrelated processes as running. It now counts only folders that exist, and "Running now" matches the Running list. Temporary folders are no longer registered.
+- A runner not heard from for a long time no longer shows work as running.
+
+### Privacy
+- A user or machine name is never sent to a Hub on another machine by default. A remote Hub sees a neutral name such as runner-3fa9c1 with where, pool and version, unless you set `LOKI_RUNNER_NAME` on the runner. The name written into a run's signed log is always the neutral one or the one you set.
+
+### Limits
+- The Hub database gains new columns on first start (an additive migration). Checked on a new temporary database; not checked on an upgrade of a database with months of data.
+- Checked by typecheck and by running the changed functions and the Hub's routes directly. The test suites were not run on this change, and no run has been started from the Hub on this version.
+- Runs made before this release keep no runner identity. Filters by runner, person and date on Changes, Spend, Why runs fail and the audit log come in a later release.
+
+### Truth meter
+- Truth meter: not measured on this candidate (ab3761d9e); no score exists on this machine.
+
 ## v11.219.0 (2026-12-10)
 
 Two fixes from a real run started in the Hub: Loki's own reading of a task is no longer discarded, and a run with no acceptance list writes down what it promises before it builds.
