@@ -28,7 +28,7 @@ import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, 
 import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, listRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
-import { rawHostId } from "../util/outbox.ts";
+import { rawHostId } from "../util/outbox.ts"; import { RUN_OWNER_ENV } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
 import { REPO_ROOT } from "../util/paths.ts"; import { closeRecordedDraft, EARLY_DRAFT_MARK, openEarlyDraft, receiptOfComment, trustedKeys } from "../util/receipt_record.ts"; import { runIdOfComment } from "../util/receipt_surface.ts";
@@ -1333,6 +1333,8 @@ export interface ProgramDeps {
   reprove?: (repoDir: string, runDir: string) => Promise<import("../engine10/proof_rerun.ts").ProofRerun | null>;
   /** One recorded check command run on the merged tree (sh -c in the integration worktree): its exit code and whether it was stopped for silence. */
   runCheck?: (cwd: string, cmd: string) => Promise<{ exitCode: number; silent?: boolean }>;
+  /** Fleet lane 5: how the driver reaches the Hub (tests pass the in-process app's fetch); default the global fetch. */
+  hubFetch?: typeof fetch;
 }
 /** The tag a goal line carries in a part's acceptance list, so the part's receipt row names the line id it proved. */
 const lineTag = (id: string, text: string): string => `[${id}] ${text}`;
@@ -1381,6 +1383,25 @@ function programBranch(repoDir: string, rec: import("../features/speed/run_group
   }
   return { branch: name, line: `loki: program ${progId} works on branch ${name}; your checkout stays on ${cur || "its detached HEAD"}` };
 }
+/** The env every part attempt runs under, on the driver's machine or on a Hub worker (fleet lane 5, commands/queue.ts): a part never splits, re-decomposes
+ *  into a group (LOKI_MILESTONE, as the milestone runner set it) or starts a program and never replays an earlier verdict; it runs on the program's
+ *  provider; the Hub groups the parts as one change; the run is its worktree's own. The caller adds the preset run id and the issue file. */
+export function partRunEnv(base: NodeJS.ProcessEnv, o: { progId: string; key: string; provider: string }): NodeJS.ProcessEnv {
+  return { ...base, [RUN_OWNER_ENV]: o.progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${o.key}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1", LOKI_MILESTONE: `program-${o.key}`, LOKI_PROVIDER: o.provider };
+}
+/** Fleet lane 5: what a remote program needs before anything runs: a Hub whose work queue answers (the one `loki queue` uses: LOKI_CONTROL_URL or the
+ *  recorded instance, with LOKI_CONTROL_TOKEN), and an origin a worker on another machine can fetch from and push to. The queue's repository for the
+ *  part items is the GitHub owner/repo of origin, else origin.local/<16 hex of the origin URL> (a worker leases those with --any-repo). */
+async function remoteSetup(repoDir: string, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<{ hub: import("./queue.ts").Cp; origin: string; repo: string } | { error: string }> {
+  const origin = (() => { try { return safeGit(repoDir, ["remote", "get-url", "origin"]).trim(); } catch { return ""; } })();
+  if (!origin) return { error: "this checkout has no origin remote, so a worker on another machine has nothing to fetch a part from" };
+  const { partOriginOk } = await import("../../../packages/control-plane/src/server/routes/queue.ts"), { redactSecrets } = await import("../util/redact.ts");
+  if (!partOriginOk(origin)) return { error: `origin ${redactSecrets(origin).replace(/\/\/[^/@]*@/, "//")} is not a URL a worker can fetch (https, ssh or an absolute path, with no credential in it)` };
+  const hub = await (await import("./queue.ts")).controlPlane(env, fetchImpl);
+  if (typeof hub === "string") return { error: `no Hub work queue answers (${hub})` };
+  const gh = (await import("../util/engine_origin.ts")).githubRepoFromUrl(origin)?.toLowerCase().replace(/\.git$/, "");
+  return { hub, origin, repo: gh ?? `origin.local/${createHash("sha256").update(origin).digest("hex").slice(0, 16)}` };
+}
 /** The account's inputs from the record (issues_epic.ts programOutcome reads ProgramState). `progRef` is the program branch every landing is measured against. */
 async function programStateOf(repoDir: string, progRef: string, rec: import("../features/speed/run_group.ts").ProgramRecord, o: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]> }): Promise<{ state: import("./issues_epic.ts").ProgramState; oracleNote: string; closingId: string | null }> {
   const rg = await import("../features/speed/run_group.ts");
@@ -1406,8 +1427,10 @@ async function programStateOf(repoDir: string, progRef: string, rec: import("../
 
 /** #827 the program driver. Exit: the program label's code (programOutcome) when it ends; 130 when it waits or was cancelled (the record stays open and
  *  a bare `loki start` continues it); 1 when the record could not be written (the previous record stays whole); 2 when another live process holds this
- *  folder. `explicit`: started with `loki start --program` (a stopped program is restarted only then, and says so). */
-export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
+ *  folder. `explicit`: started with `loki start --program` (a stopped program is restarted only then, and says so). `remote` (fleet lane 5): every part
+ *  attempt runs on a Hub worker; kept in the record, so a start that continues the program stays remote. Refused (exit 2, nothing enqueued) when no
+ *  Hub work queue answers or the checkout has no origin a worker can fetch: never a silent fallback to running the parts here. */
+export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
   const env = o.env ?? process.env, goal = o.goal.trim(), rg = await import("../features/speed/run_group.ts"), ep = await import("./issues_epic.ts"), pid = await import("../util/run_pid.ts");
   const gi = await import("../util/group_integrate.ts"), fu = await import("../features/speed/fix_units.ts");
   const lokiDir = join(o.repoDir, ".loki"), key = rg.programKey(goal).slice(0, 16), progId = `prog-${key}`;
@@ -1439,6 +1462,15 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       d.out(`loki: program ${progId} was stopped (${p.rec.stop_reason ?? "no reason recorded"}); --program restarts it with the no-progress counts at zero\n`);
       Object.assign(p.rec, { no_progress_rounds: 0, resumes_without_progress: 0 });
     }
+    let hub: import("./queue.ts").Cp | null = null;
+    if (o.remote || p.rec.remote) { // checked before the record says running, so a refused start changes nothing
+      const rs = await remoteSetup(o.repoDir, env, d.hubFetch ?? fetch);
+      if ("error" in rs) { d.out(`loki: program ${progId}: remote parts refused: ${rs.error}. Nothing was enqueued and no part ran on this machine.\n`); return 2; }
+      hub = rs.hub; p.rec.remote = { hub: rs.hub.url, origin: rs.origin, repo: rs.repo }; rg.writeProgram(p.path, p.rec);
+      d.out(`loki: program ${progId}: parts run on Hub workers (${rs.hub.url}), fetched from and pushed to ${rs.origin}; this machine merges, checks and labels them\n`);
+    }
+    const pollMs = (await import("./queue.ts")).itemPollMs(env["LOKI_QUEUE_POLL_SEC"]);
+    const verifyRemote = d.verifyReceipt ?? (async (path: string) => { const t = trustedKeys(o.repoDir); return (await import("../engine10/verify_cmd.ts")).verifyReceipt(path, t.keys.size ? { trustedKids: new Set(t.keys.keys()) } : {}); }); // loki verify's registered-key rule when loki.yaml lists keys
     if (p.rec.wanted !== "running") wantedNow("running", null); // the one writer of "running": a new program, an explicit restart, or a person's own start of a held one (the helper resumes only a record that already says running)
     const br = programBranch(o.repoDir, p.rec, progId);
     if ("error" in br) { d.out(`loki: program ${progId}: ${br.error}\n`); return 1; }
@@ -1458,15 +1490,17 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (own.length) rg.addAcceptance(p, 0, own.map((text) => ({ text })));
     const ledger = p.path.replace(/\.json$/, ".ledger"), cap = o.capUsd ?? 0; // one cap across every round, kept beside the record so a restart does not reset it
     const userEnv = cap > 0 ? groupEnv({ ...env, LOKI_BUDGET_LEDGER: env["LOKI_BUDGET_LEDGER"] || ledger }, cap, o.repoDir) : env;
-    const childEnv: NodeJS.ProcessEnv = { ...userEnv, ...idn.env, [pid.RUN_OWNER_ENV]: progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${p.rec.spec_sha256.slice(0, 16)}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1", LOKI_MILESTONE: `program-${key}`, LOKI_PROVIDER: o.provider }; // a part never splits, re-decomposes into a group (LOKI_MILESTONE, as the milestone runner set it) or starts a program and never replays an earlier verdict; it runs on the program's provider; the Hub groups the parts as one item; the run is the managed worktree's own
+    const childEnv = partRunEnv({ ...userEnv, ...idn.env }, { progId, key, provider: o.provider });
     const capReached = async (): Promise<boolean> => cap > 0 && ((await import("../runner/budget.ts")).ledgerSum(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger) ?? 0) >= cap;
     const partsDir = p.path.replace(/\.json$/, ".parts"); // each part's issue file (its goal lines, word for word), named by part id, beside the record
     const par = o.parallel ?? (((n) => (Number.isInteger(n) && n >= 1 ? n : 1))(Number(env["LOKI_EPIC_PARALLEL"]))); // one part at a time unless --parallel N or LOKI_EPIC_PARALLEL asks for more (side by side has not been measured through the real engine yet)
     // Stop ends the program's work, not only its driver: the driver's own run.pid (so `loki stop` here finds it), a SIGTERM handler that stops every live
     // part run through its verified run.pid (never by name or process group) and records the stop, and the same on a "stopped" read at a boundary.
     const liveParts = new Map<string, { wt: string; runId: string }>();
+    const remoteLive = new Map<string, string>(); // fleet lane 5: part id -> Hub item id while the driver waits on it; a stop cancels these
     const stopParts = async (): Promise<void> => {
       const rc = await import("../util/run_control.ts"), sent: number[] = [], alive = (n: number): boolean => { try { process.kill(n, 0); return true; } catch { return false; } };
+      for (const [id, item] of remoteLive) { const r = await hub!.call("POST", `/v1/queue/items/${encodeURIComponent(item)}/cancel`, {}).catch(() => ({ status: 0, body: {} })); d.out(`loki: program ${progId}: part ${id}: ${r.status === 200 ? `its Hub item ${item} was cancelled (its worker stops at its next heartbeat)` : `its Hub item ${item} could not be cancelled (${r.status === 0 ? "no answer" : `HTTP ${r.status}`})`}\n`); }
       for (const [id, x] of liveParts) { const dir = join(x.wt, ".loki", "runs", x.runId), r = rc.stopRunNow(dir, x.runId); if (r.ok) sent.push(r.pid); d.out(`loki: program ${progId}: part ${id}: ${r.ok ? `stopped (SIGTERM to pid ${r.pid})` : `not signalled (${r.reason})`}\n`); }
       for (let t = 0; t < 600 && sent.some(alive); t++) await new Promise((r) => setTimeout(r, 100)); // the part supervisors end their workers gracefully; the driver waits for them (safety bound: 60 s) so no part run outlives the stop
     };
@@ -1478,13 +1512,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     /** A closing check or a base-merge round that follows no landed part is a round without progress: a planner that keeps answering complete on lines
      *  nothing proves, or a base that never merges, ends with the no-progress stop instead of paying for planner sessions without end. */
     const idleRound = (): boolean => { if (landedSince) { landedSince = false; return false; } ++noProg; p!.rec.no_progress_rounds = noProg; rg.writeProgram(p!.path, p!.rec); if (noProg < noProgressRounds(env)) return false; stopped = `${noProg} rounds in a row closed no goal line that was open before the round`; wantedNow("stopped", stopped); return true; };
-    const keep = (wt: string, runId: string): void => { try { finishManaged(mb, wt, runId); } catch { /* the worktree simply stays */ } }; // the run's end line in the repo record; a worktree that did not land is kept with its reason
+    const keep = (wt: string | null, runId: string): void => { if (wt) try { finishManaged(mb, wt, runId); } catch { /* the worktree simply stays */ } }; // the run's end line in the repo record; a worktree that did not land is kept with its reason
     const history = (x: import("../features/speed/run_group.ts").ProgramPart, line: string): void => { x.note = line; d.out(`loki: program ${progId}: part ${x.id}: ${line}\n`); };
     // The one integrator: merges run one at a time, in the order attempts finish (a dependent starts only after its dependencies landed).
     let gate: Promise<unknown> = Promise.resolve();
     const serial = <T>(f: () => Promise<T>): Promise<T> => { const r = gate.then(f, f); gate = r.catch(() => undefined); return r; };
     const rowsOf = (receipt: string | null): { line?: unknown; status?: unknown }[] => { try { const j = JSON.parse(readFileSync(resolve(o.repoDir, receipt ?? ""), "utf8")) as { issue_acceptance?: unknown }; return Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown; status?: unknown }[] : []; } catch { return []; } };
-    const integrate = (x: import("../features/speed/run_group.ts").ProgramPart, head: string, receipt: string, runId: string, wt: string): Promise<ProgramStopNote | null> => serial(async () => {
+    const integrate = (x: import("../features/speed/run_group.ts").ProgramPart, head: string, receipt: string, runId: string, wt: string | null): Promise<ProgramStopNote | null> => serial(async () => {
       const bn = boundary(x.id);
       if (bn) { Object.assign(x, { state: "planned", started_at: null }); x.result = { verdict: "VERIFIED", rc: 0, head_sha: head, receipt }; history(x, `VERIFIED on its own base, not merged: the program was ${bn.kind === "cancel" ? "stopped" : "held"} before its merge; it runs again when the program continues`); rg.writeProgram(p!.path, p!.rec); keep(wt, runId); return bn; }
       const tip = tipOf(), proofDir = dirname(resolve(o.repoDir, receipt)), rows = rowsOf(receipt);
@@ -1518,7 +1552,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (met.length && !green.length) d.out(`loki: program ${progId}: part ${x.id} landed but kept no proof script, so ${met.map((r) => r.id).join(", ")} ${met.length === 1 ? "is" : "are"} not proven on the merged tree and will end open\n`);
       rg.writeProgram(p!.path, p!.rec);
       history(x, `landed on ${br.branch} at ${m.head.slice(0, 12)} (checks green on the merged tree)`);
-      const f = finishManaged(mb, wt, runId, { landed: progRef }); if (f.worktree !== "removed") d.out(`loki: program ${progId}: part ${x.id}: ${f.line}\n`);
+      const f = wt ? finishManaged(mb, wt, runId, { landed: progRef }) : null; if (f && f.worktree !== "removed") d.out(`loki: program ${progId}: part ${x.id}: ${f.line}\n`);
       if (x.seals?.length && !p!.rec.oracle) { try { rg.sealProgramOracle(o.repoDir, p!, { commit: head, files: x.seals, sealed_by: { part: x.id, receipt } }); d.out(`loki: program ${progId}: old-behaviour tests sealed by ${x.id}: ${x.seals.join(", ")}\n`); await oracleStrength(o.repoDir, p!, env, d); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the tests ${x.id} names could not be sealed (${(e as Error).message})\n`); } }
       return null;
     });
@@ -1528,6 +1562,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const title = `Part ${x.id}: ${x.title}`, body = lines.length ? `${x.slice}\n\nAcceptance criteria:\n${lines.map((l) => `- ${lineTag(l.id, l.text)}`).join("\n")}` : x.slice;
       const want = lines.map((l) => lineTag(l.id, l.text)), got = issueAcceptance(`${title}\n\n${body}`);
       if (lines.length && JSON.stringify(got) !== JSON.stringify(want)) { rg.finishPart(o.repoDir, p!, x.id, { run_id: null, verdict: `NOT RUN (its ${want.length} goal lines would reach the run as ${got.length}${got.length < want.length ? ": intake cut the list" : ""})`, rc: 1, head_sha: null, receipt: null }, progRef); return null; } // B3: word for word, or the part does not run
+      if (hub) return remoteAttempt(x, title, body); // fleet lane 5: where the attempt runs changes; nothing after it does
       const tip = tipOf(), runId = freshRunId(), wtPath = join(mb.record, "worktrees", runId);
       Object.assign(x, { attempt: (x.attempt ?? 0) + 1, branch: `loki/${runId}`, base_sha: tip, merge: null, touched: [] });
       rg.startPart(p!, x.id, { run_id: runId, worktree: wtPath }); // before the spawn, so a kill finds the attempt again
@@ -1537,22 +1572,86 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) starts on ${tip.slice(0, 12)} in ${wt}\n`);
       let r: RunResult; const since = Date.now() - 1000;
       try { r = await d.runner(x.slice, { pr: false, cwd: wt, logName: `program-${key}-${x.id}-${x.attempt}`, env: { ...childEnv, [PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
-      x.usd = typeof r.costUsd === "number" ? r.costUsd : null; liveParts.delete(x.id);
+      liveParts.delete(x.id);
       const st = await partStop(wt, r, since);
-      if (st) { Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); keep(wt, runId); return { part: x.id, ...st }; } // B2: not a result, not handed to the planner; its worktree is kept
+      if (st) { x.usd = typeof r.costUsd === "number" ? r.costUsd : null; Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); keep(wt, runId); return { part: x.id, ...st }; } // B2: not a result, not handed to the planner; its worktree is kept
       const runDir = join(wt, ".loki", "runs", runId), copy = copyRun(mb.record, runDir, runId);
-      const receipt = copy ? join(mb.record, copy, "receipt.json") : existsSync(join(runDir, "receipt.json")) ? join(runDir, "receipt.json") : null, head = g(wt, ["rev-parse", "HEAD"]);
+      const receipt = copy ? join(mb.record, copy, "receipt.json") : existsSync(join(runDir, "receipt.json")) ? join(runDir, "receipt.json") : null;
+      return settle(x, r, { runId, receipt, head: g(wt, ["rev-parse", "HEAD"]), tip, wt });
+    };
+    /** A finished attempt, local or remote, from here on the same: its verdict, the scope fence, then the one integrator. `wt` null: a remote attempt (no
+     *  worktree here; its commits were fetched into this checkout). */
+    const settle = (x: import("../features/speed/run_group.ts").ProgramPart, r: RunResult, a: { runId: string; receipt: string | null; head: string; tip: string; wt: string | null }): Promise<ProgramStopNote | null> | null => {
+      const { runId, receipt, head, tip, wt } = a;
+      x.usd = typeof r.costUsd === "number" ? r.costUsd : null;
       d.out(`loki: program ${progId}: part ${x.id}: ${r.verdict ?? `exit ${r.rc}`}, cost ${typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "not measured"}\n`);
-      if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, progRef); keep(wt, runId); return null; } // held; its worktree stays for a look
-      x.touched = g(wt, ["diff", "--name-only", `${tip}..${head}`, "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
+      if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, progRef); if (wt) keep(wt, runId); return null; } // held; its worktree stays for a look
+      x.touched = g(wt ?? o.repoDir, ["diff", "--name-only", `${tip}..${head}`, "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
       const outside = (x.write_scope ?? []).length ? x.touched.filter((t) => !inScope(t, x.write_scope!)) : [];
       if (outside.length) { // the scope is a fence, not a promise: never merged; it runs again alone, behind the parts it could overlap
         x.merge = { state: "outside_scope", at: new Date().toISOString(), files: outside, why: `wrote outside its scope (${outside.slice(0, 5).join(", ")}${outside.length > 5 ? ", ..." : ""})` };
         x.result = { verdict: r.verdict, rc: r.rc, head_sha: head, receipt };
-        Object.assign(x, { state: "planned", write_scope: [], started_at: null }); history(x, `${x.merge.why}; not merged, it runs again alone`); rg.writeProgram(p!.path, p!.rec); keep(wt, runId);
+        Object.assign(x, { state: "planned", write_scope: [], started_at: null }); history(x, `${x.merge.why}; not merged, it runs again alone`); rg.writeProgram(p!.path, p!.rec); if (wt) keep(wt, runId);
         return null;
       }
       return integrate(x, head, receipt, runId, wt);
+    };
+    // Fleet lane 5: the attempt runs on a Hub worker. Intent is written first (attempt, key, branch, base, run id), then the base is pushed as the attempt
+    // branch, then the item is enqueued under the deterministic key and its id written. A restart finds the item by that key (the Hub's enqueue is
+    // idempotent on it too) instead of sending the part twice. The worker's completion message is never read for the label: the driver fetches the work
+    // and its run folder from origin, verifies the receipt, and hands it to settle above, the same road a local part takes.
+    const hubWait = (x: import("../features/speed/run_group.ts").ProgramPart, line: string): ProgramStopNote => { history(x, line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, kind: "wait", held: false, line }; }; // the part stays started: the next start adopts the same attempt
+    const notRun = (x: import("../features/speed/run_group.ts").ProgramPart, runId: string, why: string): null => { rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: `NOT RUN (${why})`, rc: 1, head_sha: null, receipt: null }, progRef); history(x, `not run: ${why}`); return null; };
+    const remoteAttempt = async (x: import("../features/speed/run_group.ts").ProgramPart, title: string, body: string): Promise<ProgramStopNote | null> => {
+      const rm = p!.rec.remote!, call = hub!.call;
+      type Item = { id: string; state: string; last_error: string | null; result: { cost_usd?: unknown } | null };
+      let item: Item | null = null, adopt = x.state === "started" && !!x.remote && x.remote.attempt === x.attempt && !!x.run_id && !!x.base_sha && !!x.branch;
+      if (adopt) {
+        const l = await call("GET", `/v1/queue/items?${new URLSearchParams({ dedupe_key: x.remote!.key, limit: "1" })}`).catch(() => ({ status: 0, body: {} as Record<string, unknown> }));
+        if (l.status !== 200) return hubWait(x, `waiting for the Hub, which did not answer (${l.status === 0 ? "no answer" : `HTTP ${l.status}`}); run loki start to continue`);
+        item = ((l.body.items as Item[] | undefined) ?? [])[0] ?? null;
+        if (item && (item.state === "cancelled" || item.state === "failed")) { history(x, `remote attempt ${x.attempt} ended ${item.state} on the Hub${item.last_error ? ` (${item.last_error})` : ""}; a new attempt is sent`); adopt = false; item = null; }
+      }
+      if (!adopt) {
+        const n = (x.attempt ?? 0) + 1, nm = gi.attemptNames(key, x.id, n);
+        Object.assign(x, { attempt: n, branch: nm.branch, base_sha: tipOf(), merge: null, touched: [], remote: { key: nm.key, attempt: n, item: null, at: new Date().toISOString() } });
+        rg.startPart(p!, x.id, { run_id: freshRunId(), worktree: null }); // intent on disk before anything is pushed or enqueued
+      }
+      const names = gi.attemptNames(key, x.id, x.attempt!), runId = x.run_id!, tip = x.base_sha!;
+      if (!item) {
+        const hs = await call("GET", "/v1/queue/settings").catch(() => ({ status: 0, body: {} as Record<string, unknown> })), halt = (hs.body.settings as { halted?: boolean; reason?: string | null } | undefined);
+        if (hs.status === 200 && halt?.halted) return hubWait(x, `waiting: the Hub is halted${halt.reason ? ` (${halt.reason})` : ""}, so no part is sent to it; run loki start to continue after it resumes`);
+        const pushed = await gi.pushAttemptBase(o.repoDir, rm.origin, tip, names.branch, env);
+        if (!pushed.ok) return hubWait(x, `waiting: ${pushed.why}; run loki start to continue`);
+        const e = await call("POST", "/v1/queue/items", { kind: "part", ref: names.key, dedupe_key: names.key, repo: rm.repo, request: { origin: rm.origin, branch: names.branch, base_sha: tip, run_id: runId, program: progId, part: x.id, attempt: x.attempt, change_id: `program-${key}`, provider: o.provider, slice: x.slice, issue: { title, body } } }).catch((er: unknown) => ({ status: 0, body: { error: er instanceof Error ? er.message : String(er) } as Record<string, unknown> }));
+        if (e.status === 400 || e.status === 403 || e.status === 409) return notRun(x, runId, `the Hub refused the part (${String(e.body.error ?? `HTTP ${e.status}`)})`);
+        if (e.status !== 200 && e.status !== 201) return hubWait(x, `waiting: the Hub did not take the part (${e.status === 0 ? String(e.body.error ?? "no answer") : `HTTP ${e.status}${e.body.error ? `: ${String(e.body.error)}` : ""}`}); run loki start to continue`);
+        item = e.body.item as Item;
+      }
+      if (x.remote!.item !== item.id) { x.remote!.item = item.id; rg.writeProgram(p!.path, p!.rec); }
+      d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) is on the Hub as ${item.id}, branch ${names.branch} from ${tip.slice(0, 12)}\n`);
+      remoteLive.set(x.id, item.id);
+      try {
+        while (item.state === "queued" || item.state === "leased") {
+          const bn = boundary(x.id);
+          if (bn) { if (bn.kind === "cancel") await call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/cancel`, {}).catch(() => null); history(x, bn.kind === "cancel" ? `its Hub item ${item.id} was cancelled: the program was stopped` : `its Hub item ${item.id} stays on the Hub while the program is held`); rg.writeProgram(p!.path, p!.rec); return bn; }
+          await new Promise((res) => setTimeout(res, pollMs));
+          const r = await call("GET", `/v1/queue/items/${encodeURIComponent(item.id)}`).catch(() => null);
+          if (r?.status === 200) item = r.body.item as Item; else if (r?.status === 404) item = { ...item, state: "failed", last_error: "the item is gone from the Hub" };
+        }
+      } finally { remoteLive.delete(x.id); }
+      if (item.state !== "done") return notRun(x, runId, `the remote attempt ended ${item.state} on the Hub${item.last_error ? `: ${item.last_error}` : ""}`);
+      const fa = await gi.fetchAttempt(o.repoDir, rm.origin, names, runId, join(mb.record, "remote", runId), env);
+      if ("why" in fa) return notRun(x, runId, fa.why);
+      const receipt = join(fa.runDir, "receipt.json"), v = await verifyRemote(receipt);
+      let rj: Record<string, unknown> = {}; try { rj = JSON.parse(readFileSync(receipt, "utf8")) as Record<string, unknown>; } catch { /* no readable receipt: not VERIFIED below */ }
+      const said = (await import("../features/receipt_dsse.ts")).outcomeOf(rj), wrongRun = typeof rj["run_id"] === "string" && rj["run_id"] !== runId;
+      const verdict = v.verdict !== "VERIFIED" ? `${said} (receipt ${v.verdict}${v.reasons[0] ? `: ${v.reasons[0]}` : ""}; not counted)` : wrongRun ? `${said} (the receipt names run ${String(rj["run_id"])}, not ${runId}; not counted)` : said;
+      const cost = typeof item.result?.cost_usd === "number" ? item.result.cost_usd : undefined; // the worker's measure of what it spent; never part of the label
+      const rr: RunResult = { rc: verdict === "VERIFIED" ? 0 : 1, output: "", verdict, runId, ...(cost !== undefined ? { costUsd: cost } : {}) };
+      const st = await partStop(join(mb.record, "remote", runId), rr, 0);
+      if (st) { Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, ...st }; }
+      return settle(x, rr, { runId, receipt: existsSync(receipt) ? receipt : null, head: fa.head, tip, wt: null });
     };
     /** One round: every unfinished part, side by side where scopes are disjoint and no dependency joins them, up to `par` at a time. */
     const runRound = async (wave: import("../features/speed/run_group.ts").RecordWave): Promise<ProgramStopNote | null> => {

@@ -499,7 +499,10 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
   /** Fleet lane 1: the paths this part may write (from the planner's files; [] overlaps everything, so the part runs alone), its attempt count, its
    *  attempt branch and the commit it was cut from, the paths its last attempt actually touched, what the integrator did with it, and the part it fixes. */
   write_scope?: string[]; attempt?: number; branch?: string | null; base_sha?: string | null; touched?: string[];
-  merge?: { state: "merged" | "conflict" | "red" | "outside_scope"; at: string; tree?: string; why?: string; files?: string[] } | null; fix_of?: string | null }
+  merge?: { state: "merged" | "conflict" | "red" | "outside_scope"; at: string; tree?: string; why?: string; files?: string[] } | null; fix_of?: string | null;
+  /** Fleet lane 5: the attempt runs on a Hub worker. Written before the enqueue (key, branch, base, run id), the item id once the Hub answers; a restart
+   *  looks the item up by key instead of enqueueing again. */
+  remote?: { key: string; attempt: number; item: string | null; at: string } | null }
 export interface RecordWave { n: number; parts: Record<string, ProgramPart> }
 export interface AcceptanceLine { id: string; text: string; covers: string[]; added_wave: number; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null;
   /** Fleet lane 1: the tree the line was last shown green on (a check run on the integration tree after a merge, or the closing check), and the target base commit merged into it then. */
@@ -523,6 +526,9 @@ export interface ProgramRecord extends MilestoneRecord {
   /** Fleet lane 1: the managed integration worktree (its scratch branch; the program branch moves only by compare-and-swap), the branch the program was
    *  made from (its target base), and the (base, tree) commits the label was computed on. */
   integration?: { id: string; worktree: string } | null; base_branch?: string | null; label_on?: { base: string | null; tree: string; at: string } | null;
+  /** Fleet lane 5: parts run on Hub workers (loki start --program --remote): the Hub the driver enqueues to and the origin the workers fetch from and
+   *  push to. A bare start that continues the program keeps this mode. The integrator and the label stay with this driver. */
+  remote?: { hub: string; origin: string; repo: string } | null;
 }
 export interface Program { path: string; rec: ProgramRecord }
 export class ProgramWriteError extends Error {}

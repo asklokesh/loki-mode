@@ -613,13 +613,13 @@ export function answerArgv(item: { ref: string; request: Record<string, unknown>
   if (typeof r.answer !== "string" || r.answer.trim() === "") return { fail: "the answer item carries no answer; not run" };
   return { argv: ["answer", run, "--text", r.answer], run };
 }
-interface Cp { url: string; call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: Record<string, unknown> }> }
+export interface Cp { url: string; call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: Record<string, unknown> }> }
 
 const QUEUE_WORK_FLAGS = ["--no-pr", "--max-total-cost", "--once", "--any-repo"] as const;
 
 /** The Control Plane to use, or the reason there is none. LOKI_CONTROL_URL is the operator's choice; else the running instance this install
  *  recorded (never started or replaced from here). The queue answers only on a server started with LOKI_QUEUE=control. */
-async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<Cp | string> {
+export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<Cp | string> {
   let url: string | null = env.LOKI_CONTROL_URL ? env.LOKI_CONTROL_URL.trim().replace(/\/+$/, "") : null;
   if (!url) {
     if (env.LOKI_CONTROL === "0") return "LOKI_CONTROL=0 and no LOKI_CONTROL_URL is set";
@@ -1221,7 +1221,7 @@ export function itemLeaseSec(raw: string | undefined, warn: (s: string) => void)
   return 300;
 }
 const backoffMs = (pollMs: number, n: number): number => Math.min(60_000, pollMs * 2 ** Math.min(n, 10));
-const itemPollMs = (raw: string | undefined): number => { const n = Number(raw); return Number.isFinite(n) && n >= 0.05 && n <= 3600 ? Math.round(n * 1000) : 5000; };
+export const itemPollMs = (raw: string | undefined): number => { const n = Number(raw); return Number.isFinite(n) && n >= 0.05 && n <= 3600 ? Math.round(n * 1000) : 5000; };
 
 /** The control-mode `loki queue`, or null to fall through to the file queue (the Control Plane queue did not answer; the reason is printed). */
 async function controlQueue(sub: string | undefined, rest: readonly string[], d: QueueDeps, ci: ControlInject): Promise<number | null> {

@@ -2894,4 +2894,66 @@ else
     bad "program PE5: stop rc $PE_STOP_RC ($PE_STOP), record '$PE_PART', part pid ${PE_LIVE:-none} alive $([ -n "$PE_LIVE" ] && kill -0 "$PE_LIVE" 2>/dev/null && echo yes || echo no)"
 fi
 
+# Fleet lane 5 (#828): program parts on Hub workers (startProgram remote). Source level: the Hub is the control plane app in process (queue on), origin
+# is a local bare repository, the planner is a stub, and the worker is a stand-in that leases through the real `loki queue work` loop with a stub runner
+# (no model, no engine run). git, the attempt and evidence refs, the integrator and the program record are real.
+mkdir -p "$T/rp"
+cat > "$T/rp.js" <<'RPJS'
+const ROOT = process.env.ROOT, D = process.env.RP_DIR, f = [];
+const ir = await import(ROOT + "/loki-ts/src/commands/issues_run.ts"), rg = await import(ROOT + "/loki-ts/src/features/speed/run_group.ts"), ev = await import(ROOT + "/loki-ts/src/engine10/events.ts");
+const { createApp } = await import(ROOT + "/packages/control-plane/src/server/app.ts");
+const fs = require("node:fs"), cp = require("node:child_process"), path = require("node:path");
+const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const gok = (d, ...a) => { try { cp.execFileSync("git", ["-C", d, ...a], { stdio: "ignore" }); return true; } catch { return false; } };
+let n = 0;
+const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
+const hub = () => { const dir = D + "/hub-" + (++n); fs.mkdirSync(dir + "/repo", { recursive: true }); const a = createApp({ dbPath: dir + "/control.db", repoDir: dir + "/repo", answerDir: dir + "/answers", loopbackOnly: true, queue: true });
+  const fetchImpl = (u, init) => a.app.fetch(new Request(u, { ...init, headers: { ...(init?.headers ?? {}), host: "127.0.0.1" } }), LOOP);
+  const call = async (method, p, body) => { const r = await fetchImpl("http://127.0.0.1:9" + p, { method, headers: body === undefined ? {} : { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => ({})) }; };
+  return { a, fetchImpl, call }; };
+const repo = (name) => { const R = D + "/" + name; fs.mkdirSync(R, { recursive: true }); g(R, "init", "-q", "-b", "main"); g(R, "config", "user.name", "t"); g(R, "config", "user.email", "t@example.invalid");
+  fs.writeFileSync(R + "/README.md", "r\n"); g(R, "add", "README.md"); g(R, "commit", "-q", "-m", "base"); cp.execFileSync("git", ["init", "-q", "--bare", R + ".git"]); g(R, "remote", "add", "origin", R + ".git"); g(R, "push", "-q", "origin", "main"); return R; };
+const S = (id, more = {}) => ({ id, title: "part " + id, acceptance: ["own check of " + id], depends_on: [], files: [id + ".txt"], ...more });
+const mkPlan = (seq) => { const fn = async (o) => { fn.calls.push(o.program.wave); const x = seq.shift(); if (!x) throw new Error("the planner was asked once too often"); const y = typeof x === "function" ? x(o) : x; return { wave: o.program.wave, dropped: [], parent: {}, ...y }; }; fn.calls = []; return fn; };
+const W = (slices, more = {}) => ({ kind: "wave", slices, ...more }), DONE = { kind: "complete", account: "done" };
+const localRunner = async () => { throw new Error("a remote program ran a part on the driver's machine"); };
+const vr = async () => ({ verdict: "VERIFIED", reasons: [] });
+const reprove = async (tree, runDir) => { let rows = []; try { rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance || []; } catch { return null; } const lines = {}; rows.forEach((r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
+const go = (R, goal, plan, h, more = {}) => { const out = []; return ir.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, remote: more.remote ?? true,
+  env: { ...process.env, HOME: D + "/home", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_POLL_SEC: "0.05", LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...(more.env ?? {}) },
+  inject: { plan, runner: localRunner, out: (s) => out.push(s), verifyReceipt: more.vr ?? vr, reprove, runCheck: async () => ({ exitCode: 0 }), ...(h ? { hubFetch: h.fetchImpl } : {}) } }).then((rc) => ({ rc, out: out.join("") })); };
+const rec = (R, goal) => rg.readProgram(R, goal).rec, part = (r, id) => rg.findPart(r, id);
+const until = async (c, ms = 20000) => { const t = Date.now(); while (!(await c())) { if (Date.now() - t > ms) return false; await new Promise((r) => setTimeout(r, 20)); } return true; };
+const setWanted = (R, goal, w, why) => { const p = rg.programRecordPath(R, goal), j = JSON.parse(fs.readFileSync(p, "utf8")); j.wanted = w; j.stop_reason = why; fs.writeFileSync(p, JSON.stringify(j)); };
+const items = async (h) => (await h.call("GET", "/v1/queue/items?limit=50")).body.items ?? [];
+
+// RP1 no silent fallback: remote with no Hub answering, or no origin, refuses at start (exit 2), nothing enqueued, no part runs here, the record not running
+{ const R = repo("rp1"), goal = "refused without a hub";
+  const r1 = await go(R, goal, mkPlan([]), { fetchImpl: async () => { throw new Error("connect refused"); } });
+  const R2 = D + "/rp1b"; fs.mkdirSync(R2); g(R2, "init", "-q", "-b", "main"); g(R2, "config", "user.name", "t"); g(R2, "config", "user.email", "t@example.invalid"); g(R2, "commit", "-q", "--allow-empty", "-m", "b");
+  const h = hub(), r2 = await go(R2, goal, mkPlan([]), h);
+  f.push("RP1 " + [r1.rc, /remote parts refused: no Hub work queue answers \(nothing answered at http:\/\/127\.0\.0\.1:9/.test(r1.out), rg.readProgram(R, goal)?.rec.wanted ?? "none", r2.rc, /this checkout has no origin remote/.test(r2.out), (await items(h)).length].join(" ")); h.a.close(); }
+
+// RP2 a part becomes one Hub item: intent recorded first (attempt, key, branch, base, run id), the base pushed as the attempt branch, the item carries the
+// part's issue file word for word; a restart (the program held while it waits, then started again) finds the item by its key and enqueues nothing twice
+{ const R = repo("rp2"), goal = "enqueue once", h = hub(), key = rg.programKey(goal).slice(0, 16);
+  const p1 = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] })]), h);
+  await until(async () => (await items(h)).length === 1); setWanted(R, goal, "held", "a person looks first"); const r1 = await p1;
+  const q1 = rec(R, goal), a1 = part(q1, "a"), it = (await items(h))[0];
+  setWanted(R, goal, "running", null);
+  const p2 = go(R, goal, mkPlan([]), h); await new Promise((r) => setTimeout(r, 1500)); setWanted(R, goal, "held", "again"); const r2 = await p2, q2 = rec(R, goal), a2 = part(q2, "a");
+  const all = await items(h);
+  f.push("RP2 " + [r1.rc, a1.state, a1.attempt, a1.remote.key === "part:" + key + ":a:a1", a1.remote.item === it.id, it.kind, it.state, it.ref === a1.remote.key, it.change_id === "program-" + key, it.request.run_id === a1.run_id, it.request.base_sha === a1.base_sha,
+    /^- \[L1\] a works$/m.test(it.request.issue.body), g(R + ".git", "rev-parse", "refs/heads/loki/p-" + key + "/a/a1") === a1.base_sha,
+    r2.rc, a2.attempt, a2.run_id === a1.run_id, all.length, /part a \(attempt 1\) is on the Hub as /.test(r2.out)].join(" ")); h.a.close(); }
+
+for (const l of f) console.log(l);
+process.exit(0);
+RPJS
+RP="$(cd "$T/rp" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u LOKI_CONTROL_TOKEN GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" RP_DIR="$T/rp" bun --no-env-file --config=/dev/null "$T/rp.js" 2>&1)"
+grep -qxF 'RP1 2 true none 2 true 0' <<< "$RP" \
+    && ok "remote RP1: a remote program with no Hub answering, or with no origin, refuses at start (exit 2) and says why; nothing is enqueued, no part runs here and the record never says running" || bad "RP1: $(grep '^RP1 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP2 130 started 1 true true part queued true true true true true true 130 1 true 1 true' <<< "$RP" \
+    && ok "remote RP2: a part becomes one Hub item (intent on the record first, the base pushed as its attempt branch, its tagged lines word for word, the program's change id); a restart finds the item by its key and never enqueues it twice" || bad "RP2: $(grep '^RP2 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+
 finish

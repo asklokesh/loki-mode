@@ -25,13 +25,18 @@ import { loadEvents } from "../runs.ts";
 export const queueOn = (env: Record<string, string | undefined>): boolean => (env.LOKI_QUEUE ?? "").trim().toLowerCase() === "control";
 
 // HUB-QUEUE: "answer" is a BLOCKED answer saved on the Hub for a run that ran elsewhere; the worker of its repository runs `loki answer <run>`.
-export const KINDS = ["start", "trigger.job", "task", "answer"] as const;
+// F5 (#828): "part" is one attempt of one part of a program whose driver runs on another machine (loki-ts/src/commands/issues_run.ts startProgram, remote).
+export const KINDS = ["start", "trigger.job", "task", "answer", "part"] as const;
 /** What a lease takes when it names no kinds: never a B2 campaign task, which only `loki queue campaign work` runs. */
 const DEFAULT_LEASE_KINDS = ["start", "trigger.job"] as const;
 /** B2: a campaign task item's ref, request and repository, as only the campaign pump writes them (enqueue with o.internal). */
 export const TASK_REF_RE = /^task:cmp-[0-9a-f-]{36}:[0-9]{1,5}$/;
 /** HUB-QUEUE: an answer item's ref: answer:<run id> (the run id shape control.ts accepts). */
 export const ANSWER_REF_RE = /^answer:([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
+/** F5 (#828): a part item's ref and dedupe key, the same deterministic string: part:<program key, 16 hex>:<part id>:a<attempt>. */
+export const PART_REF_RE = /^part:([0-9a-f]{16}):([A-Za-z0-9][A-Za-z0-9._-]{0,63}):a([1-9][0-9]{0,4})$/;
+/** The git URL a part worker clones: https, ssh or an absolute path (a local or mounted bare repository); never a transport helper, never a credential. */
+export const partOriginOk = (u: unknown): u is string => typeof u === "string" && u.length <= 500 && /^(?:https:\/\/|ssh:\/\/|git@[A-Za-z0-9.-]+:|\/)/.test(u) && !/[\s\x00-\x1f\x7f]/.test(u) && !/^https:\/\/[^/]*@/.test(u);
 export const STATES = ["queued", "leased", "done", "failed", "cancelled"] as const;
 const OPEN = "('queued', 'leased')", TERMINAL = "('done', 'failed', 'cancelled')";
 
@@ -221,6 +226,14 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     if (!m || repo === null || repo.startsWith("checkout.local/") || rq.run !== m[1]) return bad("an answer item needs ref answer:<run id>, the run's owner/repo and request.run", "bad_answer");
     if (rq.decide === true ? rq.answer !== undefined : typeof rq.answer !== "string" || rq.answer.trim() === "" || rq.answer.length > 4000) return bad("an answer item carries either request.answer (1 to 4000 characters) or request.decide true", "bad_answer");
   }
+  if (kind === "part") { // F5 (#828): the driver's deterministic key is the ref, so a restarted driver gets the same item back (dedupe below), never a second one
+    const m = PART_REF_RE.exec(ref), rq = request as Record<string, unknown>, issue = rq.issue as { title?: unknown; body?: unknown } | null | undefined;
+    if (!m || key !== ref || repo === null) return bad("a part item needs ref and dedupe_key part:<program key>:<part>:a<attempt> and its repository", "bad_part");
+    if (rq.program !== `prog-${m[1]}` || rq.part !== m[2] || rq.attempt !== Number(m[3]) || rq.branch !== `loki/p-${m[1]}/${m[2]}/a${m[3]}`) return bad("a part item's program, part, attempt and branch must match its ref", "bad_part");
+    if (!partOriginOk(rq.origin) || typeof rq.base_sha !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(rq.base_sha) || typeof rq.run_id !== "string" || !/^e10-[A-Za-z0-9-]{1,80}$/.test(rq.run_id)) return bad("a part item needs the origin to fetch from (https, ssh or an absolute path, no credential), the base commit and the run id", "bad_part");
+    if (typeof rq.change_id !== "string" || !/^program-[0-9a-f]{16}$/.test(rq.change_id) || typeof rq.provider !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(rq.provider)) return bad("a part item needs the program's change id and provider", "bad_part");
+    if (!issue || typeof issue.title !== "string" || typeof issue.body !== "string" || issue.title.trim() === "" || typeof rq.slice !== "string" || rq.slice.trim() === "") return bad("a part item carries its task (slice) and its issue file (title and body, its tagged goal lines word for word)", "bad_part");
+  }
   if (kind === "trigger.job") {
     const spec = (request as { spec?: unknown }).spec;
     if (typeof spec !== "string" || spec.trim() === "" || spec.trim().startsWith("-") || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(spec)) return bad("a trigger.job request needs a spec that does not begin with a dash and has no control characters", "bad_spec");
@@ -258,7 +271,7 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     const capped = capRefusal(sqlite, repo); // F4 (#828): the stored caps (POST /v1/queue/settings)
     if (capped) { out = capped; return; }
     const id = `q-${randomUUID()}`;
-    const changeId = o.internal ? o.internal.changeId : changeIdFor({ issueRef: ref, originRepo: repo, runId: id });
+    const changeId = o.internal ? o.internal.changeId : kind === "part" ? (request as { change_id: string }).change_id /* a part joins its program's change */ : changeIdFor({ issueRef: ref, originRepo: repo, runId: id });
     sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at)
       values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?)`).run(id, kind, repo, ref, requestText, changeId, key, priority, maxAttempts, now, now);
     record(sqlite, now, "enqueue", id, "ok", { kind, ref: clip(ref, 300), repo, dedupe_key: key });
