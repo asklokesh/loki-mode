@@ -2667,6 +2667,48 @@ if (process.env.PD_CHILD === "kill") { // FL6, the child: part b's post-merge ch
   await go(R, goal, mkPlan([W([S("a", { files: ["s.txt"], lines: ["L1"] }), S("b", { files: ["s.txt"] })], { goal_lines: ["g"] })]), run);
   f.push("FL11 " + [seenByB].join(" ")); }
 
+// FL12 a planner that keeps answering complete on a line no part proves is stopped by the no-progress rule (bounded planner calls), recorded stopped
+{ const R = repo("fl12"), goal = "complete forever";
+  const plan = mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["x", "never proven"] }), DONE, DONE, DONE, DONE, DONE, DONE]), r = await go(R, goal, plan, withProof(mkRunner())), q = rec(R, goal);
+  f.push("FL12 " + [r.rc, plan.calls.join("+"), q.wanted, q.no_progress_rounds, /2 rounds in a row closed no goal line/.test(q.stop_reason ?? "")].join(" ")); }
+
+// FL13 B1: another live process holds the folder: refused, nothing planned or run, no record
+{ const R = repo("fl13"); pid.claimFolder(R, "e10-other", { pid: process.ppid }); const plan = mkPlan([]), run = mkRunner(), r = await go(R, "held folder goal", plan, run);
+  fs.rmSync(R + "/.loki/run.lock", { force: true });
+  f.push("FL13 " + [r.rc, /already active in this folder \(e10-other/.test(r.out), plan.calls.length, run.calls.length, fs.existsSync(rg.programRecordPath(R, "held folder goal"))].join(" ")); }
+
+// FL14 B8: a record write that fails stops the driver (exit 1, resumable) before any part runs; the previous record stays whole
+{ const R = repo("fl14"), goal = "unwritable record"; let dir = "";
+  const plan = mkPlan([(o) => { dir = path.dirname(o.program.recordPath); fs.renameSync(dir, dir + ".kept"); fs.writeFileSync(dir, "a file where the folder was\n"); return W([S("a")]); }]), run = mkRunner(), r = await go(R, goal, plan, run);
+  fs.rmSync(dir, { force: true }); fs.renameSync(dir + ".kept", dir);
+  f.push("FL14 " + [r.rc, /could not be written/.test(r.out), /run loki start to continue/.test(r.out), run.calls.length, rec(R, goal).waves.length].join(" ")); }
+
+// FL15 every part carries the program's change id; a planner re-scope (supersedes) links the old part to the new one, which carries its lines
+{ const R = repo("fl15"), goal = "change id and supersede", key = rg.programKey(goal).slice(0, 16);
+  const run = withProof(mkRunner({ a: { verdict: "FAILED" } })), r = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["g"] }), W([S("a2", { supersedes: "a" })]), DONE]), run), q = rec(R, goal);
+  f.push("FL15 " + [r.rc, run.calls.every((c) => c.env.LOKI_CHANGE_ID === "program-" + key && c.env.LOKI_MILESTONE === "program-" + key && c.env.LOKI_PROVIDER === "claude"), part(q, "a").superseded_by, part(q, "a2").lines.includes("L1"), part(q, "a2").state].join(" ")); }
+
+// FL16 a part that kept no proof script lands, but its lines are not proven on the merged tree (said when it lands) and the program ends PARTIAL
+{ const R = repo("fl16"), goal = "no kept proof";
+  const r = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["g"] }), DONE, { kind: "not_now", cause: "usage_limit", line: "usage limit", resets: null }]), mkRunner()), q = rec(R, goal);
+  f.push("FL16 " + [r.rc, part(q, "a").state, /part a landed but kept no proof script, so L1, L2 are not proven on the merged tree/.test(r.out), q.acceptance.map((l) => l.id + ":" + l.state).join(","), part(q, "close-2").result.verdict].join(" ")); }
+
+// FL17 the closing check reopens a line whose proof fails on the final tree; a part proves it again and the next closing check is green (a reopen is not a stop)
+{ const R = repo("fl17"), goal = "closing reopens"; const seen = {};
+  const run = withProof(mkRunner()), fail = (runDir, line) => { const k = runDir + line; seen[k] = (seen[k] ?? 0) + 1; return line.startsWith("[L2] ") && runDir.includes(run.calls[0].runId) && seen[k] === 2; };
+  const plan = mkPlan([W([S("a", { lines: ["L1", "L2"] })], { goal_lines: ["one", "two"] }), DONE, W([S("c", { lines: ["L2"] })]), DONE]);
+  const r = await go(R, goal, plan, run, { reprove: mkReprove(fail) }), q = rec(R, goal);
+  f.push("FL17 " + [r.rc, plan.calls.join("+"), part(q, "close-2").result.verdict, q.acceptance.find((l) => l.id === "L2").proven_by.part, part(q, "close-4").result.verdict].join(" ")); }
+
+// FL18 B4, B6: the inventory is measured and accounted; the characterization part's sealed tests (sealed by the integrator from its copied receipt) are
+// shown to test the old code on the old tree and run green on the final program tree with the old files removed; an uncovered file caps the label
+{ const R = repo("fl18", { "old/a.cbl": "A", "old/b.cbl": "B", "gen.cbl": "G", "t/old.test": "T" }), goal = "port the cobol app"; const codes = [];
+  const runTests = (cwd) => { const c = fs.existsSync(cwd + "/t/old.test") && (fs.existsSync(cwd + "/old/a.cbl") || fs.existsSync(cwd + "/p2.txt")) ? 0 : 1; codes.push(c); return c; };
+  const r = await go(R, goal, mkPlan([W([S("c1", { lines: ["L1"], seals: ["t/old.test"] })], { goal_lines: ["old/a.cbl behaviour is kept"], inventory: ["*.cbl"], exclude: [{ file: "gen.cbl", reason: "generated" }] }), W([S("p2", { lines: ["L1"] })]), DONE]),
+    withProof(mkRunner()), { env: { LOKI_GROUP_TEST_CMD: "sh old-tests.sh" }, runTests }), q = rec(R, goal);
+  f.push("FL18 " + [r.rc, q.inventory.files.join("+"), rg.inventoryAccount(q).uncovered.join("+"), q.oracle && q.oracle.files.map((x) => x.path).join("+"), q.oracle && q.oracle.sealed_by.receipt.includes("/.loki/repos/"), q.oracle && q.oracle.evidence && q.oracle.evidence.kind, codes.join(","), q.final_check && q.final_check.head === g(R, "rev-parse", progRef(goal)),
+    /^Old behaviour: t\/old\.test sealed at [0-9a-f]{12}; shown to test the old code; green on the final tree with the old files removed \(sh old-tests\.sh\)$/m.test(r.out), /Not higher because: 1 inventoried file is named by no goal line/.test(r.out)].join(" ")); }
+
 // PD12 P1 and C: the program field only on a large answer, no pieces ceiling, the second question only after large and with the same key; the parallel number a user gives is used as given
 { const j = (v) => JSON.stringify(sz.judgedSizeOf(v)), sv = await import(ROOT + "/loki-ts/src/engine10/supervisor.ts");
   const L = { size: "large", plan_or_skip: "plan", reason: "r" }, first = sz.intakeSizeAsk("t", { size: "normal", reasons: [] }, []), second = sz.intakeProgramAsk("t", L);
@@ -2709,6 +2751,20 @@ grep -qxF 'FL10 130 stopped stopped by loki control stop --all planned a true tr
     && ok "program FL10: a stop written on disk while a part runs (loki control stop --all) wins at the next boundary: the part is not merged, the other part never starts, the program branch does not move, the person's reason is never overwritten, and a bare start does not continue it" || bad "FL10: $(grep '^FL10 ' <<< "$PD")"
 grep -qxF 'FL11 3' <<< "$PD" \
     && ok "program FL11: a resume count the helper writes on disk during a run survives the driver's later writes" || bad "FL11: $(grep '^FL11 ' <<< "$PD")"
+grep -qxF 'FL12 6 1+2+3+4 stopped 2 true' <<< "$PD" \
+    && ok "program FL12: a planner that keeps answering complete on a line no part proves is stopped by the no-progress rule after a bounded number of planner calls, and recorded stopped" || bad "FL12: $(grep '^FL12 ' <<< "$PD")"
+grep -qxF 'FL13 2 true 0 0 false' <<< "$PD" \
+    && ok "program FL13: when another live process holds the folder the driver refuses with the folder-busy line; nothing is planned, run or recorded" || bad "FL13: $(grep '^FL13 ' <<< "$PD")"
+grep -qxF 'FL14 1 true true 0 0' <<< "$PD" \
+    && ok "program FL14: a record write that fails stops the driver (exit 1, resumable) before any part runs, and the previous record stays whole" || bad "FL14: $(grep '^FL14 ' <<< "$PD")"
+grep -qxF 'FL15 0 true a2 true done' <<< "$PD" \
+    && ok "program FL15: every part carries the program's change id, the milestone flag and the program's provider; a planner re-scope links the old part to its successor, which carries its lines and lands" || bad "FL15: $(grep '^FL15 ' <<< "$PD")"
+grep -qxF 'FL16 130 done true L1:open,L2:open PARTIAL' <<< "$PD" \
+    && ok "program FL16: a part that kept no proof script lands, but its lines are not proven on the merged tree (said when it lands) and the closing check reads PARTIAL" || bad "FL16: $(grep '^FL16 ' <<< "$PD")"
+grep -qxF 'FL17 0 1+2+3+4 PARTIAL c VERIFIED' <<< "$PD" \
+    && ok "program FL17: the closing check reopens a line whose proof fails on the final tree; a part proves it again and the next closing check is green" || bad "FL17: $(grep '^FL17 ' <<< "$PD")"
+grep -qxF 'FL18 6 gen.cbl+old/a.cbl+old/b.cbl old/b.cbl t/old.test true red_without_old 0,1,0 true true true' <<< "$PD" \
+    && ok "program FL18: the inventory is measured and accounted; the integrator seals the characterization part's tests from its copied receipt, their strength is measured on the old tree, they run green on the final program tree with the old files removed, and an uncovered file caps the label at PARTIAL" || bad "FL18: $(grep '^FL18 ' <<< "$PD")"
 grep -qxF 'PD12 {"size":"large","plan_or_skip":"plan","reason":"r","program":true} {"size":"normal","plan_or_skip":"skip","reason":"r"} {"size":"large","plan_or_skip":"plan","reason":"r","pieces":25} false intake-size true 9 8 3 9 false' <<< "$PD" \
     && ok "program PD12: judgedSizeOf keeps program only on a large answer and has no pieces ceiling; the first question never mentions a program; the program question uses the same judge key; --parallel, LOKI_START_PARALLEL and limits.json max_runs are used as given; automatic entry from the judge is off (PROGRAM_AUTO_ENTRY)" || bad "PD12: $(grep '^PD12 ' <<< "$PD")"
 grep -qxF 'PD13 1 s1:FAILED,s2:PARTIAL,s3:SKIPPED (waits on s1) false' <<< "$PD" \

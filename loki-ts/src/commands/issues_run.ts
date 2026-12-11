@@ -1458,11 +1458,14 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (own.length) rg.addAcceptance(p, 0, own.map((text) => ({ text })));
     const ledger = p.path.replace(/\.json$/, ".ledger"), cap = o.capUsd ?? 0; // one cap across every round, kept beside the record so a restart does not reset it
     const userEnv = cap > 0 ? groupEnv({ ...env, LOKI_BUDGET_LEDGER: env["LOKI_BUDGET_LEDGER"] || ledger }, cap, o.repoDir) : env;
-    const childEnv: NodeJS.ProcessEnv = { ...userEnv, ...idn.env, [pid.RUN_OWNER_ENV]: progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${p.rec.spec_sha256.slice(0, 16)}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1" }; // a part never splits or starts a program and never replays an earlier verdict; the Hub groups the parts as one item; the run is the managed worktree's own
+    const childEnv: NodeJS.ProcessEnv = { ...userEnv, ...idn.env, [pid.RUN_OWNER_ENV]: progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${p.rec.spec_sha256.slice(0, 16)}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1", LOKI_MILESTONE: `program-${key}`, LOKI_PROVIDER: o.provider }; // a part never splits, re-decomposes into a group (LOKI_MILESTONE, as the milestone runner set it) or starts a program and never replays an earlier verdict; it runs on the program's provider; the Hub groups the parts as one item; the run is the managed worktree's own
     const capReached = async (): Promise<boolean> => cap > 0 && ((await import("../runner/budget.ts")).ledgerSum(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger) ?? 0) >= cap;
     const partsDir = p.path.replace(/\.json$/, ".parts"); // each part's issue file (its goal lines, word for word), named by part id, beside the record
     const par = epicParallel(env, o.provider);
-    let noProg = p.rec.no_progress_rounds ?? 0, stopped: string | null = null, peak = 0;
+    let noProg = p.rec.no_progress_rounds ?? 0, stopped: string | null = null, peak = 0, landedSince = false; // landedSince: a part landed since the last closing check or base merge round
+    /** A closing check or a base-merge round that follows no landed part is a round without progress: a planner that keeps answering complete on lines
+     *  nothing proves, or a base that never merges, ends with the no-progress stop instead of paying for planner sessions without end. */
+    const idleRound = (): boolean => { if (landedSince) { landedSince = false; return false; } ++noProg; p!.rec.no_progress_rounds = noProg; rg.writeProgram(p!.path, p!.rec); if (noProg < noProgressRounds(env)) return false; stopped = `${noProg} rounds in a row closed no goal line that was open before the round`; wantedNow("stopped", stopped); return true; };
     const keep = (wt: string, runId: string): void => { try { finishManaged(mb, wt, runId); } catch { /* the worktree simply stays */ } }; // the run's end line in the repo record; a worktree that did not land is kept with its reason
     const history = (x: import("../features/speed/run_group.ts").ProgramPart, line: string): void => { x.note = line; d.out(`loki: program ${progId}: part ${x.id}: ${line}\n`); };
     // The one integrator: merges run one at a time, in the order attempts finish (a dependent starts only after its dependencies landed).
@@ -1497,7 +1500,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         history(x, `VERIFIED on its own base but not landed: ${x.merge.why}; a fix part rebuilds it next round`); keep(wt, runId);
         return null;
       }
-      x.merge = { state: "merged", at, tree: m.tree };
+      x.merge = { state: "merged", at, tree: m.tree }; landedSince = true;
       rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, progRef);
       for (const lid of green) { const l = p!.rec.acceptance.find((a) => a.id === lid); if (l && l.state !== "dropped") { rg.proveLine(p!, lid, { part: x.id, receipt }); l.proven_on = { tree: m.tree, base: null }; } } // proven only by its check on the merged tree
       if (met.length && !green.length) d.out(`loki: program ${progId}: part ${x.id} landed but kept no proof script, so ${met.map((r) => r.id).join(", ")} ${met.length === 1 ? "is" : "are"} not proven on the merged tree and will end open\n`);
@@ -1619,6 +1622,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
               Object.assign(wave.parts[id]!, { write_scope: [] }); rg.writeProgram(p.path, p.rec);
               d.out(`loki: program ${progId}: the target ${p.rec.base_branch} does not merge into the program branch (${m.kind === "conflict" ? `conflict in ${files.join(", ")}` : m.why}); part ${id} merges it\n`);
               const sn = await runRound(wave); if (sn) { const r0 = await stopFor(sn); if (r0 !== null) return r0; if (stopped) break; }
+              if (idleRound()) break;
               continue;
             }
             d.out(`loki: program ${progId}: merged ${p.rec.base_branch} (${baseTip.slice(0, 12)}) into the program branch\n`);
@@ -1656,7 +1660,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         if (p.rec.oracle) await oracleOnFinal(o.repoDir, progRef, p, env, d); // the sealed tests on the final tree, old files removed (measured, not a goal line)
         const allProven = p.rec.acceptance.every((l) => l.state !== "open");
         if (allProven && closed.result?.verdict === "VERIFIED") { p.rec.complete = true; rg.closeWave(p, before); Object.assign(p.rec, { no_progress_rounds: 0, resumes_without_progress: 0 }); try { const i = p.rec.integration; if (i && ["removed", "unused"].includes(finishManaged(mb, i.worktree, i.id).worktree)) p.rec.integration = null; } catch { /* the integration worktree simply stays */ } wantedNow("stopped", "complete: every goal line was proven on the final tree"); break; }
-        continue; // a line not green on the final tree reopens and the planner plans again; the check is Loki's measurement, not a round of work, so it is not counted for the stop rule
+        if (idleRound()) break; // a closing check right after another one, with no part landed between, is a round without progress
+        continue; // a line not green on the final tree reopens and the planner plans again
       }
       if (rg.closeWave(p, before)) { noProg = 0; p.rec.resumes_without_progress = 0; } else ++noProg;
       p.rec.no_progress_rounds = noProg; rg.writeProgram(p.path, p.rec);
