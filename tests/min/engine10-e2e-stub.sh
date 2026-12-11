@@ -5137,4 +5137,32 @@ grep -q "KW-READ-MARK" "$KW_BRIEF" 2>/dev/null && grep -q "<untrusted-repository
     || bad "KNOW-READ: brief has mark=$(grep -c KW-READ-MARK "$KW_BRIEF" 2>/dev/null) gone=$(grep -c KW-GONE-MARK "$KW_BRIEF" 2>/dev/null); event '$KW_EV'"
 # ---- KNOW-WRITE end ----
 
+# ---- DEFAULT ROAD (#819): the work road a text task takes by default since v11.222.0 (lib.sh still exports LOKI_E10_ONE_ROAD=0 for every other leg) ----
+# These legs unset that opt-out, so they run the road a user gets. The stub writes a proof script only under E2E_STUB_PROOF=multiply (fixtures/e2e/bin/claude):
+# a real session on this road leaves one. Plants (each makes the named leg fail):
+#  D1. fixtures/e2e/bin/claude: drop the E2E_STUB_PROOF block (DR-1 reads PARTIAL: no proof, no fail-then-pass test).
+#  D2. that block: drop the "multiply gives" print, so a failure without the change is silent (DR-1 reads PARTIAL: proof_rerun.ts failsWithoutChange).
+#  D3. that block: check only that multiply exists (`typeof m === "function"`) (DR-2 reads the wrong multiply as met).
+#  D4. supervisor.ts workRoad: return false (DR-1 and DR-3 read road=text).
+dr_run() { # dr_run <name> [VAR=value...]: the plain e2e task on the default road (LOKI_E10_ONE_ROAD unset), the shared stub, no wrapper -> RWOUT, RWRUN
+    local name="$1" d; shift
+    d="$(mktemp -d "$T/dr.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
+    git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid
+    git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$d/repo" commit -q -m base
+    RWOUT="$(cd "$d/repo" && env -u LOKI_E10_ONE_ROAD -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_ISSUE_JSON -u LOKI_E10_WORK_ROAD LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" \
+        E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" LOKI_E10_PLAN=1 GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
+    RWRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"
+}
+dr_run proved E2E_STUB_PROOF=multiply; DRF="$(rw_facts)"
+# lines=0: the task has no list of its own; its one line is the title stand-in (src=title)
+case "$DRF" in "VERIFIED road=work source=text lines=0 receipt=met own=1 reruns=yes noscript=no "*) ok "DR-1 default road: a plain text task whose stub session leaves a proof script of the right multiply() is VERIFIED, its one line met by Loki's own run ($DRF)" ;; *) bad "DR-1 default road gave: $DRF ($(grep -E '^(Outcome|NOT PROVEN)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-400))" ;; esac
+dr_run wrong E2E_STUB_PROOF=multiply E2E_STUB_MODE=wrong; DRF="$(rw_facts)"
+case "$DRF" in VERIFIED*|ALREADY_SATISFIED*) bad "DR-2 default road: a wrong multiply() with the same proof script reads $DRF" ;; *" road=work "*"receipt=unmet "*) ok "DR-2 default road: a wrong multiply() with the same proof script is held, its line unmet ($DRF)" ;; *) bad "DR-2 default road gave: $DRF" ;; esac
+dr_run noproof; DRF="$(rw_facts)"
+case "$DRF" in "PARTIAL road=work "*) ok "DR-3 default road: with no proof script (the stub's default, why lib.sh keeps LOKI_E10_ONE_ROAD=0 for the other legs) the right change is PARTIAL, never VERIFIED ($DRF)" ;; *) bad "DR-3 default road gave: $DRF" ;; esac
+dr_run optout E2E_STUB_PROOF=multiply LOKI_E10_ONE_ROAD=0; DRF="$(rw_facts)"
+case "$DRF" in "VERIFIED road=text "*) ok "DR-4 opt-out: LOKI_E10_ONE_ROAD=0 keeps the plain road and its VERIFIED, with the proof knob on ($DRF)" ;; *) bad "DR-4 opt-out gave: $DRF" ;; esac
+# ---- DEFAULT ROAD end ----
+
 finish
