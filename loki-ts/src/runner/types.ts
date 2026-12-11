@@ -29,10 +29,8 @@ export type ProviderInvocation = {
   // When set, provider implementations should tee into this file in addition
   // to writing the captured stream.
   iterationOutputPath: string;
-  // v7.34.0: true ONLY for the main RARV-loop call. The session stamp
-  // (--session-id, opt-in via LOKI_SESSION_STAMP) attaches only here, never on
-  // subcalls (e.g. the override-council judge), as the former bash route
-  // confined --session-id to the main-loop argv. Defaults to false (no stamp).
+  // true ONLY for the main session call (Loki 10 sets it in the session
+  // child); subcalls leave it false.
   mainLoop?: boolean;
   // Session-continuity Phase 2 (GitHub #165): true on the FIRST main-loop call
   // of a RESTARTED run (the prior run was interrupted, non-terminal). With

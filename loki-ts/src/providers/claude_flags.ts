@@ -500,65 +500,10 @@ export const FIRST_PASS_EXCELLENCE_TEXT =
   "Deliver the finished, self-verified, genuinely-designed result in THIS pass. Additional iterations should be the exception, not the plan.\n" +
   designArchetypesText();
 
-// ---------------------------------------------------------------------------
-// v7.34.0 Claude session-id stamping (Phase 1, correlation-only).
-//
-// RFC-4122 UUIDv5 = SHA-1 over the namespace bytes + the UTF-8 name, with
-// version/variant bits forced (byte-identical to python3 uuid.uuid5). Never
-// change the namespace constant below (changing it re-keys every run's uuid).
-// ---------------------------------------------------------------------------
-export const CLAUDE_SESSION_NAMESPACE = "b6f3c7a2-9d41-5e8b-9c2a-3f7d6e1a4b50";
-
-// UUIDv5 over CLAUDE_SESSION_NAMESPACE + an arbitrary name. Pure + deterministic.
-// Matches python3 uuid.uuid5(uuid.UUID(ns), name) byte-for-byte.
-export function uuidv5(name: string): string {
-  const nsHex = CLAUDE_SESSION_NAMESPACE.replace(/-/g, "");
-  const nsBytes = Uint8Array.from(nsHex.match(/.{2}/g)!.map((h) => parseInt(h, 16)));
-  const nameBytes = new TextEncoder().encode(name);
-  const buf = new Uint8Array(nsBytes.length + nameBytes.length);
-  buf.set(nsBytes, 0);
-  buf.set(nameBytes, nsBytes.length);
-  const hash = Uint8Array.from(createHash("sha1").update(buf).digest());
-  const b = hash.subarray(0, 16);
-  b[6] = (b[6]! & 0x0f) | 0x50; // version 5
-  b[8] = (b[8]! & 0x3f) | 0x80; // RFC-4122 variant
-  const hex = Array.from(b)
-    .map((x) => x.toString(16).padStart(2, "0"))
-    .join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-// Per-iteration session UUID: UUIDv5 of "<run-id>:<iteration>" so each iteration
-// gets a DISTINCT, deterministic id. Deliberately NOT the stable per-run uuid: a
-// reused id would make claude RESUME (accumulate transcript) = Phase 2 continuity,
-// out of scope. Returns null when no run id is resolvable.
-export function claudeIterationSessionUuid(runId?: string, iteration?: number): string | null {
-  const id = runId ?? "";
-  if (!id) return null;
-  let iter = iteration;
-  if (iter === undefined) {
-    const parsed = parseInt(process.env["ITERATION_COUNT"] ?? "0", 10);
-    iter = Number.isFinite(parsed) ? parsed : 0;
-  }
-  return uuidv5(`${id}:${iter}`);
-}
-
-// Emit the per-iteration --session-id ARGV flag? CONSERVATIVE DEFAULT is OFF
-// (metadata-file-only) so the default claude argv stays byte-identical to v7.33.
-// Opt IN with LOKI_SESSION_STAMP=1; gated on CLI support so an older claude
-// degrades gracefully.
-export function sessionStampEnabled(): boolean {
-  if (process.env["LOKI_SESSION_STAMP"] !== "1") return false;
-  return claudeFlagSupported("--session-id");
-}
-
-// The per-iteration --session-id argv slice for the main-loop invocation, or []
-// when disabled / no run id. The Bun runner appends this to the claude argv on
-// the MAIN loop only (never on subcalls). Ported from the former run.sh main-loop block.
-export function sessionStampArgv(runId?: string, iteration?: number): string[] {
-  if (!sessionStampEnabled()) return [];
-  const uuid = claudeIterationSessionUuid(runId, iteration);
-  return uuid ? ["--session-id", uuid] : [];
+// The --session-id stamp (LOKI_SESSION_STAMP) never reached a Loki 10 run (its caller passes no run id), so the setting and the UUIDv5 helpers
+// are gone. sessionStampArgv stays only because loki-ts/src/runner/providers.ts still imports and calls it; delete that call, then this.
+export function sessionStampArgv(): string[] {
+  return [];
 }
 
 // ---------------------------------------------------------------------------

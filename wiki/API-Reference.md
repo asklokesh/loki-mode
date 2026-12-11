@@ -78,7 +78,7 @@ Get detailed session status. Reads from `.loki/` flat files (dashboard-state.jso
 }
 ```
 
-There is no `claude_session_id` field: it came from `.loki/state/claude-session.json`, and nothing writes that file now. `LOKI_SESSION_STAMP=1` currently has no effect either; no run passes a `--session-id` to Claude.
+There is no `claude_session_id` field: it came from `.loki/state/claude-session.json`, and nothing writes that file now.
 
 **Status Values:**
 | Status | Description |
