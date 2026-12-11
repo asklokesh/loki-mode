@@ -4396,8 +4396,8 @@ EOF
 # =============================================================================
 
 # _deploy_run_receipt <dir>
-# Echoes the newest .loki/runs/<id>/receipt.json (by mtime) that binds the live
-# HEAD, or "" when none does. A receipt binds HEAD when its head_sha is HEAD, or
+# Echoes every .loki/runs/<id>/receipt.json that binds the live HEAD, one per
+# line, newest (by mtime) first; "" when none does. A receipt binds HEAD when its head_sha is HEAD, or
 # when HEAD is that run's Wall child commit (message trailer
 # "Loki-Wall-Publish: <run id>", parent = head_sha, every changed file one of the
 # receipt's sealed Wall files with the same sha256), the commit seal itself
@@ -4432,7 +4432,7 @@ def wall_child(r):
         if n not in want or blob is None or hashlib.sha256(blob).hexdigest() != want[n]:
             return False
     return True
-best = None
+found = []
 for name in os.listdir(runs):
     p = os.path.join(runs, name, "receipt.json")
     try:
@@ -4440,11 +4440,30 @@ for name in os.listdir(runs):
         t = os.path.getmtime(p)
     except Exception:
         continue
-    if isinstance(r, dict) and (r.get("head_sha") == head or wall_child(r)) and (best is None or t > best[0]):
-        best = (t, p)
-print(best[1] if best else "", end="")
+    if isinstance(r, dict) and (r.get("head_sha") == head or wall_child(r)):
+        found.append((t, p))
+print("\n".join(p for _, p in sorted(found, reverse=True)), end="")
 PYRUN
     return 0
+}
+
+# _deploy_authorizing_receipt <dir>
+# The receipt that authorizes deploying HEAD: of the receipts that bind HEAD, the
+# newest one _deploy_run_verdict passes. Echoes its path and returns 0. When some
+# bind HEAD but none passes, echoes the newest one's refusal reason and returns 1;
+# when none binds HEAD, echoes nothing and returns 2.
+_deploy_authorizing_receipt() {
+    local dir="$1" list rp rv first=""
+    list="$(_deploy_run_receipt "$dir")"
+    [ -n "$list" ] || return 2
+    while IFS= read -r rp; do
+        [ -n "$rp" ] || continue
+        rv="$(_deploy_run_verdict "$dir" "$rp")"
+        if [ -z "$rv" ]; then printf '%s' "$rp"; return 0; fi
+        [ -n "$first" ] || first="$rv"
+    done <<< "$list"
+    printf '%s' "$first"
+    return 1
 }
 
 # _deploy_run_verdict <dir> <receipt.json>
@@ -5207,7 +5226,7 @@ _deploy_try_execute() {
 
     # Gate passed. Capture the authorizing receipt's identity for the record.
     local rp run_id anchor rsha
-    rp="$(_deploy_run_receipt "$dir")"
+    rp="$(_deploy_authorizing_receipt "$dir")" || rp=""
     run_id="$(basename "$(dirname "$rp")")"
     anchor="$(git -C "$dir" rev-parse HEAD 2>/dev/null || printf '')"
     rsha="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1])).get("receipt_sha256") or "")' "$rp" 2>/dev/null || printf '')"
@@ -5470,17 +5489,15 @@ _deploy_gate() {
 " ;;
     esac
 
-    local rp
-    rp="$(_deploy_run_receipt "$dir")"
-    if [ -z "$rp" ]; then
-        reasons="${reasons}no receipt for this commit ($(git -C "$dir" rev-parse --short=12 HEAD 2>/dev/null || echo 'no HEAD')): a loki start run whose receipt in .loki/runs records this commit authorizes a deploy
-"
-    else
-        local rv
-        rv="$(_deploy_run_verdict "$dir" "$rp")"
-        [ -n "$rv" ] && reasons="${reasons}${rv}
-"
-    fi
+    local rp rprc=0
+    rp="$(_deploy_authorizing_receipt "$dir")" || rprc=$?
+    case "$rprc" in
+        0) : ;;
+        1) reasons="${reasons}${rp}
+" ;;
+        *) reasons="${reasons}no receipt for this commit ($(git -C "$dir" rev-parse --short=12 HEAD 2>/dev/null || echo 'no HEAD')): a loki start run whose receipt in .loki/runs records this commit authorizes a deploy
+" ;;
+    esac
 
     if [ "${_LOKI_DEPLOY_DESTINATION:-}" = production ]; then
         _deploy_staging_receipt_ok "$dir" "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)" \
@@ -5559,6 +5576,8 @@ cmd_deploy() {
                 echo "     machine holds, the event log, and the run's own outcome VERIFIED"
                 echo "     (or ALREADY_SATISFIED). UNSIGNED, UNCHECKED, TAMPERED and a run"
                 echo "     that did not verify all refuse."
+                echo "  When several receipts record the commit, the newest that passes 2 and 3"
+                echo "  authorizes the deploy; if none passes, the newest one's reason is shown."
                 echo "  4. You passed --execute on THIS invocation. No env var or config"
                 echo "     file alone can opt in."
                 echo "  5. Policy permits it. If .loki/policies.json (or the global one) exists,"
@@ -6070,16 +6089,14 @@ except: print(0)
                 exit 1
             fi
             # The receipt of a run that recorded this HEAD (.loki/runs), checked as `loki deploy` checks it.
-            _pub_rp="$(_deploy_run_receipt "$_pub_dir")"
-            if [ -n "$_pub_rp" ]; then
-                _pub_why="$(_deploy_run_verdict "$_pub_dir" "$_pub_rp")"
-                if [ -z "$_pub_why" ]; then
-                    _pub_verdict="VERIFIED"; _pub_state="success"
-                else
-                    _pub_verdict="NOT VERIFIED"; _pub_state="failure"
-                    echo -e "${YELLOW}${_pub_why}${NC}" >&2
-                fi
-            fi
+            local _pub_rc=0
+            _pub_why="$(_deploy_authorizing_receipt "$_pub_dir")" || _pub_rc=$?
+            case "$_pub_rc" in
+                0) _pub_rp="$_pub_why"; _pub_verdict="VERIFIED"; _pub_state="success" ;;
+                1) _pub_rp="(no receipt verified)"; _pub_verdict="NOT VERIFIED"; _pub_state="failure"
+                   echo -e "${YELLOW}${_pub_why}${NC}" >&2 ;;
+                *) _pub_rp="" ;;
+            esac
 
             local _pub_url="" _pub_out=""
             if git -C "$_pub_dir" remote get-url origin &>/dev/null; then
