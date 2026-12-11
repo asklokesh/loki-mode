@@ -10,13 +10,15 @@
 // The checks that need no script (input shape, workspace cwd, the audit line, the allow or no-decision verdict)
 // are ported exactly. tests/min/host-guard.sh compares both on a corpus and plants a defect per rule.
 
-import { appendFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { envWithPwd } from "./worker_proc.ts";
 import { permissionPolicyMode } from "../providers/claude_flags.ts";
 import { allowFor, appendDenial, fenceDenied, fenceEnabled, harnessOutputs } from "../util/config_fence.ts";
+import { credentialStorePaths, ownedTempDir } from "../util/credential_env.ts";
 
 // Host-guard hook timeout, seconds. Ported from _loki_hook_timeout in the former autonomy/run.sh (same env var, same default, same validation).
 export const HOOK_TIMEOUT_DEFAULT_S = 30;
@@ -26,6 +28,57 @@ export function hookTimeoutSeconds(env: NodeJS.ProcessEnv = process.env): number
 }
 
 export const HOST_GUARD_SCRIPT = resolve(REPO_ROOT, "autonomy", "hooks", "validate-bash.sh");
+
+/** GUARD-CONFIG (#827, fleet lane 3): the file the command guard takes its settings from (validate-bash.sh --config), written once per session
+ *  process before the session starts. path: the file (mode 600) in a private folder (credential_env.ts ownedTempDir: mode 700, under the run's
+ *  LOKI_RUN_TMP or the OS temp folder, never in the repository, removed on exit or SIGTERM); dir: that folder, which the session is also denied;
+ *  sha256: the file's digest, fixed in the hook's command line, so a rewritten file is refused; argv: the hook command (absolute bash with -p, which
+ *  reads no BASH_ENV and imports no exported function, the script, --config, --sha256); denyRead: the credential stores the guard refuses. */
+export interface HostGuardConfig { path: string; dir: string; sha256: string; argv: string[]; denyRead: string[] }
+const guardConfigs = new Map<string, HostGuardConfig>();
+/** The fixed PATH the guard runs with, and the folders an interpreter is looked up in first (system folders, then Homebrew), so a repository's
+ *  virtualenv or node_modules/.bin on the session PATH never supplies the guard's python3, node, git or bash. */
+export const GUARD_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+const LOOKUP_PATH = `${GUARD_PATH}:/usr/local/bin:/opt/homebrew/bin`;
+/** An interpreter by real path, from LOOKUP_PATH then the session PATH; "" when it is missing or its real path is inside the workspace or the
+ *  scratch (a file the session can rewrite). */
+const which = (name: string, env: NodeJS.ProcessEnv, inside: readonly string[]): string => {
+  for (const PATH of [LOOKUP_PATH, env["PATH"] ?? ""]) {
+    const p = Bun.which(name, { PATH }), r = p && isAbsolute(p) ? realpathOrNull(p) : null;
+    if (r && !inside.some((d) => within(r, d))) return r;
+  }
+  return "";
+};
+/** The guard config for a session in cwd (one per cwd and scratch in this process), or null when it cannot be written (the caller then refuses
+ *  to start a guarded session, as it does for a missing hook script). Values with a line break are left out, never written. */
+export function hostGuardConfig(cwd: string, scratch: string | undefined, env: NodeJS.ProcessEnv = process.env): HostGuardConfig | null {
+  const key = `${cwd}\0${scratch ?? ""}`, have = guardConfigs.get(key);
+  if (have) return have;
+  const dir = ownedTempDir("loki-guard-", env);
+  if (dir === null) return null;
+  try {
+    chmodSync(dir, 0o700);
+    const inside = [realpathOrNull(cwd) ?? resolve(cwd), ...(scratch ? [realpathOrNull(scratch) ?? resolve(scratch)] : [])];
+    const bash = which("bash", env, inside) || "/bin/bash", denyRead = [...new Set([...credentialStorePaths(env, cwd), dir, realpathOrNull(dir) ?? dir])];
+    const kv: Array<[string, string]> = [["version", "1"], ["host_guard", "1"], ["target_dir", cwd], ["scratch", scratch ?? ""], ["run_tmp", env["LOKI_RUN_TMP"] ?? ""],
+      ["permission_policy", permissionPolicyMode(env, () => {})], ["stage", env["LOKI_E10_STAGE"] ?? ""], ["home", env["HOME"] || homedir()], ["tmpdir", env["TMPDIR"] ?? ""],
+      ["supervised_build", env["LOKI_SUPERVISED_BUILD"] ?? ""], ["build_profile", env["LOKI_BUILD_PROFILE"] ?? ""], ["path", GUARD_PATH],
+      ["python3", which("python3", env, inside)], ["node", which("node", env, inside)], ["git", which("git", env, inside)], ...denyRead.map((p): [string, string] => ["deny_read", p])];
+    const path = join(dir, "guard.conf"), body = kv.filter(([, v]) => !/[\r\n]/.test(v)).map(([k, v]) => `${k}=${v}\n`).join("");
+    writeFileSync(path, body, { mode: 0o600, flag: "wx" });
+    chmodSync(path, 0o600);
+    const sha256 = createHash("sha256").update(body.replace(/\n+$/, "")).digest("hex"); // the script hashes the bytes bash read, which drops trailing newlines
+    const c = { path, dir, sha256, argv: [bash, "-p", HOST_GUARD_SCRIPT, "--config", path, "--sha256", sha256], denyRead };
+    guardConfigs.set(key, c);
+    return c;
+  } catch { return null; }
+}
+/** A superset of validate-bash.sh's credential rule: the command (as typed, or with quotes and backslashes dropped) contains a denied path, or the part
+ *  of it below the home folder (the script also reads ~/, $HOME/ and ${HOME}/ spellings), so the script is asked whenever it could refuse. */
+export function mentionsCredential(command: string, denyRead: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
+  const home = env["HOME"] || homedir(), texts = [command, command.replace(/["'\\]/g, "")];
+  return denyRead.some((p) => { const rel = relative(home, p), tail = rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : p; return texts.some((t) => t.includes(p) || t.includes(tail)); });
+}
 
 type Decision = { hookSpecificOutput?: { hookEventName: "PreToolUse"; permissionDecision: "allow" | "deny"; permissionDecisionReason?: string } };
 
@@ -59,7 +112,7 @@ const B = "(?:^|[\\s;&|()`/])";
 const E = "/*(?=$|[\\s;&|()`])";
 const word = (names: string) => new RegExp(`${B}(?:${names})${E}`);
 const RM_WORD = word("rm");
-const HOST_WORD = word("docker|docker-compose|kill|killall|pkill|sudo|doas|launchctl|service|systemctl|brew|nc|ncat|netcat|socat");
+const HOST_WORD = word("docker|docker-compose|kill|killall|pkill|sudo|doas|launchctl|service|systemctl|security|secret-tool|brew|nc|ncat|netcat|socat");
 const SHELL_WORD = word("bash|dash|ksh|sh|zsh");
 const DASH_C_ARG = /(?:^|[\s;&|()`])-[^\s;&|()`]*c/;
 const ENV_WORD = word("env");
@@ -174,12 +227,12 @@ function appendAudit(cwd: string, command: string): void {
 }
 
 /** Runs validate-bash.sh on one hook input; fails closed on a timeout, a crash or a verdict it cannot read. */
-export async function runHostGuardScript(input: unknown, cwd: string, compiled: boolean, scratch?: string): Promise<Decision | Record<string, never>> {
+export async function runHostGuardScript(input: unknown, cwd: string, compiled: boolean, scratch?: string, config?: HostGuardConfig): Promise<Decision | Record<string, never>> {
   try {
     const senv: NodeJS.ProcessEnv = { ...process.env, LOKI_HOST_GUARD: "1", LOKI_TARGET_DIR: cwd };
     if (scratch) senv["LOKI_SCRATCH"] = scratch; else delete senv["LOKI_SCRATCH"]; // the script sees the scratch this session was given, never a stray value
     const proc = Bun.spawn({
-      cmd: ["bash", HOST_GUARD_SCRIPT],
+      cmd: config ? config.argv : ["bash", HOST_GUARD_SCRIPT], // GUARD-CONFIG: with a config, the script reads only it
       cwd,
       env: envWithPwd(senv, cwd),
       stdin: "pipe",
@@ -214,7 +267,7 @@ export async function runHostGuardScript(input: unknown, cwd: string, compiled: 
  * The PreToolUse callback for one session in `cwd` (the assigned workspace). Same verdicts as the script, which
  * runs only for a command scriptRuleMayApply names; `onScript` (tests, telemetry) learns each time it does.
  */
-export function createHostGuardHook(cwd: string, env: NodeJS.ProcessEnv = process.env, onScript?: (rule: string) => void, scratch?: string): (input: unknown) => Promise<Decision | Record<string, never>> {
+export function createHostGuardHook(cwd: string, env: NodeJS.ProcessEnv = process.env, onScript?: (rule: string) => void, scratch?: string, config?: HostGuardConfig): (input: unknown) => Promise<Decision | Record<string, never>> {
   const compiled = permissionPolicyMode(env, () => {}) === "compiled";
   const root = realpathOrNull(cwd);
   return async (input: unknown) => {
@@ -227,8 +280,8 @@ export function createHostGuardHook(cwd: string, env: NodeJS.ProcessEnv = proces
     if (!inputCwd) return cwdRefusal(root ?? cwd);
     const real = isAbsolute(inputCwd) ? realpathOrNull(inputCwd) : null;
     const scratchReal = root === null ? null : validScratch(scratch, root, env);
-    const rule = root === null || real === null ? "cwd" : scriptRuleMayApply(command, env);
-    if (rule !== null) { onScript?.(rule); return runHostGuardScript(input, cwd, compiled, scratchReal ?? undefined); }
+    const rule = root === null || real === null ? "cwd" : scriptRuleMayApply(command, env) ?? (config && mentionsCredential(command, config.denyRead, env) ? "credential" : null);
+    if (rule !== null) { onScript?.(rule); return runHostGuardScript(input, cwd, compiled, scratchReal ?? undefined, config); }
     const roots = scratchReal === null ? [root!] : [root!, scratchReal];
     if (!roots.some((r) => within(real!, r)) && !recoveryCd(command, roots)) return cwdRefusal(root!);
     appendAudit(cwd, command); // RELEASE D4: the audit log lives in the workspace root's .loki, never under the cwd of one call (a <crates>/.loki/logs broke cargo's member glob)

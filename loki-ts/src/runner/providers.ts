@@ -15,6 +15,7 @@
 import { mkdirSync, existsSync, readFileSync, realpathSync, appendFileSync, writeFileSync, lstatSync, readdirSync } from "node:fs";
 import { delimiter, dirname, join, isAbsolute, relative, resolve, sep } from "node:path";
 import { run as shellRun, shellQuote } from "../util/shell.ts";
+import { spawnSync } from "node:child_process";
 import { ARGV_PROMPT_MAX, defaultBudgetsOn } from "../engine10/types.ts";
 import { envWithPwd, MAX_TURNS_EXIT } from "./worker_proc.ts";
 import { neutralizeEngineMarkers } from "./retry_class.ts"; // FC-AGENT-TEXT-FORGES-ENGINE-MARKER: a provider CLI stdout is agent text
@@ -42,7 +43,8 @@ import { BARE_SYSTEM_PROMPT, LEAN_PREFIX } from "../features/lean_prefix.ts";
 import { consumeSdkStream, createTurnMeter, meterOn, type StopRules, type StreamMsg } from "./sdk_stream_parser.ts";
 import { writeSessionId } from "./session_resume.ts";
 import { createTrimHook } from "./trim.ts";
-import { createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTimeoutSeconds } from "./host_guard.ts";
+import { createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTimeoutSeconds, hostGuardConfig, type HostGuardConfig } from "./host_guard.ts";
+import { credentialStorePaths } from "../util/credential_env.ts";
 import { fenceEnabled, fencedDenyRules, harnessOutputs, stateDenyRules } from "../util/config_fence.ts";
 import { createStopChecksHook, parseStopChecks, STOP_HOOK_MARGIN_S } from "./stop_checks.ts";
 import { compactCardOn, createCompactCardHook, createPostCompactRecordHook, TASK_CARD_ENV } from "./compact_card.ts";
@@ -375,14 +377,18 @@ function hostGuardRequired(cwd: string): boolean {
   });
 }
 
-export function hostGuardSettingsJson(): string {
+/** The CLI route's guard hook. With a config (runner/host_guard.ts hostGuardConfig) the hook is the config's argv: the absolute bash Loki resolved
+ *  at start, in -p mode, on the script with `--config <file> --sha256 <digest>`, so the session's environment no longer decides the guard; without
+ *  one, `bash <script>` as before (other callers). */
+export function hostGuardSettingsJson(config?: HostGuardConfig): string {
   const hookPath = HOST_GUARD_SCRIPT;
   if (!existsSync(hookPath)) throw new Error(`host command guard hook is missing: ${hookPath}`);
+  const command = config ? config.argv.map((a) => shellQuote(a)).join(" ") : `bash ${shellQuote(hookPath)}`;
   return JSON.stringify({
     hooks: {
       PreToolUse: [{
         matcher: "Bash",
-        hooks: [{ type: "command", command: `bash ${shellQuote(hookPath)}`, timeout: hookTimeoutSeconds() }],
+        hooks: [{ type: "command", command, timeout: hookTimeoutSeconds() }],
       }],
     },
   });
@@ -507,22 +513,74 @@ export function planRouterSession(args: {
 
 // One --settings JSON for the CLI route: the host guard hooks (when required) merged with the router's
 // advisor settings (when the router is on and the advisor is available) and the native sandbox block (LOKI_OS_SANDBOX).
-function cliSettingsJson(hostGuard: boolean, router: (Partial<NonNullable<RouterSessionPlan["settings"]>> & { autoMemoryDirectory?: string }) | undefined, fence?: WriteFence, sandbox?: SandboxSettings): string {
-  if (!router && !fence && !sandbox) return hostGuardSettingsJson();
-  const guard = hostGuard ? (JSON.parse(hostGuardSettingsJson()) as Record<string, unknown>) : {};
+function cliSettingsJson(hostGuard: boolean, router: (Partial<NonNullable<RouterSessionPlan["settings"]>> & { autoMemoryDirectory?: string }) | undefined, fence?: WriteFence, sandbox?: SandboxSettings, guardConfig?: HostGuardConfig): string {
+  if (!router && !fence && !sandbox) return hostGuardSettingsJson(guardConfig);
+  const guard = hostGuard ? (JSON.parse(hostGuardSettingsJson(guardConfig)) as Record<string, unknown>) : {};
   return JSON.stringify({ ...guard, ...router, ...fence, ...(sandbox ? { sandbox } : {}) });
 }
 
-/** #291: Claude Code's native Bash sandbox for a worker session, from the existing LOKI_OS_SANDBOX switch (off|auto|on, default off).
- *  off (or unset): undefined, so nothing is sent and the session is unchanged. auto: sandbox on, a host that cannot run it runs unsandboxed
- *  (failIfUnavailable false). on, or any other value: the session refuses to start without it. Both modes turn off the model's
- *  dangerouslyDisableSandbox escape and add the run-owned scratch directory ($LOKI_SCRATCH) to the writable paths beside the working directory.
- *  Shape: SandboxSettings in @anthropic-ai/claude-agent-sdk sdk.d.ts (Options.sandbox, and the sandbox key of the --settings JSON). */
-export function osSandboxSettings(env: Readonly<Record<string, string | undefined>> = process.env): SandboxSettings | undefined {
-  const mode = (env["LOKI_OS_SANDBOX"] ?? "").trim().toLowerCase();
-  if (mode === "" || mode === "off" || mode === "0" || mode === "false" || mode === "no") return undefined;
-  const scratch = env["LOKI_SCRATCH"];
-  return { enabled: true, failIfUnavailable: mode !== "auto", allowUnsandboxedCommands: false, ...(scratch ? { filesystem: { allowWrite: [scratch] } } : {}) };
+/** ISOLATION TIER (#827, fleet lane 3): where a session runs and what confines it, named so a run never works under a weaker sandbox than the person
+ *  was told. Today one executor exists (a process on this machine); the container and microVM tiers are later lanes (engine10/session.ts launchSession). */
+export type IsolationTier = "process, no OS sandbox" | "process with OS sandbox";
+export type SandboxProbe = () => { ok: true } | { ok: false; why: string };
+/** Whether Claude Code's own Bash sandbox can run on this host: macOS needs /usr/bin/sandbox-exec, Linux needs bubblewrap (bwrap) and socat on PATH
+ *  (what Claude Code's sandbox uses); any other platform has none. When the tools are there, one trivial command is run inside them (Seatbelt with an
+ *  allow-all profile, or bwrap over a read-only root), so a host whose kernel refuses user namespaces (many containers and CI runners) reads as
+ *  unavailable instead of being refused session by session. Still a probe, not a proof: a host that passes it where Claude Code cannot start the
+ *  sandbox refuses the session (failIfUnavailable is always sent); it never runs it unconfined. try: the trial run (tests replace it). */
+export function osSandboxAvailable(platform: string = process.platform, has: (name: string) => boolean = (n) => Bun.which(n) !== null, exists: (p: string) => boolean = existsSync,
+  trial: (argv: string[]) => boolean = (argv) => spawnSync(argv[0]!, argv.slice(1), { stdio: "ignore", timeout: 5000 }).status === 0): { ok: true } | { ok: false; why: string } {
+  if (platform === "darwin") {
+    if (!exists("/usr/bin/sandbox-exec")) return { ok: false, why: "/usr/bin/sandbox-exec is missing" };
+    return trial(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"]) ? { ok: true } : { ok: false, why: "sandbox-exec could not run a command on this host" };
+  }
+  if (platform === "linux") {
+    const miss = ["bwrap", "socat"].filter((n) => !has(n));
+    if (miss.length > 0) return { ok: false, why: `${miss.join(" and ")} not found (install bubblewrap and socat)` };
+    return trial(["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid", "true"]) ? { ok: true } : { ok: false, why: "bwrap is installed but could not start a sandbox here (user namespaces may be off)" };
+  }
+  return { ok: false, why: `Claude Code has no OS sandbox on ${platform}` };
+}
+let probed: ReturnType<typeof osSandboxAvailable> | null = null;
+const osSandboxAvailableOnce = (): ReturnType<typeof osSandboxAvailable> => (probed ??= osSandboxAvailable()); // one trial per process
+const sandboxMode = (env: Readonly<Record<string, string | undefined>>): "off" | "auto" | "on" => {
+  const m = (env["LOKI_OS_SANDBOX"] ?? "").trim().toLowerCase();
+  return m === "" || m === "off" || m === "0" || m === "false" || m === "no" ? "off" : m === "auto" ? "auto" : "on"; // any other value counts as on
+};
+/** The tier a run's sessions work at, from LOKI_OS_SANDBOX (off, auto or on; default off) and the provider. off: no OS sandbox. on: the sandbox, or
+ *  refuse (the sandbox is Claude Code's, so an opencode session or a host without it is refused with the reason). auto: the sandbox when this host
+ *  has it, else no OS sandbox with the reason in the line; never a silent fallback. line: what the run prints and records. */
+export function isolationTier(provider: string, env: Readonly<Record<string, string | undefined>> = process.env, avail: SandboxProbe = osSandboxAvailableOnce):
+  { tier: IsolationTier; asked: "off" | "auto" | "on"; line: string; refuse?: string } {
+  const asked = sandboxMode(env), none: IsolationTier = "process, no OS sandbox", boxed: IsolationTier = "process with OS sandbox";
+  if (asked === "off") return { tier: none, asked, line: `isolation: ${none}` };
+  const a = provider === "claude" ? avail() : { ok: false as const, why: `the OS sandbox is Claude Code's own and ${provider} sessions have none` };
+  if (a.ok) return { tier: boxed, asked, line: `isolation: ${boxed}` };
+  if (asked === "on") return { tier: none, asked, line: `isolation: ${none}`, refuse: `LOKI_OS_SANDBOX=on asks for the OS sandbox, but ${a.why}. Nothing was run. Set LOKI_OS_SANDBOX=off to run with no OS sandbox, or use \`loki sandbox start\` to run inside a Docker container.` };
+  return { tier: none, asked, line: `isolation: ${none} (LOKI_OS_SANDBOX=auto: ${a.why})` };
+}
+/** The tier one session runs at, for session.started: "process with OS sandbox" exactly when osSandboxSettings sends a sandbox (a claude session with
+ *  LOKI_OS_SANDBOX on, or auto with the host probe passing; the run start turns auto into on or off once), else "process, no OS sandbox". */
+export function sessionIsolationTier(provider: string, env: Readonly<Record<string, string | undefined>> = process.env, avail?: SandboxProbe): IsolationTier {
+  return provider === "claude" && osSandboxSettings(env, undefined, undefined, avail) !== undefined ? "process with OS sandbox" : "process, no OS sandbox";
+}
+/** #291: Claude Code's native Bash sandbox for a worker session, from isolationTier. off, or auto on a host without it: undefined, so nothing is sent.
+ *  Otherwise enabled, failIfUnavailable always true (a session that cannot be sandboxed is refused, never run unconfined: auto already fell back
+ *  above, with its reason printed), no escape for the model (allowUnsandboxedCommands false), the run-owned scratch ($LOKI_SCRATCH) writable, and
+ *  the user's credential stores (util/credential_env.ts credentialStorePaths) plus the guard config folder unreadable to sandboxed commands (the
+ *  folder unwritable too). Shape: SandboxSettings in @anthropic-ai/claude-agent-sdk sdk.d.ts (Options.sandbox, and the sandbox key of the --settings JSON). */
+export function osSandboxSettings(env: Readonly<Record<string, string | undefined>> = process.env, cwd?: string, guardDir?: string, avail?: SandboxProbe): SandboxSettings | undefined {
+  const t = isolationTier("claude", env, avail);
+  if (t.tier !== "process with OS sandbox" && !t.refuse) return undefined;
+  const scratch = env["LOKI_SCRATCH"], denied = [...credentialStorePaths(env as NodeJS.ProcessEnv, cwd), ...(guardDir ? [guardDir] : [])];
+  return { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { ...(scratch ? { allowWrite: [scratch] } : {}), denyRead: denied, ...(guardDir ? { denyWrite: [guardDir] } : {}) } };
+}
+/** SESSION-SECRETS item 2: Read and Edit deny rules for the credential stores (and the guard config folder), for an engine10 session on both routes.
+ *  Read rules cover the Read, Grep and Glob tools; a Bash command naming one is refused by the command guard's credential rule (validate-bash.sh). */
+export function credentialDenyRules(cwd: string | undefined, guardDir?: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const out: string[] = [];
+  for (const p of [...credentialStorePaths(env, cwd), ...(guardDir ? [guardDir] : [])]) out.push(`Read(/${p})`, `Read(/${p}/**)`, `Edit(/${p})`, `Edit(/${p}/**)`);
+  return out;
 }
 
 // SAFE-3a: an engine10 implement session may Write/Edit only inside its working directory (call.cwd, the unit worktree).
@@ -531,8 +589,8 @@ export function osSandboxSettings(env: Readonly<Record<string, string | undefine
 // E1: implement and fix sessions on the CLI route also get a deny rule per existing config or lockfile the task does not name (Edit rules cover Edit, Write
 // and MultiEdit); a file the session creates is not covered here, the restore after the session (engine10/session.ts) removes it.
 type WriteFence = { permissions: { blockWritesOutsideWorkingDirectories?: true; additionalDirectories?: string[]; deny?: string[] } };
-function implementWriteFence(cwd?: string): WriteFence | undefined { // cwd given: the CLI route, which has no in-process hook (the SDK route denies through createConfigFenceHook)
-  const stage = process.env["LOKI_E10_STAGE"], deny = [...(cwd && stage ? stateDenyRules(cwd, harnessOutputs(cwd, process.env)) : []), ...(cwd && fenceEnabled(stage) ? fencedDenyRules(cwd, process.env) : [])]; // .loki/ run state in every engine10 stage, except the exact files the stage brief names (HARNESS-OUTPUTS)
+function implementWriteFence(cwd?: string, guardDir?: string, credCwd?: string): WriteFence | undefined { // cwd given: the CLI route, which has no in-process hook (the SDK route denies through createConfigFenceHook)
+  const stage = process.env["LOKI_E10_STAGE"], deny = [...(cwd && stage ? stateDenyRules(cwd, harnessOutputs(cwd, process.env)) : []), ...(cwd && fenceEnabled(stage) ? fencedDenyRules(cwd, process.env) : []), ...(stage ? credentialDenyRules(cwd ?? credCwd, guardDir) : [])]; // SESSION-SECRETS: credential stores, every engine10 stage, both routes // .loki/ run state in every engine10 stage, except the exact files the stage brief names (HARNESS-OUTPUTS)
   if (stage !== "implement" && deny.length === 0) return undefined;
   const scratch = process.env["LOKI_SCRATCH"]; // the run-owned scratch directory is a working directory too (both routes): the brief asks for the proof script there, and a session that uses Write for it must not be refused
   return { permissions: { ...(stage === "implement" ? { blockWritesOutsideWorkingDirectories: true as const, ...(scratch ? { additionalDirectories: [scratch] } : {}) } : {}), ...(deny.length > 0 ? { deny } : {}) } };
@@ -607,10 +665,16 @@ export function claudeProvider(): ProviderInvoker {
         await writeCaptured(call.iterationOutputPath, "", message);
         return { exitCode: 1, capturedOutputPath: call.iterationOutputPath };
       }
-      const fence = claudeFlagSupported("--settings") ? implementWriteFence(call.cwd) : undefined; // an older CLI without --settings runs unfenced
-      const sandbox = osSandboxSettings();
-      if (sandbox?.failIfUnavailable && !claudeFlagSupported("--settings")) { // LOKI_OS_SANDBOX=on never runs a session it cannot sandbox
-        const message = "LOKI_OS_SANDBOX=on requires Claude CLI --settings support";
+      const guardConfig = hostGuard ? hostGuardConfig(call.cwd, process.env["LOKI_SCRATCH"]) ?? undefined : undefined; // GUARD-CONFIG: written before the session starts
+      if (hostGuard && !guardConfig) {
+        const message = "host command guard could not write its configuration file";
+        await writeCaptured(call.iterationOutputPath, "", message);
+        return { exitCode: 1, capturedOutputPath: call.iterationOutputPath };
+      }
+      const fence = claudeFlagSupported("--settings") ? implementWriteFence(call.cwd, guardConfig?.dir) : undefined; // an older CLI without --settings runs unfenced
+      const sandbox = osSandboxSettings(process.env, call.cwd, guardConfig?.dir);
+      if (sandbox && !claudeFlagSupported("--settings")) { // a session told it runs sandboxed never runs without the sandbox
+        const message = "the OS sandbox (LOKI_OS_SANDBOX) requires Claude CLI --settings support";
         await writeCaptured(call.iterationOutputPath, "", message);
         return { exitCode: 1, capturedOutputPath: call.iterationOutputPath };
       }
@@ -660,7 +724,7 @@ export function claudeProvider(): ProviderInvoker {
         // directories, and a session that reaches for Write (not a shell heredoc) to leave its proof script there was refused and ended unfinished.
         ...(process.env["LOKI_SCRATCH"] && claudeFlagSupported("--add-dir") ? ["--add-dir", process.env["LOKI_SCRATCH"]] : []),
         ...(hostGuard || sessionSettings || fence || (sandbox && claudeFlagSupported("--settings"))
-          ? ["--settings", cliSettingsJson(hostGuard, sessionSettings, fence, sandbox)]
+          ? ["--settings", cliSettingsJson(hostGuard, sessionSettings, fence, sandbox, guardConfig)]
           : []),
         // claude.sh:32 PROVIDER_PROMPT_FLAG
         "-p",
@@ -904,9 +968,10 @@ export function buildSdkLoopOptions(args: {
   if (window) out.settings = { ...window, ...out.settings };
   const memory = taskMemorySettings(out.model ?? args.model); // TASK MEMORY: the same helper as the CLI route
   if (memory) out.settings = { ...out.settings, ...memory };
-  const fence = implementWriteFence();
+  const guardDir = hostGuardRequired(args.cwd) ? hostGuardConfig(args.cwd, process.env["LOKI_SCRATCH"])?.dir : undefined; // the same per-process config the SDK hook hands the guard
+  const fence = implementWriteFence(undefined, guardDir, args.cwd);
   if (fence) out.settings = { ...out.settings, ...fence };
-  const sandbox = osSandboxSettings();
+  const sandbox = osSandboxSettings(process.env, args.cwd, guardDir);
   if (sandbox) out.sandbox = sandbox;
   const engine10 = Boolean(process.env["LOKI_E10_STAGE"]);
   if (engine10) {
@@ -1053,6 +1118,8 @@ export function sdkQueryProvider(): ProviderInvoker {
         // (FC-19) and empty-done (FC-43) resumes on claude, and the CH-03 chain (plan -> implement default on, fix rounds opt-in via LOKI_E10_FIX_RESUME=1). It is read from process.env here, before the LOKI_E10_* strip above applies to the child's env.
         const resumeId = process.env["LOKI_E10_RESUME_SESSION"] || undefined;
         const permissionOpts = sdkPermissionOptions(call.cwd);
+        const sdkGuardConfig = hostGuardRequired(call.cwd) ? hostGuardConfig(call.cwd, process.env["LOKI_SCRATCH"]) ?? undefined : undefined; // GUARD-CONFIG: written before the session starts
+        if (hostGuardRequired(call.cwd) && !sdkGuardConfig) throw new Error("host command guard could not write its configuration file");
         const stopSpec = process.env["LOKI_E10_STAGE"] ? parseStopChecks(process.env["LOKI_E10_STOP_CHECKS"]) : null; // read here, before the LOKI_E10_* strip applies to the child's env
         const bareCall = bareSessionCall(process.env), meter = bareCall && meterOn(process.env) ? createTurnMeter(Date.now()) : null, postHooks = postToolUseHooks({ bare: bareCall, trim: process.env["LOKI_E10_TRIM"] === "1", meter }); // BARE-SESSION: read before the strip, as stopSpec
         // L034: LOKI_SDK_NODE_MODULES (test seam, also read by doctor's sdkBinaryPresent) names the node_modules whose platform binary
@@ -1087,7 +1154,7 @@ export function sdkQueryProvider(): ProviderInvoker {
                           PreToolUse: [
                             ...(hostGuardRequired(call.cwd) ? [{
                               matcher: "Bash",
-                              hooks: [createHostGuardHook(call.cwd, process.env, undefined, process.env["LOKI_SCRATCH"])], // in-process; the session's own scratch ($LOKI_SCRATCH, the child env copies it) is a working directory too; validate-bash.sh runs only for a command one of its rules could deny
+                              hooks: [createHostGuardHook(call.cwd, process.env, undefined, process.env["LOKI_SCRATCH"], sdkGuardConfig)], // GUARD-CONFIG: the script reads its settings and credential list from the config file; // in-process; the session's own scratch ($LOKI_SCRATCH, the child env copies it) is a working directory too; validate-bash.sh runs only for a command one of its rules could deny
                               onFailure: "block", // SDK 0.3.317: a guard that throws or returns invalid output blocks the call (SDK default lets it run)
                             }] : []),
                             ...(process.env["LOKI_E10_STAGE"] ? [{

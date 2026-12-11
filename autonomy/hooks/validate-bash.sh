@@ -4,11 +4,81 @@
 
 set -uo pipefail
 
+# GUARD-CONFIG (#827, fleet lane 3): `bash -p validate-bash.sh --config FILE --sha256 HEX`. Loki writes FILE before the session starts
+# (runner/host_guard.ts hostGuardConfig: mode 600, outside the repository) and fixes its path and digest in the hook's command line, with
+# an absolute bash in -p mode (no BASH_ENV, no function imported from the environment). With a config, the guard switch, the workspace,
+# the scratch and run temp directories, the permission policy, the stage, HOME, TMPDIR, PATH, the supervised-build switches and the python3,
+# node and git binaries come from FILE only: the environment's values are ignored, so a changed session environment cannot turn the guard
+# off or swap an interpreter. FILE also lists the credential stores (deny_read) the credential rule below refuses. FILE is read once into
+# memory and its digest checked against HEX, so a rewritten FILE is refused. A config that is missing, a link, not this user's, not mode
+# 600, without its version line or with another digest denies every command. Without --config the script reads its environment and PATH
+# as before (other callers).
+_VB_CONFIG="" _VB_SHA=""
+[ "${1:-}" = "--config" ] && _VB_CONFIG="${2:-}"
+[ "${3:-}" = "--sha256" ] && _VB_SHA="${4:-}"
+_VB_PY="" _VB_NODE="" _VB_GIT="" _VB_DENY_READ="" _VB_HOME="${HOME:-}"
+_vb_config_refuse() {
+    printf '%s' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"LOKI_HOST_GUARD: the guard configuration file is missing, changed, not a private file of this user, or unreadable, so the Bash command was denied."}}'
+    exit 2
+}
+if [ "${1:-}" = "--config" ]; then
+    { [ -n "$_VB_CONFIG" ] && [ -n "$_VB_SHA" ] && [ -f "$_VB_CONFIG" ] && [ ! -L "$_VB_CONFIG" ] && [ -O "$_VB_CONFIG" ] && [ -r "$_VB_CONFIG" ]; } || _vb_config_refuse
+    _vb_mode=$(/usr/bin/env -i /bin/ls -ln "$_VB_CONFIG" 2>/dev/null) || _vb_config_refuse # env -i: no PERL5OPT, LD_PRELOAD or DYLD_* reaches the check tools
+    case "$_vb_mode" in "-rw------- "*|"-rw-------@"*|"-rw-------."*) ;; *) _vb_config_refuse ;; esac
+    _vb_body=$(< "$_VB_CONFIG") || _vb_config_refuse # read once: the digest and the parse see the same bytes (trailing newlines dropped on both sides)
+    if [ -x /usr/bin/sha256sum ]; then _vb_got=$(printf '%s' "$_vb_body" | /usr/bin/env -i /usr/bin/sha256sum)
+    elif [ -x /usr/bin/shasum ]; then _vb_got=$(printf '%s' "$_vb_body" | /usr/bin/env -i /usr/bin/shasum -a 256)
+    else _vb_config_refuse; fi
+    [ "${_vb_got%% *}" = "$_VB_SHA" ] || _vb_config_refuse
+    unset LOKI_HOST_GUARD LOKI_TARGET_DIR LOKI_SCRATCH LOKI_RUN_TMP LOKI_PERMISSION_POLICY LOKI_E10_STAGE LOKI_SUPERVISED_BUILD LOKI_BUILD_PROFILE LOKI_RM_GUARD_BUDGET_SECS
+    _vb_version=""
+    while IFS= read -r _vb_line || [ -n "$_vb_line" ]; do
+        _vb_key="${_vb_line%%=*}"
+        [ "$_vb_key" = "$_vb_line" ] && continue
+        _vb_val="${_vb_line#*=}"
+        case "$_vb_key" in
+            version) _vb_version="$_vb_val" ;;
+            host_guard) export LOKI_HOST_GUARD="$_vb_val" ;;
+            target_dir) [ -n "$_vb_val" ] && export LOKI_TARGET_DIR="$_vb_val" ;;
+            scratch) [ -n "$_vb_val" ] && export LOKI_SCRATCH="$_vb_val" ;;
+            run_tmp) [ -n "$_vb_val" ] && export LOKI_RUN_TMP="$_vb_val" ;;
+            permission_policy) export LOKI_PERMISSION_POLICY="$_vb_val" ;;
+            stage) [ -n "$_vb_val" ] && export LOKI_E10_STAGE="$_vb_val" ;;
+            home) _VB_HOME="$_vb_val"; export HOME="$_vb_val" ;;
+            tmpdir) if [ -n "$_vb_val" ]; then export TMPDIR="$_vb_val"; else unset TMPDIR; fi ;;
+            supervised_build) [ -n "$_vb_val" ] && export LOKI_SUPERVISED_BUILD="$_vb_val" ;;
+            build_profile) [ -n "$_vb_val" ] && export LOKI_BUILD_PROFILE="$_vb_val" ;;
+            path) export PATH="$_vb_val" ;;
+            python3) _VB_PY="$_vb_val" ;;
+            node) _VB_NODE="$_vb_val" ;;
+            git) _VB_GIT="$_vb_val" ;;
+            deny_read) _VB_DENY_READ="${_VB_DENY_READ}${_vb_val}
+" ;;
+        esac
+    done <<< "$_vb_body"
+    [ "$_vb_version" = "1" ] || _vb_config_refuse
+    case "$_VB_PY" in /*) ;; *) _VB_PY="" ;; esac
+    case "$_VB_NODE" in /*) ;; *) _VB_NODE="" ;; esac
+    case "$_VB_GIT" in /*) ;; *) _VB_GIT="" ;; esac
+else
+    _VB_PY=$(command -v python3 2>/dev/null || true)
+    _VB_NODE=$(command -v node 2>/dev/null || true)
+    _VB_GIT=$(command -v git 2>/dev/null || true)
+fi
+# Every python3, node and git call below goes through these, so it runs the binary chosen above. With a config, python3 runs isolated (-I:
+# no PYTHONPATH, no user site, not the script's folder), node without NODE_OPTIONS and git without GIT_DIR, GIT_WORK_TREE or extra config.
+_VB_PYFLAG=""
+[ -n "$_VB_CONFIG" ] && _VB_PYFLAG="-I"
+python3() { if [ -n "$_VB_PY" ]; then "$_VB_PY" ${_VB_PYFLAG:+"$_VB_PYFLAG"} "$@"; else return 127; fi; }
+node() { if [ -n "$_VB_NODE" ]; then ( [ -n "$_VB_CONFIG" ] && unset NODE_OPTIONS NODE_PATH; exec "$_VB_NODE" "$@" ); else return 127; fi; }
+git() { if [ -n "$_VB_GIT" ]; then ( [ -n "$_VB_CONFIG" ] && unset GIT_DIR GIT_WORK_TREE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; exec "$_VB_GIT" "$@" ); else return 127; fi; }
+_vb_have_py() { [ -n "$_VB_PY" ] && [ -x "$_VB_PY" ]; }
+
 INPUT=$(cat)
 
 deny() {
     local reason="${1:-Blocked by Loki command policy}"
-    if command -v python3 >/dev/null 2>&1; then
+    if _vb_have_py; then
         printf '%s' "$reason" | python3 -c '
 import json, sys
 print(json.dumps({"hookSpecificOutput": {
@@ -38,7 +108,7 @@ case "${LOKI_PERMISSION_POLICY:-}" in
     legacy) ;;
     "")
         _vb_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/src/policies/claude_permissions.js"
-        if command -v node >/dev/null 2>&1 && [ -f "$_vb_helper" ] \
+        if [ -n "$_VB_NODE" ] && [ -f "$_vb_helper" ] \
             && [ "$(node "$_vb_helper" --has-operator-policy 2>/dev/null)" = "1" ]; then
             COMPILED_POLICY=true
         fi
@@ -46,7 +116,7 @@ case "${LOKI_PERMISSION_POLICY:-}" in
     *) COMPILED_POLICY=true ;;
 esac
 
-if ! command -v python3 >/dev/null 2>&1; then
+if ! _vb_have_py; then
     "$HOST_GUARD" && deny "LOKI_HOST_GUARD: python3 is unavailable, so the Bash command cannot be inspected safely."
     "$COMPILED_POLICY" && deny "LOKI_PERMISSION_POLICY=compiled: python3 is unavailable, so the Bash command cannot be inspected safely."
     printf '%s' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
@@ -154,6 +224,8 @@ blocked = {
     "launchctl": "host service control",
     "service": "host service control",
     "systemctl": "host service control",
+    "security": "the macOS Keychain (where the Claude login and other credentials live)",
+    "secret-tool": "the system keyring",
 }
 wrappers = {"command", "env", "exec", "nohup", "time"}
 wrapper_value_options = {
@@ -454,14 +526,36 @@ def to_classify():
     return re.sub(r"(?<!\\)((?:\\\\)*)\\\r?\n", r"\1", masked)  # the continuation join the input step applies
 
 
-reason = classify(to_classify())
-if reason == STASH_REASON:
+def credential_hit(text):
+    # GUARD-CONFIG credential rule: a command that names a credential store from the config's deny_read list (the receipt signing key folder,
+    # the Hub token files, ~/.ssh, ~/.aws and the rest of credential_env.ts HOME_CREDENTIAL_STORES) is refused, whatever program reads it
+    # (cat, cp, base64, tar, an interpreter). Quotes and backslashes are dropped and ~, $HOME and ${HOME} read as the home folder first.
+    # Text only: a glob that spells the path differently (~/.ss?/id_rsa) or a path built at run time is not seen; the OS sandbox tier is the boundary.
+    paths = [p.rstrip("/") for p in os.environ.get("_LOKI_GUARD_DENY_READ", "").split("\n") if p.startswith("/") and p.rstrip("/")]
+    if not paths:
+        return None
+    s = re.sub(r"[\"'\\]", "", text)
+    home = os.environ.get("_LOKI_GUARD_HOME", "")
+    if home.startswith("/"):
+        s = re.sub(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])", lambda m: home, s)
+        s = re.sub(r"(?:^|(?<=[\s;&|()<>=:`]))~(?=/|$|[\s;&|()<>`])", lambda m: home, s)
+    for p in paths:
+        if re.search(re.escape(p) + r"(?=$|[/\s;&|()<>`*?\[])", s):
+            return p
+    return None
+
+
+credential = credential_hit(command)
+reason = None if credential else classify(to_classify())
+if credential:
+    print("LOKI_HOST_GUARD: refusing a command that names " + credential + ": a Loki session never reads the receipt signing key, the Hub token or the user's credential stores.")
+elif reason == STASH_REASON:
     print("LOKI_STASH_GUARD: git stash is refused in a Loki session: a session that is stopped between the stash and the pop leaves its whole change outside the work tree, and the run then delivers nothing. To see the code without your change use git diff, git show HEAD:<file>, or a temporary copy of the file under $TMPDIR.")
 elif reason:
     print("LOKI_HOST_GUARD: refusing " + reason + ". Use the platform sandbox and lifecycle APIs instead.")
 PY
     }
-    HOST_GUARD_REASON=$(_LOKI_GUARD_COMMAND="$COMMAND" _LOKI_GUARD_INPUT="$INPUT" _host_guard_classify)
+    HOST_GUARD_REASON=$(_LOKI_GUARD_COMMAND="$COMMAND" _LOKI_GUARD_INPUT="$INPUT" _LOKI_GUARD_DENY_READ="$_VB_DENY_READ" _LOKI_GUARD_HOME="$_VB_HOME" _host_guard_classify)
     if [ -n "$HOST_GUARD_REASON" ]; then
         deny "$HOST_GUARD_REASON"
     fi

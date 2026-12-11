@@ -8,9 +8,9 @@
 //   - GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never, so nothing falls back to a prompt.
 // Measured with gh on this host: GH_CONFIG_DIR alone leaves `gh auth token` exit 0 (keyring); the sentinel alone leaves a
 // direct hosts.yml read; both together make `gh auth status` report a failed login. The pure-git leg needs the helper reset.
-import { mkdtempSync, rmSync, statSync, lstatSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync, rmSync, statSync, lstatSync, realpathSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 
 export const GITHUB_TOKEN_VARS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
@@ -31,8 +31,31 @@ export function withheldSentinel(fresh = false): string {
 
 const isDir = (p: string): boolean => { try { return !lstatSync(p).isSymbolicLink() && statSync(p).isDirectory(); } catch { return false; } };
 
+const ownedDirs = new Set<string>(); // GUARD-CONFIG: other per-process private folders (runner/host_guard.ts), removed by the same handlers
 function removeConfigDir(): void {
-  if (configDir) try { rmSync(configDir, { recursive: true, force: true }); } catch { /* best-effort */ }
+  for (const d of [configDir, ...ownedDirs]) if (d) try { rmSync(d, { recursive: true, force: true }); } catch { /* best-effort */ }
+}
+function hookRemoval(): void {
+  if (!exitHooked) {
+    exitHooked = true;
+    process.once("exit", removeConfigDir);
+  }
+  // prependListener: we run before any host handler, so a host process.once handler (removed just before it is called) still counts as a listener. A SIGTERM kill skips "exit" handlers. Remove the dirs, then exit 143 only when ours is the sole SIGTERM listener (an
+  // installed listener replaces the default action, so without this the process would stop dying); other handlers keep control.
+  if (!sigtermHooked) {
+    sigtermHooked = true;
+    process.prependListener("SIGTERM", () => { removeConfigDir(); if (process.listenerCount("SIGTERM") === 1) process.exit(143); });
+  }
+}
+/** A private folder (mkdtemp, mode 700) under the run's LOKI_RUN_TMP when that is a real directory, else the OS temp dir, removed by exact path
+ *  when this process exits or takes SIGTERM (the same handlers as the gh config folder below). null on failure. */
+export function ownedTempDir(prefix: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const runTmp = env["LOKI_RUN_TMP"] ?? "", root = runTmp !== "" && isDir(runTmp) ? runTmp : tmpdir();
+  let d: string;
+  try { d = mkdtempSync(join(root, prefix)); } catch { return null; }
+  ownedDirs.add(d);
+  hookRemoval();
+  return d;
 }
 
 /** The per-process empty GH_CONFIG_DIR. Lives under the run's own LOKI_RUN_TMP when that is a real directory, else under the
@@ -46,16 +69,7 @@ export function emptyGhConfigDir(env: NodeJS.ProcessEnv = process.env): string |
   } catch {
     return null;
   }
-  if (!exitHooked) {
-    exitHooked = true;
-    process.once("exit", removeConfigDir);
-  }
-  // prependListener: we run before any host handler, so a host process.once handler (removed just before it is called) still counts as a listener. A SIGTERM kill skips "exit" handlers. Remove the dir, then exit 143 only when ours is the sole SIGTERM listener (an
-  // installed listener replaces the default action, so without this the process would stop dying); other handlers keep control.
-  if (!sigtermHooked) {
-    sigtermHooked = true;
-    process.prependListener("SIGTERM", () => { removeConfigDir(); if (process.listenerCount("SIGTERM") === 1) process.exit(143); });
-  }
+  hookRemoval();
   return configDir;
 }
 
@@ -80,4 +94,71 @@ export function hardenCredentialEnv(env: NodeJS.ProcessEnv, fresh = false): void
   if (params && !params.trimEnd().endsWith("'credential.helper'=''")) env["GIT_CONFIG_PARAMETERS"] = `${params} 'credential.helper'=''`;
   env["GIT_TERMINAL_PROMPT"] = "0";
   env["GCM_INTERACTIVE"] = "never";
+}
+
+// SESSION-SECRETS (#827, fleet lane 3): the one filter that keeps secret-shaped environment names out of an agent session at the default (process)
+// tier. Everything else is kept (PATH, HOME, toolchain and proxy variables such as JAVA_HOME, GOPATH, VIRTUAL_ENV, NVM_DIR, CARGO_HOME, HTTPS_PROXY,
+// NODE_EXTRA_CA_CERTS), so a session builds and tests in the environment the run's own checks use, minus the secrets. The GitHub token family is not
+// touched here: hardenCredentialEnv above replaces it with a sentinel (deleting it would let gh fall back to its keyring).
+const SECRET_PARTS: ReadonlySet<string> = new Set(["KEY", "SECRET", "SECRETS", "TOKEN", "PASSWORD", "PASSWORDS", "PASSWD", "PASS", "CREDENTIAL", "CREDENTIALS",
+  "APIKEY", "PRIVATEKEY", "AUTHTOKEN", "ACCESSTOKEN", "ACCESSKEY", "SECRETKEY", "CLIENTSECRET", "PAT", "PWD"]); // singular TOKEN and KEY only: MAX_OUTPUT_TOKENS and PUBKEYS are settings; PAT: GH_PAT; PWD: MYSQL_PWD (PWD and OLDPWD themselves are the shell's folders)
+const SECRET_WORDS = /PASSWORD|PASSWD|SECRET|CREDENTIAL/; // anywhere in the name: PGPASSWORD, CLIENTSECRET_X
+const SECRET_PREFIX = /^(AWS|AZURE)_/i; // cloud account credentials and their profiles
+const URL_NAME = /(^|_)(URL|URI|DSN|CONNECTION_STRING|CONN_STR)$/i, URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/\s@:]*:[^/\s@]+@/i; // DATABASE_URL-style names that carry user:password@
+const SWITCH_VALUE = /^(0|1|true|false|on|off|yes|no)$/i; // a switch carries no secret (LOKI_COST_PIPELINE_KEY=0, AWS_SDK_LOAD_CONFIG=1)
+const NEVER_WITHHELD = /^(GIT_CONFIG_(KEY|VALUE)_\d+|LOKI_RECEIPT_SIGNING_KEY_FILE)$/; // the credential-helper reset above, and a key PATH the session child needs to deny reads of it
+/** True when an environment name (with its value) looks like a secret a session has no use for. Names are split on every non-alphanumeric
+ *  character, case-insensitive, and a part must equal one of SECRET_PARTS (so MONKEY_PATH and MAX_OUTPUT_TOKENS are kept). */
+export function secretShapedName(name: string, value: string | undefined): boolean {
+  if (NEVER_WITHHELD.test(name) || (GITHUB_TOKEN_VARS as readonly string[]).includes(name) || name === "PWD" || name === "OLDPWD") return false;
+  if (value !== undefined && SWITCH_VALUE.test(value.trim())) return false;
+  const up = name.toUpperCase();
+  if (SECRET_PREFIX.test(name) || SECRET_WORDS.test(up) || up.split(/[^A-Z0-9]+/).some((p) => SECRET_PARTS.has(p))) return true;
+  return URL_NAME.test(name) && URL_WITH_PASSWORD.test(value ?? "");
+}
+/** Model-provider keys an opencode session may need (opencode reads the key of whichever provider its model names). */
+export const MODEL_PROVIDER_KEY_VARS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY",
+  "DEEPSEEK_API_KEY", "XAI_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY"] as const;
+const CLAUDE_AUTH = /^(ANTHROPIC_[A-Z0-9_]+|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_CLIENT_(CERT|KEY|KEY_PASSPHRASE))$/;
+const truthy = (v: string | undefined): boolean => /^(1|true|yes|on)$/i.test((v ?? "").trim());
+/** The provider's own auth names, the one exception to secretShapedName: what the session needs to reach its model. claude: the Anthropic and
+ *  Claude Code login names, AWS_* only on Bedrock (CLAUDE_CODE_USE_BEDROCK), AZURE_* only on Foundry (CLAUDE_CODE_USE_FOUNDRY), GOOGLE_* only on
+ *  Vertex (CLAUDE_CODE_USE_VERTEX), and routeVars (the configured model route's token, providers/model_routes.ts). opencode: the model-provider keys
+ *  above. env is where the switches are read: the caller passes the user's Claude settings env (providers.ts userAuthSettings) under the process env. */
+export function providerAuthName(name: string, provider: string, env: NodeJS.ProcessEnv, routeVars: readonly string[] = []): boolean {
+  if (routeVars.includes(name)) return true;
+  if (provider === "opencode") return (MODEL_PROVIDER_KEY_VARS as readonly string[]).includes(name);
+  if (provider !== "claude") return false;
+  if (CLAUDE_AUTH.test(name)) return true;
+  if (truthy(env["CLAUDE_CODE_USE_BEDROCK"]) && /^AWS_[A-Z0-9_]+$/.test(name)) return true;
+  if (truthy(env["CLAUDE_CODE_USE_FOUNDRY"]) && /^AZURE_[A-Z0-9_]+$/.test(name)) return true;
+  return truthy(env["CLAUDE_CODE_USE_VERTEX"]) && /^(GOOGLE_[A-Z0-9_]+|CLOUD_ML_REGION|VERTEX_REGION_[A-Z0-9_]+)$/.test(name);
+}
+/** Mutates env: deletes every secret-shaped name keep() does not claim. Returns how many were withheld (a count only, never a name or a value). */
+export function withholdSessionSecrets(env: NodeJS.ProcessEnv, keep: (name: string) => boolean): number {
+  let n = 0;
+  for (const [k, v] of Object.entries(env)) if (secretShapedName(k, v) && !keep(k)) { delete env[k]; n++; }
+  return n;
+}
+
+// SESSION-SECRETS item 2: the user's credential stores a session never reads, as absolute paths. One list, three readers: the Read deny rules of both
+// Claude routes and the OS sandbox's denyRead (runner/providers.ts), and the command guard's credential rule (validate-bash.sh, through the guard
+// config file runner/host_guard.ts writes). Home-anchored on purpose: a repository's own .npmrc or .docker folder stays readable.
+export const HOME_CREDENTIAL_STORES = [".ssh", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+  ".docker/config.json", ".cargo/credentials", ".cargo/credentials.toml", ".claude/.credentials.json", ".loki/keys", ".loki/credentials", ".loki/control"] as const;
+/** The credential paths for this env (HOME, the receipt key file, the Claude config dir, the Hub database) plus the run's own Hub token file under cwd.
+ *  Each path also by its real path when that differs, since a deny rule does not follow links. */
+export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?: string): string[] {
+  const home = env["HOME"] || homedir(), out = new Set<string>();
+  const add = (p: string | undefined): void => {
+    if (!p || !isAbsolute(p)) return;
+    out.add(p);
+    try { const r = realpathSync(p); if (r !== p) out.add(r); } catch { /* not there yet: the path as written */ }
+  };
+  for (const rel of HOME_CREDENTIAL_STORES) add(join(home, rel));
+  add(env["LOKI_RECEIPT_SIGNING_KEY_FILE"]?.trim());
+  if (env["CLAUDE_CONFIG_DIR"]) add(join(env["CLAUDE_CONFIG_DIR"], ".credentials.json"));
+  add(env["LOKI_CONTROL_DB"]?.trim());
+  if (cwd) add(join(resolve(cwd), ".loki", "dashboard", "control-token"));
+  return [...out];
 }

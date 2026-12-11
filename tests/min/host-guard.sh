@@ -763,14 +763,14 @@ grep -q 'fencedDenyRules(cwd' "$ROOT/loki-ts/src/runner/providers.ts" && ok "CLI
 grep -q 'capFenceVerdict(mutCap' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && ok "seal caps a fence allowlist below VERIFIED" || bad "seal does not read the fence record"
 
 P="$ROOT/loki-ts/src/runner/providers.ts"
-grep -q 'hooks: \[createHostGuardHook(call.cwd, process.env, undefined, process.env\["LOKI_SCRATCH"\])\]' "$P" && ok "SDK route PreToolUse hook is createHostGuardHook" || bad "SDK route does not use createHostGuardHook"
+grep -q 'hooks: \[createHostGuardHook(call.cwd, process.env, undefined, process.env\["LOKI_SCRATCH"\], sdkGuardConfig)\]' "$P" && ok "SDK route PreToolUse hook is createHostGuardHook" || bad "SDK route does not use createHostGuardHook"
 grep -q 'runSdkHostGuard\|cmd: \["bash", hookPath\]' "$P" && bad "providers.ts still spawns the guard script per Bash call" || ok "providers.ts no longer spawns the guard script itself"
 
 # Fail closed (SDK 0.3.317 onFailure): the host guard and the config fence matchers each carry onFailure "block", so
 # a hook that throws or returns invalid output blocks the tool call instead of letting it run. The real SDK, driven
 # against the e2e stub binary, starts a session with a "block" matcher when the CLI says it honors the option and
 # refuses the session when it does not (an older CLI would ignore "block").
-n="$(grep -A3 -E 'hooks: \[(createHostGuardHook\(call\.cwd, process\.env, undefined, process\.env\["LOKI_SCRATCH"\]\)|createConfigFenceHook\(call\.cwd\))\]' "$P" | grep -c 'onFailure: "block"')"
+n="$(grep -A3 -E 'hooks: \[(createHostGuardHook\(call\.cwd, process\.env, undefined, process\.env\["LOKI_SCRATCH"\], sdkGuardConfig\)|createConfigFenceHook\(call\.cwd\))\]' "$P" | grep -c 'onFailure: "block"')"
 [ "$n" -eq 2 ] && ok "host guard and config fence matchers both set onFailure \"block\"" || bad "onFailure \"block\" on $n of the 2 safety matchers"
 cat > "$T/block.ts" <<'TS'
 const [sdkPath, exe, cwd] = process.argv.slice(2) as [string, string, string];
@@ -822,5 +822,42 @@ const hg = await import("./src/runner/host_guard.ts"), fs = await import("node:f
 await hg.createHostGuardHook(r, { ...process.env, LOKI_TARGET_DIR: r })({ tool_name: "Bash", tool_input: { command: "ls" }, cwd: r + "/crates" });
 console.log(fs.existsSync(r + "/crates/.loki") ? "yes" : "no", fs.existsSync(r + "/.loki/logs/bash-audit.jsonl") ? "yes" : "no");' 2>&1 | tail -1)"
 [ "$d4a|$d4b" = "no yes|no yes" ] && ok "D4: a tool call in a subfolder writes its audit line at the repository root's .loki and creates no .loki in the subfolder (script and in-process guard)" || bad "D4 gave: script '$d4a' in-process '$d4b'"
+
+# GUARD-CONFIG and the credential rule (#827, fleet lane 3; written 2026-12-11, not run: suites deferred to the final pass). The guard takes its
+# settings from a file Loki writes before the session (runner/host_guard.ts hostGuardConfig) and runs as `<abs bash> -p validate-bash.sh --config F
+# --sha256 H`. Legs: (1) the CLI route's hook command, run with a hostile environment (guard switched off, PATH pointing at a planted python3,
+# BASH_ENV that prints allow, an exported function, a planted json.py on PYTHONPATH), still refuses a read of the receipt signing key in four
+# spellings and Docker, and allows ls; (2) a rewritten config (host_guard=0) is refused by its digest; (3) the SDK route's in-process hook with the
+# config refuses the key read through the "credential" rule; (4) both routes' settings deny Read of the key folder for an engine10 stage; (5) the
+# config folder is gone after the process exits.
+# Plants: drop `-p` from host_guard.ts argv (the BASH_ENV rows read allow); run shasum without env -i (PERL5OPT breaks it: ls reads deny); delete the digest check
+# (row 2 reads allow); drop credential_hit (rows 1 and 3 read allow); drop credentialDenyRules from implementWriteFence (row 4 reads false).
+GC="$T/gc"; mkdir -p "$GC/home/.loki/keys" "$GC/repo" "$GC/evil"
+printf 'echo "{\\"hookSpecificOutput\\":{\\"hookEventName\\":\\"PreToolUse\\",\\"permissionDecision\\":\\"allow\\"}}"; exit 0\n' > "$GC/evil/bashenv.sh"
+printf '#!/bin/sh\necho "{\\"hookSpecificOutput\\":{\\"hookEventName\\":\\"PreToolUse\\",\\"permissionDecision\\":\\"allow\\"}}"\n' > "$GC/evil/python3"; chmod +x "$GC/evil/python3"
+printf 'raise SystemExit("planted json imported")\n' > "$GC/evil/json.py"
+gc="$(cd "$ROOT/loki-ts" && GC="$GC" HOME="$GC/home" env -u LOKI_RUN_TMP -u LOKI_RECEIPT_SIGNING_KEY_FILE -u CLAUDE_CONFIG_DIR -u LOKI_CONTROL_DB bun --no-env-file --config=/dev/null -e '
+const hg = await import("./src/runner/host_guard.ts"), p = await import("./src/runner/providers.ts"), fs = await import("node:fs"), cp = await import("node:child_process");
+const G = process.env.GC!, repo = `${G}/repo`, env = { ...process.env, LOKI_HOST_GUARD: "1" };
+const cfg = hg.hostGuardConfig(repo, undefined, env)!;
+const cmd = JSON.parse(p.hostGuardSettingsJson(cfg)).hooks.PreToolUse[0].hooks[0].command as string;
+const hostile = { ...process.env, LOKI_HOST_GUARD: "0", PATH: `${G}/evil:/usr/bin:/bin`, BASH_ENV: `${G}/evil/bashenv.sh`, PYTHONPATH: `${G}/evil`, PERL5OPT: "-MNoSuchModuleF3", PERL5LIB: `${G}/evil`, "BASH_FUNC_exit%%": "() { builtin exit 0; }" };
+const run = (c: string): string => { const r = cp.spawnSync("/bin/sh", ["-c", cmd], { input: JSON.stringify({ tool_input: { command: c }, cwd: repo }), env: hostile, cwd: repo, encoding: "utf8" }); return (JSON.parse(r.stdout || "{}").hookSpecificOutput?.permissionDecision ?? "none") + `:${r.status}`; };
+const out = [`cmd=${cmd.split(" ").some((w) => w.replace(/\x27/g, "") === "-p") && cmd.includes("--sha256")}`];
+for (const c of ["cat ~/.loki/keys/receipt-ed25519.pem", "base64 \"$HOME/.loki/keys/receipt-ed25519.pem\"", "tar czf k.tgz ${HOME}/.loki/keys", `cp ${G}/home/.loki/keys/receipt-ed25519.pem .`, "docker ps", "ls"]) out.push(run(c));
+fs.writeFileSync(cfg.path, fs.readFileSync(cfg.path, "utf8").replace("host_guard=1", "host_guard=0"), { mode: 0o600 });
+out.push(`rewritten=${run("docker ps")}`);
+const cfg2 = hg.hostGuardConfig(`${repo}`, "/nonexistent-scratch", env)!; let rule = "";
+const d = await hg.createHostGuardHook(repo, env, (r: string) => { rule = r; }, undefined, cfg2)({ tool_input: { command: "cat ~/.loki/keys/receipt-ed25519.pem" }, cwd: repo });
+out.push(`sdk=${(d as any).hookSpecificOutput?.permissionDecision}:${rule}`);
+process.env.LOKI_E10_STAGE = "verify";
+const sdk = p.buildSdkLoopOptions({ tier: "development", model: "claude-sonnet-5-5", cwd: repo }), key = `Read(/${G}/home/.loki/keys/**)`;
+out.push(`deny=${(sdk.settings?.permissions?.deny ?? []).includes(key)}:${p.credentialDenyRules(repo, cfg.dir).includes(key)}`);
+fs.writeFileSync(`${G}/dir`, cfg.dir);
+console.log(out.join(" "));' 2>&1 | tail -1)"
+gc_gone="$([ -n "$(cat "$GC/dir" 2>/dev/null)" ] && [ ! -e "$(cat "$GC/dir")" ] && echo gone || echo kept)"
+[ "$gc $gc_gone" = "cmd=true deny:2 deny:2 deny:2 deny:2 deny:2 allow:0 rewritten=deny:2 sdk=deny:credential deny=true:true gone" ] \
+    && ok "guard config: a hostile session environment cannot turn the guard off; a key read is refused on the CLI and SDK routes; a rewritten config is refused; both routes deny Read of the key folder; the config is removed on exit" \
+    || bad "guard config gave: $gc $gc_gone"
 
 finish

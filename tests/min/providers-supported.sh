@@ -58,7 +58,8 @@
 #  20. sdk_invoker.ts classifyToolLessFailure: drop the output-cap branch (the T201 cap leg reads cap=transport, not truncated).
 #  21. sdk_invoker.ts judgeJsonOutcome: send params.schema instead of the transformed schema (judgeschema reads sent=raw), or drop
 #      the schemaViolation check (the confidence 1.5 answer reads ok).
-#  22. providers.ts osSandboxSettings: return undefined for every mode (the ossandbox leg reads sdk:on=none), or drop
+#  22. providers.ts osSandboxSettings: return undefined for every mode (the ossandbox leg reads sdk:on=none), send failIfUnavailable
+#      false under auto (auto:yes reads false), drop denyRead (sdk:on ends false), or drop
 #      `...(extra.sandbox ? { sandbox: extra.sandbox } : {})` from the query() options (the wiring grep fails).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
@@ -461,29 +462,51 @@ ok=ok
 bound=schema_violation:$.findings[0].confidence (range)'
 [ "$js" = "$want_js" ] && ok "judgeschema: every shipped judge schema transforms to the API-strict form, the request carries it, and an answer past an original bound is schema_violation" || { bad "judgeschema gave:"; printf '%s\n' "$js" | sed 's/^/    | /'; }
 
-# --- ossandbox: LOKI_OS_SANDBOX passes Claude Code's native Bash sandbox to worker sessions (#291) -------------------
-# Off (unset or off) sends nothing, so the options are what they were; auto and on send SandboxSettings on the SDK route
-# (Options.sandbox) and in the CLI route's --settings JSON (cliSettingsJson).
-mkdir -p "$T/osb"
-osb="$(cd "$ROOT/loki-ts" && OSBDIR="$T/osb" env -u LOKI_OS_SANDBOX -u LOKI_SCRATCH -u LOKI_E10_STAGE bun -e '
+# --- ossandbox: LOKI_OS_SANDBOX passes Claude Code's native Bash sandbox to worker sessions (#291), as an explicit tier (#827) ---------
+# Off (unset or off) sends nothing. on sends SandboxSettings on the SDK route (Options.sandbox) and in the CLI route's --settings JSON
+# (cliSettingsJson), always with failIfUnavailable true, the scratch writable and the credential stores (the receipt key folder first)
+# unreadable. auto is the sandbox when the host probe passes and nothing at all (no silent unconfined session) when it fails, with the reason
+# on the tier line. on refuses with a reason on a host without the sandbox and for an opencode run.
+mkdir -p "$T/osb" "$T/osbhome"
+osb="$(cd "$ROOT/loki-ts" && OSBDIR="$T/osb" HOME="$T/osbhome" env -u LOKI_OS_SANDBOX -u LOKI_SCRATCH -u LOKI_E10_STAGE -u LOKI_HOST_GUARD -u LOKI_RECEIPT_SIGNING_KEY_FILE -u CLAUDE_CONFIG_DIR -u LOKI_CONTROL_DB bun -e '
 const p = await import("./src/runner/providers.ts");
 const o = { tier: "development", model: "claude-sonnet-5-5", cwd: process.env.OSBDIR }; // buildSdkLoopOptions writes .loki/mcp-config.json under cwd
 const off = p.buildSdkLoopOptions(o);
 process.env.LOKI_OS_SANDBOX = "on"; process.env.LOKI_SCRATCH = "/s";
 const on = p.buildSdkLoopOptions(o);
+const yes = () => ({ ok: true }), no = () => ({ ok: false, why: "bwrap not found" });
+const key = `${process.env.HOME}/.loki/keys`;
 console.log([
   `sdk:off=${"sandbox" in off ? "sent" : "none"}`,
-  `sdk:on=${on.sandbox ? JSON.stringify(on.sandbox) : "none"}`,
-  `auto=${JSON.stringify(p.osSandboxSettings({ LOKI_OS_SANDBOX: "auto" }))}`,
+  `sdk:on=${on.sandbox ? [on.sandbox.enabled, on.sandbox.failIfUnavailable, on.sandbox.allowUnsandboxedCommands, JSON.stringify(on.sandbox.filesystem.allowWrite), on.sandbox.filesystem.denyRead.includes(key)].join(",") : "none"}`,
+  `auto:yes=${JSON.stringify(p.osSandboxSettings({ LOKI_OS_SANDBOX: "auto", HOME: process.env.HOME }, undefined, undefined, yes)?.failIfUnavailable)}`,
+  `auto:no=${p.osSandboxSettings({ LOKI_OS_SANDBOX: "auto" }, undefined, undefined, no) === undefined}`,
   `offword=${p.osSandboxSettings({ LOKI_OS_SANDBOX: "off" }) === undefined}`,
+  `tier:off=${p.isolationTier("claude", {}, no).line}`,
+  `tier:auto=${p.isolationTier("claude", { LOKI_OS_SANDBOX: "auto" }, no).line}`,
+  `tier:on=${p.isolationTier("claude", { LOKI_OS_SANDBOX: "on" }, yes).tier}`,
+  `refuse:on=${/^LOKI_OS_SANDBOX=on asks for the OS sandbox, but bwrap not found\. Nothing was run\./.test(p.isolationTier("claude", { LOKI_OS_SANDBOX: "on" }, no).refuse ?? "")}`,
+  `refuse:opencode=${(p.isolationTier("opencode", { LOKI_OS_SANDBOX: "on" }, yes).refuse ?? "").includes("opencode sessions have none")}`,
+  `probe:linux-missing=${JSON.stringify(p.osSandboxAvailable("linux", () => false, () => true, () => true))}`,
+  `probe:linux-nouserns=${p.osSandboxAvailable("linux", () => true, () => true, () => false).ok}`,
+  `probe:win=${p.osSandboxAvailable("win32").ok}`,
 ].join("\n"));' 2>/dev/null)"
 want_osb='sdk:off=none
-sdk:on={"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"allowWrite":["/s"]}}
-auto={"enabled":true,"failIfUnavailable":false,"allowUnsandboxedCommands":false}
-offword=true'
+sdk:on=true,true,false,["/s"],true
+auto:yes=true
+auto:no=true
+offword=true
+tier:off=isolation: process, no OS sandbox
+tier:auto=isolation: process, no OS sandbox (LOKI_OS_SANDBOX=auto: bwrap not found)
+tier:on=process with OS sandbox
+refuse:on=true
+refuse:opencode=true
+probe:linux-missing={"ok":false,"why":"bwrap and socat not found (install bubblewrap and socat)"}
+probe:linux-nouserns=false
+probe:win=false'
 [ "$osb" = "$want_osb" ] && grep -q '...(extra.sandbox ? { sandbox: extra.sandbox } : {}),' "$ROOT/loki-ts/src/runner/providers.ts" \
-    && grep -q 'cliSettingsJson(hostGuard, sessionSettings, fence, sandbox)' "$ROOT/loki-ts/src/runner/providers.ts" \
-    && ok "ossandbox: LOKI_OS_SANDBOX off sends no sandbox; auto and on send the native sandbox on both routes, on refusing a host that cannot run it" \
+    && grep -q 'cliSettingsJson(hostGuard, sessionSettings, fence, sandbox, guardConfig)' "$ROOT/loki-ts/src/runner/providers.ts" \
+    && ok "ossandbox: off sends no sandbox; on sends it on both routes with failIfUnavailable and the key folder unreadable; auto falls back only by saying so; on refuses a host or provider without it" \
     || { bad "ossandbox gave:"; printf '%s\n' "$osb" | sed 's/^/    | /'; }
 
 # --- no removed provider name in shipped code ------------------------------

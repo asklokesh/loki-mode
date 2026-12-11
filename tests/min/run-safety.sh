@@ -2795,4 +2795,32 @@ const ids = pc.liveArchivedCosts(l, ["uwc-impl"], pc.UNMETERED), s = c.sumRunCos
 console.log("ids=" + ids.join("+") + " usd=" + s.usd + " n=" + s.measuredCount);' 2>&1)"
 has "usage wait cost: the attempt a usage limit ended and its rerun under the same iteration id both reach the cost read" "$UWC" "ids=uwc-impl+uwc-impl-q1 usd=0.75 n=2"
 
+# SESSION-SECRETS and the isolation tier (#827, fleet lane 3; written 2026-12-11, not run: suites deferred to the final pass). childEnv withholds
+# secret-shaped names from a session (util/credential_env.ts withholdSessionSecrets) and keeps what an ordinary Node, Python, Go, Rust or Java build
+# and its proxy need, the provider's own login, the GitHub sentinel and the names Loki put in the call's sessionEnv; Bedrock keeps AWS_*; opencode
+# keeps model-provider keys. The count rides session.started (never a name); the tier line, run.started, --json and session.started carry the tier;
+# a session's process starts through launchSession. Plants: drop the withholdSessionSecrets call (withheld=0, NPM_TOKEN kept); split on "_" only
+# for PASSWORD (PGPASSWORD kept); drop the own-key exemption (LOKI_PROOF_TOKEN gone); drop the Bedrock branch (bedrock AWS gone).
+SS="$(cd "$ROOT/loki-ts" && env -i PATH="$PATH" HOME="$T" TMPDIR="${TMPDIR:-/tmp}" JAVA_HOME=/j GOPATH=/g GOROOT=/gr VIRTUAL_ENV=/v NVM_DIR=/n CARGO_HOME=/c RUSTUP_HOME=/r \
+  HTTPS_PROXY=http://proxy:3128 NO_PROXY=localhost NODE_EXTRA_CA_CERTS=/ca.pem SSL_CERT_FILE=/ca.pem PYTHONPATH=/p MAVEN_OPTS=-Xmx1g GRADLE_USER_HOME=/gr \
+  NPM_TOKEN=x AWS_SECRET_ACCESS_KEY=x PGPASSWORD=x DATABASE_URL=postgres://u:pw@db/app STRIPE_SECRET_KEY=x OPENAI_API_KEY=x ANTHROPIC_API_KEY=x \
+  GH_TOKEN=x REDIS_URL=redis://localhost:6379 bun --no-env-file --config=/dev/null -e '
+const s = await import("./src/engine10/session.ts");
+const call = { stage: "implement", brief: "b", tier: "development", iterationId: "ss1", limitS: 60, signal: new AbortController().signal, sessionEnv: { LOKI_PROOF_TOKEN: "abc" } };
+const e = s.childEnv(call, { provider: "claude" }), has = (env, ks) => ks.every((k) => k in env), none = (env, ks) => ks.every((k) => !(k in env));
+const keep = ["JAVA_HOME","GOPATH","GOROOT","VIRTUAL_ENV","NVM_DIR","CARGO_HOME","RUSTUP_HOME","HTTPS_PROXY","NO_PROXY","NODE_EXTRA_CA_CERTS","SSL_CERT_FILE","PYTHONPATH","MAVEN_OPTS","GRADLE_USER_HOME","PATH","HOME","REDIS_URL"];
+const out = [`toolchain=${has(e, keep)}`, `withheld=${s.secretsWithheldFrom(e)}`, `gone=${none(e, ["NPM_TOKEN","AWS_SECRET_ACCESS_KEY","PGPASSWORD","DATABASE_URL","STRIPE_SECRET_KEY","OPENAI_API_KEY"])}`,
+  `auth=${has(e, ["ANTHROPIC_API_KEY","GH_TOKEN","LOKI_PROOF_TOKEN"])}`];
+process.env.CLAUDE_CODE_USE_BEDROCK = "1"; out.push(`bedrock=${"AWS_SECRET_ACCESS_KEY" in s.childEnv(call, { provider: "claude" })}`); delete process.env.CLAUDE_CODE_USE_BEDROCK;
+const oc = s.childEnv(call, { provider: "opencode" }); out.push(`opencode=${"OPENAI_API_KEY" in oc && !("NPM_TOKEN" in oc)}`);
+console.log(out.join(" "));' 2>&1 | tail -1)"
+has "session env: secret-shaped names are withheld (count only) while toolchain, proxy, provider login and Loki's own names stay" "$SS" "toolchain=true withheld=6 gone=true auth=true bedrock=true opencode=true"
+S10="$ROOT/loki-ts/src/engine10/session.ts" SUP="$ROOT/loki-ts/src/engine10/supervisor.ts"
+grep -q 'isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession("process", cmd, args' "$S10" \
+    && ok "session.started carries the tier and the withheld count, and every session process starts through launchSession" || bad "session.started tier/count or launchSession wiring missing"
+grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' "$SUP" && grep -q 'road, isolation: isoTier.tier,' "$SUP" && grep -q 'JSON.parse(out), isolation: isoTier.tier' "$SUP" \
+    && grep -q 'if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\\n`)' "$SUP" && ! grep -q 'engine legacy' "$SUP" \
+    && ok "the run prints its isolation tier with the start lines, records it on run.started and in --json, refuses an unavailable asked-for sandbox, and no message names the removed legacy engine" \
+    || bad "supervisor isolation tier wiring missing"
+
 finish
