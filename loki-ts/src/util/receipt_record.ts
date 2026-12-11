@@ -323,26 +323,36 @@ export async function outcomeRows(repoDir: string, env: NodeJS.ProcessEnv = proc
 
 /** Reads the outcome of this repository's recent Loki pull requests and appends each to the record's outcomes.jsonl. Skips a pull request whose
  *  stored outcome is final (closed unmerged, or merged and read more than 14 days after the merge, past the revert window). At most `max` pull
- *  requests and `deadlineMs` in all. { skipped } in one plain line when nothing may be read: no record, or gh not signed in to the record's host
- *  (then no call at all beyond `gh auth status`). Never throws. */
-export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?: NodeJS.ProcessEnv; now?: Date; max?: number; deadlineMs?: number; exceptRun?: string } = {}): Promise<{ read: number; skipped?: string }> {
-  const env = o.env ?? process.env, rec = await outcomeRows(repoDir, env);
-  if (!rec) return { read: 0, skipped: "this folder's repository has no Loki run record yet" };
-  if (!rec.rows.length) return { read: 0 };
-  const gh = o.gh ?? realOutcomeGh(env);
-  if (!ghSignedIn(rec.host, gh)) return { read: 0, skipped: `gh is not signed in to ${rec.host}, so no pull request was read` };
-  const rr = await import("./repo_record.ts"), now = o.now ?? new Date(), until = Date.now() + (o.deadlineMs ?? 60_000);
-  let read = 0;
+ *  requests within `deadlineMs` in all: once the deadline passes no further gh call is made (each real call's timeout is held to the time left),
+ *  and a pull request whose reads were cut by it is not stored (its earlier stored outcome stays) and counts in skipped_for_time, with every one
+ *  not reached; `loki runs --outcomes` or the next run reads them. { skipped } in one plain line when nothing may be read: no record, or gh not
+ *  signed in to the record's host (then no call at all beyond `gh auth status`). Never throws. */
+export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?: NodeJS.ProcessEnv; now?: Date; max?: number; deadlineMs?: number; exceptRun?: string; clock?: () => number } = {}): Promise<{ read: number; skipped_for_time: number; skipped?: string }> {
+  const env = o.env ?? process.env, clock = o.clock ?? Date.now, rec = await outcomeRows(repoDir, env);
+  if (!rec) return { read: 0, skipped_for_time: 0, skipped: "this folder's repository has no Loki run record yet" };
+  if (!rec.rows.length) return { read: 0, skipped_for_time: 0 };
+  const until = clock() + (o.deadlineMs ?? 60_000);
+  let cut = false;
+  const gh: OutcomeGh = (args) => {
+    const left = until - clock();
+    if (left <= 0) { cut = true; return { ok: false, out: "" }; }
+    return (o.gh ?? realOutcomeGh(env, Math.min(15_000, left)))(args);
+  };
+  if (!ghSignedIn(rec.host, gh)) return { read: 0, skipped_for_time: 0, skipped: cut ? "no time was left to ask gh whether it is signed in" : `gh is not signed in to ${rec.host}, so no pull request was read` };
+  const rr = await import("./repo_record.ts"), now = o.now ?? new Date();
+  let read = 0, late = 0;
   for (const row of rec.rows.slice(0, o.max ?? 8)) {
-    if (row.run_id === o.exceptRun || Date.now() > until) continue;
+    if (row.run_id === o.exceptRun) continue;
     const s = row.outcome;
     if (s && (s.state === "closed" || (s.state === "merged" && s.merged_at && Date.parse(s.read_at) - Date.parse(s.merged_at) > REVERT_WINDOW_MS))) continue;
+    if (cut || clock() >= until) { late++; continue; }
     const run = rec.runs.find((p) => p.start.run_id === row.run_id)!;
     const out = readPrOutcome({ prUrl: run.end!.pr_url!, runId: row.run_id, verdict: run.end!.verdict, delivered: deliveredHeadOf(rec.dir, run), gh, now });
+    if (cut) { late++; continue; } // its reads were cut short: a partial outcome is never stored over a complete one
     if (!out) continue;
     try { rr.appendOutcome(rec.dir, out); read++; row.outcome = out; } catch { /* an unwritable record: the run goes on without it */ }
   }
-  return { read };
+  return { read, skipped_for_time: late };
 }
 
 /** One plain line per outcome, for the table and the brief. */
@@ -358,7 +368,7 @@ export function outcomeWords(o: import("./repo_record.ts").RunOutcome): { state:
  *  (and only when gh is signed in), then prints the stored table. Exit 0 always: the table is information. */
 export async function runOutcomes(json: boolean, refresh: boolean, o: { repoDir?: string; env?: NodeJS.ProcessEnv; gh?: OutcomeGh; out?: (s: string) => void } = {}): Promise<number> {
   const repoDir = o.repoDir ?? process.cwd(), env = o.env ?? process.env, out = o.out ?? ((s: string) => { process.stdout.write(s); });
-  const r = refresh ? await refreshOutcomes(repoDir, { env, ...(o.gh ? { gh: o.gh } : {}) }) : { read: 0 };
+  const r: { read: number; skipped_for_time: number; skipped?: string } = refresh ? await refreshOutcomes(repoDir, { env, ...(o.gh ? { gh: o.gh } : {}) }) : { read: 0, skipped_for_time: 0 };
   const rec = await outcomeRows(repoDir, env);
   if (json) { out(`${JSON.stringify({ repo: rec ? `${rec.host}/${rec.repo}` : null, read: r.read, skipped: r.skipped ?? null, rows: rec?.rows ?? [] })}\n`); return 0; }
   if (!rec) { out(`No outcomes: ${r.skipped ?? "this folder's repository has no Loki run record yet"}.\n`); return 0; }
@@ -374,14 +384,18 @@ export async function runOutcomes(json: boolean, refresh: boolean, o: { repoDir?
 
 /** #772 brief block: on an issue run, the outcomes of this repository's earlier Loki pull requests (refreshed first, reads only), read by the judge
  *  (features/opus_consult.ts judge, key "outcomes"). Advice only: it changes no label, gate or exit code. The evidence rows are shown under the
- *  advice. null when there is nothing to show, the judge did not answer, or LOKI_OUTCOMES=off. The block and its inputs go to <runDir>/outcomes-brief.json. */
-export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runId: string }, task: string, o: { env?: NodeJS.ProcessEnv; gh?: OutcomeGh } = {}): Promise<string | null> {
+ *  advice. null when there is nothing to show, the judge did not answer, or LOKI_OUTCOMES=off. The refresh is held to OUTCOMES_RUN_DEADLINE_MS; the block
+ *  uses what outcomes.jsonl already holds plus what arrived in time. The block, its inputs and the refreshed and skipped-for-time counts go to
+ *  <runDir>/outcomes-brief.json. */
+export const OUTCOMES_RUN_DEADLINE_MS = 10_000;
+export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runId: string }, task: string, o: { env?: NodeJS.ProcessEnv; gh?: OutcomeGh; clock?: () => number } = {}): Promise<string | null> {
   const env = o.env ?? process.env;
   try {
     if (/^(0|off|false|no)$/i.test((env["LOKI_OUTCOMES"] ?? "").trim())) return null;
-    await refreshOutcomes(ctx.repoDir, { env, exceptRun: ctx.runId, ...(o.gh ? { gh: o.gh } : {}) });
+    const fresh = await refreshOutcomes(ctx.repoDir, { env, exceptRun: ctx.runId, deadlineMs: OUTCOMES_RUN_DEADLINE_MS, ...(o.gh ? { gh: o.gh } : {}), ...(o.clock ? { clock: o.clock } : {}) }); // an issue run waits at most ~10 s: the rest is read by loki runs --outcomes or the next run
     const rec = await outcomeRows(ctx.repoDir, env), rows = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && r.outcome).slice(0, 8);
-    if (!rows.length) return null;
+    const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ refreshed: fresh.read, skipped_for_time: fresh.skipped_for_time, ...(fresh.skipped ? { refresh_skipped: fresh.skipped } : {}), ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
+    if (!rows.length) { note({ rows: [], relevant: null, advice: null, bytes: 0 }); return null; }
     const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${r.outcome!.verdict ?? "unknown"}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}`; });
     const { judge } = await import("../features/opus_consult.ts");
     const ans = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement" }, {
@@ -393,7 +407,7 @@ export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runI
       schema: (v) => { const j = v as { relevant?: unknown; advice?: unknown } | null; return j && typeof j.relevant === "boolean" && typeof j.advice === "string" && j.advice.trim().length <= 800 ? { relevant: j.relevant, advice: j.advice.trim() } : null; },
     }, env);
     const block = ans && ans.relevant && ans.advice ? ["What happened to earlier Loki changes in this repository (read from their pull requests; advice from a model, it changes no label):", ans.advice, "The evidence:", ...lines].join("\n") : null;
-    try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ rows: rows.map((r) => r.run_id), relevant: ans?.relevant ?? null, advice: ans?.advice ?? null, bytes: block ? Buffer.byteLength(block) : 0 })}\n`, "utf8"); } catch { /* evidence only */ }
+    note({ rows: rows.map((r) => r.run_id), relevant: ans?.relevant ?? null, advice: ans?.advice ?? null, bytes: block ? Buffer.byteLength(block) : 0 });
     return block;
   } catch { return null; }
 }

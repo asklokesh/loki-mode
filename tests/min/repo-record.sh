@@ -26,7 +26,8 @@
 #             commit from the record's run copy, one row per pull request, another repository or host never read, outcomes.jsonl 0600; O6 final
 #             outcomes not re-read; O7 loki runs --outcomes table, --json, --no-refresh makes no call; O8 the implement brief block from the judge,
 #             none when not relevant, failed or LOKI_OUTCOMES=off; O9 a rewritten branch reads unknown, a full page of base commits with no
-#             revert reads not read, hidden Unicode stripped from file names
+#             revert reads not read, hidden Unicode stripped from file names; O10 the in-run refresh stops at its 10 s deadline: no gh call
+#             after it, a pull request cut mid-read not stored, the rest counted as skipped for time in outcomes-brief.json
 #
 # Planted defects used to prove this suite can fail (2026-12-09, each planted alone in repo_record.ts, run, restored, rerun green):
 #   P1 parseRemote: host not lower-cased                         -> A1 red
@@ -62,6 +63,8 @@
 #   Q7 readPrOutcome: a diverged or behind head measured as edits   -> O9 red
 #   Q8 readPrOutcome: a full page with no revert read as "no"      -> O9 red
 #   Q9 readPrOutcome: file names kept with hidden Unicode          -> O9 red
+#   Q10 refreshOutcomes: a pull request cut mid-read still stored  -> O10 red
+#   Q11 outcomesBrief: the refresh without the 10 s deadline       -> O10 red
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun

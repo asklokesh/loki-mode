@@ -710,6 +710,19 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const r = await rc.refreshOutcomes(d, { gh });
     eq([r.read, calls.filter((a) => /\/pulls\//.test(a[5] ?? "")).map((a) => a[5])], [1, ["repos/acme/o6/pulls/3"]], "re-read");
   });
+  await leg("O10 an issue run waits at most the deadline: no gh call after it, a pull request cut mid-read is not stored, the rest count as skipped for time and outcomes-brief.json says how many", async () => {
+    const mk3 = (n: string) => seedRecord(n, [1, 2, 3].map((i) => ({ id: `e10-${n}-${i}`, url: `https://github.com/acme/${n}/pull/${i}`, verdict: "VERIFIED", head: H })));
+    const clocked = (stepMs: number) => { let t = 0; const f = fakeGh({ pr: { head: H }, commits: [], checks: ["success"] }), late: string[][] = []; return { clock: () => t, late, gh: (a: string[]) => { if (t >= 10_000) late.push(a); t += stepMs; return f.gh(a); } }; };
+    const a = mk3("o10a"), ca = clocked(3_000);
+    const ra = await rc.refreshOutcomes(a.d, { gh: ca.gh, clock: ca.clock, deadlineMs: 10_000 });
+    const b = mk3("o10b"), cb = clocked(4_000);
+    const rb = await rc.refreshOutcomes(b.d, { gh: cb.gh, clock: cb.clock, deadlineMs: 10_000 });
+    const c = mk3("o10c"), cc = clocked(4_000), runDir = join(T, "o10-run"); mkdirSync(runDir, { recursive: true });
+    await rc.outcomesBrief({ runDir, repoDir: c.d, runId: "e10-new" }, "task", { env: { ...process.env, LOKI_JUDGE: "off" }, gh: cc.gh, clock: cc.clock });
+    const note = JSON.parse(readFileSync(join(runDir, "outcomes-brief.json"), "utf8")) as { refreshed: number; skipped_for_time: number };
+    eq([ra, [...rr.readOutcomes(a.dir).keys()], rb, existsSync(join(b.dir, "outcomes.jsonl")), ca.late.length + cb.late.length + cc.late.length, note.refreshed, note.skipped_for_time, rc.OUTCOMES_RUN_DEADLINE_MS],
+      [{ read: 1, skipped_for_time: 2 }, ["e10-o10a-3"], { read: 0, skipped_for_time: 3 }, false, 0, 0, 3, 10_000], "deadline");
+  });
   await leg("O7 loki runs --outcomes: one line per pull request in plain words; --json carries the rows; --no-refresh makes no gh call", async () => {
     const { d } = seedRecord("o7", [{ id: "e10-o7", url: "https://github.com/acme/o7/pull/8", verdict: "VERIFIED", head: D }]);
     const { gh, calls } = fakeGh({ pr: { head: H }, compare: { st: "ahead", a: 1, m: 0, f: 1, ad: 3, de: 1, n: ["a.txt"] }, commits: [], checks: ["success"] }), lines: string[] = [], js: string[] = [];
