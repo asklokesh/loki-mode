@@ -30,7 +30,7 @@ Loki Mode includes an enterprise layer (since v5.51.0) for organizations that ne
 
 ### Observability (OTEL)
 
-OpenTelemetry traces over OTLP/HTTP, sent by the OTEL bridge (`src/observability/otel-bridge.js`), a process you start by hand beside your runs. With `LOKI_OTEL_GENAI=1` it exports each finished run under `.loki/runs/` as one trace: a span for the run, one per stage and one per tool call. `loki start` does not export traces by itself, a run is exported only after it finishes, and no metrics are exported.
+OpenTelemetry traces over OTLP/HTTP, sent by the OTEL bridge (`src/observability/otel-bridge.js`), a process you start by hand beside your runs. With `LOKI_OTEL_GENAI=1` it exports each finished run under `.loki/runs/` as a span for the run, one per stage and one per tool call; all runs exported by one bridge process share one trace id. `loki start` does not export traces by itself, a run is exported only after it finishes, and no metrics are exported.
 
 **Activate:** `LOKI_OTEL_ENDPOINT="http://your-collector:4318" LOKI_OTEL_GENAI=1 node "$(npm root -g)/loki-mode/src/observability/otel-bridge.js"` (details: docs/OTEL-COLLECTOR.md)
 

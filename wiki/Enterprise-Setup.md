@@ -64,9 +64,10 @@ export LOKI_SERVICE_NAME="loki-mode-prod"
 node "$(npm root -g)/loki-mode/src/observability/otel-bridge.js"
 ```
 
-**What you get:** for every finished run under `.loki/runs/`, one trace with a
-span for the run (`invoke_agent loki`), one per stage (`stage <name>`) and one
-per tool call (`execute_tool <name>`). A run is exported once it has finished,
+**What you get:** for every finished run under `.loki/runs/`, a span for the
+run (`invoke_agent loki`), one per stage (`stage <name>`) and one per tool call
+(`execute_tool <name>`). All runs exported by one bridge process share one trace
+id (`LOKI_TRACE_ID` when set, otherwise random per bridge start). A run is exported once it has finished,
 not while it runs. No metrics are exported.
 
 **Verify:** after a run finishes, its spans appear in your collector or tracing
