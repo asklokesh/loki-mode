@@ -30,6 +30,7 @@
 #  20. ship_evidence_lines records(): drop the dirty == "no" test (EV2 reads the dirty suite record as yes).
 #  21. ship_evidence_lines: compare len(mine) >= need - 1 (EV3 passes real-run with 4 rows).
 #  22. scripts/local-ci.sh: drop the LOCAL_CI_ONLY guard on the suite record, or write it before the failure exit (EV5 fails).
+#  23. ship_evidence_section: cut -f3- instead of -f3 (the 4th column's paths enter the notes: EV6 fails); or at() prints d["file"].
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 cd "$ROOT" || exit 2
@@ -196,7 +197,7 @@ ev_run() { # ev_run <evidence dir> [args...]: --check-evidence on $fv_notes_s; p
 }
 mkdir -p "$T/ev/false-verified"; rm -f "$T/ev/false-verified/"*.txt; printf 'commit=%s\ntime=2026-12-10T20:00:00Z\nexit=0\ndirty=no\nset=False VERIFIED on the standing set: 5 of 10\ngaps=G1 K2\n' "$tr_b" > "$T/ev/false-verified/a.txt"
 r="$(ev_run "$T/ev")"
-[ "$r" = "0 " ] && grep -q '^### Evidence' "$T/ev.out" && grep -q -- '- False VERIFIED set: yes, .*a.txt (commit '"${tr_b:0:9}"'.*5 of 10 Known gaps: G1 K2' "$T/ev.out" && ok "release evidence FV6: a clean record on the candidate commit reads yes, with where, the sentence and the gaps (report only, exit 0)" || bad "release evidence FV6: got '$r': $(tr '\n' ' ' < "$T/ev.out" | cut -c1-400)"
+[ "$r" = "0 " ] && grep -q '^### Evidence' "$T/ev.out" && grep -qxF -- "- False VERIFIED set: yes, on ${tr_b:0:9} at 2026-12-10T20:00:00Z. False VERIFIED on the standing set: 5 of 10 Known gaps: G1 K2" "$T/ev.out" && ok "release evidence FV6: a clean record on the candidate commit reads yes, on the commit at the time, with the sentence and the gaps (report only, exit 0)" || bad "release evidence FV6: got '$r': $(tr '\n' ' ' < "$T/ev.out" | cut -c1-400)"
 mkdir -p "$T/ev7/false-verified"; printf 'commit=%s\ntime=2026-12-10T20:00:00Z\nexit=0\ndirty=no\nset=S\ngaps=G\n' "$tr_a" > "$T/ev7/false-verified/a.txt"
 printf 'commit=%s\ntime=2026-12-10T21:00:00Z\nexit=0\ndirty=yes\nset=S\ngaps=G\n' "$tr_b" > "$T/ev7/false-verified/b.txt"
 r="$(ev_run "$T/ev7")"
@@ -217,14 +218,14 @@ ev_ledger() { # ev_ledger <db dir> <version> <rows>
 ev_rec "$T/e1" suite "$tr_b" 2026-12-10T22:00:00Z no; ev_rec "$T/e1" false-verified "$tr_b" 2026-12-10T22:01:00Z no
 mkdir -p "$T/e1s"; tr_score "$T/e1s/a.json" "$tr_b" 2026-12-10T21:40:00Z "Truth meter (head score): Loki merge-ready 2/6."; ev_ledger "$T/e1db" 9.9.9 5
 r="$(EV_TRUTH="$T/e1s" EV_DB="$T/e1db" ev_run "$T/e1" --require-evidence suite,false-verified,score,real-run)"
-[ "$r" = "0 " ] && grep -q -- '- Full local suite: yes, .*2026-12-10T22:00:00Z.txt (commit '"${tr_b:0:9}"'.*37 tests passed' "$T/ev.out" && grep -q -- '- False VERIFIED set: yes, ' "$T/ev.out" \
-    && grep -q -- '- Blind score: yes, .*a.json (commit '"${tr_b:0:9}"'): Truth meter (head score)' "$T/ev.out" && grep -q -- '- Real runs: yes, 5 recorded for v9.9.9 in ' "$T/ev.out" \
+[ "$r" = "0 " ] && grep -qxF -- "- Full local suite: yes, 37 tests passed on ${tr_b:0:9} at 2026-12-10T22:00:00Z." "$T/ev.out" && grep -q -- '- False VERIFIED set: yes, ' "$T/ev.out" \
+    && grep -qxF -- "- Blind score: yes, on ${tr_b:0:9} at 2026-12-10T21:40:00Z: Truth meter (head score): Loki merge-ready 2/6." "$T/ev.out" && grep -qxF -- '- Real runs: yes, 5 recorded for v9.9.9 (a version, not a commit).' "$T/ev.out" \
     && ok "release evidence EV1: with a clean suite record, a false VERIFIED record, a score on the candidate and 5 real runs for the version, every kind reads yes with where, and requiring all four ships" || bad "release evidence EV1: got '$r': $(tr '\n' ' ' < "$T/ev.out" | cut -c1-600)"
 ev_rec "$T/e2" suite "$tr_b" 2026-12-10T22:00:00Z yes; ev_rec "$T/e2" suite "$tr_a" 2026-12-10T21:00:00Z no; ev_ledger "$T/e2db" 9.9.8 6
 mkdir -p "$T/e2s"; tr_score "$T/e2s/a.json" "$tr_a" 2026-12-10T21:40:00Z "Truth meter (old score): 1/6."
 r="$(EV_TRUTH="$T/e2s" EV_DB="$T/e2db" ev_run "$T/e2")"
 [ "$r" = "0 " ] && grep -q -- "- Full local suite: not run on this candidate (${tr_b:0:9})." "$T/ev.out" && grep -q -- "- Blind score: not run on this candidate (${tr_b:0:9})." "$T/ev.out" \
-    && grep -q -- '- Real runs: not run on this candidate (none recorded for v9.9.9 in ' "$T/ev.out" && grep -q -- '- False VERIFIED set: not run on this candidate' "$T/ev.out" \
+    && grep -qxF -- '- Real runs: not run on this candidate (none recorded for v9.9.9).' "$T/ev.out" && grep -q -- '- False VERIFIED set: not run on this candidate' "$T/ev.out" \
     && ok "release evidence EV2: a suite record on a dirty tree or on a commit whose runtime files differ, a score on that commit and runs for another version all read not run on this candidate; nothing required, exit 0" || bad "release evidence EV2: got '$r': $(tr '\n' ' ' < "$T/ev.out" | cut -c1-600)"
 r="$(EV_TRUTH="$T/e2s" EV_DB="$T/e2db" ev_run "$T/e2" --require-evidence suite)"
 ev_ledger "$T/e3db" 9.9.9 4; r2="$(EV_DB="$T/e3db" ev_run "$T/e2" --require-evidence real-run)"
@@ -233,6 +234,14 @@ ev_ledger "$T/e3db5" 9.9.9 5; r3="$(EV_DB="$T/e3db5" ev_run "$T/e2" --require-ev
 printf '# founder default\nscore\n' > "$T/ev-req-score"
 r="$(EV_REQ_FILE="$T/ev-req-score" EV_TRUTH="$T/e2s" EV_DB="$T/e2db" ev_run "$T/e2")"
 [ "$r" = "4 SHIP_EVIDENCE_MISSING" ] && grep -q 'score is required and missing' "$T/ev.out" && ok "release evidence EV4: the default require file listing score refuses when no score was measured on the candidate" || bad "release evidence EV4: got '$r' (want 4 SHIP_EVIDENCE_MISSING)"
+# EV6: public notes carry no machine path or internal directory name; --verbose puts where each kind was read on stderr only.
+(cd "$ROOT" && TMPDIR="$T" LOKI_RELEASE_EVIDENCE_DIR="$T/e1" LOKI_RELEASE_EVIDENCE_REPO="$tr_repo" LOKI_RELEASE_REQUIRE_EVIDENCE_FILE="$T/no-such-require-file" LOKI_TRUTH_DIR="$T/e1s" LOKI_LEVER_DB="$T/e1db" \
+    bash scripts/release.sh --check-evidence --verbose --notes "$fv_notes_s" > "$T/ev6.out" 2> "$T/ev6.err")
+sed -n '/^### Evidence/,$p' "$T/ev6.out" > "$T/ev6.sec"
+if [ -s "$T/ev6.sec" ] && ! grep -qE "$T|\.loki-dev|user-runs|release-evidence|truth/scores|\.txt|\.json" "$T/ev6.sec" && grep -q '^- Full local suite: yes, ' "$T/ev6.sec" \
+    && grep -qF "evidence source: suite: $T/e1/suite/2026-12-10T22:00:00Z.txt" "$T/ev6.err" && grep -qF "evidence source: real-run: $T/e1db/user-runs.csv" "$T/ev6.err"; then
+    ok "release evidence EV6: the Evidence section names no machine path or internal directory; --check-evidence --verbose prints where each kind was read on stderr only"
+else bad "release evidence EV6: section: $(tr '\n' ' ' < "$T/ev6.sec" | cut -c1-400) / stderr: $(tr '\n' ' ' < "$T/ev6.err" | cut -c1-300)"; fi
 awk '/local-ci: FAILED:/{f=NR} /^if \[ -z "\$\{LOCAL_CI_ONLY:-\}" \] && \[ -n "\$ev_sha0" \]/{g=NR} /> "\$ev_dir\//{w=NR} END{exit !(f && g && w && f < g && g < w)}' "$ROOT/scripts/local-ci.sh" && ok "release evidence EV5: local-ci writes its suite record only after every test passed and only on a full run (LOCAL_CI_ONLY unset)" || bad "release evidence EV5: local-ci.sh does not gate the suite record on a full passing run"
 
 finish

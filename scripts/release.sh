@@ -72,6 +72,7 @@ CHECK_CI="false"
 CHECK_CAL="false"
 CHECK_FV="false"
 CHECK_EV="false"
+EV_VERBOSE="false"
 REQUIRE_EVIDENCE=""
 REQUIRE_EVIDENCE_SET="false"
 TRUTH_NOTES=""
@@ -109,6 +110,9 @@ parse_args() {
                 ;;
             --check-evidence)
                 CHECK_EV="true"
+                ;;
+            --verbose)
+                EV_VERBOSE="true"
                 ;;
             --require-evidence)
                 if [[ $# -lt 2 ]]; then
@@ -209,7 +213,8 @@ Options:
   --check-evidence --notes FILE
                Run the required evidence checks, then print FILE with the '### Evidence' section
                --ship appends: for this candidate, a full local suite pass, a false VERIFIED set
-               result, a blind score and real runs, each "yes, <where>" or "not run on this candidate".
+               result, a blind score and real runs, each "yes, on <commit> at <time>" or "not run on this
+               candidate". With --verbose, where each was read on this machine goes to stderr.
   --require-evidence LIST
                Comma list of evidence kinds --ship (and --check-evidence) must have, else exit 4
                (SHIP_EVIDENCE_MISSING): suite, false-verified, score, real-run (at least 5 rows for
@@ -800,11 +805,13 @@ ship_require_evidence() { # ship_require_evidence <notes> <version being shipped
     done
 }
 
-# One line per evidence kind, "<kind>\t<yes|no>\t<bullet>", computed for HEAD of ${LOKI_RELEASE_EVIDENCE_REPO:-the release repository}
+# One line per evidence kind, "<kind>\t<yes|no>\t<bullet>\t<where on this machine>", computed for HEAD of ${LOKI_RELEASE_EVIDENCE_REPO:-the release repository}
 # (the candidate) and <version> (the version being shipped). A suite or false-verified record counts when it was written on a clean
 # tree at a commit whose runtime files are identical to HEAD (the truth meter's comparison); a blind score when its engine.sha is
 # such a commit; a real run when the lever.py userrun ledger (${LOKI_LEVER_DB:-~/.loki-dev/db}/user-runs.csv, read only) has rows
-# for <version>, at least ${LOKI_RELEASE_REAL_RUNS_MIN:-5} for "yes" (issue 776). Never fails: on any error it prints nothing.
+# for <version>, at least ${LOKI_RELEASE_REAL_RUNS_MIN:-5} for "yes" (issue 776). The bullet holds the fact, the commit and the time only:
+# release notes are public, so a machine path or an internal directory name appears only in the 4th column, which --check-evidence
+# --verbose prints to stderr. Never fails: on any error it prints nothing.
 ship_evidence_lines() {
     python3 -I - "${LOKI_RELEASE_EVIDENCE_DIR:-$HOME/.loki-dev/release-evidence}" "${LOKI_RELEASE_EVIDENCE_REPO:-$ROOT_DIR}" \
         "$SHIP_BUILD_INPUTS packages/control-plane/src" "$RELEASE_COMMIT_FILES" "${LOKI_TRUTH_DIR:-$HOME/.loki-dev/truth/scores}" \
@@ -857,32 +864,25 @@ def records(kind):
     return [d for d in out if d.get("dirty") == "no" and same(d.get("commit", ""))]
 
 
-home = os.path.expanduser("~")
-
-
-def tilde(p):  # release notes are public: never print the home directory
-    return "~" + p[len(home):] if home not in ("", "/") and (p == home or p.startswith(home + os.sep)) else p
-
-
-def at(d, t):
-    return "%s (commit %s, %s)" % (tilde(d["file"]), d.get("commit", "")[:9], d.get(t, ""))
+def at(d, t):  # release notes are public: the commit and the time only, never a machine path (the path goes to the 4th column)
+    return "on %s at %s" % (d.get("commit", "")[:9], d.get(t, "") or "an unrecorded time")
 
 
 nr = "not run on this candidate (%s)" % head[:9]
 newest = lambda xs, t: max(xs, key=lambda x: x.get(t) or "")
 rows = []
 s = records("suite")
-rows.append(("suite", "yes", "Full local suite: yes, %s, %s tests passed." % (at(newest(s, "time"), "time"), newest(s, "time").get("tests", "?"))) if s
-            else ("suite", "no", "Full local suite: %s." % nr))
+rows.append(("suite", "yes", "Full local suite: yes, %s tests passed %s." % (newest(s, "time").get("tests", "?"), at(newest(s, "time"), "time")), newest(s, "time")["file"]) if s
+            else ("suite", "no", "Full local suite: %s." % nr, os.path.join(edir, "suite")))
 fv = records("false-verified")
 if fv:
     d = newest(fv, "time")
     if d.get("exit") == "0" and d.get("set"):
-        rows.append(("false-verified", "yes", "False VERIFIED set: yes, %s. %s Known gaps: %s" % (at(d, "time"), d["set"], d.get("gaps") or "none listed")))
+        rows.append(("false-verified", "yes", "False VERIFIED set: yes, %s. %s Known gaps: %s" % (at(d, "time"), d["set"], d.get("gaps") or "none listed"), d["file"]))
     else:
-        rows.append(("false-verified", "no", "False VERIFIED set: failed on this candidate (exit %s), %s." % (d.get("exit"), at(d, "time"))))
+        rows.append(("false-verified", "no", "False VERIFIED set: failed on this candidate (exit %s), %s." % (d.get("exit"), at(d, "time")), d["file"]))
 else:
-    rows.append(("false-verified", "no", "False VERIFIED set: %s." % nr))
+    rows.append(("false-verified", "no", "False VERIFIED set: %s." % nr, os.path.join(edir, "false-verified")))
 sc = []
 for f in sorted(glob.glob(os.path.join(sdir, "*.json"))):
     try:
@@ -894,22 +894,22 @@ for f in sorted(glob.glob(os.path.join(sdir, "*.json"))):
         sc.append(d)
 if sc:
     d = max(sc, key=lambda x: x["engine"].get("frozen_utc") or "")
-    rows.append(("score", "yes", "Blind score: yes, %s (commit %s): %s" % (tilde(d["file"]), (d["engine"].get("sha") or "")[:9], d["line"])))
+    rows.append(("score", "yes", "Blind score: yes, on %s at %s: %s" % ((d["engine"].get("sha") or "")[:9], d["engine"].get("frozen_utc") or "an unrecorded time", d["line"]), d["file"]))
 else:
-    rows.append(("score", "no", "Blind score: %s." % nr))
+    rows.append(("score", "no", "Blind score: %s." % nr, sdir))
 try:
     runs = list(csv.DictReader(open(ledger, newline="")))
 except (OSError, csv.Error):
     runs = []
 mine = [r for r in runs if version and (r.get("version") or "").strip().lstrip("v") == version]
 if len(mine) >= need:
-    rows.append(("real-run", "yes", "Real runs: yes, %d recorded for v%s in %s (a version, not a commit)." % (len(mine), version, tilde(ledger))))
+    rows.append(("real-run", "yes", "Real runs: yes, %d recorded for v%s (a version, not a commit)." % (len(mine), version), ledger))
 elif mine:
-    rows.append(("real-run", "no", "Real runs: %d of %d recorded for v%s in %s (a version, not a commit)." % (len(mine), need, version, tilde(ledger))))
+    rows.append(("real-run", "no", "Real runs: %d of %d recorded for v%s (a version, not a commit)." % (len(mine), need, version), ledger))
 else:
-    rows.append(("real-run", "no", "Real runs: not run on this candidate (none recorded for v%s in %s)." % (version or "?", tilde(ledger))))
-for k, st, b in rows:
-    print("%s\t%s\t- %s" % (k, st, b.replace("\t", " ").replace("\n", " ")))
+    rows.append(("real-run", "no", "Real runs: not run on this candidate (none recorded for v%s)." % (version or "?"), ledger))
+for k, st, b, src in rows:
+    print("%s\t%s\t- %s\t%s" % (k, st, b.replace("\t", " ").replace("\n", " "), src.replace("\t", " ").replace("\n", " ")))
 EVIDENCEPY
 }
 
@@ -921,7 +921,7 @@ ship_evidence_section() {
         printf '%s\n' "$notes"
         return 0
     fi
-    body="$(ship_evidence_lines "$version" | cut -f3-)"
+    body="$(ship_evidence_lines "$version" | cut -f3)" # the bullet only: the 4th column (where on this machine) never enters public notes
     [ -n "$body" ] || body="- Evidence: not computed on this candidate ($(git -C "${LOKI_RELEASE_EVIDENCE_REPO:-$ROOT_DIR}" rev-parse --short=9 HEAD 2>/dev/null))."
     tmp="$(mktemp "${TMPDIR:-/tmp}/loki-ship-evidence.XXXXXX")" || { printf '%s\n' "$notes"; return 0; }
     if ! { cat "$notes"; echo; echo "### Evidence"; echo "$body"; } > "$tmp"; then
@@ -1325,6 +1325,9 @@ main() {
         ev_ver="$(sed -n 's/^## v\([0-9][0-9.]*\).*/\1/p' "$SHIP_NOTES" | sed -n 1p)"
         ship_require_evidence "$SHIP_NOTES" "$ev_ver"
         ev_out="$(ship_evidence_section "$SHIP_NOTES" "$ev_ver")"
+        if [ "$EV_VERBOSE" = "true" ]; then # local paths: stderr only, never in the notes
+            ship_evidence_lines "$ev_ver" | awk -F'\t' '{ print "evidence source: " $1 ": " $4 }' >&2
+        fi
         cat "$ev_out"
         [ "$ev_out" = "$SHIP_NOTES" ] || rm -f "$ev_out"
         return
