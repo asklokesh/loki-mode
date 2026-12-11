@@ -651,6 +651,22 @@ nr_wired="$(grep -c 'await runNotice()' "$ROOT/loki-ts/src/cli.ts")"
 
 check "completions/loki.bash loads" bash -c "source '$ROOT/completions/loki.bash'"
 
+# ROUTE TABLE (#328): every route of the engine10 subcommand table (loki-ts/src/engine10/cli.ts TABLE, the hidden supervisor-spawned ones included) and
+# the run route resolves to a function, read from the table at runtime (a new route is checked with no edit here) and loaded the way `loki` loads it:
+# registerContrib() first, then the engine's registryLoader (the bundle has no src tree to import from). Plant: rename deepWorker in stages/deep.ts, or
+# point a TABLE entry at a name its module does not export: this leg names the route and fails.
+rt="$(cd "$ROOT/loki-ts" && run bun --no-env-file --config=/dev/null -e '
+(await import("./src/contrib/index.ts")).registerContrib();
+const { TABLE, route } = await import("./src/engine10/cli.ts"), { registryLoader } = await import("./src/engine10/registry.ts");
+const bad = [], all = [...Object.entries(TABLE), ["<task>", route(["add a multiply function"])]];
+for (const [name, r] of all) {
+  try { const m = await registryLoader("./" + r.module); if (typeof m[r.fn] !== "function") bad.push(name + ": " + r.module + " exports no function " + r.fn); }
+  catch (e) { bad.push(name + ": " + r.module + " does not load: " + String(e).slice(0, 160)); }
+}
+console.log(JSON.stringify({ routes: all.length, bad }));' | tail -1)"
+rt_n="$(sed -n 's/^{"routes":\([0-9]*\),.*/\1/p' <<< "$rt")"
+case "$rt" in *',"bad":[]}') [ "${rt_n:-0}" -ge 13 ] && ok "engine10 route table: all $rt_n routes load and resolve to an exported function" || bad "engine10 route table: $rt_n routes, fewer than the 12 entries plus the run route ($rt)" ;; *) bad "engine10 route table: $rt" ;; esac
+
 # SIGN-IN GUARD (#819): the suites run with the judges on, and a judge call off the CLI invoker runs the SDK's bundled Claude Code binary, so no suite may
 # be able to sign in. Under the suite environment (tests/min/lib.sh): no key or token from the caller, CLAUDE_CONFIG_DIR inside the run's temp dir (Claude
 # Code then names its keychain item with a hash of that dir), and every real Claude Code binary this machine could run (the one on PATH, the bundled one)

@@ -4,7 +4,7 @@ export interface Route {
   fn: string; // exported function name
   args: string[];
 }
-const TABLE: Record<string, { module: string; fn: string }> = {
+export const TABLE: Record<string, { module: string; fn: string }> = { // exported for tests/min/cli-entrypoints.sh ROUTE TABLE (#328): every route resolves to a real export
   status: { module: "status.ts", fn: "main" },
   verify: { module: "verify_cmd.ts", fn: "main" },
   keys: { module: "keys_cmd.ts", fn: "main" },
