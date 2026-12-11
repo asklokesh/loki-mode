@@ -56,6 +56,8 @@
 #  19. sdk_invoker.ts toolLessThinking: off no longer disabled; drop `tools: []`; drop the ledger append on the SDK route; drop the cap
 #      refusal; drop maxBudgetUsd; drop the fixed title; drop the max-output env; meter a cap without a run id (each fails the toolless leg).
 #  20. sdk_invoker.ts classifyToolLessFailure: drop the output-cap branch (the T201 cap leg reads cap=transport, not truncated).
+#  21. sdk_invoker.ts judgeJsonOutcome: send params.schema instead of the transformed schema (judgeschema reads sent=raw), or drop
+#      the schemaViolation check (the confidence 1.5 answer reads ok).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -427,6 +429,35 @@ timeout_record=true
 classify=output_cap,transient,transient,transient,fatal,fatal,fatal'
 [ "$t201" = "$want_t201" ] && ok "T201 toolless: a failed call records its class, message, HTTP status, CLI stderr and timeout; the output-cap error is truncated and not retried; 529, 429 and a reset connection retry with backoff up to 3 calls; auth, no result and our own timeout stop at once" || { bad "T201 toolless gave:"; printf '%s\n' "$t201" | sed 's/^/    | /'; }
 grep -q 'export const REMEDY_MAX_TOKENS = 256;' "$ROOT/loki-ts/src/util/conflict_resume.ts" && grep -q '{ maxTokens: REMEDY_MAX_TOKENS, thinking: "off", role: "helper" }' "$ROOT/loki-ts/src/util/conflict_resume.ts" && grep -q 'if (client() === null) return toolLessViaAgentSdkRetrying(p, ledger, remaining);' "$ROOT/loki-ts/src/runner/sdk_invoker.ts" && ok "T201 wiring: toolLessCall takes the retrying Agent SDK route, and the remedy check runs at a 256-token cap" || bad "T201 wiring: the retrying route or the remedy cap is not wired"
+
+# --- judgeschema: judgeJsonOutcome sends the SDK's strict schema and re-checks the answer against the original (#250) ---
+# No network: a stub client records the request body. Every shipped data/*-schema.json must transform with no keyword the
+# API rejects; an answer that breaks an original bound (confidence 1.5) is schema_violation, an in-bounds one is ok.
+js="$(cd "$ROOT/loki-ts" && env -u LOKI_SDK_OAUTH_DEV -u LOKI_E10_MAX_COST_USD bun -e '
+import { readFileSync, readdirSync } from "node:fs";
+import { judgeJsonOutcome, __setSdkClientForTests, __resetSdkClientForTests } from "./src/runner/sdk_invoker.ts";
+const { transformJSONSchema } = await import("@anthropic-ai/sdk/lib/transform-json-schema");
+const out = [], noStrict = (n) => Array.isArray(n) ? n.every(noStrict) : n && typeof n === "object" ? Object.entries(n).every(([k, v]) => !["minLength", "maxLength", "minimum", "maximum", "maxItems"].includes(k) && (k !== "type" || v !== "object" || n.additionalProperties === false) && noStrict(v)) : true;
+const files = readdirSync("data").filter((f) => f.endsWith("-schema.json"));
+out.push(`strict=${files.length > 0 && files.every((f) => noStrict(transformJSONSchema(JSON.parse(readFileSync(`data/${f}`, "utf8")))))}`);
+const schema = JSON.parse(readFileSync("data/finding-schema.json", "utf8"));
+let sent = null, answer = "";
+__setSdkClientForTests({ baseURL: "https://api.anthropic.com", messages: { create: async (b) => { sent = b.output_config?.format?.schema; return { content: [{ type: "text", text: answer }], stop_reason: "end_turn", model: "claude-haiku-5-5", usage: { input_tokens: 1, output_tokens: 1 } }; } } });
+const f = { role: "r", vote: "APPROVE", reason: "the change is covered by a passing test", confidence: 0.9 };
+answer = JSON.stringify({ findings: [f] });
+const a = await judgeJsonOutcome({ prompt: "p", schema, model: "claude-haiku-5-5" });
+out.push(`sent=${JSON.stringify(sent) === JSON.stringify(schema) ? "raw" : noStrict(sent) ? "strict" : "other"}`);
+out.push(`ok=${a.kind}`);
+answer = JSON.stringify({ findings: [{ ...f, confidence: 1.5 }] });
+const b = await judgeJsonOutcome({ prompt: "p", schema, model: "claude-haiku-5-5" });
+out.push(`bound=${b.kind}:${b.path ?? ""}`);
+__resetSdkClientForTests();
+console.log(out.join("\n"));' 2>/dev/null)"
+want_js='strict=true
+sent=strict
+ok=ok
+bound=schema_violation:$.findings[0].confidence (range)'
+[ "$js" = "$want_js" ] && ok "judgeschema: every shipped judge schema transforms to the API-strict form, the request carries it, and an answer past an original bound is schema_violation" || { bad "judgeschema gave:"; printf '%s\n' "$js" | sed 's/^/    | /'; }
 
 # --- no removed provider name in shipped code ------------------------------
 # Allowed: the removed lists and message, GEMINI.md (an agent-rules file name), and model-family price/key rows

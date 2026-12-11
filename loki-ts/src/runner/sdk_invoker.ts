@@ -17,16 +17,21 @@
 
 import { isClaudeModel, noteRoleSkip, providerOf, roleNamesModel } from "../util/claude_model.ts"; import { redactSecrets } from "../util/redact.ts";
 import { inferenceGeoParam } from "../providers/model_routes.ts";
-import { assertStaticSchema } from "../council/finding_schema.ts";
+import { assertStaticSchema, normalizeEnumValue } from "../council/finding_schema.ts";
 import { tmpdir } from "node:os";
 import type Anthropic from "@anthropic-ai/sdk";
 // The SDK is loaded lazily inside try/catch: a bundle that reaches this module but never calls a model (the control
 // plane's server, built without loki-ts's node_modules) must still build, and bun leaves a try-wrapped dynamic import of
 // a package it cannot resolve as a runtime import. A missing SDK means no client, which every caller already handles.
 let _sdk: typeof Anthropic | null = null;
+type SchemaTransform = (schema: Record<string, unknown>) => Record<string, unknown>;
+let _toApiSchema: SchemaTransform | null = null; // #250: the SDK's own transformJSONSchema (the one its zod/json-schema helpers use)
 async function loadSdk(): Promise<typeof Anthropic | null> {
   if (_sdk) return _sdk;
-  try { _sdk = (await import("@anthropic-ai/sdk")).default; } catch { _sdk = null; }
+  try {
+    _sdk = (await import("@anthropic-ai/sdk")).default;
+    _toApiSchema = (await import("@anthropic-ai/sdk/lib/transform-json-schema")).transformJSONSchema;
+  } catch { _sdk = null; _toApiSchema = null; }
   return _sdk;
 }
 void loadSdk(); // eager, as the static import was: sync callers (sdkJudgeAvailable) see a client once the module settles
@@ -229,13 +234,14 @@ export type JudgeOutcome<T> =
   | { kind: "refused"; category: string | null }
   | { kind: "context_exceeded" }
   | { kind: "malformed" }
+  | { kind: "schema_violation"; path: string } // #250: valid JSON that breaks a bound of the ORIGINAL schema the API does not enforce
   | { kind: "budget" } // toolLessCall only: the run dollar cap was already reached, no request was sent
   | { kind: "transport" }
   | { kind: "unsupported"; reason: string }; // toolLessCall only: ROLE-MODELS, an opencode role names a non-Claude model and this call runs on the Anthropic API only; no request was sent
 
 /** Compact name for a non-ok outcome (stderr line, ledger field): "refused:cyber", "truncated". */
 export function describeJudgeOutcome(o: JudgeOutcome<unknown>): string {
-  return o.kind === "refused" && o.category ? `refused:${o.category}` : o.kind === "unsupported" ? `unsupported: ${o.reason}` : o.kind;
+  return o.kind === "refused" && o.category ? `refused:${o.category}` : o.kind === "unsupported" ? `unsupported: ${o.reason}` : o.kind === "schema_violation" ? `schema_violation: ${o.path}` : o.kind;
 }
 
 /** The text an in-process caller appends to its gate record for a non-ok outcome, so the cause is named and never a bare miss. */
@@ -398,11 +404,53 @@ async function runJudge(params: JudgeParams | TextParams, schema: Record<string,
   return { kind: "transport" };
 }
 
+const isRec = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+const jsonType = (x: unknown): string => x === null ? "null" : Array.isArray(x) ? "array" : typeof x === "number" && Number.isInteger(x) ? "integer" : typeof x;
+
+/** #250: the path where `v` first breaks schema `s`, or null. The API enforces only what transformJSONSchema keeps (it moves bounds such as
+ *  minLength, maximum and maxItems into the description), so the answer is re-checked here against the ORIGINAL schema. Covers type, enum
+ *  (case-normalized, as every tally reads it), string length, number range, array size and items, required, properties, additionalProperties false and anyOf. */
+export function schemaViolation(v: unknown, s: unknown, at = "$"): string | null {
+  if (!isRec(s)) return null;
+  const num = (k: string): number | null => typeof s[k] === "number" ? (s[k] as number) : null;
+  const t = s["type"], types = t === undefined ? null : (Array.isArray(t) ? t : [t]), jt = jsonType(v);
+  if (types && !types.some((x) => x === jt || (x === "number" && jt === "integer"))) return `${at} (type)`;
+  if (Array.isArray(s["enum"]) && !s["enum"].some((e) => normalizeEnumValue(e) === normalizeEnumValue(v))) return `${at} (enum)`;
+  if (Array.isArray(s["anyOf"]) && !s["anyOf"].some((b) => schemaViolation(v, b, at) === null)) return `${at} (anyOf)`;
+  if (typeof v === "string") {
+    const n = [...v].length, lo = num("minLength"), hi = num("maxLength");
+    if ((lo !== null && n < lo) || (hi !== null && n > hi)) return `${at} (length)`;
+  }
+  if (typeof v === "number") {
+    const lo = num("minimum"), hi = num("maximum");
+    if ((lo !== null && v < lo) || (hi !== null && v > hi)) return `${at} (range)`;
+  }
+  if (Array.isArray(v)) {
+    const lo = num("minItems"), hi = num("maxItems");
+    if ((lo !== null && v.length < lo) || (hi !== null && v.length > hi)) return `${at} (items)`;
+    for (let i = 0; i < v.length; i++) { const bad = schemaViolation(v[i], s["items"], `${at}[${i}]`); if (bad) return bad; }
+  }
+  if (isRec(v)) {
+    const props = isRec(s["properties"]) ? s["properties"] : {};
+    for (const k of Array.isArray(s["required"]) ? s["required"] : []) if (typeof k === "string" && !(k in v)) return `${at}.${k} (required)`;
+    for (const [k, x] of Object.entries(v)) {
+      if (k in props) { const bad = schemaViolation(x, props[k], `${at}.${k}`); if (bad) return bad; }
+      else if (s["additionalProperties"] === false) return `${at}.${k} (additionalProperties)`;
+    }
+  }
+  return null;
+}
+
 /** Run a one-shot schema-constrained judge call and return its typed outcome. */
 export async function judgeJsonOutcome(params: JudgeParams): Promise<JudgeOutcome<Record<string, unknown>>> {
   // #295: a schema carrying a literal the static schema files do not (run data, a secret) is refused before it reaches the API's 24h schema cache.
   try { assertStaticSchema(params.schema); } catch (e) { process.stderr.write(`[judge] ${(e as Error).message}\n`); return { kind: "malformed" }; }
-  const o = await runJudge(params, params.schema);
+  // #250: the API rejects keywords such as minLength, maximum and maxItems, so the request carries the SDK's strict form of the schema.
+  await loadSdk();
+  if (!_toApiSchema) return { kind: "transport" }; // no SDK: no client either, the same outcome runJudge would return
+  let apiSchema: Record<string, unknown>;
+  try { apiSchema = _toApiSchema(params.schema); } catch (e) { process.stderr.write(`[judge] schema: ${(e as Error).message}\n`); return { kind: "malformed" }; }
+  const o = await runJudge(params, apiSchema);
   if (o.kind !== "ok") return o;
   let obj: unknown;
   try {
@@ -413,6 +461,8 @@ export async function judgeJsonOutcome(params: JudgeParams): Promise<JudgeOutcom
     return { kind: "malformed" };
   }
   if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return { kind: "malformed" };
+  const bad = schemaViolation(obj, params.schema);
+  if (bad) { process.stderr.write(`[judge] answer breaks the schema at ${bad}\n`); return { kind: "schema_violation", path: bad }; }
   return { kind: "ok", value: obj as Record<string, unknown> };
 }
 
