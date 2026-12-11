@@ -50,8 +50,9 @@ Commands:
   unattended <install|uninstall|status|resume>
                                  Opt-in login helper: open programs that should be running continue after a reboot, logout or
                                  closed terminal (\`loki control unattended help\`). Works with LOKI_CONTROL=0 too
-  stop --all                     Mark every registered open program stopped and set the stop marker the unattended helper checks
-                                 first (works with LOKI_CONTROL=0 too; undo the marker: loki control unattended resume)
+  stop --all                     The kill switch (same as loki stop --all): mark every registered open program stopped, set the stop
+                                 marker the unattended helper checks first, and stop every live Loki 10 run in the registered checkouts
+                                 (works with LOKI_CONTROL=0 too; undo the marker: loki control unattended resume)
 
 The control plane URL comes from LOKI_CONTROL_URL, else http://127.0.0.1:\${LOKI_CONTROL_PORT:-${DEFAULT_PORT}}.
 Runs on this machine ship to a running control plane automatically (~/.loki/control/instance.json); LOKI_CONTROL_URL overrides.
@@ -931,7 +932,8 @@ Opt-in: lets an open program continue after a reboot, a logout or a closed termi
   resume      Clear the stop that \`loki control stop --all\` set (it changes no program; a program that was stopped stays stopped)
   reconcile   The one pass the helper runs (you can run it by hand)
 
-\`loki control stop --all\` marks every registered open program stopped and sets a stop marker the helper checks before anything else.
+\`loki control stop --all\` (the same kill switch as \`loki stop --all\`) marks every registered open program stopped, sets a stop marker the helper
+checks before anything else, and stops every live Loki 10 run in the registered checkouts.
 `;
 const UNATTENDED_LIMITS = [
   "What it cannot do:",
@@ -1140,7 +1142,8 @@ export function reconcileUnattended(env: NodeJS.ProcessEnv, d: UnattendedDeps = 
   return 0;
 }
 
-/** `loki control stop --all`: the stop marker first (the helper reads it before anything else), then wanted "stopped" in every registered open program. */
+/** The program half of the kill switch: the stop marker first (the helper reads it before anything else), then wanted "stopped" in every registered open
+ *  program. killSwitch runs it, then stops the runs that are active now. */
 export function stopAllPrograms(env: NodeJS.ProcessEnv, d: UnattendedDeps = {}): number {
   const out = d.out ?? ((s: string) => void process.stdout.write(s)), at = new Date((d.now ?? Date.now)()).toISOString();
   mkdirSync(controlDir(env), { recursive: true, mode: 0o700 });
@@ -1151,8 +1154,17 @@ export function stopAllPrograms(env: NodeJS.ProcessEnv, d: UnattendedDeps = {}):
     if (setProgramFields(p.path, p.rec.spec_sha256, { wanted: "stopped", stop_reason: `stopped by you (loki control stop --all, ${at})` })) n++; else failed++;
   }
   out(`loki control: stop marker set (${stopMarkerPath(env)}); ${n} open program${n === 1 ? "" : "s"} marked stopped${left ? `, ${left} already stopped or held (left as they were)` : ""}${failed ? `, ${failed} could not be written` : ""}.\n`);
-  out("A run that is active now is not signalled; stop it in its terminal. The unattended helper starts nothing until: loki control unattended resume\n");
+  out("The unattended helper starts nothing until: loki control unattended resume\n");
   return failed ? 1 : 0;
+}
+
+/** The one kill switch, two spellings: `loki stop --all` (autonomy/loki cmd_stop) and `loki control stop --all`. Marks every registered open program
+ *  stopped (stopAllPrograms), then stops every live Loki 10 run in this folder, the registered checkouts and projects and Loki's own checkouts through its
+ *  verified run.pid (run_status.ts runStopAllVerb). Never by name or pattern. */
+export async function killSwitch(env: NodeJS.ProcessEnv, cwd: string = process.cwd()): Promise<number> {
+  const a = stopAllPrograms(env);
+  const b = (await import("./run_status.ts")).runStopAllVerb(env, cwd);
+  return a || b;
 }
 
 export function unattended(args: string[], env: NodeJS.ProcessEnv, d: UnattendedDeps = {}): number {
@@ -1295,7 +1307,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   if (sub === "tenancy") return tenancy(rest, env);
   // the unattended helper and the kill switch for it work with the Hub off too: a person who turned the Hub off still gets a helper that works and stops
   if (sub === "unattended") return unattended(rest, env);
-  if (sub === "stop" && rest[0] === "--all") return rest.length === 1 ? stopAllPrograms(env) : (process.stderr.write(`loki control stop --all: unexpected argument '${rest[1]}'\nUsage: loki control stop [--all]\n`), 2);
+  if (sub === "stop" && rest[0] === "--all") return rest.length === 1 ? await killSwitch(env) : (process.stderr.write(`loki control stop --all: unexpected argument '${rest[1]}'\nUsage: loki control stop [--all]\n`), 2);
   if (env.LOKI_CONTROL === "0") { process.stdout.write(`${OFF_LINE}\n`); return 0; }
   switch (sub) {
     case "serve": return serve(rest, env);

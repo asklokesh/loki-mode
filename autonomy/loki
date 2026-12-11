@@ -2491,8 +2491,9 @@ cmd_stop() {
                 echo "                     Other folders keep running. Marks this"
                 echo "                     project stopped in the dashboard registry."
                 echo "  loki stop 52       Stop only session #52 in this folder."
-                echo "  loki stop --all    Stop every live Loki 10 run you own: this folder,"
-                echo "                     your registered projects and Loki's own checkouts"
+                echo "  loki stop --all    The kill switch (same as loki control stop --all): mark every"
+                echo "                     registered open program stopped and stop every live Loki 10 run"
+                echo "                     in this folder, the registered checkouts and Loki's own checkouts"
                 echo ""
                 echo "The shared dashboard stays up if other projects are still"
                 echo "running; it is stopped only when no project remains (or --all)."
@@ -2826,11 +2827,11 @@ PYDASH
         fi
     fi
 
-    # --all: every live Loki 10 run this user owns, in this folder, the registered projects and Loki's own checkouts,
-    # stopped through its verified run.pid (loki internal stop-run with LOKI_STOP_SCOPE=all; run_status.ts
-    # runStopAllVerb). Nothing is killed by name or pattern.
+    # --all: the one kill switch, the same command as `loki control stop --all` (loki-ts/src/commands/control.ts killSwitch):
+    # every registered open program is marked stopped, and every live Loki 10 run in this folder, the registered checkouts
+    # and projects and Loki's own checkouts is stopped through its verified run.pid. Nothing is killed by name or pattern.
     if [ "$stop_all" = true ]; then
-        ( LOKI_DIR="$LOKI_DIR" LOKI_STOP_SCOPE=all _loki_bun_delegate internal stop-run || { [ -z "${_LOKI_DELEGATE_WHY:-}" ] || echo "loki stop --all needs the Bun engine to stop Loki 10 runs: ${_LOKI_DELEGATE_WHY}" >&2; exit 1; } ) || true
+        ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate control stop --all || { [ -z "${_LOKI_DELEGATE_WHY:-}" ] || echo "loki stop --all needs the Bun engine: ${_LOKI_DELEGATE_WHY}" >&2; exit 1; } ) || true
 
         # FIX-DOCKER-STOP --all: also reap EVERY loki-mode container on this
         # machine (parity with the machine-wide PID kill above). Best-effort.

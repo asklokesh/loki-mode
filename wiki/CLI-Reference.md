@@ -307,7 +307,7 @@ is still running, and is stopped only when no project remains.
 ```bash
 loki stop          # stop ONLY the current folder's session
 loki stop 52       # stop only session #52 in this folder
-loki stop --all    # stop every live Loki 10 run you own (this folder, registered projects, Loki's own checkouts)
+loki stop --all    # the kill switch (same as loki control stop --all): mark open programs stopped, stop every live Loki 10 run you own
 ```
 
 `loki stop --all` stops each run through the pid its supervisor recorded
