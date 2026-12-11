@@ -437,6 +437,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("A run with nothing to deliver closes its early draft", "loki start owner/repo#N", NO_EVIDENCE),
   feat("A rerun of an issue with an open Loki draft continues its open items", "loki start owner/repo#N", codeOnly("a real rerun was refused while the draft listed open items; use --fresh")),
   feat("A reviewer finding still held becomes one question with choices; a fixable one gets one more builder turn", "loki start, loki answer --accept or --text", NO_EVIDENCE),
+  feat("A run that would end FAILED or PARTIAL first has a model sort each open item (fix now, not this change, cannot in this run) and fixes the fix-now items in the same run; a round that closes nothing is undone (off: LOKI_E10_FIX_IN_RUN=0)", "loki start", codeOnly("three stub legs on an injected judge answer; no real run measured")),
   feat("The next step for each open item is written by a model and never says to rerun when that cannot help", "end of run, the Hub", codeOnly("a real run advised a rerun that was then refused")),
   feat("Task size judged by a model", "loki start", realRun("intake size judged by a model on two real runs")),
   feat("Example text in quotes inside an acceptance line is not read as something the change must add", "loki start", realRun("11.216.1: the lines a 11.216.0 run held were met")),

@@ -5165,4 +5165,69 @@ dr_run optout E2E_STUB_PROOF=multiply LOKI_E10_ONE_ROAD=0; DRF="$(rw_facts)"
 case "$DRF" in "VERIFIED road=text "*) ok "DR-4 opt-out: LOKI_E10_ONE_ROAD=0 keeps the plain road and its VERIFIED, with the proof knob on ($DRF)" ;; *) bad "DR-4 opt-out gave: $DRF" ;; esac
 # ---- DEFAULT ROAD end ----
 
+# ---- FIX IN RUN (founder order 2026-12-10, engine10/fix_in_run.ts, machine.ts closeOpenItems): a run that would end FAILED or PARTIAL has a model sort each
+# open item (fix now, not this change, cannot in this run) and fixes the fix-now items in the same run before seal. The judge is answered by the wrapper
+# below (FIR_MODE), the closure session's fix by FIR_FIX; LOKI_JUDGE=on for these legs only. The run: a wrong multiply(), normal fix rounds that change
+# nothing useful (E2E_STUB_FIX=noprogress), so the first reading is FAILED. Plants (each makes the named leg fail):
+#  F1. machine.ts: drop `|| (fixInRunOn() && !judgeOff())` from the closeOpenItems gate (FIR-1 reads FAILED, no closure session).
+#  F2. machine.ts closeOpenItems: drop the `work = js.filter(... "fix" ...)` line's confidence test and give every item work (FIR-2 runs a session).
+#  F3. machine.ts closeOpenItems undo: `git revert` instead of the reset (FIR-3 head_sha differs from the branch tip).
+#  F4. fix_in_run.ts outcomeLine: drop "(disclosed, not blocking)" (the item lines hold the label: FIR-1 reads PARTIAL).
+FIRD="$T/fir"; mkdir -p "$FIRD/bin"
+cat > "$FIRD/bin/claude" <<'FIRSTUB'
+#!/bin/bash
+# FIX IN RUN leg wrapper: answers the open-items judge from FIR_MODE (fix | cannot), any other judge with no usable answer, and the closure fix session
+# (its brief carries the judge's "Instruction: ") with FIR_FIX (fixit: multiply becomes a * b; touch: a comment only); everything else is the shared stub.
+p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
+case "$p" in
+  "Question (open-items)"*) python3 -I -c '
+import json, re, sys
+p, mode = sys.argv[1], sys.argv[2]
+block = p.split("Open items:\n", 1)[1].split("\n\n", 1)[0]
+items = []
+for l in block.split("\n"):
+    m = re.match(r"(\d+)\. ", l)
+    if m: items.append({"n": int(m.group(1)), "outcome": mode, "reason": "stub judgment: " + mode, "instruction": "make multiply return a * b" if mode == "fix" else "", "confidence": 0.9})
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "stub\n" + json.dumps({"items": items}), "total_cost_usd": 0.001}))' "$p" "${FIR_MODE:-fix}"; exit 0 ;;
+  "Question ("*) echo '{"type":"result","subtype":"success","is_error":false,"result":"no answer","total_cost_usd":0}'; exit 0 ;;
+esac
+if [ "${LOKI_E10_STAGE:-}" = fix ]; then case "$p" in *"Instruction: "*)
+  [ -n "${FIR_LOG:-}" ] && echo closurefix >> "$FIR_LOG"
+  case "${FIR_FIX:-fixit}" in
+    fixit) python3 -I -c 's=open("calc.ts").read(); i=s.rfind("return a + b;"); open("calc.ts","w").write(s[:i]+"return a * b;"+s[i+13:])' ;;
+    touch) printf '// closure round touched this\n' >> calc.ts ;;
+  esac
+  echo "LOKI_DONE"; exit 0 ;; esac; fi
+exec "$FIX/bin/claude" "$@"
+FIRSTUB
+chmod +x "$FIRD/bin/claude"
+fir_run() { # fir_run <name> [VAR=value...] -> FIR_FACTS: "<verdict> sessions=<closure fix sessions> head_is_tip=<yes|no> items=<outcome words>"
+    local name="$1" d rid tip; shift
+    d="$(mktemp -d "$T/fir.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
+    git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid
+    git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$d/repo" commit -q -m base
+    FIR_OUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIRD/bin/claude" FIX="$FIX" PATH="$FIX/bin:$PATH" \
+        LOKI_JUDGE=on LOKI_JUDGE_MAX=50 E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress E2E_STUB_LOG="$d/stub.log" FIR_LOG="$d/fir.log" LOKI_E10_PLAN=1 GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
+    rid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$d/repo/.loki/engine.json" 2>/dev/null)"
+    tip="$(git -C "$d/repo" rev-parse -q --verify "refs/heads/loki/$rid" 2>/dev/null || echo none)"
+    FIR_FACTS="$(python3 -I - "$d/repo/.loki/runs/$rid/receipt.json" "$tip" "$d/fir.log" <<'FIRPY'
+import json, os, re, sys
+try: r = json.load(open(sys.argv[1]))
+except Exception: print("no-receipt"); sys.exit(0)
+n = len(open(sys.argv[3]).read().split()) if os.path.exists(sys.argv[3]) else 0
+items = sorted({re.sub(r"^open item \d+ \([^)]*\): ([^:]*):.*$", r"\1", l) for l in r.get("not_proven", []) if l.startswith("open item ")})
+summary = [l for l in r.get("not_proven", []) if l.startswith("fix in run: ")]
+print("%s sessions=%d head_is_tip=%s items=%s summary=%s" % (r.get("verdict"), n, "yes" if r.get("head_sha") == sys.argv[2] else "no", "|".join(items), (summary or ["none"])[0][:120]))
+FIRPY
+)"
+}
+fir_run fixed FIR_MODE=fix FIR_FIX=fixit
+case "$FIR_FACTS" in "VERIFIED sessions=1 head_is_tip=yes items=fixed in this run summary=fix in run: 1 round run, 1 kept; the first reading was FAILED, the published one is VERIFIED"*) ok "FIR-1 fix in run: the judge says fix now, one round closes every item, the FAILED run is published VERIFIED, each item and the round on the receipt ($FIR_FACTS)" ;; *) bad "FIR-1 fix in run gave: $FIR_FACTS ($(grep -E '^(Outcome|Reason)' <<< "$FIR_OUT" | tr '\n' ' '))" ;; esac
+fir_run cannot FIR_MODE=cannot
+case "$FIR_FACTS" in "FAILED sessions=0 head_is_tip=yes items=cannot be done in this run summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
+fir_run nothing FIR_MODE=fix FIR_FIX=touch
+case "$FIR_FACTS" in "FAILED sessions=1 head_is_tip=yes items=Loki tried to fix it in this run, still open summary=fix in run: 1 round run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: a round that closes nothing is undone, the first reading is published and its head_sha is the run branch's tip ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
+# ---- FIX IN RUN end ----
+
 finish
