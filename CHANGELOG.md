@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.224.0 (2026-12-10)
+
+Roadmap items 4 and 9. Zero false VERIFIED: a set of known-wrong changes that Loki is run against, with the ones it misses published as named gaps. Release discipline: every release now states its evidence. Also four small honesty fixes in the Hub and the command line.
+
+### Added
+- A seeded set of 10 known-wrong changes and 2 correct ones, run through Loki's verify and seal on a stand-in model (`tests/min/false-verified.sh`). Each wrong change is recorded as caught or missed. A wrong change that reads VERIFIED and is not a named gap fails the set; a named gap that starts being caught also fails it, so the list cannot go stale.
+- `scripts/release.sh --check-false-verified --notes FILE` runs the set and records the result for that commit.
+- Release notes gain an "Evidence" section computed at ship time, not typed. For the shipped commit it says whether each of these exists: a full local suite pass, a result of the seeded set, a blind score, and real runs recorded on this version (at least 5). Each line reads "yes" with where, or "not run on this candidate". Suite, set and score results count only from a clean tree whose runtime files are identical to the release.
+- A full local suite pass now leaves a record of the commit it ran on. Before, it left none.
+- `--require-evidence` (suite, false-verified, score, real-run), or a default file, makes a release refuse when a named kind is missing. The default today is report only.
+
+### Added: where the build stage's cost goes
+- Each run now records where the build stage's cost went: the first build, review hand-backs, unmet acceptance lines, missing proof scripts, retries and the reviewer, with turns, tokens and repeated file reads per part. The Hub's Cost and time tab shows it in one line. A number a route does not report is shown as not measured, never as zero.
+- This is a measurement for roadmap item 8 and changes no behaviour. On one measured run the build stage cost several times a plain Claude Code session's whole run; this record is what will say which part to cut.
+
+### Fixed
+- A work title is cut at a word, never mid-word, and the work page shows it whole. Titles already cut by older runs are read whole again.
+- A run with no dollar price says why (no session reported a price; a run on a subscription has none) and shows its tokens when the run recorded them. No price is estimated.
+- `loki start` and `loki control serve` say once a day, in one line, when a newer release exists, and the Hub's sidebar and Settings say it too. The notice existed but was printed only by `loki version`. It never delays a run, reads only the public version number, and is off with `LOKI_NO_UPDATE_CHECK=1`, in CI and in air-gapped mode.
+- When the final review's adjudicator says a finding can be fixed, a continue run's builder now gets that instruction, as it already did for findings from the build stage. When the earlier run's folder is not on this machine, the run says that advice is not available.
+- Every Hub box that takes typed text was checked with an ordinary long sentence. One refused it: the accuracy override reason could not be typed on two lines. Fixed.
+
+### Known gaps, measured or expected
+- Measured: a change that does nothing (only a comment added) reads VERIFIED with nothing holding it. The cause is not yet diagnosed, and it is not known whether a real model session behaves the same as the stand-in.
+- Measured: a change that only claims the work was already done is caught (PARTIAL).
+- Of the 10 wrong changes, 2 were run by hand. The other 8 labels are read from the code and not measured: 4 are expected to be caught (weakening a test, editing config, breaking an existing test, claiming an untested line) and 4 to be missed (special-casing the test's values, matching words and not meaning, editing CI, editing outside the task).
+
+### Limits
+- The full set has not been run, so no count of caught and missed is stated. This release's own Evidence section reads "not run on this candidate" on all four lines.
+- A finding first raised by the final review is still not fixed inside the same run; the run ends and the next one carries the advice.
+- Real runs are matched by version number only. Evidence is stated per release, not yet per claim in the notes.
+- A person on an older version sees the newer-release notice only after upgrading to this one.
+- The Hub cannot tell which reason applies when a run has no dollar price, so it names both.
+- The stand-in model is lenient by design. The set shows what Loki's own gates catch, not what a real session would attempt.
+
+### Truth meter
+- Truth meter: not measured on this candidate (2324f9197); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (2324f9197).
+- False VERIFIED set: not run on this candidate (2324f9197).
+- Blind score: not run on this candidate (2324f9197).
+- Real runs: not run on this candidate (none recorded for v11.224.0 in ~/.loki-dev/db/user-runs.csv).
+
 ## v11.223.0 (2026-12-10)
 
 Three roadmap pieces: labels only from measurements (item 3), what is not proven is shown as experimental (item 10, first part), and verify no longer runs the whole suite of every package that merely depends on a change (item 8).
