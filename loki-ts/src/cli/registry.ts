@@ -453,6 +453,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Show knowledge, turn it on or off", "loki knowledge show, on, off; LOKI_KNOWLEDGE=off", NO_EVIDENCE),
   feat("Knowledge in its own pull request", "loki.yaml knowledge.delivery: separate-pr", NO_EVIDENCE, "prev"),
   feat("Accept a held review question, or answer it in words", "loki answer <run> --accept, --text", NO_EVIDENCE),
+  feat("What happened to earlier Loki pull requests (merged as delivered or edited, closed, reverted, checks) is recorded and read into the next issue run's brief", "loki runs --outcomes; LOKI_OUTCOMES=off", NO_EVIDENCE),
 ];
 
 export function classOf(c: CmdSpec): CmdClass {

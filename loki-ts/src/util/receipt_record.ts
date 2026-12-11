@@ -11,6 +11,7 @@ import { isEnvelope, type DsseEnvelope } from "../features/receipt_dsse.ts";
 import { kidOf } from "./receipt_signer.ts";
 import { passportsIn, runIdOfComment } from "./receipt_surface.ts";
 import { lokiYamlTexts, yamlKey, yamlList } from "./yaml_key.ts";
+import { stripInvisible } from "./redact.ts";
 import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
 
 
@@ -256,7 +257,8 @@ export function prRefOf(url: string): { host: string; repo: string; number: numb
 const REVERT_WINDOW_MS = 14 * 86_400_000;
 
 /** One pull request's outcome: state, whether the head moved after the delivered commit (files and line counts), a revert on the base branch since the
- *  merge, and the check runs on the delivered commit. null when the pull request itself cannot be read. Never throws. */
+ *  merge, and the check runs on the delivered commit (the first 100; commit statuses are not read). null when the pull request itself cannot be read.
+ *  The delivered commit is the sealed receipt's head_sha, the commit the pr stage pushes. Never throws. */
 export function readPrOutcome(a: { prUrl: string; runId: string; verdict: string | null; delivered: string | null; gh: OutcomeGh; now?: Date }): import("./repo_record.ts").RunOutcome | null {
   try {
     const ref = prRefOf(a.prUrl);
@@ -269,9 +271,10 @@ export function readPrOutcome(a: { prUrl: string; runId: string; verdict: string
     let edit: import("./repo_record.ts").RunOutcome["edit"] = { kind: "unknown", commits: null, base_merges: null, files: null, added: null, deleted: null, names: [] };
     if (delivered && delivered === head) edit = { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] };
     else if (delivered) {
-      const c = getJson(a.gh, host, `${base}/compare/${delivered}...${head}`, "{a: .ahead_by, m: ([.commits[]? | select((.parents | length) > 1)] | length), f: ((.files // []) | length), ad: ([.files[]?.additions] | add // 0), de: ([.files[]?.deletions] | add // 0), n: ([.files[]?.filename][0:20])}") as { a?: unknown; m?: unknown; f?: unknown; ad?: unknown; de?: unknown; n?: unknown } | undefined;
+      const c = getJson(a.gh, host, `${base}/compare/${delivered}...${head}`, "{st: .status, a: .ahead_by, m: ([.commits[]? | select((.parents | length) > 1)] | length), f: ((.files // []) | length), ad: ([.files[]?.additions] | add // 0), de: ([.files[]?.deletions] | add // 0), n: ([.files[]?.filename][0:20])}") as { st?: unknown; a?: unknown; m?: unknown; f?: unknown; ad?: unknown; de?: unknown; n?: unknown } | undefined;
       const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
-      if (c && num(c.a) !== null) edit = { kind: num(c.a) === 0 ? "as-delivered" : "edited", commits: num(c.a), base_merges: num(c.m), files: num(c.f), added: num(c.ad), deleted: num(c.de), names: Array.isArray(c.n) ? c.n.filter((x): x is string => typeof x === "string").map((x) => x.slice(0, 200)) : [] };
+      // only a head that descends from the delivered commit is measured: a rewritten branch (diverged, or behind it) would count base commits as edits
+      if (c && num(c.a) !== null && (c.st === "ahead" || c.st === "identical")) edit = { kind: num(c.a) === 0 ? "as-delivered" : "edited", commits: num(c.a), base_merges: num(c.m), files: num(c.f), added: num(c.ad), deleted: num(c.de), names: Array.isArray(c.n) ? c.n.filter((x): x is string => typeof x === "string").map((x) => stripInvisible(x).replace(/[\r\n\t]/g, " ").slice(0, 200)) : [] };
     }
     let reverted: import("./repo_record.ts").RunOutcome["reverted"] = null;
     if (merged && typeof pr.b === "string" && /^[A-Za-z0-9._/-]{1,200}$/.test(pr.b)) {
@@ -279,7 +282,7 @@ export function readPrOutcome(a: { prUrl: string; runId: string; verdict: string
       if (Array.isArray(list)) {
         const mc = typeof pr.c === "string" && SHA_RE.test(pr.c) ? pr.c : null, title = new RegExp(`^Revert "[^\\n]*\\(#${number}\\)"`), body = new RegExp(`Reverts ${repo.replace(/[.]/g, "\\.")}#${number}\\b`, "i");
         const hit = list.find((x: { s?: unknown; m?: unknown }) => typeof x?.m === "string" && typeof x.s === "string" && ((mc !== null && new RegExp(`This reverts commit ${mc.slice(0, 7)}`).test(x.m)) || title.test(x.m) || body.test(x.m))) as { s: string } | undefined;
-        reverted = hit ? { sha: hit.s } : false;
+        reverted = hit ? { sha: hit.s } : list.length >= 100 ? null : false; // a full page may hide an older revert: not read, never "no"
       }
     }
     const on = delivered ?? head, runs = getJson(a.gh, host, `${base}/commits/${on}/check-runs?per_page=100`, "[.check_runs[]? | (.conclusion // \"pending\")]");

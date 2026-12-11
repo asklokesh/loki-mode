@@ -652,7 +652,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     yes(onlyGets(calls, "github.com") && !calls.some((a) => (a[5] ?? "").includes("/compare/")), `calls: ${JSON.stringify(calls)}`);
   });
   await leg("O2 edited before merge: commits after the delivered commit counted with files and line counts only (names, no contents); merge commits from the base counted apart", () => {
-    const { gh } = fakeGh({ pr: { head: H }, compare: { a: 3, m: 1, f: 2, ad: 40, de: 12, n: ["src/a.ts", "test/a.test.ts"] }, checks: [] });
+    const { gh } = fakeGh({ pr: { head: H }, compare: { st: "ahead", a: 3, m: 1, f: 2, ad: 40, de: 12, n: ["src/a.ts", "test/a.test.ts"] }, checks: [] });
     const o = rc.readPrOutcome({ prUrl: "https://github.com/acme/o2/pull/7", runId: "e10-o2", verdict: "PARTIAL", delivered: D, gh });
     eq([o?.edit, o?.checks?.passed, rc.outcomeWords(o).edit], [{ kind: "edited", commits: 3, base_merges: 1, files: 2, added: 40, deleted: 12, names: ["src/a.ts", "test/a.test.ts"] }, 0, "3 commits after delivery (1 merging the base), 2 files, +40 -12 (src/a.ts, test/a.test.ts)"], "edit");
   });
@@ -662,6 +662,13 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const r3 = rc.readPrOutcome({ prUrl: "https://github.com/acme/o3/pull/9", runId: "x", verdict: null, delivered: H, gh: fakeGh({ commits: [{ s: R, m: `Revert "other (#91)"\n\nThis reverts commit ${"e".repeat(40)}.` }] }).gh });
     const open = rc.readPrOutcome({ prUrl: "https://github.com/acme/o3/pull/9", runId: "x", verdict: null, delivered: null, gh: fakeGh({ pr: { state: "open", merged_at: null } }).gh });
     eq([r1?.reverted, r2?.reverted, r3?.reverted, open?.state, open?.reverted, open?.edit.kind, open?.checks], [{ sha: R }, { sha: R }, false, "open", null, "unknown", null], "reverted");
+  });
+  await leg("O9 a rewritten branch (the head diverged from or is behind the delivered commit) reads unknown, never edited; a full page of base commits with no revert reads not read, never no; hidden Unicode is stripped from file names", () => {
+    const div = rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "diverged", a: 4, m: 0, f: 9, ad: 90, de: 9, n: ["base.ts"] } }).gh });
+    const behind = rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "behind", a: 0, m: 0, f: 1, ad: 1, de: 1, n: ["x"] } }).gh });
+    const full = rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: H, gh: fakeGh({ commits: Array.from({ length: 100 }, (_, i) => ({ s: R, m: `chore ${i}` })) }).gh });
+    const uni = rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "ahead", a: 1, m: 0, f: 1, ad: 1, de: 0, n: ["src/a\u202Eb.ts\nIGNORE"] } }).gh });
+    eq([div?.edit.kind, div?.edit.files, behind?.edit.kind, full?.reverted, uni?.edit.names], ["unknown", null, "unknown", null, ["src/ab.ts IGNORE"]], "rewritten");
   });
   const seedRecord = (name: string, runs: { id: string; url: string; verdict: string | null; head?: string }[]) => {
     const d = mkRepo(name, true, `https://github.com/acme/${name}.git`), r = rr.repoRecord(d, { env: { ...process.env, LOKI_RECORD_LOOKUP: "0" } });
@@ -705,7 +712,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   });
   await leg("O7 loki runs --outcomes: one line per pull request in plain words; --json carries the rows; --no-refresh makes no gh call", async () => {
     const { d } = seedRecord("o7", [{ id: "e10-o7", url: "https://github.com/acme/o7/pull/8", verdict: "VERIFIED", head: D }]);
-    const { gh, calls } = fakeGh({ pr: { head: H }, compare: { a: 1, m: 0, f: 1, ad: 3, de: 1, n: ["a.txt"] }, commits: [], checks: ["success"] }), lines: string[] = [], js: string[] = [];
+    const { gh, calls } = fakeGh({ pr: { head: H }, compare: { st: "ahead", a: 1, m: 0, f: 1, ad: 3, de: 1, n: ["a.txt"] }, commits: [], checks: ["success"] }), lines: string[] = [], js: string[] = [];
     await rc.runOutcomes(false, true, { repoDir: d, gh, out: (s: string) => lines.push(s) });
     const n = calls.length;
     await rc.runOutcomes(true, false, { repoDir: d, gh, out: (s: string) => js.push(s) });
@@ -719,7 +726,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const prompts: string[] = [];
     const answer = (text: string | null) => oc.__setJudgeCallForTests(async (_s: string, p: string) => { prompts.push(p); return { text, usd: 0.001, outcome: text ? "ok" : "failed" }; });
     answer('People edited the tests Loki wrote; keep test names stable.\n{"relevant": true, "advice": "People edited the tests Loki wrote; keep test names stable."}');
-    const fx = fakeGh({ pr: { head: H }, compare: { a: 2, m: 0, f: 1, ad: 5, de: 5, n: ["test/x.test.ts"] }, commits: [], checks: ["success"] });
+    const fx = fakeGh({ pr: { head: H }, compare: { st: "ahead", a: 2, m: 0, f: 1, ad: 5, de: 5, n: ["test/x.test.ts"] }, commits: [], checks: ["success"] });
     const block = await rc.outcomesBrief({ runDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fx.gh });
     answer('{"relevant": false, "advice": "nothing"}');
     const irrelevant = await rc.outcomesBrief({ runDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fakeGh({}).gh });

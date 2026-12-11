@@ -25,7 +25,8 @@
 #             found by the merge sha or "Reverts owner/repo#N", an unrelated one not; O4 gh not signed in: only auth status, nothing stored; O5 delivered
 #             commit from the record's run copy, one row per pull request, another repository or host never read, outcomes.jsonl 0600; O6 final
 #             outcomes not re-read; O7 loki runs --outcomes table, --json, --no-refresh makes no call; O8 the implement brief block from the judge,
-#             none when not relevant, failed or LOKI_OUTCOMES=off
+#             none when not relevant, failed or LOKI_OUTCOMES=off; O9 a rewritten branch reads unknown, a full page of base commits with no
+#             revert reads not read, hidden Unicode stripped from file names
 #
 # Planted defects used to prove this suite can fail (2026-12-09, each planted alone in repo_record.ts, run, restored, rerun green):
 #   P1 parseRemote: host not lower-cased                         -> A1 red
@@ -58,6 +59,9 @@
 #   Q4 readPrOutcome: delivered == head not taken as as-delivered  -> O1, O5 red
 #   Q5 outcomesBrief: the relevant flag ignored                    -> O8 red
 #   Q6 readPrOutcome: "Reverts owner/repo#N" not matched           -> O3 red
+#   Q7 readPrOutcome: a diverged or behind head measured as edits   -> O9 red
+#   Q8 readPrOutcome: a full page with no revert read as "no"      -> O9 red
+#   Q9 readPrOutcome: file names kept with hidden Unicode          -> O9 red
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
