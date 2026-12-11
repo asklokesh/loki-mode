@@ -3,8 +3,10 @@
 // are counted apart, never as $0. Merge columns come from the pull request state GitHub reported (GET /v1/pr-state): a run with no PR link is
 // "No PR" and is not in the rate; a PR whose state could not be read is unknown, never "not merged".
 import { useEffect, useState } from "react";
-import { getOutcomes, getStats, getWork, notServed, type CostPerVerified, type RunRow, type StatsReport, type WorkResponse } from "../api";
-import { href } from "../lib/router";
+import { getOutcomes, getStats, getWork, notServed, type CostPerVerified, type RunRow, type StatsReport, type ViewFilter, type WorkResponse } from "../api";
+import { href, setQuery, useRoute } from "../lib/router";
+import { FilterBar, filterValues, viewSpecs } from "./FilterBar";
+import { useFilterChoices } from "../lib/data";
 import { mergeWeekly, weekly, type MergeWeek, type PrView } from "../lib/model";
 import { labelClass, labelText, latestMoney, usd, workMoney } from "../lib/pages";
 import { spendCaption } from "./Changes";
@@ -28,7 +30,7 @@ export function cpvCaption(c: CostPerVerified | null): string {
 }
 
 /** The page, pure in its props (no fetch), so a test can draw it. */
-export function SpendView({ d, runs, prs }: { d: SpendData; runs: RunRow[]; prs: PrView | null }) {
+export function SpendView({ d, runs, prs, bar = null }: { d: SpendData; runs: RunRow[]; prs: PrView | null; bar?: React.ReactNode }) {
   const [shown, setShown] = useState(PIECES);
   const weeks = weekly(runs);
   const merge = mergeWeekly(runs, prs);
@@ -38,6 +40,7 @@ export function SpendView({ d, runs, prs }: { d: SpendData; runs: RunRow[]; prs:
     <section className="page">
       <div className="dwrap">
         <p className="lede">What the money bought. Every figure here comes from the runs this control service holds.</p>
+        {bar}
         {d.statsErr ? <div className="err">{d.statsErr}</div> : null}
         {d.cpvErr ? <div className="err">{d.cpvErr}</div> : null}
         <div className="grid3">
@@ -92,15 +95,19 @@ export function SpendView({ d, runs, prs }: { d: SpendData; runs: RunRow[]; prs:
   );
 }
 
+/** HUB FILTERS R2: a run row against a view's filters, client side (the weekly table reads the runs App already holds). Pure. */
+export const runMatches = (r: Pick<RunRow, "origin_repo" | "runner" | "actor" | "model" | "started_at">, f: ViewFilter): boolean =>
+  (!f.repo || (r.origin_repo ?? "").toLowerCase() === f.repo.toLowerCase()) && (!f.runner || r.runner?.id === f.runner) && (!f.actor || r.actor === f.actor) && (!f.model || r.model === f.model) && (!f.since || (r.started_at ?? "") >= f.since);
 export function Spend({ runs, tick, prs }: { runs: RunRow[]; tick: number; prs: PrView | null }) {
+  const route = useRoute(), choices = useFilterChoices(), specs = viewSpecs(choices, ["repo", "runner", "actor", "model", "since"]), fv = filterValues(specs, route.query), fk = JSON.stringify(fv); // HUB FILTERS R2
   const [d, setD] = useState<SpendData>({ stats: null, statsErr: null, cpv: null, cpvErr: null, work: null, workErr: null, workMissing: false });
   useEffect(() => {
     let alive = true;
     const put = (p: Partial<SpendData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
-    getStats(null).then((s) => put({ stats: s, statsErr: null })).catch((e: Error) => put({ statsErr: e.message }));
-    getOutcomes().then((o) => put({ cpv: o.cost_per_verified_usd ?? null, cpvErr: null })).catch((e: Error) => put({ cpvErr: e.message }));
-    getWork({ bucket: "all" }).then((w) => put({ work: w, workErr: null, workMissing: false })).catch((e: unknown) => put({ work: null, workErr: (e as Error).message, workMissing: notServed(e) }));
+    getStats(fv.since ?? null, fv).then((s) => put({ stats: s, statsErr: null })).catch((e: Error) => put({ statsErr: e.message }));
+    getOutcomes(fv).then((o) => put({ cpv: o.cost_per_verified_usd ?? null, cpvErr: null })).catch((e: Error) => put({ cpvErr: e.message }));
+    getWork({ bucket: "all", repo: fv.repo ?? null, runner: fv.runner, actor: fv.actor, model: fv.model, since: fv.since }).then((w) => put({ work: w, workErr: null, workMissing: false })).catch((e: unknown) => put({ work: null, workErr: (e as Error).message, workMissing: notServed(e) }));
     return () => { alive = false; };
-  }, [tick]);
-  return <SpendView d={d} runs={runs} prs={prs} />;
+  }, [tick, fk]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <SpendView d={d} runs={runs.filter((r) => runMatches(r, fv))} prs={prs} bar={<FilterBar specs={specs} values={fv} onChange={setQuery} />} />;
 }

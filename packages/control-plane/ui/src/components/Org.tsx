@@ -5,7 +5,8 @@
 import { useEffect, useState } from "react";
 import { getMembers, getTokens, HttpError, listAudit, type AuditRow, type Member, type TokenRow, type WhoAmI } from "../api";
 import { accessText, ago, day, ORG_CLI, ORG_TABS, pageOf, tokenState, type OrgTab } from "../lib/model";
-import { href } from "../lib/router";
+import { href, setQuery, useRoute } from "../lib/router";
+import { FilterBar, filterValues, sinceOptions, type FilterSpec } from "./FilterBar";
 
 type Err = { status: number; code?: string; message?: string };
 const errOf = (e: unknown): Err => (e instanceof HttpError ? { status: e.status, code: e.code, message: e.message } : { status: 0, message: (e as Error)?.message });
@@ -24,9 +25,9 @@ export const whoText = (w: WhoAmI | null): string =>
   !w ? "Signed in with a token this page cannot describe." : w.kind === "owner" ? "Signed in as the owner of this Control Plane." : `Signed in as ${w.actor ?? w.kind}, role ${w.role ?? "unknown"}, scopes ${(w.scopes ?? []).join(", ") || "none"}.`;
 
 /** The Organisation page, pure: the tab bar, then the open tab's table or the sentence saying what this sign-in may not see. */
-export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, auditAt, onAudit }: {
+export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, auditAt, onAudit, auditBar = null }: {
   tab: OrgTab; who: WhoAmI | null; data: OrgData; loading: boolean; page: number; setPage: (n: number) => void; q: string; setQ: (s: string) => void;
-  auditAt: number; onAudit: (dir: 1 | -1) => void;
+  auditAt: number; onAudit: (dir: 1 | -1) => void; auditBar?: React.ReactNode;
 }) {
   const [what, need] = NEED[tab];
   const s = q.trim().toLowerCase();
@@ -66,6 +67,7 @@ export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, audit
             </>;
           })() : null}
 
+          {tab === "audit" ? auditBar : null}
           {!data.err && !loading && tab === "audit" && data.audit ? <>
             <div className="tw"><table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Result</th><th>Detail</th></tr></thead>
               <tbody>{data.audit.actions.map((a) => <tr key={a.id}><td title={a.ts}>{ago(a.ts)}</td><td className="mono">{a.actor}</td><td>{a.kind}</td><td className="mono">{clip(a.target)}</td><td>{a.result}</td><td>{clip(a.detail)}</td></tr>)}</tbody></table></div>
@@ -95,6 +97,15 @@ function Pager({ at, pages, total, go }: { at: number; pages: number; total: num
 }
 
 /** Loads the open tab only, and again when the tab or the audit page changes. */
+/** HUB FILTERS R2: the audit list's filters, with choices from the rows on screen: the actor, the kind (and each kind's group, such as "run."), and since. Pure. */
+const AUDIT_KEYS: FilterSpec[] = [{ key: "actor", label: "Who", options: [] }, { key: "kind", label: "Action", options: [] }, { key: "since", label: "Since", options: [] }];
+export function auditSpecs(rows: readonly { actor: string; kind: string }[], now = Date.now()): FilterSpec[] {
+  const u = (xs: string[]): string[] => [...new Set(xs.filter(Boolean))].sort();
+  const kinds = u(rows.map((r) => r.kind)), groups = u(kinds.filter((k) => k.includes(".")).map((k) => `${k.split(".")[0]}.`));
+  return [{ key: "actor", label: "Who", options: u(rows.map((r) => r.actor)).map((v) => ({ value: v, label: v })) },
+    { key: "kind", label: "Action", options: [...groups.map((g) => ({ value: g, label: `${g}*` })), ...kinds.map((v) => ({ value: v, label: v }))] },
+    { key: "since", label: "Since", options: sinceOptions(now) }];
+}
 export function Org({ tab, who }: { tab: OrgTab; who: WhoAmI | null }) {
   const [data, setData] = useState<OrgData>({});
   const [loading, setLoading] = useState(true);
@@ -102,7 +113,10 @@ export function Org({ tab, who }: { tab: OrgTab; who: WhoAmI | null }) {
   const [q, setQ] = useState("");
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const cursor = cursors[cursors.length - 1] ?? null;
+  const route = useRoute(), fv = filterValues(AUDIT_KEYS, route.query), fk = JSON.stringify(fv); // HUB FILTERS R2: actor, kind, since in the hash query
+  const specs = auditSpecs(data.audit?.actions ?? []);
   useEffect(() => { setPage(0); setQ(""); setCursors([null]); }, [tab]);
+  useEffect(() => { setCursors([null]); }, [fk]);
   useEffect(() => { setPage(0); }, [q]);
   useEffect(() => {
     let live = true; setLoading(true); setData({});
@@ -110,10 +124,10 @@ export function Org({ tab, who }: { tab: OrgTab; who: WhoAmI | null }) {
     const fail = (e: unknown): void => done({ err: errOf(e) });
     if (tab === "members") getMembers().then((r) => done({ members: r.members })).catch(fail);
     else if (tab === "tokens") getTokens().then((r) => done({ tokens: r.tokens })).catch(fail);
-    else listAudit(cursor).then((r) => done({ audit: r })).catch(fail);
+    else listAudit(cursor, 50, fv).then((r) => done({ audit: r })).catch(fail);
     return () => { live = false; };
-  }, [tab, cursor]);
+  }, [tab, cursor, fk]); // eslint-disable-line react-hooks/exhaustive-deps
   const auditAt = Number(cursor ?? 0) || 0;
-  return <OrgView tab={tab} who={who} data={data} loading={loading} page={page} setPage={setPage} q={q} setQ={setQ} auditAt={auditAt}
+  return <OrgView tab={tab} who={who} data={data} loading={loading} page={page} setPage={setPage} q={q} setQ={setQ} auditAt={auditAt} auditBar={<FilterBar specs={specs} values={fv} onChange={setQuery} />}
     onAudit={(dir) => setCursors((cs) => (dir === 1 && data.audit?.next_cursor ? [...cs, data.audit.next_cursor] : dir === -1 && cs.length > 1 ? cs.slice(0, -1) : cs))} />;
 }

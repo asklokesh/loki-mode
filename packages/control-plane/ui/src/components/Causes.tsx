@@ -3,6 +3,9 @@
 // New file: no view owns cross-run failure causes (Spend owns money, WorkDetail owns one run). Read only: nothing here changes a run.
 import { useEffect, useState } from "react";
 import { getCauses, type CauseGroup, type CausesReport } from "../api";
+import { setQuery, useRoute } from "../lib/router";
+import { FilterBar, filterValues, viewSpecs } from "./FilterBar";
+import { useFilterChoices } from "../lib/data";
 import { causeCost, causeHowOften, checkCause } from "../lib/model";
 
 /** One cause, plain sentence first. Check names show for a check cause; any other subject (a stop code, a stage) only under Details, which start closed. */
@@ -31,12 +34,13 @@ export function CauseCard({ g, rank }: { g: CauseGroup; rank: number }) {
 }
 
 /** The whole page for one report (no fetch, so it renders the same in a test). */
-export function CausesView({ report, repo, error }: { report: CausesReport | null; repo: string | null; error: string | null }) {
+export function CausesView({ report, repo, error, bar = null }: { report: CausesReport | null; repo: string | null; error: string | null; bar?: React.ReactNode }) {
   const w = report?.window;
   return (
     <section className="page">
       <div className="dwrap">
         <p className="lede">Why runs{repo ? ` in ${repo}` : ""} ended below VERIFIED, from the records Loki keeps. It reads and advises; it changes no run.</p>
+        {bar}
         {error ? <div className="err">{error}</div> : null}
         {!report && !error ? <div className="empty">Loading</div> : null}
         {w ? <p className="note">{w.runs_read} runs read: {w.blamed} below VERIFIED, {w.ok} VERIFIED or already done.</p> : null}
@@ -52,6 +56,8 @@ export function CausesView({ report, repo, error }: { report: CausesReport | nul
 export function Causes({ repo, finished }: { repo: string | null; finished: number }) {
   const [report, setReport] = useState<CausesReport | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { getCauses(repo).then((r) => { setReport(r); setError(null); }).catch((e: Error) => setError(e.message)); }, [repo, finished]);
-  return <CausesView report={report} repo={repo} error={error} />;
+  const route = useRoute(), choices = useFilterChoices(), specs = viewSpecs(choices, ["repo", "runner", "actor", "model", "since"]), fv = filterValues(specs, route.query), fk = JSON.stringify(fv); // HUB FILTERS R2: the hash repo wins over the page's
+  const r0 = fv.repo ?? repo;
+  useEffect(() => { getCauses(r0, fv).then((r) => { setReport(r); setError(null); }).catch((e: Error) => setError(e.message)); }, [r0, finished, fk]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <CausesView report={report} repo={r0} error={error} bar={<FilterBar specs={specs} values={fv} onChange={setQuery} />} />;
 }

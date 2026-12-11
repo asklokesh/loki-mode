@@ -1108,6 +1108,19 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(wd.ranOn({ runner: null, actor: null, started_by: null }), null, "nothing recorded: no tile");
     eq(wl.workSpecs([{ origin_repo: "a/b", runner: { id: "rn_pppppppppppppppp", name: "pod-0" }, actor: "ana", model: "sonnet" }] as never, 0).map((f: { key: string; options: unknown[] }) => [f.key, f.options.length]), [["repo", 1], ["runner", 1], ["actor", 1], ["model", 1], ["since", 3]], "work filters");
   });
+  // HUB FILTERS R2 (written, not run). Defects: FilterBar.tsx choicesOf drops runners (the runner count reads 0); Spend.tsx runMatches ignores runner (match
+  // row reads 2); Org.tsx auditSpecs drops the kind groups (kinds read 2); api.ts listAudit drops kind (the path lacks kind=run.).
+  await leg("hub wiring: Changes, Spend, Why runs fail and the audit log share the filter choices, filter runs the server's way, and send their filters", async () => {
+    const fb = await import(join(ui, "components/FilterBar.tsx")), sp = await import(join(ui, "components/Spend.tsx")), org = await import(join(ui, "components/Org.tsx"));
+    const rows = [{ origin_repo: "a/b", runner: { id: "rn_x", name: "pod-1" }, actor: "ana", model: "sonnet", started_at: "2026-12-09T00:00:00Z" }, { origin_repo: "c/d", runner: null, actor: "bo", model: "haiku", started_at: "2026-11-01T00:00:00Z" }];
+    const c = fb.choicesOf(rows);
+    eq([c.repos.length, c.runners.length, c.actors.length, c.models.length, fb.viewSpecs(c, ["runner", "since"], 0).map((x: { key: string }) => x.key).join(",")], [2, 1, 2, 2, "runner,since"], "choices");
+    eq([rows.filter((r) => sp.runMatches(r, { runner: "rn_x" })).length, rows.filter((r) => sp.runMatches(r, { repo: "C/D" })).length, rows.filter((r) => sp.runMatches(r, { since: "2026-12-01" })).length], [1, 1, 1], "client match");
+    eq(org.auditSpecs([{ actor: "owner", kind: "run.start" }, { actor: "owner", kind: "runner.seen" }], 0)[1].options.length, 4, "kinds and groups");
+    sent = []; answer = () => json({ actions: [], total: 0, next_cursor: null });
+    await api.listAudit(null, 50, { actor: "ana", kind: "run.", since: "2026-12-01" });
+    eq(sent.map((x) => x.path), ["/v1/audit?limit=50&actor=ana&kind=run.&since=2026-12-01"], "audit query");
+  });
   // ---- Repository page: Open issues card (RepoIssues.tsx, lib/issues.ts) against GET /v1/repos/issues and POST /v1/repos/start-issues ----
   // Planted defects (Builder 4, 2026-12-10; each applied alone to a committed tree, run with a throwaway HOME, restored with git checkout):
   //   I1 lib/issues.ts startBody always sends checkout (null with managed): the "sends exactly the route's fields" leg turns red.

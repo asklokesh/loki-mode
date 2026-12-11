@@ -1,5 +1,6 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { choicesOf as choicesOfRuns } from "../components/FilterBar";
 import { getPrState, getRunDetail, getStartRequest, getWork, getWorkspace, listAllRuns, notServed, probeWhoami, watchRuns, type RunRow, type StartAck, type WhoAmI, type WorkQuery, type WorkResponse } from "../api";
 import { isRunning, runKey, repoName, startView, tenancyFrom, type PrView } from "./model";
 
@@ -161,4 +162,11 @@ export function useStartWatch(): StartWatch {
     return v;
   }, []);
   return { view, busy: view?.phase === "starting", run, clear: useCallback(() => { gen.current++; setView(null); }, []) };
+}
+
+/** HUB FILTERS R2: the filter choices every list view offers, from the newest runs (two pages of GET /v1/runs); empty until they load, never an error. */
+export function useFilterChoices(): import("../components/FilterBar").FilterChoices {
+  const [c, setC] = useState<import("../components/FilterBar").FilterChoices>({ repos: [], runners: [], actors: [], models: [] });
+  useEffect(() => { let live = true; listAllRuns({}, 2).then((r) => { if (live) setC(choicesOfRuns(r.runs)); }).catch(() => {}); return () => { live = false; }; }, []);
+  return c;
 }
