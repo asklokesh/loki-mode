@@ -6,7 +6,7 @@
 // Static imports stay off seal.ts, machine.ts and implement.ts (seal and pr import this file; implement imports seal): machine.ts loads lazily.
 // THIN-WRAP (#712): runProofAuthor below is the independent proof session of the implement stage's thin route; implement imports it, so the same rule
 // keeps this file from importing implement.ts back.
-import { defaultBudgetsOn, MAX_TIMER_MS } from "../types.ts";
+import { cmdSilenceS, defaultBudgetsOn, MAX_TIMER_MS, noProgressRounds } from "../types.ts";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -38,10 +38,15 @@ export const proveBudgetS = (env: NodeJS.ProcessEnv = process.env): number => nu
 export const proveReserveOfS = (env: NodeJS.ProcessEnv = process.env): number => { const b = proveBudgetS(env); return Number.isFinite(b) ? b : 600; };
 /** NO-DEFAULT-BUDGET: the listing session's turn cap: 3 only with LOKI_E10_DEFAULT_BUDGETS=1 or LOKI_E10_PROVE_LIST_TURNS; otherwise none (the session's silence and loop kills end it). */
 export const proveListTurns = (env: NodeJS.ProcessEnv = process.env): number | undefined => { const n = Number((env["LOKI_E10_PROVE_LIST_TURNS"] ?? "").trim()); return Number.isInteger(n) && n > 0 ? n : defaultBudgetsOn(env) ? 3 : undefined; };
-export const scriptLimitS = (env: NodeJS.ProcessEnv = process.env): number => num(env["LOKI_E10_PROVE_SCRIPT_S"], 120);
-/** Repair (default on; LOKI_E10_PROVE_REPAIR=0 opts out): unproved asks go back to the implement session by same-session resume, at most MAX_REPAIR_ROUNDS. */
+/** NO-LIMITS (#827): one ask script's time limit: LOKI_E10_PROVE_SCRIPT_S, else 120 s only with LOKI_E10_DEFAULT_BUDGETS=1 (as proveBudgetS); otherwise none, and a script
+ *  that prints nothing for cmdSilenceS() seconds is stopped (the driver's silence watch below). */
+export const scriptLimitS = (env: NodeJS.ProcessEnv = process.env): number => num(env["LOKI_E10_PROVE_SCRIPT_S"], defaultBudgetsOn(env) ? 120 : Infinity);
+/** Repair (default on; LOKI_E10_PROVE_REPAIR=0 opts out): unproved asks go back to the implement session by same-session resume. NO-LIMITS (#827): at most
+ *  MAX_REPAIR_ROUNDS only with LOKI_E10_DEFAULT_BUDGETS=1; otherwise the rounds end when noProgressRounds() rounds in a row leave no fewer asks unproved. */
 export const proveRepairOn = (env: NodeJS.ProcessEnv = process.env): boolean => !off(env["LOKI_E10_PROVE_REPAIR"]);
 export const MAX_REPAIR_ROUNDS = 2;
+/** NO-LIMITS (#827): the ask count is the listed list, every line of it; MAX_ASKS applies only with LOKI_E10_DEFAULT_BUDGETS=1 (the rest is then a "not proved" note). */
+export const maxAsks = (env: NodeJS.ProcessEnv = process.env): number => (defaultBudgetsOn(env) ? MAX_ASKS : Infinity);
 
 export const MAX_ASKS = 12, NOT_RUN_HERE_EXIT = 3, TEARDOWN_S = 60, PROVER_MAX_S = 600, LIST_S = 90, PROVE_MIN_S = 120;
 const MARGIN_S = 10;
@@ -63,7 +68,12 @@ export const proveNotRun = (status: "not_run" | "killed", reason: string): Prove
 const clean = (s: string, n = 300): string => { const t = sanitizeReason(redactSecrets(s)); return t.length > n ? `${t.slice(0, n - 3)}...` : t; };
 const askFile = (id: string): string => `ask-${id}.sh`;
 /** Every file the prover session may write (the SDK route's .loki/ deny lets exactly these through). */
-export const proverOutputs = (dir: string): string[] => ["setup.sh", "teardown.sh", "endpoints", "pids", ...Array.from({ length: MAX_ASKS }, (_, i) => askFile(String(i + 1)))].map((f) => join(dir, f));
+export const proverOutputs = (dir: string, asks: number): string[] => ["setup.sh", "teardown.sh", "endpoints", "pids", ...Array.from({ length: asks }, (_, i) => askFile(String(i + 1)))].map((f) => join(dir, f));
+/** What the brief and the record say about one script's limit: its seconds, or the silence rule when it has none. */
+export const scriptRule = (scriptS: number): string => (Number.isFinite(scriptS) ? `Each script gets ${scriptS} seconds.` : `A script has no time limit, but one that prints nothing for ${cmdSilenceS()} seconds is stopped.`);
+const stoppedAfter = (scriptS: number): string => (Number.isFinite(scriptS) ? `timed out after ${scriptS}s` : `stopped after ${cmdSilenceS()}s with no output`);
+/** The driver's limit arguments: whole seconds, 0 for none (the silence watch then ends a silent script), and the silence seconds. */
+export const limArgs = (scriptS: number): string[] => [Number.isFinite(scriptS) ? String(Math.max(1, Math.ceil(scriptS))) : "0", String(Math.max(1, Math.ceil(cmdSilenceS())))];
 const ESCAPE = `A script may exit ${NOT_RUN_HERE_EXIT} (cannot be run here) only after the commands that could run the ask were tried: it prints each command it tried and what that command printed, and when the environment card above names a location for a service the ask needs, that location is among them.`;
 /** The prover's brief: the issue, the environment card, the fixed asks and the rules. Never the implementer's reply, plan or brief. Stage-own text, outside the cache-stable prefix. */
 export function proverBrief(issue: string, asks: { id: string; text: string }[], dir: string, card: string, scriptS: number): string {
@@ -80,7 +90,7 @@ export function proverBrief(issue: string, asks: { id: string; text: string }[],
       "- teardown.sh: stops every process id in $PROVE_DIR/pids and removes what setup.sh created.",
       `- ask-<id>.sh for each ask: exits 0 only if that ask works for a user of the fresh environment. Call each entry point the way its real caller does: for anything a client uses, the exact path and method the client code sends; for a page or component, that a page the app routes to renders it and the requests it makes succeed; for a library or command-line tool, one real invocation. ${ESCAPE}`,
     ].join("\n"),
-    `The harness runs setup.sh, then every ask script in id order, then teardown.sh, each with bash, from the repository root, which is also $PROVE_ROOT. Use paths relative to it and never an absolute path to this checkout: the same scripts also run on a checkout of the base commit, where an ask this change delivers should fail. Each script gets ${scriptS} seconds.`,
+    `The harness runs setup.sh, then every ask script in id order, then teardown.sh, each with bash, from the repository root, which is also $PROVE_ROOT. Use paths relative to it and never an absolute path to this checkout: the same scripts also run on a checkout of the base commit, where an ask this change delivers should fail. ${scriptRule(scriptS)}`,
     "Rules: do not edit, add or delete any file tracked by git, or any file in the repository outside that directory. Do not fix the code; this stage only checks it. Never weaken a check to make it pass: a script that exits 0 without exercising its ask is wrong.",
     "Before you finish, run setup.sh and then every ask script yourself, with PROVE_ROOT, PROVE_TMP (a fresh temporary directory you make outside the repository) and PROVE_DIR set as the harness sets them, then teardown.sh, and leave nothing running. A script that fails because of the script itself is yours to fix: wrong quoting, a request body or header the real caller does not send, data left over from your own earlier run, a name or key that collides on a second run. Never change what a script checks to make it pass; a script that also passes on the base commit is not counted. Every ask script must be safe to run more than once against the same environment and against a new one. The harness then runs your final scripts in a clean environment of its own (a new temporary directory, and any database or service set up again inside it), so nothing your own runs left behind is there.",
     "Finish with exactly one line: LOKI_DONE.",
@@ -160,16 +170,27 @@ export function endpointOwned(target: string, before: Set<number> | null, tmp: s
 }
 
 // One driver per pass, so a server setup.sh starts lives on for the ask scripts. After setup it waits for the harness's endpoint check ($OUT/go: run or
-// skip). Each script's output goes to a file (never a pipe a leftover process could hold open). The per-script limit kills the script; whatever it left
+// skip). Each script's output goes to a file (never a pipe a leftover process could hold open). The per-script limit (or, with none, cmdSilenceS() with no
+// new byte in the script's log) kills the script; whatever it left
 // in the group is reaped when the harness kills the driver's group; a detached daemon is stopped by its recorded id.
 const DRIVER = `set -u
-MODE="$1"; OUT="$2"; LIM="$3"; DIR="$4"; shift 4
+MODE="$1"; OUT="$2"; LIM="$3"; SIL="$4"; DIR="$5"; shift 5
+STEP=5; [ "$SIL" -lt 10 ] && STEP=1
 run_one() {
   name="$1"; s="$DIR/$1.sh"; rm -f "$OUT/$name.timeout"
   if [ ! -f "$s" ]; then printf 'missing\\n' > "$OUT/$name.exit"; return 0; fi
   bash "$s" > "$OUT/$name.log" 2>&1 < /dev/null &
   pid=$!
-  ( sleep "$LIM"; printf 'timeout\\n' > "$OUT/$name.timeout"; kill -KILL "$pid" 2>/dev/null ) > /dev/null 2>&1 < /dev/null &
+  if [ "$LIM" -gt 0 ]; then
+    ( sleep "$LIM"; printf 'timeout\\n' > "$OUT/$name.timeout"; kill -KILL "$pid" 2>/dev/null ) > /dev/null 2>&1 < /dev/null &
+  else
+    ( last=-1; quiet=0
+      while :; do
+        sleep "$STEP"; size=$(wc -c < "$OUT/$name.log" 2>/dev/null); size=$((size + 0))
+        if [ "$size" = "$last" ]; then quiet=$((quiet + STEP)); else quiet=0; last=$size; fi
+        if [ "$quiet" -ge "$SIL" ]; then printf 'silent\\n' > "$OUT/$name.timeout"; kill -KILL "$pid" 2>/dev/null; break; fi
+      done ) > /dev/null 2>&1 < /dev/null &
+  fi
   w=$!
   wait "$pid"; rc=$?
   kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null
@@ -189,7 +210,7 @@ const LIVE = new Set<LivePass>();
 /** Worker cancel (SIGINT/SIGTERM): every live pass gets its teardown, its group killed and its recorded ids stopped, before the worker exits. Never throws. */
 export function cancelProve(): void {
   for (const p of [...LIVE]) {
-    try { Bun.spawnSync(["bash", "-c", DRIVER, "loki-prove-driver", "teardown", p.out, "10", p.dir], { cwd: p.root, env: p.env, stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 15_000 }); } catch { /* best effort */ }
+    try { Bun.spawnSync(["bash", "-c", DRIVER, "loki-prove-driver", "teardown", p.out, "10", "10", p.dir], { cwd: p.root, env: p.env, stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 15_000 }); } catch { /* best effort */ }
     killGroup(p.pgid, "SIGKILL");
     try { cleanupSessionScratch(p.scratch, { termWaitMs: 1500 }); } catch { /* best effort */ } // proven ownership, never the pids file (runner/worker_proc.ts)
     LIVE.delete(p);
@@ -212,7 +233,7 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
     scriptS = o.scriptS ?? scriptLimitS(), passS = o.passS ?? 480, teardownS = o.teardownS ?? TEARDOWN_S;
   const base = plainTestEnv(), env = { ...base, ...(o.pathAppend?.length ? { PATH: [...(base["PATH"] ?? "").split(":").filter(Boolean), ...o.pathAppend].join(":") } : {}), ...scratchSessionEnv(scratch), PROVE_ROOT: root, PROVE_TMP: tmp, PROVE_DIR: dir }; // the env card's directories, appended as the implement session had them
   const before = listeningPorts();
-  const proc = Bun.spawn(withScratchMarker(scratch, ["bash", "-c", DRIVER, "loki-prove-driver", "pass", out, String(scriptS), dir, ...ids.map((id) => `ask-${id}`)]), { cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }); // #713: the pass's marker (runner/worker_proc.ts)
+  const proc = Bun.spawn(withScratchMarker(scratch, ["bash", "-c", DRIVER, "loki-prove-driver", "pass", out, ...limArgs(scriptS), dir, ...ids.map((id) => `ask-${id}`)]), { cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }); // #713: the pass's marker (runner/worker_proc.ts)
   const live: LivePass = { pgid: proc.pid, dir, root, tmp, out, env, since, scratch }; LIVE.add(live);
   let cut = false, endpoints: PassResult["endpoints"] = [], skipped: string | null = null, done = false;
   const stop = (): void => { cut = true; killGroup(proc.pid, "SIGKILL"); };
@@ -223,7 +244,7 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
     while (!done && !cut && !existsSync(join(out, "setup.exit"))) await Bun.sleep(100);
     if (!done && !cut && outcomeOf(out, "setup").exit === 0) {
       const recorded = ownedProcesses(scratch).map((x) => x.pid); // proven by the harness (nonce, directory, command line, parent), never the pids file
-      try { for (const line of readFileSync(join(dir, "endpoints"), "utf8").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 20)) { const [name = "", ...rest] = line.split(/\s+/); const target = rest.join(" "); endpoints.push({ name: clean(name, 40), target: clean(target, 200), ...endpointOwned(target, before, tmp, recorded, since) }); } } catch { /* no endpoints file: nothing to check */ }
+      try { for (const line of readFileSync(join(dir, "endpoints"), "utf8").split("\n").map((l) => l.trim()).filter(Boolean)) { const [name = "", ...rest] = line.split(/\s+/); const target = rest.join(" "); endpoints.push({ name: clean(name, 40), target: clean(target, 200), ...endpointOwned(target, before, tmp, recorded, since) }); } } catch { /* no endpoints file: nothing to check */ }
       const bad = endpoints.filter((e) => !e.ok);
       skipped = bad.length ? bad.map((e) => `${e.name} ${e.target}: ${e.why}`).join("; ") : null;
       writeFileSync(join(out, "go"), skipped ? "skip\n" : "run\n");
@@ -231,7 +252,7 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
     await proc.exited;
   } finally { clearTimeout(timer); signal.removeEventListener("abort", stop); killGroup(proc.pid, "SIGKILL"); }
   if (!existsSync(join(out, "driver.done")) && !existsSync(join(out, "teardown.exit"))) { // teardown always runs, even after a cut or an abort
-    const t = Bun.spawn(withScratchMarker(scratch, ["bash", "-c", DRIVER, "loki-prove-driver", "teardown", out, String(teardownS), dir]), { cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });
+    const t = Bun.spawn(withScratchMarker(scratch, ["bash", "-c", DRIVER, "loki-prove-driver", "teardown", out, ...limArgs(teardownS), dir]), { cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });
     const tt = setTimeout(() => killGroup(t.pid, "SIGKILL"), (teardownS + 5) * 1000);
     try { await t.exited; } finally { clearTimeout(tt); killGroup(t.pid, "SIGKILL"); }
   }
@@ -247,11 +268,11 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
 /** How one ask reads on head after a pass. */
 export function headVerdict(p: PassResult, id: string, scriptS = scriptLimitS()): { result: AskResult; reason: string } {
   const s = p.setup, h = p.asks[id] ?? { exit: "not run", tail: "" }, last = h.tail.split(" | ").pop() ?? "";
-  if (s.exit !== 0) return { result: "not proved", reason: `environment could not be built: setup failed (${s.exit === "timeout" ? `timed out after ${scriptS}s` : s.exit === "missing" ? "setup.sh missing" : `exit ${s.exit}`})${s.tail ? `: ${s.tail}` : ""}` };
+  if (s.exit !== 0) return { result: "not proved", reason: `environment could not be built: setup failed (${s.exit === "timeout" ? stoppedAfter(scriptS) : s.exit === "missing" ? "setup.sh missing" : `exit ${s.exit}`})${s.tail ? `: ${s.tail}` : ""}` };
   if (h.exit === "skipped") return { result: "not proved", reason: p.skipped ?? NOT_OURS };
   if (h.exit === 0) return { result: "proved", reason: "exit 0" };
   if (h.exit === NOT_RUN_HERE_EXIT) return { result: "not run here", reason: last || "no reason printed" };
-  if (h.exit === "timeout") return { result: "not proved", reason: `timed out after ${scriptS}s${last ? `: ${last}` : ""}` };
+  if (h.exit === "timeout") return { result: "not proved", reason: `${stoppedAfter(scriptS)}${last ? `: ${last}` : ""}` };
   if (h.exit === "missing") return { result: "not proved", reason: `script ${askFile(id)} missing` };
   if (h.exit === "not run") return { result: "not proved", reason: "not run: the pass stopped at its time limit" };
   return { result: "not proved", reason: `exit ${h.exit}${last ? `: ${last}` : ""}` };
@@ -294,20 +315,21 @@ export const proveStage: Stage = {
         if (!c.error && c.bad.length === 0) accepted = c.asks; else rejected = c.bad.length ? c.bad : [c.error ?? "no list"];
       }
       if (accepted === null) { rec.notes.push("not proved: asks could not be listed"); return finish(); }
-      if (accepted.length > MAX_ASKS) rec.notes.push(`not proved: more than ${MAX_ASKS} asks (${accepted.length} listed; the first ${MAX_ASKS} were run): ${clean(accepted.slice(MAX_ASKS).join(" | "), 300)}`);
-      fixed = accepted.slice(0, MAX_ASKS).map((text, i) => ({ id: String(i + 1), text }));
+      const cap = maxAsks();
+      if (accepted.length > cap) rec.notes.push(`not proved: more than ${cap} asks (${accepted.length} listed; the first ${cap} were run): ${clean(accepted.slice(cap).join(" | "), 300)}`);
+      fixed = accepted.slice(0, cap).map((text, i) => ({ id: String(i + 1), text }));
       writeFileSync(join(dir, "asks.json"), JSON.stringify(fixed, null, 2) + "\n");
       // 2. The prover: a fresh session on the session model; the issue, the card, the fixed asks and the tree; never the implementer's reply.
       const pre = snapshotDiff(ctx.repoDir, ctx.baseSha), proverId = `${ctx.runId}-prove`; rec.iteration_ids.push(proverId);
-      const proverS = Math.max(60, Math.min(PROVER_MAX_S, Math.floor(budgetS * 0.5)));
+      const proverS = defaultBudgetsOn() ? Math.max(60, Math.min(PROVER_MAX_S, Math.floor(budgetS * 0.5))) : Infinity; // NO-LIMITS (#827): PROVER_MAX_S only with budgets on (machine.ts already gives every session no limit then)
       const proverScratch = createSessionScratch(ctx.runDir); // the prover runs its own scripts: its TMPDIR is a harness scratch, cleaned after the session
-      const ps = await ctx.sessions.run({ stage: "prove", brief: proverBrief(issue, fixed, dir, card?.line ?? "", scriptS), tier: "development", iterationId: proverId, limitS: proverS, signal, cwd: ctx.repoDir, outputs: proverOutputs(dir), ...(pathAppend.length ? { pathAppend } : {}), sessionEnv: scratchSessionEnv(proverScratch) });
+      const ps = await ctx.sessions.run({ stage: "prove", brief: proverBrief(issue, fixed, dir, card?.line ?? "", scriptS), tier: "development", iterationId: proverId, limitS: proverS, signal, cwd: ctx.repoDir, outputs: proverOutputs(dir, fixed.length), ...(pathAppend.length ? { pathAppend } : {}), sessionEnv: scratchSessionEnv(proverScratch) });
       { const c = cleanupSessionScratch(proverScratch); if (c.stopped.length) rec.notes.push(`prove: the prover's own runs left ${c.stopped.length} process(es) running; stopped by the harness: ${clean(c.stopped.map((x) => `${x.pid} (${x.why})`).join(", "), 200)}`); if (c.kept) rec.notes.push(`prove: ${c.kept}`); } // its self-run (setup, asks, teardown) may leave services behind; proven ownership, as for implement
       const put = guardTree(ctx.repoDir, ctx.baseSha, pre); rec.tree_restored.push(...put);
       const edited = put.filter((f) => existsSync(join(ctx.repoDir, f))), added = put.filter((f) => !edited.includes(f)); // after the put-back an edited or deleted file is there again; a file the prover's own run created is gone
       if (edited.length) rec.notes.push(`not proved: the prover changed ${edited.length} file(s) in the tree (put back): ${clean(edited.join(", "), 200)}`);
       if (added.length) rec.notes.push(`prove: the prover's own run left ${added.length} new file(s) in the tree; they were removed: ${clean(added.join(", "), 200)}`);
-      if (ps.killed && !existsSync(join(dir, "setup.sh"))) rec.notes.push(`not proved: the prover session was stopped at its limit (${proverS}s) before it wrote setup.sh`);
+      if (ps.killed && !existsSync(join(dir, "setup.sh"))) rec.notes.push(`not proved: the prover session was stopped${Number.isFinite(proverS) ? ` at its limit (${proverS}s)` : ""} before it wrote setup.sh`);
       if (!signal.aborted) writeFileSync(join(dir, "prover.done"), JSON.stringify({ asks: fixed }) + "\n");
     }
     const ids = fixed.map((a) => a.id);
@@ -334,7 +356,8 @@ export const proveStage: Stage = {
       const readOnly = (o.wall?.readOnlyFiles as { path: string; content: string }[] | undefined) ?? [];
       let first: SessionRunOptions | null = implIds.length ? { stage: "implement", brief: savedImplementBrief(ctx) ?? "", tier: "development", iterationId: implIds[implIds.length - 1]!, limitS: STAGE_BUDGETS.implement.limitS, signal, cwd: ctx.repoDir, ...(typeof impl.model === "string" && impl.model !== ctx.model ? { model: impl.model } : {}), ...(pathAppend.length ? { pathAppend } : {}) } : null;
       const done: SessionResult = { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false };
-      for (let round = 1; first && round <= MAX_REPAIR_ROUNDS && repairable().length && !signal.aborted; round++) {
+      const budgets = defaultBudgetsOn(); let best = repairable().length, still = 0; // NO-LIMITS (#827): no round count without budgets; rounds with no fewer unproved asks end it
+      for (let round = 1; first && (!budgets || round <= MAX_REPAIR_ROUNDS) && repairable().length && !signal.aborted; round++) {
         if (leftS() < 90) { rec.notes.push(`prove: repair round ${round} not started (too little stage time left)`); break; }
         const repScratch = createSessionScratch(ctx.runDir);
         const r = await resumeForProve(ctx, { ...first, sessionEnv: scratchSessionEnv(repScratch) }, done, repairBrief(round, repairable(), dirRel), `-pv${round}`);
@@ -344,6 +367,8 @@ export const proveStage: Stage = {
         restoreReadOnly(readOnly); // a resume started here skips implement's own restore of the sealed Wall files
         if (leftS() < 30) { rec.rounds.push({ round, iteration_id: r.iterationId, failing: repairable().map((a) => a.id) }); rec.notes.push(`not proved: no stage time was left to run the scripts again after repair round ${round}`); break; }
         await headPass(round, r.iterationId);
+        const left = repairable().length;
+        if (left < best) { best = left; still = 0; } else if (!budgets && ++still >= noProgressRounds()) { rec.notes.push(`prove: repair stopped after round ${round}: ${noProgressRounds()} round(s) in a row left no fewer asks unproved (${left})`); break; }
       }
     }
     // 4. The base commit, last and only with time left: an ask that also passes there is not evidence of this change.
