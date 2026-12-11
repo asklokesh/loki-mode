@@ -3,5 +3,5 @@ name: loki-control-plane
 description: Loki Hub - the Control Plane alone (run store, API and UI)
 type: application
 version: 0.2.0
-appVersion: "11.232.0"
+appVersion: "11.233.0"
 home: https://www.autonomi.dev

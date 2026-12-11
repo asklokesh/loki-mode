@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.233.0 - a run waits out a usage limit and goes on by itself; Loki's own default limits removed (first part)
+
+First part of the work to remove every limit Loki itself imposes, so a goal can run for days or weeks (#827). Nothing here was run through the test suites or a real run yet; see Limits.
+
+### Changed
+- A run with no time or dollar cap set by the user now waits through a provider usage limit and continues by itself. It waits until the provider's stated reset when that is readable, and otherwise retries on a backoff that settles at every 5 minutes. It shows a waiting event, a heartbeat and one line on screen. After the wait it continues the same session when the provider recorded its id, and otherwise starts a fresh session told to check the work already in the tree. A run with a cap still pauses at once, resumable, and says why it did not wait. Out of credit keeps its existing deadline.
+- Fix rounds and closure rounds end on measured lack of progress, not on a count. The cap of 2 fix rounds applied even though the loop around it was already progress-bounded.
+- A wall limit the user set is honoured again; it had been dropped whenever Loki's default budgets were off, and clamped at 300 seconds.
+- Queued and child runs carry no default time limit (it was 120 minutes). A user's limit of any length works, and a user's `--parallel` above 4 is honoured in the queue.
+- A queued run with no time limit gets a Hub run token that lives 7 days (it silently got none). If a run outlives its token, its events stay spooled and are retried; nothing is lost, and the live view stops until `loki control backfill`.
+- Helpers follow the same rule as the run: dependency install, project discovery, the base run of a single test file, stop checks and the shell command ceiling no longer have fixed wall-clock limits. A command that can hang is still ended by the existing silence rule (no output and no change for the silence window), so a slow install that keeps printing is not killed.
+- A laptop that sleeps no longer has its session ended on wake as silent or hung.
+- `loki modernize`: a user's `--workers` above 32 and a user's step timeout are honoured; the per-unit cost cap the user never set applies only with `--budget`.
+- A pause no longer ends the run after one hour by default.
+
+### Added (not reachable by users yet)
+- The record and the planner for long goals worked as a program of parts: a durable record keyed by the goal (parts by id, acceptance lines, a measured file inventory, sealed old-behaviour tests with a coverage floor, progress counted only on lines that existed before a round), and a planner that plans one round at a time and never collapses into one whole-goal run when it cannot plan. The driver that uses them is in a later release.
+
+### Removed
+- The 120-minute default kill for queue items, the refusal of long timeouts, the clamp of `--parallel` to 4 in the queue, the 32 clamp on split slices, the fixed 600 second planner limit, the 32 clamp on modernize workers, the 300 second clamp on a user's wall limit.
+
+### Size
+- 27 files, 1,209 lines added, 179 deleted. Product source: 817 added, 162 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; no label file changed.
+- The fake-clock checks for the wait, the sleep rule and the cost of a rerun were run once from source. The program record's check went red for each of 13 planted defects.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818).
+- No real run: a usage-limit wait on a real account, a laptop sleep during a run and a long queued run have not been tried. Continuing the same session after a wait needs the SDK route and is not exercised by the stub.
+- These changes reach every ordinary run: more than 2 fix rounds can happen, shell commands may run up to 29 minutes, and stop checks are no longer cut at 60 seconds. Their effect on the cost and labels of small tasks is not measured.
+- A provider usage limit still pauses the work; Loki now waits instead of stopping. An expired login still stops work until a person logs in.
+- With no cap set, spend has no bound by design. It is metered and shown.
+- With no default budgets, the supervisor's hang rule may still stop a long pause after its window; fixed in a later release.
+
+### Truth meter
+- Truth meter: not measured on this candidate (392b128bb); no score exists on this machine.
+
 ## v11.232.0 - the legacy engine is removed; a spec of any size runs on the default engine
 
 About 63,000 lines deleted. One engine remains. Nothing here was run through the test suites or a real issue run yet; see Limits.
