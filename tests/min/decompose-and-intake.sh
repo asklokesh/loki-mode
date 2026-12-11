@@ -2999,6 +2999,35 @@ fs.mkdirSync(D + "/wk", { recursive: true });
   await until(async () => (await items(h)).some((i) => i.state === "queued")); const w = await work(h, partRunner()), r = await pd, q = rec(R, goal), a = part(q, "a"), it = (await items(h))[0];
   f.push("RP5 " + [w.rc, it.result.verdict, a.state, a.result.verdict, gok(R, "cat-file", "-e", "refs/heads/loki/prog-" + key + ":a.txt"), q.acceptance.find((l) => l.id === "L1").state].join(" ")); h.a.close(); }
 
+// RP6 the Hub halt stops new parts being sent: a halted Hub gets no item (the part keeps its recorded attempt and waits); after the halt is lifted the same
+// attempt is enqueued once
+{ const R = repo("rp6"), goal = "a halted hub", h = hub();
+  await h.call("POST", "/v1/queue/settings", { halt: true, reason: "maintenance" });
+  const r1 = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] })]), h), q1 = rec(R, goal), n1 = (await items(h)).length;
+  await h.call("POST", "/v1/queue/settings", { halt: false });
+  const p2 = go(R, goal, mkPlan([]), h); await until(async () => (await items(h)).length > 0); setWanted(R, goal, "held", "done looking"); const r2 = await p2, q2 = rec(R, goal);
+  f.push("RP6 " + [r1.rc, n1, part(q1, "a").state, part(q1, "a").attempt, /the Hub is halted \(maintenance\), so no part is sent to it/.test(r1.out), q1.wanted, r2.rc, (await items(h)).length, part(q2, "a").attempt].join(" ")); h.a.close(); }
+
+// RP7 a stop cancels the outstanding item and the worker stops: the program is stopped while a worker runs its part; the driver cancels the Hub item, the
+// worker's next heartbeat is refused (409), its run is stopped, and it never pushes or completes (the attempt branch stays at its base, no evidence)
+{ const R = repo("rp7"), goal = "stopped while remote", h = hub(), key = rg.programKey(goal).slice(0, 16), run = partRunner({ a: { wait: 60000 } });
+  const pd = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] })]), h);
+  await until(async () => (await items(h)).some((i) => i.state === "queued")); const wp = work(h, run, { env: { LOKI_QUEUE_LEASE_SEC: "10" } });
+  await until(async () => run.calls.length > 0); setWanted(R, goal, "stopped", "stopped by loki control stop --all");
+  const r = await pd, w = await wp, q = rec(R, goal), a = part(q, "a"), it = (await items(h))[0];
+  f.push("RP7 " + [r.rc, q.wanted, it.state, /its Hub item q-[0-9a-f-]+ was cancelled: the program was stopped/.test(r.out), /the lease on .* was lost/.test(w.err), g(R + ".git", "rev-parse", "refs/heads/loki/p-" + key + "/a/a1") === a.base_sha,
+    gok(R + ".git", "rev-parse", "--verify", "-q", "refs/loki/evidence/p-" + key + "/a/a1"), it.result === null].join(" ")); h.a.close(); }
+
+// RP8 a usage limit on the worker is not a failed part: the worker sees its run waiting on the provider, stops it and hands the item back as a non-counting
+// event with the reset time; no worker leases it before then, and the driver keeps waiting with nothing counted
+{ const R = repo("rp8"), goal = "a usage limit on the worker", h = hub(), resets = new Date(Date.now() + 3600_000).toISOString();
+  const run = partRunner({ a: { wait: 60000 } }), usage = async (task, o) => { const dir = o.cwd + "/.loki/runs/" + o.env.LOKI_E10_PRESET_RUN_ID; fs.mkdirSync(dir, { recursive: true }); new ev.EventLog(dir + "/events.jsonl", o.env.LOKI_E10_PRESET_RUN_ID).append("session.waiting", "implement", { reason: "usage_limit", resets_at: resets }); return run(task, o); }; usage.calls = run.calls;
+  const pd = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] })]), h);
+  await until(async () => (await items(h)).some((i) => i.state === "queued")); const w = await work(h, usage, { env: { LOKI_QUEUE_LEASE_SEC: "10" } });
+  const it = (await items(h))[0], again = await h.call("POST", "/v1/queue/lease", { owner: "other", kinds: ["part"] });
+  setWanted(R, goal, "held", "a person looks"); const r = await pd, q = rec(R, goal);
+  f.push("RP8 " + [w.rc, it.state, it.attempts, it.lease_expires_at === resets, again.body.item === null, /handed back to the queue until .*, not counted as an attempt/.test(w.err), r.rc, part(q, "a").state, part(q, "a").attempt].join(" ")); h.a.close(); }
+
 for (const l of f) console.log(l);
 process.exit(0);
 RPJS
@@ -3013,5 +3042,11 @@ grep -qxF 'RP4 true 0 0 409 lease_lost false true 1 true true done true true' <<
     && ok "remote RP4: a zombie whose lease expired cannot complete the part (409) or push over the live worker's work (compare-and-swap: lost); the driver lands the live worker's head" || bad "RP4: $(grep '^RP4 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP5 0 VERIFIED held VERIFIED (receipt TAMPERED: receipt_sha256 mismatch; not counted) false open' <<< "$RP" \
     && ok "remote RP5: the label never comes from the worker's completion: a pushed receipt that does not verify holds the part with the reason, nothing is merged and its line stays open" || bad "RP5: $(grep '^RP5 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP6 130 0 started 1 true running 130 1 1' <<< "$RP" \
+    && ok "remote RP6: a halted Hub gets no part (the part keeps its recorded attempt and waits, the program stays running); after the halt is lifted the same attempt is enqueued once" || bad "RP6: $(grep '^RP6 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP7 130 stopped cancelled true true true false true' <<< "$RP" \
+    && ok "remote RP7: a program stopped while a worker runs its part cancels the Hub item; the worker's next heartbeat is refused, its run is stopped, and it never pushes or completes (the attempt branch stays at its base, no evidence)" || bad "RP7: $(grep '^RP7 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP8 75 queued 0 true true true 130 started 1' <<< "$RP" \
+    && ok "remote RP8: a usage limit on the worker hands the item back as a non-counting event with the reset time (no attempt counted, no worker leases it before the reset); the driver keeps the part's attempt and counts nothing as failed" || bad "RP8: $(grep '^RP8 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 
 finish

@@ -1354,7 +1354,7 @@ export function scopesOverlap(a: readonly string[], b: readonly string[]): boole
 }
 /** What stopped a part's run, read from its own event log (<cwd>/.loki/runs/<id>/events.jsonl), never from words in its output: an expired login, spent
  *  credit, a usage-limit pause, a cancel, or the user's cap. null: the run ended with a result. */
-async function partStop(cwd: string, r: RunResult, since: number): Promise<{ kind: "wait" | "cancel" | "cap"; line: string; held: boolean } | null> {
+export async function partStop(cwd: string, r: RunResult, since: number): Promise<{ kind: "wait" | "cancel" | "cap"; line: string; held: boolean } | null> {
   const runs = join(cwd, ".loki", "runs"), mt = (id: string): number => { try { return statSync(join(runs, id, "events.jsonl")).mtimeMs; } catch { return -1; } };
   const id = r.runId && /^[A-Za-z0-9_.-]+$/.test(r.runId) ? r.runId : (() => { try { return readdirSync(runs).filter((x) => /^e10-[A-Za-z0-9-]+$/.test(x) && mt(x) >= since).sort((a, b) => mt(b) - mt(a))[0] ?? null; } catch { return null; } })(); // a stopped run may seal no receipt, so its id comes from its own log, written after the spawn
   const ev = id ? (await import("../engine10/events.ts")).readEvents(join(runs, id, "events.jsonl")) : [];

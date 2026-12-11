@@ -292,6 +292,10 @@ function sweepExpired(sqlite: Database, now: string, except: string | null = nul
   }
 }
 
+/** The lease pick's clause (one ? for now): no newer provider-wait hand-back of this item whose not_before is still ahead (queue.release rows, deferred). */
+/** F5 (#828): the lease pick's clause (one ? for now). A queued item's lease_expires_at is null, except after a provider-wait hand-back, where it holds the
+ *  provider's reset (not_before): no worker leases the item before then. The column is indexed with state (queue_items_lease), so the pick stays cheap. */
+const DEFERRED_UNTIL = "(lease_expires_at is null or lease_expires_at <= ?)";
 export type LeaseIn = { owner?: unknown; kinds?: unknown; repo?: unknown; lease_seconds?: unknown };
 /** Lease the next item: highest priority, then oldest. One immediate transaction: expired leases are swept, the overall and per-repository caps are
  *  counted, and the item is taken, so no two callers can pass a cap together or take one item. `repo` present (a string or null) limits the lease
@@ -322,8 +326,9 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
     if (hasRepo && repo !== null && full.includes(repo)) { out = { status: 200, body: { item: null, reason: "limit_repo", repo, max_active_per_repo: lim.maxActivePerRepo } }; return; }
     const kindIn = kinds.map(() => "?").join(", "), fullIn = full.map(() => "?").join(", ");
     const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && !hasRepo ? [`(repo is null or repo not in (${fullIn}))`] : []),
-      ...(o.orgRepos ? [o.orgRepos.length ? `repo in (${o.orgRepos.map(() => "?").join(", ")})` : "0"] : [])];
-    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : []), ...(o.orgRepos ?? [])];
+      ...(o.orgRepos ? [o.orgRepos.length ? `repo in (${o.orgRepos.map(() => "?").join(", ")})` : "0"] : []),
+      DEFERRED_UNTIL]; // F5 (#828): an item handed back for a provider wait is not leased before its not_before
+    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : []), ...(o.orgRepos ?? []), now];
     const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;
     if (!pick) {
       const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []));
@@ -394,17 +399,27 @@ export function finish(sqlite: Database, id: string, how: "complete" | "fail", b
   return out;
 }
 
-/** review S4: hand a held item back (another run is active in the worker's checkout): queued again, no attempt counted, one queue.release row. */
-export function release(sqlite: Database, id: string, b: { lease_token?: unknown; reason?: unknown }, o: { now?: Date; limits?: QueueLimits } = {}): QueueResult {
-  const now = (o.now ?? new Date()).toISOString(), maxReleases = (o.limits ?? queueLimits()).maxReleases ?? 20;
+/** review S4: hand a held item back (another run is active in the worker's checkout): queued again, no attempt counted, one queue.release row.
+ *  F5 (#828): with provider_wait true (the worker's provider hit a usage limit or its login expired) the hand-back is a non-counting infrastructure event:
+ *  it never counts toward the release limit, and with not_before (an ISO time, the provider's reset) no worker leases the item before then. */
+export function release(sqlite: Database, id: string, b: { lease_token?: unknown; reason?: unknown; provider_wait?: unknown; not_before?: unknown }, o: { now?: Date; limits?: QueueLimits } = {}): QueueResult {
+  const now = (o.now ?? new Date()).toISOString(), maxReleases = (o.limits ?? queueLimits()).maxReleases ?? 20, wait = b.provider_wait === true;
+  if (b.not_before !== undefined && b.not_before !== null && (!wait || typeof b.not_before !== "string" || Number.isNaN(Date.parse(b.not_before)))) return bad("not_before is an ISO time, given only with provider_wait true");
+  const notBefore = wait && typeof b.not_before === "string" ? new Date(Math.min(Date.parse(b.not_before), Date.parse(now) + 7 * 86_400_000)).toISOString() : null; // a reset more than a week away is read as a week
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
     sweepExpired(sqlite, now); // review 2 item 4: an expired lease is swept first, so it cannot be handed back without its attempt (409)
     const r = held(sqlite, id, b.lease_token);
     if (isResult(r)) { out = r; return; }
+    if (wait) {
+      sqlite.query("update queue_items set state = 'queued', lease_owner = null, lease_token_sha256 = null, lease_expires_at = ?, leased_at = null, updated_at = ? where id = ?").run(notBefore, now, id); // not_before kept in lease_expires_at while queued (DEFERRED_UNTIL)
+      record(sqlite, now, "release", id, "deferred", { owner: r.lease_owner, reason: typeof b.reason === "string" ? clip(b.reason, 300) : "the provider is waiting", not_before: notBefore });
+      out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row), not_before: notBefore } };
+      return;
+    }
     // review 2 item 1: hand-backs are counted from this item's queue.release actions rows (no schema change; the rows are kept for the retention).
     // At LOKI_QUEUE_MAX_RELEASES (20) the item fails with the reason instead of going back once more.
-    const released = (sqlite.query("select count(*) n from actions where kind = 'queue.release' and target = ?").get(id) as { n: number }).n;
+    const released = (sqlite.query("select count(*) n from actions where kind = 'queue.release' and target = ? and result != 'deferred'").get(id) as { n: number }).n;
     if (released >= maxReleases) {
       const err = `handed back ${released} times because another loki run was active in its checkout; failed`;
       sqlite.query("update queue_items set state = 'failed', lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, last_error = ? where id = ?").run(now, now, err, id);

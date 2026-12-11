@@ -911,6 +911,13 @@ export async function preparePart(item: { id: string; ref: string; request: Reco
   const partEnv = { ...ir.partRunEnv({ ...idn.env }, { progId: `prog-${m[1]}`, key: m[1]!, provider: rq.provider }), [ir.PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file };
   return { wt, runId, fetched, slice: rq.slice, logName: `program-${m[1]}-${m[2]}-${m[3]}`, env: partEnv, origin, names, ident: ["-c", `user.name=${idn.name}`, "-c", `user.email=${idn.email}`], record: mb.record, git: mb.git };
 }
+/** Fleet lane 5: whether a part's run is waiting out a provider usage limit right now (its newest event is session.waiting with reason usage_limit), and
+ *  the reset time the provider gave, read from the run's own event log. */
+export async function providerWaitOf(wt: string, runId: string): Promise<{ waiting: boolean; resetsAt: string | null }> {
+  const evs = (await import("../engine10/events.ts")).readEvents(join(wt, ".loki", "runs", runId, "events.jsonl"));
+  const w = evs.findLast((e) => (e.type as string) === "session.waiting" && e.data?.["reason"] === "usage_limit"), at = w?.data?.["resets_at"];
+  return { waiting: !!w && evs.at(-1) === w, resetsAt: typeof at === "string" && !Number.isNaN(Date.parse(at)) ? at : null };
+}
 /** Fleet lane 5: after a part's run on this worker: its run folder as an evidence commit on the work, both pushed by compare-and-swap (at least once,
  *  safe to repeat), and the copy of the run kept in this worker's record. The worker never merges into the program branch and never labels the program:
  *  the driver reads the receipt from what was pushed. lost: another holder moved the attempt branch, so this worker must not complete the item. */
@@ -1128,8 +1135,10 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       // its lease while another worker may already hold the item.
       const beatMs = Math.max(1000, Math.floor((leaseSec * 1000) / 3));
       let lastOk = Date.now(), cutOff = false;
+      let waitSeen: string | null = null; // fleet lane 5: a part run that is waiting out a provider usage limit is stopped and handed back (A0.6), never held here
       const hb = setInterval(async () => {
         refreshCheckoutLock(itemLoki, lockId);
+        if (part && !waitSeen) { const w = await providerWaitOf(part.wt, part.runId); if (w.waiting) { waitSeen = w.resetsAt ?? ""; runAbort.abort(); return; } }
         let okBeat = false;
         try {
           const h = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, { lease_token: token, lease_seconds: leaseSec, ...(part ? { stage: "running" } : {}) });
@@ -1169,6 +1178,20 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       busy = 0;
       if (part) { // fleet lane 5: fence, push, complete; the completion carries a summary only, the driver labels from the pushed receipt
         const pe = o.ci.env ?? process.env, verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
+        // A usage limit or an expired login is not a result: the lease goes back as a non-counting event with the reset time (A0.6), so the item, and
+        // other tenants' work, is not pinned to this worker while it waits; the driver keeps waiting on the item and counts nothing as failed.
+        const ps = waitSeen !== null ? { kind: "wait" as const, held: false, line: "the provider usage limit was reached during the run" } : await (await import("./issues_run.ts")).partStop(part.wt, res, t0);
+        if (ps?.kind === "wait") {
+          const resetsAt = waitSeen || (await providerWaitOf(part.wt, part.runId)).resetsAt;
+          try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/release`, { lease_token: token, provider_wait: true, reason: ps.line, ...(resetsAt ? { not_before: resetsAt } : {}) }); } catch { /* the lease expires */ }
+          d.err(`loki queue ${name}: ${item.id}: ${ps.line}; handed back to the queue${resetsAt ? ` until ${resetsAt}` : ""}, not counted as an attempt\n`);
+          held = null;
+          if (ps.held) { end = `${ps.line} (this worker stops leasing)`; if (once) last = 75; break; } // a login or credit wait needs a person: this worker takes nothing more
+          if (once) { last = 75; break; }
+          const ms = resetsAt ? Math.max(pollMs, Date.parse(resetsAt) - Date.now()) : pollMs * 6;
+          await Promise.race([sleep(ms), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
+          continue;
+        }
         let beat = { status: 0, body: {} as Record<string, unknown> };
         for (let k = 0; k < 3 && beat.status !== 200 && beat.status !== 409 && beat.status !== 404; k++) { try { beat = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, { lease_token: token, lease_seconds: leaseSec, stage: "pushing" }); } catch { await sleep(1000); } }
         if (beat.status !== 200) { d.err(`loki queue ${name}: ${item.id}: ${beat.status === 409 || beat.status === 404 ? "the lease was lost before the push" : "the Hub did not confirm the lease before the push"}; nothing was pushed or completed\n`); held = null; if (once) { last = 1; break; } continue; }
