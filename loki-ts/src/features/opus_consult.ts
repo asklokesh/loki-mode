@@ -151,11 +151,11 @@ const judgeMax = (env: NodeJS.ProcessEnv): number => countOf(env.LOKI_JUDGE_MAX,
 export function builderModel(env: NodeJS.ProcessEnv = process.env): string {
   return roleModel("dev", env) || [env.LOKI_MODEL_OVERRIDE, env.LOKI_SESSION_MODEL, env.LOKI_CLAUDE_MODEL_DEVELOPMENT, env.LOKI_MODEL_DEVELOPMENT].map((v) => (v ?? "").trim()).find((v) => familyOf(v) >= 0) || "sonnet";
 }
-/** The judge's model: LOKI_JUDGE_MODEL, else the advisor role (LOKI_ROLE_ADVISOR or LOKI_MODELS advisor=), else one family above the builder and never below it,
+/** The judge's model: the advisor role (LOKI_ROLE_ADVISOR or LOKI_MODELS advisor=), else one family above the builder and never below it,
  *  held at LOKI_MAX_TIER when that is set and at or above the builder (a ceiling below the builder keeps the builder's family: never below it). A tier the
  *  caller names is a floor the same way. null when the builder is not a Claude model (an opencode model id): a tool-less call runs on the Anthropic API only. */
 export function judgeModel(env: NodeJS.ProcessEnv = process.env, floor?: string): string | null {
-  const pin = (env.LOKI_JUDGE_MODEL ?? "").trim() || roleModel("advisor", env);
+  const pin = roleModel("advisor", env);
   if (pin) return resolveClaudeModel(pin);
   const b = familyOf(providerOf(env) === "opencode" ? roleModel("dev", env) || env.LOKI_OPENCODE_MODEL : builderModel(env)); // an opencode run on a non-Claude model has no API path for a tool-less call
   if (b < 0) return null;

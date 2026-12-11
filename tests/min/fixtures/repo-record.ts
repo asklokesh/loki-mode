@@ -735,7 +735,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   await leg("O8 the implement brief block: the judge reads the outcomes and its advice is shown over the evidence rows; not relevant, a failed judge or LOKI_OUTCOMES=off gives no block (and off makes no gh call)", async () => {
     const { d } = seedRecord("o8", [{ id: "e10-o8", url: "https://github.com/acme/o8/pull/2", verdict: "VERIFIED", head: D }]);
     const runDir = join(T, "o8-run"); mkdirSync(runDir, { recursive: true });
-    const env = { ...process.env, LOKI_JUDGE: "on", LOKI_JUDGE_MODEL: "claude-opus-5-5" };
+    const env = { ...process.env, LOKI_JUDGE: "on", LOKI_ROLE_ADVISOR: "claude-opus-5-5" };
     const prompts: string[] = [];
     const answer = (text: string | null) => oc.__setJudgeCallForTests(async (_s: string, p: string) => { prompts.push(p); return { text, usd: 0.001, outcome: text ? "ok" : "failed" }; });
     answer('People edited the tests Loki wrote; keep test names stable.\n{"relevant": true, "advice": "People edited the tests Loki wrote; keep test names stable."}');

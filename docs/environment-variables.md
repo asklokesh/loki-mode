@@ -46,6 +46,9 @@ with nowhere to look them up.
 | `LOKI_E10_ISSUE_ACCEPTANCE` | on | On an issue run, the label is checked against the issue's own acceptance lines: one short check marks each line met (with evidence that it was exercised) or not met, and any line not met makes the run PARTIAL. `0` turns the check and the cap off. `LOKI_E10_ISSUE_ACCEPTANCE_MODEL` picks the model for the check (default: the run's own model). |
 | `LOKI_PR_LABEL` | on | Loki sets a GitHub label on the pull request and the issue: `loki: safe to merge` on VERIFIED, `loki: needs you` otherwise. `0` turns it off. |
 | `LOKI_PR_FOOTER` | on | The pull request body ends with a "Built with Loki Mode" line and link. `0` leaves it out. |
+| `LOKI_BEFORE_AFTER` | on | `0` leaves the before and after section out of the pull request body. |
+| `LOKI_MIN_FREE_MB` | `200` | Free megabytes the volume holding the repository needs before a run starts; preflight blocks the run below it. |
+| `LOKI_PREFLIGHT_PROBE` | on | `0` skips the preflight check that the provider CLI is signed in. |
 | `LOKI_PR_AUTHOR` | `me` | `bot` opens the pull request as the bot account (`LOKI_PR_BOT_TOKEN`); anything else opens it as you. Wins over `pr.author` in loki.yaml. |
 | `LOKI_E10_PROOF_RERUN` | on | On an issue run, Loki runs the session's proof script (`$TMPDIR/loki-proof.sh`) again by itself after the session and every fix round, in a new empty directory; the acceptance check uses that run's real output and a failing re-run keeps the run from VERIFIED. `0` turns it off. `LOKI_E10_PROOF_RERUN_S` is its time limit in seconds (default 600). |
 | `LOKI_E10_PROOF_ENTRY_PATH` | on | On an issue run with an author session, the independent prover is told to also check the existing page, screen or command through which a user reaches the new behavior (checks described as `entry path:`), so a server error on that path fails the proof even when the issue never names it. Not sent on `--seal-existing` or the non-thin route. `0`/off/false/no restores the 11.193.0 prover brief. Not the same as `LOKI_E10_PROOF_REACH`. |
@@ -94,6 +97,7 @@ interact and why hitting one is a failure rather than a success.
 | `LOKI_MODEL_API_KEY` | unset | Token for a `custom/<id>` route (optional). OpenRouter reads `OPENROUTER_API_KEY`. |
 | `LOKI_OPENCODE_MODEL` | unset | `provider/model` id passed to opencode (for example `openrouter/deepseek/deepseek-v3.2`). Also `LOKI_OPENCODE_FLAGS` and `LOKI_OPENCODE_CLI`. |
 | `LOKI_CLAUDE_CLI` | `claude` | The claude command Loki runs with `LOKI_E10_INVOKER=cli`: the sessions, the tool-less consult and patch calls, and the version check. The start preflight looks it up on PATH for every claude run; when it is not found, a run with an API key and the bundled Agent SDK binary still starts on the SDK. |
+| `LOKI_E10_IMPLEMENT_EFFORT` | provider default | Reasoning effort of implement sessions, for example `medium` or `high`. |
 | `LOKI_LEAN` | off | `1` starts small and normal implement units on Sonnet and moves up one model after the first failed verify; needs `LOKI_ROUTER=1` or `auto`. |
 | `LOKI_INFERENCE_GEO` | unset | `us` asks for US-only inference (priced 1.1x in cost reports), `global` for global; Agent SDK route only. |
 | `LOKI_PRICE_TABLE` | built-in table | Path to a JSON file of model prices that adds to or overrides the built-in table for cost estimates. |
@@ -294,6 +298,14 @@ These control how the engine decides what to do next.
 | `LOKI_RISK_OVERRIDE_REASON` | unset | Recorded reason that lets `LOKI_RISK_TIER` lower the computed tier. Stored in the risk record and shown in the run summary. |
 | `LOKI_E10_PUBLIC_GAP` | off | `1` caps a run at PARTIAL when an added public function is called by no agent-independent passing test (experimental: line numbers can shift in files with multi-line docstrings or template literals). |
 | `LOKI_E10_ALREADY_DONE_CHALLENGE` | on | `0` believes an implement session's first LOKI_ALREADY_DONE without the one challenge resume. |
+| `LOKI_E10_INTAKE_ASK` | asks only on a terminal | `1` makes intake stop and ask when a task is ambiguous; `0` carries on with recorded assumptions. |
+| `LOKI_E10_AMBIGUITY_THRESHOLD` | `5` | Ambiguity score at which triage sends a task to the spec route instead of building it; higher tolerates vaguer text. |
+| `LOKI_E10_PROOF_LOOP_MAX` | no limit (`3` with `LOKI_E10_DEFAULT_BUDGETS=1`) | How many times a failing re-run of the proof script goes back to the session before the run is sealed; `0` only reports. |
+| `LOKI_E10_REVIEW_FOLLOW_MAX` | no limit (`1` with `LOKI_E10_DEFAULT_BUDGETS=1`) | How many times review findings go back to the session; `0` never. |
+| `LOKI_E10_REVIEW_EXTRA_ROUNDS` | no limit (`1` when a hand-back limit is set) | How many extra builder turns the closing review may start; `0` gives the one-turn route. |
+| `LOKI_JUDGE_MAX` | no limit (`6` with `LOKI_E10_DEFAULT_BUDGETS=1`) | Most judge calls one run may make; a reused answer does not count. |
+| `LOKI_E10_SESSION_TURNS` | unset | A turn limit for Haiku implement and fix sessions; setting it turns those session stop rules on. |
+| `LOKI_E10_SESSION_TOKENS` | unset | A new-token limit for Haiku implement and fix sessions; setting it turns those session stop rules on. |
 | `LOKI_CONFIG_FENCE` | on | `0` lets implement and fix sessions edit test, build, lint or type config and lockfiles that the task does not ask about. |
 | `LOKI_WALL_HOLDOUT_RATIO` | `0.2` | Share of the Wall's checks held back from the implement session and run only at verify, up to `0.9`; `0` turns the holdout off. |
 | `LOKI_RUN_LESSONS` | on | `0` stops runs from recording lessons from their stop checks and outcomes. |
@@ -379,6 +391,13 @@ exports; a full-test failure that also fails on the base is not subtracted.
 |---|---|---|
 | `LOKI_PROVIDER_CALL_TIMEOUT` | `7200` (seconds); unset for an engine session unless `LOKI_E10_DEFAULT_BUDGETS` is on | Hard ceiling on a single claude CLI call, as a backstop against a process that streams forever without converging. An engine session with no time limit has no call ceiling by default; the session runner's silence and loop kills still end a hung one. `0` means no ceiling. |
 | `LOKI_GATE_TIMEOUT` | `300` | Seconds the bash `loki verify` (`autonomy/verify.sh`; see `LOKI_APP_COMMAND` for when it runs) gives its build gate (`npm run build`, `go build ./...` or `cargo build`) and its test gate. The test gate runs without a limit when neither `timeout` nor `gtimeout` is installed. |
+| `LOKI_E10_WALL_LIMIT_S` | `90` small tasks, `180` otherwise | Seconds one Wall session may run. |
+| `LOKI_E10_REVIEW_BOX_S` | no limit (`300` with `LOKI_E10_DEFAULT_BUDGETS=1`) | Seconds one independent review may run. |
+| `LOKI_E10_HYGIENE_BOX_MS` | `20000` | Milliseconds the review's scan for ignored or build files a run added may take; past it the review says the scan could not finish. |
+| `LOKI_FETCH_ISSUE_TIMEOUT_MS` | `60000` | Milliseconds Loki waits to fetch the issue at the start of an issue run. |
+| `LOKI_DOCTOR_HELPER_TIMEOUT_MS` | `15000` | Milliseconds each `loki doctor` helper may take before it is reported as skipped. |
+| `LOKI_STATUS_PROBE_TIMEOUT_MS` | `10000` | Milliseconds `loki status --probe` waits for the last deploy's health URL. |
+| `LOKI_VPR_GH_TIMEOUT_MS` | `60000` | Milliseconds each `gh` call of `loki verify-pr` may take. |
 | `LOKI_E10_STALL_S` | `900` | Seconds of silence from a worker before the stall watchdog acts. |
 | `LOKI_HOOK_TIMEOUT` | `30` | Seconds the command guard hook may take per command (1 to 99999). |
 | `LOKI_PUSH_PR_TIMEOUT_MS` | `300000` | Milliseconds the push and pull request creation may take before they are cut off. |
@@ -399,6 +418,8 @@ protective, so a timed-out call fails to the normal failure path instead.
 |---|---|---|
 | `LOKI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
 | `LOKI_QUIET` | `0` | `1` is shorthand for `warn`. |
+| `LOKI_SIGNIN_WARN` | on | `0` turns off the warning that a claude.ai sign-in is about to expire. |
+| `LOKI_FORECAST` | on | `0` turns off the usage forecast `loki queue` prints. |
 | `LOKI_MCP_TOOL_TOKEN_WARN` | `10000` | Estimated tokens of attached MCP tool definitions above which Loki prints a warning. |
 
 **Errors are never suppressed.** `error` is the floor, so even the quietest
@@ -427,6 +448,13 @@ banners you might expect. These variables control the remaining `[INFO]` and
 | `LOKI_RUNNER_ID` | unset (a stored random id) | A fixed runner id for this machine, for example a StatefulSet pod name; a value that is not an `rn_` id is hashed into one, the same every time. |
 | `LOKI_RUNNER_POOL` | unset (in CI: the repository and `:ci`) | A pool label shown on this runner in the Hub. |
 | `LOKI_RUNNER_WHERE` | detected | Where the runner runs, shown in the Hub: `machine`, `container`, `pod` or `ci`. |
+| `LOKI_PR_BOT_TOKEN` | unset | GitHub token used only for the push and pull request when `LOKI_PR_AUTHOR=bot` or `pr.author: bot`; unset, Loki says so and opens the pull request as you. |
+| `LOKI_WATCH_LABEL` | `loki` | The issue label `loki issues watch` follows; `--label` wins. |
+| `LOKI_SLACK_ALLOWED_USERS_FILE` | unset | File of allowed Slack user ids for `loki slack` (commas or whitespace), read again on every event; an unreadable file rejects everyone. |
+| `LOKI_LINEAR_ACCOUNT` | unset | A name for the Linear account, so queued Linear updates survive a token renewal. |
+| `LOKI_SERVICENOW_ACCOUNT` | unset | A name for the ServiceNow account (token without a user), so queued updates survive a token renewal. |
+| `LOKI_SERVICENOW_CHANGE` | unset | `1` creates one ServiceNow change request, keyed on the pull request, when a run finishes with a pull request. |
+| `LOKI_SERVICENOW_CHANGE_TYPE` | `normal` | Type of the change request `LOKI_SERVICENOW_CHANGE=1` creates. |
 | `LOKI_E10_DASHBOARD_PORT` | `57375` | Port of the run dashboard (1 to 65535). |
 | `LOKI_COCKPIT_PROTOCOL` | detected | `iterm2`, `kitty` or `none` forces the terminal image protocol of the cockpit. |
 | `LOKI_VERIFY_TASK_FILE` | unset | For a run started from text: the current task file `loki verify` compares with the sealed task, to say whether it drifted. |
