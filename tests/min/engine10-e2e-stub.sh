@@ -5165,4 +5165,123 @@ dr_run optout E2E_STUB_PROOF=multiply LOKI_E10_ONE_ROAD=0; DRF="$(rw_facts)"
 case "$DRF" in "VERIFIED road=text "*) ok "DR-4 opt-out: LOKI_E10_ONE_ROAD=0 keeps the plain road and its VERIFIED, with the proof knob on ($DRF)" ;; *) bad "DR-4 opt-out gave: $DRF" ;; esac
 # ---- DEFAULT ROAD end ----
 
+# ---- FIX IN RUN (founder order 2026-12-10, engine10/fix_in_run.ts, machine.ts closeOpenItems): a run that would end FAILED or PARTIAL has a model sort each
+# open item (fix now, not this change, cannot in this run) and fixes the fix-now items in the same run before seal. The judge is answered by the wrapper
+# below (FIR_MODE), the closure session's fix by FIR_FIX; LOKI_JUDGE=on for these legs only. The run: a wrong multiply(), normal fix rounds that change
+# nothing useful (E2E_STUB_FIX=noprogress), so the first reading is FAILED. Plants (each makes the named leg fail):
+#  F1. machine.ts: drop `|| !judgeOff()` from the closeOpenItems gate (FIR-1 reads FAILED, no closure session).
+#  F2. machine.ts closeOpenItems: drop the `work = js.filter(... "fix" ...)` line's confidence test and give every item work (FIR-2 runs a session).
+#  F3. machine.ts closeOpenItems undo: `git revert` instead of the reverse diff and soft reset (FIR-3 head_ok=no and the notes.md edit is reverted); or
+#      `git reset --hard <head before the round>` (FIR-3: the notes.md edit the user made during the run is lost).
+#  F5. machine.ts closeOpenItems undo: drop the preDirty `keep` list (FIR-3: the round's commit holds the notes.md edit, the reverse diff removes it).
+#  F4. fix_in_run.ts outcomeLine: drop "(disclosed, not blocking)" (the item lines hold the label: FIR-1 reads PARTIAL).
+FIRD="$T/fir"; mkdir -p "$FIRD/bin"
+cat > "$FIRD/bin/claude" <<'FIRSTUB'
+#!/bin/bash
+# FIX IN RUN leg wrapper: answers the open-items judge from FIR_MODE (fix | cannot), any other judge with no usable answer, and the closure fix session
+# (its brief carries the judge's "Instruction: ") with FIR_FIX (fixit: multiply becomes a * b; touch: a comment only); everything else is the shared stub.
+p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
+case "$p" in
+  "Question (open-items)"*) [ -n "${FIR_DIRTY_FILE:-}" ] && printf 'notes\nthe user is still editing this\n' > "$FIR_DIRTY_FILE"
+    python3 -I -c '
+import json, re, sys
+p, mode = sys.argv[1], sys.argv[2]
+block = p.split("Open items:\n", 1)[1].split("\n\n", 1)[0]
+items = []
+for l in block.split("\n"):
+    m = re.match(r"(\d+)\. ", l)
+    if m: items.append({"n": int(m.group(1)), "outcome": mode, "reason": "stub judgment: " + mode, "instruction": "make multiply return a * b" if mode == "fix" else "", "confidence": 0.9})
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "stub\n" + json.dumps({"items": items}), "total_cost_usd": 0.001}))' "$p" "${FIR_MODE:-fix}"; exit 0 ;;
+  "Question ("*) echo '{"type":"result","subtype":"success","is_error":false,"result":"no answer","total_cost_usd":0}'; exit 0 ;;
+esac
+if [ "${LOKI_E10_STAGE:-}" = fix ]; then case "$p" in *"Instruction: "*)
+  [ -n "${FIR_LOG:-}" ] && echo closurefix >> "$FIR_LOG"
+  case "${FIR_FIX:-fixit}" in
+    fixit) python3 -I -c 's=open("calc.ts").read(); i=s.rfind("return a + b;"); open("calc.ts","w").write(s[:i]+"return a * b;"+s[i+13:])' ;;
+    touch) printf '// closure round touched this\n' >> calc.ts ;;
+    fixbreak) python3 -I -c 's=open("calc.ts").read(); i=s.rfind("return a + b;"); open("calc.ts","w").write(s[:i]+"return a * b;"+s[i+13:])'; printf '{"ok": false}\n' > data.json ;;
+  esac
+  echo "LOKI_DONE"; exit 0 ;; esac; fi
+if [ "${LOKI_E10_STAGE:-}" = implement ] && [ -n "${FIR_UTIL_EDIT:-}" ] && [ -f util.ts ] && ! grep -q 'touched by the build' util.ts; then printf '// touched by the build\n' >> util.ts; fi
+exec "$FIX/bin/claude" "$@"
+FIRSTUB
+chmod +x "$FIRD/bin/claude"
+fir_run() { # fir_run <name> [VAR=value...] -> FIR_FACTS: "<verdict> sessions=<closure fix sessions> head_is_tip=<yes|no> dirty=<kept|lost> items=<outcome words>"
+    local name="$1" d rid tip dirty; shift
+    d="$(mktemp -d "$T/fir.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
+    git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid
+    printf 'notes\n' > "$d/repo/notes.md"
+    git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml notes.md; git -C "$d/repo" commit -q -m base
+    # notes.md: a tracked file the user edits while the run is in its closure phase (a run refuses to start on a dirty tracked tree), outside the change;
+    # the wrapper writes the edit at the open-items judgment, before any round
+    FIR_OUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIRD/bin/claude" FIX="$FIX" PATH="$FIX/bin:$PATH" \
+        FIR_DIRTY_FILE="$d/repo/notes.md" LOKI_JUDGE=on LOKI_JUDGE_MAX=50 E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress E2E_STUB_LOG="$d/stub.log" FIR_LOG="$d/fir.log" LOKI_E10_PLAN=1 GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
+    rid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$d/repo/.loki/engine.json" 2>/dev/null)"
+    tip="$(git -C "$d/repo" rev-parse -q --verify "refs/heads/loki/$rid" 2>/dev/null || echo none)"
+    # the edit must survive: in the checkout, or on the run branch, where the existing end-of-run backstop commit takes leftover tracked edits
+    dirty=lost; { [ "$(cat "$d/repo/notes.md" 2>/dev/null)" = "$(printf 'notes\nthe user is still editing this')" ] || [ "$(git -C "$d/repo" show "$tip:notes.md" 2>/dev/null)" = "$(printf 'notes\nthe user is still editing this')" ]; } && dirty=kept
+    local bstop=""; [ "$tip" != none ] && [ "$(git -C "$d/repo" diff --name-only "$tip^" "$tip" 2>/dev/null)" = notes.md ] && bstop="$(git -C "$d/repo" rev-parse "$tip^" 2>/dev/null)"
+    FIR_FACTS="$(python3 -I - "$d/repo/.loki/runs/$rid/receipt.json" "$tip" "$d/fir.log" "$dirty" "$bstop" <<'FIRPY'
+import json, os, re, sys
+try: r = json.load(open(sys.argv[1]))
+except Exception: print("no-receipt"); sys.exit(0)
+n = len(open(sys.argv[3]).read().split()) if os.path.exists(sys.argv[3]) else 0
+items = sorted({re.sub(r"^open item \d+ \([^)]*\): ([^:]*):.*$", r"\1", l) for l in r.get("not_proven", []) if l.startswith("open item ")})
+summary = [l for l in r.get("not_proven", []) if l.startswith("fix in run: ")]
+# head_ok: the sealed head is the branch tip, or the tip's parent when the tip is only the backstop commit of the person's notes.md edit
+print("%s sessions=%d head_ok=%s dirty=%s items=%s summary=%s" % (r.get("verdict"), n, "yes" if r.get("head_sha") in (sys.argv[2], sys.argv[5]) else "no", sys.argv[4], "|".join(items), (summary or ["none"])[0][:120]))
+FIRPY
+)"
+}
+fir_run fixed FIR_MODE=fix FIR_FIX=fixit
+case "$FIR_FACTS" in "VERIFIED sessions=1 head_ok=yes dirty=kept items=fixed in this run summary=fix in run: 1 round run, 1 kept; the first reading was FAILED, the published one is VERIFIED"*) ok "FIR-1 fix in run: the judge says fix now, one round closes every item, the FAILED run is published VERIFIED, each item and the round on the receipt ($FIR_FACTS)" ;; *) bad "FIR-1 fix in run gave: $FIR_FACTS ($(grep -E '^(Outcome|Reason)' <<< "$FIR_OUT" | tr '\n' ' '))" ;; esac
+fir_run cannot FIR_MODE=cannot
+case "$FIR_FACTS" in "FAILED sessions=0 head_ok=yes dirty=kept items=cannot be done in this run summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
+fir_run nothing FIR_MODE=fix FIR_FIX=touch
+case "$FIR_FACTS" in "FAILED sessions=1 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open summary=fix in run: 1 round run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: a round that closes nothing is undone, the first reading is published and its head_sha is the run branch's tip, and a tracked file the user edited during the run keeps its edit ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
+# ---- FIX IN RUN end ----
+
+# ---- SCOPED ROUNDS: a fix-in-run round with a session is measured by verify's quick path (the checks that went to the builder, then the tests of the
+# files changed since; a failure there ends the measurement), and a pass there runs the rest and the full suite, so a reading that can be VERIFIED always
+# rests on a complete verify. The repository has two selected test files (calc and util, the build also touched util.ts) and a data test only the full
+# suite runs. Each leg reports every verify: its scope and the commands it ran. Plant (makes the named leg fail):
+#  S1. machine.ts closeOpenItems: always `delete outputs.fix` before the round's verify (SR-d's round verify is complete: 2 commands, not 1).
+sr_run() { # sr_run <name> [VAR=value...] -> SR_FACTS: "<verdict> verifies=<n> scopes=<v1 scope,...> round=<scope of the closure round's verify>:<commands>"
+    local name="$1" d rid; shift
+    d="$(mktemp -d "$T/sr.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
+    git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid
+    printf '{"ok": true}\n' > "$d/repo/data.json"; printf 'export const KIND = "util";\n' > "$d/repo/util.ts"
+    printf 'import { expect, test } from "bun:test";\nimport { readFileSync } from "node:fs";\n\ntest("data", () => {\n  expect(JSON.parse(readFileSync(new URL("./data.json", import.meta.url), "utf8")).ok).toBe(true);\n});\n' > "$d/repo/other.test.ts"
+    printf 'import { expect, test } from "bun:test";\nimport { KIND } from "./util";\n\ntest("kind", () => {\n  expect(KIND).toBe("util");\n});\n' > "$d/repo/util.test.ts"
+    git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml data.json other.test.ts util.ts util.test.ts; git -C "$d/repo" commit -q -m base
+    SR_OUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIRD/bin/claude" FIX="$FIX" PATH="$FIX/bin:$PATH" \
+        LOKI_JUDGE=on LOKI_JUDGE_MAX=50 E2E_STUB_MODE=wrong FIR_UTIL_EDIT=1 E2E_STUB_FIX=noprogress FIR_MODE=fix E2E_STUB_LOG="$d/stub.log" FIR_LOG="$d/fir.log" LOKI_E10_PLAN=1 GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
+    rid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$d/repo/.loki/engine.json" 2>/dev/null)"
+    SR_FACTS="$(python3 -I - "$d/repo/.loki/runs/$rid" <<'SRPY'
+import json, os, sys
+rd = sys.argv[1]
+try: ev = [json.loads(l) for l in open(os.path.join(rd, "events.jsonl"))]; r = json.load(open(os.path.join(rd, "receipt.json")))
+except Exception: print("no-receipt"); sys.exit(0)
+vs, closure, seen = [], [], False
+for e in ev:
+    if e["type"] == "loop.repeat" and (e.get("data") or {}).get("closure") is True: seen = True
+    if e["type"] == "stage.completed" and e.get("stage") == "verify":
+        d = e["data"]; ran = [c["name"] for c in d.get("checks") or [] if c.get("result") in ("pass", "fail", "flaky") and not c.get("carried")]
+        vs.append(d.get("verify_scope")); (closure.append("%s:%d" % (d.get("verify_scope"), len(ran))) if seen else None)
+print("%s verifies=%d scopes=%s rounds=%s" % (r.get("verdict"), len(vs), ",".join(map(str, vs)), "+".join(closure) or "none"))
+SRPY
+)"
+}
+sr_run kept FIR_FIX=fixit
+case "$SR_FACTS" in "VERIFIED verifies=4 scopes=complete,quick,quick,complete rounds=complete:3") ok "SR-a scoped rounds: the kept round's verify runs the builder's failing check first, then the rest and the full suite (3 commands), and that one complete verify is what VERIFIED is published on ($SR_FACTS)" ;; *) bad "SR-a scoped rounds gave: $SR_FACTS" ;; esac
+sr_run broke FIR_FIX=fixbreak
+case "$SR_FACTS" in VERIFIED*|no-receipt) bad "SR-b scoped rounds: a round whose scoped check passes and whose complete verify fails published $SR_FACTS" ;; *" rounds=complete:3"*) ok "SR-b scoped rounds: the scoped check passes, the complete verify after it fails (the data test only the full suite runs), and VERIFIED is not published ($SR_FACTS)" ;; *) bad "SR-b scoped rounds gave: $SR_FACTS" ;; esac
+sr_run noscope FIR_FIX=fixit LOKI_E10_QUICK_VERIFY=0
+case "$SR_FACTS" in "VERIFIED verifies=4 scopes=complete,complete,complete,complete rounds=complete:3") ok "SR-c scoped rounds: with no scope to read (LOKI_E10_QUICK_VERIFY=0, quickScope null) every verify, the round's included, is complete ($SR_FACTS)" ;; *) bad "SR-c scoped rounds gave: $SR_FACTS" ;; esac
+sr_run undone FIR_FIX=touch
+case "$SR_FACTS" in "FAILED verifies=4 scopes=complete,quick,quick,quick rounds=quick:1") ok "SR-d scoped rounds: a round that closes nothing stops at its failing scoped check (1 command, no complete verify) and is undone ($SR_FACTS)" ;; *) bad "SR-d scoped rounds gave: $SR_FACTS" ;; esac
+# ---- SCOPED ROUNDS end ----
+
 finish
