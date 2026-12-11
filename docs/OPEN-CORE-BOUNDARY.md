@@ -22,12 +22,11 @@ Everything that exists today, including:
   (Claude Code, the Anthropic Agent SDK, opencode), multi-project, dashboard, memory system.
 - Verify checks, the proof road, cross-review and the signed seal (the trust
   engine; `skills/quality-gates.md`).
-- proof-of-run generation and local inspection: `loki proof list|show|open`.
-- Sharing a proof to a GitHub Gist: `loki proof share <id>` (uses your own `gh`
-  auth; no Loki service involved).
+- The signed receipt of every run (`.loki/runs/<run id>/receipt.json`) and its
+  inspection: `loki receipt list|show|verify|md|badge|bundle`.
+- Sharing a receipt bundle to a GitHub Gist: `loki receipt share <run id>` (uses
+  your own `gh` auth; no Loki service involved).
 - Healing (`loki heal`), all CLI commands.
-- Self-hosting the hosted publish endpoint: `loki proof share --hosted` posts to
-  YOUR `LOKI_HOSTED_ENDPOINT`. Running your own endpoint is free.
 - Control Plane access control, env-gated, not paywalled: the owner token (`LOKI_CONTROL_TOKEN`) and, off by
   default, organisations, roles and scoped API tokens (`LOKI_TENANCY=1`, see `docs/authentication.md`); audit logging.
   OIDC/SSO login and SCIM are not implemented (the classic server's OIDC login was removed in #677).
@@ -42,7 +41,6 @@ any free feature.
 
 | Capability | Seam (env / hook) | Status |
 |---|---|---|
-| Hosted proof publishing to a managed Loki URL (instead of a gist or self-hosted endpoint) | `LOKI_HOSTED_ENDPOINT` + `loki proof share --hosted` | Seam only. No official Loki endpoint exists. Operators can point it at their own. |
 | Tier / license entitlement | `LOKI_TIER` (default `oss`), `LOKI_LICENSE_KEY`, `loki_tier_gate` (bash) / `tierGate` (Bun) | Seam only. No verification backend. OSS = allow-all no-op. |
 | Managed team memory / cross-project sync | `LOKI_MANAGED_MEMORY` (pre-existing) | Pre-existing gated seam. |
 | Enterprise SSO (OIDC login) and SCIM provisioning | none | Not built. `LOKI_ENTERPRISE_AUTH` and `LOKI_OIDC_*` enable no login (the classic server that read them was removed). |

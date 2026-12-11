@@ -1,39 +1,22 @@
-// `loki proof` - inspect and share proof-of-run artifacts (R1, SLICE B).
+// `loki receipt` (alias `loki proof`): the signed receipt of a run.
 //
-// Bun-native parity for the bash cmd_proof (autonomy/loki). Reads the same
-// .loki/proofs/<id>/{proof.json,index.html} artifacts written by the
-// generator (autonomy/lib/proof-generator.py). The proof.json schema is
-// frozen in the R1 spec; reads are tolerant of missing keys (early/degraded
-// proofs) and default to "-".
+// A 'loki start' run seals .loki/runs/<run id>/receipt.json. Every subcommand
+// here takes that run id and reads that receipt; there is no other kind of
+// receipt. An id with no receipt (a proof id from a release before Loki 10, a
+// typo) gets one line saying receipts are named by run id and how to list them.
 //
-// Subcommands:
-//   loki proof list            -- enumerate proofs (run_id, date, verdict, cost, files)
-//   loki proof show <id>       -- pretty-print proof.json
-//   loki proof open <id>       -- open index.html in a browser
-//   loki proof share <id>      -- publish index.html as a gist (opt-in + redaction preview)
-//
-// `share` shells out to `gh gist create` after a redaction-preview
-// confirmation, mirroring the bash _loki_gist_upload helper.
-//
-// Routing note: the bin/loki shim allowlist DOES include "proof" (bin/loki
-// line ~119), so when bun is installed a real `loki proof` invocation routes
-// to this Bun implementation -- it is the live route. The bash cmd_proof
-// (autonomy/loki) remains the fallback for systems without bun and for the
-// LOKI_LEGACY_BASH=1 escape hatch, so this port is kept parity-correct with
-// it (see loki-ts/tests/commands/proof.test.ts for the bash-vs-Bun gate).
+// The bin/loki shim routes `loki receipt` and `loki proof` here when bun is
+// installed; the bash cmd_proof (autonomy/loki) hands these subcommands to this
+// file and keeps only releases, passport and chain.
 
-import { existsSync, readdirSync, realpathSync, statSync, readFileSync, mkdtempSync, copyFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, statSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
-import { readFile } from "node:fs/promises";
-import { lokiDir, REPO_ROOT } from "../util/paths.ts";
+import { lokiDir } from "../util/paths.ts";
 import { run } from "../util/shell.ts";
-import { safeGit } from "../util/safe_git.ts";
-import { findIsolatedPython3 } from "../util/python.ts";
-import { BOLD, CYAN, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
-import { tierGate } from "../util/tier.ts";
+import { BOLD, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
 import { main as verifyRunMain, verifyReceipt } from "../engine10/verify_cmd.ts";
 import { runIdGuard } from "../features/receipt_dsse.ts";
 import { buildAuditBundle, buildReceiptBundle, commitsInRange, receiptsInRange } from "../util/receipt_bundle.ts";
@@ -43,9 +26,8 @@ const HELP = `${BOLD}loki receipt${NC} (also loki proof) - the signed proof of a
 
 Usage: loki receipt <subcommand> [args]
 
-A 'loki start' run writes its signed receipt to .loki/runs/<run-id>/receipt.json;
-check it with 'loki verify <run-id>'. Proof pages from earlier releases live in
-.loki/proofs/<id>/.
+A 'loki start' run writes its signed receipt to .loki/runs/<run-id>/receipt.json.
+Every subcommand below takes that run id; 'loki receipt list' shows them.
 
 Subcommands:
   key                  Print the public key that signs receipts (JWK + kid), the
@@ -54,14 +36,17 @@ Subcommands:
   list [--json]        List the sealed receipts in .loki/runs/ (run id, sealed time, verdict, cost)
   show <run-id> [--json]
                        Check the receipt as 'loki verify <run-id>' does; --json prints it
-  verify <id>          Re-check a receipt against your code (tamper + drift)
-                       [--jwks <url|file>] also checks its attestation; [--human]
-                       Exit 0 clean, 1 tamper/drift or attestation FAILED/ABSENT,
-                       2 could not check, 64 usage, 66 unknown id
-  open <id>            Open .loki/proofs/<id>/index.html in a browser
-  share <id>           Publish the proof page as a GitHub Gist (opt-in)
-  md <id>              Paste-able Markdown for a PR comment or Slack
-  badge <id>           Print a copy-paste "Verified by Loki" markdown badge
+  verify <run-id> [options]
+                       'loki verify <run-id>': the signature, the event log and the
+                       run's own verdict. Options are loki verify's (--pubkey <file>,
+                       --explain, --json, --max-age, --allow-unsigned). Exit 0 verified,
+                       1 tampered, 2 could not check, 3 unsigned, 4 the run did not
+                       verify, 64 usage, 66 no receipt for that id
+  open <run-id>        Open the receipt file
+  share <run-id>       Publish the receipt bundle (receipt, event log, public key,
+                       VERIFY.md) as a GitHub Gist after a secret scan (opt-in)
+  md <run-id>          Paste-able Markdown summary for a PR comment or Slack
+  badge <run-id>       Print a copy-paste "Verified by Loki" markdown badge
   bundle <run-id>      Write a portable receipt bundle for offline verification
                        [--out <dir>] (default ./loki-bundle-<run-id>)
   bundle --audit <from>..<to>
@@ -75,48 +60,41 @@ Subcommands:
                        references per run: one signed evidence bundle over the sealed log; with
                        --audit, verify.sh then requires one for every run it lists
 
-For a 'loki start' run with no .loki/proofs/<id>, badge, bundle and share read
-.loki/runs/<id>/receipt.json. badge prints only when the signature verifies and
-the receipt verdict is VERIFIED or ALREADY_SATISFIED; otherwise exit 1.
+badge and md print a badge only when the signature verifies and the receipt
+verdict is VERIFIED or ALREADY_SATISFIED.
 
 Options for 'share':
-  --yes                Skip the redaction-preview confirmation prompt
+  --yes                Skip the confirmation prompt
   --public             Create a PUBLIC gist, visible to anyone with the URL
   --private            Create a secret gist (default: secret; accepted for compatibility)
-  --hosted             Publish to LOKI_HOSTED_ENDPOINT (open-core seam; no official backend yet)
   --dry-run            Run the secret scan and list what would be published; publishes
                        nothing. Exit 0 clean, 1 when the scan blocks
 
-Proofs are generated automatically at run completion (LOKI_PROOF=0 to opt out).
 LOKI_ATTEST=1 writes attestation.dsse.json beside each sealed run's receipt (off by default).
 `;
-
-type ProofJson = Record<string, unknown>;
 
 function obj(v: unknown): Record<string, unknown> {
   return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
 }
 
-function str(v: unknown): string {
-  return v === undefined || v === null ? "-" : String(v);
-}
-
-function proofsDir(): string {
-  return join(lokiDir(), "proofs");
-}
-
-function readProof(id: string): ProofJson | null {
-  const pj = join(proofsDir(), id, "proof.json");
-  if (!existsSync(pj)) return null;
-  try {
-    return JSON.parse(readFileSync(pj, "utf8")) as ProofJson;
-  } catch {
-    return {};
-  }
-}
-
 function pad(s: string, w: number): string {
   return s.length >= w ? s : s + " ".repeat(w - s.length);
+}
+
+/**
+ * The receipt of run <id>, or the exit code after one line on stderr: no id is
+ * usage; an id with no receipt (an old proof id, a typo) says receipts are named
+ * by run id now and how to list them.
+ */
+function receiptOr(id: string | undefined, usageCode: number, missingCode: number): string | number {
+  if (!id) {
+    process.stderr.write(`${RED}Missing run id.${NC} List receipts with: loki receipt list\n`);
+    return usageCode;
+  }
+  const rp = runReceiptPath(id);
+  if (rp) return rp;
+  process.stderr.write(`No receipt for run ${id}. Receipts are named by run id now (.loki/runs/<run id>/receipt.json); list them with: loki receipt list\n`);
+  return missingCode;
 }
 
 /** The sealed receipts of this project's Loki 10 runs (.loki/runs/<run id>/receipt.json), newest first. */
@@ -154,51 +132,33 @@ function listProofs(asJson = false): number {
 /** `loki receipt show <run id>`: the sealed receipt through the same check `loki verify` runs; --json prints the receipt as stored. */
 async function showProof(args: readonly string[]): Promise<number> {
   const asJson = args.includes("--json");
-  const id = args.find((a) => a !== "--json");
-  if (!id) {
-    process.stderr.write(`${RED}Missing run id.${NC} Use 'loki receipt list'.\n`);
-    return 2;
-  }
-  const rp = runReceiptPath(id);
-  if (!rp) {
-    process.stderr.write(`${RED}No receipt for run ${id}${NC} (.loki/runs/${id}/receipt.json). Use 'loki receipt list'.\n`);
-    return 1;
-  }
+  const rp = receiptOr(args.find((a) => a !== "--json"), 2, 1);
+  if (typeof rp === "number") return rp;
   if (asJson) {
     process.stdout.write(readFileSync(rp, "utf8"));
     return 0;
   }
-  return verifyRunMain([id]);
+  return verifyRunMain([basename(dirname(rp))]);
 }
 
+/** `loki receipt open <run id>`: hand the receipt file to the system opener (never from tests, CI or a non-TTY run). */
 async function openProof(id: string | undefined): Promise<number> {
-  if (!id) {
-    process.stderr.write(`${RED}Missing proof id.${NC} Use 'loki proof list'.\n`);
-    return 2;
-  }
-  const html = join(proofsDir(), id, "index.html");
-  if (!existsSync(html)) {
-    process.stderr.write(`${RED}Proof page not found: ${id}/index.html${NC}\n`);
-    process.stderr.write("Use 'loki proof list' to see available proofs.\n");
-    return 1;
-  }
-  process.stdout.write(`${GREEN}Opening proof: ${html}${NC}\n`);
-  // Try each opener in turn, but only when browserOpenAllowed() says so.
-  // Bun.spawn cannot run the `command -v` shell builtin, so we probe by
-  // invoking the opener directly: a missing binary surfaces as a spawn
-  // failure (caught) and we move to the next.
+  const rp = receiptOr(id, 2, 1);
+  if (typeof rp === "number") return rp;
+  process.stdout.write(`${GREEN}Receipt: ${rp}${NC}\n`);
+  // Bun.spawn cannot run the `command -v` builtin, so each opener is tried
+  // directly: a missing binary surfaces as a spawn failure and the next is tried.
   if (browserOpenAllowed()) {
     for (const opener of ["open", "xdg-open", "start"]) {
       try {
-        const r = await run([opener, html], { timeoutMs: 5000 });
+        const r = await run([opener, rp], { timeoutMs: 5000 });
         if (r.exitCode === 0) return 0;
       } catch {
         /* opener not present; try the next one */
       }
     }
   }
-  process.stdout.write("\nBrowser not opened (headless, test, or no opener).\n");
-  process.stdout.write(`Please open in browser: ${html}\n`);
+  process.stdout.write(`Not opened (headless, test, or no opener). Check it with: loki verify ${basename(dirname(rp))}\n`);
   return 0;
 }
 
@@ -220,137 +180,6 @@ function confirm(question: string): Promise<boolean> {
       resolve(a === "y" || a === "yes");
     });
   });
-}
-
-// hostedPublishProof - R9 hosted proof-publish client stub (Bun parity for the
-// bash _loki_hosted_publish_proof).
-//
-// Posts an ALREADY-REDACTED proof page to LOKI_HOSTED_ENDPOINT. There is NO
-// official Loki hosted backend yet; this is a clean client seam an operator can
-// point at their own endpoint. We never fabricate a hosted URL: on success we
-// print the URL the endpoint returned (or the endpoint itself); on any failure
-// we print an honest error and return non-zero.
-async function hostedPublishProof(
-  id: string,
-  html: string,
-  pj: string,
-): Promise<number> {
-  // Tier seam (no-op allow for OSS). Hosted publish is opt-in regardless; the
-  // gate only emits honest notes for misconfigured non-OSS tiers.
-  const gate = tierGate("hosted_publish");
-  for (const note of gate.notes) process.stderr.write(`${note}\n`);
-
-  const endpoint = process.env["LOKI_HOSTED_ENDPOINT"] || "";
-  if (!endpoint) {
-    process.stderr.write(`${YELLOW}Hosted publishing backend not available.${NC}\n`);
-    process.stderr.write(
-      "There is no official Loki hosted service yet (R9 ships the seam, not a live backend).\n",
-    );
-    process.stderr.write(
-      "To publish to your own hosted endpoint, set LOKI_HOSTED_ENDPOINT to its URL.\n",
-    );
-    process.stderr.write(`Or publish to a GitHub Gist instead: loki proof share ${id}\n`);
-    return 1;
-  }
-
-  // CREDIBILITY: we upload the file the generator already redacted (the same
-  // bytes 'loki proof share' would put on a gist). If proof.json reports that
-  // redaction was not applied, refuse -- never publish an unredacted artifact.
-  const d = readProof(id);
-  if (d) {
-    const red = obj(d["redaction"]);
-    // Fail CLOSED: refuse unless redaction is explicitly confirmed applied.
-    // Absent/missing redaction metadata (an old or degraded proof whose HTML may
-    // carry secrets) must NOT publish -- matches the bash route, which refuses
-    // unless applied is truthy. Checking only `=== false` would let an undefined
-    // value through and POST an unredacted artifact to the operator endpoint.
-    if (red["applied"] !== true) {
-      process.stderr.write(
-        `${RED}Refusing to publish: proof redaction was not confirmed applied.${NC}\n`,
-      );
-      process.stderr.write(
-        "Regenerate the proof (LOKI_PROOF=1) so the redactor runs, then retry.\n",
-      );
-      return 1;
-    }
-  }
-  // pj is referenced for parity with the bash signature and future schema reads.
-  void pj;
-
-  process.stdout.write(`${BOLD}Publishing proof '${id}' to hosted endpoint${NC}\n`);
-  process.stdout.write(`  endpoint: ${endpoint}\n`);
-  process.stdout.write(`  payload:  ${html} (already redacted by the generator)\n\n`);
-
-  let body: Buffer;
-  try {
-    body = await readFile(html);
-  } catch {
-    process.stderr.write(`${RED}Could not read proof page: ${html}${NC}\n`);
-    return 1;
-  }
-
-  const headers: Record<string, string> = {
-    "Content-Type": "text/html",
-    "X-Loki-Proof-Id": id,
-  };
-  const licenseKey = process.env["LOKI_LICENSE_KEY"] || "";
-  if (licenseKey) headers["Authorization"] = `Bearer ${licenseKey}`;
-
-  let resp: Response;
-  try {
-    resp = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: new Uint8Array(body),
-    });
-  } catch (e) {
-    process.stderr.write(
-      `${RED}Failed to reach hosted endpoint: ${String((e as Error).message || e)}${NC}\n`,
-    );
-    process.stderr.write(
-      `Check LOKI_HOSTED_ENDPOINT or publish to a gist: loki proof share ${id}\n`,
-    );
-    return 1;
-  }
-
-  const text = await resp.text();
-  if (!resp.ok) {
-    process.stderr.write(`${RED}Hosted endpoint returned HTTP ${resp.status}.${NC}\n`);
-    if (text) {
-      process.stderr.write("Response:\n");
-      process.stderr.write(`${text.slice(0, 500)}\n`);
-    }
-    process.stderr.write(`Nothing was published. Or publish to a gist: loki proof share ${id}\n`);
-    return 1;
-  }
-
-  // Accept any 2xx. The published URL comes from the endpoint response if it
-  // returns one (a "url" or "public_url" field); else we report the endpoint.
-  // We NEVER print a fabricated URL.
-  let publishedUrl = "";
-  try {
-    const parsed = JSON.parse(text) as Record<string, unknown>;
-    if (parsed && typeof parsed === "object") {
-      const u = parsed["url"] ?? parsed["public_url"];
-      if (typeof u === "string") publishedUrl = u;
-    }
-  } catch {
-    /* response was not JSON; fall through to endpoint-only message */
-  }
-  if (publishedUrl) {
-    process.stdout.write(`${GREEN}Published: ${publishedUrl}${NC}\n`);
-  } else {
-    process.stdout.write(
-      `${GREEN}Published to ${endpoint} (HTTP ${resp.status}).${NC}\n`,
-    );
-    process.stdout.write(
-      "The endpoint did not return a 'url' field; check your endpoint's response.\n",
-    );
-  }
-  // HLW-5: also print the shareable badge, linked to the published URL when the
-  // endpoint returned one (else image-only -- never fabricate a hosted URL).
-  printProofBadge(id, publishedUrl || undefined);
-  return 0;
 }
 
 // renderProofBadge - HLW-5 shareable "Verified by Loki" Evidence Receipt badge.
@@ -410,92 +239,55 @@ export function renderProofBadge(
   return linkUrl ? `[${img}](${linkUrl})` : img;
 }
 
-// printProofBadge - shared output helper. Prints the badge (with an honest note
-// when there is no verifiable headline) so the gist/hosted/badge paths render
-// identically. Reads honesty.headline from the redacted proof.json (readProof).
-function printProofBadge(id: string, linkUrl?: string): void {
-  const d = readProof(id);
-  const headline = d ? str(obj(d["honesty"])["headline"]) : "";
-  // str() maps absent to "-"; treat that as no headline for the badge.
-  const md = renderProofBadge(headline === "-" ? "" : headline, linkUrl);
-  if (md) {
-    process.stdout.write(`\n${BOLD}Shareable badge${NC} (copy-paste markdown):\n`);
-    process.stdout.write(`${md}\n`);
-  } else {
-    process.stdout.write(
-      `\n${YELLOW}No badge:${NC} this proof has no verifiable headline, so no badge is shown (no fake-green).\n`,
-    );
-  }
-}
-
-// mdProof - `loki proof md <id>`: paste-able Markdown for a PR comment.
-//
-// DELEGATES to render_evidence_receipt_md in autonomy/lib/proof-pr.sh rather
-// than reimplementing the layout here. That renderer already produces the PR
-// body; a second implementation in TypeScript would drift, and the drift would
-// surface as a PR body and a pasted summary disagreeing about the same run.
-//
-// This route is the DEFAULT one users hit. `md` shipped on the bash route in
-// v8.6.0 and was unreachable here -- `loki proof md` answered "Unknown
-// subcommand" for anyone who had not set LOKI_LEGACY_BASH=1.
+/**
+ * `loki receipt md <run id>`: a short Markdown summary for a PR comment or Slack,
+ * read from the receipt itself. The signature is checked first: a receipt that
+ * does not verify prints only that, never its facts.
+ */
 async function mdProof(id: string | undefined): Promise<number> {
-  if (!id) {
-    process.stderr.write(`${RED}Missing proof id.${NC} Use 'loki proof list'.\n`);
-    return 2;
-  }
-  const proofPath = join(lokiDir(), "proofs", id, "proof.json");
-  if (!existsSync(proofPath)) {
-    const rp = runReceiptPath(id);
-    if (rp) {
-      const { md, why } = await runBadgeMd(rp);
-      if (!md) {
-        process.stderr.write(`${RED}No markdown:${NC} ${why}\n`);
-        return 1;
-      }
-      process.stdout.write(`${md}\n`);
-      return 0;
-    }
-    process.stderr.write(`${RED}Proof not found: ${id}${NC}\n`);
-    process.stderr.write("Use 'loki proof list' to see available proofs.\n");
+  const rp = receiptOr(id, 2, 1);
+  if (typeof rp === "number") return rp;
+  const runId = basename(dirname(rp));
+  const bound = runIdGuard(rp, runId);
+  const v = bound ? { verdict: "TAMPERED", reasons: [bound] } : await verifyReceipt(rp);
+  if (v.verdict === "TAMPERED") {
+    process.stdout.write(`**Loki receipt \`${runId}\`: TAMPERED** (${v.reasons.join("; ")})\n`);
     return 1;
   }
-  const lib = join(REPO_ROOT, "autonomy", "lib", "proof-pr.sh");
-  if (!existsSync(lib)) {
-    process.stderr.write(`${RED}Renderer not found: ${lib}${NC}\n`);
-    return 3;
-  }
-  const r = spawnSync(
-    "bash",
-    ["-c", 'source "$1" && render_evidence_receipt_md "$2"', "_", lib, proofPath], // both paths travel as positional arguments, never spliced into the script text
-    { env: { ...process.env }, encoding: "utf8" },
-  );
-  if (r.stdout) process.stdout.write(r.stdout);
-  if (r.status !== 0 && r.stderr) process.stderr.write(r.stderr);
-  return r.status === 0 ? 0 : 1;
-}
-
-// badgeProof - `loki proof badge <id>`: print the shareable badge markdown only,
-// nothing published. Useful for pasting a badge that links to an already-shared
-// receipt (or an image-only badge with no link).
-async function badgeProof(id: string | undefined): Promise<number> {
-  if (!id) {
-    process.stderr.write(`${RED}Missing proof id.${NC} Use 'loki proof list'.\n`);
-    return 2;
-  }
-  const d = readProof(id);
-  if (d === null) {
-    const rp = runReceiptPath(id);
-    if (rp) return printRunBadge(rp);
-    process.stderr.write(`${RED}Proof not found: ${id}${NC}\n`);
-    process.stderr.write("Use 'loki proof list' to see available proofs.\n");
+  let r: Record<string, unknown> = {};
+  try {
+    r = JSON.parse(readFileSync(rp, "utf8")) as Record<string, unknown>;
+  } catch {
+    process.stderr.write(`${RED}Receipt unreadable:${NC} ${rp}\n`);
     return 1;
   }
-  printProofBadge(id);
+  const s = (k: string): string => (typeof r[k] === "string" ? (r[k] as string) : "");
+  const checks = Array.isArray(r["checks"]) ? (r["checks"] as unknown[]).map(obj) : [];
+  const count = (res: string): number => checks.filter((c) => c["result"] === res).length;
+  const notProven = Array.isArray(r["not_proven"]) ? (r["not_proven"] as unknown[]).filter((x): x is string => typeof x === "string") : [];
+  const usd = obj(r["cost"])["usd"];
+  const out: string[] = [];
+  out.push(`**Loki receipt \`${runId}\`: ${s("verdict") || "verdict unknown"}** (signature ${v.verdict})`, "");
+  if (s("base_sha") && s("head_sha")) out.push(`- Commits: \`${s("base_sha").slice(0, 12)}..${s("head_sha").slice(0, 12)}\``);
+  if (checks.length) out.push(`- Checks: ${count("pass")} passed, ${count("fail")} failed, ${count("not_run")} not run`);
+  if (notProven.length) out.push(`- Not proven: ${notProven.join("; ")}`);
+  if (typeof usd === "number") out.push(`- Cost: $${usd.toFixed(2)}`);
+  out.push(`- Check it yourself: \`loki verify ${runId}\``);
+  const { md: badge } = await runBadgeMd(rp);
+  if (badge) out.push("", badge);
+  process.stdout.write(`${out.join("\n")}\n`);
   return 0;
 }
 
-// A 'loki start' (engine10) run keeps its sealed receipt at .loki/runs/<id>/receipt.json
-// and never writes .loki/proofs/<id>. Returns that path only for a safe id.
+/** `loki receipt badge <run id>`: the shareable badge markdown only; nothing is published. */
+async function badgeProof(id: string | undefined): Promise<number> {
+  const rp = receiptOr(id, 2, 1);
+  if (typeof rp === "number") return rp;
+  return printRunBadge(rp);
+}
+
+// A run keeps its sealed receipt at .loki/runs/<id>/receipt.json.
+// Returns that path only for a safe id with a receipt.
 function runReceiptPath(id: string): string | null {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || id.includes("..")) return null;
   const p = join(lokiDir(), "runs", id, "receipt.json");
@@ -532,7 +324,7 @@ async function printRunBadge(receiptPath: string): Promise<number> {
   return 0;
 }
 
-// `loki proof bundle <run-id> [--out <dir>]`: package a sealed run for verification elsewhere.
+// `loki receipt bundle <run-id> [--out <dir>]`: package a sealed run for verification elsewhere.
 async function bundleProof(argv: readonly string[]): Promise<number> {
   let id = "";
   let out = "";
@@ -621,7 +413,7 @@ async function ghReady(): Promise<boolean> {
   return true;
 }
 
-// share for a run with no proof page: gist ONLY the bundle files (never the key or .loki tree).
+// share: gist ONLY the bundle files (never the key or .loki tree).
 async function shareRun(id: string, receiptPath: string, skipConfirm: boolean, visibility: string, dryRun = false): Promise<number> {
   if (!dryRun && !(await ghReady())) return 1;
   const dir = mkdtempSync(join(tmpdir(), "loki-proof-"));
@@ -675,257 +467,56 @@ async function shareRun(id: string, receiptPath: string, skipConfirm: boolean, v
   }
 }
 
-// share --dry-run for a proof page: scan a copy of the exact file share would
-// upload, print it, publish nothing. 1 when the scan blocks or fails.
-async function dryRunProofPage(id: string, html: string): Promise<number> {
-  const dir = mkdtempSync(join(tmpdir(), "loki-proof-"));
-  try {
-    copyFileSync(html, join(dir, "index.html"));
-    const scan = await runSecureScan(dir, { secretsEverywhere: true });
-    if (!scan.ok || scan.findings.length > 0) {
-      process.stderr.write(`${RED}Dry run: share would be refused:${NC} redaction scan ${scan.ok ? `found ${scan.findings.length} finding(s)` : `failed (${scan.error ?? "unknown"})`}\n`);
-      for (const f of scan.findings) process.stderr.write(`  - ${f.file}:${f.line} ${f.rule}\n`);
-      return 1;
-    }
-    process.stdout.write(`${BOLD}Dry run: proof '${id}'${NC}\n\nWould publish:\n  - ${html}\n  - redaction scan: 0 findings\n\nDry run: nothing was published.\n`);
-    return 0;
-  } finally {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      /* best effort */
-    }
-  }
-}
-
 async function shareProof(argv: readonly string[]): Promise<number> {
   let id = "";
   let skipConfirm = false;
   let visibility = "";
-  let hosted = false;
   let dryRun = false;
   for (const a of argv) {
     if (a === "--help" || a === "-h") {
-      process.stdout.write("Usage: loki receipt share <id> [--yes] [--public|--private] [--hosted] [--dry-run]\nPublish the proof page as a GitHub Gist (secret by default) after a redaction preview; see 'loki receipt --help'.\n");
+      process.stdout.write("Usage: loki receipt share <run-id> [--yes] [--public|--private] [--dry-run]\nPublish the run's receipt bundle as a GitHub Gist (secret by default) after a secret scan; see 'loki receipt --help'.\n");
       return 0;
     }
     if (a === "--yes" || a === "-y") skipConfirm = true;
     else if (a === "--private") visibility = "";
     else if (a === "--public") visibility = "--public";
-    else if (a === "--hosted") hosted = true;
     else if (a === "--dry-run") dryRun = true;
-    else if (a.startsWith("-")) {
+    else if (a === "--hosted") {
+      process.stderr.write("loki receipt share: --hosted published the old proof page and is removed; a run receipt is shared as a gist bundle (loki receipt share <run-id>). Nothing was published.\n");
+      return 64;
+    } else if (a.startsWith("-")) {
       process.stderr.write(`${RED}Unknown option: ${a}${NC}\n`);
       return 1;
     } else id = a;
   }
-  if (!id) {
-    process.stderr.write(`${RED}Missing proof id.${NC} Use 'loki proof list'.\n`);
-    return 2;
-  }
-  const html = join(proofsDir(), id, "index.html");
-  if (!existsSync(html)) {
-    const rp = runReceiptPath(id);
-    if (rp && (!hosted || dryRun)) return shareRun(id, rp, skipConfirm, visibility, dryRun);
-    process.stderr.write(`${RED}Proof page not found: ${id}/index.html${NC}\n`);
-    process.stderr.write("Use 'loki proof list' to see available proofs.\n");
-    return 1;
-  }
-  if (dryRun) return dryRunProofPage(id, html);
-  // R9 open-core hosted-publish seam. Only taken when the user explicitly
-  // passes --hosted. The default gist path below stays unchanged for OSS users
-  // (zero hosted backend required). We never silent-fall-back to gist here: the
-  // user asked for hosted, so we POST to a configured LOKI_HOSTED_ENDPOINT or
-  // print an honest "no endpoint configured" message and exit non-zero. We
-  // never fabricate a hosted URL.
-  if (hosted) {
-    return hostedPublishProof(id, html, join(proofsDir(), id, "proof.json"));
-  }
-  if (!(await ghReady())) return 1;
-
-  // Redaction preview. The generator already redacts the proof before
-  // writing index.html; this is a transparency summary, not a second pass.
-  const visLabel = visibility === "" ? "secret" : "public";
-  process.stdout.write(
-    `${BOLD}Publishing proof '${id}' as a ${visLabel} GitHub Gist${NC}\n\n`,
-  );
-  process.stdout.write("What will be shared:\n");
-  process.stdout.write(`  - ${html}\n`);
-  const d = readProof(id);
-  if (d) {
-    const cost = str(obj(d["cost"])["usd"]);
-    const files = str(obj(d["files_changed"])["count"]);
-    const verdict = str(obj(d["council"])["final_verdict"]);
-    const red = obj(d["redaction"]);
-    process.stdout.write(`  - cost.usd:        ${cost}\n`);
-    process.stdout.write(`  - files_changed:   ${files}\n`);
-    process.stdout.write(`  - council verdict: ${verdict}\n`);
-    process.stdout.write(
-      `  - redaction:       applied=${str(red["applied"])} rules_version=${str(red["rules_version"])} redactions_count=${str(red["redactions_count"])}\n`,
-    );
-  }
-  process.stdout.write(
-    `\n${YELLOW}Secrets, API keys, tokens, env values, and absolute paths have already been stripped by the generator.${NC}\n\n`,
-  );
-
-  if (!skipConfirm) {
-    const ok = await confirm(`Publish this proof to a ${visLabel} gist? [y/N] `);
-    if (!ok) {
-      process.stdout.write("Aborted. Nothing was published.\n");
-      return 0;
-    }
-  }
-
-  // Copy to a temp file so the gist description matches the former bash route and
-  // we never hand gh a path inside .loki/.
-  const dir = mkdtempSync(join(tmpdir(), "loki-proof-"));
-  const tmpfile = join(dir, "index.html");
-  copyFileSync(html, tmpfile);
-  process.stdout.write("Uploading proof page...\n");
-  const desc = `Loki Mode proof-of-run ${id}`;
-  const args = ["gh", "gist", "create", tmpfile, "--desc", desc];
-  // Match bash: empty visibility (--private) collapses to no flag.
-  if (visibility !== "") args.push(visibility);
-  if (visibility === "--public") process.stderr.write(`${YELLOW}Warning: this gist is PUBLIC and visible to anyone with the URL.${NC}\n`);
-  const res = await run(args, { timeoutMs: 60000 });
-  try {
-    rmSync(dir, { recursive: true, force: true });
-  } catch {
-    /* best effort */
-  }
-  if (res.exitCode !== 0) {
-    process.stderr.write(`${RED}Failed to create gist${NC}\n`);
-    process.stderr.write(`${res.stdout}${res.stderr}\n`);
-    return 1;
-  }
-  const sharedUrl = res.stdout.trim();
-  process.stdout.write(`${GREEN}Shared: ${sharedUrl}${NC}\n`);
-  // HLW-5: also print the shareable "Verified by Loki" badge, linked to the gist.
-  printProofBadge(id, sharedUrl);
-  return 0;
+  const rp = receiptOr(id || undefined, 2, 1);
+  if (typeof rp === "number") return rp;
+  return shareRun(basename(dirname(rp)), rp, skipConfirm, visibility, dryRun);
 }
 
+const VALUE_FLAGS = new Set(["--pubkey", "--max-age"]);
 /**
- * FC-29: the one place the Bun route decides which tree the verifier digests.
- * Mirrors loki_verify_root in autonomy/loki: TARGET_DIR, then the parent of an
- * absolute LOKI_DIR, then the cwd or repo top-level holding .loki. Returns null
- * (caller reports NOT CHECKED) for anything else, and for HOME or "/".
+ * `loki receipt verify <run id> [options]` is `loki verify <run id>`. It never
+ * exits 0 without a verdict: no id, two ids or -h/--help are usage (64). The
+ * old proof-page options (--jwks, --human) are refused, never dropped.
  */
-export function resolveVerifyRoot(
-  env: Record<string, string | undefined> = process.env,
-  cwd: string = process.cwd(),
-): string | null {
-  const trim = (p: string): string => (p.length > 1 ? p.replace(/\/+$/, "") || "/" : p);
-  const canon = (p: string): string => {
-    const t = trim(p);
-    try {
-      return t ? realpathSync(t) : t;
-    } catch {
-      return t;
-    }
-  };
-  const isDir = (p: string): boolean => {
-    try {
-      return statSync(p).isDirectory();
-    } catch {
-      return false;
-    }
-  };
-  let d = env["TARGET_DIR"] ? trim(env["TARGET_DIR"] as string) : "";
-  const ld = env["LOKI_DIR"] ?? "";
-  if (!d && ld.startsWith("/") && existsSync(ld)) d = dirname(trim(ld));
-  if (!d) {
-    if (isDir(join(cwd, ".loki"))) {
-      d = cwd;
-    } else {
-      let top = "";
-      try {
-        top = safeGit(cwd, ["rev-parse", "--show-toplevel"]).trim();
-      } catch {
-        top = "";
-      }
-      if (top && isDir(join(top, ".loki"))) d = top;
-    }
+async function verifyProof(args: readonly string[]): Promise<number> {
+  const usage = "Usage: loki receipt verify <run-id> [--pubkey <file>] [--explain] [--json] [--max-age <dur>] [--allow-unsigned]\n  Nothing was checked. Full help: loki receipt help\n";
+  if (args.some((a) => a === "-h" || a === "--help")) return (process.stderr.write(usage), 64);
+  if (args.some((a) => a === "--jwks" || a.startsWith("--jwks=") || a === "--human")) {
+    process.stderr.write("loki receipt verify: --jwks and --human checked the old proof pages and are removed; for a run receipt use --pubkey <file> (the key from loki receipt key) or --explain. Nothing was checked.\n");
+    return 64;
   }
-  const home = env["HOME"] ? canon(env["HOME"] as string) : "";
-  const cd = d ? canon(d) : "";
-  if (!d || cd === "/" || (home && cd === home)) return null;
-  return d;
-}
-
-// verifyProof - deterministic re-check of a receipt (tamper + drift), Bun parity
-// for the bash `proof verify`. Both routes shell out to the SAME verifier
-// (autonomy/lib/proof-verify.py) so there is one source of truth: it re-hashes
-// the canonical proof (tamper) and re-derives the diff from the recorded base_sha
-// vs live HEAD (drift). This is the "verify it yourself" path: it re-checks
-// integrity + re-derives the diff, catching an inconsistent edit. It does NOT by
-// itself make the receipt non-forgeable on the unsigned path (a hand-forger can
-// rewrite facts and re-hash); neutral non-forgeability needs the signed record.
-// It is the command `loki own` tells users to run, so it MUST exist on the
-// default (Bun) route, not only the bash fallback.
-// Exit 0 = clean, 1 = tamper/drift, 2 = unusable input, 64 = no id, 66 = not found.
-async function verifyProof(id: string | undefined): Promise<number> {
-  if (!id) {
-    process.stderr.write(`${RED}Missing proof id.${NC} Use 'loki proof list'.\n`);
-    return 64; // usage (docs/exit-codes.md); 2 means "could not check"
+  const pos: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (VALUE_FLAGS.has(a)) i++;
+    else if (!a.startsWith("-")) pos.push(a);
   }
-  const pj = join(proofsDir(), id, "proof.json");
-  if (!existsSync(pj)) {
-    // Same verdict and exit codes as `loki verify <run-id>`.
-    if (runReceiptPath(id)) return verifyRunMain([id]);
-    process.stderr.write(`${RED}Proof not found: ${id}${NC}\n`);
-    process.stderr.write("Use 'loki proof list' to see available proofs.\n");
-    return 66; // input missing; 1 is reserved for tamper/drift
-  }
-  const verifier = resolve(REPO_ROOT, "autonomy", "lib", "proof-verify.py");
-  if (!existsSync(verifier)) {
-    process.stderr.write(`${RED}Verifier not found (autonomy/lib/proof-verify.py).${NC}\n`);
-    return 2;
-  }
-  const target = resolveVerifyRoot();
-  if (target === null) {
-    process.stderr.write(
-      `${YELLOW}NOT CHECKED${NC}: no project tree to verify against (exit 2).\n`,
-    );
-    return 2;
-  }
-  // Shell out to the verifier and pass its report + exit code through verbatim
-  // (0 clean / 1 tamper-drift / 2 unusable). run() captures, so we write the
-  // captured streams back out; the verifier prints a JSON report on stdout.
-  // -I -S: PYTHON* env, the cwd (the checkout under verification), a committed
-  // sitecustomize.py and a user-site .pth must not load code here (S-205).
-  const py = await findIsolatedPython3();
-  if (!py) {
-    process.stderr.write(
-      `${YELLOW}NOT CHECKED: no python3 passed the isolation probe (-I -S). Nothing was verified (exit 2).${NC}\n`,
-    );
-    return 2;
-  }
-  let r: Awaited<ReturnType<typeof run>>;
-  try {
-    r = await run([py, "-I", "-S", verifier, pj, target], { timeoutMs: 30000 });
-  } catch (e) {
-    // python3 missing or unspawnable: nothing was checked, so 2, not the
-    // uncaught-exception 1 that reads as "tampered".
-    process.stderr.write(
-      `${YELLOW}NOT CHECKED: could not run the verifier (${String((e as Error).message || e)}).${NC}\n`,
-    );
-    return 2;
-  }
-  // Killed by a signal (the 30s timeout sends SIGTERM, then SIGKILL): the
-  // verifier never reached a verdict, so this is NOT CHECKED (2). Passing the
-  // raw 128+N through (143, 137) left the result unclassified. Partial stdout
-  // is dropped so a machine consumer never parses a truncated report.
-  if (r.exitCode > 128) {
-    if (r.stderr) process.stderr.write(r.stderr);
-    process.stderr.write(
-      `${YELLOW}NOT CHECKED: the verifier was killed (exit ${r.exitCode}; timed out after 30s or signalled). Nothing was verified (exit 2).${NC}\n`,
-    );
-    return 2;
-  }
-  if (r.stdout) process.stdout.write(r.stdout);
-  if (r.stderr) process.stderr.write(r.stderr);
-  return r.exitCode;
+  if (pos.length > 1) return (process.stderr.write(`loki receipt verify takes one run id; got ${pos.length}.\n${usage}`), 64);
+  const rp = receiptOr(pos[0], 64, 66);
+  if (typeof rp === "number") return rp;
+  return verifyRunMain(args);
 }
 
 export async function runProof(argv: readonly string[]): Promise<number> {
@@ -943,16 +534,7 @@ export async function runProof(argv: readonly string[]): Promise<number> {
     case "show":
       return showProof(rest);
     case "verify":
-      // Any flag (--jwks, --human, in any position) goes to the bash CLI,
-      // which owns flag parsing and the attestation check. verifyProof takes
-      // only an id: before this, "verify <id> --jwks f" silently dropped the
-      // key set and exited 0, and "verify --jwks f <id>" read the flag as the id.
-      // A second positional goes there too, so bash rejects it (64) instead of
-      // verifyProof silently checking only the first.
-      if (rest.length > 1 || rest.some((a) => a.startsWith("-"))) {
-        return proofFallthroughToBash(sub, rest);
-      }
-      return verifyProof(rest[0]);
+      return verifyProof(rest);
     case "open":
       return openProof(rest[0]);
     case "share":
@@ -972,26 +554,17 @@ export async function runProof(argv: readonly string[]): Promise<number> {
     case "md":
       return mdProof(rest[0]);
     default:
-      // DELEGATE, do not reject. The bash CLI owns the full `loki proof`
-      // surface and has subcommands the TS runtime has not implemented
-      // (`releases`, which shipped in 9.12.0 and was unreachable through
-      // bin/loki, the entry point npm users actually get). Rejecting
-      // here made a command that exists report "Unknown subcommand".
-      //
-      // Delegation keeps bash the single source of truth for what the surface
-      // IS, so a new subcommand works through both entry points the moment it
-      // is added, rather than requiring a matching TS arm nobody remembers.
+      // releases, passport and chain live in the bash CLI; delegate rather than
+      // reject so a subcommand that exists never reads "Unknown subcommand".
       return proofFallthroughToBash(sub, rest);
   }
 }
 
 // Exit code when the bash CLI never gave one (not found, spawn failed, killed
-// by a signal). For verify, 1 means "tampered", so an unmeasured result is 2
-// (could not check); other subcommands have no tamper meaning and keep 1.
+// by a signal).
 export function noBashResultCode(sub: string): number {
-  // verify and chain are verifiers: no result means could not check (2),
-  // never 1 (tampered / a stage failed).
-  return sub === "verify" || sub === "chain" ? 2 : 1;
+  // chain is a verifier: no result means could not check (2), never 1 (a stage failed).
+  return sub === "chain" ? 2 : 1;
 }
 
 // Delegate an unrecognised `loki proof` subcommand to the bash CLI, which owns
@@ -1011,14 +584,8 @@ function proofFallthroughToBash(sub: string, rest: string[]): number {
     dir = `${dir}/..`;
   }
   if (!bashCli) {
-    if (sub === "verify") {
-      process.stderr.write(
-        `${YELLOW}NOT CHECKED: verify flags need the bash CLI (autonomy/loki), which was not found.${NC}\n`,
-      );
-    } else {
-      process.stderr.write(`${RED}Unknown subcommand: ${sub}${NC}\n`);
-      process.stderr.write("Run 'loki proof --help' for usage.\n");
-    }
+    process.stderr.write(`${RED}Unknown subcommand: ${sub}${NC}\n`);
+    process.stderr.write("Run 'loki receipt --help' for usage.\n");
     return noBashResultCode(sub);
   }
   // env is explicit: Bun's spawnSync does not pass on runtime edits to
@@ -1028,10 +595,5 @@ function proofFallthroughToBash(sub: string, rest: string[]): number {
     env: process.env,
   });
   if (typeof r.status === "number") return r.status;
-  if (sub === "verify") {
-    process.stderr.write(
-      `${YELLOW}NOT CHECKED: the verifier ended without an exit code (${r.signal ?? r.error?.message ?? "unknown"}).${NC}\n`,
-    );
-  }
   return noBashResultCode(sub);
 }

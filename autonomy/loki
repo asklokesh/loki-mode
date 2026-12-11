@@ -371,24 +371,6 @@ _loki_update_cache_path() {
     echo "$HOME/.loki/cache/update-check-bash.json"
 }
 
-# _loki_verdict_badge <headline> <url> -> prints a "Verified by Loki" markdown
-# badge for an honesty.headline, or nothing. Exact-match only: VERIFIED
-# (brightgreen), VERIFIED WITH GAPS (orange), NOT VERIFIED (red). Any other
-# headline, or an empty url, omits the badge (never green, never forced red).
-_loki_verdict_badge() {
-    local headline="${1:-}" url="${2:-}" message color
-    url="${url#"${url%%[![:space:]]*}"}"; url="${url%"${url##*[![:space:]]}"}"
-    [ -n "$url" ] || return 0
-    case "$headline" in
-        "VERIFIED") message="verified"; color="brightgreen" ;;
-        "VERIFIED WITH GAPS") message="verified with gaps"; color="orange" ;;
-        "NOT VERIFIED") message="not verified"; color="red" ;;
-        *) return 0 ;;
-    esac
-    printf '[![Loki: %s](https://img.shields.io/static/v1?label=Loki&message=%s&color=%s)](%s)\n' \
-        "$message" "${message// /%20}" "$color" "$url"
-}
-
 # _loki_semver_newer <latest> <current> -> 0 (true) iff latest is strictly newer.
 # Rejects anything that is not a plain MAJOR.MINOR.PATCH (e.g. "unknown",
 # prereleases): on any unparseable input it returns 1 (never nudge).
@@ -497,9 +479,8 @@ require_jq() {
 
 # --- remote host checks and receipt verification -------------------------------
 #
-# The remote submit client (loki start --remote, LOKI_REMOTE_TOKEN /
-# LOKI_REMOTE_TOKEN_FILE) had no caller and was removed; these helpers remain
-# for the commands that still use them.
+# The remote submit client (loki start --remote) was removed; these helpers
+# remain for the commands that still use them.
 
 # Extract the host from a URL: strip scheme, userinfo, then cut at the first
 # '/', ':' or '?'. Compared EXACTLY, never by prefix -- "http://localhost*"
@@ -525,182 +506,6 @@ loki_remote_is_local_host() {
     esac
 }
 
-# Ask gpg WHY a signature failed. Echoes "nopubkey" when the signing key is
-# absent (uncheckable), "" otherwise (a genuinely bad signature, or we could
-# not tell). Fails toward "" so an unclear answer keeps the loud TAMPERED
-# verdict rather than silently downgrading a real forgery to a soft warning.
-loki_remote_gpg_status() {
-    local pj="$1"
-    local d="${TMPDIR:-/tmp}/loki-sigcheck.$$"
-    mkdir -p "$d" || return 0
-    python3 -E - "$pj" "$d" <<'PY' 2>/dev/null || { rm -rf "$d"; return 0; }
-# The cwd is the checkout being verified: drop it from sys.path before any
-# other import, or a committed hashlib.py/json.py could print the verdict.
-# The interpreter runs with -E so PYTHONPATH (an empty component would add
-# the cwd as an absolute path) and a committed sitecustomize.py cannot act
-# before this line.
-import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import json, sys, os
-proof = json.load(open(sys.argv[1]))
-d = sys.argv[2]
-sig = (proof.get("verification") or {}).get("gpg_signature") or ""
-proof.pop("verification", None)
-open(os.path.join(d, "canon.bin"), "wb").write(
-    json.dumps(proof, sort_keys=True, separators=(",", ":")).encode())
-open(os.path.join(d, "sig.asc"), "w").write(sig)
-PY
-    local st
-    st="$(gpg --status-fd 1 --verify "$d/sig.asc" "$d/canon.bin" 2>/dev/null)"
-    rm -rf "$d"
-    case "$st" in
-        *NO_PUBKEY*) printf 'nopubkey' ;;
-        *) printf '' ;;
-    esac
-}
-
-# Check a receipt's JWKS attestation against the server's PUBLISHED key set.
-#
-# This is the half gpg cannot do over a network. gpg proves provenance only if
-# you already hold the publisher's key, which a submitter who ran
-# `loki start --remote` never does -- so the honest gpg outcome there is
-# NOT CHECKED, and it stays that way until someone performs an out-of-band key
-# import. Fetching /.well-known/jwks.json over the same TLS the API already
-# uses removes that step.
-#
-# Prints "ok", "bad", or "" (could not check). Fails toward "" so an
-# unreachable JWKS never manufactures a verdict in either direction -- an
-# absent measurement is not evidence, and inventing a PASS here would be worse
-# than inventing a FAIL.
-loki_remote_attestation_status() {
-    local pj="$1" url="$2" _jh
-    [ -n "$url" ] || { printf ''; return 0; }
-    # A JWKS key set travels over the same channel as the receipt it certifies.
-    # Plain http lets anyone on the network path swap in their own key set, and
-    # the attestation would then "verify" against a forged key -- a MITM the
-    # TLS the API already uses is meant to prevent. Only https is trusted;
-    # loopback http and file:// are the exceptions, because neither one leaves
-    # this machine for anyone to sit on. Checked here, before python is even
-    # invoked, so a rejected URL is never fetched -- not "fetched and then
-    # distrusted". Same check in loki_proof_attestation_check below -- change
-    # both.
-    #
-    # The host is bounded exactly (up to the first "/", then stripped of any
-    # port) rather than matched with a trailing glob, and a userinfo "@" is
-    # rejected outright -- "http://127.0.0.1:80@evil.com" is host evil.com to
-    # any real URL parser (userinfo before the @, host after), and a loose
-    # `http://127.0.0.1:*` glob would wrongly wave that straight through.
-    case "$url" in
-        https://*|file://*) ;;
-        http://*)
-            _jh="${url#http://}"; _jh="${_jh%%/*}"
-            case "$_jh" in
-                *@*) printf ''; return 0 ;;
-            esac
-            # A bracketed IPv6 literal must be the WHOLE host: "[::1]" or
-            # "[::1]:port", never a prefix, or "[::1].evil.com" (not itself
-            # resolvable as loopback, but not rejected either) would parse as
-            # loopback "::1" with everything after the first "]" silently
-            # dropped instead of validated.
-            case "$_jh" in
-                \[*\]) _jh="${_jh#\[}"; _jh="${_jh%\]}" ;;
-                \[*\]:*) _jh="${_jh#\[}"; _jh="${_jh%%\]:*}" ;;
-                \[*) printf ''; return 0 ;;
-                *) _jh="${_jh%%:*}" ;;
-            esac
-            case "$_jh" in
-                127.0.0.1|localhost|::1) ;;
-                *) printf ''; return 0 ;;
-            esac
-            ;;
-        *) printf ''; return 0 ;;
-    esac
-    command -v python3 >/dev/null 2>&1 || { printf ''; return 0; }
-    local tok
-    # jq's `//` treats JSON false the same as null/missing, which is exactly
-    # the semantics wanted here: `attestation: false` reads as "no attestation
-    # present" (UNSIGNED/absent), not as a malformed token. Kept as a bash-level
-    # short circuit for the unreachable-JWKS-avoidance case; the Python copy
-    # below carries the same `is False` guard so the two never diverge if this
-    # jq pre-filter is ever removed.
-    tok="$(jq -r '.verification.attestation // empty' "$pj" 2>/dev/null)"
-    [ -n "$tok" ] || { printf ''; return 0; }
-    python3 -E - "$pj" "$url" "${_LOKI_SCRIPT_DIR}" <<'PY' 2>/dev/null || printf ''
-# The cwd is the checkout being verified: drop it from sys.path before any
-# other import, or a committed hashlib.py/json.py could print the verdict.
-# The interpreter runs with -E so PYTHONPATH (an empty component would add
-# the cwd as an absolute path) and a committed sitecustomize.py cannot act
-# before this line.
-import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import json, sys, hashlib, urllib.request
-sys.path.insert(0, sys.argv[3])
-try:
-    from receipt_jwt import verify_attestation, keyset_problem, check_seal_meta, _CRYPTO_AVAILABLE
-except ImportError:
-    sys.exit(1)          # -> "" : cannot check, never a verdict
-proof = json.load(open(sys.argv[1]))
-tok = (proof.get("verification") or {}).get("attestation")
-# `attestation: false` is "no attestation present", the same fact as a missing
-# or empty-string field -- never a malformed token. `is False` only, never
-# `== False`, because `0 == False` in Python and a numeric attestation field
-# is a different (still malformed) shape that must still read as TAMPERED.
-if tok is None or tok == "" or tok is False:
-    sys.exit(1)
-try:
-    with urllib.request.urlopen(
-            sys.argv[2].rstrip("/") + "/.well-known/jwks.json", timeout=10) as r:
-        jwks = json.loads(r.read())
-except Exception:
-    sys.exit(1)          # unreachable JWKS is UNCHECKED, not a failure
-# A key set that is not {"keys": [{...}, ...]} -- INCLUDING an empty list -- is
-# a key-set problem: UNCHECKED, never an accusation against the receipt. An
-# empty keyset is an inability to check (no key was published to check
-# against), not evidence of tampering. The same holds below for a set that
-# gives zero or several entries, or a non-EdDSA alg, for the token's kid. Checked BEFORE anything below can print
-# "bad", so a bad or empty key set can never read as TAMPERED.
-_keys = jwks.get("keys") if isinstance(jwks, dict) else None
-if not isinstance(_keys, list) or not _keys or not all(isinstance(k, dict) for k in _keys):
-    sys.exit(1)
-# The receipt's builder controls the token. An attestation that is not a JWT
-# string (and not the "no attestation" `false` handled above) is a malformed
-# receipt: TAMPERED, decided without any crypto.
-if not isinstance(tok, str):
-    print("bad"); sys.exit(0)
-# Without `cryptography`, verify_attestation returns False and this would print
-# "bad" -- a TAMPERED accusation for a check that never ran. A missing verifier
-# dependency is UNCHECKED. Same guard in loki_proof_attestation_check below.
-if not _CRYPTO_AVAILABLE:
-    sys.exit(1)
-# A key set that cannot give exactly one usable key for the token's kid is a
-# key-set problem, not an accusation: UNCHECKED.
-try:
-    if keyset_problem(tok, jwks):
-        sys.exit(1)
-except Exception:
-    print("bad"); sys.exit(0)
-# Any other crash inside verification comes from the token: refuse it.
-# Letting it propagate read as UNCHECKED, which let a forger turn TAMPERED
-# into "install python3 cryptography".
-try:
-    ok, claims = verify_attestation(tok, jwks)
-except Exception:
-    print("bad"); sys.exit(0)
-if not ok:
-    print("bad"); sys.exit(0)
-# The signature verifying is not enough on its own: it must attest to THIS
-# receipt. Recompute the digest the same way the receipt records it (with
-# `verification` stripped) and require the signed claim to match, or a valid
-# token lifted from a different run would vouch for these bytes.
-_vmeta = proof.pop("verification", None)
-canon = json.dumps(proof, sort_keys=True, separators=(",", ":")).encode()
-if claims.get("receipt_sha256") != hashlib.sha256(canon).hexdigest():
-    print("bad"); sys.exit(0)
-# seal.v2: the verification.* metadata (scope, algo, attestation_kid, ...) is
-# inside the signature; a token that signs different metadata is refused. A
-# legacy seal.v1 token still verifies (its metadata is simply unsigned).
-print("ok" if check_seal_meta(tok, claims, _vmeta)[0] != "bad" else "bad")
-PY
-}
-
 # Check a receipt's attestation against a key set given as a URL OR a file.
 #
 # The file form is what makes this usable by a third party with no network and
@@ -712,19 +517,10 @@ PY
 # "none" and "" are deliberately distinct: one is a fact about the receipt, the
 # other is an absent measurement, and collapsing them would report an unchecked
 # receipt as an unattested one.
-# NOTE: this shares its verification logic with loki_remote_attestation_status
-# above. The two differ only in their key-set source (that one is URL-only, from
-# a live fetch during a --remote run; this one also accepts a FILE for the
-# offline third-party case). If you change the digest-recompute rule, CHANGE
-# BOTH -- they are covered by different tests
-# (test-remote-attestation-verdict.sh and test-proof-verify-jwks.sh), so a
-# one-sided edit passes one suite and silently weakens the other. Mutation
-# testing found exactly this: a mutation applied to the first copy left every
-# assertion of the second suite green.
 loki_proof_attestation_check() {
     local pj="$1" src="$2" _jh
     [ -n "$src" ] || { printf ''; return 0; }
-    # Same MITM guard as loki_remote_attestation_status above -- change both.
+    # MITM guard.
     # Only applies to a URL source; a local file (the third-party offline case)
     # never travels a network and needs no scheme at all. The host is bounded
     # exactly and a userinfo "@" is rejected outright -- see the sibling
@@ -748,8 +544,7 @@ loki_proof_attestation_check() {
                     case "$_jh" in
                         *@*) printf ''; return 0 ;;
                     esac
-                    # See loki_remote_attestation_status above for why the
-                    # bracketed-IPv6 match must bound the closing bracket.
+                    # The bracketed-IPv6 match must bound the closing bracket.
                     case "$_jh" in
                         \[*\]) _jh="${_jh#\[}"; _jh="${_jh%\]}" ;;
                         \[*\]:*) _jh="${_jh#\[}"; _jh="${_jh%%\]:*}" ;;
@@ -791,8 +586,7 @@ tok = (proof.get("verification") or {}).get("attestation")
 # `attestation: false` is "no attestation present", the same fact as a missing
 # or empty-string field -- never a malformed token. `is False` only, never
 # `== False`, because `0 == False` in Python and a numeric attestation field
-# is a different (still malformed) shape that must still read as FAILED. Same
-# guard in loki_remote_attestation_status above -- change both.
+# is a different (still malformed) shape that must still read as FAILED.
 if tok is None or tok == "" or tok is False:
     print("none"); sys.exit(0)       # a FACT about the receipt, not an error
 src = sys.argv[2]
@@ -818,8 +612,7 @@ except Exception:
 # inability to check (no key was published to check against), not evidence of
 # tampering. Checked BEFORE anything below can print "bad", so a bad or empty
 # key set (or one that is ambiguous or wrongly tagged for the token's kid, see
-# keyset_problem) can never read as FAILED. Same order in loki_remote_attestation_status
-# above -- change both.
+# keyset_problem) can never read as FAILED.
 _keys = jwks.get("keys") if isinstance(jwks, dict) else None
 if not isinstance(_keys, list) or not _keys or not all(isinstance(k, dict) for k in _keys):
     sys.exit(1)                      # "" : cannot check
@@ -830,8 +623,7 @@ if not isinstance(tok, str):
     print("bad"); sys.exit(0)
 # receipt_jwt imports without `cryptography`, and verify_attestation then
 # returns False, which would print "bad": a FAILED verdict for a check that
-# never ran. A missing verifier dependency is NOT CHECKED. Same guard in
-# loki_remote_attestation_status above -- change both.
+# never ran. A missing verifier dependency is NOT CHECKED.
 if not _CRYPTO_AVAILABLE:
     sys.exit(1)                      # "" : cannot check
 # A key set that cannot give exactly one usable key for the token's kid is a
@@ -865,30 +657,6 @@ print("ok" if check_seal_meta(tok, claims, _vmeta)[0] != "bad" else "bad")
 PY
 }
 
-# Prints "legacy" when the receipt's attestation is a seal.v1 token (the
-# verification.* metadata is NOT inside the signature), else nothing. Callers
-# append "metadata not signed (legacy seal.v1)" to a VERIFIED line.
-loki_proof_seal_legacy() {
-    python3 -E - "$1" "${_LOKI_SCRIPT_DIR}" 2>/dev/null <<'PY' || true
-import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import json, sys
-sys.path.insert(0, sys.argv[2])
-from receipt_jwt import _b64url_decode
-try:
-    tok = json.load(open(sys.argv[1]))["verification"]["attestation"]
-    claims = json.loads(_b64url_decode(tok.split(".")[1]))
-    print("legacy" if "seal" not in claims else "")
-except Exception:
-    print("")
-PY
-}
-
-# loki_verify_root: the ONE place that decides which tree the receipt verifier
-# hashes. The verifier walks and digests the directory it is given, so
-# an ambient cwd (a huge checkout, $HOME, a non-project directory) must never be
-# the default. Order: explicit TARGET_DIR; the parent of an absolute LOKI_DIR;
-# the cwd if it holds .loki; the repo top-level if it holds .loki. Anything else
-# prints one plain sentence on stderr and returns 1 (callers report NOT CHECKED).
 loki_verify_root() {
     # Helpers live inside so callers that extract this one function stay whole.
     _loki_verify_trim() {
@@ -919,8 +687,7 @@ loki_verify_root() {
         fi
     fi
     # Compare canonical paths: every trailing slash stripped, symlinks resolved,
-    # identically for the candidate and HOME (mirrored by resolveVerifyRoot in
-    # loki-ts/src/commands/proof.ts).
+    # identically for the candidate and HOME.
     _cd="$(_loki_verify_canon "$d")"
     _ch="$(_loki_verify_canon "${HOME:-}")"
     if [ -z "$d" ] || [ "$_cd" = "/" ] || { [ -n "$_ch" ] && [ "$_cd" = "$_ch" ]; }; then
@@ -928,168 +695,6 @@ loki_verify_root() {
         return 1
     fi
     printf '%s\n' "$d"
-}
-
-loki_remote_verify_receipt() {
-    local pj="$1"
-    local verifier="${_LOKI_SCRIPT_DIR}/lib/proof-verify.py"
-
-    if [ ! -f "$verifier" ] || ! command -v python3 >/dev/null 2>&1; then
-        echo "  NOT VERIFIED: no local verifier available (need python3 and lib/proof-verify.py)" >&2
-        return 0
-    fi
-
-    # Whether the receipt CARRIES a signature is read from the receipt itself,
-    # not inferred from the verifier's gpg verdict. proof-verify.py reports
-    # gpg_ok="n/a" for two distinct situations -- no signature present, and gpg
-    # unavailable on this machine -- so gpg_ok alone cannot tell them apart, and
-    # collapsing them is exactly how a signed receipt gets mislabelled UNSIGNED.
-    local signed=0
-    if jq -e '.verification.gpg_signature // empty' "$pj" >/dev/null 2>&1; then
-        signed=1
-    fi
-
-    # Deliberately NOT gated on the verifier's exit code or its `ok` field.
-    # `ok` includes diff_drift, re-derived against the LOCAL repo -- which is
-    # not the machine that produced this build, so an honest remote receipt
-    # drifts by construction and would report TAMPERED on every single run.
-    # A false BLOCK is the more damaging direction (docs/VERIFICATION-COST.md):
-    # a gate that cries wolf every time trains users to ignore the verdict.
-    # Only hash_ok and gpg_ok are load-bearing here; drift is not our verdict.
-    local out hash_ok gpg_ok
-    # Second argument is the remote URL when this receipt came from a cluster;
-    # empty for a local receipt, which simply means no attestation is checked.
-    local _attest_url="${2:-}" _attest=""
-    _attest="$(loki_remote_attestation_status "$pj" "$_attest_url")"
-    local _vroot
-    _vroot="$(loki_verify_root)" || { echo "  NOT VERIFIED: no project tree to check against" >&2; return 0; }
-    out="$(python3 -I -S "$verifier" "$pj" "$_vroot" 2>/dev/null)"
-    hash_ok="$(printf '%s' "$out" | jq -r '.hash_ok // false' 2>/dev/null)"
-    gpg_ok="$(printf '%s' "$out" | jq -r '.gpg_ok | tostring' 2>/dev/null)"
-
-    if [ "$hash_ok" != "true" ]; then
-        echo -e "  ${RED}TAMPERED: the receipt's integrity hash does not match its contents.${NC}" >&2
-        echo "    proof.json was edited after it was written. Do not trust this build." >&2
-        return 1
-    fi
-
-    # Drift is REPORTED, never a verdict. This receipt was produced in a cluster
-    # pod and is being checked against a different tree, so drift is the normal
-    # result and says nothing about tampering -- docs/VERIFICATION-COST.md:
-    # hash_ok is integrity, `ok` folds in tree_drift and false-alarms here.
-    # Stated rather than suppressed: silently dropping a true fact because it is
-    # inconvenient is the same error as folding UNCHECKED into UNSIGNED.
-    if [ "$(printf '%s' "$out" | jq -r '[.diff_drift,.tree_drift]|index(true)!=null' 2>/dev/null)" = "true" ]; then
-        echo "  Drift: this tree differs from the one the receipt records. Expected --"
-        echo "    the build ran elsewhere. Not tampering, and not part of the verdict."
-    fi
-
-    # An attestation that does not verify is an ACCUSATION, and it is checked
-    # before the gpg branches because it is the stronger statement: the server's
-    # own published key says this token does not cover these bytes. Either the
-    # receipt was altered after the server signed it, or the token was lifted
-    # from a different run. Both mean: do not trust this build.
-    if [ "$_attest" = "bad" ]; then
-        echo -e "  ${RED}TAMPERED: the receipt's attestation does not verify against the server's published keys.${NC}" >&2
-        echo "    Either these bytes were altered after signing, or the attestation" >&2
-        echo "    belongs to a different run. Do not trust this build." >&2
-        return 1
-    fi
-
-    # gpg_ok=false covers TWO facts that must never be conflated: the signature
-    # is cryptographically bad over this content (the receipt was ALTERED), and
-    # gpg could not evaluate it at all (we do not hold the public key). Only the
-    # first is an accusation. Reporting a missing key as TAMPERED would send a
-    # user hunting a forgery that never happened, and would train them to shrug
-    # at a real TAMPERED -- the same error as calling an unsigned receipt
-    # verified, just pointed the other way.
-    #
-    # proof-verify.py returns a bare boolean, so the distinction is drawn here
-    # from gpg's own status codes: BADSIG = bad over this content, NO_PUBKEY /
-    # ERRSIG = could not be checked.
-    if [ "$signed" -eq 1 ] && [ "$gpg_ok" = "false" ]; then
-        local _why=""
-        if command -v gpg >/dev/null 2>&1; then
-            _why="$(loki_remote_gpg_status "$pj")"
-        fi
-        if [ "$_why" = "nopubkey" ]; then
-            # JWKS exists precisely for this case: the gpg key is absent, but a
-            # remote-issued receipt can still prove provenance against the
-            # server's published key set, with no out-of-band import.
-            if [ "$_attest" = "ok" ]; then
-                echo -e "  ${GREEN}VERIFIED${NC}: integrity hash matches and the receipt's attestation is valid."
-                echo "    Proven: these bytes are unaltered, and the build server signed them"
-                echo "    with a key published at ${_attest_url}/.well-known/jwks.json."
-                echo "    The gpg key is not in your keyring; the attestation covers provenance."
-                echo "    NOT proven: that the code is correct. A receipt records which checks ran."
-                return 0
-            fi
-            echo -e "  ${YELLOW}NOT CHECKED${NC}: the receipt is signed, but the signing key is not in your keyring." >&2
-            echo "    Nothing is wrong with the contents: the integrity hash matches. The" >&2
-            echo "    signature could not be evaluated, so PROVENANCE is unproven here." >&2
-            echo "    Import the publisher's public key and re-run: loki proof verify $(basename "$(dirname "$pj")")" >&2
-            # Non-zero: a caller who asked for a signed receipt did not get
-            # proof, and in CI that must not pass silently. The message states
-            # plainly that no fault was found in the content, so this is a
-            # missing-proof exit, not an accusation of tampering.
-            return 1
-        fi
-        echo -e "  ${RED}TAMPERED: the receipt carries a gpg signature that does not verify.${NC}" >&2
-        echo "    Either the contents or the signature was altered. Do not trust this build." >&2
-        return 1
-    fi
-
-    if [ "$signed" -eq 1 ] && [ "$gpg_ok" = "true" ]; then
-        echo -e "  ${GREEN}VERIFIED${NC}: integrity hash matches and the gpg signature is valid."
-        echo "    Proven: these receipt bytes are unaltered, and they were signed by the"
-        echo "    holder of the signing key. Verify that key is one you trust."
-        echo "    NOT proven: that the code is correct. A receipt records which checks ran."
-        return 0
-    fi
-
-    if [ "$signed" -eq 1 ]; then
-        # gpg_ok is "n/a" with a signature present: gpg is missing here.
-        echo -e "  ${YELLOW}NOT CHECKED${NC}: the receipt is signed, but gpg is unavailable on this machine."
-        echo "    Its integrity hash matches. The signature was NOT checked, so provenance"
-        echo "    is unproven here. Install gpg and re-run: loki proof verify $(basename "$(dirname "$pj")")"
-        return 0
-    fi
-
-    # No gpg signature, but a verified attestation. This is the normal shape for
-    # a cluster build: the receiver signs, the build never holds a gpg key, and
-    # provenance is still proven -- so calling it UNSIGNED would understate what
-    # was actually checked, the mirror of the error we refuse in the other
-    # direction.
-    if [ "$_attest" = "ok" ]; then
-        echo -e "  ${GREEN}VERIFIED${NC}: integrity hash matches and the receipt's attestation is valid."
-        echo "    Proven: these bytes are unaltered, and they were signed by the build"
-        echo "    server whose key is published at ${_attest_url}/.well-known/jwks.json."
-        echo "    Verify that server is one you trust."
-        echo "    NOT proven: that the code is correct. A receipt records which checks ran."
-        return 0
-    fi
-
-    # The receipt carries an attestation that could not be checked here (JWKS
-    # unreachable, or python cryptography missing). Calling it UNSIGNED would
-    # mislabel a signed receipt and point at the wrong fix. Same policy as the
-    # gpg-unavailable branch above: NOT CHECKED, return 0, provenance unproven.
-    if [ -z "$_attest" ] && jq -e '.verification.attestation // empty' "$pj" >/dev/null 2>&1; then
-        echo -e "  ${YELLOW}NOT CHECKED${NC}: the receipt carries an attestation, but it could not be checked"
-        echo "    against ${_attest_url:-<no url>} (JWKS unreachable, python cryptography missing, or"
-        echo "    the JWKS URL is not https -- only loopback is allowed over plain http)."
-        echo "    Its integrity hash matches. Provenance is unproven here, not disproven."
-        echo "    Install python3 cryptography, or re-run where the build server is reachable."
-        echo "    The verifier runs python3 -E, so cryptography supplied through PYTHONPATH is"
-        echo "    not seen; install it where the base interpreter finds it (site or user site)."
-        return 0
-    fi
-
-    echo -e "  ${YELLOW}UNSIGNED${NC}: integrity hash matches. This is NOT proof of provenance."
-    echo "    Proven: the receipt is internally consistent with its own hash."
-    echo "    NOT proven: who produced it. An unsigned receipt is forgeable -- whoever"
-    echo "    controls the builder can rewrite the facts and recompute the hash."
-    echo "    For provenance, sign the build (docs/SIGNED-RECEIPTS.md)."
-    return 0
 }
 
 # Emit event (non-blocking)
@@ -1466,7 +1071,7 @@ show_help_aliases() {
     echo "  metrics            report metrics"
     echo "  cost               report cost"
     echo "  export             report export"
-    echo "  share              report share"
+    echo "  share              receipt share <run id>"
     echo "  kpis               report kpis"
     echo "  explain            analyze explain"
     echo "  onboard            analyze onboard"
@@ -5231,15 +4836,8 @@ EOF
 # =============================================================================
 
 # _deploy_receipt_verdict <proof.json>
-# Echoes exactly one of VERIFIED | UNSIGNED | UNCHECKED | TAMPERED, the same four
-# verdicts loki_remote_verify_receipt reports (see its header at loki:756).
-# The vocabulary is REUSED, not reinvented, because a second set of words for
-# the same four states is how they get collapsed into two.
-#
-# Deliberately NOT loki_remote_verify_receipt itself: that function returns 0 for
-# UNSIGNED, which is right for its caller (submit) and wrong here (integrity is
-# not provenance). We read the same signed/hash_ok/gpg_ok triple and let the
-# CALLER decide which verdicts authorize.
+# Echoes exactly one of VERIFIED | UNSIGNED | UNCHECKED | TAMPERED, the four
+# verdicts `loki verify` reports, and lets the CALLER decide which authorize.
 #
 # hash_ok is read, NOT the top-level `ok` and NOT the exit code: `ok` folds in
 # tree_drift, and proof-verify.py exits 1 on drift alone. Gating on either would
@@ -9146,7 +8744,6 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_OTEL_ENDPOINT|OpenTelemetry trace export"
     "LOKI_QUEUE_URL|queue consumer broker (Redis)"
     "LOKI_MIROFISH_URL|MiroFish market-simulation service"
-    "LOKI_HOSTED_ENDPOINT|loki proof share --hosted"
     "LOKI_CONTROL_URL|control plane shipping"
     "LOKI_CONTROL_PLANE_URL|control plane live line"
     "LOKI_JIRA_URL|Jira write-back"
@@ -9164,7 +8761,6 @@ _LOKI_AIRGAP_EGRESS_NOT=(
     "LOKI_SLACK_WEBHOOK_ENV|the name of another env var, not a host"
     "LOKI_SENTRY_WEBHOOK_SECRET|a secret, not a host"
     "LOKI_SANDBOX_ALLOW_HOSTS|the sandbox's own allowlist, not a destination"
-    "LOKI_PROOF_PUBLIC_URL|a link written into a proof page, never contacted"
     "LOKI_DEPLOYED_URL|a link written into a proof page, never contacted"
     "LOKI_PROOF_AUTHZ_DETAIL_URL_TEMPLATE|a path template for the app under test"
     "LOKI_TELEM_ENDPOINT|internal copy of LOKI_OTEL_ENDPOINT"
@@ -9178,10 +8774,6 @@ _LOKI_AIRGAP_EGRESS_NOT=(
     "LOKI_DASHBOARD_HOST|the dashboard's own bind address"
     "LOKI_HOST_GUARD|a boolean switch, not a host"
     "LOKI_DEPLOY_HEALTH_URL|set per run by loki deploy --health-url, never configuration"
-    "LOKI_GIST_URL|internal variable carrying a gist link this run already created"
-    "LOKI_LAST_GIST_URL|internal variable carrying a gist link this run already created"
-    "LOKI_HOSTED_BODY|internal temp-file path"
-    "LOKI_HOSTED_EP|internal copy of LOKI_HOSTED_ENDPOINT"
     "LOKI_DASHBOARD_ALLOWED_HOSTS|the dashboard's own inbound Host-header allowlist, not a destination"
     "LOKI_HOST_CHILD_PATH|a filesystem path for the host-guard sandbox, not a host"
     "LOKI_HOST_PROTECTED_ROOT|a filesystem path for the host-guard sandbox, not a host"
@@ -15746,9 +15338,8 @@ main() {
             cmd_crash "$@"
             ;;
         share)
-            # CLI consolidation (Phase A): 'share' -> 'report share'.
-            _deprecated_alias share "report share" "$@"
-            cmd_report share "$@"
+            # The session report it shared is gone; cmd_share points at loki receipt share.
+            cmd_share "$@"
             ;;
         proof|receipt)
             # `loki receipt` is a friendly alias for `loki proof` (the Evidence
@@ -21676,7 +21267,7 @@ cmd_metrics() {
                 echo "  --json               Machine-readable JSON output"
                 echo "  --last N             Analyze only the last N sessions (default: all)"
                 echo "  --save               Write report to METRICS.md in project root"
-                echo "  --share              Upload report as a secret GitHub Gist (via loki share)"
+                echo "  --share              Upload report as a secret GitHub Gist"
                 echo "  --public             With --share, create a PUBLIC gist instead"
                 echo "  --help, -h           Show this help"
                 echo ""
@@ -27940,169 +27531,19 @@ cmd_report_legacy() {
         *) echo "loki report: the session report read the removed legacy loop's state files, which Loki 10 does not write." >&2 ;;
     esac
     echo "For one run: loki status, loki receipt show <run id>. Across runs: loki receipt list, loki report kpis." >&2
-    echo "Subcommands: kpis, session, metrics, cost, export, share, release-notes." >&2
+    echo "Subcommands: kpis, session, metrics, cost, export, release-notes." >&2
     return 2
 }
 
+# `loki share` (also `loki report share`) uploaded the session report, which read the removed legacy loop's state files and
+# now exits 2, so a share could only fail. A run's proof is its receipt.
 cmd_share() {
-    local format="markdown"
-    # Secret by default: --public is passed to gh only on an explicit --public.
-    local visibility=""
-
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --help|-h)
-                echo -e "${BOLD}loki share${NC} - Share session report as a GitHub Gist"
-                echo ""
-                echo "Usage: loki share [options]"
-                echo ""
-                echo "Generates a session report and uploads it as a GitHub Gist,"
-                echo "returning a shareable URL."
-                echo ""
-                echo "Options:"
-                echo "  --public             Create a PUBLIC gist, visible to anyone with the URL"
-                echo "  --private            Create a secret gist (default: secret; accepted for compatibility)"
-                echo "  --format <fmt>       Report format: text, markdown, html (default: markdown)"
-                echo "  --help, -h           Show this help"
-                echo ""
-                echo "Examples:"
-                echo "  loki share                         # Secret markdown gist (default)"
-                echo "  loki share --public                # Public gist"
-                echo "  loki share --format html           # Secret HTML gist"
-                echo "  loki share --public --format text  # Public text gist"
-                echo ""
-                echo "Requires: gh CLI (https://cli.github.com)"
-                exit 0
-                ;;
-            --private) visibility=""; shift ;;
-            --public) visibility="--public"; shift ;;
-            --format) format="${2:-markdown}"; shift 2 ;;
-            --format=*) format="${1#*=}"; shift ;;
-            *) echo -e "${RED}Unknown option: $1${NC}" >&2; echo "Run 'loki share --help' for usage." >&2; exit 1 ;;
-        esac
-    done
-
-    # Validate format
-    case "$format" in
-        text|markdown|md|html) ;;
-        *) echo -e "${RED}Unknown format: $format${NC}"; echo "Supported: text, markdown, html"; exit 1 ;;
+    case "${1:-}" in
+        --help|-h|help) ;;
+        *) echo "loki share: the session report it uploaded read the removed legacy loop's state files, which Loki 10 does not write." >&2 ;;
     esac
-    [ "$format" = "md" ] && format="markdown"
-
-    # Check gh CLI is installed
-    if ! command -v gh &>/dev/null; then
-        echo -e "${RED}gh CLI not found${NC}"
-        echo ""
-        echo "Install the GitHub CLI to use 'loki share':"
-        echo "  brew install gh        # macOS"
-        echo "  sudo apt install gh    # Ubuntu/Debian"
-        echo "  https://cli.github.com # Other platforms"
-        exit 1
-    fi
-
-    # Check gh is authenticated
-    if ! gh auth status &>/dev/null 2>&1; then
-        echo -e "${RED}GitHub CLI not authenticated${NC}"
-        echo ""
-        echo "Run 'gh auth login' to authenticate, then try again."
-        exit 1
-    fi
-
-    # Check .loki directory exists
-    local loki_dir="${LOKI_DIR:-.loki}"
-    if [ ! -d "$loki_dir" ]; then
-        echo -e "${RED}No .loki/ directory found${NC}"
-        echo "Run 'loki start' first to create a session."
-        exit 1
-    fi
-
-    # Determine file extension for gist
-    local ext="md"
-    case "$format" in
-        text) ext="txt" ;;
-        markdown) ext="md" ;;
-        html) ext="html" ;;
-    esac
-
-    # Generate report to temp file
-    local tmpdir tmpfile
-    tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/loki-share.XXXXXXXX") || exit 1
-    tmpfile="$tmpdir/session-report.$ext"
-
-    echo "Generating session report..."
-    if ! "$0" report --format "$format" > "$tmpfile" 2>/dev/null; then
-        echo -e "${RED}Failed to generate session report${NC}"
-        rm -f "$tmpfile"; rmdir "$tmpdir" 2>/dev/null || true
-        exit 1
-    fi
-
-    # Verify report is not empty
-    if [ ! -s "$tmpfile" ]; then
-        echo -e "${RED}Generated report is empty${NC}"
-        rm -f "$tmpfile"; rmdir "$tmpdir" 2>/dev/null || true
-        exit 1
-    fi
-
-    # Upload as gist
-    echo "Uploading session report..."
-    local gist_desc="Loki Mode session report ($(date +%Y-%m-%dT%H:%M:%S))"
-    _loki_gist_upload "$tmpfile" "$gist_desc" "$visibility"
-}
-
-# Internal helper: upload a single file as a GitHub Gist.
-# Args: $1=file path, $2=description, $3=visibility ("--public" for a public
-# gist, or "" for gh's default, which is a secret gist). NOTE: $3 is intentionally left unquoted at the
-# gh call site so an empty value collapses (the --private case sets it to "").
-# Removes the input file after the attempt. Prints "Shared: <url>" on success;
-# on failure prints the gh error and exits 1.
-_loki_gist_upload() {
-    local file="$1"
-    local desc="$2"
-    local visibility="$3"
-
-    # gh prints progress ("- Creating gist...", "Created public gist...") on
-    # STDERR and the final gist URL on STDOUT. Capture them separately so the
-    # URL we expose and print is clean: folding stderr into stdout pollutes the
-    # "Shared:" line and the ready-to-post hook with multi-line gh chatter.
-    local gist_out gist_err gist_exit
-    local errfile
-    if [ "$visibility" = "--public" ]; then
-        echo -e "${YELLOW}Warning: this gist is PUBLIC and visible to anyone with the URL.${NC}" >&2
-    fi
-    # Fall back to /dev/null if mktemp fails (disk full / unwritable /tmp) so the
-    # redirect target is always a real path -- never an empty string (2>"" is a
-    # bash error). We lose the captured stderr text in that rare case, not the
-    # clean URL parse.
-    errfile=$(mktemp "/tmp/loki-gist-err-XXXXXX" 2>/dev/null) || errfile=/dev/null
-    gist_out=$(gh gist create "$file" --desc "$desc" $visibility 2>"$errfile")
-    gist_exit=$?
-    gist_err=$(cat "$errfile" 2>/dev/null)
-    [ "$errfile" != "/dev/null" ] && rm -f "$errfile"
-
-    # Cleanup temp file and its private loki-* directory (rmdir only removes
-    # an empty directory).
-    rm -f "$file"
-    case "$(basename "$(dirname "$file")")" in
-        loki-*) rmdir "$(dirname "$file")" 2>/dev/null || true ;;
-    esac
-
-    if [ $gist_exit -ne 0 ]; then
-        echo -e "${RED}Failed to create gist${NC}"
-        [ -n "$gist_err" ] && echo "$gist_err"
-        [ -n "$gist_out" ] && echo "$gist_out"
-        exit 1
-    fi
-
-    # The URL is the gist permalink on stdout. Extract just the URL line in
-    # case any non-URL text slips into stdout on some gh versions.
-    local gist_url
-    gist_url=$(printf '%s\n' "$gist_out" | grep -Eo 'https://gist\.github\.com/[^[:space:]]+' | head -1)
-    [ -z "$gist_url" ] && gist_url="$gist_out"
-
-    # Expose the URL to callers (e.g. cmd_proof prints a ready-to-post hook
-    # after this returns). The shared "Shared:" line stays unchanged.
-    LOKI_LAST_GIST_URL="$gist_url"
-    echo -e "${GREEN}Shared: ${gist_url}${NC}"
+    echo "Share a run's signed receipt instead: loki receipt share <run id> (list them with: loki receipt list)." >&2
+    return 2
 }
 
 # loki_tier_gate - R9 open-core tier/license seam.
@@ -28142,135 +27583,6 @@ loki_tier_gate() {
     # OSS-equivalent use; the seam is documented in docs/OPEN-CORE-BOUNDARY.md.
     echo -e "${YELLOW}LOKI_LICENSE_KEY set but the verification backend is not available yet (R9 seam).${NC}" >&2
     return 0
-}
-
-# _loki_hosted_publish_proof - R9 hosted proof-publish client stub.
-#
-# Posts an ALREADY-REDACTED proof page to a self-hosted/SaaS endpoint given by
-# LOKI_HOSTED_ENDPOINT. There is NO official Loki hosted backend yet; this is a
-# clean client seam an operator can point at their own endpoint. We never
-# fabricate a hosted URL: on success we print the URL the endpoint returned (or
-# the endpoint itself); on any failure we print an honest error and exit non-0.
-#
-# Args: $1 = proof id, $2 = redacted index.html path, $3 = proof.json path.
-# Returns: 0 on success, non-zero on missing endpoint / transport / non-2xx.
-_loki_hosted_publish_proof() {
-    local id="$1"
-    local html="$2"
-    local pj="$3"
-
-    # Tier seam (no-op allow for OSS). Hosted publish is opt-in regardless.
-    loki_tier_gate "hosted_publish" || true
-
-    local endpoint="${LOKI_HOSTED_ENDPOINT:-}"
-    if [ -z "$endpoint" ]; then
-        echo -e "${YELLOW}Hosted publishing backend not available.${NC}" >&2
-        echo "There is no official Loki hosted service yet (R9 ships the seam, not a live backend)." >&2
-        echo "To publish to your own hosted endpoint, set LOKI_HOSTED_ENDPOINT to its URL." >&2
-        echo "Or publish to a GitHub Gist instead: loki proof share ${id}" >&2
-        return 1
-    fi
-
-    if ! command -v curl &>/dev/null; then
-        echo -e "${RED}curl not found${NC}" >&2
-        echo "Hosted publishing requires curl. Install curl or use: loki proof share ${id}" >&2
-        return 1
-    fi
-
-    # CREDIBILITY: we upload the file the generator already redacted (the same
-    # bytes 'loki proof share' would put on a gist). We do not build a fresh
-    # body that could bypass redaction. If proof.json reports redaction was not
-    # applied, refuse -- never publish an unredacted artifact.
-    if [ -f "$pj" ]; then
-        local redaction_ok
-        redaction_ok=$(LOKI_PROOF_JSON="$pj" python3 - <<'PYEOF' 2>/dev/null || echo "unknown"
-import json, os
-try:
-    d = json.load(open(os.environ["LOKI_PROOF_JSON"]))
-except Exception:
-    print("unknown")
-else:
-    print("yes" if (d.get("redaction") or {}).get("applied") else "no")
-PYEOF
-)
-        if [ "$redaction_ok" = "no" ]; then
-            echo -e "${RED}Refusing to publish: proof redaction was not applied.${NC}" >&2
-            echo "Regenerate the proof (LOKI_PROOF=1) so the redactor runs, then retry." >&2
-            return 1
-        fi
-    fi
-
-    echo -e "${BOLD}Publishing proof '${id}' to hosted endpoint${NC}"
-    echo "  endpoint: ${endpoint}"
-    echo "  payload:  ${html} (already redacted by the generator)"
-    echo ""
-
-    # POST the redacted HTML. Auth header is sent only if a license key exists;
-    # OSS users with their own endpoint need no key.
-    local tmp_body tmp_code tmp_body_dir
-    tmp_body_dir=$(mktemp -d "${TMPDIR:-/tmp}/loki-hosted.XXXXXXXX") || return 1
-    tmp_body="$tmp_body_dir/response.out"
-    local -a curl_args=(-sS -o "$tmp_body" -w '%{http_code}' -X POST
-        -H "Content-Type: text/html"
-        -H "X-Loki-Proof-Id: ${id}"
-        --data-binary "@${html}")
-    if [ -n "${LOKI_LICENSE_KEY:-}" ]; then
-        curl_args+=(-H "Authorization: Bearer ${LOKI_LICENSE_KEY}")
-    fi
-    tmp_code=$(curl "${curl_args[@]}" "$endpoint" 2>/dev/null)
-    local curl_exit=$?
-
-    if [ "$curl_exit" -ne 0 ]; then
-        echo -e "${RED}Failed to reach hosted endpoint (curl exit ${curl_exit}).${NC}" >&2
-        echo "Check LOKI_HOSTED_ENDPOINT or publish to a gist: loki proof share ${id}" >&2
-        rm -f "$tmp_body"; rmdir "$tmp_body_dir" 2>/dev/null || true
-        return 1
-    fi
-
-    # Accept any 2xx. The published URL comes from the endpoint response if it
-    # returns one (we look for a "url" field), else we report the endpoint. We
-    # NEVER print a fabricated URL.
-    case "$tmp_code" in
-        2*)
-            local published_url
-            published_url=$(LOKI_HOSTED_BODY="$tmp_body" LOKI_HOSTED_EP="$endpoint" python3 - <<'PYEOF' 2>/dev/null || true
-import json, os
-body_path = os.environ["LOKI_HOSTED_BODY"]
-try:
-    txt = open(body_path).read().strip()
-except Exception:
-    txt = ""
-url = ""
-try:
-    d = json.loads(txt)
-    if isinstance(d, dict):
-        url = d.get("url") or d.get("public_url") or ""
-except Exception:
-    url = ""
-print(url)
-PYEOF
-)
-            rm -f "$tmp_body"; rmdir "$tmp_body_dir" 2>/dev/null || true
-            if [ -n "$published_url" ]; then
-                echo -e "${GREEN}Published: ${published_url}${NC}"
-            else
-                echo -e "${GREEN}Published to ${endpoint} (HTTP ${tmp_code}).${NC}"
-                echo "The endpoint did not return a 'url' field; check your endpoint's response."
-            fi
-            return 0
-            ;;
-        *)
-            echo -e "${RED}Hosted endpoint returned HTTP ${tmp_code}.${NC}" >&2
-            if [ -s "$tmp_body" ]; then
-                echo "Response:" >&2
-                head -c 500 "$tmp_body" >&2
-                echo "" >&2
-            fi
-            echo "Nothing was published. Or publish to a gist: loki proof share ${id}" >&2
-            rm -f "$tmp_body"; rmdir "$tmp_body_dir" 2>/dev/null || true
-            return 1
-            ;;
-    esac
 }
 
 # loki own - finish-and-own (v7.88.0): a plain-English ownership handoff for a
@@ -28327,18 +27639,7 @@ cmd_own() {
     exit $?
 }
 
-# loki proof - inspect and share proof-of-run artifacts (.loki/proofs/<id>/).
-# Subcommands: list | show <id> | open <id> | share <id>.
-# The proof.json schema is frozen (R1 spec). Reads are tolerant of missing
-# keys (early/degraded proofs) and default to "-".
-# True when <id> is a safe 'loki start' run id with a sealed receipt under <loki_dir>/runs.
-_proof_is_run_id() {
-    case "$1" in
-        ''|*..*|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) return 1 ;;
-    esac
-    [ -f "$2/runs/$1/receipt.json" ]
-}
-
+# loki receipt (alias loki proof): receipts are named by run id; the Bun CLI implements them.
 cmd_proof() {
     local loki_dir="${LOKI_DIR:-.loki}"
     local proofs_dir="${loki_dir}/proofs"
@@ -28347,55 +27648,33 @@ cmd_proof() {
 
     case "$sub" in
         ""|--help|-h|help)
-            echo -e "${BOLD}loki proof${NC} - inspect and share proof-of-run artifacts"
+            echo -e "${BOLD}loki receipt${NC} (also loki proof) - the signed proof of a run"
             echo ""
-            echo "Usage: loki proof <subcommand> [args]"
+            echo "Usage: loki receipt <subcommand> [args]"
             echo ""
-            echo "A 'loki start' run writes its signed receipt to .loki/runs/<run-id>/receipt.json;"
-            echo "check it with 'loki verify <run-id>'. Older proof pages live in .loki/proofs/<id>/."
+            echo "A 'loki start' run writes its signed receipt to .loki/runs/<run-id>/receipt.json."
+            echo "Every receipt subcommand takes that run id; 'loki receipt list' shows them."
             echo ""
             echo "Subcommands:"
             echo "  key                  Print the public key that signs receipts (same as loki keys export)"
-            echo "  list                 List proof-of-run artifacts in .loki/proofs/"
+            echo "  list [--json]        List the sealed receipts in .loki/runs/"
+            echo "  show <run-id>        Check the receipt as 'loki verify <run-id>' does; --json prints it"
+            echo "  verify <run-id>      'loki verify <run-id>' (options: --pubkey <file>, --explain, --json,"
+            echo "                       --max-age, --allow-unsigned). Exit 0 verified, 1 tampered,"
+            echo "                       2 could not check, 3 unsigned, 4 the run did not verify,"
+            echo "                       64 usage, 66 no receipt for that id"
+            echo "  open <run-id>        Open the receipt file"
+            echo "  share <run-id>       Publish the receipt bundle as a GitHub Gist after a secret scan"
+            echo "                       (--yes, --public, --private, --dry-run)"
+            echo "  md <run-id>          Paste-able Markdown summary for a PR comment or Slack"
+            echo "  badge <run-id>       Print a copy-paste \"Verified by Loki\" markdown badge"
+            echo "  bundle <run-id>      Write a portable receipt bundle for offline verification"
             echo "  releases [--json]    Release history from git tags; version_is_ahead"
             echo "                       reads UNKNOWN when it cannot be computed"
-            echo "  show <id> [--json]   Compact reviewer summary (label, revision, checks,"
-            echo "                       requirements, modified tests); --json prints the"
-            echo "                       full .loki/proofs/<id>/proof.json"
-            echo "  verify <id>          Re-check a receipt against the repo (tamper + drift)."
-            echo "                       Exit 0 clean, 1 tamper/drift, 2 could not check,"
-            echo "                       64 usage (no id, more than one id, unknown option,"
-            echo "                       -h/--help: verify never exits 0 without a verdict),"
-            echo "                       66 unknown id. Verify it yourself."
             echo "  passport <contract> <id|proof.json> <output.json>"
             echo "                       Bind work from any agent to a portable Outcome Contract"
             echo "                       and independently rechecked Evidence Receipt"
-            echo ""
-            echo "Options for 'verify':"
-            echo "  --human              Render the verdict and every failure reason as prose"
-            echo "  --jwks <url|file>    Also check the receipt's attestation against a published"
-            echo "                       key set. Accepts a server URL or a local jwks.json, so a"
-            echo "                       third party can check WHO produced a receipt with no API"
-            echo "                       token, no gpg key import, and no network. Exit 1 if the"
-            echo "                       token FAILED or the receipt is unsigned (ABSENT); 2 if"
-            echo "                       NOT CHECKED (key set unreadable or verifier dependency"
-            echo "                       missing); 64 if --jwks has no value or an empty one."
-            echo "                       A 1 is never softened to 2."
-            echo ""
-            echo "More subcommands:"
-            echo "  md <id>              Paste-able Markdown for a PR comment or Slack"
-            echo "  open <id>            Open .loki/proofs/<id>/index.html in a browser"
-            echo "  share <id>           Publish the proof page as a GitHub Gist (opt-in)"
-            echo "  bundle <run-id>      Write a portable receipt bundle for offline verification"
-            echo "                       [--out <dir>] (default ./loki-bundle-<run-id>; Bun route)"
-            echo ""
-            echo "Options for 'share':"
-            echo "  --yes                Skip the redaction-preview confirmation prompt"
-            echo "  --public             Create a PUBLIC gist, visible to anyone with the URL"
-            echo "  --private            Create a secret gist (default: secret; accepted for compatibility)"
-            echo "  --hosted             Publish to LOKI_HOSTED_ENDPOINT (open-core seam; no official backend yet)"
-            echo ""
-            echo "Proofs are generated automatically at run completion (LOKI_PROOF=0 to opt out)."
+            echo "  chain                The whole verification chain, one verdict (tools/verify-chain.py)"
             echo ""
             echo "Signing: receipts are Ed25519-signed automatically (key auto-generated at"
             echo "~/.loki/keys/receipt-ed25519.pem). To use your own key set"
@@ -28461,120 +27740,13 @@ for r in rows:
 PYREL
             return $?
             ;;
-        list)
-            if [ ! -d "$proofs_dir" ]; then
-                echo -e "${YELLOW}No proofs found.${NC} Run 'loki start' to generate one."
-                exit 0
-            fi
-            local found=0
-            local pj
-            for pj in "$proofs_dir"/*/proof.json; do
-                [ -f "$pj" ] || continue
-                # Print the header lazily, only once a valid proof is found, so
-                # an empty (or proof-less) proofs dir prints just the
-                # "No proofs found" line -- matching the Bun route (proof.ts
-                # listProofs, which returns before the header when rows is empty).
-                if [ "$found" -eq 0 ]; then
-                    printf "%-26s  %-20s  %-18s  %-9s  %s\n" "RUN_ID" "GENERATED_AT" "VERDICT" "COST_USD" "FILES"
-                fi
-                found=1
-                LOKI_PROOF_JSON="$pj" python3 - <<'PYEOF'
-import json, os
-p = os.environ["LOKI_PROOF_JSON"]
-try:
-    with open(p) as f:
-        d = json.load(f)
-except Exception:
-    d = {}
-# Coerce missing AND explicitly-null fields to "-" so a null final_verdict /
-# cost.usd / count renders as "-" rather than Python's str(None) == "None".
-# This matches the Bun route (proof.ts str(): null/undefined -> "-").
-def s(v):
-    return "-" if v is None else str(v)
-run_id = d.get("run_id")
-gen = d.get("generated_at")
-# The honest verdict lives in honesty.headline (VERIFIED / VERIFIED WITH GAPS /
-# NOT VERIFIED); fall back to legacy council.final_verdict for older proofs.
-verdict = (d.get("honesty") or {}).get("headline")
-if verdict is None:
-    verdict = (d.get("council") or {}).get("final_verdict")
-cost = (d.get("cost") or {}).get("usd")
-files = (d.get("files_changed") or {}).get("count")
-print("{:<26}  {:<20}  {:<18}  {:<9}  {}".format(
-    s(run_id), s(gen), s(verdict), s(cost), s(files)))
-PYEOF
-            done
-            if [ "$found" -eq 0 ]; then
-                echo -e "${YELLOW}No proofs found.${NC} Run 'loki start' to generate one."
-            fi
-            exit 0
-            ;;
-        show)
-            local _ps_json=0 _ps_a _ps_args=()
-            for _ps_a in "$@"; do
-                case "$_ps_a" in
-                    --json) _ps_json=1 ;;
-                    *) _ps_args+=("$_ps_a") ;;
-                esac
-            done
-            set -- "${_ps_args[@]+"${_ps_args[@]}"}"
-            local id="${1:-}"
-            if [ -z "$id" ]; then
-                echo -e "${RED}Missing proof id.${NC} Use 'loki proof list'."
-                exit 2
-            fi
-            local pj="${proofs_dir}/${id}/proof.json"
-            if [ ! -f "$pj" ] && _proof_is_run_id "$id" "${proofs_dir%/*}"; then
-                # A 'loki start' run id: the Bun route answers through the engine10 verifier.
-                if [ "$_ps_json" -eq 1 ]; then
-                    _loki_bun_delegate proof show "$id" --json
-                else
-                    _loki_bun_delegate proof show "$id"
-                fi
-                exit $?
-            fi
-            if [ ! -f "$pj" ]; then
-                echo -e "${RED}Proof not found: ${id}${NC}"
-                echo "Use 'loki proof list' to see available proofs."
-                exit 1
-            fi
-            if [ "$_ps_json" -eq 0 ]; then
-                # Compact reviewer summary (docs/PROOF-PASSPORT.md).
-                local _ps_py _ps_vr="${_LOKI_SCRIPT_DIR}/lib/proof-verify.py"
-                _ps_py="$(loki_verify_tool_path python3)" || {
-                    echo -e "${RED}python3 is unavailable${NC}" >&2
-                    exit 2
-                }
-                local _ps_root
-                _ps_root="$(loki_verify_root 2>/dev/null)" || {
-                    echo -e "${YELLOW}Summary unavailable (project tree not resolved; not checking the ambient cwd).${NC} Use 'loki proof show ${id} --json' for the full record." >&2
-                    exit 2
-                }
-                "$_ps_py" -E "$_ps_vr" summary "$pj" --repo "$_ps_root" --loki-dir "$loki_dir" || exit $?
-                exit 0
-            fi
-            if command -v jq &>/dev/null; then
-                jq . "$pj"
-            else
-                # this is a verify-adjacent read of proof.json. -E stops
-                # PYTHONPATH/sitecustomize.py from acting before this line, and
-                # python3 is resolved to an absolute path first so an empty
-                # PATH component cannot let a committed python3 shim in the
-                # checkout answer instead of the real interpreter. The cwd is
-                # dropped from sys.path before the real json/os import, so a
-                # committed json.py/os.py cannot answer either.
-                local _show_py3
-                _show_py3="$(loki_verify_tool_path python3)" || {
-                    echo -e "${RED}python3 is unavailable${NC}" >&2
-                    exit 2
-                }
-                LOKI_PROOF_JSON="$pj" "$_show_py3" -E -c "
-import sys; sys.path[:] = [p for p in sys.path if p not in ('', '.')]
-import json, os
-print(json.dumps(json.load(open(os.environ['LOKI_PROOF_JSON'])), indent=2))
-"
-            fi
-            exit 0
+        list|show|md|verify|open|share|badge|bundle)
+            # A receipt is named by its run id (.loki/runs/<run id>/receipt.json); the Bun CLI
+            # (loki-ts/src/commands/proof.ts) is the one implementation of these.
+            local _rc_rc=0
+            _loki_bun_delegate proof "$sub" "$@" || _rc_rc=$?
+            if [ "$_rc_rc" -ne 0 ] && [ -n "${_LOKI_DELEGATE_WHY:-}" ]; then echo "loki receipt $sub needs the Bun engine: $_LOKI_DELEGATE_WHY" >&2; fi
+            exit "$_rc_rc"
             ;;
         passport)
             # EXEC-PROOF-01: make the provider-neutral Proof Passport reachable
@@ -28659,607 +27831,6 @@ print(json.dumps(json.load(open(os.environ['LOKI_PROOF_JSON'])), indent=2))
             local _chain_rc=0
             python3 -E "$chain_tool" "$@" || _chain_rc=$?
             exit $_chain_rc
-            ;;
-        md)
-            # Paste-able Markdown for a PR comment, a Slack message, or a
-            # ticket. The renderer already existed -- render_evidence_receipt_md
-            # in lib/proof-pr.sh -- but was reachable ONLY when Loki opened a PR
-            # itself. So the one form of the receipt built for humans to forward
-            # could not be produced on demand, which is the built-and-unreachable
-            # pattern this project keeps finding.
-            #
-            # Reuses that renderer rather than adding a second one: two writers
-            # of one artifact drift, and the drift surfaces as a PR body and a
-            # pasted summary disagreeing about the same run.
-            local id="${1:-}"
-            if [ -z "$id" ]; then
-                echo -e "${RED}Missing proof id.${NC} Use 'loki proof list'." >&2
-                exit 2
-            fi
-            local pj="${proofs_dir}/${id}/proof.json"
-            if [ ! -f "$pj" ] && _proof_is_run_id "$id" "${proofs_dir%/*}"; then
-                _loki_bun_delegate proof md "$id"
-                exit $?
-            fi
-            if [ ! -f "$pj" ]; then
-                echo -e "${RED}Proof not found: ${id}${NC}" >&2
-                echo "Use 'loki proof list' to see available proofs." >&2
-                exit 1
-            fi
-            local _pr_lib="$_LOKI_SCRIPT_DIR/lib/proof-pr.sh"
-            if [ ! -f "$_pr_lib" ]; then
-                echo -e "${RED}Renderer not found: ${_pr_lib}${NC}" >&2
-                exit 3
-            fi
-            # shellcheck source=/dev/null
-            source "$_pr_lib"
-            render_evidence_receipt_md "$pj"
-            exit 0
-            ;;
-        verify)
-            # Deterministic re-check of a receipt against the repo: re-hashes the
-            # canonical proof (tamper check) and re-derives the diff from the
-            # recorded base_sha vs live HEAD (drift check). Exit 0 = clean, 1 =
-            # tamper/drift, 2 = unusable input. This is the "verify it yourself"
-            # path: it re-checks integrity + re-derives the diff from git, so an
-            # inconsistent edit is caught. It does NOT prove non-forgeability on
-            # the unsigned path (a hand-forger can rewrite facts and re-hash);
-            # neutral non-forgeability requires the signed record.
-            # --human renders the verdict plus every failure reason as prose.
-            # JSON stays the DEFAULT so machine consumers, which pipe this
-            # stdout verbatim, are unaffected. The flag is STRIPPED from the
-            # positional args rather than assumed at a fixed index, so it works
-            # before or after the id.
-            # --jwks <url-or-file> additionally checks the receipt's
-            # attestation against a published key set. This is the third-party
-            # path: an auditor who was handed a proof.json can check WHO
-            # produced it without running a build, without our API token, and
-            # without importing a gpg key. A FILE is accepted as well as a URL
-            # so an air-gapped reviewer, handed the receipt and the key set on
-            # disk, can still verify -- requiring the network would exclude
-            # exactly the reviewer who most needs this.
-            # An EMPTY --jwks value ("--jwks ''", "--jwks=") is a usage error,
-            # sticky across every occurrence. It used to skip the attestation
-            # check and exit 0 on an unsigned receipt, and a later empty
-            # --jwks cancelled an earlier real one.
-            # An UNKNOWN option, or a second positional, is a usage error too:
-            # "--jwk keys.json" and "-jwks keys.json" used to be kept as extra
-            # positionals and ignored, so an unsigned receipt exited 0 as if a
-            # signature had been checked.
-            local _pv_human=0 _pv_jwks="" _pv_jwks_empty=0 _pv_args=()
-            local _pv_a _pv_want_jwks=0 _pv_npos=0 _pv_end_opts=0
-            for _pv_a in "$@"; do
-                # After "--" everything is a proof id, so a caller can pass an
-                # id that begins with "-" without it being read as an option.
-                if [ "$_pv_end_opts" -eq 1 ]; then
-                    _pv_args+=("$_pv_a"); _pv_npos=$((_pv_npos + 1)); continue
-                fi
-                if [ "$_pv_want_jwks" -eq 1 ]; then
-                    _pv_jwks="$_pv_a"; _pv_want_jwks=0
-                    [ -n "$_pv_jwks" ] || _pv_jwks_empty=1
-                    continue
-                fi
-                case "$_pv_a" in
-                    --human) _pv_human=1 ;;
-                    --) _pv_end_opts=1 ;;
-                    -h|--help)
-                        # verify never exits 0 without a verdict. The documented
-                        # call is "loki proof verify <id>", so an id taken from
-                        # untrusted content could be "-h"; an exit-0 help would
-                        # turn a provenance gate into a pass. Usage goes to
-                        # stderr with 64; full exit-0 help is "loki proof help".
-                        {
-                            echo "Usage: loki proof verify [--human] [--jwks <url|file>] [--] <id>"
-                            echo "  Exit 0 clean, 1 tamper/drift (or --jwks FAILED/ABSENT), 2 could not check,"
-                            echo "  64 usage (no id, more than one id, unknown option, empty --jwks, -h/--help),"
-                            echo "  66 unknown id. '--' ends options, for an id that starts with '-'."
-                            echo "  Nothing was checked. Full help: loki proof help"
-                        } >&2
-                        exit 64  # usage (docs/exit-codes.md)
-                        ;;
-                    --jwks) _pv_want_jwks=1 ;;
-                    --jwks=*)
-                        _pv_jwks="${_pv_a#--jwks=}"
-                        [ -n "$_pv_jwks" ] || _pv_jwks_empty=1
-                        ;;
-                    -*)
-                        echo -e "${RED}Unknown option for 'loki proof verify': '${_pv_a}'.${NC}" >&2
-                        echo "  Valid options: --human, --jwks <url|file>. Nothing was checked." >&2
-                        exit 64  # usage (docs/exit-codes.md)
-                        ;;
-                    *) _pv_args+=("$_pv_a"); _pv_npos=$((_pv_npos + 1)) ;;
-                esac
-            done
-            if [ "$_pv_npos" -gt 1 ]; then
-                echo -e "${RED}'loki proof verify' takes one proof id; got ${_pv_npos}: ${_pv_args[*]}${NC}" >&2
-                echo "  Nothing was checked." >&2
-                exit 64  # usage (docs/exit-codes.md)
-            fi
-            if [ "$_pv_want_jwks" -eq 1 ]; then
-                echo -e "${RED}--jwks needs a URL or file path.${NC}" >&2
-                exit 64  # usage (docs/exit-codes.md)
-            fi
-            if [ "$_pv_jwks_empty" -eq 1 ]; then
-                echo -e "${RED}--jwks was given an empty value; pass a URL or file path.${NC}" >&2
-                echo "  Nothing was checked: an empty key set must not read as a skipped check." >&2
-                exit 64  # usage (docs/exit-codes.md)
-            fi
-            set -- "${_pv_args[@]+"${_pv_args[@]}"}"
-
-            local id="${1:-}"
-            if [ -z "$id" ]; then
-                echo -e "${RED}Missing proof id.${NC} Use 'loki proof list'."
-                exit 64  # usage (docs/exit-codes.md); 2 means "could not check"
-            fi
-            local pj="${proofs_dir}/${id}/proof.json"
-            if [ ! -f "$pj" ] && _proof_is_run_id "$id" "${proofs_dir%/*}"; then
-                # Same verdict and exit codes as `loki verify <run-id>`.
-                _loki_bun_delegate engine10 verify "$id"
-                exit $?
-            fi
-            if [ ! -f "$pj" ]; then
-                echo -e "${RED}Proof not found: ${id}${NC}"
-                echo "Use 'loki proof list' to see available proofs."
-                exit 66  # input missing; 1 is reserved for tamper/drift
-            fi
-            # The verifier ships beside the generator under autonomy/lib/.
-            local verifier="${_LOKI_SCRIPT_DIR}/lib/proof-verify.py"
-            if [ ! -f "$verifier" ]; then
-                echo -e "${RED}Verifier not found (autonomy/lib/proof-verify.py).${NC}"
-                exit 2
-            fi
-            # `|| _pv_rc=$?` is load-bearing: this script runs under `set -e`
-            # (loki:22), so a bare call to a verifier that exits 1 on drift --
-            # its NORMAL result -- aborts the whole command before the exit
-            # status can be read. Without the guard the attestation block below
-            # is unreachable on exactly the receipts it exists to check.
-            # No python3 means the verifier cannot run: could not check (2),
-            # never a shell's 127 and never a pass.
-            if ! command -v python3 >/dev/null 2>&1; then
-                echo -e "${YELLOW}NOT CHECKED${NC}: python3 is not on PATH, so the verifier could not run (exit 2)." >&2
-                exit 2
-            fi
-            local _pv_rc=0 _pv_out="" _pv_base_rc=0 _pv_root=""
-            _pv_root="$(loki_verify_root)" || {
-                echo -e "${YELLOW}NOT CHECKED${NC}: no project tree to verify against (exit 2)." >&2
-                exit 2
-            }
-            # Captured, not printed directly, so that --jwks (below) can patch
-            # it: BACKLOG 49 -- when --jwks later downgrades _pv_rc to 1
-            # (ABSENT) or 2 (NOT CHECKED), this output's own "ok: true"/
-            # VERIFIED header from the base hash/drift check must not still be
-            # the last word on stdout. Unflagged (no --jwks), this is printed
-            # byte-for-byte as the base verifier produced it, same as the Bun
-            # route (proof.ts verifyProof) -- ok already agrees with the exit
-            # code there, so there is nothing to patch.
-            if [ "$_pv_human" -eq 1 ]; then
-                _pv_out="$(python3 -I -S "$verifier" --human "$pj" "$_pv_root")" || _pv_rc=$?
-            else
-                _pv_out="$(python3 -I -S "$verifier" "$pj" "$_pv_root")" || _pv_rc=$?
-            fi
-            _pv_base_rc="$_pv_rc"
-
-            # The attestation check runs AFTER, and can only make the verdict
-            # worse, never better. A valid attestation does not excuse a failed
-            # integrity hash: the signature proves who produced the bytes, not
-            # that the bytes are internally consistent. Folding the two together
-            # would let a signed-but-tampered receipt exit 0.
-            local _pv_attestation_field="n/a"
-            if [ -n "$_pv_jwks" ]; then
-                local _pv_att
-                _pv_att="$(loki_proof_attestation_check "$pj" "$_pv_jwks")"
-                case "$_pv_att" in
-                    ok)
-                        if [ "$(loki_proof_seal_legacy "$pj")" = "legacy" ]; then
-                            echo "attestation: VERIFIED against ${_pv_jwks} (metadata not signed (legacy seal.v1): scope, algo and attestation_kid are not covered by the signature)" >&2
-                        else
-                            echo "attestation: VERIFIED against ${_pv_jwks}" >&2
-                        fi
-                        echo "  Proven: these bytes were signed by the holder of a key in that set." >&2
-                        echo "  NOT proven: that the code is correct. A receipt records which checks ran." >&2
-                        _pv_attestation_field="VERIFIED"
-                        ;;
-                    bad)
-                        echo -e "${RED}attestation: FAILED -- the token does not cover these bytes.${NC}" >&2
-                        echo "  Either the receipt was altered after signing, or the attestation" >&2
-                        echo "  belongs to a different run. Do not trust this receipt." >&2
-                        _pv_rc=1
-                        _pv_attestation_field="FAILED"
-                        ;;
-                    none)
-                        # Exit 1: the caller supplied a key set and asked who
-                        # signed this receipt; it is unsigned, so it is NOT
-                        # verified. Exiting 0 here let a stripped signature pass
-                        # any CI step that asked for provenance.
-                        echo -e "${YELLOW}attestation: ABSENT -- this receipt carries no attestation.${NC}" >&2
-                        echo "  Nothing was checked against ${_pv_jwks}. This says only that the" >&2
-                        echo "  receipt has no JWKS attestation." >&2
-                        echo "  Not verified: a key set was supplied, but the receipt is unsigned (exit 1)." >&2
-                        _pv_rc=1
-                        _pv_attestation_field="ABSENT"
-                        ;;
-                    keyset:*)
-                        echo -e "${YELLOW}attestation: NOT CHECKED -- ${_pv_att#keyset: }.${NC}" >&2
-                        echo "  The key set at ${_pv_jwks} cannot give one usable key for this receipt." >&2
-                        echo "  This is not a failure of the receipt. Nothing was proven either way (exit 2)." >&2
-                        if [ "$_pv_rc" -eq 0 ]; then _pv_rc=2; fi
-                        _pv_attestation_field="NOT CHECKED"
-                        ;;
-                    *)
-                        # Unreachable key set, unreadable file, missing python
-                        # deps. NOT a verdict: an absent measurement must never
-                        # read as either a pass or an accusation, so it exits 2
-                        # (could not check). A tamper/drift 1 from the base
-                        # verifier is a finding and is never softened to 2.
-                        echo -e "${YELLOW}attestation: NOT CHECKED -- could not check against ${_pv_jwks} (key set unreadable,${NC}" >&2
-                        echo -e "${YELLOW}  verifier dependency missing, or the JWKS URL is not https -- only loopback is allowed over plain http).${NC}" >&2
-                        echo "  The verifier runs python3 -E, so cryptography supplied through PYTHONPATH is not seen (a site or user-site install is)." >&2
-                        echo "  This is not a failure of the receipt. Nothing was proven either way (exit 2)." >&2
-                        if [ "$_pv_rc" -eq 0 ]; then _pv_rc=2; fi
-                        _pv_attestation_field="NOT CHECKED"
-                        ;;
-                esac
-            fi
-            # Only patch when --jwks put a THIRD input (the attestation) into
-            # the verdict. With no --jwks, ok/the header already agree with the
-            # exit code (both come straight from the base verifier), and
-            # output is printed byte-for-byte: unflagged output is identical
-            # to before this change, on both the bash and Bun routes.
-            if [ -n "$_pv_jwks" ]; then
-                # Rewrite the base verifier's output so ok/verdict (JSON) or
-                # the header line (--human) always agree with $_pv_rc, the
-                # exit code this command actually returns. verdict reads
-                # doc["hash_ok"] (the parsed JSON) AND the attestation field
-                # together: hash_ok False is TAMPERED, and a bad signature
-                # against otherwise-good bytes is ALSO TAMPERED (the token
-                # proves the bytes came from an untrusted source, which is the
-                # same class of finding as a rewritten hash); diff_drift True
-                # (or unverifiable, e.g. wrong TARGET_DIR) is drift, NOT
-                # tampering -- loki_remote_verify_receipt draws the same line
-                # -- so drift with an otherwise-valid or absent attestation
-                # must stay FAILED, never TAMPERED.
-                # -E plus the explicit sys.path strip BEFORE importing
-                # json/os: PYTHONPATH and a committed sitecustomize.py must
-                # not run here, same guard as the attestation check above
-                # (loki_proof_attestation_check). The strip runs first so a
-                # shadow json.py planted in the invocation cwd cannot
-                # intercept this import either.
-                _V_BASE_RC="$_pv_base_rc" _V_RC="$_pv_rc" _V_ATTESTATION="$_pv_attestation_field" _V_HUMAN="$_pv_human" python3 -E -c '
-import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import json, os
-
-raw = sys.stdin.read()
-base_rc = int(os.environ["_V_BASE_RC"])
-rc = int(os.environ["_V_RC"])
-attestation = os.environ["_V_ATTESTATION"]
-human = os.environ["_V_HUMAN"] == "1"
-
-# --human never gets the JSON report (render_reasons only prints a header
-# plus prose), so doc stays None there and hash_ok cannot be consulted; the
-# JSON branch below parses raw first so it CAN consult doc.get("hash_ok").
-doc = None
-if not human:
-    try:
-        doc = json.loads(raw)
-    except ValueError:
-        doc = None
-
-if rc == 0:
-    verdict = "VERIFIED"
-elif rc == 2:
-    # Exit 2 is always "could not check" (missing verifier, malformed
-    # proof.json, or --jwks NOT CHECKED) -- never an accusation.
-    verdict = "NOT CHECKED"
-elif base_rc != 0:
-    # The base check itself found something: a real tamper/drift finding, or
-    # it could not run at all (malformed proof.json, doc is None). A definite
-    # hash mismatch is TAMPERED. So is a bad signature against otherwise-good
-    # bytes (attestation FAILED): the token proves these bytes were not
-    # produced by a trusted signer, which is the same accusation a rewritten
-    # hash makes, just caught by a different mechanism -- a drifted tree
-    # checked against the WRONG key still means "do not trust this receipt,"
-    # not merely "could not confirm it." Anything else here (drift, drift-
-    # unverifiable, cost/headline incoherence, or a base verifier error) is
-    # FAILED, the same word "loki proof verify --human" already uses for a
-    # non-tamper finding, rather than an accusation the data does not
-    # support. --human never sees doc (it is prose, not JSON), so it relies
-    # on the attestation field alone here; the JSON branch below can also
-    # consult hash_ok.
-    verdict = "TAMPERED" if (attestation == "FAILED" or (doc is not None and doc.get("hash_ok") is False)) else "FAILED"
-else:
-    # Base check passed (rc would have been 0 otherwise); --jwks is what
-    # pushed the final rc to 1. Only two attestation outcomes do that: a bad
-    # signature (a tamper finding, once the base bytes are known good) or no
-    # signature at all (ABSENT, a fact about the receipt, not an accusation).
-    verdict = "TAMPERED" if attestation == "FAILED" else "ABSENT"
-
-if human:
-    # The --human vocabulary (render_reasons) is only three words: VERIFIED /
-    # COULD NOT CHECK / FAILED. verdict (five words, shared with the JSON
-    # branch) maps onto it rather than being printed raw, so a TAMPERED or
-    # ABSENT finding still reads as the header word this flag readers
-    # already parse for a failure. --human has no fifth word of its own for
-    # TAMPERED; a real integrity/attestation failure and a non-tamper finding
-    # both print "FAILED" to a human reader, same as before this fix -- only
-    # the JSON verdict field distinguishes the two.
-    header = {
-        "VERIFIED": "VERIFIED",
-        "NOT CHECKED": "COULD NOT CHECK",
-    }.get(verdict, "FAILED")
-    # Only the header line can disagree with rc (it reflects the base check
-    # alone, computed before --jwks); replace just that line so the
-    # per-reason "  - ..." detail from the base verifier survives untouched.
-    lines = raw.split("\n")
-    if lines and lines[0].strip() in ("VERIFIED", "COULD NOT CHECK", "FAILED"):
-        lines[0] = header
-    sys.stdout.write("\n".join(lines))
-    sys.exit(0)
-
-if doc is None:
-    # Base verifier printed something unparseable (should not happen; the
-    # base verifier always emits JSON, even on its own internal error). Pass
-    # it through unchanged rather than fabricate a report over data we cannot
-    # read.
-    sys.stdout.write(raw)
-    sys.exit(0)
-
-doc["verdict"] = verdict
-doc["attestation"] = attestation
-# ok is superseded by verdict, which cannot silently drift from the exit
-# code the way a second boolean could. Kept for existing readers, but forced
-# to agree with rc instead of repeating the base verifier own possibly-
-# passing opinion, so a stdout-only consumer reading "ok" is never told the
-# opposite of what this process just exited with.
-doc["ok"] = (rc == 0)
-print(json.dumps(doc, indent=2))
-' <<<"$_pv_out" || printf '%s\n' "$_pv_out"
-            else
-                printf '%s\n' "$_pv_out"
-            fi
-            exit "$_pv_rc"
-            ;;
-        open)
-            local id="${1:-}"
-            if [ -z "$id" ]; then
-                echo -e "${RED}Missing proof id.${NC} Use 'loki proof list'."
-                exit 2
-            fi
-            local html="${proofs_dir}/${id}/index.html"
-            if [ ! -f "$html" ]; then
-                echo -e "${RED}Proof page not found: ${id}/index.html${NC}"
-                echo "Use 'loki proof list' to see available proofs."
-                exit 1
-            fi
-            echo -e "${GREEN}Opening proof: $html${NC}"
-            if ! loki_open_url "$html" 2>/dev/null; then
-                echo ""
-                echo "Browser not opened (headless, test, or no opener)."
-                echo "Please open in browser: $html"
-            fi
-            exit 0
-            ;;
-        share)
-            local id=""
-            local skip_confirm=0
-            local visibility=""
-            local hosted=0
-            # every python3 invocation below reads proof.json from inside
-            # the checkout being shared. Resolve an absolute path once so an
-            # empty PATH component cannot let a committed python3 shim in that
-            # checkout answer instead of the real interpreter; each call site
-            # also runs -E and drops the cwd from sys.path.
-            local _share_py3
-            _share_py3="$(loki_verify_tool_path python3)" || _share_py3=""
-            while [[ $# -gt 0 ]]; do
-                case "$1" in
-                    --yes|-y) skip_confirm=1; shift ;;
-                    --private) visibility=""; shift ;;
-                    --public) visibility="--public"; shift ;;
-                    --hosted) hosted=1; shift ;;
-                    -*) echo -e "${RED}Unknown option: $1${NC}"; exit 1 ;;
-                    *) id="$1"; shift ;;
-                esac
-            done
-            if [ -z "$id" ]; then
-                echo -e "${RED}Missing proof id.${NC} Use 'loki proof list'."
-                exit 2
-            fi
-            local html="${proofs_dir}/${id}/index.html"
-            if [ ! -f "$html" ]; then
-                echo -e "${RED}Proof page not found: ${id}/index.html${NC}"
-                echo "Use 'loki proof list' to see available proofs."
-                exit 1
-            fi
-            # R9 open-core hosted-publish seam. Only taken when the user
-            # explicitly passes --hosted. The default gist path below stays
-            # byte-for-byte unchanged for OSS users (zero hosted backend
-            # required). We never silent-fall-back to gist here: the user asked
-            # for hosted, so we POST to a configured LOKI_HOSTED_ENDPOINT or
-            # print an honest "no endpoint configured" message and exit non-zero.
-            # We never fabricate a hosted URL.
-            if [ "$hosted" -eq 1 ]; then
-                _loki_hosted_publish_proof "$id" "$html" "${proofs_dir}/${id}/proof.json"
-                exit $?
-            fi
-            if ! command -v gh &>/dev/null; then
-                echo -e "${RED}gh CLI not found${NC}"
-                echo "Install the GitHub CLI to publish a proof:"
-                echo "  brew install gh        # macOS"
-                echo "  sudo apt install gh    # Ubuntu/Debian"
-                echo "  https://cli.github.com # Other platforms"
-                exit 1
-            fi
-            if ! gh auth status &>/dev/null 2>&1; then
-                echo -e "${RED}GitHub CLI not authenticated${NC}"
-                echo "Run 'gh auth login' to authenticate, then try again."
-                exit 1
-            fi
-
-            # Redaction preview. The generator already redacts the proof
-            # before writing index.html, so this is a transparency summary,
-            # not a second redaction pass.
-            local pj="${proofs_dir}/${id}/proof.json"
-            local vis_label="public"
-            [ -z "$visibility" ] && vis_label="secret"
-            echo -e "${BOLD}Publishing proof '${id}' as a ${vis_label} GitHub Gist${NC}"
-            echo ""
-            echo "What will be shared:"
-            echo "  - ${html}"
-            if [ -f "$pj" ] && [ -n "$_share_py3" ]; then
-                LOKI_PROOF_JSON="$pj" "$_share_py3" -E - <<'PYEOF' 2>/dev/null || true
-# The cwd is the checkout being shared: drop it from sys.path before any
-# other import, or a committed json.py/os.py could answer this preview.
-import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import json, os
-try:
-    d = json.load(open(os.environ["LOKI_PROOF_JSON"]))
-except Exception:
-    d = {}
-cost = (d.get("cost") or {}).get("usd", "-")
-# usd is null when cost was not collected for this run. Show an honest
-# "not recorded" instead of the literal "None" (a credibility wart in the
-# preview the sharer reads right before publishing).
-if cost is None:
-    cost = "not recorded"
-files = (d.get("files_changed") or {}).get("count", "-")
-verdict = (d.get("council") or {}).get("final_verdict", "-")
-red = d.get("redaction") or {}
-print("  - cost.usd:        {}".format(cost))
-print("  - files_changed:   {}".format(files))
-print("  - council verdict: {}".format(verdict))
-print("  - redaction:       applied={} rules_version={} redactions_count={}".format(
-    red.get("applied", False), red.get("rules_version", "-"), red.get("redactions_count", "-")))
-PYEOF
-            fi
-            echo ""
-            echo -e "${YELLOW}Secrets, API keys, tokens, env values, and absolute paths have already been stripped by the generator.${NC}"
-            echo ""
-
-            if [ "$skip_confirm" -ne 1 ]; then
-                printf "Publish this proof to a %s gist? [y/N] " "$vis_label"
-                local reply=""
-                read -r reply
-                case "$reply" in
-                    y|Y|yes|YES|Yes) ;;
-                    *) echo "Aborted. Nothing was published."; exit 0 ;;
-                esac
-            fi
-
-            # Copy to a temp file so _loki_gist_upload can remove it after.
-            local tmpfile tmpdir
-            tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/loki-proof.XXXXXXXX") || exit 1
-            tmpfile="$tmpdir/proof.html"
-            cp "$html" "$tmpfile"
-            echo "Uploading proof page..."
-            local gist_desc="Loki Mode proof-of-run ${id}"
-            _loki_gist_upload "$tmpfile" "$gist_desc" "$visibility"
-
-            # Print a ready-to-post one-line hook (real cost + url) so the user
-            # can paste it straight to X/HN. When cost was not collected, omit
-            # the cost (never fabricate a number, never print "$0.00").
-            if [ -n "${LOKI_LAST_GIST_URL:-}" ] && [ -f "$pj" ] && [ -n "$_share_py3" ]; then
-                local hook
-                hook=$(LOKI_PROOF_JSON="$pj" LOKI_GIST_URL="$LOKI_LAST_GIST_URL" "$_share_py3" -E - <<'PYEOF' 2>/dev/null || true
-# The cwd is the checkout being shared: drop it from sys.path before any
-# other import, or a committed json.py/os.py could answer this hook text.
-import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import json, os
-try:
-    d = json.load(open(os.environ["LOKI_PROOF_JSON"]))
-except Exception:
-    d = {}
-cost = (d.get("cost") or {})
-usd = cost.get("usd")
-
-
-def fmt_usd(v):
-    if v is None:
-        return None
-    try:
-        n = float(v)
-    except Exception:
-        return None
-    s = ("%.4f" % n).rstrip("0").rstrip(".")
-    if "." not in s:
-        s += ".00"
-    elif len(s.split(".")[1]) == 1:
-        s += "0"
-    return "$" + s
-
-
-def council_ratio(d):
-    c = d.get("council") or {}
-    if not c.get("enabled"):
-        return None
-    revs = c.get("reviewers") or []
-    if not isinstance(revs, list) or not revs:
-        return None
-    ok = sum(1 for r in revs if isinstance(r, dict)
-             and str(r.get("vote") or "").upper() in ("APPROVE", "APPROVED"))
-    return ok, len(revs)
-
-
-u = fmt_usd(usd)
-lead = ("Built autonomously for " + u) if u is not None \
-    else "Built autonomously by Loki Mode"
-parts = [lead]
-fc = (d.get("files_changed") or {}).get("count", 0)
-try:
-    fc = int(fc)
-except Exception:
-    fc = 0
-parts.append("%d file%s changed" % (fc, "" if fc == 1 else "s"))
-cr = council_ratio(d)
-if cr:
-    parts.append("%d-of-%d reviewers approved" % (cr[0], cr[1]))
-print(" - ".join(parts) + " " + os.environ.get("LOKI_GIST_URL", ""))
-PYEOF
-)
-                if [ -n "$hook" ]; then
-                    echo ""
-                    echo "Ready to post:"
-                    echo "  ${hook}"
-                fi
-
-                # Copy-paste "Verified by Loki" markdown badge (word-of-mouth
-                # loop). The badge color + message derive ONLY from the receipt's
-                # honest headline (honesty.headline), which proof-generator
-                # computes deterministically from real facts and which is
-                # impossible to forge from an LLM opinion. We exact-match the
-                # three headline strings:
-                #   VERIFIED            -> brightgreen "verified"
-                #   VERIFIED WITH GAPS  -> orange "verified with gaps"
-                #   NOT VERIFIED        -> red "not verified"
-                # Anything else (missing/null/legacy proof) OMITS the badge: we
-                # never paint a non-VERIFIED receipt green, and we do not force a
-                # fine old-format proof red. We deliberately do NOT fall back to
-                # council.final_verdict here -- that is an LLM verdict and the
-                # exact fake-green path the headline exists to override.
-                # The badge links to the gist we just published (no new egress).
-                # shields.io static/v1 query endpoint avoids structural hyphens.
-                local badge
-                badge=$(LOKI_PROOF_JSON="$pj" "$_share_py3" -E - <<'PYEOF' 2>/dev/null || true
-# The cwd is the checkout being shared: drop it from sys.path before any
-# other import, or a committed json.py/os.py could answer this badge text.
-import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import json, os
-try:
-    d = json.load(open(os.environ["LOKI_PROOF_JSON"]))
-except Exception:
-    d = {}
-h = (d.get("honesty") or {}).get("headline")
-if isinstance(h, str):
-    print(h)
-PYEOF
-)
-                badge=$(_loki_verdict_badge "$badge" "$LOKI_LAST_GIST_URL")
-                if [ -n "$badge" ]; then
-                    echo ""
-                    echo "Markdown badge (paste into a README or PR):"
-                    echo "  ${badge}"
-                fi
-            fi
-            exit 0
             ;;
         *)
             echo -e "${RED}Unknown subcommand: ${sub}${NC}"

@@ -232,15 +232,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
 
     case "proof":
     case "receipt": {
-      // R1 (SLICE B): inspect/share proof-of-run artifacts. The Bun port
-      // implements list/show/verify/open natively (share shells out to
-      // `gh gist create` after a redaction-preview confirmation). The bin/loki
-      // shim allowlist DOES include "proof", so when bun is
-      // installed a real `loki proof` invocation routes here -- this is the
-      // live route. The bash cmd_proof (autonomy/loki) is the fallback for
-      // no-bun systems kept at parity
-      // (see loki-ts/tests/commands/proof.test.ts). `loki receipt` is a friendly
-      // alias for `loki proof` (parity with the bash proof|receipt dispatch).
+      // The signed receipt of a run, by run id (.loki/runs/<run id>/receipt.json). The bash
+      // cmd_proof hands these subcommands here and keeps only releases, passport and chain.
       const { runProof } = await import("./commands/proof.ts");
       return runProof(rest);
     }

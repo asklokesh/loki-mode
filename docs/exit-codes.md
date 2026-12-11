@@ -169,7 +169,7 @@ that used to return a misleading code now return the table's value:
 |---|---|---|---|
 | Empty diff (a repo with no changes vs base) | `loki verify` | 3 | Nothing to check is a verifier error, never a pass. VERDICT line still reads CONCERNS. |
 | Not a git directory | `loki verify` | 2 | Could not check. VERDICT line still reads CONCERNS. |
-| Unknown option or unexpected argument | `loki verify --no-such-flag` | 64 | Usage error, as in `proof verify`. |
+| Unknown option or unexpected argument | `loki verify --no-such-flag` | 64 | Usage error, as in `receipt verify`. |
 
 A real finding keeps precedence: an empty diff that also carries a below-threshold
 finding (for example spec drift) still exits 1, and a blocking finding still exits 2.
@@ -185,32 +185,29 @@ CI gates that tested `[ $rc -eq 1 ]` for these inputs must move to `[ $rc -ne 0 
 | 3 | INCONCLUSIVE: nothing was scanned (0 files) |
 | 64 | Unknown option (`--path DIR` and `--help` are supported; `--help` exits 0) |
 
-## `loki proof verify <id>`
+## `loki receipt verify <run-id>`
 
-Re-checks one Evidence Receipt against the repo (tamper and drift). The same
-codes on the Bun route and the bash route (`LOKI_LEGACY_BASH=1`).
+`loki receipt verify <run-id>` (also `loki proof verify`) is `loki verify
+<run-id>`: it checks `.loki/runs/<run-id>/receipt.json` and passes on `loki
+verify`'s options (`--pubkey`, `--explain`, `--json`, `--max-age`,
+`--allow-unsigned`) and its codes.
 
 | Code | Meaning |
 |---|---|
-| 0 | Clean: the integrity hash matches and the recorded diff still matches the repo (and, with `--jwks`, the attestation is VERIFIED) |
-| 1 | Tampered, or genuinely drifted (the working tree really changed since the recorded base); or, with `--jwks`, the attestation FAILED, or is ABSENT (the receipt is unsigned while a key set was supplied) |
-| 2 | Could not check: the receipt is present but unusable (malformed JSON), the verifier itself is missing, drift could not be re-derived (verified outside a git tree, or the recorded base ref no longer resolves, with every other check passing) rather than genuinely found, or, with `--jwks`, the attestation is NOT CHECKED (key set unreadable, empty, or a verifier dependency missing) |
-| 64 | Usage error: no proof id, more than one proof id, an unknown option (a mistyped `--jwk` must never skip the check), `--jwks` with no value or an empty one, or `-h`/`--help` (verify never exits 0 without a verdict; full help is `loki proof help`). `--` ends options, so `loki proof verify -- <id>` checks an id that begins with `-` |
-| 66 | Input missing: no `.loki/proofs/<id>/proof.json` for that id |
+| 0 | VERIFIED: the signature, the event log and the run's own verdict all check out |
+| 1 | TAMPERED: the receipt, its event log or a sealed file changed after the seal |
+| 2 | Could not check (UNCHECKED: for example a key that cannot be found, or a receipt older than `--max-age`) |
+| 3 | UNSIGNED, refused (pass `--allow-unsigned` to accept an intact unsigned receipt) |
+| 4 | The receipt is intact but the run did not verify (its outcome was not VERIFIED or ALREADY_SATISFIED) |
+| 64 | Usage error: no run id, more than one, `-h`/`--help`, or `--jwks`/`--human` (options of the old proof pages, refused rather than ignored). Nothing was checked |
+| 66 | No receipt for that id. An old proof id gets one line saying receipts are named by run id and how to list them |
 
-64 and 66 are not verdicts. They say the question was never asked, so neither
-one is a pass, and neither one accuses the receipt the way 1 does. Before this
-contract a missing id exited 2 and an unknown id exited 1, which made a typo
-look like "could not check" and a wrong id look like a tampered receipt. An
-empty `--jwks` value used to skip the attestation check and exit 0.
+64 and 66 are not verdicts: they say the question was never asked, so neither
+is a pass, and neither accuses the receipt the way 1 does.
 
-`proof verify` ranks 1 above 2: when the receipt fails one check and another
-could not run (a drift finding plus an unreadable `--jwks` key set, say), it
-exits 1, because a definite failure of this one receipt is never softened into
-"could not check". `proof chain` ranks 2 above 1 on
-purpose: it rolls up many stages, and an operator who fixes the named FAILED
-stage and re-runs would see green while still blind on the stage that never
-ran (`tools/verify-chain.py`, rule 4).
+`proof chain` ranks 2 above 1 on purpose: it rolls up many stages, and an
+operator who fixes the named FAILED stage and re-runs would see green while
+still blind on the stage that never ran (`tools/verify-chain.py`, rule 4).
 
 ## `loki proof chain [workspace]`
 

@@ -1323,7 +1323,6 @@ loki report session          # session statistics      (was: loki stats)
 loki report metrics          # efficiency/reward metrics (was: loki metrics)
 loki report cost             # token cost breakdown     (was: loki cost)
 loki report export json      # export session data      (was: loki export)
-loki report share            # share session assets     (was: loki share)
 
 loki report --help           # lists all subcommands
 loki report <subcommand> --help
@@ -1372,7 +1371,7 @@ the live table.
 | `loki metrics` | `loki report metrics` |
 | `loki cost` | `loki report cost` |
 | `loki export` | `loki report export` |
-| `loki share` | `loki report share` |
+| `loki share` | `loki receipt share <run id>` (the session report it shared was removed) |
 | `loki kpis` | `loki report kpis` |
 | `loki run` | `loki start <issue-ref>` |
 | `loki serve` | `loki api start` |
@@ -1530,136 +1529,71 @@ Checks: Node.js, Python 3, jq, git, curl, Claude CLI, opencode CLI, bash 4.0+
 
 ---
 
-## Proof of Run
+## Receipts
 
-Every `loki start` run writes a self-contained, redacted proof artifact under
-`.loki/proofs/<run_id>/` when it finishes (`proof.json` and `index.html`).
-The HTML page is zero-egress by default: no external assets, no network calls
-on generate or open. A branded summary card and opt-in share buttons
-(X/Twitter, LinkedIn, Copy link) are included in the page starting in
-v7.19.3. The buttons are inert until you click them; nothing leaves your
-machine on its own.
+Every `loki start` run seals a signed receipt at
+`.loki/runs/<run_id>/receipt.json`, beside the run's event log
+(`events.jsonl`). The receipt names the base and head commits, every check
+and its result, what was not proven, the cost and the run's verdict. Every
+`loki receipt` subcommand takes that run id. (`loki proof` is the old name and
+still works.)
 
-Opt out of proof generation entirely with `LOKI_PROOF=0`.
-
-### `loki proof`
+### `loki receipt`
 
 ```bash
-loki proof <subcommand> [args]
+loki receipt <subcommand> [args]
 ```
 
 **Subcommands:**
 
 | Subcommand | Description |
 |-----------|-------------|
-| `list` | List all proof artifacts in `.loki/proofs/` |
-| `show <id>` | Pretty-print `.loki/proofs/<id>/proof.json` |
-| `open <id>` | Open `.loki/proofs/<id>/index.html` in a browser |
-| `share <id>` | Publish the proof page as a GitHub Gist (opt-in) |
-| `badge <id>` | Print a copy-paste "Verified by Loki" markdown badge |
+| `key` | Print the public key that signs receipts (same as `loki keys export`) |
+| `list [--json]` | List the sealed receipts in `.loki/runs/` (run id, sealed time, verdict, cost) |
+| `show <run_id> [--json]` | Check the receipt as `loki verify <run_id>` does; `--json` prints it as stored |
+| `verify <run_id> [options]` | `loki verify <run_id>`, with its options (`--pubkey <file>`, `--explain`, `--json`, `--max-age`, `--allow-unsigned`) and exit codes |
+| `open <run_id>` | Open the receipt file |
+| `share <run_id>` | Publish the receipt bundle (receipt, event log, public key, VERIFY.md) as a GitHub Gist after a secret scan |
+| `md <run_id>` | Paste-able Markdown summary for a PR comment or Slack |
+| `badge <run_id>` | Print a copy-paste "Verified by Loki" markdown badge |
+| `bundle <run_id>` | Write a portable receipt bundle for offline verification |
+
+An id that has no receipt (for example a proof id from a release before
+Loki 10) prints one line saying receipts are named by run id and how to list
+them.
 
 **Options for `share`:**
 
 | Option | Description |
 |--------|-------------|
-| `--yes` | Skip the redaction-preview confirmation prompt |
+| `--yes` | Skip the confirmation prompt |
 | `--public` | Create a PUBLIC gist, visible to anyone with the URL |
 | `--private` | Create a secret gist (default: secret; accepted for compatibility) |
-| `--hosted` | Publish to `LOKI_HOSTED_ENDPOINT` (no official backend yet; operators supply their own) |
+| `--dry-run` | Run the secret scan and list what would be published; publish nothing |
 
 **Examples:**
 
 ```bash
-# List all proofs
-loki proof list
-
-# Inspect the JSON data for a specific run
-loki proof show <run_id>
-
-# Open the proof page locally in your browser
-loki proof open <run_id>
-
-# Publish to a secret GitHub Gist (shows a redaction preview first)
-loki proof share <run_id>
-
-# Publish as a public gist without the confirmation prompt
-loki proof share --public --yes <run_id>
-
-# Print a copy-paste "Verified by Loki" markdown badge
-loki proof badge <run_id>
+loki receipt list
+loki receipt verify <run_id>
+loki receipt md <run_id>
+loki receipt share <run_id>
+loki receipt share --public --yes <run_id>
+loki receipt badge <run_id>
 ```
 
 ### Shareable "Verified by Loki" badge
 
-`loki proof share <id>` prints a copy-paste markdown badge after publishing,
-and `loki proof badge <id>` prints the same badge without publishing (paste it
-into a README, PR, or post). The badge is DISPLAY-ONLY: its color and text
-derive ONLY from the receipt's honest `honesty.headline`, read from the same
-redacted `proof.json` the share path uses:
+`loki receipt badge <run_id>` prints a copy-paste markdown badge, and
+`loki receipt share <run_id>` and `loki receipt md <run_id>` print the same
+badge, linked to the gist after a share. The badge is printed only when the
+receipt's signature verifies and its verdict is `VERIFIED` (green "Verified by
+Loki") or `ALREADY_SATISFIED` (blue "Already satisfied"); for anything else
+`badge` prints why and exits 1.
 
-| `honesty.headline` | Badge |
-|--------------------|-------|
-| `VERIFIED` | green "Verified by Loki" |
-| `VERIFIED WITH GAPS` | amber "Verified with gaps" |
-| `NOT VERIFIED` | red "Not verified" |
-| absent / empty / unrecognized | no badge (an honest note is printed; never a fabricated green) |
-
-Green is produced ONLY when the headline is exactly `VERIFIED` -- there is no
-path that renders a green badge from anything else (the anti-fake-green
-discipline). When the receipt was shared, the badge image links to the shared
-gist/hosted URL so a click shows the full receipt.
-
-Note: the badge uses a shields.io static-badge image URL
-(`https://img.shields.io/badge/...`). shields.io is an external image host, so
-rendering the badge fetches the image from `img.shields.io`. This mirrors the
-npm/Docker/license badges already in the project README.
-
-Both routes print a share badge on `loki proof share`: the Bun route
-(`loki-ts`, live whenever bun is installed) and the `LOKI_LEGACY_BASH=1` bash
-route. They differ only in badge format (bash: shields static-v1 URL, lowercase
-message; Bun: shields badge-path, "Verified by Loki", trimmed). Both render a
-VERIFIED headline as green. Only the standalone `loki proof badge <id>`
-subcommand and the image-only rendering are Bun-only.
-
-### Sharing a proof (v7.19.3)
-
-The proof HTML page contains a branded summary card built from the redacted
-run data (files changed, cost, verdict, wall-clock time) and a row
-of share buttons. Buttons are rendered from the redacted JSON embedded in the
-page; no external URL appears in the static HTML until a button is clicked.
-
-**What the share buttons do:**
-
-- **X/Twitter:** opens `twitter.com/intent/tweet` with a pre-filled one-line
-  hook (derived from redacted run data) and the public URL if one is set.
-- **LinkedIn:** opens the LinkedIn share dialog with the public URL.
-  LinkedIn ignores prefilled text and scrapes the destination page instead.
-- **Copy link:** copies the public URL to your clipboard.
-
-When no public URL is configured (the default local case), the buttons
-degrade: X copies the hook text only; LinkedIn and Copy link are hidden.
-No broken `url=` parameter is ever emitted.
-
-**Rich social preview (og:image):** a rich card preview in X/LinkedIn
-requires an HTML-serving public URL. Publishing to a GitHub Gist
-(`loki proof share <id>`) does NOT produce a rich proof preview: the gist
-page shows GitHub's own profile og tags, and the raw gist URL serves
-`text/plain`. A rich preview is only possible when the proof page is served
-from a real HTML host that returns a public URL (via `LOKI_HOSTED_ENDPOINT`
-or any static host the operator configures). There is no official Loki hosted
-backend at this time.
-
-**Zero-egress guarantee:** generating and opening a proof locally makes zero
-network calls. The branded card renders from embedded JSON. Share buttons are
-inert markup until you click one.
-
-**Environment variables:**
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_PROOF` | `1` | Set to `0` to skip proof generation entirely |
-| `LOKI_PROOF_PUBLIC_URL` | (unset) | When set, embeds this URL as the share/copy target in the generated proof page. Use only when you know the page will be served from that URL (for example, after uploading to a static host). |
-| `LOKI_HOSTED_ENDPOINT` | (unset) | Operator-supplied HTTP endpoint for `loki proof share --hosted`. No official Loki backend exists; set this to your own HTML-serving host. |
+The badge uses a shields.io static-badge image URL
+(`https://img.shields.io/badge/...`), so rendering it fetches the image from
+`img.shields.io`.
 
 ---
 

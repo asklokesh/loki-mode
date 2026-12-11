@@ -178,7 +178,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("open", "Open a receipt", { positionals: [runId] }),
       sub("share", "Share a receipt", { positionals: [runId] }),
       sub("badge", "Print the Verified by Loki badge", { positionals: [runId] }),
-      sub("md", "Print badge markdown for a README", { positionals: [runId] }),
+      sub("md", "Print a Markdown summary of a receipt", { positionals: [runId] }),
       sub("bundle", "Write a self-verifying receipt bundle", { positionals: [runId] }),
     ],
   }),

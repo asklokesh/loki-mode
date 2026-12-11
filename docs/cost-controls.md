@@ -256,13 +256,13 @@ consume your tokens.
 What we do instead:
 
 - the caps above bound the total, so a doom loop has a hard ceiling
-- the Evidence Receipt records iteration count and cost, so a re-run is visible
+- the receipt records the run's cost, tokens and sessions, so a re-run is visible
   rather than buried
 - reaching a cap reports as a failure with the reason named, so you know whether
   to raise the ceiling or narrow the spec
 
-If a run cost more than you expected, `loki proof show <id>` tells you where it
-went.
+If a run cost more than you expected, `loki receipt show <run id> --json` prints
+its `cost` block (dollars, tokens and measured sessions).
 
 ## Backend capability contract (LM-004)
 

@@ -30,16 +30,17 @@ egress severed:
 | `loki version` | works |
 | `loki doctor --json` | works |
 | `loki plan <spec> --json` | works -- full cost and complexity estimate |
-| `loki proof list` | works |
-| `loki proof verify <id>` | works, and correctly reported `tree_drift: true` |
 | `loki heal <repo> --assess --json` | works -- maturity, ranked targets, runtime |
 
 The whole evaluate-before-you-buy path runs disconnected. You can assess a
 legacy codebase, estimate what a build would cost, and verify an existing
 receipt without a single packet leaving the machine.
 
-`loki proof verify` deserves emphasis: an auditor can re-check a receipt against
-the repository offline and get a genuine verdict, including detecting drift.
+Checking a receipt is offline too: `loki verify <run id>` reads only the run
+directory (`.loki/runs/<run id>/`) and the signing key, or the key given with
+`--pubkey`, so an auditor gets a genuine verdict with no network. It makes a
+network call only with `--url`. (The two receipt rows this table used to carry
+were measured on the proof pages of the removed legacy loop.)
 
 ## The one required egress, stated plainly
 
