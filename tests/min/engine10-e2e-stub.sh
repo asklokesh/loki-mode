@@ -5597,4 +5597,45 @@ while IFS= read -r line; do
 done <<< "$out"
 # ---- U1 end ----
 
+# ---- U2 (#827) the proof loop count, the line-check heartbeat, background tasks for ultracode ----
+# A user's LOKI_E10_PROOF_LOOP_MAX bounds the proof hand-back loop with default budgets off too; a line check done in parts calls onPart before each
+# part (issueLineCheck turns it into a session.waiting heartbeat, reason "review part k of n"); an ultracode session runs without
+# CLAUDE_CODE_DISABLE_BACKGROUND_TASKS and every other session keeps it.
+# Plants (each turns a leg red):
+#   U2-P1. implement.ts: put proofFails < proofLoopMax() back inside the budgets-on branch only: the loop-bound leg.
+#   U2-P2. xreview.ts lineCheckInParts: drop the onPart call: the heartbeat leg.
+#   U2-P3. session.ts childEnv: always set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: the background-task leg.
+cat > "$T/u2.ts" <<'TS'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const root = process.argv[2]!;
+const xr = await import(root + "/loki-ts/src/engine10/stages/xreview.ts"), ss = await import(root + "/loki-ts/src/engine10/session.ts"), pv = await import(root + "/loki-ts/src/runner/providers.ts");
+const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") + name);
+const d = mkdtempSync(join(tmpdir(), "u2-"));
+try {
+  // A source check (the loop sits inside the implement stage, which has no seam): the count is read whatever the budgets, beside the no-progress stop
+  const src = readFileSync(root + "/loki-ts/src/engine10/stages/implement.ts", "utf8"), loop = /else for \(let round = 0; ([^;]+);/.exec(src)?.[1] ?? "";
+  res("U2 the proof hand-back loop reads LOKI_E10_PROOF_LOOP_MAX with budgets off too (proofLoopMax outside the budgets branch, the no-progress stop kept)", /\(!noBudget \|\| proofStill < noProgressRounds\(\)\) && proofFails < proofLoopMax\(\)/.test(loop));
+  const seen: string[] = [], call = async () => ({ text: "ABSENT 1\nMET 2: ok", usd: 0, outcome: "ok" });
+  await xr.lineCheckInParts(call, "m", ["one", "two"], [{ text: "diff A", files: ["a.ts"] }, { text: "diff B", files: ["b.ts"] }], [{ from: 1, asks: ["one", "two"] }], ["a.ts", "b.ts"], [], "", [], [], (k: number, n: number) => seen.push(`${k}/${n}`));
+  res("U2 a line check in parts calls onPart before each part (1/2, 2/2), so issueLineCheck can send one heartbeat per part", seen.join(",") === "1/2,2/2");
+  const cliStub = join(d, "claude"); writeFileSync(cliStub, "#!/usr/bin/env bash\necho '2.1.336 (Claude Code)'\n"); chmodSync(cliStub, 0o755);
+  const K = pv.ULTRACODE_SESSION_ENV, keep: Record<string, string | undefined> = {}, set = { LOKI_E10_INVOKER: "cli", LOKI_CLAUDE_CLI: cliStub, LOKI_E10_ULTRACODE: undefined, LOKI_RETRY_WATCHDOG: "0" } as Record<string, string | undefined>;
+  for (const [k, v] of Object.entries(set)) { keep[k] = process.env[k]; if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  try {
+    const base = { stage: "implement", tier: "development", model: "claude-sonnet-5-5", iterationId: "it", brief: "b", limitS: 600, signal: new AbortController().signal, cwd: d };
+    const on = ss.childEnv({ ...base, sessionEnv: { [K]: "1" } } as never, { provider: "claude" } as never), off = ss.childEnv(base as never, { provider: "claude" } as never);
+    res("U2 an ultracode session runs without CLAUDE_CODE_DISABLE_BACKGROUND_TASKS (a Workflow is a background task); every other session keeps it set to 1", on[K] === "1" && !("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" in on) && off["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] === "1");
+  } finally { for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+} finally { rmSync(d, { recursive: true, force: true }); }
+TS
+out="$(cd "$ROOT/loki-ts" && bun "$T/u2.ts" "$ROOT" 2>&1; echo "EXIT $?")"
+grep -q '^EXIT 0$' <<< "$out" || { bad "U2 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
+[ "$(grep -c '^OK ' <<< "$out")" = 3 ] || bad "U2 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 3"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
+# ---- U2 end ----
+
 finish
