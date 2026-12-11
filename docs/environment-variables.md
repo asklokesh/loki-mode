@@ -530,8 +530,8 @@ banners you might expect. These variables control the remaining `[INFO]` and
 | `LOKI_TERMINAL_EXIT` | `20` | Exit code of `loki start` that the queue consumer treats as final and does not retry. |
 | `LOKI_PAGERDUTY_WEBHOOK_SECRET` | unset | Turns on `POST /pagerduty` on the trigger server and checks PagerDuty v3 signatures with it. |
 | `LOKI_PAGERDUTY_SERVICE_MAP` | unset | JSON file mapping a PagerDuty service id to a repository checkout; without it an incident starts no run. |
-| `LOKI_INCIDENT_MAX_COST` | `10` | Dollar limit passed as `--max-cost` to each incident run of the trigger server; `0` means none. |
-| `LOKI_INCIDENT_MAX_TIME` | `30m` | Time limit passed as `--max-time` to each incident run (seconds, `Nm` or `Nh`); `0` means none. |
+| `LOKI_INCIDENT_MAX_COST` | `10` | Dollar limit passed as `--max-cost` to each PagerDuty incident run of the trigger server. These runs start unattended, so they are the one place Loki sets a limit of its own. Any value you set replaces it (up to 99999.99); `0` means no limit. A value that is not a number starts no run and says why. |
+| `LOKI_INCIDENT_MAX_TIME` | `30m` | Time limit passed as `--max-time` to each incident run, for the same reason. Seconds, `Nm` or `Nh`; any value you set replaces it; `0` means no limit. |
 | `LOKI_ASK_BIN` | `claude` on PATH | With the Hub's Ask on (`LOKI_CP_ASK=1`): the program it runs to answer a question. |
 | `LOKI_ASK_MAX_JOBS` | `2` | With Ask on: questions the Hub answers at once; more get a 429. |
 | `LOKI_ASK_MAX_USD` | `1` | With Ask on: the dollar budget of one answer. |
