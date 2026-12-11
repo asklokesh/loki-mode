@@ -211,6 +211,9 @@ export interface SessionResult {
   exit: number | null; // null when killed before exiting
   markers: SessionMarkers;
   durationS: number; killed: boolean;
+  /** Which watchdog kill stopped the session (session.ts): "stalled" no output and no tree change for the silence limit, "looping" output with no tree change for
+   *  the loop limit. Absent for every other end (its own exit, the stage limit, a cancel, the run cap). S1b continues only these two (conflict_resume.ts). */
+  killCause?: "stalled" | "looping";
   /** Optional tail of the agent's own final message (its diagnosis), fed to an escalated fix round. */
   summary?: string;
   /** Tail of the provider's stderr; set by the real runner, read on error exits. */

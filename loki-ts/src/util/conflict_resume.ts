@@ -212,7 +212,7 @@ async function resumeWith(ctx: RunContext, first: SessionRunOptions, firstSessio
 
 // S1b FINISH-LINE continue, claude provider only (CLI and SDK routes). An implement session whose final text has no finish line (session.ts finishLineOf) is
 // resumed in the same session through resumeWith, before the follow-up gates and the -rv turn, while each resume changes the tree (anti_loop.ts
-// treeFingerprint), RESUME_MIN_LEFT_S holds, the resume count is under LOKI_E10_CONTINUE_MAX (default 4) and the run's measured spend is under
+// treeFingerprint), RESUME_MIN_LEFT_S holds, the resume count is under LOKI_E10_CONTINUE_MAX (any size the user sets; 4 with budgets on) and the run's measured spend is under
 // LOKI_E10_CONTINUE_MAX_USD (default 5.00, see CONTINUE_MAX_USD_DEFAULT). Why 4: the one measured case listed three open pieces of work;
 // one resume each plus one to finish, and the second resume in a row that changes nothing ends the loop (one is allowed: a reply that only waits on a subagent). Each resume is a new query, so the per-session caps
 // (effort_policy.ts HAIKU_CAPS) start from zero. A session still without a finish line ends with implement exit "incomplete" (PARTIAL, never VERIFIED).
@@ -221,7 +221,7 @@ export const continueMax = (env: NodeJS.ProcessEnv = process.env): number => {
   const v = (env["LOKI_E10_CONTINUE_MAX"] ?? "").trim().toLowerCase();
   if (isOff(v)) return 0;
   const n = Number(v);
-  return v !== "" && Number.isInteger(n) && n >= 0 ? Math.min(n, 10) : defaultBudgetsOn(env) ? CONTINUE_MAX_DEFAULT : Infinity; // NO-DEFAULT-BUDGET: no count; resumeToFinish ends on no tree progress
+  return v !== "" && Number.isInteger(n) && n >= 0 ? n : defaultBudgetsOn(env) ? CONTINUE_MAX_DEFAULT : Infinity; // NO-DEFAULT-BUDGET: no count; resumeToFinish ends on no tree progress
 };
 export const continueMaxUsd = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number((env["LOKI_E10_CONTINUE_MAX_USD"] ?? "").trim()); return (env["LOKI_E10_CONTINUE_MAX_USD"] ?? "").trim() !== "" && Number.isFinite(n) && n >= 0 ? n : defaultBudgetsOn(env) ? CONTINUE_MAX_USD_DEFAULT : Infinity; }; // NO-DEFAULT-BUDGET: no dollar line unless set
 /** S1b applies to this result: a claude session whose final text was read (finishLine is not undefined) and carries no finish line. */
@@ -250,16 +250,21 @@ export function continueMoved(o: { left: number; fewestMissing: number; treeChan
   return o.treeChanged && (namesNewWork(o.words, o.named) || !o.seenNums.has(o.nums.join(","))); // a count never reported before; an oscillation ("12 of 40", "13 of 40", "12 of 40") repeats one and stops
 }
 /** The resume brief: the summary request is over and was not the task, the reply's own outstanding list, plan-scope files not in the tree, the finish rule (FINISH_LINE, word for word). */
-export function continueBrief(outstanding: string, missing: readonly string[], finish: string = FINISH_LINE): string {
+export function continueBrief(outstanding: string, missing: readonly string[], finish: string = FINISH_LINE, killed?: SessionResult["killCause"]): string {
   return [
     "Any earlier request to stop and write a text-only summary is over; it was not the task. The task is the one this session started with, and it is not finished: your last reply ended without a finish line.",
+    ...(killed ? [killed === "looping"
+      ? "Loki stopped your last turn because it kept producing output for a long time without changing any file. Do not repeat what you were doing: change the files the task needs, or finish."
+      : "Loki stopped your last turn because it produced no output and changed no file for a long time. If a command was hanging, do not run it the same way again: give it a timeout or run it in the background."] : []),
     `Your last reply ended with: "${outstanding || "(no text)"}". Do that outstanding work now, with tool calls.`,
     ...(missing.length ? [`These files from the plan scope are not in the tree yet: ${missing.slice(0, 20).join(", ")}.`] : []),
     finish, // FINISH_LINE, or ISSUE_FINISH_LINE on an issue run on claude (the rule that session was given)
   ].join("\n\n");
 }
 export type ContinueEnd = "finish line" | "continue off" | "count cap" | "dollar line" | "time" | "tree unchanged" | "no progress" | "tree unknown" | "killed or error" | "aborted";
-export interface ContinueRecord { continues: number; ended: ContinueEnd; outstanding: string | null; spent_usd?: number | null; compactions: number | null }
+export interface ContinueRecord { continues: number; ended: ContinueEnd; outstanding: string | null; spent_usd?: number | null; compactions: number | null; after_kill?: "stalled" | "looping" } // after_kill: the loop continued a session the watchdog stopped
+/** A session the watchdog stopped (silence or output with no tree change); every other kill (limit, cancel, cap) is not continued. */
+export const watchdogKilled = (s: SessionResult): boolean => s.killed && (s.killCause === "stalled" || s.killCause === "looping");
 // H1 CONFLICT-NEEDS-TEST (LOKI_E10_CONFLICT_NEEDS_TEST, default off; 1/on/true/yes turns it on), implement replies of an issue run on claude only: a
 // LOKI_SPEC_CONFLICT line whose reason cites no test file is an unfinished reply, not a conflict. Stored evidence (verdicts/q1-haiku-stop.md): of 11 implement
 // conflict reasons, 7 cite a test and 4 cite none; all 4 say the work is unfinished, and one sealed SPEC_CONFLICT, printed BLOCKED and left 13 changed files
@@ -284,22 +289,37 @@ export async function resumeToFinish(ctx: RunContext, first: SessionRunOptions, 
   // NO-DEFAULT-BUDGET: with no count the bound is progress (continueMoved): a plan-scope file that now exists, or a changed tree together with new named work
   // or a changed count; noProgressRounds() resumes in a row without it end the loop.
   let cur = session, outstanding = outstandingOf(session.summary), base = first, ended: ContinueEnd = max === 0 ? "continue off" : "count cap", spent: number | null = null;
-  const noCount = !Number.isFinite(max), named = outstandingWords(outstanding); let fewestMissing = noCount ? missing().length : 0; const seenNums = new Set<string>([outstandingNumbers(outstanding).join(",")]);
-  let bestMeasured: number | null = noCount && o.measure ? await o.measure() : null; // G5: the measured failing count before the first resume (null: nothing to measure yet)
+  // KILL-CONTINUE: once the watchdog stopped a session in this chain, a resume counts as progress ONLY when a measurement fell below its best so far or a
+  // plan-scope file now exists; never the words rule or a changed tree, so a looping session cannot churn the tree forever. A resume with neither ends the
+  // loop at once, and the stage keeps its "killed" result. The measures are loop-wide, so each further kill must buy new measured progress.
+  let afterKill: SessionResult["killCause"] = watchdogKilled(session) ? session.killCause : undefined;
+  const noCount = !Number.isFinite(max), named = outstandingWords(outstanding); let fewestMissing = noCount || afterKill ? missing().length : 0; const seenNums = new Set<string>([outstandingNumbers(outstanding).join(",")]);
+  let bestMeasured: number | null = (noCount || afterKill) && o.measure ? await o.measure() : null; // G5: the measured failing count before the first resume (null: nothing to measure yet)
+  const stillKilled = (s: SessionResult): SessionResult => ({ ...s, killed: true, killCause: afterKill });
   for (let n = 1; n <= max; n++) {
     if (o.signal.aborted) { ended = "aborted"; break; }
     if ((ctx.implementLeftS?.() ?? Infinity) < RESUME_MIN_LEFT_S) { ended = "time"; break; }
     spent = o.spentUsd(); if (spent !== null && spent >= usdLine) { ended = "dollar line"; break; }
     const before = o.fingerprint();
-    const r = await resumeWith(ctx, base, cur, continueBrief(outstanding, missing(), issueRunBrief(ctx.provider, ctx.outputs?.()?.intake?.source, env) ? (ctx.outputs?.()?.intake?.source === "text" ? TEXT_FINISH_LINE : ISSUE_FINISH_LINE) : FINISH_LINE), `-k${n}`);
+    const r = await resumeWith(ctx, base, cur, continueBrief(outstanding, missing(), issueRunBrief(ctx.provider, ctx.outputs?.()?.intake?.source, env) ? (ctx.outputs?.()?.intake?.source === "text" ? TEXT_FINISH_LINE : ISSUE_FINISH_LINE) : FINISH_LINE, watchdogKilled(cur) ? cur.killCause : undefined), `-k${n}`);
     ids.push(r.iterationId); base = { ...base, iterationId: r.iterationId }; if (o.normalize) r.reply = o.normalize(r.reply); // H1: a resume's own no-test conflict is unfinished too
-    ctx.emit("s1b.resumed", "implement", { resume: n, iteration_id: r.iterationId, compactions: o.compactions([r.iterationId]), finish_line: r.reply.markers.finishLine ?? null });
+    ctx.emit("s1b.resumed", "implement", { resume: n, iteration_id: r.iterationId, compactions: o.compactions([r.iterationId]), finish_line: r.reply.markers.finishLine ?? null, ...(watchdogKilled(cur) ? { after_kill: cur.killCause } : {}) });
     cur = { ...r.reply, durationS: cur.durationS + r.reply.durationS };
-    if (!r.reply.killed && r.reply.exit === 0 && r.reply.markers.finishLine) return { session: cur, iterationIds: ids, record: { continues: n, ended: "finish line", outstanding: null, spent_usd: o.spentUsd() } };
+    const kept = afterKill ? { after_kill: afterKill } : {};
+    if (!r.reply.killed && r.reply.exit === 0 && r.reply.markers.finishLine) return { session: cur, iterationIds: ids, record: { continues: n, ended: "finish line", outstanding: null, spent_usd: o.spentUsd(), ...kept } };
     outstanding = outstandingOf(r.reply.summary) || outstanding;
-    if (r.reply.killed || r.reply.exit !== 0) { ended = "killed or error"; break; }
+    if (watchdogKilled(r.reply)) afterKill ??= r.reply.killCause; // a resume the watchdog stopped is judged by the measured rule below, like the first kill
+    else if (r.reply.killed || r.reply.exit !== 0) { ended = "killed or error"; break; }
     const after = o.fingerprint();
     if (before === null || after === null) { ended = "tree unknown"; break; }
+    if (afterKill) {
+      const left = missing().length, measured = o.measure ? await o.measure() : null;
+      const moved = left < fewestMissing || (measured !== null && measured < (bestMeasured ?? Infinity));
+      if (measured !== null) bestMeasured = Math.min(bestMeasured ?? Infinity, measured);
+      fewestMissing = Math.min(fewestMissing, left);
+      if (!moved) { ended = "killed or error"; cur = stillKilled(cur); break; }
+      continue;
+    }
     if (noCount) {
       const said = outstandingOf(r.reply.summary), left = missing().length, words = outstandingWords(said), nums = outstandingNumbers(said);
       // G5: a measurement (Loki's own proof script, o.measure) decides when one exists: progress = fewer failing than the best so far. Only with no measurement does
@@ -315,7 +335,7 @@ export async function resumeToFinish(ctx: RunContext, first: SessionRunOptions, 
     }
     if (before === after) { if (++unchanged >= 2) { ended = "tree unchanged"; break; } } else unchanged = 0;
   }
-  return { session: cur, iterationIds: ids, record: { continues: ids.length, ended, outstanding: outstanding || null, spent_usd: spent ?? o.spentUsd() } };
+  return { session: afterKill ? stillKilled(cur) : cur, iterationIds: ids, record: { continues: ids.length, ended, outstanding: outstanding || null, spent_usd: spent ?? o.spentUsd(), ...(afterKill ? { after_kill: afterKill } : {}) } };
 }
 /** Compactions the SDK route saw over these iterations (sdk_stream_parser.ts writes `compactions` into each result-cost file). Null on the CLI route: its iteration
  *  log is the reply text only, so the engine cannot see a compaction there. */
