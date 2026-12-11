@@ -2778,4 +2778,21 @@ PY
 else bad "usage wait (e2e): no events.jsonl"; fi
 grep -q "Check the working tree for the work already done" "$T/uw.prompt"* 2>/dev/null && ok "usage wait (e2e): the session after the wait is told the work already in the tree" || bad "usage wait (e2e): no rerun brief carries the on-disk note"
 
+# ---- L1 USAGE-WAIT cost (2026-12-11): a rerun after a wait keeps the earlier attempt's spend ---------------------------------------------------------
+# The rerun after a usage or quota wait reuses its iteration id. session.ts archives the earlier attempt's result-cost file (archivePriorCosts, -q<k>)
+# before the next session starts, and the worker's cost read (worker.ts workerCostReader) sums the id plus its archived attempts (liveArchivedCosts),
+# so both attempts reach the cost read. Plants: make archivePriorCost return at once (usd reads 0.5, ids lose -q1); drop the archived ids in
+# withArchivedCosts (ids=uwc-impl).
+UWC="$(cd "$ROOT/loki-ts" && T="$T" ${TO[@]+"${TO[@]}"} bun --no-env-file --config=/dev/null -e '
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+const fs = await import("node:fs"), { join } = await import("node:path"), pc = await import("./src/providers/provider_cost.ts"), c = await import("./src/engine10/cost.ts");
+const root = join(process.env.T, "uwc-repo"), l = join(root, ".loki"); fs.mkdirSync(join(l, "metrics"), { recursive: true });
+const rec = (usd) => JSON.stringify({ total_cost_usd: usd, input_tokens: 100, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0, model: "x" });
+fs.writeFileSync(c.resultCostPath(l, "uwc-impl"), rec(0.25)); // the attempt the usage limit ended
+pc.archivePriorCosts(l, root, "uwc-impl"); // what session.ts does before the rerun under the same iteration id starts
+fs.writeFileSync(c.resultCostPath(l, "uwc-impl"), rec(0.5)); // the rerun after the wait
+const ids = pc.liveArchivedCosts(l, ["uwc-impl"], pc.UNMETERED), s = c.sumRunCosts(l, ids);
+console.log("ids=" + ids.join("+") + " usd=" + s.usd + " n=" + s.measuredCount);' 2>&1)"
+has "usage wait cost: the attempt a usage limit ended and its rerun under the same iteration id both reach the cost read" "$UWC" "ids=uwc-impl+uwc-impl-q1 usd=0.75 n=2"
+
 finish
