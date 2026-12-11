@@ -24,9 +24,10 @@
 # that ends a line and starts with a key prefix (npm_config) is masked (display only); M9 with no cut shape it equals redactSecrets; M10 it is
 # idempotent; M11 it stays linear (the same growth harness).
 #
-# R2 (#741): proofFacts masks its listing, tail and script text itself. R3 (#741): the repo card brief masks a setup run's
+# R1/R1b (#738): a camelCase name ending in Token (refreshToken) gets the short-secret floors; maxTokens, nextToken: RIGHT_PAREN_TOKEN and type
+# annotations stay readable. R2 (#741): proofFacts masks its listing, tail and script text itself. R3 (#741): the repo card brief masks a setup run's
 # output. R4 (#739): keepRunFiles keeps a proof run folder's text files (no binary, link or node_modules), cut to 64 KB from the end, masked.
-# Expected red (not yet planted): R2 without the .map(maskOutbound) in proofFacts; R3 with redactSecrets back.
+# Expected red (not yet planted): R1 without Token in CAMEL_ASSIGNMENT; R2 without the .map(maskOutbound) in proofFacts; R3 with redactSecrets back.
 #
 # loki improve DATA (marks, agreement, the training export): tests/min/fixtures/improve/data.ts holds D1 to D9 and prints PASS or FAIL per leg. The
 # secret shapes this suite plants (a GitHub token, an Anthropic key, an AWS key) plus two home paths are planted in a run's task text and a check
@@ -104,6 +105,13 @@ const mb: ((n: number) => string)[] = [(n) => "ey" + "J".repeat(1) + "a".repeat(
 let mw = 0, ms = 0;
 for (const build of mb) { const small = best(build(50000), maskOutbound), big = best(build(400000), maskOutbound); mw = Math.max(mw, big / Math.max(small, 5)); if (big >= 4000) ms++; }
 res("M11 maskOutbound growth 50k to 400k stays under 32x (worst " + mw.toFixed(1) + "x) and no 400k call takes 4s", mw < 32 && ms === 0);
+
+// R1 (#738): a short opaque value under a camelCase name ending in Token gets the Password and Secret floors (8 bare, 6 with a digit, 4 quoted).
+const hex12 = "0a1b2c" + "3d4e5f";
+const tokRows = ["refreshToken=" + hex12, '{"refreshToken":"' + hex12 + '"}', "accessToken: " + hex12, "csrfToken=" + "abcd" + "efgh"];
+res("R1 a short value under refreshToken, accessToken or csrfToken is masked (" + tokRows.map(redactSecrets).join(" ; ") + ")", tokRows.every((x) => { const a = redactSecrets(x), b = maskOutbound(x); return a.includes("[REDACTED]") && b.includes("[REDACTED]") && !a.includes(hex12) && !a.includes("abcdefgh"); }));
+const tokKeep = ["maxTokens: 4096", "nextToken: RIGHT_PAREN_TOKEN", "idToken: true", "accessToken: string;", "csrfToken = req.csrfToken()", "pageToken: null", 'expect(body).toHaveProperty("accessToken") | exit 0'];
+res("R1b names and values that are not secrets stay readable (" + tokKeep.filter((x) => redactSecrets(x) !== x).join(" ; ") + ")", tokKeep.every((x) => redactSecrets(x) === x));
 
 // R2 (#741): proofFacts masks every string it returns (result listing, tail, script text), cut shapes included, so no caller needs its own mask.
 const pf = await import("$ROOT/loki-ts/src/engine10/proof_rerun.ts"), rm = await import("$ROOT/loki-ts/src/e10ext/repomemory.ts"), fs = await import("node:fs");

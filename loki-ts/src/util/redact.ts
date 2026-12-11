@@ -14,11 +14,12 @@ const KEYWORDS = ["password", "passwd", "secret", "token"].map(ci).join("|") + `
  *  Same name-start guard as ASSIGNMENT keeps it linear; the value is never an already-redacted marker, which keeps the rule idempotent. The keyword is case-insensitive via explicit
  *  classes (not the i flag) so the IDENT exemption stays case-sensitive; a bare IDENT value (nextToken: RIGHT_PAREN_TOKEN, existingSecret=autonomi-secrets) stays readable. */
 const GLUED_ASSIGNMENT = new RegExp(String.raw`((?<![A-Za-z0-9_.-])[_.-]*(?:[A-Za-z0-9]+[_.-]+)*[A-Za-z0-9]*(?:${KEYWORDS})["']?\s*[:=]\s*(?:["'](?=[A-Za-z0-9_-]{16})|(?!["'])(?!${IDENT})(?=[A-Za-z0-9_-]{16})))[A-Za-z0-9_-]{16,}[^\s"',;&]*`, "g");
-/** camelCase and privateKey names ASSIGNMENT cannot see (adminPassword, clientSecret, privateKey, private_key): the name ends in Password, Secret or private key. Floor: 8 characters bare
+/** camelCase and privateKey names ASSIGNMENT cannot see (adminPassword, clientSecret, refreshToken, privateKey, private_key): the name ends in Password, Secret, Token
+ *  (#738: a 12-character refreshToken value was below GLUED_ASSIGNMENT's 16) or private key; maxTokens and nextToken: RIGHT_PAREN_TOKEN stay readable. Floor: 8 characters bare
  *  (the NIST 800-63B minimum password length; keeps "password: none", "secret=true" readable), 6 when the value has a digit (hunter2, abc123: a digit makes a short value a likely password,
  *  and a bare 6-char digit-bearing identifier is rare), 4 inside quotes (a quote marks a literal). Placeholders (${VAR}, <value>, {{x}}, [REDACTED]), calls (createPrivateKey({) and IDENT
  *  values stay readable. */
-const CAMEL_ASSIGNMENT = new RegExp(String.raw`((?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:[a-z0-9](?:Password|Secret)|[Pp]rivate[_-]?[Kk]ey)["']?\s*[:=]\s*)((?:"(?!\[REDACTED|<|\$\{|\{\{)(?:\\.|[^"\\\n]){4,}")|(?:'(?!\[REDACTED|<|\$\{|\{\{)(?:\\.|[^'\\\n]){4,}')|(?!${IDENT}|["'\[$<{]|[\w.$]+[({])(?:(?=[^\s"',;&]*[0-9])[^\s"',;&]{6,}|[^\s"',;&]{8,}))`, "g");
+const CAMEL_ASSIGNMENT = new RegExp(String.raw`((?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:[a-z0-9](?:Password|Secret|Token)|[Pp]rivate[_-]?[Kk]ey)["']?\s*[:=]\s*)((?:"(?!\[REDACTED|<|\$\{|\{\{)(?:\\.|[^"\\\n]){4,}")|(?:'(?!\[REDACTED|<|\$\{|\{\{)(?:\\.|[^'\\\n]){4,}')|(?!${IDENT}|["'\[$<{]|[\w.$]+[({])(?:(?=[^\s"',;&]*[0-9])[^\s"',;&]{6,}|[^\s"',;&]{8,}))`, "g");
 const RULES: [RegExp, string | ((...a: string[]) => string)][] = [
   [/sk-ant-[A-Za-z0-9_-]{20,}/g, "[REDACTED:ANTHROPIC_KEY]"],
   [/github_pat_[A-Za-z0-9_]{20,}/g, "[REDACTED:GITHUB_TOKEN]"],
