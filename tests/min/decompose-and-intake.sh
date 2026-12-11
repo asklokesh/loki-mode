@@ -105,7 +105,6 @@
 #  32. util/base_guard.ts envChangedSince: drop the TOOL_OUTPUT_FILE skip; the lazy zero guard (tool output) check fails.
 #  29. manifestModel: drop the fansOut check; the diet check fails (fan: an nx root test answered as a manifest model, status ok).
 #  29b. discover.ts: drop the fanOut early return (fall through to the session); the diet check fails (fan 1 session instead of 0).
-#  29c. discover.ts fanOutSessionEnabled: always false; the diet check fails (fan-on false).
 #  30. manifestModel: members only from tracked package.json files; the diet check fails (packages/gen missing).
 #  33. runner/repo_profile.ts isPackagingSetupPy: `return true`; the setup-py check fails (cli, a module named setup.py, is a package with a pip install).
 #  40-46. #815 TEXT SPLIT plants: listed beside the TEXT SPLIT legs at the end of this file.
@@ -497,7 +496,7 @@ chmod +x "$T/bin-cont/gh"
 cont_run() { # cont_run <stub log> <args...>: the real bin/loki on the stub provider with the stub gh; sets OUT and RC
     local log="$1"; shift
     OUT="$(cd "$RCE" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" \
-        LOKI_FRESH_BASE=0 PATH="$T/bin-cont:$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$log" E2E_STUB_PROMPT_LOG="$log.prompt" E2E_STUB_MODE=done LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" \
+        PATH="$T/bin-cont:$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$log" E2E_STUB_PROMPT_LOG="$log.prompt" E2E_STUB_MODE=done LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/search#24 --max-cost 5 "$@" 2>&1)"; RC=$?
 }
 cont_settle() { # the run's background deep verify holds the folder (.loki/run.lock) until it ends: wait for the pid it recorded, at most 180s; nothing is killed
@@ -1964,8 +1963,8 @@ console.log([pre.includes("Tracked files (depth-limited):\nsrc/a.ts"), pre.inclu
 # 3-day ledger: discovery was 46-48% of Loki's spend. A pnpm workspace, a Python package and a Go module whose manifests declare a test command
 # get a validated model with zero sessions (cached on the next call); a gitignored member package.json still counts; a fixture package.json is
 # never a package; a repo whose manifests name no test command, a test script that fans out over the workspace (nx via `pnpm run test:ci`) now
-# answers unknown with no session (LOKI_E10_PM_FANOUT_SESSION=1 restores it; no run on TanStack/query ever got an OK model from it); the first two and
-# LOKI_E10_PM_MANIFESTS=0 still reach the session, at low effort with a 4096-token output cap and at most 24 KiB of inlined files.
+# answers unknown with no session (no run on TanStack/query ever got an OK model from that session); a repo whose manifests name no test command
+# still reaches the session, at low effort with a 4096-token output cap and at most 24 KiB of inlined files.
 D="$T/diet"; mkdir -p "$D"
 mkrepo() { git -C "$1" init -q -b main && git -C "$1" config user.name d && git -C "$1" config user.email d@example.invalid && git -C "$1" add -A && git -C "$1" commit -q -m base; }
 W="$D/ws"; mkdir -p "$W/packages/core" "$W/packages/utils" "$W/packages/web" "$W/test/fixtures/app"
@@ -1975,13 +1974,14 @@ printf '{"name":"@w/utils","scripts":{"test":"vitest run"}}\n' > "$W/packages/ut
 printf '{"name":"@w/web","scripts":{"dev":"vite"},"dependencies":{"react-dom":"18.3.1","@w/core":"workspace:*"}}\n' > "$W/packages/web/package.json"
 printf '{"name":"fixture-app","scripts":{"test":"jest"}}\n' > "$W/test/fixtures/app/package.json"
 mkdir -p "$W/packages/gen"; echo 'package.json' > "$W/packages/gen/.gitignore"; echo 'export {}' > "$W/packages/gen/index.ts" # zod ships a member whose package.json is gitignored
-for i in $(seq 1 80); do head -c 3000 /dev/zero | tr '\0' 'x' > "$W/packages/core/big$i.txt"; done; mkrepo "$W"; printf '{"name":"@w/gen","scripts":{"test":"vitest run"}}\n' > "$W/packages/gen/package.json"
+mkrepo "$W"; printf '{"name":"@w/gen","scripts":{"test":"vitest run"}}\n' > "$W/packages/gen/package.json"
 F="$D/fan"; mkdir -p "$F/packages/a"; printf '{"name":"f","scripts":{"test":"pnpm run test:ci","test:ci":"nx run-many -t test"}}\n' > "$F/package.json"; printf "packages:\n  - 'packages/*'\n" > "$F/pnpm-workspace.yaml"
 printf '{"name":"a","scripts":{"test":"vitest run"}}\n' > "$F/packages/a/package.json"; echo 'lockfileVersion: 9' > "$F/pnpm-lock.yaml"; mkrepo "$F"
 P="$D/py"; mkdir -p "$P/src/pkg" "$P/tests" "$P/docs"; printf '[project]\nname = "pkg"\n\n[project.optional-dependencies]\ntest = ["pytest>=7"]\n' > "$P/pyproject.toml"
 echo 'sphinx' > "$P/docs/requirements.txt"; echo 'def test_x(): assert True' > "$P/tests/test_x.py"; touch "$P/src/pkg/__init__.py"; mkrepo "$P"
 G="$D/go"; mkdir -p "$G/cmd" "$G/docs"; printf 'module example.com/g\n\ngo 1.22\n' > "$G/go.mod"; printf 'module example.com/g/docs\n' > "$G/docs/go.mod"; printf 'package main\nfunc main() {}\n' > "$G/cmd/main.go"; mkrepo "$G"
-N="$D/none"; mkdir -p "$N/a" "$N/b"; echo '{"name":"n"}' > "$N/package.json"; echo '{"name":"a"}' > "$N/a/package.json"; echo '{"name":"b"}' > "$N/b/package.json"; mkrepo "$N"
+N="$D/none"; mkdir -p "$N/a" "$N/b"; echo '{"name":"n"}' > "$N/package.json"; echo '{"name":"a"}' > "$N/a/package.json"; echo '{"name":"b"}' > "$N/b/package.json"
+for i in $(seq 1 80); do head -c 3000 /dev/zero | tr '\0' 'x' > "$N/a/big$i.txt"; done; mkrepo "$N"
 DIET="$(ROOT="$ROOT" D="$D" LOKI_E10_PM_STORE="$D/store" bun --no-env-file --config=/dev/null -e '
 const { discoverProjectModel } = await import(process.env.ROOT + "/loki-ts/src/project_model/discover.ts");
 const d = process.env.D, out = [];
@@ -1997,23 +1997,18 @@ out.push(`ws ${calls.length} ${r.model.status} ${r.source} ${pk(r)} deps=${core?
 ({ r, calls } = await go("ws")); out.push(`again ${calls.length} cached=${r.cached}`);
 ({ r, calls } = await go("py")); out.push(`py ${calls.length} ${r.source} ${pk(r)}`);
 ({ r, calls } = await go("go")); out.push(`go ${calls.length} ${r.source} ${pk(r)}`);
-({ r, calls } = await go("none")); out.push(`none ${calls.length > 0} effort=${calls[0]?.effort} max=${calls[0]?.maxOutputTokens}`);
+({ r, calls } = await go("none")); const inl = (calls[0]?.brief ?? "").split("<file path=").slice(1).join("").length;
+out.push(`none ${calls.length > 0} effort=${calls[0]?.effort} max=${calls[0]?.maxOutputTokens} inlined<=24KiB=${inl > 0 && inl <= 24 * 1024 + 4096}`);
 ({ r, calls } = await go("fan")); out.push(`fan ${calls.length} ${r.model.status} ${r.owner} ${/test script over the whole workspace/.test(r.model.reason)} ${r.cached}`);
-({ r, calls } = await go("fan", { LOKI_E10_PM_FANOUT_SESSION: "1" })); out.push(`fan-on ${calls.length > 0}`);
-(await import("node:fs")).rmSync(d + "/ws/.loki", { recursive: true, force: true }); ({ r, calls } = await go("ws", { LOKI_E10_PM_MANIFESTS: "0" }));
-const inl = (calls[0]?.brief ?? "").split("<file path=").slice(1).join("").length;
-out.push(`off ${calls.length > 0} inlined<=24KiB=${inl > 0 && inl <= 24 * 1024 + 4096}`);
 console.log(out.join("\n"));
 ' 2>&1)"
 WDIET="ws 0 ok manifests .=pnpm test/pnpm install@.,packages/core=pnpm test/pnpm install@.,packages/gen=pnpm test/pnpm install@.,packages/utils=pnpm test/pnpm install@.,packages/web=-/pnpm install@. deps=packages/utils ui=pnpm run dev
 again 0 cached=true
 py 0 manifests .=python3 -m pytest -q/python3 -m pip install -e '.[test]'@.
 go 0 manifests .=go test ./.../go mod download@.
-none true effort=low max=4096
-fan 0 unknown harness true false
-fan-on true
-off true inlined<=24KiB=true"
-[ "$DIET" = "$WDIET" ] && ok "intake diet: pnpm workspace, Python package and Go module answered from their manifests with no session (cached after); fixture package skipped; no test command or LOKI_E10_PM_MANIFESTS=0 reaches a low-effort, capped session with at most 24 KiB inlined" \
+none true effort=low max=4096 inlined<=24KiB=true
+fan 0 unknown harness true false"
+[ "$DIET" = "$WDIET" ] && ok "intake diet: pnpm workspace, Python package and Go module answered from their manifests with no session (cached after); fixture package skipped; a fan-out test script answers unknown with no session; no test command reaches a low-effort, capped session with at most 24 KiB inlined" \
     || { bad "intake diet gave:"; printf '%s\n' "$DIET" | sed 's/^/    | /'; }
 
 # --- pr face: what a split's PRs look like (FireLater#21: six PRs titled "[PARTIAL] Loki 10: PARTIAL (e10-<run id>)", stacked ones with no CI) --
@@ -2297,7 +2292,7 @@ SNG_TASK="Calc and paging fixes
 - make paginate in paginate.ts return an empty list for a negative page"
 OUT="$(cd "$SNG" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED -u LOKI_E10_SEAL_EXISTING_PATCH \
     LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$T/sng-stub.log" E2E_STUB_MODE=done \
-    LOKI_BACKLOG_LAUNCHER="$T/sng-bin/launcher" LOKI_E10_NO_FETCH=1 LOKI_FRESH_BASE=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} \
+    LOKI_BACKLOG_LAUNCHER="$T/sng-bin/launcher" LOKI_E10_NO_FETCH=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} \
     bash "$ROOT/bin/loki" start "$SNG_TASK" --seal-existing "$T/sng.patch" --no-pr --max-cost 5 2>&1)"; RC=$?
 SNGR="$(find "$SNG/.loki/runs" -name receipt.json 2>/dev/null | head -1)"
 SNGX="$( [ -n "$SNGR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print((r.get("implement") or {}).get("exit"))' "$SNGR" 2>/dev/null)"
@@ -2324,7 +2319,7 @@ ms_run() { # ms_run <repo> <log> <extra env...>: `loki start prd.md` on the mile
     local repo="$1" log="$2"; shift 2
     OUT="$(cd "$repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED -u LOKI_MILESTONE \
         LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$log" E2E_STUB_PROMPT_LOG="$log.prompt" \
-        E2E_STUB_MODE=milestone LOKI_E10_NO_FETCH=1 LOKI_FRESH_BASE=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" "$@" ${TO[@]+"${TO[@]}"} \
+        E2E_STUB_MODE=milestone LOKI_E10_NO_FETCH=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" "$@" ${TO[@]+"${TO[@]}"} \
         bash "$ROOT/bin/loki" start prd.md --max-cost 5 2>&1)"; RC=$?
 }
 ms_receipts() { # one line per receipt, oldest run first: run_id verdict base_sha head_sha
@@ -2824,7 +2819,7 @@ PE_GOAL="Add part_a and part_b to calc.ts, one per round"
 pe_run() { # pe_run [extra loki args...]: the real bin/loki start of the goal in PE_R through the wrapper; sets OUT and RC
     OUT="$(cd "$PE_R" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED -u LOKI_MILESTONE -u LOKI_SPLIT_PART -u LOKI_NO_RESUME \
         LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$PE_W/bin/claude" PATH="$PE_W/bin:$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$PE_W/stub.log" E2E_STUB_MODE=done \
-        LOKI_E10_NO_FETCH=1 LOKI_FRESH_BASE=0 LOKI_NONINTERACTIVE=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$PE_GOAL" --max-cost 5 "$@" 2>&1)"; RC=$?
+        LOKI_E10_NO_FETCH=1 LOKI_NONINTERACTIVE=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$PE_GOAL" --max-cost 5 "$@" 2>&1)"; RC=$?
 }
 pe_parts() { python3 -I -c 'import json, glob, sys
 for p in sorted(glob.glob(sys.argv[1] + "/.loki/milestones/[0-9a-f]*.json")):

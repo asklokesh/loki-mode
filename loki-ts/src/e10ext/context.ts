@@ -180,9 +180,9 @@ export const repoGuideBlock = (repoDir: string): string => { try { const s = gui
 
 /** #703: an issue with its own acceptance lines (intake issue_acceptance), no plan files, and a model that is not Haiku is implemented without the ranked file list, signature digest,
  *  context pack and impacted-test list: the session reads the repository itself, as a plain session does (FireLater#14: 20 files named, 3 of the 25 the change touched).
- *  Haiku keeps them (the pack was built for small executors). LOKI_E10_ISSUE_PACK=1 restores them. */
-export const issuePackOff = (source: unknown, lines: number, plannedFiles: number, model: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean =>
-  source === "issue" && lines > 0 && plannedFiles === 0 && !/haiku/i.test(model ?? "") && !/^(1|on|true|yes)$/i.test((env["LOKI_E10_ISSUE_PACK"] ?? "").trim());
+ *  Haiku keeps them (the pack was built for small executors). */
+export const issuePackOff = (source: unknown, lines: number, plannedFiles: number, model: string | undefined): boolean =>
+  source === "issue" && lines > 0 && plannedFiles === 0 && !/haiku/i.test(model ?? "");
 const MAX_FILES = 20;
 const MAX_TESTS = 10;
 

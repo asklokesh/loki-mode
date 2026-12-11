@@ -64,13 +64,12 @@ function pinBaseTree(ctx: RunContext, signal: AbortSignal): Promise<string | nul
     return root;
   })();
 }
-/** PLAN-VETO (LOKI_E10_PLAN_VETOES_DONE, default on): the plan session read the repo against the whole task and
+/** PLAN-VETO: the plan session read the repo against the whole task and
  *  wrote plan-scope.json with behavior_change true and at least one file to change. A deferred "already done" hit
  *  that contradicts that plan does not stop implement: the work the plan found is built and then verified, so a
  *  partly shipped feature is finished instead of closed as done with no change (FireLater#24 on 11.175.0). A plan
  *  that names nothing, a lean-path seeded scope (no behavior_change field), or an unreadable file leaves the hit in force. */
-export function planFoundWork(runDir: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (/^(0|off|false|no)$/i.test((env["LOKI_E10_PLAN_VETOES_DONE"] ?? "").trim())) return false;
+export function planFoundWork(runDir: string): boolean {
   const r = readScopeText(runDir);
   if (r.status !== "ok") return false;
   try {

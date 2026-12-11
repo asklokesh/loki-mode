@@ -396,7 +396,6 @@ export function leanReviewerFlags(opts: {
   flagSupported?: (flag: string) => boolean;
 } = {}): string[] {
   const env = opts.env ?? process.env;
-  if (env["LOKI_LEAN_CHILDREN"] === "0") return [];
   const ok = opts.flagSupported ?? ((f: string) => claudeFlagSupported(f));
   const out: string[] = [];
   if (env["LOKI_BARE_SUBCALLS"] !== "0" && (env["ANTHROPIC_API_KEY"] ?? "").trim() !== "" && ok("--bare")) {

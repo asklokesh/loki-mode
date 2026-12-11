@@ -466,10 +466,8 @@ export const coverageMaxTurns = (env = process.env): number | undefined => {
   return v !== "" && Number.isInteger(n) && n > 0 ? n : defaultBudgetsOn(env) ? COVERAGE_MAX_TURNS_DEFAULT : 0; // NO-DEFAULT-BUDGET: 0 = no turn cap
 };
 
-// LOKI_E10_SITE_HINTS (default on, =0/off/false opts out): the edit-shape sites (sibling, residual, precedence) of the tree's diff as advisory text in the fix brief and the coverage turn. Never a verdict.
-export const siteHintsEnabled = (env = process.env): boolean => !["0", "off", "false"].includes((env.LOKI_E10_SITE_HINTS ?? "").toLowerCase());
+// SITE-HINTS: the edit-shape sites (sibling, residual, precedence) of the tree's diff as advisory text in the fix brief and the coverage turn. Never a verdict.
 export function siteHints(ctx: Pick<RunContext, "repoDir" | "baseSha">): string | null {
-  if (!siteHintsEnabled()) return null;
   try {
     const g = safeGitSpawn(ctx.repoDir, ["diff", "-U0", ctx.baseSha, "--", ".", ":(exclude).loki", ":(exclude).loki/**"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     if (g.status !== 0 || !g.stdout) return null;

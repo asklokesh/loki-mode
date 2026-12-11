@@ -1,5 +1,5 @@
 // E-07: SessionRunner. Runs one provider session in its own OS process group so the whole tree can be killed together at limitS (ENGINE.md 10). E-32: the child re-enters via cli.ts's `engine10 session` route.
-import { readRunning, RUNNING_STALE_S, runningLineOn, runningNow } from "../runner/sdk_stream_parser.ts";
+import { readRunning, RUNNING_STALE_S, runningNow } from "../runner/sdk_stream_parser.ts";
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
 import { classifyExitCause, SAFE_BUN_FLAGS } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
 import { limitMarkerTail, neutralizeEngineMarkers, sdkAuthCause } from "../runner/retry_class.ts";
@@ -410,7 +410,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       const watchdog = createWatchdog(Date.now), { stallS: stallKill, loopS: loopKill0 } = sessionKillsS(opts.limitS), bare = bareSession(opts, cfg); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
       const loopKill = loopKillFor(loopKill0, bare, opts.limitS); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
       const heartbeatTimer = setInterval(() => {
-        const rs = runningLineOn() ? readRunning(opts.cwd ?? process.cwd(), opts.iterationId) : null, running = rs ? runningNow(rs, Date.now()) : null; // RM5: the tool the session is waiting on; progress keeps its value so every reader is unchanged
+        const rs = readRunning(opts.cwd ?? process.cwd(), opts.iterationId), running = rs ? runningNow(rs, Date.now()) : null; // RM5: the tool the session is waiting on; progress keeps its value so every reader is unchanged
         const nest = ultra ? rs?.nested : undefined; if (nest && nest.done > lastDone) { lastDone = nest.done; lastDoneMs = Date.now(); } // ULTRACODE: a nested agent or workflow task that completed (sdk_stream_parser.ts NESTED)
         const nestFresh = !!nest && Date.now() - nest.at <= RUNNING_STALE_S * 1000;
         const un = untrackedList(opts.cwd), diff = diffShortstat(opts.cwd, un), w = watchdog.tick(stdout.length + errBytes, diffSignature(opts.cwd, diff, un), (bare || ultra) && (running !== null || nestFresh)); // one ls-files per tick, shared (TEN-SPEED-21); BARE-SESSION C3: a bare session waiting on a tool with fresh frames is alive (a dead one sends none); ULTRACODE: so is one whose nested agents send fresh task frames (silence clock only)
@@ -454,7 +454,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
           cfg.emit?.("session.ended", opts.stage, {
             session_id: sessionId, exit: exitKind(guard.ok ? code : 1, killed, markers), cause: classifyExitCause(code, killed, killCause ?? undefined), ...(authCause !== null ? { provider_error: authCause } : {}), duration_s: durationS, ...(killCause === "stalled" ? { reason: "stalled" } : {}), ...(ultra ? ultracodeEnded(readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.nested, existsSync(resultCostPath(join(opts.cwd ?? process.cwd(), ".loki"), opts.iterationId))) : {}),
           });
-          const longest = runningLineOn() ? readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands ?? [] : []; // RM5: the five longest commands this session waited on
+          const longest = readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands ?? []; // RM5: the five longest commands this session waited on
           if (longest.length > 0) cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest.slice(0, 5) });
           const psid = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId), ran = sessionEffortFor(opts).effort; if (psid && ran) rememberSessionEffort(psid, ran); // ER-05: what the next resume of this session must keep
           recordCost(cfg, opts, killed ? "killed" : code === 0 ? "completed" : "failed", durationS, stdout + logText);

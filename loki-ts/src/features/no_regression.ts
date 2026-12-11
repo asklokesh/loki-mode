@@ -456,11 +456,10 @@ export async function runNrdGate(ctx: RunContext, signal: AbortSignal, session: 
   } finally { scratch?.dispose(); }
 }
 
-/** SPEED-NRD-OVERLAP (LOKI_E10_NRD_OVERLAP=0 opts out): implement starts the differential and returns; it then runs while verify runs the tests (it reads the tree only before its
+/** SPEED-NRD-OVERLAP: implement starts the differential and returns; it then runs while verify runs the tests (it reads the tree only before its
  *  first wait, then works on scratch copies), and verify waits for it before it returns, so its failure group still reaches the first fix round. Seal waits too, for a run that skips
  *  verify. settleNrd writes the summary into the current implement output, the same key the serial path sets, and records it as an nrd.completed event. Measured: 23 to 120 s after the
  *  implement session on Go tasks (L-Haiku-v1371-nopatch: cli-2439 120 s, lh-1573 113 s with the tournament), all of it before verify began. */
-export const nrdOverlapOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.LOKI_E10_NRD_OVERLAP !== "0";
 const pendingNrd = new Map<string, Promise<NrdSummary | null>>(); // runDir -> the differential still running
 export function startNrdGate(ctx: RunContext, signal: AbortSignal, session: SessionResult, wallPaths: string[], run: typeof runNrdGate = runNrdGate): void {
   pendingNrd.set(ctx.runDir, run(ctx, signal, session, wallPaths).catch((e: unknown): NrdSummary => ({ status: "error", reason: `no-regression skipped: ${oneLine(String((e as Error)?.message ?? e)).slice(0, 200)}`, calls: 0, usd: 0, receipt: [notProven(oneLine(String((e as Error)?.message ?? e)).slice(0, 200))] })));

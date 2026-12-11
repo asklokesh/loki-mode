@@ -1597,15 +1597,15 @@ Y6="same 1:false | noise 1:true | value 1,1 | shape 1 | names-file 1 | names-sym
 F18="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const bg = await import(process.env.ROOT + "/loki-ts/src/util/base_guard.ts"), { MANIFESTS } = await import(process.env.ROOT + "/loki-ts/src/contrib/wall_snapshot.ts");
 const { readFileSync } = await import("node:fs"), fx = JSON.parse(readFileSync(process.env.ROOT + "/tests/min/fixtures/replay/firelater18-fix-conflict.json", "utf8"));
-const ch = fx.verify.changed_files, man = (f) => MANIFESTS.test(f), blk = (c, cwd, env = {}) => bg.manifestBlocksBaseLink(c, cwd, man, env);
+const ch = fx.verify.changed_files, man = (f) => MANIFESTS.test(f), blk = (c, cwd) => bg.manifestBlocksBaseLink(c, cwd, man);
 const r = [];
-r.push("link " + [blk(ch, "frontend"), blk(ch, "backend"), blk(ch, "."), blk([...ch, "frontend/package-lock.json"], "frontend"), blk(["package.json"], "frontend"), blk(["packages/a/package.json"], "packages"), blk(["frontend/package.json"], "frontend/src"), blk(ch, "frontend", { LOKI_E10_BASE_LINK_SCOPE: "0" }), blk(["frontend/src/x.ts"], ".")].join(","));
+r.push("link " + [blk(ch, "frontend"), blk(ch, "backend"), blk(ch, "."), blk([...ch, "frontend/package-lock.json"], "frontend"), blk(["package.json"], "frontend"), blk(["packages/a/package.json"], "packages"), blk(["frontend/package.json"], "frontend/src"), blk(["frontend/src/x.ts"], ".")].join(","));
 const vsrc = readFileSync(process.env.ROOT + "/loki-ts/src/engine10/stages/verify.ts", "utf8");
 r.push("wiring " + [(vsrc.match(/manifestBlocksBaseLink\(changed, relative\(/g) ?? []).length, vsrc.includes("base_compared: [...new Set(preRed.compared)]"), vsrc.includes("changed.some((f) => MANIFESTS.test(f)) ? null")].join(","));
 console.log(r.join(" | "));
 ' 2>&1)"
-YF18="link false,true,true,true,true,true,true,true,false | wiring 2,true,false"
-[ "$F18" = "$YF18" ] && ok "FL18 replay: on the stored #18 changed files a backend manifest no longer blocks the frontend's base run; root, own-package, lockfile, nested and workspace manifests still do; =0 restores the global gate; verify records base_compared" \
+YF18="link false,true,true,true,true,true,true,false | wiring 2,true,false"
+[ "$F18" = "$YF18" ] && ok "FL18 replay: on the stored #18 changed files a backend manifest no longer blocks the frontend's base run; root, own-package, lockfile, nested and workspace manifests still do; verify records base_compared" \
     || bad "FL18 replay gave: $F18 (want: $YF18)"
 
 # FireLater#24 on 2026-11-17, synthetic and modeled on its verify record: untouched page tests (a bare title and a full id per failure) whose every failing
@@ -1736,7 +1736,7 @@ console.log(removeOwnWallFiles(w, "e10-x").join(","), ["a", "b", "tracked"].map(
 unit_carry() {
 # ---- CARRY-FAILURES (#761) unit: what a quick or stopped verify carries from the verify before it (e10ext/select.ts carriedChecks) ---------------------------
 # A check rerun to a pass is cleared; one rerun to a fail is this verify's own; a fail or not_run not rerun is carried with its ids, base-red status and
-# exogenous attribution; a not_run already present now is not doubled; the mark survives a second carry; LOKI_E10_CARRY_FAILURES=0 carries nothing.
+# exogenous attribution; a not_run already present now is not doubled; the mark survives a second carry; with no earlier verify nothing is carried.
 CU="$(cd "$ROOT/loki-ts" && bun -e '
 import { carriedChecks, CARRIED_FROM_COMPLETE } from "./src/e10ext/select.ts";
 const ck = (name, result, extra = {}) => ({ name, cmd: "x", result, duration_s: 1, ...extra });
@@ -1746,9 +1746,9 @@ const now = [ck("vitest:a.test.ts", "pass"), ck("vitest:b.test.ts", "fail"), ck(
 const r = carriedChecks(prev, now), names = r.checks.map((c) => c.name).join(",");
 const again = carriedChecks({ verify_scope: "quick", checks: r.checks }, []);
 console.log([names, r.checks.every((c) => c.carried === CARRIED_FROM_COMPLETE), r.checks.find((c) => c.name === "full suite: web").ids.join("/"), r.preRed.join(","), r.preRedIds.join(","), Object.keys(r.exo).join(","), r.indep.join(","),
-  again.checks.every((c) => c.carried === CARRIED_FROM_COMPLETE), carriedChecks(prev, now, { LOKI_E10_CARRY_FAILURES: "0" }).checks.length, carriedChecks(undefined, now).checks.length].join("|"));' 2>&1)"
-[ "$CU" = "full suite: web,vitest:old.test.ts,full suite: api|true|s1|vitest:old.test.ts|o1|full suite: web|full suite: web|true|0|0" ] \
-    && ok "carry unit: a check the quick verify reran to a pass is cleared, one it reran to a fail is its own, every other fail or not_run of the earlier verify is carried with its ids, base-red status and attribution, marked carried from the complete verify (kept on a second carry); =0 carries nothing" \
+  again.checks.every((c) => c.carried === CARRIED_FROM_COMPLETE), carriedChecks(undefined, now).checks.length].join("|"));' 2>&1)"
+[ "$CU" = "full suite: web,vitest:old.test.ts,full suite: api|true|s1|vitest:old.test.ts|o1|full suite: web|full suite: web|true|0" ] \
+    && ok "carry unit: a check the quick verify reran to a pass is cleared, one it reran to a fail is its own, every other fail or not_run of the earlier verify is carried with its ids, base-red status and attribution, marked carried from the complete verify (kept on a second carry); with no earlier verify nothing is carried" \
     || bad "carry unit gave: $CU"
 }
 unit_envchg() {
@@ -1792,7 +1792,7 @@ ENVOUT="$(env ROOT="$ROOT" E="$ENVR" ${VENVWANT:+VENV="$VENVR"} bun --no-env-fil
 #   changed: the change makes p1 throw a TypeError (same id): p1 is never excused and the run is not delivered.
 #   p8new:   p8 passes on base and the change breaks it with a new error; only the full suite runs it, and base-red p1 (excused after one round) stays red.
 #   delpkg0: delpkg with LOKI_E10_COLLATERAL_RERUN=0, so the base-red pages draw a fix round and the quick re-verify after it excuses them; the suite failure the
-#            complete verify saw (a deleted package) stays in force (#761: it used to vanish, PARTIAL). delpkg0off: the same with LOKI_E10_CARRY_FAILURES=0 (old result).
+#            complete verify saw (a deleted package) stays in force (#761: it used to vanish, PARTIAL).
 #   fixdel:  every default; the change breaks api.get and deletes a package; the fix round repairs api.get; the suite failure stands (verify 2 is complete).
 #   fixstuck: as fixdel, but the fix rounds change nothing: the same reds twice, so the full suite reruns (settle), not only carried.
 #   fixdel0: the same as fixdel with LOKI_E10_COLLATERAL_RERUN=0: base-red p1 keeps verify 2 quick; it reruns api.test and p2 to p4 to a pass (cleared) and carries the suite.
@@ -1953,13 +1953,6 @@ unit_rv() { # unit_rv <version> <case>
     ! grep -qE '^verdict (PARTIAL|VERIFIED)$' <<< "$RVS" && grep -qx 'suite_last fail' <<< "$RVS" && [ -n "$RVS" ] \
         && ok "real vitest $ver fixdel: every setting at its default, a fix round repairs the test the change broke while a deleted package still fails the suite; the suite failure stands, not delivered ($(printf '%s\n' "$RVS" | grep verdict))" \
         || { bad "real vitest $ver fixdel: $(printf '%s\n' "$RVS" | tr '\n' ' ') (rc $RVRC)"; printf '%s\n' "$RVOUT" | tail -6 | sed 's/^/    | /'; }
-    ;;
-    delpkg0off)
-    rv_fixture "$T/rv-$ver-delpkg0off" 0 "$RVROOT/$ver" dep; LOKI_E10_CARRY_FAILURES=0 LOKI_E10_COLLATERAL_RERUN=0 RVRM=frontend/node_modules/dep-x rv_run "$T/rv-$ver-delpkg0off" "" 'export const del = (p: string): string => `DELETE ${p}`;'
-    printf '%s\n' "$RVS" | sed "s/^/    real vitest $ver delpkg0off: /"
-    grep -qx 'fix_rounds 1' <<< "$RVS" && grep -qx 'verdict PARTIAL' <<< "$RVS" && grep -qx 'suite_last absent' <<< "$RVS" \
-        && ok "real vitest $ver delpkg0off: LOKI_E10_CARRY_FAILURES=0 restores the old result for comparison: the quick re-verify drops the suite failure and the run is PARTIAL" \
-        || { bad "real vitest $ver delpkg0off: $(printf '%s\n' "$RVS" | tr '\n' ' ') (rc $RVRC)"; printf '%s\n' "$RVOUT" | tail -6 | sed 's/^/    | /'; }
     ;;
     delpkg0)
     rv_fixture "$T/rv-$ver-delpkg0" 0 "$RVROOT/$ver" dep; LOKI_E10_COLLATERAL_RERUN=0 RVRM=frontend/node_modules/dep-x rv_run "$T/rv-$ver-delpkg0" "" 'export const del = (p: string): string => `DELETE ${p}`;'
@@ -2439,7 +2432,7 @@ unit_start monorepo unit_monorepo
 unit_start scope unit_scope
 unit_start envchg unit_envchg
 unit_start carry unit_carry
-for c in same one backend changed p8 p8new pathnorm unhandled delpkg delpkg0 delpkg0off fixdel fixdel0 fixstuck; do
+for c in same one backend changed p8 p8new pathnorm unhandled delpkg delpkg0 fixdel fixdel0 fixstuck; do
     for ver in $RV_LIST; do unit_start "rv-$ver-$c" unit_rv "$ver" "$c"; done
 done
 unit_start failed unit_failed_and_cancelled
@@ -2544,12 +2537,11 @@ has "retry watchdog: a later different error marker is that failure, not a limit
 # raw description (drop the redactSecrets call; the parser cell fails).
 RM5P="$(cd "$ROOT/loki-ts" && RD="$T/rm5p" bun -e '
 import { consumeSdkStream, readRunning, runningNow } from "./src/runner/sdk_stream_parser.ts";
-import { mkdirSync, existsSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { formatHeartbeatLine } from "./src/engine10/output.ts";
 const out: string[] = [];
-const run = async (name: string, msgs: (look: () => unknown) => AsyncGenerator<Record<string, unknown>>, env: string | undefined) => {
+const run = async (name: string, msgs: (look: () => unknown) => AsyncGenerator<Record<string, unknown>>) => {
   const cwd = `${process.env.RD}-${name}`; mkdirSync(cwd, { recursive: true });
-  if (env === undefined) delete process.env["LOKI_E10_RUNNING_LINE"]; else process.env["LOKI_E10_RUNNING_LINE"] = env;
   const look = () => { const st = readRunning(cwd, "i1"); const r = runningNow(st, Date.now()); return r ? `${r.tool}/${r.elapsed_s >= 30 && r.elapsed_s <= 32}/${r.what ?? "-"}` : "none"; };
   let bytes = 0;
   await consumeSdkStream(msgs(look) as never, { cwd, iteration: "i1", hookEventsEnabled: false, write: (x) => { bytes += x.length; } });
@@ -2567,13 +2559,11 @@ const a = await run("a", async function* (look) {
   yield { type: "tool_progress", tool_use_id: "t3", tool_name: "Bash", elapsed_time_seconds: 60 }; seen.push(look() as string);
   yield { type: "tool_progress", tool_use_id: "t4", tool_name: "Task", elapsed_time_seconds: 150 };
   yield { type: "result", subtype: "success", is_error: false, result: "ok" };
-}, undefined);
+});
 const cm = readRunning(a.cwd, "i1")!.commands;
 out.push(seen.join(" "), `${a.bytes}`, JSON.stringify(cm.map((c) => [c.tool, c.seconds, (c.what ?? "-").length <= 80, (c.what ?? "").includes(secret)])), (cm[1]?.what ?? "-").slice(0, 28));
-const b = await run("b", async function* () { yield { type: "result", subtype: "success", is_error: false, result: "ok" }; }, undefined);
+const b = await run("b", async function* () { yield { type: "result", subtype: "success", is_error: false, result: "ok" }; });
 out.push(`${readRunning(b.cwd, "i1")}`);
-const c = await run("c", async function* () { yield { type: "tool_progress", tool_use_id: "t1", tool_name: "Bash", elapsed_time_seconds: 30 }; yield { type: "result", subtype: "success", is_error: false, result: "ok" }; }, "0");
-out.push(`${existsSync(`${c.cwd}/.loki/sessions/e10-running-i1.json`)}`);
 const h = (running: { tool: string; elapsed_s: number; what?: string } | null) => formatHeartbeatLine({ clockS: 65, stage: "implement", waitingOn: "claude session", elapsedS: 60, etaS: null, diff: { files: 3, insertions: 41, deletions: 2 }, running });
 out.push(h(null), h({ tool: "Bash", elapsed_s: 95, what: "npm test" }), h({ tool: "Task", elapsed_s: 95 }));
 console.log(out.join("|"));' 2>&1)"
@@ -2590,7 +2580,7 @@ const one = async (name: string, script: string, env: Record<string, string | un
   const res = await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "it" + name, limitS: 30, signal: new AbortController().signal, cwd: d });
   return { ev, res };
 };
-const base = { LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_RUNNING_LINE: undefined };
+const base = { LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2" };
 const hb = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "heartbeat").map((e) => e.data);
 const stall = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "session.stalled").map((e) => Math.floor(Number(e.data["idle_s"])));
 const out: string[] = [];
@@ -2600,8 +2590,6 @@ out.push(`quiet:${hb(q).every((d) => !("running" in d))}:${strip(hb(q)[0]!)}`);
 out.push(`frames:${hb(f).some((d) => (d["running"] as { tool?: string; what?: string } | undefined)?.tool === "Bash" && (d["running"] as { what?: string }).what === "npm test")}`);
 out.push(`stall:${q.res.killed}/${f.res.killed}:${stall(q).join(",")}/${stall(f).join(",")}:${q.res.durationS < 3.5}/${f.res.durationS < 3.5}`);
 out.push(`cmds:${JSON.stringify(f.ev.filter((e) => e.type === "session.commands").map((e) => e.data["commands"]))}:${q.ev.some((e) => e.type === "session.commands")}`);
-const off = await one("o", frames + "; sleep 5", { ...base, LOKI_E10_RUNNING_LINE: "0" });
-out.push(`off:${hb(off).every((d) => !("running" in d))}:${off.ev.some((e) => e.type === "session.commands")}:${off.res.killed}`);
 console.log(out.join("|"));' 2>&1)"
 IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
 [ "${RM5A[0]}" = "Bash/true/npm test with [REDACTED:ANTHROPIC_KEY] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx none Bash/false/-" ] \
@@ -2610,14 +2598,13 @@ IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
 [ "${RM5A[1]}" = 0 ] && ok "RM5: tool_progress and task frames write nothing to the session's output, so the byte counter the watchdog reads is unchanged" || bad "RM5: the parser wrote ${RM5A[1]:-?} bytes for frames"
 [ "${RM5A[2]}" = '[["Task",150,true,false],["Bash",95,true,false],["Bash",60,true,false],["Bash",4,true,false]]' ] && [ "${RM5A[3]}" = "npm test with [REDACTED:ANTH" ] \
     && ok "RM5: the longest commands keep their seconds (duration_ms from usage or the frame, the longest wins), longest first, no secret in them" || bad "RM5 commands gave: ${RM5A[2]} ${RM5A[3]}"
-[ "${RM5A[4]}|${RM5A[5]}" = "null|false" ] && ok "RM5: no frame writes no file, and LOKI_E10_RUNNING_LINE=0 writes none either" || bad "RM5 absent/knob gave: ${RM5A[4]}|${RM5A[5]}"
-[ "${RM5A[6]}" = "[01:05] implement   waiting on claude session  1m00s  (3 files, +41 -2)" ] && [ "${RM5A[7]}" = "[01:05] implement   waiting on a command: npm test, 95 s  1m00s  (3 files, +41 -2)" ] && [ "${RM5A[8]}" = "[01:05] implement   waiting on the Task tool, 95 s  1m00s  (3 files, +41 -2)" ] \
-    && ok "RM5: the heartbeat line says what it waits on in plain words, and is the old line byte for byte when nothing runs" || bad "RM5 lines gave: ${RM5A[6]} / ${RM5A[7]} / ${RM5A[8]}"
+[ "${RM5A[4]}" = "null" ] && ok "RM5: no frame writes no file" || bad "RM5 absent gave: ${RM5A[4]}"
+[ "${RM5A[5]}" = "[01:05] implement   waiting on claude session  1m00s  (3 files, +41 -2)" ] && [ "${RM5A[6]}" = "[01:05] implement   waiting on a command: npm test, 95 s  1m00s  (3 files, +41 -2)" ] && [ "${RM5A[7]}" = "[01:05] implement   waiting on the Task tool, 95 s  1m00s  (3 files, +41 -2)" ] \
+    && ok "RM5: the heartbeat line says what it waits on in plain words, and is the old line byte for byte when nothing runs" || bad "RM5 lines gave: ${RM5A[5]} / ${RM5A[6]} / ${RM5A[7]}"
 [ "${RM5B[0]}" = 'quiet:true:{"waiting_on":"implement","diff":{"files":0,"insertions":0,"deletions":0},"progress":"progressing"}' ] && [ "${RM5B[1]}" = "frames:true" ] \
     && ok "RM5: a session with no frame emits today's heartbeat (no running key); one with a fresh frame emits running with tool and what" || bad "RM5 heartbeat gave: ${RM5B[0]} ${RM5B[1]}"
 [ "${RM5B[2]}" = "stall:true/true:1/1:true/true" ] && ok "RM5: the stall flag and the silence stop fire at the same second with and without frames (a running tool never counts as output)" || bad "RM5 stall gave: ${RM5B[2]}"
 [ "${RM5B[3]}" = 'cmds:[[{"tool":"Bash","seconds":120,"what":"npm test"}]]:false' ] && ok "RM5: the session records its longest commands once at its end, and none when it ran no command" || bad "RM5 commands event gave: ${RM5B[3]}"
-[ "${RM5B[4]}" = "off:true:false:true" ] && ok "RM5: LOKI_E10_RUNNING_LINE=0 gives today's heartbeats and no commands event, and the stop rules are unchanged" || bad "RM5 knob gave: ${RM5B[4]}"
 # BARE-SESSION C3: a bare session waiting on a Bash call whose tool_progress frames are fresh is alive, so a quiet long command is not ended as a stalled session;
 # a truly dead session still ends. Same harness as above, on a claude bare implement call (stage implement, the scratch, LOKI_E10_SESSION_MODE=bare). (a) fresh
 # frames for 5 s: not killed, no session.stalled; (b) no frame: killed at the same second as a full session; (c) one frame 80 s old, then silence: killed;
@@ -2631,7 +2618,7 @@ const frame = (ago: number) => `mkdir -p .loki/sessions; printf "{\\"running\\":
 const fresh = `for i in $(seq 1 50); do ${frame(0)}; sleep 0.1; done`;
 const one = async (name: string, script: string, mode: string | undefined) => {
   const d = `${process.env.RD}-${name}`; mkdirSync(join(d, ".loki"), { recursive: true }); execSync("git init -q", { cwd: d });
-  for (const [k, v] of Object.entries({ LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_RUNNING_LINE: undefined, LOKI_RETRY_WATCHDOG: "0", LOKI_E10_SESSION_MODE: mode })) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  for (const [k, v] of Object.entries({ LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_RETRY_WATCHDOG: "0", LOKI_E10_SESSION_MODE: mode })) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   const ev: { type: string; data: Record<string, unknown> }[] = [];
   const rn = createSessionRunner({ provider: "claude", lokiRoot: join(d, ".loki"), heartbeatMs: 200, emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", script]] });
   const res = await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "it" + name, limitS: 30, signal: new AbortController().signal, cwd: d, sessionEnv: { LOKI_SCRATCH: d } });
@@ -2676,8 +2663,7 @@ console.log([turns.join(","), JSON.stringify(lines), meterOn({}), meterOn({ LOKI
 
 # RELEASE D1 and D3 (written 2026-12-10, not run: suites deferred to the final pass).
 # D1: a base worktree whose plain dependency link is refused (here a workspace member linked inside node_modules; on a large repo the 50,000-entry walk
-# bound) gets baseDepsView: the member re-pointed at the base tree, third-party packages at the checkout's, in a real node_modules directory; the opt-out
-# restores the refusal. Plant: base_guard.ts baseDepsLinker returns false again on refusal (linked reads false).
+# bound) gets baseDepsView: the member re-pointed at the base tree, third-party packages at the checkout's, in a real node_modules directory. Plant: base_guard.ts baseDepsLinker returns false again on refusal (linked reads false).
 # D3: workspace-wide files alone are judged; a judgment names only known package dirs; "not every package" runs the owned and named packages and their
 # dependents. Plants: workspaceWideFiles drops the quoted-path guard (judgeable reads true); scopeJudgmentOf keeps unknown dirs (packages reads nope).
 D13="$(cd "$ROOT/loki-ts" && T="$T" bun --no-env-file --config=/dev/null -e '
@@ -2688,13 +2674,12 @@ for (const d of [join(repo, "packages/a"), join(repo, "node_modules/lodash"), jo
 fs.symlinkSync(join(repo, "packages/a"), join(repo, "node_modules/a"));
 const ok = bg.baseDepsLinker(base, repo)(base), nm = join(base, "node_modules");
 const d1 = [ok, fs.realpathSync(join(nm, "a")) === join(base, "packages/a"), fs.realpathSync(join(nm, "lodash")) === join(repo, "node_modules/lodash")];
-process.env.LOKI_E10_BASE_VIEW_FALLBACK = "0"; const b2 = join(T, "d1-base2"); fs.mkdirSync(b2); d1.push(bg.baseDepsLinker(b2, repo)(b2)); delete process.env.LOKI_E10_BASE_VIEW_FALLBACK;
 const specs = [{ cwd: "packages/a" }, { cwd: "packages/b" }, { cwd: "packages/c" }, { cwd: "." }], roots = specs.map((s) => s.cwd), dep = (r) => (r === "packages/c" ? ["packages/b"] : []);
 const ww = ps.workspaceWideFiles(specs, ["package-lock.json", "packages/a/x.ts"], roots), q = ps.workspaceWideFiles(specs, ["\"we ird\""], roots).judgeable;
 const jd = ps.scopeJudgmentOf({ full: false, packages: ["packages/b/", "nope"], reason: "r" }, roots), narrow = ps.scopedSuites(specs, ["packages/a/x.ts", ...jd.packages.map((d) => `${d}/.loki-scope`)], dep, roots);
 console.log([d1.join(","), ww.files.join(","), q, jd.packages.join(","), narrow.run.map((s) => s.cwd).join(","), String(ps.scopeJudgmentOf({ full: "no" }, roots))].join("|"));' 2>&1)"
-[ "$D13" = "true,true,true,false|package-lock.json|false|packages/b|packages/a,packages/b,packages/c|null" ] \
-    && ok "D1 base dependencies through the view when the plain link is refused, opt-out kept; D3 workspace-wide files judged, unknown dirs dropped, the narrowed scope keeps owned, named and dependent packages" || bad "D1/D3 gave: $D13"
+[ "$D13" = "true,true,true|package-lock.json|false|packages/b|packages/a,packages/b,packages/c|null" ] \
+    && ok "D1 base dependencies through the view when the plain link is refused; D3 workspace-wide files judged, unknown dirs dropped, the narrowed scope keeps owned, named and dependent packages" || bad "D1/D3 gave: $D13"
 # RELEASE D3 scope reason (written, not run): every verify that runs package suites records why they were in scope, so a run that checked the whole
 # workspace says whether a workspace-wide file, an unreadable path or the dependency closure did it. Plant: scopeLine drops the dependents part (row 1 lacks it).
 D3S="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '

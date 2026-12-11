@@ -49,9 +49,9 @@ export const alreadyDoneCheckOn = (source: "text" | "issue", env: NodeJS.Process
 /** True only on a deterministic, positive signal: a false negative (state unknown) must never claim already-done. */
 function isAlreadyDone(issue: IssueFields): boolean { return issue.state === "closed"; } // gh 2.105.0 reports no merged flag on closedByPullRequestsReferences, so the issue state is the only signal here (loki-mode#723); the preflight stop checks the merged pull request itself
 /** SPEED-EXEC-SPEC-PREFETCH: start the exec-spec generator call the Wall stage will make on the lean path (wall.ts wallRoute decides, for both), so the model writes while intake runs the
- *  baseline. Off the lean path, with the Wall authored alongside implement, or with LOKI_E10_EXEC_SPEC_PREFETCH=0, nothing starts. Never throws. */
+ *  baseline. Off the lean path, with the Wall authored alongside implement, under the CLI invoker or with exec spec off, nothing starts. Never throws. */
 async function prefetchLeanExecSpec(ctx: RunContext, task: string, repoMap: ReturnType<typeof buildRepoMap>, testmap: TestMap, signal: AbortSignal): Promise<PhaseTiming> {
-  if (!execSpecPrefetchOn()) return { skipped: "LOKI_E10_EXEC_SPEC_PREFETCH=0 or exec spec off" };
+  if (!execSpecPrefetchOn()) return { skipped: "the CLI invoker or exec spec off" };
   try {
     const { wallRoute, execSpecCall } = await import("./wall.ts"); // lazy: wall.ts imports the verify stage
     const route = wallRoute(ctx, task, repoMap, testmap);

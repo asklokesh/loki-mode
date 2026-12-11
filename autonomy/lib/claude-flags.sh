@@ -404,21 +404,12 @@ loki_prepend_instructions() {
 #   - Text-only roles additionally get the single argument "--tools=" (no tools). --tools is
 #     variadic: "--tools" plus an empty argument swallows a trailing prompt.
 # Every flag is probed with loki_claude_flag_supported; an unsupported flag and
-# its value are dropped. LOKI_LEAN_CHILDREN=0 drops the lean flags but the walled
-# check_author still gets "--tools=" (its isolation does not depend on the toggle).
+# its value are dropped.
 # Main-session flags are not touched by this helper.
 # Second argument "user-source" (#668): the caller prepends the repository's instruction files itself
 # (loki_prepend_instructions), so the session loads the user source only instead of "project".
 loki_lean_child_flags() {
     local role="${1:-}" user_source="${2:-}"
-    if [ "${LOKI_LEAN_CHILDREN:-1}" = "0" ]; then
-        # #668: an opted-in caller (the second argument "user-source") still drops the project source.
-        [ "$user_source" = "user-source" ] && loki_setting_sources_args ""
-        if [ "$role" = "check_author" ] && loki_claude_flag_supported "--tools"; then
-            printf '%s\n' "--tools="
-        fi
-        return 0
-    fi
     if loki_subcall_bare_enabled; then
         printf '%s\n' "--bare"
         # #668: --bare skips hooks and CLAUDE.md discovery, not the settings files, so an opted-in caller still drops the project source.

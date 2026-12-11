@@ -1718,9 +1718,9 @@ has "F1: an unquoted dotted value with a digit is still a secret, in both scanne
 #             opens on it, and the body leads with "stopped before it finished", the reason and the command that runs the task again.
 #   costcap:  the cost cap is reached after implement: the sealed PARTIAL run opens a draft PR whose body says why the run stopped and how to go on.
 #   unit:     no draft for a failed, blocked or unfinished run is titled or labelled as mergeable: every title carries its bracket, the label is
-#             always "loki: needs you" (never the green one), and the rule is one function (LOKI_E10_DELIVER_UNSEALED=0 restores the old rule).
+#             always "loki: needs you" (never the green one), and the rule is one function.
 # Planted defects (each reverted afterwards; run from source):
-#   DWa. e10ext/commit_filter.ts deliverAsDraft: return verdict === "FAILED" && sealed (the old rule); blocked and unsealed read no PR and no pushed branch.
+#   DWa. e10ext/commit_filter.ts deliverAsDraft: return verdict === "FAILED" && _sealed (the old rule); blocked and unsealed read no PR and no pushed branch.
 #   DWb. engine10/stages/pr.ts stateHead: return ""; the three bodies lose their leading state section.
 #   DWc. engine10/stages/pr.ts prTitle: no bracket for SPEC_CONFLICT; the unit's title check fails (a blocked draft would read as a plain title).
 #   DWd. engine10/stages/pr.ts lokiLabelFor: the green label for any verdict that is not FAILED; the unit's label check fails.
@@ -1800,8 +1800,7 @@ const root = process.env.T + "/dw-unit"; (await import("node:fs")).mkdirSync(roo
 const V = ["FAILED", "SPEC_CONFLICT", "PARTIAL", "ALREADY_SATISFIED"];
 console.log("titles=" + [p.prTitle("SPEC_CONFLICT", root, "add search"), p.prTitle("FAILED", root, "add search"), p.prTitle("PARTIAL", root, "add search"), p.prTitle("VERIFIED", root, "add search")].join(" | "));
 console.log("labels=" + V.map((v) => p.lokiLabelFor(v).name).join(",") + " verified=" + p.lokiLabelFor("VERIFIED").name);
-console.log("rule=" + [cf.deliverAsDraft("FAILED", true), cf.deliverAsDraft("FAILED", false), cf.deliverAsDraft("SPEC_CONFLICT", true), cf.deliverAsDraft("VERIFIED", true), cf.deliverAsDraft("PARTIAL", true), cf.deliverAsDraft("ALREADY_SATISFIED", true)].join(",")
-  + " off=" + [cf.deliverAsDraft("FAILED", true, { LOKI_E10_DELIVER_UNSEALED: "0" }), cf.deliverAsDraft("FAILED", false, { LOKI_E10_DELIVER_UNSEALED: "0" }), cf.deliverAsDraft("SPEC_CONFLICT", true, { LOKI_E10_DELIVER_UNSEALED: "0" })].join(","));
+console.log("rule=" + [cf.deliverAsDraft("FAILED", true), cf.deliverAsDraft("FAILED", false), cf.deliverAsDraft("SPEC_CONFLICT", true), cf.deliverAsDraft("VERIFIED", true), cf.deliverAsDraft("PARTIAL", true), cf.deliverAsDraft("ALREADY_SATISFIED", true)].join(","));
 console.log("deep=" + ["VERIFIED", "PARTIAL", "FAILED", "SPEC_CONFLICT"].map((v) => cf.deepAfterPr(v)).join(","));
 const blocked = p.stateHead({ verdict: "SPEC_CONFLICT", sealed: true, runId: "e10-x", question: "which rounding mode?", reason: "spec conflict: which rounding mode?", next: "", done: ["2 files changed"], open: ["a"] }).split("\n");
 const unsealed = p.stateHead({ verdict: "FAILED", sealed: false, runId: "e10-x", question: null, reason: "engine ended before sealing a receipt", next: "loki start o/r#7", done: ["1 file changed"], open: [] }).split("\n");
@@ -1810,7 +1809,7 @@ console.log("none=" + JSON.stringify([p.stateHead({ verdict: "VERIFIED", sealed:
 ' 2>&1)"
 has "unit: every draft title of a failed, blocked or partial run carries its bracket; only a VERIFIED title is plain" "$U" "titles=[NEEDS ANSWER] add search | [FAILED] add search | [PARTIAL] add search | add search"
 has "unit: the green label is set for VERIFIED only; failed, blocked, partial and unfinished runs get loki: needs you" "$U" "labels=loki: needs you,loki: needs you,loki: needs you,loki: needs you verified=loki: safe to merge"
-has "unit: a FAILED run (sealed or not) and a SPEC_CONFLICT run are delivered as drafts; LOKI_E10_DELIVER_UNSEALED=0 restores the sealed-FAILED-only rule" "$U" "rule=true,true,true,false,false,false off=true,false,false"
+has "unit: a FAILED run (sealed or not) and a SPEC_CONFLICT run are delivered as drafts" "$U" "rule=true,true,true,false,false,false"
 has "unit: a deep verify starts after a VERIFIED or PARTIAL pull request only" "$U" "deep=true,true,false,false"
 has "unit: the state section leads with the question and its answer command, or with the stop, and says the draft is not ready to merge" "$U" 'head=["## Loki needs one answer",true,"## This run stopped before it finished",true,true,true]'
 has "unit: a VERIFIED body and a sealed FAILED body with no stop get no state section (their existing heads lead)" "$U" 'none=["",""]'
@@ -4013,7 +4012,7 @@ const bare = (o: Record<string, unknown> = {}, e: Record<string, string> = {}) =
 const b1 = bare(), b9 = bare({ limitS: 900 });
 res("BARE-SESSION T4: a bare call gets the marker, Bash default 120 s, the no-limit Bash maximum (" + NOLIMIT + " ms), no turn cap and no stop rules, and keeps the full-session vars it carries", b1["LOKI_E10_BARE_SESSION"] === "1" && b1["BASH_DEFAULT_TIMEOUT_MS"] === "120000" && b1["BASH_MAX_TIMEOUT_MS"] === NOLIMIT && !("LOKI_E10_MAX_TURNS" in b1) && !("LOKI_E10_STOP_RULES" in b1) && b1["LOKI_E10_FULL_SESSION"] === "1" && b1["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] === "1");
 res("BARE-SESSION T4: with a 900 s limit the Bash maximum is the stage time left minus 10 s (890000) and there is still no turn cap", b9["BASH_MAX_TIMEOUT_MS"] === "890000" && !("LOKI_E10_MAX_TURNS" in b9));
-res("BARE-SESSION T4: an explicit LOKI_E10_MAX_TURNS=50 is kept, a smaller user BASH_MAX_TIMEOUT_MS wins and the default never exceeds it, LOKI_E10_RUNNING_LINE=0 keeps the maximum under the silence threshold", bare({}, { LOKI_E10_MAX_TURNS: "50" })["LOKI_E10_MAX_TURNS"] === "50" && bare({}, { BASH_MAX_TIMEOUT_MS: "60000" })["BASH_MAX_TIMEOUT_MS"] === "60000" && bare({}, { BASH_MAX_TIMEOUT_MS: "60000" })["BASH_DEFAULT_TIMEOUT_MS"] === "60000" && bare({}, { LOKI_E10_RUNNING_LINE: "0" })["BASH_MAX_TIMEOUT_MS"] === "1740000");
+res("BARE-SESSION T4: an explicit LOKI_E10_MAX_TURNS=50 is kept, a smaller user BASH_MAX_TIMEOUT_MS wins and the default never exceeds it", bare({}, { LOKI_E10_MAX_TURNS: "50" })["LOKI_E10_MAX_TURNS"] === "50" && bare({}, { BASH_MAX_TIMEOUT_MS: "60000" })["BASH_MAX_TIMEOUT_MS"] === "60000" && bare({}, { BASH_MAX_TIMEOUT_MS: "60000" })["BASH_DEFAULT_TIMEOUT_MS"] === "60000");
 (await import(root + "/loki-ts/src/contrib/index.ts")).registerContrib();
 const capsOf = (e: NodeJS.ProcessEnv) => "LOKI_E10_STOP_RULES" in e;
 res("BARE-SESSION T4: a Haiku implement call with LOKI_E10_FULL_SESSION=0 and default budgets gets the turn caps in full mode and none in bare", capsOf(withEnv({ LOKI_E10_FULL_SESSION: "0", LOKI_E10_DEFAULT_BUDGETS: "1" }, () => se.childEnv(opts({ model: "claude-haiku-5-5" }), cfg))) && !capsOf(bare({ model: "claude-haiku-5-5" }, { LOKI_E10_FULL_SESSION: "0", LOKI_E10_DEFAULT_BUDGETS: "1" })));
@@ -4138,7 +4137,7 @@ if (mode === "plan") console.log(JSON.stringify(prBasePlan(repo!, { baseCurrent:
 else if (mode === "seed") { const pid = Number(a); writeFileSync(folderLockPath(repo!), JSON.stringify({ pid, start: processStartTime(pid) ?? "gone", argv: [], run_id: b }) + "\n"); }
 else { const r = claimFolder(repo!, a!); console.log(JSON.stringify({ r, pid: process.pid, rec: (() => { try { return JSON.parse(readFileSync(folderLockPath(repo!), "utf8")).pid; } catch { return null; } })() })); if (mode === "hold") await new Promise((f) => setTimeout(f, 1500)); }
 TS
-rm2_plan() { local repo="$1"; shift; (cd "$ROOT/loki-ts" && env -u LOKI_PR_BASE -u LOKI_E10_NO_FETCH -u LOKI_FRESH_BASE -u LOKI_E10_BASE "$@" bun "$RM2D/rm2.ts" plan "$repo" "${RM2_BC:-0}" 2>/dev/null); }
+rm2_plan() { local repo="$1"; shift; (cd "$ROOT/loki-ts" && env -u LOKI_PR_BASE -u LOKI_E10_NO_FETCH -u LOKI_E10_BASE "$@" bun "$RM2D/rm2.ts" plan "$repo" "${RM2_BC:-0}" 2>/dev/null); }
 rm2_f() { python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read()); v=d.get(sys.argv[1]); print("" if v is None else v)' "$1"; }
 rm2_origin() { # origin with 1 commit; prints the clone path of a folder left on an old loki run branch, then origin moves 3 commits ahead (adds fresh.txt)
     local n="$1" o="$RM2D/$1-origin.git" w="$RM2D/$1-w" c="$RM2D/$1-c"
@@ -4164,11 +4163,9 @@ RM2C="$(rm2_origin t3)"; echo mine > "$RM2C/fresh.txt"; RM2P="$(rm2_plan "$RM2C"
 # cell 4: fetch fails -> today's behavior plus one line
 RM2C="$(rm2_origin t4)"; git -C "$RM2C" remote set-url origin "$RM2D/does-not-exist.git"; RM2P="$(rm2_plan "$RM2C")"
 [ "$(rm2_f action <<< "$RM2P")" = keep ] && [ "$(rm2_f line <<< "$RM2P")" = "could not refresh origin/main" ] && ok "RM2 d: a failed fetch keeps and prints could not refresh origin/main" || bad "RM2 d: $RM2P"
-# cell 5: LOKI_E10_NO_FETCH=1 never fetches; LOKI_FRESH_BASE=0 neither
+# cell 5: LOKI_E10_NO_FETCH=1 never fetches
 RM2C="$(rm2_origin t5)"; RM2OLD="$(git -C "$RM2C" rev-parse origin/main)"; RM2P="$(rm2_plan "$RM2C" LOKI_E10_NO_FETCH=1)"
 [ "$(rm2_f action <<< "$RM2P")" = keep ] && [ "$(git -C "$RM2C" rev-parse origin/main)" = "$RM2OLD" ] && ok "RM2 e: LOKI_E10_NO_FETCH=1 does not fetch" || bad "RM2 e: $RM2P"
-RM2P="$(rm2_plan "$RM2C" LOKI_FRESH_BASE=0)"
-[ "$(rm2_f action <<< "$RM2P")" = keep ] && [ "$(git -C "$RM2C" rev-parse origin/main)" = "$RM2OLD" ] && ok "RM2 e2: LOKI_FRESH_BASE=0 does not fetch" || bad "RM2 e2: $RM2P"
 # cell 6: LOKI_PR_BASE and --base-current leave the base alone
 RM2P="$(rm2_plan "$RM2C" LOKI_PR_BASE=main)"
 [ "$(rm2_f action <<< "$RM2P")" = keep ] && [ "$(git -C "$RM2C" rev-parse origin/main)" = "$RM2OLD" ] && ok "RM2 f: LOKI_PR_BASE set leaves the base alone" || bad "RM2 f: $RM2P"
@@ -4552,7 +4549,7 @@ SOPG="$(sop_run "$T/sop-good.patch")"; SOPO="$(sop_run "$T/sop-good.patch" LOKI_
 [ "$(sop_get "$SOPO" o)" = "[]" ] && [ "$(sop_get "$SOPO" v)" = "PARTIAL" ] && [ "$(sop_get "$SOPG" v)|$(sop_get "$SOPG" h)|$(sop_get "$SOPG" n)" = "$(sop_get "$SOPO" v)|$(sop_get "$SOPO" h)|$(sop_get "$SOPO" n)" ] && ok "seal-own-proof observe: with the rule off the verdict, held_by and not_proven are identical and nothing is recorded" || bad "seal-own-proof observe: off gave $SOPO, observe gave $SOPG"
 case "$(sop_get "$SOPT" v)/$(sop_get "$SOPT" o)" in FAILED/\[\]|PARTIAL/\[\]) ok "seal-own-proof observe (bad variant): the patch's test without its source change is $(sop_get "$SOPT" v) and records nothing" ;; *) bad "seal-own-proof observe (bad variant, tests only): $SOPT" ;; esac
 case "$(sop_get "$SOPB" v)/$(sop_get "$SOPB" o)" in FAILED/\[\]|PARTIAL/\[\]) ok "seal-own-proof observe (bad variant): the change with a broken line is $(sop_get "$SOPB" v) and records nothing" ;; *) bad "seal-own-proof observe (bad variant, broken line): $SOPB" ;; esac
-# PATCH-DEPS (#716; install.ts patchDepsInstall, LOKI_E10_PATCH_DEPS default on): a sealed patch that edits the lockfile gets the package's own install once more,
+# PATCH-DEPS (#716; install.ts patchDepsInstall): a sealed patch that edits the lockfile gets the package's own install once more,
 # after the patch is applied (a deps.install event of the implement stage, "patch": true), so a dependency the patch adds is there for its tests. A stub npm
 # records each call. Plant: implement.ts drop the patchDepsInstall call (no implement-stage install, one npm ci only).
 SPD="$T/patch-deps"; mkdir -p "$SPD/bin" "$SPD/base" "$SPD/src"; printf '#!/bin/sh\necho "npm $*" >> "%s/npm.log"\n[ "$1" = ci ] && mkdir -p node_modules/.x\nexit 0\n' "$SPD" > "$SPD/bin/npm"; chmod +x "$SPD/bin/npm"
@@ -5297,8 +5294,6 @@ sr_run kept FIR_FIX=fixit
 case "$SR_FACTS" in "VERIFIED verifies=4 scopes=complete,quick,quick,complete rounds=complete:3") ok "SR-a scoped rounds: the kept round's verify runs the builder's failing check first, then the rest and the full suite (3 commands), and that one complete verify is what VERIFIED is published on ($SR_FACTS)" ;; *) bad "SR-a scoped rounds gave: $SR_FACTS" ;; esac
 sr_run broke FIR_FIX=fixbreak
 case "$SR_FACTS" in VERIFIED*|no-receipt) bad "SR-b scoped rounds: a round whose scoped check passes and whose complete verify fails published $SR_FACTS" ;; *" rounds=complete:3"*) ok "SR-b scoped rounds: the scoped check passes, the complete verify after it fails (the data test only the full suite runs), and VERIFIED is not published ($SR_FACTS)" ;; *) bad "SR-b scoped rounds gave: $SR_FACTS" ;; esac
-sr_run noscope FIR_FIX=fixit LOKI_E10_QUICK_VERIFY=0
-case "$SR_FACTS" in "VERIFIED verifies=4 scopes=complete,complete,complete,complete rounds=complete:3") ok "SR-c scoped rounds: with no scope to read (LOKI_E10_QUICK_VERIFY=0, quickScope null) every verify, the round's included, is complete ($SR_FACTS)" ;; *) bad "SR-c scoped rounds gave: $SR_FACTS" ;; esac
 sr_run undone FIR_FIX=touch
 case "$SR_FACTS" in "FAILED verifies=4 scopes=complete,quick,quick,quick rounds=quick:1") ok "SR-d scoped rounds: a round that closes nothing stops at its failing scoped check (1 command, no complete verify) and is undone ($SR_FACTS)" ;; *) bad "SR-d scoped rounds gave: $SR_FACTS" ;; esac
 # ---- SCOPED ROUNDS end ----
@@ -5579,7 +5574,7 @@ try {
     const sd = join(d, `w-${name}`); mkdirSync(join(sd, ".loki"), { recursive: true }); execFileSync("git", ["init", "-q"], { cwd: sd });
     const ev: { type: string; data: Record<string, unknown> }[] = [];
     const rn = ss.createSessionRunner({ provider: "claude", lokiRoot: join(sd, ".loki"), heartbeatMs: 100, emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", script]] });
-    const r = await withEnv({ ...cli(newCli), LOKI_E10_ULTRACODE: undefined, LOKI_RETRY_WATCHDOG: "0", LOKI_E10_NO_PROGRESS_ROUNDS: undefined, LOKI_E10_RUNNING_LINE: undefined, ...env }, () => rn.run({ stage: "implement", brief: "b", tier: "development", model: "claude-sonnet-5-5", iterationId: "it" + name, limitS: Infinity, signal: new AbortController().signal, cwd: sd, ...(sessionEnv ? { sessionEnv } : {}) } as never));
+    const r = await withEnv({ ...cli(newCli), LOKI_E10_ULTRACODE: undefined, LOKI_RETRY_WATCHDOG: "0", LOKI_E10_NO_PROGRESS_ROUNDS: undefined, ...env }, () => rn.run({ stage: "implement", brief: "b", tier: "development", model: "claude-sonnet-5-5", iterationId: "it" + name, limitS: Infinity, signal: new AbortController().signal, cwd: sd, ...(sessionEnv ? { sessionEnv } : {}) } as never));
     return { r: r as { killed: boolean; killCause?: string; durationS: number }, ended: ev.find((e) => e.type === "session.ended")?.data ?? {} };
   };
   const frames = (secs: number, doneEach: boolean) => `mkdir -p .loki/sessions; n=0; end=$(( $(date +%s) + ${secs} )); while [ $(date +%s) -lt $end ]; do ${doneEach ? "n=$((n+1)); " : ""}printf '{"commands":[],"nested":{"started":1,"done":%s,"at":%s}}' "$n" "$(( $(date +%s) * 1000 ))" > ".loki/sessions/e10-running-$LOKI_ITERATION.json"; sleep 0.2; done; echo LOKI_DONE`;

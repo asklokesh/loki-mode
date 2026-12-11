@@ -104,8 +104,7 @@ export interface StreamMsg {
 }
 
 // RM5: what the session is running right now. The parser runs in the session's child; the engine's heartbeat runs in its parent, so the
-// state travels through one small file beside the session id file. Knob LOKI_E10_RUNNING_LINE=0 turns the writer and the reader off.
-export const runningLineOn = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_E10_RUNNING_LINE"] !== "0";
+// state travels through one small file beside the session id file.
 export const RUNNING_STALE_S = 75; // tool_progress frames arrive every 30 s (measured on SDK 0.3.330); two missed frames and the tool is no longer called running
 export const runningFilePath = (repoDir: string, iterationId: string): string => join(dirname(sessionFilePath(repoDir, iterationId)), `e10-running-${iterationId}.json`);
 export interface RunningCommand { tool: string; seconds: number; what?: string }
@@ -331,7 +330,7 @@ export async function consumeSdkStream(
   };
 
   // RM5: tool_progress frames never write to stdout, so they never move the byte counter the watchdog reads (the heartbeat's stall rules are untouched).
-  const runOn = runningLineOn(), runFile = runningFilePath(ctx.cwd, ctx.iteration), whatById = new Map<string, string>(), shells = new Set<string>(), cmds = new Map<string, RunningCommand>();
+  const runFile = runningFilePath(ctx.cwd, ctx.iteration), whatById = new Map<string, string>(), shells = new Set<string>(), cmds = new Map<string, RunningCommand>();
   let runNow: (NonNullable<RunningState["running"]> & { id: string }) | undefined, nested: NestedTasks | undefined;
   const taskKind = new Map<string, "shell" | "ambient" | "nested">(); // NESTED: task_id -> what its task_started said it is
   const saveRunning = (): void => {
@@ -346,31 +345,29 @@ export async function consumeSdkStream(
   const guard = { truncated: false };
   for await (const data of asAsync(messages, guard)) {
     const msgType = data.type ?? "";
-    if (runOn) {
-      const rid = typeof data.tool_use_id === "string" ? data.tool_use_id : "";
-      const tid = typeof data.task_id === "string" ? data.task_id : "";
-      if (msgType === "system" && tid && (data.subtype === "task_started" || data.subtype === "task_progress" || data.subtype === "task_notification")) { // NESTED: the engine's watchdog reads this (session.ts)
-        if (data.subtype === "task_started") taskKind.set(tid, data.task_type === "local_bash" ? "shell" : data.ambient === true ? "ambient" : "nested");
-        const kind = taskKind.get(tid) ?? (rid && shells.has(rid) ? "shell" : "nested"); // a task first seen mid-run is nested unless it is a known shell
-        if (kind === "nested") {
-          nested = { started: (nested?.started ?? 0) + (data.subtype === "task_started" ? 1 : 0), done: (nested?.done ?? 0) + (data.subtype === "task_notification" && data.status === "completed" ? 1 : 0), at: Date.now() };
-          saveRunning();
-        }
-      }
-      if (msgType === "tool_progress" && rid && typeof data.tool_name === "string" && typeof data.elapsed_time_seconds === "number") {
-        const what = whatById.get(rid) ?? (typeof data.description === "string" && data.description ? cleanWhat(data.description) : undefined);
-        runNow = { id: rid, tool: data.tool_name, elapsed_s: data.elapsed_time_seconds, at: Date.now(), ...(what ? { what } : {}) };
-        cmds.set(rid, { tool: data.tool_name, seconds: Math.max(cmds.get(rid)?.seconds ?? 0, data.elapsed_time_seconds), ...(what ? { what } : {}) });
+    const rid = typeof data.tool_use_id === "string" ? data.tool_use_id : "";
+    const tid = typeof data.task_id === "string" ? data.task_id : "";
+    if (msgType === "system" && tid && (data.subtype === "task_started" || data.subtype === "task_progress" || data.subtype === "task_notification")) { // NESTED: the engine's watchdog reads this (session.ts)
+      if (data.subtype === "task_started") taskKind.set(tid, data.task_type === "local_bash" ? "shell" : data.ambient === true ? "ambient" : "nested");
+      const kind = taskKind.get(tid) ?? (rid && shells.has(rid) ? "shell" : "nested"); // a task first seen mid-run is nested unless it is a known shell
+      if (kind === "nested") {
+        nested = { started: (nested?.started ?? 0) + (data.subtype === "task_started" ? 1 : 0), done: (nested?.done ?? 0) + (data.subtype === "task_notification" && data.status === "completed" ? 1 : 0), at: Date.now() };
         saveRunning();
       }
-      else if (msgType === "system" && rid && data.subtype === "task_started") { if (data.task_type === "local_bash") shells.add(rid); if (typeof data.description === "string" && data.description) whatById.set(rid, cleanWhat(data.description)); }
-      else if (msgType === "system" && rid && data.subtype === "task_notification") {
-        const ms = typeof data.duration_ms === "number" ? data.duration_ms : typeof data.usage?.["duration_ms"] === "number" ? data.usage["duration_ms"] as number : undefined; // SDK 0.3.334 on a shell command; absent on 0.3.330
-        const seen = cmds.get(rid), record = ms !== undefined && (seen !== undefined || shells.has(rid)), was = runNow?.id === rid;
-        if (record) cmds.set(rid, { tool: seen?.tool ?? "Bash", seconds: Math.max(seen?.seconds ?? 0, Math.round((ms as number) / 1000)), ...(whatById.get(rid) ? { what: whatById.get(rid) } : {}) });
-        if (was) runNow = undefined;
-        if (record || was) saveRunning();
-      }
+    }
+    if (msgType === "tool_progress" && rid && typeof data.tool_name === "string" && typeof data.elapsed_time_seconds === "number") {
+      const what = whatById.get(rid) ?? (typeof data.description === "string" && data.description ? cleanWhat(data.description) : undefined);
+      runNow = { id: rid, tool: data.tool_name, elapsed_s: data.elapsed_time_seconds, at: Date.now(), ...(what ? { what } : {}) };
+      cmds.set(rid, { tool: data.tool_name, seconds: Math.max(cmds.get(rid)?.seconds ?? 0, data.elapsed_time_seconds), ...(what ? { what } : {}) });
+      saveRunning();
+    }
+    else if (msgType === "system" && rid && data.subtype === "task_started") { if (data.task_type === "local_bash") shells.add(rid); if (typeof data.description === "string" && data.description) whatById.set(rid, cleanWhat(data.description)); }
+    else if (msgType === "system" && rid && data.subtype === "task_notification") {
+      const ms = typeof data.duration_ms === "number" ? data.duration_ms : typeof data.usage?.["duration_ms"] === "number" ? data.usage["duration_ms"] as number : undefined; // SDK 0.3.334 on a shell command; absent on 0.3.330
+      const seen = cmds.get(rid), record = ms !== undefined && (seen !== undefined || shells.has(rid)), was = runNow?.id === rid;
+      if (record) cmds.set(rid, { tool: seen?.tool ?? "Bash", seconds: Math.max(seen?.seconds ?? 0, Math.round((ms as number) / 1000)), ...(whatById.get(rid) ? { what: whatById.get(rid) } : {}) });
+      if (was) runNow = undefined;
+      if (record || was) saveRunning();
     }
     if (typeof data.session_id === "string" && data.session_id) { if (!seenSessionId) { try { ctx.onSessionId?.(data.session_id); } catch { /* best-effort */ } } seenSessionId = data.session_id; } // a truncated turn has no result frame but its session is still resumable
 
@@ -517,7 +514,7 @@ export async function consumeSdkStream(
         if (item["type"] === "tool_result") {
           toolResults++; if (item["is_error"] === true) toolErrors++;
           const toolId = (item["tool_use_id"] as string) ?? "";
-          if (runOn) endRunning(toolId); // RM5
+          endRunning(toolId); // RM5
           const a = agents[toolId];
           if (a) {
             a.status = "completed";

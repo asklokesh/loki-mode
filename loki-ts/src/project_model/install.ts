@@ -457,15 +457,14 @@ export function absentDepRoots(repoDir: string, model: ProjectApi | null | undef
   return roots;
 }
 
-/** DEPS-UNKNOWN-MODEL (LOKI_E10_DEPS_UNKNOWN_MODEL, default on, =0 opts out): a repo whose Project Model is unknown (a single directory, or the test map
+/** DEPS-UNKNOWN-MODEL: a repo whose Project Model is unknown (a single directory, or the test map
  *  alone named its runner, so no session was spent) still has its root manifest's dependencies installed at intake. Measured on 11.200.0: two real
  *  pull requests (a package.json with vitest, a requirements.txt) were sealed with nothing installed, so every test was "command not found" or an
  *  ImportError and one run was FAILED. A known model is returned unchanged. Otherwise an in-memory model with one root package whose only fact is the
  *  install rootManifestInstall derives; it is used for this install alone, never saved, and every other consumer still sees the unknown model. The
  *  declared-install rules in prepareDeps apply to it unchanged. */
-export const depsUnknownModelOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_DEPS_UNKNOWN_MODEL"] ?? "").trim());
-export function installApi(repoDir: string, model: ProjectApi | null | undefined, env: NodeJS.ProcessEnv = process.env): ProjectApi | null {
-  if (model?.known() || !depsUnknownModelOn(env)) return model ?? null;
+export function installApi(repoDir: string, model: ProjectApi | null | undefined): ProjectApi | null {
+  if (model?.known()) return model ?? null;
   const install = rootManifestInstall(repoDir);
   if (!install) return model ?? null;
   return projectApi({ status: "ok", workspaceKind: "single", workspaceCite: install.cite, fingerprintFiles: install.cite, packages: [{ name: ".", root: ".", runner: null, cite: install.cite, commands: { test: null, lint: null, build: null, start: null }, ui: { present: false, boot: null, cite: [] }, install }] } as unknown as ProjectModel);
@@ -490,15 +489,13 @@ export async function intakeDeps(ctx: Pick<RunContext, "repoDir" | "runId" | "em
   return { ...(r.checks.length || r.notProven.length ? { deps_install: r.checks, deps_not_proven: r.notProven } : {}), ...(created ? { install_created: created } : {}), ...(r.lokiVenv.length ? { loki_venv: r.lokiVenv } : {}) };
 }
 
-/** PATCH-DEPS (#716; LOKI_E10_PATCH_DEPS, default on, =0 opts out): when Loki itself applies a change it did not write (--seal-existing) and that change edits a
+/** PATCH-DEPS (#716): when Loki itself applies a change it did not write (--seal-existing) and that change edits a
  *  package's dependency manifest or lockfile, that package's own install runs once more, after the patch and before any proof or check, through the same
  *  prepareDeps rules (a lockfile's frozen form, a declared install only). Intake installed the base's dependencies; the patch's new ones (realpr 01 on
  *  11.200.0: a new npm package, "Cannot find package" in the PR's own test and in tsc) were never installed. Each install is an event and a record on the
  *  implement stage. Returns [] when nothing in the patch is a manifest or lockfile of a package with an install command. */
-export const patchDepsOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PATCH_DEPS"] ?? "").trim());
 const DEP_FILE_RE = /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|requirements[\w.-]*\.txt|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|go\.mod|go\.sum|Cargo\.(?:toml|lock)|Gemfile(?:\.lock)?|composer\.(?:json|lock))$/;
 export async function patchDepsInstall(ctx: Pick<RunContext, "repoDir" | "runId" | "emit">, changed: readonly string[], signal: AbortSignal): Promise<InstallCheck[]> {
-  if (!patchDepsOn()) return [];
   const model = installApi(ctx.repoDir, loadProjectApi(ctx.repoDir)); if (!model) return [];
   const dirOf = (f: string): string => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".");
   const roots = [...new Set(changed.filter((f) => DEP_FILE_RE.test(f.slice(f.lastIndexOf("/") + 1))).map(dirOf))].filter((r) => model.installFor(r) !== null);

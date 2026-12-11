@@ -192,7 +192,6 @@ function excusedEdit(repoDir: string, baseSha: string, headSha: string | null, r
     // have it. The subject is a non-test file the test imported on base by a relative path, or one with the test's stem in its directory or the parent
     // directory (names compared without case: Header.test.tsx imports '../Header', the file is header.tsx). An import gained by any other file excuses
     // nothing: a file-wide mock of a package another module already used would silence this file's existing tests. Bare package names only.
-    // LOKI_E10_WEAK_MOCK_PKG=0 turns it off.
     let addedImports: string | null = null;
     const subjectOf = (): ((file: string) => boolean) => {
       const low = (x: string): string => x.toLowerCase(), up = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "", stem = (f: string): string => low(f.slice(f.lastIndexOf("/") + 1)).replace(/\.(?:test|spec)(?=\.[^.]+$)/, "").replace(/\.[^.]+$/, "");
@@ -200,7 +199,7 @@ function excusedEdit(repoDir: string, baseSha: string, headSha: string | null, r
       return (file) => !isTestFile(file) && (imported.has(low(file)) || ((dir === "" ? [""] : [dir, up]).map(low).includes(low(file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "")) && stem(file) === stem(rel)));
     };
     const newlyImported = (spec: string): boolean => {
-      if (/^(0|off|false|no)$/i.test((process.env["LOKI_E10_WEAK_MOCK_PKG"] ?? "").trim()) || spec.startsWith(".") || spec.startsWith("/")) return false;
+      if (spec.startsWith(".") || spec.startsWith("/")) return false;
       if (addedImports === null) {
         try {
           let file = ""; const keep: string[] = [], subject = subjectOf();

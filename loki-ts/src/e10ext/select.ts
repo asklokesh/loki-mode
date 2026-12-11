@@ -88,7 +88,7 @@ export function quickSplit<T extends TestRef>(tests: T[], keep: ReadonlySet<stri
 }
 
 export const QUICK_ONLY_NOTE = "quick re-verify only: the complete verify did not run after the last fix round";
-/** QUICK-PRE-RED-REUSE (LOKI_E10_QUICK_PRE_RED_REUSE, default on, =0 opts out; FireLater#101 run e10-20261209T005638Z-3114 on 11.206.0). A verify records in
+/** QUICK-PRE-RED-REUSE (FireLater#101 run e10-20261209T005638Z-3114 on 11.206.0). A verify records in
  *  `pre_red_measured` each untouched test check its own base rerun showed red by every failing id with the same error lines (name: failing id count). A later
  *  verify of the same run that sees such a check fail again but cannot read its test ids (a per-file run keeps the last 64 KiB of output; on the run's fixture
  *  in tests/min/scope-and-fix.sh, 24 failures printing a DOM dump fill more than that, so the first FAIL lines are gone and failIds returns none) reuses that measurement instead of calling the
@@ -98,33 +98,31 @@ export const QUICK_ONLY_NOTE = "quick re-verify only: the complete verify did no
  *  keeps today's strict path (the no-id base comparison, then FAILED unless excused there). verify.ts asks twice (the quick split, then the rest, where a check
  *  excused earlier runs) and carries a measurement of a check it did not rerun under the same guards. Not guarded: a dependency dir changed between verifies
  *  with no manifest change. Returns the reused check names. */
-export const quickPreRedReuseOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_QUICK_PRE_RED_REUSE"] ?? "").trim());
 export const QUICK_PRE_RED_LINE = "pre-existing as this run's earlier verify measured it on base (every failing id, same errors); its output now was too long to read test ids from, and neither the test nor a file it covers changed since";
-export function quickPreRedReuse(prev: Record<string, unknown> | undefined, since: readonly string[], cands: ReadonlyArray<{ name: string; path: string; pkgRoot: string; failed: number | null }>, covered: ReadonlySet<string>, configLike: (f: string) => boolean, env: NodeJS.ProcessEnv = process.env): string[] {
+export function quickPreRedReuse(prev: Record<string, unknown> | undefined, since: readonly string[], cands: ReadonlyArray<{ name: string; path: string; pkgRoot: string; failed: number | null }>, covered: ReadonlySet<string>, configLike: (f: string) => boolean): string[] {
   const m = prev?.pre_red_measured;
-  if (!quickPreRedReuseOn(env) || !m || typeof m !== "object" || since.some(configLike)) return [];
+  if (!m || typeof m !== "object" || since.some(configLike)) return [];
   const measured = m as Record<string, unknown>, inPkg = (f: string, root: string): boolean => root === "." || root === "" || f === root || f.startsWith(`${root}/`);
   return cands.filter((c) => { const n = measured[c.name]; return typeof n === "number" && n > 0 && c.failed !== null && c.failed > 0 && c.failed <= n && !covered.has(c.name) && !since.includes(c.path) && !since.some((f) => inPkg(f, c.pkgRoot)); }).map((c) => c.name);
 }
 /** L025: verify after a fix round is quick: the previous verify's blocking check names and the paths changed since it (fileHashes). Null on a first
- *  verify, an output without hashes (a stopped verify) or LOKI_E10_QUICK_VERIFY=0, which all run the complete selection. */
+ *  verify or an output without hashes (a stopped verify), which both run the complete selection. */
 export function quickScope(o: Record<string, Record<string, unknown> | undefined>, now: Record<string, string>): { blocking: Set<string>; since: string[] } | null {
   const prev = o.verify, hashes = prev?.file_hashes, blocking = prev?.blocking_checks;
-  if (process.env["LOKI_E10_QUICK_VERIFY"] === "0" || typeof o.fix?.round !== "number" || !hashes || typeof hashes !== "object" || !Array.isArray(blocking)) return null;
+  if (typeof o.fix?.round !== "number" || !hashes || typeof hashes !== "object" || !Array.isArray(blocking)) return null;
   return { blocking: new Set(blocking as string[]), since: changedSince(hashes as Record<string, string>, now) };
 }
-/** CARRY-FAILURES (LOKI_E10_CARRY_FAILURES, default on, =0 opts out; #761, the run-safety delpkg fixture on 11.208.0). A failure a verify recorded stays in
+/** CARRY-FAILURES (#761, the run-safety delpkg fixture on 11.208.0). A failure a verify recorded stays in
  *  force until a verify that reran that check shows it passing. A quick re-verify after a fix round, and a verify stopped at its limit, rerun only part of the
  *  selection, so every check the previous verify recorded as fail, or as not_run, that `now` has no pass, fail or flaky result for is carried into the new
  *  result as it was recorded (ids, first error, base-red status, exogenous attribution), marked `carried`. Before it, a full-suite failure the complete verify
  *  saw vanished when the quick verify after the fix round excused its own reds, and the run was delivered PARTIAL in place of FAILED. `now` is in the
  *  published form (a held-out check named "holdout"). Pre-red judgment is never redone: a carried check is base-red exactly when the earlier verify said so. */
-export const carryFailuresOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_CARRY_FAILURES"] ?? "").trim());
 export const CARRIED_FROM_COMPLETE = "carried from the complete verify", CARRIED_FROM_EARLIER = "carried from an earlier quick verify that ran it";
 export type CarriedCheck = VerifyCheck & { carried?: string };
-export function carriedChecks(prev: Record<string, unknown> | undefined, now: ReadonlyArray<{ name: string; result?: unknown }>, env: NodeJS.ProcessEnv = process.env): { checks: CarriedCheck[]; preRed: string[]; preRedIds: string[]; exo: Record<string, unknown>; indep: string[] } {
+export function carriedChecks(prev: Record<string, unknown> | undefined, now: ReadonlyArray<{ name: string; result?: unknown }>): { checks: CarriedCheck[]; preRed: string[]; preRedIds: string[]; exo: Record<string, unknown>; indep: string[] } {
   const out = { checks: [] as CarriedCheck[], preRed: [] as string[], preRedIds: [] as string[], exo: {} as Record<string, unknown>, indep: [] as string[] };
-  if (!carryFailuresOn(env) || !prev || !Array.isArray(prev.checks)) return out;
+  if (!prev || !Array.isArray(prev.checks)) return out;
   const strs = (x: unknown): Set<string> => new Set(Array.isArray(x) ? x.map(String) : []), seen = new Set(now.map((c) => c.name)), ran = new Set(now.filter((c) => c.result === "pass" || c.result === "fail" || c.result === "flaky").map((c) => c.name));
   const pre = strs(prev.pre_red_checks), preIds = strs(prev.pre_red), reds = strs(prev.independent_reds), exo = (prev.exogenous_attribution && typeof prev.exogenous_attribution === "object" ? prev.exogenous_attribution : {}) as Record<string, unknown>;
   for (const c of prev.checks as CarriedCheck[]) {

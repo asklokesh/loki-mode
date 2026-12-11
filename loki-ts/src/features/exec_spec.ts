@@ -631,10 +631,10 @@ function generatorAsk(pre: { e: Emitter; atoms: SpecAtom[]; sites: ResolvedSite[
   const brief = [buildGeneratorBrief(pre.e, pre.atoms, pre.sites, pre.plan.header, pre.plan.style), ...(withProbe && probing ? [probing.rules, ...(probing.ledger ? [probing.ledger(pre.sites, repoDir)] : [])].filter(Boolean) : [])].join("\n\n");
   return { brief, ...(withProbe && probing ? { maxTokens: 16384 } : {}) }; // a cap, not a typical size: spec plus probe measured 5.3k to 14k output tokens on Haiku
 }
-/** SPEED-EXEC-SPEC-PREFETCH (LOKI_E10_EXEC_SPEC_PREFETCH=0 opts out): intake starts the first generator call as soon as the repo map and the test map exist, so the model writes the
+/** SPEED-EXEC-SPEC-PREFETCH: intake starts the first generator call as soon as the repo map and the test map exist, so the model writes the
  *  spec while intake runs the baseline. The Wall stage's call takes it only when its brief, model and cap are byte-identical (the same call, made earlier); any difference makes a fresh
  *  call, so what the spec is built from never changes. The tool-less generator only: a session generator would run a Wall session during intake. One pending call per repo. */
-export const execSpecPrefetchOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.LOKI_E10_EXEC_SPEC_PREFETCH !== "0" && env.LOKI_E10_INVOKER !== "cli" && execSpecEnabled(env);
+export const execSpecPrefetchOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.LOKI_E10_INVOKER !== "cli" && execSpecEnabled(env);
 interface Prefetched { key: string; reply: Promise<string | null | { none: string }>; meter: { usd?: number | null } }
 const prefetched = new Map<string, Prefetched>(); // repoDir -> the one pending call
 const prefetchKey = (model: string, maxTokens: number | undefined, brief: string): string => `${model}\0${maxTokens ?? ""}\0${brief}`;

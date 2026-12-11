@@ -156,9 +156,9 @@ export function prBasePlan(repoDir: string, o: { baseCurrent: boolean; env?: Nod
   if (env.LOKI_PR_BASE) return keep(prTargetRef(repoDir, env.LOKI_PR_BASE, false)); // a stacked slice (loki issues run): the caller chose the target
   let t = resolveBase(repoDir, "", false); // "" and not LOKI_E10_BASE: the push opens the pull request into the default branch unless LOKI_PR_BASE names another
   if (!t || !t.ref.startsWith("origin/")) return keep(null); // no origin, or origin has no default branch: there is no pull request target to compare with, so nothing is recorded or measured
-  // FRESH-BASE (#745, LOKI_FRESH_BASE=0 opts out): the keep decision looks at the fetched target, never at a stale local view of it. One bounded fetch; a folder left on an old commit of the target starts from the tip.
+  // FRESH-BASE (#745; LOKI_E10_NO_FETCH=1 skips the fetch): the keep decision looks at the fetched target, never at a stale local view of it. One bounded fetch; a folder left on an old commit of the target starts from the tip.
   let fetched: "ok" | "failed" | "skipped" = "skipped";
-  if (!o.baseCurrent && env.LOKI_FRESH_BASE !== "0" && env.LOKI_E10_NO_FETCH !== "1" && git(repoDir, ["remote", "get-url", "origin"]) !== null) {
+  if (!o.baseCurrent && env.LOKI_E10_NO_FETCH !== "1" && git(repoDir, ["remote", "get-url", "origin"]) !== null) {
     fetched = git(repoDir, ["fetch", "-q", "origin", t.ref.replace(/^origin\//, "")], 10000, { GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }) === null ? "failed" : "ok";
     if (fetched === "ok") t = resolveBase(repoDir, "", false) ?? t;
   }
@@ -511,29 +511,27 @@ export async function zeroOnBase(
  *  of a suite that needs its dependencies can run at all. The returned function answers false (nothing linked, the base run stays without
  *  dependencies: fail closed) when the head's deps can see head sources (depsSeeHead) or, with a lazy `gate`, when envChangedSince finds the
  *  environment changed since intake. One guard walk per package dir. Shared by zeroOnBase and verify's base-red subtraction. */
-/** BASE-LINK-SCOPE (LOKI_E10_BASE_LINK_SCOPE, default on, =0 opts out; FireLater#18 on 11.164.0): a changed dependency manifest stops the head's dependency dirs
+/** BASE-LINK-SCOPE (FireLater#18 on 11.164.0): a changed dependency manifest stops the head's dependency dirs
  *  being linked into the base worktree only for the packages it can affect: the package whose root holds it, every package above it (a root manifest or lockfile
  *  blocks everything) and every package inside its directory (a workspace root). A manifest in a sibling package does not. The failure: backend/package.json
  *  changed, so the frontend's vitest files also ran on a bare base, gave no ids, could not be compared, and 22 page tests red on base were fed to the fix rounds
  *  as the change's own until a fix round called them a spec conflict. `cwdRel` is the check's working directory relative to the repository ("." for the root). */
-export const baseLinkScopeOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_BASE_LINK_SCOPE"] ?? "").trim());
-export function manifestBlocksBaseLink(changed: readonly string[], cwdRel: string, isManifest: (f: string) => boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+export function manifestBlocksBaseLink(changed: readonly string[], cwdRel: string, isManifest: (f: string) => boolean): boolean {
   const ms = changed.filter(isManifest); if (ms.length === 0) return false;
   const cwd = cwdRel.replace(/^\.\/?/, "").replace(/\/+$/, "");
-  if (!baseLinkScopeOn(env) || cwd === "" || cwd.startsWith("..")) return true; // off, the root package, or a directory outside the repo: any changed manifest blocks
+  if (cwd === "" || cwd.startsWith("..")) return true; // the root package, or a directory outside the repo: any changed manifest blocks
   return ms.some((m) => { const d = m.includes("/") ? m.slice(0, m.lastIndexOf("/")) : ""; return d === "" || d === cwd || cwd.startsWith(`${d}/`) || d.startsWith(`${cwd}/`); });
 }
 /** RELEASE D1: when the plain link is refused (a dependency tree over WALK_BOUND entries, as any large JS repo has, or workspace members linked inside
  *  it), the base dir gets baseDepsView instead: per-entry links, workspace members re-pointed at the base tree, refused on its own bounds, on a link
  *  that leaves the checkout below the top levels, and on a changed environment (fail closed as before). A per-file base run used to get no
- *  dependencies at all here and died on its first import, so no failure on a large repo was ever measured on base. LOKI_E10_BASE_VIEW_FALLBACK=0 opts out. */
-export const baseViewFallbackOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_BASE_VIEW_FALLBACK"] ?? "").trim());
+ *  dependencies at all here and died on its first import, so no failure on a large repo was ever measured on base. */
 export function baseDepsLinker(baseDir: string, repoDir: string, gate: Pick<ZeroGate, "sinceMs" | "ignored" | "deps"> = {}): (cwd: string) => boolean {
-  const seen = new Map<string, boolean>(), view = baseViewFallbackOn() ? baseDepsView(baseDir, repoDir, gate) : null;
+  const seen = new Map<string, boolean>(), view = baseDepsView(baseDir, repoDir, gate);
   return (cwd) => {
     const src = join(repoDir, relative(baseDir, cwd));
     if (!seen.has(src)) seen.set(src, !(depsSeeHead(src, repoDir) || (gate.sinceMs !== undefined && envChangedSince(repoDir, src, gate.sinceMs, gate.ignored ?? null, gate.deps))));
-    if (!seen.get(src)) return view ? view(cwd) : false;
+    if (!seen.get(src)) return view(cwd);
     for (const d of ["node_modules", ".venv", "venv"]) { try { if (existsSync(join(src, d)) && !existsSync(join(cwd, d))) symlinkSync(join(src, d), join(cwd, d)); } catch { /* no deps on base: stays fail-closed */ } }
     return true;
   };

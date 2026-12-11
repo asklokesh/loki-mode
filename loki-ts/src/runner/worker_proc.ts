@@ -59,13 +59,12 @@ export function clampBashTimeoutEnv(env: NodeJS.ProcessEnv, limitS: number): voi
 export const BARE_BASH_NO_LIMIT_MS: number | null = null;
 export const BARE_BASH_PLANNED_MS = 7_200_000;
 /** The Bash maximum of a bare session (plan 12.6): with a time limit, the stage time left minus the same margin and floor clampBashTimeoutEnv uses, so a command
- *  never outlives the stage; with no limit, BARE_BASH_NO_LIMIT_MS. While that is null, or LOKI_E10_RUNNING_LINE=0 (sdk_stream_parser.ts runningLineOn) turns the
- *  running file off, a command is also kept under the session's silence threshold minus 60 s whenever a silence kill applies, since a quiet command cannot then
- *  be told from a dead session. */
+ *  never outlives the stage; with no limit, BARE_BASH_NO_LIMIT_MS. While that is null, a command is also kept under the session's silence threshold minus 60 s
+ *  whenever a silence kill applies, since a quiet command cannot then be told from a dead session. */
 export function bareBashMaxMs(limitS: number, env: NodeJS.ProcessEnv = process.env): number {
   const silenceS = sessionKillsS(limitS, env).stallS, silenceCap = silenceS > 0 ? Math.max(BASH_CLAMP_FLOOR_MS, Math.floor(silenceS * 1000) - 60_000) : Infinity;
   const base = Number.isFinite(limitS) ? Math.max(BASH_CLAMP_FLOOR_MS, Math.floor(limitS * 1000) - BASH_CLAMP_MARGIN_MS) : BARE_BASH_NO_LIMIT_MS ?? silenceCap;
-  return BARE_BASH_NO_LIMIT_MS === null || env["LOKI_E10_RUNNING_LINE"] === "0" ? Math.min(base, silenceCap) : base;
+  return BARE_BASH_NO_LIMIT_MS === null ? Math.min(base, silenceCap) : base;
 }
 /** The env of a bare session (in place of clampBashTimeoutEnv): no derived turn cap with or without a time limit (an explicit positive LOKI_E10_MAX_TURNS is kept;
  *  the time limit still ends the session), BASH_MAX_TIMEOUT_MS from bareBashMaxMs, and BASH_DEFAULT_TIMEOUT_MS 120 s; a smaller positive user value of either wins. */

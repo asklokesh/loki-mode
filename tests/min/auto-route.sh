@@ -678,7 +678,7 @@ has "roles typo on a real run: --dev-model sonet exits before any session, namin
 
 # PLAN-VETO (FireLater#24 on 11.175.0): a deferred already-done hit stopped implement after 1s while the plan had scoped
 # six files of remaining work. planFoundWork: plan-scope.json with behavior_change true and a file vetoes the hit; a lean
-# seeded scope ({files} only), an empty list, a missing file, bad JSON and the knob off leave the hit in force.
+# seeded scope ({files} only), an empty list, a missing file and bad JSON leave the hit in force.
 # Plant: make planFoundWork return false always; the "work" value reads false.
 mkdir -p "$T/pv"
 pv="$(cd "$ROOT/loki-ts" && PV="$T/pv" bun -e '
@@ -689,9 +689,8 @@ const w = (t) => { if (t === null) rmSync(f, { force: true }); else writeFileSyn
 for (const [k, t] of [["work", JSON.stringify({ files: ["a.ts"], behavior_change: true })], ["seeded", JSON.stringify({ files: ["a.ts"] })],
   ["nochange", JSON.stringify({ files: ["a.ts"], behavior_change: false })], ["empty", JSON.stringify({ files: [], behavior_change: true })],
   ["bad", "{"], ["missing", null]]) { w(t); out.push(k + "=" + planFoundWork(d)); }
-w(JSON.stringify({ files: ["a.ts"], behavior_change: true })); out.push("off=" + planFoundWork(d, { LOKI_E10_PLAN_VETOES_DONE: "0" }));
 console.log(out.join(" "));' 2>&1)"
-[ "$pv" = "work=true seeded=false nochange=false empty=false bad=false missing=false off=false" ] \
+[ "$pv" = "work=true seeded=false nochange=false empty=false bad=false missing=false" ] \
   && ok "plan veto: a plan that scoped changes keeps implement running past a deferred already-done hit; every other scope leaves the hit" \
   || bad "plan veto: got '$pv'"
 grep -q 'if (planFoundWork(ctx.runDir))' "$ROOT/loki-ts/src/features/speed/already_done_async.ts" \
@@ -763,7 +762,7 @@ printf '# prd\nadd a hello function\n' > "$RM7/base/prd.md"
 rm7_repo() { git clone -q "$RM7/base" "$RM7/c-$1" && printf '%s' "$RM7/c-$1"; }
 rm7_sum() { python3 -I "$RM7/sum.py" "$RM7/log-$1" 2>/dev/null; }
 rm7_hook() { [ -e "$1/RM7-HOOK-RAN" ] && echo hook || echo nohook; }
-rm7_env() { env -u LOKI_PROVIDER -u LOKI_PROJECT_SETTINGS -u LOKI_SETTING_SOURCES -u LOKI_LEAN_CHILDREN -u LOKI_E10_STAGE -u LOKI_SUPERVISED_BUILD HOME="$RM7/home" PATH="$RM7/bin:$PATH" RM7_HOOK_PY="$RM7/hook.py" RM7_LOG="$RM7/log-$RM7_L" "$@"; }
+rm7_env() { env -u LOKI_PROVIDER -u LOKI_PROJECT_SETTINGS -u LOKI_SETTING_SOURCES -u LOKI_E10_STAGE -u LOKI_SUPERVISED_BUILD HOME="$RM7/home" PATH="$RM7/bin:$PATH" RM7_HOOK_PY="$RM7/hook.py" RM7_LOG="$RM7/log-$RM7_L" "$@"; }
 
 # --- the provider seam (providers/claude.sh): provider_invoke, provider_invoke_with_tier, provider_invoke_argv ------------------------------------------------
 seam() { # label help knob [extra env...]
@@ -782,15 +781,15 @@ S_NEW="$(seam new help.new 0)"; S_KNOB="$(seam knob help.new 1)"; S_OLD="$(seam 
 [ "$S_OFF" = "$S_NEW" ] && ok "#668 seam: LOKI_SETTING_SOURCES=off no longer restores loading (only LOKI_PROJECT_SETTINGS=1 does)" || bad "#668 seam SETTING_SOURCES=off gave: $S_OFF"
 
 # --- loki_lean_child_flags: the user-source opt-in (docs, small-profile main); the default is unchanged for callers that do not carry the files ------------
-lean() { # help knob lean-children args...
-    local h="$1" k="$2" lc="$3"; shift 3
-    rm7_env RM7_L=lean RM7_HELP="$RM7/$h" LOKI_PROJECT_SETTINGS="$k" LOKI_LEAN_CHILDREN="$lc" LOKI_BARE_SUBCALLS=0 bash -c '. "$1/autonomy/lib/claude-flags.sh"; shift; loki_lean_child_flags "$@" | tr "\n" " "' _ "$ROOT" "$@" 2>/dev/null
+lean() { # help knob args...
+    local h="$1" k="$2"; shift 2
+    rm7_env RM7_L=lean RM7_HELP="$RM7/$h" LOKI_PROJECT_SETTINGS="$k" LOKI_BARE_SUBCALLS=0 bash -c '. "$1/autonomy/lib/claude-flags.sh"; shift; loki_lean_child_flags "$@" | tr "\n" " "' _ "$ROOT" "$@" 2>/dev/null
 }
 RM7_L=lean
 pair() { grep -o -- '--setting-sources [^ ]*' || echo none; }
-LN="$(lean help.new 0 1 docs user-source | pair)|$(lean help.new 0 1 docs | pair)|$(lean help.new 1 1 docs user-source | pair)|$(lean help.new 0 0 docs user-source | pair)|$(lean help.old 0 1 docs user-source | pair)"
-[ "$LN" = "--setting-sources user|--setting-sources project|--setting-sources project|--setting-sources user|none" ] \
-    && ok "#668 lean: user-source gives user, no argument keeps project, the knob gives project, LOKI_LEAN_CHILDREN=0 still gives user, an old CLI gives no pair" || bad "#668 lean gave: $LN"
+LN="$(lean help.new 0 docs user-source | pair)|$(lean help.new 0 docs | pair)|$(lean help.new 1 docs user-source | pair)|$(lean help.old 0 docs user-source | pair)"
+[ "$LN" = "--setting-sources user|--setting-sources project|--setting-sources project|none" ] \
+    && ok "#668 lean: user-source gives user, no argument keeps project, the knob gives project, an old CLI gives no pair" || bad "#668 lean gave: $LN"
 
 # --- loki_child_call_argv (claude-flags.sh) and its Python entry claude_child_call: grill, loki docs, the wiki and magic route their child claude
 # calls through it (edit, chat and the quickstart classifier use _loki_user_source_for) (written 2026-12-11, not yet run in this suite). Each gives the user source only and the repository's CLAUDE.md
