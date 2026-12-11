@@ -303,11 +303,10 @@ worker:
       name: ""
       key: ""
     # Secret holding the token KEDA uses to read GET /v1/queue/stats. Empty
-    # name and key: KEDA uses tokenSecret (the worker token), as before. At
-    # v11.236.0 the Hub serves that route to the owner token only
-    # (packages/control-plane/src/server/auth.ts), so a narrower token gets a
-    # 401 and KEDA does not scale. Once the Hub has the "queue:stats" scope
-    # (being added by another lane), put a token with only that scope here so
+    # name and key: KEDA uses tokenSecret (the worker token), as before. From
+    # v11.237.0 the Hub serves that route to a token with the "queue:stats"
+    # scope (create one with --role worker); older Hubs serve it to the owner
+    # token only. Put a narrow token here so
     # the autoscaler cannot lease, complete or change work.
     statsTokenSecret:
       name: ""

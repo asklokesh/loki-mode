@@ -443,10 +443,11 @@ running with no worker at all and no error anywhere.
   (`worker.hubQueue.scaleOnQueued`, default true) the chart adds a metrics-api
   trigger on `GET /v1/queue/stats`. `worker.hubQueue.statsTokenSecret` (`name`
   and `key`) gives KEDA its own token; left empty, KEDA uses the worker token as
-  before. At v11.236.0 the Hub serves that route to the owner token only, so a
-  narrower token gets a 401 and KEDA does not scale. Once the Hub has the
-  `queue:stats` scope (being added by another lane), use a token with only that
-  scope, so the autoscaler cannot lease, complete or change work.
+  before. From v11.237.0 the Hub serves that route to a token with the
+  `queue:stats` scope: create one with `--role worker` (it holds only
+  `queue:work` and `queue:stats`) and it gets the three depth figures. Older Hubs
+  serve the route to the owner token only, so a narrower token gets a 401 there
+  and KEDA does not scale.
 
 ### Worker sandbox and network
 
