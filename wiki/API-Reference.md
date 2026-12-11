@@ -614,44 +614,22 @@ Prometheus/OpenMetrics compatible metrics endpoint. Returns plain text in OpenMe
 
 **Response (text/plain):**
 ```
-# HELP loki_session_status Current session status (0=stopped, 1=running, 2=paused)
-# TYPE loki_session_status gauge
-loki_session_status 1
+# HELP loki_run_active 1 while the newest run in this repository is running, else 0
+# TYPE loki_run_active gauge
+loki_run_active 1
 
-# HELP loki_iteration_current Current iteration number
-# TYPE loki_iteration_current gauge
-loki_iteration_current 12
+# HELP loki_runs_total Runs with a sealed receipt (.loki/runs/<id>/receipt.json)
+# TYPE loki_runs_total gauge
+loki_runs_total 12
 
-# HELP loki_iteration_max Maximum configured iterations
-# TYPE loki_iteration_max gauge
-loki_iteration_max 1000
+# HELP loki_runs_by_verdict Sealed receipts by verdict
+# TYPE loki_runs_by_verdict gauge
+loki_runs_by_verdict{verdict="partial"} 3
+loki_runs_by_verdict{verdict="verified"} 9
 
-# HELP loki_tasks_total Number of tasks by status
-# TYPE loki_tasks_total gauge
-loki_tasks_total{status="pending"} 3
-loki_tasks_total{status="in_progress"} 1
-loki_tasks_total{status="completed"} 8
-loki_tasks_total{status="failed"} 0
-
-# HELP loki_agents_active Number of currently active agents
-# TYPE loki_agents_active gauge
-loki_agents_active 2
-
-# HELP loki_agents_total Total number of agents registered
-# TYPE loki_agents_total gauge
-loki_agents_total 5
-
-# HELP loki_cost_usd Estimated total cost in USD
+# HELP loki_cost_usd Estimated total cost in USD from the per-session efficiency records
 # TYPE loki_cost_usd gauge
 loki_cost_usd 1.234567
-
-# HELP loki_events_total Total number of events recorded
-# TYPE loki_events_total counter
-loki_events_total 142
-
-# HELP loki_uptime_seconds Seconds since session started
-# TYPE loki_uptime_seconds gauge
-loki_uptime_seconds 3601.5
 ```
 
 **Usage with Prometheus:**

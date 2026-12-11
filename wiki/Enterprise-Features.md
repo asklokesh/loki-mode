@@ -203,15 +203,10 @@ curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" http://127.0.0.1:47821/v1/me
 
 | Metric | Type | Description |
 |--------|------|-------------|
-| `loki_session_status` | gauge | 0=stopped, 1=running, 2=paused |
-| `loki_iteration_current` | gauge | Current iteration number |
-| `loki_iteration_max` | gauge | Max configured iterations |
-| `loki_tasks_total{status}` | gauge | Tasks by status |
-| `loki_agents_active` | gauge | Active agent count |
-| `loki_agents_total` | gauge | Total agents registered |
-| `loki_cost_usd` | gauge | Estimated cost in USD |
-| `loki_events_total` | counter | Total events recorded |
-| `loki_uptime_seconds` | gauge | Session uptime |
+| `loki_run_active` | gauge | 1 while the newest run is running, else 0 |
+| `loki_runs_total` | gauge | Runs with a sealed receipt |
+| `loki_runs_by_verdict{verdict}` | gauge | Sealed receipts by verdict |
+| `loki_cost_usd` | gauge | Estimated total cost in USD |
 
 ### Prometheus Configuration
 
@@ -232,13 +227,13 @@ scrape_configs:
 Import metrics into Grafana for visualization:
 1. Add Prometheus as a data source
 2. Create a new dashboard
-3. Add panels for key metrics (session status, cost, tasks)
+3. Add panels for key metrics (active run, runs by verdict, cost)
 
 ### CLI
 
 ```bash
-loki metrics
-loki metrics | grep loki_cost_usd
+loki metrics prometheus
+loki metrics prometheus | grep loki_cost_usd
 ```
 
 ---

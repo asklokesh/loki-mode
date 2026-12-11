@@ -313,8 +313,7 @@ The legacy loop's settings that earlier versions of this page listed
 `LOKI_SKIP_MEMORY`, `LOKI_SKIP_PREREQS`, `LOKI_STAGED_AUTONOMY`,
 `LOKI_AUDIT_LOG`, the `LOKI_PHASE_*` switches and `LOKI_TLS_CERT` /
 `LOKI_TLS_KEY`) change nothing in a Loki 10 run: the engine does not read
-them. A few legacy messages and the Hub's `loki_iteration_max` metric still
-mention `LOKI_MAX_ITERATIONS`; they describe the removed loop. The full list of settings is
+them. The full list of settings is
 [docs/environment-variables.md](environment-variables.md).
 
 ## CLI Commands

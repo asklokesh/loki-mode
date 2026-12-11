@@ -1418,24 +1418,18 @@ loki audit count
 
 ### `loki metrics`
 
-Fetch Prometheus/OpenMetrics metrics from dashboard.
-
-```bash
-loki metrics [OPTIONS]
-```
+`loki metrics` reports past session productivity (`--json`, `--last N`,
+`--save`, `--share`). `loki metrics prometheus` prints the Control Plane's
+Prometheus text (`/v1/metrics`).
 
 **Examples:**
 
 ```bash
-# Display all metrics
-loki metrics
+# Prometheus text from the running Control Plane
+loki metrics prometheus
 
-# Filter specific metric
-loki metrics | grep loki_cost_usd
-loki metrics | grep loki_iteration
-
-# Custom host/port
-loki metrics --port 8080
+# Filter one metric
+loki metrics prometheus | grep loki_runs_by_verdict
 
 # Use with Prometheus (add to prometheus.yml)
 # - job_name: 'loki-mode'
@@ -1448,12 +1442,10 @@ loki metrics --port 8080
 
 | Metric | Type | Description |
 |--------|------|-------------|
-| `loki_session_status` | gauge | 0=stopped, 1=running, 2=paused |
-| `loki_iteration_current` | gauge | Current iteration number |
-| `loki_tasks_total` | gauge | Tasks by status |
-| `loki_agents_active` | gauge | Currently active agents |
+| `loki_run_active` | gauge | 1 while the newest run is running, else 0 |
+| `loki_runs_total` | gauge | Runs with a sealed receipt |
+| `loki_runs_by_verdict{verdict}` | gauge | Sealed receipts by verdict |
 | `loki_cost_usd` | gauge | Estimated total cost in USD |
-| `loki_uptime_seconds` | gauge | Session uptime |
 
 ---
 
