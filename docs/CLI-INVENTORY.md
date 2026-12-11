@@ -198,7 +198,7 @@ Evidence (#777): real run, suite (a passing leg in a finished suite log on a rel
 - pause: 1
 - preview: 1
 - projects: 8
-- proof: 4
+- proof: 2
 - provider: 3
 - quick: 1
 - resume: 1
