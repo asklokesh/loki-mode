@@ -3422,8 +3422,8 @@ rw_engine() { # rw_engine <name> <task or file> [VAR=value...] -> RWOUT, RWRUN (
     RWDIR="$d"; RWP="$d/prompt"
     # LOKI_E10_DEFAULT_BUDGETS=1 below: the RW-02 legs read the issue cap rule (cap=2400), which sizes only a run cap; with no budget there is none (NO-DEFAULT-BUDGET)
     RWOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_ISSUE_JSON -u LOKI_E10_WORK_ROAD LOKI_E10_DEFAULT_BUDGETS=1 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$RWD/bin/claude" PATH="$FIX/bin:$PATH" \
-        E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" E2E_STUB_PROMPT_LOG="$RWP" E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
-        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$task" --no-pr </dev/null 2>&1)"
+        E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" E2E_STUB_PROMPT_LOG="$RWP" E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" LOKI_E10_ONE_ROAD=1 "$@" \
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$task" --no-pr </dev/null 2>&1)" # RELEASE B2: the RW-02 legs opt in to the work road (lib.sh sets the opt-out for the other suites); a leg that passes LOKI_E10_ONE_ROAD overrides it
     RWRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"; RWSTAGES="$(tr '\n' ' ' < "$d/stub.log" 2>/dev/null)"
     echo "    sessions $name: $RWSTAGES"
 }
@@ -3629,9 +3629,9 @@ rw_engine guard "$RWD/list.md"; RWF="$(rw_facts)"
 [ "$RWF" = "PARTIAL road=work source=text lines=2 receipt=met,unmet own=1 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
     && ok "RW-02 guard: a session that cuts its copy of the acceptance lines to one and proves only that one still faces both lines and is not VERIFIED" || bad "RW-02 guard gave: $RWF"
 rw_proof 'grep -q "export function multiply" calc.ts' -
-rw_engine prose "$RWD/prose.md"; RWF="$(rw_facts)"
+rw_engine prose "$RWD/prose.md" LOKI_E10_ONE_ROAD=0; RWF="$(rw_facts)" # RELEASE B2: prose takes the work road by default; the plain road is now the opt-out
 [ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" && [ "$RWSTAGES" = "implement implement " ] \
-    && ok "RW-02 prose: a text task with no list stays on the plain road: no lines, no proof brief, no plan, cap unchanged, the two sessions it had ($RWSTAGES)" || bad "RW-02 prose gave: $RWF; sessions '$RWSTAGES'"
+    && ok "RW-02 prose, LOKI_E10_ONE_ROAD=0: a text task with no list on the opt-out stays on the plain road: no lines, no proof brief, no plan, cap unchanged, the two sessions it had ($RWSTAGES)" || bad "RW-02 prose gave: $RWF; sessions '$RWSTAGES'"
 rw_engine prose-all "$RWD/prose.md" LOKI_E10_ONE_ROAD=all; RWF="$(rw_facts)"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22. R2-5: the proof script only reads calc.ts (a change to code), so the run reads PARTIAL.
 [ "$RWF" = "PARTIAL road=work source=text lines=0 receipt=met own=1 reruns=yes noscript=no plan=skipped src=title cap=2400" ] && ! grep -q plan <<< "$RWSTAGES" \
@@ -3645,9 +3645,9 @@ rw_engine prose-all-noscript "$RWD/prose.md" LOKI_E10_ONE_ROAD=all; RWF="$(rw_fa
 [ "$RWF" = "VERIFIED road=work source=text lines=0 receipt=met own=0 reruns=no noscript=no plan=skipped src=title cap=2400" ] \
     && ok "RW-02 prose, =all, no proof script: a stand-in line never holds the label; the run keeps the label its checks gave it" || bad "RW-02 prose (=all, no script) gave: $RWF"
 rw_proof -
-rw_engine short "add a multiply(a, b) function to calc.ts"; RWF="$(rw_facts)"
+rw_engine short "add a multiply(a, b) function to calc.ts" LOKI_E10_ONE_ROAD=0; RWF="$(rw_facts)" # RELEASE B2: as prose above
 [ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" \
-    && ok "RW-02 short: a task under the small bar keeps the fast road: no lines, no proof brief, no plan, cap unchanged, VERIFIED as before" || bad "RW-02 short gave: $RWF"
+    && ok "RW-02 short, LOKI_E10_ONE_ROAD=0: a task under the small bar on the opt-out keeps the fast road: no lines, no proof brief, no plan, cap unchanged, VERIFIED as before" || bad "RW-02 short gave: $RWF"
 rw_engine spec "$RWD/spec.md"; RWF="$(rw_facts)"
 case "$RWF" in *" road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no "*"src=None cap=none") ! grep -q 'loki-proof.sh' "$RWP.implement0" && ok "RW-02 spec: a file that sizes large by structure keeps the road it had (no lines, no proof brief, no issue cap)" || bad "RW-02 spec: the implement brief carries the proof instructions" ;; *) bad "RW-02 spec gave: $RWF" ;; esac
 rw_engine off "$RWD/list.md" LOKI_E10_ONE_ROAD=0; RWF="$(rw_facts)"

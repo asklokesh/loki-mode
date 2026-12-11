@@ -14,6 +14,11 @@ export PYTHONDONTWRITEBYTECODE=1
 export LOKI_TELEMETRY_DISABLED=true DO_NOT_TRACK=1 LOKI_NO_UPDATE_CHECK=1 CI=true \
     LOKI_NO_BROWSER=1 LOKI_DASHBOARD=false LOKI_CONTROL=0 LOKI_DELEGATE_PR=0 \
     LOKI_JUDGE=off # JUDGE (features/opus_consult.ts): no model judgment call in a hermetic test; the judge legs pass LOKI_JUDGE=on with a stubbed call
+# RELEASE B2 (2026-12-10): every claude text task now takes the work road by default (proved promise lines decide the label). The e2e stub writes no proof
+# script, so under that default a stub text run would leave its lines unproved and end PARTIAL. The suites therefore run with the documented opt-out and
+# DO NOT EXERCISE THE NEW DEFAULT; the work-road legs (RW-02, B2) opt in with LOKI_E10_ONE_ROAD=1. Follow-up: teach tests/min/fixtures/e2e/bin/claude to
+# write a passing proof script for a text run, then drop this line.
+export LOKI_E10_ONE_ROAD=0
 # A test that runs inside a container (some CI does) must not bind the dashboard for publishing; legs that test that set it themselves.
 export LOKI_IN_CONTAINER=0
 

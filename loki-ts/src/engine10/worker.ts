@@ -61,6 +61,7 @@ export async function main(args: string[]): Promise<number> {
   if (!runId) { process.stderr.write("engine10 worker: missing run id\n"); return 2; }
   const repoDir = process.cwd();
   const lokiRoot = join(repoDir, ".loki"); process.env["LOKI_E10_RUN_ID"] = runId; // child-ledger lines carry the run id
+  process.env["LOKI_E10_RUN_DIR"] = join(lokiRoot, "runs", runId); // RELEASE B2: proof_rerun.ts fallbackLines reads the run's promise.json from here
   const deep = mode === "deep";
   // Supervisor cancel (SIGINT/SIGTERM): stop every live session so each records its partial usage, then exit.
   (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true; // cli.ts's blanket exit(130/143) stands down: the handler below owns the stop

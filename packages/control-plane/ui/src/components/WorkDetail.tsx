@@ -18,8 +18,8 @@ import { Steer } from "./Steer";
 import { DeliveryCard, GitHubCard, type PublishAction } from "./GitHubCard";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 
-/** RELEASE B: the honest sentence for a promise list (no line of it is proved by this run) and the words for what can check each line. */
-const PROMISE_NOT_PROVED = "This run does not prove these lines one by one: they say what the change is meant to do, so you can check it against them.";
+/** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in Verify and the label is computed from them) and the words for what can check each line. */
+const PROMISE_NOT_PROVED = "Loki's own run proves each line in Verify, and the label is computed from them; a line marked not checkable holds the run.";
 /** RELEASE C: who started a run and which runner ran it, from the run row (run.started); null when an older Loki recorded neither. Pure. */
 export function ranOn(r: Pick<RunRow, "runner" | "actor" | "started_by">): { name: string; detail: string; by: string; href: string | null } | null {
   if (!r.runner && !r.started_by && !r.actor) return null;
@@ -304,7 +304,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
             {tl}
             <Actions r={r} d={d} running={false} bucket={bucket} reason={reason} items={items} holding={holding} why={why} onDismiss={onDismiss} onGone={onGone} openHref={to("open")} next={next} fix={fixItems > 0 ? fix : null} caps={caps} sw={sw} onRetry={retry} />
             <div className="tiles">
-              {promise ? <a className="card fact" href={to("promised")}><div className="k">Promised</div><div className="v">{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"}</div><div className="s">written before the build, not proved line by line</div></a> : null}
+              {promise ? <a className="card fact" href={to("promised")}><div className="k">Promised</div><div className="v">{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"}</div><div className="s">written before the build, proved in Verify</div></a> : null}
               {has.promised && !promise ? <a className={`card fact${proven === acc.length ? " t-ac" : ""}`} href={to("promised")}><div className="k">Promised</div><div className={`v${unmet ? " warn" : proven === acc.length ? " ok" : ""}`}>{contLine ? "Checked at the end" : `${proven} of ${acc.length}`}</div><div className="s">{contLine ?? (proven === acc.length ? "every line proven" : unmet ? `${unmet} not met` : `${acc.length - proven} not checked`)}</div></a> : null}
               {(() => { const ro = ranOn(r); return ro ? <a className="card fact" href={ro.href ?? undefined}><div className="k">Ran on</div><div className="v" style={{ fontSize: 15 }}>{ro.name}</div><div className="s">{ro.detail}; started by {ro.by}</div></a> : null; })()}
               {has.open ? <a className={`card fact${holding ? " t-ink" : ""}`} href={to("open")}><div className="k">To check</div><div className={`v${holding ? " warn" : ""}`}>{holding}</div><div className="s">{holding ? `${holding === 1 ? "keeps" : "keep"} it from verified` : "nothing holds the label"}</div></a> : null}
