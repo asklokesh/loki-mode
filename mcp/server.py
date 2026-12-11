@@ -618,8 +618,6 @@ _UNTRUSTED_FIELDS = {
     "mem_timeline": ("actions", "episodes", "decisions"),
     "mem_get": ("entries",),
     "loki_code_search": ("results",),
-    "loki_learnings": ("learnings",),
-    "loki_findings": ("findings",),
     "loki_graph_query": ("answer",),
     "loki_task_queue_list": ("tasks",),
     "loki_task_queue_update": ("task",),
@@ -2213,8 +2211,7 @@ async def loki_quality_report() -> str:
     """
     Get quality gate results including blind review scores, council verdicts, and test coverage.
     Use it for gate results, council verdicts and coverage for the project. Do not
-    use it for the individual review findings of one iteration (use loki_findings)
-    or for overall progress (use loki_project_status).
+    use it for overall progress (use loki_project_status).
 
     Returns:
         JSON with quality gate status, review results, and coverage metrics
@@ -3033,139 +3030,6 @@ async def loki_get_doc_coverage() -> str:
         raise
 
 
-# ============================================================
-# Phase 1 artifact tools (v7.5.3) -- expose findings + learnings
-# under .loki/.
-# ============================================================
-
-@mcp.tool()
-async def loki_findings(iteration: int = -1) -> str:
-    """Read structured code-review findings for a given iteration.
-    Use it to read the structured review findings of one iteration, newest by
-    default. Do not use it for gate and council summaries (use loki_quality_report).
-
-    Args:
-        iteration: iteration number (default -1 = most recent).
-    Returns: JSON {iteration, review_id, findings: [...]}.
-    """
-    _emit_tool_event_async('loki_findings', 'start',
-                           parameters={'iteration': iteration})
-    try:
-        import re as _re
-        state_dir = safe_path_join('.loki', 'state')
-        if iteration >= 0:
-            persisted = safe_path_join('.loki', 'state', f'findings-{iteration}.json')
-            if os.path.exists(persisted):
-                with safe_open(persisted, 'r') as f:
-                    data = json.load(f)
-                _emit_tool_event_async('loki_findings', 'complete', result_status='success')
-                return json.dumps(data)
-        if iteration < 0 and os.path.exists(state_dir):
-            files = [n for n in os.listdir(state_dir) if _re.fullmatch(r'findings-\d+\.json', n)]
-            if files:
-                files.sort(key=lambda n: int(_re.sub(r'\D', '', n) or '0'))
-                with safe_open(safe_path_join('.loki', 'state', files[-1]), 'r') as f:
-                    data = json.load(f)
-                _emit_tool_event_async('loki_findings', 'complete', result_status='success')
-                return json.dumps(data)
-        reviews_dir = safe_path_join('.loki', 'quality', 'reviews')
-        if not os.path.exists(reviews_dir):
-            _emit_tool_event_async('loki_findings', 'complete', result_status='success')
-            return json.dumps({"iteration": iteration, "review_id": None, "findings": []})
-        candidates = sorted([d for d in os.listdir(reviews_dir)
-                             if d.startswith('review-')
-                             and os.path.isdir(os.path.join(reviews_dir, d))])
-        if iteration >= 0:
-            candidates = [c for c in candidates if c.endswith(f'-{iteration}')]
-        if not candidates:
-            _emit_tool_event_async('loki_findings', 'complete', result_status='success')
-            return json.dumps({"iteration": iteration, "review_id": None, "findings": []})
-        latest = candidates[-1]
-        review_path = safe_path_join('.loki', 'quality', 'reviews', latest)
-        sev_re = _re.compile(r'\[(Critical|High|Medium|Low)\]\s*(.+)', _re.IGNORECASE)
-        file_re = _re.compile(r'([\w./\-]+\.[a-zA-Z]+):(\d+)')
-        findings = []
-        for entry in os.listdir(review_path):
-            if not entry.endswith('.txt'):
-                continue
-            if entry in ('diff.txt', 'files.txt', 'anti-sycophancy.txt'):
-                continue
-            if entry.endswith('-prompt.txt'):
-                continue
-            reviewer = entry[:-4]
-            try:
-                entry_path = safe_path_join(review_path, entry)
-            except PathTraversalError:
-                # Skip listdir entries that resolve outside the review dir
-                # (defensive against e.g. "../etc/passwd"-style names).
-                continue
-            with safe_open(entry_path, 'r') as f:
-                body = f.read()
-            for line in body.splitlines():
-                stripped = line.strip().lstrip('-* ').strip()
-                m = sev_re.match(stripped)
-                if not m:
-                    continue
-                sev_raw, desc = m.group(1), m.group(2).strip()
-                sev = sev_raw[:1].upper() + sev_raw[1:].lower()
-                fl = file_re.search(desc)
-                findings.append({
-                    "severity": sev, "reviewer": reviewer, "description": desc,
-                    "file": fl.group(1) if fl else None,
-                    "line": int(fl.group(2)) if fl else None,
-                    "raw": stripped,
-                })
-        result = {"iteration": iteration, "review_id": latest, "findings": findings}
-        _emit_tool_event_async('loki_findings', 'complete', result_status='success')
-        return json.dumps(result)
-    except Exception as e:
-        logger.error(f"loki_findings failed: {e}")
-        _emit_tool_event_async('loki_findings', 'complete', result_status='error', error=str(e))
-        raise
-
-
-@mcp.tool()
-async def loki_learnings(limit: int = 50) -> str:
-    """Read recent learnings (newest first) from relevant-learnings.json.
-    Use it to read recent learnings recorded in relevant-learnings.json, newest
-    first, to avoid repeating past mistakes. Do not use it to search or rank memory
-    (use loki_memory_retrieve or mem_search) or to save a new lesson (use
-    loki_memory_store_pattern).
-    """
-    _emit_tool_event_async('loki_learnings', 'start', parameters={'limit': limit})
-    try:
-        path = safe_path_join('.loki', 'state', 'relevant-learnings.json')
-        if not os.path.exists(path):
-            _emit_tool_event_async('loki_learnings', 'complete', result_status='success')
-            return json.dumps({"version": 1, "learnings": [], "total": 0})
-        try:
-            with safe_open(path, 'r') as f:
-                data = json.load(f)
-        except (json.JSONDecodeError, ValueError) as je:
-            # Surface corruption explicitly rather than masking it as empty.
-            logger.error(f"loki_learnings corrupt file at {path}: {je}")
-            _emit_tool_event_async('loki_learnings', 'complete',
-                                   result_status='error', error=str(je))
-            raise LokiToolError(
-                "corrupt_state", "Learning file corrupted",
-                f"Repair or delete {path}, then retry.",
-            )
-        learnings = data.get('learnings', []) if isinstance(data, dict) else []
-        if not isinstance(learnings, list):
-            learnings = []
-        sliced = list(reversed(learnings))[:max(1, int(limit))]
-        result = {"version": data.get('version', 1) if isinstance(data, dict) else 1,
-                  "total": len(learnings), "learnings": sliced}
-        _emit_tool_event_async('loki_learnings', 'complete', result_status='success')
-        return json.dumps(result)
-    except LokiToolError:
-        raise
-    except Exception as e:
-        logger.error(f"loki_learnings failed: {e}")
-        _emit_tool_event_async('loki_learnings', 'complete', result_status='error', error=str(e))
-        raise
-
-
 @mcp.tool()
 async def loki_graph_query(question: str, budget: int = 1500, path: str = ".") -> str:
     """Answer a codebase question from a knowledge graph instead of reading files.
@@ -3529,8 +3393,6 @@ READ_ONLY_TOOL_ALLOWLIST = frozenset({
     "loki_get_hotspots",
     "loki_get_co_changes",
     "loki_get_doc_coverage",
-    "loki_findings",
-    "loki_learnings",
     # CP data tools (CP-ASK slice 2): GET-only over the Control Plane read API.
     "cp_runs_search",
     "cp_run_get",
