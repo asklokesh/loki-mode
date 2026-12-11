@@ -8605,41 +8605,14 @@ cmd_config_show() {
 
     echo -e "${CYAN}Current Settings:${NC}"
     echo ""
-    echo "Core:"
-    echo "  max_retries:      ${LOKI_MAX_RETRIES:-50}"
-    echo "  base_wait:        ${LOKI_BASE_WAIT:-60}s"
-    echo "  max_wait:         ${LOKI_MAX_WAIT:-3600}s"
-    echo ""
-    echo "Dashboard:"
-    echo "  enabled:          ${LOKI_DASHBOARD:-true}"
-    echo "  port:             ${LOKI_CONTROL_PORT:-47821} (Control Plane)"
-    echo ""
-    echo "Notifications:"
-    echo "  enabled:          ${LOKI_NOTIFICATIONS:-true}"
-    echo "  sound:            ${LOKI_NOTIFICATION_SOUND:-true}"
-    echo ""
-    echo "GitHub Integration:"
-    echo "  import:           ${LOKI_GITHUB_IMPORT:-false}"
-    echo "  pr:               ${LOKI_GITHUB_PR:-false}"
-    echo "  sync:             ${LOKI_GITHUB_SYNC:-false}"
-    echo ""
-    echo "Provider:"
     echo "  provider:         ${LOKI_PROVIDER:-claude}"
-    echo ""
-    echo "Execution:"
     echo "  complexity:       ${LOKI_COMPLEXITY:-auto}"
-    echo "  parallel_mode:    ${LOKI_PARALLEL_MODE:-false}"
-    echo "  max_iterations:   ${LOKI_MAX_ITERATIONS:-1000}"
-    echo "  autonomy_mode:    ${LOKI_AUTONOMY_MODE:-perpetual}"
+    echo "  maxTier:          ${LOKI_MAX_TIER:-(unlimited)}"
+    echo "  budget:           ${LOKI_BUDGET_LIMIT:-(no limit)}"
+    echo "  notifications:    ${LOKI_NOTIFICATIONS:-true}"
+    echo "  dashboard port:   ${LOKI_CONTROL_PORT:-47821} (Control Plane)"
     echo ""
-    echo "Settings:"
-    echo "  maxTier:              ${LOKI_MAX_TIER:-(unlimited)}"
-    echo "  blind_validation:     ${LOKI_BLIND_VALIDATION:-true}"
-    echo "  adversarial_testing:  ${LOKI_ADVERSARIAL_TESTING:-true}"
-    echo "  spawn_timeout:        (deprecated, no effect)"
-    echo "  spawn_retries:        (deprecated, no effect)"
-    echo "  budget:               ${LOKI_BUDGET_LIMIT:-(no limit)}"
-    echo ""
+    echo "Every setting: docs/environment-variables.md"
     echo -e "Run ${CYAN}loki config path${NC} to see all config file locations"
     echo -e "Run ${CYAN}loki config set <key> <value>${NC} to change a setting"
 }
@@ -21368,7 +21341,7 @@ cmd_cost() {
         fi
         # cost-summary.py takes the WORKSPACE (it appends .loki itself), while
         # LOKI_DIR is the .loki path and is genuinely relocatable
-        # (autonomy/serve.sh exports a non-default). Derive the parent so
+        # (a caller may export a non-default). Derive the parent so
         # --detail describes the same workspace the budget view does.
         local ws_args=("$(dirname "${LOKI_DIR:-.loki}")")
         [ "$show_json" = "true" ] && ws_args+=("--json")

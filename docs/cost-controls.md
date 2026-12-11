@@ -13,27 +13,23 @@ never bill you, because we are never in the payment path. What we owe you
 instead is a hard ceiling and an honest account of what was spent -- which is
 what this page describes.
 
-## The three caps
+## The caps
 
-They bound different things, and a run that stalls needs all three.
+There are two, and neither is set by default:
 
-| Cap | Bounds | Default |
+| Cap | Bounds | Set with |
 |---|---|---|
-| `LOKI_BUDGET_LIMIT` | Total spend, in USD | none |
-| `LOKI_MAX_ITERATIONS` | Number of iterations | 1000 |
-| `LOKI_MAX_DURATION` | Wall-clock time | unset (no cap) |
+| Cost | Total spend, in USD | `--max-cost USD` (or `--budget`), `LOKI_BUDGET_LIMIT`, `budgets.per_run` in loki.yaml |
+| Time | Wall-clock time | `--max-time 90m` (an outer limit the run finishes inside), `--max-duration`, `LOKI_E10_CAP_S`, `budgets.run_cap_s` |
 
 ```sh
-LOKI_BUDGET_LIMIT=25 loki start ./prd.md
-loki start ./prd.md --max-duration 90m
-loki config set budget 25
+loki start ./prd.md --max-cost 25
+loki start ./prd.md --max-time 90m
 ```
 
-**Why three and not one.** Spend and iterations both assume forward progress. A
-run that *stalls* -- a hung provider call, a wedged subprocess -- burns hours
-while spending almost nothing and completing no iteration, so neither of those
-breakers ever trips. The wall-clock cap is the one that catches it. We added it
-after a run burned $34 reaching an external timeout.
+There is no iteration cap: `LOKI_MAX_ITERATIONS` belonged to the removed legacy
+loop and is read by nothing. Without a cap, a Loki 10 run ends on its verdict or
+on the no-progress guards below.
 
 ## Time and progress (Loki 10 engine)
 
@@ -182,20 +178,14 @@ SIGINT or SIGTERM during an engine10 run:
 This is driven with a stub
 provider that sleeps.
 
-## Hitting a cap is a FAILURE, not a success
+## Hitting a cap is not a success
 
-This is the part that matters for anyone automating against us.
-
-All three caps produce a **terminal failure**: exit 20 under
-`LOKI_DURABLE_STATE=1`, with a distinct status (`budget_exceeded`,
-`max_iterations_reached`, `max_duration_reached`) so the receipt and `loki why`
-can tell you *which* ceiling you hit and therefore which one to raise.
-
-`budget_exceeded` used to exit **0**, on the reasoning that a human would raise
-the cap and resume. That is true at a terminal and false inside a Kubernetes
-Job, where there is no human: the Job went Complete, the pipeline went green,
-and an incomplete build looked finished. Exit 0 now means the work is finished
-or a person deliberately stopped it -- never that we ran out of money mid-task.
+A run that reaches a cap before it seals ends with the outcome `BUDGET_STOP` and
+exits **3** (`loki-ts/src/engine10/output.ts`), so a CI job or a Kubernetes Job
+never reads it as finished. The run summary prints `Outcome: BUDGET_STOP`, the
+cap is recorded at `.loki/runs/<run id>/budget.json`, and the work done so far
+is kept as a commit on the run's branch. Exit 0 always means VERIFIED or
+ALREADY_SATISFIED.
 
 See [exit codes](./exit-codes.md) for the full contract.
 

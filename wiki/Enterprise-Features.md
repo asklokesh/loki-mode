@@ -312,46 +312,16 @@ loki memory search "authentication"
 
 ---
 
-## Staged Autonomy
+## Approval before a run acts
 
-Approval gates for sensitive operations.
+There are no autonomy modes: `LOKI_AUTONOMY_MODE` (perpetual, checkpoint,
+supervised), `LOKI_STAGED_AUTONOMY` and per-operation approval belonged to the
+removed legacy loop and are read by nothing. What exists today:
 
-### Enable Staged Autonomy
-
-```bash
-export LOKI_STAGED_AUTONOMY=true
-```
-
-### Autonomy Modes
-
-| Mode | Description |
-|------|-------------|
-| `perpetual` | Full autonomy (default) |
-| `checkpoint` | Approval at phase boundaries |
-| `supervised` | Approval for each operation |
-
-```bash
-export LOKI_AUTONOMY_MODE=checkpoint
-```
-
-### Manual Approval
-
-When staged autonomy is enabled:
-
-1. Loki pauses before execution
-2. Review proposed changes
-3. Approve or reject
-
-```bash
-# Check pending approvals
-loki status
-
-# Approve and continue
-loki resume
-
-# Reject and stop
-loki stop
-```
+- `LOKI_CONFIRM=1` asks you, on a terminal, to confirm the plan's intent card
+  before the run builds (docs/spec-first-intent.md).
+- A pull request Loki opens is reviewed and merged by people, unless you turn
+  on earned merge (`LOKI_EARNED_MERGE=1`, docs/environment-variables.md).
 
 ---
 

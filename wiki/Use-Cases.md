@@ -272,8 +272,6 @@ loki projects sync
 # Maximum security settings
 export LOKI_ENTERPRISE_AUTH=true
 export LOKI_SANDBOX_MODE=true
-export LOKI_STAGED_AUTONOMY=true
-export LOKI_AUTONOMY_MODE=supervised
 # SANDBOX-SCOPED: restricts which host paths the sandbox mounts writable.
 # Does NOT restrict agent writes inside /app. Needs LOKI_SANDBOX_MODE=true
 # (set above); without it this line enforces nothing.
@@ -393,11 +391,8 @@ export LOKI_COMPLETION_PROMISE="DEPLOYMENT COMPLETE"
 ### Human-in-the-Loop
 
 ```bash
-# Enable supervised mode
-export LOKI_AUTONOMY_MODE=supervised
-
-# Or checkpoint mode for less interruption
-export LOKI_AUTONOMY_MODE=checkpoint
+# Confirm the plan's intent before the run builds (on a terminal)
+LOKI_CONFIRM=1 loki start owner/repo#123
 ```
 
 ### Cross-Project Learning

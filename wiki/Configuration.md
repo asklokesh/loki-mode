@@ -160,8 +160,6 @@ completion:
   # Maximum loop iterations
   max_iterations: 1000
 
-  # Ignore ALL completion signals
-  perpetual_mode: false
 
 #-------------------------------------------------------------------------------
 # Model Selection & Routing
@@ -175,9 +173,6 @@ model:
 
   # Confidence-based model routing
   confidence_routing: true
-
-  # Autonomy level: perpetual, checkpoint, supervised
-  autonomy_mode: perpetual
 
   # Context compaction interval
   compaction_interval: 25
@@ -317,9 +312,6 @@ security:
 enterprise:
   auth: true
   audit: true
-
-model:
-  autonomy_mode: checkpoint
 
 notifications:
   enabled: true

@@ -75,17 +75,13 @@ completion:
   promise: ""
   # Max loop iterations before exit
   max_iterations: 1000
-  # Ignore ALL completion signals (runs forever)
-  perpetual_mode: false
 
   # Uncertainty-gated escalation (v7.19.2, default-on).
   # When >=2 of 3 stuck-proxies (no-change counter, diff-hash oscillation,
   # persistent council split) co-occur for `uncertainty.rounds` consecutive
   # rounds, Loki escalates proactively via PAUSE + notification + handoff
   # instead of silently burning iterations.
-  # IMPORTANT: when autonomy_mode is "perpetual" (the default), PAUSE is
-  # auto-cleared by the consumer so escalation degrades to notify-only; it
-  # does NOT halt the run. These are heuristics, not true metacognition.
+  # These are heuristics, not true metacognition.
   #
   # uncertainty:
   #   # Master toggle. Set to 0 to disable (byte-identical when off).
@@ -112,8 +108,6 @@ model:
   prompt_repetition: true
   # Enable confidence-based routing
   confidence_routing: true
-  # Autonomy level: perpetual, checkpoint, or supervised
-  autonomy_mode: perpetual
   # Suggest compaction every N iterations
   compaction_interval: 25
 

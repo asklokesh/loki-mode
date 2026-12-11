@@ -149,7 +149,6 @@ export LOKI_PHASE_E2E_TESTS=false
 |----------|---------|-------------|
 | `LOKI_COMPLETION_PROMISE` | - | Explicit stop condition text |
 | `LOKI_MAX_ITERATIONS` | `1000` | Maximum loop iterations |
-| `LOKI_PERPETUAL_MODE` | `false` | Ignore ALL completion signals |
 
 **Example - Custom completion promise:**
 ```bash
@@ -195,7 +194,6 @@ loki start ./prd.md
 | `LOKI_CLAUDE_TASK_BUDGET` | unset | Positive token count passed to the Agent SDK as `taskBudget {total}` (advisory countdown across the agentic loop; `LOKI_BUDGET_LIMIT` still enforces spend) |
 | `LOKI_PROMPT_REPETITION` | `true` | Prompt repetition for Haiku |
 | `LOKI_CONFIDENCE_ROUTING` | `true` | Confidence-based model routing |
-| `LOKI_AUTONOMY_MODE` | `perpetual` | perpetual, checkpoint, supervised |
 
 ---
 
