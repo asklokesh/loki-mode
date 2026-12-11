@@ -121,7 +121,7 @@ The dashboard exposes a `/metrics` endpoint compatible with Prometheus, Grafana,
 curl http://localhost:47821/v1/metrics
 
 # Or via CLI
-loki metrics
+loki metrics prometheus
 ```
 
 See [[API Reference]] for the full metrics schema.

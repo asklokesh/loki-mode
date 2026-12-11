@@ -1,15 +1,12 @@
 // CPE24-P3: legacy (port 57374) mappings for memory, context, focus and tasks. Each reads the same source as its /v1 route (routes/memory.ts)
 // and keeps the legacy response shape. The shim's guard (legacyGuard) has already run; POST /api/focus adds the same loopback, JSON and Origin checks as /v1/focus.
 import type { Context } from "hono";
-import { contextTracking, focusInfo, lokiFor, memoryEconomics, memoryEpisode, memoryEpisodes, memoryPatterns, memorySkills, mutationAllowed, setFocus, tasksList } from "../routes/memory.ts";
+import { contextTracking, focusInfo, lokiFor, memoryEconomics, memoryEpisode, memoryEpisodes, memoryPatterns, memorySkills, mutationAllowed, setFocus, TASKS_GONE } from "../routes/memory.ts";
 
 export function memoryMapped(repoDir: string): Record<string, (c: Context) => Response | Promise<Response>> {
   const loki = () => lokiFor(repoDir);
   return {
-    "GET /api/tasks": (c) => {
-      if (c.req.query("project_id") !== undefined) return c.json({ detail: "project_id filter is not supported by the Control Plane" }, 400);
-      return c.json(tasksList(loki(), c.req.query("status")));
-    },
+    "GET /api/tasks": (c) => c.json(TASKS_GONE, 410),
     "GET /api/memory/episodes": (c) => {
       const lim = c.req.query("limit") === undefined ? 50 : Number(c.req.query("limit"));
       return Number.isInteger(lim) && lim >= 1 && lim <= 1000 ? c.json(memoryEpisodes(loki(), lim)) : c.json({ detail: "limit must be 1..1000" }, 422);

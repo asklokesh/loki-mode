@@ -1,6 +1,6 @@
-// Port of autonomy/loki cmd_status() and cmd_status_json().
+// Port of autonomy/loki cmd_status(); --json is the Loki 10 run status (run_status.ts).
 // Reproduces text output byte-for-byte (modulo ANSI normalization in tests)
-// and JSON output field-for-field.
+// (--badge, --probe; `loki status` and --json are run_status.ts).
 //
 // JSON path strategy: option (a) -- we shell out to python3 with the EXACT
 // same inline script the bash uses. This guarantees field parity (key order,
@@ -15,9 +15,8 @@ import { resolve, basename, dirname, join, relative } from "node:path";
 import { homedir, hostname } from "node:os";
 import { processStartTime } from "../util/run_pid.ts"; import { safeGit } from "../util/safe_git.ts";
 import { commandExists, run } from "../util/shell.ts";
-import { findPython3 } from "../util/python.ts";
 import { BOLD, CYAN, GREEN, YELLOW, RED, DIM, NC } from "../util/colors.ts";
-import { lokiDir, REPO_ROOT } from "../util/paths.ts";
+import { lokiDir } from "../util/paths.ts";
 import { otherLiveRuns } from "../util/repo_record.ts";
 import { budgetNext, lastBudgetStop } from "../e10ext/budget_cap.ts";
 
@@ -85,223 +84,6 @@ function contextGauge(used: number, total: number, label: string): string | null
 
   return `  ${BOLD}${label}${NC} ${color}[${bar}]${NC} ${pct}% (${usedFmt} / ${totalFmt})`;
 }
-
-// Inline Python source -- copied verbatim from autonomy/loki cmd_status_json()
-// (its inline python body). DO NOT modify without updating bash side too.
-const STATUS_JSON_PY = `
-import json, os, sys, time
-
-skill_dir = sys.argv[1]
-loki_dir = sys.argv[2]
-dashboard_port = sys.argv[3]
-env_provider = sys.argv[4]
-result = {}
-
-# Version
-version_file = os.path.join(skill_dir, 'VERSION')
-if os.path.isfile(version_file):
-    with open(version_file) as f:
-        result['version'] = f.read().strip()
-else:
-    result['version'] = 'unknown'
-
-# Check if session exists
-if not os.path.isdir(loki_dir):
-    result['status'] = 'inactive'
-    result['phase'] = None
-    result['iteration'] = 0
-    result['provider'] = env_provider if os.environ.get('LOKI_PROVIDER', '') else 'claude'
-    result['provider_source'] = 'env' if os.environ.get('LOKI_PROVIDER', '') else 'default'
-    result['dashboard_url'] = None
-    result['pid'] = None
-    result['elapsed_time'] = 0
-    result['task_counts'] = {'total': 0, 'completed': 0, 'failed': 0, 'pending': 0}
-    print(json.dumps(result, indent=2))
-    sys.exit(0)
-
-# Status from signals and session.json
-if os.path.isfile(os.path.join(loki_dir, 'PAUSE')):
-    result['status'] = 'paused'
-elif os.path.isfile(os.path.join(loki_dir, 'STOP')):
-    result['status'] = 'stopped'
-else:
-    session_file = os.path.join(loki_dir, 'session.json')
-    if os.path.isfile(session_file):
-        try:
-            with open(session_file) as f:
-                session = json.load(f)
-            result['status'] = session.get('status', 'unknown')
-        except Exception:
-            result['status'] = 'unknown'
-    else:
-        result['status'] = 'unknown'
-
-# Phase and iteration from dashboard-state.json
-ds_file = os.path.join(loki_dir, 'dashboard-state.json')
-if os.path.isfile(ds_file):
-    try:
-        with open(ds_file) as f:
-            ds = json.load(f)
-        result['phase'] = ds.get('phase', ds.get('currentPhase'))
-        result['iteration'] = ds.get('iteration', ds.get('currentIteration', 0))
-    except Exception:
-        result['phase'] = None
-        result['iteration'] = 0
-else:
-    orch_file = os.path.join(loki_dir, 'state', 'orchestrator.json')
-    if os.path.isfile(orch_file):
-        try:
-            with open(orch_file) as f:
-                orch = json.load(f)
-            result['phase'] = orch.get('currentPhase')
-            result['iteration'] = orch.get('currentIteration', 0)
-        except Exception:
-            result['phase'] = None
-            result['iteration'] = 0
-    else:
-        result['phase'] = None
-        result['iteration'] = 0
-
-# Provider + provider_source (v7.7.2 B-5 clarity, parity with bash)
-# v7.7.12 (UT2-13 parity fix): read cli-provider marker FIRST so the bun
-# route reports provider_source='cli' identically to bash route. Without
-# this, --provider flag works for state but status --json silently
-# downgrades the source field, breaking parity.
-def _read_cli_provider_bun(loki_dir):
-    cli_file = os.path.join(loki_dir, 'state', 'cli-provider')
-    if not os.path.isfile(cli_file):
-        return None
-    try:
-        content = open(cli_file).read().strip()
-        parts = content.split(':')
-        if len(parts) < 2:
-            return None
-        prov = parts[0]
-        ts = int(parts[1])
-        if prov not in ('claude', 'opencode'):
-            return None
-        if time.time() - ts > 86400:
-            return None
-        if len(parts) >= 3:
-            try:
-                pid = int(parts[2])
-                if pid > 0:
-                    os.kill(pid, 0)
-            except (ValueError, ProcessLookupError, PermissionError):
-                return None
-        return prov
-    except Exception:
-        return None
-
-cli_prov = _read_cli_provider_bun(loki_dir)
-provider_file = os.path.join(loki_dir, 'state', 'provider')
-if os.path.isfile(provider_file):
-    try:
-        with open(provider_file) as f:
-            saved = f.read().strip()
-    except OSError:
-        saved = ''
-else:
-    saved = ''
-env_set = os.environ.get('LOKI_PROVIDER', '') != ''
-if cli_prov:
-    result['provider'] = cli_prov
-    result['provider_source'] = 'cli'
-elif saved:
-    result['provider'] = saved
-    result['provider_source'] = 'saved'
-elif env_set:
-    result['provider'] = env_provider
-    result['provider_source'] = 'env'
-else:
-    result['provider'] = 'claude'
-    result['provider_source'] = 'default'
-
-# PID
-pid_file = os.path.join(loki_dir, 'loki.pid')
-if os.path.isfile(pid_file):
-    try:
-        with open(pid_file) as f:
-            result['pid'] = int(f.read().strip())
-    except (ValueError, Exception):
-        result['pid'] = None
-else:
-    result['pid'] = None
-
-# Elapsed time from session.json
-session_file = os.path.join(loki_dir, 'session.json')
-if os.path.isfile(session_file):
-    try:
-        with open(session_file) as f:
-            session = json.load(f)
-        start_time = session.get('start_time', session.get('startTime'))
-        if start_time:
-            if isinstance(start_time, (int, float)):
-                result['elapsed_time'] = int(time.time() - start_time)
-            else:
-                from datetime import datetime
-                dt = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
-                result['elapsed_time'] = int(time.time() - dt.timestamp())
-        else:
-            result['elapsed_time'] = 0
-    except Exception:
-        result['elapsed_time'] = 0
-else:
-    result['elapsed_time'] = 0
-
-# Dashboard URL. Check BOTH the project-local in-build dashboard and the
-# standalone dashboard (~/.loki/dashboard, where loki dashboard/serve now
-# write) and honor saved scheme/host/port side-files, mirroring the bash
-# route (autonomy/loki) so the two runtimes report identically.
-_dash_candidates = [
-    os.path.join(loki_dir, 'dashboard', 'dashboard.pid'),
-    os.path.expanduser(os.path.join('~', '.loki', 'dashboard', 'dashboard.pid')),
-]
-dashboard_pid_file = next((p for p in _dash_candidates if os.path.isfile(p)), _dash_candidates[0])
-dashboard_url = None
-if os.path.isfile(dashboard_pid_file):
-    try:
-        with open(dashboard_pid_file) as f:
-            dpid = int(f.read().strip())
-        os.kill(dpid, 0)
-        _dd = os.path.dirname(dashboard_pid_file)
-        def _side(name, default):
-            p = os.path.join(_dd, name)
-            try:
-                return open(p).read().strip() if os.path.isfile(p) else default
-            except OSError:
-                return default
-        _scheme = _side('scheme', 'http')
-        _host = _side('host', '127.0.0.1')
-        _port = _side('port', str(dashboard_port))
-        if _host == '0.0.0.0':
-            _host = '127.0.0.1'
-        dashboard_url = _scheme + '://' + _host + ':' + _port + '/'
-    except (ProcessLookupError, PermissionError, ValueError, Exception):
-        pass
-result['dashboard_url'] = dashboard_url
-
-# Task counts from queue files
-task_counts = {'total': 0, 'completed': 0, 'failed': 0, 'pending': 0}
-queue_dir = os.path.join(loki_dir, 'queue')
-if os.path.isdir(queue_dir):
-    for name, key in [('pending.json', 'pending'), ('completed.json', 'completed'), ('failed.json', 'failed')]:
-        fpath = os.path.join(queue_dir, name)
-        if os.path.isfile(fpath):
-            try:
-                with open(fpath) as f:
-                    data = json.load(f)
-                if isinstance(data, list):
-                    task_counts[key] = len(data)
-                elif isinstance(data, dict) and 'tasks' in data:
-                    task_counts[key] = len(data['tasks'])
-            except Exception:
-                pass
-    task_counts['total'] = task_counts['pending'] + task_counts['completed'] + task_counts['failed']
-result['task_counts'] = task_counts
-
-print(json.dumps(result, indent=2))
-`;
 
 // Mirror of require_jq (autonomy/loki require_jq()). Returns true if jq is available;
 // otherwise prints the same error block to stdout (bash uses echo, not >&2).
@@ -1065,30 +847,6 @@ function safeReadJson(path: string): unknown {
   }
 }
 
-async function runStatusJson(): Promise<number> {
-  const py = await findPython3();
-  if (!py) {
-    process.stderr.write(`{"error": "Failed to generate JSON status. Ensure python3 is available."}\n`);
-    return 1;
-  }
-  const skillDir = REPO_ROOT;
-  const dir = lokiDir();
-  const dashboardPort = process.env["LOKI_DASHBOARD_PORT"] || "57374";
-  const envProvider = process.env["LOKI_PROVIDER"] || "claude";
-
-  // v7.4.2 fix (BUG-10): cap Python aggregation at 30s. Without this a wedged
-  // python3 would hang `loki status --json` indefinitely.
-  const r = await run([py, "-c", STATUS_JSON_PY, skillDir, dir, dashboardPort, envProvider], {
-    timeoutMs: 30000,
-  });
-  if (r.exitCode !== 0) {
-    process.stderr.write(`{"error": "Failed to generate JSON status. Ensure python3 is available."}\n`);
-    return 1;
-  }
-  process.stdout.write(r.stdout);
-  return 0;
-}
-
 export async function runStatus(argv: readonly string[]): Promise<number> {
   // Flag parsing mirrors bash while-loop at the top of autonomy/loki cmd_status().
   const args = [...argv];
@@ -1109,7 +867,7 @@ export async function runStatus(argv: readonly string[]): Promise<number> {
     const flag = args[0];
     if (flag === "--json") {
       if (args.includes("--probe")) return runStatusProbe(true);
-      return runStatusJson();
+      return (await import("./run_status.ts")).runModernStatus(["--json"]); // the legacy JSON read dashboard-state.json, which Loki 10 does not write
     }
     if (flag === "--badge") return runStatusBadge();
     return runStatusProbe(args.includes("--json"));

@@ -70,7 +70,7 @@ When multiple sources specify a provider, Loki picks the first match in this ord
 
 **Important:** `loki status` reflects the **SAVED** value, not the env var. If you set `LOKI_PROVIDER=opencode` in your shell but ran `loki provider set claude` earlier in this project, `loki status` will show `claude`. To make a per-project choice persist, use `loki provider set NAME`.
 
-`loki status --json` includes a `provider_source` field with values `"saved"`, `"env"`, or `"default"` so scripts can verify why a value was chosen.
+`loki provider show` prints the saved choice; `loki status --json` reports runs, not the provider setting.
 
 ---
 

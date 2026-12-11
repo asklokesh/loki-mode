@@ -1332,39 +1332,52 @@ async def loki_task_queue_update(
 @mcp.tool()
 async def loki_state_get() -> str:
     """
-    Get the current Loki Mode state including phase, metrics, and status.
-    Use it for a quick read of the current phase, autonomy state and memory presence
-    from the .loki directory. Do not use it for task counts and agent activity (use
-    loki_project_status) or for token and cost numbers (use
-    loki_metrics_efficiency).
+    Get the current Loki Mode state: the newest run and memory presence.
+    Use it for a quick read of the newest run (run_id, the stage it reached, its
+    verdict, start and end times) and memory stats from the .loki directory. Do
+    not use it for task counts and agent activity (use loki_project_status) or
+    for token and cost numbers (use loki_metrics_efficiency).
 
     Returns:
-        JSON object with current state information
+        JSON object with current state information. latest_run is null when no
+        run exists. (autonomy_state and continuity_exists were removed: they read
+        the legacy loop's autonomy-state.json and CONTINUITY.md, which Loki 10
+        does not write.)
     """
     _emit_tool_event_async('loki_state_get', 'start', parameters={})
     try:
-        continuity_path = safe_path_join('.loki', 'CONTINUITY.md')
         loki_dir = safe_path_join('.loki')
 
         state = {
             "initialized": os.path.exists(loki_dir),
-            "autonomy_state": None,
-            "continuity_exists": os.path.exists(continuity_path),
+            "latest_run": None,
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
 
-        # Use StateManager for autonomy state if available
-        manager = _get_mcp_state_manager()
-        if manager and STATE_MANAGER_AVAILABLE:
-            autonomy_data = manager.get_state(ManagedFile.AUTONOMY)
-            if autonomy_data:
-                state["autonomy_state"] = autonomy_data
-        else:
-            # Fallback to direct file read
-            state_path = safe_path_join('.loki', 'autonomy-state.json')
-            if os.path.exists(state_path):
-                with safe_open(state_path, 'r') as f:
-                    state["autonomy_state"] = json.load(f)
+        # The newest Loki 10 run, from its own event log (.loki/runs/<id>/events.jsonl).
+        runs_dir = safe_path_join('.loki', 'runs')
+        try:
+            ids = sorted(d for d in os.listdir(runs_dir) if os.path.isfile(os.path.join(runs_dir, d, 'events.jsonl')))
+        except OSError:
+            ids = []
+        if ids:
+            run = {"run_id": ids[-1], "stage": None, "verdict": None, "started_at": None, "ended_at": None}
+            with safe_open(os.path.join(runs_dir, ids[-1], 'events.jsonl'), 'r') as f:
+                for line in f:
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(e, dict):
+                        continue
+                    if isinstance(e.get('stage'), str) and e['stage']:
+                        run["stage"] = e['stage']
+                    if e.get('type') == 'run.started':
+                        run["started_at"] = e.get('ts')
+                    elif e.get('type') == 'run.completed':
+                        run["ended_at"] = e.get('ts')
+                        run["verdict"] = (e.get('data') or {}).get('verdict')
+            state["latest_run"] = run
 
         # Get memory stats
         try:

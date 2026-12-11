@@ -25,8 +25,6 @@ import { readEvents } from "../engine10/events.ts";
 import { eventsRelPath } from "../util/engine_origin.ts";
 import { runOwnerAlive } from "../util/run_pid.ts";
 import { getVersion } from "../version.ts";
-import { detectProtocol } from "../cockpit/capability.ts";
-import { rasterAvailable } from "../cockpit/raster.ts";
 import { advisorPair, probeAdvisor } from "../runner/router/advisor_probe.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { classifyFailure } from "../runner/retry_class.ts";
@@ -2076,40 +2074,6 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   const capCheck = await checkModelCapabilities();
   process.stdout.write(`  ${badge(capCheck.status)}  ${capCheck.detail}\n`);
   for (const mm of capCheck.mismatches) process.stdout.write(`         ${mm.id}: ${mm.detail}\n`);
-  process.stdout.write(`\n`);
-
-  // Cockpit capability: what `loki cockpit` will actually do in this terminal.
-  // Informational only (does not touch the tally). Uses the same detection code
-  // the renderer uses, so this report cannot drift from behavior. Ported from
-  // the removed bash doctor; this is now the only implementation.
-  process.stdout.write(`${CYAN}Cockpit:${NC}\n`);
-  const colorterm = process.env["COLORTERM"] ?? "";
-  if (colorterm === "truecolor" || colorterm === "24bit") {
-    process.stdout.write(`  ${badge("pass")}  Truecolor: yes (COLORTERM=${colorterm})\n`);
-  } else {
-    process.stdout.write(`  ${DIM}  --  ${NC}  Truecolor: not signalled (COLORTERM unset) -- colors may be approximate\n`);
-  }
-  {
-    const proto = detectProtocol();
-    const resvg = await rasterAvailable().catch(() => false);
-    const renderPath = proto !== "none" && resvg ? "image" : "text+dashboard";
-    process.stdout.write(`  ${badge("pass")}  Bun present -- cockpit renderer available\n`);
-    if (proto === "none") {
-      process.stdout.write(`  ${DIM}  --  ${NC}  Inline-image protocol: none (this terminal has no iTerm2/Kitty graphics)\n`);
-    } else {
-      process.stdout.write(`  ${badge("pass")}  Inline-image protocol: ${proto}\n`);
-    }
-    if (resvg) {
-      process.stdout.write(`  ${badge("pass")}  SVG rasterizer: ready (bundled wasm; renders the frame to an image)\n`);
-    } else {
-      process.stdout.write(`  ${DIM}  --  ${NC}  SVG rasterizer: unavailable (cockpit uses text+dashboard)\n`);
-    }
-    if (renderPath === "image") {
-      process.stdout.write(`  ${badge("pass")}  Render path: inline image ('loki cockpit' draws the frame in-terminal)\n`);
-    } else {
-      process.stdout.write(`  ${DIM}  --  ${NC}  Render path: text + browser dashboard ('loki cockpit' prints a summary; open 'loki dashboard')\n`);
-    }
-  }
   process.stdout.write(`\n`);
 
   // Install integrity. The former bash doctor checked this since v8.38.0; the Bun

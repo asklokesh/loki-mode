@@ -13,7 +13,6 @@ import { registryFile } from "./fleet.ts";
 
 type Rec = Record<string, unknown>;
 const isObj = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
-const nonEmpty = (v: unknown) => !(v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0) || (isObj(v) && Object.keys(v).length === 0));
 
 /** The focused project dir (POST /v1/focus); null means the server's own checkout. Process-wide, like the legacy _active_project_dir. */
 export const focus: { dir: string | null } = { dir: null };
@@ -65,64 +64,9 @@ export function setFocus(repoDir: string, raw: unknown, registry = registryFile(
   return { ok: true };
 }
 
-// ---- tasks (dashboard-state.json groups plus .loki/queue/*.json), deduped with the legacy terminal-wins rule ----
-const GROUPS: [string, string][] = [["pending", "pending"], ["inProgress", "in_progress"], ["review", "review"], ["completed", "done"], ["failed", "done"]];
-const QUEUES: [string, string][] = [["pending.json", "pending"], ["in-progress.json", "in_progress"], ["completed.json", "done"], ["failed.json", "done"], ["dead-letter.json", "done"]];
-const RANK: Record<string, number> = { done: 3, in_progress: 2, review: 1, pending: 0 };
-
-export function tasksList(loki: string, status?: string): Rec[] {
-  const all: Rec[] = [];
-  const st = readJson(join(loki, "dashboard-state.json"));
-  const groups = isObj(st) && isObj(st.tasks) ? st.tasks : {};
-  for (const [key, mapped] of GROUPS) {
-    const g = groups[key];
-    if (!Array.isArray(g)) continue;
-    g.forEach((t, i) => {
-      if (!isObj(t)) return;
-      const payload = isObj(t.payload) ? t.payload : {};
-      const e: Rec = { id: t.id ?? `${key}-${i}`, title: t.title ?? payload.action ?? t.type ?? "Task", description: t.description ?? payload.description ?? "", status: mapped, priority: t.priority ?? payload.priority ?? "medium", type: t.type ?? "task", position: i };
-      for (const f of ["acceptance_criteria", "notes", "logs", "user_story", "project", "source", "specification", "provider", "startedAt", "full_content", "completedAt", "phase", "exitCode"]) if (nonEmpty(t[f])) e[f] = t[f];
-      if (t.exitCode === 0) e.exitCode = 0;
-      if (key === "completed" || key === "failed") e._terminal_outcome = key;
-      all.push(e);
-    });
-  }
-  for (const [file, qs] of QUEUES) {
-    const raw = readJson(join(loki, "queue", file));
-    const items = isObj(raw) ? raw.tasks : raw;
-    if (!Array.isArray(items)) continue;
-    const term = file === "completed.json" ? "completed" : file === "failed.json" || file === "dead-letter.json" ? "failed" : null;
-    items.forEach((it, i) => {
-      if (!isObj(it)) return;
-      const id = it.id ?? `q-${qs}-${i}`;
-      if (term === null && all.some((t) => t.id === id)) return;
-      const e: Rec = { id, title: it.title ?? it.action ?? "Task", description: it.description ?? "", status: qs, priority: it.priority ?? "medium", type: it.type ?? "task", position: i };
-      for (const f of ["acceptance_criteria", "user_story", "project", "source", "provider", "startedAt", "completedAt", "phase"]) if (nonEmpty(it[f])) e[f] = it[f];
-      for (const f of ["notes", "logs"]) if (Array.isArray(it[f])) e[f] = it[f];
-      if (Number.isInteger(it.exitCode)) e.exitCode = it.exitCode;
-      if (term) e._terminal_outcome = term;
-      all.push(e);
-    });
-  }
-  const auth = (t: Rec) => [RANK[t.status as string] ?? -1, t._terminal_outcome === "failed" ? 1 : 0] as const;
-  const better = (a: Rec, b: Rec) => { const x = auth(a), y = auth(b); return x[0] !== y[0] ? x[0] > y[0] : x[1] > y[1]; };
-  const byId = new Map<unknown, Rec>(), order: (Rec | { ref: unknown })[] = [];
-  for (const t of all) {
-    if (t.id === undefined || t.id === null) { order.push(t); continue; }
-    const prev = byId.get(t.id);
-    if (!prev) { byId.set(t.id, t); order.push({ ref: t.id }); } else if (better(t, prev)) byId.set(t.id, t);
-  }
-  const out = order.map((o) => ("ref" in o ? (byId.get(o.ref) as Rec) : o));
-  for (const t of out) {
-    if (t.type === "iteration" && !t.description) {
-      const ec = t.exitCode, failed = t._terminal_outcome === "failed";
-      const o = Number.isInteger(ec) && ec === 0 && !failed ? "completed cleanly (exit 0)" : Number.isInteger(ec) && ec !== 0 ? `failed (exit ${ec})` : failed ? "failed"
-        : t._terminal_outcome === "completed" ? "completed" : t.status === "done" ? "finished" : null;
-      if (o) t.description = `Iteration ${o}${t.provider ? `, built by ${t.provider}` : ""}.`;
-    }
-  }
-  return status ? out.filter((t) => t.status === status) : out;
-}
+// ---- tasks: gone. The list read the legacy loop's dashboard-state.json task groups and .loki/queue/*.json, which Loki 10 does not
+// write; work waiting for a worker is the Hub queue (GET /v1/queue/items), and a run's progress is GET /v1/runs.
+export const TASKS_GONE = { error: "gone", detail: "the task list read the removed legacy loop's state files; queued work is GET /v1/queue/items and runs are GET /v1/runs" };
 
 // ---- memory (.loki/memory JSON store) ----
 const memDir = (loki: string, sub: string) => join(loki, "memory", sub);
@@ -190,10 +134,7 @@ export function mount(ctx: RouteCtx): void {
   const deny = { error: "loopback only without a token" };
   const read = (path: string, fn: (c: Context, loki: string) => Response) =>
     ctx.app.get(path, (c) => (probeAllowed(ctx, c) ? fn(c, lokiFor(ctx.repoDir)) : c.json(deny, 403)));
-  read("/v1/tasks", (c, l) => {
-    if (c.req.query("project_id") !== undefined) return c.json({ error: "project_id filter is not supported by the Control Plane" }, 400);
-    return c.json(tasksList(l, c.req.query("status")));
-  });
+  read("/v1/tasks", (c) => c.json(TASKS_GONE, 410));
   read("/v1/memory/episodes", (c, l) => {
     const lim = c.req.query("limit") === undefined ? 50 : Number(c.req.query("limit"));
     return Number.isInteger(lim) && lim >= 1 && lim <= 1000 ? c.json(memoryEpisodes(l, lim)) : c.json({ error: "limit must be 1..1000" }, 422);

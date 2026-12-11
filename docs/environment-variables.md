@@ -570,7 +570,6 @@ banners you might expect. These variables control the remaining `[INFO]` and
 | `LOKI_SERVICENOW_CHANGE` | unset | `1` creates one ServiceNow change request, keyed on the pull request, when a run finishes with a pull request. |
 | `LOKI_SERVICENOW_CHANGE_TYPE` | `normal` | Type of the change request `LOKI_SERVICENOW_CHANGE=1` creates. |
 | `LOKI_E10_DASHBOARD_PORT` | `57375` | Port of the run dashboard (1 to 65535). |
-| `LOKI_COCKPIT_PROTOCOL` | detected | `iterm2`, `kitty` or `none` forces the terminal image protocol of the cockpit. |
 | `LOKI_VERIFY_TASK_FILE` | unset | For a run started from text: the current task file `loki verify` compares with the sealed task, to say whether it drifted. |
 | `LOKI_AUDIT_VERIFIER` | the installed `loki` | Command the `verify.sh` inside a `loki receipt bundle --audit` archive runs to verify each receipt. |
 | `LOKI_AUDIT_EXPECT_KID` | unset | Key id the `verify.sh` inside a `loki receipt bundle --audit` archive requires; same as its `--expect-kid`. |

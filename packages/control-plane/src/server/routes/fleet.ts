@@ -1,13 +1,15 @@
 // CPE24-P1: fleet spend, ported from dashboard/registry.py (get_fleet_runs / get_fleet_summary). Same sources: the machine registry
-// ~/.loki/dashboard/projects.json plus each project's .loki/ (dashboard-state.json, session.json, metrics/efficiency/*.json, context/tracking.json).
+// ~/.loki/dashboard/projects.json plus each project's newest Loki 10 run (.loki/runs/<id>/events.jsonl). The legacy loop's
+// dashboard-state.json and session.json are no longer read; `iteration` was dropped with them (a Loki 10 run has stages, not iterations).
 // A run with no measured cost has cost_usd null; the summed total is null when none measured and flagged partial when some did not.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { probeAllowed, type RouteCtx } from "./index.ts";
-import { NOT_MEASURED, readJson, recordIsMeasured } from "./cost_ledger.ts";
+import { NOT_MEASURED } from "./cost_ledger.ts";
 import { isThrowawayPath } from "../../shipper/discover.ts";
 import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
+import { fold, readEvents, runCostUsd } from "../../../../../loki-ts/src/engine10/events.ts";
 
 type Rec = Record<string, unknown>;
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -20,34 +22,23 @@ export function pidAlive(pid: unknown): boolean {
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
+/** The newest run of a project folder: its stage (the last stage any event names), start and end times, and cost, from the run's own events. */
 export function projectSnapshot(path: string) {
-  const snap = { phase: "", iteration: null as number | null, cost_usd: null as number | null, started_at: null as string | null, ended_at: null as string | null };
+  const snap = { phase: "", cost_usd: null as number | null, started_at: null as string | null, ended_at: null as string | null };
   if (!path) return snap;
-  const loki = join(path, ".loki");
-  const st = readJson(join(loki, "dashboard-state.json"));
-  if (isObj(st)) { snap.phase = typeof st.phase === "string" ? st.phase : ""; snap.iteration = Number.isInteger(st.iteration) ? (st.iteration as number) : null; }
-  const ss = readJson(join(loki, "session.json"));
-  if (isObj(ss)) {
-    const a = ss.startedAt || ss.started_at, b = ss.endedAt || ss.ended_at;
-    snap.started_at = typeof a === "string" ? a : null;
-    snap.ended_at = typeof b === "string" ? b : null;
-  }
-  let cost = 0, found = false;
-  const eff = join(loki, "metrics", "efficiency");
-  let names: string[] = [];
-  try { names = readdirSync(eff).filter((n) => n.endsWith(".json")); } catch { /* none */ }
-  for (const n of names) {
-    const d = readJson(join(eff, n));
-    if (isObj(d) && isNum(d.cost_usd) && recordIsMeasured(d)) { cost += d.cost_usd; found = true; }
-  }
-  if (!found) {
-    const t = readJson(join(loki, "context", "tracking.json"));
-    const totals = isObj(t) && isObj(t.totals) ? t.totals : null;
-    if (totals && isNum(totals.total_cost_usd) && recordIsMeasured({ cost_usd: totals.total_cost_usd, input_tokens: totals.total_input, output_tokens: totals.total_output })) {
-      cost = totals.total_cost_usd; found = true;
-    }
-  }
-  snap.cost_usd = found ? Math.round(cost * 1e6) / 1e6 : null;
+  const loki = join(path, ".loki"), runs = join(loki, "runs");
+  let ids: string[] = [];
+  try { ids = readdirSync(runs).filter((n) => existsSync(join(runs, n, "events.jsonl"))).sort(); } catch { return snap; }
+  const id = ids[ids.length - 1];
+  if (!id) return snap;
+  let events: ReturnType<typeof readEvents> = [];
+  try { events = readEvents(join(runs, id, "events.jsonl")); } catch { return snap; }
+  const f = fold(events);
+  for (const e of events) if (e.stage) snap.phase = e.stage;
+  snap.started_at = f.run.started?.ts ?? null;
+  snap.ended_at = f.run.completed?.ts ?? null;
+  const usd = runCostUsd(events, f.run.tampered, loki);
+  snap.cost_usd = isNum(usd) ? Math.round(usd * 1e6) / 1e6 : null;
   return snap;
 }
 
@@ -84,7 +75,7 @@ export function fleetRuns(includeInactive = true, file = registryFile()) {
     }
     return {
       id: p.id ?? null, name: (p.name as string) || (path ? basename(path) : "project"), path, status, running, phase: snap.phase,
-      iteration: snap.iteration, cost_usd: snap.cost_usd, started_at: snap.started_at, duration_seconds: duration, port: p.port ?? null,
+      cost_usd: snap.cost_usd, started_at: snap.started_at, duration_seconds: duration, port: p.port ?? null,
     };
   });
   out.sort((a, b) => (a.running === b.running ? String(b.started_at ?? "").localeCompare(String(a.started_at ?? "")) : a.running ? -1 : 1));

@@ -17,36 +17,6 @@ from typing import Iterator, Optional
 import hashlib
 
 
-_EFF_MOD = None
-_EFF_TRIED = False
-
-
-def _efficiency_module():
-    """Load autonomy/lib/efficiency_cost.py by path. None if unreachable.
-
-    autonomy/lib is not an importable package (proof-generator.py has a hyphen
-    in its name), so it is loaded by file path. Cached, including the failure,
-    so a missing file costs one stat per process rather than one per call.
-    """
-    global _EFF_MOD, _EFF_TRIED
-    if _EFF_TRIED:
-        return _EFF_MOD
-    _EFF_TRIED = True
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    mod_path = os.path.join(repo_root, "autonomy", "lib", "efficiency_cost.py")
-    try:
-        import importlib.util as ilu
-        spec = ilu.spec_from_file_location("loki_efficiency_cost", mod_path)
-        if spec is None or spec.loader is None:
-            return None
-        mod = ilu.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _EFF_MOD = mod
-    except Exception:
-        _EFF_MOD = None
-    return _EFF_MOD
-
-
 # Registry file location
 REGISTRY_DIR = Path.home() / ".loki" / "dashboard"
 REGISTRY_FILE = REGISTRY_DIR / "projects.json"
@@ -706,103 +676,57 @@ def _pid_alive(pid) -> bool:
 
 
 def _read_project_run_snapshot(path: str) -> dict:
-    """Read a single project's live run snapshot from its .loki/ state files.
+    """The newest Loki 10 run of a project folder, from its own files.
 
-    HONEST SCOPE: this polls the shared on-disk metadata that `loki start`
-    already writes per project (no new store, no controller). It reads:
-      - .loki/dashboard-state.json (phase, iteration; written ~every 2s)
-      - .loki/session.json         (status, startedAt fallback)
-      - .loki/metrics/efficiency/*.json (summed cost_usd) with a
-        .loki/context/tracking.json fallback (totals.total_cost_usd)
-
-    Returns a dict with phase, iteration, cost_usd, started_at, and ended_at
-    (best-effort; missing values default to None). iteration and cost_usd are
-    None, never 0 / 0.0, when nothing recorded them. Never raises: any file problem degrades the
-    affected field to its default.
+    Reads .loki/runs/<newest id>/events.jsonl: phase is the last stage any event
+    names, started_at the run.started time, ended_at the run.completed time.
+    cost_usd is the sealed receipt's cost.usd, else the sum of the run's cost
+    events that carry a usd number, else None (never 0.0 for "not recorded").
+    The legacy loop's dashboard-state.json, session.json and metrics files are
+    not read; its "iteration" field is gone (a Loki 10 run has stages). Never
+    raises: any file problem leaves the affected field at its default.
     """
-    snap = {
-        "phase": "",
-        "iteration": None,
-        "cost_usd": None,
-        "started_at": None,
-        "ended_at": None,
-    }
+    snap = {"phase": "", "cost_usd": None, "started_at": None, "ended_at": None}
     if not path:
         return snap
-    loki_dir = Path(path) / ".loki"
-
-    # Phase + iteration from dashboard-state.json (the live writer).
-    state_file = loki_dir / "dashboard-state.json"
-    if state_file.exists():
-        try:
-            state = json.loads(state_file.read_text())
-            if isinstance(state, dict):
-                _p = state.get("phase", "")
-                snap["phase"] = _p if isinstance(_p, str) else ""
-                _i = state.get("iteration")
-                snap["iteration"] = _i if isinstance(_i, int) and not isinstance(_i, bool) else None
-        except (json.JSONDecodeError, OSError, ValueError):
-            pass
-
-    # Timestamps from session.json (startedAt; endedAt when present).
-    session_file = loki_dir / "session.json"
-    if session_file.exists():
-        try:
-            sd = json.loads(session_file.read_text())
-            if isinstance(sd, dict):
-                _sa = sd.get("startedAt") or sd.get("started_at")
-                snap["started_at"] = _sa if isinstance(_sa, str) else None
-                _ea = sd.get("endedAt") or sd.get("ended_at")
-                snap["ended_at"] = _ea if isinstance(_ea, str) else None
-        except (json.JSONDecodeError, OSError, ValueError):
-            pass
-
-    # Cost: sum per-iteration efficiency files; fall back to context tracking.
-    # A present record is not a measurement: only a record that carried an
-    # observed value (the canonical record_is_measured, the same predicate as
-    # dashboard/server.py _record_is_measured) and a numeric cost counts, so an
-    # all-zero or field-less record, or the 0.0 a fresh tracking.json is seeded
-    # with, reads as unknown instead of $0.00. A measured $0.00 stays 0.0.
-    # ponytail: a measured record with tokens but no cost_usd adds nothing (the
-    # fleet does not price tokens); price it here if unpriced records appear.
-    eff_mod = _efficiency_module()
-    measured = eff_mod.record_is_measured if eff_mod is not None else (lambda _rec: False)
-    cost = 0.0
-    found_cost = False
-    eff_dir = loki_dir / "metrics" / "efficiency"
-    if eff_dir.is_dir():
-        try:
-            for eff_file in eff_dir.glob("*.json"):
-                try:
-                    data = json.loads(eff_file.read_text())
-                    if not isinstance(data, dict):
-                        continue
-                    c = data.get("cost_usd")
-                    if isinstance(c, (int, float)) and not isinstance(c, bool) and measured(data):
-                        cost += float(c)
-                        found_cost = True
-                except (json.JSONDecodeError, OSError, ValueError):
-                    continue
-        except OSError:
-            pass
-    if not found_cost:
-        ctx_file = loki_dir / "context" / "tracking.json"
-        if ctx_file.exists():
+    runs = Path(path) / ".loki" / "runs"
+    try:
+        ids = sorted(d.name for d in runs.iterdir() if (d / "events.jsonl").is_file())
+    except OSError:
+        return snap
+    if not ids:
+        return snap
+    run_dir = runs / ids[-1]
+    cost, found = 0.0, False
+    try:
+        for line in (run_dir / "events.jsonl").read_text().splitlines():
             try:
-                ctx = json.loads(ctx_file.read_text())
-                if isinstance(ctx, dict):
-                    totals = ctx.get("totals", {})
-                    if isinstance(totals, dict):
-                        tc = totals.get("total_cost_usd")
-                        if isinstance(tc, (int, float)) and not isinstance(tc, bool) and measured({
-                                "cost_usd": tc,
-                                "input_tokens": totals.get("total_input"),
-                                "output_tokens": totals.get("total_output")}):
-                            cost = float(tc)
-                            found_cost = True
-            except (json.JSONDecodeError, OSError, ValueError):
-                pass
-    snap["cost_usd"] = round(cost, 6) if found_cost else None
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict):
+                continue
+            if isinstance(e.get("stage"), str) and e["stage"]:
+                snap["phase"] = e["stage"]
+            if e.get("type") == "run.started" and isinstance(e.get("ts"), str):
+                snap["started_at"] = e["ts"]
+            elif e.get("type") == "run.completed" and isinstance(e.get("ts"), str):
+                snap["ended_at"] = e["ts"]
+            elif e.get("type") == "cost":
+                u = (e.get("data") or {}).get("usd")
+                if isinstance(u, (int, float)) and not isinstance(u, bool):
+                    cost += float(u)
+                    found = True
+    except OSError:
+        return snap
+    try:
+        rc = json.loads((run_dir / "receipt.json").read_text())
+        u = (rc.get("cost") or {}).get("usd") if isinstance(rc, dict) else None
+        if isinstance(u, (int, float)) and not isinstance(u, bool):
+            cost, found = float(u), True
+    except (OSError, ValueError):
+        pass
+    snap["cost_usd"] = round(cost, 6) if found else None
     return snap
 
 
@@ -817,7 +741,7 @@ def get_fleet_runs(include_inactive: bool = True) -> list[dict]:
     most-recent build), which is the granularity the registry tracks.
 
     Each entry carries: id, name, path, status (running|stopped|<registry
-    status>), running (live pid probe), phase, iteration, cost_usd, started_at,
+    status>), running (live pid probe), phase, cost_usd, started_at,
     duration_seconds, port. Never raises: registry problems degrade to an empty
     list and per-project read problems degrade that entry's fields.
     """
@@ -879,7 +803,6 @@ def get_fleet_runs(include_inactive: bool = True) -> list[dict]:
             "status": status,
             "running": running,
             "phase": snap.get("phase", ""),
-            "iteration": snap.get("iteration", 0),
             "cost_usd": snap.get("cost_usd"),
             "started_at": started_at,
             "duration_seconds": duration_seconds,

@@ -253,8 +253,8 @@ loki projects sync
 
 ### Cross-Project Tasks
 
-Not served by the Control Plane: the classic server's `/api/registry/tasks` route is retired (it answers 410). `GET /v1/tasks` lists the
-tasks of one project: the one the Control Plane serves (the directory it was started in, or the focused project).
+Not served by the Control Plane: the classic server's `/api/registry/tasks` route is retired (it answers 410). `GET /v1/tasks` answers 410 too:
+it listed the legacy loop's task files. Queued work is `GET /v1/queue/items`; runs are `GET /v1/runs`.
 
 ### Shared Learnings
 

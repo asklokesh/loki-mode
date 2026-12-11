@@ -99,14 +99,14 @@ async def loki_memory_retrieve(query: str, task_type: str) -> str:
 
 @mcp.tool()
 async def loki_state_get() -> str:
-    # Reads from .loki/state/
+    # Reads the newest run (.loki/runs/<id>/events.jsonl)
     return json.dumps(state)
 ```
 
 **Tools Available to Claude:**
 - `loki_memory_retrieve` - Search memories
 - `loki_task_queue_list` - View tasks
-- `loki_state_get` - Get current state
+- `loki_state_get` - The newest run (stage, verdict, times) and memory stats
 - `loki_consolidate_memory` - Run consolidation
 
 ### 5. Event Bus -> All Tools

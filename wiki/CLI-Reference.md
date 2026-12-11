@@ -1320,7 +1320,7 @@ Aliases](#deprecated-command-aliases)).
 
 ```bash
 loki report session          # session statistics      (was: loki stats)
-loki report metrics          # efficiency/reward metrics (was: loki metrics)
+loki report metrics prometheus  # Prometheus text from the Control Plane (was: loki metrics)
 loki report cost             # token cost breakdown     (was: loki cost)
 loki report export json      # export session data      (was: loki export)
 
@@ -1406,9 +1406,10 @@ loki audit test                                                                #
 
 ### `loki metrics`
 
-`loki metrics` reports past session productivity (`--json`, `--last N`,
-`--save`, `--share`). `loki metrics prometheus` prints the Control Plane's
-Prometheus text (`/v1/metrics`).
+`loki metrics prometheus` prints the Control Plane's Prometheus text
+(`/v1/metrics`). The session productivity report `loki metrics` used to print
+read the removed legacy loop's state files and is gone; run figures are
+`loki report kpis` and `loki runs`.
 
 **Examples:**
 

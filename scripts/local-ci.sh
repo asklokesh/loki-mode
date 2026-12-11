@@ -31,7 +31,7 @@ if [ -n "${LOCAL_CI_ONLY:-}" ]; then
 fi
 
 # Build loki-ts/dist once, serially, before any test runs it (parallel tests must not race a build).
-if [ ! -f loki-ts/dist/loki.js ] || [ ! -f loki-ts/dist/cockpit.js ] \
+if [ ! -f loki-ts/dist/loki.js ] \
    || [ -n "$(find loki-ts/src loki-ts/scripts loki-ts/data VERSION -type f -newer loki-ts/dist/loki.js -print -quit 2>/dev/null)" ]; then
     if [ ! -d loki-ts/node_modules ]; then
         bun install --cwd loki-ts --frozen-lockfile >&2 || { echo "local-ci: bun install failed in loki-ts" >&2; exit 2; }
