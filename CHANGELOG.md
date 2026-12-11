@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.231.0 - run tokens for queue workers, masked proof output, the test suites move to user defaults
+
+Twenty open issues built or deleted in one batch. Nothing here was run through the test suites or a real issue run yet; see Limits.
+
+### Security
+- A queue worker no longer hands its own Hub token to the run it starts. Each run gets a short-lived run token that opens only three routes: sending its events, reporting itself and reading budget usage (#792). Limits: the guard checks routes, not which run a token belongs to, and a run token cannot be revoked before it expires except by changing the owner token.
+- Proof results, the proof run's tail and the proof script are masked for secrets before they reach a model brief or the repository card (#741).
+- A short value under a key such as refreshToken or accessToken is masked like a password (#738).
+- `loki doctor --airgap` now names a configured ServiceNow host; the guard that keeps that list complete is back as a test (#325).
+- `LOKI_OS_SANDBOX=auto|on` passes Claude Code's own shell sandbox to worker sessions. Off by default; nothing changes when off. Its behaviour on a real run is not measured (#291).
+
+### Changed
+- A pull request is pushed only when the run branch still sits on the head the receipt sealed, or carries only that run's sealed test files. A run that ended FAILED keeps its draft with the uncommitted work (#230).
+- When Loki turns pull requests off because gh is missing or not signed in, the run record says so and says what to do (#801).
+- "Work is kept on branch" is said only when that branch changes something; otherwise the changed working-tree files are listed (#353).
+- The deep verify status on a pull request starts with the receipt's verdict when it is not VERIFIED (#683).
+- `--session` refuses a missing, empty, flag-shaped or repeated value (#756).
+- Text files a proof script leaves in its run folder are kept with the run, size-capped and masked (#739).
+- Schema-constrained judge calls on the API route send a schema the API accepts, and an answer that breaks the original limits is refused by name instead of trusted (#250).
+- The release workflow publishes the server entry to the MCP registry after npm serves the version; a registry outage does not fail a release (#215).
+
+### Removed
+- `shouldStopRetrying` and the `LOKI_SMART_RETRY` switch, which nothing called (#822).
+- The `[CACHE_BREAKPOINT]` prompt split and the `LOKI_SDK_PROMPT_CACHE` switch on the judge path, which nothing produced (#271).
+- `loki-ts/data/child-env.json`, which nothing read (#349).
+- The rule that refused a campaign instruction starting with a dash; the router passes it safely (#759).
+- The forced old road and judges-off setting in the test setup (#819).
+
+### Tests (written, to be run in the one full pass)
+- The hermetic suites now run on user defaults: the work road and judges on. The stub writes a proof script and gives judges no usable answer, so each judge point falls back to its rule. No suite can reach a real model: caller keys are cleared and the Claude config directory is a throwaway one; a guard leg fails if that regresses (#819).
+- New legs: a finding first raised by the final review reaches the builder in default mode (#800); the control-plane server is type-checked (#817); every CLI route resolves to a real export (#328); every Bun entry starts without reading a repository .env or config (#326).
+- A leftover untracked web-app folder is reported as an environment fault, not a product fault (#797).
+
+### Not built
+- A heartbeat for issue claims (#794): it needs a second ref or new push code; it waits for a real team deployment to show the one-day limit hurts.
+- The comment-only false VERIFIED on the old road (#820): the fix tried turned a legitimate comment-only task into PARTIAL, so it was dropped; removing the old road closes it.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server.
+- Five pull request paths were run once on the stub with the new sealed-head gate (verified, partial draft, sealed test publish, continued draft with a moved target, target moved cleanly): all pushed and none was refused.
+- A run token was probed once against the server in both auth modes: the three routes answered, every other route returned 403, an expired or forged token returned the same 401 as any bad token.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818). Legs that compare exact session counts or receipt lines are expected to need updates under the new defaults.
+- No real issue run on this release. The sandbox switch, the judge schema change, the run token on a real worker and the MCP registry job have not run for real.
+
+### Truth meter
+- Truth meter: not measured on this candidate (ed9271536); no score exists on this machine.
+
 ## v11.230.0 - verify repeats less on the original code; an unloadable base is "not measured"
 
 Verify repeats less work on the original code, and a base run that could not load its modules no longer makes failures read as introduced.
