@@ -36,6 +36,7 @@ const RULES: [RegExp, string | ((...a: string[]) => string)][] = [
   [/dapi[a-f0-9]{32}(?:-\d)?\b/g, "[REDACTED:DATABRICKS_TOKEN]"],
   [/(?<![A-Za-z0-9])key-[a-f0-9]{32}\b/g, "[REDACTED:MAILGUN_KEY]"],
   [/dckr_pat_[A-Za-z0-9_-]{20,}/g, "[REDACTED:DOCKER_TOKEN]"],
+  [/lkr_[A-Za-z0-9._-]{20,}/g, "[REDACTED:LOKI_RUN_TOKEN]"], // #792: a queue worker's run token (packages/control-plane/src/db/tenancy.ts mintRunToken); a cut one is a CUT_RULES shape
   [/dop_v1_[a-f0-9]{64}\b/g, "[REDACTED:DIGITALOCEAN_TOKEN]"],
   [/ya29\.[A-Za-z0-9_-]{20,}/g, "[REDACTED:GOOGLE_OAUTH_TOKEN]"],
   [/AIza[A-Za-z0-9_-]{35}/g, "[REDACTED:GOOGLE_KEY]"],

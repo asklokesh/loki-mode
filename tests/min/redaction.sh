@@ -25,7 +25,7 @@
 # idempotent; M11 it stays linear (the same growth harness).
 #
 # R1/R1b (#738): a camelCase name ending in Token (refreshToken) gets the short-secret floors; maxTokens, nextToken: RIGHT_PAREN_TOKEN and type
-# annotations stay readable. R2 (#741): proofFacts masks its listing, tail and script text itself. R3 (#741): the repo card brief masks a setup run's
+# annotations stay readable. R1c (#792): a run token (lkr_) is masked whole and cut. R2 (#741): proofFacts masks its listing, tail and script text itself. R3 (#741): the repo card brief masks a setup run's
 # output. R4 (#739): keepRunFiles keeps a proof run folder's text files (no binary, link or node_modules), cut to 64 KB from the end, masked;
 # R4b: shallow files rank first, so a source tree the script built there does not crowd out a top-level log.
 # Expected red (not yet planted): R1 without Token in CAMEL_ASSIGNMENT; R2 without the .map(maskOutbound) in proofFacts; R3 with redactSecrets back.
@@ -113,6 +113,10 @@ const tokRows = ["refreshToken=" + hex12, '{"refreshToken":"' + hex12 + '"}', "a
 res("R1 a short value under refreshToken, accessToken or csrfToken is masked (" + tokRows.map(redactSecrets).join(" ; ") + ")", tokRows.every((x) => { const a = redactSecrets(x), b = maskOutbound(x); return a.includes("[REDACTED]") && b.includes("[REDACTED]") && !a.includes(hex12) && !a.includes("abcdefgh"); }));
 const tokKeep = ["maxTokens: 4096", "nextToken: RIGHT_PAREN_TOKEN", "idToken: true", "accessToken: string;", "csrfToken = req.csrfToken()", "pageToken: null", 'expect(body).toHaveProperty("accessToken") | exit 0'];
 res("R1b names and values that are not secrets stay readable (" + tokKeep.filter((x) => redactSecrets(x) !== x).join(" ; ") + ")", tokKeep.every((x) => redactSecrets(x) === x));
+
+// R1c (#792): a queue worker's run token (lkr_) is a secret to the log masker, whole and cut at a line end.
+const lkr = "lk" + "r_q-0123abcd." + "1999999999." + "Ab9_-".repeat(8) + "Ab9";
+res("R1c a run token is masked whole (" + redactSecrets("token " + lkr + " sent") + ") and cut (" + maskOutbound("token " + lkr.slice(0, 14)) + ")", !redactSecrets("token " + lkr + " sent").includes("q-0123abcd") && redactSecrets("x " + lkr).includes("[REDACTED:LOKI_RUN_TOKEN]") && !maskOutbound("token " + lkr.slice(0, 14)).includes("q-0123"));
 
 // R2 (#741): proofFacts masks every string it returns (result listing, tail, script text), cut shapes included, so no caller needs its own mask.
 const pf = await import("$ROOT/loki-ts/src/engine10/proof_rerun.ts"), rm = await import("$ROOT/loki-ts/src/e10ext/repomemory.ts"), fs = await import("node:fs");

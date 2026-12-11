@@ -221,7 +221,7 @@ export function registerRunners(ctx: RouteCtx): void {
     const no = refusal(c, "report");
     if (no) return c.json({ error: no, code: "refused" }, 403);
     const a = currentActor();
-    if (a && a.kind !== "owner") return c.json({ error: "runner reports are the owner's", code: "owner_only" }, 403);
+    if (a && a.kind !== "owner" && !a.item) return c.json({ error: "runner reports are the owner's or a run token's", code: "owner_only" }, 403); // #792: a run actor carries its item id
     const text = await c.req.text();
     if (text.length > MAX_BODY) return c.json({ error: `body over ${MAX_BODY} characters`, code: "body_too_large" }, 413);
     let body: unknown;
@@ -247,5 +247,6 @@ export function registerRunners(ctx: RouteCtx): void {
   });
 }
 
-/** The lines for auth.ts ROUTE_SCOPES: a scoped token may read the list (filtered to its organisation here); the report and forget are the owner's. */
-export const RUNNER_ROUTE_SCOPES = [["GET", "/v1/runners", "runs:read"], ["POST", "/v1/runners/report", "machine"], ["DELETE", "/v1/runners/:id", "machine"]] as const;
+/** The lines for auth.ts ROUTE_SCOPES: a scoped token may read the list (filtered to its organisation here); the report is the owner's or a run token's
+ *  (runs:ingest, #792: a queue worker's run reports itself without the worker's own token); forget is the owner's. */
+export const RUNNER_ROUTE_SCOPES = [["GET", "/v1/runners", "runs:read"], ["POST", "/v1/runners/report", "runs:ingest"], ["DELETE", "/v1/runners/:id", "machine"]] as const;

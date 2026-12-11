@@ -9,6 +9,7 @@
 //                               before the next item once cumulative recorded spend reaches the cap.
 // The runner and the governor are injectable so tests never call claude.
 import { instructionProblem } from "../util/redact.ts";
+import { mintRunToken } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
@@ -475,9 +476,18 @@ export function newestRecord(lokiDir: string, since: number): { verdict: string 
   return { verdict: null, costUsd: null };
 }
 
-/** The child `loki start` env: the run's own .loki for a worktree, and the PR asks (draft, stacked base, epic ref). GAP-PODS: LOKI_CONTROL_TOKEN is
- *  kept: the run's event shipper posts to /v1/ingest, which takes only the owner token, and the run reports itself and reads budgets with it. It
- *  never reaches the model: engine10/session.ts childEnv removes it from every session's environment. */
+/** RUN TOKEN (#792): the Hub env of a run a queue worker starts. The worker's own LOKI_CONTROL_TOKEN (the owner token) is never passed on; in its place
+ *  the run gets a run token for this item (db/tenancy.ts mintRunToken: scope runs:ingest, so it can only ship events, report the run and read budget
+ *  usage), valid for the item timeout plus an hour, by environment only. A worker with no Hub token passes none, as before. The value never reaches a
+ *  model: engine10/session.ts childEnv removes LOKI_CONTROL_TOKEN from every session's environment. */
+export function runHubEnv(base: NodeJS.ProcessEnv, itemId: string, now: Date = new Date()): NodeJS.ProcessEnv {
+  const { LOKI_CONTROL_TOKEN: own, ...rest } = base;
+  const tok = mintRunToken(own, itemId, new Date(now.getTime() + (itemTimeoutMin(base.LOKI_QUEUE_ITEM_TIMEOUT_MIN, () => {}) + 60) * 60_000));
+  return tok ? { ...rest, LOKI_CONTROL_TOKEN: tok } : rest;
+}
+
+/** The child `loki start` env: the run's own .loki for a worktree, and the PR asks (draft, stacked base, epic ref). A queue worker's env reaches it
+ *  through runHubEnv, so the Hub token in it is the run token, never the worker's own. */
 export function runnerEnv(opts: RunOpts, runLoki: string): NodeJS.ProcessEnv {
   return { ...(opts.env ?? process.env), LOKI_NO_BROWSER: "1", ...(opts.cwd ? { LOKI_DIR: runLoki } : {}), ...(opts.draft ? { LOKI_PR_DRAFT: "1" } : {}), ...(opts.prBase ? { LOKI_PR_BASE: opts.prBase } : {}), ...(opts.prRefs ? { LOKI_PR_REFS: opts.prRefs } : {}) };
 }
@@ -1063,7 +1073,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       let res: RunResult;
       try {
         const itemPr = typeof item.request?.pr === "boolean" ? item.request.pr : pr;
-        res = await d.runner(runRef, { pr: itemPr, ...(d.draft ? { draft: true } : {}), ...(taskRun ?? {}), ...(brief !== null && !taskRun ? { logName: `brief-${item.id}` } : {}), ...(itemArgv ? { argv: itemArgv, logName: `answer-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal, env: { ...(o.ci.env ?? process.env), ...itemFlags.env, ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}), LOKI_STARTED_BY: `queue:${item.id}` } });
+        res = await d.runner(runRef, { pr: itemPr, ...(d.draft ? { draft: true } : {}), ...(taskRun ?? {}), ...(brief !== null && !taskRun ? { logName: `brief-${item.id}` } : {}), ...(itemArgv ? { argv: itemArgv, logName: `answer-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal, env: { ...runHubEnv(o.ci.env ?? process.env, item.id), ...itemFlags.env, ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}), LOKI_STARTED_BY: `queue:${item.id}` } });
       } catch (e) {
         res = { rc: 1, output: `runner threw: ${e instanceof Error ? e.message : String(e)}` };
       } finally {

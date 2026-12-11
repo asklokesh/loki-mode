@@ -1249,6 +1249,55 @@ await leg("GP3 a brief of the checkout's repository runs `loki start <brief>` he
   eq(queueCmd.queueBrief({ kind: "start", ref: "brief:0123456789abcdef", request: { brief: "-rf" } }), null, "a dash-leading brief from the store is never run");
   a.close();
 });
+// RUN TOKEN (#792): a queue worker hands the run it starts a token for that item (scope runs:ingest), never its own Hub token.
+await leg("RT1 a run token is made from the owner token's hash and carries its item id; an expired, altered, other-item, other-owner or malformed one reads as nothing", () => {
+  const sha = ten.ownerTokenSha256("own"), fut = new Date(Date.now() + 3600_000), t = ten.mintRunToken("own", "q-1234", fut)!;
+  ok(t.startsWith("lkr_q-1234."), "the shape");
+  eq(ten.runTokenItem(sha, t), "q-1234", "valid");
+  eq(ten.runTokenItem(sha, ten.mintRunToken("own", "q-1234", new Date(Date.now() - 1000))!), null, "expired");
+  eq(ten.runTokenItem(ten.ownerTokenSha256("other"), t), null, "another owner token");
+  const i = t.length - 10, alt = t.slice(0, i) + (t[i] === "A" ? "B" : "A") + t.slice(i + 1);
+  eq(ten.runTokenItem(sha, alt), null, "altered mac");
+  eq(ten.runTokenItem(sha, t.replace("q-1234", "q-9999")), null, "another item");
+  for (const bad of ["lkr_", "lkr_q.1.x", t + "x", "lkt_" + t.slice(4)]) eq(ten.runTokenItem(sha, bad), null, "malformed");
+  eq(ten.mintRunToken(undefined, "q-1", fut), null, "no owner token, no run token");
+  ok(ten.ROLES.every((r: string) => !(ten.ROLE_SCOPES[r] as readonly string[]).includes("runs:ingest")), "no role holds runs:ingest, so no API token can");
+});
+await leg("RT2 through both guards (owner token only, and tenancy): a run token reaches ingest, the run report and budget usage and nothing else; a bad one gets the same 401", async () => {
+  for (const tenancy of [false, true]) {
+    const a = mk({ queue: true, token: "own", tenancy }), tok = ten.mintRunToken("own", "q-rt2", new Date(Date.now() + 3600_000))!, m = `(tenancy ${tenancy})`;
+    for (const [meth, path, body] of [["POST", "/v1/ingest", { source: "s", run_id: "r", events: [] }], ["POST", "/v1/runners/report", { runner: {} }], ["GET", "/v1/cost/usage?repo=acme/api", undefined]] as [string, string, unknown][]) {
+      const r = await call(a, meth, path, { tok, body }); ok(r.status !== 401 && r.status !== 403, `${meth} ${path} ${m}: ${r.status} ${JSON.stringify(r.body)}`);
+    }
+    for (const [meth, path, body] of [["POST", "/v1/queue/lease", { owner: "x" }], ["GET", "/v1/queue/items", undefined], ["GET", "/v1/runs", undefined], ["POST", "/v1/runs/s/r/stop", {}], ["GET", "/v1/cost/repos", undefined]] as [string, string, unknown][]) {
+      eq((await call(a, meth, path, { tok, body })).status, 403, `${meth} ${path} ${m}`);
+    }
+    const junk = await call(a, "GET", "/v1/runs", { tok: "lkr_nothing" });
+    const i = tok.length - 10, alt = tok.slice(0, i) + (tok[i] === "A" ? "B" : "A") + tok.slice(i + 1);
+    for (const bad of [ten.mintRunToken("own", "q-rt2", new Date(Date.now() - 1000))!, alt, ten.mintRunToken("other", "q-rt2", new Date(Date.now() + 3600_000))!]) {
+      const r = await call(a, "POST", "/v1/ingest", { tok: bad, body: { source: "s", run_id: "r", events: [] } });
+      eq([r.status, r.body], [401, junk.body], `a bad run token ${m}`);
+    }
+    eq(junk.status, 401, `a malformed one ${m}`);
+    a.close();
+  }
+  ok(auth.requiredScope("POST", "/v1/ingest") === "runs:ingest" && auth.requiredScope("POST", "/v1/runners/report") === "runs:ingest" && auth.requiredScope("GET", "/v1/cost/usage") === "runs:ingest", "the three routes");
+  eq(auth.runActorOf(ten.mintRunToken("own", "q-7", new Date(Date.now() + 60_000))!, ten.ownerTokenSha256("own"), new Date())?.item, "q-7", "the actor carries the item id");
+});
+await leg("RT3 a queue worker gives its run a run token for the item, never its own Hub token; a worker with no token passes none", async () => {
+  for (const own of ["own", undefined]) {
+    const a = mk({ queue: true, ...(own ? { token: own } : {}) }), d = checkout(`rt3-${own ?? "none"}`), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
+    ok([200, 201].includes(add(db, "acme/api#5").status), "queued");
+    const seen: (string | undefined)[] = [], c = cli(a, d, own ? { LOKI_CONTROL_TOKEN: own } : {});
+    eq(await c.run(["work", "--once"], { runner: async (_r: string, o: { env?: Record<string, string | undefined> }) => { seen.push(o.env?.LOKI_CONTROL_TOKEN); return { rc: 0, output: "" }; } }), 0, `ran (${own ?? "no token"}): ${c.errs.join("")}`);
+    eq(seen.length, 1, "one run");
+    if (own) ok(!!seen[0] && seen[0] !== own && seen[0]!.startsWith("lkr_") && ten.runTokenItem(ten.ownerTokenSha256(own), seen[0]!) !== null, "a run token, not the worker's");
+    else eq(seen[0], undefined, "no token passed");
+    ok(!c.outs.concat(c.errs).join("").includes("lkr_"), "the run token is never printed");
+    a.close();
+  }
+  eq(queueCmd.runHubEnv({ LOKI_CONTROL_TOKEN: "own", X: "1" }, "bad id!"), { X: "1" }, "an item id a token cannot carry: no token, never the worker's");
+});
 
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
