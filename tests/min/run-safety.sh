@@ -2803,20 +2803,21 @@ has "usage wait cost: the attempt a usage limit ended and its rerun under the sa
 # for PASSWORD (PGPASSWORD kept); drop the own-key exemption (LOKI_PROOF_TOKEN gone); drop the Bedrock branch (bedrock AWS gone).
 SS="$(cd "$ROOT/loki-ts" && env -i PATH="$PATH" HOME="$T" TMPDIR="${TMPDIR:-/tmp}" JAVA_HOME=/j GOPATH=/g GOROOT=/gr VIRTUAL_ENV=/v NVM_DIR=/n CARGO_HOME=/c RUSTUP_HOME=/r \
   HTTPS_PROXY=http://proxy:3128 NO_PROXY=localhost NODE_EXTRA_CA_CERTS=/ca.pem SSL_CERT_FILE=/ca.pem PYTHONPATH=/p MAVEN_OPTS=-Xmx1g GRADLE_USER_HOME=/gr \
-  NPM_TOKEN=x AWS_SECRET_ACCESS_KEY=x PGPASSWORD=x DATABASE_URL=postgres://u:pw@db/app STRIPE_SECRET_KEY=x OPENAI_API_KEY=x ANTHROPIC_API_KEY=x \
+  NPM_TOKEN=x CARGO_REGISTRIES_CORP_TOKEN=x PIP_INDEX_URL=https://u:pw@pypi.corp/simple SLACK_BOT_TOKEN=x PWD="$ROOT/loki-ts" SSH_AUTH_SOCK=/tmp/agent PASSWORD_STORE_DIR=/ps \
+  E2E_STUB_MODE=done LOKI_E10_RUN_ID=e10-ss AWS_SECRET_ACCESS_KEY=x PGPASSWORD=x DATABASE_URL=postgres://u:pw@db/app STRIPE_SECRET_KEY=x OPENAI_API_KEY=x ANTHROPIC_API_KEY=x \
   GH_TOKEN=x REDIS_URL=redis://localhost:6379 bun --no-env-file --config=/dev/null -e '
 const s = await import("./src/engine10/session.ts");
 const call = { stage: "implement", brief: "b", tier: "development", iterationId: "ss1", limitS: 60, signal: new AbortController().signal, sessionEnv: { LOKI_PROOF_TOKEN: "abc" } };
 const e = s.childEnv(call, { provider: "claude" }), has = (env, ks) => ks.every((k) => k in env), none = (env, ks) => ks.every((k) => !(k in env));
 const keep = ["JAVA_HOME","GOPATH","GOROOT","VIRTUAL_ENV","NVM_DIR","CARGO_HOME","RUSTUP_HOME","HTTPS_PROXY","NO_PROXY","NODE_EXTRA_CA_CERTS","SSL_CERT_FILE","PYTHONPATH","MAVEN_OPTS","GRADLE_USER_HOME","PATH","HOME","REDIS_URL"];
-const out = [`toolchain=${has(e, keep)}`, `withheld=${s.secretsWithheldFrom(e)}`, `gone=${none(e, ["NPM_TOKEN","AWS_SECRET_ACCESS_KEY","PGPASSWORD","DATABASE_URL","STRIPE_SECRET_KEY","OPENAI_API_KEY"])}`,
-  `auth=${has(e, ["ANTHROPIC_API_KEY","GH_TOKEN","LOKI_PROOF_TOKEN"])}`];
+const out = [`toolchain=${has(e, keep)}`, `withheld=${s.secretsWithheldFrom(e)}`, `gone=${none(e, ["SLACK_BOT_TOKEN","AWS_SECRET_ACCESS_KEY","PGPASSWORD","DATABASE_URL","STRIPE_SECRET_KEY","OPENAI_API_KEY"])}`,
+  `auth=${has(e, ["ANTHROPIC_API_KEY","GH_TOKEN","LOKI_PROOF_TOKEN","PWD","SSH_AUTH_SOCK","PASSWORD_STORE_DIR","E2E_STUB_MODE","LOKI_E10_RUN_ID"])}`, `registry=${has(e, ["NPM_TOKEN","CARGO_REGISTRIES_CORP_TOKEN","PIP_INDEX_URL"])}:${s.registryCredentialsKeptIn(e)}`];
 process.env.CLAUDE_CODE_USE_BEDROCK = "1"; out.push(`bedrock=${"AWS_SECRET_ACCESS_KEY" in s.childEnv(call, { provider: "claude" })}`); delete process.env.CLAUDE_CODE_USE_BEDROCK;
-const oc = s.childEnv(call, { provider: "opencode" }); out.push(`opencode=${"OPENAI_API_KEY" in oc && !("NPM_TOKEN" in oc)}`);
+const oc = s.childEnv(call, { provider: "opencode" }); out.push(`opencode=${"OPENAI_API_KEY" in oc && !("SLACK_BOT_TOKEN" in oc)}`);
 console.log(out.join(" "));' 2>&1 | tail -1)"
-has "session env: secret-shaped names are withheld (count only) while toolchain, proxy, provider login and Loki's own names stay" "$SS" "toolchain=true withheld=6 gone=true auth=true bedrock=true opencode=true"
+has "session env: secret-shaped names are withheld (count only) while toolchain, proxy, provider login and Loki's own names stay" "$SS" "toolchain=true withheld=6 gone=true auth=true registry=true:3 bedrock=true opencode=true"
 S10="$ROOT/loki-ts/src/engine10/session.ts" SUP="$ROOT/loki-ts/src/engine10/supervisor.ts"
-grep -q 'isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession("process", cmd, args' "$S10" \
+grep -q 'isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession("process", cmd, args' "$S10" \
     && ok "session.started carries the tier and the withheld count, and every session process starts through launchSession" || bad "session.started tier/count or launchSession wiring missing"
 grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' "$SUP" && grep -q 'road, isolation: isoTier.tier,' "$SUP" && grep -q 'JSON.parse(out), isolation: isoTier.tier' "$SUP" \
     && grep -q 'if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\\n`)' "$SUP" && ! grep -q 'engine legacy' "$SUP" \

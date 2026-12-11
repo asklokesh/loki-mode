@@ -198,9 +198,11 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   secretsWithheld.set(env, withholdSessionSecrets(env, (k) => own.has(k) || providerAuthName(k, cfg.provider, authEnv, routeVars)));
   return env;
 }
-const secretsWithheld = new WeakMap<NodeJS.ProcessEnv, number>();
+const secretsWithheld = new WeakMap<NodeJS.ProcessEnv, { withheld: number; registryKept: number }>();
 /** How many secret-shaped names childEnv withheld from this env (0 for an env it did not build). */
-export const secretsWithheldFrom = (env: NodeJS.ProcessEnv): number => secretsWithheld.get(env) ?? 0;
+export const secretsWithheldFrom = (env: NodeJS.ProcessEnv): number => secretsWithheld.get(env)?.withheld ?? 0;
+/** How many package-registry credentials childEnv kept in this env (credential_env.ts REGISTRY_CREDENTIALS; 0 for an env it did not build). */
+export const registryCredentialsKeptIn = (env: NodeJS.ProcessEnv): number => secretsWithheld.get(env)?.registryKept ?? 0;
 /** FLEET EXECUTOR (#827, fleet lane 3): the one place a session's process is launched under an isolation tier. Today the only executor is a process on
  *  this machine, in its own process group (detached) so the whole tree is killed together; the OS sandbox inside it is Claude Code's own (providers.ts
  *  isolationTier). A container or microVM executor (later lanes) is a new case here, and nothing else in the session runner changes. */
@@ -322,7 +324,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       };
       const uc = ultracodeDecision(opts, cfg), ultra = uc?.on === true; let lastDone = 0, lastDoneMs: number | null = null; // ULTRACODE: the decision childEnv made; the watchdog credit below
       const startedRole = opts.role ?? stageRole(opts.stage); noteRoleModel(startedRole, startedModelOf(opts, cfg.provider)); // ROLE-MODELS: the receipt's models_by_role
-      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), ...(opts.roleModel ? { role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
+      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), ...(opts.roleModel ? { role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
       const onAbort = () => kill("aborted");
       const limitTimer = armTimer(() => kill("limit"), opts.limitS * 1000); // NO-DEFAULT-BUDGET: limitS Infinity (no time limit) arms nothing
       const capUsd = parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"]), effDir = cfg.lokiRoot ? join(cfg.lokiRoot, "metrics", "efficiency") : null, effBase = effDir !== null && capUsd !== null ? calculateCostFromRecords(readEfficiencyDir(effDir)) : 0; const stopBudgetWatch = isGuarded(cfg.provider) && capUsd !== null ? watchBudget(() => (cfg.remaining?.() ?? 1) <= 0 || (effDir !== null && calculateCostFromRecords(readEfficiencyDir(effDir)) - effBase >= capUsd), () => { cfg.emit?.("guard.budget_stop", opts.stage, { provider: cfg.provider }); kill("limit"); }) : () => {}; // PARITY-ENFORCE: live kill on the run cap (LOKI_E10_MAX_COST_USD), not the unset BUDGET_LIMIT

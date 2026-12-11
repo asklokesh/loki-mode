@@ -555,7 +555,7 @@ export function isolationTier(provider: string, env: Readonly<Record<string, str
   const asked = sandboxMode(env), none: IsolationTier = "process, no OS sandbox", boxed: IsolationTier = "process with OS sandbox";
   if (asked === "off") return { tier: none, asked, line: `isolation: ${none}` };
   const a = provider === "claude" ? avail() : { ok: false as const, why: `the OS sandbox is Claude Code's own and ${provider} sessions have none` };
-  if (a.ok) return { tier: boxed, asked, line: `isolation: ${boxed}` };
+  if (a.ok) return { tier: boxed, asked, line: `isolation: ${boxed} (private-registry installs and SSH git inside a session will not work at this tier: their credential files are unreadable in the sandbox)` };
   if (asked === "on") return { tier: none, asked, line: `isolation: ${none}`, refuse: `LOKI_OS_SANDBOX=on asks for the OS sandbox, but ${a.why}. Nothing was run. Set LOKI_OS_SANDBOX=off to run with no OS sandbox, or use \`loki sandbox start\` to run inside a Docker container.` };
   return { tier: none, asked, line: `isolation: ${none} (LOKI_OS_SANDBOX=auto: ${a.why})` };
 }

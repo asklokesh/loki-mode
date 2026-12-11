@@ -107,14 +107,22 @@ const SECRET_PREFIX = /^(AWS|AZURE)_/i; // cloud account credentials and their p
 const URL_NAME = /(^|_)(URL|URI|DSN|CONNECTION_STRING|CONN_STR)$/i, URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/\s@:]*:[^/\s@]+@/i; // DATABASE_URL-style names that carry user:password@
 const SWITCH_VALUE = /^(0|1|true|false|on|off|yes|no)$/i; // a switch carries no secret (LOKI_COST_PIPELINE_KEY=0, AWS_SDK_LOAD_CONFIG=1)
 const NEVER_WITHHELD = /^(GIT_CONFIG_(KEY|VALUE)_\d+|LOKI_RECEIPT_SIGNING_KEY_FILE)$/; // the credential-helper reset above, and a key PATH the session child needs to deny reads of it
+// A name whose last part says what kind of value it holds names a place or a setting, not a secret: a folder, a path, a socket, a terminal, a
+// cache, an id, a host, a port, a duration or a type (PASSWORD_STORE_DIR, SSH_AUTH_SOCK, GPG_TTY, TOKEN_TTL, CLIENT_ID). A URL suffix is still
+// read by its value below, so DATABASE_URL with a password is withheld.
+const PLACE_OR_SETTING = new Set(["DIR", "DIRS", "HOME", "PATH", "SOCK", "SOCKET", "TTY", "CACHE", "ID", "NAME", "HOST", "PORT", "REGION", "TTL", "TIMEOUT",
+  "TYPE", "MODE", "LENGTH", "SIZE", "URL", "URI", "ENDPOINT"]);
 /** True when an environment name (with its value) looks like a secret a session has no use for. Names are split on every non-alphanumeric
- *  character, case-insensitive, and a part must equal one of SECRET_PARTS (so MONKEY_PATH and MAX_OUTPUT_TOKENS are kept). */
+ *  character, case-insensitive, and a part must equal one of SECRET_PARTS (so MONKEY_PATH and MAX_OUTPUT_TOKENS are kept); AWS_* and AZURE_*
+ *  are withheld whole; a name ending in a place or setting word (PLACE_OR_SETTING) is kept unless it is a URL that carries a password. */
 export function secretShapedName(name: string, value: string | undefined): boolean {
-  if (NEVER_WITHHELD.test(name) || (GITHUB_TOKEN_VARS as readonly string[]).includes(name) || name === "PWD" || name === "OLDPWD") return false;
+  if (NEVER_WITHHELD.test(name) || (GITHUB_TOKEN_VARS as readonly string[]).includes(name) || name === "PWD" || name === "OLDPWD") return false; // PWD and OLDPWD are the shell's folders
   if (value !== undefined && SWITCH_VALUE.test(value.trim())) return false;
-  const up = name.toUpperCase();
-  if (SECRET_PREFIX.test(name) || SECRET_WORDS.test(up) || up.split(/[^A-Z0-9]+/).some((p) => SECRET_PARTS.has(p))) return true;
-  return URL_NAME.test(name) && URL_WITH_PASSWORD.test(value ?? "");
+  if (URL_NAME.test(name) && URL_WITH_PASSWORD.test(value ?? "")) return true;
+  if (SECRET_PREFIX.test(name)) return true;
+  const up = name.toUpperCase(), parts = up.split(/[^A-Z0-9]+/).filter(Boolean);
+  if (PLACE_OR_SETTING.has(parts[parts.length - 1] ?? "")) return false;
+  return SECRET_WORDS.test(up) || parts.some((p) => SECRET_PARTS.has(p));
 }
 /** Model-provider keys an opencode session may need (opencode reads the key of whichever provider its model names). */
 export const MODEL_PROVIDER_KEY_VARS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY",
@@ -134,11 +142,33 @@ export function providerAuthName(name: string, provider: string, env: NodeJS.Pro
   if (truthy(env["CLAUDE_CODE_USE_FOUNDRY"]) && /^AZURE_[A-Z0-9_]+$/.test(name)) return true;
   return truthy(env["CLAUDE_CODE_USE_VERTEX"]) && /^(GOOGLE_[A-Z0-9_]+|CLOUD_ML_REGION|VERTEX_REGION_[A-Z0-9_]+)$/.test(name);
 }
-/** Mutates env: deletes every secret-shaped name keep() does not claim. Returns how many were withheld (a count only, never a name or a value). */
-export function withholdSessionSecrets(env: NodeJS.ProcessEnv, keep: (name: string) => boolean): number {
-  let n = 0;
-  for (const [k, v] of Object.entries(env)) if (secretShapedName(k, v) && !keep(k)) { delete env[k]; n++; }
-  return n;
+// PACKAGE-REGISTRY CREDENTIALS (lead decision, #827): at the process tier a session keeps the credentials its package manager needs to install
+// from a private registry, so `npm ci`, `pip install`, `cargo build` and the like still work inside the session on a repository with one. This is
+// the one list. The container tier (later lane) replaces it with a proxy that injects these credentials outside the session, so they never
+// enter it. Everything else secret-shaped stays withheld (publish tokens such as TWINE_* included).
+const REGISTRY_CREDENTIALS: readonly RegExp[] = [
+  /^(NPM_TOKEN|NODE_AUTH_TOKEN|BUN_AUTH_TOKEN|COMPOSER_AUTH|GOAUTH|CARGO_REGISTRY_TOKEN|PIP_INDEX_URL|PIP_EXTRA_INDEX_URL|UV_INDEX_URL|UV_EXTRA_INDEX_URL)$/,
+  /^npm_config_.*(auth|password|token)/i, // npm and pnpm: npm_config__auth, npm_config_//host/:_authToken
+  /^YARN_NPM_AUTH_(TOKEN|IDENT)$/, // yarn berry
+  /^UV_INDEX_[A-Z0-9_]+_(USERNAME|PASSWORD)$/, /^POETRY_(HTTP_BASIC_[A-Z0-9_]+_(USERNAME|PASSWORD)|PYPI_TOKEN_[A-Z0-9_]+)$/, // Python
+  /^CARGO_REGISTRIES_[A-Z0-9_]+_TOKEN$/, // Rust
+  /^ORG_GRADLE_PROJECT_[A-Za-z0-9_]+$/, /^MAVEN_[A-Z0-9_]*(USERNAME|USER|PASSWORD|TOKEN)$/, // Java
+  /^BUNDLE_[A-Z0-9_]+__[A-Z0-9_]+$/, // Ruby: per-host credentials (BUNDLE_GEMS__EXAMPLE__COM)
+  /^(NUGET_[A-Z0-9_]*(TOKEN|PASSWORD|KEY)|NuGetPackageSourceCredentials_[A-Za-z0-9_]+)$/, // .NET
+  /^(ARTIFACTORY|JFROG|NEXUS|CODEARTIFACT|GEMFURY|CLOUDSMITH)_[A-Z0-9_]+$/, // registry services
+];
+/** True for a package-registry credential the session keeps at the process tier (REGISTRY_CREDENTIALS). */
+export const registryCredentialName = (name: string): boolean => REGISTRY_CREDENTIALS.some((r) => r.test(name));
+/** Mutates env: deletes every secret-shaped name that keep() does not claim and that is not a package-registry credential. Returns counts only
+ *  (never a name or a value): withheld, and registryKept (secret-shaped registry credentials left in place). */
+export function withholdSessionSecrets(env: NodeJS.ProcessEnv, keep: (name: string) => boolean): { withheld: number; registryKept: number } {
+  let withheld = 0, registryKept = 0;
+  for (const [k, v] of Object.entries(env)) {
+    if (!secretShapedName(k, v) || keep(k)) continue;
+    if (registryCredentialName(k)) { registryKept++; continue; }
+    delete env[k]; withheld++;
+  }
+  return { withheld, registryKept };
 }
 
 // SESSION-SECRETS item 2: the user's credential stores a session never reads, as absolute paths. One list, three readers: the Read deny rules of both
