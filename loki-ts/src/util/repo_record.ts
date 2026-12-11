@@ -2,6 +2,7 @@
 // identity, not by folder, so every clone of a repository on this machine shares one run index, one set of issue records and leases, and (Builder 2)
 // one bare mirror and its worktrees. Files are the truth; the Hub only indexes them.
 //   VERSION "1\n" | record.json | checkouts/<source_id>.json | runs.jsonl (append-only, start and end line per run) | runs/<run_id>/ (sealed copies)
+//   outcomes.jsonl (append-only, what later happened to each run's pull request, #772; the latest line per run wins)
 //   issues/<n>.json | issues/<n>.lease | mirror.lock | batches/<id>.json | card/ and improve/ (one-time copies of the legacy stores) | import.done
 // Rules: every directory 0700 and every file 0600; every write is a temp file in the same directory then rename (runs.jsonl is the one exception:
 // one O_APPEND write per line); a corrupt or unreadable file reads as absent and never throws; nothing here deletes a directory; the only network
@@ -302,8 +303,11 @@ const isEnd = (j: unknown): j is RunEnd => isObj(j) && j["ev"] === "end" && type
 /** One line, one O_APPEND write (never read-modify-write), so lines from several processes never interleave or overwrite each other. */
 export function appendRun(dir: string, line: RunStart | RunEnd): void {
   if (!(line.ev === "start" ? isStart(line) : isEnd(line))) throw new Error("repo_record: appendRun: malformed line");
+  appendLine(join(dir, "runs.jsonl"), line);
+}
+function appendLine(file: string, line: unknown): void {
   const buf = Buffer.from(JSON.stringify(line) + "\n", "utf8");
-  const fd = openSync(join(dir, "runs.jsonl"), "a", 0o600);
+  const fd = openSync(file, "a", 0o600);
   try {
     if ((fstatSync(fd).mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
     let off = 0;
@@ -322,6 +326,42 @@ export function listRuns(dir: string): { start: RunStart; end: RunEnd | null }[]
     else if (isEnd(j)) { const p = byKey.get(`${j.host_id}\0${j.run_id}`); if (p && p.end === null) p.end = j; }
   }
   return out;
+}
+
+// ---------- outcomes.jsonl (#772) ----------
+
+/** What happened to a run's pull request after Loki delivered it, read from the forge (util/receipt_record.ts readPrOutcome). Files and line counts
+ *  only, never file contents. edit "as-delivered": the pull request's head is the commit Loki delivered; "edited": commits came after it (base_merges
+ *  counts the merge commits among them, which bring base changes into the counts); "unknown": the delivered commit is not known or the comparison
+ *  failed. reverted: false (no revert on the base branch since the merge), the reverting commit, or null (not merged, or not readable). checks: the
+ *  check runs on the delivered commit (on the final head when the delivered one is not known), or null when they could not be read. */
+export interface RunOutcome {
+  v: 1; run_id: string; pr_url: string; read_at: string; verdict: string | null;
+  state: "open" | "draft" | "merged" | "closed"; merged_at: string | null;
+  delivered_head: string | null; final_head: string | null;
+  edit: { kind: "as-delivered" | "edited" | "unknown"; commits: number | null; base_merges: number | null; files: number | null; added: number | null; deleted: number | null; names: string[] };
+  reverted: { sha: string } | false | null;
+  checks: { sha: string; passed: number; failed: number; pending: number; other: number } | null;
+}
+const STATES = ["open", "draft", "merged", "closed"], EDITS = ["as-delivered", "edited", "unknown"];
+const numOrNull = (v: unknown): boolean => v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0);
+export const isOutcome = (j: unknown): j is RunOutcome => isObj(j) && j["v"] === 1 && typeof j["run_id"] === "string" && typeof j["pr_url"] === "string" && typeof j["read_at"] === "string"
+  && strOrNull(j["verdict"]) && STATES.includes(j["state"] as string) && strOrNull(j["merged_at"]) && strOrNull(j["delivered_head"]) && strOrNull(j["final_head"])
+  && isObj(j["edit"]) && EDITS.includes((j["edit"] as Record<string, unknown>)["kind"] as string) && ["commits", "base_merges", "files", "added", "deleted"].every((k) => numOrNull((j["edit"] as Record<string, unknown>)[k]))
+  && Array.isArray((j["edit"] as Record<string, unknown>)["names"]) && ((j["edit"] as { names: unknown[] }).names).every((n) => typeof n === "string")
+  && (j["reverted"] === null || j["reverted"] === false || (isObj(j["reverted"]) && typeof j["reverted"]["sha"] === "string"))
+  && (j["checks"] === null || (isObj(j["checks"]) && typeof j["checks"]["sha"] === "string" && ["passed", "failed", "pending", "other"].every((k) => numOrNull((j["checks"] as Record<string, unknown>)[k]) && (j["checks"] as Record<string, unknown>)[k] !== null)));
+/** One outcome line, one O_APPEND write, like runs.jsonl. Throws on a malformed outcome. */
+export function appendOutcome(dir: string, o: RunOutcome): void {
+  if (!isOutcome(o)) throw new Error("repo_record: appendOutcome: malformed outcome");
+  appendLine(join(dir, "outcomes.jsonl"), o);
+}
+/** The latest outcome per run id (file order), corrupt lines skipped. Never throws. */
+export function readOutcomes(dir: string): Map<string, RunOutcome> {
+  const m = new Map<string, RunOutcome>();
+  let text = ""; try { text = readFileSync(join(dir, "outcomes.jsonl"), "utf8"); } catch { return m; }
+  for (const l of text.split("\n")) { if (!l.trim()) continue; try { const j: unknown = JSON.parse(l); if (isOutcome(j)) m.set(j.run_id, j); } catch { /* skipped */ } }
+  return m;
 }
 
 /** The record and start line of a run, by the Hub's (source, run) key. The start line's folder is accepted only when it is a managed worktree of that

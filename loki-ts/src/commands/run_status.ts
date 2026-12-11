@@ -327,14 +327,18 @@ export function collectRuns(env: NodeJS.ProcessEnv, nowMs: number): RunRow[] {
 
 /** `loki runs [--json]`: every run across the registered projects (`loki projects`). */
 export function runRunsList(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): number | Promise<number> {
-  const usage = "Usage: loki runs [--json] [--remote]\n";
-  let json = false, remote = false;
+  const usage = "Usage: loki runs [--json] [--remote | --outcomes [--no-refresh]]\n";
+  let json = false, remote = false, outcomes = false, refresh = true;
   for (const a of argv) {
     if (a === "--json") json = true;
+    else if (a === "--outcomes") outcomes = true; // #772: what happened to this repository's Loki pull requests after delivery
+    else if (a === "--no-refresh") refresh = false;
     else if (a === "--remote") remote = true; // ADR-0007: this repository's Loki pull requests and their receipts, read from GitHub
-    else if (a === "--help" || a === "-h") { process.stdout.write(`${usage}  Lists runs across the projects registered with: loki projects add <path>\n  --remote lists this repository's Loki pull requests on GitHub with each receipt's verdict and whether it is verified, unchecked or unverified, and adds them to this machine's run record\n`); return 0; }
+    else if (a === "--help" || a === "-h") { process.stdout.write(`${usage}  Lists runs across the projects registered with: loki projects add <path>\n  --remote lists this repository's Loki pull requests on GitHub with each receipt's verdict and whether it is verified, unchecked or unverified, and adds them to this machine's run record\n  --outcomes shows what happened to this repository's Loki pull requests after delivery: merged as delivered or edited (files and line counts), closed, reverted, check results; it reads GitHub first (reads only, only when gh is signed in) unless --no-refresh\n`); return 0; }
     else { process.stderr.write(`loki runs: unknown argument ${a}\n${usage}`); return 1; }
   }
+  if (outcomes && remote) { process.stderr.write(`loki runs: --outcomes and --remote are separate views\n${usage}`); return 1; }
+  if (outcomes) return import("../util/receipt_record.ts").then((m) => m.runOutcomes(json, refresh, { env }));
   if (remote) return import("../util/receipt_record.ts").then((m) => m.runRemoteRuns(json, { env }));
   const rows = collectRuns(env, Date.now());
   if (json) { process.stdout.write(`${JSON.stringify(rows)}\n`); return 0; }

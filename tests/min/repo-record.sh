@@ -20,6 +20,12 @@
 #             push and the side effects stops every side effect; K3 no rewrite (non fast-forward refused, no rebase, amend or force in the claim
 #             code); K4 continuing a draft is a leased takeover; K5 old loki/e10-* drafts and no-claim runs read as before; K6 rung L0 and runs
 #             with no claim; K7 stale claims released only when safe; K8 release at a run end with no pull request; K9 merges pass the head sha
+#   outcomes  O1-O8 (#772, util/receipt_record.ts and repo_record.ts outcomes.jsonl; gh is a fixture function, every call checked to be a GET to the
+#             record's host): O1 merged as delivered with check counts; O2 edited after delivery (files and line counts, base merges apart); O3 revert
+#             found by the merge sha or "Reverts owner/repo#N", an unrelated one not; O4 gh not signed in: only auth status, nothing stored; O5 delivered
+#             commit from the record's run copy, one row per pull request, another repository or host never read, outcomes.jsonl 0600; O6 final
+#             outcomes not re-read; O7 loki runs --outcomes table, --json, --no-refresh makes no call; O8 the implement brief block from the judge,
+#             none when not relevant, failed or LOKI_OUTCOMES=off
 #
 # Planted defects used to prove this suite can fail (2026-12-09, each planted alone in repo_record.ts, run, restored, rerun green):
 #   P1 parseRemote: host not lower-cased                         -> A1 red
@@ -45,6 +51,13 @@
 #   P20 pushedBranchOf: always the run branch                      -> K2a red
 #   P21 staleClaim: no age limit for another machine's bare claim  -> K11 red (written 2026-12-10, not yet run)
 #   P22 releaseClaim: claim_sha not compared with the tip          -> K12 red (written 2026-12-10, not yet run)
+# Outcomes (2026-12-10, written, not yet run in this suite; each planted alone in receipt_record.ts against the O legs run directly, restored, cmp):
+#   Q1 ghSignedIn: always true                                     -> O4 red
+#   Q2 outcomeRows: no own-repository and own-host check           -> O5 red
+#   Q3 refreshOutcomes: final outcomes read again                  -> O6 red
+#   Q4 readPrOutcome: delivered == head not taken as as-delivered  -> O1, O5 red
+#   Q5 outcomesBrief: the relevant flag ignored                    -> O8 red
+#   Q6 readPrOutcome: "Reverts owner/repo#N" not matched           -> O3 red
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
