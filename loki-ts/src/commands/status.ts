@@ -11,8 +11,9 @@
 // matches bash byte-for-byte. jq is shelled out (same as bash) for the
 // orchestrator phase / pending task count branches.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { resolve, basename } from "node:path";
-import { homedir } from "node:os";
+import { resolve, basename, dirname, join, relative } from "node:path";
+import { homedir, hostname } from "node:os";
+import { processStartTime } from "../util/run_pid.ts";
 import { commandExists, run } from "../util/shell.ts";
 import { findPython3 } from "../util/python.ts";
 import { BOLD, CYAN, GREEN, YELLOW, RED, DIM, NC } from "../util/colors.ts";
@@ -718,6 +719,108 @@ export function otherFoldersLine(repoDir: string): string | null {
   if (runs.length === 0) return null;
   const shown = runs.slice(0, 3).map((r) => `${r.path} (run ${r.run_id}${r.issue !== null ? `, issue #${r.issue}` : ""})`).join(", ");
   return `Other folders: ${runs.length} live run${runs.length === 1 ? "" : "s"} of this repository: ${shown}${runs.length > 3 ? `, and ${runs.length - 3} more` : ""}`;
+}
+
+// A long goal run as a program (features/speed/run_group.ts ProgramRecord, .loki/milestones/<id>.json), for `loki status` (printed by
+// commands/run_status.ts runModernStatus before the single-run lines). null when this folder holds no program record (a plain milestone record is
+// not one), so status output is then unchanged. Read only: never opens, stamps or writes the record. Never throws.
+export interface ProgramPartRow { id: string; wave: number; title: string; state: "done" | "running" | "held" | "lost" | "superseded" | "not started"; run_id: string | null; receipt: string | null; note: string | null }
+export interface ProgramQuestion { part: string; run_id: string; question: string; answer_with: string }
+export interface ProgramStatus {
+  program_id: string; goal: string; record: string; wave: number; state: "running" | "waiting" | "stopped" | "finished" | "unknown";
+  waiting_for: { reason: string; resets_at: string | null } | null;
+  counts: Record<ProgramPartRow["state"], number>; parts: ProgramPartRow[];
+  acceptance: { proven: number; total: number; open: number; dropped: { id: string; text: string; reason: string | null }[] };
+  questions: ProgramQuestion[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
+  elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string;
+}
+export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): Promise<{ status: ProgramStatus; text: string } | null> {
+  if (!existsSync(join(repoDir, ".loki", "milestones"))) return null; // no record folder: nothing is loaded
+  try {
+    const rg = await import("../features/speed/run_group.ts"), ev = await import("../engine10/events.ts"), rs = await import("./run_status.ts");
+    let p = rg.openProgramFor(repoDir);
+    if (!p) { // no open program: the newest finished one
+      const dir = join(repoDir, ".loki", "milestones"); let at = -1;
+      for (const n of existsSync(dir) ? readdirSync(dir) : []) {
+        if (!/^[0-9a-f]{16}\.json$/.test(n)) continue;
+        const path = join(dir, n); let r: Partial<import("../features/speed/run_group.ts").ProgramRecord> | null = null, m = 0;
+        try { r = JSON.parse(readFileSync(path, "utf8")); m = statSync(path).mtimeMs; } catch { continue; }
+        if (r && Array.isArray(r.waves) && Array.isArray(r.acceptance) && typeof r.goal === "string" && r.complete === true && m > at) { at = m; p = { path, rec: r as import("../features/speed/run_group.ts").ProgramRecord }; }
+      }
+    }
+    if (!p) return null;
+    const rec = p.rec, id = rec.spec_sha256.slice(0, 16), answers = Array.isArray(rec.answers) ? rec.answers : [];
+    const runsOf = (x: { worktree: string | null }): string => (x.worktree ? join(x.worktree, ".loki", "runs") : rs.runsRoot(env, repoDir));
+    const eventsOf = (x: { run_id: string | null; worktree: string | null; state: string; started_at: string | null }) => {
+      const root = runsOf(x);
+      if (x.run_id) return { run: x.run_id, root, events: ev.readEvents(rs.eventsPath(root, x.run_id)) };
+      if (x.state !== "started" || !x.started_at) return null;
+      const hit = rs.pickRun(root, nowMs), first = hit?.events[0]?.ts; // a local part's run id is known only after it returns: its run is the newest one started after the part
+      return hit && first && Date.parse(first) >= Date.parse(x.started_at) - 60_000 ? { run: hit.id, root, events: hit.events } : null;
+    };
+    const rows: ProgramPartRow[] = [], questions: ProgramQuestion[] = [], waits: { reason: string; resets_at: string | null }[] = [];
+    let usd = 0, measured = 0, costRuns = 0, firstStart = Infinity, lastStart = -Infinity, authAt = -Infinity;
+    for (const w of rec.waves) for (const x of Object.values(w.parts)) {
+      const newest = rg.findPart(rec, x.id) === x, sup = (x as { superseded_by?: unknown }).superseded_by; // a part planned again in a later round, or re-scoped by the planner
+      const state: ProgramPartRow["state"] = !newest || (typeof sup === "string" && sup) ? "superseded" : x.state === "done" ? "done" : x.state === "started" ? "running" : x.state === "held" ? "held" : x.state === "lost" ? "lost" : "not started";
+      const startMs = x.started_at ? Date.parse(x.started_at) : NaN;
+      if (Number.isFinite(startMs)) { firstStart = Math.min(firstStart, startMs); lastStart = Math.max(lastStart, startMs); }
+      const got = eventsOf(x), evs = got?.events ?? [];
+      if (evs.length || x.result) costRuns++;
+      if (evs.length) { const c = ev.runCostUsd(evs, false, dirname(got!.root)); if (c !== null) { usd += c; measured++; } }
+      const done = evs.findLast((e) => e.type === "run.completed"), verdict = typeof done?.data["verdict"] === "string" ? done.data["verdict"] as string : x.result?.verdict ?? null;
+      if (state === "running" && !done) { const last = evs[evs.length - 1]; if (last?.type === "session.waiting") waits.push({ reason: String(last.data["reason"] ?? "a provider wait"), resets_at: typeof last.data["resets_at"] === "string" ? last.data["resets_at"] as string : typeof last.data["resets"] === "string" ? last.data["resets"] as string : null }); }
+      if (newest && state !== "done" && evs.findLast((e) => e.type === "escalated")?.data["stop"] === "fatal:auth") authAt = Math.max(authAt, Number.isFinite(startMs) ? startMs : -Infinity);
+      if (newest && state !== "superseded" && verdict === "SPEC_CONFLICT" && got && !answers.some((a) => a.source.startsWith(`loki answer ${got.run}`))) {
+        const card = ev.questionOf(evs), why = ev.conflictReasonOf(evs);
+        questions.push({ part: x.id, run_id: got.run, question: (card?.summary ?? why ?? "the part stopped on a question about the goal").replace(/\s+/g, " ").slice(0, 300), answer_with: `loki answer ${got.run} --text "<your answer>"` });
+      }
+      const receipt = x.result?.receipt ?? (got && existsSync(join(got.root, got.run, "receipt.json")) ? relative(repoDir, join(got.root, got.run, "receipt.json")) : null);
+      rows.push({ id: x.id, wave: w.n, title: x.title.replace(/\s+/g, " ").slice(0, 100), state, run_id: x.run_id ?? got?.run ?? null, receipt, note: x.note });
+    }
+    const counts = { done: 0, running: 0, held: 0, lost: 0, superseded: 0, "not started": 0 } as ProgramStatus["counts"];
+    for (const r of rows) counts[r.state]++;
+    const acc = rec.acceptance, proven = acc.filter((l) => l.state === "proven").length, open = acc.filter((l) => l.state === "open").length;
+    const dropped = acc.filter((l) => l.state === "dropped").map((l) => ({ id: l.id, text: l.text.replace(/\s+/g, " ").slice(0, 160), reason: l.reason }));
+    const ob = rec.opened_by ?? { host: "unknown", pid: 0, pid_start: null, at: "" }, here = ob.host === hostname(), live = processStartTime(ob.pid), alive = here ? live !== null && (ob.pid_start === null || live === ob.pid_start) : null;
+    if (alive === false) for (const r of rows) if (r.state === "running") r.note = "its process is gone; loki start here resumes it";
+    const login = Number.isFinite(authAt) && authAt === lastStart; // only the most recently started part's failed login, not an old one
+    const waiting_for = rec.complete || alive === false ? null : waits[0] ?? (login ? { reason: "login", resets_at: null } : questions.length && counts.running === 0 ? { reason: "an answer", resets_at: null } : null);
+    const state: ProgramStatus["state"] = rec.complete ? "finished" : alive === false ? "stopped" : waiting_for ? "waiting" : alive === true ? "running" : "unknown"; // a dead driver waits for nothing
+    const elapsed = Number.isFinite(firstStart) ? Math.max(0, ((rec.complete ? statSync(p.path).mtimeMs : nowMs) - firstStart) / 1000) : null;
+    const next = rec.complete ? "Nothing to do: the program finished. Each part's receipt is listed above."
+      : questions.length ? `Answer the open question: ${questions[0]!.answer_with}. ${state === "stopped" ? "Then run loki start here: it continues the program." : "Parts that do not depend on it go on."}`
+      : waiting_for?.reason === "usage_limit" ? "Nothing to do: it goes on by itself once the provider's usage limit resets."
+      : waiting_for?.reason === "login" ? "Sign in to your provider again, then run loki start here: the program continues where it stopped."
+      : waiting_for ? `Nothing to do while it waits for ${waiting_for.reason}.`
+      : state === "running" ? "Nothing to do. To steer it: loki answer --text \"<your direction>\" (the next round's planner reads it)."
+      : state === "unknown" ? `It was opened on host ${ob.host}; check it there, or run loki start here to continue it on this machine.`
+      : "Run loki start here: it continues the program.";
+    const status: ProgramStatus = { program_id: id, goal: rec.goal, record: relative(repoDir, p.path), wave: rec.waves.length, state, waiting_for, counts, parts: rows, acceptance: { proven, total: acc.length, open, dropped }, questions, answers: answers.length,
+      usd_so_far: measured ? usd : null, cost_measured: measured, cost_runs: costRuns, elapsed_s: elapsed, opened_by: { host: ob.host, pid: ob.pid, this_host: here, alive }, next };
+    const fmt = (await import("../engine10/output.ts")).formatDuration;
+    const doing = state === "finished" ? "is finished" : state === "running" ? "is running now" : state === "stopped" ? "is stopped (nothing is working on it)"
+      : state === "unknown" ? `was opened on another machine (${ob.host}), so this one cannot tell whether it is running`
+      : waiting_for!.reason === "usage_limit" ? `is waiting for the provider's usage limit to reset${waiting_for!.resets_at ? ` (at ${waiting_for!.resets_at})` : ""}`
+      : waiting_for!.reason === "login" ? "is waiting for you to sign in to the provider again" : waiting_for!.reason === "an answer" ? "is waiting for your answer" : `is waiting (${waiting_for!.reason})`;
+    const cost = !costRuns ? "no part has run yet" : measured === 0 ? `not measured (${costRuns} part run${costRuns === 1 ? "" : "s"})` : measured < costRuns ? `partial: $${usd.toFixed(2)} for ${measured} of ${costRuns} part runs` : `$${usd.toFixed(2)} for ${costRuns} part run${costRuns === 1 ? "" : "s"}`;
+    const lines = [
+      `This folder has a long goal running as a program; it ${doing}. It is on round ${rec.waves.length} of parts, ${counts.done} of ${rows.length - counts.superseded} parts are done, and ${proven} of ${acc.length} goal lines are proven.`,
+      `  Goal: ${rec.goal.replace(/\s+/g, " ").slice(0, 300)}`,
+      `  Round: ${rec.waves.length} (a round is a set of parts planned together; the planner plans the next round when this one settles)`,
+      `  Parts: ${counts.done} done, ${counts.running} running, ${counts.held} held, ${counts.lost} lost, ${counts.superseded} superseded, ${counts["not started"]} not started`,
+      ...rows.map((r) => `    ${r.state.padEnd(11)} ${r.id} (round ${r.wave}) ${r.title}: receipt ${r.receipt ?? "none yet"}${r.note ? ` (${r.note})` : ""}`),
+      `  Goal lines: ${proven} of ${acc.length} proven, ${open} open, ${dropped.length} dropped`,
+      ...dropped.map((l) => `    dropped ${l.id}: ${l.text} (reason: ${l.reason ?? "none written"})`),
+      ...(questions.length ? [`  Open questions (nobody has answered them; other parts go on):`, ...questions.map((q) => `    part ${q.part}: ${q.question}  Answer: ${q.answer_with}`)] : []),
+      ...(answers.length ? [`  Answers and directions given: ${answers.length} (the next round's planner reads them)`] : []),
+      `  Cost so far: ${cost}`,
+      `  Time so far: ${elapsed === null ? "no part has started yet" : `${fmt(elapsed)} since the first part started${rec.complete ? " (to when the record was last written)" : ""}`}`,
+      `  Opened by: host ${ob.host}, process ${ob.pid}${here ? (alive ? " (alive)" : " (no longer running)") : ""}; record ${status.record}`,
+      `  Next: ${next}`,
+    ];
+    return { status, text: lines.join("\n") };
+  } catch { return null; }
 }
 
 // 133-F4: newest sealed receipt's verdict, read from the receipt field only

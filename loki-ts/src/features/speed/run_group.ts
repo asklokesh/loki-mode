@@ -518,6 +518,9 @@ const opener = (): ProgramRecord["opened_by"] => ({ host: hostname(), pid: proce
 
 /** Writes the record; throws ProgramWriteError when it cannot (full disk, unwritable folder). A caller never goes on as if it were written. */
 export function writeProgram(path: string, rec: ProgramRecord): void {
+  // `loki answer` appends to the record on disk while a driver holds it in memory: keep every answer row on disk the memory copy lacks (matched on at and text)
+  const disk = readJson(path);
+  if (disk?.["spec_sha256"] === rec.spec_sha256 && Array.isArray(disk["answers"])) for (const a of disk["answers"] as ProgramAnswer[]) if (a && typeof a.text === "string" && !rec.answers.some((x) => x.at === a.at && x.text === a.text)) rec.answers.push(a);
   try { mkdirSync(dirname(path), { recursive: true }); atomicWriteJson(path, rec); } catch (e) { throw new ProgramWriteError(`the program record ${path} could not be written (${(e as Error).message}); the previous record is unchanged`); }
 }
 /** The record for this goal, else (planText given) an old milestone record keyed by its plan text, adopted as wave 1 (not written). */

@@ -486,4 +486,67 @@ console.log(f.join(","));' 2>&1)"
     && ok "program record: parts keyed by id and a held part holds only its dependents; one landed test for local and origin (lost, never VERIFIED; its lines reopen); progress counts only lines that existed before the wave; a failed write throws; the oracle is available only by its ref, blob hashes and sealing receipt and ran only on measured evidence; the inventory is measured and accounted; steer goes into answers; old milestone records are found; a bare start names the open program" \
     || bad "program record gave: $PG"
 
+# --- PROGRAM SURFACE (#827, lane P6): loki status shows a program, loki answer reaches its next round ---------------------------------------
+# Fields: 1 with no program record, loki status (text and --json) is the same with and without a plain milestone record, with and without a run,
+# and programStatus is null; 2 a program with parts done, running (waiting on a usage limit, read from session.waiting), held, lost, superseded
+# (planned again in round 2) and not started, a proven and a dropped line, and an unanswered part question: counts, state, reset time, round,
+# the plain first sentence, receipts, the dropped reason, the answer command, the program shown before the single-run lines, and --json carries
+# it under "program"; 3 loki answer to the part question and a bare direction both land in record.answers for round 3 without a resume, survive
+# the next write of a driver that held the record from before both answers, and the question is no longer open; 4 a finished program reads
+# finished, and with no program and no run a bare answer keeps the refusal of today; 2b a gone driver reads stopped, not waiting; 3b a decision
+# with no run id that would reach a part run is refused (never a hand resume of a part).
+# Planted defect, run and turned the leg red (2026-12-11): writeProgram without the answers merge (3).
+P6="$(cd "$ROOT/loki-ts" && env -u LOKI_DIR -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE P6_DIR="$T/p6" GIT_CONFIG_GLOBAL=/dev/null bun -e '
+const rg = await import("./src/features/speed/run_group.ts"), st = await import("./src/commands/status.ts"), rs = await import("./src/commands/run_status.ts"), ba = await import("./src/features/blocked_answer.ts");
+const fs = require("node:fs"), cp = require("node:child_process"), D = process.env.P6_DIR, f = []; fs.mkdirSync(D + "/home", { recursive: true });
+const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const repo = (n) => { const r = D + "/" + n; fs.mkdirSync(r, { recursive: true }); g(r, "init", "-q", "-b", "main"); g(r, "config", "user.name", "t"); g(r, "config", "user.email", "t@example.invalid"); g(r, "commit", "-q", "--allow-empty", "-m", "base"); return r; };
+let seq = 0; const ev = (r, run, type, data, stage = null, ts = new Date().toISOString()) => { const d = r + "/.loki/runs/" + run; fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(d + "/events.jsonl", JSON.stringify({ v: 1, seq: seq++, ts, run, type, stage, data }) + "\n"); };
+const cap = async (r, argv) => { const w = process.stdout.write.bind(process.stdout); let o = ""; process.stdout.write = (s) => { o += s; return true; }; try { await rs.runModernStatus(argv, { LOKI_CONTROL: "0", LOKI_E10_REPO_DIR: r, HOME: D + "/home" }); } finally { process.stdout.write = w; } return o; };
+// 1 no program record: status output (text and --json) is the same with and without a plain milestone record, with and without a run
+const R1 = repo("plain"), a0 = await cap(R1, []), j0 = await cap(R1, ["--json"]);
+fs.mkdirSync(R1 + "/.loki/milestones", { recursive: true }); fs.writeFileSync(rg.milestoneRecordPath(R1, "plan"), JSON.stringify({ spec_sha256: "x", spec_path: null, milestones: [] }));
+const a1 = await cap(R1, []), j1 = await cap(R1, ["--json"]);
+ev(R1, "e10-20261211T000000Z-aaaa", "run.started", {}); ev(R1, "e10-20261211T000000Z-aaaa", "run.completed", { verdict: "VERIFIED" });
+const b1 = await cap(R1, ["--json"]); fs.rmSync(R1 + "/.loki/milestones", { recursive: true }); const b0 = await cap(R1, ["--json"]);
+f.push([a0 === a1, j0 === j1, a0.startsWith(rs.NO_RUN_HINT), b0 === b1.replace(/"last_event_ago_s":\d+/, (m) => b0.match(/"last_event_ago_s":\d+/)[0]), !b1.includes("program"), await st.programStatus(R1) === null].join(":"));
+// 2 a program: parts done, running (waiting on a usage limit), held, lost, superseded, not started; a dropped line; an open question
+const R = repo("prog"), GOAL = "port the billing app to go", head = g(R, "rev-parse", "HEAD"), RUN3 = "e10-20261211T010000Z-p3", RUN4 = "e10-20261211T010000Z-p4";
+const p = rg.openProgram(R, GOAL);
+rg.planWave(p, [{ id: "p1", title: "pin billing behaviour", slice: "s" }, { id: "p2", title: "port invoices", slice: "s" }, { id: "p3", title: "port taxes", slice: "s" }, { id: "p4", title: "port refunds", slice: "s" }, { id: "p5", title: "port reports", slice: "s" }]);
+rg.finishPart(R, p, "p1", { run_id: null, verdict: "VERIFIED", rc: 0, head_sha: head, receipt: ".loki/runs/e10-p1/receipt.json" }, "HEAD");
+rg.finishPart(R, p, "p2", { run_id: null, verdict: "FAILED", rc: 1, head_sha: null, receipt: ".loki/runs/e10-p2/receipt.json" }, "HEAD");
+rg.startPart(p, "p3", { run_id: RUN3, worktree: null }); ev(R, RUN3, "run.started", {}); ev(R, RUN3, "session.waiting", { reason: "usage_limit", resets_at: "2026-12-12T03:00:00.000Z", heartbeat: false });
+rg.finishPart(R, p, "p4", { run_id: RUN4, verdict: "SPEC_CONFLICT", rc: 5, head_sha: null, receipt: null }, "HEAD"); ev(R, RUN4, "run.started", {}); ev(R, RUN4, "stage.completed", { task: "port refunds" }, "intake"); ev(R, RUN4, "run.completed", { verdict: "SPEC_CONFLICT" });
+p.rec.waves[0].parts.p5.state = "lost"; rg.writeProgram(p.path, p.rec);
+rg.planWave(p, [{ id: "p2", title: "port invoices, smaller", slice: "s" }]);
+const [L1, L2] = rg.addAcceptance(p, 1, [{ text: "invoices match" }, { text: "taxes match" }, { text: "fax export works" }]); rg.proveLine(p, L1, { part: "p1", receipt: ".loki/runs/e10-p1/receipt.json" }); rg.dropLine(p, "L3", "no customer uses fax");
+const s1 = await st.programStatus(R), c = s1.status.counts, t1 = await cap(R, []), jj = JSON.parse(await cap(R, ["--json"]));
+f.push([c.done, c.running, c.held, c.lost, c.superseded, c["not started"], s1.status.state, s1.status.waiting_for.reason, s1.status.waiting_for.resets_at, s1.status.wave, s1.status.acceptance.proven + "/" + s1.status.acceptance.total, s1.status.acceptance.dropped[0].reason,
+  s1.status.questions.map((q) => q.part + "@" + q.run_id).join("+"), s1.status.opened_by.pid === process.pid, s1.status.opened_by.alive,
+  /^This folder has a long goal running as a program; it is waiting for the provider.s usage limit to reset \(at 2026-12-12T03:00:00.000Z\)\. It is on round 2 of parts, 1 of 5 parts are done, and 1 of 3 goal lines are proven\.\n  Goal: port the billing app to go\n/.test(t1),
+  t1.includes("receipt .loki/runs/e10-p1/receipt.json") && t1.includes("dropped L3: fax export works (reason: no customer uses fax)") && t1.includes(`Answer: loki answer ${RUN4} --text`), t1.indexOf("This folder") < t1.indexOf("Loki 10 run "),
+  jj.program.program_id === p.rec.spec_sha256.slice(0, 16) && jj.program.parts.length === 6 && jj.run_id !== undefined].join(":"));
+// 2b the driver process is gone (its start time differs): stopped, not waiting on the old usage limit, and the next step starts it again
+const keep = structuredClone(p.rec); p.rec.opened_by.pid_start = "not this process"; rg.writeProgram(p.path, p.rec); const sx = await st.programStatus(R); p.rec = keep; rg.writeProgram(p.path, p.rec);
+f.push([sx.status.state, sx.status.waiting_for, sx.status.opened_by.alive, sx.status.next.includes("Then run loki start here")].join(":"));
+// 3 loki answer: a part question goes into the record (no resume, other parts go on); a direction with no run id goes into the record too
+const resumed = [], outs = [], errs = [], deps = { repoDir: R, env: {}, answerDir: D + "/answers", resume: async (id) => { resumed.push(id); return 0; }, out: (l) => outs.push(l), err: (l) => errs.push(l) };
+const drv = rg.readProgram(R, GOAL); // a driver holding the record in memory
+const r1 = await ba.runAnswer([RUN4, "--text", "refunds follow the 2025 rules"], deps), r2 = await ba.runAnswer(["--text", "keep the old API names"], deps);
+rg.startPart(drv, "p2", { run_id: null, worktree: null }); // the next write by the driver, from its memory copy taken before both answers
+const back = rg.readProgram(R, GOAL).rec, s2 = await st.programStatus(R);
+f.push([r1, r2, resumed.length, back.answers.map((a) => a.wave + "=" + a.source + "=" + a.text).join("|"), drv.rec.answers.length, rg.findPart(back, "p2").state, s2.status.questions.length, s2.status.answers, errs.length].join(":"));
+// 3b with no run id, a decision that would reach a part run (the newest blocked run here) is refused, never a hand resume
+const e2 = [], r4 = await ba.runAnswer(["--decide"], { ...deps, err: (l) => e2.push(l) });
+f.push([r4, resumed.length, /newest question is from a part of the open program/.test(e2.join("|"))].join(":"));
+// 4 finished: shown as finished with nothing to do; a bare answer with no program and no run keeps the refusal of today
+p.rec = back; p.rec.complete = true; rg.writeProgram(p.path, p.rec); const s3 = await st.programStatus(R);
+const R3 = repo("none"), e3 = [], r3 = await ba.runAnswer(["--text", "hello"], { ...deps, repoDir: R3, err: (l) => e3.push(l) });
+f.push([s3.status.state, s3.status.next.startsWith("Nothing to do: the program finished"), r3, e3.join("|")].join(":"));
+console.log(f.join(","));' 2>&1)"
+[ "$P6" = "true:true:true:true:true:true,1:1:1:1:1:1:waiting:usage_limit:2026-12-12T03:00:00.000Z:2:1/3:no customer uses fax:p4@e10-20261211T010000Z-p4:true:true:true:true:true:true,stopped::false:true,0:0:0:3=loki answer e10-20261211T010000Z-p4 (part p4)=refunds follow the 2025 rules|3=loki answer=keep the old API names:2:started:0:2:0,2:0:true,finished:true:2:loki answer: no runs found; nothing is BLOCKED" ] \
+    && ok "program surface: status shows the program (plain sentence, parts with receipts, lines, waits, open questions, next step) and is unchanged with no program record; loki answer lands in the record for the next round and survives a driver write" \
+    || bad "program surface gave: $P6"
+
 finish
