@@ -1691,7 +1691,7 @@ grep -q '^B 3 s1=VERIFIED,s2=FAILED,s3=SPEC_CONFLICT,s4=VERIFIED ' <<< "$PAR" \
     && ok "parallel: a FAILED and a SPEC_CONFLICT slice do not stop the independent slices or the dependent of a passing slice" || bad "parallel: case B wrong"
 grep -q '^C [0-9] s1=SPEC_CONFLICT,s2=VERIFIED,s3=VERIFIED,s4=SKIPPED [^@]*$' <<< "$PAR" \
     && ok "parallel: a SPEC_CONFLICT slice with a kept branch (--no-pr) skips only its dependent, which never starts" || bad "parallel: case C wrong"
-grep -q '^T 4 1 1 4 4$' <<< "$PAR" && ok "parallel: epicParallel is claude 4, LOKI_EPIC_PARALLEL=1 gives 1, opencode 1, capped at 4, an invalid value ignored" || bad "parallel: epicParallel table wrong"
+grep -q '^T 4 1 1 9 4$' <<< "$PAR" && ok "parallel: epicParallel is claude 4 by default, LOKI_EPIC_PARALLEL=1 gives 1, opencode 1, a user's 9 is used as given (no Loki ceiling), an invalid value ignored" || bad "parallel: epicParallel table wrong"
 grep -qF '$0.39 for 1 of 2 sessions  ' <<< "$PAR" || true
 grep -q '^PC rc0 | #24 s2 VERIFIED  pr none  cost partial: \$0.39 for 1 of 2 sessions | Cost: *partial: \$0.59 for 2 of 3 (3 slice runs)$' <<< "$PAR" \
     && ok "parallel: startIssueEpic prints a partially priced slice as partial: \$0.39 for 1 of 2 sessions (never NOT RECORDED) and adds it to the Cost line" || bad "parallel: partial slice cost wiring wrong: $(printf '%s\n' "$PAR" | grep '^PC')"
@@ -2427,7 +2427,7 @@ grep -qxF 'judged {"size":"large","plan_or_skip":"plan","reason":"two products",
     && grep -qxF 'note2 Loki reads this as 2 separate pieces of work; it is building them as one. Start it with --split to build them as ordered parts.' <<< "$TS" \
     && grep -qxF 'noteN Loki reads this as several separate pieces of work; it is building them as one. Start it with --split to build them as ordered parts.' <<< "$TS" \
     && grep -qxF 'noteS null' <<< "$TS" && grep -qxF 'on false true' <<< "$TS" \
-    && ok "text split TS1: the judge's piece count is kept only on a large answer of 2 to 20; the sentence names the count or says several; no sentence below large; the split is off by default" || bad "text split TS1: judged size or sentence wrong"
+    && ok "text split TS1: the judge's piece count is kept only on a large answer of 2 or more; the sentence names the count or says several; no sentence below large; the split is off by default" || bad "text split TS1: judged size or sentence wrong"
 grep -qxF 'part null asked 0' <<< "$TS" && ok "text split TS2: a part run of a split task never asks for a split again" || bad "text split TS2: a part run split again"
 grep -q '^local rc6 calls 1 first {"first":"Milestone 1 of 2: part s1.","before":true,"part":"1"} | loki: the intake judge read it as 2 independent deliverables: a UI redesign and a chat agent are separate products; asking for a split into ordered parts, each built and proved on its own | task split into 2 parts: s1, s2<-s1; up to 1 at once | Outcome: *PARTIAL | rows s1:PARTIAL,s2:SKIPPED$' <<< "$TS" \
     && ok "text split TS3: with no origin the parts are shown with their acceptance lines before the first part runs, run in order in this folder as part runs, part 1 PARTIAL stops part 2, and the whole reads PARTIAL with both parts recorded" || bad "text split TS3: local path wrong: $(grep '^local' <<< "$TS")"
@@ -2454,8 +2454,8 @@ delete process.env.LOKI_JUDGE; delete process.env.LOKI_E10_RUN_ID;
 const j = await sv.textIntakeSize(process.cwd(), process.cwd() + "/.loki/runs/" + run, "redesign the UI and add a chat agent");
 console.log("cost " + (j && j.pieces) + " " + seen + " " + (process.env.LOKI_E10_RUN_ID ?? "unset") + " " + cl.sumChildLedger(process.cwd() + "/.loki", run).partialUsd);
 console.log("flags " + JSON.stringify(sp.runFlags({ split: true }).flags) + " " + sp.runFlags({ split: "yes" }).ok + " " + JSON.stringify(sp.runFlags({}).flags));' 2>&1)"
-grep -qxF 'cost 2 e10-20261211T000000Z-abcd unset 0.0123' <<< "$TS7" && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/NewWork.tsx" \
-    && ok "text split TS7: the pre-worker intake judge's ledger line carries the run's id (so the Cost line and ledger total include it) and the id is put back; the Hub's Split box sends --split through /v1/start and /v1/contract, and only a boolean is accepted" || bad "text split TS7: $TS7"
+grep -qxF 'cost 2 e10-20261211T000000Z-abcd unset 0.0246' <<< "$TS7" && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/NewWork.tsx" \
+    && ok "text split TS7: the pre-worker intake judge's ledger lines (the size question and, on a large answer, the #827 program question) carry the run's id (so the Cost line and ledger total include it) and the id is put back; the Hub's Split box sends --split through /v1/start and /v1/contract, and only a boolean is accepted" || bad "text split TS7: $TS7"
 
 # #827 P2: the program planner (planWave, decomposeBrief program mode, parseDecomposition program mode) and the program label (programOutcome).
 # Source level, stub sessions only: no model is called. PW5 is the attack-blocker leg: a planner that cannot answer is never "run as one run".
@@ -2533,5 +2533,183 @@ grep -qxF 'PW6 VERIFIED 0 0 true PARTIAL PARTIAL PARTIAL PARTIAL VERIFIED PARTIA
     && ok "program PW6: VERIFIED only with exact labels and every proof (landed parts, receipts on every line, oracle run green, closing part on one integrated tree, complete, no stop); not merged, unlanded, SKIPPED, no part at all, a superseded part whose successor misses its lines, a supersede cycle, an open, unreceipted or dropped line, no oracle, oracle not run, no or unintegrated closing part, not complete, an uncovered file or an early stop each cap at PARTIAL; nothing proven is FAILED" || bad "program PW6: $(grep '^PW6' <<< "$PW")"
 grep -qxF 'PW7 w1-1 (wave 1): FAILED, superseded by w2-1, receipt r/w1-1 || behaviour not compared (the old system could not be run here)' <<< "$PW" \
     && ok "program PW7: a superseded part stays in the account with its superseded_by link and receipt; an oracle that could not run says behaviour not compared" || bad "program PW7: $(grep '^PW7' <<< "$PW")"
+
+
+# #827 P4+P1: the program driver (issues_run.ts startProgram) and its entry. Source level: the planner and the part runs are stubs (each stub part commits
+# on the checkout and seals a receipt whose rows are the tagged lines it was handed); no model, no engine run.
+mkdir -p "$T/pd"
+PD="$(cd "$T/pd" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" PD_DIR="$T/pd" bun --no-env-file --config=/dev/null -e '
+const ROOT = process.env.ROOT, D = process.env.PD_DIR, f = [];
+const ir = await import(ROOT + "/loki-ts/src/commands/issues_run.ts"), rg = await import(ROOT + "/loki-ts/src/features/speed/run_group.ts"), pid = await import(ROOT + "/loki-ts/src/util/run_pid.ts");
+const ev = await import(ROOT + "/loki-ts/src/engine10/events.ts"), sz = await import(ROOT + "/loki-ts/src/engine10/sizing.ts"), rr = await import(ROOT + "/loki-ts/src/util/repo_record.ts");
+const fs = require("node:fs"), cp = require("node:child_process");
+const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const repo = (name, files = { "README.md": "r" }) => { const R = D + "/" + name; fs.mkdirSync(R, { recursive: true }); g(R, "init", "-q", "-b", "main"); g(R, "config", "user.name", "t"); g(R, "config", "user.email", "t@example.invalid");
+  for (const [n, c] of Object.entries(files)) { fs.mkdirSync(require("node:path").dirname(R + "/" + n), { recursive: true }); fs.writeFileSync(R + "/" + n, c + "\n"); g(R, "add", n); } g(R, "commit", "-q", "-m", "base"); return R; };
+const S = (id, more = {}) => ({ id, title: "part " + id, acceptance: ["own check of " + id], depends_on: [], files: [], ...more });
+const mkPlan = (seq) => { const fn = async (o) => { fn.calls.push(o.program.wave); const x = seq.shift(); if (!x) throw new Error("the planner was asked once too often"); const y = typeof x === "function" ? x(o) : x; return { wave: o.program.wave, dropped: [], parent: {}, ...y }; }; fn.calls = []; return fn; };
+const W = (slices, more = {}) => ({ kind: "wave", slices, ...more }), DONE = { kind: "complete", account: "done" };
+let seq = 0;
+// The part runner stub: reads the issue file the driver wrote, commits on the checkout when VERIFIED, seals a receipt whose rows are the tagged lines.
+const mkRunner = (beh = {}) => { const fn = async (task, o) => {
+  const issue = JSON.parse(fs.readFileSync(o.env.LOKI_E10_ISSUE_JSON, "utf8")), id = /^Part (\S+):/.exec(issue.title)[1];
+  const tagged = issue.body.split("\n").filter((l) => /^- \[L\d+\] /.test(l)).map((l) => l.slice(2));
+  fn.calls.push({ id, env: o.env, tagged, file: o.env.LOKI_E10_ISSUE_JSON });
+  const b0 = beh[id] ?? beh["*"] ?? {}, b = typeof b0 === "function" ? b0(id, tagged) : b0, verdict = b.verdict === undefined ? "VERIFIED" : b.verdict;
+  const runId = "e10-20261211T000000Z-" + (++seq).toString(16).padStart(4, "0"), dir = o.cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
+  if (b.events) { const log = new ev.EventLog(dir + "/events.jsonl", runId); for (const e of b.events) log.append(e.type, null, e.data); } // written by the engine writer, so the driver reads it as a real run log
+  if (verdict === "VERIFIED") { fs.writeFileSync(o.cwd + "/" + id + ".txt", id + "\n"); g(o.cwd, "add", id + ".txt"); g(o.cwd, "commit", "-q", "-m", id); g(o.cwd, "branch", "-f", "loki/" + runId, "HEAD"); }
+  const met = b.met ? b.met(tagged) : tagged;
+  if (verdict) fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict, head_sha: g(o.cwd, "rev-parse", "HEAD"), issue_acceptance: [...tagged.map((l) => ({ line: l, status: met.includes(l) ? "met" : "unmet" })), ...(b.extra ?? [])] }));
+  return { rc: b.rc ?? (verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED" ? 0 : 1), output: "", verdict, costUsd: 0.5, runId };
+}; fn.calls = []; return fn; };
+const CLOSE = { verdict: "ALREADY_SATISFIED" };
+const vr = async () => ({ verdict: "VERIFIED", reasons: [] });
+const go = async (R, goal, plan, runner, more = {}) => { const out = []; const rc = await ir.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, env: { LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...(more.env ?? {}) }, inject: { plan, runner, out: (s) => out.push(s), verifyReceipt: vr, runTests: more.runTests ?? (() => 1) } }); return { rc, out: out.join("") }; };
+const rec = (R, goal) => rg.readProgram(R, goal).rec, part = (r, id) => rg.findPart(r, id);
+
+// PD1 A, B3, B9, D: a round of two parts on goal lines, a repeated id in round 2, complete, the closing part; branch, change id, owner and part envs
+{ const R = repo("pd1"), goal = "build the totals report";
+  const plan = mkPlan([W([S("a", { lines: ["L1"] }), S("b", { lines: ["L2"] })], { goal_lines: ["the cli prints totals", "the api returns totals"] }), W([S("a", { lines: ["L1"] })]), DONE]);
+  const run = mkRunner({ "close-3": CLOSE }), r = await go(R, goal, plan, run), q = rec(R, goal), key = rg.programKey(goal).slice(0, 16);
+  const ids = q.waves.flatMap((w) => Object.keys(w.parts)).join("+"), a = run.calls[0];
+  f.push("PD1 " + [r.rc, ids, a.tagged.join("|"), a.file === rg.programRecordPath(R, goal).replace(/\.json$/, ".parts") + "/a.json", a.env.LOKI_CHANGE_ID === "program-" + key, a.env.LOKI_RUN_LOCK_OWNER === "prog-" + key, a.env.LOKI_SPLIT_PART,
+    g(R, "symbolic-ref", "--short", "HEAD") === "loki/prog-" + key, g(R, "rev-parse", "main") === g(R, "rev-parse", "loki/prog-" + key + "~3"), q.branch === "loki/prog-" + key, q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_by ? l.proven_by.part : "-")).join(","),
+    plan.calls.join("+"), fs.existsSync(rg.programRecordPath(R, goal).replace(/\.json$/, ".account.txt")), /Old behaviour: no old behaviour to compare/.test(r.out), /^Outcome: +VERIFIED$/m.test(r.out), q.complete].join(" ")); }
+
+// PD2 B3: a line is proven only by a done part whose own receipt marks that line met; not by a row for a line it was not handed, an unmet row or a FAILED part
+{ const R = repo("pd2"), goal = "two goal lines";
+  const plan = mkPlan([W([S("a", { lines: ["L1"] }), S("b", { lines: ["L2"] })], { goal_lines: ["line one", "line two"] })]);
+  const run = mkRunner({ a: { met: () => [], extra: [{ line: "[L2] line two", status: "met" }] }, b: { verdict: "FAILED" } });
+  await go(R, goal, plan, run); const q = rec(R, goal);
+  f.push("PD2 " + [q.acceptance.map((l) => l.id + ":" + l.state).join(","), part(q, "a").state, part(q, "b").state].join(" ")); }
+
+// PD3 B2: an expired login stops the driver with the record open, the part planned again and no round counted; the next start continues the round
+{ const R = repo("pd3"), goal = "port the parser";
+  const r1 = await go(R, goal, mkPlan([W([S("a")], { goal_lines: ["parser works"] })]), mkRunner({ a: { verdict: null, rc: 1, events: [{ type: "escalated", data: { stop: "fatal:auth" } }] } }));
+  const q1 = rec(R, goal);
+  const plan2 = mkPlan([DONE]), run2 = mkRunner({ "close-2": CLOSE, a: (id, t) => ({ met: () => t }) }), r2 = await go(R, goal, plan2, run2);
+  f.push("PD3 " + [r1.rc, /is waiting for login: the provider login failed or expired/.test(r1.out), part(q1, "a").state, q1.best === null, q1.waves.length, r2.rc, run2.calls.map((c) => c.id).join("+"), plan2.calls.join("+")].join(" ")); }
+
+// PD4 B1: another live process holds the folder: refused, nothing planned or run
+{ const R = repo("pd4"); pid.claimFolder(R, "e10-other", { pid: process.ppid }); const plan = mkPlan([]), run = mkRunner(), r = await go(R, "held folder goal", plan, run);
+  fs.rmSync(R + "/.loki/run.lock", { force: true });
+  f.push("PD4 " + [r.rc, /already active in this folder \(e10-other/.test(r.out), plan.calls.length, run.calls.length, fs.existsSync(rg.programRecordPath(R, "held folder goal"))].join(" ")); }
+
+// PD5 B4, B6, B7: the inventory is measured and accounted, the characterization part seals the old-behaviour tests, the oracle is measured with the old
+// files removed, the re-scoped part stays in the account linked to its successor (which carries its lines), and an uncovered file caps the label
+{ const R = repo("pd5", { "old/a.cbl": "A", "old/b.cbl": "B", "gen.cbl": "G", "t/old.test": "T" }), goal = "port the cobol app";
+  const plan = mkPlan([W([S("c1", { lines: ["L1"], seals: ["t/old.test"] }), S("p1", { lines: ["L1"] })], { goal_lines: ["old/a.cbl behaviour is kept"], inventory: ["*.cbl"], exclude: [{ file: "gen.cbl", reason: "generated" }] }),
+    W([S("p2", { supersedes: "p1" })]), DONE]);
+  const codes = [], run = mkRunner({ p1: { verdict: "FAILED" }, "close-3": CLOSE });
+  // the stub suite passes while the old code is there or once the port (p2) is in, and fails on the old tree with the old files removed
+  const r = await go(R, goal, plan, run, { env: { LOKI_GROUP_TEST_CMD: "sh old-tests.sh" }, runTests: (cwd) => { const c = fs.existsSync(cwd + "/t/old.test") && (fs.existsSync(cwd + "/old/a.cbl") || fs.existsSync(cwd + "/p2.txt")) ? 0 : 1; codes.push(c); return c; } });
+  const q = rec(R, goal), removed = codes.join(",") + ":" + (q.final_check && q.final_check.exit_code);
+  f.push("PD5 " + [r.rc, q.inventory.files.join("+"), JSON.stringify(q.inventory.excluded), rg.inventoryAccount(q).uncovered.join("+"), q.oracle && q.oracle.files.map((x) => x.path).join("+"), q.oracle && q.oracle.evidence && q.oracle.evidence.kind, removed,
+    part(q, "p1").superseded_by, part(q, "p2").lines.includes("L1"), /p1 \(round 1\): FAILED, superseded by p2/.test(r.out), /not covered old\/b\.cbl/.test(r.out), /^Outcome: +PARTIAL$/m.test(r.out), /Not higher because: 1 inventoried file is named by no goal line/.test(r.out), /green on the final tree with the old files removed \(sh old-tests\.sh\)/.test(r.out)].join(" "));
+  // the control: sealed tests that are red on the old tree itself record no strength, and the oracle never reads as run
+  const R2 = repo("pd5b", { "old/a.cbl": "A", "t/old.test": "T" }), goal2 = "port with a red control";
+  await go(R2, goal2, mkPlan([W([S("c1", { seals: ["t/old.test"] })], { goal_lines: ["old/a.cbl is ported"], inventory: ["*.cbl"] }), DONE]), mkRunner({ "close-2": CLOSE }), { env: { LOKI_GROUP_TEST_CMD: "sh old-tests.sh" }, runTests: () => 1 });
+  const q2 = rec(R2, goal2);
+  f.push("PD5b " + [q2.oracle && q2.oracle.files.length, JSON.stringify(q2.oracle && q2.oracle.evidence), (await rg.oracleState(R2, q2, vr)).ran].join(" ")); }
+
+// PD6 B8: a record write that fails stops the driver before any part runs; the previous record stays whole
+{ const R = repo("pd6"), goal = "unwritable record"; let dir = "";
+  const plan = mkPlan([(o) => { dir = require("node:path").dirname(o.program.recordPath); fs.renameSync(dir, dir + ".kept"); fs.writeFileSync(dir, "a file where the folder was\n"); return W([S("a")]); }]), run = mkRunner(), r = await go(R, goal, plan, run);
+  fs.rmSync(dir, { force: true }); fs.renameSync(dir + ".kept", dir); // a regular file where the folder must be fails the write for any user, root included
+  f.push("PD6 " + [r.rc, /could not be written/.test(r.out), /run loki start to continue/.test(r.out), run.calls.length, rec(R, goal).waves.length].join(" ")); }
+
+// PD15 B2 at the end: a login that expires during the closing part leaves the program open, so a bare start continues it
+{ const R = repo("pd15"), goal = "closing waits";
+  const r = await go(R, goal, mkPlan([W([S("a")], { goal_lines: ["g"] }), DONE]), mkRunner({ "close-2": { verdict: null, rc: 1, events: [{ type: "escalated", data: { stop: "fatal:auth" } }] } }));
+  const open = rg.openProgramFor(R);
+  f.push("PD15 " + [r.rc, open !== null && open.rec.goal === goal, rec(R, goal).complete, part(rec(R, goal), "close-2").state].join(" ")); }
+
+// PD7: a planner that cannot answer now never becomes a whole-goal run and is not a round
+{ const R = repo("pd7"), goal = "planner waits";
+  const r1 = await go(R, goal, mkPlan([{ kind: "not_now", cause: "auth", line: "the planner session ended: auth", resets: null }]), mkRunner());
+  const r2 = await go(R, goal, mkPlan([{ kind: "not_now", cause: "usage_limit", line: "usage limit", resets: "5pm (UTC)" }]), mkRunner());
+  f.push("PD7 " + [r1.rc, /is waiting for login: the planner session ended: auth/.test(r1.out), r2.rc, /is waiting: usage limit \(resets 5pm \(UTC\)\)/.test(r2.out), rec(R, goal).waves.length, rec(R, goal).best === null].join(" ")); }
+
+// PD8 the stop rule: rounds whose parts prove only lines they added themselves are no progress; two in a row stop the program, resumable
+{ const R = repo("pd8"), goal = "never converges";
+  const plan = mkPlan([W([S("a")], { goal_lines: ["the real goal"] }), W([S("b")]), W([S("c")])]), run = mkRunner(), r = await go(R, goal, plan, run), q = rec(R, goal);
+  f.push("PD8 " + [r.rc, plan.calls.join("+"), q.acceptance.find((l) => l.id === "L1").state, /2 rounds in a row closed no goal line that was open before the round/.test(r.out), q.complete].join(" ")); }
+
+// PD9 B5: the closing part reopens a line it does not show met on the final tree; the planner plans again and the second closing part re-proves it
+{ const R = repo("pd9"), goal = "closing reopens";
+  const plan = mkPlan([W([S("a", { lines: ["L1", "L2"] })], { goal_lines: ["one", "two"] }), DONE, DONE]);
+  let after = ""; const run = mkRunner({ "close-2": { verdict: "ALREADY_SATISFIED", met: (t) => t.filter((l) => !l.startsWith("[L2]")) }, "close-3": (id) => { after = rec(R, goal).acceptance.map((l) => l.id + ":" + l.state).join(","); return CLOSE; } });
+  const r = await go(R, goal, plan, run), q = rec(R, goal);
+  f.push("PD9 " + [r.rc, after, q.acceptance.find((l) => l.id === "L2").proven_by.part, plan.calls.join("+")].join(" ")); }
+
+// PD10 resume after a kill between parts: the done part is not run again and the round is not planned again
+{ const R = repo("pd10"), goal = "resume between parts"; let snap = null;
+  const run1 = mkRunner({ b: (id) => { if (!snap) snap = { rec: fs.readFileSync(rg.programRecordPath(R, goal), "utf8"), head: g(R, "rev-parse", "HEAD") }; return {}; }, "close-2": CLOSE });
+  await go(R, goal, mkPlan([W([S("a"), S("b")], { goal_lines: ["x"] }), DONE]), run1);
+  g(R, "reset", "-q", "--hard", snap.head); const j = JSON.parse(snap.rec); j.waves[0].parts.b.state = "planned"; fs.writeFileSync(rg.programRecordPath(R, goal), JSON.stringify(j));
+  const plan2 = mkPlan([DONE]), run2 = mkRunner({ "close-2": CLOSE }), r2 = await go(R, goal, plan2, run2), q = rec(R, goal);
+  f.push("PD10 " + [r2.rc, run2.calls.map((c) => c.id).join("+"), plan2.calls.join("+"), part(q, "a").state, part(q, "b").state].join(" ")); }
+
+// PD11 the closing run gets every goal line word for word (lane L5 removes the 50-line cut at intake; until then this leg fails loudly)
+{ const R = repo("pd11"), goal = "sixty lines";
+  const lines = Array.from({ length: 60 }, (_, i) => "goal line number " + (i + 1));
+  const run = mkRunner({ "close-2": CLOSE }); await go(R, goal, mkPlan([W([S("a", { lines: lines.map((_, i) => "L" + (i + 1)) })], { goal_lines: lines }), DONE]), run);
+  const cl = run.calls.find((c) => c.id === "close-2");
+  f.push("PD11 " + [run.calls.map((c) => c.id).join("+"), cl ? cl.tagged.length : "closing-not-run", part(rec(R, goal), "a").result.verdict].join(" ")); }
+
+// PD12 P1 and C: the program field only on a large answer, no pieces ceiling, the second question only after large and with the same key; the parallel number a user gives is used as given
+{ const j = (v) => JSON.stringify(sz.judgedSizeOf(v));
+  const L = { size: "large", plan_or_skip: "plan", reason: "r" }, first = sz.intakeSizeAsk("t", { size: "normal", reasons: [] }, []), second = sz.intakeProgramAsk("t", L);
+  fs.mkdirSync(D + "/lim", { recursive: true }); fs.writeFileSync(D + "/lim/limits.json", JSON.stringify({ v: 1, max_runs: 9 }));
+  f.push("PD12 " + [j({ ...L, program: true }), j({ size: "normal", plan_or_skip: "skip", reason: "r", program: true }), j({ ...L, pieces: 25 }), /program/i.test(first.question), second.key, /"program":true\|false/.test(second.question),
+    ir.parseIssuesArgs(["--parallel", "9"]).parallel, ir.startParallel({ LOKI_START_PARALLEL: "8" }), ir.startParallel({}), rr.limits(D + "/lim").repo].join(" ")); }
+
+// PD13 C: the local parts of a split task are keyed by id; a part that fails holds only its dependents, an independent part still runs
+{ const R = repo("pd13"); fs.mkdirSync(R + "/run", { recursive: true }); let out = "";
+  const sl = (id, deps = []) => ({ id, title: "part " + id, acceptance: ["criterion of " + id], depends_on: deps, files: [] });
+  const rc = await ir.startTextEpic({ repoDir: R, runDir: R + "/run", noPr: true, provider: "claude", task: "three parts", reason: "three", pieces: 3, env: { LOKI_DIR: R + "/.loki" }, inject: {
+    decompose: async () => JSON.stringify({ slices: [sl("s1"), sl("s2"), sl("s3", ["s1"])] }),
+    runner: async (task) => /part s1/.test(task) ? { rc: 1, output: "", verdict: "FAILED", costUsd: 0.1, runId: "e10-f1" } : { rc: 6, output: "", verdict: "PARTIAL", costUsd: 0.2, runId: "e10-p2" },
+    out: (s) => { out += s; }, err: () => {} } });
+  const ep = JSON.parse(fs.readFileSync(R + "/run/epic.json", "utf8"));
+  f.push("PD13 " + [rc, ep.results.map((x) => x.id + ":" + x.outcome).join(","), fs.existsSync(R + "/.loki/milestones")].join(" ")); }
+console.log(f.join("\n"));
+' 2>&1)"
+printf '%s\n' "$PD" | sed 's/^/    program driver: /'
+grep -qxF 'PD1 0 a+b+w2-a+close-3 [L1] the cli prints totals|[L3] own check of a true true true 1 true true true L1:proven:close-3,L2:proven:close-3,L3:proven:close-3,L4:proven:close-3 1+2+3 true true true true' <<< "$PD" \
+    && ok "program PD1: one goal becomes rounds of parts on a program branch made from main (main unchanged); each part gets its goal lines word for word in an issue file named by its id beside the record, the shared change id, the owner id and the part flag; a repeated planner id is stored as w2-a; the closing part re-proves every line and the new build reads VERIFIED with no old behaviour to compare; the account is written" || bad "PD1: $(grep '^PD1 ' <<< "$PD")"
+grep -qxF 'PD2 L1:open,L2:open,L3:open,L4:open done held' <<< "$PD" \
+    && ok "program PD2: a goal line is proven only by a done part whose own receipt marks that line met: never by a met row for a line it was not handed, an unmet row or a FAILED part" || bad "PD2: $(grep '^PD2 ' <<< "$PD")"
+grep -qxF 'PD3 130 true planned true 1 0 a+close-2 2' <<< "$PD" \
+    && ok "program PD3: an expired login (read from the part's own event log) stops the driver with exit 130 and waiting for login, the part goes back to planned and no round is counted; the next start continues the round without asking the planner and finishes" || bad "PD3: $(grep '^PD3 ' <<< "$PD")"
+grep -qxF 'PD4 2 true 0 0 false' <<< "$PD" \
+    && ok "program PD4: when another live process holds the folder the driver refuses with the folder-busy line; nothing is planned, run or recorded" || bad "PD4: $(grep '^PD4 ' <<< "$PD")"
+grep -qxF 'PD5 6 gen.cbl+old/a.cbl+old/b.cbl {"gen.cbl":"generated"} old/b.cbl t/old.test red_without_old 0,1,0:0 p2 true true true true true true' <<< "$PD" \
+    && ok "program PD5: the inventory is measured with git and excluded with a written reason; the characterization part seals the old-behaviour tests; their strength is measured on the old tree (green with the old code, red with it removed) and the sealed tests run green on the final tree with the old files removed; a re-scoped part is linked to its successor, which carries its lines; an uncovered old file caps the label at PARTIAL and is named" || bad "PD5: $(grep '^PD5 ' <<< "$PD")"
+grep -qxF 'PD5b 1 null false' <<< "$PD" \
+    && ok "program PD5b: sealed tests that are red on the old tree itself record no strength, and the oracle never reads as run" || bad "PD5b: $(grep '^PD5b ' <<< "$PD")"
+grep -qxF 'PD15 130 true false planned' <<< "$PD" \
+    && ok "program PD15: a login that expires during the closing part leaves the program open (not complete, the closing part planned again), so a bare start finds and continues it" || bad "PD15: $(grep '^PD15 ' <<< "$PD")"
+grep -qxF 'PD6 1 true true 0 0' <<< "$PD" \
+    && ok "program PD6: a record write that fails stops the driver (exit 1, resumable) before any part runs, and the previous record stays whole" || bad "PD6: $(grep '^PD6 ' <<< "$PD")"
+grep -qxF 'PD7 130 true 130 true 0 true' <<< "$PD" \
+    && ok "program PD7: a planner that cannot answer now (login, usage limit) stops with exit 130 and a waiting line; nothing runs as one whole-goal run and no round is counted" || bad "PD7: $(grep '^PD7 ' <<< "$PD")"
+grep -qxF 'PD8 6 1+2 open true false' <<< "$PD" \
+    && ok "program PD8: rounds whose parts prove only lines they added themselves are no progress; two such rounds in a row stop the program, which stays open" || bad "PD8: $(grep '^PD8 ' <<< "$PD")"
+grep -qxF 'PD9 0 L1:proven,L2:open,L3:proven close-3 1+2+3' <<< "$PD" \
+    && ok "program PD9: the closing part reopens a line it does not show met on the final tree; the planner plans again and a second closing part re-proves it, and the label reads VERIFIED" || bad "PD9: $(grep '^PD9 ' <<< "$PD")"
+grep -qxF 'PD10 0 b+close-2 2 done done' <<< "$PD" \
+    && ok "program PD10: after a kill between parts the next start runs only the part that was not done, does not plan that round again, and finishes" || bad "PD10: $(grep '^PD10 ' <<< "$PD")"
+grep -qxF 'PD11 a+close-2 61 VERIFIED' <<< "$PD" \
+    && ok "program PD11: the closing run gets all 61 goal lines word for word (needs lane L5, which removes the 50-line cut at intake; until then the part is refused as NOT RUN and this leg is red)" || bad "PD11: $(grep '^PD11 ' <<< "$PD")"
+grep -qxF 'PD12 {"size":"large","plan_or_skip":"plan","reason":"r","program":true} {"size":"normal","plan_or_skip":"skip","reason":"r"} {"size":"large","plan_or_skip":"plan","reason":"r","pieces":25} false intake-size true 9 8 3 9' <<< "$PD" \
+    && ok "program PD12: judgedSizeOf keeps program only on a large answer and has no pieces ceiling; the first question never mentions a program; the program question uses the same judge key; --parallel, LOKI_START_PARALLEL and limits.json max_runs are used as given" || bad "PD12: $(grep '^PD12 ' <<< "$PD")"
+grep -qxF 'PD13 1 s1:FAILED,s2:PARTIAL,s3:SKIPPED (waits on s1) false' <<< "$PD" \
+    && ok "program PD13: the local parts of a split task are keyed by id; a FAILED part holds only the part that depends on it, an independent part still runs, and no program record is left under .loki/milestones" || bad "PD13: $(grep '^PD13 ' <<< "$PD")"
+awk '/openProgramFor\(repoDir, task\)/{o=NR} /const judged = await textIntakeSize\(repoDir, runDir, task\)/{j=NR} /if \(judged\?\.program\) return irm\.startProgram/{p=NR} /if \(judged\?\.size === "large"\) \{$/{l=NR} END{exit !(o && j && p && l && o < j && j < p && p < l)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+    && grep -qF 'if (judged?.size === "large" && !process.env[sz.SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { const pg = await judge({ runDir, repoDir }, sz.intakeProgramAsk(task, judged))' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+    && grep -qF 'openProgramFor(rd)' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -qF 'if (!plan.ok && plan.blocked) {' "$ROOT/loki-ts/src/commands/issues_run.ts" \
+    && ok "program PD14: the supervisor continues an open program for the same goal before the intake judge, asks the program question only after a large answer, enters the driver on program before the large branch, a bare start continues the open program, and a blocked split planner is never run as one run" || bad "program PD14: supervisor or split wiring wrong"
 
 finish

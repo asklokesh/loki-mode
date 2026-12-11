@@ -9,7 +9,7 @@ import { diffStat, runHead, formatRunSummary, handoffSection, readRiskSummary, w
 import { commitUnsealedWork, deepAfterPr, deliverAsDraft, guardedBackstop, validBase } from "../e10ext/commit_filter.ts";
 import { kidOf, loadSigningKey, secretPushLine, secretPushRefusal } from "./stages/seal.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"; import { homedir } from "node:os";
-import { deliverables, ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { cascadeEnabled, planMode, smallMaxChars, wallEnabled } from "./sizing.ts";
+import { deliverables, ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { cascadeEnabled, planMode, smallMaxChars, SPLIT_PART_ENV, wallEnabled } from "./sizing.ts";
 import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } from "../features/attempts.ts"; import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { verifiedFinishOn } from "../features/self_review.ts"; import { selectClaudeInvokerKind } from "../runner/providers.ts"; // BARE-SESSION scope and conflicts
 import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
 import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
@@ -424,7 +424,10 @@ export async function textIntakeSize(repoDir: string, runDir: string, task: stri
     // total would leave it out: the worker sets the id only later. Set for the call alone, then put back.
     const prevRun = process.env["LOKI_E10_RUN_ID"]; process.env["LOKI_E10_RUN_ID"] = basename(runDir);
     let judged: import("./sizing.ts").JudgedSize | null;
-    try { judged = await judge({ runDir, repoDir }, sz.intakeSizeAsk(task, sz.sizeTask(task, map, null), sz.namedFiles(task, map))); }
+    try {
+      judged = await judge({ runDir, repoDir }, sz.intakeSizeAsk(task, sz.sizeTask(task, map, null), sz.namedFiles(task, map)));
+      if (judged?.size === "large" && !process.env[sz.SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { const pg = await judge({ runDir, repoDir }, sz.intakeProgramAsk(task, judged)); if (pg?.program) judged = { ...judged, program: true }; } // #827: the program question, only after a large answer
+    }
     finally { if (prevRun === undefined) delete process.env["LOKI_E10_RUN_ID"]; else process.env["LOKI_E10_RUN_ID"] = prevRun; }
     if (judged) writeFileSync(join(runDir, sz.JUDGED_SIZE_FILE), JSON.stringify(judged), "utf8");
     return judged;
@@ -556,6 +559,11 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     if (!task) task = spec.task;
   }
   if (!task && !fresh) { const rr = (await import("../util/run_outputs.ts")).startRecovery; try { const rd = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(), rec = await rr(rd, "", noPr); if (rec !== null) return rec; } catch { /* not a repo: the no-task error below */ } } // SB-12: a bare `loki start` offers or resumes an interrupted run
+  if (!task && !fresh && process.env.LOKI_NO_RESUME !== "1" && !process.env[SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { // #827: a bare `loki start` continues the open program in this checkout (the note above named it)
+    let rd = ""; try { rd = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { /* not a repo */ }
+    const open = rd && existsSync(join(rd, ".loki", "milestones")) ? (await import("../features/speed/run_group.ts")).openProgramFor(rd) : null;
+    if (open) { const cap = resolveCap(maxCost, rd); if ("error" in cap) { process.stderr.write(`engine10: ${cap.error}\n`); return 2; } return (await import("../commands/issues_run.ts")).startProgram({ repoDir: rd, noPr, provider, capUsd: cap.usd, goal: open.rec.goal }); }
+  }
   if (!task) { process.stderr.write('loki: no goal given.\nusage: loki "<goal>"   (or: loki start <prd.md | owner/repo#N>)\n'); noteRefusal("prd_missing"); return 64; } // L009: a bare `loki start` or `loki quick` ends here (after the interrupted-run offer), never in the legacy loop
   if (spec === null) { const r = (await import("../util/one_line_goal.ts")).refuseCommandGoal(task); if (r !== null) return r; } // run safety: "status --help" passed as one argument is a command typed in quotes, never a run
   if ((many.limit !== undefined || many.parallel !== undefined) && (spec !== null || sealPatch !== null || process.env.LOKI_UNIT_ID || briefWords || (await import("../commands/issues_run.ts")).manyIssueRefs(task, label) === null)) { // MANY: refused before any clone or run state; a malformed many-issue start is refused below with its own reason
@@ -702,7 +710,10 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     // sentence on the plan stage's event for the Hub (split-note.json). Never for an issue, a spec, a sealed patch, --deep, --json, a continued draft or a part run.
     const sz = await import("./sizing.ts");
     if ((road === "work" || road === "text") && !isIssue && spec === null && sealPatch === null && !deep && !json && continueFrom === null && process.env.LOKI_SPEED !== "0" && !process.env.LOKI_UNIT_ID && !process.env[sz.SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) {
+      const open = existsSync(join(repoDir, ".loki", "milestones")) && process.env.LOKI_NO_RESUME !== "1" && !fresh ? (await import("../features/speed/run_group.ts")).openProgramFor(repoDir, task) : null; // #827: the same goal with an open program continues it, never as one run beside it
+      if (open) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: open.rec.goal });
       const judged = await textIntakeSize(repoDir, runDir, task); modelTitle = judged?.title;
+      if (judged?.program) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: task }); // #827: a large goal the judge reads as a program
       if (judged?.size === "large") {
         if (sz.textSplitOn(process.env)) { const ep = await irm.startTextEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd, task, reason: judged.reason, ...(judged.pieces ? { pieces: judged.pieces } : {}) }); if (ep !== null) return ep; }
         else { const note = sz.splitSuggestion(judged); if (note) { process.stdout.write(`${note}\n`); try { writeFileSync(join(runDir, sz.SPLIT_NOTE_FILE), JSON.stringify({ note }), "utf8"); } catch { /* the terminal line was said */ } } }

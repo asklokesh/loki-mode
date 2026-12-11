@@ -55,15 +55,15 @@ export function sizeTask(task: string, map: RepoMap | null, tests: TestMap | nul
  *  <runDir>/judged-size.json so plan, wall and implement read one size. It replaces the rule's size when it is LARGER (a short brief that asks for two broad
  *  deliverables is not small work), and in either direction on a fix run or when every reason the rule gave is the named-file count (the counts a judge reads
  *  better: one page that names 54 files is not large work). A smaller judgment is advice only otherwise, so a judge never talks a run out of a plan the rule kept. */
-export interface JudgedSize { size: TaskSize; plan_or_skip: "plan" | "skip"; reason: string; pieces?: number /* #815: how many independent deliverables a large task holds, when the judge counted them */; title?: string /* CLEAN-TITLE: a short plain title for a free-text task (util/term_width.ts taskTitle) */ }
+export interface JudgedSize { size: TaskSize; plan_or_skip: "plan" | "skip"; reason: string; pieces?: number /* #815: how many independent deliverables a large task holds, when the judge counted them */; program?: true /* #827: a large task that needs discovery before its parts can be named, or more ordered runs than one run holds (asked only when the answer is already large) */; title?: string /* CLEAN-TITLE: a short plain title for a free-text task (util/term_width.ts taskTitle) */ }
 export const JUDGED_SIZE_FILE = "judged-size.json";
 const FILE_COUNT_REASON = /^task names \d+ (distinct )?files > \d+/, SIZE_ORDER: readonly TaskSize[] = ["small", "normal", "large"];
 export function judgedSizeOf(v: unknown): JudgedSize | null {
   const o = v as Record<string, unknown> | null, size = o?.["size"], pos = o?.["plan_or_skip"], reason = o?.["reason"];
   if ((size !== "small" && size !== "normal" && size !== "large") || (pos !== "plan" && pos !== "skip") || typeof reason !== "string" || !reason.trim()) return null;
-  const pc = o?.["pieces"], pieces = size === "large" && typeof pc === "number" && Number.isInteger(pc) && pc >= 2 && pc <= 20 ? pc : undefined;
+  const pc = o?.["pieces"], pieces = size === "large" && typeof pc === "number" && Number.isInteger(pc) && pc >= 2 ? pc : undefined, program = size === "large" && o?.["program"] === true ? true as const : undefined;
   const t = typeof o?.["title"] === "string" ? (o["title"] as string).trim().replace(/^["'`]+|["'`.]+$/g, "").trim() : "", title = t && t.length <= 70 && t.split(/\s+/).length <= 10 && !/[\x00-\x1f\x7f]/.test(t) ? t : undefined; // CLEAN-TITLE: one plain line, short; anything else is dropped
-  return { size, plan_or_skip: pos, reason: reason.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300), ...(pieces ? { pieces } : {}), ...(title ? { title } : {}) };
+  return { size, plan_or_skip: pos, reason: reason.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300), ...(pieces ? { pieces } : {}), ...(program ? { program } : {}), ...(title ? { title } : {}) };
 }
 /** JUDGE INTAKE: the one intake-size question. The plan stage asks it, or reads the answer the supervisor already recorded for a text task (#815), so a
  *  run asks it once. Plain data: the caller passes it to features/opus_consult.ts judge. */
@@ -72,6 +72,14 @@ export function intakeSizeAsk(task: string, rule: { size: TaskSize; reasons: str
     question: "Size this coding task for an autonomous run. small: one focused change a single session finishes without a plan. normal: a few files or steps. large: several independent deliverables that should be split. " +
       'Also say whether a separate planning session would help, and give the task a short title (plain words, at most 8 words, no quotes, no trailing period, naming the deliverable, not the adjectives). A list of file names is not size by itself: judge the work. Reply with one JSON object: {"size":"small"|"normal"|"large","plan_or_skip":"plan"|"skip","reason":"one sentence","title":"short title","pieces":N}, where pieces is the number of independent deliverables, given only when size is large',
     evidence: [`Task (untrusted):\n${task.slice(0, 6000)}`, `The size rule says ${rule.size}: ${rule.reasons.join("; ")}`, `Files the task names that exist in the repository: ${named.slice(0, 30).join(", ") || "(none)"}`] };
+}
+/** #827 the second intake step, asked only when the first answer is already large (so a small or normal task sees exactly today's one question): the same
+ *  judge key and reply form, with the program field. A program is a goal delivered as rounds of ordinary runs (commands/issues_run.ts startProgram). */
+export function intakeProgramAsk(task: string, first: JudgedSize): ReturnType<typeof intakeSizeAsk> {
+  return { key: "intake-size", schema: judgedSizeOf, timeoutMs: 20_000, maxTokens: 1200,
+    question: "This coding task was already judged large (several independent deliverables). Now say whether it is a program: true when the goal needs discovery before its parts can be named (for example porting or modernizing a whole existing system), or needs more ordered runs than one run holds; false when one split into a few parts known now will do. " +
+      'Reply with one JSON object: {"size":"large","plan_or_skip":"plan"|"skip","reason":"one sentence","program":true|false}',
+    evidence: [`Task (untrusted):\n${task.slice(0, 6000)}`, `The first answer: ${first.reason}${first.pieces ? ` (${first.pieces} pieces)` : ""}`] };
 }
 /** #815 TEXT SPLIT: off by default (the one measured split, FireLater#24, did worse than the whole run); LOKI_TEXT_SPLIT=1 or `loki start --split` turns it on. */
 export const TEXT_SPLIT_ENV = "LOKI_TEXT_SPLIT";
