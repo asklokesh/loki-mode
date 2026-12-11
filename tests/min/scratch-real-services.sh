@@ -271,7 +271,8 @@ r.o25 = m.ruleStatus(["a", "b", "c"], { exit: 1, seconds: 1, proved: 0, failed: 
 r.o25b = [Object.keys(m.ruleStatus(["a"], { exit: null, seconds: 1, proved: 0, failed: 1, tail: "", script_chars: 1, stopped: 0, left: 0, lines: tl })[0]).sort(), Object.keys(m.ruleStatus(["a"], null)[0]).sort()];
 const notes = ic.notAddressedNotes([{ line: "a", status: "met", question: "q" }, { line: "b", status: "unmet" }, { line: "c", status: "met" }]), plain = [{ line: "a", status: "met" }, { line: "b", status: "unmet" }, { line: "c", status: "not_checked" }, { line: "d", status: "unmet", optional: true }];
 r.o26 = [notes, JSON.stringify(ic.notAddressedNotes(plain)) === JSON.stringify(plain.filter((s) => s.status !== "met" && !s.optional).map((s) => "not addressed: " + s.line))];
-const dl = hl.displayLabel({ verdict: "PARTIAL", outcome: "PARTIAL", heldBy: [{ kind: "open note", detail: notes[0] }], notProven: [], acceptance: [{ line: "a", status: "met" }, { line: "c", status: "met" }], failingChecks: [], proofExit: 0 });
+const real = ic.notAddressedNotes([b])[0] ?? ""; // the real hold sentence, so no closure rule or NO_CAP word may claim it
+const dl = hl.displayLabel({ verdict: "PARTIAL", outcome: "PARTIAL", heldBy: [{ kind: "open note", detail: real }], notProven: [], acceptance: [{ line: "a", status: "met" }, { line: "c", status: "met" }], failingChecks: [], proofExit: 0 });
 r.o26label = [dl.label, dl.items.map((i) => i.class)];
 r.o26cell = pr.acceptanceHead("PARTIAL", { issue_acceptance: [{ line: "Integrate Sentry", status: "met", evidence: "ev", question: b.question }] }).split("\n").filter((l) => l.startsWith("| Integrate")).map((l) => [l.includes("| met by the checks, with a question for you |"), l.includes("| question: the line names sentry")]);
 console.log(JSON.stringify(r));' 2>&1)"
