@@ -108,13 +108,16 @@ function revertCounts(repoDir: string): Map<string, number> | null {
   return counts;
 }
 
-// Per-path Seal record: each proof.json lists the paths it changed in
-// files_changed.files[].path (the list the generator already records); the verdict is honesty.headline (else verdict). Reverts come
-// from git history. Read-only; paths no receipt names are not listed.
+// Per-path Seal record, from the receipts Loki 10 seals at .loki/runs/<run id>/receipt.json. A receipt does not list the
+// paths it changed; they are derived with git from its own base_sha and head_sha (`git diff --name-only`), so nothing new
+// is written. A receipt whose commits git cannot resolve here (another clone, a garbage-collected branch) adds nothing:
+// unknown history never counts toward an earned merge. The verdict is the receipt's verdict field; reverts come from git
+// history. Read-only; paths no receipt touched are not listed.
+const SHA = /^[0-9a-f]{40}$/;
 export function computePathSeals(lokiDir: string, repoDir: string = dirname(lokiDir)): PathSeal[] {
   const byPath = new Map<string, PathSeal>();
   const reverts = revertCounts(repoDir);
-  const dir = join(lokiDir, "proofs");
+  const dir = join(lokiDir, "runs");
   let ids: string[] = [];
   try {
     ids = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
@@ -122,19 +125,22 @@ export function computePathSeals(lokiDir: string, repoDir: string = dirname(loki
     return [];
   }
   for (const id of ids) {
-    let d: { files_changed?: { files?: unknown }; honesty?: { headline?: unknown }; verdict?: unknown };
+    let d: { verdict?: unknown; base_sha?: unknown; head_sha?: unknown };
     try {
-      d = JSON.parse(readFileSync(join(dir, id, "proof.json"), "utf8"));
+      d = JSON.parse(readFileSync(join(dir, id, "receipt.json"), "utf8"));
     } catch {
       continue;
     }
-    const files = d.files_changed?.files;
-    if (!Array.isArray(files)) continue;
-    const h = d.honesty?.headline ?? d.verdict;
-    const ok = typeof h === "string" && h.trim().toUpperCase() === "VERIFIED";
-    for (const f of files) {
-      const p = (f as { path?: unknown } | null)?.path;
-      if (typeof p !== "string" || p === "") continue;
+    const base = typeof d.base_sha === "string" ? d.base_sha.trim() : "", head = typeof d.head_sha === "string" ? d.head_sha.trim() : "";
+    if (!SHA.test(base) || !SHA.test(head) || base === head) continue;
+    let names: string;
+    try {
+      names = safeGit(repoDir, ["diff", "-z", "--name-only", "--no-renames", base, head, "--"]);
+    } catch {
+      continue;
+    }
+    const ok = typeof d.verdict === "string" && d.verdict.trim().toUpperCase() === "VERIFIED";
+    for (const p of new Set(names.split("\0").filter((l) => l.length > 0 && !l.startsWith(".loki/")))) {
       const e = byPath.get(p) ?? { path: p, verified: 0, other: 0, reverts: reverts === null ? null : (reverts.get(p) ?? 0) };
       if (ok) e.verified++;
       else e.other++;
@@ -322,9 +328,11 @@ next level after 10+ VERIFIED receipts, no receipt with another verdict and no
 regressing trend); it never writes the policy file. Prints a copyable README
 badge for the newest sealed run (or the next step when there is none).
 
-The "Per-path Seal record" block and --check read per-path history from
-.loki/proofs/ and the earned-merge policy (LOKI_EARNED_MERGE_MIN_VERIFIED,
-default 20, and zero reverts).
+The "Per-path Seal record" block and --check count, per changed path, the
+receipts whose run changed it (git diff of the receipt's base and head
+commits; a receipt whose commits are not in this clone counts for nothing),
+and apply the earned-merge policy (LOKI_EARNED_MERGE_MIN_VERIFIED, default 20,
+and zero reverts).
 `;
 
 /** `extra` (D3, only with LOKI_OUTCOMES_SOURCE=control, through runTrustControl): a key added to the --json object and a block appended after the
