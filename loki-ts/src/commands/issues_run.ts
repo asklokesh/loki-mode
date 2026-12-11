@@ -24,7 +24,7 @@ import { calculateRateLimitBackoff, isRateLimited, parseRetryAfter } from "../ru
 import { safeGit } from "../util/safe_git.ts"; import { deepPid, stackedOnLokiRun } from "../util/base_guard.ts"; import { SAFE_BUN_FLAGS, spawnDetached } from "../runner/worker_proc.ts";
 import { resolveModel } from "../engine10/session.ts";
 import { resolveRunProvider } from "../runner/state.ts";
-import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts";
+import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { issueAcceptance } from "../util/intent_card.ts"; import { noProgressRounds } from "../engine10/types.ts";
 import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, listRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
@@ -97,12 +97,12 @@ export interface IssuesRunArgs {
 const USAGE = "usage: loki issues run [owner/repo] [--label L] [--milestone M] [--limit N] [--parallel K] [--draft] [--dry-run] [--json] [--yes] [--comment] [--triage] [--no-split]\n";
 const SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEFAULT_LIMIT = 100;
-// Runs at once when --parallel is not given: this many, never more than the issue count, and never above MAX_PARALLEL.
+// Runs at once when --parallel is not given: this many, never more than the issue count. A user's --parallel is used as given.
 const DEFAULT_PARALLEL = Math.min(4, MAX_PARALLEL);
-/** FR04: slices of one `loki start owner/repo#N` split in flight at once. LOKI_EPIC_PARALLEL=<n> (1 = one at a time, the old behavior), else the provider's unit slots (features/speed/route.ts providerSlots: claude 10, opencode 1, unknown 1), never above MAX_PARALLEL. Each slice still starts on HEAD or its parent's run branch, so only the timing changes. */
+/** FR04: slices of one `loki start owner/repo#N` split in flight at once. LOKI_EPIC_PARALLEL=<n> is used as given (1 = one at a time, the old behavior); unset, the provider's unit slots (features/speed/route.ts providerSlots: claude 10, opencode 1, unknown 1), at most MAX_PARALLEL by default. Each slice still starts on HEAD or its parent's run branch, so only the timing changes. */
 export function epicParallel(env: NodeJS.ProcessEnv, provider: string): number {
   const n = Number(env["LOKI_EPIC_PARALLEL"]);
-  return Math.max(1, Math.min(MAX_PARALLEL, Number.isInteger(n) && n >= 1 ? n : providerSlots(env, provider).slots));
+  return Number.isInteger(n) && n >= 1 ? n : Math.max(1, Math.min(MAX_PARALLEL, providerSlots(env, provider).slots));
 }
 const RATE_LIMIT_RETRIES = 2;
 
@@ -128,7 +128,6 @@ export function parseIssuesArgs(args: readonly string[]): IssuesRunArgs | string
       const raw = val();
       const v = raw !== null && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
       if (!Number.isSafeInteger(v) || v < 1) return `${t} needs a positive integer`;
-      if (t === "--parallel" && v > MAX_PARALLEL) return `--parallel is at most ${MAX_PARALLEL}`;
       if (t === "--limit") a.limit = v;
       else a.parallel = v;
     } else if (!t.startsWith("-") && a.slug === null && SLUG_RE.test(t)) a.slug = t;
@@ -1059,6 +1058,10 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   return !a.fromStart || notSafe === 0 ? 0 : opened > 0 ? 6 : 1;
 }
 
+/** The planner session classes that mean "could not answer now", not "answered badly" (issues_epic.ts planSession records the class). */
+const PLANNER_BLOCKED = new Set(["usage_limit", "quota_exhausted", "auth"]);
+/** The exit of a split or program that stopped and can be continued by the same start (waiting for a login, a usage limit or credit): the engine's CANCELLED code. */
+const EXIT_WAIT = 130;
 // One decompose call, re-asked once when the split is refused: with the cap and count when it came back over the cap, else with the exact
 // validation error. A thrown call is a refused split. fl24: a reply with no JSON object at all is never re-asked: the same brief meets the same
 // cause (a denied write, a transport failure, an empty reply), and FireLater#24 paid $1.70 for two identical refusals. The refusal names the raw outcome.
@@ -1068,6 +1071,7 @@ export async function splitWithReask(d: Pick<IssuesRunDeps, "decompose" | "out">
     let p = parseDecomposition(await d.decompose(slug, i, reason));
     if (!p.ok && p.reason === NO_JSON_REASON) {
       const o = lastOutcome();
+      if (o?.kind && PLANNER_BLOCKED.has(o.kind)) return { ok: false, reason: `the split planner could not answer now (${o.kind})`, blocked: o.kind }; // a usage limit, spent credit or a failed login: not a refused split
       return { ok: false, reason: `${p.reason}${o ? ` (reply from ${o.source}, ${o.bytes} chars, exit ${o.exit ?? "killed"}); not re-asked, the same brief would fail the same way` : "; not re-asked"}` };
     }
     if (!p.ok) {
@@ -1190,23 +1194,37 @@ export function partsInOrder(slices: readonly Slice[]): Slice[] {
   return out;
 }
 /** #815 with no origin or --no-pr: each part is one local run in this folder, in dependency order, on top of the ones before (features/speed/run_group.ts
- *  runMilestonesLocal: a VERIFIED part lands, the first part that is not VERIFIED stops the rest). The whole's label is epicOutcome over the parts. */
+ *  runMilestonesLocal in program mode: a VERIFIED part lands; a part that is not VERIFIED holds only the parts that depend on it, and every other part still
+ *  runs). Results are keyed by part id (the runner is told which part it runs), never by how many rows exist. The parts record is
+ *  .loki/splits/<parts sha>.json, outside .loki/milestones, so a bare `loki start` never offers it as a program; a rerun of the same parts skips the
+ *  ones already done and landed. The whole's label is epicOutcome over the parts. */
 async function runPartsLocal(o: EpicCoreIn, d: EpicDeps, plan: Extract<Decomposition, { ok: true }>, planUsd: (number | null)[]): Promise<number> {
-  const { runMilestonesLocal } = await import("../features/speed/run_group.ts");
-  const order = partsInOrder(plan.slices), N = order.length, rows: SliceResult[] = [], t0 = Date.now();
+  const rg = await import("../features/speed/run_group.ts");
+  const order = partsInOrder(plan.slices), N = order.length, t0 = Date.now(), got = new Map<string, SliceResult>();
+  const safe = new Map(order.map((s) => [s.id, /^[A-Za-z0-9]/.test(s.id) ? s.id : `p${s.id}`])); // the record's ids start with a letter or digit
   const missions = order.map((s, i) => ({ n: i + 1, title: s.title, body: sliceTask(o.slug, o.issue, s, i, N, null) }));
-  const spec = [`split task: ${o.issue.title}`, ...order.map((s) => `${s.id} ${s.title} ${s.acceptance.join(" | ")}`)].join("\n"); // the resume record is keyed by these parts
-  await runMilestonesLocal(missions, { repoDir: o.repoDir, env: { ...o.env, ...o.childEnv }, provider: o.provider, spec, specPath: null, say: d.out, out: () => {},
+  const spec = [`split task: ${o.issue.title}`, ...order.map((s) => `${s.id} ${s.title} ${s.acceptance.join(" | ")} <- ${s.depends_on.join(",")}`)].join("\n");
+  const key = createHash("sha256").update(spec).digest("hex"), path = join(o.repoDir, ".loki", "splits", `${key.slice(0, 16)}.json`);
+  let prior: import("../features/speed/run_group.ts").ProgramRecord | null = null;
+  try { const j = JSON.parse(readFileSync(path, "utf8")) as import("../features/speed/run_group.ts").ProgramRecord; prior = j && j.spec_sha256 === key && Array.isArray(j.waves) && j.waves.length === 1 ? j : null; } catch { /* a first run of these parts */ }
+  const prog = { path, rec: prior ?? { spec_sha256: key, spec_path: null, milestones: [], goal: o.issue.title, waves: [], acceptance: [], inventory: null, oracle: null, answers: [], opened_by: { host: osHostname(), pid: process.pid, pid_start: null, at: new Date().toISOString() }, complete: false, best: null } };
+  if (!prior) rg.planWave(prog, order.map((s) => ({ id: safe.get(s.id)!, title: s.title, slice: s.title, depends_on: s.depends_on.map((x) => safe.get(x)!) })));
+  await rg.runMilestonesLocal(missions, { repoDir: o.repoDir, env: { ...o.env, ...o.childEnv }, provider: o.provider, spec, specPath: null, say: d.out, out: () => {}, program: { prog, ids: order.map((s) => safe.get(s.id)!) },
     run: async (task, ro) => {
-      const s = order[rows.length]!;
+      const s = order[ro.part - 1]!; // keyed by the part the runner is told, so a skipped or held part never shifts another part's result
       let r: RunResult;
       try { r = await d.runner(task, { pr: false, cwd: ro.cwd, logName: ro.logName, env: { ...ro.env, ...o.childEnv } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
       const verdict = r.verdict || (r.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${r.rc})`);
-      rows.push({ id: s.id, title: s.title, parent: null, outcome: verdict, pr: null, cost: typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "NOT RECORDED", branch: r.runId ? `loki/${r.runId}` : null, rc: r.rc, usd: typeof r.costUsd === "number" ? r.costUsd : null, ...(r.runId ? { runId: r.runId } : {}) });
-      d.out(`task ${s.id} ${verdict}  cost ${rows[rows.length - 1]!.cost}\n`);
+      got.set(s.id, { id: s.id, title: s.title, parent: null, outcome: verdict, pr: null, cost: typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "NOT RECORDED", branch: r.runId ? `loki/${r.runId}` : null, rc: r.rc, usd: typeof r.costUsd === "number" ? r.costUsd : null, ...(r.runId ? { runId: r.runId } : {}) });
+      d.out(`task ${s.id} ${verdict}  cost ${got.get(s.id)!.cost}\n`);
       return { rc: r.rc, verdict: r.verdict ?? null, runId: r.runId ?? null };
     } });
-  for (const s of order.slice(rows.length)) rows.push({ id: s.id, title: s.title, parent: null, outcome: "SKIPPED (an earlier part did not pass)", pr: null, cost: "-", branch: null });
+  const rows: SliceResult[] = order.map((s) => {
+    const ran = got.get(s.id); if (ran) return ran;
+    const x = rg.findPart(prog.rec, safe.get(s.id)!);
+    return x?.state === "done" ? { id: s.id, title: s.title, parent: null, outcome: x.result?.verdict ?? "VERIFIED", pr: null, cost: "-", branch: null } // done and landed in an earlier run of the same parts
+      : { id: s.id, title: s.title, parent: null, outcome: `SKIPPED (${x?.note ?? "not run"})`, pr: null, cost: "-", branch: null };
+  });
   try { writeFileSync(join(o.runDir, "epic.json"), JSON.stringify({ issue: null, task: o.issue.title, size: "large", reasons: [o.why], slices: plan.slices, results: rows }, null, 2) + "\n"); } catch { /* the printed tree still reports every part */ }
   d.out(`\n${renderEpicTree(o.issue.number, o.issue.title, rows)}split: ${N} parts run in order in this folder; ${secs((Date.now() - t0) / 1000)}\n`);
   const agg = epicOutcome(rows, planUsd, process.env);
@@ -1255,6 +1273,11 @@ async function runEpicCore(o: EpicCoreIn): Promise<number | null> {
   const one = !o.noPr && onePrEnabled(env), baseSha = one ? (() => { try { return safeGit(o.repoDir, ["rev-parse", "HEAD"]).trim(); } catch { return ""; } })() : "", pinnedOrigin = one ? readOriginUrl(o.repoDir) : null;
   d.out(o.announce);
   const plan = await splitWithReask(d, o.slug, issue, n > 0 ? `deterministic sizing: ${why}` : why);
+  if (!plan.ok && plan.blocked) { // the planner could not answer now: the whole task would meet the same limit or login, so nothing runs and the same start is the way on
+    d.out(`loki: ${plan.reason}; nothing was run. ${plan.blocked === "auth" ? "Log in again, then run" : plan.blocked === "quota_exhausted" ? "Add provider credit, then run" : "When the usage limit resets, run"} the same loki start again.\n`);
+    if (planUsd.length) d.out(`Split planning: ${splitCostText(splitCost([], planUsd))}\n`);
+    return EXIT_WAIT;
+  }
   if (!plan.ok) {
     d.out(`loki: split refused (${clip(plan.reason, 160)}); running the ${n > 0 ? "issue" : "task"} as one run\n`);
     if (planUsd.length) d.out(`Split planning: ${splitCostText(splitCost([], planUsd))}\n`); // the single run's own Cost line never includes it
@@ -1283,6 +1306,286 @@ async function runEpicCore(o: EpicCoreIn): Promise<number | null> {
   const agg = epicOutcome(r.results, planUsd, process.env, r.combined); // the standard Outcome/Reason/PR/Cost lines (the one cost sum), so `loki backlog` reads the true verdict and cost
   d.out(agg.lines);
   return agg.rc;
+}
+
+// ---- PROGRAM DRIVER (#827): one goal delivered as round after round of ordinary runs ----------------------------------------------------------------
+// The record is features/speed/run_group.ts's (.loki/milestones/<goal sha>.json); the planner is issues_epic.ts planWave; each round's parts run one by one in
+// this checkout through runMilestonesLocal in program mode (a VERIFIED part lands by fast-forward; a part that is not VERIFIED holds only its dependents and
+// goes back to the planner). One process per folder (claimFolder with the program id; parts pass as the owner's children). Every change is written before
+// the driver goes on: a write it could not make stops it (ProgramWriteError), resumable. A wait (login, usage limit, credit) or a cancel stops it with the
+// record open; a bare `loki start` continues it. It ends when the planner answers complete and the closing part has re-proved every goal line on the one
+// final tree, when the user's cap is reached, or when noProgressRounds() rounds in a row closed no goal line that was open before the round.
+/** Why a part's run stopped the driver instead of ending as a result: a wait the person must clear, a cancel, or the user's cap. */
+class ProgramStop extends Error { constructor(readonly part: string, readonly kind: "wait" | "cancel" | "cap", readonly line: string) { super(line); } }
+export interface ProgramDeps {
+  plan: (o: import("./issues_epic.ts").PlanWaveOpts) => Promise<import("./issues_epic.ts").WavePlan>;
+  runner: QueueDeps["runner"];
+  out: (s: string) => void;
+  verifyReceipt?: (path: string) => Promise<{ verdict: string; reasons: string[] }>;
+  /** The repository's test command run in a folder (the oracle's red-with-the-old-code-removed measurement); returns its exit code. */
+  runTests?: (cwd: string, argv: string[]) => number;
+}
+/** The tag a goal line carries in a part's acceptance list, so the part's receipt row names the line id it proved. */
+const lineTag = (id: string, text: string): string => `[${id}] ${text}`;
+/** Inventoried files a line names: its text holds the file's path, or its file name as a whole word when no other inventoried file shares that name. Measured, not judged. */
+function coversOf(files: readonly string[], text: string): string[] {
+  const t = text.toLowerCase(), names = new Map<string, number>();
+  for (const f of files) names.set(basename(f).toLowerCase(), (names.get(basename(f).toLowerCase()) ?? 0) + 1);
+  return files.filter((f) => { const lf = f.toLowerCase(), b = basename(lf); return t.includes(lf) || (names.get(b) === 1 && new RegExp(`(?<![\\w./-])${escapeRegex(b)}(?![\\w-])`).test(t)); });
+}
+/** What stopped a part's run, read from its own event log (.loki/runs/<id>/events.jsonl), never from words in its output: an expired login, spent credit,
+ *  a usage-limit pause, a cancel, or the user's cap. null: the run ended with a result the planner may read. */
+async function partStop(repoDir: string, r: RunResult, since: number): Promise<{ kind: "wait" | "cancel" | "cap"; line: string } | null> {
+  const runs = join(repoDir, ".loki", "runs"), mt = (id: string): number => { try { return statSync(join(runs, id, "events.jsonl")).mtimeMs; } catch { return -1; } };
+  const id = r.runId && /^[A-Za-z0-9_.-]+$/.test(r.runId) ? r.runId : (() => { try { return readdirSync(runs).filter((x) => /^e10-[A-Za-z0-9-]+$/.test(x) && mt(x) >= since).sort((a, b) => mt(b) - mt(a))[0] ?? null; } catch { return null; } })(); // a stopped run may seal no receipt, so its id comes from its own log, written after the spawn
+  const ev = id ? (await import("../engine10/events.ts")).readEvents(join(runs, id, "events.jsonl")) : [];
+  const stop = ev.findLast((e) => e.type === "escalated")?.data?.["stop"], done = ev.findLast((e) => e.type === "run.completed")?.data ?? {};
+  if (stop === "fatal:auth") return { kind: "wait", line: "waiting for login: the provider login failed or expired. Log in again, then run loki start to continue" };
+  if (stop === "fatal:quota_exhausted") return { kind: "wait", line: "waiting for provider credit: the account's credit is spent. Add credit, then run loki start to continue" };
+  if (stop === "usage_limit" || done["paused"] === "usage_limit") return { kind: "wait", line: "waiting for the provider usage limit to reset; run loki start to continue after it resets" };
+  if (done["cancelled"] || r.rc === 130) return { kind: "cancel", line: "cancelled; run loki start to continue" };
+  if (r.rc === 3 || r.verdict === "BUDGET_STOP") return { kind: "cap", line: "the user's cap was reached" };
+  return null;
+}
+/** The program's branch: the one recorded at open, else this checkout's branch, else (on the default branch or a detached HEAD) a new loki/<program id>
+ *  branch, so parts never land on main or master unannounced. Returns the line to print, or an error. */
+function programBranch(repoDir: string, rec: import("../features/speed/run_group.ts").ProgramRecord, progId: string): { branch: string; line: string } | { error: string } {
+  const g = (a: string[]): string => { try { return safeGit(repoDir, a).trim(); } catch { return ""; } };
+  const cur = g(["symbolic-ref", "-q", "--short", "HEAD"]), run = (a: string[]): string | null => { try { safeGit(repoDir, a); return null; } catch (e) { return e instanceof Error ? e.message.split("\n")[0]! : String(e); } };
+  if (rec.branch) {
+    if (cur === rec.branch) return { branch: cur, line: `loki: program ${progId} works on branch ${cur}` };
+    const err = run(["checkout", "-q", rec.branch]);
+    return err ? { error: `cannot switch to the program branch ${rec.branch} (${err}); switch to it yourself, then run loki start again` } : { branch: rec.branch, line: `loki: program ${progId} works on branch ${rec.branch} (switched from ${cur || "a detached HEAD"})` };
+  }
+  const originHead = g(["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).replace(/^origin\//, "");
+  if (cur && cur !== "main" && cur !== "master" && cur !== originHead) return { branch: cur, line: `loki: program ${progId} works on branch ${cur} (parts land here, one by one)` };
+  const name = `loki/${progId}`, have = g(["rev-parse", "--verify", "-q", `refs/heads/${name}`]) !== "";
+  const err = run(have ? ["checkout", "-q", name] : ["checkout", "-q", "-b", name]);
+  return err ? { error: `cannot create the program branch ${name} (${err})` } : { branch: name, line: `loki: program ${progId} works on branch ${name}, made from ${cur || "a detached HEAD"} so ${cur || "it"} is not changed` };
+}
+/** The account's inputs from the record (issues_epic.ts programOutcome reads ProgramState). */
+async function programStateOf(repoDir: string, rec: import("../features/speed/run_group.ts").ProgramRecord, o: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]> }): Promise<{ state: import("./issues_epic.ts").ProgramState; oracleNote: string; closingId: string | null }> {
+  const rg = await import("../features/speed/run_group.ts");
+  const parts = rec.waves.flatMap((w) => Object.values(w.parts).map((x) => ({ w: w.n, x })));
+  const closing = parts.filter((p) => p.x.closing).at(-1)?.x ?? null;
+  const integrated = parts.every((p) => p.x.state !== "done" || rg.partLanded(repoDir, p.x.result?.head_sha ?? null, "HEAD"));
+  const nothing = !rec.inventory || rec.inventory.files.length === 0;
+  let oracle: import("./issues_epic.ts").ProgramOracle | null = null, oracleNote = nothing ? (rec.inventory ? `the inventory patterns (${rec.inventory.patterns.join(", ")}) matched no tracked file` : "no old behaviour to compare (no existing code to keep)") : "old behaviour was not sealed";
+  if (rec.oracle) {
+    const os = await rg.oracleState(repoDir, rec, o.verifyReceipt as never), fc = rec.final_check ?? null;
+    const green = !!fc && fc.exit_code === 0 && fc.head === (() => { try { return safeGit(repoDir, ["rev-parse", "HEAD"]).trim(); } catch { return ""; } })();
+    oracle = { files: rec.oracle.files, sealed_commit: rec.oracle.commit, ran: os.available && os.ran, green_on_final: green };
+    oracleNote = `${rec.oracle.files.map((f) => f.path).join(", ")} sealed at ${rec.oracle.commit.slice(0, 12)}; ${os.reason ?? "shown to test the old code"}; ${green ? `green on the final tree with the old files removed (${fc!.command})` : fc ? `exit ${fc.exit_code} on the final tree with the old files removed (${fc.command})` : "not run on the final tree"}`;
+  }
+  const state: import("./issues_epic.ts").ProgramState = {
+    parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: x.result?.verdict ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
+      pr: null, cost: typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: typeof x.usd === "number" ? x.usd : null, landed: x.state === "done", superseded_by: x.superseded_by ?? null, lines: x.lines ?? [], receipt: x.result?.receipt ?? null, ...(x.closing ? { closing: true } : {}) })),
+    acceptance: rec.acceptance.map((l) => ({ id: l.id, text: l.text, state: l.state, proven_by: l.proven_by?.receipt ?? null, reason: l.reason })),
+    oracle, closing: closing ? { id: closing.id, outcome: closing.result?.verdict ?? "NOT RUN", integrated, receipt: closing.result?.receipt ?? null } : null,
+    complete: rec.complete, uncovered: rg.inventoryAccount(rec).uncovered, stopped: o.stopped, nothingToCompare: nothing };
+  return { state, oracleNote, closingId: closing?.id ?? null };
+}
+
+/** #827 the program driver. Exit: the program label's code (programOutcome) when it ends; 130 when it waits or was cancelled (the record stays open and
+ *  a bare `loki start` continues it); 1 when the record could not be written (the previous record stays whole); 2 when another live process holds this folder. */
+export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
+  const env = o.env ?? process.env, goal = o.goal.trim(), rg = await import("../features/speed/run_group.ts"), ep = await import("./issues_epic.ts"), pid = await import("../util/run_pid.ts");
+  const lokiDir = join(o.repoDir, ".loki"), key = rg.programKey(goal).slice(0, 16), progId = `prog-${key}`;
+  const d: ProgramDeps = { plan: ep.planWave, runner: makeDefaultRunner(lokiDir), out: (s) => void process.stdout.write(s), ...o.inject };
+  const verifyReceipt = d.verifyReceipt ?? (await import("../engine10/verify_cmd.ts")).verifyReceipt;
+  // B1: one driver per folder, taken before the record is opened (openProgram stamps the opener); a part run passes as the owner's child.
+  const fc = pid.claimFolder(o.repoDir, progId, { env });
+  if (!fc.ok) { d.out(`loki: ${pid.folderBusyLine(o.repoDir, fc.owner, (await import("../util/base_guard.ts")).worktreeCommand(o.repoDir))}\n`); return 2; }
+  let p: import("../features/speed/run_group.ts").Program | null = null;
+  try {
+    p = rg.openProgram(o.repoDir, goal);
+    p.rec.first_opened ??= p.rec.opened_by.at;
+    const br = programBranch(o.repoDir, p.rec, progId);
+    if ("error" in br) { d.out(`loki: program ${progId}: ${br.error}\n`); return 1; }
+    p.rec.branch = br.branch; rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
+    const own = issueAcceptance(goal); // the lines the goal text states itself are goal lines from the start
+    if (own.length) rg.addAcceptance(p, 0, own.map((text) => ({ text })));
+    const ledger = p.path.replace(/\.json$/, ".ledger"), cap = o.capUsd ?? 0; // one cap across every round, kept beside the record so a restart does not reset it
+    const userEnv = cap > 0 ? groupEnv({ ...env, LOKI_BUDGET_LEDGER: env["LOKI_BUDGET_LEDGER"] || ledger }, cap, o.repoDir) : env;
+    const childEnv: NodeJS.ProcessEnv = { ...userEnv, [pid.RUN_OWNER_ENV]: progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${p.rec.spec_sha256.slice(0, 16)}` }; // a part never splits or starts a program and never replays an earlier verdict (the driver reads each part's own receipt); the Hub groups the parts as one item
+    const capReached = async (): Promise<boolean> => cap > 0 && ((await import("../runner/budget.ts")).ledgerSum(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger) ?? 0) >= cap;
+    const partsDir = p.path.replace(/\.json$/, ".parts"); // each part's issue file (its goal lines, word for word), named by part id, beside the record
+    let noProg = 0, stopped: string | null = null;
+    for (;;) {
+      p = rg.readProgram(o.repoDir, goal) ?? p; // answers `loki answer` wrote to the record on disk reach this round
+      rg.recoverProgram(o.repoDir, p, "HEAD"); // a part whose commit left HEAD is lost and its lines reopen
+      if (await capReached()) { stopped = "the user's cap was reached"; break; }
+      const last = p.rec.waves.at(-1), resume = last ? Object.values(last.parts).filter((x) => x.state === "planned" || x.state === "started") : [];
+      let wave: import("../features/speed/run_group.ts").ProgramWave, before: import("../features/speed/run_group.ts").ProgramRecord;
+      if (last && resume.length) { wave = last; before = structuredClone(p.rec); d.out(`loki: program ${progId}: continuing round ${wave.n} (${resume.map((x) => x.id).join(", ")})\n`); }
+      else {
+        const n = p.rec.waves.length + 1;
+        if (rg.takeSteer(o.repoDir, p, n, env) !== null) d.out(`loki: program ${progId}: operator direction recorded for round ${n}\n`);
+        const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, slug: "", goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
+          program: { wave: n, recordPath: p.path, ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}) },
+          onCost: (usd) => { p!.rec.plan_usd = [...(p!.rec.plan_usd ?? []), usd]; if (cap > 0 && typeof usd === "number" && usd > 0) { try { writeFileSync(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger, JSON.stringify({ pid: process.pid, usd }) + "\n", { flag: "a" }); } catch { /* the parts' own ledger lines still count */ } } } });
+        rg.writeProgram(p.path, p.rec);
+        if (plan.kind === "not_now") { // never a whole-goal run, and not a round without progress
+          d.out(`loki: program ${progId} is ${plan.cause === "auth" ? "waiting for login" : plan.cause === "stopped" ? "stopped" : "waiting"}: ${plan.line}${plan.resets ? ` (resets ${plan.resets})` : ""}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start to continue.\n`);
+          return EXIT_WAIT;
+        }
+        if (n === 1 && plan.inventory?.length && !p.rec.inventory) {
+          try { const inv = rg.measureInventory(o.repoDir, p, plan.inventory); rg.addAcceptance(p, 0, p.rec.acceptance.map((l) => ({ text: l.text, covers: coversOf(inv.files, l.text) }))); }
+          catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the inventory could not be measured (${(e as Error).message})\n`); }
+        }
+        const files = p.rec.inventory?.files ?? [];
+        if (n === 1 && plan.goal_lines?.length) rg.addAcceptance(p, n, plan.goal_lines.map((text) => ({ text, covers: coversOf(files, text) })));
+        for (const x of plan.exclude ?? []) { try { rg.excludeFromInventory(p, x.file, x.reason); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: exclude ${x.file} not applied (${(e as Error).message})\n`); } }
+        for (const x of plan.dropped) { const l = p.rec.acceptance.find((a) => a.id === x.line); if (l && l.state !== "dropped") rg.dropLine(p, x.line, x.reason); else if (!l) d.out(`loki: program ${progId}: the planner dropped ${x.line}, which is not a goal line\n`); }
+        before = structuredClone(p.rec); // the progress snapshot: goal lines are in it; lines a part adds below count from the next round
+        if (plan.kind === "complete") {
+          const lines = p.rec.acceptance.filter((l) => l.state !== "dropped");
+          const id = `close-${n}`;
+          wave = rg.planWave(p, [{ id, title: `Re-prove every goal line on the final tree (${id})`, slice: ["This is the closing part of a larger goal that was built in earlier parts, all already in this folder.",
+            "Do not build anything new. Check each acceptance line below against this tree, prove it by running the code, and change code only where a line is not met. If every line already holds, make no change.",
+            `Whole goal: ${oneLineText(goal).slice(0, 2000)}`].join("\n\n") }]);
+          Object.assign(wave.parts[id]!, { closing: true, lines: lines.map((l) => l.id) }); rg.writeProgram(p.path, p.rec); // complete is written only when the closing part shows every line on the final tree, so a wait during it leaves the program open
+          d.out(`loki: program ${progId}: the planner answers complete; the closing part re-proves ${lines.length} goal line${lines.length === 1 ? "" : "s"} on the final tree\n`);
+        } else {
+          const used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts))), ids = new Map<string, string>(); // B9: part ids are unique across rounds
+          for (const s of plan.slices) { let id = /^[A-Za-z0-9]/.test(s.id) ? s.id : `p${s.id}`; for (let k = 1; used.has(id); k++) id = `w${n}-${s.id}${k > 1 ? `-${k}` : ""}`; used.add(id); ids.set(s.id, id); }
+          wave = rg.planWave(p, plan.slices.map((s) => ({ id: ids.get(s.id)!, title: s.title, depends_on: s.depends_on.map((x) => ids.get(x)!),
+            slice: [`This is part ${ids.get(s.id)} of round ${n} of a larger goal delivered in parts; earlier parts are already built in this folder. Implement only this part.`, `Part: ${s.title}`, s.files.length ? `Likely files: ${s.files.join(", ")}` : "", `Whole goal: ${oneLineText(goal).slice(0, 2000)}`].filter(Boolean).join("\n\n") })));
+          for (const s of plan.slices) {
+            const id = ids.get(s.id)!, x = wave.parts[id]!, known = (s.lines ?? []).filter((l) => p!.rec.acceptance.some((a) => a.id === l));
+            for (const l of (s.lines ?? []).filter((l) => !known.includes(l))) d.out(`loki: program ${progId}: part ${id} names ${l}, which is not a goal line; ignored\n`);
+            const own2 = rg.addAcceptance(p, n, s.acceptance.map((text) => ({ text, covers: coversOf(files, text) })));
+            const old = s.supersedes ? rg.findPart(p.rec, s.supersedes) : null;
+            if (s.supersedes && (!old || old.id === id)) d.out(`loki: program ${progId}: part ${id} supersedes ${s.supersedes}, which is not an earlier part; ignored\n`);
+            if (old && old.id !== id) old.superseded_by = id; // B7: the re-scoped part stays in the account, linked to its successor, which carries its lines
+            x.lines = [...new Set([...known, ...own2, ...(old && old.id !== id ? old.lines ?? [] : [])])];
+            if (s.seals?.length) x.seals = s.seals;
+          }
+          rg.writeProgram(p.path, p.rec);
+          d.out(`loki: program ${progId}: round ${n}: ${Object.keys(wave.parts).join(", ")}\n`);
+        }
+      }
+      // Run the round's unfinished parts, in dependency order, one by one in this checkout.
+      const todo = Object.values(wave.parts).filter((x) => x.state === "planned" || x.state === "started"), done = new Set<string>(), order: typeof todo = [];
+      while (order.length < todo.length) { const nx = todo.find((x) => !order.includes(x) && x.depends_on.every((dd) => done.has(dd) || !todo.some((t) => t.id === dd))) ?? todo.find((x) => !order.includes(x))!; order.push(nx); done.add(nx.id); }
+      const ids = order.map((x) => x.id), runnerFor = async (task: string, ro: { cwd: string; env: NodeJS.ProcessEnv; logName: string; part: number }): Promise<{ rc: number; verdict?: string | null; runId?: string | null }> => {
+        const id = ids[ro.part - 1]!, part = rg.findPart(p!.rec, id)!, lines = (part.lines ?? []).map((l) => p!.rec.acceptance.find((a) => a.id === l)!).filter((l) => !!l && l.state !== "dropped");
+        const title = `Part ${id}: ${part.title}`, body = lines.length ? `${task}\n\nAcceptance criteria:\n${lines.map((l) => `- ${lineTag(l.id, l.text)}`).join("\n")}` : task;
+        const want = lines.map((l) => lineTag(l.id, l.text)), got = issueAcceptance(`${title}\n\n${body}`);
+        if (lines.length && JSON.stringify(got) !== JSON.stringify(want)) return { rc: 1, verdict: `NOT RUN (its ${want.length} goal lines would reach the run as ${got.length}${got.length < want.length ? ": intake cut the list" : ""})` }; // B3: word for word, or the part does not run
+        mkdirSync(partsDir, { recursive: true }); const file = join(partsDir, `${id}.json`); writeFileSync(file, JSON.stringify({ title, body }, null, 2) + "\n");
+        let r: RunResult; const since = Date.now() - 1000;
+        try { r = await d.runner(task, { pr: false, cwd: ro.cwd, logName: ro.logName, env: { ...ro.env, ...childEnv, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
+        part.usd = typeof r.costUsd === "number" ? r.costUsd : null;
+        const st = await partStop(o.repoDir, r, since); if (st) throw new ProgramStop(id, st.kind, st.line);
+        d.out(`loki: program ${progId}: part ${id}: ${r.verdict ?? `exit ${r.rc}`}, cost ${typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "not measured"}\n`);
+        return { rc: r.rc, verdict: r.verdict ?? null, runId: r.runId ?? null };
+      };
+      if (order.length) {
+        try { await rg.runMilestonesLocal(order.map((x, i) => ({ n: i + 1, title: x.title, body: x.slice })), { repoDir: o.repoDir, env: childEnv, provider: o.provider, spec: `program ${key} round ${wave.n}`, specPath: null, say: d.out, out: () => {}, program: { prog: p, ids }, run: runnerFor }); }
+        catch (e) {
+          if (!(e instanceof ProgramStop)) throw e;
+          const x = rg.findPart(p.rec, e.part); if (x) Object.assign(x, { state: "planned", started_at: null, note: e.line }); rg.writeProgram(p.path, p.rec); // B2: not a result, not handed to the planner
+          if (e.kind === "cap") { stopped = e.line; break; }
+          d.out(`loki: program ${progId} ${e.kind === "cancel" ? "was" : "is"} ${e.line}. The record ${relPath(o.repoDir, p.path)} is kept.\n`);
+          return EXIT_WAIT;
+        }
+      }
+      // B3: a goal line is proven only by a done part whose own receipt lists that line id as met; the closing part reopens every line it does not show met.
+      for (const x of Object.values(wave.parts)) {
+        const okClose = x.closing && (x.result?.verdict === "VERIFIED" || x.result?.verdict === "ALREADY_SATISFIED");
+        if (!x.result?.receipt || !(x.state === "done" || okClose)) { if (x.closing) for (const l of p.rec.acceptance) if (l.state === "proven" && (x.lines ?? []).includes(l.id)) Object.assign(l, { state: "open", proven_by: null }); continue; }
+        let rows: { line?: unknown; status?: unknown }[] = [];
+        try { const j = JSON.parse(readFileSync(resolve(o.repoDir, x.result.receipt), "utf8")) as { issue_acceptance?: unknown }; rows = Array.isArray(j.issue_acceptance) ? j.issue_acceptance as typeof rows : []; } catch { /* no rows: nothing proven */ }
+        const met = new Set(rows.filter((r) => r.status === "met" && typeof r.line === "string").map((r) => /^\[(L\d+)\] /.exec(r.line as string)?.[1]).filter((v): v is string => !!v));
+        for (const lid of x.lines ?? []) {
+          const l = p.rec.acceptance.find((a) => a.id === lid); if (!l || l.state === "dropped") continue;
+          if (met.has(lid)) rg.proveLine(p, lid, { part: x.id, receipt: x.result.receipt }); else if (x.closing && l.state === "proven") Object.assign(l, { state: "open", proven_by: null });
+        }
+        if (x.seals?.length && x.state === "done" && !p.rec.oracle && x.result.head_sha) { try { rg.sealProgramOracle(o.repoDir, p, { commit: x.result.head_sha, files: x.seals, sealed_by: { part: x.id, receipt: x.result.receipt } }); d.out(`loki: program ${progId}: old-behaviour tests sealed by ${x.id}: ${x.seals.join(", ")}\n`); await oracleStrength(o.repoDir, p, env, d); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the tests ${x.id} names could not be sealed (${(e as Error).message})\n`); } }
+      }
+      rg.writeProgram(p.path, p.rec);
+      const closed = Object.values(wave.parts).find((x) => x.closing);
+      if (closed) {
+        if (p.rec.oracle) await oracleOnFinal(o.repoDir, p, env, d); // the sealed tests on the final tree, old files removed (measured, not a goal line)
+        const allProven = p.rec.acceptance.every((l) => l.state !== "open");
+        if (allProven && (closed.result?.verdict === "VERIFIED" || closed.result?.verdict === "ALREADY_SATISFIED")) { p.rec.complete = true; rg.closeWave(p, before); break; }
+        // a line not green on the final tree reopens; the planner plans again
+      }
+      if (rg.closeWave(p, before)) noProg = 0; else if (++noProg >= noProgressRounds(env)) { stopped = `${noProg} rounds in a row closed no goal line that was open before the round`; break; }
+    }
+    return await programAccount(o, p, { stopped, verifyReceipt, out: d.out, progId });
+  } catch (e) {
+    const where = p ? ` The record ${relPath(o.repoDir, p.path)} is kept; run loki start to continue.` : "";
+    d.out(`loki: program ${progId} stopped: ${e instanceof Error ? e.message : String(e)}.${where}\n`); // B8: a write it could not make (or a record it could not read) stops it, resumable
+    return 1;
+  }
+}
+const relPath = (repoDir: string, p: string): string => (p.startsWith(`${repoDir}${sep}`) ? p.slice(repoDir.length + 1) : p);
+/** Runs the repository's test command in a throwaway worktree beside the record (never the OS temp folder) at `at`, with the sealed tests restored from the
+ *  sealed commit and, when `removeOld`, every inventoried file that is not excluded removed. null: there is no test command or nothing to remove. */
+async function sealedTestsRun(repoDir: string, p: import("../features/speed/run_group.ts").Program, env: NodeJS.ProcessEnv, d: ProgramDeps, at: string, removeOld: boolean): Promise<{ command: string; exit_code: number; removed: string[] } | { why: string }> {
+  const rg = await import("../features/speed/run_group.ts"), or = p.rec.oracle!, inv = p.rec.inventory;
+  const cmd = rg.testCommand(repoDir, env), removed = removeOld ? (inv?.files ?? []).filter((f) => !inv!.excluded[f]) : [];
+  if (!cmd.length) return { why: "no test command found" };
+  if (removeOld && !removed.length) return { why: "nothing inventoried to remove" };
+  const wt = join(rg.programWorktreeRoot(p), "oracle-check");
+  try {
+    rmSync(wt, { recursive: true, force: true }); mkdirSync(rg.programWorktreeRoot(p), { recursive: true });
+    safeGit(repoDir, ["worktree", "add", "-q", "--detach", wt, at]);
+    for (const f of removed) rmSync(join(wt, f), { force: true });
+    safeGit(wt, ["checkout", or.commit, "--", ...or.files.map((f) => f.path)]);
+    const code = (d.runTests ?? ((cwd, argv) => spawnSync(argv[0]!, argv.slice(1), { cwd, env, stdio: "ignore" }).status ?? 128))(wt, cmd);
+    return { command: cmd.join(" "), exit_code: code, removed };
+  } catch (e) { return { why: (e as Error).message.split("\n")[0] ?? "the check could not run" }; }
+  finally { try { safeGit(repoDir, ["worktree", "remove", "--force", wt]); } catch { rmSync(wt, { recursive: true, force: true }); } }
+}
+/** B6: the oracle's strength, measured on the OLD tree right after the seal: the sealed tests must pass at the sealed commit (the control), then go red there
+ *  with the inventoried old files removed. A control that is not green records nothing ("not available" is never passed). */
+async function oracleStrength(repoDir: string, p: import("../features/speed/run_group.ts").Program, env: NodeJS.ProcessEnv, d: ProgramDeps): Promise<void> {
+  const rg = await import("../features/speed/run_group.ts"), or = p.rec.oracle;
+  if (!or || or.evidence) return;
+  const ctl = await sealedTestsRun(repoDir, p, env, d, or.commit, false);
+  if ("why" in ctl || ctl.exit_code !== 0) { d.out(`loki: the old-behaviour tests' strength was not measured (${"why" in ctl ? ctl.why : `they exit ${ctl.exit_code} on the old tree itself`})\n`); return; }
+  const red = await sealedTestsRun(repoDir, p, env, d, or.commit, true);
+  if ("why" in red) { d.out(`loki: the old-behaviour tests' strength was not measured (${red.why})\n`); return; }
+  rg.recordOracleEvidence(p, { kind: "red_without_old", command: red.command, exit_code: red.exit_code, removed: red.removed });
+}
+/** B5/B6: the sealed tests, as sealed, on the one final tree with the inventoried old files removed; the result (with the tree it ran on) is kept in the record. */
+async function oracleOnFinal(repoDir: string, p: import("../features/speed/run_group.ts").Program, env: NodeJS.ProcessEnv, d: ProgramDeps): Promise<void> {
+  const rg = await import("../features/speed/run_group.ts"), head = (() => { try { return safeGit(repoDir, ["rev-parse", "HEAD"]).trim(); } catch { return ""; } })();
+  const r = await sealedTestsRun(repoDir, p, env, d, "HEAD", true);
+  if ("why" in r) { d.out(`loki: the old-behaviour tests were not run on the final tree (${r.why})\n`); p.rec.final_check = null; }
+  else p.rec.final_check = { command: r.command, exit_code: r.exit_code, head };
+  rg.writeProgram(p.path, p.rec);
+}
+/** E: the end-of-program account, printed and written beside the record (<record>.account.txt). */
+async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, p: import("../features/speed/run_group.ts").Program, a: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string }): Promise<number> {
+  const rg = await import("../features/speed/run_group.ts"), ep = await import("./issues_epic.ts"), env = o.env ?? process.env;
+  const { state, oracleNote } = await programStateOf(o.repoDir, p.rec, { stopped: a.stopped, verifyReceipt: a.verifyReceipt });
+  const res = ep.programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec), rec = p.rec;
+  const secsSince = rec.first_opened ? (Date.now() - Date.parse(rec.first_opened)) / 1000 : 0;
+  const origin = readOriginUrl(o.repoDir);
+  const L = [
+    `Program ${a.progId}`,
+    `Asked: ${oneLineText(o.goal).slice(0, 300)}`,
+    `Branch: ${rec.branch ?? "(unknown)"}`,
+    "Parts:",
+    ...state.parts.map((x) => `  ${x.id} (round ${x.wave}): ${x.outcome}${x.landed ? ", landed" : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}, receipt ${x.receipt ?? "none"}, cost ${x.cost}`),
+    "Goal lines:",
+    ...rec.acceptance.map((l) => `  ${l.id} ${l.state === "proven" ? `proven by ${l.proven_by!.part} (${l.proven_by!.receipt})` : l.state === "dropped" ? `dropped: ${l.reason}` : "open"}: ${l.text}`),
+    `Inventory: ${!inv.measured ? "none taken" : `${rec.inventory!.files.length} file(s) for ${rec.inventory!.patterns.join(", ")}: ${inv.covered.length} covered by a goal line, ${inv.excluded.length} excluded, ${inv.uncovered.length} not covered`}`,
+    ...inv.excluded.map((f) => `  excluded ${f}: ${rec.inventory!.excluded[f]}`), ...inv.uncovered.slice(0, 50).map((f) => `  not covered ${f}`),
+    `Old behaviour: ${oracleNote}`,
+    `Time: ${secs(secsSince)} since the program was opened`,
+    ...res.lines.trimEnd().split("\n"),
+    ...(res.outcome === "VERIFIED" ? [] : [`Not higher because: ${res.caps[0] ?? "see the reasons above"}${res.caps.length > 1 ? ` (and ${res.caps.length - 1} more: ${res.caps.slice(1, 6).join("; ")})` : ""}`]),
+    ...(origin && !o.noPr ? [`Pull request: not opened by the program; push the branch and open one: git push -u origin ${rec.branch ?? "<branch>"}`] : []),
+  ];
+  const text = `${L.join("\n")}\n`;
+  try { writeFileSync(p.path.replace(/\.json$/, ".account.txt"), text); } catch { /* printed below */ }
+  a.out(`\n${text}`);
+  return res.rc;
 }
 
 /**
@@ -1442,10 +1745,10 @@ export function manyIssueRefs(task: string, label: string | null): { slug: strin
   if (slugs.size > 1) return `several issues at once must be in one repository (got ${[...slugs].join(", ")}); start each repository's issues on their own`;
   return { slug: [...slugs][0]!, numbers: [...new Set(refs.map((r) => Number(r!.split("#")[1])))], label: null };
 }
-/** LOKI_START_PARALLEL: whole-issue runs in flight at once for a many-issue `loki start` (default 3, 1 to MAX_PARALLEL). */
+/** LOKI_START_PARALLEL: whole-issue runs in flight at once for a many-issue `loki start` (default 3; a user's value is used as given). */
 export function startParallel(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env["LOKI_START_PARALLEL"]);
-  return Number.isInteger(n) && n >= 1 ? Math.min(n, MAX_PARALLEL) : Math.min(3, MAX_PARALLEL);
+  return Number.isInteger(n) && n >= 1 ? n : Math.min(3, MAX_PARALLEL);
 }
 /**
  * `loki start owner/repo#12 owner/repo#15` and `loki start owner/repo --label <label>`: several issues at once. Each issue is one whole-issue

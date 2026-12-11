@@ -526,11 +526,11 @@ export function releaseLease(dir: string, n: number, runId: string): void {
 
 // ---------- limits, mirror lock, batches ----------
 
-const MAX_PARALLEL = 4; // the hard ceiling of commands/queue.ts
+/** The run limits in limits.json: the user's max_runs is used as given (no ceiling of Loki's own); absent, the defaults 4 and 3. */
 export function limits(dir: string): { global: number; repo: number } {
   const pick = (path: string, dflt: number): number => {
     const j = readJson(path), m = isObj(j) && j["v"] === 1 ? j["max_runs"] : undefined;
-    return typeof m === "number" && Number.isInteger(m) && m >= 1 ? Math.min(m, MAX_PARALLEL) : dflt;
+    return typeof m === "number" && Number.isInteger(m) && m >= 1 ? m : dflt;
   };
   return { global: pick(join(lokiHome(), "limits.json"), 4), repo: pick(join(dir, "limits.json"), 3) };
 }
