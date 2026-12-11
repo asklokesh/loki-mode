@@ -721,7 +721,7 @@ done
 ua_home="$T/ua-home"; mkdir -p "$ua_home"
 ua_repo="$T/ua-repo"; mkdir -p "$ua_repo" && git -C "$ua_repo" init -q -b main && git -C "$ua_repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 cat > "$T/ua-legs.ts" <<'UAEOF'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 const [root, home, repo] = process.argv.slice(2) as [string, string, string];
 const c = await import(join(root, "loki-ts/src/commands/control.ts")), rr = await import(join(root, "loki-ts/src/util/repo_record.ts"));
@@ -787,6 +787,20 @@ res.status = st.includes("installed:") && st.includes("last pass:") && st.includ
 put({ wanted: "running" }); c.stopAllPrograms(env, { out }); const s2 = get();
 put({ wanted: "held", stop_reason: "kept reason" }); c.stopAllPrograms(env, { out }); const s3 = get();
 res.stop_all = s2.wanted === "stopped" && typeof s2.stop_reason === "string" && s2.keep === 7 && existsSync(c.stopMarkerPath(env)) && s3.wanted === "held" && s3.stop_reason === "kept reason" ? "ok" : `${JSON.stringify(s2)} ${JSON.stringify(s3)}`;
+// kill switch (`loki stop --all` = `loki control stop --all`, control.ts killSwitch): a registered open program marked running and a live stand-in run
+// (a sleep whose pid and start time are in its run.pid); after it the record says stopped, the marker exists and the stand-in has ended.
+{
+  const rp = await import(join(root, "loki-ts/src/util/run_pid.ts"));
+  rmSync(c.stopMarkerPath(env), { force: true });
+  put({ wanted: "running" });
+  const child = Bun.spawn(["sleep", "30"], { stdout: "ignore", stderr: "ignore" });
+  const runDir = join(repo, ".loki/runs/e10-kswitch"); mkdirSync(runDir, { recursive: true }); rp.writeRunPid(runDir, "e10-kswitch", child.pid, ["sleep"]);
+  const rc = await c.killSwitch(env, repo);
+  const ended = await Promise.race([child.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 3000))]);
+  if (!ended) child.kill("SIGKILL");
+  const k = get();
+  res.kill_switch = rc === 0 && k.wanted === "stopped" && existsSync(c.stopMarkerPath(env)) && ended ? "ok" : `rc ${rc} wanted ${k.wanted} marker ${existsSync(c.stopMarkerPath(env))} ended ${ended}`;
+}
 // uninstall removes exactly the plist
 writeFileSync(join(home, "Library/LaunchAgents/other.plist"), "x"); runs.length = 0;
 rc = c.unattended(["uninstall"], env, { platform: "darwin", run, out, uid: 501 });
@@ -794,7 +808,7 @@ res.uninstall = rc === 0 && !existsSync(plist) && existsSync(join(home, "Library
 console.log(JSON.stringify(res));
 UAEOF
 ua_out="$(cd "$ROOT/loki-ts" && run bun --no-env-file --config=/dev/null "$T/ua-legs.ts" "$ROOT" "$ua_home" "$ua_repo" | tail -1)"
-for ua_k in install_mac install_linux refuse_other stopped no_field marker resume live_holder no_progress rerun progress_resets status stop_all uninstall; do
+for ua_k in install_mac install_linux refuse_other stopped no_field marker resume live_holder no_progress rerun progress_resets status stop_all kill_switch uninstall; do
     ua_v="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]) if sys.argv[1].startswith("{") else {}; print(d.get(sys.argv[2], "missing: " + sys.argv[1][:300]))' "$ua_out" "$ua_k" 2>&1)"
     [ "$ua_v" = ok ] && ok "unattended helper: $ua_k" || bad "unattended helper: $ua_k: $ua_v"
 done

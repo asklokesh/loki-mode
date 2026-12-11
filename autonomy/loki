@@ -2494,6 +2494,7 @@ cmd_stop() {
                 echo "  loki stop --all    The kill switch (same as loki control stop --all): mark every"
                 echo "                     registered open program stopped and stop every live Loki 10 run"
                 echo "                     in this folder, the registered checkouts and Loki's own checkouts"
+                echo "                     (it also sets the stop marker; loki control unattended resume clears it)"
                 echo ""
                 echo "The shared dashboard stays up if other projects are still"
                 echo "running; it is stopped only when no project remains (or --all)."
