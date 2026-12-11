@@ -1,8 +1,8 @@
 // Start-a-run planning and spawning for the UI (CPE-07). A run is started by spawning the same `loki start` path an operator would type (argv array, no shell).
 import { spawn, execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { REMOVED_PROVIDERS, removedProviderMessage, VALID_PROVIDERS } from "../../../../loki-ts/src/runner/types.ts";
 import { listRuns as listRecordRuns, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
@@ -18,11 +18,28 @@ const ISSUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}#[1-9][0-9
 export const TASK_MAX = 100_000;
 /** The /v1/start and /v1/contract body cap: a task at TASK_MAX with every character JSON-escaped (a newline or tab is two) still fits, with room for the options. */
 export const START_BODY_MAX = 2 * TASK_MAX + 20_000;
-/** The task reaches `loki start` as ONE argv element, and Linux caps one at 131072 bytes (MAX_ARG_STRLEN): a longer multibyte text is refused with that reason. */
-const TASK_ARGV_BYTES = 120_000;
+/** A description over this many bytes is too large for one `loki start --brief` argument (Linux caps one at 131072 bytes, MAX_ARG_STRLEN): it is written to
+ *  a file and that file is started instead (briefFileArgv); the default engine takes a spec of any size as a file. */
+export const BRIEF_ARGV_MAX = 100_000;
 const TASK_BAD = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
-const taskRefusal = (t: string): string | null => t === "" ? "describe the work, or give an issue as owner/repo#N" : t.startsWith("-") ? "the description must not start with a dash" : t.length > TASK_MAX ? `the description is ${t.length} characters; the limit is ${TASK_MAX}` : Buffer.byteLength(t) > TASK_ARGV_BYTES ? `the description is ${Buffer.byteLength(t)} bytes; it reaches loki start as one argument, which the operating system caps near 128 KiB, so shorten it or save it as a file and start that file` : TASK_BAD.test(t) ? "the description contains a control character; paste it as plain text" : null;
+const taskRefusal = (t: string): string | null => t === "" ? "describe the work, or give an issue as owner/repo#N" : t.startsWith("-") ? "the description must not start with a dash" : t.length > TASK_MAX ? `the description is ${t.length} characters; the limit is ${TASK_MAX}` : TASK_BAD.test(t) ? "the description contains a control character; paste it as plain text" : null;
 const hasDotDot = (t: string): boolean => t.split(/[\\/\s]/).some((seg) => seg === "..");
+
+/** argv with a `--brief <text>` over BRIEF_ARGV_MAX bytes replaced by a file holding the text (`loki start <file>`), written private at file(); any
+ *  other argv unchanged (file() is not called). */
+export function briefFileArgv(argv: string[], file: () => string): string[] {
+  const i = argv.indexOf("--brief"), text = i >= 0 ? argv[i + 1] : undefined;
+  if (text === undefined || Buffer.byteLength(text) <= BRIEF_ARGV_MAX) return argv;
+  const f = file();
+  mkdirSync(dirname(f), { recursive: true, mode: 0o700 }); writeFileSync(f, text, { mode: 0o600 });
+  return [...argv.slice(0, i), f, ...argv.slice(i + 2)];
+}
+/** briefFileArgv for a one-off check (a dry run): the file goes in a fresh private temp folder that cleanup() removes. */
+export function briefFileArgvOnce(argv: string[]): { argv: string[]; cleanup: () => void } {
+  let dir: string | null = null;
+  const out = briefFileArgv(argv, () => { dir = mkdtempSync(join(tmpdir(), "loki-hub-brief-")); return join(dir, "brief.md"); });
+  return { argv: out, cleanup: () => { if (dir) rmSync(dir, { recursive: true, force: true }); } };
+}
 
 /** Child env: the server's own secrets and bind config never reach a spawned run. */
 export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -386,13 +403,18 @@ export class StartRequests {
   /** Keeps the newest START_KEEP log files. */
   private prune(): void {
     if (!this.dir) return;
-    try { const logs = readdirSync(this.dir).filter((f) => /^rq-[0-9]{14}-[0-9a-f]{8}\.log$/.test(f)).sort(); for (const f of logs.slice(0, Math.max(0, logs.length - START_KEEP + 1))) rmSync(join(this.dir, f), { force: true }); } catch { /* best effort */ }
+    try {
+      const files = readdirSync(this.dir).filter((f) => /^rq-[0-9]{14}-[0-9a-f]{8}\.(log|brief\.md)$/.test(f)), ids = [...new Set(files.map((f) => f.slice(0, 26)))].sort();
+      const drop = new Set(ids.slice(0, Math.max(0, ids.length - START_KEEP + 1))); // a request's brief file goes with its log
+      for (const f of files) if (drop.has(f.slice(0, 26))) rmSync(join(this.dir, f), { force: true });
+    } catch { /* best effort */ }
   }
 }
 
 /** Run `loki start ... --dry-run` (no shell) and collect its output: flags validated, preflight run, nothing spent. Output is capped; never rejects. */
-export function runCheck(argv: string[], cwd: string, extraEnv: Record<string, string> = {}, timeoutMs = 60_000): Promise<{ exit: number | null; output: string }> {
-  return new Promise((done) => {
+export function runCheck(argv0: string[], cwd: string, extraEnv: Record<string, string> = {}, timeoutMs = 60_000): Promise<{ exit: number | null; output: string }> {
+  const { argv, cleanup } = briefFileArgvOnce(argv0);
+  return new Promise<{ exit: number | null; output: string }>((done) => {
     const [cmd, ...args] = argv;
     const cap = (s: string): string => (s.length > 16_384 ? s.slice(0, 16_384) + "\n[output cut at 16 KB]" : s);
     try {
@@ -404,12 +426,14 @@ export function runCheck(argv: string[], cwd: string, extraEnv: Record<string, s
         done({ exit: typeof ex.code === "number" ? ex.code : null, output: output || `could not run loki: ${ex.message}` });
       });
     } catch (e) { done({ exit: null, output: `could not run loki: ${(e as Error).message}` }); }
-  });
+  }).finally(cleanup);
 }
 
 /** Spawns one start for a request and waits up to watchMs for its first true answer (routes/start.ts and routes/control.ts). The request's log
  *  file takes the output; onExit runs after the request has kept the exit. Error: the process could not be launched at all. */
 export async function spawnWatched(d: { requests: StartRequests; spawnImpl: typeof spawnStart; watchMs: number }, r: StartRequest, argv: string[], cwd: string, env: Record<string, string>, onExit: OnExit = () => {}): Promise<{ error: string } | { view: StartView }> {
+  // a description too large for one argument is started as a file kept beside the request's log, and pruned with it
+  argv = briefFileArgv(argv, () => r.log ? r.log.replace(/\.log$/, ".brief.md") : join(cwd, ".loki", "hub-briefs", `${r.id}.md`));
   r.command = argv.slice(1).join(" ");
   const res = await d.spawnImpl(argv, cwd, (code, signal) => { d.requests.exited(r, code, signal); onExit(code, signal); }, env, r.log ? { logFile: r.log } : {});
   if ("error" in res) return res;

@@ -14,7 +14,7 @@ import type { Context } from "hono";
 import { audit } from "../audit.ts";
 import { currentActor, isLoopbackHost } from "../auth.ts";
 import { repoPathsByName } from "../repos.ts";
-import { childEnv, planStart, registryRepos, START_BODY_MAX, TASK_MAX } from "../spawn.ts";
+import { briefFileArgvOnce, childEnv, planStart, registryRepos, START_BODY_MAX, TASK_MAX } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 
@@ -38,7 +38,7 @@ export interface ContractSeams { runDryRun?: DryRunner; now?: () => number }
 
 /** `loki start ... --dry-run --json` with no shell, the server's secrets stripped (childEnv), LOKI_CONTROL=0, and LOKI_CONTRACT_PREVIEW=1 (bin/loki then
  *  takes an issue ref's preview on the Bun path, which reads the issue's acceptance lines). stdout and stderr are kept apart and capped. Never rejects. */
-export const runDryRun: DryRunner = (argv, cwd, env, timeoutMs) => new Promise((done) => {
+export const runDryRun: DryRunner = (argv0, cwd, env, timeoutMs) => { const { argv, cleanup } = briefFileArgvOnce(argv0); return new Promise<DryRunResult>((done) => { // an oversize description is previewed from a temp file (spawn.ts)
   const [cmd, ...args] = argv;
   try {
     execFile(cmd!, args, { cwd, shell: false, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1 << 20, env: { ...childEnv(), LOKI_CONTROL: "0", LOKI_CONTRACT_PREVIEW: "1", ...env } }, (e, stdout, stderr) => {
@@ -48,7 +48,7 @@ export const runDryRun: DryRunner = (argv, cwd, env, timeoutMs) => new Promise((
       done({ exit: typeof ex.code === "number" ? ex.code : null, stdout: out, stderr: err || `could not run loki: ${ex.message}`, timedOut: !!ex.killed });
     });
   } catch (e) { done({ exit: null, stdout: "", stderr: `could not run loki: ${(e as Error).message}`, timedOut: false }); }
-});
+}).finally(cleanup); };
 
 type Plan = { argv: string[]; cwd: string; env: Record<string, string> };
 type Options = Partial<Record<(typeof OPTION_KEYS)[number], unknown>>;
