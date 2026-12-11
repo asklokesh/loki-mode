@@ -555,12 +555,27 @@ export function parseRecoveryChoice(raw: string, resumable: boolean): RecoveryCh
 }
 
 /** SB-12: what the next `loki start` will do with this run; shared by `loki status` and the end-of-run cancel line. */
-export function nextStepText(runId: string, phase: Phase, resumable: boolean, hasBranch: boolean): string {
-  const kept = hasBranch ? `old work stays on loki/${runId}` : "no run branch was created";
+export function nextStepText(runId: string, phase: Phase, resumable: boolean, kept: string): string { // kept: keptWork's line
   return resumable ? `next loki start with the same task offers to ${phase === "publish" ? "finish its pull request step" : "resume it from its settled stages"} (run ${runId}) or start fresh` : `next loki start offers to start fresh; ${kept}`;
 }
 
 const branchExists = (repoDir: string, runId: string): boolean => { try { return safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${runId}`]).trim() !== ""; } catch { return false; } };
+/** #353: where a stopped run's work is. The run branch is named only when it holds commits ahead of the run's recorded base (an unknown base keeps the
+ *  branch line); with none, up to 10 changed working-tree paths (tracked and untracked, .loki excluded) are listed instead, so "kept on" is never said of an empty branch. */
+export function keptWork(repoDir: string, runId: string, events: readonly EventEnvelope[]): string {
+  if (!branchExists(repoDir, runId)) return "no run branch was created";
+  const base = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
+  let ahead: number | null = null;
+  if (typeof base === "string" && /^[0-9a-f]{40,64}$/.test(base)) { try { ahead = Number(safeGit(repoDir, ["rev-list", "--count", `${base}..refs/heads/loki/${runId}`]).trim()); } catch { ahead = null; } }
+  if (ahead === null || !Number.isFinite(ahead) || ahead > 0) return `old work is kept on loki/${runId}`;
+  const paths: string[] = [];
+  try {
+    const parts = safeGit(repoDir, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ":(exclude).loki"]).split("\0");
+    for (let i = 0; i < parts.length; i++) { const e = parts[i]!; if (e.length < 4) continue; paths.push(e.slice(3)); if (e[0] === "R" || e[0] === "C") i++; } // a rename or copy carries its old path as the next entry
+  } catch { /* unreadable: said below */ }
+  if (paths.length === 0) return `the run branch loki/${runId} has no commits and the working tree has no changes, so no work was kept`;
+  return `the run branch loki/${runId} has no commits; its work is uncommitted in the working tree: ${paths.slice(0, 10).join(", ")}${paths.length > 10 ? ` (+${paths.length - 10} more)` : ""}`;
+}
 
 /** SB-04d: the log.sealed line is the last authenticated point of a stopped run (the same checkpoint rule signedReceiptFacts applies to a publish resume): events after the last one were never sealed, so a resume refuses them instead of trusting them. */
 function cancelTailProblem(events: readonly EventEnvelope[]): string | null {
@@ -593,7 +608,7 @@ export function statusNextStep(repoDir: string, runsDir: string, runId: string, 
   const phase = phaseOf(events.filter((e) => !isCancelDone(e)));
   if (phase === "done" || events.length === 0 || isDiscarded(runsDir, runId) || runOwnerAlive(join(runsDir, runId))) return null;
   const hasBranch = branchExists(repoDir, runId);
-  return nextStepText(runId, phase, phase === "publish" ? hasBranch && taskOf(events) !== null : stagesResumable(repoDir, runId, events), hasBranch);
+  return nextStepText(runId, phase, phase === "publish" ? hasBranch && taskOf(events) !== null : stagesResumable(repoDir, runId, events), keptWork(repoDir, runId, events));
 }
 
 /** `Discard old run`: writes the harness-owned marker inside the run's own directory, after checking that it is a real directory (not a link) under this repo's runs dir. */
@@ -627,7 +642,7 @@ export async function startRecovery(repoDir: string, task: string, noPr: boolean
   const hasBranch = branchExists(repoDir, it.runId), t = task.trim();
   const sameTask = it.task !== null && (t === "" || it.task === t), publish = it.phase === "publish";
   const resumable = sameTask && (publish ? !noPr && hasBranch && readOriginUrl(repoDir) !== null && !("deny" in prGate(repoDir)) && publishStateOk(join(repoDir, ".loki", "runs", it.runId), it) : stagesResumable(repoDir, it.runId, it.events)); // offered only when the resume can proceed: publish needs branch, origin, policy and the supervisor's run-state record; earlier phases need branch, base commit, a verified log and a settled stage
-  const kept = hasBranch ? `old work is kept on loki/${it.runId}` : "no run branch was created", was = it.cancelled ? "cancelled" : "interrupted";
+  const kept = keptWork(repoDir, it.runId, it.events), was = it.cancelled ? "cancelled" : "interrupted";
   const interactive = (deps.tty ?? (process.stdin.isTTY === true && stderrIsTty())) && process.env["LOKI_NONINTERACTIVE"] !== "1";
   let began = false;
   const go = async (): Promise<number> => publish ? resumePublish(repoDir, it, deps) : resumeFlag(it.runId, noPr, { ...deps, supervise: async (o) => { began = true; return (deps.supervise ?? (async (x) => (await import("../engine10/supervisor.ts")).runSupervisor(x)))(o); } });
@@ -662,9 +677,7 @@ export async function resumeMain(args: string[], deps: ResumeDeps = {}): Promise
   const why: { reason?: string } = {}, it = findInterrupted(repoDir, args.find((a) => !a.startsWith("-")), false, why);
   if (!it) { out(`resume: no interrupted engine10 run${why.reason ? ` (${plainLine(why.reason, 400)})` : ""}\n`); return 3; }
   if (it.phase === "publish") return resumePublish(repoDir, it, deps);
-  let br = "";
-  try { br = safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${it.runId}`]).trim(); } catch { /* no run branch */ }
-  out(`interrupted run ${plainLine(it.runId, 80)} stopped in phase: ${it.phase} (last seq ${fold(it.events).lastSeq}); ${br ? `work is preserved on branch loki/${plainLine(it.runId, 80)}` : "no run branch was created"}\n`);
+  out(`interrupted run ${plainLine(it.runId, 80)} stopped in phase: ${it.phase} (last seq ${fold(it.events).lastSeq}); ${plainLine(keptWork(repoDir, it.runId, it.events), 900)}\n`);
   out(`phase ${it.phase} is not auto-resumable (stage state is in memory); start a new run${it.task ? " with the same task" : ""}: loki start\n`);
   return 4;
 }
