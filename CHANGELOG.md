@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.235.0 - `loki stop` and the Hub's pause, resume and stop now reach a running build
+
+A fault fix and a second deletion batch (#777). Nothing here was run through the test suites yet; see Limits.
+
+### Fixed
+- Plain `loki stop` did not stop a run on the default engine. It looked only for the removed engine's pid files, printed "No active session running", and the run kept going. It now stops the folder's live run: SIGTERM to the supervisor recorded in the run's own pid file, after the same identity checks the Hub's per-run stop makes. Never by process name or pattern.
+- The Hub's `/v1/control/pause`, `/v1/control/resume` and `/v1/control/stop` (and the `/api/control/*` paths the SDKs point to) did nothing to a running build: they wrote files only the removed engine read. Pause and resume now write the run's stage-boundary request; resume of a run that is not paused answers 409; stop sends the verified signal. The council-review route answers 410, because that council went with the removed engine.
+- Unaffected and already working: `loki pause`, `loki resume`, `loki cancel`, `loki stop --graceful`, and the Hub's per-run stop.
+
+### Removed
+- `loki syslog`, which printed "sent successfully" and sent nothing, and its settings.
+- Bash paths that ended in a refusal or read files nothing writes: the dead flag parsing in the old start path, `loki bench`, `loki agent start` (it now points to `loki start "<task>"`; `loki agent run` stays), the readers of a proof id file nothing writes, the trigger server's proof route that always answered 404.
+- Runner, MCP and Python code only the removed engine reached: old state save and load functions, an unused budget check, `loki internal reviewer-git-env`, a checkpoint sync script, an unused trust event writer, the injection of a learnings file nothing writes, and two MCP tools that read files no code ever wrote. The MCP server has 43 tools.
+- Help-only settings no code read.
+
+### Changed
+- The quality-gate documentation describes what the default engine runs (the stage order, the Wall, the verify checks, the proof road, cross-review, how seal decides the label, deep verify), each with the file that does it, in place of the removed engine's eight gates.
+
+### Size
+- 57 files, 381 lines added, 2,946 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; shell and Python syntax clean; the release syntax gate passes; no label file changed.
+- The control fix was tried once against a stand-in process recorded in a run pid file: pause wrote the request, resume answered 200 then 409, stop answered 200 and the process ended.
+
+### Limits
+- No test suite was run on this release, and no real build was stopped or paused with it. One full pass over all releases since 11.216.1 is owed (#818).
+- `loki stop --all` still looks only for the removed engine's processes, so it does not stop builds in other folders.
+- Known and not yet fixed: `loki run <issue>` appears to end in a refusal; `loki trust detail` shows nothing real on the default engine; some documents still mention the eight gates; four code header comments describe defaults the code does not have (the documents follow the code).
+
+### Truth meter
+- Truth meter: not measured on this candidate (15ac0a23c); no score exists on this machine.
+
 ## v11.234.0 - goals worked as a program of parts (`loki start --program`); ultracode for large tasks; no size or count limit Loki sets itself
 
 Second part of the work to remove every limit Loki itself imposes and to let a goal run for days or weeks (#827). Nothing here was run through the test suites or a real model run yet; see Limits.

@@ -7,11 +7,11 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 ## Counts
 
 - KEEP: 12
-- HIDE: 53
+- HIDE: 51
 - FOLD: 58
 - REMOVED: 29
-- Total rows: 152
-- Registry paths (commands and nested subcommands): 249
+- Total rows: 150
+- Registry paths (commands and nested subcommands): 247
 
 ## Commands
 
@@ -116,11 +116,9 @@ Evidence (#777): real run, suite (a passing leg in a finished suite log on a rel
 | preview | autonomy/loki | FOLD | code only | Delivery | loki deploy |
 | telemetry | autonomy/loki | HIDE | code only | Privacy surface; no config key replaces it yet |  |
 | otel | autonomy/loki | HIDE | code only | Alias of telemetry |  |
-| syslog | autonomy/loki | HIDE | code only | Legacy log paths |  |
 | explain | autonomy/loki | FOLD | code only | Knowledge | loki chat |
 | docs | autonomy/loki | FOLD | code only | Core | loki help |
 | test | autonomy/loki | HIDE | code only | Legacy runner |  |
-| bench | autonomy/loki | HIDE | code only | Engine-neutral |  |
 | voice | autonomy/loki | REMOVED |  | Experimental | Use: loki start |
 | own | autonomy/loki | FOLD | code only | Legacy handoff | loki chat |
 | handoff | autonomy/loki | FOLD | code only | Alias of own |  |
