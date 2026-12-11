@@ -5,6 +5,7 @@ import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/migrate.ts";
 import { askEvents, askMessages, askThreads } from "../db/schema.ts";
 import type { AskEventKind } from "./parse.ts";
+import { clipWords } from "../../../../loki-ts/src/util/term_width.ts";
 
 export type AskStatus = "queued" | "running" | "done" | "failed" | "timeout" | "over_budget" | "interrupted";
 export const TERMINAL: ReadonlySet<string> = new Set(["done", "failed", "timeout", "over_budget", "interrupted"]);
@@ -31,7 +32,7 @@ export function addTurn(db: Db, threadId: string, question: string): { userId: s
     const t = now();
     tx.insert(askMessages).values({ id: userId, threadId, seq: max + 1, role: "user", text: question, status: "done", finishedAt: t }).run();
     tx.insert(askMessages).values({ id: assistantId, threadId, seq: max + 2, role: "assistant", text: "", status: "queued" }).run();
-    tx.update(askThreads).set({ updatedAt: t, title: sql`coalesce(${askThreads.title}, ${question.slice(0, 80)})` }).where(eq(askThreads.id, threadId)).run();
+    tx.update(askThreads).set({ updatedAt: t, title: sql`coalesce(${askThreads.title}, ${clipWords(question.replace(/\s+/g, " ").trim(), 80)})` }).where(eq(askThreads.id, threadId)).run();
     return { userId, assistantId };
   });
 }

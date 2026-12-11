@@ -168,6 +168,22 @@ await leg("a run with no issue ref is its own piece of work, even with the same 
   t.close();
 });
 
+// E1: red if titleOf goes back to t.slice(0, 139) / intake's slice(0, 72) without the task's first line (the title ends "... design and up").
+await leg("a title cut mid-word by an older intake reads whole: list and work page show the task's first line, a long one cut at a word", async () => {
+  const t = mk();
+  const line = "modernize application interface with glossy ios 26/27 like design and update the settings page";
+  await put(t, "s1", "w-cut1", { repo: "acme/api", title: line.slice(0, 72), task: `${line}\n\nmore detail` });
+  const long = `${"word ".repeat(40)}end`;
+  await put(t, "s1", "w-cut2", { repo: "acme/api", title: long.slice(0, 72), task: long });
+  const w = (await call(t, "/v1/work")).json.work as any[];
+  eq(w.find((x) => x.id === "run:s1/w-cut1")?.title, line, "old cut title reads whole");
+  const lt: string = w.find((x) => x.id === "run:s1/w-cut2")?.title ?? "";
+  ok(lt.endsWith("...") && lt.length <= 140 && /^(word )+word\.\.\.$/.test(lt), `long title cut at a word: ${lt}`);
+  const d = (await call(t, "/v1/runs/s1/w-cut2")).json;
+  eq([d.title === lt, d.title_full], [true, long], "work page keeps the full title");
+  t.close();
+});
+
 await leg("hidden rule: a Loki command line recorded as a run is hidden; never one with an issue ref, a pull request or a receipt", async () => {
   for (const [s, want] of [["doctor --json", true], ["config path", true], ["status --help", true], ["route start fix-the-login-bug", true], ["loki doctor", true], ["doctor", true],
     ["fix the login bug", false], ["status page redesign", false], ["verify run tests now", false], ["Doctor --json", false], ["deploy", false], ["", false]] as const) eq(work.commandShaped(s), want, `commandShaped(${JSON.stringify(s)})`);

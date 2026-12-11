@@ -196,7 +196,13 @@ const stageWord = (s: string | null): string => (s ? ENGINE_WORD[s] ?? `The ${s.
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 const n = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 /** A reason for the feed: parentheses (settings, switches) dropped, then cut at 160 characters. */
-const clip = (raw: string, max = 160): string => { const s = raw.replace(/\s*\([^)]*\)/g, "").trim(); return s.length > max ? `${s.slice(0, max - 3)}...` : s; };
+/** E1: cut at a word, never mid-word, with "..." (the full text stays in the event, shown on hover where the cell has a title). */
+const clip = (raw: string, max = 160): string => {
+  const s = raw.replace(/\s*\([^)]*\)/g, "").trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max - 3), sp = cut.lastIndexOf(" ");
+  return `${(sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:]+$/, "")}...`;
+};
 
 /** One event in a plain sentence for the "what it is doing now" feed, or null when the type is not one the feed knows (unknown types are not shown). */
 export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string | null {

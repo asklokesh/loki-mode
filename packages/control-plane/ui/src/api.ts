@@ -23,6 +23,7 @@ export interface RunRow {
   runner?: { id: string; name: string | null; where: string | null; pool: string | null; version: string | null } | null; // RELEASE C: as run.started recorded it; null on an older Loki's run
   actor?: string | null; started_by?: string | null; // RELEASE C: the person (LOKI_ACTOR or git user.name) and hub:<who>, queue:<item> or cli
   title?: string | null; // intake task title (or issue title); null until intake completes
+  title_full?: string; // E1: the uncut title when `title` was cut at a word with "..." (the work page heading shows it)
   task_source: string | null;
   provider: string | null;
   model: string | null;

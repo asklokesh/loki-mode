@@ -261,7 +261,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
         <div className="dwrap">
           {back}
           <div className="eyebrow">{eyebrow}</div>
-          <h2 className="h-title">{runTitle(r)}</h2>
+          <h2 className="h-title">{r.title_full ?? runTitle(r)}</h2>
           <div className="meta">
             {running ? <span className="chip run">{now.name}</span> : <Chip r={r} />}
             {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span>{money(r)} spent</span>{r.last_event_at ? <span>last heard from {ago(r.last_event_at)}</span> : null}</>
