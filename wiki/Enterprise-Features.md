@@ -103,31 +103,12 @@ curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
 
 ---
 
-## TLS/HTTPS (v5.37.0)
+## TLS/HTTPS
 
-Encrypt dashboard API and WebSocket connections.
-
-### Enable TLS
-
-```bash
-export LOKI_TLS_CERT=/path/to/cert.pem
-export LOKI_TLS_KEY=/path/to/key.pem
-loki dashboard start
-```
-
-Or via CLI flags:
-```bash
-loki dashboard start --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
-```
-
-### Self-Signed Certificate (Development)
-
-```bash
-openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes \
-  -subj "/CN=localhost"
-export LOKI_TLS_CERT=cert.pem
-export LOKI_TLS_KEY=key.pem
-```
+The Control Plane serves plain HTTP on 127.0.0.1:47821. `loki dashboard start
+--tls-cert ... --tls-key ...` is refused (exit 2): the TLS settings
+(`LOKI_TLS_CERT`, `LOKI_TLS_KEY`) belonged to the removed classic server.
+Terminate TLS at a reverse proxy or Ingress in front of the Control Plane.
 
 ---
 
@@ -235,34 +216,11 @@ loki sandbox build
 | **Read-only Filesystem** | Immutable base system |
 | **Non-root User** | Runs as `appuser` |
 
-### Dockerfile
+### Images
 
-> This example builds the removed classic server (port 57374). The shipped images are `docker/Dockerfile` and `docker/Dockerfile.sandbox`; they expose the Control Plane on 47821, token required when published (see `docs/DOCKER.md`).
-
-```dockerfile
-FROM python:3.11-slim
-
-# Create non-root user
-RUN useradd -m -s /bin/bash appuser
-
-# Install dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy application
-COPY --chown=appuser:appuser . /app
-WORKDIR /app
-
-# Switch to non-root user
-USER appuser
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:57374/health')"
-
-EXPOSE 57374
-CMD ["python", "-m", "dashboard.server"]
-```
+The shipped images are `docker/Dockerfile` and `docker/Dockerfile.sandbox`;
+they expose the Control Plane on 47821, token required when published (see
+`docs/DOCKER.md`).
 
 ---
 
@@ -371,75 +329,11 @@ defaults to `bridge`.
 
 ## Enterprise Deployment
 
-> The examples below describe the removed classic server on port 57374, and nothing listens there now. Deploy the Control Plane with `deploy/docker-compose` (port 47821, `LOKI_CONTROL_TOKEN` required) or the `deploy/helm/autonomi` chart (service port 47821, token from a Secret).
-
-### Docker Compose
-
-```yaml
-version: '3.8'
-services:
-  loki-mode:
-    image: asklokesh/loki-mode:latest
-    ports:
-      - "57374:57374"
-      - "57374:57374"
-    environment:
-      - LOKI_ENTERPRISE_AUTH=true
-      - LOKI_DASHBOARD_HOST=0.0.0.0
-      - LOKI_TLS_CERT=/certs/cert.pem
-      - LOKI_TLS_KEY=/certs/key.pem
-    volumes:
-      - loki-data:/home/appuser/.loki
-      - ./projects:/projects:ro
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:57374/health')"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
-volumes:
-  loki-data:
-```
-
-### Kubernetes
-
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: loki-mode
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: loki-mode
-  template:
-    metadata:
-      labels:
-        app: loki-mode
-    spec:
-      containers:
-      - name: loki-mode
-        image: asklokesh/loki-mode:latest
-        ports:
-        - containerPort: 57374
-        - containerPort: 57374
-        env:
-        - name: LOKI_ENTERPRISE_AUTH
-          value: "true"
-        livenessProbe:
-          httpGet:
-            path: /health/live
-            port: 57374
-          initialDelaySeconds: 10
-          periodSeconds: 30
-        readinessProbe:
-          httpGet:
-            path: /health/ready
-            port: 57374
-          initialDelaySeconds: 5
-          periodSeconds: 10
-```
+Deploy the Control Plane with `deploy/docker-compose` (port 47821,
+`LOKI_CONTROL_TOKEN` required) or the `deploy/helm/autonomi` chart (service
+port 47821, token from a Secret); see `deploy/helm/README.md` and
+`docs/DEPLOYMENT.md`. The readiness and liveness endpoints are `/ready` and
+`/health`.
 
 ---
 
@@ -457,11 +351,10 @@ spec:
 - [ ] Configure `LOKI_BLOCKED_COMMANDS` for `loki sandbox run` argv (does NOT
       filter agent-issued commands)
 - [ ] Set `LOKI_SANDBOX_NETWORK=none` if the run needs no network (default `bridge`)
-- [ ] Use `LOKI_STAGED_AUTONOMY` for sensitive ops
 - [ ] Rotate tokens regularly
 - [ ] Review Hub actions (`GET /v1/audit`) periodically
-- [ ] Enable `LOKI_TLS_CERT` and `LOKI_TLS_KEY` for HTTPS
-- [ ] Set up `/metrics` endpoint monitoring
+- [ ] Terminate TLS at a proxy or Ingress in front of the Control Plane
+- [ ] Scrape `/v1/metrics` (docs/metrics.md)
 
 ### Token Management
 

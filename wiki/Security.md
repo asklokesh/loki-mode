@@ -100,14 +100,7 @@ loki enterprise token create dash-bot --org acme --role viewer
 
 A scoped token can read its organisation's runs and answer a blocked question; it cannot ship runs (ingest needs the owner token), and per-organisation runner tokens are not built. Per-team permissions and OIDC login are not implemented. See `docs/authorization.md`.
 
-------|-------------|
-| `admin` | Full access (all scopes) |
-| `operator` | Session control, read/write |
-| `viewer` | Read-only |
-
-```bash
-loki enterprise token generate viewer-bot --scopes read --expires 30
-```
+Two roles exist only for service tokens: `worker` (`queue:work`, `queue:stats`) for queue workers and `intake` (`queue:enqueue`) for a webhook receiver. See `docs/authentication.md`.
 
 ---
 

@@ -78,33 +78,14 @@ Set `SINCE` to the `UNTIL` of the previous run of the job. Query parameters,
 row fields and the list of recorded kinds are in
 [audit-logging.md](audit-logging.md#3-hub-actions-get-v1audit).
 
-## Event export module (CEF and Splunk HEC)
+## No CEF or Splunk HEC exporter
 
-`src/observability/siem-export.js` is a library with two formatters and a
-sender:
-
-- `toCEF(entry)` turns an entry into one CEF line, escaping header pipes and
-  backslashes and extension `=` and newlines. Entries with `success: false` get
-  severity 8.
-- `toHEC(entry)` wraps an entry in a Splunk HEC envelope (epoch-seconds `time`,
-  `sourcetype`, optional `index`, the raw `event`).
-- `createHECSenderFromEnv()` returns a sender when `LOKI_SPLUNK_HEC_URL` is
-  set, else `null`. It accepts only `http:` and `https:` URLs; send errors are
-  logged, never thrown.
-
-| Variable | Description |
-|----------|-------------|
-| `LOKI_SPLUNK_HEC_URL` | Splunk HEC collector URL; the sender exists only when it is set |
-| `LOKI_SPLUNK_HEC_TOKEN` | HEC auth token, sent as `Authorization: Splunk <token>` |
-| `LOKI_SPLUNK_HEC_INDEX` | target index (optional) |
-| `LOKI_SPLUNK_HEC_SOURCETYPE` | sourcetype (default `loki:audit`) |
-| `LOKI_CEF_VENDOR`, `LOKI_CEF_PRODUCT` | CEF vendor and product header fields |
-
-Gap: nothing in Loki calls this module. Setting `LOKI_SPLUNK_HEC_URL` alone
-sends nothing. The formatters expect the field names of the removed dashboard
-audit entries (`action`, `user_id`, `resource_type`, `success`, `details`), so
-to use them for run events or Hub actions you write the caller and map the
-fields yourself.
+Loki has no CEF formatter or Splunk HEC sender. An unused module that had them
+(`src/observability/siem-export.js`, with `LOKI_SPLUNK_HEC_URL`,
+`LOKI_SPLUNK_HEC_TOKEN`, `LOKI_SPLUNK_HEC_INDEX`, `LOKI_SPLUNK_HEC_SOURCETYPE`,
+`LOKI_CEF_VENDOR` and `LOKI_CEF_PRODUCT`) was removed: nothing called it, so
+those settings never sent anything. Ship the run event logs and the
+`/v1/audit` pages above with your own collector.
 
 ## OpenTelemetry vendor templates (Datadog, Honeycomb)
 
@@ -112,10 +93,8 @@ The OTEL bridge (`src/observability/otel-bridge.js`, a process you start by
 hand; see [OTEL-COLLECTOR.md](OTEL-COLLECTOR.md)) sends traces to
 `LOKI_OTEL_ENDPOINT`; with `LOKI_OTEL_GENAI=1` it exports each finished run
 under `.loki/runs/` as spans. `loki start` alone sends nothing. Traces are for
-observability; they are not an audit record. `OTEL_TEMPLATES` in
-`src/observability/siem-export.js` produce the environment variables for two
-vendors; they are recipes to copy into your shell, not code that sends
-anything.
+observability; they are not an audit record. The settings below are recipes to
+copy into your shell.
 
 ### Datadog
 

@@ -1,6 +1,6 @@
 ---
 name: Enterprise Issue
-about: Report issues with enterprise features (OTEL, OIDC, RBAC, audit, policies, integrations)
+about: Report issues with enterprise features (OTEL, roles and tokens, audit, policies, integrations)
 title: "[Enterprise] "
 labels: enterprise
 assignees: ''
@@ -10,9 +10,7 @@ assignees: ''
 
 Which enterprise feature is affected?
 
-- [ ] TLS / Certificates
-- [ ] OIDC / SSO Authentication
-- [ ] RBAC / Authorization
+- [ ] Organisations, roles and API tokens (LOKI_TENANCY)
 - [ ] OTEL / Observability
 - [ ] Policy Engine
 - [ ] Audit Trail
@@ -21,7 +19,7 @@ Which enterprise feature is affected?
 - [ ] Slack Integration
 - [ ] Teams Integration
 - [ ] GitHub Actions Integration
-- [ ] Dashboard API v2
+- [ ] Control Plane (Hub) API
 - [ ] MCP Server
 - [ ] A2A Protocol
 - [ ] Python SDK (`loki-mode-sdk`)
@@ -37,10 +35,9 @@ Describe the issue. Include error messages, unexpected behavior, or missing func
 Which environment variables are set? (redact secrets)
 
 ```bash
-LOKI_TLS_ENABLED=
-LOKI_OIDC_PROVIDER=
+LOKI_TENANCY=
+LOKI_CONTROL_TOKEN=(set/unset)
 LOKI_RECEIPT_SIGNING_KEY_FILE=(set/unset)
-LOKI_METRICS_ENABLED=
 LOKI_OTEL_ENDPOINT=
 LOKI_JIRA_URL=
 SLACK_BOT_TOKEN=(set/unset)

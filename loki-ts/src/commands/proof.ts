@@ -51,8 +51,9 @@ Subcommands:
   key                  Print the public key that signs receipts (JWK + kid), the
                        same output as 'loki keys export'; check a receipt with it:
                        loki verify --pubkey <file> <run-id>
-  list [--json]        List proof-of-run artifacts in .loki/proofs/
-  show <id> [--json]   Compact reviewer summary; --json prints the full proof.json
+  list [--json]        List the sealed receipts in .loki/runs/ (run id, sealed time, verdict, cost)
+  show <run-id> [--json]
+                       Check the receipt as 'loki verify <run-id>' does; --json prints it
   verify <id>          Re-check a receipt against your code (tamper + drift)
                        [--jwks <url|file>] also checks its attestation; [--human]
                        Exit 0 clean, 1 tamper/drift or attestation FAILED/ABSENT,
@@ -118,140 +119,56 @@ function pad(s: string, w: number): string {
   return s.length >= w ? s : s + " ".repeat(w - s.length);
 }
 
-function listProofsJson(dir: string): number {
-  const out: Array<{ id: string; verdict: string | null; created: string | null }> = [];
+/** The sealed receipts of this project's Loki 10 runs (.loki/runs/<run id>/receipt.json), newest first. */
+type ReceiptRow = { id: string; verdict: string | null; sealed: string | null; cost_usd: number | null };
+function receiptRows(): ReceiptRow[] {
+  const dir = join(lokiDir(), "runs");
   let names: string[] = [];
-  try {
-    names = existsSync(dir)
-      ? readdirSync(dir, { withFileTypes: true })
-          .filter((e) => e.isDirectory())
-          .map((e) => e.name)
-      : [];
-  } catch {
-    names = [];
-  }
+  try { names = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; }
+  const rows: ReceiptRow[] = [];
   for (const id of names) {
-    const d = readProof(id);
-    if (d === null) continue;
-    const verdict = obj(d["honesty"])["headline"] ?? obj(d["council"])["final_verdict"];
-    const created = d["generated_at"];
-    out.push({
-      id,
-      verdict: verdict === undefined || verdict === null ? null : String(verdict),
-      created: created === undefined || created === null ? null : String(created),
-    });
+    const rp = join(dir, id, "receipt.json");
+    if (!existsSync(rp)) continue;
+    let d: Record<string, unknown> = {};
+    try { d = JSON.parse(readFileSync(rp, "utf8")) as Record<string, unknown>; } catch { /* unreadable: listed with no verdict */ }
+    let sealed: string | null = null;
+    try { sealed = statSync(rp).mtime.toISOString(); } catch { /* none */ }
+    const usd = obj(d["cost"])["usd"];
+    rows.push({ id, verdict: typeof d["verdict"] === "string" ? d["verdict"] : null, sealed, cost_usd: typeof usd === "number" ? usd : null });
   }
-  // Newest first; ISO timestamps sort lexically. Missing created sorts last.
-  out.sort((a, b) => {
-    const ca = a.created ?? "";
-    const cb = b.created ?? "";
-    if (ca !== cb) return ca < cb ? 1 : -1;
-    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
-  });
-  process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
-  return 0;
+  return rows.sort((x, y) => ((x.sealed ?? "") === (y.sealed ?? "") ? (x.id < y.id ? 1 : -1) : (x.sealed ?? "") < (y.sealed ?? "") ? 1 : -1));
 }
 
 function listProofs(asJson = false): number {
-  const dir = proofsDir();
-  if (asJson) return listProofsJson(dir);
-  if (!existsSync(dir)) {
-    process.stdout.write(`${YELLOW}No proofs found.${NC} Run 'loki start' to generate one.\n`);
-    return 0;
-  }
-  let entries: string[] = [];
-  try {
-    entries = readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => e.name)
-      .sort();
-  } catch {
-    entries = [];
-  }
-  const rows: string[] = [];
-  for (const id of entries) {
-    const pj = join(dir, id, "proof.json");
-    if (!existsSync(pj)) continue;
-    let d: ProofJson = {};
-    try {
-      d = JSON.parse(readFileSync(pj, "utf8")) as ProofJson;
-    } catch {
-      d = {};
-    }
-    const runId = str(d["run_id"]);
-    const gen = str(d["generated_at"]);
-    // The honest verdict lives in honesty.headline (VERIFIED / VERIFIED WITH
-    // GAPS / NOT VERIFIED). Fall back to the legacy council.final_verdict for
-    // older proofs that predate the honesty block.
-    const headline = obj(d["honesty"])["headline"];
-    const verdict = str(headline ?? obj(d["council"])["final_verdict"]);
-    const cost = str(obj(d["cost"])["usd"]);
-    const files = str(obj(d["files_changed"])["count"]);
-    rows.push(
-      `${pad(runId, 26)}  ${pad(gen, 20)}  ${pad(verdict, 18)}  ${pad(cost, 9)}  ${files}`,
-    );
-  }
+  const rows = receiptRows();
+  if (asJson) { process.stdout.write(`${JSON.stringify(rows, null, 2)}\n`); return 0; }
   if (rows.length === 0) {
-    process.stdout.write(`${YELLOW}No proofs found.${NC} Run 'loki start' to generate one.\n`);
+    process.stdout.write(`${YELLOW}No receipts found.${NC} A 'loki start' run seals one at .loki/runs/<run id>/receipt.json.\n`);
     return 0;
   }
-  process.stdout.write(
-    `${pad("RUN_ID", 26)}  ${pad("GENERATED_AT", 20)}  ${pad("VERDICT", 18)}  ${pad("COST_USD", 9)}  FILES\n`,
-  );
-  for (const r of rows) process.stdout.write(`${r}\n`);
+  process.stdout.write(`${pad("RUN_ID", 34)}  ${pad("SEALED", 20)}  ${pad("VERDICT", 18)}  COST_USD\n`);
+  for (const r of rows) process.stdout.write(`${pad(r.id, 34)}  ${pad((r.sealed ?? "-").slice(0, 19), 20)}  ${pad(r.verdict ?? "-", 18)}  ${r.cost_usd === null ? "-" : r.cost_usd.toFixed(4)}\n`);
   return 0;
 }
 
+/** `loki receipt show <run id>`: the sealed receipt through the same check `loki verify` runs; --json prints the receipt as stored. */
 async function showProof(args: readonly string[]): Promise<number> {
   const asJson = args.includes("--json");
   const id = args.find((a) => a !== "--json");
   if (!id) {
-    process.stderr.write(`${RED}Missing proof id.${NC} Use 'loki proof list'.\n`);
+    process.stderr.write(`${RED}Missing run id.${NC} Use 'loki receipt list'.\n`);
     return 2;
   }
-  const d = readProof(id);
-  if (d === null) {
-    // A 'loki start' run id has a sealed receipt, not a proof record: show it through the engine10 verifier.
-    const rp = runReceiptPath(id);
-    if (rp) {
-      if (asJson) {
-        process.stdout.write(readFileSync(rp, "utf8"));
-        return 0;
-      }
-      return verifyRunMain([id]);
-    }
-    process.stderr.write(`${RED}Proof not found: ${id}${NC}\n`);
-    process.stderr.write("Use 'loki proof list' to see available proofs.\n");
+  const rp = runReceiptPath(id);
+  if (!rp) {
+    process.stderr.write(`${RED}No receipt for run ${id}${NC} (.loki/runs/${id}/receipt.json). Use 'loki receipt list'.\n`);
     return 1;
   }
   if (asJson) {
-    process.stdout.write(`${JSON.stringify(d, null, 2)}\n`);
+    process.stdout.write(readFileSync(rp, "utf8"));
     return 0;
   }
-  // Compact reviewer summary from the one shared implementation
-  // (autonomy/lib/proof-verify.py; docs/PROOF-PASSPORT.md).
-  const summarizer = resolve(REPO_ROOT, "autonomy", "lib", "proof-verify.py");
-  const target = resolveVerifyRoot();
-  const py = await findIsolatedPython3();
-  if (!existsSync(summarizer) || target === null || !py) {
-    process.stderr.write(
-      `${YELLOW}Summary unavailable (verifier module, project tree or python3 missing).${NC} Use 'loki proof show ${id} --json' for the full record.\n`,
-    );
-    return 2;
-  }
-  const pj = join(proofsDir(), id, "proof.json");
-  let r: Awaited<ReturnType<typeof run>>;
-  try {
-    r = await run([py, "-I", "-S", summarizer, "summary", pj, "--repo", target, "--loki-dir", lokiDir()], {
-      timeoutMs: 30000,
-    });
-  } catch (e) {
-    process.stderr.write(`${YELLOW}Summary unavailable (${String((e as Error).message || e)}).${NC}\n`);
-    return 2;
-  }
-  if (r.stdout) process.stdout.write(r.stdout);
-  if (r.stderr) process.stderr.write(r.stderr);
-  return r.exitCode;
+  return verifyRunMain([id]);
 }
 
 async function openProof(id: string | undefined): Promise<number> {
