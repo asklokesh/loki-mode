@@ -625,7 +625,7 @@ export function sessionResumeArgv(targetDir?: string): string[] {
 //     trust gate even when a user has it globally on but LOKI_CAVEMAN=0).
 //
 // Disclosure: output-token-only savings, bounded, no price API -> savings CLASS
-// only, never a dollar figure (same posture as ultrareview).
+// only, never a dollar figure.
 // ---------------------------------------------------------------------------
 
 // Default compression level for free-form activation. Mirrors LOKI_CAVEMAN_LEVEL.

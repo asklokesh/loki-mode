@@ -294,7 +294,7 @@ chmod +x "$T/bin/gh"
 E="$T/epic"
 make_repo "$E" 0
 SPLIT='{"slices":[{"id":"s1","title":"search backend","acceptance":["full-text search returns ranked rows"],"depends_on":[],"files":["calc.ts"]},{"id":"s2","title":"search UI","acceptance":["the search box shows ranked results"],"depends_on":["s1"],"files":["calc.ts"]}]}'
-LOKI_ISSUE_WHOLE_FIRST=0 E2E_STUB_MODE=slice E2E_STUB_SPLIT="$SPLIT" E2E_STUB_BUDGET_LOG="$T/epic-budget.log" run_loki "$E" "$T/epic-stub.log" start acme/search#24 --no-pr --max-cost 5
+LOKI_ISSUE_WHOLE_FIRST=0 E2E_STUB_PROOF=off E2E_STUB_MODE=slice E2E_STUB_SPLIT="$SPLIT" E2E_STUB_BUDGET_LOG="$T/epic-budget.log" run_loki "$E" "$T/epic-stub.log" start acme/search#24 --no-pr --max-cost 5
 printf '%s\n' "$OUT" | grep -E '^(loki:|#24)' | sed 's/^/    epic: /'
 [ "$RC" -eq 6 ] && grep -Eq '^Outcome: +PARTIAL$' <<< "$OUT" && grep -Eq '^Reason: +slice s1: PARTIAL' <<< "$OUT" \
     && ok "epic run reports the true aggregate: PARTIAL slices give Outcome PARTIAL and exit 6, not VERIFIED" || { bad "epic run: exit $RC, outcome $(printf '%s\n' "$OUT" | grep '^Outcome:')"; printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }
@@ -368,7 +368,7 @@ W3="$T/whole-sig"; make_repo "$W3" 0
 LOKI_E10_PROVE=0 LOKI_E10_PROVE_BY_RUNNING=0 LOKI_E10_ISSUE_ACCEPTANCE=0 E2E_STUB_MODE=done run_loki "$W3" "$T/whole-sig-stub.log" start acme/search#24 --no-pr --max-cost 5
 cp "$(dirname "$(ls "$W3"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")/implement-brief.txt" "${S1B_KEEP:-/dev/null}" 2>/dev/null # S1B_KEEP=<file>: keep the brief the hash is taken from (for a diff when the pin moves)
 W3SIG="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$(dirname "$(ls "$W3"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")" "$W3" 2>&1)"
-W3PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=9f6429b6d1b154e6"
+W3PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=9f6429b6d1b154e6"
 [ "$W3SIG" = "$W3PIN" ] \
     && ok "S1b no-loss (issue run): stage order, receipt key set, implement key set and the normalized implement brief equal the base commit's" || bad "S1b no-loss (issue run) differs from the base commit: $W3SIG"
 # #722 opt-out equals the base: the same leg with LOKI_ISSUE_PREFLIGHT=0 gives the signature this leg had before the preflight existed: the brief hash
@@ -694,14 +694,14 @@ bare_sig() { # bare_sig <name> <issue> <VAR=value...>: one issue run on the stub
     run_loki_env "$d" "$T/bs-$name-stub.log" E2E_STUB_MODE=done "$@" -- start "acme/search#$issue" --no-pr --max-cost 5
     python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$(dirname "$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")" "$d" 2>&1
 }
-BS_THIN="$(bare_sig thin 24 LOKI_E10_THIN_WRAP=1)"; BS_PROSE="$(bare_sig prose 25)"
-BS_THIN_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,contract,duration_s,exit,finish,impacted_tests,iteration_ids,model,proof_author,session_id,session_resume,spec_conflict_reason,tests_reverted,thin; brief=dd2e11f07cb224ae"
-BS_PROSE_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_check,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,context_pack,coverage_resume,diff_stat,duration_s,exit,final_reply,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=b3bab341e3271858"
+BS_THIN="$(bare_sig thin 24 LOKI_E10_THIN_WRAP=1)"; BS_PROSE="$(bare_sig prose 25 E2E_STUB_PROOF=off)"
+BS_THIN_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,contract,cost_split,duration_s,exit,finish,impacted_tests,iteration_ids,model,proof_author,session_id,session_resume,spec_conflict_reason,tests_reverted,thin; brief=dd2e11f07cb224ae"
+BS_PROSE_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_check,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,final_reply,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=b3bab341e3271858"
 [ "$BS_THIN" = "$BS_THIN_PIN" ] && ok "BARE-SESSION D9 stage pin (thin route, issue with its own list): stage order, receipt and implement key sets and the implement brief equal d4de2714f's" || bad "BARE-SESSION D9 stage pin (thin route) differs from d4de2714f: $BS_THIN"
 [ "$BS_PROSE" = "$BS_PROSE_PIN" ] && ok "BARE-SESSION D9 stage pin (full route, prose issue): stage order, receipt and implement key sets and the implement brief equal d4de2714f's" || bad "BARE-SESSION D9 stage pin (full route) differs from d4de2714f: $BS_PROSE"
 # The same two runs with LOKI_SESSION=full and LOKI_SESSION=auto (the default development model) give the same signatures: the setting changes nothing unless the
 # run is bare. Plant: implement.ts: compute bare without bareRun's mode check (these legs move).
-BS_SET=""; for v in full auto; do BS_SET="$BS_SET $v:$([ "$(bare_sig "thin-$v" 24 LOKI_E10_THIN_WRAP=1 LOKI_SESSION="$v")" = "$BS_THIN_PIN" ] && echo same || echo differs)/$([ "$(bare_sig "prose-$v" 25 LOKI_SESSION="$v")" = "$BS_PROSE_PIN" ] && echo same || echo differs)"; done
+BS_SET=""; for v in full auto; do BS_SET="$BS_SET $v:$([ "$(bare_sig "thin-$v" 24 LOKI_E10_THIN_WRAP=1 LOKI_SESSION="$v")" = "$BS_THIN_PIN" ] && echo same || echo differs)/$([ "$(bare_sig "prose-$v" 25 LOKI_SESSION="$v" E2E_STUB_PROOF=off)" = "$BS_PROSE_PIN" ] && echo same || echo differs)"; done
 [ "$BS_SET" = " full:same/same auto:same/same" ] && ok "BARE-SESSION D9 stage pin: LOKI_SESSION=full and auto give the d4de2714f signatures on both routes" || bad "BARE-SESSION D9 stage pin with LOKI_SESSION set gave:$BS_SET"
 
 hk_leg hk-haiku -- --session-model haiku; HK1="$HKSPLIT/$HKEP"
@@ -762,7 +762,7 @@ for l in open(sys.argv[1]):
 c1_run issue-none none start acme/search#24 --no-pr --max-cost 5 --
 c1_has "$C1P" "This issue lists several things to deliver." && ! c1_has "$C1P" "Available on this machine" && ! c1_has "$C1PATH" "$T/fake-opt" \
     && ok "candidate 1 card: an issue run on a repo that needs no service gets no card line and an unchanged PATH" || bad "candidate 1 card: repo needing nothing got a card or a PATH change"
-c1_run text-pg pg "add a multiply(a, b) function to calc.ts" --no-pr -- LOKI_E10_DEFAULT_BUDGETS=1 # the time sentence exists only under a time limit (NO-DEFAULT-BUDGET); the knob restores today's limit
+c1_run text-pg pg "add a multiply(a, b) function to calc.ts" --no-pr -- LOKI_E10_ONE_ROAD=0 LOKI_E10_DEFAULT_BUDGETS=1 # the time sentence exists only under a time limit (NO-DEFAULT-BUDGET); the knob restores today's limit
 c1_has "$C1P" "- Never kill processes." && c1_has "$C1P" "Time budget: about" && ! c1_has "$C1P" "LOKI_UNFINISHED" && ! c1_has "$C1P" "prove the change works by running it" && ! c1_has "$C1P" "Available on this machine" && [ -n "$C1PATH" ] && ! c1_has "$C1PATH" "$T/fake-opt" \
     && ok "candidate 1: a text goal keeps today's rules, finish line and time sentence, gets no block and no card, and no keg directory reaches its PATH" \
     || bad "candidate 1: the text goal changed: old rule $(grep -c 'Never kill processes' <<< "$C1P"), time $(grep -c 'Time budget' <<< "$C1P"), UNFINISHED $(grep -c LOKI_UNFINISHED <<< "$C1P"), block $(grep -c 'prove the change works' <<< "$C1P"), card $(grep -c 'Available on this' <<< "$C1P"), keg on PATH $(grep -c fake-opt <<< "$C1PATH"), PATH set $([ -n "$C1PATH" ] && echo yes || echo no)"
@@ -948,8 +948,8 @@ pv_run() { # pv_run <name> [pr] <VAR=value...>: start acme/search#24 on the stub
     local name="$1" d="$T/pv-$1" pr=""; shift; [ "${1:-}" = pr ] && { pr=1; shift; }
     make_repo "$d" 0; PVR="$d"
     if [ -n "$pr" ]; then git init -q --bare "$d-origin.git"; git -C "$d" remote add origin "$d-origin.git"; git -C "$d" push -q origin main
-        run_loki_env "$d" "$T/pv-$name-stub.log" LOKI_E10_PROVE=1 E2E_STUB_MODE=done E2E_STUB_LINECHECK_FILE="$EPIC_MET" E2E_STUB_PROVE_LOG="$T/pv-$name.prove.log" "$@" -- start acme/search#24 --max-cost 5
-    else run_loki_env "$d" "$T/pv-$name-stub.log" LOKI_E10_PROVE=1 E2E_STUB_MODE=done E2E_STUB_LINECHECK_FILE="$EPIC_MET" E2E_STUB_PROVE_LOG="$T/pv-$name.prove.log" "$@" -- start acme/search#24 --no-pr --max-cost 5; fi
+        run_loki_env "$d" "$T/pv-$name-stub.log" LOKI_E10_PROVE=1 E2E_STUB_PROOF=off E2E_STUB_MODE=done E2E_STUB_LINECHECK_FILE="$EPIC_MET" E2E_STUB_PROVE_LOG="$T/pv-$name.prove.log" "$@" -- start acme/search#24 --max-cost 5
+    else run_loki_env "$d" "$T/pv-$name-stub.log" LOKI_E10_PROVE=1 E2E_STUB_PROOF=off E2E_STUB_MODE=done E2E_STUB_LINECHECK_FILE="$EPIC_MET" E2E_STUB_PROVE_LOG="$T/pv-$name.prove.log" "$@" -- start acme/search#24 --no-pr --max-cost 5; fi
     PVD="$(dirname "$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"
     PVS="$(python3 -I - "$PVD" "$d" <<'PY' 2>&1
 import glob, json, sys
@@ -1049,7 +1049,7 @@ case "$PVS" in "verdict=PARTIAL; asks=1=not proved,2=not proved; "*"lines=not pr
 # recorded in prove/pids. Afterwards no recorded id is alive (checked by id). A resume reuses the prover's files: no second listing or prover session.
 PVA="$T/pv-abort"; make_repo "$PVA" 0; rm -f "$T/pv-abort.mark"
 (cd "$PVA" && exec env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" \
-    E2E_STUB_LOG="$T/pv-abort-stub.log" LOKI_E10_PROVE=1 E2E_STUB_MODE=done E2E_STUB_PROVE=abort E2E_STUB_ABORT_MARK="$T/pv-abort.mark" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" \
+    E2E_STUB_LOG="$T/pv-abort-stub.log" LOKI_E10_PROVE=1 E2E_STUB_PROOF=off E2E_STUB_MODE=done E2E_STUB_PROVE=abort E2E_STUB_ABORT_MARK="$T/pv-abort.mark" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" \
     bash "$ROOT/bin/loki" start acme/search#24 --no-pr --max-cost 5 </dev/null >"$T/pv-abort.out" 2>&1) &
 PVAP=$!
 for i in $(seq 1 900); do [ -s "$T/pv-abort.mark" ] && [ "$(grep -c . "$T/pv-abort.mark")" -ge 2 ] && break; sleep 0.1; done
@@ -1063,7 +1063,7 @@ sleep 0.5; pvlive=""; for p in $pvids; do kill -0 "$p" 2>/dev/null && pvlive="$p
     && ok "prove interrupt: after SIGINT during an ask, no recorded process id is alive (one in the driver's group, one in its own session: $pvids)" || { bad "prove interrupt: recorded '$pvids', alive '$pvlive'"; for p in $pvlive; do kill -TERM "$p" 2>/dev/null; done; }
 PVAID="$(basename "$(dirname "$(ls "$PVA"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")")"
 pvcalls0="$(grep -c '^prove' "$T/pv-abort-stub.log" 2>/dev/null)"
-run_loki_env "$PVA" "$T/pv-abort-stub.log" LOKI_E10_PROVE=1 E2E_STUB_MODE=done E2E_STUB_PROVE=abort E2E_STUB_LINECHECK_FILE="$EPIC_MET" -- start --resume "$PVAID" --no-pr --max-cost 5
+run_loki_env "$PVA" "$T/pv-abort-stub.log" LOKI_E10_PROVE=1 E2E_STUB_PROOF=off E2E_STUB_MODE=done E2E_STUB_PROVE=abort E2E_STUB_LINECHECK_FILE="$EPIC_MET" -- start --resume "$PVAID" --no-pr --max-cost 5
 PVD="$PVA/.loki/runs/$PVAID"
 pvres="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); p=r.get("prove",{}); print(r["verdict"], p.get("reused"), ",".join(a["result"] for a in p.get("asks",[])))' "$PVD/receipt.json" 2>&1)"
 [ "$pvcalls0" = 2 ] && [ "$(grep -c '^prove' "$T/pv-abort-stub.log" 2>/dev/null)" = 2 ] && [ "$pvres" = "VERIFIED True proved,proved" ] \
@@ -1132,7 +1132,7 @@ SC_ALIVE=no; [ -n "$SC_LEFT" ] && kill -0 "$SC_LEFT" 2>/dev/null && SC_ALIVE=yes
     && ok "scratch final: a normal run writes the scratch.cleanup event and the receipt entry; the daemon's secret-looking argument is in neither, nor in scratch.json or any run log" \
     || bad "scratch final normal path: events with the stopped pid $SC_EV, run files holding the secret $SC_SECRET"
 [ "$SC_ALIVE" = yes ] && kill "$SC_LEFT" 2>/dev/null # the test's own recorded pid, only if the harness failed to stop it
-c1_run scratch-text none "add a multiply(a, b) function to calc.ts" --no-pr -- E2E_STUB_SCRATCH=leave
+c1_run scratch-text none "add a multiply(a, b) function to calc.ts" --no-pr -- LOKI_E10_ONE_ROAD=0 E2E_STUB_SCRATCH=leave
 SCT="$C1ENV"; SCTP="$C1P"
 c1_run scratch-off none start acme/search#24 --no-pr --max-cost 5 -- LOKI_E10_PROVE_BY_RUNNING=0 E2E_STUB_SCRATCH=leave
 SCO="$C1ENV"; SCOP="$C1P"
@@ -1261,17 +1261,17 @@ h1_facts() { # resumes, -r sessions, implement exit, outcome
 c1_run h1-issue none start acme/search#24 --no-pr --max-cost 5 -- E2E_STUB_NOFINISH=conflict LOKI_E10_CONFLICT_NEEDS_TEST=1; H1A="$(h1_facts)"
 c1_run h1-off none start acme/search#24 --no-pr --max-cost 5 -- E2E_STUB_NOFINISH=conflict; H1B="$(h1_facts)"
 c1_run h1-cited none start acme/search#24 --no-pr --max-cost 5 -- E2E_STUB_NOFINISH=conflictcited LOKI_E10_CONFLICT_NEEDS_TEST=1; H1C="$(h1_facts)"
-c1_run h1-text none "add a multiply(a, b) function to calc.ts" --no-pr -- E2E_STUB_NOFINISH=conflict LOKI_E10_CONFLICT_NEEDS_TEST=1; H1D="$(h1_facts)"
+c1_run h1-text none "add a multiply(a, b) function to calc.ts" --no-pr -- LOKI_E10_ONE_ROAD=0 E2E_STUB_NOFINISH=conflict LOKI_E10_CONFLICT_NEEDS_TEST=1; H1D="$(h1_facts)"
 echo "    H1 (resumes|-r sessions|implement exit|outcome): issue $H1A; opt-out $H1B; cited $H1C; text goal $H1D"
 case "$H1A" in "1|0|done|"*) ok "H1: on an issue run a conflict citing no test gets no conflict correction (-r) and exactly one S1b resume, which finishes; never SPEC_CONFLICT" ;; *) bad "H1 issue run gave $H1A (want 1|0|done|...)" ;; esac
 case "$H1B" in "0|"[1-9]*"|spec_conflict|"*) ok "H1: off by default (LOKI_E10_CONFLICT_NEEDS_TEST unset) keeps today's path (the -r correction, then the conflict is believed)" ;; *) bad "H1 opt-out gave $H1B (want 0|>0|spec_conflict|...)" ;; esac
 case "$H1C" in "0|"[1-9]*"|spec_conflict|"*) ok "H1: a conflict citing a test (calc.test.ts:3) behaves exactly as today" ;; *) bad "H1 cited conflict gave $H1C (want 0|>0|spec_conflict|...)" ;; esac
 case "$H1D" in "0|"[1-9]*"|spec_conflict|"*) ok "H1: a text goal keeps today's conflict path (issue runs only)" ;; *) bad "H1 text goal gave $H1D (want 0|>0|spec_conflict|...)" ;; esac
-c1_run tn-nb none "add a multiply(a, b) function to calc.ts" --no-pr --; TNNB="$C1P"
+c1_run tn-nb none "add a multiply(a, b) function to calc.ts" --no-pr -- LOKI_E10_ONE_ROAD=0; TNNB="$C1P"
 ! grep -qF "Time budget: about" <<< "$TNNB" && grep -qF -- "- Never kill processes." <<< "$TNNB" && ok "NO-DEFAULT-BUDGET: with no time limit the implement prompt has no time-budget sentence; the rules are unchanged" || bad "NO-DEFAULT-BUDGET: the no-limit implement prompt has a time sentence ($(grep -c 'Time budget' <<< "$TNNB"))"
 # the knob measures the time note under today's time limit
-c1_run tn-default none "add a multiply(a, b) function to calc.ts" --no-pr -- LOKI_E10_DEFAULT_BUDGETS=1; TN0="$C1P"; TNSIG0="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$C1RUN" "$T/c1-tn-default" 2>&1 | sed 's/; brief=.*//')"
-c1_run tn-off none "add a multiply(a, b) function to calc.ts" --no-pr -- LOKI_E10_TIME_NOTE=0 LOKI_E10_DEFAULT_BUDGETS=1; TN1="$C1P"; TNSIG1="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$C1RUN" "$T/c1-tn-off" 2>&1 | sed 's/; brief=.*//')"
+c1_run tn-default none "add a multiply(a, b) function to calc.ts" --no-pr -- LOKI_E10_ONE_ROAD=0 LOKI_E10_DEFAULT_BUDGETS=1; TN0="$C1P"; TNSIG0="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$C1RUN" "$T/c1-tn-default" 2>&1 | sed 's/; brief=.*//')"
+c1_run tn-off none "add a multiply(a, b) function to calc.ts" --no-pr -- LOKI_E10_ONE_ROAD=0 LOKI_E10_TIME_NOTE=0 LOKI_E10_DEFAULT_BUDGETS=1; TN1="$C1P"; TNSIG1="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$C1RUN" "$T/c1-tn-off" 2>&1 | sed 's/; brief=.*//')"
 grep -qF "Time budget: about" <<< "$TN0" && ! grep -qF "Time budget: about" <<< "$TN1" && grep -qF -- "- Never kill processes." <<< "$TN1" && [ "$TNSIG0" = "$TNSIG1" ] \
     && ok "Haiku arm: LOKI_E10_TIME_NOTE=0 drops only the time-budget sentence from the implement prompt; the rules, stage order and receipt keys are unchanged" \
     || bad "Haiku arm: time-note knob: default has the sentence $(grep -c 'Time budget' <<< "$TN0"), knob has it $(grep -c 'Time budget' <<< "$TN1"), signatures equal $([ "$TNSIG0" = "$TNSIG1" ] && echo yes || echo no)"
@@ -1410,7 +1410,7 @@ cat > "$T/launch-start" <<EOF
 exec bash "$ROOT/bin/loki" start "\$1" --no-pr --max-cost 5
 EOF
 chmod +x "$T/launch-start"
-LOKI_ISSUE_WHOLE_FIRST=0 LOKI_BACKLOG_LAUNCHER="$T/launch-start" LOKI_BUDGET_PER_DAY_USD=0.001 E2E_STUB_USAGE=2000 E2E_STUB_MODE=slice E2E_STUB_SPLIT="$SPLIT" \
+LOKI_ISSUE_WHOLE_FIRST=0 E2E_STUB_PROOF=off LOKI_BACKLOG_LAUNCHER="$T/launch-start" LOKI_BUDGET_PER_DAY_USD=0.001 E2E_STUB_USAGE=2000 E2E_STUB_MODE=slice E2E_STUB_SPLIT="$SPLIT" \
     run_loki "$B" "$T/backlog-stub.log" backlog acme/search --issues 25,24 --concurrency 1
 BLOG="$(cat "$B-backlog/logs/issue-25.log" 2>/dev/null)"
 printf '%s\n' "$OUT" | grep -E '^backlog: #2[45]' | sed 's/^/    backlog: /'
@@ -1478,7 +1478,7 @@ make_repo "$P" 0
 git init -q --bare "$T/prmode-origin.git"
 git -C "$P" remote add origin "$T/prmode-origin.git"
 git -C "$P" push -q origin main
-LOKI_ISSUE_WHOLE_FIRST=0 E2E_STUB_MODE=slice E2E_STUB_SPLIT="$SPLIT" run_loki "$P" "$T/prmode-stub.log" start acme/search#25 --max-cost 5
+LOKI_ISSUE_WHOLE_FIRST=0 E2E_STUB_PROOF=off E2E_STUB_MODE=slice E2E_STUB_SPLIT="$SPLIT" run_loki "$P" "$T/prmode-stub.log" start acme/search#25 --max-cost 5
 printf '%s\n' "$OUT" | grep -E '^(#25 s[12] (PARTIAL|VERIFIED)|Outcome:|Reason:|PR:|Cost:)' | sed 's/^/    pr mode: /'
 npr="$(printf '%s\n' "$OUT" | grep -cE '^PR: +local:///.+#loki/')"
 [ "$npr" = 1 ] && grep -Eq '^PR: +local:///.+#loki/25-combined$' <<< "$OUT" && grep -Eq '^Combined: +2 slices in one PR on loki/25-combined$' <<< "$OUT" \
@@ -1520,7 +1520,7 @@ git -C "$PW" remote add origin "$T/prmode-whole-origin.git"
 git -C "$PW" push -q origin main
 E2E_STUB_MODE=done E2E_STUB_LINECHECK_FILE="$EPIC_MET" run_loki "$PW" "$T/prmode-whole-stub.log" start acme/search#24 --max-cost 5
 printf '%s\n' "$OUT" | grep -E '^(Outcome:|PR:|Cost:)' | sed 's/^/    pr mode whole: /'
-wpr="$(printf '%s\n' "$OUT" | grep -E '^PR: +local:///' | sed -E 's/.*#//')"
+wpr="$(printf '%s\n' "$OUT" | grep -E '^PR: +local:///' | sed -E 's/.*#//; s/ \(draft\)$//')"
 WSTRAND="$( [ -n "$wpr" ] && stranded "$PW" "$T/prmode-whole-origin.git" "$wpr")"
 [ "$(printf '%s\n' "$OUT" | grep -cE '^PR: +local:///.+#loki/')" = 1 ] && [ -n "$wpr" ] && [ -z "$WSTRAND" ] && ! grep -q 'sizes large' <<< "$OUT" \
     && [ "$(git --git-dir="$T/prmode-whole-origin.git" for-each-ref --format='%(refname:short)' refs/heads/loki/ | grep -c .)" = 1 ] \
@@ -1533,7 +1533,7 @@ make_repo "$BP" 0
 git init -q --bare "$T/backlog-pr-origin.git"
 git -C "$BP" remote add origin "$T/backlog-pr-origin.git"
 git -C "$BP" push -q origin main
-LOKI_ISSUE_WHOLE_FIRST=0 LOKI_BACKLOG_LOCAL_ORIGIN=1 E2E_STUB_MODE=slice E2E_STUB_SPLIT="$SPLIT" run_loki "$BP" "$T/backlog-pr-stub.log" backlog acme/search --issues 25 --concurrency 1
+LOKI_ISSUE_WHOLE_FIRST=0 E2E_STUB_PROOF=off LOKI_BACKLOG_LOCAL_ORIGIN=1 E2E_STUB_MODE=slice E2E_STUB_SPLIT="$SPLIT" run_loki "$BP" "$T/backlog-pr-stub.log" backlog acme/search --issues 25 --concurrency 1
 printf '%s\n' "$OUT" | grep -E '^(backlog: #25 [A-Z]|#25 |Total:)' | sed 's/^/    backlog pr: /'
 [ "$RC" -eq 0 ] && grep -Eq '^#25 +(\$[0-9.]+|unmeasured) +[0-9]+[sm] +PARTIAL, PR local:///.+#loki/25-combined$' <<< "$OUT" && grep -Eq '^Total: 1 done, 0 not done; 1 PR\(s\); ' <<< "$OUT" \
     && [ "$(git --git-dir="$T/backlog-pr-origin.git" log --format=%s main..loki/25-combined 2>/dev/null | wc -l | tr -d ' ')" = 2 ] \
@@ -2105,7 +2105,7 @@ console.log(JSON.stringify([n(off.out), n(on.out), on.out.includes("Acceptance: 
 ia_run() { # ia_run <name> <line-check reply file or -> <VAR=value...>: the FireLater#24 body (or IA_BODY) as acme/search#24 on the stub, the switch on unless IA_ON is set empty; sets IAD, IARUN, IAOUT
     local name="$1" reply="$2" d="$T/ia-$1"; shift 2
     make_repo "$d" 0
-    run_loki_env "$d" "$d.stub.log" E2E_STUB_MODE=done EPIC_BODY="${IA_BODY:-$FL24_BODY}" LOKI_E10_ISSUE_ACCEPTANCE="${IA_ON-1}" E2E_STUB_LINECHECK_LOG="$d.linecheck" E2E_STUB_LINECHECK_FILE="$reply" "$@" -- start acme/search#24 --no-pr --max-cost 5
+    run_loki_env "$d" "$d.stub.log" E2E_STUB_MODE=done EPIC_BODY="${IA_BODY:-$FL24_BODY}" LOKI_E10_ISSUE_ACCEPTANCE="${IA_ON-1}" E2E_STUB_PROOF=off E2E_STUB_LINECHECK_LOG="$d.linecheck" E2E_STUB_LINECHECK_FILE="$reply" "$@" -- start acme/search#24 --no-pr --max-cost 5
     IAD="$d"; IAOUT="$OUT"; IARUN="$(dirname "$(ls "$d"/.loki/runs/*/receipt.json 2>/dev/null | head -1)")"
 }
 ia_facts() { python3 -I - "$IARUN/receipt.json" <<'PY2'
@@ -2428,8 +2428,8 @@ grep -q '^local rc6 calls 1 first {"first":"Milestone 1 of 2: part s1.","before"
     && ok "text split TS3: with no origin the parts are shown with their acceptance lines before the first part runs, run in order in this folder as part runs, part 1 PARTIAL stops part 2, and the whole reads PARTIAL with both parts recorded" || bad "text split TS3: local path wrong: $(grep '^local' <<< "$TS")"
 grep -q '^refused null | task split refused (.*); asking once more | loki: split refused (.*); running the task as one run$' <<< "$TS" && ! grep -q '#0' <<< "$TS" && ok "text split TS4: a split into one part is asked once more, then refused with the reason, nothing runs, the task runs as one run, and no line says #0" || bad "text split TS4: refusal wrong: $(grep '^refused' <<< "$TS")"
 awk '/^  const road = runRoad\(task,/{r=NR} /textIntakeSize\(repoDir, runDir, task\)/{j=NR} /if \(sz\.textSplitOn\(process\.env\)\) \{ const ep = await irm\.startTextEpic/{s=NR} /sz\.splitSuggestion\(judged\)/{n=NR} /writeFileSync\(join\(runDir, sz\.SPLIT_NOTE_FILE\)/{w=NR} /^  const headLines = /{h=NR} END{exit !(r && j && s && n && w && h && r < j && j < s && s < n && n <= w && w < h)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
-    && grep -q '"--split"' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q ' --split "' "$ROOT/autonomy/route.sh" && grep -q 'bool("--split"' "$ROOT/loki-ts/src/cli/registry.ts" \
-    && grep -q 'intakeSizeAsk(task, rule, namedFiles(task, loaded))' "$ROOT/loki-ts/src/engine10/stages/plan.ts" && [ "$(grep -c 'splitNoteData(ctx.runDir)' "$ROOT/loki-ts/src/engine10/stages/plan.ts")" = 3 ] \
+    && grep -q '"--split"' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q '^_ROUTE_E10_FLAGS=.* --split ' "$ROOT/autonomy/route.sh" && grep -q 'bool("--split"' "$ROOT/loki-ts/src/cli/registry.ts" \
+    && grep -q 'intakeSizeAsk(task, rule, namedFiles(fullTask, loaded))' "$ROOT/loki-ts/src/engine10/stages/plan.ts" && [ "$(grep -c 'splitNoteData(ctx.runDir)' "$ROOT/loki-ts/src/engine10/stages/plan.ts")" = 3 ] \
     && ok "text split TS5: after the road is decided and before the header, the supervisor asks the intake judge once, splits only when the split is on, else says the sentence and records it; --split crosses the shell router and the registry; the plan stage reuses the recorded answer and puts the sentence on every plan event" || bad "text split TS5: wiring wrong"
 TS6="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const r = await import(process.env.ROOT + "/packages/control-plane/src/server/runs.ts");
@@ -2892,7 +2892,7 @@ fi
 # Fleet lane 5 (#828): program parts on Hub workers (startProgram remote). Source level: the Hub is the control plane app in process (queue on), origin
 # is a local bare repository, the planner is a stub, and the worker is a stand-in that leases through the real `loki queue work` loop with a stub runner
 # (no model, no engine run). git, the attempt and evidence refs, the integrator and the program record are real.
-mkdir -p "$T/rp"
+mkdir -p "$T/rp/home"
 cat > "$T/rp.js" <<'RPJS'
 const ROOT = process.env.ROOT, D = process.env.RP_DIR, f = [];
 const ir = await import(ROOT + "/loki-ts/src/commands/issues_run.ts"), rg = await import(ROOT + "/loki-ts/src/features/speed/run_group.ts"), ev = await import(ROOT + "/loki-ts/src/engine10/events.ts");

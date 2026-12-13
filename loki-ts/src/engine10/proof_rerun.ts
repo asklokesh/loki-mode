@@ -912,11 +912,20 @@ export function codeSpanNames(span: string, env: NodeJS.ProcessEnv = process.env
 }
 /** The whole line with every backtick span read through codeSpanNames, so the capitalized-word rule does not read a literal's words either. */
 const blankLiterals = (line: string, env: NodeJS.ProcessEnv = process.env): string => line.replace(/`([^`]+)`/g, (_m, span: string) => `\`${codeSpanNames(span, env)}\``);
-/** OUTSIDE-LINE: the names an acceptance line gives for a product (a capitalized word of 3 or more characters that is not all capitals and not the line's first word, and any word inside backticks outside a string literal, codeSpanNames), lower case, no repeats. A line Loki added itself gives none. */
+/** The capitalized words of 3 or more characters, not all capitals, that open neither the text nor a sentence in it ("Maybe add caching?" is prose; "e.g. Sendgrid" is not a sentence start), lower case. Pure. */
+const capitalNames = (text: string): string[] => {
+  const out: string[] = []; let prev = -1;
+  for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9]*/g)) {
+    const w = m[0], at = m.index ?? 0, opens = prev < 0 || (/[.!?]\s+["'(\[]*$/.test(text.slice(prev, at)) && !/\b(?:e\.g|i\.e|etc|vs)\.\s+["'(\[]*$/i.test(text.slice(Math.max(0, prev - 4), at)));
+    prev = at + w.length;
+    if (!opens && /^[A-Z]/.test(w) && w.length >= 3 && w !== w.toUpperCase()) out.push(w.toLowerCase());
+  }
+  return out;
+};
+/** OUTSIDE-LINE: the names an acceptance line gives for a product (a capitalized word of 3 or more characters that is not all capitals and opens neither the line nor a sentence, and any word inside backticks outside a string literal, codeSpanNames), lower case, no repeats. A line Loki added itself gives none. */
 export function outsideNames(line: string, env: NodeJS.ProcessEnv = process.env): string[] {
   if (/\(added by Loki\)/i.test(line)) return [];
-  const out = new Set<string>(), words = [...blankLiterals(line, env).matchAll(/[A-Za-z][A-Za-z0-9]*/g)];
-  words.forEach((m, i) => { const w = m[0]; if (i > 0 && /^[A-Z]/.test(w) && w.length >= 3 && w !== w.toUpperCase()) out.add(w.toLowerCase()); });
+  const out = new Set<string>(capitalNames(blankLiterals(line, env)));
   for (const span of line.matchAll(/`([^`]+)`/g)) for (const w of codeSpanNames(span[1]!, env).matchAll(/[A-Za-z0-9]+/g)) out.add(w[0].toLowerCase());
   return [...out];
 }
@@ -933,7 +942,7 @@ export function calledInBackticks(lines: readonly string[]): Set<string> {
  *  from. A name the line also gives as a capitalized word outside backticks is not one: that branch is never released. */
 function backtickOnly(line: string): Map<string, Set<string>> {
   const cap = new Set<string>(), out = new Map<string, Set<string>>();
-  [...blankLiterals(line).matchAll(/[A-Za-z][A-Za-z0-9]*/g)].forEach((m, i) => { const w = m[0]; if (i > 0 && /^[A-Z]/.test(w) && w.length >= 3 && w !== w.toUpperCase()) cap.add(w.toLowerCase()); });
+  for (const n of capitalNames(blankLiterals(line))) cap.add(n);
   for (const span of line.matchAll(/`([^`]+)`/g)) for (const tok of codeSpanNames(span[1]!).matchAll(/[A-Za-z_$][\w$]*/g)) for (const w of tok[0].matchAll(/[A-Za-z0-9]+/g)) { const n = w[0].toLowerCase(); if (!cap.has(n)) out.set(n, (out.get(n) ?? new Set()).add(tok[0])); }
   return out;
 }

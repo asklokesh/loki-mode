@@ -132,6 +132,8 @@
 #       rerun of the full suite stops firing: real vitest fixstuck ends with its suite only carried ("suite_last fail carried").
 #  CF2. verify.ts: build `pub` without `...carry.checks` (rebuild dist): real vitest delpkg0 is delivered PARTIAL and fixdel0 reads q_suite absent.
 #  CF3. select.ts carriedChecks: keep a check the quick verify reran to a pass (drop `ran.has(c.name) ||`): the carry unit fails.
+#  Since 11.221.0 a fix round that changes nothing ends fixing (a session-free re-verify only when every blocking check is a same-error collateral red):
+#  fixstuck runs one round, so its CF4 reading above was measured before that release.
 #  24e. repo_profile.ts sameUnattributableRed: drop the failing_shape comparison (the base-red-shape unit's new-failure case reads pre), or runOnce stops recording failing_shape (it reads noshape).
 #  24f. repo_profile.ts exogenousState: drop the `baseOnly.length` return (the exogenous-red unit's opencode cell reads FAILED).
 #  24g. repo_profile.ts attributedToChange: `!!a && a.names_changed` (the exogenous-red unit's compared cells read PARTIAL).
@@ -1794,8 +1796,9 @@ ENVOUT="$(env ROOT="$ROOT" E="$ENVR" ${VENVWANT:+VENV="$VENVR"} bun --no-env-fil
 #   delpkg0: delpkg with LOKI_E10_COLLATERAL_RERUN=0, so the base-red pages draw a fix round and the quick re-verify after it excuses them; the suite failure the
 #            complete verify saw (a deleted package) stays in force (#761: it used to vanish, PARTIAL).
 #   fixdel:  every default; the change breaks api.get and deletes a package; the fix round repairs api.get; the suite failure stands (verify 2 is complete).
-#   fixstuck: as fixdel, but the fix rounds change nothing: the same reds twice, so the full suite reruns (settle), not only carried.
-#   fixdel0: the same as fixdel with LOKI_E10_COLLATERAL_RERUN=0: base-red p1 keeps verify 2 quick; it reruns api.test and p2 to p4 to a pass (cleared) and carries the suite.
+#   fixstuck: as fixdel, but the fix round changes nothing: fixing ends after that one round (11.221.0), and the complete verify's suite failure stands.
+#   fixdel0: the same as fixdel with LOKI_E10_COLLATERAL_RERUN=0: base-red p1 keeps verify 2 quick; it reruns api.test and p2 to p4 to a pass (cleared) and carries the suite;
+#            round 2 changes nothing, so fixing ends there with no re-verify (11.221.0) and the carried suite failure is the last word on the suite.
 #   p8 only: p8 reaches lib/api only through a dynamic import, so only the full suite runs it; it is red on base with an AssertionError and the change makes
 #            it a TypeError. Ids alone would excuse the full suite (and seal VERIFIED); its errors differ, so it blocks.
 rv_fixture() { # rv_fixture <dir> <0: p1 and p2 red | 1: only p8 red | 2: only p1 red> <vitest dir> [dep: p9 imports an installed package | side: p10 reaches lib/side only by dynamic import]
@@ -1852,6 +1855,7 @@ print("q_cleared %s" % ",".join(sorted(n.split("/")[-3] if "/app/" in n else n.s
 print("q_indep %s" % q.get("independent_fail"))
 print("q_suite %s" % next((c.get("result", "") + (" carried" if c.get("carried") else "") for c in q.get("checks", []) if c.get("name") == "full suite: mono-web"), "absent"))
 print("not_excused %s" % " ;; ".join(n for n in done.get("not_proven", []) if n.startswith("not excused: full suite")))
+print("noop_held %s" % ",".join(sorted({n.split(" changed nothing for:")[0] for n in done.get("not_proven", []) if " changed nothing for: " in n})))
 PY
 )"
 }
@@ -1932,8 +1936,9 @@ unit_rv() { # unit_rv <version> <case>
     LOKI_E10_COLLATERAL_RERUN=0 E2E_STUB_FIX=replace E2E_STUB_FIX_FILE=frontend/src/lib/api.ts E2E_STUB_FIX_FROM='`PUT ${p}`' E2E_STUB_FIX_TO='`GET ${p}`' RVRM=frontend/node_modules/dep-x \
         rv_run "$T/rv-$ver-fixdel0" '  get: (p: string): string => `GET ${p}`,' $'  get: (p: string): string => `PUT ${p}`,\n  del: (p: string): string => `DELETE ${p}`,'
     printf '%s\n' "$RVS" | sed "s/^/    real vitest $ver fixdel0: /"
-    grep -qx 'q_cleared api.test.ts,p2,p3,p4' <<< "$RVS" && grep -qx 'q_suite fail carried' <<< "$RVS" && ! grep -qE '^verdict (PARTIAL|VERIFIED)$' <<< "$RVS" && grep -qx 'suite_last fail' <<< "$RVS" \
-        && ok "real vitest $ver fixdel0: the quick re-verify after the fix round reran api.test and p2 to p4 to a pass and cleared them, and carried the suite failure it did not rerun; the suite still fails at the end, not delivered" \
+    grep -qx 'q_cleared api.test.ts,p2,p3,p4' <<< "$RVS" && grep -qx 'q_suite fail carried' <<< "$RVS" && ! grep -qE '^verdict (PARTIAL|VERIFIED)$' <<< "$RVS" && grep -qx 'suite_last fail carried' <<< "$RVS" \
+        && grep -qx 'suite_np True' <<< "$RVS" && grep -qx 'noop_held fix round 2' <<< "$RVS" \
+        && ok "real vitest $ver fixdel0: the quick re-verify after the fix round reran api.test and p2 to p4 to a pass and cleared them, and carried the suite failure it did not rerun; round 2 changed nothing, so fixing ended with no re-verify (11.221.0) and the carried suite failure is named in the receipt; not delivered" \
         || { bad "real vitest $ver fixdel0: $(printf '%s\n' "$RVS" | tr '\n' ' ') (rc $RVRC)"; printf '%s\n' "$RVOUT" | tail -6 | sed 's/^/    | /'; }
     ;;
     fixstuck)
@@ -1941,8 +1946,8 @@ unit_rv() { # unit_rv <version> <case>
     E2E_STUB_FIX=replace E2E_STUB_FIX_FILE=frontend/src/lib/api.ts E2E_STUB_FIX_FROM='NOT-IN-THE-FILE' E2E_STUB_FIX_TO='x' RVRM=frontend/node_modules/dep-x \
         rv_run "$T/rv-$ver-fixstuck" '  get: (p: string): string => `GET ${p}`,' $'  get: (p: string): string => `PUT ${p}`,\n  del: (p: string): string => `DELETE ${p}`,'
     printf '%s\n' "$RVS" | sed "s/^/    real vitest $ver fixstuck: /"
-    grep -qx 'fix_rounds 2' <<< "$RVS" && grep -qx 'verdict FAILED' <<< "$RVS" && grep -qx 'suite_last fail' <<< "$RVS" \
-        && ok "real vitest $ver fixstuck: fix rounds that change nothing leave the same reds, so the full suite is run again (settle) and not only carried; an entry the quick verify only carried is no part of that comparison" \
+    grep -qx 'fix_rounds 1' <<< "$RVS" && grep -qx 'verdict FAILED' <<< "$RVS" && grep -qx 'suite_last fail' <<< "$RVS" && grep -qx 'noop_held fix round 1' <<< "$RVS" \
+        && ok "real vitest $ver fixstuck: a fix round that changes nothing ends fixing (11.221.0: no second empty round); its items are held and the complete verify's suite failure stands, FAILED" \
         || { bad "real vitest $ver fixstuck: $(printf '%s\n' "$RVS" | tr '\n' ' ') (rc $RVRC)"; printf '%s\n' "$RVOUT" | tail -6 | sed 's/^/    | /'; }
     ;;
     fixdel)
@@ -1967,15 +1972,17 @@ unit_rv() { # unit_rv <version> <case>
 # ---- 9: rw-01 scoped verify, base on demand, a limit is not FAILED, start anywhere --------------------------------------------------------------
 # An opencode-shaped bun workspace with no origin remote: packages/core (the change lands here), app and legacy (both depend on core in package.json;
 # legacy's one test is red on base), slow (its suite sleeps 6 s) and other (red on base), neither related to core. LOKI_RISK_TIER=medium so suites run.
-#   clean:     intake does not run the package suites on base; verify runs core, app and legacy only; legacy, failing the same way as on base, is excused by a
-#              base run made after implement; slow and other are named in the receipt as not run with the reason; the run is VERIFIED without an origin remote.
+#   clean:     intake does not run the package suites on base; verify runs core's suite only (11.223.0: app and legacy are dependents whose tests that reach
+#              core ran per file, so their suites are skipped with that reason); legacy's test, failing the same way as on base, is excused by a base run made
+#              after implement; slow and other are named in the receipt as not run with the reason; the run is VERIFIED without an origin remote.
 #   detached:  the same run started from a detached HEAD checkout starts and ends the same way, and the checkout is left on the commit it started on.
 #   ownerslow: core's own suite cannot finish inside the suite timeout: named NOT PROVEN, never VERIFIED.
 #   touched:   the change breaks core's own test: FAILED.
 #   newerr:    the change makes legacy's base-red test throw a new error under the same id: never excused, FAILED.
-#   limit:     verify is stopped at its limit while app's suite still runs and nothing that ran failed: PARTIAL (never FAILED, never VERIFIED), app named.
+#   limit:     verify is stopped at its limit while core's suite (the owner's, which always runs; 11.223.0 skips app's) still runs and nothing that ran
+#              failed: PARTIAL (never FAILED, never VERIFIED), core named.
 #   limitearly: the limit (1 s) lands before any package suite starts, so the pre-red legacy test, not yet measured on base, draws a fix round and a quick
-#              re-verify follows: still PARTIAL, and the receipt still names app's suite (the quick verify used to drop it and keep only a bare "full suite"; the
+#              re-verify follows: still PARTIAL, and the receipt still names core's suite (the quick verify used to drop it and keep only a bare "full suite"; the
 #              8 s limit case read that way once under load).
 #   carry:     (unit) a quick verify that runs a suite drops that suite's carried "not run" line and keeps the others (Fable's review of 53dabb6d8).
 #   limitred:  the same stop with core's own test red: FAILED, not delivered as passing.
@@ -2015,8 +2022,9 @@ scope_fixture() { # scope_fixture <dir> [slowcore | slowapp | norunner | links]
     printf 'import { test, expect } from "bun:test";\nimport { add } from "%s";\ntest("old sum", () => { expect(String(add(1, 1))).toBe("3"); });\n' "$core" > "$d/packages/legacy/test/old.test.ts"
     printf 'import { test, expect } from "bun:test";\ntest("slow ok", () => { expect(1).toBe(1); });\n' > "$d/packages/slow/test/slow.test.ts"
     printf 'import { test, expect } from "bun:test";\ntest("other red", () => { expect(1).toBe(2); });\n' > "$d/packages/other/test/other.test.ts"
-    # flaky: app's suite has one more test that fails exactly once, in a whole-suite run (npm sets npm_lifecycle_event; a per-file check starts bun itself), then passes
-    [ "$v" = flaky ] && printf 'import { existsSync, writeFileSync } from "node:fs";\ntest("flaky once", () => { const f = process.env.FLAKY_ONCE; if (f && process.env.npm_lifecycle_event === "test" && !existsSync(f)) { writeFileSync(f, ""); expect(1).toBe(2); } });\n' >> "$d/packages/app/test/app.test.ts"
+    # flaky: core's suite has one more test that fails exactly once, in a whole-suite run (npm sets npm_lifecycle_event; a per-file check starts bun itself), then
+    # passes. In core, the owner, whose suite always runs: since 11.223.0 a dependent's suite (app's) is skipped when its tests that reach core ran per file.
+    [ "$v" = flaky ] && printf 'import { existsSync, writeFileSync } from "node:fs";\ntest("flaky once", () => { const f = process.env.FLAKY_ONCE; if (f && process.env.npm_lifecycle_event === "test" && !existsSync(f)) { writeFileSync(f, ""); expect(1).toBe(2); } });\n' >> "$d/packages/core/test/core.test.ts"
     git -C "$d" init -q -b main && git -C "$d" config user.name rs && git -C "$d" config user.email rs@example.invalid
     printf 'node_modules\n' > "$d/.gitignore"
     git -C "$d" add -A . && git -C "$d" commit -q -m base
@@ -2048,6 +2056,7 @@ print("base_ms %s" % (intake.get("intake_timing", {}).get("suite_baseline", {}).
 print("ran %s" % ",".join(sorted(short(c["name"]) for c in suites if c["result"] in ("pass", "fail"))))
 print("red %s" % ",".join(sorted(short(c["name"]) for c in suites if c["result"] == "fail")))
 print("excused %s" % ",".join(sorted(short(n) for n in v.get("pre_red_checks", []) if n.startswith("full suite: "))))
+print("excused_files %s" % ",".join(sorted(n for n in v.get("pre_red_checks", []) if not n.startswith("full suite: "))))
 print("not_proven %s" % " ;; ".join(n for n in rec.get("not_proven", []) if "full suite" in n or "verify stopped" in n or "does not run in this checkout" in n))
 print("fix_rounds %d" % sum(1 for e in ev if e["type"] == "fix.round"))
 print("failed %s" % ",".join(sorted(c["name"] for c in rec.get("checks", []) if c["result"] == "fail" and not c.get("pre_red"))))
@@ -2068,8 +2077,9 @@ if scope_want clean; then
 SR="$T/scope-clean"; scope_fixture "$SR"; scope_run "$SR" "$SCOPE_OK"
 [ -n "${RS_SHOW:-}" ] && printf 'clean rc=%s\n%s\n%s\n' "$SCRC" "$SCS" "$(printf '%s\n' "$SCOUT" | tail -12)"
 [ "$(scope_get verdict)" = VERIFIED ] && ok "scope clean: a change to one package of a workspace with no origin remote is VERIFIED" || bad "scope clean: verdict $(scope_get verdict), want VERIFIED: $(printf '%s\n' "$SCOUT" | tail -6)"
-[ "$(scope_get ran)" = "app,core,legacy" ] && ok "scope clean: verify ran the suites of the package that owns the change and of the two that depend on it, no other" || bad "scope clean: suites that ran: $(scope_get ran) (want app,core,legacy)"
-[ "$(scope_get excused)" = legacy ] && ok "scope clean: the dependent suite already red on base with the same error is excused by a base run made after implement" || bad "scope clean: excused suites: $(scope_get excused) (want legacy); $(scope_get not_proven)"
+[ "$(scope_get ran)" = core ] && case "$(scope_get not_applicable)" in *"full suite: @ws/app"*"in scope only as a dependent"*) true ;; *) false ;; esac && case "$(scope_get not_applicable)" in *"full suite: @ws/legacy"*"in scope only as a dependent"*) true ;; *) false ;; esac \
+    && ok "scope clean: verify ran the suite of the package that owns the change; the two dependents' suites are named as skipped, their tests that reach core having run per file (11.223.0)" || bad "scope clean: suites that ran: $(scope_get ran) (want core, app and legacy named as dependents): $(scope_get not_applicable)"
+[ "$(scope_get excused_files)" = bun:packages/legacy/test/old.test.ts ] && ok "scope clean: the dependent's test already red on base with the same error is excused by a base run made after implement" || bad "scope clean: excused checks: $(scope_get excused_files) (want bun:packages/legacy/test/old.test.ts); $(scope_get not_proven)"
 case "$(scope_get not_applicable)" in *"full suite: @ws/slow"*"not run"*) case "$(scope_get not_applicable)" in *"full suite: @ws/other"*) ok "scope clean: the two packages outside the change are named in the receipt as not run, with the reason" ;; *) bad "scope clean: other is not named as not run: $(scope_get not_applicable)" ;; esac ;; *) bad "scope clean: slow is not named as not run: $(scope_get not_applicable)" ;; esac
 SBM="$(scope_get base_ms)"; [ -n "$SBM" ] && [ "$SBM" != None ] && [ "$SBM" -lt 3000 ] && ok "scope clean: intake did not run the package suites on base (${SBM} ms; the slow suite alone sleeps 6 s)" || bad "scope clean: intake spent ${SBM} ms on base suites (want under 3000)"
 [ "$(git -C "$SR" symbolic-ref -q --short HEAD)" = main ] && ok "scope clean: the checkout is back on main" || bad "scope clean: the checkout is on $(git -C "$SR" symbolic-ref -q --short HEAD)"
@@ -2098,10 +2108,10 @@ SR="$T/scope-newerr"; scope_fixture "$SR"; scope_run "$SR" "$SCOPE_THROW"
 [ "$(scope_get verdict)" = FAILED ] && [ -z "$(scope_get excused)" ] && ok "scope newerr: a test already red on base that the change makes fail with a new error is never excused (FAILED)" || bad "scope newerr: verdict $(scope_get verdict), excused: $(scope_get excused) (want FAILED, none excused)"
 fi
 if scope_want limit; then
-SR="$T/scope-limit"; scope_fixture "$SR" slowapp; scope_run "$SR" "$SCOPE_OK" LOKI_E10_VERIFY_MAX_S=8
+SR="$T/scope-limit"; scope_fixture "$SR" slowcore; scope_run "$SR" "$SCOPE_OK" LOKI_E10_VERIFY_MAX_S=8
 [ -n "${RS_SHOW:-}" ] && printf 'limit rc=%s\n%s\n' "$SCRC" "$SCS"
 [ "$(scope_get verdict)" = PARTIAL ] && ok "scope limit: verify stopped at its limit with nothing red: PARTIAL, never FAILED and never VERIFIED" || bad "scope limit: verdict $(scope_get verdict), want PARTIAL (stopped: $(scope_get stopped))"
-case "$(scope_get not_proven)" in *"full suite: @ws/app"*) ok "scope limit: the suite that did not finish is named NOT PROVEN" ;; *) bad "scope limit: the unfinished suite is not named: $(scope_get not_proven)" ;; esac
+case "$(scope_get not_proven)" in *"full suite: @ws/core"*) ok "scope limit: the suite that did not finish is named NOT PROVEN" ;; *) bad "scope limit: the unfinished suite is not named: $(scope_get not_proven)" ;; esac
 fi
 if scope_want limitearly; then
 SR="$T/scope-limitearly"; scope_fixture "$SR" slowapp; scope_run "$SR" "$SCOPE_OK" LOKI_E10_VERIFY_MAX_S=1 LOKI_E10_COLLATERAL_RERUN=0
@@ -2110,7 +2120,7 @@ SR="$T/scope-limitearly"; scope_fixture "$SR" slowapp; scope_run "$SR" "$SCOPE_O
 # Two early paths, decided by how far verify got before the 1 s limit (machine load moves it): the limit lands after verify chose its suites, a fix round and a
 # quick re-verify follow, and the carried suite names must survive; or it lands during the targeted tests, before any suite is chosen, and the receipt names the stop.
 if [ "$(scope_get quick_verifies)" -ge 1 ] 2>/dev/null; then
-    case "$(scope_get not_proven)" in *"not run: full suite: @ws/app (no time left before the verify limit)"*) ok "scope limitearly: the suite that never started is still named NOT PROVEN after the quick re-verify" ;; *) bad "scope limitearly: the unstarted suite is not named after the quick re-verify: $(scope_get not_proven)" ;; esac
+    case "$(scope_get not_proven)" in *"not run: full suite: @ws/core (no time left before the verify limit)"*) ok "scope limitearly: the suite that never started is still named NOT PROVEN after the quick re-verify" ;; *) bad "scope limitearly: the unstarted suite is not named after the quick re-verify: $(scope_get not_proven)" ;; esac
 else
     case "$(scope_get not_proven)" in *"verify stopped at its time limit before all checks ran"*) ok "scope limitearly: the limit landed before verify chose its suites (no quick re-verify): the receipt names the stop" ;; *) bad "scope limitearly: guard: neither a quick re-verify nor the stop note: $(scope_get not_proven)" ;; esac
 fi
@@ -2125,7 +2135,7 @@ CW="$T/carry-wiring.ts"; sed 's#//.*##' "$ROOT/loki-ts/src/engine10/stages/verif
 grep -qF '[QUICK_ONLY_NOTE, ...unrunSuitesCarried(ctx.outputs().verify?.not_proven, checks)]' "$CW" && ok "scope carry: wiring: the quick-verify NOT PROVEN line spreads unrunSuitesCarried with this verify's checks" || bad "scope carry: wiring: the quick-verify line no longer carries unrun suites"
 fi
 if scope_want flaky; then
-# HEAD-RERUN end to end (G1): app's suite fails once on the change (one test that is red in the first whole-suite run and green afterwards; it never fails on
+# HEAD-RERUN end to end (G1): core's suite fails once on the change (one test that is red in the first whole-suite run and green afterwards; it never fails on
 # base). The suite's base is measured, the head-only id gets one rerun of the same command and passes, so it is not counted against the change and is
 # disclosed with the flaky tests. With LOKI_E10_HEAD_RERUN=0 the same failure counts as before. A test that fails every time stays the change's (touched, newerr).
 # Plant: 24z. verify.ts HEAD-RERUN: `passed = only;` (every head-only id is dropped without looking at the rerun: scope touched reads head_rerun 1).
@@ -2135,7 +2145,7 @@ SR="$T/scope-flaky"; scope_fixture "$SR" flaky; scope_run "$SR" "$SCOPE_OK" FLAK
     && ok "head rerun e2e: a suite test that fails once on the change and passes when the same command is run again is not a failure of the change, draws no fix round and is disclosed ($(scope_get verdict))" \
     || bad "head rerun e2e: verdict $(scope_get verdict) head_rerun $(scope_get head_rerun) disclosed $(scope_get rerun_disclosed) failed [$(scope_get failed)] fix_rounds $(scope_get fix_rounds)"
 SR="$T/scope-flakyoff"; scope_fixture "$SR" flaky; scope_run "$SR" "$SCOPE_OK" FLAKY_ONCE="$T/once-flakyoff" LOKI_E10_HEAD_RERUN=0
-[ "$(scope_get head_rerun)" = 0 ] && [ "$(scope_get verdict)" != VERIFIED ] && case "$(scope_get failed)" in *"@ws/app"*) true ;; *) false ;; esac \
+[ "$(scope_get head_rerun)" = 0 ] && [ "$(scope_get verdict)" != VERIFIED ] && case "$(scope_get failed)" in *"@ws/core"*) true ;; *) false ;; esac \
     && ok "head rerun e2e off (LOKI_E10_HEAD_RERUN=0): the test that failed once counts against the change as before ($(scope_get verdict))" \
     || bad "head rerun e2e off: verdict $(scope_get verdict) head_rerun $(scope_get head_rerun) failed [$(scope_get failed)]"
 fi

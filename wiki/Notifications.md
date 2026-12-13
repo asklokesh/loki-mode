@@ -1,6 +1,6 @@
 # Notifications
 
-> Removed engine: this page documents the legacy engine (`autonomy/run.sh`), which was removed after 11.231.0. It is kept as history only; nothing here runs now. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
+> Removed engine: this page documents the legacy engine (`run.sh`), which was removed after 11.231.0. It is kept as history only; nothing here runs now. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
 
 Multi-channel notification system for Slack, Discord, custom webhooks, and dashboard triggers.
 
@@ -33,7 +33,7 @@ In addition to external webhooks, Loki Mode includes a built-in notification tri
 
 ### Configuration
 
-Triggers are stored in `.loki/notifications/triggers.json` (read by `autonomy/notification-checker.py`); edit that file to change them. The HTTP routes for triggers and acknowledgements belonged to the removed classic server and answer 410 on the Control Plane. Notifications derived from run events are at `GET /v1/notifications`:
+Triggers were stored in `.loki/notifications/triggers.json`; nothing reads that file now (the checker that read it was removed). The HTTP routes for triggers and acknowledgements belonged to the removed classic server and answer 410 on the Control Plane. Notifications derived from run events are at `GET /v1/notifications`:
 
 ```bash
 curl http://localhost:47821/v1/notifications

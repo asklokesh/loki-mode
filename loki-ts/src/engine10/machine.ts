@@ -621,6 +621,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           // read, so a re-verify would only measure it again (the measured run spent 55 min and 1.70 USD on two such rounds plus 14 min re-verifying). The items
           // it was handed become holds with that reason; the verify result before the round stands. A stall that may climb a rung (stallClimb) still climbs once.
           if (noop && !stallClimb(ctx.model, outputs, String(outputs.fix?.signatures ?? ""))) {
+            if (wallOnlyAfterFix(outputs, ctx.repoDir)) break; // only Loki's own Wall is red and the round left it as it was: the delivery below decides, as for a round that did not move the Wall
+            if (onlyCollateralRed(outputs.verify)) { const v = await runStage("verify", true); sigs.push(sigOf(outputs.verify, v)); if (mustJump("verify", v) || !hasFailures(outputs.verify)) break; } // every blocking check is red on base with the same error: one session-free re-verify lets the after-a-fix-round rule excuse it, as a fix-round conflict over the same reds gets above
             const handed = noopFixHolds(outputs.verify, outputs.fix?.round);
             if (outputs.verify) outputs.verify = { ...outputs.verify, not_proven: [...(Array.isArray(outputs.verify.not_proven) ? outputs.verify.not_proven : []), ...handed] };
             ctx.emit("loop.repeat", "fix", { reason: "the fix round changed nothing in the tree", round: outputs.fix?.round ?? null, holds: handed.length });

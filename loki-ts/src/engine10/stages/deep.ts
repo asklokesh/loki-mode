@@ -1,9 +1,9 @@
 // loki-ts/src/engine10/stages/deep.ts -- E-23 Deep verify (ENGINE.md section 4). Runs after Seal + PR: full suite, app-boot probe, secret scan; reports via engine10-push.sh (comment + addendum + status). A refused or unavailable check is NOT PROVEN, never red; only a failing full suite measured against a base run of the same suite (DEEP-BLAME suiteBlame; already red on base or never measured on base is never red) or a secret match on a line the change added or modified is failure (#765). Rule of Two: assertWorkerEnv asserts no real GitHub token, since the deep worker runs repo code. L003: no model session here; the run's one review is seal's pre-seal xreview, whose verdict and cost reach the receipt.
 import { installOwned } from "../../project_model/install.ts";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { appProbe, type AppProbeResult } from "../../util/app_probe.ts";
 import { secureScanChanged } from "../../util/secure_scan.ts";
 import { postDeepResults, type DeepCommentFacts } from "../../util/receipt_surface.ts";
@@ -71,13 +71,25 @@ export const verifyScopeJudge = (ctx: Pick<RunContext, "runDir" | "repoDir" | "b
 };
 /** RELEASE D3 dependents: the plan for packages in scope only as dependents (package_suite.ts runPackageSuites). (1) The test map and the import graph:
  *  a dependent with at least one test file that references or imports a changed file had those tests run as per-file checks in this verify (verify.ts
- *  selects the same impacted and dependent tests), so its whole suite is skipped; only when the import scan was complete (not truncated, nothing dropped).
+ *  selects the same impacted and dependent tests), so its whole suite is skipped; only when the import scan was complete (not truncated, nothing dropped) and neither the root's nor the dependent's node_modules links a workspace member (linksMember).
  *  (2) Otherwise one judge call (key verify-dependents) reads the changed exported surface of the owned packages (the changed lines that declare or export
  *  something, from the diff) and each dependent's name and edge, and answers full, none or cannot tell per dependent; none skips, the rest run in full.
  *  (3) No answer runs every remaining dependent in full (fail safe). Never throws. */
 export const DEPENDENT_SURFACE_RE = /^[+-](?![+-])\s*(?:export\b|pub\b|public\b|def\s|class\s|func\s|fn\s|interface\s|type\s|module\.exports|__all__)/;
 /** The surface lines of a diff a dependent can be affected by: declarations and exports, plus the file and hunk headers that name the function each changed body sits in. Pure. */
 export const dependentSurface = (lines: readonly string[]): string[] => lines.filter((l) => DEPENDENT_SURFACE_RE.test(l) || l.startsWith("@@") || l.startsWith("+++ "));
+/** True when `dir`'s node_modules holds a link to a workspace member (a folder of this repository outside any node_modules). The per-file base run links
+ *  dependencies with baseDepsLinker, which refuses member links, so a dependent reached through one cannot be measured on base by its per-file checks
+ *  and keeps its whole suite (whose base tree gets the base view). Never throws. */
+const linksMember = (repoDir: string, dir: string): boolean => {
+  const nm = join(repoDir, dir, "node_modules");
+  try {
+    const root = realpathSync(repoDir) + sep;
+    return readdirSync(nm).flatMap((n) => (n.startsWith("@") ? readdirSync(join(nm, n)).map((x) => join(nm, n, x)) : [join(nm, n)])).some((p) => {
+      try { if (!lstatSync(p).isSymbolicLink()) return false; const rt = realpathSync(p); return rt.startsWith(root) && !rt.split(sep).includes("node_modules"); } catch { return false; }
+    });
+  } catch { return false; }
+};
 export const verifyDependentPlan = (ctx: RunContext) => async (deps: DependentSuite[], owned: string[]): Promise<DependentPlan | null> => {
   const plan: DependentPlan = new Map();
   let changed: string[] = []; try { changed = changedFiles(ctx.repoDir, ctx.baseSha); } catch { return null; }
@@ -86,7 +98,7 @@ export const verifyDependentPlan = (ctx: RunContext) => async (deps: DependentSu
   if (map) {
     const imp = ctx.tests.impacted(map, changed), dep = dependentTests(ctx.repoDir, map, changed, imp), complete = !dep.truncated && dep.dropped === 0, count = new Map<string, number>();
     for (const t of [...imp, ...dep.tests]) count.set(pkgOf(t.path), (count.get(pkgOf(t.path)) ?? 0) + 1);
-    if (complete) for (const d of deps) { const n = count.get(d.cwd) ?? 0; if (n > 0) plan.set(d.cwd, { action: "skip", why: `its ${n} test file${n === 1 ? "" : "s"} that reference or import the changed files ran as per-file checks in this verify` }); }
+    if (complete && !linksMember(ctx.repoDir, ".")) for (const d of deps) { const n = count.get(d.cwd) ?? 0; if (n > 0 && !linksMember(ctx.repoDir, d.cwd)) plan.set(d.cwd, { action: "skip", why: `its ${n} test file${n === 1 ? "" : "s"} that reference or import the changed files ran as per-file checks in this verify` }); }
   }
   const rest = deps.filter((d) => !plan.has(d.cwd));
   if (!rest.length) return plan;

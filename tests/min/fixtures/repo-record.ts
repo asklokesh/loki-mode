@@ -290,10 +290,10 @@ await leg("H7 two simultaneous takers of a dead lease: exactly one wins", async 
 });
 
 // ---- limits, mirror lock, batch, safety ----
-await leg("I1 limits: defaults 4 global and 3 per repository; values clamp to the ceiling of 4", () => {
+await leg("I1 limits: defaults 4 global and 3 per repository; a value in limits.json is used as given (no ceiling)", () => {
   eq(rr.limits(recDir), { global: 4, repo: 3 }, "defaults");
   writeFileSync(join(HOME, ".loki/limits.json"), '{"v":1,"max_runs":9}'); writeFileSync(join(recDir, "limits.json"), '{"v":1,"max_runs":2}');
-  eq(rr.limits(recDir), { global: 4, repo: 2 }, "files");
+  eq(rr.limits(recDir), { global: 9, repo: 2 }, "files");
 });
 await leg("I2 withMirrorLock holds mirror.lock during f, is re-entrant, and releases it", () => {
   const lock = join(recDir, "mirror.lock");

@@ -9,7 +9,7 @@ import { claudeCallOverlay } from "../../util/credential_env.ts";
 import { withChildLedger } from "../../util/child_ledger.ts";
 import { claudeFlagSupported, ensureClaudeHelpCache, leanReviewerFlags, REVIEW_ALLOWLIST_NO_GIT, REVIEW_GUARD_DENYLIST } from "../../providers/claude_flags.ts";
 import { ignoredPaths, safeGitRun } from "../../util/safe_git.ts"; export { ignoredPaths }; import { acceptanceLines, acceptancePromptBlock, issueAcceptanceCapOn, issueAcceptanceOf } from "../../util/intent_card.ts";
-import { readRiskRecord } from "../../util/run_summary.ts"; import { baseHasReviewMd, capWhole, citesReviewRule, readReviewRules, reviewFlagLines, reviewRulesBlock, reviewRulesOn, REVIEW_RULES_HINT, type ReviewRules } from "../../util/reviewer_brief.ts";
+import { readRiskRecord } from "../../util/run_summary.ts"; import { capWhole, citesReviewRule, readReviewRules, reviewFlagLines, reviewRulesBlock, reviewRulesParts, type ReviewRules } from "../../util/reviewer_brief.ts";
 import { writeReviewerCost } from "../../providers/provider_cost.ts"; import { consultCallFor, type ConsultCall } from "../../features/opus_consult.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { capToSessionPin } from "../../runner/model_rank.ts";
@@ -45,7 +45,7 @@ export function splitFlags(xr: CrossReview | null | undefined, ctx: { touched: r
   return { held, disclosed };
 }
 export type ReviewedBy = "model" | "deterministic" | "none";
-export interface CrossReview { provider: ReviewProvider; level: ReviewLevel; notes: string[]; kinds?: (ReviewKind | null)[]; same_vendor_default?: boolean; hygiene?: string[]; reviewed_by?: ReviewedBy; reviewer_model?: string; cost_iteration?: string; reasons?: string[]; still_open?: number[] | null; questions?: Record<string, string>; requalified?: number; judged?: FindingVerdict[]; reused?: "implement loop"; rules?: { chars: number; files: number }; parts?: number /* NO-LIMITS (#827): the diff was reviewed in this many parts by file */; }
+export interface CrossReview { provider: ReviewProvider; level: ReviewLevel; notes: string[]; kinds?: (ReviewKind | null)[]; same_vendor_default?: boolean; hygiene?: string[]; reviewed_by?: ReviewedBy; reviewer_model?: string; cost_iteration?: string; reasons?: string[]; still_open?: number[] | null; questions?: Record<string, string>; requalified?: number; judged?: FindingVerdict[]; reused?: "implement loop"; rules?: { chars: number; files: number; parts?: number }; parts?: number /* NO-LIMITS (#827): the diff was reviewed in this many parts by file */; }
 /** True only when a model reviewer really returned a verdict; a deterministic-only result never credits "one reviewer". */
 export const modelReviewRan = (xr: CrossReview | null | undefined): xr is CrossReview => !!xr && xr.level !== "not_run" && xr.reviewed_by !== "deterministic" && xr.reviewed_by !== "none"; // a hygiene flag can lift level off not_run with no model call (reviewed_by none)
 // Compiled or bytecode cache files by extension or dir (generic across stacks). Any other run-added path counts only when the repo's own ignore rules ignore it (it was force-added); legit source such as src/build/index.ts never counts.
@@ -63,8 +63,7 @@ export function minVerdict(verdict: Verdict, review: CrossReview | null): Verdic
 export const reviewRanWording = (xr: CrossReview | null | undefined): string => (modelReviewRan(xr) ? (xr.reviewer_model ? `reviewer (${xr.reviewer_model})` : "reviewer") + (xr.reused ? ", read during the run" : "") : (xr as CrossReview | null | undefined)?.reviewed_by === "deterministic" ? "deterministic check" : "none"); // the guard's false branch narrows xr to never, so the cast restores the real type
 /** Receipt review block plus the NOT PROVEN line, only when the flag is on. vendor_differs compares the judge to the builder. */
 /** RM10: the receipt says review rules were used and how many characters, and marks each finding that cites one. Observations only: the finding keeps the kind the reviewer gave it. */
-export const reviewRulesObservations = (xr: CrossReview | null | undefined): string[] => xr?.rules ? [`review rules (REVIEW.md) were used: ${xr.rules.chars} characters from ${xr.rules.files} file${xr.rules.files === 1 ? "" : "s"}`, ...xr.notes.filter((n) => /^cross-review (block|flag) /.test(n) && citesReviewRule(n)).map((n) => `from the repository's review rules: ${cleanQuoted(n.replace(/^cross-review \w+ \([^)]*\):\s*/, ""), 200)}`)] : [];
-const hintSeen = new Set<string>();
+export const reviewRulesObservations = (xr: CrossReview | null | undefined): string[] => xr?.rules ? [`review rules (REVIEW.md) were used: ${xr.rules.chars} characters from ${xr.rules.files} file${xr.rules.files === 1 ? "" : "s"}${xr.rules.parts && xr.rules.parts > 1 ? `, read in ${xr.rules.parts} parts because they are too long for one read, each part against the whole diff` : ""}`, ...xr.notes.filter((n) => /^cross-review (block|flag) /.test(n) && citesReviewRule(n)).map((n) => `from the repository's review rules: ${cleanQuoted(n.replace(/^cross-review \w+ \([^)]*\):\s*/, ""), 200)}`)] : [];
 export function reviewReceipt(builder: string, xr: CrossReview | null, env: NodeJS.ProcessEnv = process.env): { review?: { provider: string | null; vendor_differs: boolean; same_vendor?: boolean; defaulted?: boolean; level?: ReviewLevel; ran?: string; reviewer_model?: string; observations?: string[] }; notProven: string[] } {
   const rl = [...reviewRulesObservations(xr), ...judgedObservations(xr), ...(xr?.parts && xr.parts > 1 ? [`the diff was reviewed in ${xr.parts} parts, by file, because it is too large for one read`] : [])], hyObs = xr?.hygiene?.map((f) => `committed build or cache artifact: ${f}`) ?? [], obs = hyObs.length + rl.length ? { observations: [...hyObs, ...rl] } : {}; // an observation, never a not-proven claim
   if (xr?.same_vendor_default && !xvendorDefault(env)) return { review: { provider: xr.provider, vendor_differs: false, same_vendor: true, defaulted: true, level: xr.level, ran: reviewRanWording(xr), ...obs }, notProven: [] }; // medium default review: same-vendor, disclosed on the receipt
@@ -349,6 +348,10 @@ export function stillOpen(text: string, earlier: number): number[] | null {
   if (/^\W*none\b/i.test(last)) return [];
   return [...new Set((last.match(/\d+/g) ?? []).map(Number).filter((n) => n >= 1 && n <= earlier))].sort((a, b) => a - b);
 }
+/** The reviewer's opening lines before any run-specific block: who it is, its tools, and the reply format. `agentPrompt` is a configured reviewer persona. */
+export const reviewLead = (agentPrompt?: string, env: NodeJS.ProcessEnv = process.env): string[] => [agentPrompt ? `${agentPrompt}\nReview ONLY the diff below. Do not modify files.` : "You are an independent code reviewer. Review ONLY the diff below for correctness bugs, spec violations and missing tests. Do not modify files.",
+  REVIEW_TOOLS_NOTE,
+  "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (reviewKindsOn(env) ? " Start each reason with its kind and a colon: `DEFECT:` (the change is wrong), `UNMET:` (an asked-for line is not delivered), `LIMIT:` (something you could not check or a coverage limit, with no defect found) or `INFO:` (an observation that states no defect). A failing test in a file this diff does not touch is `INFO:`. " + REVIEW_QUESTION_RULE : "")];
 /** follow (loki-mode#692): a follow-up review of from..head instead of base..head; n numbers its cost file (default 1). An empty diff returns null with no call. */
 /** REVIEW-BESIDE-PROOF: the reviewer calls running now, so a worker cancel (SIGINT/SIGTERM, worker.ts) stops their process groups before it exits. The
  *  first review now runs beside the prover for minutes, and a cancel then would leave its reviewer running with no parent. Never throws. */
@@ -364,10 +367,10 @@ export async function crossReview(ctx: RunContext, verdict: Verdict, head: strin
   if (medium) { const a = await safeGitRun(ctx.repoDir, ["diff", "--no-color", "--name-only", "-z", "--diff-filter=A", ctx.baseSha, head, "--", ".", ":(exclude).loki"], { timeoutMs: 20000 }).catch(() => null); if (a && a.exitCode === 0) { hyOk = true; const added = a.stdout.split("\0").filter(Boolean); const box = Number(process.env["LOKI_E10_HYGIENE_BOX_MS"]), ig = await ignoredPaths(ctx.repoDir, added, box > 0 ? box : 20000); if (ig) hy = hygieneFindings(added, ig); else { hy = hygieneFindings(added, new Set()); hyOk = false; hyNote = "hygiene scan unavailable (git check-ignore did not complete): NOT PROVEN that run-added files are free of ignored or build artifacts"; } } }
   const reviewRole = p === "claude" ? roleModel("review", process.env, "claude") : undefined; // ROLE-MODELS: the review role (a configured agent model still wins below); a non-Claude id never reaches the claude CLI
   const pin = (reviewRole && isClaudeModel(reviewRole) ? reviewRole : undefined) ?? (medium && p === "claude" ? fastTierModel(process.env) : dflt && p === "claude" && ctx.model && ctx.model !== PROVIDER_DEFAULT_MODEL ? capToSessionPin(ctx.model) : undefined); // medium reviews on the fast tier (same mapping as the plan session); the unconfigured high-tier default review runs on the run's own model, never above a LOKI_SESSION_MODEL pin (a Haiku run reviews on Haiku); the provider-default label is a record, never a --model value (the CLI rejects it and the review exited 1), so a default-model run omits --model; an agent-configured model wins (agent?.model || pin, so an empty one falls back to the pin)
-  let rules: ReviewRules | null = null;
+  let rules: ReviewRules | null = null, ruleParts: string[] = [];
   const tag = <T extends CrossReview>(r: T): T => {
     const modelRan = r.level !== "not_run", level = hy.length && (r.level === "pass" || r.level === "not_run") ? "flag" : r.level;
-    return { ...r, level, notes: hyNote ? [...r.notes, hyNote] : r.notes, ...(hy.length ? { hygiene: hy } : {}), reviewed_by: modelRan ? "model" : hyOk ? "deterministic" : "none", ...(modelRan && p === "claude" && (agent?.model || pin) ? { reviewer_model: (agent?.model || pin)! } : {}), ...(dflt ? { same_vendor_default: true } : {}), ...(rules ? { rules: { chars: rules.chars, files: rules.files.length } } : {}) };
+    return { ...r, level, notes: hyNote ? [...r.notes, hyNote] : r.notes, ...(hy.length ? { hygiene: hy } : {}), reviewed_by: modelRan ? "model" : hyOk ? "deterministic" : "none", ...(modelRan && p === "claude" && (agent?.model || pin) ? { reviewer_model: (agent?.model || pin)! } : {}), ...(dflt ? { same_vendor_default: true } : {}), ...(rules ? { rules: { chars: rules.chars, files: rules.files.length, ...(ruleParts.length > 1 ? { parts: ruleParts.length } : {}) } } : {}) };
   };
   if (tier === "low") return tag({ provider: p, level: "not_run", notes: [`cross-review skipped: low risk (${p} not run)`] }); // COST-4: low risk records the skip, never a pass
   if (roomS(ctx) < MIN_REVIEW_S) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: insufficient run time for ${p}`] });
@@ -377,27 +380,29 @@ export async function crossReview(ctx: RunContext, verdict: Verdict, head: strin
   const asked = !early && !follow ? reviewQuestionsOf((ctx.outputs?.() ?? {}).implement?.review_state) : []; // REVIEW-CONVERGE: the seal review hears what the run already asked the person
   const budgets = defaultBudgetsOn(), rd = lineCheckDiff(d.stdout, budgets ? LINE_CHECK_DIFF_MAX : Infinity), changedList = [...d.stdout.matchAll(/^diff --git a\/(\S+)/gm)].map((m) => m[1]!).slice(0, 80).join(", ");
   const changedAll = [...d.stdout.matchAll(/^diff --git a\/(.+?) b\//gm)].map((m) => m[1]!);
-  if (reviewRulesOn()) rules = readReviewRules(ctx.repoDir, ctx.baseSha, changedAll);
-  else if (!hintSeen.has(`${ctx.repoDir}\0${ctx.baseSha}`) && baseHasReviewMd(ctx.repoDir, ctx.baseSha, changedAll)) { hintSeen.add(`${ctx.repoDir}\0${ctx.baseSha}`); process.stderr.write(`${REVIEW_RULES_HINT}\n`); }
-  const lead = [agent ? `${agent.prompt}\nReview ONLY the diff below. Do not modify files.` : "You are an independent code reviewer. Review ONLY the diff below for correctness bugs, spec violations and missing tests. Do not modify files.",
-    REVIEW_TOOLS_NOTE,
-    "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (reviewKindsOn() ? " Start each reason with its kind and a colon: `DEFECT:` (the change is wrong), `UNMET:` (an asked-for line is not delivered), `LIMIT:` (something you could not check or a coverage limit, with no defect found) or `INFO:` (an observation that states no defect). A failing test in a file this diff does not touch is `INFO:`. " + REVIEW_QUESTION_RULE : ""), ...(rules ? reviewRulesBlock(rules) : []), ...(follow ? followBlock(follow.earlier, follow.answers, unchanged) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...reviewChecksBlock(ctx), ...askedBlock(asked)])];
+  rules = readReviewRules(ctx.repoDir, ctx.baseSha, changedAll); // RM10: read from the base commit only, never the working tree
+  ruleParts = rules ? reviewRulesParts(rules) : [];
+  const leadOf = (rp: number): string[] => [...reviewLead(agent?.prompt), ...(rules ? reviewRulesBlock(rules, { text: ruleParts[rp]!, k: rp + 1, n: ruleParts.length }) : []), ...(follow ? followBlock(follow.earlier, follow.answers, unchanged) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...reviewChecksBlock(ctx), ...askedBlock(asked)])];
   const cutNote = rd.truncated || rd.cut.length ? [`The diff below is NOT the whole change: ${rd.truncated ? "it is cut at its end" : "it is complete except for the files named next"}${rd.cut.length ? `; lockfile, snapshot and generated files are left out (${rd.cut.slice(0, 8).join(", ")})` : ""}. Every changed file is listed here; read any you need with your tools before saying something is missing: ${changedList}`] : [];
-  const promptOf = (text: string, notes: string[]): string => [...lead, ...notes, "", "```diff", text, "```"].join("\n");
+  const promptOf = (text: string, notes: string[], rp = 0): string => [...leadOf(rp), ...notes, "", "```diff", text, "```"].join("\n");
   // NO-LIMITS (#827): without LOKI_E10_DEFAULT_BUDGETS=1 nothing of the diff is cut. A prompt over REVIEW_ARG_BYTES (the reviewer CLI takes it as one argument)
   // is reviewed in parts by file, the same review per part; the worst part's level is the review's (a part that did not run is never a pass), and the record
-  // says how many parts (parts, and an observation on the receipt).
-  const room = REVIEW_ARG_BYTES - Buffer.byteLength(promptOf("", [...cutNote, partNoteOf(1, 2, [], changedAll)])) - 8200, parts = budgets || Buffer.byteLength(promptOf(rd.text, cutNote)) <= REVIEW_ARG_BYTES ? [{ text: rd.text, files: [] as string[] }] : diffParts(rd.text, Math.max(20_000, room), (t) => Buffer.byteLength(t));
+  // says how many parts (parts, and an observation on the receipt). RM10: long review rules are read in parts too, every rules part against every diff part,
+  // merged the same way, so a part's PASS never removes a finding another part made.
+  const rps = rules ? ruleParts.map((_, i) => i) : [0], widest = rps.reduce((a, i) => Math.max(a, Buffer.byteLength(promptOf("", [...cutNote, partNoteOf(1, 2, [], changedAll)], i))), 0);
+  const room = REVIEW_ARG_BYTES - widest - 8200, fits = rps.every((i) => Buffer.byteLength(promptOf(rd.text, cutNote, i)) <= REVIEW_ARG_BYTES);
+  const parts = budgets || fits ? [{ text: rd.text, files: [] as string[] }] : diffParts(rd.text, Math.max(20_000, room), (t) => Buffer.byteLength(t));
+  const reads = rps.flatMap((rp) => parts.map((part, i) => ({ rp, part, i })));
   const costId = `${ctx.runId}-xreview-${p}${follow ? `-follow${follow.n ?? 1}` : early ? `-early${costTag}` : ""}`; // costTag: REVIEW-BESIDE-PROOF's serial reread after a discarded early read keeps its own file; the reviewer's own result-cost file, so seal's cost read includes it
   const results: CrossReview[] = [], outs: { stdout: string; stderr: string }[] = []; let threw = 0;
   if (p === "claude") noteRoleModel("review", agent?.model || pin || ctx.model); // ROLE-MODELS: the receipt's models_by_role
-  for (const [i, part] of parts.entries()) {
-    const tagN = parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : "";
-    if (i > 0 && signal?.aborted) { results.push({ provider: p, level: "not_run", notes: [`cross-review not run: the run was stopped before part ${i + 1} of ${parts.length}`] }); continue; }
+  for (const [j, { rp, part, i }] of reads.entries()) {
+    const tagN = (parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : "") + (rps.length > 1 ? ` (rules part ${rp + 1} of ${rps.length})` : "");
+    if (j > 0 && signal?.aborted) { results.push({ provider: p, level: "not_run", notes: [`cross-review not run: the run was stopped before read ${j + 1} of ${reads.length}${tagN}`] }); continue; }
     try {
       if (p === "claude") await ensureClaudeHelpCache();
       const live = new AbortController(), relay = (): void => live.abort(); if (signal?.aborted) live.abort(); else signal?.addEventListener("abort", relay, { once: true }); LIVE_REVIEWS.add(live);
-      const prompt = promptOf(part.text, parts.length > 1 ? [...cutNote, partNoteOf(i + 1, parts.length, part.files, changedAll)] : cutNote);
+      const prompt = promptOf(part.text, parts.length > 1 ? [...cutNote, partNoteOf(i + 1, parts.length, part.files, changedAll)] : cutNote, rp);
       const r = await withChildLedger(run, join(ctx.repoDir, ".loki"), "xreview")(reviewArgv(p, prompt, process.env, p === "claude" ? agent?.model || pin : undefined), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal, env: await claudeCallOverlay() }) // SESSION-KEEP (#827): the review agent gets no project secret
         .finally(() => { LIVE_REVIEWS.delete(live); signal?.removeEventListener("abort", relay); });
       outs.push({ stdout: r.stdout, stderr: r.stderr });
@@ -407,9 +412,9 @@ export async function crossReview(ctx: RunContext, verdict: Verdict, head: strin
       results.push(one);
     } catch { threw++; results.push({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable${tagN}`] }); }
   }
-  if (threw === parts.length) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`] });
+  if (threw === reads.length) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`] });
   writeReviewerCost(join(ctx.repoDir, ".loki"), costId, { reviewer: `xreview-${p}`, provider: p, model: p === "claude" ? agent?.model || pin : undefined, stdout: outs.length === 1 ? outs[0]!.stdout : summedCostJson(outs.map((o) => o.stdout)), stderr: outs.map((o) => o.stderr).join("\n") });
-  const merged = mergeReviews(p, results, follow ? follow.earlier.length : null);
+  const { parts: _reads, ...whole } = mergeReviews(p, results, follow ? follow.earlier.length : null), merged: CrossReview = { ...whole, ...(parts.length > 1 ? { parts: parts.length } : {}) };
   if (merged.level === "not_run") return { ...tag(merged), cost_iteration: costId };
   const parsed = { ...tag(merged), cost_iteration: costId };
   const out = asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;

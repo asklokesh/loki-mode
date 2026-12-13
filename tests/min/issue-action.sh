@@ -430,7 +430,10 @@ world cost "add a multiply(a, b) function to calc.ts" "calc.ts needs multiply(a,
 agent_job E2E_STUB_USAGE=2000
 publish_job 570
 echo "    cost: $(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("cost_usd"), r.get("cost_partial"))' "$W/runner-a/loki-out/result.json" 2>&1) | $(comment | grep '^Cost')"
-[ "$PUB_RC" = 0 ] && comment | grep -Eq '^Cost: \$[0-9]+\.[0-9]{2}\.$' && ! comment | grep -q 'Cost: \$0\.00\.' \
+# A run with a session that reported no dollars (cost_partial) says "at least" its measured dollars; one with every session priced gives the plain sum.
+CRE='^Cost: \$[0-9]+\.[0-9]{2}\.$'
+[ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("cost_partial"))' "$W/runner-a/loki-out/result.json" 2>/dev/null)" = True ] && CRE='^Cost: at least \$[0-9]+\.[0-9]{2} \(some sessions reported no cost\)\.$'
+[ "$PUB_RC" = 0 ] && comment | grep -Eq "$CRE" && ! comment | grep -Eq '^Cost: (at least )?\$0\.00' \
     && ok "cost: a metered run's comment carries its cost in dollars" || { bad "cost: comment cost line wrong (exit $PUB_RC)"; comment | sed 's/^/    | /'; dump "$W/run.out"; }
 
 # --- data: a hostile artifact puts none of its text on the issue -------------------------------------------------------
@@ -476,8 +479,9 @@ echo "    large: loki rc $(cat "$P/rc" 2>/dev/null); result $(cat "$P/result.jso
 publish_job 700
 C="$(comment)"
 printf '%s\n' "$C" | sed 's/^/    large comment: /'
+# Each slice is VERIFIED: on the work road (the suites' default since 11.231.0) the stub's proof script shows slice_<id>() fails without the change.
 WANT="$(printf '%s\n' '<!-- loki-status -->' '### Loki: split into 2 slices, no pull request' '' \
-  "The issue was large, so Loki ran it as 2 slices (s1 PARTIAL, s2 PARTIAL). This workflow does not combine slices into one change, so no single pull request was opened and the slices' changes were not published. The run log names each slice and its result." \
+  "The issue was large, so Loki ran it as 2 slices (s1 VERIFIED, s2 VERIFIED). This workflow does not combine slices into one change, so no single pull request was opened and the slices' changes were not published. The run log names each slice and its result." \
   'Cost: not reported by this workflow for a split issue (the run log has the Cost line).' 'Run log: https://github.com/acme/calc/actions/runs/700' '' 'To run again, remove the `loki` label and add it back.')"
 [ "$PUB_RC" = 1 ] && [ "$(branches)" = "main " ] && ! grep -q '^pr create ' "$GH_STATE/calls.log" && [ "$(ncomments)" = 1 ] \
     && [ "$C" = "$WANT" ] \

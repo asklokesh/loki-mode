@@ -152,6 +152,8 @@ run_engine() {
     RID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
 }
 outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1; }
+# The signed verdict: a PARTIAL whose only holds are items for a person prints READY FOR REVIEW on the console (hold_labels.ts).
+verdict() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$REPO/.loki/runs/$RID/receipt.json" 2>/dev/null; }
 dump() { printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }
 # lq <python expression over L (the run lessons list)>
 lq() {
@@ -449,7 +451,7 @@ has "example: loki memory lessons shows the replay key" "$lst" "replay key: task
 new_repo "$T/repo-weak"
 TASK_W="add a divide(a, b) function to calc.ts"
 run_engine 30 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0
-[ "$(outcome)" = "PARTIAL" ] && ok "weakened: run 1 is capped PARTIAL" || { bad "weakened: run 1 outcome is '$(outcome)', not PARTIAL"; dump; }
+[ "$(verdict)" = "PARTIAL" ] && ok "weakened: run 1 is capped PARTIAL" || { bad "weakened: run 1 verdict is '$(verdict)', not PARTIAL"; dump; }
 has "weakened: run 1 wrote an edited-existing-test lesson naming calc.test.ts" "$(lq '[(l["category"], l["files"]) for l in L]')" "('edited-existing-test', ['calc.test.ts'])"
 RIDW1="$RID"
 run_engine 31 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0

@@ -226,6 +226,24 @@ done <<EOF_RM
 $rm_reg
 EOF_RM
 [ -z "$rm_bad" ] && ok "each removed command exits 2 with one stderr line naming its replacement, with no bun and a bogus provider" || bad "removed commands with a wrong exit, stdout or message:$rm_bad"
+# loki review --ultra was removed: anywhere among the review arguments it exits 2 with one stderr line naming claude ultrareview, and calls nothing
+mkdir -p "$T/ultra-bin" "$T/ultra-empty"; printf '#!/bin/sh\necho called >> "%s"\n' "$T/ultra-called" > "$T/ultra-bin/claude"; chmod +x "$T/ultra-bin/claude"
+ultra_bad=""
+for args in "--ultra" "--ultra --yes 42" "--staged --ultra"; do
+    # shellcheck disable=SC2086
+    uout="$(cd "$T/ultra-empty" && PATH="$T/ultra-bin:$PATH" bash "$ROOT/bin/loki" review $args 2>"$T/ultra-err" </dev/null)"; urc=$?
+    [ "$urc" -eq 2 ] && [ -z "$uout" ] && [ "$(cat "$T/ultra-err")" = "loki review --ultra is gone; for Claude's cloud review, run claude ultrareview yourself" ] || ultra_bad="$ultra_bad [$args rc $urc]"
+done
+run bin/loki review --help | grep -q -- '--ultra' && ultra_bad="$ultra_bad [help names --ultra]"
+[ -z "$ultra_bad" ] && [ ! -e "$T/ultra-called" ] && ok "loki review --ultra is gone: exit 2, one line pointing to claude ultrareview, no claude call, and the help no longer names it" || bad "loki review --ultra:$ultra_bad"
+# Every on/off flag the registry lists for loki verify is one the verifier accepts (the registry once listed --pr, which verify.sh refuses as unknown)
+mkdir -p "$T/vfy" && git -C "$T/vfy" init -q -b main && printf 'a\n' > "$T/vfy/a.txt" && git -C "$T/vfy" add a.txt && git -C "$T/vfy" -c user.name=t -c user.email=t@example.invalid commit -qm base
+vf_bad=""
+for f in $(rb 'import { findCommand } from "./src/cli/registry.ts"; console.log(findCommand("verify").flags.filter((f) => f.type === "bool").map((f) => f.name).join(" "))'); do
+    (cd "$T/vfy" && bash "$ROOT/bin/loki" verify "$f" main >/dev/null 2>"$T/vfy.err" </dev/null)
+    grep -qi 'unknown option' "$T/vfy.err" && vf_bad="$vf_bad $f"
+done
+[ -z "$vf_bad" ] && ok "every on/off flag the registry lists for loki verify is accepted by the verifier" || bad "registered loki verify flags the verifier refuses:$vf_bad"
 [ ! -e "$T/rm-empty/.loki" ] && ok "removed commands create no .loki state" || bad "a removed command created .loki"
 
 # outcomes is a live HIDE command (lib/outcome_ledger.py, canary workflow), not a removed one.
@@ -316,7 +334,7 @@ mp_out="$(dash metrics prometheus)"; mp_rc=$?
 # value (it can hold a password); no file named after the URL is created.
 for c in "control serve" "control prune --repo a/b" "control tenancy org list"; do
     # shellcheck disable=SC2086
-    pg_out="$(cd "$T/dash-cwd" && LOKI_TENANCY=1 LOKI_CONTROL_DB='postgres://u:pgsecret@db.invalid/loki' run bash "$ROOT/bin/loki" $c </dev/null)"; pg_rc=$?
+    pg_out="$(cd "$T/dash-cwd" && LOKI_CONTROL=1 LOKI_TENANCY=1 LOKI_CONTROL_DB='postgres://u:pgsecret@db.invalid/loki' run bash "$ROOT/bin/loki" $c </dev/null)"; pg_rc=$?
     [ "$pg_rc" = 2 ] && grep -qF "a server database is not supported yet" <<< "$pg_out" && ! grep -qF pgsecret <<< "$pg_out" \
         && [ -z "$(find "$T/dash-cwd" "$HOME/.loki" -name 'postgres*' 2>/dev/null)" ] \
         && ok "loki $c refuses a server database URL in LOKI_CONTROL_DB (exit 2, no password echoed, no file)" || bad "loki $c with a postgres URL: rc $pg_rc: $(head -c 300 <<< "$pg_out")"
@@ -565,6 +583,10 @@ ht_flag() { # FLAG PLACEHOLDER
         --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
         --provider|--model|--no-pr|--budget|--cost|--haiku|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard)
             ht_probe "$1" "\"\$L\" start $1 $(ht_val "$2") $G --explain-route" "engine10" ;;
+        --split|--program) ht_probe "$1" "\"\$L\" start $1 $G --explain-route" "engine10" ;;
+        --workspace) ht_probe "$1" "\"\$L\" start --workspace ws $G --explain-route" "engine10" ;;
+        --repo) ht_probe "$1" "\"\$L\" start --program --repo . $G --explain-route" "engine10" ;;
+        --hub) ht_probe "$1" "\"\$L\" start --program --hub $G --explain-route" "engine10" ;;
         *) ht_n=$((ht_n + 1)); ht_bad="$ht_bad
     start flag with no probe in this test: $1" ;;
     esac

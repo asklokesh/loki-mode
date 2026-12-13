@@ -322,8 +322,8 @@ await leg("R2 switch on: enqueue, lease, heartbeat, complete and cancel over HTT
   ok(au.includes("queue.enqueue") && au.includes("queue.lease") && au.includes("queue.complete"), `audit: ${au.slice(0, 300)}`);
   a.close();
 });
-await leg("R3 tenancy: queue routes are machine but the lease cycle (queue:work) and stats (queue:stats) (#828), and a scoped token (admin role, all its scopes) gets 403 on each; the owner passes", async () => {
-  const WORKER_ROUTE = (m: string, p: string) => m === "POST" && (p === "/v1/queue/lease" || /\/(heartbeat|complete|fail|release)$/.test(p)) ? "queue:work" : m === "GET" && p === "/v1/queue/stats" ? "queue:stats" : "machine";
+await leg("R3 tenancy: queue routes are machine but the lease cycle (queue:work), stats (queue:stats) and enqueue (queue:enqueue) (#828), and a scoped token (admin role, all its scopes) gets 403 on each; the owner passes", async () => {
+  const WORKER_ROUTE = (m: string, p: string) => m === "POST" && (p === "/v1/queue/lease" || /\/(heartbeat|complete|fail|release)$/.test(p)) ? "queue:work" : m === "GET" && p === "/v1/queue/stats" ? "queue:stats" : m === "POST" && p === "/v1/queue/items" ? "queue:enqueue" : "machine";
   for (const [m, p] of ROUTES) eq(auth.requiredScope(m, p), WORKER_ROUTE(m, p), `${m} ${p}`);
   const a = mk({ queue: true, tenancy: true, token: "own" });
   ten.createOrg(a.db, { id: "acme" }); ten.createUser(a.db, { id: "ada" }); ten.setMembership(a.db, { orgId: "acme", userId: "ada", role: "admin" });

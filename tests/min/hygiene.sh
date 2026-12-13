@@ -395,12 +395,12 @@ done <<EOF
 $skill_flags
 EOF
 [ "$n_fl" -ge 4 ] || fl_bad="$fl_bad [only $n_fl accepted flags found in the table]"
-for f in "--model x/y" "--parallel" "--isolation docker"; do # --isolation worktree runs (ISOLATION #232); docker stays refused
+for f in "--model x/y" "--parallel"; do # --isolation worktree runs (ISOLATION #232); docker is container since 11.238.0
     grep -q -e "${f%% *}" SKILL.md || fl_bad="$fl_bad [${f%% *} not named as refused]"
     # shellcheck disable=SC2086
     r="$(skill_route "add a hello function" $f)"; [ "${r%% *}" = "8" ] || fl_bad="$fl_bad [$f not refused: $r]"
 done
-[ -z "$fl_bad" ] && ok "SKILL.md flags: the $n_fl it lists route to engine10 and the three it calls refused exit as a usage error" || bad "SKILL.md flags:$fl_bad"
+[ -z "$fl_bad" ] && ok "SKILL.md flags: the $n_fl it lists route to engine10 and the two it calls refused exit as a usage error" || bad "SKILL.md flags:$fl_bad"
 
 # Code hidden behind a trailing comment: a `//` added in the middle of a packed line removes every field after it, and nothing fails.
 # fixtures/comment-swallow.ts reads comment ranges from the TypeScript parser. Planted defect (fails this leg, run 2026-12-09): moving

@@ -197,7 +197,7 @@ jobs:
               "checks_passed": sum(1 for c in checks if c.get("result") == "pass"),
               "checks_total": len(checks),
               "not_proven": len(r.get("not_proven") or []),
-              "cost_usd": cost.get("usd") if cost.get("source") != "cli-invoker-unmetered" else None,
+              "cost_usd": None if cost.get("source") == "cli-invoker-unmetered" else cost.get("usd") if cost.get("usd") is not None else (cost.get("partial_usd") or None),
               "cost_partial": cost.get("measured_sessions") != cost.get("total_sessions"),
           }
           if e:

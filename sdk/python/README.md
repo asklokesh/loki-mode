@@ -37,10 +37,9 @@ The classic dashboard server on port 57374 was removed.
 - `client.get_run(run_id)` - Run details (`source:run`, or a bare run id)
 - `client.get_run_timeline(run_id)` - A run's stages and events
 - `client.query_audit()` - The Control Plane's audit log
-- `TaskManager(client).list_tasks()` - The current run's tasks (read-only)
 - `EventStream(client).poll_events(run_id, since=None)` - A run's events
 
-Projects, tenants, API keys, sessions, task writes and `cancel_run` /
+Projects, tenants, API keys, sessions, tasks and `cancel_run` /
 `replay_run` have no Control Plane equivalent. Those methods raise
 `NotAvailableOnControlPlaneError` before any request, and the message names
 what to use instead.

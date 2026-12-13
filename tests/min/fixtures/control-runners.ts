@@ -91,7 +91,7 @@ await leg("RN3 thresholds: live up to 180 s, quiet after, gone at exactly 24 h",
   const a = mk();
   eq((await call(a, "POST", "/v1/runners/report", { body: { runner: ident() } })).status, 200, "report");
   const heard = (sq(a).query("select last_heard_at t from runners").get() as { t: string }).t, at = (ms: number) => new Date(Date.parse(heard) + ms);
-  const st = (ms: number) => (R.listRunners(sq(a), a.db, { now: at(ms) }).runners[0] as { state: string }).state;
+  const st = (ms: number) => (R.listRunners(sq(a), a.db, { now: at(ms), filter: { include_gone: true } }).runners[0] as { state: string }).state;
   eq([st(180_000), st(180_001), st(86_400_000 - 1), st(86_400_000)], ["live", "quiet", "quiet", "gone"], "states");
   a.close();
 });

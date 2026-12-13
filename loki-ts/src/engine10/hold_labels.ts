@@ -223,6 +223,7 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
     ? { kind: "review open", class: "work", what: "a reviewer finding is still open", file: detail.slice(FINDING_OPEN.length).trim().slice(0, 160), todo: "Fix it in the pull request before you merge, or run loki start on this task again", raw: detail }
     : { kind: "review open", class: "work", what: lower1(BY_KIND.get("review open")!.plain), file: null, todo: "Run loki start on this task again to finish it", raw: detail };
   if (detail.startsWith(NO_MERGE_NOTE)) return { kind: "branch does not merge", class: "work", what: detail.slice(0, detail.indexOf(":") > 0 ? detail.indexOf(":") : undefined).trim(), file: detail.includes(": ") ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: detail };
+  if (PR_SCOPE_NOTE.test(detail)) return { kind: "pull request scope", class: "work", what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: detail };
   const rule = openItems({ not_proven: [detail] })[0], ruled = rule && !rule.kind.startsWith("other: ") ? rule.kind : null;
   const exact = BY_KIND.get(detail.trim())?.kinds[0], kind = ruled ?? exact ?? (kind0 === "verify not proven" ? "other" : BY_KIND.get(kind0)?.kinds[0] ?? kind0), cls = holdClassOf(kind);
   const name = ruled && /: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : !ruled && NAME_DETAIL.has(kind0) ? detail.trim().slice(0, 160) : null;
@@ -287,6 +288,8 @@ export function branchMergesOf(mergeState: unknown, receipt: Record<string, unkn
 export function readMergeState(runDir: string): unknown { return readReceiptJson(`${runDir}/merge-state.json`); }
 /** F1's open note when the branch conflicts with its target ("does not merge into main: conflicts in a.ts, b.ts"): work incomplete, matched before the open-note rule. */
 export const NO_MERGE_NOTE = "does not merge into ";
+/** The pull-request-scope reasons seal holds as open notes (util/base_guard.ts prScope): the same item displayLabel adds from the pr_scope fact, matched before the open-note rule. */
+export const PR_SCOPE_NOTE = /^the (pull request would merge \d+ files? the label did not measure|pull request into \S+ would not hold what the label measured|pull request target \S+ could not be read|run recorded no base commit, so what the pull request would merge)/;
 type Ev = { type: string; stage?: string | null; data: Record<string, unknown> };
 /** The display facts of a run from its events and, when it could be read, its receipt.json (held_by, checks, acceptance, proof). One reader for
  *  the terminal, the pull request and the dashboard, so they cannot disagree. The receipt's verdict wins over the events' when both exist. */

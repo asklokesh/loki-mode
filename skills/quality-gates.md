@@ -36,7 +36,7 @@
 
 What Loki 10 checks before it labels a run, and what decides the label. Each
 part names the file that does it. The numbered gates of the legacy loop
-(`autonomy/run.sh`: static analysis, test suite, 3-reviewer council, mock and
+(`run.sh`: static analysis, test suite, 3-reviewer council, mock and
 mutation detectors, documentation coverage, Magic Modules debate) were removed
 with that loop in 11.232.0; a Loki 10 run does not run them.
 

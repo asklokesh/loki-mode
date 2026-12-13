@@ -76,7 +76,7 @@ A build proceeds through these stages:
 
 The orchestration logic lives in one implementation, the Loki 10 engine
 (`loki-ts/src/engine10/`), reached through `bin/loki` and `autonomy/route.sh`.
-The previous Bash loop (`autonomy/run.sh`) was removed.
+The previous Bash loop (`run.sh`) was removed.
 
 ## Component Diagram
 

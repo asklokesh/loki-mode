@@ -219,12 +219,12 @@ directory.
 semantic search under a token budget.
 
 ```
-$ python3 tools/hybrid_search.py council_should_stop --grep-only --top 3
-hybrid search: 'council_should_stop' [grep-only] (ripgrep not found, using grep)
+$ python3 tools/hybrid_search.py _sandbox_hardening_args --grep-only --top 3
+hybrid search: '_sandbox_hardening_args' [grep-only]
 budget: 3000 tokens, 3 result(s)
 
-[1] autonomy/completion-council.sh:223  (match: grep, score: 0.016393)
-    # The HARD floor in council_should_stop (ITERATION_COUNT < floor -> not allowed to
+[1] autonomy/sandbox.sh:1210  (match: grep, score: 0.016393)
+    _sandbox_hardening_args() {
 ```
 `--semantic-only` requires the codebase index (see `index-codebase.py` below,
 which currently does not run on Python 3.14). `--grep-only` needs nothing.

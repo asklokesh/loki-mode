@@ -198,12 +198,16 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "review": {
-      // `review queue` is Bun-only (bin/loki routes exactly `review queue` here); every other `review` form is the bash command.
+      // `review queue` and `review eval` are Bun-only (bin/loki routes exactly those two forms here); every other `review` form is the bash command.
       if (rest[0] === "queue") {
         const { runReviewQueue } = await import("./commands/review_queue.ts");
         return runReviewQueue(rest.slice(1));
       }
-      process.stderr.write("loki review is the bash command; only `loki review queue` runs in the Bun CLI\n");
+      if (rest[0] === "eval") {
+        const { runReviewEval } = await import("./commands/review_eval.ts");
+        return runReviewEval(rest.slice(1));
+      }
+      process.stderr.write("loki review is the bash command; only `loki review queue` and `loki review eval` run in the Bun CLI\n");
       return 2;
     }
 

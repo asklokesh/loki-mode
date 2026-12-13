@@ -529,11 +529,13 @@ outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/
 dump() { printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; sed 's/^/    route | /' "$ROUTES"; }
 fam() { sed 's/^claude-\([a-z]*\)-.*/\1/'; }
 # The SR pre-delivery review (LOKI_E10_SELF_REVIEW, iteration suffix -rv) resumes the implement session it reviews, so it is left out of a stage's
-# session list; rv_of lists those resumes, and the routing contract (the review runs on the model it resumes) is checked on its own.
-model_of() { awk -v s="$1" '$1 == s && $2 !~ /-rv$/ { sub(/^model=/, "", $3); print $3 }' "$ROUTES" | fam | tr '\n' ' ' | sed 's/ $//'; } # models of one engine stage, in order
+# session list; rv_of lists those resumes, and the routing contract (the review runs on the model it resumes) is checked on its own. The proof-script
+# resumes (-pf: Loki's own run of the work road's proof failed) continue the implement session the same way, so they are left out too; pf_of lists them.
+model_of() { awk -v s="$1" '$1 == s && $2 !~ /-(rv|pf)$/ { sub(/^model=/, "", $3); print $3 }' "$ROUTES" | fam | tr '\n' ' ' | sed 's/ $//'; } # models of one engine stage, in order
 rv_of() { awk -v s="$1" '$1 == s && $2 ~ /-rv$/ { sub(/^model=/, "", $3); print $3 }' "$ROUTES" | fam | tr '\n' ' ' | sed 's/ $//'; } # models of the SR review resumes of that stage
-win_of() { awk -v s="$1" '$1 == s && $2 !~ /-rv$/ { sub(/^window=/, "", $6); print $6 }' "$ROUTES" | tr '\n' ' ' | sed 's/ $//'; } # T036: autoCompactWindow per session
-adv_of() { awk -v s="$1" '$1 == s && $2 !~ /-rv$/ { sub(/^advisor=/, "", $4); print $4 }' "$ROUTES" | tr '\n' ' ' | sed 's/ $//'; }
+pf_of() { awk -v s="$1" '$1 == s && $2 ~ /-pf$/ { sub(/^model=/, "", $3); print $3 }' "$ROUTES" | fam | sort -u | tr '\n' ' ' | sed 's/ $//'; } # distinct models of the proof-script resumes of that stage
+win_of() { awk -v s="$1" '$1 == s && $2 !~ /-(rv|pf)$/ { sub(/^window=/, "", $6); print $6 }' "$ROUTES" | tr '\n' ' ' | sed 's/ $//'; } # T036: autoCompactWindow per session
+adv_of() { awk -v s="$1" '$1 == s && $2 !~ /-(rv|pf)$/ { sub(/^advisor=/, "", $4); print $4 }' "$ROUTES" | tr '\n' ' ' | sed 's/ $//'; }
 route_block() { [ -n "$RUNDIR" ] && python3 -I -c 'import json,sys
 r=json.load(open(sys.argv[1])).get("route")
 print("none" if r is None else str(r.get("executor")) + "|" + str(r.get("source")))' "$RUNDIR/receipt.json" 2>/dev/null; }
@@ -554,6 +556,7 @@ run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=fixit
 [ "$(model_of fix)" = "sonnet" ] && ok "fix: the code-owned failure climbed the fix round to sonnet" || { bad "fix: fix on '$(model_of fix)'"; dump; }
 [ "$(adv_of fix)" = "opus" ] && ok "fix: the fix round carried the opus advisor" || bad "fix: fix advisor '$(adv_of fix)'"
 [ "$(win_of fix)" = "1000000" ] && [ "$(win_of implement)" = "100000" ] && ok "fix: the sonnet fix round carries the 1M compact window, the haiku implement the 100K one" || { bad "fix: windows implement='$(win_of implement)' fix='$(win_of fix)'"; dump; }
+case "$(pf_of implement)" in ""|haiku) ok "fix: the proof-script resumes (if any) ran on the routed implement model ($(pf_of implement))" ;; *) bad "fix: proof-script resumes on '$(pf_of implement)', not the routed haiku"; dump ;; esac
 grep -q 'model=[^ ]*opus' "$ROUTES" && bad "fix: an opus executor ran on a small task" || ok "fix: no opus executor on a small task"
 [ "$(outcome)" = "VERIFIED" ] && ok "fix: run is VERIFIED" || { bad "fix: outcome '$(outcome)'"; dump; }
 
@@ -636,13 +639,13 @@ EXTRA_ARGS=(--plan-model opus --test-model sonnet); run_engine "$TASK" E2E_STUB_
 has "roles mixed: the start line names the model per role" "$OUT" "models: plan opus, dev auto, test sonnet, review auto, advisor auto, helper auto, escalate auto"
 [ "$(outcome)" = "VERIFIED" ] && ok "roles mixed: run is VERIFIED" || { bad "roles mixed: outcome '$(outcome)'"; dump; }
 rcpt() { [ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); m=r.get("models_by_role"); print("absent" if m is None else ";".join(k + "=" + ",".join(m[k]) for k in sorted(m)))' "$RUNDIR/receipt.json" 2>/dev/null; }
-[ "$(rcpt)" = "dev=haiku;plan=claude-opus-5-5;test=claude-sonnet-5-5" ] && ok "roles mixed: the receipt's models_by_role names the model each role started" || { bad "roles mixed: models_by_role '$(rcpt)'"; dump; }
+[ "$(rcpt)" = "advisor=claude-sonnet-5-5;dev=haiku;plan=claude-opus-5-5;review=claude-haiku-5-5;test=claude-sonnet-5-5" ] && ok "roles mixed: the receipt's models_by_role names the model each role started" || { bad "roles mixed: models_by_role '$(rcpt)'"; dump; }
 
 EXTRA_ARGS=(--model haiku --plan-model opus); START_VERB=start run_engine "$TASK" E2E_STUB_MODE=done LOKI_ROUTER= LOKI_E10_PLAN=1; EXTRA_ARGS=()
 [ "$(model_of plan)" = "opus" ] && [ "$(model_of implement)" = "haiku" ] && ok "roles via loki start: --model haiku --plan-model opus reaches engine10 through route.sh (plan opus, implement haiku)" || { bad "roles via loki start: plan '$(model_of plan)', implement '$(model_of implement)'"; dump; }
 has "roles via loki start: the start line names the plan role" "$OUT" "models: plan opus, dev auto"
 EXTRA_ARGS=(--test-model haiku); run_engine "$TASK" E2E_STUB_MODE=done LOKI_ROUTER= LOKI_MODEL_DEVELOPMENT=opus LOKI_E10_PLAN=1 LOKI_E10_WALL=1; EXTRA_ARGS=()
-[ "$(rcpt)" = "dev=opus;plan=sonnet;test=claude-haiku-5-5" ] && [ "$(model_of plan)" = "sonnet" ] && ok "roles receipt: an unset role is recorded by the model its session ran (plan on the fast tier, sonnet, not the opus development tier)" || { bad "roles receipt: models_by_role '$(rcpt)', plan ran '$(model_of plan)'"; dump; }
+[ "$(rcpt)" = "advisor=claude-fable-5-2;dev=opus;plan=sonnet;review=opus,claude-opus-5-5;test=claude-haiku-5-5" ] && [ "$(model_of plan)" = "sonnet" ] && ok "roles receipt: an unset role is recorded by the model its session ran (plan on the fast tier, sonnet, not the opus development tier)" || { bad "roles receipt: models_by_role '$(rcpt)', plan ran '$(model_of plan)'"; dump; }
 EXTRA_ARGS=(--models plan=opus); run_engine "$TASK" E2E_STUB_MODE=done LOKI_ROUTER= LOKI_E10_PLAN=1; EXTRA_ARGS=()
 [ "$(model_of plan)" = "opus" ] && [ "$(model_of implement)" = "sonnet" ] && ok "roles plan-only (--models plan=opus, no --model): the plan runs on opus over the default sonnet pin; implement keeps sonnet" || { bad "roles plan-only: plan '$(model_of plan)', implement '$(model_of implement)'"; dump; }
 

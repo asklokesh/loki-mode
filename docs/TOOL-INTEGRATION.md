@@ -83,7 +83,7 @@ The Control Plane (`loki control serve`, also started by `loki dashboard` and
 `loki api start`) serves the HTTP API under `/v1/*`: runs and their events,
 `POST /v1/start` to start a run, stop and steer, `/v1/audit` and `/v1/metrics`.
 See docs/control-plane-migration.md. The older Deno API server (`api/`,
-`autonomy/serve.sh`) was removed: nothing started it, and the Hub covers what
+`serve.sh`) was removed: nothing started it, and the Hub covers what
 it offered.
 
 ### 4. MCP -> State + Memory

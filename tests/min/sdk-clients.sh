@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Python and TypeScript SDKs (sdk/python, sdk/typescript/dist, published by release.yml) against the real Control Plane app on a free
-# loopback port: they default to the Control Plane (LOKI_CONTROL_URL, else 127.0.0.1:47821, LOKI_CONTROL_TOKEN), read runs, events, tasks and
+# loopback port: they default to the Control Plane (LOKI_CONTROL_URL, else 127.0.0.1:47821, LOKI_CONTROL_TOKEN), read runs, events and
 # the audit log through routes it serves, and refuse before any request what it has no equivalent for, naming what to use instead.
 # New file: no tests/min file owns the SDKs (none imported them before the classic server's removal left them on a dead port).
 #

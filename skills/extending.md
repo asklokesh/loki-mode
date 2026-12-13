@@ -53,7 +53,7 @@ You audit for WCAG 2.2 AA compliance: aria roles, contrast, keyboard access.
 
 With no such file the review stage uses its default reviewer. The loader that added
 user-installed agents to a code-review pool lived in the legacy loop
-(`autonomy/run.sh`), which was removed in 11.232.0.
+(`run.sh`), which was removed in 11.232.0.
 
 ### Install
 

@@ -123,7 +123,10 @@ for tool in bun git node; do p="$(command -v "$tool")" && ln -sf "$p" "$BARE/$to
 for tool in claude jq python3; do
     PATH="$BARE" command -v "$tool" >/dev/null 2>&1 && bad "bare PATH still has $tool" || ok "bare PATH has no $tool"
 done
-FULLPATH="$BARE:$PATH"
+# The control differs from the bare PATH only by python3 and jq: the caller's PATH may hold a real claude CLI, which a key-only run would reach.
+OPT="$T/opt-bin"; mkdir -p "$OPT"
+for tool in jq python3; do p="$(command -v "$tool")" && ln -sf "$p" "$OPT/$tool"; done
+FULLPATH="$BARE:$OPT"
 
 # fixture_repo <name> [noid] [nocommit] -> REPO: the e2e calc repo, with or without identity and a first commit
 fixture_repo() {
@@ -188,7 +191,8 @@ grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$bare_out" && ok "L034 key-only ru
 [ -s "$bare_repo.sdk.log" ] && ok "L034 sessions ran through the SDK binary ($(wc -l < "$bare_repo.sdk.log" | tr -d ' ') calls)" || bad "L034 the SDK binary never ran"
 { grep -q 'export function multiply' "$bare_repo/calc.ts" || git -C "$bare_repo" for-each-ref --format='%(refname:short)' 'refs/heads/loki/' | while read -r b; do git -C "$bare_repo" show "$b:calc.ts"; done | grep -q 'export function multiply'; } && ok "L034 the session's change landed (checkout or run branch)" || bad "L034 calc.ts has no multiply()"
 # S1b FINISH-LINE on the bundled SDK (the default invoker): an implement session whose final text has no finish line is resumed; each turn here is auto-compacted
-# (E2E_SDK_STUB_COMPACT), so the implement record counts the compactions the SDK stream reported; never finishing, the run is PARTIAL, not VERIFIED.
+# (E2E_SDK_STUB_COMPACT), so the implement record counts the compactions the SDK stream reported. It never finishes, but every acceptance line is met by
+# Loki's own proof run, so seal discloses the unfinished reply on NOT PROVEN and does not cap it (11.145.0, the list decides): the run is VERIFIED.
 fixture_repo key-nofinish
 OUT="$(cd "$REPO" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_INVOKER ANTHROPIC_BASE_URL=http://127.0.0.1:9 \
     PATH="$BARE" ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM" E2E_STUB_MODE=done E2E_STUB_NOFINISH=never E2E_SDK_STUB_COMPACT=1 \
@@ -199,9 +203,9 @@ f = next((json.loads(l)["data"].get("finish") for l in open(ev[0]) if "\"stage.c
 print("none" if f is None else "%s|%s|%s" % (f.get("continues"), f.get("ended"), f.get("compactions")))' "$REPO" 2>/dev/null)"
 # NO-DEFAULT-BUDGET: no continue count by default; the continues end on 2 rounds in a row without progress. Each continue reply here names only work the
 # first reply already named (the docs for multiply) and no count, so neither is progress (util/conflict_resume.ts continueMoved): 2 continues.
-case "$SDKF" in "2|no progress|"[1-9]*) grep -Eq '^Outcome:[[:space:]]+PARTIAL' <<< "$OUT" \
-    && ok "S1b SDK path: a reply with no finish line is resumed until 2 rounds in a row make no progress (2 continues, no count cap), the record counts the SDK's compactions (${SDKF##*|}), and the run is PARTIAL" \
-    || bad "S1b SDK path: finish $SDKF but outcome $(printf '%s\n' "$OUT" | grep '^Outcome:')" ;;
+case "$SDKF" in "2|no progress|"[1-9]*) grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && grep -q 'implement ended without a finish line (no progress after 2 resumes).*every one of which is met; disclosed, does not cap' "$REPO"/.loki/runs/*/receipt.json \
+    && ok "S1b SDK path: a reply with no finish line is resumed until 2 rounds in a row make no progress (2 continues, no count cap), the record counts the SDK's compactions (${SDKF##*|}), and with every acceptance line met the unfinished reply is disclosed, not a cap (VERIFIED)" \
+    || bad "S1b SDK path: finish $SDKF but outcome $(printf '%s\n' "$OUT" | grep '^Outcome:') or no unfinished disclosure on NOT PROVEN" ;;
   *) bad "S1b SDK path: finish record '$SDKF' (want 2|no progress|<compactions>)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /' ;; esac
 fixture_repo key-full
 run_goal "$REPO" "$FULLPATH"; full_rc=$RC; full_out="$OUT"; full_repo="$REPO"

@@ -81,7 +81,7 @@ def poll():
 leg("py: EventStream.poll_events reads /v1 events (after a seq or a timestamp)", poll)
 leg("py: query_audit reads /v1/audit", lambda: None if any(e.action == "session.stop" for e in c.query_audit()) else "no session.stop entry")
 leg("py: query_audit filters by action and date", lambda: None if len(c.query_audit(action="session.stop")) == 1 and c.query_audit(action="nope") == [] and c.query_audit(end_date="2000-01-01") == [] else "filters ignored")
-leg("py: TaskManager.list_tasks answers", lambda: None if isinstance(m.TaskManager(c).list_tasks(), list) else "not a list")
+leg("py: TaskManager.list_tasks refuses and names list_runs", lambda: refuses(lambda: m.TaskManager(c).list_tasks(), "list_runs()"))
 leg("py: list_projects refuses and names list_runs", lambda: refuses(c.list_projects, "list_runs()"))
 leg("py: list_runs(project_id) refuses", lambda: refuses(lambda: c.list_runs(project_id="p"), "omit project_id"))
 leg("py: cancel_run refuses and names loki stop", lambda: refuses(lambda: c.cancel_run("q:r1"), "loki stop"))
@@ -120,7 +120,7 @@ await leg("ts: a finished run has a status", async () => { const st = (await c.g
 await leg("ts: getRunTimeline maps the run's events", async () => { const e = await c.getRunTimeline("q:r1"); return e.length === 4 && e[0].event_type === "run.started" && e[0].run_id === "q:r1" && e[1].phase === "intake" ? null : JSON.stringify(e).slice(0, 200); });
 await leg("ts: queryAudit reads /v1/audit", async () => (await c.queryAudit()).some((e) => e.action === "session.stop") ? null : "no session.stop entry");
 await leg("ts: queryAudit filters by action and date", async () => (await c.queryAudit({ action: "session.stop" })).length === 1 && (await c.queryAudit({ action: "nope" })).length === 0 && (await c.queryAudit({ end_date: "2000-01-01" })).length === 0 ? null : "filters ignored");
-await leg("ts: listTasks answers", async () => Array.isArray(await c.listTasks()) ? null : "not an array");
+await leg("ts: listTasks refuses and names listRuns", () => refuses(() => c.listTasks(), "listRuns()"));
 await leg("ts: projects refuse and name listRuns", async () => (await refuses(() => c.listProjects(), "listRuns()")) ?? (await refuses(() => c.getProject(1), "listRuns()")) ?? (await refuses(() => c.createProject("p"), "listRuns()")));
 await leg("ts: listRuns(projectId) refuses", () => refuses(() => c.listRuns(1), "omit projectId"));
 await leg("ts: cancelRun and replayRun refuse", async () => (await refuses(() => c.cancelRun(1), "loki stop")) ?? (await refuses(() => c.replayRun(1), "loki start")));
@@ -135,7 +135,7 @@ await child(["python3", "-I", "-B", "-c", PY, ROOT], "python SDK");
 await child(["node", "--input-type=module", "-e", JS, ROOT], "TypeScript SDK");
 
 // Nothing the SDKs refuse may reach the server, and no request may go to a route the Control Plane does not serve.
-const dead = seen.filter((r) => /\/api\/(projects|sessions|v2\/tenants|v2\/api-keys|v2\/audit\/verify|audit\/verify|runs\/)|\/cancel$|\/replay$|^(POST|PUT|DELETE) \/api\/tasks/.test(r));
+const dead = seen.filter((r) => /\/api\/(projects|sessions|v2\/tenants|v2\/api-keys|v2\/audit\/verify|audit\/verify|runs\/)|\/cancel$|\/replay$|^(GET|POST|PUT|DELETE) \/api\/tasks/.test(r));
 if (dead.length) fail("refused methods send no request", dead.slice(0, 5).join(", ")); else pass("refused methods send no request");
 const legacyOnly = seen.filter((r) => /^GET \/api\/v2\/audit$/.test(r));
 if (legacyOnly.length) fail("audit goes to /v1/audit", legacyOnly.join(", ")); else pass("audit goes to /v1/audit");

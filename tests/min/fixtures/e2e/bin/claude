@@ -140,11 +140,12 @@ is_wall=0; case "$prompt" in *"Loki 10 Wall author"*) is_wall=1 ;; esac
 # JUDGE (the suites run with the judges on, the user default): every judge question gets a priced success reply that holds no JSON object, so judge()
 # records outcome "schema" and each caller's rule decides, as it did under LOKI_JUDGE=off. It answers before every log (as the patch call does), so legs
 # that count or list sessions see the sessions they saw before. A leg that scripts an answer wraps this stub (the FIX IN RUN wrapper in
-# tests/min/engine10-e2e-stub.sh). E2E_STUB_JUDGE_LOG gets the question's key per call.
+# tests/min/engine10-e2e-stub.sh). E2E_STUB_JUDGE_LOG gets the question's key per call. The reply carries usage: a $0 reply with no usage reads as
+# unmeasured (util/child_ledger.ts), which would leave the run's cost total unknown.
 if [ "$stage" = judge ]; then
   trap - EXIT
   if [ -n "${E2E_STUB_JUDGE_LOG:-}" ]; then printf '%s\n' "$prompt" | sed -n '1s/^Question (\([^)]*\)).*/\1/p' >> "$E2E_STUB_JUDGE_LOG"; fi
-  echo '{"type":"result","subtype":"success","is_error":false,"result":"stub judge: no opinion, so the rule decides","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0}}'
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"stub judge: no opinion, so the rule decides","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}'
   exit 0
 fi
 # PROOF (#819, on by default; E2E_STUB_PROOF=off|0|none|no turns it off; E2E_STUB_MODE=apply, a no-model calibration replay, writes none unless

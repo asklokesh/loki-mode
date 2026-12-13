@@ -131,7 +131,7 @@ run() {
         set -euo pipefail
         . "$1"; RED= GREEN= YELLOW= NC= BOLD= CYAN=; _LOKI_SCRIPT_DIR="$3/autonomy"
         _deploy_gate() { printf ""; }
-        FX_REPO="$2"; _deploy_latest_receipt() { printf "%s" "$FX_REPO/.loki/proofs/run-1/proof.json"; }; _deploy_run_receipt() { printf "%s" "$FX_REPO/.loki/runs/run-1/receipt.json"; }
+        FX_REPO="$2"; _deploy_latest_receipt() { printf "%s" "$FX_REPO/.loki/proofs/run-1/proof.json"; }; _deploy_run_receipt() { printf "%s" "$FX_REPO/.loki/runs/run-1/receipt.json"; }; _deploy_run_verdict() { printf ""; }
         _LOKI_DEPLOY_HEALTH_URL="${H_URL:-}" _LOKI_DEPLOY_AUTO_ROLLBACK="${H_RB:-false}" _LOKI_DEPLOY_HEALTH_MATCH="" _LOKI_DEPLOY_CANARY=false
         _LOKI_DEPLOY_DESTINATION="" _LOKI_DEPLOY_ENV_FILE="" _LOKI_DEPLOY_DOMAIN=""
         _deploy_try_execute "$2" nextjs' _ "$fns" "$repo" "$ROOT" >"$T/out" 2>"$T/err"

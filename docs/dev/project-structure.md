@@ -111,7 +111,7 @@ Read and advise only; see `docs/dev/architecture-reference.md` "Why runs fail" f
 
 ### Critical Data Flow
 
-A task (a goal, a PRD file or an issue ref) enters through `bin/loki`, which sources `autonomy/route.sh` to decide the route and hands the run to the Loki 10 engine (`loki-ts/src/engine10/supervisor.ts`): intake, plan, implement, verify, review, seal and pull request, each stage writing its events to `.loki/runs/<run id>/events.jsonl` and the run sealing a signed receipt. The previous bash loop (`autonomy/run.sh`) was removed; `--engine legacy` is refused in one line by `route.sh`, and a PRD of any size runs (one over 100000 bytes is handed to the engine as its file, `--prd PATH`).
+A task (a goal, a PRD file or an issue ref) enters through `bin/loki`, which sources `autonomy/route.sh` to decide the route and hands the run to the Loki 10 engine (`loki-ts/src/engine10/supervisor.ts`): intake, plan, implement, verify, review, seal and pull request, each stage writing its events to `.loki/runs/<run id>/events.jsonl` and the run sealing a signed receipt. The previous bash loop (`run.sh`) was removed; `--engine legacy` is refused in one line by `route.sh`, and a PRD of any size runs (one over 100000 bytes is handed to the engine as its file, `--prd PATH`).
 
 **Deprecated entrypoints:**
 - `loki run <issue-ref>` is a deprecated alias for `loki start <issue-ref>` since v6.84.0. Emits a `cli_command_deprecated` telemetry event. See `autonomy/loki:4436-4456`. Prefer `loki start`.

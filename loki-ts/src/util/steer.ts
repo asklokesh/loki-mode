@@ -10,7 +10,7 @@
 import { appendFileSync, closeSync, constants, fstatSync, readdirSync, lstatSync, mkdirSync, linkSync, openSync, readFileSync, readSync, renameSync, statSync, lutimesSync, rmSync, unlinkSync, writeFileSync, existsSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { basename, join } from "node:path";
-import { FINISH_LINE } from "../engine10/types.ts";
+import { FINISH_LINE, ISSUE_FINISH_LINE, TEXT_FINISH_LINE } from "../engine10/types.ts";
 
 export const STEER_MAX_BYTES = 1024 * 1024;
 export const STEER_STAGES: ReadonlySet<string> = new Set(["plan", "implement"]);
@@ -263,6 +263,6 @@ export function withSteer<T extends { stage: string; brief?: unknown }>(o: T, re
   if (!STEER_STAGES.has(o.stage) || typeof o.brief !== "string") return o;
   const text = consumeSteer(repoDir, process.env, () => new Date(), sink, undefined, scope);
   if (text === null) return o;
-  const b = o.brief, blk = steerBlock(text);
-  return { ...o, brief: b.endsWith(FINISH_LINE) ? `${b.slice(0, -FINISH_LINE.length)}${blk}\n\n${FINISH_LINE}` : `${b}\n\n${blk}` };
+  const b = o.brief, blk = steerBlock(text), fin = [FINISH_LINE, ISSUE_FINISH_LINE, TEXT_FINISH_LINE].find((f) => b.endsWith(f));
+  return { ...o, brief: fin ? `${b.slice(0, -fin.length)}${blk}\n\n${fin}` : `${b}\n\n${blk}` };
 }

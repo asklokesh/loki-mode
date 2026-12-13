@@ -13,7 +13,7 @@ loki receipt key > pubkey.jwk
 
 and check it anywhere with `loki verify --pubkey pubkey.jwk receipt.dsse.json`.
 The legacy `loki proof passport` (an Outcome Contract bound to a proof page,
-`tools/proof-passport.py`) was removed with the proof pages; it now prints one
+`proof-passport.py`) was removed with the proof pages; it now prints one
 line pointing here.
 
 ## Passport on every PR

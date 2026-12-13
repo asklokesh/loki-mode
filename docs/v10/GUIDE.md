@@ -55,7 +55,7 @@ machine with no working bun, also exits 2 with the fix. The removed providers
 loki: provider 'codex' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK) and opencode (any model, including OpenRouter via OPENROUTER_API_KEY). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
 ```
 
-The previous loop (autonomy/run.sh) was removed. `--engine legacy` and
+The previous loop (run.sh) was removed. `--engine legacy` and
 `LOKI_ENGINE=legacy` are refused with one stderr line saying what to do
 instead. A PRD of any size runs Loki 10: one larger than 100000 bytes is
 handed over as its file.

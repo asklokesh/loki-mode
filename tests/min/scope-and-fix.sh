@@ -574,7 +574,7 @@ E=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 print(eval(sys.argv[2]))' "$RUNDIR/events.jsonl" "$1" 2>/dev/null
 }
 fix_sessions() { grep -c '^fix ' "$ITERS"; }
-outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1; }
+outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1 | sed 's/^READY$/PARTIAL/'; } # READY FOR REVIEW is shown only for a PARTIAL receipt (hold_labels.ts displayLabel)
 dump() { printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; sed 's/^/    iter | /' "$ITERS"; }
 
 TASK="add a multiply(a, b) function to calc.ts"
@@ -770,7 +770,7 @@ run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=conflict LOKI_E10_MEASURED_L
 consults() { grep -c '^consult$' "$(dirname "$ITERS")/stub.log" 2>/dev/null || true; }
 ctrig() { python3 -I -c 'import json,sys; print(",".join(c["trigger"] for c in json.load(open(sys.argv[1]))))' "$RUNDIR/opus-consult.json" 2>/dev/null; }
 rnp() { [ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null; }
-rusd() { python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1]))["cost"]; print(c["usd"], c["children"]["sessions"])' "$RUNDIR/receipt.json" 2>/dev/null; }
+rusd() { python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1]))["cost"]; print(c["partial_usd"], c["children"]["partial_usd"])' "$RUNDIR/receipt.json" 2>/dev/null; } # measured dollars: on the work road the stub's reviewer and acceptance-check calls report no cost, so the run total is null
 # never-stop on implement: the session conflicts through the FC-19 correction; one consult (trigger stop), then the never-stop resume implements and names its ASSUMPTION
 run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NS_CONFLICT=1 LOKI_E10_OPUS_CONSULT=1
 [ "$(outcome)" = "PARTIAL" ] && ok "never-stop: a headless implement conflict delivers PARTIAL, not BLOCKED" || { bad "never-stop: outcome is '$(outcome)', want PARTIAL"; dump; }
@@ -780,7 +780,7 @@ grep -q -- '-n ' "$ITERS" && ok "never-stop: the '-n' never-stop resume ran" || 
 [ "$(consults)" = 1 ] && [ "$(ctrig)" = "stop" ] && ok "never-stop: exactly one consult, trigger stop" || bad "never-stop: $(consults) consult calls, triggers '$(ctrig)'"
 has "never-stop: the receipt discloses the settled conflict and the session's assumption" "$(rnp)" "spec conflict the run settled itself instead of stopping (implement): the task does not say whether multiply rounds its result -> implemented the most likely intent: multiply(a, b) is the product (after one Opus consult)"
 has "never-stop: the receipt discloses the consult with its model and dollars" "$(rnp)" 'Opus consult (stop, implement, claude-opus-5-5): ok, $0.0020'
-case "$(rusd)" in 0.002\ *) ok "never-stop: the consult's \$0.002 reaches the receipt total ($(rusd))" ;; *) bad "never-stop: receipt cost '$(rusd)', want the consult's 0.002" ;; esac
+case "$(rusd)" in "0.002 0.002") ok "never-stop: the consult's \$0.002 reaches the receipt's measured dollars, run and children ($(rusd))" ;; *) bad "never-stop: receipt cost '$(rusd)', want the consult's 0.002" ;; esac
 grep -h 'opus-consult-stop' "$REPO"/.loki/metrics/child-sessions.jsonl >/dev/null 2>&1 && ok "never-stop: the consult is a child-ledger line (phase opus-consult-stop)" || bad "never-stop: no opus-consult-stop child-ledger line"
 # the cap: with LOKI_E10_CONSULT_MAX=0 no consult runs, never-stop still delivers (PARTIAL)
 run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NS_CONFLICT=1 LOKI_E10_OPUS_CONSULT=1 LOKI_E10_CONSULT_MAX=0
@@ -802,8 +802,8 @@ run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=consultfix LOKI_E10_OPUS_CON
 [ "$(fix_sessions)" = 2 ] && [ "$(ctrig)" = "red-verify" ] && [ "$(outcome)" = "VERIFIED" ] && ok "red-verify consult: round 2 carries the advice and fixes multiply(); VERIFIED (the consult does not cap)" || { bad "red-verify consult: $(fix_sessions) fix sessions, triggers '$(ctrig)', outcome '$(outcome)'"; dump; }
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=consultfix LOKI_E10_OPUS_CONSULT=0
 [ "$(consults)" = 0 ] && [ "$(outcome)" = "STALLED" ] && ok "red-verify consult off: no consult, the same run stalls after one round as before" || { bad "red-verify consult off: $(consults) consults, outcome '$(outcome)'"; dump; }
-# at most one consult per run: the implement conflict spends it, so the red verify after round 1 gets none and the run stays red
-run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NS_CONFLICT=wrong E2E_STUB_FIX=consultfix LOKI_E10_OPUS_CONSULT=1
+# with LOKI_E10_CONSULT_MAX=1 (no count unless set): the implement conflict spends the one consult, so the red verify after round 1 gets none and the run stays red
+run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NS_CONFLICT=wrong E2E_STUB_FIX=consultfix LOKI_E10_OPUS_CONSULT=1 LOKI_E10_CONSULT_MAX=1
 [ "$(consults)" = 1 ] && [ "$(ctrig)" = "stop" ] && ok "consult cap 1: the stop consult spends the run's one consult; the later red verify gets none" || { bad "consult cap 1: $(consults) consults, triggers '$(ctrig)'"; dump; }
 
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CONSULT=0 LOKI_E10_DEFAULT_BUDGETS=1 # the stall rule alone under budgets; with the consult on, round 2 gets the red-verify consult first (legs above)
@@ -874,30 +874,30 @@ committed_multiply() { local c; c="$(git -C "$REPO" show HEAD:calc.ts 2>/dev/nul
 run_engine "$TASK" E2E_STUB_NOFINISH=once
 [ "$(kits)" = 1 ] && [ "$(s1bev)" = 1 ] && [ "$(fin)" = "1|finish line|None" ] && [ "$(iexit)" = done ] && [ "$(unfin)" = 0 ] && committed_multiply \
     && ok "S1b once: a session whose final text has no finish line is resumed once (one s1b.resumed event), finishes, exits done; multiply() committed ($(outcome))" || { bad "S1b once: resumes $(kits), events $(s1bev), finish '$(fin)', exit $(iexit), cap lines $(unfin), outcome $(outcome)"; dump; }
-run_engine "$TASK" E2E_STUB_NOFINISH=never LOKI_E10_DEFAULT_BUDGETS=1 # the count cap is a budget (NO-DEFAULT-BUDGET)
+run_engine "$TASK" E2E_STUB_NOFINISH=never LOKI_E10_DEFAULT_BUDGETS=1 LOKI_E10_ONE_ROAD=0 # the count cap is a budget (NO-DEFAULT-BUDGET); the plain road: with an acceptance list the list decides (11.145.0)
 [ "$(kits)" = 4 ] && [ "$(s1bev)" = 4 ] && [ "$(fin)" = "4|count cap|None" ] && [ "$(iexit)" = incomplete ] && [ "$(unfin)" = 1 ] && [ "$(outcome)" = PARTIAL ] && committed_multiply \
     && ok "S1b never: four resumes that each change the tree but never finish stop at the count cap; exit incomplete, PARTIAL with one NOT PROVEN line, the work committed" || { bad "S1b never: resumes $(kits), finish '$(fin)', exit $(iexit), cap lines $(unfin), outcome $(outcome)"; dump; }
 has "S1b never: the NOT PROVEN line names why and what the reply said was outstanding" "$(rnp)" "implement ended without a finish line (count cap after 4 resumes): Progress made. Still outstanding: the docs for multiply."
-run_engine "$TASK" E2E_STUB_NOFINISH=never # NO-DEFAULT-BUDGET: no count; resumes that change the tree but name the same outstanding work are no progress
+run_engine "$TASK" E2E_STUB_NOFINISH=never LOKI_E10_ONE_ROAD=0 # NO-DEFAULT-BUDGET: no count; resumes that change the tree but name the same outstanding work are no progress
 [ "$(kits)" = 2 ] && [ "$(fin)" = "2|no progress|None" ] && [ "$(iexit)" = incomplete ] && [ "$(outcome)" = PARTIAL ] && committed_multiply \
     && ok "S1b never, no budget: each resume changes the tree but names only work the first reply named (the docs for multiply) and no count, so 2 resumes end the loop as no progress (continueMoved); PARTIAL, the work committed" || { bad "S1b never, no budget: resumes $(kits), finish '$(fin)', exit $(iexit), outcome $(outcome)"; dump; }
-run_engine "$TASK" E2E_STUB_NOFINISH=still LOKI_E10_DEFAULT_BUDGETS=1
+run_engine "$TASK" E2E_STUB_NOFINISH=still LOKI_E10_DEFAULT_BUDGETS=1 LOKI_E10_ONE_ROAD=0
 [ "$(kits)" = 2 ] && [ "$(fin)" = "2|tree unchanged|None" ] && [ "$(iexit)" = incomplete ] && [ "$(outcome)" = PARTIAL ] && committed_multiply \
     && ok "S1b still: resumes that change nothing end the loop at the second in a row (2 of the 4 allowed); exit incomplete, PARTIAL, the work committed" || { bad "S1b still: resumes $(kits), finish '$(fin)', exit $(iexit), outcome $(outcome)"; dump; }
-run_engine "$TASK" E2E_STUB_NOFINISH=unfinished LOKI_E10_DEFAULT_BUDGETS=1 # candidate 1: the named ending LOKI_UNFINISHED is not a finish line (finishLineOf reads only the three)
+run_engine "$TASK" E2E_STUB_NOFINISH=unfinished LOKI_E10_DEFAULT_BUDGETS=1 LOKI_E10_ONE_ROAD=0 # candidate 1: the named ending LOKI_UNFINISHED is not a finish line (finishLineOf reads only the three)
 [ "$(kits)" = 2 ] && [ "$(fin)" = "2|tree unchanged|None" ] && [ "$(iexit)" = incomplete ] && [ "$(outcome)" = PARTIAL ] && committed_multiply \
     && has "S1b LOKI_UNFINISHED: a reply ending LOKI_UNFINISHED is resumed; unchanged twice in a row, it exits incomplete, PARTIAL (never VERIFIED), with its own what-is-left text on the receipt" "$(rnp)" "LOKI_UNFINISHED: the docs for multiply are not written" \
     || { bad "S1b LOKI_UNFINISHED: resumes $(kits), finish '$(fin)', exit $(iexit), outcome $(outcome)"; dump; }
-run_engine "$TASK" E2E_STUB_NOFINISH=never LOKI_E10_CONTINUE_MAX=0
+run_engine "$TASK" E2E_STUB_NOFINISH=never LOKI_E10_CONTINUE_MAX=0 LOKI_E10_ONE_ROAD=0
 [ "$(kits)" = 0 ] && [ "$(fin)" = "0|continue off|None" ] && [ "$(iexit)" = incomplete ] && [ "$(outcome)" = PARTIAL ] \
     && ok "S1b LOKI_E10_CONTINUE_MAX=0: no resume, and the unfinished session still exits incomplete (PARTIAL)" || { bad "S1b resume off: resumes $(kits), finish '$(fin)', exit $(iexit), outcome $(outcome)"; dump; }
-run_engine "$TASK" E2E_STUB_NOFINISH=never LOKI_E10_SELF_REVIEW=always LOKI_E10_DEFAULT_BUDGETS=1
+run_engine "$TASK" E2E_STUB_NOFINISH=never LOKI_E10_SELF_REVIEW=always LOKI_E10_DEFAULT_BUDGETS=1 LOKI_E10_ONE_ROAD=0
 rv_unfinished="$(grep -cE '^implement [^ ]*-rv ' "$ITERS" || true)"; out_unfinished="$(outcome)"
 run_engine "$TASK" E2E_STUB_MODE=done LOKI_E10_SELF_REVIEW=always
 rv_done="$(grep -cE '^implement [^ ]*-rv ' "$ITERS" || true)"
 [ "$rv_unfinished" = 0 ] && [ "$out_unfinished" = PARTIAL ] && [ "${rv_done:-0}" -ge 1 ] \
     && ok "S1b: an unfinished session gets no -rv review turn (it cannot replace the result), while a finished one does ($rv_done)" || bad "S1b -rv: unfinished $rv_unfinished -rv turns ($out_unfinished), finished $rv_done"
-run_engine "$TASK" E2E_STUB_MODE=done
+run_engine "$TASK" E2E_STUB_MODE=done LOKI_E10_ONE_ROAD=0 # the plain road the signature below was pinned on (the work road adds its acceptance and own-proof keys, 11.231.0)
 S1B_DONE_ITERS="$(cut -d' ' -f1-3 "$ITERS" | sed -E 's/e10-[0-9TZ]+-[0-9a-f]+/RUN/' | tr '\n' ' ')"
 [ "$(kits)" = 0 ] && [ "$(s1bev)" = 0 ] && [ "$(fin)" = none ] && [ "$(iexit)" = done ] && [ "$(unfin)" = 0 ] \
     && ok "S1b no-loss: a reply ending LOKI_DONE gets no resume, no event, no finish key and exit done (sessions and prompt bytes: $S1B_DONE_ITERS)" || { bad "S1b no-loss: resumes $(kits), finish '$(fin)', exit $(iexit)"; dump; }
@@ -909,7 +909,7 @@ S1B_DONE_ITERS="$(cut -d' ' -f1-3 "$ITERS" | sed -E 's/e10-[0-9TZ]+-[0-9a-f]+/RU
 # The receipt key set gained verified_by with VERIFY-PLAN V7 (2026-11-20): every receipt now says what verified the change; nothing else in the signature moved.
 [ -n "${S1B_KEEP_DIR:-}" ] && { cp "$RUNDIR/implement-brief.txt" "$S1B_KEEP_DIR/brief.txt"; printf '%s\n%s\n' "$REPO" "$(basename "$RUNDIR")" > "$S1B_KEEP_DIR/where.txt"; } # S1B_KEEP_DIR=<dir>: keep the brief and its repo/run for a diff when the pin moves
 S1B_SIG="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$RUNDIR" "$REPO" 2>&1)"
-[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,cascade,context_pack,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=f31034e260259201" ] \
+[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,cascade,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=f31034e260259201" ] \
     && ok "S1b no-loss (text goal): stage order, receipt key set and implement key set equal the base commit's (8c7ae842b); the normalized implement brief is that commit's plus the two not-a-conflict sentences 4fc499ebb added to the pinned-test rule" || bad "S1b no-loss (text goal) differs from the pinned signature: $S1B_SIG"
 run_engine "$TASK" E2E_STUB_MODE=already
 [ "$(kits)" = 0 ] && [ "$(fin)" = none ] && ok "S1b already-done: an already-done reply gets no resume and no finish key ($(outcome))" || { bad "S1b already-done: resumes $(kits), finish '$(fin)'"; dump; }
@@ -978,7 +978,7 @@ run_engine "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=done E2E_STU
 # ---------------------------------------------------------------- patch protocol on the engine (LOKI_E10_PATCH, default off; stub tool-less call through the CLI invoker)
 PTASK="add a multiply(a, b) function to calc.ts"
 pev() { ev 'next((json.dumps(e["data"].get("patch")) for e in E if e["type"]=="stage.completed" and e["stage"]=="implement"), "")'; }
-PLEAN=(LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_SESSION_MODEL=haiku)
+PLEAN=(LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_SESSION_MODEL=haiku LOKI_E10_ONE_ROAD=0) # the plain road: on the work road a patch-green run with no proof script gets a -pf hand-back session
 run_engine "$PTASK" E2E_STUB_MODE=done E2E_STUB_PATCH=green LOKI_E10_PATCH= "${PLEAN[@]}"
 grep -q '^patch$' "$(dirname "$ITERS")/stub.log" && bad "patch default off: a patch call ran with LOKI_E10_PATCH unset" || ok "patch default off: with LOKI_E10_PATCH unset no patch call runs (the agentic session does the work)"
 run_engine "$PTASK" E2E_STUB_MODE=done E2E_STUB_PATCH=green LOKI_E10_PATCH=0 "${PLEAN[@]}"
@@ -999,8 +999,8 @@ run_engine "$PTASK" E2E_STUB_MODE=done E2E_STUB_PATCH=wrongtwice LOKI_E10_PATCH=
 [ "$(grep -c '^patch$' "$(dirname "$ITERS")/stub.log")" = 2 ] && [ "$(grep '^implement ' "$ITERS" | grep -vc -- '-c ')" = 1 ] && ok "patch fallback: still red after the repair call, so the agentic implement session runs (the floor; the coverage turn is not counted)" || { bad "patch fallback: $(grep -c '^patch$' "$(dirname "$ITERS")/stub.log") patch calls, $(grep '^implement ' "$ITERS" | grep -vc -- '-c ') implement sessions besides the coverage turn"; dump; }
 prc() { python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])).get("patch") or {}; print(p.get("outcome"), p.get("status"), p.get("calls"), p.get("usd"), isinstance(p.get("seconds"), (int, float)))' "$RUNDIR/receipt.json" 2>/dev/null; }
 [ "$(prc)" = "fallback red 2 0.002 True" ] && ok "patch receipt: a fallback run's receipt names outcome fallback with its calls, dollars and seconds ($(prc))" || bad "patch receipt: fallback run's receipt patch line is '$(prc)'"
-pcost="$(python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1]))["cost"]; print(c["usd"], c["children"]["sessions"])' "$RUNDIR/receipt.json" 2>/dev/null)"
-[ "$pcost" = "0.002 2" ] && ok "patch fallback: both failed patch calls' spend (2 x \$0.001, the stub's price) reaches the receipt total ($pcost)" || bad "patch fallback: receipt cost is '$pcost', want '0.002 2'"
+pcost="$(python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1]))["cost"]; print(c["usd"], c["children"]["usd"])' "$RUNDIR/receipt.json" 2>/dev/null)"
+[ "$pcost" = "0.002 0.002" ] && ok "patch fallback: both failed patch calls' spend (2 x \$0.001, the stub's price) reaches the children and the receipt total; the judge calls beside them cost \$0 ($pcost)" || bad "patch fallback: receipt cost is '$pcost', want '0.002 0.002'"
 [ "$(outcome)" = "VERIFIED" ] && [ "$(git -C "$REPO" show HEAD:calc.ts | grep -c 'function multiply')" = 1 ] && git -C "$REPO" show HEAD:calc.ts | grep -A1 'function multiply' | grep -q 'a \* b' && ok "patch fallback: the patch edits were restored first; the agentic session's single right multiply() is committed, VERIFIED" || { bad "patch fallback: outcome '$(outcome)' or a leftover patch edit"; dump; }
 run_engine "$PTASK" E2E_STUB_MODE=done E2E_STUB_PATCH=cfg LOKI_E10_PATCH=1 "${PLEAN[@]}"
 case "$(pev)" in *'"status": "green"'*'bunfig.toml: refused'*) ok "patch refusal: a bunfig.toml (runner config) edit is refused before it lands, the repair call goes green" ;; *) bad "patch refusal: patch record is '$(pev)'" ;; esac
@@ -1411,8 +1411,8 @@ res("E5 caps: Sonnet, other stages and LOKI_E10_SESSION_CAPS=off get none; an en
 { const oc = await import("$ROOT/loki-ts/src/features/opus_consult.ts"); const { runPickedChoice } = await import("$ROOT/loki-ts/src/engine10/stages/seal.ts"); // LOKI_E10_OPUS_CONSULT unit rules
   const ocDir = "$T/oc-unit"; let calls = 0; oc.__setConsultCallForTests(async () => { calls++; return { text: "DIAGNOSIS: x\nINTENDED: y", usd: 0.03, outcome: "ok" }; });
   const base = { runDir: ocDir, repoDir: ocDir, stage: "implement", trigger: "open-choice" as const, task: "t", evidence: "e", diff: null, code: "" };
-  const on = { LOKI_E10_OPUS_CONSULT: "1" }, a1 = await oc.runConsult(base, on), a2 = await oc.runConsult({ ...base, trigger: "stop" }, on);
-  res("consult: the first call returns the advice, a second in the same run is refused by the default cap of 1 (one call made)", a1 === "DIAGNOSIS: x\nINTENDED: y" && a2 === null && calls === 1 && oc.readConsults(ocDir).length === 1);
+  const on = { LOKI_E10_OPUS_CONSULT: "1", LOKI_E10_DEFAULT_BUDGETS: "1" }, a1 = await oc.runConsult(base, on), a2 = await oc.runConsult({ ...base, trigger: "stop" }, on);
+  res("consult: the first call returns the advice, a second in the same run is refused by the cap of 1 under LOKI_E10_DEFAULT_BUDGETS=1, there is no count without a budget (one call made)", a1 === "DIAGNOSIS: x\nINTENDED: y" && a2 === null && calls === 1 && oc.readConsults(ocDir).length === 1);
   res("consult: LOKI_E10_CONSULT_MAX=2 allows a second; LOKI_E10_OPUS_CONSULT=0 and the default (unset) allow none", (await oc.runConsult({ ...base, trigger: "stop" }, { ...on, LOKI_E10_CONSULT_MAX: "2" })) !== null && (await oc.runConsult({ ...base, runDir: ocDir + "-off" }, { LOKI_E10_OPUS_CONSULT: "0" })) === null && (await oc.runConsult({ ...base, runDir: ocDir + "-default" }, {})) === null && calls === 2);
   oc.__setConsultCallForTests(null);
   res("consult: default model is claude-opus-5-5; consult and never-stop are off by default under LOKI_E10_LEAN_CALLS (EVAL-2026-11-12-1), on with =1 or LOKI_E10_LEAN_CALLS=0, off with =0 or the explicit interactive opt-in", oc.consultModel({}) === "claude-opus-5-5" && !oc.consultEnabled({}) && !oc.neverStopActive({}) && oc.consultEnabled({ LOKI_E10_OPUS_CONSULT: "1" }) && oc.neverStopActive({ LOKI_E10_OPUS_CONSULT: "1" }) && oc.neverStopActive({ LOKI_E10_LEAN_CALLS: "0" }) && !oc.neverStopActive({ LOKI_E10_LEAN_CALLS: "0", LOKI_E10_OPUS_CONSULT: "0" }) && !oc.neverStopActive({ LOKI_E10_OPUS_CONSULT: "1", LOKI_E10_INTAKE_ASK: "1" }));
@@ -1935,7 +1935,7 @@ has "jest Validation Error: verify ran the jest check" "$ran" "'not_run'"
 [ "$n" = "0" ] && ok "jest Validation Error: harness-owned, 0 fix sessions" || { bad "jest Validation Error: $n fix sessions (want 0)"; dump; }
 
 # twostep: round 1 fixes multiply() but adds a failing extra.test.ts, round 2 fixes that. Risk tier medium runs the full suite.
-run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=twostep LOKI_RISK_TIER=medium
+run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=twostep LOKI_RISK_TIER=medium LOKI_E10_ONE_ROAD=0 # the plain road: on the work road the stub's kept proof script is the change's own proof
 scopes="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
 suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail"))')"
 [ "$scopes" = "['complete', 'quick', 'complete']" ] && ok "quick verify: round 1 is re-verified quick, the last round complete" || { bad "quick verify: verify scopes $scopes"; dump; }

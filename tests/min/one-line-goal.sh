@@ -86,6 +86,9 @@ mkrepo norem
 run_headless "$REPO"
 [ "$RC" -eq 0 ] && ok "no remote: bare goal exits 0 with zero flags" || { bad "no remote: exit $RC"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "no remote: Outcome VERIFIED" || bad "no remote: not VERIFIED"
+# implement.ts emits acceptance.round after each acceptance check of a passing proof; the live console and the compaction card read it
+ar="$(python3 -I -c 'import glob, json, sys; e = [json.loads(l)["data"] for f in glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl") for l in open(f) if "\"acceptance.round\"" in l]; print(" ".join(str(d.get(k)) for d in e[-1:] for k in ("round", "met", "unmet")) or "none")' "$REPO" 2>&1)"
+case "$ar" in [1-9]*" "[1-9]*" 0") ok "no remote: the run recorded its acceptance check (acceptance.round round, met, unmet: $ar)" ;; *) bad "no remote: acceptance.round: $ar" ;; esac
 grep -Eq "$QUESTION_RE" <<< "$OUT" && bad "headless asked a question" || ok "headless: zero questions"
 br="$(git -C "$REPO" branch --list 'loki/*' | tr -d ' *')"
 [ -n "$br" ] && ok "no remote: the result is on a local branch ($br)" || bad "no remote: no local loki/ branch"

@@ -705,7 +705,8 @@ export const implementStage: Stage = {
         const lineUnmet = unmet.length; // the acceptance count is about the lines actually handed back
         proofStep(pr.failed, lineUnmet, found.length); if (noBudget && proofStill >= noProgressRounds()) break;
         for (const f of await unusedNewFiles(ctx.repoDir, ctx.baseSha, tree)) unmet.push({ line: `(not an acceptance line) ${f}`, reason: "no other file in the repository imports or names this new file, so a user cannot reach what it does. Mount it where it belongs (a page, a route, a registry, a menu) and prove that path, or remove it" });
-        lineRounds.push(lc ? { met: lc.marks?.met.length ?? 0, unmet: unmet.length, usd: lc.usd } : { met: la.asks.length - lineUnmet, unmet: unmet.length, usd: null, ...(reader === "line-check" ? {} : { reader }) }); // no line check ran: the count is the round's own ctx.emit("acceptance.round", "implement", { round: round + 1, met: la.asks.length - lineUnmet, unmet: lineUnmet, ...(empty.size ? { pass_on_base_too: empty.size } : {}), ...(unmet.length > lineUnmet ? { unused_new_files: unmet.length - lineUnmet } : {}), ...(go.disputes.length ? { disputed: go.disputes.length } : {}) });
+        lineRounds.push(lc ? { met: lc.marks?.met.length ?? 0, unmet: unmet.length, usd: lc.usd } : { met: la.asks.length - lineUnmet, unmet: unmet.length, usd: null, ...(reader === "line-check" ? {} : { reader }) }); // no line check ran: the count is the round's own
+        ctx.emit("acceptance.round", "implement", { round: round + 1, met: la.asks.length - lineUnmet, unmet: lineUnmet, ...(empty.size ? { pass_on_base_too: empty.size } : {}), ...(unmet.length > lineUnmet ? { unused_new_files: unmet.length - lineUnmet } : {}), ...(go.disputes.length ? { disputed: go.disputes.length } : {}) });
         if (!unmet.length) { if (await handBackTurn(found, "", round)) continue; break; } // with budgets off, proofStep counts the open review findings, so a round that hands back no fewer is a still round // REVIEW-THEN-FIX, then the proof again on the fixed tree
         const stray = Object.keys(pr.lines).filter((k) => Number(k) > la.asks.length || Number(k) < 1); // checks filed under a number that is no acceptance item
         if (!await handBackTurn(found, unmetBrief(unmet, stray.length ? `Your proof script passes, but ${stray.length} of its check numbers (${stray.slice(0, 6).join(", ")}) are not acceptance item numbers, so those checks count for no item. The first argument of loki_http and loki_cmd is the item's number in $LOKI_SCRATCH/acceptance.txt (1 to ${la.asks.length}), never a line number of the script. Renumber them.` : ""), round)) break;
@@ -760,7 +761,7 @@ export const implementStage: Stage = {
     let exit: ImplementExit | "error";
     if (session.killed || session.exit === MAX_TURNS_EXIT) { // a turn-cap stop is harness-owned and ends like a limit stop: PARTIAL, never BLOCKED
       exit = "killed";
-    } else if (incomplete && session.exit === 0) { // S1b: the final text still has no finish line after the resumes: kept and sealed PARTIAL (seal unfinishedNotes), never VERIFIED
+    } else if (incomplete && session.exit === 0) { // S1b: the final text still has no finish line after the resumes: kept and sealed PARTIAL (seal unfinishedNotes), unless an acceptance list exists and every line is met, when seal only discloses it
       exit = "incomplete";
     } else if (session.markers.specConflict) {
       exit = "spec_conflict";

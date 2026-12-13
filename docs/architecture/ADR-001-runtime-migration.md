@@ -13,7 +13,7 @@
 | 3 | Build/release tooling on Bun (`bun publish`, `bun build`, `bun test`) | DONE | v7.2.0 |
 | 4 | `build_prompt` + `run_autonomous` outer loop ported; `LOKI_LEGACY_BASH=1` fallback live | DONE | v7.3.0 |
 | 5 | `council_should_stop`, `run_code_review` ported; side-by-side parity verified | DONE | v7.3.0 -- v7.4.x |
-| 6 | Sunset bash: remove `LOKI_LEGACY_BASH`, delete `autonomy/run.sh` + `autonomy/loki` | **GATED** | Pending 30-day clean soak from v7.3.0 GA |
+| 6 | Sunset bash: remove `LOKI_LEGACY_BASH`, delete `run.sh` + `autonomy/loki` | **GATED** | Pending 30-day clean soak from v7.3.0 GA |
 
 **Phase 6 entry criteria (per founder call 2026-04-25, release_strategy memory):**
 - 30 consecutive days with zero parity-diff regressions on the Bun route
@@ -23,7 +23,7 @@
 - Local CI gate (`scripts/local-ci.sh`) green on every push
 
 When all criteria are met, Phase 6 PR (#159 per release_strategy) opens for council review.
-**Decision driver:** `autonomy/run.sh` is 11,327 lines of bash and `autonomy/loki` is 22,304 lines. Both are fragile, hard to refactor, untyped, and the upstream RARV-C audit (v6.81 plan) flagged them as the single biggest architectural debt.
+**Decision driver:** `run.sh` is 11,327 lines of bash and `autonomy/loki` is 22,304 lines. Both are fragile, hard to refactor, untyped, and the upstream RARV-C audit (v6.81 plan) flagged them as the single biggest architectural debt.
 
 ## Context: facts the user asked me to verify
 
@@ -185,7 +185,7 @@ Reasons:
 
 ### Phase 6: Sunset bash (only after 30 days clean in production) -- GATED as of v7.5.7
 - Remove `LOKI_LEGACY_BASH` flag
-- Delete `autonomy/run.sh` and `autonomy/loki` (keep in git history)
+- Delete `run.sh` and `autonomy/loki` (keep in git history)
 - Bash -> Bun migration complete
 - **Status (2026-04-29):** awaiting 30-day clean soak. Soak clock started with v7.3.0 GA. See "Phase status" table at top of this ADR for entry criteria.
 

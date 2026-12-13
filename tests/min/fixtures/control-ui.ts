@@ -128,7 +128,7 @@ await leg("start: free text goes as an explicit brief, never a shell string", as
   const n0 = calls.length;
   eq((await post({ target: "--provider opencode", repo: ROOT })).status, 400, "a leading dash is refused (the CLI would read a flag)");
   eq((await post({ target: "fix\u0000it", repo: ROOT })).status, 400, "a control character is refused");
-  eq((await post({ target: "x".repeat(10001), repo: ROOT })).status, 400, "over the length limit is refused");
+  eq((await post({ target: "x".repeat(100001), repo: ROOT })).status, 400, "over the length limit is refused");
   eq((await post({ target: "   ", repo: ROOT })).status, 400, "an empty description is refused");
   eq((await post({ target: "read ../secrets", repo: ROOT })).status, 400, "a .. path segment is still refused");
   eq(calls.length, n0, "the refusals spawn nothing");
@@ -503,7 +503,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   await leg("service: GET /v1/service and /health name the wrapper", async () => {
     const s = mk();
     const j = await (await s.t.app.request("http://127.0.0.1:47999/v1/service", { headers: { host: "127.0.0.1:47999" } }, peer)).json() as Record<string, unknown>;
-    eq(Object.keys(j).sort(), ["failed", "installed_version", "keeper_pid", "pid", "restarts", "started_at", "stopped", "supervised", "version"], "fields");
+    eq(Object.keys(j).sort(), ["failed", "installed_version", "keeper_pid", "latest_version", "pid", "restarts", "started_at", "stopped", "supervised", "version"], "fields");
     eq([j.keeper_pid, j.supervised, j.pid], [4242, true, process.pid], "values");
     const h = await (await s.t.app.request("http://127.0.0.1:47999/health", { headers: { host: "127.0.0.1:47999" } }, peer)).json() as Record<string, unknown>;
     eq([h.keeper_pid, h.supervised], [4242, true], "health");

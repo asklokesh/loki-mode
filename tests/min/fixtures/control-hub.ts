@@ -294,10 +294,10 @@ await leg("merge: read from merge-state.json, else the receipt's pr_base.branch_
 await leg("runners: runs no runner claimed are one unnamed row per source, counted from the runs it recorded", async () => {
   const t = mk();
   await put(t, "s1", "w-u1", { repo: "acme/api" }); await put(t, "s1", "w-u2", { repo: "acme/api", running: true }); await put(t, "s2", "w-u3", { repo: "beta/web" });
-  const r = await call(t, "/v1/runners");
-  const by = Object.fromEntries([...r.json.runners].sort((x: any, y: any) => x.id.localeCompare(y.id)).map((x: any) => [x.id, [x.name, x.version, x.running, x.identity, typeof x.last_heard_at]]));
-  const U = "unnamed runner (older Loki)";
-  eq(by, { "source:s1": [U, null, 1, "none", "string"], "source:s2": [U, null, 0, "none", "string"] }, "runners");
+  const r = await call(t, "/v1/runners?include_gone=1");
+  const by = Object.fromEntries([...r.json.runners].sort((x: any, y: any) => x.id.localeCompare(y.id)).map((x: any) => [x.id, [x.name, x.version, x.runs_total, x.identity, typeof x.last_heard_at]]));
+  const U = "no runner identity reported";
+  eq(by, { "source:s1": [U, null, 2, "none", "string"], "source:s2": [U, null, 1, "none", "string"] }, "runners");
   t.close();
 });
 
@@ -313,8 +313,8 @@ await leg("tenancy: a scoped token sees only its organisation's work and runners
   const w = await call(t, "/v1/work?include_hidden=1", alice);
   eq([w.status, w.json.work.map((x: any) => x.issue_ref), w.json.counts.all], [200, ["acme/api#1"], 1], "scoped work");
   eq((await call(t, "/v1/work?repo=beta/web", alice)).json.work, [], "repo filter cannot widen the scope");
-  const ru = await call(t, "/v1/runners", alice);
-  eq(ru.json.runners.map((x: any) => [x.id, x.name, x.identity]), [["source:sa", "unnamed runner (older Loki)", "none"]], "scoped runners");
+  const ru = await call(t, "/v1/runners?include_gone=1", alice);
+  eq(ru.json.runners.map((x: any) => [x.id, x.name, x.identity]), [["source:sa", "no runner identity reported", "none"]], "scoped runners");
   eq((await call(t, "/v1/runs/sb/w-y1/checks", alice)).status, 404, "another organisation's checks");
   const own = await call(t, "/v1/runs/sa/w-x1/checks", alice);
   eq([own.status, own.json.items.every((i: any) => i.diff === null)], [200, true], "own checks without a diff");
@@ -453,11 +453,11 @@ await leg("B3 start-issues: exact argv, cwd and env: one issue takes --isolation
   const one = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [5], where: "managed", per_run_usd: 2.5 } });
   eq([one.status, one.json.issues], [200, [{ number: 5, status: "started", reason: null, code: null }]], `one ${one.text.slice(0, 200)}`);
   const a = spawned[s0]!;
-  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#5", "--isolation", "worktree", "--max-cost", "2.5"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "2.5", LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1" }], "one issue (HUB-ACTIONS item 3: the run reports to the Hub the click came from)");
+  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#5", "--isolation", "worktree", "--max-cost", "2.5"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "2.5", LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:local" }], "one issue (HUB-ACTIONS item 3: the run reports to the Hub the click came from)");
   const many = await post(t, "/v1/repos/start-issues", { body: { repo: "Acme/API", numbers: [6, 7], where: "managed", per_run_usd: 3, parallel: 2 } });
   eq([many.status, many.json.issues.map((i: any) => i.status), many.json.command], [200, ["started", "started"], "start Acme/API#6 Acme/API#7 --parallel 2 --max-cost 6"], `many ${many.text.slice(0, 200)}`);
   const b = spawned[s0 + 1]!;
-  eq([b.argv, b.cwd, b.env], [[BIN, "start", "Acme/API#6", "Acme/API#7", "--parallel", "2", "--max-cost", "6"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "3", LOKI_START_PARALLEL: "2", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1" }], "several issues: --max-cost is the shared total (per-run cap times the count)");
+  eq([b.argv, b.cwd, b.env], [[BIN, "start", "Acme/API#6", "Acme/API#7", "--parallel", "2", "--max-cost", "6"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "3", LOKI_START_PARALLEL: "2", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:local" }], "several issues: --max-cost is the shared total (per-run cap times the count)");
   const batch = JSON.parse(readFileSync(join(rec.dir, "batches", `${many.json.batch}.json`), "utf8"));
   eq([batch.numbers, batch.per_run_usd, batch.parallel, batch.pid, batch.where, batch.checkout], [[6, 7], 3, 2, many.json.pid, "managed", null], "batch file");
   const co = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [16], where: "checkout", checkout: ship.sourceId(userCo), per_run_usd: 1 } });
@@ -728,7 +728,7 @@ await leg("HUB retry managed: a run in Loki's own copy, and one whose folder is 
   const r = await post(t, `/v1/runs/${SM}/hub-hm51/retry`);
   eq([r.status, r.json.ok, r.json.where, r.json.carried], [200, true, "managed", { from: "run", provider: "claude" }], `managed retry ${r.text.slice(0, 300)}`);
   const a = spawned[s0]!;
-  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#51", "--isolation", "worktree", "--provider", "claude"], RR.recordDir(KEY), { LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1" }], "the repository page's plan, no cost cap (the run had none)");
+  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#51", "--isolation", "worktree", "--provider", "claude"], RR.recordDir(KEY), { LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:local" }], "the repository page's plan, no cost cap (the run had none)");
   ok(typeof r.json.request_id === "string" && r.json.poll === `/v1/start-requests/${r.json.request_id}`, "the answer names the start request to poll");
   a.exit();
   // the folder is gone, the record is here: still retried from the record (no repo_not_local)
@@ -840,7 +840,7 @@ await leg("HUB true ack: a start the CLI refuses at once answers 409 cli_refused
 
 await leg("HUB reports here: the spawned run gets this Hub's own loopback URL; discovery prefers it over instance.json when it answers as loki-control, ignores it off loopback, and it never turns on runner reports", async () => {
   eq(seen().at(-1).hub, "http://127.0.0.1", "the child env names the Hub the click came from");
-  eq([sp.hubEnv("http://127.0.0.1:47999/v1/start"), sp.hubEnv("http://10.0.0.5:47999/v1/start"), sp.hubEnv(undefined)], [{ LOKI_CONTROL_HUB_URL: "http://127.0.0.1:47999" }, {}, {}], "loopback only");
+  eq([sp.hubEnv("http://127.0.0.1:47999/v1/start"), sp.hubEnv("http://10.0.0.5:47999/v1/start"), sp.hubEnv(undefined)], [{ LOKI_CONTROL_HUB_URL: "http://127.0.0.1:47999", LOKI_STARTED_BY: "hub:local" }, { LOKI_STARTED_BY: "hub:local" }, { LOKI_STARTED_BY: "hub:local" }], "loopback only");
   const disc = await import(join(CP, "shipper/discover.ts"));
   const asked: string[] = [];
   const f = (async (u: string) => { asked.push(u); return new Response(JSON.stringify({ service: "loki-control" })); }) as unknown as typeof fetch;

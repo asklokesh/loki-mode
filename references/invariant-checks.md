@@ -93,7 +93,7 @@ as an alternative to relying on the exit code.
 
 ## Wiring as a gate
 
-The detector was wired as a gate only by the legacy loop (`autonomy/run.sh`),
+The detector was wired as a gate only by the legacy loop (`run.sh`),
 which was removed in 11.232.0.
 
 There is no `LOKI_GATE_INVARIANT` (singular). That name appears only in the

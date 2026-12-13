@@ -1,6 +1,6 @@
 # Completion Council
 
-> Removed: the Completion Council belonged to the legacy engine (`autonomy/run.sh`), which was removed in 11.232.0. Nothing runs it now. `loki council` exits 2 with a pointer to `loki start`, and nothing acts on the `LOKI_COUNCIL_*` variables or the `completion.council` config block.
+> Removed: the Completion Council belonged to the legacy engine (`run.sh`), which was removed in 11.232.0. Nothing runs it now. `loki council` exits 2 with a pointer to `loki start`, and nothing acts on the `LOKI_COUNCIL_*` variables or the `completion.council` config block.
 
 The council was a 3-member vote, every few iterations of the legacy loop, on whether a session was done. A Loki 10 run has no iterations to vote on. It runs a fixed set of stages (intake, plan, implement, verify, commit, seal, pr), and the label comes from what the checks did:
 

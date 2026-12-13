@@ -126,7 +126,7 @@ not rank above UNCHECKED.
 
 ### Receipts on the shell verifier
 
-Legacy `loki verify` (`autonomy/verify.sh`: `--fast`, `--pr`, `--json` and the
+Legacy `loki verify` (`autonomy/verify.sh`: `--fast`, `--json` and the
 other flags) checks the diff in front of it, not a run's receipt, and its banner
 says `receipt: not checked by this verifier (a run's receipt is checked by: loki
 verify <run id>)`. A Loki 10 run receipt is checked by `loki verify <run-id>`

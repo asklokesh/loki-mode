@@ -581,33 +581,6 @@ loki_review_allowlist() {
     printf '%s' "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git ls-files:*),Bash(git rev-parse:*),Bash(git blame:*),Bash(cat:*),Bash(ls:*),Bash(grep:*),Bash(rg:*),Bash(find:*),Bash(head:*),Bash(tail:*),Bash(wc:*)"
 }
 
-# ---------- v7.36.0 ultrareview (cloud multi-agent review) gates ----------
-# `claude ultrareview [options] [target]` (Claude Code 2.1.x) runs a
-# cloud-hosted multi-agent code review of the current branch / a PR number / a
-# base branch and prints the findings. It is a PAID CLOUD operation billed by
-# Anthropic, SEPARATE from local model spend, and can take up to 30 minutes.
-#
-# These two predicates are the ONLY policy surface for the optional `loki review
-# --ultra` tier (issue #168). Both are read-only and side-effect-free.
-#
-# DESIGN (issue #168, architected):
-#   - This is an EXPLICIT, on-demand user action (`loki review --ultra`), NEVER
-#     an automatic completion-council voice. The council runs many times per
-#     build; auto-running a paid cloud call there would be a silent-billing
-#     footgun. The user typing "ultra" IS the consent signal; a confirmation
-#     prompt (or --yes) is still required before any spend.
-#   - There is NO price API, so we CANNOT show a dollar figure. We disclose the
-#     cost-CLASS (paid cloud op) and require confirmation. Never claim to show
-#     an estimated dollar amount here (that would be a lie).
-
-# Capability gate: does the installed `claude` CLI ship the `ultrareview`
-# subcommand? loki_claude_flag_supported greps `claude --help`, whose top-level
-# command list includes "ultrareview", so it matches subcommands too. Returns 0
-# when supported, 1 otherwise (so callers can emit an honest upgrade message).
-loki_ultrareview_supported() {
-    loki_claude_flag_supported "ultrareview"
-}
-
 # ---------- v7.x caveman output-token compressor gates ----------
 # caveman (https://github.com/JuliusBrussee/caveman, MIT, vendor-less pin) is a
 # Claude Code SKILL + SessionStart hook that instructs the model to compress its
@@ -642,8 +615,7 @@ loki_ultrareview_supported() {
 #
 # Disclosure (honest, no fabricated figures): caveman compresses OUTPUT tokens
 # only, not input/thinking; savings are real but bounded. There is no price API,
-# so we disclose the savings CLASS, never a dollar amount (same posture as the
-# ultrareview gates).
+# so we disclose the savings CLASS, never a dollar amount.
 
 
 # The compression level for free-form activation. Maps directly to caveman's

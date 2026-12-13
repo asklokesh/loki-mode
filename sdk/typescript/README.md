@@ -37,10 +37,9 @@ The classic dashboard server on port 57374 was removed.
 - `client.listRuns(undefined, status?)` - List runs (`running` or `completed`)
 - `client.getRun(runId)` - Run details (`source:run`, or a bare run id)
 - `client.getRunTimeline(runId)` - A run's events
-- `client.listTasks()` - The current run's tasks (read-only)
 - `client.queryAudit()` - The Control Plane's audit log
 
-Projects, tenants, API keys, task writes, `cancelRun`, `replayRun` and
+Projects, tenants, API keys, tasks, `cancelRun`, `replayRun` and
 `verifyAudit` have no Control Plane equivalent. Those methods reject with
 `NotAvailableOnControlPlaneError` before any request, and the message names
 what to use instead.
