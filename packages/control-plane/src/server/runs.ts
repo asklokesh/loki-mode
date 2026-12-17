@@ -314,7 +314,7 @@ export function continuedFrom(intake: Record<string, unknown> | undefined | null
   for (const k of ["run_id", "lines_met", "lines_total", "findings", "fix_run", "proof_reused"]) if (k in o) pick[k] = o[k];
   return { continues: pick };
 }
-/** RELEASE B: the promise list the plan stage recorded (engine10/stages/plan.ts promiseFor), from the plan stage event (data.promise, or data.promise_none
+/** RELEASE B: the promise list the plan stage recorded (engine10/stages/plan.ts understandFor), from the plan stage event (data.promise, or data.promise_none
  *  with the reason), else the judge event of a plan stage that was cut: "understand" (RELEASE A: the stated lines the understand call read in a request
  *  with no list of its own) or "intake-promise" (a run recorded before RELEASE A). Lines are text and a check kind; null when nothing was recorded. */
 const PROMISE_CHECKS = new Set(["test", "command", "read", "none", "unclassified"]);

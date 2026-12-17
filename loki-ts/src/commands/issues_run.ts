@@ -1243,7 +1243,7 @@ export async function startTextEpic(o: { repoDir: string; runDir: string; noPr: 
   const { originSlug } = await import("../features/speed/run_group.ts");
   const slug = originSlug(o.repoDir) ?? "";
   const why = `the intake judge read it as ${o.pieces ?? "several"} independent deliverables: ${oneLineText(o.reason)}`;
-  const { readJudgments } = await import("../features/opus_consult.ts"), priorUsd = readJudgments(o.runDir).filter((r) => r.key === "intake-size" && r.outcome !== "started").map((r) => r.usd);
+  const { readJudgments } = await import("../features/opus_consult.ts"), priorUsd = readJudgments(o.runDir).filter((r) => r.key === "understand" && r.outcome !== "started").map((r) => r.usd); // RELEASE A: the --split understand call (plan.ts UNDERSTAND_KEY) replaced the intake-size judge
   return runEpicCore({ ...o, env, parallel: epicParallel(env, o.provider), slug: slug || "local", issue, why, priorUsd, key: `t-${basename(o.runDir).replace(/[^A-Za-z0-9-]+/g, "-")}`, preview: true, local: o.noPr || !slug,
     childEnv: { [SPLIT_PART_ENV]: "1" }, announce: `loki: ${why}; asking for a split into ordered parts, each built and proved on its own\n` });
 }
