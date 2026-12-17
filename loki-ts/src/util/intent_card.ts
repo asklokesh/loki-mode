@@ -3,7 +3,8 @@
 import { cleanQuoted, redactSecrets } from "./redact.ts";
 import { defaultBudgetsOn } from "../engine10/types.ts";
 import { stderrIsTty } from "./term_width.ts";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -60,17 +61,22 @@ export function intentSection(plan: Record<string, unknown> | undefined): string
 }
 
 /** RELEASE A ASK ONCE: the one question channel. The worker has no terminal, so it emits the questions (variant intent_question) and waits for the supervisor,
- *  which owns the terminal, to write the answers here as {"answers":[<0-based choice>, ...]}. Attended only: the supervisor sets LOKI_INTENT_TTY=1 when its
- *  stdin and stdout are a terminal and the person has not opted out (LOKI_E10_INTAKE_ASK=0, or LOKI_E10_ASSUME=1, the resume choice that proceeds on defaults). */
-export interface AskQuestion { question: string; choices: string[]; default: number | null; why?: string }
+ *  which owns the terminal, to write the answers here as {"ask_id":"<id>","answers":[<0-based choice, or null for no answer>, ...]}. Attended only: the supervisor sets LOKI_INTENT_TTY=1 when its
+ *  stdin and stdout are a terminal and the person has not opted out (LOKI_E10_INTAKE_ASK=0, or LOKI_E10_ASSUME=1, the resume choice that proceeds on defaults).
+ *  Every question set carries a fresh ask_id on each question (the supervisor forwards only the questions): the worker removes any earlier answer file before
+ *  it asks, the supervisor writes the id back with the answers, and the worker reads only answers carrying its own id, so the answers to the understand
+ *  questions are never read again as the answer to the LOKI_CONFIRM consent question. */
+export interface AskQuestion { question: string; choices: string[]; default: number | null; why?: string; ask_id?: string }
 export const attended = (env: NodeJS.ProcessEnv = process.env): boolean => env.LOKI_INTENT_TTY === "1";
-/** Worker side: the answers, one choice index per question, or null when the run was stopped while waiting. No timeout: a person is present and the run
- *  changes nothing until they answer (an unanswered question is never a guess). */
-export async function readAnswers(runDir: string, n: number, signal?: AbortSignal, pollMs = 200): Promise<number[] | null> {
+/** One answer: a choice index, or null when the person gave none (the terminal input ended, Ctrl-D): the caller then does what an unattended run does. */
+export type AskAnswer = number | null;
+/** Worker side: the answers to the question set `askId`, one per question, or null when the run was stopped while waiting. No timeout: a person is present and
+ *  the run changes nothing until they answer or end the input (an unanswered question is never a guess). A file from another question set is ignored. */
+export async function readAnswers(runDir: string, n: number, askId: string, signal?: AbortSignal, pollMs = 200): Promise<AskAnswer[] | null> {
   const p = join(runDir, INTENT_ANSWER_FILE);
   for (;;) {
     if (signal?.aborted) return null;
-    if (existsSync(p)) { try { const a = (JSON.parse(readFileSync(p, "utf8")) as { answers?: unknown }).answers; if (Array.isArray(a) && a.length === n && a.every((x) => Number.isInteger(x) && x >= 0)) return a as number[]; } catch { /* half written: read again */ } }
+    if (existsSync(p)) { try { const o = JSON.parse(readFileSync(p, "utf8")) as { ask_id?: unknown; answers?: unknown }, a = o.answers; if (o.ask_id === askId && Array.isArray(a) && a.length === n && a.every((x) => x === null || (Number.isInteger(x) && x >= 0))) return a as AskAnswer[]; } catch { /* half written: read again */ } }
     await new Promise((r) => setTimeout(r, pollMs));
   }
 }
@@ -84,21 +90,37 @@ export function replyChoice(reply: string, q: AskQuestion): number | null {
   const t = reply.trim(); if (t === "") return q.default;
   const n = Number(t); return Number.isInteger(n) && n >= 1 && n <= q.choices.length ? n - 1 : null;
 }
-/** Supervisor side (owns the terminal): asks each question in turn and hands the answers to the worker through the run dir. Opens a reader only when called. */
-export async function askQuestions(questions: AskQuestion[], runDir: string): Promise<void> {
-  const rl = createInterface({ input: process.stdin, output: process.stdout }), answers: number[] = [];
+/** Supervisor side (owns the terminal): asks each question in turn and hands the answers, with the set's ask_id, to the worker through the run dir. Opens a
+ *  reader only when called. End of input (Ctrl-D) answers the open question and the rest with null (no answer), so the worker never waits for ever; Ctrl-C is
+ *  sent on to the run's process group as a terminal interrupt (the reader holds the terminal raw, so the terminal sends none) and writes nothing. */
+export async function askQuestions(questions: AskQuestion[], runDir: string, input: NodeJS.ReadableStream = process.stdin, output: NodeJS.WritableStream = process.stdout, interrupt: () => void = () => process.kill(0, "SIGINT")): Promise<void> {
+  const rl = createInterface({ input, output }), answers: AskAnswer[] = [];
+  let ended = false, interrupted = false, wake: ((r: string | null) => void) | null = null;
+  rl.on("SIGINT", () => { interrupted = true; rl.close(); });
+  rl.on("close", () => { ended = true; wake?.(null); });
   try {
     for (const [i, q] of questions.entries()) {
-      for (;;) { const reply: string = await new Promise((res) => rl.question(`\n${questionText(q, i + 1, questions.length)}`, res)); const c = replyChoice(reply, q); if (c !== null) { answers.push(c); break; } }
+      for (;;) {
+        const reply: string | null = ended ? null : await new Promise<string | null>((res) => { wake = res; rl.question(`\n${questionText(q, i + 1, questions.length)}`, res); });
+        wake = null;
+        if (reply === null) break;
+        const c = replyChoice(reply, q); if (c !== null) { answers.push(c); break; }
+      }
+      if (ended) break;
     }
   } finally { rl.close(); }
-  writeFileSync(join(runDir, INTENT_ANSWER_FILE), `${JSON.stringify({ answers })}\n`, "utf8");
+  if (interrupted) { interrupt(); return; }
+  while (answers.length < questions.length) answers.push(null);
+  writeFileSync(join(runDir, INTENT_ANSWER_FILE), `${JSON.stringify({ ask_id: questions[0]?.ask_id ?? "", answers })}\n`, "utf8");
 }
-/** Worker side: with a person present, emit the questions and wait for the answers; unattended (or nothing to ask) is null at once, never a wait. */
-export async function workerAsk(questions: AskQuestion[], runDir: string, env: NodeJS.ProcessEnv, emit: (data: Record<string, unknown>) => void, signal?: AbortSignal): Promise<number[] | null> {
+/** Worker side: with a person present, remove any earlier answer, emit the questions under a fresh ask_id and wait for their answers; unattended (or nothing
+ *  to ask) is null at once, never a wait. */
+export async function workerAsk(questions: AskQuestion[], runDir: string, env: NodeJS.ProcessEnv, emit: (data: Record<string, unknown>) => void, signal?: AbortSignal): Promise<AskAnswer[] | null> {
   if (!questions.length || !attended(env)) return null;
-  emit({ intent_question: true, questions });
-  return readAnswers(runDir, questions.length, signal);
+  const askId = randomUUID();
+  try { rmSync(join(runDir, INTENT_ANSWER_FILE), { force: true }); } catch { /* the id still keeps an earlier answer out */ }
+  emit({ intent_question: true, ask_id: askId, questions: questions.map((q) => ({ ...q, ask_id: askId })) });
+  return readAnswers(runDir, questions.length, askId, signal);
 }
 /** LOKI_CONFIRM=1: the consent question, asked through the same channel after the card is printed. Returns true when the person declined. */
 export const CONSENT_QUESTION: AskQuestion = { question: "Proceed with this intent?", choices: ["Yes, build it", "No, stop here"], default: 0 };
@@ -107,6 +129,7 @@ export async function workerConfirm(runDir: string, env: NodeJS.ProcessEnv, emit
   if (!attended(env)) { say("Intent confirmation skipped (LOKI_CONFIRM=1 but no interactive TTY)"); return false; }
   const a = await workerAsk([CONSENT_QUESTION], runDir, env, emit, signal);
   if (a?.[0] === 1) { say("Stopped at the intent card: you answered no. Nothing was implemented."); return true; }
+  if (a && a[0] === null) { say("Stopped at the intent card: the input ended before you answered, so there is no consent. Nothing was implemented."); return true; } // LOKI_CONFIRM asks for consent: no answer is not a yes
   return false;
 }
 
@@ -215,7 +238,8 @@ export function defaultIndex(q: Pick<UnderstandQuestion, "choices" | "default">)
 }
 /** Where a default's evidence was confirmed by code, never by the model's word (lead ruling 5): answered (a person chose it at the start), maintainer (a quote
  *  found in a comment by a trusted author), existing_tests (a quote found in a named test file at the base), docs (a quote found in a named documentation file
- *  at the base), task_preferred (a quote found in the request itself: its own words settle it, ruling 6), else none. The quote must name the picked option
+ *  at the base), task_preferred (a quote found in the request itself, in a statement that names no other choice and is not a question or an either/or:
+ *  its own words settle it, ruling 6), else none. `others` are the question's other choices. The quote must name the picked option
  *  (its text, or every word of three letters or more in it). Only none holds the label (seal.ts runPickedChoice). */
 export type DecisionBasis = "answered" | "maintainer" | "existing_tests" | "docs" | "task_preferred" | "none";
 export interface EvidenceSources { task: string; comments: readonly { author: string; association: string; body: string }[]; fileAtBase: (path: string) => string | null; isTest: (path: string) => boolean }
@@ -227,7 +251,7 @@ export const quotesIn = (reason: string): string[] => [...reason.matchAll(/"([^"
 /** Repository paths a reason names (a token with a slash or a file extension). Pure. */
 export const pathsIn = (reason: string): string[] => [...new Set((reason.match(/[A-Za-z0-9_@.\-/]+/g) ?? []).map((t) => t.replace(/^\.\//, "").replace(/[.:,;]+$/, "")).filter((t) => t.length >= 3 && (/\//.test(t) || /\.[A-Za-z0-9]{1,6}$/.test(t)) && !/^https?:/.test(t)))];
 /** The basis code can confirm for a default's reason, checked in the order above. Never throws. */
-export function confirmedBasis(reason: string, src: EvidenceSources, choice = ""): { basis: DecisionBasis; evidence: string } {
+export function confirmedBasis(reason: string, src: EvidenceSources, choice = "", others: readonly string[] = []): { basis: DecisionBasis; evidence: string } {
   try {
     const words = (choice.toLowerCase().match(/[a-z0-9_]{3,}/g) ?? []), names = (q: string): boolean => { const l = q.toLowerCase(); return !choice.trim() || l.includes(choice.trim().toLowerCase()) || (words.length > 0 && words.every((w) => l.includes(w))); };
     const all = quotesIn(reason), quotes = all.filter(names); // a quote confirms a pick only when it names the picked option: a true but unrelated quote confirms nothing
@@ -240,7 +264,12 @@ export function confirmedBasis(reason: string, src: EvidenceSources, choice = ""
       if (q) return { basis: want, evidence: `${p} at the base commit says ${JSON.stringify(q)}` };
     }
     const own = quotes.find((q) => has(src.task, q));
-    return own ? { basis: "task_preferred", evidence: `the request says ${JSON.stringify(own)}` } : { basis: "none", evidence: "the quoted text was not found in a trusted comment, a named test or doc file at the base, or the request" };
+    if (!own) return { basis: "none", evidence: "the quoted text was not found in a trusted comment, a named test or doc file at the base, or the request" };
+    // ruling 6 only for a request that states its preference: one that also names another choice, or carries the quote in a question or an either/or, leaves the choice open
+    const task = flat(src.task).toLowerCase(), other = others.find((o) => { const mine = new Set(words), ws = (o.toLowerCase().match(/[a-z0-9_]{3,}/g) ?? []).filter((w) => !mine.has(w)); return o.trim() !== "" && (task.includes(o.trim().toLowerCase()) || (ws.length > 0 && ws.every((w) => new RegExp(`\\b${w}\\b`).test(task)))); });
+    if (other) return { basis: "none", evidence: `the request also names another choice (${JSON.stringify(other)}), so it does not settle this one` };
+    const open = flat(src.task).split(/(?<=[.?!;])\s+/).filter((t) => t.toLowerCase().includes(own.toLowerCase())).some((t) => /\?\s*$/.test(t) || /^\W*(?:should|shall|do|does|did|can|could|would|will|is|are|which|what|how)\b/i.test(t) || /\b(?:either|whether|or)\b/i.test(t)); // a question, with or without its mark, or an either/or
+    return open ? { basis: "none", evidence: `the request says ${JSON.stringify(own)} only in a question or an either/or, so it does not settle the choice` } : { basis: "task_preferred", evidence: `the request says ${JSON.stringify(own)}` };
   } catch { return { basis: "none", evidence: "the evidence could not be checked" }; }
 }
 const oneLine = (t: string, n: number): string => { const c = Array.from(t.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim()); return c.length > n ? `${c.slice(0, n - 3).join("")}...` : c.join(""); };

@@ -158,8 +158,9 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   let capAtMs = startMs + softCapS(ctx.capS) * 1000; // 14/15 of capS for the default/deep caps; see softCapS above
   const capCtl = new AbortController();
   // RELEASE A ASK ONCE: time spent waiting for a person's answer counts against no time cap and no stage limit. The cap timer and every running stage's
-  // limit timer stop while holdClock runs; afterwards each goes on with what it had left, and the run start and the cap move forward by the wait.
-  const held = clockHold((heldMs) => { startMs += heldMs; capAtMs += heldMs; ctx.emit("person.waited", null, { wait_s: Math.round(heldMs / 1000) }); }), stageTimer = held.timer;
+  // limit timer stop while holdClock runs; afterwards each goes on with what it had left, and the run start and the cap move forward by the wait. ctx.startedAtMs
+  // keeps the real start (the receipt reads it); ctx.heldMs (on sctx too: stages get that copy) carries the wait, so a limit measured from the start subtracts it (xreview.ts roomS).
+  const held = clockHold((heldMs) => { startMs += heldMs; capAtMs += heldMs; ctx.heldMs = sctx.heldMs = (ctx.heldMs ?? 0) + heldMs; ctx.emit("person.waited", null, { wait_s: Math.round(heldMs / 1000) }); }), stageTimer = held.timer;
   const holdClock = held.hold;
   let capTimer = stageTimer(() => capCtl.abort(), Math.max(0, capAtMs - ctx.clock.now())); // NO-DEFAULT-BUDGET: no cap (Infinity) arms nothing
   // NO-DEFAULT-BUDGET: Loki sets no stage limit, round count or turn cap of its own (only LOKI_E10_DEFAULT_BUDGETS=1 restores them); a user time limit

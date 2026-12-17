@@ -913,6 +913,10 @@ let calls = 0, reply: unknown = null;
 oc.__setJudgeCallForTests(async () => { calls++; return { text: JSON.stringify(reply), usd: 0.01, outcome: "ok" }; });
 const events: { type: string; data: Record<string, unknown> }[] = [];
 const mk = (n: string) => { const x = join(W, `ask-${n}`); mkdirSync(x, { recursive: true }); events.length = 0; return { runDir: x, repoDir: x, baseSha: "", emit: (type: string, _st: unknown, data: Record<string, unknown>) => { events.push({ type, data }); } }; };
+// The supervisor's side of an attended question in these legs: wait for the worker's intent_question event and answer that question set by its ask_id (the
+// worker reads only answers carrying the id it emitted). A leg whose question never goes out answers nothing and fails on its own assertions.
+const answerAsk = (runDir: string, answers: (number | null)[], nth = 1, afterMs = 0) => { const t = Date.now(), poll = setInterval(() => { const asks = events.filter((e) => e.type === "variant" && e.data["intent_question"] === true); if (asks.length >= nth && Date.now() - t >= afterMs) { clearInterval(poll); writeFileSync(join(runDir, ic.INTENT_ANSWER_FILE), JSON.stringify({ ask_id: asks[nth - 1]!.data["ask_id"], answers })); } else if (Date.now() - t > 8000) clearInterval(poll); }, 20); };
+const within = <T,>(p: Promise<T>, ms = 8000): Promise<T | "timeout"> => Promise.race([p, new Promise<"timeout">((r) => setTimeout(() => r("timeout"), ms))]);
 const base = { size: "small", title: "Dark mode", acceptance: [{ line: "the app has a dark mode", source: "stated", from: "" }], contradictions: [], not_here: null };
 const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessions\nbe deleted, or kept and marked expired?", choices: ["Delete them", "Keep them and mark them expired"], default: "Delete them", blocks: false, default_reason: "", ...o });
 
@@ -931,7 +935,7 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
 // Leg 2: an attended question: the worker emits the numbered choices and waits; the person's pick (choice 2, not the default) is recorded as answered and
 // does not hold the label.
 { reply = { ...base, assumptions: [], questions: [q({ default_reason: "the request does not say" })] }; process.env["LOKI_INTENT_TTY"] = "1";
-  const ctx = mk("attended"); setTimeout(() => writeFileSync(join(ctx.runDir, ic.INTENT_ANSWER_FILE), JSON.stringify({ answers: [1] })), 400);
+  const ctx = mk("attended"); answerAsk(ctx.runDir, [1], 1, 400);
   const t0 = Date.now(), r = await pl.understandFor(ctx, { source: "text" }, "expire old sessions", null, null), waited = Date.now() - t0; delete process.env["LOKI_INTENT_TTY"];
   const d = (r.data["understand_decisions"] as string[] | undefined) ?? [], asked = events.find((e) => e.type === "variant" && e.data["intent_question"] === true)?.data["questions"] as { choices: string[]; default: number | null }[] | undefined;
   const rec = pl.readUnderstand(ctx.runDir);
@@ -974,7 +978,7 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   await h.hold(() => new Promise((r) => setTimeout(r, 400))); const firedInWait = firedAt; await new Promise((r) => setTimeout(r, 300));
   reply = { ...base, assumptions: [], questions: [q({ default_reason: "the request does not say" })] }; process.env["LOKI_INTENT_TTY"] = "1";
   let viaHold = 0; const ctx = { ...mk("held"), holdClock: async <T,>(w: () => Promise<T>) => { viaHold++; return w(); } };
-  setTimeout(() => writeFileSync(join(ctx.runDir, ic.INTENT_ANSWER_FILE), JSON.stringify({ answers: [0] })), 200);
+  answerAsk(ctx.runDir, [0], 1, 200);
   await pl.understandFor(ctx, { source: "text" }, "expire old sessions", null, null); delete process.env["LOKI_INTENT_TTY"];
   const run = (held: number) => wp.spawnWorker(["sleep", "1"], { PATH: process.env.PATH }, W, 300, 200, () => {}, undefined, () => {}, () => held);
   const kept = await run(1500), cut = await run(0);
@@ -1015,12 +1019,91 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   res("ASK9 a blocking question with a default stops an unattended run; LOKI_E10_ASSUME=1 takes the default as Evidence (none), which holds the label",
     r.data["question_blocked"] === true && r2.data["question_blocked"] === undefined && d2.length === 1 && d2[0]!.includes("Evidence (none)") && se.runPickedChoice(d2[0]!), { r: r.data["question_blocked"], d2 });
 }
+// Leg 10 (rel-a-fix1): with LOKI_CONFIRM=1 and one understand question, the consent question is its own question set: the answer to the understand
+// question is never read again as the consent answer. Pick 2 then consent yes builds; pick 1 then consent no stops. A stale answer file and an answer with
+// another set's id are never read. Plant: workerAsk without a fresh ask_id or without removing the earlier file (ASK10 red: case b proceeds, or case a stops).
+{ reply = { ...base, assumptions: [], questions: [q({ default_reason: "the request does not say" })] }; process.env["LOKI_INTENT_TTY"] = "1"; process.env["LOKI_CONFIRM"] = "1";
+  const run = async (n: string, pick: number, consent: number) => { const ctx = mk(n); writeFileSync(join(ctx.runDir, ic.INTENT_ANSWER_FILE), JSON.stringify({ ask_id: "stale", answers: [1] })); answerAsk(ctx.runDir, [pick], 1, 100); answerAsk(ctx.runDir, [consent], 2, 100); const r = await within(pl.understandFor(ctx, { source: "text" }, "expire old sessions", null, null)); return { r, asks: events.filter((e) => e.type === "variant" && e.data["intent_question"] === true).map((e) => e.data["ask_id"]) }; };
+  const a = await run("confirm-yes", 1, 0), b = await run("confirm-no", 0, 1);
+  const ra = a.r === "timeout" ? null : a.r, rb = b.r === "timeout" ? null : b.r; delete process.env["LOKI_INTENT_TTY"]; delete process.env["LOKI_CONFIRM"];
+  const da = (ra?.data["understand_decisions"] as string[] | undefined) ?? [];
+  res("ASK10 consent is keyed to its own question: pick 2 then yes builds, pick 1 then no stops; each answer is read only by the question set it answers",
+    !!ra && !!rb && ra.stop === false && ra.data["intent_declined"] === undefined && da[0]?.includes("implement option 2") === true && rb.stop === true && rb.data["intent_declined"] === true
+    && a.asks.length === 2 && b.asks.length === 2 && typeof a.asks[0] === "string" && a.asks[0] !== a.asks[1], { a: ra ? { stop: ra.stop, d: da } : "timeout", b: rb ? { stop: rb.stop, declined: rb.data["intent_declined"] } : "timeout", asks: [a.asks, b.asks] });
+}
+// Leg 11 (rel-a-fix1): the input ends at the prompt (Ctrl-D): askQuestions writes "no answer" for the open question and every one after it, keyed to the set,
+// instead of waiting for ever; the worker then takes the default and records it (a blocking question stops, as unattended), and consent with no answer stops.
+// Plant: askQuestions without its close handler (ASK11 red: the ask times out).
+{ const { PassThrough } = await import("node:stream"), d = join(W, "ask-eof"); mkdirSync(d, { recursive: true });
+  const qs = [{ question: "Q1?", choices: ["a", "b"], default: 0, ask_id: "set-1" }, { question: "Q2?", choices: ["c", "d"], default: 1, ask_id: "set-1" }];
+  const inp = new PassThrough(), sink = new PassThrough(); sink.resume(); setTimeout(() => inp.end(), 100);
+  const done = await within(ic.askQuestions(qs, d, inp, sink, () => {}), 3000), file = existsSync(join(d, ic.INTENT_ANSWER_FILE)) ? JSON.parse(readFileSync(join(d, ic.INTENT_ANSWER_FILE), "utf8")) : null;
+  const inp2 = new PassThrough(); setTimeout(() => { inp2.write("2\n"); setTimeout(() => inp2.end(), 50); }, 50); await within(ic.askQuestions(qs, d, inp2, sink, () => {}), 3000);
+  const file2 = existsSync(join(d, ic.INTENT_ANSWER_FILE)) ? JSON.parse(readFileSync(join(d, ic.INTENT_ANSWER_FILE), "utf8")) : { answers: "none written" };
+  reply = { ...base, assumptions: [], questions: [q({ default_reason: "the request does not say" })] }; process.env["LOKI_INTENT_TTY"] = "1";
+  const ctx = mk("eof"); answerAsk(ctx.runDir, [null], 1, 50); const r = await within(pl.understandFor(ctx, { source: "text" }, "expire old sessions", null, null)), rr = r === "timeout" ? null : r;
+  process.env["LOKI_CONFIRM"] = "1"; reply = { ...base, assumptions: [], questions: [] }; const ctx2 = mk("eof-consent"); answerAsk(ctx2.runDir, [null], 1, 50);
+  const r2 = await within(pl.understandFor(ctx2, { source: "text" }, "expire old sessions", null, null)), rr2 = r2 === "timeout" ? null : r2; delete process.env["LOKI_INTENT_TTY"]; delete process.env["LOKI_CONFIRM"];
+  const ans = pl.readUnderstand(ctx.runDir)?.asked?.answers[0];
+  res("ASK11 end of input at the prompt: no answer is written for the open questions (keyed to the set), the default is taken and recorded, and consent with no answer stops",
+    done !== "timeout" && JSON.stringify(file) === JSON.stringify({ ask_id: "set-1", answers: [null, null] }) && JSON.stringify(file2.answers) === "[1,null]"
+    && !!rr && rr.stop === false && ans?.by === "default" && ans?.choice === 0 && !!rr2 && rr2.stop === true && rr2.data["intent_declined"] === true, { done, file, file2, ans, r2: rr2?.stop });
+}
+// Leg 12 (rel-a-fix1): a person's answer time counts against no limit measured from the run's start. runMachine with fake stages and stage limits on: the
+// plan stage waits 600 ms inside ctx.holdClock under a 300 ms limit and still completes; the later stage's review room (xreview.ts roomS) does not count
+// the wait, while ctx.startedAtMs keeps the real start for the receipt; and a timer that has fired never fires again after a later hold. Plants: machine.ts
+// passing no holdClock to the stages, or arming the stage timer with armTimer instead of clockHold's timer (ASK12 red: plan killed); not recording heldMs
+// on the context (ASK12 red: room counts the wait); clockHold keeping a fired timer live (ASK12 red: fired twice).
+{ const ma = await import(R + "/loki-ts/src/engine10/machine.ts"), ty = await import(R + "/loki-ts/src/engine10/types.ts"), xr = await import(R + "/loki-ts/src/engine10/stages/xreview.ts");
+  process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; const d = join(W, "held-machine"); mkdirSync(d, { recursive: true });
+  let room = NaN, heldSeen = NaN, startSeen = NaN; const t0 = Date.now(), evs: string[] = [];
+  const stage = (name: string, limitS: number, run: (c: Record<string, unknown>) => Promise<unknown>) => ({ name, targetS: limitS, limitS, run: async (c: Record<string, unknown>) => { await run(c); return { status: "completed", data: {} }; } });
+  const stages: Record<string, unknown> = {
+    intake: stage("intake", 30, async () => {}),
+    plan: stage("plan", 0.3, async (c) => { const w = () => new Promise((r) => setTimeout(r, 600)); await (typeof c["holdClock"] === "function" ? (c["holdClock"] as (f: () => Promise<unknown>) => Promise<unknown>)(w) : w()); }),
+    seal: stage("seal", 30, async (c) => { room = xr.roomS(c as never); heldSeen = Number(c["heldMs"]); startSeen = Number(c["startedAtMs"]); }),
+  };
+  const ctx = { runId: "e10-held", repoDir: d, runDir: d, baseSha: "", branch: "main", provider: "claude", model: "sonnet", deep: false, capS: 2000, emit: (type: string) => { evs.push(type); }, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: {}, clock: { now: () => Date.now() }, outputs: () => ({}) };
+  const mres = await within(ma.runMachine(ctx as never, { load: async (n: string) => (stages[n] ?? null) as never, flow: ["intake", "plan", "seal"] as never, startedAtMs: t0 }), 10000);
+  delete process.env["LOKI_E10_DEFAULT_BUDGETS"];
+  const plan = mres === "timeout" ? undefined : mres.outputs.plan, elapsed = (Date.now() - t0) / 1000, noWait = ty.backstopS(2000) - 55 - (elapsed - 0.55);
+  let fired = 0; const h = ty.clockHold(); h.timer(() => { fired++; }, 30); await new Promise((r) => setTimeout(r, 80)); await h.hold(() => new Promise((r) => setTimeout(r, 50))); await new Promise((r) => setTimeout(r, 80));
+  res("ASK12 answer time is not counted from the run's start: a stage under a shorter limit waits inside holdClock and completes, the review room leaves the wait out, the receipt keeps the real start, a fired timer never fires again",
+    plan !== undefined && evs.includes("person.waited") && heldSeen >= 550 && room >= noWait && startSeen === t0 && fired === 1, { plan, evs, heldSeen, room, noWait, startSeen, t0, fired });
+}
+// Leg 13 (rel-a-fix1): a quote from the request settles a choice (task_preferred) only when the request states that preference. A request that names both
+// options, or carries the quote only in a question, leaves the choice open: the default is Evidence (none) and holds the label (seal.ts runPickedChoice on
+// the line the stage produced). A request that plainly prefers one option still counts. Plant: confirmedBasis without the other-choice and question checks (ASK13 red).
+{ const pick = async (n: string, task: string) => { reply = { ...base, assumptions: [], questions: [q({ default_reason: 'the request says "delete them"' })] }; const r = await pl.understandFor(mk(n), { source: "text" }, task, null, null); return ((r.data["understand_decisions"] as string[] | undefined) ?? [])[0] ?? ""; };
+  const both = await pick("both-named", "expire old sessions. When a session expires, delete them or keep them and mark them expired, whichever fits the code"), asked = await pick("asked-only", "expire old sessions. Should we delete them when they expire"), plain = await pick("plain", "expire old sessions and delete them once they expire, no record is kept");
+  res("ASK13 the request's own words settle a choice only when it states the preference: naming both options or asking reads Evidence (none) and holds the label; a plain preference counts",
+    both.includes("Evidence (none)") && se.runPickedChoice(both) && asked.includes("Evidence (none)") && se.runPickedChoice(asked) && plain.includes("Evidence (task_preferred)") && !se.runPickedChoice(plain), { both, asked, plain });
+}
+// Leg 14 (rel-a-fix1 item 6, lead ruling): LOKI_MUTATION_STRICT=1 keeps the plan session for a normal task, so plan-scope.json gets behavior_change from a
+// session that read the code and the already-done veto (planFoundWork) reads it again; the session's brief carries the understand call's assumptions and asks no
+// question. Without strict the same task runs no plan session. Plant: plan.ts skipping the session under strict (ASK14 red: no session, no veto).
+{ const { execSync } = await import("node:child_process"), ad = await import(R + "/loki-ts/src/features/speed/already_done_async.ts");
+  const run = async (n: string, strict: boolean) => {
+    reply = { ...base, size: "normal", assumptions: [{ assumption: "sessions expire after 30 days", evidence: "none" }], questions: [] };
+    const d = join(W, `strict-${n}`), rd = join(d, ".loki", "runs", "r"); mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d });
+    writeFileSync(join(d, "repomap.json"), JSON.stringify({ files: ["src/app.ts"], entries: [], truncated: false }));
+    const intake = { source: "text", task: "expire old sessions", repomap_ref: join(d, "repomap.json"), testmap: { runners: ["bun"], tests: [] } }, briefs: string[] = [];
+    const ctx = { provider: "claude", model: "sonnet", runId: "r", repoDir: d, runDir: rd, baseSha: "", outputs: () => ({ intake }), emit: (type: string, _s: unknown, data: Record<string, unknown>) => { events.push({ type, data }); }, tests: { impacted: () => [] },
+      sessions: { run: async (o: { brief: string }) => { briefs.push(o.brief); writeFileSync(join(rd, "plan-output.txt"), "1. change src/app.ts\n"); writeFileSync(join(rd, "plan-scope.json"), JSON.stringify({ files: ["src/app.ts"], behavior_change: true })); return { exit: 0, killed: false, markers: {}, durationS: 1 }; } } };
+    if (strict) process.env["LOKI_MUTATION_STRICT"] = "1"; else delete process.env["LOKI_MUTATION_STRICT"]; events.length = 0;
+    try { const r = await within(pl.planStage.run(ctx as never, new AbortController().signal)); return { r: r === "timeout" ? null : r, briefs, veto: ad.planFoundWork(rd), asks: events.filter((e) => e.data["intent_question"] === true).length }; } finally { delete process.env["LOKI_MUTATION_STRICT"]; }
+  };
+  const on = await run("on", true), off = await run("off", false);
+  res("ASK14 strict keeps the plan session for a normal task: behavior_change comes from the session, the already-done veto reads it, the brief carries the understand assumptions and no second question is asked; without strict no session runs",
+    on.r?.status === "completed" && on.r.data["behavior_change"] === true && on.veto === true && on.briefs.length === 1 && on.briefs[0]!.includes("behavior_change") && on.briefs[0]!.includes("sessions expire after 30 days") && on.asks === 0
+    && off.r?.status === "skipped" && off.briefs.length === 0 && off.veto === false, { on: { st: on.r?.status, bc: on.r?.data["behavior_change"], veto: on.veto, n: on.briefs.length, asks: on.asks }, off: { st: off.r?.status, n: off.briefs.length, veto: off.veto } });
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*"PASS ASK12"*"PASS ASK13"*"PASS ASK14"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
