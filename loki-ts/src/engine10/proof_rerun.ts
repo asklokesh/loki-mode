@@ -20,6 +20,7 @@ import { MANIFEST } from "../e10ext/commit_filter.ts";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
 import { changedSymbols, CODE_FILE_EXT } from "../util/check_result.ts";
 import { isTestFile } from "../util/test_file_text.ts";
+import { escapeRegex } from "../util/regex_escape.ts";
 
 /** RW-02 TITLE STAND-IN (LOKI_E10_TITLE_ACCEPTANCE, default on; 0/off/false/no opts out): the lines of a run on the proof road whose task has no acceptance
  *  list of its own. The plan's intent-card "Acceptance:" lines when a plan session ran for its own reasons (a large or hard task, consent); otherwise the
@@ -698,6 +699,8 @@ export async function proofOnBase(repoDir: string, runDir: string, baseSha: stri
 // copy and the script is run once more.
 /** On by default; LOKI_E10_OWN_PROOF=0 opts out (the proof is then the runner-read fail-then-pass alone). */
 export const ownProofOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_OWN_PROOF"] ?? "").trim());
+/** Whether `text` names `sym` as a whole word (raw text: a name inside a quoted program counts, which identifierSet would drop with the string). Pure. */
+export const namesSymbol = (text: string, sym: string): boolean => new RegExp(`(?<![\\w$])${escapeRegex(sym)}(?![\\w$])`).test(text);
 /** A failed step whose failure is a start failure, not a behaviour: the shell could not run the command (exit 126 or 127), or what the step printed says that a
  *  file, module, command, symbol or member does not exist. Without the change such a step shows only that something the change brought is absent, which is
  *  the runner-read proof's MISSING_API rule: a test of a thing the base lacks is never proof. The text is the helper's own line for the step (its command and
@@ -711,17 +714,25 @@ export function stepNamesFile(cmd: string, file: string): boolean {
   return cmd.split(/[\s"'`=:;|&()<>]+/).filter(Boolean).some((t) => { const w = t.replace(/^\.\//, ""); return w === file || w.endsWith(`/${file}`) || (w.includes("/") && !w.startsWith("/") && file.endsWith(`/${w}`)); });
 }
 /** HIDDEN-START (#742): a failed step of the run without the change whose wider output (the last 40 lines it printed, `more`) shows a start failure that its last
- *  three lines do not (a stack trace below "TypeError: x is not a function"). Such a step failed only because something the change brings is absent. */
-const hiddenStart = (c: ProofCheck): boolean => !c.ok && !stepStartFailure(c) && !!c.more && STEP_START_RE.test(c.more);
+ *  three lines do not (a stack trace below "TypeError: x is not a function"), about a symbol in `invented`: one the change declares, the base lacks and the
+ *  task never names (seal.ts keptSymbols). Such a step failed only because something the change made up is absent. A start failure about anything else (an
+ *  ordinary crash the change fixes, "items.map is not a function", or a missing symbol the task asks for) is not one: the step counts as on 11.245.0. Within
+ *  START_NEAR characters of the start-failure text, either side, is where the missing name is read. */
+const START_NEAR = 120, START_RE_ALL = new RegExp(STEP_START_RE.source, "gi");
+const hiddenStart = (c: ProofCheck, invented: readonly string[]): boolean => {
+  if (c.ok || invented.length === 0 || !c.more || stepStartFailure(c)) return false;
+  for (const m of c.more.matchAll(START_RE_ALL)) { const near = c.more.slice(Math.max(0, m.index - START_NEAR), m.index + m[0].length + START_NEAR); if (invented.some((s) => namesSymbol(near, s))) return true; }
+  return false;
+};
 /** Which passing step of the change may count as proof at all, beside the three runs: OWN-PROOF-KEPT (#840, seal.ts ownStepRule) passes a rule that refuses a
  *  step naming only a symbol the change invented. Absent, every step may. */
 export type StepCounts = (c: ProofCheck) => boolean;
 /** The three runs' predicate behind failsWithoutChange and withoutOutcomes: a step ran repository code, passed in the control and not there as a failure, failed
  *  without the change and never passed there, printed at least one line, and failed for a reason that is not a start failure (stepStartFailure, or HIDDEN-START
- *  when `hidden` is true: a start failure only its wider output shows). `readers`: whether a step that only reads a file counts. */
-function threeRuns(control: ProofCheck[], without: ProofCheck[], hidden = true): { k: (c: ProofCheck) => string; base: (c: ProofCheck, readers: boolean) => boolean; cOk: Set<string>; cBad: Set<string>; wOk: Set<string>; wBad: Set<string>; wStart: Set<string>; wSaid: Set<string> } {
+ *  about one of the `invented` symbols: a start failure only its wider output shows). `readers`: whether a step that only reads a file counts. */
+function threeRuns(control: ProofCheck[], without: ProofCheck[], invented: readonly string[] = []): { k: (c: ProofCheck) => string; base: (c: ProofCheck, readers: boolean) => boolean; cOk: Set<string>; cBad: Set<string>; wOk: Set<string>; wBad: Set<string>; wStart: Set<string>; wSaid: Set<string> } {
   const k = (c: ProofCheck): string => `${c.item}\u0001${c.what}`, set = (cs: ProofCheck[], ok: boolean): Set<string> => new Set(cs.filter((c) => c.ok === ok).map(k));
-  const cOk = set(control, true), cBad = set(control, false), wOk = set(without, true), wBad = set(without, false), wStart = new Set(without.filter((c) => stepStartFailure(c) || (hidden && hiddenStart(c))).map(k)), wSaid = new Set(without.filter((c) => !c.ok && (c.printed ?? "").trim() !== "").map(k));
+  const cOk = set(control, true), cBad = set(control, false), wOk = set(without, true), wBad = set(without, false), wStart = new Set(without.filter((c) => stepStartFailure(c) || hiddenStart(c, invented)).map(k)), wSaid = new Set(without.filter((c) => !c.ok && (c.printed ?? "").trim() !== "").map(k));
   return { k, cOk, cBad, wOk, wBad, wStart, wSaid, base: (c, readers) => c.real === true && cOk.has(k(c)) && !cBad.has(k(c)) && wBad.has(k(c)) && !wOk.has(k(c)) && !wStart.has(k(c)) && wSaid.has(k(c)) && (readers || c.kind !== "reader") };
 }
 /** The steps of the change's own proof: passing, repository-running steps on the change that also pass in an untouched copy of the checkout (the control: a
@@ -729,15 +740,15 @@ function threeRuns(control: ProofCheck[], without: ProofCheck[], hidden = true):
  *  that is not a start failure (stepStartFailure, or one only its wider output shows: HIDDEN-START) and that printed at least one line: a silent failure (`cli newcmd | grep -q ok` swallows the base's "unknown
  *  command" and exits 1) says nothing about why the step failed, so it proves nothing about behaviour. `counts` (StepCounts) may refuse a step besides. Paired by item and description, as compareWithBase pairs them; a step a run never reached, or that passed
  *  without the change, is not one. Pure. */
-export function failsWithoutChange(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], readersCount = true, counts?: StepCounts, hidden = true): string[] {
-  const r = threeRuns(control, without, hidden);
+export function failsWithoutChange(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], readersCount = true, counts?: StepCounts, invented: readonly string[] = []): string[] {
+  const r = threeRuns(control, without, invented);
   return [...new Set(head.filter((c) => c.ok && r.base(c, readersCount) && (counts?.(c) ?? true)).map((c) => c.what))];
 }
 /** D2: per acceptance item, how many of its passing checks on the change are the change's own (failsWithoutChange) and how many also pass in the copy
  *  without the change (a PROVED line there for the same item and description, paired by count as compareWithBase pairs them). A check that is neither
  *  (never reached without the change, a start failure, a silent failure, a failure in the control) is in neither count. Pure. */
-export function itemSplit(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], readersCount = true, counts?: StepCounts): Record<string, { change: number; before: number }> {
-  const k = (c: ProofCheck): string => `${c.item}\u0001${c.what}`, own = new Set(failsWithoutChange(head, control, without, readersCount, counts)), left = new Map<string, number>();
+export function itemSplit(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], readersCount = true, counts?: StepCounts, invented: readonly string[] = []): Record<string, { change: number; before: number }> {
+  const k = (c: ProofCheck): string => `${c.item}\u0001${c.what}`, own = new Set(failsWithoutChange(head, control, without, readersCount, counts, invented)), left = new Map<string, number>();
   for (const c of without) if (c.ok) left.set(k(c), (left.get(k(c)) ?? 0) + 1);
   const out: Record<string, { change: number; before: number }> = {};
   for (const c of head) {
@@ -775,8 +786,8 @@ export type WithoutOutcome = "passed without the change" | "failed without the c
 export interface WithoutCheck { item: string; what: string; outcome: WithoutOutcome }
 /** One outcome per passing check of the change, with the same predicates failsWithoutChange uses ("failed without the change" is exactly the counted kind; a
  *  step `counts` refuses that would count otherwise is "names only a symbol the change invented"; a HIDDEN-START step is a "start failure"). Pure. */
-export function withoutOutcomes(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], readersCount = true, counts?: StepCounts): { c: ProofCheck; outcome: WithoutOutcome }[] {
-  const { k, base, cOk, cBad, wOk, wBad, wStart, wSaid } = threeRuns(control, without);
+export function withoutOutcomes(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], readersCount = true, counts?: StepCounts, invented: readonly string[] = []): { c: ProofCheck; outcome: WithoutOutcome }[] {
+  const { k, base, cOk, cBad, wOk, wBad, wStart, wSaid } = threeRuns(control, without, invented);
   return head.filter((c) => c.ok).map((c) => {
     const outcome: WithoutOutcome = base(c, readersCount) ? ((counts?.(c) ?? true) ? "failed without the change" : "names only a symbol the change invented") : base(c, true) ? "reads a file only" : !cOk.has(k(c)) || cBad.has(k(c)) ? "failed in the untouched copy" : wOk.has(k(c)) ? "passed without the change" : wStart.has(k(c)) ? "start failure" : wBad.has(k(c)) ? (wSaid.has(k(c)) ? "reads a file only" : "silent failure") : "not reached";
     return { c, outcome };
@@ -789,19 +800,19 @@ export function withoutWhy(rows: readonly { outcome: WithoutOutcome }[]): string
   const by = new Map<string, number>(); for (const r of rows) if (r.outcome !== "passed without the change") by.set(r.outcome, (by.get(r.outcome) ?? 0) + 1);
   return `${pass} of ${n} checks also pass without the change; ${n - pass} did not pass there but do not count: ${[...by].map(([o, c]) => `${c} ${o}`).join(", ")}`;
 }
-/** The own proof for one run without the change, built from the three runs' checks. `counts`: StepCounts. hidden_start: the steps HIDDEN-START took out of the
- *  count (they would count on their last three lines alone). Pure. */
-export function ownProofOf(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], built: boolean, total: number, readersCount: boolean, counts?: StepCounts): OwnProof {
-  const steps = failsWithoutChange(head, control, without, readersCount, counts), rows = withoutOutcomes(head, control, without, readersCount, counts);
-  const hidden = failsWithoutChange(head, control, without, readersCount, counts, false).filter((st) => !steps.includes(st)).length; // HIDDEN-START (#742): a step that failed without the change only because something the change adds is missing never counts
-  return { ok: steps.length > 0, ...(hidden > 0 ? { hidden_start: hidden } : {}), steps, cmds: head.filter((c) => c.ok && c.real && steps.includes(c.what)).map((c) => c.cmd ?? ""), seconds: total, checks_without: without.length, checks_control: control.length, by_item: itemSplit(head, control, without, readersCount, counts), without_checks: rows.slice(0, 80).map((r) => ({ item: r.c.item, what: r.c.what.slice(0, 120), outcome: r.outcome })), ...(steps.length ? { before: steps.slice(0, 5).map((st) => ({ step: st, lines: [(without.find((c) => !c.ok && c.what === st)?.printed ?? "").slice(0, 300)].filter(Boolean) })) } : {}), ...(built ? { built: true as const } : {}), ...(steps.length ? {} : { why: without.length === 0 ? "the proof script printed no check when run without the change" : !readersCount && failsWithoutChange(head, control, without, true, counts).length > 0 ? "the only steps that fail without the change read a file, which does not show that a change to code works" : withoutWhy(rows) }) };
+/** The own proof for one run without the change, built from the three runs' checks. `counts`: StepCounts; `invented`: the change's invented symbols (HIDDEN-START,
+ *  none by default, so nothing is taken out). hidden_start: the steps HIDDEN-START took out of the count (they would count on their last three lines alone). Pure. */
+export function ownProofOf(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], built: boolean, total: number, readersCount: boolean, counts?: StepCounts, invented: readonly string[] = []): OwnProof {
+  const steps = failsWithoutChange(head, control, without, readersCount, counts, invented), rows = withoutOutcomes(head, control, without, readersCount, counts, invented);
+  const hidden = failsWithoutChange(head, control, without, readersCount, counts).filter((st) => !steps.includes(st)).length; // HIDDEN-START (#742): a step that failed without the change only because a symbol the change invented is missing never counts
+  return { ok: steps.length > 0, ...(hidden > 0 ? { hidden_start: hidden } : {}), steps, cmds: head.filter((c) => c.ok && c.real && steps.includes(c.what)).map((c) => c.cmd ?? ""), seconds: total, checks_without: without.length, checks_control: control.length, by_item: itemSplit(head, control, without, readersCount, counts, invented), without_checks: rows.slice(0, 80).map((r) => ({ item: r.c.item, what: r.c.what.slice(0, 120), outcome: r.outcome })), ...(steps.length ? { before: steps.slice(0, 5).map((st) => ({ step: st, lines: [(without.find((c) => !c.ok && c.what === st)?.printed ?? "").slice(0, 300)].filter(Boolean) })) } : {}), ...(built ? { built: true as const } : {}), ...(steps.length ? {} : { why: without.length === 0 ? "the proof script printed no check when run without the change" : !readersCount && failsWithoutChange(head, control, without, true, counts, invented).length > 0 ? "the only steps that fail without the change read a file, which does not show that a change to code works" : withoutWhy(rows) }) };
 }
 /** Runs the kept proof script in a copy of the checkout without the change (see the block comment above). `revert`: the change's non-test files, each with
  *  whether the change added it. An added file STAYS in the copy: removing it would make any step that touches it fail, which shows that the file exists
  *  and nothing about behaviour. Only files the base commit has are put back to their base content (read from the repository's objects, so no git command
  *  runs inside the copy and the run's own index is never touched); a change that only adds files therefore has no own proof. `builds`: the build commands of the packages that own those files, tried only when
  *  no step fails without them. Null when it is off or there is nothing to run. Never throws, never touches the working tree. */
-export async function proofWithoutChange(repoDir: string, runDir: string, baseSha: string | undefined, head: ProofRerun | null, revert: readonly { path: string; added: boolean }[], builds: readonly { cmd: string; cwd: string }[], signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env, opts: { readersCount?: boolean; counts?: StepCounts } = {}): Promise<OwnProof | null> {
+export async function proofWithoutChange(repoDir: string, runDir: string, baseSha: string | undefined, head: ProofRerun | null, revert: readonly { path: string; added: boolean }[], builds: readonly { cmd: string; cwd: string }[], signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env, opts: { readersCount?: boolean; counts?: StepCounts; invented?: readonly string[] } = {}): Promise<OwnProof | null> {
   if (!ownProofOn(env) || !proofRerunOn(env) || !baseSha || !head || head.refused || head.exit !== 0 || head.failed > 0 || !head.checks?.some((c) => c.ok && c.real) || !revert.some((f) => !f.added)) return null;
   let text = ""; try { text = readFileSync(join(runDir, PROOF_SCRIPT), "utf8"); } catch { return null; }
   const no = (why: string, seconds = 0): OwnProof => ({ ok: false, steps: [], cmds: [], why, seconds, checks_without: 0, checks_control: 0 });
@@ -841,7 +852,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     const control = await once("control"); if (typeof control === "string") return no(control, total);
     const key = (c: ProofCheck): string => `${c.item}\u0001${c.what}`, cOk = new Set(control.filter((c) => c.ok).map(key));
     if (!head.checks!.some((c) => c.ok && c.real && cOk.has(key(c)))) return { ...no("no step of the proof script passes in a copy of the checkout, so a failure there would say nothing about the change", total), checks_control: control.length };
-    const result = (without: ProofCheck[], built: boolean): OwnProof => ownProofOf(head.checks!, control, without, built, total, opts.readersCount !== false, opts.counts);
+    const result = (without: ProofCheck[], built: boolean): OwnProof => ownProofOf(head.checks!, control, without, built, total, opts.readersCount !== false, opts.counts, opts.invented ?? []);
     const w1 = await once("without"); if (typeof w1 === "string") return { ...no(w1, total), checks_control: control.length };
     const first = result(w1, false);
     if (first.ok || builds.length === 0 || w1.length === 0 || signal?.aborted) return first;

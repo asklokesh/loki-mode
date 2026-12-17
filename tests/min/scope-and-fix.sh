@@ -480,7 +480,7 @@
 # FNP7. proof_rerun.ts scriptFunctions: read definitions inside here-documents (FN14 reads runner).
 # FNP8. proof_rerun.ts functionKind: drop the cycle guard and the depth limit (FN10 never returns: the bun cell fails).
 # FNP9. proof_rerun.ts scriptFunctions: open a body that cannot be read to its end (FN11 reads runner).
-# FNP10. proof_rerun.ts threeRuns: count a HIDDEN-START step again (default `hidden = false`; FN18 reads 2 steps first, FN20 3 steps).
+# FNP10. proof_rerun.ts hiddenStart: return false always (FN18 reads 2 steps first, FN23 counts scaleBy); or drop the invented-symbol test (FN18 cell 3, FN23 cells 1 and 2 read 1 step less).
 # FNP11. proof_rerun.ts proofLines: count a MORE line as a result (FN19 reads 3 checks).
 
 ORIG_HOME="$HOME" # cargo's rustup proxy finds its toolchain under the real home; lib.sh swaps HOME for a throwaway one
@@ -1539,8 +1539,9 @@ console.log([kinds.join(" "), st.map((s) => s.status[0]).join(""), String(st[0].
 # function of the kept proof script is judged by the commands in the function's body, with the rules a direct step gets; the words after the function name are
 # arguments and never commands. FN1 to FN14 and FN21 are the plants of plan-11.198.0 section 6 (B1 to B15); FN15 reads the stored smoke script of #714
 # (tests/min/fixtures/fn-steps-smoke); FN16 is the INERT-CHECK reading of plan_uses_gin with a script that does not define it; FN17 and FN20 run that script for real
-# through rerunProof and proofWithoutChange on the rebuilt smoke fixture (node and npm needed); FN18 and FN19 pin HIDDEN-START (#742): a step whose wider output
-# shows a start failure is taken out of the own proof's count (hidden_start says how many), and a MORE line never counts as a result.
+# through rerunProof and proofWithoutChange on the rebuilt smoke fixture (node and npm needed); FN18, FN19 and FN23 pin HIDDEN-START (#742): a step whose wider output
+# shows a start failure about a symbol the change invented (seal.ts keptSymbols: absent from the base, not named by the task) is taken out of the own proof's
+# count (hidden_start says how many); an ordinary crash or a missing symbol the task names counts as on 11.245.0; a MORE line never counts as a result.
 FNS="$T/fn-steps"; mkdir -p "$FNS"
 if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
     cp -R "$ROOT/tests/min/fixtures/fn-steps-smoke/base" "$FNS/repo"; git -C "$FNS/repo" init -q; git -C "$FNS/repo" add -A
@@ -1575,8 +1576,10 @@ r.fn22 = m.proofChecks("LOKI-PROOF tk PROVED 1: x | exit 0 | cmd: t a.test.js | 
 const ok = (what: string) => ({ item: "1", what, ok: true, real: true as const, cmd: "node x", kind: "runner" as const });
 const bad = (what: string, printed: string, more?: string) => ({ item: "1", what, ok: false, exit: 1, out: "node x | " + printed, printed, ...(more ? { more } : {}) });
 const h18 = [ok("a"), ok("b")], w18 = [bad("a", "at file:///x/[eval1]:4:14  Node.js v26.5.0", "file:///x/[eval1]:4 TypeError: median is not a function at file:///x/[eval1]:4:14  Node.js v26.5.0"), bad("b", "1 failing", "AssertionError: 1 != 2  1 failing")];
-const p18 = m.ownProofOf(h18, h18, w18, false, 1, true), q18 = m.ownProofOf(h18, h18, w18.map(({ more, ...c }) => c), false, 1, true);
-r.fn18 = [p18.ok, p18.steps.length, p18.hidden_start ?? 0, q18.ok, q18.steps.length, q18.hidden_start ?? 0];
+const p18 = m.ownProofOf(h18, h18, w18, false, 1, true, undefined, ["median"]), q18 = m.ownProofOf(h18, h18, w18.map(({ more, ...c }) => c), false, 1, true, undefined, ["median"]), n18 = m.ownProofOf(h18, h18, w18, false, 1, true);
+r.fn18 = [p18.ok, p18.steps.length, p18.hidden_start ?? 0, q18.ok, q18.steps.length, q18.hidden_start ?? 0, n18.ok, n18.steps.length, n18.hidden_start ?? 0];
+const one = (more: string, invented: string[]) => { const o = m.ownProofOf([ok("a")], [ok("a")], [bad("a", "at render (file:///x/a.js:9:3)  Node.js v26.5.0", more)], false, 1, true, undefined, invented); return [o.steps.length, o.hidden_start ?? 0, (o.without_checks ?? [])[0]?.outcome ?? ""]; };
+r.fn23 = [one("file:///x/a.js:9 TypeError: items.map is not a function at render (file:///x/a.js:9:3)", ["normalizeItems"]), one("SyntaxError: The requested module './calc.js' does not provide an export named 'multiply' at ModuleJob._instantiate", ["helperX"]), one("SyntaxError: The requested module './calc.js' does not provide an export named 'scaleBy' at ModuleJob._instantiate", ["scaleBy"])];
 const L = ["LOKI-PROOF tk PROVED 1: a | exit 0 | cmd: node x | ok", "LOKI-PROOF tk FAILED 2: b | exit 1 | cmd: node y | boom"], withMore = [...L, "LOKI-PROOF tk MORE 2: TypeError: y is not a function boom", "LOKI-PROOF tk MORE 1: stray"].join("\n") + "\n";
 const n19 = (t: Record<string, { proved: number; failed: number }>) => JSON.stringify(Object.entries(t).map(([k, v]) => [k, v.proved, v.failed]));
 const c19 = m.proofChecks(withMore, "tk", undefined, undefined, { more: true });
@@ -1616,12 +1619,13 @@ FNC fn15 '["runner", "runner", "runner", "runner", "runner", "runner", "other", 
 FNC fn16 '"other"' && ok "FN16 plan_uses_gin, not a function of the script, stays other as in INERT-CHECK" || bad "FN16: $FNO"
 FNC fn21 '"runner"' && ok "FN21 pinned, inherited from direct steps: a function whose only counted word is an interpreter running a script of the proof's own work directory reads runner" || bad "FN21: $FNO"
 FNC fn22 '[["runner", true, true]]' && ok "FN22 a counted function step records the function's body with its command, so a path only the body names is seen" || bad "FN22: $FNO"
-FNC fn18 '[true, 1, 1, true, 2, 0]' && ok "FN18 HIDDEN-START: a step whose wider output names a missing symbol is not counted (1 step left, hidden_start 1); without the wider text both steps count" || bad "FN18: $FNO"
+FNC fn18 '[true, 1, 1, true, 2, 0, true, 2, 0]' && ok "FN18 HIDDEN-START: a step whose wider output names a missing symbol the change invented is not counted (1 step left, hidden_start 1); without the wider text, or when the symbol is not an invented one (the task names it), both steps count as on 11.245.0" || bad "FN18: $FNO"
+FNC fn23 '[[1, 0, "failed without the change"], [1, 0, "failed without the change"], [0, 1, "start failure"]]' && ok "FN23 HIDDEN-START reads only an invented symbol: a crash the change fixes (items.map is not a function) counts, a missing export the task names (multiply) counts, a missing export the change invented (scaleBy) is a start failure and not counted" || bad "FN23: $FNO"
 FNC fn19 '[true, 2, 2, "", "TypeError: y is not a function boom", ""]' && ok "FN19 a MORE line never counts as a result and attaches only to the FAILED check before it, only when asked (HIDDEN-START reads it)" || bad "FN19: $FNO"
 if [ -d "$FNS/repo" ]; then
     FNC fn17 '[8, "other,other,other,other,other,other,other,other"]' && ok "FN17 LOKI_E10_FN_STEPS=0: the 8 passing steps of the smoke script read other again, as on 11.197.0" || bad "FN17: $FNO"
-    FNC fn20head '[0, 8, 0, 7]' && FNC fn20 '[true, 1, 2, "start failure,start failure,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
-        && ok "FN20 the smoke script for real: 7 of 8 steps count on the change; the own proof is ok with 1 step (run_tests, which prints only the last 8 lines of npm test, below its SyntaxError, so the 40-line text cannot see it); the two cli_out steps are start failures and the two js_check steps HIDDEN-START ones (hidden_start 2); proof-rerun.json has no MORE text" || bad "FN20: $FNO"
+    FNC fn20head '[0, 8, 0, 7]' && FNC fn20 '[true, 3, 0, "failed without the change,failed without the change,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
+        && ok "FN20 the smoke script for real: 7 of 8 steps count on the change; the own proof is ok with 3 steps, the two cli_out steps are start failures; the js_check steps' wider output names median missing, which the task asks for, so they count as on 11.245.0 (no invented symbol is given: hidden_start 0); proof-rerun.json has no MORE text" || bad "FN20: $FNO"
 else
     echo "  SKIP: FN17 and FN20 (node or npm is not installed)"
 fi
