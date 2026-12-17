@@ -620,9 +620,11 @@ grep -q 'export function multiply' "$REPO/calc.ts" && ok "stub's change landed i
 # PR-BASE: the one long start line became at most three short ones (target and base; model; cap and estimate), so they are counted as printed and the cap is 10 (it was 1 line and 8).
 # #765: nothing is folded any more (the founder's run had five things on its Time line): readiness got its own line, so the cap is 11; the Time line
 # carries time only and the one Next: line carries the proof line (DTIME, DNEXT).
+# RELEASE A (lead, 2026-12-17): the summary says what the run assumed in one Assumed: line (here the stub's understand call gives no usable answer, which
+# the line states), so the cap is 12.
 DSUM="$(printf '%s\n' "$OUT" | sed -n '/^Outcome:/,$p')"; DHEAD="$(awk '/^(Loki 10 engine|model |cap |estimate:)/ && !done { n++; next } { done = 1 } END { print n + 0 }' <<< "$OUT")"; DLN=$(( $(printf '%s\n' "$DSUM" | grep -c '') + DHEAD )); DPC="$(printf '%s\n' "$DSUM" | grep -ciE '(^|; )proof: (yes|no|not run)')"; DFULL="$(printf '%s\n' "$OUT" | grep -cE '^(  Before: |Not proven:)')"
 DTIME="$(printf '%s\n' "$DSUM" | grep -c '^Time: .*); ')"; DNEXT="$(printf '%s\n' "$DSUM" | grep -cE '^Next: .*; proof: (yes|no|not run)')"
-[ -n "$DSUM" ] && [ "$DHEAD" -ge 1 ] && [ "$DHEAD" -le 3 ] && [ "$DLN" -le 11 ] && [ "$DPC" = 1 ] && [ "$DFULL" = 0 ] && [ "$DTIME" = 0 ] && [ "$DNEXT" = 1 ] && ok "D48: the done run's default output is $DLN lines (cap 11: at most 3 start lines; #765: time only on Time, proof on the one Next: line) with the one-line proof card on, no full card" || { bad "D48 cap with the proof card: $DLN lines, $DPC proof lines, $DFULL full-card lines"; printf '%s\n' "$OUT" | sed 's/^/    | /'; }
+[ -n "$DSUM" ] && [ "$DHEAD" -ge 1 ] && [ "$DHEAD" -le 3 ] && [ "$DLN" -le 12 ] && [ "$DPC" = 1 ] && [ "$(grep -c '^Assumed: ' <<< "$DSUM")" = 1 ] && [ "$DFULL" = 0 ] && [ "$DTIME" = 0 ] && [ "$DNEXT" = 1 ] && ok "D48: the done run's default output is $DLN lines (cap 12: at most 3 start lines, one Assumed: line; #765: time only on Time, proof on the one Next: line) with the one-line proof card on, no full card" || { bad "D48 cap with the proof card: $DLN lines, $DPC proof lines, $DFULL full-card lines"; printf '%s\n' "$OUT" | sed 's/^/    | /'; }
 # BARE-SESSION T6 (D8): a default run (LOKI_SESSION unset) carries no session_mode on run.started and prints no Build line, so the D48 header above is unchanged.
 started_mode() { python3 -I -c 'import json, sys
 ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
@@ -5729,5 +5731,38 @@ while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
 # ---- U2 end ----
+
+# ---- RELEASE A WHAT I ASSUMED without a pull request (lead, 2026-12-17) --------------------------------------------------------------------------------
+# A local --no-pr run whose understand call takes one default backed by an existing test (calc.test.ts at the base commit carries the quoted text, so the
+# choice reads Evidence (existing_tests) and is never under NOT PROVEN) shows that choice, why, and where the rest is on the terminal, and the full section
+# with how to change it in .loki/review/HANDOFF.md. The wrapper answers only the understand question; every other call is the shared stub. Plants (each red):
+# util/run_summary.ts composeHandoff keeps the section only when there is a pull request (prUrl); util/run_outputs.ts renderMainOutput passes it only with summary.pr.
+ASMD="$(mktemp -d "$T/asm.XXXXXX")"; cp -R "$FIX/repo" "$ASMD/repo"
+git -C "$ASMD/repo" init -q -b main; git -C "$ASMD/repo" config user.name e2e; git -C "$ASMD/repo" config user.email e2e@example.invalid
+git -C "$ASMD/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$ASMD/repo" commit -q -m base
+cat > "$ASMD/claude" <<'ASMSH'
+#!/bin/bash
+p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
+case "$p" in "Question (understand)"*)
+  python3 -I -c '
+import json
+u = {"size": "small", "title": "Add multiply", "acceptance": [{"line": "calc.ts exports multiply(a, b)", "source": "stated", "from": ""}], "contradictions": [], "not_here": None, "assumptions": [],
+     "questions": [{"question": "Should multiply give back a number or a string?", "choices": ["a number", "a string"], "default": "a number", "blocks": False, "default_reason": "calc.test.ts already calls it as \"multiply: (a: number, b: number) => number\""}]}
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(u), "total_cost_usd": 0, "usage": {"input_tokens": 1, "output_tokens": 1}}))'; exit 0 ;;
+esac
+exec "$ASM_STUB" "$@"
+ASMSH
+chmod +x "$ASMD/claude"
+ASMOUT="$(cd "$ASMD/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_ISSUE_JSON LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ASMD/claude" ASM_STUB="$FIX/bin/claude" PATH="$FIX/bin:$PATH" \
+    E2E_STUB_MODE=done E2E_STUB_LOG="$ASMD/stub.log" LOKI_E10_THIN_WRAP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$ASMD/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
+ASMHO="$(cat "$ASMD/repo/.loki/review/HANDOFF.md" 2>/dev/null)"
+ASMTERM='^Assumed: +Should multiply give back a number or a string\? Loki took option 1, a number\. Why: calc\.test\.ts at the base commit says '
+ASMFULL='^- Should multiply give back a number or a string\? Loki took option 1, a number\. Why: calc\.test\.ts at the base commit says "multiply: \(a: number, b: number\) => number"\..* \(an existing test expects it\)\. That settles it, so it does not keep the run from VERIFIED\.$'
+if grep -Eq '^Outcome: +VERIFIED' <<< "$ASMOUT" && grep -Eq '^PR: +none' <<< "$ASMOUT" && grep -Eq "$ASMTERM" <<< "$ASMOUT" && grep -Eq '^Next: .*review: \.loki/review/HANDOFF\.md' <<< "$ASMOUT" && [ "$(grep -c 'multiply give back' <<< "$ASMOUT")" = 1 ] \
+    && ! grep -q 'NOT PROVEN:.*multiply give back' <<< "$ASMOUT" && grep -qx '## What I assumed' <<< "$ASMHO" && grep -Eq "$ASMFULL" <<< "$ASMHO" \
+    && grep -qF 'If one is wrong, start again with the right choice written in the task (loki start "<the same task>"); Loki then builds that instead.' <<< "$ASMHO"; then
+    ok "RELEASE A What I assumed, local --no-pr run: the test-backed default is on the terminal (short, with where the rest is) and in HANDOFF.md (why, and how to change it), and not under NOT PROVEN"
+else bad "RELEASE A What I assumed without a PR gave: $(sed -n '/^Outcome:/,$p' <<< "$ASMOUT" | tr '\n' '|' | cut -c1-700) || HANDOFF: $(tr '\n' '|' <<< "$ASMHO" | cut -c1-500)"; fi
+# ---- RELEASE A WHAT I ASSUMED end ----
 
 finish

@@ -895,7 +895,7 @@ console.log([la.source, la.asks.join(" / "), pr.fallbackLines(undefined, intake,
 # engine10-e2e-stub.sh). ASK1 a vague one-line goal shows its assumption (brief, pull request) and takes the thin route on its stated line; ASK2 an attended
 # question (numbered choices, a wait with no timeout, the person's pick recorded as answered); ASK3 an unattended default (ruling 5: seal.ts runPickedChoice
 # called on the lines the stage produced, an invented quote holds the label, a quote from the request does not); ASK4 a blocked run (the held pull request
-# head) resumed by loki answer (the plan stage dropped, the understand call run again over the answered task). Plants: pr.ts assumedSection lists no
+# head) resumed by loki answer (the plan stage dropped, the understand call run again over the answered task). Plants: util/run_summary.ts assumedSection lists no
 # plain assumption (ASK1 red); intent_card.ts workerAsk returns null (ASK2 red); confirmedBasis returns task_preferred for any quote (ASK3 red);
 # stateHead ignores held (ASK4 red). ASK6 (part 3): clockHold hold() not pausing its timers, plan.ts held() bypassing ctx.holdClock, or worker_proc.ts
 # due() ignoring heldMs (each ASK6 red). ASK9: plan.ts ignoring q.blocks when the question has a default (ASK9 red). ASK7: run_status.ts reading only plan stage.completed, or pr.ts passing only outputs.plan (each ASK7 red).
@@ -905,7 +905,7 @@ cat > "$T/ask-once.ts" <<'ASKTS'
 const R = process.env.ROOT!, W = process.env.W!;
 const { mkdirSync, writeFileSync, readFileSync, existsSync } = await import("node:fs"), { join } = await import("node:path");
 const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), ic = await import(R + "/loki-ts/src/util/intent_card.ts"), oc = await import(R + "/loki-ts/src/features/opus_consult.ts");
-const pr = await import(R + "/loki-ts/src/engine10/stages/pr.ts"), se = await import(R + "/loki-ts/src/engine10/stages/seal.ts"), cr = await import(R + "/loki-ts/src/util/conflict_resume.ts");
+const pr = await import(R + "/loki-ts/src/engine10/stages/pr.ts"), se = await import(R + "/loki-ts/src/engine10/stages/seal.ts"), cr = await import(R + "/loki-ts/src/util/conflict_resume.ts"), rsm = await import(R + "/loki-ts/src/util/run_summary.ts"); // What I assumed moved to util/run_summary.ts (one rendering for the PR, the terminal and HANDOFF.md)
 const cx = await import(R + "/loki-ts/src/e10ext/context.ts"), im = await import(R + "/loki-ts/src/engine10/stages/implement.ts"), sa = await import(R + "/loki-ts/src/features/spec_ambiguity.ts");
 const out: string[] = []; const res = (name: string, ok: boolean, got: unknown = "") => out.push(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${typeof got === "string" ? got : JSON.stringify(got)}`}`);
 process.env["LOKI_JUDGE"] = "on"; delete process.env["LOKI_INTENT_TTY"]; delete process.env["LOKI_E10_ASSUME"]; delete process.env["LOKI_CONFIRM"]; process.env["LOKI_INTENT_CARD"] = "0";
@@ -921,10 +921,10 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
 { reply = { ...base, assumptions: [{ assumption: "dark mode follows the system setting", evidence: "none" }], questions: [] };
   const ctx = mk("vague"), task = "add dark mode", intake = { source: "text", task } as Record<string, unknown>;
   const r = await pl.understandFor(ctx, intake, task, null, null), a = ic.understoodAssumptions(intake, r.data) ?? [];
-  const brief = sa.assumptionsBlock(a).join("\n"), sec = pr.assumedSection(a, r.data["understand"] as never, 'loki start "<the same task>"');
+  const brief = sa.assumptionsBlock(a).join("\n"), sec = rsm.assumedSection(a, r.data["understand"] as never, 'loki start "<the same task>"');
   const lines = im.statedLineCount(intake, undefined, { LOKI_E10_RUN_DIR: ctx.runDir }), titleOnly = im.statedLineCount(intake, undefined, { LOKI_E10_RUN_DIR: join(W, "none") });
   res("ASK1 vague goal: the assumption reaches the brief and the PR section, holds no label, and the stated line puts the goal on the thin route",
-    a.length === 1 && brief.includes("dark mode follows the system setting") && sec.startsWith(pr.ASSUMED_HEAD + "\n") && sec.includes("dark mode follows the system setting. Why: none. No check was tied to it and it does not hold the label")
+    a.length === 1 && brief.includes("dark mode follows the system setting") && sec.startsWith(rsm.ASSUMED_HEAD + "\n") && sec.includes("dark mode follows the system setting. Why: the request does not say, and nothing in the code settled it. Nothing checked this choice, so compare it with what you meant.")
     && !se.runPickedChoice(a[0]!) && lines === 1 && titleOnly === 0 && cx.thinRoute("claude", "text", lines, null, "sonnet", { LOKI_E10_WORK_ROAD: "1" }) && !cx.thinRoute("claude", "text", titleOnly, null, "sonnet", { LOKI_E10_WORK_ROAD: "1" }) && !cx.thinRoute("claude", "text", lines, null, "haiku", { LOKI_E10_WORK_ROAD: "1" }),
     { a, sec, lines, titleOnly });
 }
@@ -945,10 +945,10 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   const ctx = mk("unattended"), r = await pl.understandFor(ctx, { source: "text" }, "expire old sessions", null, null), d = (r.data["understand_decisions"] as string[] | undefined) ?? [];
   reply = { ...base, assumptions: [], questions: [q({ default_reason: 'the request says "delete them" for anything expired' })] };
   const ctx2 = mk("unattended-task"), task2 = "expire old sessions: delete them once they expire", r2 = await pl.understandFor(ctx2, { source: "text" }, task2, null, null), d2 = (r2.data["understand_decisions"] as string[] | undefined) ?? [];
-  const sec = pr.assumedSection([...d, ...d2], null, "loki start x");
+  const sec = rsm.assumedSection([...d, ...d2], null, "loki start x");
   res("ASK3 unattended default: an invented quote reads Evidence (none) and holds the label; a quote from the request reads task_preferred and does not; the PR says which",
     d.length === 1 && d[0]!.includes("Evidence (none)") && se.runPickedChoice(d[0]!) && d2.length === 1 && d2[0]!.includes("Evidence (task_preferred)") && !se.runPickedChoice(d2[0]!)
-    && sec.includes("Loki chose option 1, Delete them") && sec.includes("No evidence Loki could confirm decides it, so it holds the label below VERIFIED until a person confirms it") && sec.includes("(task preferred). The reason decides it, so it does not hold the label")
+    && sec.includes("Loki took option 1, Delete them") && sec.includes("Nothing Loki could confirm settles this, so the run is not marked VERIFIED until you confirm the choice") && sec.includes("(the request itself says so). That settles it, so it does not keep the run from VERIFIED")
     && JSON.stringify([...d, ...d2].map(se.runPickedChoice)) === "[true,false]" && r.data["question_blocked"] === undefined, { d, d2, sec });
 }
 // Leg 4: a blocking question unattended stops the run before any session (question_blocked, with the card); the PR leads with the held head; loki answer's
@@ -989,7 +989,7 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   writeFileSync(join(runDir, "events.jsonl"), [ev.makeEvent(id, 0, "stage.completed", "intake", { source: "text" }), ev.makeEvent(id, 1, "stage.skipped", "plan", skipped)].map((e) => JSON.stringify(e)).join("\n") + "\n");
   let shown = ""; const w = process.stdout.write.bind(process.stdout); (process.stdout as { write: unknown }).write = (c: string) => { shown += c; return true; };
   const rc = await rs.runIntentShow(["show", id], { ...process.env, LOKI_E10_REPO_DIR: repo }); (process.stdout as { write: unknown }).write = w;
-  const sec = ic.intentSection(skipped), asm = pr.assumedSection([], skipped.understand, "loki start x");
+  const sec = ic.intentSection(skipped), asm = rsm.assumedSection([], skipped.understand, "loki start x");
   const prSrc = readFileSync(R + "/loki-ts/src/engine10/stages/pr.ts", "utf8");
   res("ASK7 skipped plan: loki intent and the PR Intent section show the understand card from the stage.skipped event, and an understand failure is shown in both places",
     rc === 0 && shown.includes("Acceptance: old sessions are removed") && shown.includes("understand: failed (the understand call gave no usable answer in 2 tries)") && sec.includes("## Intent") && sec.includes("Acceptance: old sessions are removed")
@@ -1015,12 +1015,28 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   res("ASK9 a blocking question with a default stops an unattended run; LOKI_E10_ASSUME=1 takes the default as Evidence (none), which holds the label",
     r.data["question_blocked"] === true && r2.data["question_blocked"] === undefined && d2.length === 1 && d2[0]!.includes("Evidence (none)") && se.runPickedChoice(d2[0]!), { r: r.data["question_blocked"], d2 });
 }
+// Leg 10 (What I assumed without a pull request, lead 2026-12-17): one rendering for the PR, the terminal and HANDOFF.md. A choice the surface already lists
+// under NOT PROVEN is not listed again; a failed understand call is stated; nothing assumed and no failure is no section; the terminal form is short and
+// says how many more and where; the PR's copy of the handoff leaves the section out (the PR says it once, at its top). Plants (each ASK10 red): the
+// notProven filter dropped from assumedSection; handoffSection keeping the section.
+{ const held = 'Open choice: "Should \\"expired\\" sessions\nbe deleted?" -> implement option 1: "Delete them". Evidence (none): the request does not say.', ok2 = "dark mode follows the system setting (evidence: docs/ui.md says \"follow the system\")";
+  const np = [`open choice the issue does not decide, picked by the run: ${held}`], both = rsm.assumedSection([held, ok2], null, "loki start x", { notProven: np }), alone = rsm.assumedSection([held], null, "loki start x");
+  const fail = rsm.assumedSection([], { outcome: "failed", failure: "no usable answer in 2 tries" }, "loki start x"), none = rsm.assumedSection([], { outcome: "answered" }, "loki start x");
+  const term = rsm.assumedSection([held, ok2, "a third one (evidence: none)", "a fourth (evidence: none)"], { outcome: "failed", failure: "no answer" }, "", { terminal: 2 });
+  const repo = join(W, "asm-handoff"); mkdirSync(join(repo, ".loki", "runs", "e10-asm"), { recursive: true });
+  const evs = [{ v: 1, seq: 0, ts: "2026-12-17T00:00:00.000Z", run: "e10-asm", type: "stage.completed", stage: "intake", data: { task: "add dark mode", assumptions: [] } }, { v: 1, seq: 1, ts: "2026-12-17T00:00:01.000Z", run: "e10-asm", type: "stage.skipped", stage: "plan", data: { understand: { outcome: "answered" }, understand_assumptions: [ok2] } }] as never[];
+  const facts = { repoDir: repo, runId: "e10-asm", events: evs, outcome: "VERIFIED", usd: null, elapsedS: 1, notProven: [] }, md = rsm.writeHandoff(facts) ?? "", prCopy = rsm.handoffSection(facts);
+  res("ASK10 one rendering: a choice under NOT PROVEN is not repeated, a failed understand call is stated, nothing assumed is no section, the terminal form is short with the count and HANDOFF.md, and the PR's handoff copy leaves it out",
+    !both.includes("Delete them") && both.includes("dark mode follows the system setting. Why: docs/ui.md says") && alone.includes("Loki took option 1, Delete them") && fail.startsWith(rsm.ASSUMED_HEAD + "\n") && fail.includes("Loki could not read the request as a whole before building (no usable answer in 2 tries)") && none === ""
+    && term.split("\n").length === 3 && term.startsWith("Assumed:    Loki could not read the request") && term.endsWith("and 3 more, each with why and how to change it: .loki/review/HANDOFF.md") && rsm.assumedSection([ok2], null, "", { terminal: 1 }).split("\n").length === 1
+    && md.includes("\n## What I assumed\n") && md.includes("- dark mode follows the system setting. Why: docs/ui.md says") && prCopy !== "" && !prCopy.includes("What I assumed"), { both, alone, fail, none, term, md, prCopy });
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode

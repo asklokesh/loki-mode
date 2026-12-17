@@ -132,6 +132,8 @@ export interface SummaryInput {
   display?: DisplayLabel | null;
   /** #765: "Merges into main: yes" (util/base_guard.ts mergeResultLine), printed on its own line right under the PR line. Absent prints nothing. */
   merges?: string | null;
+  /** RELEASE A: what the run assumed, as util/run_summary.ts assumedSection renders it for the terminal (a few lines, then where the rest are). Absent prints nothing. */
+  assumed?: string | null;
   cost: {
     usd: number | null; // null is unmeasured, never 0 (section 10)
     provider: string;
@@ -219,7 +221,7 @@ export function formatSummary(input: SummaryInput): string {
         : `${labelCol("Cost")}not measured${input.cost.note ? ` (${input.cost.note})` : ""}`;
   const stagesStr = input.stages.map((s) => `${s.label} ${formatDuration(s.seconds)}`).join(", ") + ((slow) => (slow ? `; slowest: ${slow.label} ${Math.min(100, Math.round((slow.seconds / input.wallS) * 100))}%` : ""))(input.wallS > 0 ? input.stages.filter((s) => s.seconds > 0).reduce<{ label: string; seconds: number } | null>((a, s) => (a && a.seconds >= s.seconds ? a : s), null) : null); // TEN-SPEED-03: slowest stage share of wall; needs real durations and wall
   const timeLine = `${labelCol("Time")}${formatDuration(input.wallS)} (${stagesStr})${input.firstSealed === true ? " - first sealed PR in this repo" : ""}`;
-  return [verdictLine, ...dlLines, ...(input.reason ? [`${labelCol("Reason")}${input.reason}`] : []), prLine, ...(input.merges ? [plainLine(input.merges, 120)] : []), ...receiptLine, ...npLines, costLine, ...(input.cost.stageShares ? [`${labelCol("Spend")}${input.cost.stageShares}`] : []), timeLine].join("\n");
+  return [verdictLine, ...dlLines, ...(input.reason ? [`${labelCol("Reason")}${input.reason}`] : []), prLine, ...(input.merges ? [plainLine(input.merges, 120)] : []), ...receiptLine, ...npLines, ...(input.assumed ? input.assumed.split("\n") : []), costLine, ...(input.cost.stageShares ? [`${labelCol("Spend")}${input.cost.stageShares}`] : []), timeLine].join("\n");
 }
 /** Section 3: eta.ts is optional; when absent, ETAs are omitted. */
 export type EtaEstimator = (targetS: number | null, elapsedS: number) => number | null;

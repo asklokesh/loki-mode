@@ -25,7 +25,7 @@ import { formatPreModelLine, formatSummary, plainLine, publishableNote, type Out
 import { applyArbitrations } from "./conflict_resume.ts";
 import { noteOf } from "./base_guard.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
-import { redactSecrets } from "./redact.ts";
+import { redactSecrets } from "./redact.ts"; import { assumedOf, assumedSection } from "./run_summary.ts";
 import { checkpointProblem, onlyWallPublish, resumeCheckpointTail, runStateProblem, verifyLogSeals } from "./seal_drift.ts";
 import { readIntentRevisions, type IntentRevision } from "./steer.ts";
 import { REPO_ROOT } from "./paths.ts";
@@ -866,7 +866,7 @@ export function renderMainOutput(events: EventEnvelope[], summary: SummaryInput,
     sha: summary.receipt?.sha ?? null,
     tampered: summary.receipt?.tampered === true,
   });
-  return `${c ? `\n${c}\n` : ""}${un ? `\n${un}\n` : ""}${verbose ? formatPreModelLine(pm) : ""}${formatSummary(summary)}\n${verbose ? `\n${card}\n` : ""}`; // D48: the default stays within 8 lines; the card is --verbose only
+  return `${c ? `\n${c}\n` : ""}${un ? `\n${un}\n` : ""}${verbose ? formatPreModelLine(pm) : ""}${formatSummary(summary.assumed !== undefined ? summary : { ...summary, assumed: ((a) => assumedSection(a.assumptions, a.understand, "", { notProven: summary.notProven, terminal: 1 }))(assumedOf(events)) || null })}\n${verbose ? `\n${card}\n` : ""}`; // D48: the default stays within 8 lines; the card is --verbose only
 }
 // E-59: every token field the provider reported, cache included (E-50 found "1k shown for 372k used" when this summed only input+output). The sole place tokens are computed for the Cost line.
 export function summaryTokens(f: Folded, sawCost: boolean): number | null {
