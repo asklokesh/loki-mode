@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.247.0 - The "Loki verify" check for any pull request
+
+`loki verify-pr` is no longer experimental. It runs a pull request's checks on the base commit and on the pull request, each in a fresh container with no network and no token, and says what that proves. It works on a pull request from any person or agent and makes no model call. `loki verify-pr init` adds it as a check on every pull request of a repository. See Limits: the reusable workflow has not yet run on GitHub at release time.
+
+### Added
+- `loki verify-pr init` writes `.github/workflows/loki-verify.yml`, a short caller of the reusable workflow `loki-verify-pr.yml`. Every pull request then gets a "Loki verify" check: success only for VERIFIED, neutral for TESTED, no proof or blocked, failure when the proof ran and did not hold. `require-verified: true` makes anything short of VERIFIED fail the check (#844).
+- A new result, TESTED (exit 5): with no trusted `Check:` line, the tests the pull request adds or changes must fail on the base commit and pass on the pull request. The same author wrote the change and the tests, so it is reported as weaker than VERIFIED. A failure that only shows a missing new function or a file that could not load does not count. A command for the `Check:` line is suggested.
+- `loki verify-pr reseal --from <result.json>` reads a saved result as data and posts the check, so the job that posts never runs pull request code.
+- Docs: `docs/verify-pr.md`, and the exit codes in `docs/exit-codes.md`.
+
+### Changed
+- No setup: the image is chosen from the repository (Node, Python or Go), pinned by digest and pulled by Loki. `LOKI_VPR_IMAGE` still overrides it.
+- Dependencies are installed once per commit in their own container (network, no token, install scripts off) and mounted read-only into every run.
+- Container limits sized on a real 6304-test suite: 2 GB memory, 2 CPUs, 1 GB work folder, 900 seconds per run, each with a `LOKI_VPR_*` override.
+- A package suite failure on the pull request is accepted only when the same tests, by name, already fail on the base commit.
+
+### Fixed
+- The sandbox refuses symbolic links that point outside the repository before copying files.
+- Setup failures inside the container are reported as errors, not as test failures.
+
+### Limits
+- Measured on one real pull request (asklokesh/FireLater#115): TESTED in 175 seconds, 7 of its tests failed on the base commit and passed on the pull request.
+- Install scripts are off, so packages that need them (native modules such as bcrypt) are missing. Tests that load them fail on both commits and are reported as already failing, not run.
+- A missing lockfile, Yarn 2 or later and bun lockfiles come out blocked.
+- VERIFIED needs a `Check:` line in an issue written by an owner, member or collaborator; it reads vitest, jest, pytest or bun test reports only.
+
+### Truth meter
+- Truth meter: not measured on this candidate (eeebe1174); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (eeebe1174).
+- False VERIFIED set: not run on this candidate (eeebe1174).
+- Blind score: not run on this candidate (eeebe1174).
+- Real runs: not run on this candidate (none recorded for v11.247.0).
+
 ## v11.246.0 - Loki reads the request once, asks once, and says what it assumed
 
 Loki now makes one call to understand a request before it builds. That call replaces three separate judges. Anything it had to assume is written where a person will read it. See Limits: the scored comparison against plain Claude Code has not been run, so this release makes no claim about accuracy.
