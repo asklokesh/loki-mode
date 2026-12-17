@@ -356,6 +356,11 @@ const ro = run("merged", { git: ANC, events: [...CLOSED_AFTER, { event: "reopene
 console.log("reopened_no_stop", ro.r.stop === undefined && cov(ro, "reopened after the merge"));
 console.log("other_base_no_stop", run("other-base", { git: ANC, state: "closed" }).r.stop === undefined);
 console.log("merged_unknown_timeline_no_stop", run("timeline-fail", { git: ANC, state: "closed" }).r.stop === undefined);
+// RELEASE A linked items: the text one hop away reaches the understand call, never a pull request that closes the issue, never an item made after the base
+// commit. Plants: (LK1) linkedAllowed: drop the closes test (linked_filter reads [30,31]); (LK2) drop the date test (linked_after_base reads [31]).
+const LKG = (at) => ({ rc: { log: 0 }, out: { log: at } }), lk = run("open", { git: LKG("2026-11-02T00:00:00Z") }), lk2 = run("open", { git: LKG("2026-10-01T00:00:00Z") });
+console.log("linked_filter", JSON.stringify((lk.r.linked ?? []).map((l) => l.number)) === "[31]" && lk.r.linked[0].body.includes("does not close"));
+console.log("linked_after_base", lk2.r.linked === undefined && run("open").r.linked === undefined);
 // bounds
 const slow = collectPreflight({ repoDir: ".", slug: "acme/calc", number: 7, title: "t", body: BODY, createdAt: "", trustedComments: 0, excludedComments: 0 }, { gh: () => ({ rc: 0, stdout: "[]", stderr: "" }), git: () => ({ rc: 1, stdout: "" }), now: (() => { let n = 0; return () => (n += 30_000); })() });
 console.log("budget", slow.unknown.some((u) => u.includes("time budget")) && slow.calls <= 2);
@@ -378,6 +383,8 @@ pfu no_untrusted_text "the comment that named a pull request is read, and no tex
 pfu no_secret "a secret pasted into the issue reaches no gh argument, no git argument and no report field"
 pfu one_phrase_queries "each search is one quoted phrase and the search count is bounded"
 pfu per_page "the timeline is read 100 rows a page"
+pfu linked_filter "linked items: the text of a pull request that does not close the issue is kept for the understand call; one that closes it never is"
+pfu linked_after_base "linked items: nothing created after the base commit, and nothing when the base date cannot be read"
 pfu open_never_stops "an open pull request that closes the issue never stops the run"
 pfu brief "the brief block lists the pull requests as labelled data with their author association, then the rules"
 pfu pr_table "the pull request body section carries the prior art table"

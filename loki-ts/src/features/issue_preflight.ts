@@ -25,7 +25,15 @@ export interface PreflightStop { kind: "merged_pr"; pr: number; merge_oid: strin
 export interface PreflightReport {
   v: 1; issue: string; collected_at: string; seconds: number; calls: number;
   freshness: Fact[]; thread: Fact[]; prior_art: PriorArtRow[]; unknown: string[]; queries: string[]; coverage: Fact[]; stop?: PreflightStop;
+  linked?: LinkedItem[]; // RELEASE A: the text of the items one hop away, evidence for the understand call (engine10/stages/plan.ts); absent on older reports
 }
+/** One issue or pull request the issue links to, with its own text (untrusted, cut at LINKED_BODY_CHARS). Never a pull request that says it closes this issue,
+ *  and never an item created after the run's base commit (its text could hold the answer the run is meant to find). */
+export interface LinkedItem { number: number; kind: "pr" | "issue"; title: string; body: string; created_at: string }
+export const LINKED_MAX = 6, LINKED_BODY_CHARS = 2000;
+/** Whether a linked item may be shown to the understand call: not a pull request that closes the issue, and created no later than the base commit (an
+ *  unknown date on either side is refused). Pure. */
+export const linkedAllowed = (kind: "pr" | "issue", closes: boolean, createdAt: string | undefined, baseAt: string | null): boolean => { const c = Date.parse(createdAt ?? ""), b = Date.parse(baseAt ?? ""); return !(kind === "pr" && closes) && Number.isFinite(c) && Number.isFinite(b) && c <= b; };
 export interface GhOut { rc: number; stdout: string; stderr: string }
 export type Gh = (args: readonly string[], timeoutMs: number) => GhOut;
 export type Git = (args: readonly string[], timeoutMs?: number) => { rc: number; stdout: string };
@@ -153,10 +161,11 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
   const order = [...found.entries()].sort((x, y) => Number(y[1].kind === "pr") - Number(x[1].kind === "pr") || y[1].by.size - x[1].by.size);
   if (order.length > MAX_CANDIDATES) unknown.push(`${order.length - MAX_CANDIDATES} more candidate(s) were not read (cap ${MAX_CANDIDATES}): ${order.slice(MAX_CANDIDATES).map(([n]) => `#${n}`).join(", ")}`);
   const prior: PriorArtRow[] = [], age = (iso: string | undefined): number | null => { const t = Date.parse(iso ?? ""); return Number.isFinite(t) ? Math.max(0, Math.floor((now() - t) / 86_400_000)) : null; };
-  const views = new Map<number, PrView>();
+  const views = new Map<number, PrView>(), linked: LinkedItem[] = [], baseAt = ((): string | null => { const r = git(["log", "-1", "--format=%cI", base]); return r.rc === 0 && r.stdout.trim() ? r.stdout.trim() : null; })();
+  const link = (n: number, kind: "pr" | "issue", title: string | undefined, body: string | undefined, created: string | undefined): void => { if (linked.length < LINKED_MAX && (title || body)) linked.push({ number: n, kind, title: clip(scrub(title ?? ""), 120), body: scrub(String(body ?? "")).replace(/\r\n?/g, "\n").trim().slice(0, LINKED_BODY_CHARS), created_at: String(created ?? "") }); };
   for (const [n, f] of order.slice(0, MAX_CANDIDATES)) {
     const by = [...f.by], issueRow = (label: FactLabel, source: string): PriorArtRow => ({ author: "n/a", trusted: false, number: n, kind: "issue", label, source, state: (f.state ?? "UNKNOWN").toUpperCase(), title: "", url: f.url ?? `https://github.com/${a.slug}/issues/${n}`, draft: null, age_days: null, review: "n/a", ci: "n/a", mergeable: "n/a", base: null, merged_at: null, closes: "unknown", found_by: by });
-    if (f.kind === "issue") { prior.push(issueRow(f.state ? "VERIFIED" : "REPORTED", f.state ? "gh issue list" : "issue timeline")); continue; }
+    if (f.kind === "issue") { prior.push(issueRow(f.state ? "VERIFIED" : "REPORTED", f.state ? "gh issue list" : "issue timeline")); if (baseAt && linked.length < LINKED_MAX) { const iv = gh(`issue #${n}`, ["issue", "view", String(n), "--repo", a.slug, "--json", "title,body,createdAt"]), o = iv && iv.rc === 0 ? parse<{ title?: string; body?: string; createdAt?: string }>(iv.stdout) : null; if (o && linkedAllowed("issue", false, o.createdAt, baseAt)) link(n, "issue", o.title, o.body, o.createdAt); } continue; }
     const before = unknown.length, r = gh(`pull request #${n}`, ["pr", "view", String(n), "--repo", a.slug, "--json", PR_FIELDS]);
     const v = r && r.rc === 0 ? parse<PrView>(r.stdout) : null;
     if (!v || typeof v.state !== "string") {
@@ -167,6 +176,7 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
     }
     views.set(n, v);
     const closes = Array.isArray(v.closingIssuesReferences) && v.closingIssuesReferences.some((c) => c?.number === a.number && (!c.repository?.name || `${c.repository.owner?.login ?? ""}/${c.repository.name}`.toLowerCase() === a.slug.toLowerCase()));
+    if (linkedAllowed("pr", closes, v.createdAt, baseAt)) link(n, "pr", v.title, v.body, v.createdAt); // never the text of a pull request that closes this issue
     // The author association is not a gh pr view field (gh 2.105.0), so it is one REST read. Unreadable is UNKNOWN, which is untrusted.
     const ar = gh(`pull request #${n} author association`, ["api", `repos/${a.slug}/pulls/${n}`, "--jq", ".author_association"]), assoc = ar && ar.rc === 0 && /^[A-Z_]{2,30}$/.test(ar.stdout.trim()) ? ar.stdout.trim() : "UNKNOWN";
     const byMaintainer = TRUSTED_AUTHORS.has(assoc), review = v.reviewDecision ? String(v.reviewDecision) : "none";
@@ -227,7 +237,7 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
     stop = { kind: "merged_pr", pr: p.number, merge_oid: oid, base, evidence }; break;
   }
   if (coverage.length === 0) coverage.push(unknown.length ? { label: "UNKNOWN", source: "preflight", text: "no covering pull request was found, but some pages could not be read (the UNKNOWN lines name them): prior art is not ruled out" } : { label: "REPORTED", source: "preflight", text: `no pull request covering this issue was found in ${calls} lookup(s); this is the result of these searches, not proof that none exists` });
-  return redactDeep({ v: 1, issue: `${a.slug}#${a.number}`, collected_at: new Date(now()).toISOString(), seconds: Math.round((now() - t0) / 100) / 10, calls, freshness, thread, prior_art: prior, unknown, queries, coverage, ...(stop ? { stop } : {}) }) as PreflightReport;
+  return redactDeep({ v: 1, issue: `${a.slug}#${a.number}`, collected_at: new Date(now()).toISOString(), seconds: Math.round((now() - t0) / 100) / 10, calls, freshness, thread, prior_art: prior, unknown, queries, coverage, ...(stop ? { stop } : {}), ...(linked.length ? { linked } : {}) }) as PreflightReport;
 }
 
 /** Supervisor entry: reads the fetched issue.json, collects the report and writes <runDir>/issue-preflight.json. GitHub issues only. Never throws; off or unusable input writes nothing. */
