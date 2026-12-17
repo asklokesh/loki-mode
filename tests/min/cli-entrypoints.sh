@@ -850,4 +850,22 @@ for ua_via in shim bash; do
 done
 [ ! -e "$T/ua-home-cli/Library" ] && [ ! -e "$T/ua-home-cli/.config" ] && ok "unattended helper: status writes no unit file" || bad "unattended helper: status wrote a unit file"
 
+# RELEASE A: `loki intent show <run>` typed at bin/loki reaches the Bun command (commands/run_status.ts runIntentShow) and prints the run's intent card;
+# before, bin/loki sent every `intent` form to the bash ledger, which answered "unknown subcommand: show". record and status stay on the bash ledger.
+# Plant: drop the `intent show` line from bin/loki's two-token Bun route (the show legs read "unknown subcommand: show").
+IR="$T/intent-route"; IRID="e10-20261217T000000Z-abcd"; mkdir -p "$IR/repo/.loki/runs/$IRID"; git -C "$IR/repo" init -q
+printf '%s\n' '{"v":1,"seq":0,"ts":"2026-12-17T00:00:00.000Z","run":"'"$IRID"'","type":"stage.completed","stage":"intake","data":{"source":"text"}}' \
+    '{"v":1,"seq":1,"ts":"2026-12-17T00:00:01.000Z","run":"'"$IRID"'","type":"stage.skipped","stage":"plan","data":{"intent_enabled":true,"intent_card":["Intent: expire old sessions","Acceptance: old sessions are removed"],"understand":{"outcome":"failed","failure":"no usable answer in 2 tries"}}}' > "$IR/repo/.loki/runs/$IRID/events.jsonl"
+irun() { (cd "$IR/repo" && run bash "$ROOT/bin/loki" intent "$@"); }
+ir_show="$(irun show "$IRID")"; ir_show_rc=$?; ir_usage="$(irun show)"; ir_usage_rc=$?
+ir_rec="$(irun record --statement "expire old sessions")"; ir_rec_rc=$?; ir_stat="$(irun status)"; ir_stat_rc=$?; ir_help="$(irun)"
+if [ "$ir_show_rc" = 0 ] && [ "$ir_show" = "Intent: expire old sessions
+Acceptance: old sessions are removed
+understand: failed (no usable answer in 2 tries); the run worked from the request's own words" ] && [ "$ir_usage_rc" = 1 ] && [ "$ir_usage" = "Usage: loki intent show <run-id>" ]; then
+    ok "loki intent show <run> through bin/loki prints the run's intent card and the understand failure (the Bun command); a bare show prints its usage"
+else bad "loki intent show through bin/loki gave rc $ir_show_rc: $(tr '\n' '|' <<< "$ir_show" | cut -c1-300) / usage rc $ir_usage_rc: $ir_usage"; fi
+[ "$ir_rec_rc" = 0 ] && grep -Eq '^recorded: [0-9a-f]{12}$' <<< "$ir_rec" && [ "$ir_stat_rc" = 0 ] && grep -q '^Intent Ledger: ' <<< "$ir_stat" && ! grep -q 'no intent has been recorded' <<< "$ir_stat" \
+    && grep -q '^  show <run-id> ' <<< "$ir_help" && grep -q '^  record ' <<< "$ir_help" \
+    && ok "loki intent record and status stay on the bash ledger through bin/loki (record writes, status reads it), and the help lists show" || bad "loki intent record/status gave: rec rc $ir_rec_rc '$ir_rec' / status rc $ir_stat_rc '$(head -2 <<< "$ir_stat" | tr '\n' '|')' / help '$(tr '\n' '|' <<< "$ir_help" | cut -c1-300)'"
+
 finish
