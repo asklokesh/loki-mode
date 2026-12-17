@@ -42,8 +42,8 @@
 # the sandboxed `loki verify-pr reseal` on the pushed head, never from agent output. (The `loki` job's
 # publish step sets it from the receipt the agent job handed over, only on a commit whose tree is the
 # tree that receipt measured.)
-# `explain` and `reseal` run the PR code only in the verify-pr container sandbox:
-# set the repository variable LOKI_VPR_IMAGE (see scripts/verify-pr-sandbox.sh).
+# `explain` and `reseal` run the PR code only in the verify-pr container sandbox. The image is picked from the
+# repository and pulled once; the repository variable LOKI_VPR_IMAGE overrides it (docs/verify-pr.md).
 # /loki fix cannot push to a fork PR; it replies and stops.
 # Delete the pr-* jobs and the issue_comment trigger if you only want label-to-PR.
 name: Loki - Issue to PR
@@ -302,7 +302,6 @@ jobs:
           VERB: ${{ needs.pr-command.outputs.verb }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.issue.number }}
-          LOKI_VERIFY_PR: '1'
           LOKI_VPR_IMAGE: ${{ vars.LOKI_VPR_IMAGE }}
         run: |
           set -uo pipefail

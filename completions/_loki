@@ -254,8 +254,14 @@ function _loki {
                     ;;
                 verify-pr)
                     _arguments \
+                        '1:subcommand:(init respond explain reseal)' \
                         '--out[Result directory]:dir:_files -/' \
                         '--json[Print the verdict object on stdout]' \
+                        '--from[A saved verify-pr-result.json]:file:_files' \
+                        '--post[Post the Loki verify check]' \
+                        '--head[The head commit the check is for]:sha:' \
+                        '--require-verified[Exit 1 unless VERIFIED]' \
+                        '--force[Replace an existing workflow file]' \
                         '--help[Show help]'
                     ;;
                 verify)

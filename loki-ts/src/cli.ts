@@ -46,7 +46,7 @@ Bun-native commands:
                          (subcmds: add <issue...> | list | run [--no-pr])
   issues run [owner/repo] Triage every open issue and run the actionable ones; too-large ones become stacked PRs
                          (flags: --label L --limit N --parallel K --draft --dry-run --json --yes --comment --triage --no-split)
-  verify-pr <url|o/r#N>  Verify a PR against its linked issue in a sandbox (LOKI_VERIFY_PR=1)
+  verify-pr <url|o/r#N>  Run a PR's checks on base and head in a container (init: add the GitHub check)
   answer [run] [text]    Answer a BLOCKED run; it continues under the same run id (text, --text, or the Control Plane answer file)
                          On a PARTIAL run's review question: loki answer <run> --accept, or --text "<what you want>"
   address <o/r#N> [--post] Answer review comments on a Loki PR: one verified run per comment; --post pushes and replies
@@ -427,7 +427,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "verify-pr": {
-      // VPR-2: PR code runs only through the VPR-1 container sandbox; gated by LOKI_VERIFY_PR=1 inside runVerifyPr.
+      // VPR-2: PR code runs only through the VPR-1 container sandbox.
       const { runVerifyPr } = await import("./commands/verify_pr.ts");
       return runVerifyPr(rest);
     }

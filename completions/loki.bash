@@ -352,7 +352,11 @@ _loki_completion() {
 
         verify-pr)
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--out --json --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "--out --json --from --post --head --require-verified --force --help" -- "$cur") )
+                return 0
+            fi
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                COMPREPLY=( $(compgen -W "init respond explain reseal" -- "$cur") )
                 return 0
             fi
             ;;

@@ -1,8 +1,9 @@
 // VPR-2: the fail-to-pass (F2P) check for `loki verify-pr`. A check derived from the LINKED ISSUE must FAIL on the PR
 // base and PASS on the PR head. Pure decision logic plus check extraction; execution is injected (the VPR-1 sandbox).
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPORT_RUNNERS } from "../engine10/testmap.ts";
+import { scanJunitCases } from "../util/python.ts";
 
 export interface SandboxResult { status: "COMPLETED" | "TIMEOUT" | "ERROR" | "BLOCKED"; exit_code: number | null; detail?: string; output?: string; report?: string; hits?: string }
 export type F2pOutcome =
@@ -74,4 +75,114 @@ export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult
   if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `check still fails on head (exit ${head.exit_code}): ${check}` };
   if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${check}` };
   return { ok: true };
+}
+
+/** One test a runner report records as failed. `load` marks a failure that is not one test's own: a whole file that could not be loaded (vitest names the case after the file), a jest suite that never ran, or a pytest `<error>` (collection or fixture setup). */
+export interface ReportFailure { id: string; message: string; load: boolean }
+export interface ParsedReport { run: number; passed: Set<string>; failures: ReportFailure[] }
+
+const unxml = (s: string): string => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n))).replace(/&amp;/g, "&");
+
+/** Every test in a junit xml or jest json report: the ids that passed and each failure with its text. Null when the report is missing, empty, cut short or of neither format. */
+export function parseReport(report: string | undefined): ParsedReport | null {
+  const r = (report ?? "").trim();
+  if (r === "") return null;
+  const out: ParsedReport = { run: 0, passed: new Set(), failures: [] };
+  if (r.startsWith("{")) {
+    type J = { testResults?: { name?: string; message?: string; status?: string; assertionResults?: { status?: string; fullName?: string; failureMessages?: string[] }[] }[] };
+    let j: J;
+    try { j = JSON.parse(r) as J; } catch { return null; }
+    if (!Array.isArray(j.testResults)) return null;
+    for (const f of j.testResults) {
+      const as = Array.isArray(f.assertionResults) ? f.assertionResults : [];
+      if (as.length === 0 && f.status === "failed") { out.run++; out.failures.push({ id: `${f.name ?? ""} > (file)`, message: String(f.message ?? ""), load: true }); continue; }
+      for (const a of as) {
+        const id = `${f.name ?? ""} > ${a.fullName ?? ""}`;
+        if (a.status === "passed") { out.run++; out.passed.add(id); }
+        else if (a.status === "failed") { out.run++; out.failures.push({ id, message: (a.failureMessages ?? []).join("\n"), load: false }); }
+      }
+    }
+    return out;
+  }
+  if (!/<testsuites?[\s>]/.test(r) || !/<\/testsuites?>$/.test(r)) return null;
+  for (const { attrs, body, outcome } of scanJunitCases(r)) {
+    if (outcome === "skipped" || outcome === "xfailed") continue;
+    const cls = attrs.classname ?? "", name = attrs.name ?? "", id = `${cls} > ${name}`;
+    out.run++;
+    if (outcome === "passed") { out.passed.add(id); continue; }
+    const m = /<(?:failure|error)\b[^>]*?message="([^"]*)"/.exec(body);
+    out.failures.push({ id, message: unxml(`${m?.[1] ?? ""}\n${body.replace(/<[^>]+>/g, " ")}`), load: outcome === "error" || name === cls || name === "" });
+  }
+  return out;
+}
+
+/** What the pull request adds: identifiers its changed source files have on head and not on base, and source files new on head (by path and by basename without extension). */
+export interface Added { symbols: Set<string>; modules: Set<string> }
+const IDENT = /[A-Za-z_$][\w$]*/g;
+export function addedByPr(baseDir: string, headDir: string, changed: readonly string[], isTest: (f: string) => boolean): Added {
+  const symbols = new Set<string>(), modules = new Set<string>();
+  const read = (d: string, f: string): string | null => { try { return readFileSync(join(d, f), "utf8"); } catch { return null; } };
+  for (const f of changed) {
+    if (isTest(f)) continue;
+    const h = read(headDir, f);
+    if (h === null) continue;
+    const b = read(baseDir, f);
+    if (b === null) { modules.add(f); modules.add(f.replace(/^.*\//, "").replace(/\.[^.]+$/, "")); }
+    const had = new Set(b?.match(IDENT) ?? []);
+    for (const w of h.match(IDENT) ?? []) if (!had.has(w)) symbols.add(w);
+  }
+  return { symbols, modules };
+}
+
+/** Failure texts that mean "this does not exist here": a missing function, export, name or attribute, or a module that cannot be found. */
+const MISSING_SYMBOL = [/([A-Za-z_$][\w$]*)\)? is not a (?:function|constructor)/g, /\b([A-Za-z_$][\w$]*) is not defined/g, /does not provide an export named '([\w$]+)'/g, /"([\w$]+)" is not exported/g,
+  /name '(\w+)' is not defined/g, /cannot import name '(\w+)'/g, /has no attribute '(\w+)'/g, /\(reading '([\w$]+)'\)/g];
+const MISSING_MODULE = [/Cannot find module '([^']+)'/g, /Failed to resolve import "([^"]+)"/g, /Failed to load url (\S+)/g, /No module named '([\w.]+)'/g, /Cannot find package '([^']+)'/g];
+
+/** The names the pull request adds that a failure text says are missing; empty when the failure is about something else. */
+export function addedNamesIn(message: string, added: Added): string[] {
+  const hit = new Set<string>();
+  for (const re of MISSING_SYMBOL) for (const m of message.matchAll(re)) if (added.symbols.has(m[1]!)) hit.add(m[1]!);
+  for (const re of MISSING_MODULE) for (const m of message.matchAll(re)) {
+    const spec = m[1]!.replace(/[?#].*$/, ""), last = spec.split(/[/.]/).filter(Boolean).pop() ?? "", stem = spec.replace(/^.*\//, "").replace(/\.[^.]+$/, "");
+    if (added.modules.has(stem) || added.modules.has(last) || [...added.modules].some((p) => p.includes("/") && spec.replace(/^\.\//, "").endsWith(p.replace(/\.[^.]+$/, "")))) hit.add(spec);
+  }
+  return [...hit];
+}
+
+export type OwnOutcome = { ok: true; counted: string[] } | { ok: false; blocked: boolean; reason: string };
+/** Decides the pull request's own tests (TESTED, never VERIFIED): with the head test files laid over base they must fail, on head they must pass with a runner report showing a passing test. A base failure counts only when it is one test's own failure (not a file that could not load), the same test passes on head, and its text does not say a name or module the pull request adds is missing: such a failure shows the new code exists, not that it is right. */
+export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxResult, added: Added): OwnOutcome {
+  for (const [side, r] of [["base", base], ["head", head]] as const) {
+    if (r.status === "BLOCKED") return { ok: false, blocked: true, reason: `sandbox blocked on ${side}: ${r.detail ?? "unavailable"}` };
+    if (r.status !== "COMPLETED" || r.exit_code === null) return { ok: false, blocked: false, reason: `the pull request's tests did not complete on ${side} (${r.status}${r.detail ? `: ${r.detail}` : ""}): ${cmd}` };
+  }
+  if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `the pull request's tests fail on the pull request itself (exit ${head.exit_code}): ${cmd}` };
+  if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${cmd}` };
+  if (base.exit_code === 0) return { ok: false, blocked: false, reason: `the pull request's tests also pass on the base commit, so they do not show what the change does: ${cmd}` };
+  const b = parseReport(base.report), h = parseReport(head.report);
+  if (!b || !h) return { ok: false, blocked: false, reason: `the tests failed on the base commit (exit ${base.exit_code}) without a readable runner report, so why they failed cannot be told: ${cmd}` };
+  const addedHits = new Set<string>(), counted: string[] = [];
+  let load = 0;
+  for (const f of b.failures) {
+    if (f.load) { load++; continue; }
+    const names = addedNamesIn(f.message, added);
+    if (names.length > 0) { names.forEach((n) => addedHits.add(n)); continue; }
+    if (h.passed.has(f.id)) counted.push(f.id);
+  }
+  if (counted.length > 0) return { ok: true, counted };
+  if (addedHits.size > 0) return { ok: false, blocked: false, reason: `the pull request's tests fail on the base commit only because something the pull request adds is missing there (${[...addedHits].slice(0, 5).join(", ")}), which shows the new code exists, not that it is right: ${cmd}` };
+  if (load > 0) return { ok: false, blocked: false, reason: `the pull request's tests fail on the base commit only because a test file could not load there, not because a test found wrong behaviour: ${cmd}` };
+  return { ok: false, blocked: false, reason: `no test that fails on the base commit passes on the pull request: ${cmd}` };
+}
+
+/** A package suite red on head still passes the TESTED rule when both sides wrote a readable runner report with tests in it and every test failing on head already fails on base. `already` lists those failures for the notes. */
+export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string } {
+  if (base.status !== "COMPLETED") return { ok: false, reason: `the suite did not complete on the base commit (${base.status}${base.detail ? `: ${base.detail}` : ""}), so its failures on head cannot be compared` };
+  const h = parseReport(head.report), b = parseReport(base.report);
+  if (!h || !b || h.run === 0 || b.run === 0) return { ok: false, reason: "the suite left no readable runner report with tests in it on both sides, so its failures on head cannot be compared" };
+  if (h.failures.length === 0) return { ok: false, reason: `the suite exited ${head.exit_code} on head with no failing test in its report` };
+  const old = new Set(b.failures.map((f) => f.id)), fresh = h.failures.filter((f) => !old.has(f.id));
+  if (fresh.length > 0) return { ok: false, reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => f.id).join("; ")}` };
+  return { ok: true, already: h.failures };
 }

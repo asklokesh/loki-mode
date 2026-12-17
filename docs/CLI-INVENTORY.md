@@ -11,7 +11,7 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 - FOLD: 58
 - REMOVED: 29
 - Total rows: 150
-- Registry paths (commands and nested subcommands): 252
+- Registry paths (commands and nested subcommands): 255
 
 ## Commands
 
@@ -50,7 +50,7 @@ Evidence (#777): real run, suite (a passing leg in a finished suite log on a rel
 | issues | loki-ts/src/cli.ts | FOLD | suite | Mass issue pickup on the T7 queue | loki start owner/repo --label L --limit N --parallel K |
 | claim | loki-ts/src/cli.ts | HIDE | code only | ADR-0007 branch claim and fence |  |
 | undo | loki-ts/src/cli.ts | KEEP | code only | UNDO-1/2: --plan is read-only, apply behind LOKI_UNDO=1 |  |
-| verify-pr | loki-ts/src/cli.ts | FOLD | code only | VPR-2: fail-to-pass check, LOKI_VERIFY_PR=1 | loki verify <PR url> |
+| verify-pr | loki-ts/src/cli.ts | FOLD | code only | VPR-2: fail-to-pass check (VERIFIED from the issue, TESTED from the PR's own tests) | loki verify <PR url> |
 | address | loki-ts/src/cli.ts | HIDE | code only | R1 PR review loop: one verified run per comment; --post pushes and replies |  |
 | answer | loki-ts/src/cli.ts | FOLD | code only | v10 blocked-run flow; review questions on PARTIAL runs | loki start --answer "<text>" |
 | engine10 | loki-ts/src/cli.ts | HIDE | code only | The v10 engine |  |
