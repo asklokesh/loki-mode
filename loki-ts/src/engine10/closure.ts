@@ -77,9 +77,11 @@ export function reviewReread(s: unknown, tree: string): { from: string; findings
   const own = needOwn ? notes.filter((n): n is string => typeof n === "string").map(reviewNoteBody) : [], rejudge = [...new Set([...(Array.isArray(open) ? open : []).filter((t): t is string => typeof t === "string" && !QUESTION_HOLD.test(t)), ...own])];
   return rejudge.length > 0 ? { from, findings: rejudge } : null; // nothing to re-judge (a block or an unread change with no notes, only questions open): a clean read could only lift a hold it never judged, so it stays
 }
-/** A review's notes are cut at xreview.ts MAX_NOTES (5) while its reasons are grouped whole findings, so a review that shows that many notes, or more reasons
+/** How many notes a review shows (xreview.ts parseReview cuts its notes here and re-exports it). */
+export const MAX_NOTES = 5;
+/** A review's notes are cut at MAX_NOTES while its reasons are grouped whole findings, so a review that shows that many notes, or more reasons
  *  than notes, may hold findings no note names: nothing can be re-judged by number then. Pure. */
-export const notesCapped = (notes: number, reasons: number): boolean => notes >= 5 || reasons > notes;
+export const notesCapped = (notes: number, reasons: number): boolean => notes >= MAX_NOTES || reasons > notes;
 /** The text of a review note without its `cross-review <level> (<provider>): ` lead. Pure. */
 export const reviewNoteBody = (n: string): string => n.replace(/^cross-review \w+ \([^)]*\):\s*/, "");
 const QUESTION_HOLD = /^QUESTION: /; // implement.ts QUESTION_HOLD_LEAD
