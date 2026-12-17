@@ -736,15 +736,15 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const { d } = seedRecord("o8", [{ id: "e10-o8", url: "https://github.com/acme/o8/pull/2", verdict: "VERIFIED", head: D }]);
     const runDir = join(T, "o8-run"); mkdirSync(runDir, { recursive: true });
     const env = { ...process.env, LOKI_JUDGE: "on", LOKI_ROLE_ADVISOR: "claude-opus-5-5" };
-    const prompts: string[] = [];
+    const prompts: string[] = [], freshDir = (n: string): string => { const p = join(T, n); mkdirSync(p, { recursive: true }); return p; };
     const answer = (text: string | null) => oc.__setJudgeCallForTests(async (_s: string, p: string) => { prompts.push(p); return { text, usd: 0.001, outcome: text ? "ok" : "failed" }; });
     answer('People edited the tests Loki wrote; keep test names stable.\n{"relevant": true, "advice": "People edited the tests Loki wrote; keep test names stable."}');
     const fx = fakeGh({ pr: { head: H }, compare: { st: "ahead", a: 2, m: 0, f: 1, ad: 5, de: 5, n: ["test/x.test.ts"] }, commits: [], checks: ["success"] });
     const block = await rc.outcomesBrief({ runDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fx.gh });
-    answer('{"relevant": false, "advice": "nothing"}');
-    const irrelevant = await rc.outcomesBrief({ runDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fakeGh({}).gh });
+    answer('{"relevant": false, "advice": "nothing"}'); // each judge answer gets its own run folder: the same question on an unchanged tree in one run reuses its answer (#827, opus_consult.ts judge)
+    const irrelevant = await rc.outcomesBrief({ runDir: freshDir("o8-run-irrelevant"), repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fakeGh({}).gh });
     answer(null);
-    const failed = await rc.outcomesBrief({ runDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fakeGh({}).gh });
+    const failed = await rc.outcomesBrief({ runDir: freshDir("o8-run-failed"), repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fakeGh({}).gh });
     const rec = JSON.parse(readFileSync(join(runDir, "outcomes-brief.json"), "utf8")) as { rows: string[] };
     const offGh = fakeGh({}), offDir = join(T, "o8-off"); mkdirSync(offDir, { recursive: true });
     const off = await rc.outcomesBrief({ runDir: offDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env: { ...env, LOKI_OUTCOMES: "off", LOKI_COMPARE_ID: "pair-1" }, gh: offGh.gh });
