@@ -380,6 +380,33 @@ leg("read path: the folders' files obey the same caps, and what was cut is recor
   eq([h.record.folders?.length, h.record.folders_cut], [P.GUIDANCE_MAX_FOLDERS, 5], "folder bound recorded");
 });
 
+leg("read path: an AGENTS.md in any script that mentions CLAUDE.md and holds a rule is kept, and only a word that is the file's own name counts as the reference (plant: the filler test strips non-ASCII letters again, or matches the name as a substring)", () => {
+  const at = (files: Record<string, string>): ReturnType<typeof P.projectGuidanceRead> => { const [d, base] = repo(files); return P.projectGuidanceRead(d, { ...process.env, LOKI_E10_BASE_SHA: base }); };
+  const both = ["CLAUDE.md", "AGENTS.md"];
+  eq(blocks(at({ "CLAUDE.md": "RULE-C\n", "AGENTS.md": "Смотри CLAUDE.md. Всегда запускай линтер перед коммитом.\n" }).text), both, "Russian rule beside a CLAUDE.md mention");
+  eq(blocks(at({ "CLAUDE.md": "RULE-C\n", "AGENTS.md": "CLAUDE.md を参照。コミット前に必ずテストを実行すること。\n" }).text), both, "Japanese rule");
+  eq(blocks(at({ "CLAUDE.md": "RULE-C\n", "AGENTS.md": "参见 CLAUDE.md。提交前必须运行测试。\n" }).text), both, "Chinese rule");
+  eq(blocks(at({ "CLAUDE.md": "RULE-C\n", "AGENTS.md": "See frontend/CLAUDE.md\n" }).text), both, "a pointer to another folder's CLAUDE.md is not a pointer to this one");
+  eq(blocks(at({ "CLAUDE.md": "RULE-C\n", "AGENTS.md": "See `CLAUDE.md`.\n" }).text), ["CLAUDE.md"], "a plain pointer with punctuation is still one");
+  eq(blocks(at({ "CLAUDE.md": "RULE-C\n", "AGENTS.md": "@CLAUDE.md\n" }).text), ["CLAUDE.md"], "the @ form");
+  eq(blocks(at({ "CLAUDE.md": "RULE-C\n", "AGENTS.md": "Tests: run bun test 2 times\nSee CLAUDE.md\n" }).text), both, "digits are content");
+});
+
+leg("read path: the files Claude Code loads come before AGENTS.md, so adding AGENTS.md never cuts what loaded whole without it (plant: AGENTS.md read before .claude/rules again)", () => {
+  const [d, base] = repo({ "CLAUDE.md": "c".repeat(15000), ".claude/rules/a.md": "r".repeat(20000), "AGENTS.md": "a".repeat(5400) });
+  const g = P.projectGuidanceRead(d, { ...process.env, LOKI_E10_BASE_SHA: base }), f = (n: string) => g.record.files.find((x: { file: string }) => x.file === n);
+  eq(blocks(g.text), ["CLAUDE.md", ".claude/rules/a.md", "AGENTS.md"], "order");
+  eq([f("CLAUDE.md")?.cut, f(".claude/rules/a.md")?.cut, f("AGENTS.md")?.cut], [0, 0, 400], "the Claude files whole, only AGENTS.md cut");
+});
+
+leg("read path: a folder whose files were all cut is not named in the record, and same_as never names a file that was not included (plant: folders pushed on any record)", () => {
+  const [d, base] = repo({ "CLAUDE.md": "x".repeat(P.GUIDANCE_FILE_CAP), ".claude/rules/a.md": "y".repeat(P.GUIDANCE_FILE_CAP), "a/CLAUDE.md": "R\n", "a/AGENTS.md": "R\n", "b/AGENTS.md": "Z\n" });
+  const g = P.projectGuidanceRead(d, { ...process.env, LOKI_E10_BASE_SHA: base }, ["a/f.ts", "b/f.ts"]);
+  eq([g.record.folders, g.record.files.filter((x: { same_as?: string }) => x.same_as).length], [undefined, 0], `record: ${JSON.stringify(g.record)}`);
+  const [e, eb] = repo({ "CLAUDE.md": "x".repeat(100), "a/CLAUDE.md": "R\n", "a/AGENTS.md": "R\n" }), h = P.projectGuidanceRead(e, { ...process.env, LOKI_E10_BASE_SHA: eb }, ["a/f.ts"]);
+  eq([h.record.folders, h.record.files.find((x: { file: string }) => x.file === "a/AGENTS.md")?.same_as], [["a"], "a/CLAUDE.md"], "an included folder is named and its duplicate points at the included copy");
+});
+
 leg("read path: no repository, the working tree is read the same way, root AGENTS.md and the folders included, a symlinked folder not entered (plant: addTree skips the folders or AGENTS.md)", () => {
   const d = join(TMP, `t${++n}`); put(d, { "AGENTS.md": "TREE-A\n", "a/AGENTS.md": "TREE-NESTED\n", "real/CLAUDE.md": "TREE-REAL\n" }); spawnSync("ln", ["-s", "real", join(d, "link")]);
   const g = P.projectGuidanceRead(d, {}, ["a/f.ts", "link/f.ts"]);

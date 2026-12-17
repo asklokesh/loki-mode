@@ -25,12 +25,12 @@ const SYMBOL_RE = /^export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const
 const PY_SYMBOL_RE = /^(?:(?:async\s+)?def\s+(\w+)|class\s+(\w+))|^([ \t]+)(?:async\s+)?def\s+(\w+)/gm;
 const noted = new Set<string>();
 const insideWorkTree = (repoDir: string): boolean => { try { return safeGit(repoDir, ["rev-parse", "--is-inside-work-tree"], { timeout: 10_000 }).trim() === "true"; } catch { return false; } };
-/** git ls-files -z (NUL separated, so a name with a newline or a quote survives), capped. Never throws. Outside a git repository: quietly empty. Inside one that git cannot list (output past the read limit, a timeout, a broken index): one note on stderr per folder and `failed: true`, so a caller never takes the empty list for a repository with no files. */
+/** git ls-files -z (NUL separated, so a name with a newline or a quote survives), capped. Never throws. Outside a git repository: quietly empty. Inside one that git cannot list (output past the read limit, a timeout, a broken index): one note on stderr per folder and command and `failed: true`, so a caller never takes the empty list for a repository with no files. */
 export function listRepoFiles(repoDir: string, maxFiles: number = maxFilesCap()): { files: string[]; truncated: boolean; failed?: true } {
   let out: string;
   try { out = safeGit(repoDir, ["ls-files", "-z"], { stdio: ["ignore", "pipe", "pipe"] }); } catch (e) {
     if (!insideWorkTree(repoDir)) return { files: [], truncated: false };
-    if (!noted.has(repoDir) && (e as { code?: string }).code !== "ENOBUFS") { noted.add(repoDir); const x = e as { code?: string; stderr?: unknown; message?: string }; process.stderr.write(`loki: could not read the file list of ${repoDir} (${x.code ?? String(x.stderr || x.message || "git failed").trim().split("\n")[0]}); continuing without a repository map\n`); }
+    if (!noted.has(`${repoDir}\0ls-files`) && (e as { code?: string }).code !== "ENOBUFS") { noted.add(`${repoDir}\0ls-files`); const x = e as { code?: string; stderr?: unknown; message?: string }; process.stderr.write(`loki: could not read the file list of ${repoDir} (${x.code ?? String(x.stderr || x.message || "git failed").trim().split("\n")[0]}); continuing without a repository map\n`); }
     return { files: [], truncated: false, failed: true };
   }
   let all = out.split("\0").filter((l) => l.length > 0); if (all.length > maxFiles) { const lg = excludedPaths(repoDir, all); const junk = (f: string): boolean => lg.has(f) || /(^|\/)(vendor|node_modules|dist|build|third_party)\//.test(f); all = [...all.filter((f) => !junk(f)), ...all.filter(junk)]; } // vendored, generated, documentation and build-dir files sort last

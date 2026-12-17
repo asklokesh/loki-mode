@@ -195,19 +195,19 @@ function noExtDiff(args: readonly string[]): string[] {
 /** Output limit when the caller sets none. Node and Bun stop a synchronous child at 1 MiB, which a monorepo's `ls-files`, `log` or `diff` passes; 256 MiB holds a repository of hundreds of thousands of files. */
 export const SAFE_GIT_MAX_BUFFER = 256 * 1024 * 1024;
 const overflowNoted = new Set<string>();
-/** One plain line on stderr per command and limit when git's output passed the limit: callers that catch the throw or ignore the status would otherwise read a cut list as the whole one. */
-function noteOverflow(args: readonly string[], limit: number): void {
-  const cmd = args[cmdIndex(args)] ?? "git", key = `${cmd}:${limit}`;
+/** One plain line on stderr per repository, command and limit when git's output passed the limit: callers that catch the throw or ignore the status would otherwise read a cut list as the whole one. What the caller then does with the cut output is its own to say. */
+function noteOverflow(repoDir: string, args: readonly string[], limit: number): void {
+  const cmd = args[cmdIndex(args)] ?? "git", key = `${repoDir}\0${cmd}\0${limit}`;
   if (overflowNoted.has(key)) return;
   overflowNoted.add(key);
-  try { process.stderr.write(`loki: git ${cmd} wrote more than ${limit / 1048576} MiB; its output was cut and is not used\n`); } catch { /* no stderr to write to */ }
+  try { process.stderr.write(`loki: git ${cmd} wrote more than ${limit / 1048576} MiB in ${repoDir}; its output was cut\n`); } catch { /* no stderr to write to */ }
 }
 /** git run in repoDir, hardened, token-free unless allowToken. Returns stdout. Throws like execFileSync: a call that overflows maxBuffer (default SAFE_GIT_MAX_BUFFER) says so on stderr and throws ENOBUFS, never returns a cut or empty string. */
 export function safeGit(repoDir: string, args: readonly string[], opts: SafeGitOpts = {}): string {
   const { env, allowToken, repoDrivers, userHooks, ...rest } = opts, maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER;
   let out: string | Buffer;
   try { out = execFileSync("git", safeGitArgs(args, allowToken, repoDir, { repoDrivers, userHooks }, env ?? process.env), { stdio: ["ignore", "pipe", "ignore"], ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken), encoding: "utf8" }); } catch (e) {
-    if ((e as { code?: string }).code === "ENOBUFS") noteOverflow(args, maxBuffer);
+    if ((e as { code?: string }).code === "ENOBUFS") noteOverflow(repoDir, args, maxBuffer);
     throw e;
   }
   return typeof out === "string" ? out : "";
@@ -229,7 +229,7 @@ export function safeGitSpawn(repoDir: string, args: readonly string[], opts: Saf
     return { pid: 0, output: [], stdout: "", stderr: "", status: null, signal: null, error: e as Error };
   }
   const maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER, r = spawnSync("git", argv, { ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken) });
-  if ((r.error as { code?: string } | undefined)?.code === "ENOBUFS") noteOverflow(args, maxBuffer);
+  if ((r.error as { code?: string } | undefined)?.code === "ENOBUFS") noteOverflow(repoDir, args, maxBuffer);
   return r;
 }
 

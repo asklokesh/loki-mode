@@ -997,10 +997,11 @@ export function guidancePathsOf(env: NodeJS.ProcessEnv = process.env): string[] 
   return Array.isArray(v) ? cleanGuidancePaths(v) : [];
 }
 const POINTER_FILLER = new Set("a an and are at claude agents claudemd agentsmd md for from here in is it its of on or other please read refer see same the this to use follow file files instructions instruction rules guidelines guidance details below above repo repository project all".split(" "));
-/** True when `text` is only a reference to the file named `other` (a line such as "@AGENTS.md" or "See AGENTS.md for the instructions"), with no rule of its own. */
+/** True when `text` is only a reference to the file named `other` (a line such as "@AGENTS.md" or "See AGENTS.md for the instructions"), with no rule of its own. A word is the reference when, after the leading @ and the punctuation around it are stripped, it equals `other` (so "frontend/CLAUDE.md" is not a reference to "CLAUDE.md"); every other word must be English filler, and a word in any other script counts as content. */
 function onlyPointsTo(text: string, other: string): boolean {
-  const words = text.split(/\s+/).filter(Boolean); if (!words.some((w) => w.toLowerCase().includes(other.toLowerCase()))) return false;
-  return words.filter((w) => !w.toLowerCase().includes(other.toLowerCase())).every((w) => { const t = w.toLowerCase().replace(/[^a-z]/g, ""); return t === "" || POINTER_FILLER.has(t); });
+  const edge = (w: string): string => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase(), want = other.toLowerCase(), words = text.split(/\s+/).filter(Boolean);
+  if (!words.some((w) => edge(w) === want)) return false;
+  return words.filter((w) => edge(w) !== want).every((w) => { const t = w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""); return t === "" || POINTER_FILLER.has(t); });
 }
 /** The instruction text plus what was read and cut per source (the size budget: GUIDANCE_FILE_CAP per file, GUIDANCE_TOTAL_CAP in all), for the brief record. */
 export function projectGuidanceRead(cwd: string, env: NodeJS.ProcessEnv = process.env, paths: readonly string[] = guidancePathsOf(env)): { text: string; record: GuidanceRecord } {
@@ -1013,35 +1014,43 @@ export function projectGuidanceRead(cwd: string, env: NodeJS.ProcessEnv = proces
     parts.push(`<repository-instructions file="${rel}">\n${text}${raw.length > cap ? `\n[cut at ${cap} characters]` : ""}\n</repository-instructions>`); left -= text.length;
     files.push({ file: rel, chars: raw.length, cut: Math.max(0, raw.length - cap) });
   };
-  /** CLAUDE.md and AGENTS.md of one folder: one copy when they are the same text or one only points to the other. */
-  const addGuides = (dir: string, get: (name: string) => string | undefined): void => {
+  /** CLAUDE.md and AGENTS.md of one folder as the copies to read: one when they are the same text or one only points to the other (the other is then only recorded, with same_as). */
+  type Guide = { rel: string; text: string }; type GuidePlan = { claude?: Guide; agents?: Guide; dropped?: Guide & { keep: string } };
+  const planGuides = (dir: string, get: (name: string) => string | undefined): GuidePlan => {
     const pre = dir === "." ? "" : `${dir}/`, c = get("CLAUDE.md"), a = get("AGENTS.md"), norm = (t: string): string => stripInvisible(t).replace(/\r\n/g, "\n").trim();
-    if (c !== undefined && a !== undefined) {
-      const dup = (keep: string, kept: string, drop: string, dropped: string): void => { add(pre + keep, kept); files.push({ file: pre + drop, chars: stripInvisible(dropped).length, cut: 0, same_as: pre + keep }); };
-      if (norm(c) === norm(a) || onlyPointsTo(a, "CLAUDE.md")) return dup("CLAUDE.md", c, "AGENTS.md", a);
-      if (onlyPointsTo(c, "AGENTS.md")) return dup("AGENTS.md", a, "CLAUDE.md", c);
+    const claude = c === undefined ? undefined : { rel: `${pre}CLAUDE.md`, text: c }, agents = a === undefined ? undefined : { rel: `${pre}AGENTS.md`, text: a };
+    if (claude && agents) {
+      if (norm(c as string) !== "" && (norm(c as string) === norm(a as string) || onlyPointsTo(a as string, "CLAUDE.md"))) return { claude, dropped: { ...agents, keep: claude.rel } };
+      if (norm(a as string) !== "" && onlyPointsTo(c as string, "AGENTS.md")) return { agents, dropped: { ...claude, keep: agents.rel } };
     }
-    if (c !== undefined) add(`${pre}CLAUDE.md`, c);
-    if (a !== undefined) add(`${pre}AGENTS.md`, a);
+    return { ...(claude ? { claude } : {}), ...(agents ? { agents } : {}) };
   };
+  const addGuide = (g: Guide | undefined): void => { if (g) add(g.rel, g.text); };
+  /** The dropped copy is named in the record only when the copy it duplicates was actually included, so same_as never names a file the session did not get. */
+  const noteDropped = (p: GuidePlan): void => { const d = p.dropped; if (d && files.some((f) => f.file === d.keep && !f.same_as && f.cut < f.chars)) files.push({ file: d.rel, chars: stripInvisible(d.text).length, cut: 0, same_as: d.keep }); };
+  const keptSince = (before: number): boolean => files.slice(before).some((f) => !f.same_as && f.cut < f.chars); // a folder is named in the record only when one of its files was included
+  /** The files Claude Code itself loads (CLAUDE.md, .claude/CLAUDE.md, .claude/rules) come first and AGENTS.md after them, so adding AGENTS.md never cuts a file that loaded whole before it. */
+  const addFolder = (dir: string, get: (name: string) => string | undefined): void => { const p = planGuides(dir, get), before = files.length; addGuide(p.claude); addGuide(p.agents); noteDropped(p); if (keptSince(before)) folderNames.push(dir); };
   const known = cleanGuidancePaths(paths), all = [...new Set(known.flatMap((p) => { const segs = p.replace(/^(\.\/)+/, "").split("/").filter((x) => x !== "" && x !== "."); return segs.slice(0, -1).map((_, i) => segs.slice(0, i + 1).join("/")); }))].filter((f) => !/[*?[]/.test(f) && !f.startsWith(":")).sort((x, y) => x.split("/").length - y.split("/").length || (x < y ? -1 : 1)); // a folder whose name is a glob or pathspec magic is never looked up: one such folder does not cost the folders above it
   const folders = all.slice(0, GUIDANCE_MAX_FOLDERS), folderNames: string[] = [];
   let ref: string | null = null; try { ref = instructionRef(cwd, env); } catch { ref = null; }
   if (ref) { // root files at the read commit; filesAtRef keeps regular files only, so a symlink is never followed and a symlinked .claude folder is not entered
     const at = new Map(filesAtRef(cwd, ref, ["CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md"]).map((f) => [f.path, f.text]));
-    addGuides(".", (n) => at.get(n)); { const t = at.get(".claude/CLAUDE.md"); if (t !== undefined) add(".claude/CLAUDE.md", t); }
+    const root = planGuides(".", (n) => at.get(n)); addGuide(root.claude); { const t = at.get(".claude/CLAUDE.md"); if (t !== undefined) add(".claude/CLAUDE.md", t); }
     for (const f of filesAtRef(cwd, ref, [".claude/rules/"]).filter((x) => /^\.claude\/rules\/[A-Za-z0-9._-]+\.md$/.test(x.path)).sort((a, b) => (a.path < b.path ? -1 : 1))) add(f.path, f.text);
+    addGuide(root.agents); noteDropped(root);
     const nested = folders.length ? new Map(filesAtRef(cwd, ref, folders.flatMap((d) => [`${d}/CLAUDE.md`, `${d}/AGENTS.md`])).map((f) => [f.path, f.text])) : new Map<string, string>();
-    for (const d of folders) { const before = files.length; addGuides(d, (n) => nested.get(`${d}/${n}`)); if (files.length > before) folderNames.push(d); }
+    for (const d of folders) addFolder(d, (n) => nested.get(`${d}/${n}`));
   } else { // not a repository, or no commit yet (a new project folder): the working tree, as before
     const realDir = (rel: string): boolean => { try { return lstatSync(resolve(cwd, rel)).isDirectory(); } catch { return false; } }; // false for a symlink
     const readTree = (rel: string): string | undefined => { try { const p = resolve(cwd, rel); return lstatSync(p).isFile() ? readFileSync(p, "utf8") : undefined; } catch { return undefined; } }; // a symlink or a directory is not read; absent or unreadable: nothing to carry
-    addGuides(".", readTree);
+    const root = planGuides(".", readTree); addGuide(root.claude);
     if (realDir(".claude")) {
       const t = readTree(".claude/CLAUDE.md"); if (t !== undefined) add(".claude/CLAUDE.md", t);
       if (realDir(".claude/rules")) { try { for (const f of readdirSync(resolve(cwd, ".claude", "rules")).filter((n) => /^[A-Za-z0-9._-]+\.md$/.test(n)).sort()) { const r = readTree(`.claude/rules/${f}`); if (r !== undefined) add(`.claude/rules/${f}`, r); } } catch { /* unreadable */ } }
     }
-    for (const d of folders) { if (!d.split("/").every((_, i, a) => realDir(a.slice(0, i + 1).join("/")))) continue; const before = files.length; addGuides(d, (n) => readTree(`${d}/${n}`)); if (files.length > before) folderNames.push(d); }
+    addGuide(root.agents); noteDropped(root);
+    for (const d of folders) { if (!d.split("/").every((_, i, a) => realDir(a.slice(0, i + 1).join("/")))) continue; addFolder(d, (n) => readTree(`${d}/${n}`)); }
   }
   const scope = known.length ? `root files and the folders on the path to ${known.length} known file${known.length === 1 ? "" : "s"}` : "root files only (the files this run concerns are not known at this session)";
   const record: GuidanceRecord = { from: ref ? "base" : "tree", ...(ref ? { ref } : {}), files, scope, ...(folderNames.length ? { folders: folderNames } : {}), ...(all.length > folders.length ? { folders_cut: all.length - folders.length } : {}) };

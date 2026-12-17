@@ -274,7 +274,7 @@ loki_append_user_source() {
 }
 
 # loki_instruction_files_text <dir>: the repository's instruction files as one text block, byte for byte what
-# projectGuidance() (loki-ts/src/runner/providers.ts) returns: root files only, a symlink never read, 20000
+# projectGuidance() (loki-ts/src/runner/providers.ts) returns with no LOKI_E10_GUIDANCE_PATHS set: root files only (CLAUDE.md, .claude/CLAUDE.md, .claude/rules, then AGENTS.md, one copy of the two when they are the same text or one only points to the other), a symlink never read, 20000
 # characters a file and 40000 in all (cut and said so), the closing tag escaped, Unicode format and bidirectional
 # controls stripped (util/redact.ts stripInvisible). READ PATH (ADR-0007 section 5, instructionRef and filesAtRef in
 # loki-ts/src/e10ext/knowledge_facts.ts): inside a repository with a commit the files come from the default branch
@@ -341,6 +341,25 @@ def add(rel, raw):
     cut = "\n[cut at %d characters]" % cap if len(raw) > cap else ""
     parts.append('<repository-instructions file="%s">\n%s%s\n</repository-instructions>' % (rel, text, cut))
     left -= len(text)
+FILLER = set("a an and are at claude agents claudemd agentsmd md for from here in is it its of on or other please read refer see same the this to use follow file files instructions instruction rules guidelines guidance details below above repo repository project all".split(" "))
+EDGE = re.compile(r"^[\W_]+|[\W_]+$")
+def edge(w):
+    return EDGE.sub("", w).lower()
+def only_points_to(text, other):
+    words = text.split()
+    if not any(edge(w) == other.lower() for w in words):
+        return False
+    return all(edge(w) == other.lower() or re.sub(r"[\W_]", "", w.lower()) in FILLER or re.sub(r"[\W_]", "", w) == "" for w in words)
+def norm(t):
+    return INVISIBLE.sub("", t).replace("\r\n", "\n").strip()
+def plan_root(c, a):
+    # (claude text, agents text): one copy when the two are the same text or one only points to the other
+    if c is not None and a is not None:
+        if norm(c) != "" and (norm(c) == norm(a) or only_points_to(a, "CLAUDE.md")):
+            return c, None
+        if norm(a) != "" and only_points_to(c, "AGENTS.md"):
+            return None, a
+    return c, a
 def real_dir(rel):
     try:
         return stat.S_ISDIR(os.lstat(os.path.join(cwd, rel)).st_mode)
@@ -357,15 +376,30 @@ def add_tree(rel):
         pass
 ref = instruction_ref()
 if ref:
-    at = dict(files_at_ref(ref, ["CLAUDE.md", ".claude/CLAUDE.md"]))
-    for rel in ("CLAUDE.md", ".claude/CLAUDE.md"):
-        if rel in at:
-            add(rel, at[rel])
+    at = dict(files_at_ref(ref, ["CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md"]))
+    root_c, root_a = plan_root(at.get("CLAUDE.md"), at.get("AGENTS.md"))
+    if root_c is not None:
+        add("CLAUDE.md", root_c)
+    if ".claude/CLAUDE.md" in at:
+        add(".claude/CLAUDE.md", at[".claude/CLAUDE.md"])
     rules = [f for f in files_at_ref(ref, [".claude/rules/"]) if re.fullmatch(r"\.claude/rules/[A-Za-z0-9._-]+\.md", f[0])]
     for path, text in sorted(rules, key=lambda f: f[0]):
         add(path, text)
+    if root_a is not None:
+        add("AGENTS.md", root_a)
 else:
-    add_tree("CLAUDE.md")
+    def read_tree(rel):
+        try:
+            p = os.path.join(cwd, rel)
+            if not stat.S_ISREG(os.lstat(p).st_mode):
+                return None
+            with open(p, "rb") as fh:
+                return fh.read().decode("utf-8", "replace")
+        except OSError:
+            return None
+    root_c, root_a = plan_root(read_tree("CLAUDE.md"), read_tree("AGENTS.md"))
+    if root_c is not None:
+        add("CLAUDE.md", root_c)
     if real_dir(".claude"):
         add_tree(".claude/CLAUDE.md")
         if real_dir(".claude/rules"):
@@ -375,6 +409,8 @@ else:
                         add_tree(".claude/rules/" + n)
             except OSError:
                 pass
+    if root_a is not None:
+        add("AGENTS.md", root_a)
 if parts:
     sys.stdout.buffer.write((LEAD + "\n" + (BASE_NOTE + "\n" if ref else "") + "\n".join(parts) + "\n\n").encode("utf-8"))
 PYEOF
