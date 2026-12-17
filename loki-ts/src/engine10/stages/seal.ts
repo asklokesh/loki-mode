@@ -37,7 +37,7 @@ import { hooks } from "../hooks.ts"; import { partialCostText } from "../output.
 import { atomicWriteText } from "../../util/atomic.ts";
 import { patchReceipt } from "../../features/patch_protocol.ts";
 import { collapseNotProven } from "../../util/term_width.ts";
-import { consultNotes, neverStopNotes } from "../../features/opus_consult.ts"; import { namedUnchangedNote, namedUnchangedOf, unfinishedNotes } from "../../util/conflict_resume.ts"; import { envCardReceiptBlock, neededServices } from "../../util/stack_tools.ts"; import { updateRepoCard } from "../../e10ext/repomemory.ts"; import { namesSymbol, PROOF_SCRIPT, baseFacts, cachedRerun, fallbackLines, noOwnProofNotes, proofBaseCapOn, proofBaseOn, proofFacts, proofOnBase, proofRerunOn, proofRerunS, provesNothing, provesNothingReason, rerunProof, ruleStatus, unusedNewFileNote, unusedNewFiles, ownProofOn, proofWithoutChange, stepNamesFile, issueRowBasis, type OwnProof, type ProofRerun } from "../proof_rerun.ts"; import { issueRunBrief } from "../types.ts"; import { proveDisclosures, proveNotes, proveReceiptBlock } from "./prove.ts";
+import { consultNotes, neverStopNotes } from "../../features/opus_consult.ts"; import { namedUnchangedNote, namedUnchangedOf, unfinishedNotes } from "../../util/conflict_resume.ts"; import { envCardReceiptBlock, neededServices } from "../../util/stack_tools.ts"; import { updateRepoCard } from "../../e10ext/repomemory.ts"; import { leadWords, namesSymbol, PROOF_SCRIPT, baseFacts, cachedRerun, fallbackLines, noOwnProofNotes, proofBaseCapOn, proofBaseOn, proofFacts, proofOnBase, proofRerunOn, proofRerunS, provesNothing, provesNothingReason, rerunProof, ruleStatus, unusedNewFileNote, unusedNewFiles, ownProofOn, proofWithoutChange, stepNamesFile, issueRowBasis, type OwnProof, type ProofRerun } from "../proof_rerun.ts"; import { issueRunBrief } from "../types.ts"; import { proveDisclosures, proveNotes, proveReceiptBlock } from "./prove.ts";
 import { tournamentReceiptBlock } from "../../features/tournament.ts"; import { attemptsReceiptBlock } from "../../features/attempts.ts"; import { nrdReceiptBlock, settleNrd } from "../../features/no_regression.ts";
 import { commitHookBypassOn, harnessRestoredPaths, type SafeGitKeep, safeGit, safeGitRun } from "../../util/safe_git.ts"; import { addedSymlinkNotes, capLateRecovery, recoverRunWork, sealPrScope, splitDeclaredAdvisories, unverifiedRecovered, workRecoveryNotes } from "../../util/base_guard.ts"; import { readPlanScope } from "../../util/run_cap.ts"; import { toolchainDropNotes } from "../../util/lock_ecosystems.ts"; import { conventionsBlock, fragmentNoticeLine, misplacedNamedNotes, releaseNoteSkipBlock } from "../../project_model/conventions.ts"; import { declaresPythonEnv } from "../../util/python.ts"; import { testFileWeakened } from "../../util/test_guard.ts";
 import { exogenousRedOn, holdsPartial, loadProfile, unrunnableCheckOn, type ExogenousAttribution } from "../../runner/repo_profile.ts"; // EXOGENOUS-RED, UNRUNNABLE-CHECK
@@ -152,12 +152,22 @@ export function keptSymbols(cs: { all: readonly string[]; onBase: ReadonlySet<st
   const kept = cs.all.filter((s) => cs.onBase.has(s) || namesSymbol(task, s));
   return { kept, invented: cs.all.filter((s) => !kept.includes(s)), modified: cs.all.filter((s) => cs.onBase.has(s)) };
 }
-/** OWN-PROOF-KEPT (#840): when the change modifies a symbol the base has, a step of the own proof whose command and description name an invented symbol and
- *  neither name nor reach (PROOF-REACH, `reach`) a kept one does not count: it passes because something new exists. A step that names no changed symbol at all
- *  (a command-line or HTTP step) still counts. Undefined when the rule has nothing to decide (no modified or no invented symbol). Pure. */
+/** OWN-PROOF-KEPT: the part of a step's command that can name the change's code: each shell segment (split at a newline, ;, | or & outside quotes) without
+ *  its leading environment words (proof_rerun.ts leadWords), its program and up to two subcommand words after it (lower-case words such as run, test, exec or
+ *  vitest), which name a tool and never a symbol, and without bare path words (tests/a.test.ts): "bun run scripts/x.ts" names no function called run. Pure. */
+export function codeArgs(cmd: string): string {
+  const segs: string[] = []; let cur = "", q = "";
+  for (const ch of cmd) { if (q) { cur += ch; if (ch === q) q = ""; } else if (ch === "'" || ch === '"' || ch === "`") { q = ch; cur += ch; } else if (/[\n;|&]/.test(ch)) { segs.push(cur); cur = ""; } else cur += ch; }
+  segs.push(cur);
+  return segs.map((sg) => { const w = leadWords(sg.trim().split(/\s+/).filter(Boolean)); let i = 1; while (i < w.length && i <= 2 && /^[a-z][a-z-]*(?::[a-z][a-z-]*)*$/.test(w[i]!)) i++; return w.slice(i).filter((x) => !/^[\w.@+-]*\/[\w.\/@+-]*$/.test(x)).join(" "); }).filter(Boolean).join("\n");
+}
+/** OWN-PROOF-KEPT (#840): when the change modifies a symbol the base has, a step of the own proof whose code arguments (codeArgs) and description name an invented
+ *  symbol and neither name nor reach (PROOF-REACH, `reach`, which reads the whole command) a kept one does not count: it passes because something new exists. A
+ *  step that names no changed symbol at all (a command-line or HTTP step) still counts. Undefined when the rule has nothing to decide (no modified or no invented
+ *  symbol). Pure. */
 export function ownStepRule(ks: { kept: readonly string[]; invented: readonly string[]; modified: readonly string[] }, reach: (text: string) => boolean = () => false): ((c: { cmd?: string; what: string }) => boolean) | undefined {
   if (ks.modified.length === 0 || ks.invented.length === 0) return undefined;
-  return (c) => { const t = `${c.cmd ?? ""}\n${c.what}`; return !ks.invented.some((s) => namesSymbol(t, s)) || ks.kept.some((s) => namesSymbol(t, s)) || reach(t); };
+  return (c) => { const t = `${codeArgs(c.cmd ?? "")}\n${c.what}`; return !ks.invented.some((s) => namesSymbol(t, s)) || ks.kept.some((s) => namesSymbol(t, s)) || reach(`${c.cmd ?? ""}\n${c.what}`); };
 }
 async function failThenPass(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; onBase: Set<string>; inert: ReadonlySet<string> }, task: string, rewritten: ReadonlySet<string> = new Set(), rawDiff: readonly string[] = []): Promise<{ ok: boolean; line: string; files: string[]; before?: ProofBefore[] }> {
   const files = [...new Set(vraw.filter((c) => isExecutedProof(c as { result?: unknown; n?: unknown }) && checkProvenance(String(c.name ?? ""), pctx) === "agent_authored").map((c) => String(c.name).slice(String(c.name).indexOf(":") + 1)))];

@@ -1635,7 +1635,8 @@ fi
 # counted; a step that names no changed symbol (a command-line or HTTP step) still is, and so is a symbol the task names. The receipt says why ("names only a
 # symbol the change invented"). The wo_legs "calls a new function", "exists only" and "exists plus calls" legs and PROOF-REACH R3 and R6 below are the same
 # rule end to end (their own proof read VERIFIED before #840). Plants: ownStepRule returns undefined (K3 reads true,true,true,true,true,true; the wo_legs read
-# VERIFIED); keptSymbols drops the task-named test (K1 reads helper as invented); namesSymbol reads identifierSet instead of the raw text (K3's quoted step counts).
+# VERIFIED); keptSymbols drops the task-named test (K1 reads helper as invented); namesSymbol reads identifierSet instead of the raw text (K3's quoted step counts);
+# ownStepRule reads the whole command again instead of codeArgs (K4 cells 1 to 4 read false, cell 7 true).
 OPK="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const s = await import("./src/engine10/stages/seal.ts"), m = await import("./src/engine10/proof_rerun.ts"), j = JSON.stringify;
 const ks = s.keptSymbols({ all: ["double", "triple", "helper"], onBase: new Set(["double", "calc"]) }, "fix double(a) and add helper(x)");
@@ -1646,10 +1647,12 @@ const k3 = [rule(st("python3 -c '\''import calc; print(calc.triple(2))'\''")), r
 const ok = (what, cmd) => ({ item: "1", what, ok: true, real: true, cmd, kind: "runner" }), bad = (what) => ({ item: "1", what, ok: false, exit: 1, out: "x | got 0", printed: "got 0" });
 const H = [ok("t", "python3 -c calc.triple(2)"), ok("d", "python3 -c calc.double(2)")], W = H.map((c) => bad(c.what));
 const p1 = m.ownProofOf(H, H, W, false, 1, true, rule), p2 = m.ownProofOf(H.slice(0, 1), H.slice(0, 1), W.slice(0, 1), false, 1, true, rule), p3 = m.ownProofOf(H, H, W, false, 1, true);
-console.log([j(ks), j(none), j(k3), j([p1.ok, p1.steps, p1.by_item, (p1.without_checks ?? []).map((w) => w.outcome)]), j([p2.ok, p2.why ?? ""]), j([p3.steps.length])].join(" | "));
+const r2 = s.ownStepRule(s.keptSymbols({ all: ["double", "run", "test", "start"], onBase: new Set(["double"]) }, "fix double"))!, r3 = s.ownStepRule(s.keptSymbols({ all: ["test", "triple"], onBase: new Set(["test"]) }, "x"))!;
+const k4 = [r2(st("bun run scripts/x.ts")), r2(st("npx vitest run tests/a.test.ts")), r2(st("FOO=1 npm test")), r2(st("npm start && curl -s http://x")), r2(st("node -e '\''import(\"./m.js\").then((m) => m.run())'\''")), r2(st("python3 -c '\''import m; m.test()'\''")), r3(st("bun test", "triple works"))];
+console.log([j(ks), j(none), j(k3), j([p1.ok, p1.steps, p1.by_item, (p1.without_checks ?? []).map((w) => w.outcome)]), j([p2.ok, p2.why ?? ""]), j([p3.steps.length]), j(k4)].join(" | "));
 ' 2>&1)"
-[ "$OPK" = '{"kept":["double","helper"],"invented":["triple"],"modified":["double"]} | [true,true] | [false,true,true,false,true,true,true] | [true,["d"],{"1":{"change":1,"before":0}},["names only a symbol the change invented","failed without the change"]] | [false,"0 of 1 checks also pass without the change; 1 did not pass there but do not count: 1 names only a symbol the change invented"] | [2]' ] \
-    && ok "OWN-PROOF-KEPT unit: kept is on-base or task-named, invented the rest; no rule without a modified or an invented symbol; a step naming only invented triple (also inside a quoted program or its description) does not count, one naming double, helper, nothing, triples or reaching a kept symbol does; the own proof and its receipt rows say why; without the rule both steps count" \
+[ "$OPK" = '{"kept":["double","helper"],"invented":["triple"],"modified":["double"]} | [true,true] | [false,true,true,false,true,true,true] | [true,["d"],{"1":{"change":1,"before":0}},["names only a symbol the change invented","failed without the change"]] | [false,"0 of 1 checks also pass without the change; 1 did not pass there but do not count: 1 names only a symbol the change invented"] | [2] | [true,true,true,true,false,false,false]' ] \
+    && ok "OWN-PROOF-KEPT unit: kept is on-base or task-named, invented the rest; no rule without a modified or an invented symbol; a step naming only invented triple (also inside a quoted program or its description) does not count, one naming double, helper, nothing, triples or reaching a kept symbol does; the own proof and its receipt rows say why; without the rule both steps count; an invented run, test or start is never read in a step's program, subcommand or path words (bun run, npx vitest run tests/a.test.ts, npm start), only in its code, and a kept test there rescues nothing" \
     || bad "OWN-PROOF-KEPT unit gave: $OPK"
 # UNFINISHED-AUTHOR (#841; seal.ts proverWroteProof): an unfinished session with every acceptance line met is disclosed only when an independent prover wrote
 # the proof (implement proof_author status "script", not reused from an earlier attempt); otherwise its line caps the run (newcomer-path S1b is the end-to-end

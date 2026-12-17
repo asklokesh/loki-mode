@@ -298,7 +298,7 @@ const INERT_ALWAYS = /^(true|:|echo|printf)$/, INERT_TEST = /^(test|\[|\[\[)$/, 
 /** A `test` or `[` reads nothing only when it has no file operator and no path-like word: `test -s "$WORK/export.csv"` reads the filesystem and is not inert. */
 const inertWords = (head: string, args: string[]): boolean => INERT_ALWAYS.test(head) || (INERT_TEST.test(head) && !args.some((a) => FILE_TEST.test(a) || a.includes("/")));
 /** VAR=value, the skip list, and timeout/gtimeout with their options and duration: the words stepKind skips before the word it classifies. */
-const leadWords = (w: string[]): string[] => {
+export const leadWords = (w: string[]): string[] => {
   for (;;) {
     if (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]!) || SKIP.test(w[0]!))) { w = w.slice(1); continue; }
     if (w.length && /^g?timeout$/.test(w[0]!)) { w = w.slice(1); while (w.length && w[0]!.startsWith("-")) w = /^(-k|-s|--kill-after|--signal)$/.test(w[0]!) ? w.slice(2) : w.slice(1); if (w.length && /^\d+(\.\d+)?[smhd]?$/.test(w[0]!)) w = w.slice(1); continue; }
