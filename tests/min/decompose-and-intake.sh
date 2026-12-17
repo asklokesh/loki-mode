@@ -695,9 +695,9 @@ bare_sig() { # bare_sig <name> <issue> <VAR=value...>: one issue run on the stub
     python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$(dirname "$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")" "$d" 2>&1
 }
 BS_THIN="$(bare_sig thin 24 LOKI_E10_THIN_WRAP=1)"; BS_PROSE="$(bare_sig prose 25 E2E_STUB_PROOF=off)"
-BS_THIN_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,contract,cost_split,duration_s,exit,finish,impacted_tests,iteration_ids,model,proof_author,session_id,session_resume,spec_conflict_reason,tests_reverted,thin; brief=dd2e11f07cb224ae"
+BS_THIN_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,contract,cost_split,duration_s,exit,finish,impacted_tests,iteration_ids,model,proof_author,session_id,session_resume,spec_conflict_reason,tests_reverted,thin; brief=786be79908c164c8" # RELEASE A: the thin brief adds the run-the-product line, so only its hash moved (was dd2e11f07cb224ae on d4de2714f); key sets and stage order are unchanged
 BS_PROSE_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_check,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,final_reply,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=b3bab341e3271858"
-[ "$BS_THIN" = "$BS_THIN_PIN" ] && ok "BARE-SESSION D9 stage pin (thin route, issue with its own list): stage order, receipt and implement key sets and the implement brief equal d4de2714f's" || bad "BARE-SESSION D9 stage pin (thin route) differs from d4de2714f: $BS_THIN"
+[ "$BS_THIN" = "$BS_THIN_PIN" ] && ok "BARE-SESSION D9 stage pin (thin route, issue with its own list): stage order, receipt and implement key sets equal d4de2714f's, and the implement brief its RELEASE A hash" || bad "BARE-SESSION D9 stage pin (thin route) differs from d4de2714f: $BS_THIN"
 [ "$BS_PROSE" = "$BS_PROSE_PIN" ] && ok "BARE-SESSION D9 stage pin (full route, prose issue): stage order, receipt and implement key sets and the implement brief equal d4de2714f's" || bad "BARE-SESSION D9 stage pin (full route) differs from d4de2714f: $BS_PROSE"
 # The same two runs with LOKI_SESSION=full and LOKI_SESSION=auto (the default development model) give the same signatures: the setting changes nothing unless the
 # run is bare. Plant: implement.ts: compute bare without bareRun's mode check (these legs move).
@@ -875,7 +875,7 @@ console.log([r.status, r.reason, p ? p.source + ":" + p.lines.map((l) => l.check
     || bad "Release B promise list gave: $PRM"
 # --- RELEASE B2 (written, not run): the promise list is the run's lines on every road. fallbackLines returns promise.json's lines first (a line written as
 # not checkable keeps its mark, so it reads not checked and holds the run), labelAsks hands them to the proof loop and seal, the title line is used only
-# when no list exists, and every text task on the claude provider takes the work road except a large spec, another provider and the opt-outs.
+# when no list exists, and every text task on the claude provider takes the work road except another provider and the opt-outs (RELEASE A: a large spec too).
 # Plants: (B2-1) fallbackLines skips promiseLines (the first row reads source title); (B2-2) workRoad keeps the 600-character gate (the road row starts false);
 # (B2-3) promiseLines drops the not-checkable mark (the second line lacks it).
 B2L="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
@@ -888,9 +888,89 @@ const o = { spec: false, sealPatch: false, provider: "claude" };
 console.log([la.source, la.asks.join(" / "), pr.fallbackLines(undefined, intake, { LOKI_E10_RUN_DIR: d + "/none" }).source,
   [sv.workRoad("fix the typo in README", o, {}), sv.workRoad("x", { ...o, provider: "opencode" }, {}), sv.workRoad("x", o, { LOKI_E10_ONE_ROAD: "0" }), sv.workRoad(process.env.EPIC_TITLE + "\n\n" + process.env.EPIC_BODY, o, {})].join(",")].join("|"));
 ' 2>&1)"
-[ "$B2L" = "promise|GET /api/providers lists every provider / The settings page feels coherent (not checkable as written)|title|true,false,false,false" ] \
-    && ok "Release B2: the promise list is the run's lines (the not-checkable one marked), the title line only when no list exists; a short prose task takes the work road, another provider, the opt-out and a large spec do not" \
+[ "$B2L" = "promise|GET /api/providers lists every provider / The settings page feels coherent (not checkable as written)|title|true,false,false,true" ] \
+    && ok "Release B2: the promise list is the run's lines (the not-checkable one marked), the title line only when no list exists; a short prose task and (RELEASE A) a large spec take the work road, another provider and the opt-out do not" \
     || bad "Release B2 lines gave: $B2L"
+# --- RELEASE A ASK ONCE (part 2): the five legs the plan asks for, four of them here on the stubbed judge (no model call; ASK5 is a stub run in
+# engine10-e2e-stub.sh). ASK1 a vague one-line goal shows its assumption (brief, pull request) and takes the thin route on its stated line; ASK2 an attended
+# question (numbered choices, a wait with no timeout, the person's pick recorded as answered); ASK3 an unattended default (ruling 5: seal.ts runPickedChoice
+# called on the lines the stage produced, an invented quote holds the label, a quote from the request does not); ASK4 a blocked run (the held pull request
+# head) resumed by loki answer (the plan stage dropped, the understand call run again over the answered task). Plants: pr.ts assumedSection lists no
+# plain assumption (ASK1 red); intent_card.ts workerAsk returns null (ASK2 red); confirmedBasis returns task_preferred for any quote (ASK3 red);
+# stateHead ignores held (ASK4 red).
+mkdir -p "$T/ask-once"
+cat > "$T/ask-once.ts" <<'ASKTS'
+// RELEASE A part 2: the five ask-once and assumption legs, run against loki-ts/src with a stubbed judge (no model call).
+const R = process.env.ROOT!, W = process.env.W!;
+const { mkdirSync, writeFileSync, readFileSync, existsSync } = await import("node:fs"), { join } = await import("node:path");
+const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), ic = await import(R + "/loki-ts/src/util/intent_card.ts"), oc = await import(R + "/loki-ts/src/features/opus_consult.ts");
+const pr = await import(R + "/loki-ts/src/engine10/stages/pr.ts"), se = await import(R + "/loki-ts/src/engine10/stages/seal.ts"), cr = await import(R + "/loki-ts/src/util/conflict_resume.ts");
+const cx = await import(R + "/loki-ts/src/e10ext/context.ts"), im = await import(R + "/loki-ts/src/engine10/stages/implement.ts"), sa = await import(R + "/loki-ts/src/features/spec_ambiguity.ts");
+const out: string[] = []; const res = (name: string, ok: boolean, got: unknown = "") => out.push(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${typeof got === "string" ? got : JSON.stringify(got)}`}`);
+process.env["LOKI_JUDGE"] = "on"; delete process.env["LOKI_INTENT_TTY"]; delete process.env["LOKI_E10_ASSUME"]; delete process.env["LOKI_CONFIRM"]; process.env["LOKI_INTENT_CARD"] = "0";
+let calls = 0, reply: unknown = null;
+oc.__setJudgeCallForTests(async () => { calls++; return { text: JSON.stringify(reply), usd: 0.01, outcome: "ok" }; });
+const events: { type: string; data: Record<string, unknown> }[] = [];
+const mk = (n: string) => { const x = join(W, `ask-${n}`); mkdirSync(x, { recursive: true }); events.length = 0; return { runDir: x, repoDir: x, baseSha: "", emit: (type: string, _st: unknown, data: Record<string, unknown>) => { events.push({ type, data }); } }; };
+const base = { size: "small", title: "Dark mode", acceptance: [{ line: "the app has a dark mode", source: "stated", from: "" }], contradictions: [], not_here: null };
+const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessions\nbe deleted, or kept and marked expired?", choices: ["Delete them", "Keep them and mark them expired"], default: "Delete them", blocks: false, default_reason: "", ...o });
+
+// Leg 1: a vague one-line goal shows its assumption: in the brief's decisions block, in the PR's What I assumed section, never holding the label; the goal
+// gets the thin route (the stated line counts, a title stand-in would not).
+{ reply = { ...base, assumptions: [{ assumption: "dark mode follows the system setting", evidence: "none" }], questions: [] };
+  const ctx = mk("vague"), task = "add dark mode", intake = { source: "text", task } as Record<string, unknown>;
+  const r = await pl.understandFor(ctx, intake, task, null, null), a = ic.understoodAssumptions(intake, r.data) ?? [];
+  const brief = sa.assumptionsBlock(a).join("\n"), sec = pr.assumedSection(a, r.data["understand"] as never, 'loki start "<the same task>"');
+  const lines = im.statedLineCount(intake, undefined, { LOKI_E10_RUN_DIR: ctx.runDir }), titleOnly = im.statedLineCount(intake, undefined, { LOKI_E10_RUN_DIR: join(W, "none") });
+  res("ASK1 vague goal: the assumption reaches the brief and the PR section, holds no label, and the stated line puts the goal on the thin route",
+    a.length === 1 && brief.includes("dark mode follows the system setting") && sec.startsWith(pr.ASSUMED_HEAD + "\n") && sec.includes("dark mode follows the system setting. Why: none. No test checks it and it does not hold the label")
+    && !se.runPickedChoice(a[0]!) && lines === 1 && titleOnly === 0 && cx.thinRoute("claude", "text", lines, null, "sonnet", { LOKI_E10_WORK_ROAD: "1" }) && !cx.thinRoute("claude", "text", titleOnly, null, "sonnet", { LOKI_E10_WORK_ROAD: "1" }) && !cx.thinRoute("claude", "text", lines, null, "haiku", { LOKI_E10_WORK_ROAD: "1" }),
+    { a, sec, lines, titleOnly });
+}
+// Leg 2: an attended question: the worker emits the numbered choices and waits; the person's pick (choice 2, not the default) is recorded as answered and
+// does not hold the label.
+{ reply = { ...base, assumptions: [], questions: [q({ default_reason: "the request does not say" })] }; process.env["LOKI_INTENT_TTY"] = "1";
+  const ctx = mk("attended"); setTimeout(() => writeFileSync(join(ctx.runDir, ic.INTENT_ANSWER_FILE), JSON.stringify({ answers: [1] })), 400);
+  const t0 = Date.now(), r = await pl.understandFor(ctx, { source: "text" }, "expire old sessions", null, null), waited = Date.now() - t0; delete process.env["LOKI_INTENT_TTY"];
+  const d = (r.data["understand_decisions"] as string[] | undefined) ?? [], asked = events.find((e) => e.type === "variant" && e.data["intent_question"] === true)?.data["questions"] as { choices: string[]; default: number | null }[] | undefined;
+  const rec = pl.readUnderstand(ctx.runDir);
+  res("ASK2 attended: the question goes out with numbered choices and its default, the run waits for the answer, and the person's choice is recorded as answered",
+    waited >= 350 && asked?.[0]?.choices.length === 2 && asked?.[0]?.default === 0 && d.length === 1 && d[0]!.includes('-> implement option 2: "Keep them and mark them expired". Evidence (answered)') && !d[0]!.includes("\n")
+    && !se.runPickedChoice(d[0]!) && rec?.asked?.attended === true && rec.asked.answers[0]?.by === "person" && r.data["question_blocked"] === undefined, { waited, asked, d, rec: rec?.asked });
+}
+// Leg 3: unattended defaults (ruling 5): an invented test quote is Evidence (none) and holds the label; a quote the request itself carries is task_preferred and
+// does not; seal.ts runPickedChoice is called on the lines the stage really produced (a question with quotes and a newline).
+{ reply = { ...base, assumptions: [], questions: [q({ default_reason: 'tests/test_purge.py says "expired sessions are deleted"' })] };
+  const ctx = mk("unattended"), r = await pl.understandFor(ctx, { source: "text" }, "expire old sessions", null, null), d = (r.data["understand_decisions"] as string[] | undefined) ?? [];
+  reply = { ...base, assumptions: [], questions: [q({ default_reason: 'the request says "delete them" for anything expired' })] };
+  const ctx2 = mk("unattended-task"), task2 = "expire old sessions: delete them once they expire", r2 = await pl.understandFor(ctx2, { source: "text" }, task2, null, null), d2 = (r2.data["understand_decisions"] as string[] | undefined) ?? [];
+  const sec = pr.assumedSection([...d, ...d2], null, "loki start x");
+  res("ASK3 unattended default: an invented quote reads Evidence (none) and holds the label; a quote from the request reads task_preferred and does not; the PR says which",
+    d.length === 1 && d[0]!.includes("Evidence (none)") && se.runPickedChoice(d[0]!) && d2.length === 1 && d2[0]!.includes("Evidence (task_preferred)") && !se.runPickedChoice(d2[0]!)
+    && sec.includes("Loki chose option 1, Delete them") && sec.includes("holds the label below VERIFIED until a person confirms it") && sec.includes("(task preferred). The reason decides it, so it does not hold the label")
+    && JSON.stringify([...d, ...d2].map(se.runPickedChoice)) === "[true,false]" && r.data["question_blocked"] === undefined, { d, d2, sec });
+}
+// Leg 4: a blocking question unattended stops the run before any session (question_blocked, with the card); the PR leads with the held head; loki answer's
+// resume drops the plan stage, the answered task has a new hash, and the understand call runs again on it and goes on.
+{ reply = { ...base, assumptions: [], questions: [q({ default: "", default_reason: "", blocks: true })] };
+  const ctx = mk("blocked"), task = "expire old sessions", r = await pl.understandFor(ctx, { source: "text" }, task, null, null), before = calls;
+  const card = r.data["spec_conflict_question"] as { summary: string; choices: string[] } | undefined;
+  const head = pr.stateHead({ verdict: "SPEC_CONFLICT", sealed: true, runId: "e10-x", question: String(r.data["spec_conflict_reason"]), reason: "", next: "", done: [], open: [], card: { summary: card?.summary ?? "", choices: card?.choices ?? [], details: "", source: "model", decidable: true }, held: { kind: "question", spentUsd: 0.01, where: null } });
+  const evs = [{ type: "stage.completed", stage: "plan", data: { ...r.data } }, { type: "run.completed", stage: null, data: { verdict: "SPEC_CONFLICT" } }, { type: "run.resumed", stage: null, data: { answered: true, answer: "Keep them and mark them expired", question: card?.summary } }] as never[];
+  const kept = cr.effectiveEvents(evs), task2 = cr.answeredTask(task, evs);
+  reply = { ...base, assumptions: [], questions: [] };
+  const r2 = await pl.understandFor(ctx, { source: "text" }, task2, null, null);
+  res("ASK4 blocked and resumed: a blocking question stops before any session with its card; the PR head says no code changed, the choices, the command and the spend; the resume re-asks the understand call over the answered task and goes on",
+    r.data["question_blocked"] === true && card?.choices.length === 2 && head.startsWith("## Loki stopped before changing any code and needs one answer\n") && head.includes("1. Delete them") && head.includes("loki answer e10-x --choice <number>") && head.includes("Spent so far: $0.01.")
+    && !kept.some((e: { stage?: string }) => e.stage === "plan") && task2 !== task && task2.includes("Keep them and mark them expired") && calls === before + 1 && r2.data["question_blocked"] === undefined && pl.readUnderstand(ctx.runDir)?.task_sha256 !== undefined,
+    { r: r.data["question_blocked"], head, calls, before, kept: kept.length });
+}
+oc.__setJudgeCallForTests(null);
+console.log(out.join("\n"));
+ASKTS
+ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
@@ -2280,14 +2360,20 @@ XSPY='false | true | false | .=python3 -m pip install -e .;legacy=python3 -m pip
 # A github.com origin and a text task with a list used to send `loki start "<task>" --seal-existing p.patch` down the LOKI_SPEED group route
 # (supervisor.ts maybeRunGroup), whose units start implement sessions that write new code, so the patch under test was never what got sealed.
 # Offline: the unit launcher (LOKI_BACKLOG_LAUNCHER) and gh are stubs that only log. Plant: route.ts drop the sealExisting return, and supervisor.ts
-# pass no sealExisting; the launcher log fills and the receipt names no external exit.
+# pass no sealExisting; the launcher log fills and the receipt names no external exit. RELEASE A: a listed task no longer splits at all (the keyword split is
+# removed), so the task here is written as two milestones, the one shape that still runs as groups, and the plant still turns the leg red.
 SNG="$T/seal-no-group"; make_repo "$SNG" 0; git -C "$SNG" remote add origin https://github.com/acme/calc.git
 mkdir -p "$T/sng-bin"; printf '#!/usr/bin/env bash\necho "launcher $*" >> "%s"\nexit 1\n' "$T/sng-launch.log" > "$T/sng-bin/launcher"; chmod +x "$T/sng-bin/launcher"
 mkdir -p "$T/sng-src"; cp "$SNG/calc.ts" "$T/sng-src/calc.ts"; git -C "$T/sng-src" init -q -b main; git -C "$T/sng-src" add calc.ts
 printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> "$T/sng-src/calc.ts"; git -C "$T/sng-src" diff > "$T/sng.patch"
 SNG_TASK="Calc and paging fixes
 
+## Milestone 1: Multiply
+
 - add multiply(a, b) to calc.ts
+
+## Milestone 2: Paging
+
 - make paginate in paginate.ts return an empty list for a negative page"
 OUT="$(cd "$SNG" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED -u LOKI_E10_SEAL_EXISTING_PATCH \
     LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$T/sng-stub.log" E2E_STUB_MODE=done \
@@ -2296,7 +2382,7 @@ OUT="$(cd "$SNG" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE 
 SNGR="$(find "$SNG/.loki/runs" -name receipt.json 2>/dev/null | head -1)"
 SNGX="$( [ -n "$SNGR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print((r.get("implement") or {}).get("exit"))' "$SNGR" 2>/dev/null)"
 if [ ! -s "$T/sng-launch.log" ] && [ "$SNGX" = "external" ] && ! grep -q 'loki: group\|milestone 1/' <<< "$OUT"; then
-    ok "#751 seal-no-group: --seal-existing in a repo with a github.com origin and a listed task starts no group unit and seals the given patch (exit external)"
+    ok "#751 seal-no-group: --seal-existing in a repo with a github.com origin and a two-milestone task starts no group unit and seals the given patch (exit external)"
 else
     bad "#751 seal-no-group: rc $RC, launcher calls $(wc -l < "$T/sng-launch.log" 2>/dev/null || echo 0), implement exit '${SNGX:-no receipt}'"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'
 fi

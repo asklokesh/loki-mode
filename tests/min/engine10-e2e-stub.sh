@@ -3439,7 +3439,9 @@ rw_engine() { # rw_engine <name> <task or file> [VAR=value...] -> RWOUT, RWRUN (
     fi
     RWDIR="$d"; RWP="$d/prompt"
     # LOKI_E10_DEFAULT_BUDGETS=1 below: the RW-02 legs read the issue cap rule (cap=2400), which sizes only a run cap; with no budget there is none (NO-DEFAULT-BUDGET)
-    RWOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_ISSUE_JSON -u LOKI_E10_WORK_ROAD LOKI_E10_DEFAULT_BUDGETS=1 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$RWD/bin/claude" PATH="$FIX/bin:$PATH" \
+    # LOKI_E10_THIN_WRAP=0 below (RELEASE A): these legs pin the route on which the author session writes the proof (the stub writes it there). A text task with
+    # acceptance lines now takes the thin route by default, as an issue does; that route is pinned by the THIN-WRAP stub-run legs (ASK5 runs a text task on it).
+    RWOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_ISSUE_JSON -u LOKI_E10_WORK_ROAD LOKI_E10_DEFAULT_BUDGETS=1 LOKI_E10_THIN_WRAP=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$RWD/bin/claude" PATH="$FIX/bin:$PATH" \
         E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" E2E_STUB_PROMPT_LOG="$RWP" E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$task" --no-pr </dev/null 2>&1)" # the work road is the default (RELEASE B2); a leg that passes LOKI_E10_ONE_ROAD=0 takes the plain road
     RWRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"; RWSTAGES="$(tr '\n' ' ' < "$d/stub.log" 2>/dev/null)"
@@ -3667,7 +3669,7 @@ rw_engine short "add a multiply(a, b) function to calc.ts" LOKI_E10_ONE_ROAD=0; 
 [ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" \
     && ok "RW-02 short, LOKI_E10_ONE_ROAD=0: a task under the small bar on the opt-out keeps the fast road: no lines, no proof brief, no plan, cap unchanged, VERIFIED as before" || bad "RW-02 short gave: $RWF"
 rw_engine spec "$RWD/spec.md"; RWF="$(rw_facts)"
-case "$RWF" in *" road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no "*"src=None cap=none") ! grep -q 'loki-proof.sh' "$RWP.implement0" && ok "RW-02 spec: a file that sizes large by structure keeps the road it had (no lines, no proof brief, no issue cap)" || bad "RW-02 spec: the implement brief carries the proof instructions" ;; *) bad "RW-02 spec gave: $RWF" ;; esac
+case "$RWF" in "PARTIAL road=work source=text lines=8 "*" noscript=yes plan=ran src=issue cap=2400") grep -q 'loki-proof.sh' "$RWP.implement0" && ok "RW-02 spec (RELEASE A): a file that sizes large by structure takes the work road: its 8 lines are read, the plan session runs, the proof brief is sent, the issue cap applies, and with no proof script it is not VERIFIED" || bad "RW-02 spec: the implement brief lacks the proof instructions" ;; *) bad "RW-02 spec gave: $RWF" ;; esac
 rw_engine off "$RWD/list.md" LOKI_E10_ONE_ROAD=0; RWF="$(rw_facts)"
 [ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ok "RW-02 off: LOKI_E10_ONE_ROAD=0 keeps a text task on the plain road" || bad "RW-02 off gave: $RWF"
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
@@ -3730,11 +3732,11 @@ tw_engine() { # tw_engine <name> [VAR=value...] [-- <extra loki flags>] -> TWDIR
     git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid
     git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$d/repo" commit -q -m base
     local envs=(); while [ $# -gt 0 ]; do if [ "$1" = "--" ]; then shift; flags=("$@"); break; fi; envs+=("$1"); shift; done
-    TWDIR="$d"
-    TWOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_WORK_ROAD -u LOKI_E10_THIN_WRAP LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ROOT/tests/min/fixtures/thin-wrap/claude" PATH="$FIX/bin:$PATH" \
-        E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" LOKI_E10_ISSUE_JSON="$RWD/issue.json" \
+    TWDIR="$d"; local issue_env=(LOKI_E10_ISSUE_JSON="$RWD/issue.json"); [ -n "${TW_TASK:-}" ] && issue_env=() # TW_TASK (ASK5): a text task, so no issue file is supplied
+    TWOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_WORK_ROAD -u LOKI_E10_THIN_WRAP -u LOKI_E10_ISSUE_JSON LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ROOT/tests/min/fixtures/thin-wrap/claude" PATH="$FIX/bin:$PATH" \
+        E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" ${issue_env[@]+"${issue_env[@]}"} \
         TW_CFG="$TWD/cfg" TW_LOG="$d/tw.log" TW_PROMPTS="$d/prompts" ${envs[@]+"${envs[@]}"} \
-        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$RWD/prose.md" --no-pr ${flags[@]+"${flags[@]}"} </dev/null 2>&1)"
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "${TW_TASK:-$RWD/prose.md}" --no-pr ${flags[@]+"${flags[@]}"} </dev/null 2>&1)" # TW_TASK: another task (ASK5 runs a text task)
     TWRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"
     TWSESS="$(grep -vE ' pass:' "$d/tw.log" 2>/dev/null | awk '{print $2}' | tr '\n' ' ')"
     echo "    thin-wrap $name: $(tr '\n' ',' < "$d/tw.log" 2>/dev/null)"
@@ -3810,6 +3812,17 @@ tw_engine noscript; TWF="$(tw_facts)"
 case "$TWF" in "PARTIAL thin=true exit=done pa=no_script rounds=1 "*" reruns=0 last=none "*" rerun=no noindep=yes "*)
     [ "$TWSESS" = "author prover " ] && ok "THIN-WRAP stub run 11: the prover left no script, the author's own script is not run, and the run is PARTIAL with the independent-proof note; no author turn asks for a script" || bad "THIN-WRAP stub run 11 sessions: '$TWSESS'" ;;
     *) bad "THIN-WRAP stub run 11 gave: $TWF (sessions '$TWSESS')" ;; esac
+# RELEASE A ASK5: a text goal with its own list (list.md, two lines, the work road) now takes the thin route: the author once, then a prover that did not write
+# the change. The change is wrong (multiply returns a + b) and the prover's two checks only show that multiply exists, which also fails, silently, on the code
+# without the change. The line check marks both lines MET. The run must not read VERIFIED: an existence check is no proof of what the line asks.
+# Plant: thinRoute back to `source === "issue"` (the text goal takes the full route: thin=false, brief=full).
+tw_cfg; echo wrong > "$TWD/cfg/first"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
+TW_TASK="$RWD/list.md" tw_engine text-wrong; TWF="$(tw_facts)"
+case "$TWF" in "VERIFIED "*) bad "RELEASE A ASK5: a wrong text-goal change read VERIFIED: $TWF" ;;
+    *" thin=true exit=done pa=script "*" brief=thin "*" leak=no")
+    [ "$TWSESS" = "author prover " ] && grep -qE '"road": ?"work"' "$TWRUN/events.jsonl" && grep -qF 'Then run the product the way a person reaches what you changed' "$TWRUN/implement-brief.txt" && grep -qF 'LOKI_UNFINISHED: <what is left> when something the task requires' "$TWRUN/implement-brief.txt" \
+        && ok "RELEASE A ASK5: a wrong text-goal change on the thin route (the author once, an independent prover, the run-the-product line and the task's finish line in the brief) is not VERIFIED when its proof only shows a new function exists ($TWF)" || bad "RELEASE A ASK5 sessions '$TWSESS' road or brief: $(grep -o '"road": *"[a-z]*"' "$TWRUN/events.jsonl" | head -1)" ;;
+    *) bad "RELEASE A ASK5 gave: $TWF (sessions '$TWSESS')" ;; esac
 # Cell 12: LOKI_E10_THIN_WRAP=0 is the 11.185.0 route: the full brief on file, no prover, no thin record. (The RW-02 issue json legs above keep their exact
 # 11.185.0 expectations with the same switch.)
 tw_cfg

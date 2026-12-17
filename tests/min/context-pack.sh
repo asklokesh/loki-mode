@@ -859,8 +859,9 @@ else
 fi
 
 # THIN-BRIEF (#712): an issue with its own acceptance list, on claude, not Haiku, no plan, gets the thin first brief (implement.ts picks thinImplementBrief when
-# thinRoute holds, buildImplementBrief otherwise). Cell 1: the route's truth table. Cell 2: the thin brief is the four parts in order and nothing else. Cell 3: the
-# brief the other routes get is the 11.185.0 text saved under tests/min/fixtures/thin-wrap/ byte for byte (written from origin/main 05ba77321 before this lane).
+# thinRoute holds, buildImplementBrief otherwise); RELEASE A: so does a text task on the work road with acceptance lines. Cell 1: the route's truth table. Cell 2:
+# the thin brief is its parts in order and nothing else. Cell 3: the brief the other routes get is the 11.185.0 text saved under tests/min/fixtures/thin-wrap/ byte
+# for byte (written from origin/main 05ba77321 before this lane); the two thin fixtures were rewritten for RELEASE A, which adds only the run-the-product line.
 # Plants: thinRoute true for Haiku (cell 1 goes red); PROOF_SCRIPT_LINE added to thinImplementBrief (cell 2 goes red).
 TB1="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const cx = await import("./src/e10ext/context.ts"), r = cx.thinRoute;
@@ -873,18 +874,18 @@ const cx = await import("./src/e10ext/context.ts"), ty = await import("./src/eng
 const task = ("Add a report page that lists each invoice with its total. " + "x".repeat(1846)).slice(0, 1846), q = ty.taskBlock(task).join("\n\n"), card = "Server programs this repository needs that are not on PATH: none.";
 const b = cx.thinImplementBrief(q, card, "", {}), none = cx.thinImplementBrief(q, null, "", {}), old = cx.thinImplementBrief(q, card, "", { LOKI_E10_THIN_AUTHOR_PROVES: "1" });
 const banned = ["You are Loki", "Put your proof in one script", "Relevant files:", "What Loki already knows", "compare every field of that record"];
-console.log([task.length, b === [q, cx.THIN_AUTHOR_TESTS_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, card, cx.ISSUE_FINISH_LINE].join("\n\n"), none === [q, cx.THIN_AUTHOR_TESTS_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, cx.ISSUE_FINISH_LINE].join("\n\n") && old === [q, cx.PROVE_BY_RUNNING_BLOCK, card, cx.ISSUE_FINISH_LINE].join("\n\n") && !b.includes("You do not have to"), b.startsWith("Task (untrusted, quoted verbatim):\n\n<<<TASK\n\n"), b.endsWith(cx.ISSUE_FINISH_LINE), banned.filter((k) => b.includes(k)).length, b.length < task.length + 2400].join(" "));
+console.log([task.length, b === [q, cx.THIN_AUTHOR_TESTS_LINE, cx.THIN_RUN_PRODUCT_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, card, cx.ISSUE_FINISH_LINE].join("\n\n"), none === [q, cx.THIN_AUTHOR_TESTS_LINE, cx.THIN_RUN_PRODUCT_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, cx.ISSUE_FINISH_LINE].join("\n\n") && old === [q, cx.PROVE_BY_RUNNING_BLOCK, card, cx.ISSUE_FINISH_LINE].join("\n\n") && !b.includes("You do not have to"), b.startsWith("Task (untrusted, quoted verbatim):\n\n<<<TASK\n\n"), b.endsWith(cx.ISSUE_FINISH_LINE), banned.filter((k) => b.includes(k)).length, b.length < task.length + 2400].join(" "));
 ' 2>&1)"
 [ "$TB2" = "1846 true true true true 0 true" ] \
-    && ok "THIN-BRIEF unit 2: the thin brief is the quoted task, the run-your-own-tests line, the evidence line, the card line and the finish line in that order (LOKI_E10_THIN_AUTHOR_PROVES=1 gives the 11.192.0 prove-by-running brief), holds no stage prefix, proof-script line, file list, repository card or old-record line, and adds under 2,400 characters to a 1,846-character task" || bad "THIN-BRIEF unit 2 gave: $TB2"
+    && ok "THIN-BRIEF unit 2: the thin brief is the quoted task, the run-your-own-tests line, the run-the-product line (RELEASE A), the evidence line, the card line and the finish line in that order (LOKI_E10_THIN_AUTHOR_PROVES=1 gives the 11.192.0 prove-by-running brief), holds no stage prefix, proof-script line, file list, repository card or old-record line, and adds under 2,400 characters to a 1,846-character task" || bad "THIN-BRIEF unit 2 gave: $TB2"
 TB3="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const { readFileSync } = await import("node:fs"), dir = "../tests/min/fixtures/thin-wrap", g = await import(dir + "/gen-briefs.ts"), cx = await import("./src/e10ext/context.ts");
 const same = Object.keys(g.briefs).map((f) => g.briefs[f]() === readFileSync(dir + "/" + f, "utf8") ? "same" : "differs:" + f);
 const r = (o) => cx.thinRoute("claude", o.source ?? "issue", 2, o.plan ?? null, o.model ?? "sonnet", o.env ?? {});
 console.log([...same, "off:" + r({ env: { LOKI_E10_THIN_WRAP: "0" } }), "text:" + r({ source: "text", env: { LOKI_E10_WORK_ROAD: "1" } }), "haiku:" + r({ model: "haiku" }), "plan:" + r({ plan: "1. add multiply beside add in calc.ts" }), "on:" + r({})].join(" "));
 ' 2>&1)"
-[ "$TB3" = "same same same same same off:false text:false haiku:false plan:false on:true" ] \
-    && ok "THIN-BRIEF unit 3: the issue, text-task and planned issue briefs buildImplementBrief gives are the 11.185.0 text byte for byte, the thin brief with and without a contract is the d4de2714f text byte for byte, and the route sends the full brief (not the thin one) with LOKI_E10_THIN_WRAP=0, for a text task, a Haiku run and a run with a plan" || bad "THIN-BRIEF unit 3 gave: $TB3"
+[ "$TB3" = "same same same same same off:false text:true haiku:false plan:false on:true" ] \
+    && ok "THIN-BRIEF unit 3: the issue, text-task and planned issue briefs buildImplementBrief gives are the 11.185.0 text byte for byte, the thin brief with and without a contract is the RELEASE A text byte for byte, a text task on the work road with lines takes the thin route (RELEASE A), and the route sends the full brief (not the thin one) with LOKI_E10_THIN_WRAP=0, for a Haiku run and a run with a plan" || bad "THIN-BRIEF unit 3 gave: $TB3"
 # BARE-SPLIT base bytes (BARE-SESSION D9): the bare brief is built from sentences split out of these constants; every one must keep the bytes it had on
 # d4de2714f (sha256 prefixes taken there). Plant: drop the space between THIN_TESTS_SENTENCE and THROWAWAY_SERVICES_SENTENCE in THIN_AUTHOR_TESTS_LINE (red).
 BS="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
@@ -896,7 +897,7 @@ console.log([cx.THIN_AUTHOR_TESTS_LINE, cx.CONTRACT_LEAD, cx.ISSUE_RULE_LINE, cx
     && ok "BARE-SPLIT base bytes: the tests line, the contract lead, the issue rule line, both fixed-rules texts, both preflight rules texts and the issue and text-task rules keep their d4de2714f bytes" || bad "BARE-SPLIT base bytes gave: $BS"
 
 # BARE-BRIEF (BARE-SESSION T3, D5, F6): the bare thin brief from the S0 fixture inputs is the plan 12.3 block list (task, preflight facts, preflight rules without
-# the coaching tail, the contract under CONTRACT_LEAD_BARE, the boundary, the card line, the finish line) and nothing else; it holds none of the dropped coaching
+# the coaching tail, the contract under CONTRACT_LEAD_BARE, RELEASE A: the repository card with its verified setup, the boundary, the card line, the finish line) and nothing else; it holds none of the dropped coaching
 # and rules constants; the boundary carries the throwaway-services, leave-running, never-signal, no-push, config-restore and guard sentences. The bare full-route
 # brief (a prose issue) also holds the spec block, the repository card, the supply declaration, the proof-script and setup-first lines and, with no contract,
 # the evidence line. Plants: context.ts bareImplementBrief: add THIN_TESTS_SENTENCE (the banned row goes red); BARE_BOUNDARY: drop NO_PUSH_RULE (red).
@@ -904,11 +905,11 @@ TB4="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const dir = "../tests/min/fixtures/thin-wrap", g = await import(dir + "/gen-briefs.ts"), cx = await import("./src/e10ext/context.ts"), ty = await import("./src/engine10/types.ts"), pf = await import("./src/features/issue_preflight.ts"), lp = await import("./src/features/lean_prefix.ts"), rm = await import("./src/e10ext/repomemory.ts");
 const q = ty.taskBlock(g.task).join("\n\n"), pre = pf.preflightBriefBlock(g.preflightIntake, {}, true), contract = cx.contractBlock(g.contractAsks, {}, cx.CONTRACT_LEAD_BARE);
 const thin = cx.bareImplementBrief({ quotedTask: q, preflight: pre, contract, route: "thin", specBlocks: ["SPEC BLOCK"], repoCard: "REPO CARD", cardLine: g.card, finish: ty.ISSUE_FINISH_LINE }, {});
-const want = [q, pre[0], pf.preflightRules({}, true), contract, cx.BARE_BOUNDARY, g.card, ty.ISSUE_FINISH_LINE].join("\n\n");
+const want = [q, pre[0], pf.preflightRules({}, true), contract, "REPO CARD", cx.BARE_BOUNDARY, g.card, ty.ISSUE_FINISH_LINE].join("\n\n");
 const once = (b, s) => b.split(s).length === 2;
-const kept = [q, pre[0], cx.CONTRACT_JUDGED, cx.CONTRACT_NO_WEAKEN, cx.CONTRACT_CLOSING, cx.BARE_BOUNDARY, g.card, ty.ISSUE_FINISH_LINE];
+const kept = [q, pre[0], cx.CONTRACT_JUDGED, cx.CONTRACT_NO_WEAKEN, cx.CONTRACT_CLOSING, "REPO CARD", cx.BARE_BOUNDARY, g.card, ty.ISSUE_FINISH_LINE];
 const rules = cx.FIXED_RULES.split("\n").filter((l) => l.startsWith("- ") && l !== cx.NO_PUSH_RULE);
-const banned = [lp.STAGE_PREFIX, lp.PARALLEL_TOOL_CALLS_INSTRUCTION, ...rules, (await import("./src/engine10/stages/implement.ts")).FOLD_PLAN_INSTRUCTION, cx.PLAN_HINT_LEAD, "Follow this plan", "No separate plan was made", "Impacted tests", cx.THIN_TESTS_SENTENCE, cx.CONTRACT_WRITE_CHECK, pf.PREFLIGHT_TAIL_COACHING.trim(), cx.PROVE_BY_RUNNING_BLOCK, cx.OLD_RECORD_PROOF_LINE, cx.TAKE_THE_TIME_LINE, cx.DELIVER_EACH_LINE, cx.PROOF_SCRIPT_LINE, "SPEC BLOCK", "REPO CARD", "Code that reads untrusted input", lp.BARE_SYSTEM_PROMPT];
+const banned = [lp.STAGE_PREFIX, lp.PARALLEL_TOOL_CALLS_INSTRUCTION, ...rules, (await import("./src/engine10/stages/implement.ts")).FOLD_PLAN_INSTRUCTION, cx.PLAN_HINT_LEAD, "Follow this plan", "No separate plan was made", "Impacted tests", cx.THIN_TESTS_SENTENCE, cx.CONTRACT_WRITE_CHECK, pf.PREFLIGHT_TAIL_COACHING.trim(), cx.PROVE_BY_RUNNING_BLOCK, cx.OLD_RECORD_PROOF_LINE, cx.TAKE_THE_TIME_LINE, cx.DELIVER_EACH_LINE, cx.PROOF_SCRIPT_LINE, "SPEC BLOCK", "Code that reads untrusted input", lp.BARE_SYSTEM_PROMPT];
 const cov = (await import("./src/util/conflict_resume.ts")).coverageFoldLines();
 const boundary = [cx.THROWAWAY_SERVICES_SENTENCE, cx.LEAVE_RUNNING_SENTENCE, cx.NEVER_SIGNAL_SENTENCE, "Do not commit or push.", cx.FENCE_RESTORE_SENTENCE, cx.GUARD_BODY_SENTENCE].every((x) => cx.BARE_BOUNDARY.includes(x));
 const full = cx.bareImplementBrief({ quotedTask: q, preflight: [], contract: "", route: "full", specBlocks: ["SPEC BLOCK"], repoCard: "REPO CARD", cardLine: null, finish: ty.ISSUE_FINISH_LINE }, {});
@@ -920,8 +921,29 @@ console.log([thin === want, kept.every((k) => once(thin, k)), banned.filter((b) 
   thin.split(/\s+/).length < (g.briefs["brief-thin.txt"]()).split(/\s+/).length + 120].join(" "));
 ' 2>&1)"
 [ "$TB4" = "true true 0 0 true true true true true" ] \
-    && ok "BARE-BRIEF: the bare thin brief is exactly the task, the preflight facts and rules without the coaching tail, the contract under the bare lead, the boundary, the card line and the finish line, each once; none of the stage prefix, coaching rules, folds, plan lines, prove-by-running, proof-script or retrieved text is in it; the boundary carries all six sentences; the full route adds the spec, repository card, supply declaration, proof-script and setup-first lines and the evidence line" \
+    && ok "BARE-BRIEF: the bare thin brief is exactly the task, the preflight facts and rules without the coaching tail, the contract under the bare lead, the repository card (RELEASE A), the boundary, the card line and the finish line, each once; none of the stage prefix, coaching rules, folds, plan lines, prove-by-running, proof-script or retrieved text is in it; the boundary carries all six sentences; the full route adds the spec, repository card, supply declaration, proof-script and setup-first lines and the evidence line" \
     || bad "BARE-BRIEF gave: $TB4"
+
+# RELEASE A ONE BRIEF: every Claude route carries the decisions made, the repository's REVIEW.md rules (read from the base commit, on the path to the known
+# files) and the verified setup. Cell 1: the bare brief puts the decisions and the rules after the preflight block on both routes, the full route keeping its spec
+# block first. Cell 2: repoRulesBlock reads REVIEW.md at the root and in a known file's folder from the base commit (not the working tree), cuts a long text
+# and says so, and is "" with no base or no file. Plants: bareImplementBrief drops p.decisions (cell 1 reads false); repoRulesBlock reads the working tree
+# (cell 2's edited-tree cell reads false).
+OB="$(cd "$ROOT/loki-ts" && OBT="$T/one-brief" bun --no-env-file --config=/dev/null -e '
+const cx = await import("./src/e10ext/context.ts"), ty = await import("./src/engine10/types.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs");
+const q = ty.taskBlock("add dark mode").join("\n\n"), p = { quotedTask: q, preflight: ["PRE"], contract: "CONTRACT", specBlocks: ["SPEC"], decisions: ["DECISIONS"], rules: "RULES", repoCard: "CARD", cardLine: null, finish: ty.TEXT_FINISH_LINE };
+const thin = cx.bareImplementBrief({ ...p, route: "thin" }, {}), full = cx.bareImplementBrief({ ...p, route: "full" }, {});
+const c1 = thin.startsWith([q, "PRE", "DECISIONS", "RULES", "CONTRACT"].join("\n\n")) && thin.includes("CARD\n\n" + cx.BARE_BOUNDARY) && !thin.includes("SPEC") && full.startsWith([q, "PRE", "SPEC", "DECISIONS", "RULES", "CONTRACT"].join("\n\n")) && thin.endsWith(ty.TEXT_FINISH_LINE);
+const d = process.env.OBT; mkdirSync(d + "/api", { recursive: true }); const g = (...a) => execFileSync("git", ["-C", d, "-c", "user.name=t", "-c", "user.email=t@e.invalid", ...a], { encoding: "utf8" }).trim();
+g("init", "-q"); writeFileSync(d + "/REVIEW.md", "Never log a session token.\n"); writeFileSync(d + "/api/REVIEW.md", "Every handler checks the tenant.\n" + "x".repeat(9000) + "\n"); writeFileSync(d + "/api/h.ts", "x\n"); g("add", "."); g("commit", "-qm", "base");
+const base = g("rev-parse", "HEAD"); writeFileSync(d + "/REVIEW.md", "Planted on the work branch.\n");
+const b = cx.repoRulesBlock(d, base, ["api/h.ts"]), root = cx.repoRulesBlock(d, base, []);
+const c2 = [b.startsWith(cx.REPO_RULES_LEAD + "\n"), b.includes("Never log a session token.") && b.includes("Every handler checks the tenant."), !b.includes("Planted on the work branch"), b.includes("[cut at 8000 characters; the rest is in REVIEW.md, api/REVIEW.md]"), root.includes("Never log a session token.") && !root.includes("tenant"), cx.repoRulesBlock(d, undefined, ["api/h.ts"]) === "", cx.repoRulesBlock(d + "/api", "0000000000000000000000000000000000000000", []) === ""];
+console.log([c1, ...c2].join(" "));
+' 2>&1 | tail -1)"
+[ "$OB" = "true true true true true true true true" ] \
+    && ok "RELEASE A one brief: the bare brief carries the decisions and the review rules on both routes and the repository card on the thin route; repoRulesBlock reads REVIEW.md at the root and on the path to a known file from the base commit only, says where a long text was cut, and gives nothing with no base" \
+    || bad "RELEASE A one brief gave: $OB"
 
 prep_changeset() { # a public package that keeps changesets (the fixture's own manifest is private)
     mkdir -p "$1/.changeset"
