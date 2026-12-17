@@ -2,7 +2,9 @@
 // critical path behind LOKI_SPEED=1. Deterministic hits gate it (no hit, no cheap-model call); a hit runs the
 // confirmation concurrently with the implement session and, once confirmed, stops that session and reports
 // the run as already done. The check's result only counts while implement is in flight: a check that is
-// cancelled, late or unconfirmed never changes the verdict, so the cold path stays the reference.
+// cancelled, late or unconfirmed never changes the verdict, so the cold path stays the reference. On a task sized
+// normal or larger with no plan session that wrote behavior_change, a confirmed hit waits for the session to end
+// instead of stopping it (holdHitForBuilder).
 import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +15,9 @@ import type { RunContext, SessionResult, TestMap } from "../../engine10/types.ts
 import { speedEnabled } from "../warm.ts";
 import { safeGit, safeGitRun } from "../../util/safe_git.ts";
 import { readScopeText } from "../../util/run_cap.ts";
+import { sizeFor } from "../../engine10/sizing.ts";
+import { changedFiles } from "../../util/check_result.ts";
+import { installOwned } from "../../project_model/install.ts";
 
 export { speedEnabled };
 /** True only when every path the model was shown exists at baseSha and the live tree still equals it (no edit,
@@ -77,6 +82,19 @@ export function planFoundWork(runDir: string): boolean {
     return j.behavior_change === true && Array.isArray(j.files) && j.files.some((f) => typeof f === "string" && f.trim() !== "");
   } catch { return false; }
 }
+/** True when the plan session wrote behavior_change (a boolean) into plan-scope.json; a seeded scope or a missing file has none. */
+export function planWroteBehaviorChange(runDir: string): boolean {
+  const r = readScopeText(runDir);
+  if (r.status !== "ok") return false;
+  try { return typeof (JSON.parse(r.text) as { behavior_change?: unknown }).behavior_change === "boolean"; } catch { return false; }
+}
+/** BUILDER-VETO (lead ruling 2026-12-17): a task sized normal or larger with no plan session that wrote behavior_change has no plan to veto a
+ *  false hit, so the builder, who reads the code, judges it. The hit is held back until the implement session ends: a change drops it
+ *  (already.vetoed); a clean end with no change and the hit still confirmed against an unchanged base applies it as before; a failed, killed
+ *  or limit-stopped session never applies it. A small task applies the hit at once, as before. */
+export function holdHitForBuilder(runDir: string, task: string, repoMap: RepoMap, testMap: TestMap): boolean {
+  try { return sizeFor(runDir, task, repoMap, testMap).size !== "small" && !planWroteBehaviorChange(runDir); } catch { return true; }
+}
 /** Starts the background check. `apply` merges a confirmed result into the intake data (the same object the
  *  machine stored). Wraps ctx.sessions so the implement session is linked to the check's verdict. */
 export function deferAlreadyDone(
@@ -88,17 +106,20 @@ export function deferAlreadyDone(
   const inner = ctx.sessions;
   const check = new AbortController(), impl = new AbortController();
   signal.addEventListener("abort", () => check.abort(), { once: true });
-  let phase: "pre" | "run" | "done" = "pre", hit: AlreadyDoneResult | null = null, fired = false;
-  const fire = (): void => {
+  let phase: "pre" | "run" | "done" = "pre", hit: AlreadyDoneResult | null = null, fired = false, held: boolean | null = null;
+  const fire = (atEnd = false): void => {
     if (!hit || fired) return;
     const h = hit;
     if (!hitsUnchangedFromBase(ctx.repoDir, ctx.baseSha, [...new Set(hits.map((x) => x.path))])) { hit = null; return; }
     if (planFoundWork(ctx.runDir)) { hit = null; ctx.emit("already.vetoed", "intake", { reason: "the plan scoped changes (plan-scope.json behavior_change true), so implement builds them" }); return; }
+    if (held === null) held = holdHitForBuilder(ctx.runDir, task, repoMap, testMap);
+    if (held && !atEnd) return; // BUILDER-VETO: kept until the implement session ends
     try { apply(h); } catch { hit = null; return; }
     fired = true;
-    ctx.emit("already.satisfied", "intake", { already_satisfied: true, evidence: h.evidence, deferred: true });
+    ctx.emit("already.satisfied", "intake", { already_satisfied: true, evidence: h.evidence, deferred: true, ...(held ? { after_builder: true } : {}) });
     impl.abort();
   };
+  const builderChanged = (): boolean => { try { return changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created)).length > 0; } catch { return true; } };
   ctx.sessions = {
     run: async (o) => {
       if (o.stage !== "implement") return inner.run(o);
@@ -108,6 +129,11 @@ export function deferAlreadyDone(
       const res = await inner.run({ ...o, signal: impl.signal });
       phase = "done";
       check.abort();
+      if (held && hit && !fired) { // BUILDER-VETO: the session has ended; settle the held hit
+        if (builderChanged()) { hit = null; ctx.emit("already.vetoed", "intake", { reason: "the implement session changed the code, so its change is verified instead of the run reading as already done" }); }
+        else if (res.killed || res.exit !== 0 || o.signal.aborted) hit = null; // failed, killed or stopped on a limit: the hit is not applied
+        else fire(true);
+      }
       if (!fired || !hit) return res;
       return { ...res, exit: 0, killed: false, markers: { ...res.markers, alreadyDone: hit.evidence[0] ?? "" } } as SessionResult;
     },

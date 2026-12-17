@@ -1097,12 +1097,35 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
     && term.split("\n").length === 3 && term.startsWith("Assumed:    Loki could not read the request") && term.endsWith("and 3 more, each with why and how to change it: .loki/review/HANDOFF.md") && rsm.assumedSection([ok2], null, "", { terminal: 1 }).split("\n").length === 1
     && md.includes("\n## What I assumed\n") && md.includes("- dark mode follows the system setting. Why: docs/ui.md says") && prCopy !== "" && !prCopy.includes("What I assumed") && md2.includes("Loki took option 1, Delete them") && !md2.includes("NOT PROVEN: open choice"), { both, alone, fail, none, term, md, prCopy, md2 });
 }
+// Leg 15 (lead ruling 2026-12-17, replaces the withdrawn strict-only leg): seal.ts mutCap reads behavior_change only when Wall files exist, so with
+// LOKI_MUTATION_STRICT=1 and the Wall on, a normal task keeps its plan session and plan-scope.json gets behavior_change from a session that read the code; the
+// brief carries the understand call's assumptions and no second question is asked. Strict with the Wall off (the default) and the Wall without strict run no
+// session. Plant: plan.ts without strictWallPlan in the skip rule (ASK15 red: no session under strict plus Wall).
+{ const { execSync } = await import("node:child_process"), ad = await import(R + "/loki-ts/src/features/speed/already_done_async.ts");
+  const run = async (n: string, strict: boolean, wall: boolean) => {
+    reply = { ...base, size: "normal", assumptions: [{ assumption: "sessions expire after 30 days", evidence: "none" }], questions: [] };
+    const d = join(W, `strictwall-${n}`), rd = join(d, ".loki", "runs", "r"); mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d });
+    writeFileSync(join(d, "repomap.json"), JSON.stringify({ files: ["src/app.ts"], entries: [], truncated: false }));
+    const intake = { source: "text", task: "expire old sessions", repomap_ref: join(d, "repomap.json"), testmap: { runners: ["bun"], tests: [] } }, briefs: string[] = [];
+    const ctx = { provider: "claude", model: "sonnet", runId: "r", repoDir: d, runDir: rd, baseSha: "", outputs: () => ({ intake }), emit: (type: string, _s: unknown, data: Record<string, unknown>) => { events.push({ type, data }); }, tests: { impacted: () => [] },
+      sessions: { run: async (o: { brief: string }) => { briefs.push(o.brief); writeFileSync(join(rd, "plan-output.txt"), "1. change src/app.ts\n"); writeFileSync(join(rd, "plan-scope.json"), JSON.stringify({ files: ["src/app.ts"], behavior_change: true })); return { exit: 0, killed: false, markers: {}, durationS: 1 }; } } };
+    const keep = { s: process.env["LOKI_MUTATION_STRICT"], w: process.env["LOKI_E10_WALL"] };
+    if (strict) process.env["LOKI_MUTATION_STRICT"] = "1"; else delete process.env["LOKI_MUTATION_STRICT"]; if (wall) process.env["LOKI_E10_WALL"] = "1"; else delete process.env["LOKI_E10_WALL"]; events.length = 0;
+    try { const r = await within(pl.planStage.run(ctx as never, new AbortController().signal)); return { r: r === "timeout" ? null : r, briefs, veto: ad.planFoundWork(rd), asks: events.filter((e) => e.data["intent_question"] === true).length }; }
+    finally { for (const [k, v] of [["LOKI_MUTATION_STRICT", keep.s], ["LOKI_E10_WALL", keep.w]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+  };
+  const on = await run("on", true, true), nowall = await run("nowall", true, false), nostrict = await run("nostrict", false, true);
+  res("ASK15 strict plus the Wall keeps the plan session for a normal task: behavior_change comes from the session, the brief carries the understand assumptions, no second question; strict alone or the Wall alone runs no session",
+    on.r?.status === "completed" && on.r.data["behavior_change"] === true && on.veto === true && on.briefs.length === 1 && on.briefs[0]!.includes("behavior_change") && on.briefs[0]!.includes("sessions expire after 30 days") && on.asks === 0
+    && nowall.r?.status === "skipped" && nowall.briefs.length === 0 && nostrict.r?.status === "skipped" && nostrict.briefs.length === 0,
+    { on: { st: on.r?.status, bc: on.r?.data["behavior_change"], veto: on.veto, n: on.briefs.length, asks: on.asks }, nowall: { st: nowall.r?.status, n: nowall.briefs.length }, nostrict: { st: nostrict.r?.status, n: nostrict.briefs.length } });
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*"PASS ASK12"*"PASS ASK13"*"PASS ASK14"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*"PASS ASK12"*"PASS ASK13"*"PASS ASK14"*"PASS ASK15"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode

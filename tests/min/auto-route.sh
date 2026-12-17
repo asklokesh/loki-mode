@@ -698,6 +698,43 @@ console.log(out.join(" "));' 2>&1)"
   || bad "plan veto: got '$pv'"
 grep -q 'if (planFoundWork(ctx.runDir))' "$ROOT/loki-ts/src/features/speed/already_done_async.ts" \
   && ok "plan veto: the deferred check's fire() consults the plan before stopping implement" || bad "plan veto: fire() does not call planFoundWork"
+# BUILDER-VETO (lead ruling 2026-12-17): with no plan session that wrote behavior_change, a deferred hit on a task sized normal or larger waits for the
+# implement session: a change drops it (already.vetoed), a clean end with no change applies it as before, a killed or failed session never applies it. A
+# small task, and a task whose plan session wrote behavior_change, apply it at once as before. Real git repo, fake sessions, no model call.
+# Plants: holdHitForBuilder returning false (normal-change reads applied); the end-of-session settle applying a hit after a killed session (normal-killed
+# reads applied); the change check dropped (normal-change reads applied).
+mkdir -p "$T/bv"
+bv="$(cd "$ROOT/loki-ts" && BV="$T/bv" bun -e '
+const { deferAlreadyDone } = await import("./src/features/speed/already_done_async.ts");
+const { execFileSync } = await import("node:child_process"); const { mkdirSync, writeFileSync } = await import("node:fs"); const { join } = await import("node:path");
+const W = process.env.BV, repoMap = { files: ["src/f.ts", "tests/frobnicate.test.ts"], entries: [{ path: "src/f.ts", symbols: ["frobnicate"] }], truncated: false }, testMap = { runners: ["bun"], tests: [{ runner: "bun", path: "tests/frobnicate.test.ts" }] };
+const genv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+const scen = async (n, o) => {
+  const d = join(W, n), runDir = join(d, ".loki", "runs", "r"); mkdirSync(join(d, "src"), { recursive: true }); mkdirSync(join(d, "tests"), { recursive: true }); mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(d, "src/f.ts"), "export function frobnicate() { return 1; }\n"); writeFileSync(join(d, "tests/frobnicate.test.ts"), "import { frobnicate } from \"../src/f\";\n");
+  const g = (...a) => execFileSync("git", ["-C", d, ...a], { stdio: ["ignore", "pipe", "ignore"], env: genv }).toString().trim();
+  writeFileSync(join(d, ".gitignore"), ".loki/\n"); g("init", "-q"); g("add", "-A"); g("commit", "-qm", "base"); const sha = g("rev-parse", "HEAD");
+  if (o.size) writeFileSync(join(runDir, "judged-size.json"), JSON.stringify({ size: o.size, plan_or_skip: "skip", reason: "judged", title: "t" }));
+  if (o.scope) writeFileSync(join(runDir, "plan-scope.json"), JSON.stringify(o.scope));
+  const evs = []; let applied = false;
+  const inner = { run: async (x) => {
+    if (x.stage === "intake") return { exit: 0, killed: false, durationS: 0, markers: { done: false, alreadyDone: "src/f.ts already exports frobnicate", specConflict: null } };
+    const aborted = await new Promise((res) => { const t = setTimeout(() => res(false), 1500); x.signal.addEventListener("abort", () => { clearTimeout(t); res(true); }, { once: true }); });
+    if (o.change && !aborted) writeFileSync(join(d, "src", "g.ts"), "export const g = 2;\n");
+    return { exit: aborted || o.killed ? null : (o.exit ?? 0), killed: aborted || !!o.killed, durationS: 1, markers: { done: true, alreadyDone: null, specConflict: null } };
+  } };
+  const ctx = { runId: "r", repoDir: d, runDir, baseSha: sha, model: "sonnet", sessions: inner, emit: (t) => { evs.push(t); }, outputs: () => ({ intake: {} }) };
+  deferAlreadyDone(ctx, new AbortController().signal, "add frobnicate", repoMap, testMap, () => { applied = true; });
+  const res = await ctx.sessions.run({ stage: "implement", signal: new AbortController().signal });
+  return n + "=" + (applied ? "applied" : "not") + "/" + (res.markers.alreadyDone ? "marker" : "none") + "/" + (evs.join("+") || "noevent");
+};
+const out = [await scen("small-change", { change: true }), await scen("normal-change", { size: "normal", change: true }), await scen("normal-done", { size: "normal" }),
+  await scen("normal-killed", { size: "normal", killed: true }), await scen("normal-failed", { size: "normal", exit: 1 }), await scen("large-done", { size: "large" }),
+  await scen("normal-planned", { size: "normal", scope: { files: ["src/f.ts"], behavior_change: false } })];
+console.log(out.join(" "));' 2>&1)"
+[ "$bv" = "small-change=applied/marker/already.satisfied normal-change=not/none/already.vetoed normal-done=applied/marker/already.satisfied normal-killed=not/none/noevent normal-failed=not/none/noevent large-done=applied/marker/already.satisfied normal-planned=applied/marker/already.satisfied" ] \
+  && ok "builder veto: a deferred hit on a normal or larger task with no plan answer waits for the builder (a change drops it, no change applies it, a killed or failed session never applies it); small and planned tasks unchanged" \
+  || bad "builder veto: got '$bv'"
 
 # RM7 begin
 # #668: no claude session Loki starts inside a repository loads the repository's own Claude Code settings (permissions, hooks, tools); each loads the user
