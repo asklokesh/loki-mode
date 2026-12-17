@@ -1079,12 +1079,31 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   res("ASK13 the request's own words settle a choice only when it states the preference: naming both options or asking reads Evidence (none) and holds the label; a plain preference counts",
     both.includes("Evidence (none)") && se.runPickedChoice(both) && asked.includes("Evidence (none)") && se.runPickedChoice(asked) && plain.includes("Evidence (task_preferred)") && !se.runPickedChoice(plain), { both, asked, plain });
 }
+// Leg 14 (rel-a-fix1 item 6, lead ruling): LOKI_MUTATION_STRICT=1 keeps the plan session for a normal task, so plan-scope.json gets behavior_change from a
+// session that read the code and the already-done veto (planFoundWork) reads it again; the session's brief carries the understand call's assumptions and asks no
+// question. Without strict the same task runs no plan session. Plant: plan.ts skipping the session under strict (ASK14 red: no session, no veto).
+{ const { execSync } = await import("node:child_process"), ad = await import(R + "/loki-ts/src/features/speed/already_done_async.ts");
+  const run = async (n: string, strict: boolean) => {
+    reply = { ...base, size: "normal", assumptions: [{ assumption: "sessions expire after 30 days", evidence: "none" }], questions: [] };
+    const d = join(W, `strict-${n}`), rd = join(d, ".loki", "runs", "r"); mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d });
+    writeFileSync(join(d, "repomap.json"), JSON.stringify({ files: ["src/app.ts"], entries: [], truncated: false }));
+    const intake = { source: "text", task: "expire old sessions", repomap_ref: join(d, "repomap.json"), testmap: { runners: ["bun"], tests: [] } }, briefs: string[] = [];
+    const ctx = { provider: "claude", model: "sonnet", runId: "r", repoDir: d, runDir: rd, baseSha: "", outputs: () => ({ intake }), emit: (type: string, _s: unknown, data: Record<string, unknown>) => { events.push({ type, data }); }, tests: { impacted: () => [] },
+      sessions: { run: async (o: { brief: string }) => { briefs.push(o.brief); writeFileSync(join(rd, "plan-output.txt"), "1. change src/app.ts\n"); writeFileSync(join(rd, "plan-scope.json"), JSON.stringify({ files: ["src/app.ts"], behavior_change: true })); return { exit: 0, killed: false, markers: {}, durationS: 1 }; } } };
+    if (strict) process.env["LOKI_MUTATION_STRICT"] = "1"; else delete process.env["LOKI_MUTATION_STRICT"]; events.length = 0;
+    try { const r = await within(pl.planStage.run(ctx as never, new AbortController().signal)); return { r: r === "timeout" ? null : r, briefs, veto: ad.planFoundWork(rd), asks: events.filter((e) => e.data["intent_question"] === true).length }; } finally { delete process.env["LOKI_MUTATION_STRICT"]; }
+  };
+  const on = await run("on", true), off = await run("off", false);
+  res("ASK14 strict keeps the plan session for a normal task: behavior_change comes from the session, the already-done veto reads it, the brief carries the understand assumptions and no second question is asked; without strict no session runs",
+    on.r?.status === "completed" && on.r.data["behavior_change"] === true && on.veto === true && on.briefs.length === 1 && on.briefs[0]!.includes("behavior_change") && on.briefs[0]!.includes("sessions expire after 30 days") && on.asks === 0
+    && off.r?.status === "skipped" && off.briefs.length === 0 && off.veto === false, { on: { st: on.r?.status, bc: on.r?.data["behavior_change"], veto: on.veto, n: on.briefs.length, asks: on.asks }, off: { st: off.r?.status, n: off.briefs.length, veto: off.veto } });
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*"PASS ASK12"*"PASS ASK13"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*"PASS ASK12"*"PASS ASK13"*"PASS ASK14"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
