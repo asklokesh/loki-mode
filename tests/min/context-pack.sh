@@ -540,6 +540,10 @@ if (process.env.FW_REAL_TC) { const r = wf(process.env.FW_REAL_TC, ["pkg/mod.py"
   const seen: string[] = [], realW = process.stderr.write.bind(process.stderr); process.stderr.write = ((c: string | Uint8Array) => { seen.push(String(c)); return true; }) as typeof process.stderr.write;
   const small = (() => { try { safeGit(lg, ["ls-files", "-z"], { maxBuffer: 1 << 20 }); return "returned"; } catch (e) { return (e as { code?: string }).code ?? "threw"; } })(), sp1 = safeGitSpawn(lg, ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1 << 20 }), sp0 = safeGitSpawn(lg, ["ls-files", "-z"], { encoding: "utf8" });
   out.lg_overflow = [small, sp1.status, (sp1.error as { code?: string } | undefined)?.code, sp0.status, sp0.stdout.length === full.length, seen.length, /git ls-files wrote more than 1 MiB/.test(seen[0] ?? "")].join(","); seen.length = 0;
+  const lg2 = join(T, "lg2"); mkdirSync(lg2, { recursive: true }); gsp("git", ["init", "-q", "-b", "main"], { cwd: lg2 });
+  const blob2 = gsp("git", ["hash-object", "-w", "--stdin"], { cwd: lg2, input: "x\n", encoding: "utf8" }).stdout.trim(); gsp("git", ["update-index", "-z", "--index-info"], { cwd: lg2, input: names.map((x) => `100644 ${blob2} 0\t${x}\0`).join("") });
+  const again1 = (() => { try { safeGit(lg, ["ls-files", "-z"], { maxBuffer: 1 << 20 }); return "returned"; } catch { return "threw"; } })(), second = (() => { try { safeGit(lg2, ["ls-files", "-z"], { maxBuffer: 1 << 20 }); return "returned"; } catch { return "threw"; } })();
+  out.lg_second_repo = [again1, second, seen.length, seen[0]?.includes(lg2) === true, /output was cut/.test(seen[0] ?? ""), /unused|not used/.test(seen[0] ?? "")].join(","); seen.length = 0;
   const bad = join(T, "lg-bad"); mkdirSync(bad, { recursive: true }); gsp("git", ["init", "-q", "-b", "main"], { cwd: bad }); writeFileSync(join(bad, "a.ts"), "export const a = 1;\n"); gsp("git", ["add", "a.ts"], { cwd: bad }); writeFileSync(join(bad, ".git", "index"), "not an index file\n");
   const none = join(T, "lg-none"); mkdirSync(none, { recursive: true });
   let threw = "no"; const cdir = join(T, "lg-cache"); try { cachedRepoMap(cdir, "tree1", () => buildRepoMap(bad)); } catch (e) { threw = (e as Error).message.slice(0, 24); }
@@ -583,6 +587,7 @@ eqv no_rank_block omitted "L020 nothing ranks: no Relevant files block (no ls-fi
 eqv lg_setup over1MiB "large repo: the test repository's file list is over 1 MiB (built from the index alone)"
 eqv lg_default whole "large repo: listRepoFiles reads all 26002 paths of a list over 1 MiB, names with a newline or a quote intact, with no maxBuffer from the caller"
 eqv lg_overflow "ENOBUFS,,ENOBUFS,0,true,1,true" "large repo: a call past its limit says so once on stderr and throws ENOBUFS (safeGit) or returns a null status with the error (safeGitSpawn), never an empty result; the default limit holds the whole list"
+eqv lg_second_repo "threw,threw,1,true,true,false" "large repo: the same overflow in a second repository of one process is announced again (the note is once per repository and command), says the output was cut, and never calls it unused; the first repository stays silent the second time"
 eqv lg_broken "repository map not built,true,0,true,true,true" "large repo: a repository git cannot list fails the map build (not an empty map), says so once on stderr, and the cache keeps nothing"
 eqv lg_outside "true,0,1" "large repo: outside a git repository the list is quietly empty (no failure, no further note)"
 
