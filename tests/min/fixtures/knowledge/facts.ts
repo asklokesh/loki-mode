@@ -366,7 +366,7 @@ leg("read path: with the files a run concerns, CLAUDE.md and AGENTS.md of each f
   const none = P.projectGuidanceRead(d, env); eq(blocks(none.text), ["CLAUDE.md"], "nothing known: root only"); ok(/root files only .*not known at this session/.test(none.record.scope) && none.record.folders === undefined, `scope: ${none.record.scope}`);
   eq(blocks(P.projectGuidanceRead(d, { ...env, [P.GUIDANCE_PATHS_ENV]: JSON.stringify(["a/b/deep/file.ts"]) }).text), ["CLAUDE.md", "a/CLAUDE.md", "a/b/CLAUDE.md"], "the paths come from the env the caller sets");
   eq(blocks(P.projectGuidanceRead(d, { ...env, [P.GUIDANCE_PATHS_ENV]: "not json" }).text), ["CLAUDE.md"], "a broken value reads the root only");
-  eq(blocks(P.projectGuidanceRead(d, env, ["../a/x.ts", "/a/x.ts", "a\\b/x.ts", ":(top)a/x.ts", "*/x.ts", "a/../c/x.ts"]).text), ["CLAUDE.md"], "parent-relative, absolute, backslash, pathspec magic and glob paths are dropped");
+  eq(blocks(P.projectGuidanceRead(d, env, ["../a/x.ts", "/a/x.ts", "a\\b/x.ts", ":(top)a/x.ts", "*/x.ts", "a/../c/x.ts", "a/b/deep/file.ts"]).text), ["CLAUDE.md", "a/CLAUDE.md", "a/b/CLAUDE.md"], "parent-relative, absolute, backslash, pathspec magic and glob paths are dropped and the valid path beside them is still read");
   const [g2, b2] = repo({ "app/CLAUDE.md": "APP-RULE\n", "app/[id]/CLAUDE.md": "BRACKET-RULE\n" }); const g3 = P.projectGuidanceRead(g2, { ...process.env, LOKI_E10_BASE_SHA: b2 }, ["app/[id]/page.tsx"]);
   eq(blocks(g3.text), ["app/CLAUDE.md"], "a folder named with glob characters is skipped, the folder above it is still read");
 });
