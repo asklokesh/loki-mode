@@ -133,6 +133,25 @@ const ctxFor = (repo: string, task: string) => {
 };
 const deps = { select: selectRelevantFiles, cmd: () => ["true", []] };
 out.no_rank_block = briefContext(ctxFor(join(T, "stacks", "maven"), "zzqx wvvy"), deps).includes("Relevant files:") ? "present" : "omitted";
+// RELEASE A CONTENT SEARCH (util/relevance.ts contentSearch, the rule check P2 chose): a file that only mentions the task's identifier in its text (no symbol,
+// no name match) enters the ranking through the content map, a test file never does, files named by path stay first, and a grep that times out or overflows
+// gives null so the path ranking stands alone. Without a content map the ranking is exactly today's. Plants: (CS1) contentWeights: drop the isTest filter
+// (cs_rank lists the test file); (CS2) contentSearch: return new Map() on any error (cs_timeout reads empty); (CS3) rankRelevant: ignore content (cs_rank omits wire.py).
+{ const { contentSearch, queryTerms } = await import(join(SRC, "util/relevance.ts"));
+  const R = join(T, "cs"); mkdirSync(join(R, "src"), { recursive: true }); mkdirSync(join(R, "app"), { recursive: true }); mkdirSync(join(R, "tests"), { recursive: true });
+  writeFileSync(join(R, "app", "wire.py"), "def on_event(event):\n    return parse_ledger_entry(event)\n");
+  writeFileSync(join(R, "src", "ledger.py"), "def parse_ledger_entry(raw):\n    return raw\n");
+  writeFileSync(join(R, "tests", "test_wire.py"), "from src.wire import parse_ledger_entry\n");
+  writeFileSync(join(R, "README.md"), "docs\n");
+  const { execFileSync } = await import("node:child_process"), g = (...a: string[]) => execFileSync("git", ["-C", R, "-c", "user.name=c", "-c", "user.email=c@x", ...a]);
+  g("init", "-q", "-b", "main"); g("add", "-A"); g("commit", "-q", "-m", "base");
+  const task = "The `parse_ledger_entry` function drops negative amounts in src/ledger.py", map = buildRepoMap(R), content = contentSearch(R, task, 100); // 100: the rule weighs a term in at most 5 percent of the files
+  out.cs_terms = queryTerms(task).join(",");
+  out.cs_rank = rankRelevant(task, map, 5, R, content).map((p: { path: string }) => p.path).join(",");
+  out.cs_plain = rankRelevant(task, map, 5, R).map((p: { path: string }) => p.path).join(",");
+  out.cs_timeout = String(contentSearch(R, task, 100, () => { throw Object.assign(new Error("t"), { signal: "SIGTERM" }); }));
+  out.cs_nomatch = String(contentSearch(R, task, 100, () => { throw Object.assign(new Error("n"), { status: 1 }); })?.size);
+}
 
 // Coverage of the reference solution: files it changes, and functions whose lines it changes (full body in the brief).
 const task = readFileSync(join(CTX, "ts-invoice/task.txt"), "utf8").trim();
@@ -580,6 +599,11 @@ eqv() { local v; v="$(get "$1")"; [ "$v" = "$2" ] && ok "$3 ($1=$v)" || bad "$3 
 for s in maven gradle dotnet go rust; do eqv "rank_$s" first "L020 $s: the Calc source ranks first for a task naming it"; done
 for s in maven gradle dotnet go rust; do eqv "unnamed_$s" top2 "L020 $s: repo map symbols (Calc.add, Calculator.Add on dotnet) put the Calc source in the top two when the task names no file (a same-score test file can tie)"; done
 eqv no_rank_block omitted "L020 nothing ranks: no Relevant files block (no ls-files head)"
+eqv cs_terms parse_ledger_entry "content search: only the structured identifier is searched"
+eqv cs_rank "src/ledger.py,app/wire.py" "content search: the named file stays first, a file that only mentions the identifier joins through the content map, the test file never does"
+eqv cs_plain "src/ledger.py" "content search: without a content map the ranking is today's"
+eqv cs_timeout null "content search: a grep that times out gives null, so the path ranking stands alone"
+eqv cs_nomatch 0 "content search: git grep exit 1 (no match) is an empty map, not a failure"
 eqv lg_setup over1MiB "large repo: the test repository's file list is over 1 MiB (built from the index alone)"
 eqv lg_default whole "large repo: listRepoFiles reads all 26002 paths of a list over 1 MiB, names with a newline or a quote intact, with no maxBuffer from the caller"
 eqv lg_overflow "ENOBUFS,,ENOBUFS,0,true,1,true" "large repo: a call past its limit says so once on stderr and throws ENOBUFS (safeGit) or returns a null status with the error (safeGitSpawn), never an empty result; the default limit holds the whole list"
