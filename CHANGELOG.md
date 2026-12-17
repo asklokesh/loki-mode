@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.246.0 - Loki reads the request once, asks once, and says what it assumed
+
+Loki now makes one call to understand a request before it builds. That call replaces three separate judges. Anything it had to assume is written where a person will read it. See Limits: the scored comparison against plain Claude Code has not been run, so this release makes no claim about accuracy.
+
+### Added
+- One understanding step for each request: its size, what it must do, the assumptions with their evidence, contradictions, and at most three questions. At a terminal Loki asks them once, together. In an unattended run it takes the default and records it, and a question with no safe answer stops the run.
+- "What I assumed" on the terminal, in `.loki/review/HANDOFF.md` and in the pull request: what was assumed, why, and how to change it. It is shown with or without a pull request.
+- `AGENTS.md`, and the `CLAUDE.md` and `AGENTS.md` files of the folders a run touches, reach the builder (#842).
+- The understanding step searches file contents, not only file names, to find the code a request is about, and reads the text of linked issues.
+
+### Changed
+- One shorter brief for the builder on every Claude route, and a separate session writes the proof.
+- Large text requests take the same proof route as other work. They are no longer split by keyword; `--split` still splits on request.
+- On a normal or larger task, the background "already done" check no longer stops the builder. If the builder changes something, that work is checked. If it finishes with no change and the check still holds, the run reports already done.
+- An unchanged full test result is reused at every risk level.
+- The time a person takes to answer counts against no limit.
+- `loki merge run` requires a VERIFIED receipt for Loki's own pull requests, checked at the pull request's current head (#833).
+
+### Fixed
+- A proof step that only names a symbol the change invented, or fails only because that symbol is missing, no longer counts as proof (#840).
+- An unfinished session is held at PARTIAL unless a separate prover wrote the proof (#841).
+- A run is held when the separate prover leaves no script.
+- After a fix round, the review reads that round's change, and older review holds are read again (#842).
+- Very large repositories: a file list git cannot give is an error, not an empty list (#842).
+- The TypeScript SDK's built files match its source, so `listTasks` refuses instead of calling a removed route (#842).
+- `loki intent show <run>` works from the command line.
+- `loki verify` no longer prints "null" on a receipt with no measured accuracy.
+- Ctrl-D at a question no longer leaves the run waiting for ever.
+
+### Removed
+- The separate size judge, the promise judge and the keyword-based ambiguity score.
+- The keyword split of text requests.
+
+### Limits
+- Two kinds of wrong change can still read VERIFIED on the default route: an unrequested edit to a CI file, and an unrequested change outside the task. Both were known before this release.
+- Not proven by a scored test. The comparison against plain Claude Code, on tasks fixed in advance, comes after this release. No accuracy, cost or speed gain is claimed.
+- The full test suite was not run on this exact build. It ran on an earlier commit of this release, with 36 suites passing and 1 failing on a fault that the previous release has too. Fixes made after that were tested only with the suites they touch.
+- The acceptance lines the understanding step marks as stated in the request are not checked word for word against it.
+
+### Tests
+- The false VERIFIED set now measures the default route as well as the older one.
+- False VERIFIED on the standing set: 5 of 10 wrong changes, all named gaps (G1 K2 K6; G2 K4b; G3 K8; G4 K1)
+- False VERIFIED on the default route, with a separate prover: 2 of 10 wrong changes, both named gaps (a change to the CI file, and a change outside the task). This set uses a stand-in model, so it measures Loki's label rules and not how often a real model is wrong.
+
+### Truth meter
+- Truth meter: not measured on this candidate (21294de06); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (21294de06).
+- False VERIFIED set: not run on this candidate (21294de06).
+- Blind score: not run on this candidate (21294de06).
+- Real runs: not run on this candidate (none recorded for v11.246.0).
+
 ## v11.245.0 - suite repair, eight product faults, review rules on by default, `loki review eval`
 
 Fixes found by running the full test suite for the first time since 11.216.1, plus the first pieces of the review work (#839). See Limits: this release is not proven by a real model run, and one known fault is not fixed.
