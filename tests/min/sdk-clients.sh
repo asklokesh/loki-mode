@@ -34,10 +34,11 @@ else
 fi
 
 # dist is committed and release.yml rebuilds it, so a src change that skips the rebuild leaves npm users on the old behaviour. Compile src into a
-# temp folder with the pinned compiler (the lockfile's typescript, installed under loki-ts) and compare the emitted .js and .d.ts. The .map files
-# hold paths relative to the output folder, so only the code is compared.
+# temp folder with the compiler installed under loki-ts (its own lockfile decides the version, not sdk/typescript/package-lock.json, which only
+# pins the version the release workflow uses) and compare the emitted .js and .d.ts. A different compiler version can emit different code, so
+# the failure message prints both versions. The .map files hold paths relative to the output folder, so only the code is compared.
 TSC="$ROOT/loki-ts/node_modules/.bin/tsc"
-pin="$(sed -n '/"node_modules\/typescript": {/,/}/s/.*"version": "\([^"]*\)".*/\1/p' "$ROOT/sdk/typescript/package-lock.json" | head -1)"
+pin="$(sed -n '/"node_modules\/typescript": {/,/}/s/.*"version": "\([^"]*\)".*/\1/p' "$ROOT/sdk/typescript/package-lock.json")"; pin="${pin%%$'\n'*}"
 if [ -x "$TSC" ]; then
     have="$("$TSC" -v 2>/dev/null)"; have="${have#Version }"
     mkdir -p "$T/sdk-dist"
@@ -50,12 +51,12 @@ if [ -x "$TSC" ]; then
             [ -e "$T/sdk-dist/${f##*/}" ] || stale="$stale ${f##*/}(no longer in src)"
         done
         if [ -z "$stale" ]; then ok "sdk/typescript/dist matches a fresh compile of src"
-        else bad "sdk/typescript/dist is older than src in:$stale (compiler $have, package pins ${pin:-unknown}); run tsc in sdk/typescript"; fi
+        else bad "sdk/typescript/dist is older than src in:$stale (loki-ts compiler $have, sdk lockfile ${pin:-unknown}); run tsc in sdk/typescript"; fi
     else
         bad "sdk/typescript does not compile with $have: $(tail -3 "$T/sdk-dist.log" | tr '\n' ' ')"
     fi
 else
-    bad "no TypeScript compiler at loki-ts/node_modules/.bin/tsc (package pins ${pin:-unknown}); run 'bun install --cwd loki-ts --frozen-lockfile'"
+    bad "no TypeScript compiler at loki-ts/node_modules/.bin/tsc (sdk lockfile pins ${pin:-unknown}); run 'bun install --cwd loki-ts --frozen-lockfile'"
 fi
 
 finish

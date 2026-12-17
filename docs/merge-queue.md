@@ -7,17 +7,29 @@ Serial PR merge queue (requires the `gh` CLI, authenticated).
     loki merge run               # merge one at a time
 
 Rules: a PR merges (squash) only when `gh pr checks` exits 0. Pending checks are
-polled (LOKI_MERGE_POLL_S, default 20s; LOKI_MERGE_MAX_POLLS, default 90). After
-each merge the next PR is rebased onto the new base and must pass checks again.
-PRs that are red, time out, or fail to rebase stay in the queue; the command
-exits nonzero. Nothing is force-pushed and no check is bypassed.
+polled (LOKI_MERGE_POLL_S, default 20s; LOKI_MERGE_MAX_POLLS, default 90). PRs that
+are red, time out, or fail to rebase stay in the queue; the command exits nonzero.
+Nothing is force-pushed and no check is bypassed.
 
-A Loki pull request (head branch `loki/<run id>`) also needs a VERIFIED receipt for
-its head commit, exactly as with `loki merge pr --require-verified`; one without it
-stays in the queue and the refusal names the gate. A pull request that is not Loki's
-merges on green checks alone, as before, and the queue prints one line saying it
-carries no Loki receipt. If the branch name cannot be read, the pull request is
-treated as Loki's. `--dry-run` says which rule each pull request would get.
+A pull request that is not Loki's is rebased onto the new base after each merge,
+must pass checks again, and merges on green checks alone; the queue prints one line
+saying it carries no Loki receipt.
+
+A Loki pull request (head branch `loki/<run id>`) is never rebased, because its
+VERIFIED receipt names its head commit and a rebase would change that head. The queue
+checks the receipt against the head as it stands, through the same gate as
+`loki merge pr --require-verified`, and merges it with `--match-head-commit` on that
+head. A receipt for any other head is not accepted. If the branch needs an update to
+merge (GitHub reports it behind the base or in conflict), the queue leaves it
+untouched and queued and says that the base moved and a fresh receipt for the updated
+head is needed. For a conflict, `loki address <owner/repo#N> --post` merges the base on
+the branch and pushes only when its own run is VERIFIED; queue the pull request again
+afterwards. For a branch that is only behind, no loki command writes a receipt for an
+open pull request: update the branch yourself and merge it with `loki merge pr <pr>`
+after your own review, or run the task again with `loki start`. Without `jq` the gate
+cannot read receipts and says so. If the branch name cannot be read, the pull request
+is treated as Loki's. `--dry-run` says which rule each pull request would get and
+whether a Loki pull request would be left untouched.
 
     loki merge pr <pr|branch> [--require-verified] [--delete-branch]
 
