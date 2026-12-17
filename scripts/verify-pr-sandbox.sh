@@ -4,17 +4,26 @@
 # Contract (VPR-1; consumed by VPR-2). See docs/v11/VERIFY-PR-SANDBOX.md.
 #   verify-pr-sandbox.sh --repo DIR --out DIR --cmd 'SHELL CMD' [--image IMG]
 #                        [--timeout SECS] [--max-output BYTES] [--report /work/NAME] [--hits] [--print-argv]
+#                        [--deps DIR] [--install]
 # Exit codes: 0 the check ran (read exit_code in result.json), 2 refused (bad
 # input), 3 BLOCKED (docker absent, daemon down, image missing, pool exhausted).
+# --deps DIR mounts the dependencies installed for this tree read-only at /deps: each node_modules under it is linked
+# into the fresh /work copy entry by entry (the folder itself is a new tmpfs folder, so a runner's cache write lands in
+# /work and no run changes what a later run sees), DIR/.py goes on PYTHONPATH and DIR/.gomod is the Go module cache.
+# --install runs CMD (a command Loki composed, never the pull request's) to fill --deps DIR: network on, DIR writable,
+# /repo read-only, no copy to /work; still no token or secret in its environment and still as nobody.
+# Limits (one override each): LOKI_VPR_MEMORY (default 2g), LOKI_VPR_CPUS (default 2), LOKI_VPR_DISK (the /work tmpfs,
+# default 1g; /tmp is 512m). The check's time limit is --timeout (verify-pr passes LOKI_VPR_TIMEOUT, default 900).
 # BLOCKED is never a verdict about the PR. Writes OUT/result.json, OUT/output.txt (the capped check output) and, when --report
 # names a file the check wrote, OUT/report.txt (that file, capped at 1 MiB, carried outside the output cap) only.
 # --hits gives the check an append-only pipe on fd 9 whose lines come back, outside the check's reach, as OUT/hits.txt:
 # one "H <line>" per line the check wrote, "O" when the stream passed the line cap, and a last "E" only if the reader saw
 # the pipe close cleanly (a reader killed or stuck leaves no "E").
-# Env: LOKI_VPR_IMAGE (default image), LOKI_VPR_DOCKER (docker binary, tests).
+# Env: LOKI_VPR_IMAGE (default image), LOKI_VPR_DOCKER (docker binary, tests), and the limits above.
 set -uo pipefail
 
-REPO="" OUT="" CMD="" IMAGE="${LOKI_VPR_IMAGE:-}" TIMEOUT=120 MAX_OUT=65536 PRINT_ARGV=0 REPORT="" HITS=""
+REPO="" OUT="" CMD="" IMAGE="${LOKI_VPR_IMAGE:-}" TIMEOUT=120 MAX_OUT=65536 PRINT_ARGV=0 REPORT="" HITS="" DEPS="" INSTALL=""
+MEMORY="${LOKI_VPR_MEMORY:-2g}" CPUS="${LOKI_VPR_CPUS:-2}" DISK="${LOKI_VPR_DISK:-1g}"
 DOCKER="${LOKI_VPR_DOCKER:-docker}"
 
 die() { printf 'verify-pr-sandbox: %s\n' "$*" >&2; exit 2; }
@@ -29,6 +38,8 @@ while [ $# -gt 0 ]; do
         --max-output) [ $# -ge 2 ] || die "$1 needs a value"; MAX_OUT="$2"; shift 2 ;;
         --report) [ $# -ge 2 ] || die "$1 needs a value"; REPORT="$2"; shift 2 ;;
         --hits) HITS=1; shift ;;
+        --deps) [ $# -ge 2 ] || die "$1 needs a value"; DEPS="$2"; shift 2 ;;
+        --install) INSTALL=1; shift ;;
         --print-argv) PRINT_ARGV=1; shift ;;
         *) die "unknown argument: $1" ;;
     esac
@@ -47,6 +58,11 @@ case "$MAX_OUT" in ''|*[!0-9]*) die "--max-output must be an integer" ;; esac
 TIMEOUT=$((10#$TIMEOUT)) MAX_OUT=$((10#$MAX_OUT))
 [ "$TIMEOUT" -ge 1 ] && [ "$TIMEOUT" -le 3600 ] || die "--timeout out of range (1-3600)"
 [ "$MAX_OUT" -ge 1 ] && [ "$MAX_OUT" -le 1048576 ] || die "--max-output out of range (1-1048576)"
+grep -Eq '^[1-9][0-9]{0,5}[mg]$' <<< "$MEMORY" || die "LOKI_VPR_MEMORY must look like 2g or 1536m"
+grep -Eq '^[1-9][0-9]{0,5}[mg]$' <<< "$DISK" || die "LOKI_VPR_DISK must look like 1g or 768m"
+grep -Eq '^[0-9]{1,2}(\.[0-9]{1,2})?$' <<< "$CPUS" && [ "$CPUS" != 0 ] || die "LOKI_VPR_CPUS must be a number such as 2 or 1.5"
+if [ -n "$INSTALL" ]; then [ -n "$DEPS" ] || die "--install needs --deps"; [ -z "$REPORT$HITS" ] || die "--install takes no --report or --hits"; fi
+if [ -n "$DEPS" ]; then mkdir -p "$DEPS" || die "cannot create --deps"; fi
 
 mkdir -p "$OUT" || die "cannot create --out"
 REPO_REAL="$(cd "$REPO" && pwd -P)" || die "cannot resolve --repo"
@@ -55,7 +71,9 @@ OUT_REAL="$(cd "$OUT" && pwd -P)" || die "cannot resolve --out"
 # Never expose HOME, a docker socket, or an overlapping repo/out pair.
 HOME_REAL="$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd -P || true)"
 overlaps() { case "$1/" in "$2"/*) return 0 ;; esac; case "$2/" in "$1"/*) return 0 ;; esac; return 1; }
-for p in "$REPO_REAL" "$OUT_REAL"; do
+DEPS_REAL=""
+[ -z "$DEPS" ] || DEPS_REAL="$(cd "$DEPS" && pwd -P)" || die "cannot resolve --deps"
+for p in "$REPO_REAL" "$OUT_REAL" ${DEPS_REAL:+"$DEPS_REAL"}; do
     [ "$p" != "/" ] || die "refusing to mount /"
     if [ -n "$HOME_REAL" ]; then
         [ "$p" != "$HOME_REAL" ] || die "refusing to mount HOME: $p"
@@ -64,6 +82,7 @@ for p in "$REPO_REAL" "$OUT_REAL"; do
     case "$p" in *docker.sock*|/var/run*|/run/*) die "refusing to mount a docker/run path: $p" ;; esac
 done
 ! overlaps "$REPO_REAL" "$OUT_REAL" || die "--repo and --out must not overlap"
+if [ -n "$DEPS_REAL" ]; then ! overlaps "$DEPS_REAL" "$OUT_REAL" && ! overlaps "$DEPS_REAL" "$REPO_REAL" || die "--deps must not overlap --repo or --out"; fi
 
 # Symlinks that leave the repo are refused before the container sees them.
 while IFS= read -r link; do
@@ -82,13 +101,43 @@ NAME="loki-vpr-$$-${NONCE:0:8}"
 
 # The wrapper runs as the container command. The nonce arrives on stdin, so the
 # checked command (stdin from /dev/null) never sees it in env or argv.
+# A setup step that fails prints LOKI_VPR_SETUP with the nonce: the host reports ERROR, never an exit code of the check.
+# Each node_modules under /deps gets a fresh folder in /work whose entries link to /deps; a relative link (a workspace
+# package, a pnpm store entry) is copied as the same relative link so it resolves inside /work.
 # shellcheck disable=SC2016  # the script is for the container shell, not this one
 WRAPPER='read -r N
-cp -a /repo/. /work/ 2>/dev/null || { echo "LOKI_VPR_END $N 125"; exit 125; }
-cd /work || exit 125
-LOKI_VPR_CMD="$1" T="$2" M="$3" R="$4" H="$5"
+LOKI_VPR_CMD="$1" T="$2" M="$3" R="$4" H="$5" I="$6"
+setup_fail() { echo "LOKI_VPR_SETUP $N $1"; exit 125; }
+if [ -n "$I" ]; then
+umask 000
+cd /deps || setup_fail "cd /deps"
+timeout -s KILL "$T" sh -c "$LOKI_VPR_CMD" </dev/null >/cap/out 2>&1
+rc=$?
+chmod -R a+rwX /deps 2>/dev/null
+head -c "$M" /cap/out
+printf "\nLOKI_VPR_END %s %s\n" "$N" "$rc"
+exit "$rc"
+fi
+cp -a /repo/. /work/ 2>/dev/null || setup_fail "copy the tree to /work"
+cd /work || setup_fail "cd /work"
+if [ -d /deps ]; then
+( cd /deps && find . \( -name .py -o -name .gomod \) -prune -o -type d -name node_modules -prune -print ) > /cap/nm || setup_fail "list /deps"
+while IFS= read -r d; do
+d="${d#./}"
+[ ! -e "/work/$d" ] || [ -d "/work/$d" ] || setup_fail "node_modules is a file in the tree: $d"
+mkdir -p "/work/$d" || setup_fail "mkdir $d"
+for e in "/deps/$d"/* "/deps/$d"/.[!.]*; do
+[ -e "$e" ] || [ -L "$e" ] || continue
+b="${e##*/}"
+if [ -L "$e" ]; then t="$(readlink "$e")"; case "$t" in /*) ln -s "$e" "/work/$d/$b" ;; *) ln -s "$t" "/work/$d/$b" ;; esac
+elif [ -d "$e" ] && [ "${b#@}" != "$b" ]; then mkdir -p "/work/$d/$b"; for s in "$e"/*; do [ -e "$s" ] || [ -L "$s" ] || continue; if [ -L "$s" ]; then t="$(readlink "$s")"; case "$t" in /*) ln -s "$s" "/work/$d/$b/" ;; *) ln -s "$t" "/work/$d/$b/${s##*/}" ;; esac; else ln -s "$s" "/work/$d/$b/"; fi; done
+else ln -s "$e" "/work/$d/$b"; fi || setup_fail "link $d/$b"
+done
+done < /cap/nm
+rm -f /cap/nm
+fi
 if [ -n "$H" ]; then
-mkfifo /cap/h || { echo "LOKI_VPR_END $N 125"; exit 125; }
+mkfifo /cap/h || setup_fail "mkfifo"
 # The reader opens the fifo before the write end exists and holds no write end; each hit line is re-emitted on the container stdout with the nonce.
 ( c=0; while IFS= read -r l; do c=$((c + 1)); if [ "$c" -le 20000 ]; then printf "LOKI_VPR_HIT %s %s\n" "$N" "$l"; elif [ "$c" -eq 20001 ]; then printf "LOKI_VPR_HITS_OVER %s\n" "$N"; fi; done </cap/h; printf "LOKI_VPR_HITS_END %s\n" "$N" ) &
 RP=$!
@@ -107,17 +156,29 @@ if [ -n "$R" ] && [ -f "$R" ]; then printf "\nLOKI_VPR_REPORT %s\n" "$N"; head -
 printf "\nLOKI_VPR_END %s %s\n" "$N" "$rc"
 exit "$rc"'
 
-ARGV=(run --rm -i --name "$NAME" --pull never
-    --network none --read-only
-    --tmpfs "/work:rw,exec,nosuid,size=256m"
-    --tmpfs "/cap:rw,noexec,nosuid,size=64m"
-    --tmpfs "/tmp:rw,noexec,nosuid,size=16m"
+# The tmpfs folders are owned by nobody: with --workdir, Docker leaves a root-owned 0755 /work that nobody cannot copy into.
+# Sizes measured on a Node service suite (6304 vitest tests: 370 MB peak memory, 50 pids, /tmp past 16 MB). tmpfs use
+# counts against the memory limit.
+PATH_ENV="/usr/local/bin:/usr/bin:/bin" DEPS_ARGS=()
+if [ -n "$DEPS_REAL" ] && [ -z "$INSTALL" ]; then
+    DEPS_ARGS=(-v "$DEPS_REAL:/deps:ro")
+    if [ -d "$DEPS_REAL/.py" ]; then DEPS_ARGS+=(-e PYTHONPATH=/deps/.py); PATH_ENV="/deps/.py/bin:$PATH_ENV"; fi
+    [ ! -d "$DEPS_REAL/.gomod" ] || DEPS_ARGS+=(-e GOMODCACHE=/deps/.gomod -e GOFLAGS=-mod=mod -e GOPROXY=off -e GOCACHE=/work/.gocache -e GOTMPDIR=/work)
+fi
+if [ -n "$INSTALL" ]; then
+    MODE_ARGS=(--tmpfs "/tmp:rw,nosuid,size=512m,uid=65534,gid=65534,mode=0700" -v "$DEPS_REAL:/deps" -e HOME=/tmp)
+else
+    MODE_ARGS=(--network none --tmpfs "/work:rw,exec,nosuid,size=$DISK,uid=65534,gid=65534,mode=0700"
+        --tmpfs "/tmp:rw,noexec,nosuid,size=512m,uid=65534,gid=65534,mode=0700" --workdir /work -e HOME=/work)
+fi
+ARGV=(run --rm -i --name "$NAME" --pull never --read-only
+    "${MODE_ARGS[@]}"
+    --tmpfs "/cap:rw,noexec,nosuid,size=64m,uid=65534,gid=65534,mode=0700"
     --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges
-    --pids-limit 256 --memory 512m --memory-swap 512m --cpus 1 --init
-    --workdir /work
-    -v "$REPO_REAL:/repo:ro"
-    -e "PATH=/usr/local/bin:/usr/bin:/bin" -e HOME=/work -e CI=1
-    "$IMAGE" sh -c "$WRAPPER" vpr "$CMD" "$TIMEOUT" "$MAX_OUT" "$REPORT" "$HITS")
+    --pids-limit 512 --memory "$MEMORY" --memory-swap "$MEMORY" --cpus "$CPUS" --init
+    -v "$REPO_REAL:/repo:ro" ${DEPS_ARGS[@]+"${DEPS_ARGS[@]}"}
+    -e "PATH=$PATH_ENV" -e CI=1
+    "$IMAGE" sh -c "$WRAPPER" vpr "$CMD" "$TIMEOUT" "$MAX_OUT" "$REPORT" "$HITS" "$INSTALL")
 
 if [ "$PRINT_ARGV" = 1 ]; then
     printf '%s\n' "$DOCKER" "${ARGV[@]}"
@@ -153,8 +214,11 @@ wait "$DPID" 2>/dev/null
 drc=$?
 
 end_line="$(grep -a "^LOKI_VPR_END $NONCE " "$RAW" | tail -n 1)"
+setup_line="$(grep -a "^LOKI_VPR_SETUP $NONCE " "$RAW" | head -n 1)"
 if [ "$killed" = 1 ]; then
     write_result TIMEOUT null false "host watchdog fired"
+elif [ -n "$setup_line" ]; then
+    write_result ERROR null false "sandbox setup failed: $(printf '%s' "${setup_line#"LOKI_VPR_SETUP $NONCE "}" | tr -cd 'A-Za-z0-9 ._/-' | head -c 120)"
 elif [ -n "$end_line" ]; then
     rc="${end_line##* }"
     case "$rc" in ''|*[!0-9]*) rc=null ;; esac
