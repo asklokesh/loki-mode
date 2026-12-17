@@ -889,12 +889,14 @@ export async function runSetupScript(repoDir: string, setup: string, signal?: Ab
  *  done means and was asked for the script. An issue run keeps its measured behavior, and a stand-in title line never holds a label. Off with the re-run
  *  itself (LOKI_E10_PROOF_RERUN=0). */
 export const NO_OWN_PROOF_NOTE = "no proof script: the session left nothing Loki could run itself, so no acceptance line is proved by Loki's own run";
-/** THIN-WRAP (#712): an issue run whose proof was given to an independent proof session (implement output proof_author) and that left no script Loki could
- *  run is never VERIFIED either: without this note a model reading of the diff and the reply could decide every line. `independent` is false for every other
- *  issue run, which keeps its measured behavior. LABEL: this can only lower a label. */
+/** THIN-WRAP (#712): a run whose proof was given to an independent proof session (implement output proof_author) and that left no script Loki could
+ *  run is never VERIFIED either: without this note a model reading of the diff and the reply could decide every line. It holds for every source
+ *  and every kind of acceptance line (`asks`: the lines the label is checked against, the issue's own list, the plan's, the promise's or a title stand-in, plus
+ *  the fresh-install line), not only an issue's own list. `independent` is false for every run off that route, which keeps its measured behavior. LABEL: this
+ *  can only lower a label. */
 export const NO_INDEPENDENT_PROOF_NOTE = "no proof script: the independent proof session left nothing Loki could run itself, so no acceptance line is proved by Loki's own run";
-export const noOwnProofNotes = (source: unknown, listed: number, r: ProofRerun | null, env: NodeJS.ProcessEnv = process.env, independent = false): string[] =>
-  source === "text" && listed > 0 && !r && proofRerunOn(env) ? [NO_OWN_PROOF_NOTE] : source === "issue" && listed > 0 && !r && proofRerunOn(env) && independent ? [NO_INDEPENDENT_PROOF_NOTE] : [];
+export const noOwnProofNotes = (source: unknown, listed: number, r: ProofRerun | null, env: NodeJS.ProcessEnv = process.env, independent = false, asks = listed): string[] =>
+  independent && asks > 0 && !r && proofRerunOn(env) ? [NO_INDEPENDENT_PROOF_NOTE] : source === "text" && listed > 0 && !r && proofRerunOn(env) ? [NO_OWN_PROOF_NOTE] : [];
 /** The facts for the acceptance line check: what Loki's own run of the script returned, and the script itself (so a script that checks nothing is visible).
  *  OUTBOUND-EVIDENCE-MASK (#741): every string goes through maskOutbound here, after its cut (the result listing, the tail, the script text): these facts
  *  reach a model brief and from there a receipt or a pull request, so no caller needs a mask of its own. The stored re-run record stays raw. */

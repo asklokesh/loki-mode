@@ -1426,7 +1426,7 @@ console.log([a === b, c.reviewHolds(base).length].join(" | "));
 # turn, undone when it breaks a check that passed; a run whose independent proof session left no script is never VERIFIED (LABEL: proof_rerun.ts noOwnProofNotes,
 # seal.ts one call). LOKI_E10_THIN_WRAP=0 restores 11.185.0. Pure cells 4, 4b, 5 and 6 here; the stub-run legs (7 to 13) follow the RW-02 legs further down.
 # Plants: regressedChecks returns [] always (cells 5 and 10 go red); the put-back after the prover removed from runProofAuthor (cells 4b and 8 go red);
-# `independent` ignored in noOwnProofNotes (cells 6 and 11 go red).
+# `independent` ignored in noOwnProofNotes (cells 6 and 11 go red); noOwnProofNotes reads `listed` or `source === "issue"` again for the independent note (unit 6 cells 10 to 12 go red).
 # ENTRY-PATH (11.194.0, LOKI_E10_PROOF_ENTRY_PATH) plants: entryChecks returns {n:0,failed:0} always (cell 5c and stub run 7 go red); the `hasAuthor &&` guard removed from
 # proofAuthorBrief (cell 4 and stub run 13 go red); entryPathProofOn returns true always (cell 4 goes red).
 TWG="$T/twg"; mkdir -p "$TWG/repo" "$TWG/run" "$TWG/scratch"; printf 'export const a = 1;\n' > "$TWG/repo/a.ts"
@@ -1485,10 +1485,10 @@ console.log([j(x.entryChecks([c("entry path: reads the record", true), c("item #
     && ok "THIN-WRAP unit 5c: entryChecks counts checks whose description starts with entry path: (also after the item tag proofLines keeps) and how many failed, and not history entry: or re-entry path:" || bad "THIN-WRAP unit 5c gave: $TW5C"
 TW6="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const pr = await import("./src/engine10/proof_rerun.ts"), n = pr.noOwnProofNotes, j = JSON.stringify, env = {}, ran = { exit: 0, failed: 0, proved: 1, lines: {} };
-console.log([j(n("issue", 6, null, env, true)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("issue", 6, null, env)), j(n("issue", 6, null, env, false)), j(n("text", 6, null, env)) === j([pr.NO_OWN_PROOF_NOTE]), j(n("issue", 6, ran, env, true)), j(n("text", 6, ran, env)), j(n("issue", 0, null, env, true)), j(n("issue", 6, null, { LOKI_E10_PROOF_RERUN: "0" }, true)), pr.NO_INDEPENDENT_PROOF_NOTE.startsWith("no proof script: the independent proof session")].join(" "));
+console.log([j(n("issue", 6, null, env, true)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("issue", 6, null, env)), j(n("issue", 6, null, env, false)), j(n("text", 6, null, env)) === j([pr.NO_OWN_PROOF_NOTE]), j(n("issue", 6, ran, env, true)), j(n("text", 6, ran, env)), j(n("issue", 0, null, env, true)), j(n("issue", 6, null, { LOKI_E10_PROOF_RERUN: "0" }, true)), pr.NO_INDEPENDENT_PROOF_NOTE.startsWith("no proof script: the independent proof session"), j(n("text", 6, null, env, true)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("issue", 0, null, env, true, 2)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("text", 0, null, env, true, 1)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("issue", 0, null, env, false, 2)), j(n("text", 0, ran, env, true, 2))].join(" "));
 ' 2>&1)"
-[ "$TW6" = 'true [] [] true [] [] [] [] true' ] \
-    && ok "THIN-WRAP unit 6: noOwnProofNotes gives the independent-proof note only for an issue run with lines, no run of Loki's own and an independent prover; an issue run without one, a non-null rerun, no lines and the re-run off give none; a text task keeps today's note" || bad "THIN-WRAP unit 6 gave: $TW6"
+[ "$TW6" = 'true [] [] true [] [] [] [] true true true true [] []' ] \
+    && ok "THIN-WRAP unit 6: noOwnProofNotes gives the independent-proof note for any run with lines, no run of Loki's own and an independent prover, whatever its source and whether the lines are the issue's own, the plan's or a title stand-in; a run without one, a non-null rerun, no lines and the re-run off give none; a text task keeps today's note" || bad "THIN-WRAP unit 6 gave: $TW6"
 
 # G5 SKIP-NOTE end to end (oc63960): a full suite red only on base ids must seal without the "fix round skipped" note holding it; the same run with one
 # new failing id in that suite is held by it. Plant G5-10: util/check_result.ts suiteSkipHolds always false: the new-id run seals without the note.
