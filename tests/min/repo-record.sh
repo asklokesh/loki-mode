@@ -28,6 +28,7 @@
 #             none when not relevant, failed or LOKI_OUTCOMES=off; O9 a rewritten branch reads unknown, a full page of base commits with no
 #             revert reads not read, hidden Unicode stripped from file names; O10 the in-run refresh stops at its 10 s deadline: no gh call
 #             after it, a pull request cut mid-read not stored, the rest counted as skipped for time in outcomes-brief.json
+#   earned    ES1 (trust.ts computePathSeals): a VERIFIED receipt counts for earned merge only when its run's pull request is merged in outcomes.jsonl; open, closed, unread and no-pull-request runs are left out and the refusal says how many
 #   compare   CM1-CM4 (#773/#772, metrics/compare_arms.ts over run copies written through EventLog): CM1 too few runs said plainly with the minimum
 #             and why (an older run's knowledge.pack with kept facts counts as with); CM2 finish rate, median cost with unpriced apart, median time,
 #             mean fix rounds, without = off + nothing to read, unknown and no-copy counted apart; CM3 LOKI_COMPARE_ID pairs; CM4 the outcomes arm

@@ -25,6 +25,7 @@ import { renderProofBadge } from "./proof.ts";
 import { dirname, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { lokiDir as defaultLokiDir } from "../util/paths.ts";
+import { readOutcomes, recordDir, repoId } from "../util/repo_record.ts";
 
 // Read-only: the current autonomy level from .loki/policies.json (JSON only).
 // Missing, unparseable or unknown level is null (no level set), never a guess.
@@ -69,8 +70,10 @@ function lastSealedBadge(lokiDir: string): string | null {
 
 export interface PathSeal {
   path: string;
-  /** Receipts naming this path whose sealed headline is exactly VERIFIED. */
+  /** Receipts naming this path whose sealed headline is exactly VERIFIED and whose run's pull request is recorded as merged. */
   verified: number;
+  /** VERIFIED receipts that do not count: the run's pull request is open, closed unmerged, has no recorded outcome yet, or the run opened none. */
+  unmerged: number;
   /** Receipts naming this path with any other headline (or none). */
   other: number;
   /** Revert commits in git history that touched this path; null when history is unreadable. */
@@ -112,10 +115,20 @@ function revertCounts(repoDir: string): Map<string, number> | null {
 // paths it changed; they are derived with git from its own base_sha and head_sha (`git diff --name-only`), so nothing new
 // is written. A receipt whose commits git cannot resolve here (another clone, a garbage-collected branch) adds nothing:
 // unknown history never counts toward an earned merge. The verdict is the receipt's verdict field; reverts come from git
-// history. Read-only; paths no receipt touched are not listed.
+// history. A VERIFIED receipt counts only when the run's pull request is recorded as merged in the repository record's outcomes.jsonl
+// (util/repo_record.ts, written by `loki runs --outcomes` and at run start); an unrecorded outcome is unknown and does not count.
+// Read-only; paths no receipt touched are not listed.
 const SHA = /^[0-9a-f]{40}$/;
-export function computePathSeals(lokiDir: string, repoDir: string = dirname(lokiDir)): PathSeal[] {
+function mergedRunIds(repoDir: string, env: NodeJS.ProcessEnv): Set<string> {
+  const merged = new Set<string>();
+  try {
+    for (const [runId, o] of readOutcomes(recordDir(repoId(repoDir), env))) if (o.state === "merged") merged.add(runId);
+  } catch { /* no readable record: no run is known to have merged */ }
+  return merged;
+}
+export function computePathSeals(lokiDir: string, repoDir: string = dirname(lokiDir), env: NodeJS.ProcessEnv = process.env): PathSeal[] {
   const byPath = new Map<string, PathSeal>();
+  const merged = mergedRunIds(repoDir, env);
   const reverts = revertCounts(repoDir);
   const dir = join(lokiDir, "runs");
   let ids: string[] = [];
@@ -140,9 +153,11 @@ export function computePathSeals(lokiDir: string, repoDir: string = dirname(loki
       continue;
     }
     const ok = typeof d.verdict === "string" && d.verdict.trim().toUpperCase() === "VERIFIED";
+    const counts = ok && merged.has(id);
     for (const p of new Set(names.split("\0").filter((l) => l.length > 0 && !l.startsWith(".loki/")))) {
-      const e = byPath.get(p) ?? { path: p, verified: 0, other: 0, reverts: reverts === null ? null : (reverts.get(p) ?? 0) };
-      if (ok) e.verified++;
+      const e = byPath.get(p) ?? { path: p, verified: 0, unmerged: 0, other: 0, reverts: reverts === null ? null : (reverts.get(p) ?? 0) };
+      if (counts) e.verified++;
+      else if (ok) e.unmerged++;
       else e.other++;
       byPath.set(p, e);
     }
@@ -267,7 +282,7 @@ export function earnedMergeDecision(path: string, seal: PathSeal | undefined, po
   if (!seal) return refuse("no-record", `${path} has no Seal record`, needed);
   if (seal.reverts === null) return refuse("reverts-unknown", `${path} revert status is unknown`, needed);
   if (seal.reverts !== 0) return refuse("reverted", `${path} has ${seal.reverts} recorded revert(s)`, needed);
-  if (seal.verified < policy.minVerified) return refuse("below-threshold", `${path} has ${seal.verified} VERIFIED receipts, need ${policy.minVerified}`, needed);
+  if (seal.verified < policy.minVerified) return refuse("below-threshold", `${path} has ${seal.verified} VERIFIED receipts whose pull request merged, need ${policy.minVerified}${seal.unmerged > 0 ? `; ${seal.unmerged} more VERIFIED receipt${seal.unmerged === 1 ? "" : "s"} do not count because the pull request is not known to have merged (run 'loki runs --outcomes' to read them)` : ""}`, needed);
   return { path, eligible: true, code: "eligible", reason: null, needed: 0 };
 }
 
@@ -286,9 +301,9 @@ function formatPathSeals(seals: PathSeal[], policy: EarnedPolicy): string {
   if (seals.length === 0) return "";
   const rows = seals.map((s) => {
     const rv = s.reverts === null ? "reverts unknown" : `${s.reverts} reverts`;
-    return `  ${s.path}: ${s.verified} of ${policy.minVerified} VERIFIED, ${s.other} other, ${rv}, ${progressText(earnedMergeDecision(s.path, s, policy))}`;
+    return `  ${s.path}: ${s.verified} of ${policy.minVerified} VERIFIED with a merged pull request${s.unmerged > 0 ? ` (${s.unmerged} more not counted: pull request not known to have merged)` : ""}, ${s.other} other, ${rv}, ${progressText(earnedMergeDecision(s.path, s, policy))}`;
   });
-  const head = `Earned-merge policy: ${policy.minVerified} VERIFIED receipts and 0 reverts per path (display only; auto-merge stays off unless LOKI_EARNED_MERGE=1)`;
+  const head = `Earned-merge policy: ${policy.minVerified} VERIFIED receipts with a merged pull request and 0 reverts per path (display only; auto-merge stays off unless LOKI_EARNED_MERGE=1)`;
   return `\nPer-path Seal record:\n${head}\n${rows.join("\n")}\n`;
 }
 
@@ -331,9 +346,11 @@ badge for the newest sealed run (or the next step when there is none).
 The "Per-path Seal record" block and --check count, per changed path, the
 receipts whose run changed it (git diff of the receipt's base and head
 commits; a receipt whose commits are not in this clone counts for nothing),
-and apply the earned-merge policy. It counts VERIFIED receipts for the path; it
-does not check that the run's pull request was merged. The policy:
-LOKI_EARNED_MERGE_MIN_VERIFIED (default 20) and zero reverts.
+and apply the earned-merge policy. It counts a VERIFIED receipt for the path only
+when the run's pull request is recorded as merged (see 'loki runs --outcomes');
+a pull request that is open, closed unmerged or not yet read does not count, and
+the refusal says so. The policy: LOKI_EARNED_MERGE_MIN_VERIFIED (default 20) and
+zero reverts.
 `;
 
 /** `extra` (D3, only with LOKI_OUTCOMES_SOURCE=control, through runTrustControl): a key added to the --json object and a block appended after the

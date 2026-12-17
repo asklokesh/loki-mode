@@ -17704,10 +17704,22 @@ _merge_pr_gated() {
     return 0
 }
 
+# Whether a pull request is one Loki opened: its head branch is loki/<run id>, the name every Loki run pushes (the same test `loki review
+# queue` uses). Returns 0 for Loki's own pull request and also when the branch cannot be read (fail closed: the caller then asks for a verified
+# receipt); returns 1 for a branch with any other name.
+_pr_is_loki_own() {
+    local br=""
+    br="$(gh pr view "$1" --json headRefName -q .headRefName 2>/dev/null)" || br=""
+    case "$br" in loki/?*|"") return 0 ;; *) return 1 ;; esac
+}
+
 # loki merge: serial PR merge queue. Queue lives in .loki/merge-queue (one PR
 # number per line). A PR merges only when `gh pr checks` exits 0 (all green);
 # after each merge the next PR is rebased onto the new base (gh pr update-branch
-# --rebase) and must go green again before it merges. Never forces anything.
+# --rebase) and must go green again before it merges. A Loki pull request (head
+# branch loki/<run id>) also needs a VERIFIED receipt for its head, as with
+# `loki merge pr --require-verified`; any other pull request merges on green
+# checks alone and the queue prints that it carries no Loki receipt. Never forces anything.
 cmd_merge() {
     local sub="${1:-help}"
     shift 2>/dev/null || true
@@ -17738,7 +17750,7 @@ cmd_merge() {
             [ "${1:-}" = "--dry-run" ] && dry=true
             if [ ! -s "$qfile" ]; then echo "Merge queue is empty"; return 0; fi
             command -v gh >/dev/null 2>&1 || { echo "gh CLI is required" >&2; return 1; }
-            local first=true n rc remaining="" merged=0 blocked=0
+            local first=true n rc remaining="" merged=0 blocked=0 gargs=()
             while IFS= read -r n; do
                 [ -n "$n" ] || continue
                 if $dry; then
@@ -17748,6 +17760,7 @@ cmd_merge() {
                         8) echo "#$n: checks pending, would wait" ;;
                         *) echo "#$n: checks not green, would skip" ;;
                     esac
+                    if _pr_is_loki_own "$n"; then echo "#$n: Loki pull request, would also need a VERIFIED receipt for its head"; else echo "#$n: not a Loki pull request, no Loki receipt needed"; fi
                     $first || echo "#$n: would rebase onto new base first"
                     first=false
                     continue
@@ -17757,7 +17770,9 @@ cmd_merge() {
                         || { echo "#$n: rebase onto new base failed, left in queue"; remaining="$remaining$n"$'\n'; blocked=$((blocked+1)); continue; }
                     echo "#$n: rebased onto new base"
                 fi
-                if _merge_pr_gated "$n" 2>"$qfile.err"; then
+                gargs=()
+                if _pr_is_loki_own "$n"; then gargs=(--require-verified); else echo "#$n: not a Loki pull request, it carries no Loki receipt; merging on green checks alone"; fi
+                if _merge_pr_gated "$n" ${gargs[@]+"${gargs[@]}"} 2>"$qfile.err"; then
                     echo "#$n: merged"; merged=$((merged+1)); first=false
                 else
                     sed 's/^/#/' "$qfile.err"; echo "#$n: left in queue"
@@ -17788,6 +17803,9 @@ cmd_merge() {
             echo "  list               Show the queue"
             echo "  run [--dry-run]    Merge one at a time, only when checks are green;"
             echo "                     each next PR is rebased onto the new base first."
+            echo "                     A Loki pull request (head branch loki/<run id>) also needs a VERIFIED receipt for its head,"
+            echo "                     as with 'merge pr --require-verified'; any other pull request merges on green checks alone"
+            echo "                     and the queue prints that it carries no Loki receipt."
             echo "                     --dry-run lists what would happen, changes nothing."
             [ "$sub" = "help" ] || [ "$sub" = "--help" ] || [ "$sub" = "-h" ] || return 2
             ;;

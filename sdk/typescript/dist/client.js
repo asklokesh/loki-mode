@@ -23,7 +23,7 @@ function defaultBaseUrl(env = envOf()) {
 const NO_PROJECTS = 'runs are grouped by repository, not projects; use listRuns()';
 const NO_TENANTS = 'the Control Plane serves one local user and has no tenants';
 const ONE_TOKEN = 'the Control Plane uses one bearer token, set by LOKI_CONTROL_TOKEN where it runs';
-const NO_QUEUE = 'the Control Plane has no task queue; listTasks() reads the current run\'s tasks (read-only)';
+const NO_QUEUE = 'the Control Plane has no task queue; use listRuns() for runs and GET /v1/queue/items for queued work';
 /** A rejected promise, before any request, for a method with no Control Plane equivalent. */
 function unavailable(method, instead) {
     return Promise.reject(new errors_js_1.NotAvailableOnControlPlaneError(0, method, undefined, instead));
@@ -122,13 +122,8 @@ class AutonomiClient {
     // ------------------------------------------------------------------
     // Tasks
     // ------------------------------------------------------------------
-    async listTasks(projectId, status) {
-        const params = {};
-        if (projectId !== undefined)
-            params.project_id = String(projectId);
-        if (status !== undefined)
-            params.status = status;
-        return this._request('GET', '/api/tasks', undefined, params);
+    async listTasks(_projectId, _status) {
+        return unavailable('listTasks', NO_QUEUE);
     }
     async getTask(_taskId) {
         return unavailable('getTask', NO_QUEUE);
