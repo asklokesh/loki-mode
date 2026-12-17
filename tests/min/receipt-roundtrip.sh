@@ -700,6 +700,7 @@ if (process.env.C1_NOTRUN === "1") r.checks = r.checks.map((c: Record<string, un
 if (process.env.C1_REVIEW === "1") r.review = { provider: "claude", vendor_differs: false, level: "light", ran: "reviewer (claude-sonnet-5-5)" };
 if (sealed) r.log_seal = true;
 if (process.env.C1_LOKIVER) r.loki_version = process.env.C1_LOKIVER;
+if (process.env.C1_SEALACC) r.seal_accuracy = process.env.C1_SEALACC; // the signed Seal accuracy line (RELEASE A verify legs)
 r.receipt_sha256 = v.computeReceiptHash(r);
 const s = sg.signReceipt(rid, r.receipt_sha256); r.verification = { jwt: s.jwt, kid: s.kid };
 if (!s.jwt) { console.error(`C1 FIXTURE: receipt not signed: ${sg.signingKeyProblem() ?? "no key"} (key file ${process.env.LOKI_RECEIPT_SIGNING_KEY_FILE})`); process.exit(3); }
@@ -1133,5 +1134,17 @@ write({ model: "sonnet", loki_version: getVersion(), corpus_sha256: corpus, meas
 const measured = o.sealAccuracyBlock(["app.py"], checks, "sonnet", env).seal_accuracy ?? "none";
 console.log([unmeasured, measured.startsWith("Seal accuracy for python/pytest at this tier: 1 wrong pass in 40"), o.receiptSealAccuracy({ seal_accuracy: "Seal accuracy: not measured" }), o.receiptSealAccuracy({ seal_accuracy: measured }) === measured].join(","));' 2>&1 | tail -1)"
 [ "$r" = "{},true,,true" ] && ok "RELEASE A Seal accuracy: no line unless measured; a measured stratum gives it; an old not-measured line shows nothing" || bad "RELEASE A Seal accuracy gave: $r"
+# The same through `loki verify` on signed receipts: an unmeasured receipt (no seal_accuracy key) and an old one signed with "Seal accuracy: not measured"
+# print no Seal accuracy line and never the word null; a measured one prints its line. Plant: verify_cmd.ts writes receiptSealAccuracy(r) unguarded
+# (both unmeasured receipts print "null"); verify_cmd.ts never writes the line (the measured receipt prints none).
+SAL="Seal accuracy for python/pytest at this tier: 1 wrong pass in 40 (95% upper bound 12%)"
+c1mk sa-none; c1mk sa-old C1_SEALACC="Seal accuracy: not measured"; c1mk sa-meas C1_SEALACC="$SAL"
+sav() { (cd "$C1/tk-none" && env -u LOKI_ATTEST LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" bash "$ROOT/bin/loki" verify "$(RD "$1")/receipt.json" 2>&1); }
+SA_OK=1; SA_GOT=""
+for n in sa-none sa-old; do out="$(sav "$n")"; rc=$?; SA_GOT="$SA_GOT $n rc=$rc: $(tr '\n' '|' <<< "$out" | cut -c1-240);"
+    { [ "$rc" = 0 ] && grep -qx 'verdict: VERIFIED' <<< "$out" && ! grep -qx 'null' <<< "$out" && ! grep -q 'Seal accuracy' <<< "$out"; } || SA_OK=0; done
+out="$(sav sa-meas)"; rc=$?; SA_GOT="$SA_GOT sa-meas rc=$rc: $(tr '\n' '|' <<< "$out" | cut -c1-240)"
+{ [ "$rc" = 0 ] && grep -qxF "$SAL" <<< "$out" && ! grep -qx 'null' <<< "$out"; } || SA_OK=0
+[ "$SA_OK" = 1 ] && ok "RELEASE A loki verify: an unmeasured receipt and an old not-measured one print no Seal accuracy line (never null); a measured receipt prints its line" || bad "RELEASE A loki verify Seal accuracy gave:$SA_GOT"
 
 finish
