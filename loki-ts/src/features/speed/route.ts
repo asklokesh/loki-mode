@@ -1,4 +1,5 @@
-// D61-16: LOKI_SPEED group entry. Called from engine10/supervisor.ts main() for free-text tasks and spec files only (never issue refs).
+// D61-16: LOKI_SPEED group entry. Called from engine10/supervisor.ts main() for free-text tasks and spec files only (never issue refs). RELEASE A: only a
+// milestone PRD runs as groups; any other task, however many items it lists, runs as one run (the keyword split into units was removed).
 //
 // Spec files: a task is read as a file ONLY when it is explicitly a path (contains "/" or ends in
 // .md .txt .yaml .yml .json, no whitespace). A relative path resolves against process.cwd(). The real path
@@ -17,7 +18,7 @@
 import { fullSpecText, specFileOfTask } from "../../util/spec_file.ts";
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
-import { decompose, parseItems, parseMilestones, type Dag } from "../decompose.ts";
+import { decompose, parseMilestones, type Dag } from "../decompose.ts";
 import { buildRepoMap, type RepoMap } from "../../engine10/repomap.ts";
 import { selectRelevantFiles } from "../../engine10/relevant_files.ts";
 import type { BacklogLauncher, SealDeps } from "./run_group.ts";
@@ -91,7 +92,6 @@ export async function maybeRunGroup(task: string, repoDir: string, env: NodeJS.P
   };
   const fb = (t: string, reason: string): RouteResult => { say(`loki: sequential (reason: ${reason})\n`); return { code: null, task: seq(t) }; };
   // The real group runner launches units through backlog.py, which needs an owner/repo origin. An injected runner (tests) has no such need.
-  const NO_ORIGIN = "no origin remote of the form owner/repo on github.com, which group units need; running the task as one local run";
   const groupFailed = async (e: unknown): Promise<number> => { // a throw out of the group runner is FAILED; it still leaves a verifiable refusal receipt when a sealer was supplied
     const why = `loki: group run failed: ${(e as Error).message.split("\n")[0]}`;
     say(`${why}\n`);
@@ -100,7 +100,7 @@ export async function maybeRunGroup(task: string, repoDir: string, env: NodeJS.P
     return 1;
   };
   const lacksOrigin = async (): Promise<boolean> => deps.group === undefined && (await import("./run_group.ts")).originSlug(repoDir) === undefined;
-  let spec = task, specPath: string | null = null, dag: Dag | undefined;
+  let spec = task, specPath: string | null = null;
   let missions: ReturnType<typeof parseMilestones> = [];
   let mdags: Dag[] = [];
   try {
@@ -110,49 +110,36 @@ export async function maybeRunGroup(task: string, repoDir: string, env: NodeJS.P
     if (r.kind === "file") { spec = r.text; specPath = r.path; say(`loki: reading spec from ${r.path}\n`); }
     else if (r.kind === "text" && specFileOfTask(task) !== null) spec = fullSpecText(task); // a big spec handed over as its file: milestones and units come from the whole file (seq() hands the pointer back when it is over 64 KB)
     missions = parseMilestones(spec);
-    if (!missions.length && parseItems(spec).length < 2) return { code: null, task: seq(spec) }; // a small task never decomposes
+    if (!missions.length) return { code: null, task: seq(spec) }; // RELEASE A: a task without milestones runs as one run; the keyword split of its items into group units is removed (its one measurement did worse than one run)
     const files = deps.listFiles ? deps.listFiles(repoDir) : buildRepoMap(repoDir).files;
     const map: RepoMap = { files, entries: files.map((f) => ({ path: f, symbols: [] })), truncated: false };
     const select = deps.select ?? selectRelevantFiles;
-    if (missions.length) mdags = missions.map((m) => decompose(m.body, map, { select }));
-    else dag = decompose(spec, map, { select });
+    mdags = missions.map((m) => decompose(m.body, map, { select }));
   } catch (e) {
     return fb(spec, `group setup failed: ${(e as Error).message.split("\n")[0]}`);
   }
-  if (missions.length) {
-    // Mission: milestone by milestone, in order. 1-unit groups and sequential providers are allowed here.
-    const cap = providerSlots(env, deps.provider);
-    if (await lacksOrigin()) { // #676: no origin for group units, so each milestone is its own local run, in order, on top of the one before
-      say(`loki: no github.com origin; running the ${missions.length} milestones one by one as local runs in this folder\n`);
-      try {
-        return { code: await (await import("./run_group.ts")).runMilestonesLocal(missions, { repoDir, env, provider: cap.provider, spec, specPath, say }), task: spec };
-      } catch (e) {
-        return { code: await groupFailed(e), task: spec };
-      }
-    }
+  // Mission: milestone by milestone, in order. 1-unit groups and sequential providers are allowed here.
+  const cap = providerSlots(env, deps.provider);
+  if (await lacksOrigin()) { // #676: no origin for group units, so each milestone is its own local run, in order, on top of the one before
+    say(`loki: no github.com origin; running the ${missions.length} milestones one by one as local runs in this folder\n`);
     try {
-      const group = deps.group ?? (await import("./run_group.ts")).runGroup.bind(null, deps.backlog);
-      for (let i = 0; i < missions.length; i++) {
-        const m = missions[i]!, k = i + 1, N = missions.length;
-        say(`loki: milestone ${k}/${N}: ${m.title || `Milestone ${m.n}`}\n`);
-        const code = await group(mdags[i]!, { task, repoDir, env, provider: cap.provider, spec: m.body, specPath, seal: deps.seal, say });
-        if (code !== 0) {
-          say(`loki: milestone ${k}/${N} failed (exit ${code}); rerun the same loki start to resume\n`);
-          return { code, task: spec };
-        }
-      }
-      return { code: 0, task: spec };
+      return { code: await (await import("./run_group.ts")).runMilestonesLocal(missions, { repoDir, env, provider: cap.provider, spec, specPath, say }), task: spec };
     } catch (e) {
       return { code: await groupFailed(e), task: spec };
     }
   }
-  if (!dag || dag.units.length < 2) return fb(spec, `decomposer returned ${dag?.units.length ?? 0} unit`);
-  const cap = providerSlots(env, deps.provider);
-  if (cap.slots < 2) return fb(spec, `provider ${cap.provider} runs units sequentially`);
-  if (await lacksOrigin()) return fb(spec, NO_ORIGIN);
   try {
     const group = deps.group ?? (await import("./run_group.ts")).runGroup.bind(null, deps.backlog);
-    return { code: await group(dag, { task, repoDir, env, provider: cap.provider, spec, specPath, seal: deps.seal, say }), task: spec };
+    for (let i = 0; i < missions.length; i++) {
+      const m = missions[i]!, k = i + 1, N = missions.length;
+      say(`loki: milestone ${k}/${N}: ${m.title || `Milestone ${m.n}`}\n`);
+      const code = await group(mdags[i]!, { task, repoDir, env, provider: cap.provider, spec: m.body, specPath, seal: deps.seal, say });
+      if (code !== 0) {
+        say(`loki: milestone ${k}/${N} failed (exit ${code}); rerun the same loki start to resume\n`);
+        return { code, task: spec };
+      }
+    }
+    return { code: 0, task: spec };
   } catch (e) {
     return { code: await groupFailed(e), task: spec };
   }

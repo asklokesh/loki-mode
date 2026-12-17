@@ -9,7 +9,7 @@ import { diffStat, runHead, formatRunSummary, handoffSection, readRiskSummary, w
 import { commitUnsealedWork, deepAfterPr, deliverAsDraft, guardedBackstop, validBase } from "../e10ext/commit_filter.ts";
 import { kidOf, loadSigningKey, secretPushLine, secretPushRefusal } from "./stages/seal.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"; import { homedir } from "node:os";
-import { deliverables, ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { cascadeEnabled, planMode, smallMaxChars, SPLIT_PART_ENV, wallEnabled } from "./sizing.ts";
+import { ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { cascadeEnabled, planMode, smallMaxChars, SPLIT_PART_ENV, wallEnabled } from "./sizing.ts";
 import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } from "../features/attempts.ts"; import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { verifiedFinishOn } from "../features/self_review.ts"; import { containerAsked, parseIsolation, selectClaudeInvokerKind } from "../runner/providers.ts"; // BARE-SESSION scope and conflicts
 import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
 import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
@@ -395,12 +395,12 @@ export async function runDisplay(events: readonly EventEnvelope[], verdict: stri
  *  road cost 4 to 6 times more per run than the plain road on the same model and bought accuracy once, and for a prose task it replaced mechanisms the plain
  *  road has (42 legs of tests/min/scope-and-fix.sh). Still off the road, unchanged:
  *  - LOKI_E10_ONE_ROAD=0, a spec run (--spec FILE), a --seal-existing run and a group unit (LOKI_UNIT_ID);
- *  - another provider, or LOKI_E10_PROVE_BY_RUNNING=0 (no proof script is ever asked for there);
- *  - a task that sizes large by structure (features/decompose.ts deliverables): a spec with several deliverables keeps its road and the group split. */
+ *  - another provider, or LOKI_E10_PROVE_BY_RUNNING=0 (no proof script is ever asked for there).
+ *  RELEASE A: a task that sizes large by structure (several deliverables) now takes this road too: the keyword group split it kept the plain road for is removed
+ *  (features/speed/route.ts), so its lines are proved and decide the label like every other text task's. */
 export function workRoad(task: string, o: { spec: boolean; sealPatch: boolean; provider: string }, env: NodeJS.ProcessEnv = process.env): boolean {
   if (/^(0|off|false|no)$/i.test((env["LOKI_E10_ONE_ROAD"] ?? "").trim()) || o.spec || o.sealPatch || env["LOKI_UNIT_ID"]) return false;
   if (o.provider !== "claude" || !proveByRunningOn(env)) return false; // the road's brief exists only there (types.ts issueRunBrief): a run that is never asked for a proof script must not get lines read at intake or be held for leaving none
-  if (deliverables(task, []).large) return false; // a spec with several deliverables keeps its own road and the group split (unchanged)
   return true; // RELEASE B2: every other text task takes the proof and acceptance road, so its lines (its own list, else the promise list) are proved and decide the label; the 600-character and own-checklist gates no longer decide whether a run gets lines
 }
 /** The road a run takes, for run.started: "issue" (an issue ref, or an issue supplied as a file in LOKI_E10_ISSUE_JSON, which intake reads as the task),
@@ -410,7 +410,7 @@ export function roadReason(road: string, task: string, o: { spec: boolean; sealP
   if (road === "issue") return "an issue"; if (road === "spec") return "a --spec run"; if (road === "work") return "a text task: its lines are proved and decide the label (Release B2 default)";
   if (/^(0|off|false|no)$/i.test((env["LOKI_E10_ONE_ROAD"] ?? "").trim())) return "LOKI_E10_ONE_ROAD=0 (the opt-out)";
   if (o.sealPatch) return "--seal-existing"; if (env["LOKI_UNIT_ID"]) return "a group unit"; if (o.provider !== "claude") return `provider ${o.provider}`;
-  if (!proveByRunningOn(env)) return "LOKI_E10_PROVE_BY_RUNNING=0"; if (deliverables(task, []).large) return "a large spec (several deliverables): its own road and the group split";
+  if (!proveByRunningOn(env)) return "LOKI_E10_PROVE_BY_RUNNING=0";
   return "plain road";
 }
 export function runRoad(task: string, o: { isIssue: boolean; spec: boolean; sealPatch: boolean; provider: string }, env: NodeJS.ProcessEnv = process.env): "issue" | "spec" | "work" | "text" {
