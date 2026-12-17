@@ -710,7 +710,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const prPlan = noPr || sealPatch !== null ? null : prBasePlan(repoDir, { baseCurrent: process.env.LOKI_BASE_CURRENT === "1" });
   if (prPlan?.action === "refuse") { process.stderr.write(`loki: ${prPlan.line}\n`); noteRefusal("other"); return 2; }
   let modelTitle: string | undefined; // CLEAN-TITLE: the understand call's title when --split asked it here; else the task's first clause (the plan stage records the model's title for the pull request)
-  { // #815 TEXT SPLIT: a text task the understand call reads as several independent deliverables. Split on (LOKI_TEXT_SPLIT=1, --split): the call is asked
+  { // #815 TEXT SPLIT: a text task the understand call reads as too large for one run. Split on (LOKI_TEXT_SPLIT=1, --split): the call is asked
     // here and recorded (understand.json), the parts are planned, shown and built (commands/issues_run.ts startTextEpic); null runs the task as one run. Split off
     // (the default): no call here; the plan stage asks it and says the split sentence before the build (and on its event for the Hub). Never for an issue, a spec,
     // a sealed patch, --deep, --json, a continued draft or a part run.
@@ -727,7 +727,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
         let rec: import("./stages/plan.ts").UnderstandRecord | null = null;
         try { mkdirSync(runDir, { recursive: true }); const pl = await import("./stages/plan.ts"), mp = pl.understandMaps(repoDir); rec = await pl.understandAnswer({ runDir, repoDir }, task, undefined, mp.map, mp.tests); } catch { rec = null; } finally { if (prevRun === undefined) delete process.env["LOKI_E10_RUN_ID"]; else process.env["LOKI_E10_RUN_ID"] = prevRun; }
         modelTitle = rec?.answer?.title;
-        if (rec?.answer?.size === "large") { const ep = await irm.startTextEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd, task, reason: `the understand call read the request as large: ${rec.answer.title}` }); if (ep !== null) return ep; }
+        if (rec?.answer?.size === "large") { const ep = await irm.startTextEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd, task, reason: rec.answer.title }); if (ep !== null) return ep; }
       }
     }
   }

@@ -387,6 +387,7 @@ intent_help() {
     echo "  link <stmt_id> <req_id>       bind intent to a requirement at its current hash"
     echo "  affirm <stmt_id>              re-affirm after an agreed spec change"
     echo "  status [--json]               divergence report"
+    echo "  show <run-id>                 a past run's intent card and what Loki understood"
     echo ""
     echo "Verification proves code matches spec. It cannot prove the spec was"
     echo "right. This measures the other half, deterministically: an intent"

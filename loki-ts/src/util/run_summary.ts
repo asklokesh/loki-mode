@@ -35,8 +35,9 @@ import type { EventEnvelope } from "../engine10/types.ts"; import { withoutOwnLe
 import { holdsNothingLines, holdsNothingText, itemLine, flakyOf, type DisplayLabel } from "../engine10/hold_labels.ts";
 import { controlRunLink, firstIncompleteStage } from "./run_outputs.ts";
 import { colorDisabled } from "./colors.ts";
-import { collapseNotProven } from "./term_width.ts";
+import { clipWords, collapseNotProven } from "./term_width.ts";
 import { STANDARDS_REPORTED_ONLY, stdText } from "./knowledge.ts";
+import { understoodAssumptions } from "./intent_card.ts"; import { runPickedChoice } from "../engine10/stages/seal.ts";
 
 export type RunResult = "verified" | "done-unverified" | "failed" | "stopped";
 
@@ -195,6 +196,46 @@ export function withRiskLine(out: string, line: string | null, maxLines = 7, ext
   return body.split("\n").length + 1 + extraLines > maxLines ? out : `${body}\n${line}\n`;
 }
 
+/** Quoted text put in a pull request body or HANDOFF.md: one line, closing keywords broken so the text cannot close an issue, and an @ before a name broken so it notifies nobody. */
+export const quoteSafe = (t: string): string => t.replace(/[\r\n]+/g, " ").trim().replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)(?=[\w./-]*#\d|https?:)/gi, "$1 -$2").replace(/@(?=[A-Za-z0-9])/g, "@\u200b");
+/** RELEASE A WHAT I ASSUMED: what the run assumed about the request, read from its events as machine.ts joined them (intake's own choice lines, then the
+ *  understand call's decisions and assumptions), and the understand call's summary (outcome, failure) from the plan stage, completed or skipped. */
+export type Understood = { outcome?: unknown; failure?: unknown } | null | undefined;
+export function assumedOf(events: readonly EventEnvelope[]): { assumptions: string[]; understand: Understood } {
+  const intake = events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data, plan = events.findLast((e) => (e.type === "stage.completed" || e.type === "stage.skipped") && e.stage === "plan")?.data;
+  const a = understoodAssumptions(intake, plan) ?? intake?.["assumptions"];
+  return { assumptions: Array.isArray(a) ? a.filter((x): x is string => typeof x === "string" && x.trim() !== "") : [], understand: plan?.["understand"] as Understood };
+}
+/** The command that runs this task again: the issue ref from the run's issue.json, else a placeholder for the task text. */
+export function rerunCommand(runDir: string): string {
+  try { const i = JSON.parse(readFileSync(join(runDir, "issue.json"), "utf8")) as { repo?: unknown; number?: unknown }; if (typeof i.repo === "string" && Number.isInteger(i.number)) return `loki start ${i.repo}#${i.number as number}`; } catch { /* no issue: a text task */ }
+  return 'loki start "<the same task>"';
+}
+export const ASSUMED_HEAD = "## What I assumed";
+/** True when one of `lines` already carries the assumption `a` (its first 120 characters, whitespace folded): a NOT PROVEN line quotes the choice after its own lead. */
+export function listedIn(a: string, lines: readonly unknown[]): boolean { const flat = (t: string): string => t.replace(/\s+/g, " ").trim(), k = flat(a).slice(0, 120); return lines.some((n) => typeof n === "string" && flat(n).includes(k)); }
+const BASIS_WORDS: Record<string, string> = { answered: "you answered it", maintainer: "a maintainer said so", existing_tests: "an existing test expects it", docs: "the project's docs say so", task_preferred: "the request itself says so", precedent: "the code already does it this way" };
+/** The one rendering of what the run assumed, for the pull request and HANDOFF.md (markdown) and for the terminal summary (terminal: how many items to show,
+ *  then how many more and where they are). Each item says what was assumed, why, and whether it keeps the run from VERIFIED; the head says how to change it.
+ *  A choice already listed under NOT PROVEN (notProven, the list the same surface shows) is not listed again. A failed understand call is always stated.
+ *  Display only: it reads a copy and never writes the record seal.ts runPickedChoice reads. "" when there is nothing to say. */
+export function assumedSection(assumptions: unknown, understand: Understood, rerun: string, o: { notProven?: readonly string[]; terminal?: number } = {}): string {
+  const list = (Array.isArray(assumptions) ? assumptions : []).filter((a): a is string => typeof a === "string" && a.trim() !== "" && !listedIn(a, o.notProven ?? [])).slice(0, 20), one = (t: string, n = 300): string => { const c = quoteSafe(redactSecrets(t)).replace(/`/g, "'"); return c.length > n ? `${c.slice(0, n - 3)}...` : c; };
+  const failed = understand?.outcome === "failed" ? `Loki could not read the request as a whole before building (${one(String(understand.failure ?? "no answer"), 200)}), so it worked from the request's own words and wrote no acceptance line of its own.` : "";
+  if (!list.length && !failed) return "";
+  const item = (a: string): string => {
+    const m = /^Open choice: "(.*)" -> implement option (\d+): "(.*)"\. Evidence \(([a-z_]+)\): (.*?)\.?$/s.exec(a), held = runPickedChoice(a);
+    const holds = held ? "Nothing Loki could confirm settles this, so the run is not marked VERIFIED until you confirm the choice." : "That settles it, so it does not keep the run from VERIFIED.";
+    if (m) { const q = one(m[1]!, 200); return `${q}${/[?.!:]$/.test(q) ? "" : ":"} Loki took option ${m[2]}, ${one(m[3]!, 160)}. Why: ${one(m[5]!)}${m[4] === "none" ? "" : ` (${BASIS_WORDS[m[4]!] ?? m[4]!.replace(/_/g, " ")})`}. ${holds}`; }
+    if (a.startsWith("Open choice:")) return `${one(a, 500)} ${holds}`;
+    const p = /^(.*) \(evidence: (.*)\)$/s.exec(a), why = p && p[2]!.trim() !== "none" ? one(p[2]!, 200) : "the request does not say, and nothing in the code settled it";
+    return `${one(p ? p[1]! : a)}. Why: ${why}. Nothing checked this choice, so compare it with what you meant.`;
+  };
+  const items = [...(failed ? [failed] : []), ...list.map(item)], fix = `If one is wrong, start again with the right choice written in the task (${rerun}); Loki then builds that instead.`;
+  if (o.terminal === undefined) return [ASSUMED_HEAD, fix, "", ...items.map((t) => `- ${t}`), ""].join("\n") + "\n";
+  const shown = items.slice(0, Math.max(1, o.terminal)), more = items.length - shown.length, clipT = (t: string): string => clipWords(redactSecrets(t).replace(/[\x00-\x1f\x7f]+/g, " "), 160); // one line each; the Next: line already names HANDOFF.md
+  return [...shown.map((t, i) => `${i === 0 ? "Assumed:".padEnd(12) : " ".repeat(12)}${clipT(t)}`), ...(more > 0 ? [`${" ".repeat(12)}and ${more} more, each with why and how to change it: .loki/review/HANDOFF.md`] : [])].join("\n");
+}
 // HANDOFF: one compact review handoff (.loki/review/HANDOFF.md + handoff.json) composed ONLY from recorded run state.
 // Nothing is recomputed: the outcome label is the supervisor's, checks come from the verify stage, spend from cost events.
 // Unknown stays unknown: unmeasured spend reads "not measured" (never $0.00), a skipped or not-run check is never "passed".
@@ -219,6 +260,8 @@ export interface HandoffInput {
   /** #765: the display label a person reads (engine10/hold_labels.ts displayLabel), its reason, the items to check and the count line of what holds
    *  nothing, as the terminal and the pull request show them. Set only for a receipt verdict of PARTIAL; absent, the handoff is as before. Display only. */
   shown?: { label: string; reason: string | null; items: string[]; holdsNothing: string };
+  /** RELEASE A: what the run assumed (assumedOf) and the command that runs it again; absent when it assumed nothing and the understand call did not fail. */
+  assumed?: { assumptions: string[]; understand: Understood; rerun: string };
 }
 export interface HandoffStandards { pass: number; fail: number; could_not_run: number; note: string; results: { pack: string; check: string; result: string; evidence: string }[]; rejected: { source: string; reason: string }[] }
 /** D1: the standards section from the run's events, or undefined when the run recorded none (the handoff is then byte-identical to a run without packs). */
@@ -281,10 +324,13 @@ export function renderHandoff(i: HandoffInput): string {
   const skipped = i.checks.filter((c) => c.result !== "pass" && c.result !== "fail");
   const unc = (i.requirements ?? []).filter((r) => r.status !== "covered").map((r) => clip(r.text ?? r.id ?? "requirement", 80));
   const d = decisionCommands(i), L: string[] = [];
-  if (i.shown) L.push(`# Review handoff: ${i.shown.label}${i.shown.reason ? ` (${clip(i.shown.reason, 80)})` : ""}${i.draft ? " (draft)" : ""}`, `Receipt verdict: ${i.outcome} (the signed label; ${i.shown.label} is how it is shown)`, ...i.shown.items.map((t) => `- ${clip(t, 200)}`), ...(i.shown.holdsNothing ? [`${i.shown.holdsNothing} hold nothing: listed under Not checked`] : []), `Task: ${clip(i.task || "not recorded")}`);
+  if (i.shown) L.push(`# Review handoff: ${i.shown.label}${i.shown.reason ? ` (${clip(i.shown.reason, 80)})` : ""}${i.draft ? " (draft)" : ""}`, `Receipt verdict: ${i.outcome} (the signed label; ${i.shown.label} is how it is shown)`, ...i.shown.items.map((t) => `- ${clip(t, 400)}`), ...(i.shown.holdsNothing ? [`${i.shown.holdsNothing} hold nothing: listed under Not checked`] : []), `Task: ${clip(i.task || "not recorded")}`);
   else L.push(`# Review handoff: ${i.outcome}${i.draft ? " (draft)" : ""}`, `Task: ${clip(i.task || "not recorded")}`);
   if (i.reason) L.push(`Reason: ${clip(i.reason)}`);
   L.push(`Run ${i.runId}; risk tier: ${i.riskTier ? clip(i.riskTier, 30) : "not recorded"}; elapsed ${i.elapsedS == null ? "not measured" : formatDuration(i.elapsedS)}; spend ${spendText(i)}; interventions ${interventionsText(i)}`);
+  const shownItems = i.shown?.items ?? [], asm = i.assumed ? assumedSection(i.assumed.assumptions, i.assumed.understand, i.assumed.rerun, { notProven: shownItems }) : ""; // RELEASE A: on every ending, with or without a pull request; deduped against what this file prints whole (the shown items), and the clipped NOT PROVEN line of a choice listed here is dropped below
+  const saidHere = (i.assumed?.assumptions ?? []).filter((a) => !listedIn(a, shownItems));
+  if (asm) L.push("", ...asm.replace(/\n+$/, "").split("\n"));
   L.push("", `## Change: ${i.filesChanged == null ? "diff unavailable" : `${i.filesChanged} files (+${i.insertions ?? 0} -${i.deletions ?? 0})`}`);
   for (const h of i.hunks.slice(0, 5)) L.push(`- ${h.file}:${h.line} +${h.added} -${h.removed} ${clip(h.summary, 60)}`);
   if (i.hunks.length === 0) L.push("- no hunks recorded");
@@ -294,7 +340,7 @@ export function renderHandoff(i: HandoffInput): string {
   if (ran.length > 6) L.push(`- +${ran.length - 6} more passed`);
   if (onBase.length) L.push("", "## Already failing on base (not caused by this change, not blocking)", ...onBase.slice(0, 4).map((c) => `- ${checkLine(c)}`));
   if (bad.length || i.failures.length) { L.push("", "## Failures"); for (const c of bad.slice(0, 4)) L.push(`- ${checkLine(c)}`); for (const f of i.failures.slice(0, 3)) L.push(`- ${clip(f)}`); }
-  const notChecked = [...skipped.map((c) => checkLine(c)), ...(i.deferred ?? []).map((n) => `NOT RUN (deferred by risk tier): ${clip(n, 60)}`), ...collapseNotProven(i.notProven).map((n) => `NOT PROVEN: ${clip(n, 80)}`), ...unc.map((u) => `UNCOVERED requirement: ${u}`)];
+  const notChecked = [...skipped.map((c) => checkLine(c)), ...(i.deferred ?? []).map((n) => `NOT RUN (deferred by risk tier): ${clip(n, 60)}`), ...collapseNotProven(i.notProven).filter((n) => !saidHere.some((a) => listedIn(a, [n]))).map((n) => `NOT PROVEN: ${clip(n, 80)}`), ...unc.map((u) => `UNCOVERED requirement: ${u}`)];
   L.push("", "## Not checked");
   for (const n of notChecked.slice(0, 8)) L.push(`- ${n}`);
   if (notChecked.length === 0) L.push(i.checks.length === 0 ? "- no checks were recorded, so nothing is verified" : "- nothing recorded as skipped or uncovered");
@@ -365,6 +411,7 @@ export function composeHandoff(f: HandoffFacts): HandoffInput {
     usd: f.usd, partialUsd: f.partialUsd, retryUsd: f.retryUsd, measuredSessions: f.measuredSessions, totalSessions: f.totalSessions, elapsedS: f.elapsedS, interventions: count, interventionDetail: detail, merge, baseSha: f.baseSha,
     resumeFrom: ["BUDGET_STOP", "CANCELLED", "STALLED", "FAILED"].includes(f.outcome) ? firstIncompleteStage(f.events, true) : null,
     ...(standardsOf(f.events) ? { standards: standardsOf(f.events) } : {}),
+    ...((a) => (a.assumptions.length || a.understand?.outcome === "failed" ? { assumed: { ...a, rerun: rerunCommand(join(f.repoDir, ".loki", "runs", f.runId)) } } : {}))(assumedOf(f.events)),
     ...(f.display && f.outcome !== "VERIFIED" ? { shown: { label: f.display.label, reason: f.display.reason, items: f.display.items.map(itemLine), holdsNothing: holdsNothingText(holdsNothingLines(f.display, flakyOf(f.events))) } } : {}),
   };
 }
@@ -378,4 +425,4 @@ export function writeHandoff(f: HandoffFacts): string | null {
   } catch { return null; }
 }
 /** For the PR body: the same markdown, appended below the reviewer body. */
-export const handoffSection = (f: HandoffFacts): string => { try { return `\n${renderHandoff(composeHandoff(f)).replace(/^# /, "## ")}`; } catch { return ""; } };
+export const handoffSection = (f: HandoffFacts): string => { try { return `\n${renderHandoff({ ...composeHandoff(f), assumed: undefined }).replace(/^# /, "## ")}`; } catch { return ""; } }; // the pull request says What I assumed once, at its top (stages/pr.ts)

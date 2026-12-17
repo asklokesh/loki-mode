@@ -1049,6 +1049,9 @@ fi
 # `review queue` (open Loki PRs ranked by risk) and `review eval` (the reviewer measured on known changes) are Bun-only; `review` stays bash for every other form.
 # Exactly `review queue` or `review eval` as the first two tokens, so a path or flag value with that name is never hijacked.
 [ "${1:-}" = "review" ] && { [ "${2:-}" = "queue" ] || [ "${2:-}" = "eval" ]; } && _bun_two_token=1
+# `intent show <run>` (a past run's intent card and understand result, commands/run_status.ts runIntentShow) is Bun-only; every other `intent` form
+# (record, link, affirm, status) stays on the bash intent ledger (autonomy/intent.sh).
+[ "${1:-}" = "intent" ] && [ "${2:-}" = "show" ] && _bun_two_token=1
 if [ "$_bun_two_token" = "1" ]; then
     if command -v curl &>/dev/null && [ -f "$REPO_ROOT/autonomy/telemetry.sh" ]; then
         # Disclose once before egress if collection is genuinely enabled
