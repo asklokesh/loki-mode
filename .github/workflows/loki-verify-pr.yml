@@ -1,0 +1,149 @@
+# Reusable workflow: the "Loki verify" check on every pull request.
+# New file: a reusable workflow has to live in .github/workflows/, and no existing workflow runs on pull requests.
+# This repository never runs it itself: the only trigger is workflow_call.
+#
+# The caller (`loki verify-pr init` writes it as .github/workflows/loki-verify.yml) is about 10 lines:
+#   on:
+#     pull_request:
+#   jobs:
+#     loki:
+#       permissions: { contents: read, pull-requests: read, issues: read, checks: write }
+#       uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.246.0
+# Call it from a pull_request workflow only, never pull_request_target: on pull_request a fork's run gets a
+# read-only token and no secrets, so the pull request's code can never reach a write token.
+#
+# Rule of Two: the pull request's code is untrusted, so the job that runs it never holds a write token.
+#   verify   reads the pull request and its linked issue with a read-only token and runs `loki verify-pr`. The
+#            pull request's code runs only inside containers with no network and no token (dependencies are
+#            installed in a separate container with network but no token and install scripts off). Its only
+#            output is an artifact: verify-pr-result.json.
+#   report   holds checks: write, checks out nothing and runs no pull request code. It reads the result as data
+#            (`loki verify-pr reseal --from`, which rejects a file that is not a verify-pr result) and posts one
+#            check run, "Loki verify", on the pull request's head commit: success only for VERIFIED; neutral for
+#            TESTED, no proof and blocked; failure when the proof ran and did not hold. A result for another commit
+#            is posted as neutral. A fork's read-only token cannot post: that is a warning and the job summary
+#            still has the result.
+# A called workflow can only lower the caller's token permissions, so the calling job must grant contents: read,
+# pull-requests: read, issues: read and checks: write.
+# This workflow is checked offline (tests/min/verify-pr.sh: triggers, permissions, no checkout in report, no
+# expression inside a run script); it has not yet been run on GitHub.
+name: Loki - Verify pull request (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'loki-mode npm version to install: an exact x.y.z release (never latest). Keep it equal to the tag this workflow is called at.'
+        type: string
+        required: false
+        default: '11.246.0'
+      require-verified:
+        description: 'Fail the report job unless the result is VERIFIED (a TESTED result then blocks a merge that requires this check).'
+        type: boolean
+        required: false
+        default: false
+
+# Nothing by default; each job asks for exactly what it needs.
+permissions: {}
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    concurrency:
+      group: loki-verify-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read        # fetch the base and head commits
+      pull-requests: read   # read the pull request and its linked issues
+      issues: read          # read the linked issue's Check lines and its author
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Loki Mode
+        env:
+          LOKI_VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$LOKI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::loki-mode version must be an exact x.y.z release, got '$LOKI_VERSION'."; exit 1; fi
+          npm install -g "loki-mode@${LOKI_VERSION}"
+
+      - name: Run the pull request's checks in containers
+        env:
+          # Read-only here. Loki uses it for GitHub reads and never passes it into a container.
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          LOKI_CONTROL: '0'
+        run: |
+          set -uo pipefail
+          case "$PR" in ''|*[!0-9]*) echo "::error::Pull request number must be digits, got '$PR'."; exit 1 ;; esac
+          OUT="$RUNNER_TEMP/loki-verify"
+          mkdir -p "$OUT"
+          RC=0
+          loki verify-pr "${REPO}#${PR}" --json --out "$OUT" > "$OUT/stdout.json" || RC=$?
+          echo "loki verify-pr exited $RC (0 verified, 5 tested, 2 blocked, 3 no proof, 4 not proven)"
+          # The summary for this job; the report job posts the check from the same result.
+          loki verify-pr reseal --from "$OUT/verify-pr-result.json" --out "$OUT" || true
+          [ ! -f "$OUT/loki-verify-summary.md" ] || cat "$OUT/loki-verify-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Hand the result to the report job
+        uses: actions/upload-artifact@v4
+        with:
+          name: loki-verify-result
+          path: ${{ runner.temp }}/loki-verify/verify-pr-result.json
+          if-no-files-found: error
+          retention-days: 7
+
+  report:
+    # Runs after verify whatever its result, so a crash is still reported. It checks out nothing and runs no
+    # pull request code; the artifact is read as data.
+    needs: verify
+    if: ${{ always() && github.event_name == 'pull_request' && needs.verify.result != 'skipped' && needs.verify.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      checks: write   # the "Loki verify" check run on the head commit
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Loki Mode
+        env:
+          LOKI_VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$LOKI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::loki-mode version must be an exact x.y.z release, got '$LOKI_VERSION'."; exit 1; fi
+          npm install -g "loki-mode@${LOKI_VERSION}"
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true   # no artifact (verify died early) is reported below
+        with:
+          name: loki-verify-result
+          path: ${{ runner.temp }}/loki-verify
+
+      - name: Post the Loki verify check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REQUIRE_VERIFIED: ${{ inputs.require-verified }}
+          LOKI_CONTROL: '0'
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/loki-verify"
+          RES="$OUT/verify-pr-result.json"
+          if [ ! -f "$RES" ]; then
+            echo "::warning::The verify job left no result, so no check was posted."
+            [ "$REQUIRE_VERIFIED" != "true" ] || exit 1
+            exit 0
+          fi
+          FLAGS=(--post --head "$HEAD_SHA")
+          [ "$REQUIRE_VERIFIED" != "true" ] || FLAGS+=(--require-verified)
+          RC=0
+          loki verify-pr reseal --from "$RES" --out "$OUT" "${FLAGS[@]}" || RC=$?
+          [ ! -f "$OUT/loki-verify-summary.md" ] || cat "$OUT/loki-verify-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$RC"
