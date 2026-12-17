@@ -1017,8 +1017,9 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
 }
 // Leg 10 (What I assumed without a pull request, lead 2026-12-17): one rendering for the PR, the terminal and HANDOFF.md. A choice the surface already lists
 // under NOT PROVEN is not listed again; a failed understand call is stated; nothing assumed and no failure is no section; the terminal form is short and
-// says how many more and where; the PR's copy of the handoff leaves the section out (the PR says it once, at its top). Plants (each ASK10 red): the
-// notProven filter dropped from assumedSection; handoffSection keeping the section.
+// says how many more and where; the PR's copy of the handoff leaves the section out (the PR says it once, at its top); HANDOFF.md, which clips its NOT PROVEN
+// lines, says a held choice once and whole in the section. Plants (each ASK10 red): the notProven filter dropped from assumedSection; handoffSection keeping
+// the section; renderHandoff deduping against its NOT PROVEN lines.
 { const held = 'Open choice: "Should \\"expired\\" sessions\nbe deleted?" -> implement option 1: "Delete them". Evidence (none): the request does not say.', ok2 = "dark mode follows the system setting (evidence: docs/ui.md says \"follow the system\")";
   const np = [`open choice the issue does not decide, picked by the run: ${held}`], both = rsm.assumedSection([held, ok2], null, "loki start x", { notProven: np }), alone = rsm.assumedSection([held], null, "loki start x");
   const fail = rsm.assumedSection([], { outcome: "failed", failure: "no usable answer in 2 tries" }, "loki start x"), none = rsm.assumedSection([], { outcome: "answered" }, "loki start x");
@@ -1026,10 +1027,11 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   const repo = join(W, "asm-handoff"); mkdirSync(join(repo, ".loki", "runs", "e10-asm"), { recursive: true });
   const evs = [{ v: 1, seq: 0, ts: "2026-12-17T00:00:00.000Z", run: "e10-asm", type: "stage.completed", stage: "intake", data: { task: "add dark mode", assumptions: [] } }, { v: 1, seq: 1, ts: "2026-12-17T00:00:01.000Z", run: "e10-asm", type: "stage.skipped", stage: "plan", data: { understand: { outcome: "answered" }, understand_assumptions: [ok2] } }] as never[];
   const facts = { repoDir: repo, runId: "e10-asm", events: evs, outcome: "VERIFIED", usd: null, elapsedS: 1, notProven: [] }, md = rsm.writeHandoff(facts) ?? "", prCopy = rsm.handoffSection(facts);
+  const evs2 = [{ ...(evs[0] as object), data: { task: "expire sessions", assumptions: [held] } }] as never[], md2 = rsm.renderHandoff(rsm.composeHandoff({ ...facts, events: evs2, outcome: "FAILED", notProven: np })); // HANDOFF.md clips NOT PROVEN lines, so a held choice is said once there, whole, in What I assumed
   res("ASK10 one rendering: a choice under NOT PROVEN is not repeated, a failed understand call is stated, nothing assumed is no section, the terminal form is short with the count and HANDOFF.md, and the PR's handoff copy leaves it out",
     !both.includes("Delete them") && both.includes("dark mode follows the system setting. Why: docs/ui.md says") && alone.includes("Loki took option 1, Delete them") && fail.startsWith(rsm.ASSUMED_HEAD + "\n") && fail.includes("Loki could not read the request as a whole before building (no usable answer in 2 tries)") && none === ""
     && term.split("\n").length === 3 && term.startsWith("Assumed:    Loki could not read the request") && term.endsWith("and 3 more, each with why and how to change it: .loki/review/HANDOFF.md") && rsm.assumedSection([ok2], null, "", { terminal: 1 }).split("\n").length === 1
-    && md.includes("\n## What I assumed\n") && md.includes("- dark mode follows the system setting. Why: docs/ui.md says") && prCopy !== "" && !prCopy.includes("What I assumed"), { both, alone, fail, none, term, md, prCopy });
+    && md.includes("\n## What I assumed\n") && md.includes("- dark mode follows the system setting. Why: docs/ui.md says") && prCopy !== "" && !prCopy.includes("What I assumed") && md2.includes("Loki took option 1, Delete them") && !md2.includes("NOT PROVEN: open choice"), { both, alone, fail, none, term, md, prCopy, md2 });
 }
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));

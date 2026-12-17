@@ -212,15 +212,15 @@ export function rerunCommand(runDir: string): string {
   return 'loki start "<the same task>"';
 }
 export const ASSUMED_HEAD = "## What I assumed";
+/** True when one of `lines` already carries the assumption `a` (its first 120 characters, whitespace folded): a NOT PROVEN line quotes the choice after its own lead. */
+export function listedIn(a: string, lines: readonly unknown[]): boolean { const flat = (t: string): string => t.replace(/\s+/g, " ").trim(), k = flat(a).slice(0, 120); return lines.some((n) => typeof n === "string" && flat(n).includes(k)); }
 const BASIS_WORDS: Record<string, string> = { answered: "you answered it", maintainer: "a maintainer said so", existing_tests: "an existing test expects it", docs: "the project's docs say so", task_preferred: "the request itself says so", precedent: "the code already does it this way" };
 /** The one rendering of what the run assumed, for the pull request and HANDOFF.md (markdown) and for the terminal summary (terminal: how many items to show,
  *  then how many more and where they are). Each item says what was assumed, why, and whether it keeps the run from VERIFIED; the head says how to change it.
  *  A choice already listed under NOT PROVEN (notProven, the list the same surface shows) is not listed again. A failed understand call is always stated.
  *  Display only: it reads a copy and never writes the record seal.ts runPickedChoice reads. "" when there is nothing to say. */
 export function assumedSection(assumptions: unknown, understand: Understood, rerun: string, o: { notProven?: readonly string[]; terminal?: number } = {}): string {
-  const flat = (t: string): string => t.replace(/\s+/g, " ").trim(), np = (o.notProven ?? []).filter((n): n is string => typeof n === "string").map(flat);
-  const listed = (a: string): boolean => { const k = flat(a).slice(0, 120); return np.some((n) => n.includes(k)); }; // a NOT PROVEN line may be cut after the choice text starts
-  const list = (Array.isArray(assumptions) ? assumptions : []).filter((a): a is string => typeof a === "string" && a.trim() !== "" && !listed(a)).slice(0, 20), one = (t: string, n = 300): string => { const c = quoteSafe(redactSecrets(t)).replace(/`/g, "'"); return c.length > n ? `${c.slice(0, n - 3)}...` : c; };
+  const list = (Array.isArray(assumptions) ? assumptions : []).filter((a): a is string => typeof a === "string" && a.trim() !== "" && !listedIn(a, o.notProven ?? [])).slice(0, 20), one = (t: string, n = 300): string => { const c = quoteSafe(redactSecrets(t)).replace(/`/g, "'"); return c.length > n ? `${c.slice(0, n - 3)}...` : c; };
   const failed = understand?.outcome === "failed" ? `Loki could not read the request as a whole before building (${one(String(understand.failure ?? "no answer"), 200)}), so it worked from the request's own words and wrote no acceptance line of its own.` : "";
   if (!list.length && !failed) return "";
   const item = (a: string): string => {
@@ -324,11 +324,12 @@ export function renderHandoff(i: HandoffInput): string {
   const skipped = i.checks.filter((c) => c.result !== "pass" && c.result !== "fail");
   const unc = (i.requirements ?? []).filter((r) => r.status !== "covered").map((r) => clip(r.text ?? r.id ?? "requirement", 80));
   const d = decisionCommands(i), L: string[] = [];
-  if (i.shown) L.push(`# Review handoff: ${i.shown.label}${i.shown.reason ? ` (${clip(i.shown.reason, 80)})` : ""}${i.draft ? " (draft)" : ""}`, `Receipt verdict: ${i.outcome} (the signed label; ${i.shown.label} is how it is shown)`, ...i.shown.items.map((t) => `- ${clip(t, 200)}`), ...(i.shown.holdsNothing ? [`${i.shown.holdsNothing} hold nothing: listed under Not checked`] : []), `Task: ${clip(i.task || "not recorded")}`);
+  if (i.shown) L.push(`# Review handoff: ${i.shown.label}${i.shown.reason ? ` (${clip(i.shown.reason, 80)})` : ""}${i.draft ? " (draft)" : ""}`, `Receipt verdict: ${i.outcome} (the signed label; ${i.shown.label} is how it is shown)`, ...i.shown.items.map((t) => `- ${clip(t, 400)}`), ...(i.shown.holdsNothing ? [`${i.shown.holdsNothing} hold nothing: listed under Not checked`] : []), `Task: ${clip(i.task || "not recorded")}`);
   else L.push(`# Review handoff: ${i.outcome}${i.draft ? " (draft)" : ""}`, `Task: ${clip(i.task || "not recorded")}`);
   if (i.reason) L.push(`Reason: ${clip(i.reason)}`);
   L.push(`Run ${i.runId}; risk tier: ${i.riskTier ? clip(i.riskTier, 30) : "not recorded"}; elapsed ${i.elapsedS == null ? "not measured" : formatDuration(i.elapsedS)}; spend ${spendText(i)}; interventions ${interventionsText(i)}`);
-  const asm = i.assumed ? assumedSection(i.assumed.assumptions, i.assumed.understand, i.assumed.rerun, { notProven: i.notProven }) : ""; // RELEASE A: on every ending, with or without a pull request
+  const shownItems = i.shown?.items ?? [], asm = i.assumed ? assumedSection(i.assumed.assumptions, i.assumed.understand, i.assumed.rerun, { notProven: shownItems }) : ""; // RELEASE A: on every ending, with or without a pull request; deduped against what this file prints whole (the shown items), and the clipped NOT PROVEN line of a choice listed here is dropped below
+  const saidHere = (i.assumed?.assumptions ?? []).filter((a) => !listedIn(a, shownItems));
   if (asm) L.push("", ...asm.replace(/\n+$/, "").split("\n"));
   L.push("", `## Change: ${i.filesChanged == null ? "diff unavailable" : `${i.filesChanged} files (+${i.insertions ?? 0} -${i.deletions ?? 0})`}`);
   for (const h of i.hunks.slice(0, 5)) L.push(`- ${h.file}:${h.line} +${h.added} -${h.removed} ${clip(h.summary, 60)}`);
@@ -339,7 +340,7 @@ export function renderHandoff(i: HandoffInput): string {
   if (ran.length > 6) L.push(`- +${ran.length - 6} more passed`);
   if (onBase.length) L.push("", "## Already failing on base (not caused by this change, not blocking)", ...onBase.slice(0, 4).map((c) => `- ${checkLine(c)}`));
   if (bad.length || i.failures.length) { L.push("", "## Failures"); for (const c of bad.slice(0, 4)) L.push(`- ${checkLine(c)}`); for (const f of i.failures.slice(0, 3)) L.push(`- ${clip(f)}`); }
-  const notChecked = [...skipped.map((c) => checkLine(c)), ...(i.deferred ?? []).map((n) => `NOT RUN (deferred by risk tier): ${clip(n, 60)}`), ...collapseNotProven(i.notProven).map((n) => `NOT PROVEN: ${clip(n, 80)}`), ...unc.map((u) => `UNCOVERED requirement: ${u}`)];
+  const notChecked = [...skipped.map((c) => checkLine(c)), ...(i.deferred ?? []).map((n) => `NOT RUN (deferred by risk tier): ${clip(n, 60)}`), ...collapseNotProven(i.notProven).filter((n) => !saidHere.some((a) => listedIn(a, [n]))).map((n) => `NOT PROVEN: ${clip(n, 80)}`), ...unc.map((u) => `UNCOVERED requirement: ${u}`)];
   L.push("", "## Not checked");
   for (const n of notChecked.slice(0, 8)) L.push(`- ${n}`);
   if (notChecked.length === 0) L.push(i.checks.length === 0 ? "- no checks were recorded, so nothing is verified" : "- nothing recorded as skipped or uncovered");
