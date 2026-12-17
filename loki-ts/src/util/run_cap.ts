@@ -63,9 +63,17 @@ export const issueMinCapS = (env: NodeJS.ProcessEnv = process.env): number => { 
  *  text task on the work road (types.ts WORK_ROAD_ENV). Such a task proves every acceptance item and closes what Loki hands back exactly as an issue run does; six
  *  measured text runs on unfamiliar repositories sat at the 900 s single-fix cap. */
 export const issueCapRule = (runDir: string, env: NodeJS.ProcessEnv = process.env): boolean => existsSync(join(runDir, "issue.json")) || workRoadOn(env) || (!!env["LOKI_E10_ISSUE_JSON"] && existsSync(env["LOKI_E10_ISSUE_JSON"]));
+/** RELEASE A CAP SIZING: the files the understand call and its content search named (<runDir>/understand.json "files", engine10/stages/plan.ts), read here
+ *  because a small or normal task no longer runs the plan session whose plan-scope.json sized the cap. Regular file only, at most MAX_SCOPE_BYTES; [] otherwise. */
+export function understandFiles(runDir: string): string[] {
+  const p = join(runDir, "understand.json");
+  try { const st = lstatSync(p); if (!st.isFile() || st.size > MAX_SCOPE_BYTES) return []; const j = JSON.parse(readFileSync(p, "utf8")) as { files?: unknown }; return Array.isArray(j.files) ? [...new Set(j.files.filter((f): f is string => typeof f === "string" && f.trim() !== "").map((f) => f.trim()))] : []; } catch { return []; }
+}
+/** The cap after plan: sized on the plan scope's files together with the understand call's files (scopeCapS only grows with more files, so a run that still
+ *  has a plan session is never sized below the plan scope alone, and one without has the understand files in its place). A fixed cap wins. */
 export function resizeCap(runDir: string, api: ProjectApi | null, subscription: boolean, fixedS?: number, env: NodeJS.ProcessEnv = process.env): number {
   if (fixedS && fixedS > 0) return fixedS;
-  const sized = scopeCapS(readPlanScope(runDir), api, subscription);
+  const sized = scopeCapS([...new Set([...readPlanScope(runDir), ...understandFiles(runDir)])], api, subscription);
   return issueCapRule(runDir, env) ?Math.min(capCeilingS(subscription), Math.max(issueMinCapS(), Math.round(sized * issueCapFactor()))) : sized;
 }
 /** budgets.run_cap_s from loki.yaml text (a two-level read, like budgets.per_run). */
