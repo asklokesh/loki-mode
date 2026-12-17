@@ -263,11 +263,13 @@ export async function runIntentShow(argv: readonly string[], env: NodeJS.Process
   const root = runsRoot(env, env.LOKI_E10_REPO_DIR ?? process.cwd());
   const events = readEvents(eventsPath(root, id));
   if (events.length === 0) { process.stderr.write(`loki intent: no such run ${id}\n`); return 1; }
-  const plan = [...events].reverse().find((e) => e.type === "stage.completed" && e.stage === "plan");
+  const plan = [...events].reverse().find((e) => (e.type === "stage.completed" || e.type === "stage.skipped") && e.stage === "plan"); // RELEASE A: a small or normal task skips the plan session, and its skipped event carries the understand card
   const raw = plan?.data.intent_card;
   const card = Array.isArray(raw) ? raw.map(String) : null;
   const intake = [...events].reverse().find((e) => e.type === "stage.completed" && e.stage === "intake");
   const lines = [renderIntent(cardWithIssueLines(card, issueAcceptanceOf(intake?.data)))]; // Q1 ISSUE-ACCEPTANCE: the issue's own lines, as the run printed them
+  const und = plan?.data.understand as { outcome?: unknown; failure?: unknown } | undefined;
+  if (und?.outcome === "failed") lines.push(`understand: failed (${String(und.failure ?? "no answer")}); the run worked from the request's own words`);
   if (card) {
     try {
       const ans = readFileSync(join(root, id, INTENT_ANSWER_FILE), "utf8").trim();

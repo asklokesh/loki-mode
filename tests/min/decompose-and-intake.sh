@@ -898,7 +898,7 @@ console.log([la.source, la.asks.join(" / "), pr.fallbackLines(undefined, intake,
 # head) resumed by loki answer (the plan stage dropped, the understand call run again over the answered task). Plants: pr.ts assumedSection lists no
 # plain assumption (ASK1 red); intent_card.ts workerAsk returns null (ASK2 red); confirmedBasis returns task_preferred for any quote (ASK3 red);
 # stateHead ignores held (ASK4 red). ASK6 (part 3): clockHold hold() not pausing its timers, plan.ts held() bypassing ctx.holdClock, or worker_proc.ts
-# due() ignoring heldMs (each ASK6 red).
+# due() ignoring heldMs (each ASK6 red). ASK7: run_status.ts reading only plan stage.completed, or pr.ts passing only outputs.plan (each ASK7 red).
 mkdir -p "$T/ask-once"
 cat > "$T/ask-once.ts" <<'ASKTS'
 // RELEASE A part 2: the five ask-once and assumption legs, run against loki-ts/src with a stubbed judge (no model call).
@@ -981,12 +981,26 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   res("ASK6 answer time is not counted: a stage limit stops during the wait and keeps its time left, the attended question waits inside holdClock, and the backstop waits out the asking time",
     firedInWait === 0 && firedAt >= 500 && heldMs >= 380 && viaHold === 1 && kept.killed === false && kept.code === 0 && cut.killed === true, { firedInWait, firedAt, heldMs, viaHold, kept, cut });
 }
+// Leg 7 (part 3): with no plan session (a small or normal task) the understand card still reaches `loki intent` and the pull request's Intent section,
+// both read from the plan stage.skipped event, and an understand failure is shown by `loki intent` and by the PR's What I assumed section.
+{ const ev = await import(R + "/loki-ts/src/engine10/events.ts"), rs = await import(R + "/loki-ts/src/commands/run_status.ts");
+  const repo = join(W, "intent-repo"), id = "e10-intent-skip", runDir = join(repo, ".loki", "runs", id); mkdirSync(runDir, { recursive: true });
+  const card = ["Intent: expire old sessions", "Acceptance: old sessions are removed"], skipped = { reason: "small task", intent_enabled: true, intent_card: card, understand: { outcome: "failed", failure: "the understand call gave no usable answer in 2 tries" } };
+  writeFileSync(join(runDir, "events.jsonl"), [ev.makeEvent(id, 0, "stage.completed", "intake", { source: "text" }), ev.makeEvent(id, 1, "stage.skipped", "plan", skipped)].map((e) => JSON.stringify(e)).join("\n") + "\n");
+  let shown = ""; const w = process.stdout.write.bind(process.stdout); (process.stdout as { write: unknown }).write = (c: string) => { shown += c; return true; };
+  const rc = await rs.runIntentShow(["show", id], { ...process.env, LOKI_E10_REPO_DIR: repo }); (process.stdout as { write: unknown }).write = w;
+  const sec = ic.intentSection(skipped), asm = pr.assumedSection([], skipped.understand, "loki start x");
+  const prSrc = readFileSync(R + "/loki-ts/src/engine10/stages/pr.ts", "utf8");
+  res("ASK7 skipped plan: loki intent and the PR Intent section show the understand card from the stage.skipped event, and an understand failure is shown in both places",
+    rc === 0 && shown.includes("Acceptance: old sessions are removed") && shown.includes("understand: failed (the understand call gave no usable answer in 2 tries)") && sec.includes("## Intent") && sec.includes("Acceptance: old sessions are removed")
+    && asm.includes("Loki could not read the request as a whole before building") && prSrc.includes("intentSection(ctx.outputs().plan ?? planEv?.data)"), { rc, shown, sec, asm });
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
