@@ -425,13 +425,16 @@ export function v2Detail(fc: FailureClasses, ftpShutNoProof: boolean): string {
   const parts = [...(fc.introduced.length ? [`introduced: ${cut(fc.introduced)}`] : []), ...(fc.pre_existing.length ? [`pre-existing: ${cut(fc.pre_existing)}`] : []), ...(fc.unknown.length ? [`unknown: ${cut(fc.unknown.map((u) => `${u.name} (${u.why})`))}`] : [])];
   return parts.join("; ") + (ftpShutNoProof ? "; the change's own fail-then-pass proof was not run" : "");
 }
+/** The plan stopped the run before any work: the task is not in this repository (out_of_repo), or a question only the person can answer blocks it
+ *  (question_blocked, the same stop). Pure. */
+export const planStop = (o: Partial<Record<StageName, Obj>>): boolean => o.plan?.out_of_repo === true || o.plan?.question_blocked === true;
 export function verdictOf(o: Partial<Record<StageName, Obj>>, checks: ReceiptCheck[], emptyDiff: boolean, verifyNotProven: boolean, wallGreenOnBase: boolean, proof: boolean, targetProof = false, uncovered: string[] = [], leanGap: string[] = [], copyGap: string[] = [], clauseGap: string[] = []): Verdict {
   const exit = o.implement?.exit;
   // FC-16: no success verdict without a Loki-executed check with n>0 and a pass; otherwise PARTIAL (NOT PROVEN, "no tests executed").
   if (o.commit?.failed !== true && strs(o.commit?.not_proven).length === 0 && (o.intake?.already_satisfied === true || exit === "already_done")) return (proof || wallGreenOnBase) && o.wall?.reproduction_green_on_base !== true ? "ALREADY_SATISFIED" : "PARTIAL"; // FC-VACUOUS-WALL-GREEN: a Wall green on base proves a claim, never makes the claim itself; GAME10-08b: recorded runtime evidence the Wall did not reproduce is never "already satisfied"
-  // MEASURED-LABELS: a conflict claim labels the run only when Loki measured the conflict (the plan's out-of-repo stop, a question before any work, is
-  // unchanged). Otherwise every rule below reads the checks exactly as for the same outputs with no claim, so the claim never moves the label.
-  if (exit === "spec_conflict" && (!measuredLabelsOn() || o.plan?.out_of_repo === true || measuredConflictOf(o) !== null)) return "SPEC_CONFLICT";
+  // MEASURED-LABELS: a conflict claim labels the run only when Loki measured the conflict (the plan's stop before any work, out of repository or on a blocking
+  // question, is unchanged: planStop). Otherwise every rule below reads the checks exactly as for the same outputs with no claim, so the claim never moves the label.
+  if (exit === "spec_conflict" && (!measuredLabelsOn() || planStop(o) || measuredConflictOf(o) !== null)) return "SPEC_CONFLICT";
   if (o.commit?.failed === true || strs(o.commit?.not_proven).length > 0) return "FAILED"; // r3: an unrestored user file is never a clean verdict; A-104b r2: a failed commit never seals VERIFIED
   // Section 2: an empty diff without the LOKI_ALREADY_DONE marker is FAILED, never VERIFIED.
   if (emptyDiff) return "FAILED";
@@ -742,7 +745,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal): Promi
     for (const n of consultNotes(ctx.runDir)) notProven.add(n); // LOKI_E10_OPUS_CONSULT: what each consult cost and said, a disclosure only (the verdict is already decided)
     if (verdict === "VERIFIED") for (const n of wpAll.weak) notProven.add(n); // WALL-ASSERT-STRENGTH: a disclosure on the final VERIFIED verdict only, never an input to it
     if (wallGreenOnBase && verdict === "PARTIAL" && o.intake?.already_satisfied !== true && o.implement?.exit !== "already_done") notProven.add(WALL_GREEN_ON_BASE_REASON);
-    if (o.implement?.exit === "spec_conflict" && verdict !== "SPEC_CONFLICT" && measuredLabelsOn() && o.plan?.out_of_repo !== true) { // MEASURED-LABELS: what the session claimed, and what Loki did with it
+    if (o.implement?.exit === "spec_conflict" && verdict !== "SPEC_CONFLICT" && measuredLabelsOn() && !planStop(o)) { // MEASURED-LABELS: what the session claimed, and what Loki did with it
       const why = sanitizeReason(String(o.implement?.spec_conflict_reason ?? "no reason given")).slice(0, 400), own = liveV.filter((c) => c.result === "fail" && !unattributedRed(o, c)).map((c) => c.name);
       notProven.add(`${CLAIM_NOT_MEASURED}: ${why}`); if (verdict === "FAILED" && own.length) notProven.add(`${CLAIM_REFUTED}: ${own.join(", ")}`);
     }
