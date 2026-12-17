@@ -75,8 +75,9 @@ export function armTimer(fn: () => void, ms: number, o: { unref?: boolean } = {}
 export function clockHold(onHeld: (heldMs: number) => void = () => {}): { timer: (fn: () => void, ms: number) => { clear: () => void }; hold: <T>(wait: () => Promise<T>) => Promise<T> } {
   const live = new Set<{ pause: () => void; resume: () => void }>(); let holding = false;
   const timer = (fn: () => void, ms: number): { clear: () => void } => {
-    let due = Date.now() + ms, left = ms, t = armTimer(fn, ms);
-    const h = { pause: (): void => { t.clear(); left = due - Date.now(); }, resume: (): void => { due = Date.now() + left; t = armTimer(fn, Math.max(0, left)); } };
+    const fire = (): void => { live.delete(h); fn(); }; // a fired timer leaves the live set, so a later hold never arms it again
+    let due = Date.now() + ms, left = ms, t = armTimer(fire, ms);
+    const h = { pause: (): void => { t.clear(); left = due - Date.now(); }, resume: (): void => { due = Date.now() + left; t = armTimer(fire, Math.max(0, left)); } };
     live.add(h); if (holding) h.pause();
     return { clear: (): void => { t.clear(); live.delete(h); } };
   };
@@ -271,7 +272,7 @@ export interface RunContext {
   timeline?: { stage: StageName; startMs: number; endMs: number }[]; // every stage the machine ran (any outcome), for the receipt's time buckets
   sessionIds?: () => string[]; // iteration ids of every session the machine started, recorded at launch; seal unions them into the cost read
   wallSealed?: boolean; // P12-13c: set when wall.sealed is emitted, so steer staleness holds even if outputs.wall never lands
-  intentRevisions?: import("../util/steer.ts").IntentRevision[]; startedAtMs?: number; // intentRevisions: P12-02, machine memory, never the repo file; startedAtMs: set by the machine at run start (epoch ms); seal falls back to it for time.total_s
+  intentRevisions?: import("../util/steer.ts").IntentRevision[]; startedAtMs?: number; heldMs?: number; // intentRevisions: P12-02, machine memory, never the repo file; startedAtMs: set by the machine at run start (epoch ms), the real start the receipt keeps (seal falls back to it for time.total_s); heldMs: the total time the run waited for a person's answer (machine.ts holdClock), taken off every limit measured from startedAtMs
   runId: string;
   repoDir: string;
   runDir: string;

@@ -1049,12 +1049,34 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
     done !== "timeout" && JSON.stringify(file) === JSON.stringify({ ask_id: "set-1", answers: [null, null] }) && JSON.stringify(file2.answers) === "[1,null]"
     && !!rr && rr.stop === false && ans?.by === "default" && ans?.choice === 0 && !!rr2 && rr2.stop === true && rr2.data["intent_declined"] === true, { done, file, file2, ans, r2: rr2?.stop });
 }
+// Leg 12 (rel-a-fix1): a person's answer time counts against no limit measured from the run's start. runMachine with fake stages and stage limits on: the
+// plan stage waits 600 ms inside ctx.holdClock under a 300 ms limit and still completes; the later stage's review room (xreview.ts roomS) does not count
+// the wait, while ctx.startedAtMs keeps the real start for the receipt; and a timer that has fired never fires again after a later hold. Plants: machine.ts
+// passing no holdClock to the stages, or arming the stage timer with armTimer instead of clockHold's timer (ASK12 red: plan killed); not recording heldMs
+// on the context (ASK12 red: room counts the wait); clockHold keeping a fired timer live (ASK12 red: fired twice).
+{ const ma = await import(R + "/loki-ts/src/engine10/machine.ts"), ty = await import(R + "/loki-ts/src/engine10/types.ts"), xr = await import(R + "/loki-ts/src/engine10/stages/xreview.ts");
+  process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; const d = join(W, "held-machine"); mkdirSync(d, { recursive: true });
+  let room = NaN, heldSeen = NaN, startSeen = NaN; const t0 = Date.now(), evs: string[] = [];
+  const stage = (name: string, limitS: number, run: (c: Record<string, unknown>) => Promise<unknown>) => ({ name, targetS: limitS, limitS, run: async (c: Record<string, unknown>) => { await run(c); return { status: "completed", data: {} }; } });
+  const stages: Record<string, unknown> = {
+    intake: stage("intake", 30, async () => {}),
+    plan: stage("plan", 0.3, async (c) => { const w = () => new Promise((r) => setTimeout(r, 600)); await (typeof c["holdClock"] === "function" ? (c["holdClock"] as (f: () => Promise<unknown>) => Promise<unknown>)(w) : w()); }),
+    seal: stage("seal", 30, async (c) => { room = xr.roomS(c as never); heldSeen = Number(c["heldMs"]); startSeen = Number(c["startedAtMs"]); }),
+  };
+  const ctx = { runId: "e10-held", repoDir: d, runDir: d, baseSha: "", branch: "main", provider: "claude", model: "sonnet", deep: false, capS: 2000, emit: (type: string) => { evs.push(type); }, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: {}, clock: { now: () => Date.now() }, outputs: () => ({}) };
+  const mres = await within(ma.runMachine(ctx as never, { load: async (n: string) => (stages[n] ?? null) as never, flow: ["intake", "plan", "seal"] as never, startedAtMs: t0 }), 10000);
+  delete process.env["LOKI_E10_DEFAULT_BUDGETS"];
+  const plan = mres === "timeout" ? undefined : mres.outputs.plan, elapsed = (Date.now() - t0) / 1000, noWait = ty.backstopS(2000) - 55 - (elapsed - 0.55);
+  let fired = 0; const h = ty.clockHold(); h.timer(() => { fired++; }, 30); await new Promise((r) => setTimeout(r, 80)); await h.hold(() => new Promise((r) => setTimeout(r, 50))); await new Promise((r) => setTimeout(r, 80));
+  res("ASK12 answer time is not counted from the run's start: a stage under a shorter limit waits inside holdClock and completes, the review room leaves the wait out, the receipt keeps the real start, a fired timer never fires again",
+    plan !== undefined && evs.includes("person.waited") && heldSeen >= 550 && room >= noWait && startSeen === t0 && fired === 1, { plan, evs, heldSeen, room, noWait, startSeen, t0, fired });
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*"PASS ASK12"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
