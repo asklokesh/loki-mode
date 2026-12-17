@@ -11,7 +11,7 @@ import { assumptionOf, consultAvailable, neverStopActive, readConsults, type Nev
 import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
 import { REGISTRY } from "./registry.ts"; import { environmentShaped } from "./failures.ts";
 import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { attemptDeps, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { stallClimb } from "../runner/router/unit_model.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase, observeWall } from "./stages/wall.ts";
-import { replanDue, REPLAN_REASON, type ReplanState } from "./types.ts"; import { armTimer, backstopS, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
+import { replanDue, REPLAN_REASON, type ReplanState } from "./types.ts"; import { armTimer, backstopS, clockHold, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
 import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
 import { PROVE_MIN_S, proveApplies, proveBudgetS, proveReserveOfS, proveNotRun, proveScope, recheckProve, type ProveRecord } from "./stages/prove.ts"; import { capCeilingS } from "../util/run_cap.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
 
@@ -152,12 +152,16 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const partials: Partial<Record<StageName, Obj>> = {}; // latest evidence a running stage published (verify), kept if the stage is stopped
   let capHit = false, fatal: string | null = null; if (opts.restored) Object.assign(outputs, opts.restored);
   let limited: UsageLimitHit | null = null; const limitCtl = new AbortController(); // USAGE-LIMIT: the first limit hit; aborting limitCtl cuts every running stage
-  const startMs = opts.startedAtMs ?? ctx.clock.now();
+  let startMs = opts.startedAtMs ?? ctx.clock.now(); // moved forward by the time a person took to answer (holdClock)
   if (ctx.startedAtMs === undefined) ctx.startedAtMs = startMs;
   const timeline: NonNullable<typeof ctx.timeline> = ctx.timeline ??= [], intentRevs = ctx.intentRevisions ??= [];
   let capAtMs = startMs + softCapS(ctx.capS) * 1000; // 14/15 of capS for the default/deep caps; see softCapS above
   const capCtl = new AbortController();
-  let capTimer = armTimer(() => capCtl.abort(), Math.max(0, capAtMs - ctx.clock.now())); // NO-DEFAULT-BUDGET: no cap (Infinity) arms nothing
+  // RELEASE A ASK ONCE: time spent waiting for a person's answer counts against no time cap and no stage limit. The cap timer and every running stage's
+  // limit timer stop while holdClock runs; afterwards each goes on with what it had left, and the run start and the cap move forward by the wait.
+  const held = clockHold((heldMs) => { startMs += heldMs; capAtMs += heldMs; ctx.emit("person.waited", null, { wait_s: Math.round(heldMs / 1000) }); }), stageTimer = held.timer;
+  const holdClock = held.hold;
+  let capTimer = stageTimer(() => capCtl.abort(), Math.max(0, capAtMs - ctx.clock.now())); // NO-DEFAULT-BUDGET: no cap (Infinity) arms nothing
   // NO-DEFAULT-BUDGET: Loki sets no stage limit, round count or turn cap of its own (only LOKI_E10_DEFAULT_BUDGETS=1 restores them); a user time limit
   // bounds the run through capS alone (the soft cap, and implement and verify sized from the time left); loops end on no progress (noProgressRounds).
   const unbounded = !defaultBudgetsOn(); // a --deep run too (its 2700 s cap, 1800 s implement and stage limits are budgets)
@@ -200,13 +204,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     if (lim && !limited) { limited = { stage: o.stage, ...lim }; limitCtl.abort(); } // USAGE-LIMIT: not a failure of the stage; the run stops here
     return r;
   } };
-  const sctx: MachineRunContext = { ...ctx, sessions, implementLeftS: () => implementStartMs === null ? Infinity : implementBudgetS - (ctx.clock.now() - implementStartMs) / 1000, outputs: () => ({ ...outputs }), capHit: () => capHit, sessionIds: () => [...startedIds], partial: (n, d) => { partials[n] = d; } };
+  const sctx: MachineRunContext = { ...ctx, sessions, holdClock, implementLeftS: () => implementStartMs === null ? Infinity : implementBudgetS - (ctx.clock.now() - implementStartMs) / 1000, outputs: () => ({ ...outputs }), capHit: () => capHit, sessionIds: () => [...startedIds], partial: (n, d) => { partials[n] = d; } };
   const elapsedS = (): number => (ctx.clock.now() - startMs) / 1000;
   /** FC-21b: the one post-plan resize. Never below the current cap or the elapsed time; recomputes capAtMs and re-arms the soft-cap timer. */
   const applyResize = (proposedS: number): void => {
     if (!(proposedS > ctx.capS) || proposedS <= elapsedS() || capCtl.signal.aborted) return;
     ctx.capS = sctx.capS = proposedS; capAtMs = startMs + softCapS(proposedS) * 1000; capTimer.clear();
-    capTimer = armTimer(() => capCtl.abort(), Math.max(0, capAtMs - ctx.clock.now()));
+    capTimer = stageTimer(() => capCtl.abort(), Math.max(0, capAtMs - ctx.clock.now()));
     ctx.emit("cap.sized", null, { cap_s: proposedS });
   };
   // The timer alone can miss a cap that has just passed (it fires a tick later), so check the clock too.
@@ -245,7 +249,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const ctl = new AbortController();
     let why: "limit" | "cap" | "usage" | null = null;
     const kill = (w: "limit" | "cap" | "usage"): void => { if (!why) { why = w; ctl.abort(); } };
-    const limitTimer = armTimer(() => kill("limit"), limitS * 1000);
+    const limitTimer = stageTimer(() => kill("limit"), limitS * 1000);
     const onCap = (): void => kill("cap"), onUsage = (): void => kill("usage");
     limitCtl.signal.addEventListener("abort", onUsage);
     if (underCap) {
@@ -369,7 +373,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     if (!st?.split) return false;
     const ctl = new AbortController(); let why: "limit" | "cap" | null = null;
     const kill = (w: "limit" | "cap"): void => { if (!why) { why = w; ctl.abort(); } };
-    const timer = armTimer(() => kill("limit"), (unbounded ? Infinity : st.limitS) * 1000), onCap = (): void => kill("cap");
+    const timer = stageTimer(() => kill("limit"), (unbounded ? Infinity : st.limitS) * 1000), onCap = (): void => kill("cap");
     if (capCtl.signal.aborted) onCap(); else capCtl.signal.addEventListener("abort", onCap);
     const aborted = new Promise<null>((res) => ctl.signal.addEventListener("abort", () => res(null)));
     ctx.emit("stage.started", "wall", { target_s: st.targetS, limit_s: st.limitS, start_ms: ctx.clock.now() });

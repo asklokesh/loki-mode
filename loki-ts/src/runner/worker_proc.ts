@@ -146,7 +146,7 @@ export function createHangCheck(silenceS: number, lastEventMs: () => number, pol
 }
 export function spawnWorker(
   argv: string[], env: NodeJS.ProcessEnv, cwd: string, backstopMs: number, escalateMs: number, onLine: (l: string) => void,
-  hang?: { silenceS: number; lastEventMs: () => number }, onStopped: (stopped: boolean) => void = () => {},
+  hang?: { silenceS: number; lastEventMs: () => number }, onStopped: (stopped: boolean) => void = () => {}, heldMs: () => number = () => 0,
 ): Promise<{ code: number | null; killed: boolean; cancelled?: NodeJS.Signals; hung?: true }> {
   return new Promise((resolve) => {
     if (!argv[0]) return resolve({ code: null, killed: false });
@@ -208,7 +208,10 @@ export function spawnWorker(
       killGroup(child.pid, "SIGTERM");
       timers.push(setTimeout(() => killGroup(child.pid, "SIGKILL"), escalateMs));
     };
-    const backstop = armTimer(stopWorker, backstopMs); // NO-DEFAULT-BUDGET: Infinity (no time limit) arms nothing
+    // RELEASE A ASK ONCE: heldMs is the time the supervisor has spent waiting for a person's answer (an open wait included); when the backstop is due it
+    // waits that much longer, so a person's answer time never counts against the user's time cap.
+    let heldSeen = 0, backstop = armTimer(() => due(), backstopMs); // NO-DEFAULT-BUDGET: Infinity (no time limit) arms nothing
+    function due(): void { const h = heldMs(); if (h > heldSeen) { const more = h - heldSeen; heldSeen = h; backstop = armTimer(() => due(), more); return; } stopWorker(); }
     // NO-DEFAULT-BUDGET hang guard (only when there is no backstop): no worker event for hang.silenceS while the worker runs no process of its own. A long
     // test suite or a model session is a child process with its own silence guard, so it never trips this.
     let hung = false;

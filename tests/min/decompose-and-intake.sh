@@ -897,7 +897,8 @@ console.log([la.source, la.asks.join(" / "), pr.fallbackLines(undefined, intake,
 # called on the lines the stage produced, an invented quote holds the label, a quote from the request does not); ASK4 a blocked run (the held pull request
 # head) resumed by loki answer (the plan stage dropped, the understand call run again over the answered task). Plants: pr.ts assumedSection lists no
 # plain assumption (ASK1 red); intent_card.ts workerAsk returns null (ASK2 red); confirmedBasis returns task_preferred for any quote (ASK3 red);
-# stateHead ignores held (ASK4 red).
+# stateHead ignores held (ASK4 red). ASK6 (part 3): clockHold hold() not pausing its timers, plan.ts held() bypassing ctx.holdClock, or worker_proc.ts
+# due() ignoring heldMs (each ASK6 red).
 mkdir -p "$T/ask-once"
 cat > "$T/ask-once.ts" <<'ASKTS'
 // RELEASE A part 2: the five ask-once and assumption legs, run against loki-ts/src with a stubbed judge (no model call).
@@ -965,12 +966,27 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
     && !kept.some((e: { stage?: string }) => e.stage === "plan") && task2 !== task && task2.includes("Keep them and mark them expired") && calls === before + 1 && r2.data["question_blocked"] === undefined && pl.readUnderstand(ctx.runDir)?.task_sha256 !== undefined,
     { r: r.data["question_blocked"], head, calls, before, kept: kept.length });
 }
+// Leg 6 (part 3): a person's answer time counts against no time cap or stage limit. clockHold stops a live limit timer during the wait and gives it its
+// time left afterwards; the plan stage's attended question waits inside ctx.holdClock; the supervisor's backstop waits out the time it spent asking.
+{ const ty = await import(R + "/loki-ts/src/engine10/types.ts"), wp = await import(R + "/loki-ts/src/runner/worker_proc.ts");
+  let heldMs = 0, firedAt = 0; const h = ty.clockHold((ms: number) => { heldMs = ms; }), t0 = Date.now();
+  h.timer(() => { firedAt = Date.now() - t0; }, 150);
+  await h.hold(() => new Promise((r) => setTimeout(r, 400))); const firedInWait = firedAt; await new Promise((r) => setTimeout(r, 300));
+  reply = { ...base, assumptions: [], questions: [q({ default_reason: "the request does not say" })] }; process.env["LOKI_INTENT_TTY"] = "1";
+  let viaHold = 0; const ctx = { ...mk("held"), holdClock: async <T,>(w: () => Promise<T>) => { viaHold++; return w(); } };
+  setTimeout(() => writeFileSync(join(ctx.runDir, ic.INTENT_ANSWER_FILE), JSON.stringify({ answers: [0] })), 200);
+  await pl.understandFor(ctx, { source: "text" }, "expire old sessions", null, null); delete process.env["LOKI_INTENT_TTY"];
+  const run = (held: number) => wp.spawnWorker(["sleep", "1"], { PATH: process.env.PATH }, W, 300, 200, () => {}, undefined, () => {}, () => held);
+  const kept = await run(1500), cut = await run(0);
+  res("ASK6 answer time is not counted: a stage limit stops during the wait and keeps its time left, the attended question waits inside holdClock, and the backstop waits out the asking time",
+    firedInWait === 0 && firedAt >= 500 && heldMs >= 380 && viaHold === 1 && kept.killed === false && kept.code === 0 && cut.killed === true, { firedInWait, firedAt, heldMs, viaHold, kept, cut });
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode

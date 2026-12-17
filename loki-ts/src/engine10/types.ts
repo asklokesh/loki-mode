@@ -70,6 +70,23 @@ export function armTimer(fn: () => void, ms: number, o: { unref?: boolean } = {}
   arm();
   return { clear: () => { done = true; if (t) clearTimeout(t); } };
 }
+/** RELEASE A ASK ONCE: timers that stop while a person is answering. timer() is armTimer whose remaining time is frozen during hold(); hold(wait) runs
+ *  wait with every live timer stopped, then arms each again with what it had left and calls onHeld with the milliseconds held. A hold inside a hold is one hold. */
+export function clockHold(onHeld: (heldMs: number) => void = () => {}): { timer: (fn: () => void, ms: number) => { clear: () => void }; hold: <T>(wait: () => Promise<T>) => Promise<T> } {
+  const live = new Set<{ pause: () => void; resume: () => void }>(); let holding = false;
+  const timer = (fn: () => void, ms: number): { clear: () => void } => {
+    let due = Date.now() + ms, left = ms, t = armTimer(fn, ms);
+    const h = { pause: (): void => { t.clear(); left = due - Date.now(); }, resume: (): void => { due = Date.now() + left; t = armTimer(fn, Math.max(0, left)); } };
+    live.add(h); if (holding) h.pause();
+    return { clear: (): void => { t.clear(); live.delete(h); } };
+  };
+  const hold = async <T>(wait: () => Promise<T>): Promise<T> => {
+    if (holding) return wait();
+    const t0 = Date.now(); holding = true; for (const h of live) h.pause();
+    try { return await wait(); } finally { holding = false; for (const h of live) h.resume(); onHeld(Date.now() - t0); }
+  };
+  return { timer, hold };
+}
 const warnedCap = new Set<string>();
 /** Warn once per source+value on stderr that a set cap is unusable and the default applies. Never loosens the cap. */
 export function warnBadCap(source: string, raw: string): void {
@@ -91,7 +108,7 @@ export const MAX_FIX_ROUNDS = 2;
 export const VERIFY_STOPPED_NOTE = { limit: "verify stopped at its time limit before all checks ran", cap: "verify stopped at the run time cap before all checks ran" } as const;
 export const EVENT_TYPES = [
   "run.started", "run.resumed", "stage.started", "stage.completed", "stage.failed", "stage.skipped",
-  "heartbeat", "session.started", "session.ended", "session.stalled", "session.looping", "session.waiting", "cost", "budget", "wall.sealed", "wall.reauthor", "wall.arbitrated",
+  "heartbeat", "session.started", "session.ended", "session.stalled", "session.looping", "session.waiting", "person.waited", "cost", "budget", "wall.sealed", "wall.reauthor", "wall.arbitrated",
   "tests.restored", "test.result", "test.scoped_out", "test.skipped_on_base", "fix.round", "already.satisfied", "already.vetoed", "spec.conflict",
   "session.group_reaped",
   "escalated", "cap.hit", "cap.sized", "tamper.detected", "receipt.sealed", "pr.opened",
@@ -266,6 +283,7 @@ export interface RunContext {
   capS: number; overCap?: () => boolean; // D60-5: priced cost reached the per-run dollar cap
   emit(type: EventType, stage: StageName | null, data: Record<string, unknown>): void;
   sessions: SessionRunner;
+  holdClock?: <T>(wait: () => Promise<T>) => Promise<T>; // RELEASE A ASK ONCE: runs wait with the run cap and stage limits stopped (a person is answering); absent outside the machine
   implementLeftS?: () => number; // FC-19b: seconds left in the implement window; absent outside the machine
   partial?: (stage: StageName, data: Record<string, unknown>) => void; // verify: the evidence gathered so far; the machine keeps the latest one when the stage is stopped at its limit or the cap; absent outside the machine
   failovers?: () => import("../runner/provider_failover.ts").FailoverRecord[]; // T9: read by seal

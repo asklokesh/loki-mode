@@ -17,7 +17,7 @@ import { assumptionsBlock, CHOICE_PREFIX } from "../../features/spec_ambiguity.t
 import { loadTaskText } from "./wall.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { planFallbackModel, planRoute, PRESET_PLAN_INSTRUCTION, ROUTER_UNITS_INSTRUCTION } from "../../runner/router/plan_route.ts";
-import { applyIntent, assumptionLines, attended, CONSOLE_ACCEPTANCE_ENV, confirmedBasis, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm } from "../../util/intent_card.ts";
+import { applyIntent, assumptionLines, attended, CONSOLE_ACCEPTANCE_ENV, confirmedBasis, confirmRequested, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm } from "../../util/intent_card.ts";
 import { createHash } from "node:crypto"; import { ISSUE_CONTEXT_HEAD } from "../fetch_issue.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { listRepoFiles } from "../repomap.ts"; import { contentSearch, rankRelevant } from "../../util/relevance.ts"; import { isTestSidePath } from "../../util/test_file_text.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { behaviorChangeInstruction, mutationStrict, readBehaviorChange } from "../../util/mutation_proof.ts";
@@ -136,7 +136,7 @@ function evidenceSources(runDir: string, repoDir: string, task: string, baseSha:
 /** What the plan stage does with the answer: the promise (stated lines only decide the label; implied and added lines are kept beside them for the brief and
  *  the pull request), the size, the printed card, the questions (asked when a person is present, else their defaults taken and recorded), consent, and the
  *  two stops (not in this repository, a question no default can settle). Returns the stage data and whether the run stops here. Never throws. */
-export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, signal?: AbortSignal): Promise<{ data: Record<string, unknown>; judged: JudgedSize | null; stop: boolean }> {
+export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit" | "holdClock">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, signal?: AbortSignal): Promise<{ data: Record<string, unknown>; judged: JudgedSize | null; stop: boolean }> {
   try {
     const rec = await understandAnswer({ runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: ctx.baseSha, emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, task, intake, map, tests), u = rec.answer, own = issueAcceptanceOf(intake);
     const summary = { outcome: rec.outcome, tries: rec.tries, ...(rec.failure ? { failure: rec.failure } : {}), ...(u ? { size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, implied: u.acceptance.filter((a) => a.source === "implied").length, added: u.acceptance.filter((a) => a.source === "added").length, assumptions: u.assumptions.length, contradictions: u.contradictions, questions: u.questions.length, not_here: u.not_here } : {}) };
@@ -157,7 +157,8 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     // and the run stops only on a question that blocks (no default can be defended) unless LOKI_E10_ASSUME=1 (the resume choice that proceeds on defaults).
     const qs = u.questions, here = attended(process.env), src = evidenceSources(ctx.runDir, ctx.repoDir, task, ctx.baseSha), answers: NonNullable<UnderstandRecord["asked"]>["answers"] = [];
     const prior = rec.asked && rec.asked.answers.length === qs.length ? rec.asked : null; // a resumed stage with the same task never asks twice
-    const got = prior ? null : here && qs.length ? await workerAsk(qs.map((q) => ({ question: q.question, choices: q.choices, default: defaultIndex(q), why: q.default_reason.slice(0, 160) })), ctx.runDir, process.env, (d) => ctx.emit("variant", "plan", d), signal) : null;
+    const held = <T>(wait: () => Promise<T>, asks = true): Promise<T> => (ctx.holdClock && here && asks ? ctx.holdClock(wait) : wait()); // a person's answer time counts against no cap or stage limit; nothing is held when no one is asked
+    const got = prior ? null : here && qs.length ? await held(() => workerAsk(qs.map((q) => ({ question: q.question, choices: q.choices, default: defaultIndex(q), why: q.default_reason.slice(0, 160) })), ctx.runDir, process.env, (d) => ctx.emit("variant", "plan", d), signal)) : null;
     if (prior) answers.push(...prior.answers);
     else for (const [i, q] of qs.entries()) {
       const d = defaultIndex(q), person = got?.[i];
@@ -170,7 +171,7 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     const decisions = qs.flatMap((q, i) => { const a = answers[i]; return a && !(a.by === "none" && q.blocks) ? [decisionLine(q, a.choice, a.basis, a.evidence, a.by === "default" ? q.default_reason : "")] : []; });
     const data = { ...base, ...(decisions.length ? { understand_decisions: decisions } : {}) };
     if (blocked.length) { const q = blocked[0]!; return { data: { ...data, question_blocked: true, spec_conflict_reason: `question before the build: ${blocked.map((b) => `${b.question} Choices: ${b.choices.map((c, k) => `${k + 1}. ${c}`).join("; ")}`).join(" | ")}`, spec_conflict_question: { summary: cleanLine(q.question, 240), choices: q.choices.filter((c) => c.length <= 80).slice(0, 4) } }, judged, stop: true }; }
-    if (await workerConfirm(ctx.runDir, process.env, (d) => ctx.emit("variant", "plan", d), (l) => process.stderr.write(`${l}\n`), signal)) return { data: { ...data, intent_declined: true }, judged, stop: true };
+    if (await held(() => workerConfirm(ctx.runDir, process.env, (d) => ctx.emit("variant", "plan", d), (l) => process.stderr.write(`${l}\n`), signal), confirmRequested(process.env))) return { data: { ...data, intent_declined: true }, judged, stop: true };
     return { data, judged, stop: false };
   } catch (e) { return { data: { understand: { outcome: "failed", failure: `the understand step failed: ${String((e as Error)?.message ?? e).slice(0, 200)}` } }, judged: null, stop: false }; }
 }
