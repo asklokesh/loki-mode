@@ -15,7 +15,7 @@
 # Limits (one override each): LOKI_VPR_MEMORY (default 2g), LOKI_VPR_CPUS (default 2), LOKI_VPR_DISK (the /work tmpfs,
 # default 1g; /tmp is 512m). The check's time limit is --timeout (verify-pr passes LOKI_VPR_TIMEOUT, default 900).
 # BLOCKED is never a verdict about the PR. Writes OUT/result.json, OUT/output.txt (the capped check output) and, when --report
-# names a file the check wrote, OUT/report.txt (that file, capped at 1 MiB, carried outside the output cap) only.
+# names a file the check wrote, OUT/report.txt (that file, capped at 16 MiB: a 6304-test junit report is 1.3 MB; carried outside the output cap) only.
 # --hits gives the check an append-only pipe on fd 9 whose lines come back, outside the check's reach, as OUT/hits.txt:
 # one "H <line>" per line the check wrote, "O" when the stream passed the line cap, and a last "E" only if the reader saw
 # the pipe close cleanly (a reader killed or stuck leaves no "E").
@@ -152,7 +152,7 @@ i=0; while kill -0 "$RP" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i +
 kill -9 "$RP" 2>/dev/null
 fi
 head -c "$M" /cap/out
-if [ -n "$R" ] && [ -f "$R" ]; then printf "\nLOKI_VPR_REPORT %s\n" "$N"; head -c 1048576 "$R"; printf "\nLOKI_VPR_REPORT_END %s\n" "$N"; fi
+if [ -n "$R" ] && [ -f "$R" ]; then printf "\nLOKI_VPR_REPORT %s\n" "$N"; head -c 16777216 "$R"; printf "\nLOKI_VPR_REPORT_END %s\n" "$N"; fi
 printf "\nLOKI_VPR_END %s %s\n" "$N" "$rc"
 exit "$rc"'
 
