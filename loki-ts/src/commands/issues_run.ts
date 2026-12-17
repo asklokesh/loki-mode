@@ -1231,7 +1231,7 @@ async function runPartsLocal(o: EpicCoreIn, d: EpicDeps, plan: Extract<Decomposi
   return agg.rc;
 }
 
-/** #815 TEXT SPLIT (opt-in: LOKI_TEXT_SPLIT=1 or `loki start --split`): a text task the intake judge read as several independent deliverables is split by
+/** #815 TEXT SPLIT (opt-in: LOKI_TEXT_SPLIT=1 or `loki start --split`): a text task the understand call read as too large for one run is split by
  *  the same model split an issue gets, the parts shown before any build, each part its own run (its own promise lines, verify and receipt), one PR through
  *  the ONE-PR combine when there is an origin and a PR, else the parts run in order in this folder. null: not split (a part run, the split refused or one
  *  part), and the caller runs the task as one run, as before. */
@@ -1242,13 +1242,13 @@ export async function startTextEpic(o: { repoDir: string; runDir: string; noPr: 
   const issue: GhIssue = { number: 0, title, body: o.task, labels: [] };
   const { originSlug } = await import("../features/speed/run_group.ts");
   const slug = originSlug(o.repoDir) ?? "";
-  const why = `the intake judge read it as ${o.pieces ?? "several"} independent deliverables: ${oneLineText(o.reason)}`;
+  const why = `this request is too large for one run${o.pieces ? ` (${o.pieces} separate pieces of work)` : ""}: ${oneLineText(o.reason)}`;
   const { readJudgments } = await import("../features/opus_consult.ts"), priorUsd = readJudgments(o.runDir).filter((r) => r.key === "understand" && r.outcome !== "started").map((r) => r.usd); // RELEASE A: the --split understand call (plan.ts UNDERSTAND_KEY) replaced the intake-size judge
   return runEpicCore({ ...o, env, parallel: epicParallel(env, o.provider), slug: slug || "local", issue, why, priorUsd, key: `t-${basename(o.runDir).replace(/[^A-Za-z0-9-]+/g, "-")}`, preview: true, local: o.noPr || !slug,
-    childEnv: { [SPLIT_PART_ENV]: "1" }, announce: `loki: ${why}; asking for a split into ordered parts, each built and proved on its own\n` });
+    childEnv: { [SPLIT_PART_ENV]: "1" }, announce: `loki: ${why}. Loki is splitting it into ordered parts and builds and proves each part on its own.\n` });
 }
 
-/** The split shared by startIssueEpic (an issue) and startTextEpic (#815, a text task the judge read as several deliverables): one model split, the slices
+/** The split shared by startIssueEpic (an issue) and startTextEpic (#815, a text task the understand call read as too large for one run): one model split, the slices
  *  in dependency order, one PR through the ONE-PR combine when there is an origin and a PR, and the standard Outcome lines (epicOutcome). null: the split was
  *  refused, and the caller runs the single path. */
 async function runEpicCore(o: EpicCoreIn): Promise<number | null> {
@@ -1282,7 +1282,7 @@ async function runEpicCore(o: EpicCoreIn): Promise<number | null> {
     if (planUsd.length) d.out(`Split planning: ${splitCostText(splitCost([], planUsd))}\n`); // the single run's own Cost line never includes it
     return null;
   }
-  planUsd.push(...(o.priorUsd ?? [])); // #815: the intake judge that asked for this split is part of the split's one cost sum (on a refusal it stays on the single run's own Cost line)
+  planUsd.push(...(o.priorUsd ?? [])); // #815: the understand call that asked for this split is part of the split's one cost sum (on a refusal it stays on the single run's own Cost line)
   d.out(`${tag} split into ${plan.slices.length} ${n > 0 ? "slices" : "parts"}: ${plan.slices.map((s) => s.id + (plan.parent[s.id] ? `<-${plan.parent[s.id]}` : "")).join(", ")}; up to ${parallel} at once\n`);
   if (o.preview) d.out(splitPreview(plan.slices));
   if (o.local) return runPartsLocal(o, d, plan, planUsd); // #815: no origin or --no-pr: the parts run in order in this folder (the milestone runner)

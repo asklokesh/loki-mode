@@ -2520,7 +2520,7 @@ else
 fi
 
 # --- #815 TEXT SPLIT (source level, injected judge answer and split; no model, no engine run) ---
-# A text task the intake judge reads as several independent deliverables: with the split on (LOKI_TEXT_SPLIT=1, --split) startTextEpic plans the parts with the
+# A text task the understand call reads as too large for one run: with the split on (LOKI_TEXT_SPLIT=1, --split) startTextEpic plans the parts with the
 # issue split, shows them before any build and runs them (one PR through the epic path with an origin, else in order in this folder); with the split off
 # (the default) the run says one sentence before the build and records it for the Hub. Plants (each makes the named leg fail):
 #  40. sizing.ts judgedSizeOf: keep pieces for any size (TS1 reads pieces on a normal answer).
@@ -2561,7 +2561,7 @@ const rc3 = await ir.startTextEpic({ repoDir: d3, runDir: d3 + "/run", noPr: fal
   runner: async (task, o) => { calls.push({ first: task.split("\n")[0], before: out.includes("criterion of s2"), part: o.env && o.env.LOKI_SPLIT_PART }); return { rc: 6, output: "Outcome:    PARTIAL\n", verdict: "PARTIAL", costUsd: 0.25, runId: "e10-p1" }; },
   out: (s) => { out += s; }, err: () => {} } });
 const ep = JSON.parse(readFileSync(d3 + "/run/epic.json", "utf8"));
-console.log("local rc" + rc3 + " calls " + calls.length + " first " + JSON.stringify(calls[0]) + " | " + out.split("\n").filter((l) => /^(Outcome|loki: the intake judge|task split into)/.test(l)).join(" | ") + " | rows " + ep.results.map((r) => r.id + ":" + r.outcome.split(" ")[0]).join(","));
+console.log("local rc" + rc3 + " calls " + calls.length + " first " + JSON.stringify(calls[0]) + " | " + out.split("\n").filter((l) => /^(Outcome|loki: this request is too large|task split into)/.test(l)).join(" | ") + " | rows " + ep.results.map((r) => r.id + ":" + r.outcome.split(" ")[0]).join(","));
 // refused split: null, the reason and the planning cost printed
 const d4 = repo("refused");
 let out4 = "";
@@ -2576,7 +2576,7 @@ grep -qxF 'judged {"size":"large","plan_or_skip":"plan","reason":"two products",
     && grep -qxF 'noteS null' <<< "$TS" && grep -qxF 'on false true' <<< "$TS" \
     && ok "text split TS1: the judge's piece count is kept only on a large answer of 2 or more; the sentence names the count or says several; no sentence below large; the split is off by default" || bad "text split TS1: judged size or sentence wrong"
 grep -qxF 'part null asked 0' <<< "$TS" && ok "text split TS2: a part run of a split task never asks for a split again" || bad "text split TS2: a part run split again"
-grep -q '^local rc6 calls 1 first {"first":"Milestone 1 of 2: part s1.","before":true,"part":"1"} | loki: the intake judge read it as 2 independent deliverables: a UI redesign and a chat agent are separate products; asking for a split into ordered parts, each built and proved on its own | task split into 2 parts: s1, s2<-s1; up to 1 at once | Outcome: *PARTIAL | rows s1:PARTIAL,s2:SKIPPED$' <<< "$TS" \
+grep -q '^local rc6 calls 1 first {"first":"Milestone 1 of 2: part s1.","before":true,"part":"1"} | loki: this request is too large for one run (2 separate pieces of work): a UI redesign and a chat agent are separate products. Loki is splitting it into ordered parts and builds and proves each part on its own. | task split into 2 parts: s1, s2<-s1; up to 1 at once | Outcome: *PARTIAL | rows s1:PARTIAL,s2:SKIPPED$' <<< "$TS" \
     && ok "text split TS3: with no origin the parts are shown with their acceptance lines before the first part runs, run in order in this folder as part runs, part 1 PARTIAL stops part 2, and the whole reads PARTIAL with both parts recorded" || bad "text split TS3: local path wrong: $(grep '^local' <<< "$TS")"
 grep -q '^refused null | task split refused (.*); asking once more | loki: split refused (.*); running the task as one run$' <<< "$TS" && ! grep -q '#0' <<< "$TS" && ok "text split TS4: a split into one part is asked once more, then refused with the reason, nothing runs, the task runs as one run, and no line says #0" || bad "text split TS4: refusal wrong: $(grep '^refused' <<< "$TS")"
 # RELEASE A rewrite of TS5: textIntakeSize is gone. The supervisor asks the understand call before the worker only when the split is on (it needs the size to
