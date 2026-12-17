@@ -88,7 +88,7 @@ export function readRef(repoDir: string, baseSha: string): string | null {
   if (!def) return base;
   return gitOut(repoDir, ["merge-base", base, def])?.trim() || base;
 }
-/** READ PATH (ADR-0007 section 5): the commit instruction files (CLAUDE.md, AGENTS.md, .claude/rules) are read from for a session working in `dir`.
+/** READ PATH (ADR-0007 section 5): the commit the instruction files (CLAUDE.md and AGENTS.md at the root and in the folders on the path to the files a run concerns, .claude/CLAUDE.md, .claude/rules; runner/providers.ts projectGuidanceRead) are read from for a session working in `dir`.
  *  LOKI_E10_BASE_SHA (the worker sets it to the run's base) when that commit is in `dir`'s repository, else HEAD; then readRef, so a continued draft
  *  reads the default branch, never its own run branch, whenever origin/HEAD exists. Null outside a repository or before its first commit: callers
  *  then read the working tree as before. */
