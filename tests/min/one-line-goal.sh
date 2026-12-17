@@ -6,6 +6,8 @@
 #   headless, GitHub remote but no gh login: exit 0 (was a refusal that said "pass --no-pr"), VERIFIED,
 #                          next command is `gh auth login && git push ... && gh pr create`.
 #   dirty tracked tree:    refused, the message names the one safe option, nothing was stashed.
+#   ask (pty):             RELEASE A: an open question with numbered choices; Enter takes the default, a typed number picks,
+#                          Ctrl-C leaves the checkout untouched, and the live console never draws over the waiting question.
 #   interactive (pty):     no question at all, no rating line after VERIFIED, and the run exits within 5 s of its
 #                          Outcome line with nothing typed (a stdin read would hold it for 30 s).
 #   provider inference:    claude missing but another supported CLI on PATH picks that CLI.
@@ -145,6 +147,79 @@ grep -Eq 'Outcome:[[:space:]]+VERIFIED' <<< "$PTY_OUT" && ok "interactive: Outco
 tail_s="$(sed -n 's/^PTY_TAIL_S=//p' <<< "$PTY_OUT")"
 [ "${qn:-0}" -eq 0 ] && ! grep -q 'Rate this verified run' <<< "$PTY_OUT" && ok "interactive: a VERIFIED run on a TTY asks nothing and prints no rating line" || bad "interactive: $qn question(s) asked or a rating line printed"
 python3 -I -c 'import sys; t = float(sys.argv[1]); sys.exit(0 if 0 <= t < 5 else 1)' "${tail_s:--1}" && ok "interactive: the run exits ${tail_s}s after its Outcome line with nothing typed (stdin is not read)" || bad "interactive: the run took ${tail_s:-?}s after its Outcome line (a stdin read?)"
+
+# 4b. RELEASE A ASK ONCE on a real terminal (pty): the understand call (a wrapper stub answers it) leaves one question open. The question shows its
+# numbered choices with the default marked; Enter takes the default, a typed number picks, Ctrl-C stops the run with the checkout untouched (on main,
+# no change, no session run); and the live console panel is wiped while the question waits and never redrawn over it or the typed answer.
+# Planted defects: supervisor.ts drops holdConsoles(true) (the redraw legs fail); replyChoice ignores a typed number (the '2' leg fails).
+mkdir -p "$T/askbin"
+{ printf '#!/usr/bin/env bash\nSTUB="%s"\n' "$FIX/bin/claude"; cat <<'ASKW'
+prompt=""; args=("$@"); i=0
+while [ $i -lt ${#args[@]} ]; do [ "${args[$i]}" = "-p" ] && prompt="${args[$((i+1))]:-}"; i=$((i+1)); done
+[ -z "$prompt" ] && [ ! -t 0 ] && { prompt="$(cat)"; exec 0<<<"$prompt"; }
+case "$prompt" in
+  "Question (understand)"*)
+    r='{\"size\":\"small\",\"title\":\"multiply\",\"acceptance\":[{\"line\":\"calc.ts exports multiply(a, b)\",\"source\":\"implied\",\"from\":\"the request\"}],\"assumptions\":[],\"contradictions\":[],\"questions\":[{\"question\":\"Should multiply round its result?\",\"choices\":[\"Return the exact product\",\"Round to an integer\"],\"default\":\"Return the exact product\",\"default_reason\":\"the request does not say\",\"blocks\":false}],\"not_here\":null}'
+    echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$r\",\"total_cost_usd\":0.001,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}"; exit 0 ;;
+esac
+exec "$STUB" "$@"
+ASKW
+} > "$T/askbin/claude"; chmod +x "$T/askbin/claude"
+ask_pty() { # ask_pty <name> <keys: enter|2|ctrlc> -> ASK_OUT, ASK_REPO
+    mkrepo "ask-$1"; ASK_REPO="$REPO"
+    ASK_OUT="$(env "${NOCI[@]}" -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_E10_ASSUME -u LOKI_E10_INTAKE_ASK -u LOKI_CONSOLE REPO_TTY="$REPO" FIXDIR="$FIX" ASKBIN="$T/askbin" GOAL="$GOAL" ROOT="$ROOT" T="$T" KEYS="$2" python3 -I - <<'PY' 2>&1
+import os, pty, sys, time, select, re, signal
+repo, fix, askbin, root, t, goal, keys = (os.environ[k] for k in ("REPO_TTY", "FIXDIR", "ASKBIN", "ROOT", "T", "GOAL", "KEYS"))
+env = dict(os.environ, GH_CONFIG_DIR=t + "/ghcfg", LOKI_E10_INVOKER="cli", LOKI_CLAUDE_CLI=askbin + "/claude", TERM="xterm-256color",
+           PATH=fix + "/bin:" + os.environ["PATH"], E2E_STUB_MODE="done", E2E_STUB_LOG=t + "/ask-stub-" + keys + ".log", LOKI_JUDGE="on",
+           LOKI_NO_COMPLETIONS="1", LOKI_RECEIPT_SIGNING_KEY_FILE=t + "/k.pem")
+for k in ("REPO_TTY", "FIXDIR", "ASKBIN", "KEYS"): env.pop(k, None)
+os.chdir(repo)
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", root + "/bin/loki", goal], env)
+buf, end, asked_at, sent, quiet = b"", time.time() + 110, None, False, b""
+prompt = b"Choose 1-2, Enter for 1: "
+def pump(s):
+    global buf
+    r, _, _ = select.select([fd], [], [], s)
+    if not r: return True
+    try: chunk = os.read(fd, 4096)
+    except OSError: return False
+    if not chunk: return False
+    buf += chunk; return True
+while time.time() < end:
+    if not pump(0.5): break
+    if asked_at is None and prompt in buf:
+        asked_at = len(buf); t0 = time.time()
+        while time.time() - t0 < 3:
+            if not pump(0.3): break
+        quiet = buf[asked_at:]
+        os.write(fd, {"enter": b"\r", "2": b"2\r", "ctrlc": b"\x03"}[keys]); sent = True
+_, status = os.waitpid(pid, 0)
+text = buf.decode("utf8", "replace")
+q = text.find("Should multiply round its result?")
+redraw = re.search(r"\x1b\[\d*[AJ]|\x1b\[2K", quiet.decode("utf8", "replace"))
+sys.stdout.write(text + "\nASK_ASKED=%d\nASK_CHOICES=%d\nASK_REDRAW_WHILE_ASKED=%d\nASK_RC=%d\n" % (asked_at is not None,
+  int("1. Return the exact product  (default: the request does not say)" in text and "2. Round to an integer" in text),
+  1 if redraw else 0, os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
+PY
+)"
+}
+und_answer() { python3 -I -c 'import glob, json, sys; f = sorted(glob.glob(sys.argv[1] + "/.loki/runs/*/understand.json")); a = (json.load(open(f[-1])).get("asked") or {}).get("answers") or [{}] if f else [{}]; print("%s %s" % (a[0].get("choice"), a[0].get("by")))' "$1"; }
+for k in enter 2; do
+    ask_pty "$k" "$k"; ans="$(und_answer "$ASK_REPO")"; want="0 person"; [ "$k" = 2 ] && want="1 person"
+    grep -qx 'ASK_ASKED=1' <<< "$ASK_OUT" && grep -qx 'ASK_CHOICES=1' <<< "$ASK_OUT" && grep -qx 'ASK_RC=0' <<< "$ASK_OUT" && [ "$ans" = "$want" ] && grep -Eq 'Outcome:[[:space:]]+' <<< "$ASK_OUT" \
+        && ok "ask on a terminal ($k): one question with numbered choices and the default marked; the answer is recorded as the person's choice ($ans) and the run finishes" \
+        || { bad "ask on a terminal ($k): answer '$ans', want '$want'"; grep '^ASK_' <<< "$ASK_OUT" | sed 's/^/    | /'; printf '%s\n' "$ASK_OUT" | tail -5 | cut -c1-200 | sed 's/^/    | /'; }
+    grep -qx 'ASK_REDRAW_WHILE_ASKED=0' <<< "$ASK_OUT" && ok "ask on a terminal ($k): the live console draws nothing over the waiting question for 3 s" || bad "ask on a terminal ($k): the console redrew over the question"
+done
+ask_pty ctrlc ctrlc
+st="$(git -C "$ASK_REPO" status --porcelain --untracked-files=no)"
+grep -qx 'ASK_ASKED=1' <<< "$ASK_OUT" && ! grep -qx 'ASK_RC=0' <<< "$ASK_OUT" && [ "$(git -C "$ASK_REPO" branch --show-current)" = main ] && [ -z "$st" ] && ! grep -q 'multiply' "$ASK_REPO/calc.ts" \
+    && ! grep -q 'implement' "$T/ask-stub-ctrlc.log" 2>/dev/null \
+    && ok "ask on a terminal (Ctrl-C): the run stops at the question with a nonzero exit; the checkout is on main, unchanged, and no build session ran" \
+    || { bad "ask on a terminal (Ctrl-C): branch '$(git -C "$ASK_REPO" branch --show-current)', status '$st'"; grep '^ASK_' <<< "$ASK_OUT" | sed 's/^/    | /'; printf '%s\n' "$ASK_OUT" | tail -5 | cut -c1-200 | sed 's/^/    | /'; }
 
 # 5. provider inference: claude absent, another supported CLI present
 mkdir -p "$T/pbin"

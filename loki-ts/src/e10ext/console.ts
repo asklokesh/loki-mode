@@ -47,6 +47,11 @@ export function fit(line: string, w: number): string {
   return colored ? `${out}\x1b[0m` : out;
 }
 
+/** RELEASE A ASK ONCE: the consoles that own the terminal now. holdConsoles(true) while the supervisor asks a person a question: each wipes its panel,
+ *  stops redrawing and passes every write straight through, and its keys only keep Ctrl-C (stop the run); holdConsoles(false) draws the panel again
+ *  below the answered question and takes the keys back. So the panel neither hides nor overwrites the question and the typed answer. */
+const owning = new Set<{ hold(on: boolean): void }>();
+export function holdConsoles(on: boolean): void { for (const c of owning) c.hold(on); }
 export class LiveConsole {
   private readonly t0: number; private prev: number[] = []; private closed = false; private details = false; private rawOn = false;
   private title = "Loki"; private model = ""; private url: string | null = null; private spent: string | null = null;
@@ -67,6 +72,7 @@ export class LiveConsole {
     // A child that wrote straight to the terminal would get past this wrapper, so while it is installed the engine worker's stderr is piped and passed
     // through process.stderr.write here (runner/worker_proc.ts reads this mark).
     const mark = Symbol.for("loki.consoleOwnsTerminal"), g = globalThis as Record<symbol, unknown>; g[mark] = true; this.unhook.push(() => { g[mark] = false; });
+    owning.add(this); this.unhook.push(() => { owning.delete(this); });
     const onResize = (): void => { if (!this.closed) this.render(); }; process.stdout.on("resize", onResize); this.unhook.push(() => { process.stdout.off("resize", onResize); });
     // Bun's console.log and console.warn write to the terminal without calling process.stdout.write or process.stderr.write, so they would get past the
     // wrapper below too (measured: a wrapped write saw 0 calls for a console.log). While the console is up they go through the streams.
@@ -79,7 +85,7 @@ export class LiveConsole {
       const orig = st.write.bind(st) as (...a: unknown[]) => boolean;
       this.unhook.push(() => { st.write = orig as typeof st.write; });
       st.write = ((chunk: unknown, ...rest: unknown[]): boolean => {
-        if (this.closed) return orig(chunk, ...rest);
+        if (this.closed || this.held) return orig(chunk, ...rest);
         const up = this.rowsDrawn(); if (up > 0) { raw(`\x1b[${up}A\r\x1b[J`); this.prev = []; }
         const r = orig(chunk, ...rest), text = typeof chunk === "string" ? chunk : chunk instanceof Uint8Array ? Buffer.from(chunk).toString("utf8") : "";
         if (text) this.midLine = !text.endsWith("\n");
@@ -110,16 +116,23 @@ export class LiveConsole {
     try {
       stdin.setRawMode(true); stdin.resume(); this.rawOn = true;
       const restore = (): void => { if (this.rawOn) { try { stdin.setRawMode(false); stdin.pause(); } catch { /* the terminal is already gone */ } this.rawOn = false; } };
-      process.once("exit", restore); this.restore = restore;
+      process.once("exit", restore); this.restore = restore; this.rawAgain = (): void => { if (this.rawOn) { try { stdin.setRawMode(true); stdin.resume(); } catch { /* the terminal is already gone */ } } };
       stdin.on("data", (b: Buffer) => {
         const k = b.toString("utf8");
+        if (this.held && k !== "\x03") return; // a person is typing an answer: only Ctrl-C keeps its meaning
         if (k === "d" || k === "D") { this.details = !this.details; this.render(); }
         else if (k === "o" || k === "O") void this.openDashboard().catch(() => { /* openDashboard reports its own failures */ });
         else if (k === "\x03" || k === "q" || k === "Q") { restore(); (this.o.onCancel ?? (() => { process.kill(process.pid, "SIGINT"); }))(); }
       });
     } catch { this.rawOn = false; }
   }
-  private restore: () => void = () => {};
+  private restore: () => void = () => {}; private rawAgain: () => void = () => {}; private held = false;
+  /** See holdConsoles. On hold the panel is wiped and the cursor shown; on release raw mode is set again (a question's reader turns it off when it closes) and the panel is drawn. */
+  hold(on: boolean): void {
+    if (this.closed || on === this.held) return;
+    if (on) { const up = this.rowsDrawn(); this.out(`${up > 0 ? `\x1b[${up}A\r\x1b[J` : ""}\x1b[?25h`); this.prev = []; this.midLine = false; this.held = true; return; }
+    this.held = false; this.rawAgain(); this.render();
+  }
 
   /** The o key: this run's page in the dashboard (the Control Plane), in the browser. A running dashboard is used; none running, one is started the
    *  way `loki control serve` starts it (in this repository, so it reads this run in) and waited on for about 5 seconds. The page is the run's own
@@ -239,7 +252,7 @@ export class LiveConsole {
    *  become too narrow for counts as the rows it wraps to), each line of the new frame over a wiped row, then everything below wiped, so a shorter
    *  frame leaves nothing of a longer one. Every line of a frame fits the width and a live frame fits the height (frame()), so the count is exact. */
   private render(final = false): void {
-    if (this.closed) return;
+    if (this.closed || (this.held && !final)) return;
     const f = this.frame(final), up = this.rowsDrawn();
     let s = `\x1b[?25l${up === 0 && this.midLine ? "\n" : ""}${up > 0 ? `\x1b[${up}A` : ""}`; this.midLine = false;
     for (const l of f) s += `\r\x1b[2K${l}\n`;
