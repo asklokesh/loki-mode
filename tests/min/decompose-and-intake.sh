@@ -1071,12 +1071,20 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   res("ASK12 answer time is not counted from the run's start: a stage under a shorter limit waits inside holdClock and completes, the review room leaves the wait out, the receipt keeps the real start, a fired timer never fires again",
     plan !== undefined && evs.includes("person.waited") && heldSeen >= 550 && room >= noWait && startSeen === t0 && fired === 1, { plan, evs, heldSeen, room, noWait, startSeen, t0, fired });
 }
+// Leg 13 (rel-a-fix1): a quote from the request settles a choice (task_preferred) only when the request states that preference. A request that names both
+// options, or carries the quote only in a question, leaves the choice open: the default is Evidence (none) and holds the label (seal.ts runPickedChoice on
+// the line the stage produced). A request that plainly prefers one option still counts. Plant: confirmedBasis without the other-choice and question checks (ASK13 red).
+{ const pick = async (n: string, task: string) => { reply = { ...base, assumptions: [], questions: [q({ default_reason: 'the request says "delete them"' })] }; const r = await pl.understandFor(mk(n), { source: "text" }, task, null, null); return ((r.data["understand_decisions"] as string[] | undefined) ?? [])[0] ?? ""; };
+  const both = await pick("both-named", "expire old sessions. When a session expires, delete them or keep them and mark them expired, whichever fits the code"), asked = await pick("asked-only", "expire old sessions. Should we delete them when they expire"), plain = await pick("plain", "expire old sessions and delete them once they expire, no record is kept");
+  res("ASK13 the request's own words settle a choice only when it states the preference: naming both options or asking reads Evidence (none) and holds the label; a plain preference counts",
+    both.includes("Evidence (none)") && se.runPickedChoice(both) && asked.includes("Evidence (none)") && se.runPickedChoice(asked) && plain.includes("Evidence (task_preferred)") && !se.runPickedChoice(plain), { both, asked, plain });
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*"PASS ASK12"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*"PASS ASK12"*"PASS ASK13"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode

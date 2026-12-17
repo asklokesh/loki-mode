@@ -174,7 +174,7 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
       const d = defaultIndex(q), person = got?.[i];
       if (typeof person === "number") answers.push({ question: q.question, choice: person, by: "person", basis: "answered", evidence: "the person chose it before the build" });
       else if (q.blocks && process.env.LOKI_E10_ASSUME !== "1") answers.push({ question: q.question, choice: null, by: "none", basis: "none", evidence: "no default can be defended from the evidence" });
-      else { const c = confirmedBasis(q.default_reason, src, d === null ? "" : q.choices[d]!); answers.push({ question: q.question, choice: d, by: d === null ? "none" : "default", basis: d === null ? "none" : c.basis, evidence: d === null ? "the default names none of the choices" : c.evidence }); }
+      else { const c = confirmedBasis(q.default_reason, src, d === null ? "" : q.choices[d]!, q.choices.filter((_, k) => k !== d)); answers.push({ question: q.question, choice: d, by: d === null ? "none" : "default", basis: d === null ? "none" : c.basis, evidence: d === null ? "the default names none of the choices" : c.evidence }); }
     }
     if (!prior) writeUnderstand(ctx.runDir, { ...rec, asked: { attended: here && got !== null, answers } });
     const blocked = qs.flatMap((q, i) => (answers[i]?.by === "none" && q.blocks ? [q] : []));

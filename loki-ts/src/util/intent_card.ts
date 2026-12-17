@@ -238,7 +238,8 @@ export function defaultIndex(q: Pick<UnderstandQuestion, "choices" | "default">)
 }
 /** Where a default's evidence was confirmed by code, never by the model's word (lead ruling 5): answered (a person chose it at the start), maintainer (a quote
  *  found in a comment by a trusted author), existing_tests (a quote found in a named test file at the base), docs (a quote found in a named documentation file
- *  at the base), task_preferred (a quote found in the request itself: its own words settle it, ruling 6), else none. The quote must name the picked option
+ *  at the base), task_preferred (a quote found in the request itself, in a statement that names no other choice and is not a question or an either/or:
+ *  its own words settle it, ruling 6), else none. `others` are the question's other choices. The quote must name the picked option
  *  (its text, or every word of three letters or more in it). Only none holds the label (seal.ts runPickedChoice). */
 export type DecisionBasis = "answered" | "maintainer" | "existing_tests" | "docs" | "task_preferred" | "none";
 export interface EvidenceSources { task: string; comments: readonly { author: string; association: string; body: string }[]; fileAtBase: (path: string) => string | null; isTest: (path: string) => boolean }
@@ -250,7 +251,7 @@ export const quotesIn = (reason: string): string[] => [...reason.matchAll(/"([^"
 /** Repository paths a reason names (a token with a slash or a file extension). Pure. */
 export const pathsIn = (reason: string): string[] => [...new Set((reason.match(/[A-Za-z0-9_@.\-/]+/g) ?? []).map((t) => t.replace(/^\.\//, "").replace(/[.:,;]+$/, "")).filter((t) => t.length >= 3 && (/\//.test(t) || /\.[A-Za-z0-9]{1,6}$/.test(t)) && !/^https?:/.test(t)))];
 /** The basis code can confirm for a default's reason, checked in the order above. Never throws. */
-export function confirmedBasis(reason: string, src: EvidenceSources, choice = ""): { basis: DecisionBasis; evidence: string } {
+export function confirmedBasis(reason: string, src: EvidenceSources, choice = "", others: readonly string[] = []): { basis: DecisionBasis; evidence: string } {
   try {
     const words = (choice.toLowerCase().match(/[a-z0-9_]{3,}/g) ?? []), names = (q: string): boolean => { const l = q.toLowerCase(); return !choice.trim() || l.includes(choice.trim().toLowerCase()) || (words.length > 0 && words.every((w) => l.includes(w))); };
     const all = quotesIn(reason), quotes = all.filter(names); // a quote confirms a pick only when it names the picked option: a true but unrelated quote confirms nothing
@@ -263,7 +264,12 @@ export function confirmedBasis(reason: string, src: EvidenceSources, choice = ""
       if (q) return { basis: want, evidence: `${p} at the base commit says ${JSON.stringify(q)}` };
     }
     const own = quotes.find((q) => has(src.task, q));
-    return own ? { basis: "task_preferred", evidence: `the request says ${JSON.stringify(own)}` } : { basis: "none", evidence: "the quoted text was not found in a trusted comment, a named test or doc file at the base, or the request" };
+    if (!own) return { basis: "none", evidence: "the quoted text was not found in a trusted comment, a named test or doc file at the base, or the request" };
+    // ruling 6 only for a request that states its preference: one that also names another choice, or carries the quote in a question or an either/or, leaves the choice open
+    const task = flat(src.task).toLowerCase(), other = others.find((o) => { const mine = new Set(words), ws = (o.toLowerCase().match(/[a-z0-9_]{3,}/g) ?? []).filter((w) => !mine.has(w)); return o.trim() !== "" && (task.includes(o.trim().toLowerCase()) || (ws.length > 0 && ws.every((w) => new RegExp(`\\b${w}\\b`).test(task)))); });
+    if (other) return { basis: "none", evidence: `the request also names another choice (${JSON.stringify(other)}), so it does not settle this one` };
+    const open = flat(src.task).split(/(?<=[.?!;])\s+/).filter((t) => t.toLowerCase().includes(own.toLowerCase())).some((t) => /\?\s*$/.test(t) || /^\W*(?:should|shall|do|does|did|can|could|would|will|is|are|which|what|how)\b/i.test(t) || /\b(?:either|whether|or)\b/i.test(t)); // a question, with or without its mark, or an either/or
+    return open ? { basis: "none", evidence: `the request says ${JSON.stringify(own)} only in a question or an either/or, so it does not settle the choice` } : { basis: "task_preferred", evidence: `the request says ${JSON.stringify(own)}` };
   } catch { return { basis: "none", evidence: "the evidence could not be checked" }; }
 }
 const oneLine = (t: string, n: number): string => { const c = Array.from(t.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim()); return c.length > n ? `${c.slice(0, n - 3).join("")}...` : c.join(""); };
