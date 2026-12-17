@@ -9,6 +9,7 @@
 #   2. sdk/python/loki_mode_sdk/client.py list_projects: call self._get("/api/projects") again: the py projects leg and
 #      "refused methods send no request" fail.
 #   3. sdk/typescript/src/client.ts queryAudit: back to GET /api/v2/audit (dist rebuilt): the ts audit leg and "audit goes to /v1/audit" fail.
+#   4. sdk/typescript/src/client.ts: change any string or signature without rebuilding dist: "dist matches a fresh compile of src" fails and names the file.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -30,6 +31,31 @@ if grep -q "57374" "$ROOT/sdk/typescript/dist/client.js" "$ROOT/sdk/python/loki_
     bad "an SDK still defaults to port 57374"
 else
     ok "no SDK defaults to port 57374"
+fi
+
+# dist is committed and release.yml rebuilds it, so a src change that skips the rebuild leaves npm users on the old behaviour. Compile src into a
+# temp folder with the pinned compiler (the lockfile's typescript, installed under loki-ts) and compare the emitted .js and .d.ts. The .map files
+# hold paths relative to the output folder, so only the code is compared.
+TSC="$ROOT/loki-ts/node_modules/.bin/tsc"
+pin="$(sed -n '/"node_modules\/typescript": {/,/}/s/.*"version": "\([^"]*\)".*/\1/p' "$ROOT/sdk/typescript/package-lock.json" | head -1)"
+if [ -x "$TSC" ]; then
+    have="$("$TSC" -v 2>/dev/null)"; have="${have#Version }"
+    mkdir -p "$T/sdk-dist"
+    if (cd "$ROOT/sdk/typescript" && "$TSC" -p tsconfig.json --outDir "$T/sdk-dist") > "$T/sdk-dist.log" 2>&1; then
+        stale=""
+        for f in "$T/sdk-dist"/*.js "$T/sdk-dist"/*.d.ts; do
+            cmp -s "$f" "$ROOT/sdk/typescript/dist/${f##*/}" || stale="$stale ${f##*/}"
+        done
+        for f in "$ROOT/sdk/typescript/dist"/*.js "$ROOT/sdk/typescript/dist"/*.d.ts; do
+            [ -e "$T/sdk-dist/${f##*/}" ] || stale="$stale ${f##*/}(no longer in src)"
+        done
+        if [ -z "$stale" ]; then ok "sdk/typescript/dist matches a fresh compile of src"
+        else bad "sdk/typescript/dist is older than src in:$stale (compiler $have, package pins ${pin:-unknown}); run tsc in sdk/typescript"; fi
+    else
+        bad "sdk/typescript does not compile with $have: $(tail -3 "$T/sdk-dist.log" | tr '\n' ' ')"
+    fi
+else
+    bad "no TypeScript compiler at loki-ts/node_modules/.bin/tsc (package pins ${pin:-unknown}); run 'bun install --cwd loki-ts --frozen-lockfile'"
 fi
 
 finish

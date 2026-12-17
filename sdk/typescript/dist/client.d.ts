@@ -19,7 +19,7 @@ export declare class AutonomiClient {
     listProjects(): Promise<Project[]>;
     getProject(_projectId: number): Promise<Project>;
     createProject(_name: string, _description?: string): Promise<Project>;
-    listTasks(projectId?: number, status?: string): Promise<Task[]>;
+    listTasks(_projectId?: number, _status?: string): Promise<Task[]>;
     getTask(_taskId: number): Promise<Task>;
     createTask(_projectId: number, _title: string, _description?: string): Promise<Task>;
     listApiKeys(): Promise<ApiKey[]>;
