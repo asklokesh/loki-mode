@@ -3,7 +3,8 @@
 import { cleanQuoted, redactSecrets } from "./redact.ts";
 import { defaultBudgetsOn } from "../engine10/types.ts";
 import { stderrIsTty } from "./term_width.ts";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -60,17 +61,22 @@ export function intentSection(plan: Record<string, unknown> | undefined): string
 }
 
 /** RELEASE A ASK ONCE: the one question channel. The worker has no terminal, so it emits the questions (variant intent_question) and waits for the supervisor,
- *  which owns the terminal, to write the answers here as {"answers":[<0-based choice>, ...]}. Attended only: the supervisor sets LOKI_INTENT_TTY=1 when its
- *  stdin and stdout are a terminal and the person has not opted out (LOKI_E10_INTAKE_ASK=0, or LOKI_E10_ASSUME=1, the resume choice that proceeds on defaults). */
-export interface AskQuestion { question: string; choices: string[]; default: number | null; why?: string }
+ *  which owns the terminal, to write the answers here as {"ask_id":"<id>","answers":[<0-based choice, or null for no answer>, ...]}. Attended only: the supervisor sets LOKI_INTENT_TTY=1 when its
+ *  stdin and stdout are a terminal and the person has not opted out (LOKI_E10_INTAKE_ASK=0, or LOKI_E10_ASSUME=1, the resume choice that proceeds on defaults).
+ *  Every question set carries a fresh ask_id on each question (the supervisor forwards only the questions): the worker removes any earlier answer file before
+ *  it asks, the supervisor writes the id back with the answers, and the worker reads only answers carrying its own id, so the answers to the understand
+ *  questions are never read again as the answer to the LOKI_CONFIRM consent question. */
+export interface AskQuestion { question: string; choices: string[]; default: number | null; why?: string; ask_id?: string }
 export const attended = (env: NodeJS.ProcessEnv = process.env): boolean => env.LOKI_INTENT_TTY === "1";
-/** Worker side: the answers, one choice index per question, or null when the run was stopped while waiting. No timeout: a person is present and the run
- *  changes nothing until they answer (an unanswered question is never a guess). */
-export async function readAnswers(runDir: string, n: number, signal?: AbortSignal, pollMs = 200): Promise<number[] | null> {
+/** One answer: a choice index, or null when the person gave none (the terminal input ended, Ctrl-D): the caller then does what an unattended run does. */
+export type AskAnswer = number | null;
+/** Worker side: the answers to the question set `askId`, one per question, or null when the run was stopped while waiting. No timeout: a person is present and
+ *  the run changes nothing until they answer or end the input (an unanswered question is never a guess). A file from another question set is ignored. */
+export async function readAnswers(runDir: string, n: number, askId: string, signal?: AbortSignal, pollMs = 200): Promise<AskAnswer[] | null> {
   const p = join(runDir, INTENT_ANSWER_FILE);
   for (;;) {
     if (signal?.aborted) return null;
-    if (existsSync(p)) { try { const a = (JSON.parse(readFileSync(p, "utf8")) as { answers?: unknown }).answers; if (Array.isArray(a) && a.length === n && a.every((x) => Number.isInteger(x) && x >= 0)) return a as number[]; } catch { /* half written: read again */ } }
+    if (existsSync(p)) { try { const o = JSON.parse(readFileSync(p, "utf8")) as { ask_id?: unknown; answers?: unknown }, a = o.answers; if (o.ask_id === askId && Array.isArray(a) && a.length === n && a.every((x) => x === null || (Number.isInteger(x) && x >= 0))) return a as AskAnswer[]; } catch { /* half written: read again */ } }
     await new Promise((r) => setTimeout(r, pollMs));
   }
 }
@@ -84,21 +90,37 @@ export function replyChoice(reply: string, q: AskQuestion): number | null {
   const t = reply.trim(); if (t === "") return q.default;
   const n = Number(t); return Number.isInteger(n) && n >= 1 && n <= q.choices.length ? n - 1 : null;
 }
-/** Supervisor side (owns the terminal): asks each question in turn and hands the answers to the worker through the run dir. Opens a reader only when called. */
-export async function askQuestions(questions: AskQuestion[], runDir: string): Promise<void> {
-  const rl = createInterface({ input: process.stdin, output: process.stdout }), answers: number[] = [];
+/** Supervisor side (owns the terminal): asks each question in turn and hands the answers, with the set's ask_id, to the worker through the run dir. Opens a
+ *  reader only when called. End of input (Ctrl-D) answers the open question and the rest with null (no answer), so the worker never waits for ever; Ctrl-C is
+ *  sent on to the run's process group as a terminal interrupt (the reader holds the terminal raw, so the terminal sends none) and writes nothing. */
+export async function askQuestions(questions: AskQuestion[], runDir: string, input: NodeJS.ReadableStream = process.stdin, output: NodeJS.WritableStream = process.stdout, interrupt: () => void = () => process.kill(0, "SIGINT")): Promise<void> {
+  const rl = createInterface({ input, output }), answers: AskAnswer[] = [];
+  let ended = false, interrupted = false, wake: ((r: string | null) => void) | null = null;
+  rl.on("SIGINT", () => { interrupted = true; rl.close(); });
+  rl.on("close", () => { ended = true; wake?.(null); });
   try {
     for (const [i, q] of questions.entries()) {
-      for (;;) { const reply: string = await new Promise((res) => rl.question(`\n${questionText(q, i + 1, questions.length)}`, res)); const c = replyChoice(reply, q); if (c !== null) { answers.push(c); break; } }
+      for (;;) {
+        const reply: string | null = ended ? null : await new Promise<string | null>((res) => { wake = res; rl.question(`\n${questionText(q, i + 1, questions.length)}`, res); });
+        wake = null;
+        if (reply === null) break;
+        const c = replyChoice(reply, q); if (c !== null) { answers.push(c); break; }
+      }
+      if (ended) break;
     }
   } finally { rl.close(); }
-  writeFileSync(join(runDir, INTENT_ANSWER_FILE), `${JSON.stringify({ answers })}\n`, "utf8");
+  if (interrupted) { interrupt(); return; }
+  while (answers.length < questions.length) answers.push(null);
+  writeFileSync(join(runDir, INTENT_ANSWER_FILE), `${JSON.stringify({ ask_id: questions[0]?.ask_id ?? "", answers })}\n`, "utf8");
 }
-/** Worker side: with a person present, emit the questions and wait for the answers; unattended (or nothing to ask) is null at once, never a wait. */
-export async function workerAsk(questions: AskQuestion[], runDir: string, env: NodeJS.ProcessEnv, emit: (data: Record<string, unknown>) => void, signal?: AbortSignal): Promise<number[] | null> {
+/** Worker side: with a person present, remove any earlier answer, emit the questions under a fresh ask_id and wait for their answers; unattended (or nothing
+ *  to ask) is null at once, never a wait. */
+export async function workerAsk(questions: AskQuestion[], runDir: string, env: NodeJS.ProcessEnv, emit: (data: Record<string, unknown>) => void, signal?: AbortSignal): Promise<AskAnswer[] | null> {
   if (!questions.length || !attended(env)) return null;
-  emit({ intent_question: true, questions });
-  return readAnswers(runDir, questions.length, signal);
+  const askId = randomUUID();
+  try { rmSync(join(runDir, INTENT_ANSWER_FILE), { force: true }); } catch { /* the id still keeps an earlier answer out */ }
+  emit({ intent_question: true, ask_id: askId, questions: questions.map((q) => ({ ...q, ask_id: askId })) });
+  return readAnswers(runDir, questions.length, askId, signal);
 }
 /** LOKI_CONFIRM=1: the consent question, asked through the same channel after the card is printed. Returns true when the person declined. */
 export const CONSENT_QUESTION: AskQuestion = { question: "Proceed with this intent?", choices: ["Yes, build it", "No, stop here"], default: 0 };
@@ -107,6 +129,7 @@ export async function workerConfirm(runDir: string, env: NodeJS.ProcessEnv, emit
   if (!attended(env)) { say("Intent confirmation skipped (LOKI_CONFIRM=1 but no interactive TTY)"); return false; }
   const a = await workerAsk([CONSENT_QUESTION], runDir, env, emit, signal);
   if (a?.[0] === 1) { say("Stopped at the intent card: you answered no. Nothing was implemented."); return true; }
+  if (a && a[0] === null) { say("Stopped at the intent card: the input ended before you answered, so there is no consent. Nothing was implemented."); return true; } // LOKI_CONFIRM asks for consent: no answer is not a yes
   return false;
 }
 
