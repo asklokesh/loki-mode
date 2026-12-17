@@ -785,7 +785,7 @@ ag_registry="$(awk '/^_LOKI_AIRGAP_EGRESS_ENV=\(/{f=1;next} f&&/^\)/{f=0} f{gsub
 ag_not="$(awk '/^_LOKI_AIRGAP_EGRESS_NOT=\(/{f=1;next} f&&/^\)/{f=0} f{gsub(/^ *"|\|.*$/,"");print}' "$LOKI_SH")"
 ag_unlisted() {
     local n
-    for n in $(cd "$1" && grep -rhoE 'LOKI_[A-Z_]*(URL|HOST|ENDPOINT|WEBHOOK|ISSUER)[A-Z_]*|DATABASE_URL' --exclude='*.md' --exclude-dir=node_modules --exclude-dir=dist "${AIRGAP_TREES[@]}" 2>/dev/null | sort -u); do
+    for n in $(cd "$1" && grep -rhoIE 'LOKI_[A-Z_]*(URL|HOST|ENDPOINT|WEBHOOK|ISSUER)[A-Z_]*|DATABASE_URL' --exclude='*.md' --exclude-dir=node_modules --exclude-dir=dist "${AIRGAP_TREES[@]}" 2>/dev/null | sort -u); do
         grep -qx "$n" <<<"$ag_registry"$'\n'"$ag_not" || printf '%s ' "$n" # here-string: no writer to kill under pipefail
     done
 }
@@ -796,6 +796,12 @@ mkdir -p "$T/agfx/loki-ts/src" "$T/agfx/packages/control-plane/src"
 printf 'const u = process.env.LOKI_FOO_URL;\n' > "$T/agfx/loki-ts/src/foo.ts"
 printf 'const h = process.env.LOKI_BAR_HOST;\n' > "$T/agfx/packages/control-plane/src/bar.ts"
 [ "$(ag_unlisted "$T/agfx")" = "LOKI_BAR_HOST LOKI_FOO_URL " ] && ok "airgap registry mutation: a new reader under loki-ts/src and under packages/control-plane goes red" || bad "airgap registry mutation: the guard missed a new reader: $(ag_unlisted "$T/agfx")"
+# Binary files are skipped (grep -I): a compiled .pyc that python leaves beside a module (git ignores it) holds the names its source reads, and must not turn
+# the guard red on a tree that has one. The text reader beside it must still turn it red. Plant: drop -I from the grep above (this leg reads LOKI_PYC_URL).
+mkdir -p "$T/agfx/autonomy/__pycache__"
+printf '\x00\x00\x00LOKI_PYC_URL\x00' > "$T/agfx/autonomy/__pycache__/reader.cpython-312.pyc"
+printf 'import os\nu = os.environ.get("LOKI_TXT_URL")\n' > "$T/agfx/autonomy/reader.py"
+[ "$(ag_unlisted "$T/agfx")" = "LOKI_BAR_HOST LOKI_FOO_URL LOKI_TXT_URL " ] && ok "airgap registry: a binary .pyc holding an unlisted name is skipped, while the same kind of name in a text file beside it still goes red" || bad "airgap registry binary skip: gave '$(ag_unlisted "$T/agfx")', want the three text readers only"
 ag_out="$(cd "$T" && env -i PATH="$PATH" HOME="$T/home" LOKI_NO_UPDATE_CHECK=1 LOKI_MIROFISH_URL=https://mirofish.example.invalid/secret-path \
     LOKI_SERVICENOW_URL=https://acme.example.invalid/secret-path bash "$LOKI_SH" doctor --airgap 2>&1 || true)"
 case "$ag_out" in

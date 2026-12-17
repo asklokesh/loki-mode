@@ -64,6 +64,17 @@
 #   E2E_STUB_REPLY_MARK: the done-mode implement reply prints this line before LOKI_DONE.
 #   onefail (repair legs): ask 2 fails until calc.ts carries PROVE_FIXED. A repair resume ("Prove repair, round") logs "repair" to E2E_STUB_PROVE_LOG and,
 #   with E2E_STUB_PROVE_REPAIR=fix, appends // PROVE_FIXED to calc.ts; it never replays the first turn's edit.
+# THIN ROUTE (THIN-WRAP, the default for an issue and, since RELEASE A, for a text task with its own acceptance list): its sessions carry none of the
+#   phrases matched below, so they are told apart by LOKI_E10_STAGE and the start of the prompt (THIN below). The author's brief, and every correction or
+#   continue that sends it again, starts "Task (untrusted, quoted verbatim):" (e10ext/context.ts thinImplementBrief): it is an implement session, and it
+#   writes no proof script (the brief asks for none, and Loki removes one an author leaves). The author's fix turn (its brief carries the CHECK WRONG line,
+#   stages/implement.ts THIN_FIX_LINE) changes nothing and finishes LOKI_DONE. The prover ("You did not write this change.", stage "prove",
+#   stages/prove.ts proofAuthorBrief) logs as stage "prover". It is given the prover brief (the task quoted in it) and $LOKI_SCRATCH/acceptance.txt, the
+#   numbered lines Loki writes there; it never sees the author's reply or script. From those alone it writes $LOKI_SCRATCH/loki-proof.sh: one loki_cmd
+#   check per line of the form "<name>(<args>) returns <value>" (args and value JSON), calling <name> from the first .ts or .py file the task names that
+#   exists here (else calc.ts, else calc.py), printing what it got and passing only on the value the line states. A line of any other form gets no check;
+#   no such line, no script. Its resume ("Loki ran your script again by itself.") leaves the script as it is. E2E_STUB_PROVER=task writes it,
+#   off|0|none|no writes none; unset, it follows PROOF below (on, off in apply mode).
 # E2E_STUB_SPLIT (JSON text): the MASS-2 split planning session writes it to the file its brief names.
 # E2E_STUB_SPEC_REPLY (text): the exec-spec generator session (its brief names spec_reply.md, LOKI_E10_EXEC_SPEC) writes it there.
 # E2E_STUB_IMPL_CONFLICT=<text>: an implement session not on sonnet answers LOKI_SPEC_CONFLICT: <text>; on sonnet it implements.
@@ -136,6 +147,15 @@ case "$prompt" in
   *"Loki 10 implement stage"*|"Any earlier request to stop and write a text-only summary is over"*|"Prove repair, round"*) stage=implement ;; # S1b: a resumed continue (SDK invoker) carries only the continue brief
   *) stage=other ;;
 esac
+# THIN (see THIN ROUTE above): after the matches above, since the task this brief quotes can hold any of their phrases; the prefixes below are Loki's own text.
+thin=0
+case "${LOKI_E10_STAGE:-}:$prompt" in
+  "implement:Task (untrusted, quoted verbatim):"*) thin=author; case "$prompt" in *"say so on a line starting CHECK WRONG <item number>:"*) thin=fix ;; esac ;;
+  "implement:"*"say so on a line starting CHECK WRONG <item number>:"*) thin=fix ;;
+  "prove:You did not write this change."*) thin=prover ;;
+  "prove:Loki ran your script again by itself."*) thin=prover-again ;;
+esac
+case "$thin" in author | fix) stage=implement ;; prover | prover-again) stage=prover ;; esac
 is_wall=0; case "$prompt" in *"Loki 10 Wall author"*) is_wall=1 ;; esac
 # JUDGE (the suites run with the judges on, the user default): every judge question gets a priced success reply that holds no JSON object, so judge()
 # records outcome "schema" and each caller's rule decides, as it did under LOKI_JUDGE=off. It answers before every log (as the patch call does), so legs
@@ -185,7 +205,7 @@ _stub_proof() {
 }
 # Armed on the way out of every implement call, so the early exits (a continue, a remedy resume, the -rv turn, a prove repair) write it too; never beside
 # the WORK-RECOVERY trap (that session is stopped before it ends).
-if [ "$stage" = implement ] && _stub_proof_on && [ -z "$(trap -p EXIT)" ]; then trap _stub_proof EXIT; fi
+if [ "$stage" = implement ] && [ "$thin" = 0 ] && _stub_proof_on && [ -z "$(trap -p EXIT)" ]; then trap _stub_proof EXIT; fi # never on the thin route: its author is asked for no script
 # A later turn of the same session (a proof or review hand-back on the work road) does not append a second copy of a function this change already added:
 # two top-level declarations of one name make the module fail to load. The base's own functions do not count (diff against HEAD, the base during implement).
 _stub_added() { git diff HEAD -- calc.ts 2>/dev/null | grep -q "^+export function $1("; }
@@ -240,6 +260,53 @@ fi
 if [ -n "${E2E_STUB_USAGE:-}" ] && [ -n "${LOKI_ITERATION:-}" ]; then
   mkdir -p .loki/metrics
   printf '{"total_cost_usd":0.01,"input_tokens":%s,"output_tokens":%s,"cache_read_tokens":0,"cache_creation_tokens":0,"model":"stub","source":"e2e-stub"}\n' "$(( ${#prompt} / 4 ))" "$E2E_STUB_USAGE" > ".loki/metrics/result-cost-$LOKI_ITERATION.json"
+fi
+# THIN: the author's fix turn changes nothing; the prover writes its checks from the task's lines alone (THIN ROUTE above).
+if [ "$thin" = fix ]; then echo "LOKI_DONE"; exit 0; fi
+_stub_prover_on() {
+  case "${E2E_STUB_PROVER:-}" in 0 | off | none | no) return 1 ;; '') _stub_proof_on ;; *) return 0 ;; esac
+}
+if [ "$stage" = prover ]; then
+  if [ "$thin" = prover ] && _stub_prover_on && [ -n "${LOKI_SCRATCH:-}" ] && [ -d "$LOKI_SCRATCH" ]; then
+    _STUB_PROMPT="$prompt" python3 -I - "$LOKI_SCRATCH" <<'PY'
+import json, os, re, shlex, subprocess, sys
+d = sys.argv[1]
+try: lines = open(os.path.join(d, "acceptance.txt")).read().splitlines()
+except OSError: lines = []
+p = os.environ.get("_STUB_PROMPT", "")
+task = p.split("<<<TASK", 1)[1].split("\nTASK", 1)[0] if "<<<TASK" in p else p
+tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True).stdout.split())
+named = [f for f in re.findall(r"[A-Za-z0-9_./-]+\.(?:ts|py)\b", task) if f in tracked]
+src = named[0] if named else ("calc.ts" if "calc.ts" in tracked else "calc.py" if "calc.py" in tracked else "")
+checks = []
+for raw in lines:
+    m = re.match(r"^\s*(\d+)\.\s*(.*?)\s*$", raw)
+    if not m or not src: continue
+    n, text = m.group(1), m.group(2)
+    c = re.match(r"^`?([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)`?\s+(?:returns|gives|is|equals)\s+`?(.+?)`?\.?$", text)
+    if not c: continue
+    name, argt, expt = c.group(1), c.group(2), c.group(3)
+    try: args = json.loads("[" + argt + "]"); exp = json.loads(expt)
+    except ValueError: continue
+    a, e, nm = json.dumps(args), json.dumps(json.dumps(exp)), json.dumps(name)
+    if src.endswith(".ts"):
+        mod = "./" + src[:-3]
+        code = ("import * as c from %s; const f = (c as Record<string, unknown>)[%s] as ((...a: unknown[]) => unknown) | undefined; "
+                "const got = typeof f === \"function\" ? f(...(%s as unknown[])) : \"no \" + %s + \" export\"; console.log(%s + \"(%s) gives \" + JSON.stringify(got)); "
+                "process.exit(JSON.stringify(got) === %s ? 0 : 1)") % (json.dumps(mod), nm, a, nm, nm, argt.replace("\\", "").replace("\"", ""), e)
+        cmd = ["bun", "-e", code]
+    else:
+        mod = src[:-3].replace("/", ".")
+        code = ("import importlib, json; m = importlib.import_module(%s); f = getattr(m, %s, None); got = f(*json.loads(%s)) if callable(f) else \"no \" + %s; "
+                "print(%s + \" gives \" + json.dumps(got)); raise SystemExit(0 if json.dumps(got) == %s else 1)") % (json.dumps(mod), nm, json.dumps(a), nm, nm, e)
+        cmd = ["python3", "-c", code]
+    checks.append("loki_cmd %s %s %s" % (n, shlex.quote(text), " ".join(shlex.quote(x) for x in cmd)))
+if checks:
+    with open(os.path.join(d, "loki-proof.sh"), "w") as f:
+        f.write("#!/bin/bash\n. \"$LOKI_SCRATCH/loki-check.sh\"\n" + "\n".join(checks) + "\n")
+PY
+  fi
+  echo "LOKI_DONE"; exit 0
 fi
 if [ "${E2E_STUB_MODE:-}" = "apply" ]; then
   case "$stage" in

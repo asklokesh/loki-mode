@@ -3831,6 +3831,85 @@ case "$TWF" in "VERIFIED "*) bad "RELEASE A ASK5: a wrong text-goal change read 
     [ "$TWSESS" = "author prover " ] && grep -qE '"road": ?"work"' "$TWRUN/events.jsonl" && grep -qF 'Then run the product the way a person reaches what you changed' "$TWRUN/implement-brief.txt" && grep -qF 'LOKI_UNFINISHED: <what is left> when something the task requires' "$TWRUN/implement-brief.txt" \
         && ok "RELEASE A ASK5: a wrong text-goal change on the thin route (the author once, an independent prover, the run-the-product line and the task's finish line in the brief) whose author left a passing script of its own and whose prover left none is FAILED (the repository's own test of multiply fails) and carries the independent-proof note, never VERIFIED ($TWF)" || bad "RELEASE A ASK5 sessions '$TWSESS' road or brief: $(grep -oE '"road": ?"[a-z]*"' "$TWRUN/events.jsonl" | head -1)" ;;
     *) bad "RELEASE A ASK5 gave: $TWF (sessions '$TWSESS')" ;; esac
+# RELEASE A DEFAULT-ROUTE legs (DT): the twelve RW-02 legs above pin the older author-proof route (LOKI_E10_THIN_WRAP=0); these run the same text goal with
+# its own list (list.md) on the default route through the plain e2e stub, which answers the thin route itself (fixtures/e2e/bin/claude THIN ROUTE): the
+# author once (no script asked or written), then a separate prover that writes one check per acceptance line from the task alone ("multiply(2, 3) returns 6":
+# calls multiply from calc.ts and passes only on 6), never seeing the author's reply or script. dt_facts reads: verdict, thin, the prover's status and
+# rounds, Loki's own re-runs, the receipt's line statuses, and whether a hold is the own-run failure, the no-script note or review open.
+# Plants (each turns its leg red; restored by commit): DT-1 seal.ts proofNotes never set (the failing re-run note is gone: prover-fails reads own=no);
+# DT-2 proof_rerun.ts ruleStatus counts a line with no check as met (cut reads met,met); DT-3 supervisor.ts runSupervisor drops the line that sets the
+# worker's flag from run.started's road (the resumed half is not thin); DT-4 closure.ts reviewHolds returns [] (reviewholds reads no review open).
+DTD="$T/dtroute"; mkdir -p "$DTD/bin"
+cat > "$DTD/bin/claude" <<DTSTUB
+#!/bin/bash
+# cut (the DT cut leg): the prover session cuts its copy of the acceptance lines to the first one before it writes its checks. fixedit (DT reviewholds):
+# the author's fix turn (-impl-pf, the thin route's only one) also adds a comment line, as RW-02's turnedit does, so the review reads the fix again.
+case "\${LOKI_E10_STAGE:-}:\${LOKI_ITERATION:-}" in implement:*-impl-pf*) [ -f "$DTD/fixedit" ] && printf '// fix turn\n' >> calc.ts ;; esac
+if [ -f "$DTD/cut" ] && [ "\${LOKI_E10_STAGE:-}" = prove ] && [ -f "\${LOKI_SCRATCH:-/nonexistent}/acceptance.txt" ]; then head -1 "\$LOKI_SCRATCH/acceptance.txt" > "\$LOKI_SCRATCH/acceptance.new" && mv "\$LOKI_SCRATCH/acceptance.new" "\$LOKI_SCRATCH/acceptance.txt"; fi
+exec "$FIX/bin/claude" "\$@"
+DTSTUB
+chmod +x "$DTD/bin/claude"
+dt_engine() { # dt_engine <name> [VAR=value...] -> DTOUT, DTRUN, DTSESS; DT_REUSE=<an earlier leg's directory> runs again in the same repository (the resume leg)
+    local name="$1" d; shift
+    if [ -n "${DT_REUSE:-}" ]; then d="$DT_REUSE"; else
+        d="$(mktemp -d "$T/dt.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
+        git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid
+        git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$d/repo" commit -q -m base
+    fi
+    DTDIR="$d"
+    DTOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_ISSUE_JSON -u LOKI_E10_WORK_ROAD -u LOKI_E10_THIN_WRAP -u E2E_STUB_PROOF -u E2E_STUB_PROVER LOKI_E10_DEFAULT_BUDGETS=1 \
+        LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$DTD/bin/claude" PATH="$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" E2E_STUB_PROMPT_LOG="$d/prompt" \
+        E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$RWD/list.md" --no-pr </dev/null 2>&1)"
+    DTRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"; DTSESS="$(tr '\n' ' ' < "$d/stub.log" 2>/dev/null)"
+    echo "    default route $name: sessions $DTSESS"
+}
+dt_facts() { python3 -I - "$DTRUN" <<'DTPY'
+import json, os, sys
+rd = sys.argv[1]
+try: ev = [json.loads(l) for l in open(os.path.join(rd, "events.jsonl"))]
+except Exception: print("no events"); sys.exit(0)
+try: r = json.load(open(os.path.join(rd, "receipt.json")))
+except Exception: r = {}
+impl = next((e["data"] for e in ev if e["type"] == "stage.completed" and e.get("stage") == "implement"), {})
+pa = impl.get("proof_author") or {}
+held = r.get("held_by") or []
+det = lambda k, t: any(h.get("kind") == k and str(h.get("detail") or "").startswith(t) for h in held)
+print(" ".join([str(r.get("verdict")), "thin=" + str(impl.get("thin", False)).lower(), "pa=" + str(pa.get("status", "none")).replace(" ", "_"), "rounds=" + str(pa.get("rounds", 0)),
+    "reruns=" + str(sum(1 for e in ev if e["type"] == "proof.rerun")), "receipt=" + (",".join(str(x.get("status")) for x in r.get("issue_acceptance") or []) or "none"),
+    "own=" + ("yes" if det("open note", "Loki's own re-run of the session's proof script did not pass") else "no"),
+    "noscript=" + ("yes" if any(str(n).startswith("no proof script:") for n in r.get("not_proven", [])) else "no"),
+    "open=" + ("yes" if any(h.get("kind") == "review open" for h in held) else "no")]))
+DTPY
+}
+# DT ok (the anchor): a right change on the default route is VERIFIED on Loki's own run of the prover's checks; the prover's brief never carries the author's reply.
+rm -f "$DTD/cut"; dt_engine ok E2E_STUB_REPLY_MARK=DT-AUTHOR-REPLY-ONLY; DTF="$(dt_facts)"
+[ "$DTF" = "VERIFIED thin=true pa=script rounds=1 reruns=1 receipt=met,met own=no noscript=no open=no" ] && [ "$(sed 's/review prover/prover review/' <<< "$DTSESS")" = "implement prover review linecheck " ] && [ -s "$DTDIR/prompt.prover0" ] && ! grep -q DT-AUTHOR-REPLY-ONLY "$DTDIR/prompt.prover0" \
+    && ok "DT ok: a right change on the default route is VERIFIED: the author once, a prover that never saw the author's reply, both lines met by Loki's own run ($DTSESS)" || bad "DT ok gave: $DTF (sessions '$DTSESS')"
+# DT prover-fails: the change is wrong (multiply adds); the prover's checks fail in Loki's own run, the author's one fix turn changes nothing, the prover is
+# resumed once, and the run is never VERIFIED: both lines unmet and held by the own-run failure. Plant DT-1 turns it red.
+dt_engine prover-fails E2E_STUB_MODE=wrong; DTF="$(dt_facts)"
+case "$DTF" in "VERIFIED "* | "ALREADY_SATISFIED "*) bad "DT prover-fails: a wrong change on the default route read $DTF" ;;
+    *" thin=true pa=script rounds=2 "*" receipt=unmet,unmet own=yes noscript=no "*) ok "DT prover-fails: the prover's checks fail on a wrong change, the fix turn and the prover's resume run, and the run is $(cut -d' ' -f1 <<< "$DTF") with both lines unmet and the own-run failure held ($DTSESS)" ;;
+    *) bad "DT prover-fails gave: $DTF (sessions '$DTSESS')" ;; esac
+# DT cut: the right change, but the prover cuts its copy of the acceptance lines to the first one and checks only that. Loki's own lines are fixed before
+# the session: line 2 has no check, so the run is not VERIFIED and line 2 is not met. Plant DT-2 turns it red.
+: > "$DTD/cut"; dt_engine cut; DTF="$(dt_facts)"; rm -f "$DTD/cut"
+case "$DTF" in "VERIFIED "* | "ALREADY_SATISFIED "*) bad "DT cut: a run whose prover checked one of two lines read $DTF" ;;
+    *" thin=true pa=script "*" receipt=met,unmet "*) ok "DT cut: a prover that cuts its copy of the acceptance lines to one still faces both lines; the run is $(cut -d' ' -f1 <<< "$DTF") with line 2 unmet ($DTSESS)" ;;
+    *) bad "DT cut gave: $DTF (sessions '$DTSESS')" ;; esac
+# DT resume: a default-route run cut by a usage limit in the author's session and started again resumes the same run on the thin route, runs the prover and
+# is VERIFIED on its checks. Plant DT-3 turns it red.
+dt_engine resume E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/dt-resume.mark"; DTCUT="$(grep -E '^Outcome:' <<< "$DTOUT" | tr -s ' ')"
+DT_REUSE="$DTDIR" dt_engine resume2 E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/dt-resume.mark"; DTF="$(dt_facts)"
+[ "$DTCUT" = "Outcome: CANCELLED" ] && [ "$(ls "$DTDIR"/repo/.loki/runs | wc -l | tr -d ' ')" = 1 ] && [ "$DTF" = "VERIFIED thin=true pa=script rounds=1 reruns=1 receipt=met,met own=no noscript=no open=no" ] \
+    && ok "DT resume: a default-route run cut in the author's session and started again resumes the same run on the thin route, its prover runs, and it is VERIFIED on Loki's own run" || bad "DT resume gave: cut '$DTCUT', runs $(ls "$DTDIR"/repo/.loki/runs 2>/dev/null | wc -l | tr -d ' '), $DTF ($(grep -E '^(Outcome|Reason|engine10:)' <<< "$DTOUT" | tr '\n' ' ' | cut -c1-400))"
+# DT reviewholds: the reviewer flags two findings and every follow-up says they are still open; the author's fix turn adds only a comment line, so the
+# review reads it again. The prover's checks pass, and the run is still held by review open, never VERIFIED. Plant DT-4 turns it red. (A fix turn that
+# changes nothing gets no follow-up read and reads VERIFIED here, as it does on the author-proof route with LOKI_E10_THIN_WRAP=0: measured 2026-12-17.)
+: > "$DTD/fixedit"; dt_engine reviewholds LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG "E2E_STUB_REVIEW_EXTRA=STILL OPEN: 2"; DTF="$(dt_facts)"; rm -f "$DTD/fixedit"
+case "$DTF" in "VERIFIED "* | "ALREADY_SATISFIED "*) bad "DT reviewholds: a run whose review findings stayed open read $DTF" ;;
+    *" thin=true pa=script "*" receipt=met,met own=no noscript=no open=yes") ok "DT reviewholds: a flag still open after the author's fix turn holds a default-route run whose prover's checks pass: $(cut -d' ' -f1 <<< "$DTF"), held by review open ($DTSESS)" ;;
+    *) bad "DT reviewholds gave: $DTF (sessions '$DTSESS')" ;; esac
 # Cell 12: LOKI_E10_THIN_WRAP=0 is the 11.185.0 route: the full brief on file, no prover, no thin record. (The RW-02 issue json legs above keep their exact
 # 11.185.0 expectations with the same switch.)
 tw_cfg
