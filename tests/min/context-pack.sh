@@ -62,6 +62,9 @@
 #  27. self_review.ts banFlags: drop the base-usage exemption (RC); rc_bans flags DataKey<any>.
 #  28. self_review.ts banFlags: drop the exceptions loop (RC); rc_bans flags `as const`.
 #  29. self_review.ts selfReviewChecks: `if (false && repoConventionsOn(env)` (RC); rc_item reads no conventions item.
+#  LARGE-REPO plants (#842): safe_git.ts safeGit: `maxBuffer` without the `?? SAFE_GIT_MAX_BUFFER` default (lg_default and lg_overflow fail); the same in safeGitSpawn (lg_overflow fails);
+#      noteOverflow's write removed (lg_overflow fails); repomap.ts listRepoFiles: `ls-files` without `-z` (lg_default fails on the newline and quote names); buildRepoMap: the `if (failed) throw` line
+#      removed (lg_broken fails: an empty map is built and cached); insideWorkTree always true (lg_outside fails: a quiet non-repository becomes a failure).
 #  10. loki-ts/src/e10ext/scope.ts flagOutsideScope: `mine = (f: string): boolean => false` (CS); cs_on fails (the asked-for changelog edit is flagged).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -524,6 +527,26 @@ if (process.env.FW_REAL_TC) { const r = wf(process.env.FW_REAL_TC, ["pkg/mod.py"
   const env = { LOKI_E10_WORK_ROAD: "1" }, count = (s: string, k: string) => s.split(k).length - 1, SENT = "compare every field of that record before and after";
   out.ip_proof = [count(cx.proveByRunningBlock("claude", "issue", env), SENT), count(cx.proveByRunningBlock("claude", "text", env), SENT), cx.proveByRunningBlock("claude", "issue", env).includes(`${cx.PROVE_BY_RUNNING_BLOCK} When the change reads, moves`), cx.proveByRunningBlock("claude", "text", env).startsWith(cx.PROVE_BY_RUNNING_BLOCK)].join(",");
 }
+// LARGE-REPO (#842): a repository whose file list passes 1 MiB (the default synchronous output limit of node and bun) is read whole, with names git would quote or split on a newline intact; a repository git cannot list fails loudly and caches nothing; outside a repository stays quiet.
+{ const { listRepoFiles } = await import(join(SRC, "engine10/repomap.ts")), { safeGit, safeGitSpawn } = await import(join(SRC, "util/safe_git.ts")), { cachedRepoMap, readRepoMapCache } = await import(join(SRC, "engine10/cache.ts"));
+  const { spawnSync: gsp } = await import("node:child_process"), { existsSync: exs, readdirSync: rdd } = await import("node:fs");
+  const lg = join(T, "lg"); mkdirSync(lg, { recursive: true }); gsp("git", ["init", "-q", "-b", "main"], { cwd: lg });
+  const blob = gsp("git", ["hash-object", "-w", "--stdin"], { cwd: lg, input: "x\n", encoding: "utf8" }).stdout.trim(), N = 26000, odd = ["dir/odd\nname.txt", "dir/caf\u00e9 \"q\".txt"];
+  const names = Array.from({ length: N }, (_, i) => `module${i % 97}/component_directory_${i % 13}/generated_source_file_number_${i}.txt`).concat(odd);
+  const ui = gsp("git", ["update-index", "-z", "--index-info"], { cwd: lg, input: names.map((x) => `100644 ${blob} 0\t${x}\0`).join("") }); // no file is written: the index alone carries the list
+  const full = safeGit(lg, ["ls-files", "-z"]), big = listRepoFiles(lg, 1_000_000);
+  out.lg_setup = ui.status === 0 && full.length > 1024 * 1024 ? "over1MiB" : `bad:${ui.status}:${full.length}`;
+  out.lg_default = big.files.length === names.length && !big.failed && !big.truncated && odd.every((x) => big.files.includes(x)) ? "whole" : `bad:${big.files.length}`;
+  const seen: string[] = [], realW = process.stderr.write.bind(process.stderr); process.stderr.write = ((c: string | Uint8Array) => { seen.push(String(c)); return true; }) as typeof process.stderr.write;
+  const small = (() => { try { safeGit(lg, ["ls-files", "-z"], { maxBuffer: 1 << 20 }); return "returned"; } catch (e) { return (e as { code?: string }).code ?? "threw"; } })(), sp1 = safeGitSpawn(lg, ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1 << 20 }), sp0 = safeGitSpawn(lg, ["ls-files", "-z"], { encoding: "utf8" });
+  out.lg_overflow = [small, sp1.status, (sp1.error as { code?: string } | undefined)?.code, sp0.status, sp0.stdout.length === full.length, seen.length, /git ls-files wrote more than 1 MiB/.test(seen[0] ?? "")].join(","); seen.length = 0;
+  const bad = join(T, "lg-bad"); mkdirSync(bad, { recursive: true }); gsp("git", ["init", "-q", "-b", "main"], { cwd: bad }); writeFileSync(join(bad, "a.ts"), "export const a = 1;\n"); gsp("git", ["add", "a.ts"], { cwd: bad }); writeFileSync(join(bad, ".git", "index"), "not an index file\n");
+  const none = join(T, "lg-none"); mkdirSync(none, { recursive: true });
+  let threw = "no"; const cdir = join(T, "lg-cache"); try { cachedRepoMap(cdir, "tree1", () => buildRepoMap(bad)); } catch (e) { threw = (e as Error).message.slice(0, 24); }
+  const again = listRepoFiles(bad), quiet = listRepoFiles(none); process.stderr.write = realW;
+  out.lg_broken = [threw, again.failed === true, again.files.length, seen.length === 1 && /could not read the file list/.test(seen[0] ?? ""), readRepoMapCache(cdir, "tree1") === null, !exs(cdir) || rdd(cdir).length === 0].join(",");
+  out.lg_outside = [quiet.failed === undefined, quiet.files.length, seen.length].join(",");
+}
 console.log(JSON.stringify(out));
 TS
 
@@ -557,6 +580,11 @@ eqv() { local v; v="$(get "$1")"; [ "$v" = "$2" ] && ok "$3 ($1=$v)" || bad "$3 
 for s in maven gradle dotnet go rust; do eqv "rank_$s" first "L020 $s: the Calc source ranks first for a task naming it"; done
 for s in maven gradle dotnet go rust; do eqv "unnamed_$s" top2 "L020 $s: repo map symbols (Calc.add, Calculator.Add on dotnet) put the Calc source in the top two when the task names no file (a same-score test file can tie)"; done
 eqv no_rank_block omitted "L020 nothing ranks: no Relevant files block (no ls-files head)"
+eqv lg_setup over1MiB "large repo: the test repository's file list is over 1 MiB (built from the index alone)"
+eqv lg_default whole "large repo: listRepoFiles reads all 26002 paths of a list over 1 MiB, names with a newline or a quote intact, with no maxBuffer from the caller"
+eqv lg_overflow "ENOBUFS,,ENOBUFS,0,true,1,true" "large repo: a call past its limit says so once on stderr and throws ENOBUFS (safeGit) or returns a null status with the error (safeGitSpawn), never an empty result; the default limit holds the whole list"
+eqv lg_broken "repository map not built,true,0,true,true,true" "large repo: a repository git cannot list fails the map build (not an empty map), says so once on stderr, and the cache keeps nothing"
+eqv lg_outside "true,0,1" "large repo: outside a git repository the list is quietly empty (no failure, no further note)"
 
 cov_o="$(get cov_opus)"; cov_h="$(get cov_haiku)"
 echo "    coverage of the ts-invoice solution (files, function bodies): opus brief $cov_o, haiku brief $cov_h"
