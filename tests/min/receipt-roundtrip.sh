@@ -22,6 +22,10 @@
 #   Q2 autonomy/loki _pr_is_loki_own: return 1 for every branch: the queue legs for a Loki branch with no or a PARTIAL receipt merge.
 #   Q3 autonomy/loki _pr_is_loki_own: return 1 when the branch cannot be read: the unreadable-branch leg merges.
 #   Q4 autonomy/loki _pr_is_loki_own: return 0 for every branch: the non-Loki queue leg is refused and prints no "carries no Loki receipt" line.
+#   Q5 autonomy/loki cmd_merge run: rebase every pull request before the gate (the old order): the two-entry legs call update-branch and the
+#      queue no longer says the base moved.
+#   Q6 autonomy/loki _pr_needs_update: return 1 always: the BEHIND and DIRTY legs merge or fail at gate: head instead of staying untouched.
+#   Q7 autonomy/loki _merge_pr_gated: drop the jq check (the old if around the loop): the no-jq leg reports no receipt.
 #   M1 (#682) receipt_surface.ts renderReceiptComment: pass the whole comment through maskOutbound (masking at the sink): the R1 canary leg fails on the passport.
 #   H1 seal.ts: leave the "check fails" kind out of held_by; the F0 held_by leg fails (fails [] vs [...]).
 #   V7a closure.ts ruleMode: read "observe" as enforce; S1 fails.
@@ -387,7 +391,8 @@ case "$1 $2" in
     "pr list") cat "$G/list.json" ;;
     "pr checks") rc="$(cat "$G/checks-$3" 2>/dev/null || echo 0)"; [ "$rc" = 1 ] && echo "ci fail"; exit "$rc" ;;
     "pr diff") cat "$G/diff-$3.patch" ;;
-    "pr view") case "$*" in *comments*) cat "$G/comments-$3.txt" 2>/dev/null ;; *headRefOid*) cat "$G/head-$3" ;; *isDraft*) echo false ;; *headRefName*) cat "$G/branch-$3" 2>/dev/null ;; esac ;;
+    "pr view") case "$*" in *comments*) cat "$G/comments-$3.txt" 2>/dev/null ;; *headRefOid*) cat "$G/head-$3" ;; *isDraft*) echo false ;; *headRefName*) cat "$G/branch-$3" 2>/dev/null ;; *mergeStateStatus*) cat "$G/mstate-$3" 2>/dev/null ;; esac ;;
+    "pr update-branch") [ -s "$G/head-after-$3" ] && cp "$G/head-after-$3" "$G/head-$3"; exit 0 ;;
     "pr edit"|"pr merge"|"label create") exit 0 ;;
     *) exit 1 ;;
 esac
@@ -488,8 +493,48 @@ out="$(qrun "$PP/norcpt" feature/hand-written)"
 has "merge queue: a pull request that is not Loki's merges on green checks" "$out" "#1: merged"
 has "merge queue: and the queue says it carries no Loki receipt" "$out" "#1: not a Loki pull request, it carries no Loki receipt; merging on green checks alone"
 out="$(qrun "$PP/norcpt" loki/e10-q5 --dry-run)"
-has "merge queue --dry-run: names the receipt rule for a Loki pull request" "$out" "#1: Loki pull request, would also need a VERIFIED receipt for its head"
+has "merge queue --dry-run: names the receipt rule for a Loki pull request that needs no update" "$out" "#1: Loki pull request, needs no update, would merge only with a VERIFIED receipt for its current head"
 nomerge "merge queue --dry-run"
+
+# Two entries: PR 1 merges, and the base moves under PR 2. The stub's update-branch changes PR 2's head to OTHER_SHA, so a rebase would leave
+# the receipt naming a head the pull request no longer has. A Loki pull request is checked at its current head and never rebased.
+qrun2() { # qrun2 <repoDir> <branch of PR 2> <mergeStateStatus of PR 2> [--dry-run] -> queue output
+    printf '%s' "$HEAD_SHA" > "$PP/gh/head-1"; printf '%s' "$HEAD_SHA" > "$PP/gh/head-2"; printf '%s' "$OTHER_SHA" > "$PP/gh/head-after-2"
+    printf '%s' loki/e10-qa > "$PP/gh/branch-1"; printf '%s' "$2" > "$PP/gh/branch-2"; printf '%s' "$3" > "$PP/gh/mstate-2"; : > "$GH_LOG"
+    (cd "$1" && printf '1\n2\n' > .loki/merge-queue && env PATH="$PP/bin:$PATH" LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/k.pem" bash "$ROOT/bin/loki" merge run ${4:+"$4"} 2>&1; echo "queue file: $(tr '\n' ' ' < .loki/merge-queue)")
+}
+noupdate() { grep -q "^pr update-branch" "$GH_LOG" && bad "$1: the branch was updated" || ok "$1: the branch was not updated"; }
+out="$(qrun2 "$PP/good" loki/e10-qb BEHIND)"
+has "merge queue: the first Loki pull request merges" "$out" "#1: merged"
+has "merge queue: a Loki pull request behind the base says the base moved and a fresh receipt is needed" "$out" "#2: the base moved and this Loki pull request needs an update to merge; its receipt names the old head, so the branch is left untouched and queued, and a fresh receipt for the updated head is needed"
+has "merge queue: for a branch that is only behind it says no loki command writes a receipt" "$out" "#2: no loki command writes a receipt for a pull request that is only behind"
+has "merge queue: the behind Loki pull request stays queued" "$out" "queue file: 2"
+case "$out" in *"gate: head"*) bad "merge queue: the base-moved case was reported as a missing receipt: $out" ;; *) ok "merge queue: the base-moved case is not reported as a missing receipt" ;; esac
+grep -q "^pr merge 2" "$GH_LOG" && bad "merge queue: merged the pull request that needs an update" || ok "merge queue: the pull request that needs an update was not merged"
+noupdate "merge queue: Loki pull request behind the base"
+out="$(qrun2 "$PP/good" loki/e10-qb DIRTY)"
+has "merge queue: a conflicting Loki pull request is pointed at loki address" "$out" "#2: it conflicts with the base: run 'loki address <owner/repo#2> --post' on the branch"
+noupdate "merge queue: conflicting Loki pull request"
+out="$(qrun2 "$PP/good" loki/e10-qb CLEAN)"
+has "merge queue: a second Loki pull request that needs no update merges at its head" "$out" "#2: merged"
+grep -q "^pr merge 2 --squash --match-head-commit $HEAD_SHA$" "$GH_LOG" && ok "merge queue: the second merge is pinned to the verified head" || bad "merge queue log: $(cat "$GH_LOG")"
+noupdate "merge queue: Loki pull request that needs no update"
+out="$(qrun2 "$PP/good" feature/hand-written BEHIND)"
+has "merge queue: a pull request that is not Loki's is still rebased behind a merged one" "$out" "#2: rebased onto new base"
+has "merge queue: and then merges on green checks" "$out" "#2: merged"
+out="$(qrun2 "$PP/good" loki/e10-qb BEHIND --dry-run)"
+has "merge queue --dry-run: a Loki pull request behind the base would stay untouched and queued" "$out" "#2: Loki pull request, would not merge: it needs an update and its receipt names the old head; the branch stays untouched and queued"
+nomerge "merge queue --dry-run (two entries)"
+noupdate "merge queue --dry-run (two entries)"
+
+# No jq: the gate cannot read a receipt and says so, not "no receipt".
+mkdir -p "$PP/nojq"
+for d in $(printf '%s' "$PATH" | tr ':' ' '); do for f in "$d"/*; do [ -x "$f" ] && [ -f "$f" ] && [ "${f##*/}" != jq ] && ln -s "$f" "$PP/nojq/${f##*/}" 2>/dev/null; done; done
+printf '%s' "$HEAD_SHA" > "$PP/gh/head-1"; : > "$GH_LOG"
+out="$(cd "$PP/good" && env PATH="$PP/bin:$PP/nojq" LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/k.pem" bash "$ROOT/bin/loki" merge pr 1 --require-verified 2>&1)"
+has "merge gate: a missing jq is named as the cause" "$out" "gate: head (jq is not installed"
+case "$out" in *"no receipt in .loki/runs records"*) bad "merge gate: a missing jq was reported as no receipt: $out" ;; *) ok "merge gate: a missing jq is not reported as no receipt" ;; esac
+nomerge "merge gate: no jq"
 
 
 # --- F0 held_by: seal's reasons (the holds that keep the verdict below VERIFIED) are written into the receipt as held_by; a VERIFIED receipt has none ---
