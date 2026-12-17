@@ -898,7 +898,7 @@ console.log([la.source, la.asks.join(" / "), pr.fallbackLines(undefined, intake,
 # head) resumed by loki answer (the plan stage dropped, the understand call run again over the answered task). Plants: pr.ts assumedSection lists no
 # plain assumption (ASK1 red); intent_card.ts workerAsk returns null (ASK2 red); confirmedBasis returns task_preferred for any quote (ASK3 red);
 # stateHead ignores held (ASK4 red). ASK6 (part 3): clockHold hold() not pausing its timers, plan.ts held() bypassing ctx.holdClock, or worker_proc.ts
-# due() ignoring heldMs (each ASK6 red). ASK7: run_status.ts reading only plan stage.completed, or pr.ts passing only outputs.plan (each ASK7 red).
+# due() ignoring heldMs (each ASK6 red). ASK9: plan.ts ignoring q.blocks when the question has a default (ASK9 red). ASK7: run_status.ts reading only plan stage.completed, or pr.ts passing only outputs.plan (each ASK7 red).
 mkdir -p "$T/ask-once"
 cat > "$T/ask-once.ts" <<'ASKTS'
 // RELEASE A part 2: the five ask-once and assumption legs, run against loki-ts/src with a stubbed judge (no model call).
@@ -1006,12 +1006,21 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   res("ASK8 --split: the understand call made before the worker sees the test runners and the files, from the caches intake fills",
     (mp.tests?.runners ?? []).length > 0 && runners !== "(none detected)" && runners.length > 0 && (mp.map?.files ?? []).includes("app.py"), { runners, files: mp.map?.files, tr: mp.tests?.runners });
 }
+// Leg 9 (part 3): a blocking question that has a default still stops an unattended run (no one chose it); LOKI_E10_ASSUME=1 takes that default and
+// records it as Evidence (none), which holds the label.
+{ reply = { ...base, assumptions: [], questions: [q({ blocks: true, default_reason: "" })] };
+  const r = await pl.understandFor(mk("blocks-default"), { source: "text" }, "expire old sessions", null, null);
+  process.env["LOKI_E10_ASSUME"] = "1"; const r2 = await pl.understandFor(mk("blocks-assume"), { source: "text" }, "expire old sessions", null, null); delete process.env["LOKI_E10_ASSUME"];
+  const d2 = (r2.data["understand_decisions"] as string[] | undefined) ?? [];
+  res("ASK9 a blocking question with a default stops an unattended run; LOKI_E10_ASSUME=1 takes the default as Evidence (none), which holds the label",
+    r.data["question_blocked"] === true && r2.data["question_blocked"] === undefined && d2.length === 1 && d2[0]!.includes("Evidence (none)") && se.runPickedChoice(d2[0]!), { r: r.data["question_blocked"], d2 });
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
