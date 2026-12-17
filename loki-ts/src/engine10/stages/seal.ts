@@ -587,9 +587,10 @@ const LEVEL_RANK: Record<string, number> = { pass: 0, flag: 1, block: 2 };
 /** CLOSURE-FOLLOW (#842): the earlier reading's review `prev` carried through the follow-up read `fr` of what changed since it. Each earlier note the follow-up
  *  lists as still open is kept word for word with its kind (so a round that closed nothing reads the same holds), then the follow-up's own notes; the level is
  *  the worse of the follow-up's and, when an earlier note stays open, the earlier one. Null (read the whole change again) when the follow-up did not run, was
- *  not a model read, or did not say which earlier notes stay open, or when the earlier review may hold findings its capped notes do not show (notesCapped). Pure. */
+ *  not a model read, or did not say which earlier notes stay open, or when the earlier review may hold findings its capped notes do not show (notesCapped), or
+ *  was a flag or a block with no note to keep or close (nothing to re-judge: a clean follow-up would lift a hold it never judged). Pure. */
 export function followMerged(prev: CrossReview, fr: CrossReview | null): CrossReview | null {
-  if (!modelReviewRan(fr) || (prev.notes.length > 0 && !Array.isArray(fr.still_open)) || notesCapped(prev.notes.length, prev.reasons?.length ?? 0)) return null; // the notes are a capped view (parseReview MAX_NOTES): a finding past the cap could never be named still open
+  if (!modelReviewRan(fr) || (prev.notes.length > 0 && !Array.isArray(fr.still_open)) || notesCapped(prev.notes.length, prev.reasons?.length ?? 0) || (prev.level !== "pass" && prev.notes.length === 0)) return null; // the notes are a capped view (parseReview MAX_NOTES): a finding past the cap could never be named still open
   const keep = new Set(fr.still_open ?? []), kept = prev.notes.flatMap((_, i) => (keep.has(i + 1) ? [i] : [])), { still_open: _so, ...rest } = fr;
   const level = kept.length && (LEVEL_RANK[prev.level] ?? 0) > (LEVEL_RANK[fr.level] ?? 0) ? prev.level : fr.level, reasons = [...(kept.length ? prev.reasons ?? [] : []), ...(fr.reasons ?? [])];
   return { ...rest, level, notes: [...kept.map((i) => prev.notes[i]!), ...fr.notes], ...(prev.kinds || fr.kinds ? { kinds: [...kept.map((i) => prev.kinds?.[i] ?? null), ...fr.notes.map((_, i) => fr.kinds?.[i] ?? null)] } : {}), ...(reasons.length ? { reasons } : {}) };
