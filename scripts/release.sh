@@ -696,7 +696,7 @@ ship_require_calibration() {
     repo="${LOKI_RELEASE_CAL_REPO:-$ROOT_DIR}"
     from="${LOKI_RELEASE_CAL_FROM:-v$(get_current_version)}"
     to="${LOKI_RELEASE_CAL_TO:-HEAD}"
-    files="loki-ts/src/engine10/stages/verify.ts loki-ts/src/engine10/stages/seal.ts loki-ts/src/runner/repo_profile.ts loki-ts/src/engine10/failures.ts loki-ts/src/util/check_result.ts loki-ts/src/engine10/closure.ts"
+    files="loki-ts/src/engine10/stages/verify.ts loki-ts/src/engine10/stages/seal.ts loki-ts/src/runner/repo_profile.ts loki-ts/src/engine10/failures.ts loki-ts/src/util/check_result.ts loki-ts/src/engine10/closure.ts loki-ts/src/engine10/proof_rerun.ts loki-ts/src/util/mutation_proof.ts"
     git -C "$repo" rev-parse --verify -q "$from^{commit}" >/dev/null || ship_refuse SHIP_CALIBRATION_NO_BASE "cannot resolve $from in $repo (fetch the tags: git fetch --tags)"
     # shellcheck disable=SC2086 # word-split path lists on purpose
     git -C "$repo" diff --quiet "$from" "$to" -- $files && return 0

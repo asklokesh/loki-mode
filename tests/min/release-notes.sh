@@ -17,6 +17,7 @@
 #   8. ship_require_calibration: drop the valid-run check (CAL6 reads SHIP_CALIBRATION_WORSE).
 #   9. ship_require_calibration: drop the base resolve (CAL7 reads SHIP_NO_CALIBRATION).
 #  10. scripts/release.sh run_ship: drop the ship_require_calibration call (CAL5 fails).
+#  10b. ship_require_calibration: drop proof_rerun.ts or mutation_proof.ts from its file list (CAL8 reads 0).
 #  11. scripts/release.sh run_ship: drop the ship_truth_section call (TM6 fails).
 #  12. scripts/release.sh ship_require_false_verified: change `[ "$rc" = 0 ] ||` to `true ||` (FV1 reads 0).
 #  13. ship_require_false_verified: drop the notes grep (FV2 reads 0).
@@ -134,6 +135,9 @@ r="$(calrun "$c4" "$f4")"; [ "$r" = "0 " ] && ok "release calibration CAL4: a ra
 c6="$(calrepo c6)"; caljson "$c6/benchmarks/h2h/results/calibration-a.json" 32 0 20; calcommit "$c6" cal-a; f6="$(git -C "$c6" rev-parse HEAD)"
 printf 'seal 2\n' > "$c6/loki-ts/src/engine10/stages/seal.ts"; caljson "$c6/benchmarks/h2h/results/calibration-b.json" 30 0 20; calcommit "$c6" cal-b
 r="$(calrun "$c6" "$f6")"; [ "$r" = "4 SHIP_CALIBRATION_FEWER_RUNS" ] && ok "release calibration CAL6: fewer valid runs than the previous file refuses as FEWER_RUNS, not WORSE" || bad "release calibration CAL6: got '$r' (want 4 SHIP_CALIBRATION_FEWER_RUNS)"
+c8="$(calrepo c8)"; f8="$(git -C "$c8" rev-parse HEAD)"; mkdir -p "$c8/loki-ts/src/util"; printf 'proof\n' > "$c8/loki-ts/src/engine10/proof_rerun.ts"; calcommit "$c8" proof
+r="$(calrun "$c8" "$f8")"; c9="$(calrepo c9)"; f9="$(git -C "$c9" rev-parse HEAD)"; mkdir -p "$c9/loki-ts/src/util"; printf 'mp\n' > "$c9/loki-ts/src/util/mutation_proof.ts"; calcommit "$c9" mp; r9="$(calrun "$c9" "$f9")"
+[ "$r" = "4 SHIP_NO_CALIBRATION" ] && [ "$r9" = "4 SHIP_NO_CALIBRATION" ] && ok "release calibration CAL8: engine10/proof_rerun.ts and util/mutation_proof.ts decide labels too, so a change to either needs a calibration file" || bad "release calibration CAL8: got '$r' and '$r9' (want 4 SHIP_NO_CALIBRATION for both)"
 r="$(calrun "$c1" v0.0.0-missing)"; [ "$r" = "4 SHIP_CALIBRATION_NO_BASE" ] && ok "release calibration CAL7: a last tag that does not resolve refuses (SHIP_CALIBRATION_NO_BASE), never reads as no file" || bad "release calibration CAL7: got '$r' (want 4 SHIP_CALIBRATION_NO_BASE)"
 awk '/^run_ship\(\)/{f=1} f && /ship_require_calibration/{c=NR} f && /ship_phase "bump version files"/{b=NR; exit} END{exit !(c && b && c < b)}' "$ROOT/scripts/release.sh" && ok "release calibration CAL5: --ship runs the calibration check before its first write (the version bump)" || bad "release calibration CAL5: --ship does not run ship_require_calibration before the bump"
 

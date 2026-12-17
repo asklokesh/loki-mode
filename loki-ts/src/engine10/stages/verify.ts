@@ -184,7 +184,7 @@ export const noTestFallbackOn = (env: NodeJS.ProcessEnv = process.env): boolean 
 export const lowTierFullSuiteOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_LOW_TIER_FULL_SUITE"] ?? "").trim());
 /** G6 relief, FULL-SUITE-FINAL-ONLY (LOKI_E10_FULL_SUITE_FINAL_ONLY, default on; =0/off/false/no opts out). Low tier only. */
 export const fullSuiteFinalOnlyOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_FULL_SUITE_FINAL_ONLY"] ?? "").trim());
-/** G6 relief, FULL-SUITE-REUSE (LOKI_E10_FULL_SUITE_REUSE, default on; =0/off/false/no opts out). Low tier only. */
+/** G6 relief, FULL-SUITE-REUSE (LOKI_E10_FULL_SUITE_REUSE, default on; =0/off/false/no opts out). Every risk tier; above low only when the run lists its sessions (fullSuiteKey). */
 export const fullSuiteReuseOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_FULL_SUITE_REUSE"] ?? "").trim());
 /** FULL-SUITE-FINAL-ONLY: the NOT PROVEN line of a verify that deferred its full suite. Every verify not_proven line caps (seal.ts capVerify), so a verify
  *  that deferred can never back VERIFIED; the text matches no closure.ts NO_CAP pattern, so held_by lists it. */
@@ -229,18 +229,23 @@ export function depStamp(repoDir: string, cwd: string): string[] {
  *  changed path (fileHashes over verify's changed set: the tracked diff from base plus untracked non-ignored files; a deleted path is "D"), and the
  *  dependency stamp. Every changed path is in every suite's scope, not only the paths under its package: a package suite reads its dependencies' sources
  *  (scopedSuites runs a dependent's suite for that reason) and a relative import across packages declares nothing, so a narrower scope could reuse a stale
- *  pass. A file outside the diff is byte-identical to base by definition. */
-export function fullSuiteKey(k: { baseSha: string; name: string; cmd: string; cwd: string; hashes: Readonly<Record<string, string>>; deps: readonly string[] }): string {
+ *  pass. A file outside the diff is byte-identical to base by definition. `env`: a hash of the environment the suite runs with (plainTestEnv), so a run resumed
+ *  in another shell never reuses a result measured under other variables. `sessions`: the ids of every model session the run started so far, so a session that
+ *  ran between two verifies (it can change an ignored file the diff and the dependency stamp never see: a .env, a generated fixture, build output) always runs
+ *  the suite again. Both join the key only when given, so a key built without them is the format-1 key. */
+export function fullSuiteKey(k: { baseSha: string; name: string; cmd: string; cwd: string; hashes: Readonly<Record<string, string>>; deps: readonly string[]; env?: string; sessions?: readonly string[] }): string {
   const files = Object.entries(k.hashes).map(([p, h]) => [p, h === "-" ? "D" : h] as const).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  return createHash("sha256").update(JSON.stringify([1, k.baseSha, k.name, k.cmd, k.cwd, files, [...k.deps].sort()])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([1, k.baseSha, k.name, k.cmd, k.cwd, files, [...k.deps].sort(), ...(k.env !== undefined || k.sessions !== undefined ? [k.env ?? null, [...(k.sessions ?? [])].sort()] : [])])).digest("hex");
 }
+/** FULL-SUITE-REUSE: the environment stamp fullSuiteKey takes, a hash of the sorted variables the full suite runs with. */
+export const suiteEnvStamp = (env: Readonly<Record<string, string>>): string => createHash("sha256").update(JSON.stringify(Object.entries(env).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)))).digest("hex");
 /** FULL-SUITE-REUSE: the well-formed records of a verify output's full_suite_runs. */
 export function suiteRunsOf(v: unknown): FullSuiteRun[] {
   return (Array.isArray(v) ? v : []).filter((r): r is FullSuiteRun => !!r && typeof r === "object" && typeof r.name === "string" && typeof r.cmd === "string" && typeof r.cwd === "string" && typeof r.key === "string" && !!r.check && typeof r.check === "object" && typeof r.check.name === "string");
 }
 /** FULL-SUITE-REUSE: the previous verify's result for suite `s` on `key`, marked reused on the check, or null. Only when the previous verify was not stopped
  *  (stopped_at unset), a record for the same name, cmd and cwd exists, its key equals `key`, and its result is pass or fail (a not_run, a timeout or a cut,
- *  is run again). The caller passes null for prev with the knob off or above the low tier. */
+ *  is run again). The caller passes no reuse with the knob off, and above the low tier when it cannot list the run's sessions for the key. */
 export function reusableRun(prev: Record<string, unknown> | undefined, s: { name: string; cmd: string; cwd: string }, key: string): DeepCheck | null {
   if (!prev || prev["stopped_at"] !== undefined) return null;
   const r = suiteRunsOf(prev["full_suite_runs"]).find((x) => x.name === s.name && x.cmd === s.cmd && x.cwd === s.cwd);
@@ -1210,14 +1215,15 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     // NTF LOKI_E10_NO_TEST_FALLBACK (default on, =0 opts out): a low-tier verify that executed no test at all (ink: lint:tsc only; tera: cargo maps no test file) runs the repo's own
     // test command for the packages that own the changed files, through the same full-suite path and its base attribution. Nothing executable there stays NOT PROVEN ("no tests executed").
     const ntf = noTestFallbackOn() && risk?.tier === "low" && !checks.some((c) => !c.name.startsWith("lint:") && (c.result === "pass" || c.result === "fail"));
-    // G6 relief (FULL-SUITE-FINAL-ONLY, FULL-SUITE-REUSE; low tier only): defer the suite while a check that feeds the fix round is red, and reuse the previous
-    // verify's result for a suite whose key (fullSuiteKey) is unchanged. full_suite_runs is carried across quick and deferred verifies.
+    // G6 relief (FULL-SUITE-FINAL-ONLY at low tier only; FULL-SUITE-REUSE at every tier): defer the suite while a check that feeds the fix round is red, and reuse the
+    // previous verify's result for a suite whose key (fullSuiteKey: the diff's content, dependencies, command, environment and the sessions run so far) is
+    // unchanged. Above the low tier only when the run's sessions can be listed. full_suite_runs is carried across quick and deferred verifies.
     const deferSuite = !!risk && complete && !signal.aborted && deferFullSuite({ tier: risk.tier, ntf, settle, checks, touchedRed, keep, changed });
-    const reuseOn = fullSuiteReuseOn() && risk?.tier === "low", prevVerify = ctx.outputs().verify as Record<string, unknown> | undefined, prevRuns = reuseOn ? suiteRunsOf(prevVerify?.["full_suite_runs"]) : [];
+    const reuseOn = fullSuiteReuseOn() && !!risk && (risk.tier === "low" || ctx.sessionIds !== undefined), prevVerify = ctx.outputs().verify as Record<string, unknown> | undefined, prevRuns = reuseOn ? suiteRunsOf(prevVerify?.["full_suite_runs"]) : [];
     const ranRuns: FullSuiteRun[] = [], askedKeys = new Map<string, { cwd: string; key: string }>();
     const reuse = (s: { name: string; cmd: string; cwd: string }): DeepCheck | null => {
       let key: string;
-      try { key = fullSuiteKey({ baseSha: ctx.baseSha, ...s, hashes: fileHashes(ctx.repoDir, changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created))), deps: depStamp(ctx.repoDir, s.cwd) }); } catch { return null; } // read now, before the suite runs: the key describes the tree it runs on; unknown diff: no key, no record, no reuse
+      try { key = fullSuiteKey({ baseSha: ctx.baseSha, ...s, hashes: fileHashes(ctx.repoDir, changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created))), deps: depStamp(ctx.repoDir, s.cwd), env: suiteEnvStamp(plainTestEnv()), sessions: ctx.sessionIds?.() ?? [] }); } catch { return null; } // read now, before the suite runs: the key describes the tree it runs on; unknown diff: no key, no record, no reuse
       askedKeys.set(`${s.name}\0${s.cmd}`, { cwd: s.cwd, key });
       return reusableRun(prevVerify, s, key);
     };

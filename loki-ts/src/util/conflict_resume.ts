@@ -215,7 +215,8 @@ async function resumeWith(ctx: RunContext, first: SessionRunOptions, firstSessio
 // treeFingerprint), RESUME_MIN_LEFT_S holds, the resume count is under LOKI_E10_CONTINUE_MAX (any size the user sets; 4 with budgets on) and the run's measured spend is under
 // LOKI_E10_CONTINUE_MAX_USD (default 5.00, see CONTINUE_MAX_USD_DEFAULT). Why 4: the one measured case listed three open pieces of work;
 // one resume each plus one to finish, and the second resume in a row that changes nothing ends the loop (one is allowed: a reply that only waits on a subagent). Each resume is a new query, so the per-session caps
-// (effort_policy.ts HAIKU_CAPS) start from zero. A session still without a finish line ends with implement exit "incomplete" (PARTIAL, never VERIFIED).
+// (effort_policy.ts HAIKU_CAPS) start from zero. A session still without a finish line ends with implement exit "incomplete": seal caps it at PARTIAL, unless every
+// acceptance line is met on a proof an independent prover session wrote (#841, seal.ts proverWroteProof), when the unfinished reply is disclosed instead.
 export const CONTINUE_MAX_DEFAULT = 4, CONTINUE_MAX_USD_DEFAULT = 5.0; // was 1.00: a whole-issue Sonnet run spends 1.2 to 2.5 dollars before its first continue, so the line was crossed at once and an unfinished session got 0 resumes
 export const continueMax = (env: NodeJS.ProcessEnv = process.env): number => {
   const v = (env["LOKI_E10_CONTINUE_MAX"] ?? "").trim().toLowerCase();
@@ -345,7 +346,8 @@ export function compactionsOf(ctx: Pick<RunContext, "repoDir">, iterationIds: re
   for (const id of iterationIds) { try { const c = (JSON.parse(readFileSync(resultCostPath(join(ctx.repoDir, ".loki"), id), "utf8")) as { compactions?: unknown }).compactions; if (typeof c === "number" && c > 0) n += c; } catch { /* no cost file for this iteration */ } }
   return n;
 }
-/** The NOT PROVEN line for implement exit "incomplete" (seal reads it; the exit itself caps the verdict at PARTIAL). */
+/** The NOT PROVEN line for implement exit "incomplete". Seal holds the label at PARTIAL with it, except when every acceptance line is met on a proof an independent
+ *  prover session wrote (#841, seal.ts proverWroteProof): then it is disclosed and does not cap. The exit itself caps nothing. */
 export function unfinishedNotes(implement: Record<string, unknown> | undefined): string[] {
   const f = implement?.finish as ContinueRecord | undefined;
   return implement?.exit === "incomplete" && f ? [`implement ended without a finish line (${f.ended} after ${f.continues} resume${f.continues === 1 ? "" : "s"}): ${f.outstanding ?? "the reply named nothing"}`] : [];

@@ -1353,6 +1353,31 @@ console.log([j(h(undefined)), j(h(null)), j(h("x")), j(h({})), j(h({ ...b, level
 ' 2>&1)"
 [ "$RH7" = '[] | [] | [] | [] | [] | [] | 1 | true | 2 | reviewer finding still open after the fix: alpha | 1 | true | 1y,1y,1y' ] \
     && ok "REVIEW-HOLDS unit 7: reviewHolds gives nothing for no state, a pass, or a flag the session rebutted; one line for a block, for a follow-up that did not say, and for an unread change; one line per finding still open" || bad "REVIEW-HOLDS unit 7 gave: $RH7"
+# REVIEW-REREAD and CLOSURE-FOLLOW units (#842; closure.ts reviewReread, reviewHoldsAfter; seal.ts followMerged): an open finding of the implement loop's review
+# whose code changed after that review is read again from its tree, and only a finding the read lists as still open (or a question for the person, or a new
+# DEFECT, UNMET or unkinded finding in the changed code) still holds; without a usable read (none, no STILL OPEN line, not a model read) every hold stays as it
+# was. After a closure round the seal review reads only the round's change: an earlier note it lists as still open is kept word for word, and the level stays
+# a block while a block note is open. When the earlier review had more findings than its notes show (the notes are capped), nothing is re-judged: the
+# holds stay and the whole change is read again. Plants: reviewHoldsAfter ignores still_open (RR cell 6 loses "A bug"); followMerged keeps the follow-up's level only
+# (CF cell 1 reads pass and minVerdict VERIFIED); followMerged accepts a follow-up with no STILL OPEN line (CF cell 4 reads a review, not null).
+RRF="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const x = await import("./src/engine10/closure.ts"), sl = await import("./src/engine10/stages/seal.ts"), xv = await import("./src/engine10/stages/xreview.ts"), j = JSON.stringify;
+const T1 = "a".repeat(40), T2 = "b".repeat(40), M = { reviewed_by: "model", provider: "claude" };
+const s1 = { level: "flag", findings: 2, follow: true, still_open: ["A bug", "QUESTION: which"], changed_unread: false, tree: T1, read: { notes: [] } };
+const sb = { level: "block", findings: 1, follow: false, still_open: null, changed_unread: false, tree: T1, read: { notes: ["cross-review block (claude): DEFECT: x"] } };
+const su = { level: "pass", findings: 0, follow: false, still_open: null, changed_unread: true, tree: T1, read: { notes: [] } };
+const rr = x.reviewReread(s1, T2), H = (s, r, f) => j(x.reviewHoldsAfter(s, r, f));
+const rrCells = [j(x.reviewReread(s1, T1)), j(rr), j(x.reviewReread({ ...s1, still_open: null }, T2)), j(x.reviewReread(sb, T2)), j(x.reviewReread({ ...s1, tree: undefined }, T2)),
+  H(s1, rr, { ...M, level: "pass", notes: [], still_open: [1] }), H(s1, rr, { ...M, level: "pass", notes: [], still_open: [] }), H(s1, rr, { ...M, level: "pass", notes: [], still_open: null }) === j(x.reviewHolds(s1)), H(s1, rr, null) === j(x.reviewHolds(s1)),
+  H(s1, rr, { ...M, level: "flag", notes: ["cross-review flag (claude): DEFECT: y", "cross-review flag (claude): INFO: z"], kinds: ["DEFECT", "INFO"], still_open: [] }),
+  H(sb, x.reviewReread(sb, T2), { ...M, level: "pass", notes: [], still_open: [1] }), H(su, x.reviewReread(su, T2), { ...M, level: "pass", notes: [], still_open: [] }), H(su, x.reviewReread(su, T2), { level: "not_run", notes: [], provider: "claude" }) === j(x.reviewHolds(su)), j(x.reviewReread({ ...sb, read: { ...sb.read, reasons: ["DEFECT: x", "DEFECT: w"] } }, T2))];
+const prev = { ...M, level: "block", notes: ["cross-review block (claude): DEFECT: a", "cross-review block (claude): DEFECT: b"], kinds: ["DEFECT", "DEFECT"] };
+const f = (fr) => { const m = sl.followMerged(prev, fr); return m ? [m.level, m.notes.length, m.notes.join("+"), xv.minVerdict("VERIFIED", m)].join("/") : "null"; };
+const cfCells = [f({ ...M, level: "pass", notes: [], still_open: [2] }), f({ ...M, level: "pass", notes: [], still_open: [] }), f({ ...M, level: "flag", notes: ["cross-review flag (claude): DEFECT: c"], kinds: ["DEFECT"], still_open: [] }), f({ ...M, level: "pass", notes: [] }), f(null), f({ level: "not_run", notes: [], provider: "claude" }), sl.followMerged({ ...prev, reasons: ["a", "b", "c"] }, { ...M, level: "pass", notes: [], still_open: [] }) === null, sl.followMerged({ ...prev, notes: ["1", "2", "3", "4", "5"].map((n) => "cross-review flag (claude): DEFECT: " + n), kinds: undefined, level: "flag" }, { ...M, level: "pass", notes: [], still_open: [] }) === null, x.notesCapped(4, 4), x.notesCapped(5, 2)];
+console.log(rrCells.join(" | ") + " || " + cfCells.join(" | "));
+' 2>&1)"
+[ "$RRF" = 'null | {"from":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","findings":["A bug"]} | null | {"from":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","findings":["DEFECT: x"]} | null | ["reviewer finding still open after the fix: QUESTION: which","reviewer finding still open after the fix: A bug"] | ["reviewer finding still open after the fix: QUESTION: which"] | true | true | ["reviewer finding still open after the fix: QUESTION: which","changed after the last review: a review of that change found: DEFECT: y"] | ["review block open: the last review of this change in the run was a block","reviewer finding still open after the fix: DEFECT: x"] | [] | true | null || block/1/cross-review block (claude): DEFECT: b/PARTIAL | pass/0//VERIFIED | flag/1/cross-review flag (claude): DEFECT: c/VERIFIED | null | null | null | true | true | false | true' ] \
+    && ok "REVIEW-REREAD and CLOSURE-FOLLOW units: a finding whose code changed is read again and holds only while the read lists it open (a question always holds, a new DEFECT holds, a closed one and an unread change that the read saw do not); no usable read keeps every hold; after a closure round an earlier note stays word for word while open and a block stays a block" || bad "REVIEW-REREAD and CLOSURE-FOLLOW units gave: $RRF"
 # HANDBACK-KINDS (11.193.0 lane B): a flag review hands only DEFECT, UNMET and untagged findings to the fix turn; LIMIT and INFO are disclosed; the count the label rule reads stays raw.
 # Plant HB-1: remove the kind filter in handBackReasons (the soft reasons stay in the list): the first cell reads 7, not 2, and goes red.
 HB1="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
@@ -1426,7 +1451,7 @@ console.log([a === b, c.reviewHolds(base).length].join(" | "));
 # turn, undone when it breaks a check that passed; a run whose independent proof session left no script is never VERIFIED (LABEL: proof_rerun.ts noOwnProofNotes,
 # seal.ts one call). LOKI_E10_THIN_WRAP=0 restores 11.185.0. Pure cells 4, 4b, 5 and 6 here; the stub-run legs (7 to 13) follow the RW-02 legs further down.
 # Plants: regressedChecks returns [] always (cells 5 and 10 go red); the put-back after the prover removed from runProofAuthor (cells 4b and 8 go red);
-# `independent` ignored in noOwnProofNotes (cells 6 and 11 go red).
+# `independent` ignored in noOwnProofNotes (cells 6 and 11 go red); noOwnProofNotes reads `listed` or `source === "issue"` again for the independent note (unit 6 cells 10 to 12 go red).
 # ENTRY-PATH (11.194.0, LOKI_E10_PROOF_ENTRY_PATH) plants: entryChecks returns {n:0,failed:0} always (cell 5c and stub run 7 go red); the `hasAuthor &&` guard removed from
 # proofAuthorBrief (cell 4 and stub run 13 go red); entryPathProofOn returns true always (cell 4 goes red).
 TWG="$T/twg"; mkdir -p "$TWG/repo" "$TWG/run" "$TWG/scratch"; printf 'export const a = 1;\n' > "$TWG/repo/a.ts"
@@ -1485,10 +1510,10 @@ console.log([j(x.entryChecks([c("entry path: reads the record", true), c("item #
     && ok "THIN-WRAP unit 5c: entryChecks counts checks whose description starts with entry path: (also after the item tag proofLines keeps) and how many failed, and not history entry: or re-entry path:" || bad "THIN-WRAP unit 5c gave: $TW5C"
 TW6="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const pr = await import("./src/engine10/proof_rerun.ts"), n = pr.noOwnProofNotes, j = JSON.stringify, env = {}, ran = { exit: 0, failed: 0, proved: 1, lines: {} };
-console.log([j(n("issue", 6, null, env, true)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("issue", 6, null, env)), j(n("issue", 6, null, env, false)), j(n("text", 6, null, env)) === j([pr.NO_OWN_PROOF_NOTE]), j(n("issue", 6, ran, env, true)), j(n("text", 6, ran, env)), j(n("issue", 0, null, env, true)), j(n("issue", 6, null, { LOKI_E10_PROOF_RERUN: "0" }, true)), pr.NO_INDEPENDENT_PROOF_NOTE.startsWith("no proof script: the independent proof session")].join(" "));
+console.log([j(n("issue", 6, null, env, true)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("issue", 6, null, env)), j(n("issue", 6, null, env, false)), j(n("text", 6, null, env)) === j([pr.NO_OWN_PROOF_NOTE]), j(n("issue", 6, ran, env, true)), j(n("text", 6, ran, env)), j(n("issue", 0, null, env, true)), j(n("issue", 6, null, { LOKI_E10_PROOF_RERUN: "0" }, true)), pr.NO_INDEPENDENT_PROOF_NOTE.startsWith("no proof script: the independent proof session"), j(n("text", 6, null, env, true)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("issue", 0, null, env, true, 2)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("text", 0, null, env, true, 1)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("issue", 0, null, env, false, 2)), j(n("text", 0, ran, env, true, 2))].join(" "));
 ' 2>&1)"
-[ "$TW6" = 'true [] [] true [] [] [] [] true' ] \
-    && ok "THIN-WRAP unit 6: noOwnProofNotes gives the independent-proof note only for an issue run with lines, no run of Loki's own and an independent prover; an issue run without one, a non-null rerun, no lines and the re-run off give none; a text task keeps today's note" || bad "THIN-WRAP unit 6 gave: $TW6"
+[ "$TW6" = 'true [] [] true [] [] [] [] true true true true [] []' ] \
+    && ok "THIN-WRAP unit 6: noOwnProofNotes gives the independent-proof note for any run with lines, no run of Loki's own and an independent prover, whatever its source and whether the lines are the issue's own, the plan's or a title stand-in; a run without one, a non-null rerun, no lines and the re-run off give none; a text task keeps today's note" || bad "THIN-WRAP unit 6 gave: $TW6"
 
 # G5 SKIP-NOTE end to end (oc63960): a full suite red only on base ids must seal without the "fix round skipped" note holding it; the same run with one
 # new failing id in that suite is held by it. Plant G5-10: util/check_result.ts suiteSkipHolds always false: the new-id run seals without the note.
@@ -1509,8 +1534,9 @@ run_pr new-g6 new
 f="$(pr_facts)"; set -- $f
 [ "$6" = FAILED ] && ok "G6: a low-tier run with a new full-suite failure seals FAILED at the seal, not VERIFIED with a later deep-worker failure (the work still goes out as a draft PR)" || bad "G6: low-tier new failure gave verdict $6 ($f)"
 # K5: the G6 leg above (a break only the full suite sees) must still read FAILED with FULL-SUITE-FINAL-ONLY and FULL-SUITE-REUSE on (both default on).
-# G6 RELIEF unit (verify.ts fullSuiteKey, depStamp, deferFullSuite, reusableRun, nextSuiteRuns; deep.ts runFullSuite reuse). K1: the key moves with a changed
-# file's content, an added untracked file, a deleted file and a dependency entry, and (a deliberate deviation from the spec's per-package scope) with a changed
+# G6 RELIEF unit (verify.ts fullSuiteKey, suiteEnvStamp, depStamp, deferFullSuite, reusableRun, nextSuiteRuns; deep.ts runFullSuite reuse). K1: the key moves with a changed
+# file's content, an added untracked file, a deleted file, a dependency entry, the suite's environment and any new model session (reuse runs at every tier, so
+# a session that changed an ignored file never reuses a result), and (a deliberate deviation from the spec's per-package scope) with a changed
 # file in another package too: a package suite reads its dependencies' sources and a relative import across packages declares nothing, so every changed
 # path is in every suite's key. depStamp ignores a runner cache and moves with an added or reinstalled package. deferFullSuite defers at low tier only on a
 # red that feeds the fix round. reusableRun (K3, K3b, 7i): equal key and a pass or fail record reuses, marked on the check; another key, a stopped
@@ -1522,7 +1548,9 @@ const { mkdirSync, writeFileSync } = await import("node:fs"); const { spawnSync 
 const H = { "calc.ts": "a1", "calc.test.ts": "b1" }, B = { baseSha: "s0", name: "full suite: bun", cmd: "bun test", cwd: ".", hashes: H, deps: ["node_modules/x=pkg:10:1"] }, K = (o) => v.fullSuiteKey({ ...B, ...o }), k0 = K({});
 const PA = { cwd: "packages/a", name: "full suite: a" };
 const k1 = [K({}) === k0, K({ hashes: { ...H, "calc.ts": "a2" } }) !== k0, K({ hashes: { ...H, "new.ts": "c1" } }) !== k0, K({ hashes: { ...H, "calc.ts": "-" } }) !== k0, K({ deps: [...B.deps, "node_modules/y=pkg:3:1"] }) !== k0,
-  K({ ...PA, hashes: { ...H, "packages/b/x.ts": "d1" } }) !== K(PA), K({ ...PA, hashes: { ...H, "root.ts": "r1" } }) !== K(PA), K({ hashes: { "calc.test.ts": "b1", "calc.ts": "a1" } }) === k0].every(Boolean);
+  K({ ...PA, hashes: { ...H, "packages/b/x.ts": "d1" } }) !== K(PA), K({ ...PA, hashes: { ...H, "root.ts": "r1" } }) !== K(PA), K({ hashes: { "calc.test.ts": "b1", "calc.ts": "a1" } }) === k0,
+  K({ env: "e1" }) !== k0, K({ env: "e1" }) !== K({ env: "e2" }), K({ env: "e1", sessions: ["i1"] }) !== K({ env: "e1", sessions: ["i1", "i2"] }), K({ env: "e1", sessions: ["i2", "i1"] }) === K({ env: "e1", sessions: ["i1", "i2"] }),
+  v.suiteEnvStamp({ A: "1", B: "2" }) === v.suiteEnvStamp({ B: "2", A: "1" }), v.suiteEnvStamp({ A: "1" }) !== v.suiteEnvStamp({ A: "2" })].every(Boolean);
 const d = process.env.G6R_DIR; mkdirSync(d + "/node_modules/foo", { recursive: true }); writeFileSync(d + "/node_modules/foo/package.json", "{\"version\":\"1.0.0\"}");
 const s1 = v.depStamp(d, "."); mkdirSync(d + "/node_modules/.vite", { recursive: true }); writeFileSync(d + "/node_modules/.vite/dep.json", "{}"); const s2 = v.depStamp(d, ".");
 mkdirSync(d + "/node_modules/bar", { recursive: true }); writeFileSync(d + "/node_modules/bar/package.json", "{}"); const s3 = v.depStamp(d, ".");
@@ -3508,21 +3536,21 @@ case "$E1H" in "receipt=0 md=0 events=0 cache=0 without=start failure") ok "E1 h
 # FN-STEPS (#714) on the stub run: the same two bun checks once written as direct loki_cmd steps and once moved into functions of the proof script. Both runs have an
 # own proof on the receipt, with the same label, acceptance facts and own-proof outcomes: a wrapped step counts exactly as the direct one. (With
 # LOKI_E10_FN_STEPS=0 the wrapped run has no counted step, so no own proof: that is the 11.197.0 reading the leg guards against.) Without the change bun prints
-# "SyntaxError: Export named 'multiply' not found" above its last three lines, so both counted steps are hidden start failures (#742): the receipt carries
-# hidden_start 2 and its one NOT PROVEN line, and the label does not move for it.
+# "SyntaxError: Export named 'multiply' not found" above its last three lines, so both steps are hidden start failures (#742): neither counts, the receipt
+# carries hidden_start 2 and its one NOT PROVEN line, and the own proof is not ok (a step that fails only because the function is missing proves nothing).
 FN_M1="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(2, 3) !== 6) process.exit(1);'"; FN_M2="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(-2, 3) !== -6) process.exit(1);'"
 fn_own() { python3 -I -c 'import json, os, sys
 try: r = json.load(open(os.path.join(sys.argv[1], "receipt.json")))
 except Exception: print("no receipt"); sys.exit(0)
 o = r.get("own_proof")
-hs = sum(1 for x in r.get("not_proven", []) if "steps of the own proof fail without the change only where something the change adds is missing (disclosed, does not cap)" in x)
+hs = sum(1 for x in r.get("not_proven", []) if "step(s) of the own proof failed without the change only where something the change adds is missing" in x and "not counted as proof" in x)
 print("own=none" if not o else "own=%s steps=%d without=%s hidden_start=%s hidden_line=%d" % (o.get("ok"), len(o.get("steps") or []), ",".join(str(x.get("outcome")) for x in (o.get("without_checks") or [])), o.get("hidden_start", 0), hs))' "$RWRUN"; }
 printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "item one" %s\nloki_cmd 2 "item two" %s\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
 rw_engine fndirect "$RWD/list.md"; FN_D="$(rw_facts) $(fn_own)"
 printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nm1() { %s; }\nm2() { %s; }\nloki_cmd 1 "item one" m1\nloki_cmd 2 "item two" m2\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
 rw_engine fnwrapped "$RWD/list.md"; FN_W="$(rw_facts) $(fn_own)"
 rm -f "$RWD/cfg/proof.sh"
-case "$FN_D" in *" own=none"*|"no "*) bad "FN-STEPS stub run: the direct leg has no own proof ($FN_D)" ;; *" hidden_start=2 hidden_line=1") ;; *) bad "HIDDEN-START stub run: the direct leg's receipt does not carry hidden_start 2 and its NOT PROVEN line ($FN_D)" ;; esac
+case "$FN_D" in *" own=none"*|"no "*) bad "FN-STEPS stub run: the direct leg has no own proof ($FN_D)" ;; *" own=False steps=0 "*" hidden_start=2 hidden_line=1") ;; *) bad "HIDDEN-START stub run: the direct leg's own proof counts a hidden start step, or the receipt does not carry hidden_start 2 and its NOT PROVEN line ($FN_D)" ;; esac
 case "$FN_D" in *" own=none"*|"no "*) ;; *) [ "$FN_W" = "$FN_D" ] && ok "FN-STEPS stub run: checks moved into functions of the proof script give the direct steps' label, facts and own proof ($FN_W)" || bad "FN-STEPS stub run: wrapped '$FN_W', direct '$FN_D'" ;; esac
 # COST-REPORT unit: reviewUsd reads the reviewer's own result-cost file onto its review.early event; no figure, no file, no cost id or an unreadable file
 # gives no usd key (never 0). Plant: return { usd: 0 } on a miss (the "none" cases go red).
