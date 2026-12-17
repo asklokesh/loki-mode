@@ -182,5 +182,23 @@ if grep -q 'for f in .github/workflows/loki-verify-pr.yml docs/verify-pr.md; do'
     then ok "W5 release.sh bumps the reusable workflow (caller ref and version default) and docs/verify-pr.md, stages both, and both name v$VERSION_NOW today"
     else bad "W5 the release.sh patterns do not match the files' version slots"; fi
 else bad "W5 release.sh does not bump or stage loki-verify-pr.yml and docs/verify-pr.md"; fi
+# W6: loki verify-pr runs on Bun; a runner without Bun gets the bash route, which has no verify-pr (FireLater PR 118 on 11.247.0).
+w6="$(python3 -I - "$WF" <<'PY6'
+import re, sys
+body = open(sys.argv[1]).read()
+jobs = re.split(r"^  (verify|report):\n", body, flags=re.M)
+bad = []
+for name in ("verify", "report"):
+    if name not in jobs: bad.append(name + " missing"); continue
+    j = jobs[jobs.index(name) + 1]
+    b = j.find("oven-sh/setup-bun@"); l = j.find("npm install -g")
+    if b < 0 or l < 0 or b > l: bad.append(name)
+print("ok" if not bad else "bad " + ",".join(bad))
+PY6
+)"
+[ "$w6" = ok ] && ok "W6 both jobs install Bun (oven-sh/setup-bun) before loki" || bad "W6 a job runs loki without Bun first: $w6"
+# B1: the bash route (no Bun) names the Bun requirement instead of "Unknown command".
+b1="$(LOKI_LEGACY_BASH=1 bash "$ROOT/bin/loki" verify-pr not-a-pr 2>&1)"; b1rc=$?
+case "$b1rc:$b1" in 2:*"needs the Bun runtime"*) ok "B1 without Bun, loki verify-pr says it needs Bun (exit 2)" ;; *) bad "B1 rc=$b1rc: $b1" ;; esac
 
 finish

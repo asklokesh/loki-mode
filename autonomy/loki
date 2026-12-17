@@ -14447,6 +14447,12 @@ main() {
 	completions)
             cmd_completions "$@"
             ;;
+        verify-pr)
+            # Bun-only (loki-ts). bin/loki routes it to Bun when Bun is on PATH; this arm is the no-Bun path.
+            echo "loki verify-pr needs the Bun runtime, and Bun was not found on PATH." >&2
+            echo "Install Bun (https://bun.sh), or in GitHub Actions add oven-sh/setup-bun before loki." >&2
+            exit 2
+            ;;
         kpis)
             # CLI consolidation (Phase B): `kpis` is a deprecated alias of the
             # canonical `report kpis`. Emit the one-line pointer (suppressed
