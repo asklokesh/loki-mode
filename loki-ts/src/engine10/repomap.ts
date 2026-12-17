@@ -23,11 +23,17 @@ const MAX_SYMBOLS = 300; // per file
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|py|java|kt|kts|cs|go|rs)$/; // L020: Java, Kotlin, C#, Go and Rust symbols come from util/context_pack.ts
 const SYMBOL_RE = /^export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|interface|type|enum)\s+([A-Za-z0-9_$]+)/gm;
 const PY_SYMBOL_RE = /^(?:(?:async\s+)?def\s+(\w+)|class\s+(\w+))|^([ \t]+)(?:async\s+)?def\s+(\w+)/gm;
-/** git ls-files, capped. Returns [] (never throws) outside a git repo. */
-export function listRepoFiles(repoDir: string, maxFiles: number = maxFilesCap()): { files: string[]; truncated: boolean } {
+const noted = new Set<string>();
+const insideWorkTree = (repoDir: string): boolean => { try { return safeGit(repoDir, ["rev-parse", "--is-inside-work-tree"], { timeout: 10_000 }).trim() === "true"; } catch { return false; } };
+/** git ls-files -z (NUL separated, so a name with a newline or a quote survives), capped. Never throws. Outside a git repository: quietly empty. Inside one that git cannot list (output past the read limit, a timeout, a broken index): one note on stderr per folder and `failed: true`, so a caller never takes the empty list for a repository with no files. */
+export function listRepoFiles(repoDir: string, maxFiles: number = maxFilesCap()): { files: string[]; truncated: boolean; failed?: true } {
   let out: string;
-  try { out = safeGit(repoDir, ["ls-files"], { stdio: ["ignore", "pipe", "pipe"] }); } catch { return { files: [], truncated: false }; }
-  let all = out.split("\n").filter((l) => l.length > 0); if (all.length > maxFiles) { const lg = excludedPaths(repoDir, all); const junk = (f: string): boolean => lg.has(f) || /(^|\/)(vendor|node_modules|dist|build|third_party)\//.test(f); all = [...all.filter((f) => !junk(f)), ...all.filter(junk)]; } // vendored, generated, documentation and build-dir files sort last
+  try { out = safeGit(repoDir, ["ls-files", "-z"], { stdio: ["ignore", "pipe", "pipe"] }); } catch (e) {
+    if (!insideWorkTree(repoDir)) return { files: [], truncated: false };
+    if (!noted.has(repoDir) && (e as { code?: string }).code !== "ENOBUFS") { noted.add(repoDir); const x = e as { code?: string; stderr?: unknown; message?: string }; process.stderr.write(`loki: could not read the file list of ${repoDir} (${x.code ?? String(x.stderr || x.message || "git failed").trim().split("\n")[0]}); continuing without a repository map\n`); }
+    return { files: [], truncated: false, failed: true };
+  }
+  let all = out.split("\0").filter((l) => l.length > 0); if (all.length > maxFiles) { const lg = excludedPaths(repoDir, all); const junk = (f: string): boolean => lg.has(f) || /(^|\/)(vendor|node_modules|dist|build|third_party)\//.test(f); all = [...all.filter((f) => !junk(f)), ...all.filter(junk)]; } // vendored, generated, documentation and build-dir files sort last
   return { files: all.slice(0, maxFiles), truncated: all.length > maxFiles };
 }
 function topLevelSymbols(absPath: string, re: RegExp): string[] {
@@ -44,7 +50,8 @@ function topLevelSymbols(absPath: string, re: RegExp): string[] {
   return names;
 }
 export function buildRepoMap(repoDir: string, maxFiles: number = maxFilesCap()): RepoMap {
-  const { files, truncated } = listRepoFiles(repoDir, maxFiles);
+  const { files, truncated, failed } = listRepoFiles(repoDir, maxFiles);
+  if (failed) throw new Error("repository map not built: git could not list the files of this repository"); // the caches store only what this returns, so an empty map of a repository that has files is never stored
   const entries: RepoMapEntry[] = [];
   for (const rel of files) {
     if (!SOURCE_EXT.test(rel)) continue;

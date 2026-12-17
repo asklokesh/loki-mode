@@ -122,7 +122,8 @@ async function runIntakeBody(ctx: RunContext, signal: AbortSignal, opts: IntakeO
   const repomapRef = join(ctx.runDir, "repomap.json");
   const cacheDir = repoCacheDir(repoKey(null, ctx.repoDir)); // same dir sizing.ts and context.ts read; keyed by HEAD^{tree}, so an unchanged tree skips the repo walk and test detection
   const tm: IntakeTiming = { setup: { ms: Date.now() - t0, at: 0 } }, lap = (): (() => number) => { const t = Date.now(); return () => Date.now() - t; }, at = (): number => Date.now() - t0; let walkCached = true; const walkAt = at(), walkEnd = lap(); // every phase carries `at`, its start in ms after intake began
-  const repoMap = cachedRepoMap(cacheDir, tree, () => { walkCached = false; return buildRepoMap(ctx.repoDir); });
+  let repoMap: ReturnType<typeof buildRepoMap>;
+  try { repoMap = cachedRepoMap(cacheDir, tree, () => { walkCached = false; return buildRepoMap(ctx.repoDir); }); } catch { repoMap = { files: [], entries: [], truncated: false }; } // buildRepoMap already said why on stderr and nothing was cached: this run goes on without a map, the next run tries again
   writeFileSync(repomapRef, JSON.stringify(repoMap));
   let testmap = readTestMapCache(cacheDir, tree);
   if (!testmap) { walkCached = false; testmap = await ctx.tests.detect(ctx.repoDir); try { writeTestMapCache(cacheDir, tree, testmap); } catch { /* an unwritable cache only costs the next run a rebuild */ } }

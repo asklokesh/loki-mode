@@ -192,10 +192,24 @@ function noExtDiff(args: readonly string[]): string[] {
   return [...args.slice(0, i + 1), "--no-ext-diff", "--no-textconv", ...opts, ...(end < 0 ? [] : rest.slice(end))];
 }
 
-/** git run in repoDir, hardened, token-free unless allowToken. Returns stdout. Throws like execFileSync. */
+/** Output limit when the caller sets none. Node and Bun stop a synchronous child at 1 MiB, which a monorepo's `ls-files`, `log` or `diff` passes; 256 MiB holds a repository of hundreds of thousands of files. */
+export const SAFE_GIT_MAX_BUFFER = 256 * 1024 * 1024;
+const overflowNoted = new Set<string>();
+/** One plain line on stderr per command and limit when git's output passed the limit: callers that catch the throw or ignore the status would otherwise read a cut list as the whole one. */
+function noteOverflow(args: readonly string[], limit: number): void {
+  const cmd = args[cmdIndex(args)] ?? "git", key = `${cmd}:${limit}`;
+  if (overflowNoted.has(key)) return;
+  overflowNoted.add(key);
+  try { process.stderr.write(`loki: git ${cmd} wrote more than ${limit / 1048576} MiB; its output was cut and is not used\n`); } catch { /* no stderr to write to */ }
+}
+/** git run in repoDir, hardened, token-free unless allowToken. Returns stdout. Throws like execFileSync: a call that overflows maxBuffer (default SAFE_GIT_MAX_BUFFER) says so on stderr and throws ENOBUFS, never returns a cut or empty string. */
 export function safeGit(repoDir: string, args: readonly string[], opts: SafeGitOpts = {}): string {
-  const { env, allowToken, repoDrivers, userHooks, ...rest } = opts;
-  const out = execFileSync("git", safeGitArgs(args, allowToken, repoDir, { repoDrivers, userHooks }, env ?? process.env), { stdio: ["ignore", "pipe", "ignore"], ...rest, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken), encoding: "utf8" });
+  const { env, allowToken, repoDrivers, userHooks, ...rest } = opts, maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER;
+  let out: string | Buffer;
+  try { out = execFileSync("git", safeGitArgs(args, allowToken, repoDir, { repoDrivers, userHooks }, env ?? process.env), { stdio: ["ignore", "pipe", "ignore"], ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken), encoding: "utf8" }); } catch (e) {
+    if ((e as { code?: string }).code === "ENOBUFS") noteOverflow(args, maxBuffer);
+    throw e;
+  }
   return typeof out === "string" ? out : "";
 }
 
@@ -204,8 +218,8 @@ export interface SafeGitSpawnOpts extends Omit<SpawnSyncOptions, "cwd" | "env">,
   allowToken?: boolean;
 }
 
-/** spawnSync form for callers that need the exit status, a Buffer stdout or stdin. Same hardening and env as safeGit. Never throws:
- *  a config that cannot be enumerated comes back as a failed result (status null, error set). */
+/** spawnSync form for callers that need the exit status, a Buffer stdout or stdin. Same hardening, env and default maxBuffer as safeGit. Never throws:
+ *  a config that cannot be enumerated comes back as a failed result (status null, error set); so does output past maxBuffer (status null, error ENOBUFS, stdout cut), so check the status. */
 export function safeGitSpawn(repoDir: string, args: readonly string[], opts: SafeGitSpawnOpts & { encoding: BufferEncoding }): SpawnSyncReturns<string>;
 export function safeGitSpawn(repoDir: string, args: readonly string[], opts?: SafeGitSpawnOpts): SpawnSyncReturns<Buffer>;
 export function safeGitSpawn(repoDir: string, args: readonly string[], opts: SafeGitSpawnOpts = {}): SpawnSyncReturns<string | Buffer> {
@@ -214,7 +228,9 @@ export function safeGitSpawn(repoDir: string, args: readonly string[], opts: Saf
   try { argv = safeGitArgs(args, allowToken, repoDir, { repoDrivers, userHooks }, env ?? process.env); } catch (e) {
     return { pid: 0, output: [], stdout: "", stderr: "", status: null, signal: null, error: e as Error };
   }
-  return spawnSync("git", argv, { ...rest, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken) });
+  const maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER, r = spawnSync("git", argv, { ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken) });
+  if ((r.error as { code?: string } | undefined)?.code === "ENOBUFS") noteOverflow(args, maxBuffer);
+  return r;
 }
 
 export interface SafeGitRunOpts extends SafeGitKeep {
@@ -244,7 +260,7 @@ const SKIP_DIRS = new Set([
 /** TEN-SPEED-13: tracked plus untracked-not-ignored files from git (honours .gitignore), same SKIP_DIRS filter and sort as the walk. Null outside a repo or when git lists nothing, so the caller falls back to the walk. */
 function gitFiles(root: string): string[] | null {
   try {
-    const raw = safeGit(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: 256 * 1024 * 1024, timeout: 60_000 });
+    const raw = safeGit(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { timeout: 60_000 });
     const out = new Set<string>();
     for (const p of raw.split("\0")) {
       if (p === "" || p.split("/").some((seg, i, a) => i < a.length - 1 && SKIP_DIRS.has(seg))) continue;
