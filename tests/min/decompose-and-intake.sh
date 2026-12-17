@@ -938,9 +938,9 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
     waited >= 350 && asked?.[0]?.choices.length === 2 && asked?.[0]?.default === 0 && d.length === 1 && d[0]!.includes('-> implement option 2: "Keep them and mark them expired". Evidence (answered)') && !d[0]!.includes("\n")
     && !se.runPickedChoice(d[0]!) && rec?.asked?.attended === true && rec.asked.answers[0]?.by === "person" && r.data["question_blocked"] === undefined, { waited, asked, d, rec: rec?.asked });
 }
-// Leg 3: unattended defaults (ruling 5): an invented test quote is Evidence (none) and holds the label; a quote the request itself carries is task_preferred and
+// Leg 3: unattended defaults (ruling 5): an invented test quote that names the picked option (no such file at the base) is Evidence (none) and holds the label; a quote the request itself carries is task_preferred and
 // does not; seal.ts runPickedChoice is called on the lines the stage really produced (a question with quotes and a newline).
-{ reply = { ...base, assumptions: [], questions: [q({ default_reason: 'tests/test_purge.py says "expired sessions are deleted"' })] };
+{ reply = { ...base, assumptions: [], questions: [q({ default_reason: 'tests/test_purge.py says "delete them once expired"' })] };
   const ctx = mk("unattended"), r = await pl.understandFor(ctx, { source: "text" }, "expire old sessions", null, null), d = (r.data["understand_decisions"] as string[] | undefined) ?? [];
   reply = { ...base, assumptions: [], questions: [q({ default_reason: 'the request says "delete them" for anything expired' })] };
   const ctx2 = mk("unattended-task"), task2 = "expire old sessions: delete them once they expire", r2 = await pl.understandFor(ctx2, { source: "text" }, task2, null, null), d2 = (r2.data["understand_decisions"] as string[] | undefined) ?? [];
