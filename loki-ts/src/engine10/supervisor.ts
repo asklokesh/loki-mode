@@ -725,7 +725,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       if (sz.textSplitOn(process.env)) { // --split (opt-in): the understand call is asked here, before the worker, so the parts can be planned; the plan stage then reads the recorded answer (same task, same hash) and makes no second call
         const prevRun = process.env["LOKI_E10_RUN_ID"]; process.env["LOKI_E10_RUN_ID"] = runId; // the call's ledger line carries this run's id (util/child_ledger.ts), as the worker's would
         let rec: import("./stages/plan.ts").UnderstandRecord | null = null;
-        try { mkdirSync(runDir, { recursive: true }); rec = await (await import("./stages/plan.ts")).understandAnswer({ runDir, repoDir }, task, undefined, null, null); } catch { rec = null; } finally { if (prevRun === undefined) delete process.env["LOKI_E10_RUN_ID"]; else process.env["LOKI_E10_RUN_ID"] = prevRun; }
+        try { mkdirSync(runDir, { recursive: true }); const pl = await import("./stages/plan.ts"), mp = pl.understandMaps(repoDir); rec = await pl.understandAnswer({ runDir, repoDir }, task, undefined, mp.map, mp.tests); } catch { rec = null; } finally { if (prevRun === undefined) delete process.env["LOKI_E10_RUN_ID"]; else process.env["LOKI_E10_RUN_ID"] = prevRun; }
         modelTitle = rec?.answer?.title;
         if (rec?.answer?.size === "large") { const ep = await irm.startTextEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd, task, reason: `the understand call read the request as large: ${rec.answer.title}` }); if (ep !== null) return ep; }
       }

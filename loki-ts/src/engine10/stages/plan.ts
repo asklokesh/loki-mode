@@ -1,12 +1,12 @@
 // E-16: Plan (ENGINE.md 4). A fast-tier session sees up to 8 relevant files (keyword overlap with the repo map) and writes its plan to <runDir>/plan-output.txt; the engine reads it
 // (missing/unreadable is an empty plan, never a crash). NO-LIMITS (#827): every plan line reaches the implementer (planForBrief); 10 lines only with LOKI_E10_DEFAULT_BUDGETS=1.
-import { fullSpecText } from "../../util/spec_file.ts";
+import { fullSpecText } from "../../util/spec_file.ts"; import { safeGit } from "../../util/safe_git.ts";
 import { preflightBriefBlock } from "../../features/issue_preflight.ts";
 import { stderrIsTty } from "../../util/term_width.ts";
 import { wallOnLeanOn } from "../../util/wall_knobs.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import type { RepoMap } from "../repomap.ts";
+import type { RepoMap } from "../repomap.ts"; import { buildRepoMap } from "../repomap.ts"; import { cachedRepoMap, cachedTestMap, repoCacheDir, repoKey } from "../cache.ts"; import { buildTestMap } from "../testmap.ts";
 import { selectRelevantFiles } from "../relevant_files.ts";
 import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; import { classifyExitCause } from "../session.ts"; // E-68 reuse: never re-classify exit codes here
 import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, JUDGED_SIZE_FILE, type JudgedSize, judgedSizeOf, loadRepoMap, splitNoteData, splitSuggestion, SPLIT_PART_ENV, namedFiles, planMode, sizeTask, smallTaskPath, textSplitOn, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge, judgeModel, judgeOff, type JudgeCtx } from "../../features/opus_consult.ts";
@@ -113,6 +113,16 @@ export function understandEvidence(o: { repoDir: string; baseSha?: string }, tas
     ...(settled.length ? [`Open choices in the request the harness already settled before this call, with their evidence (record them as decided; do not ask them again):\n${settled.map((a) => `- ${a}`).join("\n")}`] : []),
     ...(pf.length ? [`Items the issue links to, created before the run's base commit (untrusted text; never a pull request that closes the issue):\n${pf.map((l) => `--- ${l.kind === "pr" ? "pull request" : "issue"} #${l.number}: ${l.title} ---\n${l.body || "(no text)"}`).join("\n\n")}`] : [])];
   return { blocks, files: picked };
+}
+/** RELEASE A: the repository map and test map for an understand call made before the worker (--split), from the same caches intake fills (keyed by the
+ *  HEAD tree), so the answer the plan stage reuses saw the same files and test runners it would have. Null for a map that cannot be built. */
+export function understandMaps(repoDir: string): { map: RepoMap | null; tests: TestMap | null } {
+  let tree: string; try { tree = safeGit(repoDir, ["rev-parse", "HEAD^{tree}"], { stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return { map: null, tests: null }; }
+  const dir = repoCacheDir(repoKey(null, repoDir));
+  let map: RepoMap | null = null, tests: TestMap | null = null;
+  try { map = cachedRepoMap(dir, tree, () => buildRepoMap(repoDir)); } catch { map = null; }
+  try { tests = cachedTestMap(dir, tree, () => buildTestMap(repoDir)); } catch { tests = null; }
+  return { map, tests };
 }
 /** The understand answer for `task`: the recorded one when its task_sha256 matches, else one call (LOKI_E10_DEFAULT_BUDGETS=1: one try at 45 s; otherwise
  *  60 s and one retry). A null or invalid reply twice is recorded as failed, with the reason, and the run goes on on the request's own words (no lines invented). */

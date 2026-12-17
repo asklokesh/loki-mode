@@ -995,12 +995,23 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
     rc === 0 && shown.includes("Acceptance: old sessions are removed") && shown.includes("understand: failed (the understand call gave no usable answer in 2 tries)") && sec.includes("## Intent") && sec.includes("Acceptance: old sessions are removed")
     && asm.includes("Loki could not read the request as a whole before building") && prSrc.includes("intentSection(ctx.outputs().plan ?? planEv?.data)"), { rc, shown, sec, asm });
 }
+// Leg 8 (part 3): --split asks the understand call before the worker; it gets the repository and test maps from intake's caches (understandMaps), so the
+// answer the plan stage reuses saw the test runners and files it would have seen.
+{ const { execFileSync } = await import("node:child_process"), repo = join(W, "split-repo"); mkdirSync(join(repo, "tests"), { recursive: true });
+  writeFileSync(join(repo, "pyproject.toml"), "[tool.pytest.ini_options]\n"); writeFileSync(join(repo, "app.py"), "def f():\n    return 1\n"); writeFileSync(join(repo, "tests", "test_app.py"), "from app import f\ndef test_f():\n    assert f() == 1\n");
+  const g = (...a: string[]) => execFileSync("git", ["-C", repo, ...a], { stdio: "ignore", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" } });
+  g("init", "-q"); g("add", "-A"); g("commit", "-qm", "base");
+  const mp = pl.understandMaps(repo), ev = pl.understandEvidence({ repoDir: repo }, "make f return 2", undefined, mp.map, mp.tests).blocks.join("\n");
+  const runners = ev.slice(ev.indexOf("Test runners found:")).split("\n")[1] ?? "";
+  res("ASK8 --split: the understand call made before the worker sees the test runners and the files, from the caches intake fills",
+    (mp.tests?.runners ?? []).length > 0 && runners !== "(none detected)" && runners.length > 0 && (mp.map?.files ?? []).includes("app.py"), { runners, files: mp.map?.files, tr: mp.tests?.runners });
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
@@ -2545,7 +2556,8 @@ grep -q '^local rc6 calls 1 first {"first":"Milestone 1 of 2: part s1.","before"
 grep -q '^refused null | task split refused (.*); asking once more | loki: split refused (.*); running the task as one run$' <<< "$TS" && ! grep -q '#0' <<< "$TS" && ok "text split TS4: a split into one part is asked once more, then refused with the reason, nothing runs, the task runs as one run, and no line says #0" || bad "text split TS4: refusal wrong: $(grep '^refused' <<< "$TS")"
 # RELEASE A rewrite of TS5: textIntakeSize is gone. The supervisor asks the understand call before the worker only when the split is on (it needs the size to
 # split), and the plan stage, which reads the same recorded answer (same task, same hash), says the sentence when the split is off and puts it on its event.
-awk '/^  const road = runRoad\(task,/{r=NR} /if \(sz\.textSplitOn\(process\.env\)\) \{ \/\/ --split/{s=NR} /understandAnswer\(\{ runDir, repoDir \}, task, undefined, null, null\)/{j=NR} /const ep = await irm\.startTextEpic/{e=NR} /^  const headLines = /{h=NR} END{exit !(r && s && j && e && h && r < s && s < j && j < e && e < h)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+# Part 3: the call gets the repository and test maps from the caches intake fills (plan.ts understandMaps), so the reused answer saw the test runners (ASK8).
+awk '/^  const road = runRoad\(task,/{r=NR} /if \(sz\.textSplitOn\(process\.env\)\) \{ \/\/ --split/{s=NR} /understandAnswer\(\{ runDir, repoDir \}, task, undefined, mp\.map, mp\.tests\)/{j=NR} /const ep = await irm\.startTextEpic/{e=NR} /^  const headLines = /{h=NR} END{exit !(r && s && j && e && h && r < s && s < j && j < e && e < h)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && ! grep -q 'textIntakeSize\|SPLIT_NOTE_FILE' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && grep -q '"--split"' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q '^_ROUTE_E10_FLAGS=.* --split ' "$ROOT/autonomy/route.sh" && grep -q 'bool("--split"' "$ROOT/loki-ts/src/cli/registry.ts" \
     && grep -qF '!textSplitOn(process.env) && !process.env[SPLIT_PART_ENV] ? splitSuggestion(judged) : null' "$ROOT/loki-ts/src/engine10/stages/plan.ts" && grep -qF '...(split ? { split_note: split } : splitNoteData(ctx.runDir))' "$ROOT/loki-ts/src/engine10/stages/plan.ts" \
@@ -2878,7 +2890,7 @@ grep -qxF 'PD12 {"size":"large","plan_or_skip":"plan","reason":"r","program":tru
     && ok "program PD12: judgedSizeOf keeps program only on a large answer and has no pieces ceiling; --parallel, LOKI_START_PARALLEL and limits.json max_runs are used as given; no automatic entry from a model exists (PROGRAM_AUTO_ENTRY is gone)" || bad "PD12: $(grep '^PD12 ' <<< "$PD")"
 grep -qxF 'PD13 1 s1:FAILED,s2:PARTIAL,s3:SKIPPED (waits on s1) false' <<< "$PD" \
     && ok "program PD13: the local parts of a split task are keyed by id; a FAILED part holds only the part that depends on it, an independent part still runs, and no program record is left under .loki/milestones" || bad "PD13: $(grep '^PD13 ' <<< "$PD")"
-awk '/openProgramFor\(repoDir, task\)/{o=NR} /if \(program\) return irm\.startProgram/{f=NR} /understandAnswer\(\{ runDir, repoDir \}, task, undefined, null, null\)/{j=NR} END{exit !(o && f && j && o < f && f < j)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+awk '/openProgramFor\(repoDir, task\)/{o=NR} /if \(program\) return irm\.startProgram/{f=NR} /understandAnswer\(\{ runDir, repoDir \}, task, undefined, mp\.map, mp\.tests\)/{j=NR} END{exit !(o && f && j && o < f && f < j)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && ! grep -q 'PROGRAM_AUTO_ENTRY\|intakeProgramAsk' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q ' --split --program "' "$ROOT/autonomy/route.sh" && grep -q 'bool("--program"' "$ROOT/loki-ts/src/cli/registry.ts" \
     && grep -qF 'openProgramFor(rd)' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -qF 'if (!plan.ok && plan.blocked) {' "$ROOT/loki-ts/src/commands/issues_run.ts" \
     && grep -qF '(source === "issue" && !env[SPLIT_PART_ENV])' "$ROOT/loki-ts/src/engine10/stages/intake.ts" \
