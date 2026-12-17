@@ -33,7 +33,7 @@ A root file that adds checks:
 # Review rules
 
 - Every database query goes through `db/query.ts`; flag raw SQL anywhere else.
-- A new HTTP route needs an entry in `docs/api.md`.
+- A new HTTP route needs an entry in `API.md`.
 - Money is stored in integer cents. Flag any float used for an amount.
 ```
 
