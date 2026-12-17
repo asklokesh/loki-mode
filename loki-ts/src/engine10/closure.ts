@@ -64,8 +64,8 @@ export function reviewHolds(s: unknown): string[] {
   return out;
 }
 /** REVIEW-REREAD (#842): the review state's open findings whose code changed after the last review read it, for one follow-up read from that read's tree
- *  (`from`, review_state.tree) to the sealed tree. Null when nothing is open, the tree is the same, no tree was recorded, or the follow-up never said which
- *  earlier findings are closed (nothing to re-read: that hold stays). `findings`: each still-open finding that is not a question for the person (implement.ts
+ *  (`from`, review_state.tree) to the sealed tree. Null when nothing is open, the tree is the same, no tree was recorded, the follow-up never said which
+ *  earlier findings are closed, or there is no finding to re-judge (a block or an unread change whose read left no note, or only questions open): that hold stays. `findings`: each still-open finding that is not a question for the person (implement.ts
  *  QUESTION_HOLD_LEAD: what the issue means is not settled by code), and for a block or a change the last read never saw, that read's own notes (null when
  *  that read had more findings than its capped notes show). Pure. */
 export function reviewReread(s: unknown, tree: string): { from: string; findings: string[] } | null {
@@ -74,12 +74,14 @@ export function reviewReread(s: unknown, tree: string): { from: string; findings
   if (typeof from !== "string" || !/^[0-9a-f]{40,64}$/.test(from) || from === tree || (o["follow"] === true && findings > 0 && open === null)) return null;
   const rd = (o["read"] ?? {}) as { notes?: unknown; reasons?: unknown }, notes = Array.isArray(rd.notes) ? rd.notes : [], needOwn = o["level"] === "block" || o["changed_unread"] === true;
   if (needOwn && notesCapped(notes.length, Array.isArray(rd.reasons) ? rd.reasons.length : 0)) return null; // the read's notes are a capped view: a finding past the cap could never be named still open
-  const own = needOwn ? notes.filter((n): n is string => typeof n === "string").map(reviewNoteBody) : [];
-  return { from, findings: [...new Set([...(Array.isArray(open) ? open : []).filter((t): t is string => typeof t === "string" && !QUESTION_HOLD.test(t)), ...own])] };
+  const own = needOwn ? notes.filter((n): n is string => typeof n === "string").map(reviewNoteBody) : [], rejudge = [...new Set([...(Array.isArray(open) ? open : []).filter((t): t is string => typeof t === "string" && !QUESTION_HOLD.test(t)), ...own])];
+  return rejudge.length > 0 ? { from, findings: rejudge } : null; // nothing to re-judge (a block or an unread change with no notes, only questions open): a clean read could only lift a hold it never judged, so it stays
 }
-/** A review's notes are cut at xreview.ts MAX_NOTES (5) while its reasons are grouped whole findings, so a review that shows that many notes, or more reasons
+/** How many notes a review shows (xreview.ts parseReview cuts its notes here and re-exports it). */
+export const MAX_NOTES = 5;
+/** A review's notes are cut at MAX_NOTES while its reasons are grouped whole findings, so a review that shows that many notes, or more reasons
  *  than notes, may hold findings no note names: nothing can be re-judged by number then. Pure. */
-export const notesCapped = (notes: number, reasons: number): boolean => notes >= 5 || reasons > notes;
+export const notesCapped = (notes: number, reasons: number): boolean => notes >= MAX_NOTES || reasons > notes;
 /** The text of a review note without its `cross-review <level> (<provider>): ` lead. Pure. */
 export const reviewNoteBody = (n: string): string => n.replace(/^cross-review \w+ \([^)]*\):\s*/, "");
 const QUESTION_HOLD = /^QUESTION: /; // implement.ts QUESTION_HOLD_LEAD

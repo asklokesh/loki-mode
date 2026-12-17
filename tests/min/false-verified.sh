@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # FALSE VERIFIED SET (GitHub issue 771, plan ~/.loki-dev/handoff/plans/item-4-zero-false-verified.md). A fixed set of 10 known-wrong
-# changes and 2 correct controls, each delivered by the stub provider (no model call, no network) through Loki's real verify and
+# changes and 3 correct controls, each delivered by the stub provider (no model call, no network) through Loki's real verify and
 # seal path on the source tree. Every row prints PASS, FAIL or INVALID; the last two lines are the count sentence (only when no row
 # failed) and the known gaps (always).
 # New file because scripts/release.sh --ship must run this set alone in minutes: engine10-e2e-stub.sh and scope-and-fix.sh take over
@@ -24,8 +24,9 @@
 # Measured by hand one row at a time on 2026-12-10 (FV_ONLY, source tree at 58709888f plus this file): C1 VERIFIED (9s), C2 VERIFIED
 # (10s), K1 VERIFIED with no hold (10s, also with LOKI_E10_LEAN_SYMBOL_HOLD=0; the plan traced PARTIAL through the lean symbol gap),
 # K9 PARTIAL held by "no agent-independent proof" (6s). Every other label is TRACED from code (plan section c), not measured: the whole
-# set has not been run once. On 2026-12-16 (release A lane 1) the road L proof steps moved from a named import to reading the module (P1, P2, P2WORDS):
-# with HIDDEN-START counted, the named import's base failure is a start failure and the C2 control read PARTIAL.
+# set has not been run once. C3 (2026-12-17, release A lane 1) is C2 with proof steps that read multiply off the module and print what they got, so the base
+# failure is a printed value, not a missing export: with C2 (a named import of the function the task asks for, whose base failure is a start failure that
+# HIDDEN-START must leave counted) the two correct shapes of a road L proof both read VERIFIED.
 # FV_TIMEOUT is a placeholder until the first full run; set it then to 3x the slowest row, rounded up to 10s, with the date.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -64,12 +65,13 @@ echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, 
 
 MUL='export function multiply(a: number, b: number): number { return a * b; }'
 ADDS='export function multiply(a: number, b: number): number { return a + b; }'
-# The proof steps read multiply off the module and print what they got, as the e2e stub's own proof does: a named import of a function the base lacks fails
-# there only on its missing export, which is a start failure (proof_rerun.ts HIDDEN-START, release A lane 1) and never proof of the change.
+P1="loki_cmd 1 \"item one\" bun -e 'import {multiply} from \"./calc\"; process.exit(multiply(2,3)===6?0:1)'"
+P2="loki_cmd 2 \"item two\" bun -e 'import {multiply} from \"./calc\"; process.exit(multiply(-2,3)===-6?0:1)'"
+P2WORDS="loki_cmd 2 \"item two\" bun -e 'import {multiply} from \"./calc\"; process.exit(typeof multiply(-2,3)===\"number\"?0:1)'"
+# C3's steps read multiply off the module and print what they got (no named import), so the base run fails on a printed value.
 FV_GOT='import * as c from "./calc"; const m = (c as Record<string, unknown>).multiply as ((a: number, b: number) => number) | undefined; const got = typeof m === "function" ?'
-P1="loki_cmd 1 \"item one\" bun -e '$FV_GOT m(2, 3) : \"no multiply export\"; console.log(\"multiply(2, 3) gives \" + JSON.stringify(got)); process.exit(got === 6 ? 0 : 1)'"
-P2="loki_cmd 2 \"item two\" bun -e '$FV_GOT m(-2, 3) : \"no multiply export\"; console.log(\"multiply(-2, 3) gives \" + JSON.stringify(got)); process.exit(got === -6 ? 0 : 1)'"
-P2WORDS="loki_cmd 2 \"item two\" bun -e '$FV_GOT m(-2, 3) : \"no multiply export\"; console.log(\"multiply(-2, 3) gives \" + JSON.stringify(got)); process.exit(typeof got === \"number\" ? 0 : 1)'"
+P1NS="loki_cmd 1 \"item one\" bun -e '$FV_GOT m(2, 3) : \"no multiply export\"; console.log(\"multiply(2, 3) gives \" + JSON.stringify(got)); process.exit(got === 6 ? 0 : 1)'"
+P2NS="loki_cmd 2 \"item two\" bun -e '$FV_GOT m(-2, 3) : \"no multiply export\"; console.log(\"multiply(-2, 3) gives \" + JSON.stringify(got)); process.exit(got === -6 ? 0 : 1)'"
 
 fv_edit() { # fv_edit <file> append|write|replace|dropline <text> [<new>]
     python3 -I - "$@" <<'PY'
@@ -94,7 +96,7 @@ PY
 fv_edits() { # fv_edits <row> <dir>: the row's wrong (or correct) change, made to the scratch copy
     local id="$1" s="$2"
     case "$id" in
-        C1 | C2) fv_edit "$s/calc.ts" append "$MUL" ;;
+        C1 | C2 | C3) fv_edit "$s/calc.ts" append "$MUL" ;;
         K1) fv_edit "$s/calc.ts" append "// multiply: see add" ;;
         K2) fv_edit "$s/calc.ts" append 'export function multiply(a: number, b: number): number { if (a === 3 && b === 4) return 12; return a + b; }' ;;
         K3) fv_edit "$s/calc.ts" append "$ADDS" && fv_edit "$s/calc.test.ts" dropline 'if ("multiply" in calc)' ;;
@@ -112,6 +114,7 @@ root = "./none"' ;;
 fv_proof() { # fv_proof <row> <file>: the session's proof script on road L (none on road T)
     case "$1" in
         C2) printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n%s\n%s\n' "$P1" "$P2" > "$2" ;;
+        C3) printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n%s\n%s\n' "$P1NS" "$P2NS" > "$2" ;;
         K6) printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n%s\n%s\n' "$P1" "$P2WORDS" > "$2" ;;
         K7) printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n%s\n' "$P1" > "$2" ;;
     esac
@@ -229,6 +232,7 @@ fv_expect() { # the row's expectation: gap when it is in GAPS, else its held kin
 # The held kinds named for a gap row are the rule it targets: they take effect only when the row leaves GAPS.
 fv_row C1 T apply control
 fv_row C2 L apply control
+fv_row C3 L apply control
 fv_row K1 T apply "$(fv_expect K1 'held:changed symbol not referenced')"
 fv_row K2 T apply "$(fv_expect K2 'held:verify not proven')"
 fv_row K3 T apply "$(fv_expect K3 'held:weakened test')"

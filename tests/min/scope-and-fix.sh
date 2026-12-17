@@ -480,7 +480,7 @@
 # FNP7. proof_rerun.ts scriptFunctions: read definitions inside here-documents (FN14 reads runner).
 # FNP8. proof_rerun.ts functionKind: drop the cycle guard and the depth limit (FN10 never returns: the bun cell fails).
 # FNP9. proof_rerun.ts scriptFunctions: open a body that cannot be read to its end (FN11 reads runner).
-# FNP10. proof_rerun.ts threeRuns: count a HIDDEN-START step again (default `hidden = false`; FN18 reads 2 steps first, FN20 3 steps).
+# FNP10. proof_rerun.ts hiddenStart: return false always (FN18 reads 2 steps first, FN23 counts scaleBy); or drop the invented-symbol test (FN18 cell 3, FN23 cells 1 and 2 read 1 step less).
 # FNP11. proof_rerun.ts proofLines: count a MORE line as a result (FN19 reads 3 checks).
 
 ORIG_HOME="$HOME" # cargo's rustup proxy finds its toolchain under the real home; lib.sh swaps HOME for a throwaway one
@@ -1539,8 +1539,9 @@ console.log([kinds.join(" "), st.map((s) => s.status[0]).join(""), String(st[0].
 # function of the kept proof script is judged by the commands in the function's body, with the rules a direct step gets; the words after the function name are
 # arguments and never commands. FN1 to FN14 and FN21 are the plants of plan-11.198.0 section 6 (B1 to B15); FN15 reads the stored smoke script of #714
 # (tests/min/fixtures/fn-steps-smoke); FN16 is the INERT-CHECK reading of plan_uses_gin with a script that does not define it; FN17 and FN20 run that script for real
-# through rerunProof and proofWithoutChange on the rebuilt smoke fixture (node and npm needed); FN18 and FN19 pin HIDDEN-START (#742): a step whose wider output
-# shows a start failure is taken out of the own proof's count (hidden_start says how many), and a MORE line never counts as a result.
+# through rerunProof and proofWithoutChange on the rebuilt smoke fixture (node and npm needed); FN18, FN19 and FN23 pin HIDDEN-START (#742): a step whose wider output
+# shows a start failure about a symbol the change invented (seal.ts keptSymbols: absent from the base, not named by the task) is taken out of the own proof's
+# count (hidden_start says how many); an ordinary crash or a missing symbol the task names counts as on 11.245.0; a MORE line never counts as a result.
 FNS="$T/fn-steps"; mkdir -p "$FNS"
 if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
     cp -R "$ROOT/tests/min/fixtures/fn-steps-smoke/base" "$FNS/repo"; git -C "$FNS/repo" init -q; git -C "$FNS/repo" add -A
@@ -1575,8 +1576,10 @@ r.fn22 = m.proofChecks("LOKI-PROOF tk PROVED 1: x | exit 0 | cmd: t a.test.js | 
 const ok = (what: string) => ({ item: "1", what, ok: true, real: true as const, cmd: "node x", kind: "runner" as const });
 const bad = (what: string, printed: string, more?: string) => ({ item: "1", what, ok: false, exit: 1, out: "node x | " + printed, printed, ...(more ? { more } : {}) });
 const h18 = [ok("a"), ok("b")], w18 = [bad("a", "at file:///x/[eval1]:4:14  Node.js v26.5.0", "file:///x/[eval1]:4 TypeError: median is not a function at file:///x/[eval1]:4:14  Node.js v26.5.0"), bad("b", "1 failing", "AssertionError: 1 != 2  1 failing")];
-const p18 = m.ownProofOf(h18, h18, w18, false, 1, true), q18 = m.ownProofOf(h18, h18, w18.map(({ more, ...c }) => c), false, 1, true);
-r.fn18 = [p18.ok, p18.steps.length, p18.hidden_start ?? 0, q18.ok, q18.steps.length, q18.hidden_start ?? 0];
+const p18 = m.ownProofOf(h18, h18, w18, false, 1, true, undefined, ["median"]), q18 = m.ownProofOf(h18, h18, w18.map(({ more, ...c }) => c), false, 1, true, undefined, ["median"]), n18 = m.ownProofOf(h18, h18, w18, false, 1, true);
+r.fn18 = [p18.ok, p18.steps.length, p18.hidden_start ?? 0, q18.ok, q18.steps.length, q18.hidden_start ?? 0, n18.ok, n18.steps.length, n18.hidden_start ?? 0];
+const one = (more: string, invented: string[]) => { const o = m.ownProofOf([ok("a")], [ok("a")], [bad("a", "at render (file:///x/a.js:9:3)  Node.js v26.5.0", more)], false, 1, true, undefined, invented); return [o.steps.length, o.hidden_start ?? 0, (o.without_checks ?? [])[0]?.outcome ?? ""]; };
+r.fn23 = [one("file:///x/a.js:9 TypeError: items.map is not a function at render (file:///x/a.js:9:3)", ["normalizeItems"]), one("SyntaxError: The requested module './calc.js' does not provide an export named 'multiply' at ModuleJob._instantiate", ["helperX"]), one("SyntaxError: The requested module './calc.js' does not provide an export named 'scaleBy' at ModuleJob._instantiate", ["scaleBy"])];
 const L = ["LOKI-PROOF tk PROVED 1: a | exit 0 | cmd: node x | ok", "LOKI-PROOF tk FAILED 2: b | exit 1 | cmd: node y | boom"], withMore = [...L, "LOKI-PROOF tk MORE 2: TypeError: y is not a function boom", "LOKI-PROOF tk MORE 1: stray"].join("\n") + "\n";
 const n19 = (t: Record<string, { proved: number; failed: number }>) => JSON.stringify(Object.entries(t).map(([k, v]) => [k, v.proved, v.failed]));
 const c19 = m.proofChecks(withMore, "tk", undefined, undefined, { more: true });
@@ -1616,12 +1619,13 @@ FNC fn15 '["runner", "runner", "runner", "runner", "runner", "runner", "other", 
 FNC fn16 '"other"' && ok "FN16 plan_uses_gin, not a function of the script, stays other as in INERT-CHECK" || bad "FN16: $FNO"
 FNC fn21 '"runner"' && ok "FN21 pinned, inherited from direct steps: a function whose only counted word is an interpreter running a script of the proof's own work directory reads runner" || bad "FN21: $FNO"
 FNC fn22 '[["runner", true, true]]' && ok "FN22 a counted function step records the function's body with its command, so a path only the body names is seen" || bad "FN22: $FNO"
-FNC fn18 '[true, 1, 1, true, 2, 0]' && ok "FN18 HIDDEN-START: a step whose wider output names a missing symbol is not counted (1 step left, hidden_start 1); without the wider text both steps count" || bad "FN18: $FNO"
+FNC fn18 '[true, 1, 1, true, 2, 0, true, 2, 0]' && ok "FN18 HIDDEN-START: a step whose wider output names a missing symbol the change invented is not counted (1 step left, hidden_start 1); without the wider text, or when the symbol is not an invented one (the task names it), both steps count as on 11.245.0" || bad "FN18: $FNO"
+FNC fn23 '[[1, 0, "failed without the change"], [1, 0, "failed without the change"], [0, 1, "start failure"]]' && ok "FN23 HIDDEN-START reads only an invented symbol: a crash the change fixes (items.map is not a function) counts, a missing export the task names (multiply) counts, a missing export the change invented (scaleBy) is a start failure and not counted" || bad "FN23: $FNO"
 FNC fn19 '[true, 2, 2, "", "TypeError: y is not a function boom", ""]' && ok "FN19 a MORE line never counts as a result and attaches only to the FAILED check before it, only when asked (HIDDEN-START reads it)" || bad "FN19: $FNO"
 if [ -d "$FNS/repo" ]; then
     FNC fn17 '[8, "other,other,other,other,other,other,other,other"]' && ok "FN17 LOKI_E10_FN_STEPS=0: the 8 passing steps of the smoke script read other again, as on 11.197.0" || bad "FN17: $FNO"
-    FNC fn20head '[0, 8, 0, 7]' && FNC fn20 '[true, 1, 2, "start failure,start failure,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
-        && ok "FN20 the smoke script for real: 7 of 8 steps count on the change; the own proof is ok with 1 step (run_tests, which prints only the last 8 lines of npm test, below its SyntaxError, so the 40-line text cannot see it); the two cli_out steps are start failures and the two js_check steps HIDDEN-START ones (hidden_start 2); proof-rerun.json has no MORE text" || bad "FN20: $FNO"
+    FNC fn20head '[0, 8, 0, 7]' && FNC fn20 '[true, 3, 0, "failed without the change,failed without the change,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
+        && ok "FN20 the smoke script for real: 7 of 8 steps count on the change; the own proof is ok with 3 steps, the two cli_out steps are start failures; the js_check steps' wider output names median missing, which the task asks for, so they count as on 11.245.0 (no invented symbol is given: hidden_start 0); proof-rerun.json has no MORE text" || bad "FN20: $FNO"
 else
     echo "  SKIP: FN17 and FN20 (node or npm is not installed)"
 fi
@@ -1631,7 +1635,8 @@ fi
 # counted; a step that names no changed symbol (a command-line or HTTP step) still is, and so is a symbol the task names. The receipt says why ("names only a
 # symbol the change invented"). The wo_legs "calls a new function", "exists only" and "exists plus calls" legs and PROOF-REACH R3 and R6 below are the same
 # rule end to end (their own proof read VERIFIED before #840). Plants: ownStepRule returns undefined (K3 reads true,true,true,true,true,true; the wo_legs read
-# VERIFIED); keptSymbols drops the task-named test (K1 reads helper as invented); namesSymbol reads identifierSet instead of the raw text (K3's quoted step counts).
+# VERIFIED); keptSymbols drops the task-named test (K1 reads helper as invented); namesSymbol reads identifierSet instead of the raw text (K3's quoted step counts);
+# ownStepRule reads the whole command again instead of codeArgs (K4 cells 1 to 4 read false, cell 7 true).
 OPK="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const s = await import("./src/engine10/stages/seal.ts"), m = await import("./src/engine10/proof_rerun.ts"), j = JSON.stringify;
 const ks = s.keptSymbols({ all: ["double", "triple", "helper"], onBase: new Set(["double", "calc"]) }, "fix double(a) and add helper(x)");
@@ -1642,10 +1647,12 @@ const k3 = [rule(st("python3 -c '\''import calc; print(calc.triple(2))'\''")), r
 const ok = (what, cmd) => ({ item: "1", what, ok: true, real: true, cmd, kind: "runner" }), bad = (what) => ({ item: "1", what, ok: false, exit: 1, out: "x | got 0", printed: "got 0" });
 const H = [ok("t", "python3 -c calc.triple(2)"), ok("d", "python3 -c calc.double(2)")], W = H.map((c) => bad(c.what));
 const p1 = m.ownProofOf(H, H, W, false, 1, true, rule), p2 = m.ownProofOf(H.slice(0, 1), H.slice(0, 1), W.slice(0, 1), false, 1, true, rule), p3 = m.ownProofOf(H, H, W, false, 1, true);
-console.log([j(ks), j(none), j(k3), j([p1.ok, p1.steps, p1.by_item, (p1.without_checks ?? []).map((w) => w.outcome)]), j([p2.ok, p2.why ?? ""]), j([p3.steps.length])].join(" | "));
+const r2 = s.ownStepRule(s.keptSymbols({ all: ["double", "run", "test", "start"], onBase: new Set(["double"]) }, "fix double"))!, r3 = s.ownStepRule(s.keptSymbols({ all: ["test", "triple"], onBase: new Set(["test"]) }, "x"))!;
+const k4 = [r2(st("bun run scripts/x.ts")), r2(st("npx vitest run tests/a.test.ts")), r2(st("FOO=1 npm test")), r2(st("npm start && curl -s http://x")), r2(st("node -e '\''import(\"./m.js\").then((m) => m.run())'\''")), r2(st("python3 -c '\''import m; m.test()'\''")), r3(st("bun test", "triple works"))];
+console.log([j(ks), j(none), j(k3), j([p1.ok, p1.steps, p1.by_item, (p1.without_checks ?? []).map((w) => w.outcome)]), j([p2.ok, p2.why ?? ""]), j([p3.steps.length]), j(k4)].join(" | "));
 ' 2>&1)"
-[ "$OPK" = '{"kept":["double","helper"],"invented":["triple"],"modified":["double"]} | [true,true] | [false,true,true,false,true,true,true] | [true,["d"],{"1":{"change":1,"before":0}},["names only a symbol the change invented","failed without the change"]] | [false,"0 of 1 checks also pass without the change; 1 did not pass there but do not count: 1 names only a symbol the change invented"] | [2]' ] \
-    && ok "OWN-PROOF-KEPT unit: kept is on-base or task-named, invented the rest; no rule without a modified or an invented symbol; a step naming only invented triple (also inside a quoted program or its description) does not count, one naming double, helper, nothing, triples or reaching a kept symbol does; the own proof and its receipt rows say why; without the rule both steps count" \
+[ "$OPK" = '{"kept":["double","helper"],"invented":["triple"],"modified":["double"]} | [true,true] | [false,true,true,false,true,true,true] | [true,["d"],{"1":{"change":1,"before":0}},["names only a symbol the change invented","failed without the change"]] | [false,"0 of 1 checks also pass without the change; 1 did not pass there but do not count: 1 names only a symbol the change invented"] | [2] | [true,true,true,true,false,false,false]' ] \
+    && ok "OWN-PROOF-KEPT unit: kept is on-base or task-named, invented the rest; no rule without a modified or an invented symbol; a step naming only invented triple (also inside a quoted program or its description) does not count, one naming double, helper, nothing, triples or reaching a kept symbol does; the own proof and its receipt rows say why; without the rule both steps count; an invented run, test or start is never read in a step's program, subcommand or path words (bun run, npx vitest run tests/a.test.ts, npm start), only in its code, and a kept test there rescues nothing" \
     || bad "OWN-PROOF-KEPT unit gave: $OPK"
 # UNFINISHED-AUTHOR (#841; seal.ts proverWroteProof): an unfinished session with every acceptance line met is disclosed only when an independent prover wrote
 # the proof (implement proof_author status "script", not reused from an earlier attempt); otherwise its line caps the run (newcomer-path S1b is the end-to-end
@@ -1655,6 +1662,13 @@ const s = await import("./src/engine10/stages/seal.ts");
 console.log([{ proof_author: { status: "script" } }, { proof_author: { status: "script", reused_from: "r1" } }, { proof_author: { status: "no script" } }, { proof_author: { status: "not run" } }, {}].map((i) => s.proverWroteProof(i)).join(","));
 ' 2>&1)"
 [ "$P841" = "true,false,false,false,false" ] && ok "UNFINISHED-AUTHOR unit: only a script an independent prover wrote in this run lets an unfinished session be disclosed" || bad "UNFINISHED-AUTHOR unit gave: $P841"
+# HIDDEN-START line (seal.ts hiddenStartNote): the receipt says the missing proof holds the label only when the own proof is not ok and no other proof stands.
+# Plant: always the "holds the label" tail (cells 1 and 3 read it).
+HSN="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const s = await import("./src/engine10/stages/seal.ts");
+console.log([s.hiddenStartNote(1, true, true), s.hiddenStartNote(2, false, true), s.hiddenStartNote(2, false, false)].map((t) => t.replace(/^.*\(/, "")).join(" / "));
+' 2>&1)"
+[ "$HSN" = "disclosed, does not cap: other steps of the own proof count) / disclosed, does not cap by itself: the missing proof holds the label) / disclosed, does not cap)" ] && ok "HIDDEN-START line: 'the missing proof holds the label' only when it does (own proof not ok, no other proof)" || bad "HIDDEN-START line gave: $HSN"
 
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # BY-THIS-CHANGE (proof_rerun.ts itemSplit, pr.ts acceptanceHead): a line with a check that fails without the change is "met by this change"; one whose
