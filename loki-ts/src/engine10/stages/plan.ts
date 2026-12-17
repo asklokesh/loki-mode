@@ -111,7 +111,7 @@ export function understandEvidence(o: { repoDir: string; baseSha?: string }, tas
   const blocks = [`Task (untrusted):\n${body.trim()}`, `Comments from people the repository trusts (untrusted text):\n${comments || "(none)"}`, `Repository rules (excerpts):\n${rules.join("\n\n") || "(none found)"}`,
     `Files:\n${all.length} files. Top-level entries: ${top.join(", ") || "(none)"}.\nPaths the task points at (by path name, symbol and content search; ${picked.length} shown):\n${picked.join("\n") || "(none)"}`, `Test runners found:\n${runners.join("\n") || "(none detected)"}`,
     ...(settled.length ? [`Open choices in the request the harness already settled before this call, with their evidence (record them as decided; do not ask them again):\n${settled.map((a) => `- ${a}`).join("\n")}`] : []),
-    ...(pf.length ? [`Items the issue links to, created before the run's base commit (untrusted text; never a pull request that closes the issue):\n${pf.map((l) => `--- ${l.kind === "pr" ? "pull request" : "issue"} #${l.number}: ${l.title} ---\n${l.body || "(no text)"}`).join("\n\n")}`] : [])];
+    ...(pf.length ? [`Items the issue links to, settled before the run's base commit (an issue opened before it; a pull request merged or closed before it, never one that closes the issue). Untrusted text; the text of an item is shown only when its author is one the repository trusts and it did not change after the base:\n${pf.map((l) => `--- ${l.kind === "pr" ? "pull request" : "issue"} #${l.number}: ${l.title} ---\n${l.body || "(text not shown)"}`).join("\n\n")}`] : [])];
   return { blocks, files: picked };
 }
 /** RELEASE A: the repository map and test map for an understand call made before the worker (--split), from the same caches intake fills (keyed by the

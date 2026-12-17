@@ -27,17 +27,35 @@ export interface PreflightReport {
   freshness: Fact[]; thread: Fact[]; prior_art: PriorArtRow[]; unknown: string[]; queries: string[]; coverage: Fact[]; stop?: PreflightStop;
   linked?: LinkedItem[]; // RELEASE A: the text of the items one hop away, evidence for the understand call (engine10/stages/plan.ts); absent on older reports
 }
-/** One issue or pull request the issue links to, with its own text (untrusted, cut at LINKED_BODY_CHARS). Never a pull request that says it closes this issue,
- *  and never an item created after the run's base commit (its text could hold the answer the run is meant to find). */
-export interface LinkedItem { number: number; kind: "pr" | "issue"; title: string; body: string; created_at: string }
+/** One issue or pull request the issue links to, with its title and, only from an author the repository trusts, its text (untrusted, cut at LINKED_BODY_CHARS).
+ *  Never a pull request that says it closes this issue, never an item made after the run's base commit, and never a pull request whose final state (merged or
+ *  closed) came after it: its text or its later fate could hold the answer the run is meant to find. settled_at is when the item's state settled (an issue: when it
+ *  was created; a pull request: when it merged or closed), updated_at its last change GitHub shows; intake checks both again against the real base. */
+const TRUSTED_AUTHORS: ReadonlySet<string> = new Set(["OWNER", "MEMBER", "COLLABORATOR"]); // the same set fetch_issue.ts trusts for comments
+export interface LinkedItem { number: number; kind: "pr" | "issue"; title: string; body: string; created_at: string; settled_at: string; updated_at: string }
 export const LINKED_MAX = 6, LINKED_BODY_CHARS = 2000;
-/** Whether a linked item may be shown to the understand call: not a pull request that closes the issue, and created no later than the base commit (an
- *  unknown date on either side is refused). Pure. */
-export const linkedAllowed = (kind: "pr" | "issue", closes: boolean, createdAt: string | undefined, baseAt: string | null): boolean => { const c = Date.parse(createdAt ?? ""), b = Date.parse(baseAt ?? ""); return !(kind === "pr" && closes) && Number.isFinite(c) && Number.isFinite(b) && c <= b; };
+const at = (iso: string | null | undefined): number => Date.parse(iso ?? "");
+/** Whether a linked item may be shown to the understand call: created no later than the base commit; for a pull request, also not one that closes the issue and
+ *  settled before the base: merged then, or closed unmerged then. An open pull request, one merged or closed after the base, or any unknown date or state is
+ *  refused. Pure. */
+export const linkedAllowed = (kind: "pr" | "issue", closes: boolean, item: { createdAt?: string | null; state?: string | null; mergedAt?: string | null; closedAt?: string | null }, baseAt: string | null): boolean => {
+  const b = at(baseAt); if (!Number.isFinite(b) || !(at(item.createdAt) <= b)) return false;
+  if (kind === "issue") return true;
+  const st = String(item.state ?? "").toUpperCase();
+  return !closes && (st === "MERGED" ? at(item.mergedAt) <= b : st === "CLOSED" ? !item.mergedAt && at(item.closedAt) <= b : false);
+};
+/** Whether a linked item's own text may be shown: its author is one the repository trusts (OWNER, MEMBER or COLLABORATOR) and nothing about it changed after the
+ *  base (an edit after the base cannot be told apart from a comment, so any later update keeps the text out). Pure. */
+export const linkedBodyAllowed = (association: string, updatedAt: string | null | undefined, baseAt: string | null): boolean => TRUSTED_AUTHORS.has(association) && at(updatedAt) <= at(baseAt);
+/** Intake's check of the linked items against the commit the run really starts from (the supervisor collected them against HEAD): an item that was not settled
+ *  by then is dropped, and its text is dropped when it changed after then. An item without the dates (an older report) is dropped. Pure. */
+export function linkedAtBase(items: readonly LinkedItem[] | undefined, baseAt: string | null): LinkedItem[] {
+  const b = at(baseAt); if (!Number.isFinite(b)) return [];
+  return (items ?? []).flatMap((l) => (at(l.created_at) <= b && at(l.settled_at) <= b ? [{ ...l, body: at(l.updated_at) <= b ? l.body : "" }] : []));
+}
 export interface GhOut { rc: number; stdout: string; stderr: string }
 export type Gh = (args: readonly string[], timeoutMs: number) => GhOut;
 export type Git = (args: readonly string[], timeoutMs?: number) => { rc: number; stdout: string };
-const TRUSTED_AUTHORS: ReadonlySet<string> = new Set(["OWNER", "MEMBER", "COLLABORATOR"]); // the same set fetch_issue.ts trusts for comments
 const HEX40 = /^[0-9a-f]{40}$/;
 export interface PreflightDeps { gh?: Gh; git?: Git; now?: () => number; env?: NodeJS.ProcessEnv }
 
@@ -82,8 +100,8 @@ const ciOf = (rollup: unknown): string => {
   return "passing";
 };
 interface TimelineRow { event?: string; at?: string; body?: string | null; n?: number | null; pr?: boolean; repo?: string | null }
-interface PrView { number?: number; title?: string; state?: string; isDraft?: boolean; mergedAt?: string | null; createdAt?: string; reviewDecision?: string | null; statusCheckRollup?: unknown; mergeable?: string; baseRefName?: string; url?: string; body?: string; mergeCommit?: { oid?: string } | null; closingIssuesReferences?: { number?: number; repository?: { name?: string; owner?: { login?: string } } }[] }
-const PR_FIELDS = "number,title,state,isDraft,mergedAt,createdAt,reviewDecision,statusCheckRollup,mergeable,baseRefName,url,body,mergeCommit,closingIssuesReferences";
+interface PrView { number?: number; title?: string; state?: string; isDraft?: boolean; mergedAt?: string | null; closedAt?: string | null; updatedAt?: string; createdAt?: string; reviewDecision?: string | null; statusCheckRollup?: unknown; mergeable?: string; baseRefName?: string; url?: string; body?: string; mergeCommit?: { oid?: string } | null; closingIssuesReferences?: { number?: number; repository?: { name?: string; owner?: { login?: string } } }[] }
+const PR_FIELDS = "number,title,state,isDraft,mergedAt,closedAt,updatedAt,createdAt,reviewDecision,statusCheckRollup,mergeable,baseRefName,url,body,mergeCommit,closingIssuesReferences";
 const TIMELINE_JQ = ".[] | {event, at: (.created_at // .submitted_at), body, n: .source.issue.number, pr: (.source.issue.pull_request != null), repo: .source.issue.repository.full_name}";
 
 /** Why a merged pull request's commit does not settle the issue on this base, or null when it does: the merge commit must be an ancestor of the base, and no
@@ -97,9 +115,12 @@ function stopRefusal(git: Git, oid: string, base: string): string | null {
 }
 /** Intake's check of a recorded stop against the commit the run really starts from (a stacked or PR-base start can differ from the supervisor's HEAD). A stop
  *  that does not hold there is removed and written down as a coverage line; the report is otherwise returned as it is. */
-export function confirmPreflightStop(r: PreflightReport | null, repoDir: string, baseSha: string, git?: Git): PreflightReport | null {
-  if (!r?.stop) return r;
+export function confirmPreflightStop(r0: PreflightReport | null, repoDir: string, baseSha: string, git?: Git): PreflightReport | null {
+  if (!r0) return r0;
   const g: Git = git ?? ((args) => { try { const x = safeGitSpawn(repoDir, args, { encoding: "utf8", timeout: GIT_MS, killSignal: "SIGKILL" }); return { rc: x.status ?? 124, stdout: x.stdout ?? "" }; } catch { return { rc: 125, stdout: "" }; } });
+  let r: PreflightReport = r0;
+  if (r0.linked?.length) { const d = HEX40.test(baseSha) ? g(["log", "-1", "--format=%cI", baseSha]) : { rc: 1, stdout: "" }, kept = linkedAtBase(r0.linked, d.rc === 0 && d.stdout.trim() ? d.stdout.trim() : null), { linked: _drop, ...rest } = r0; r = kept.length ? { ...rest, linked: kept } : rest; } // the items were read against HEAD; the run starts from baseSha
+  if (!r.stop) return r;
   const no = HEX40.test(baseSha) ? stopRefusal(g, String(r.stop.merge_oid ?? ""), baseSha) : "the run's base commit could not be read";
   if (!no) return r;
   const { stop, ...rest } = r;
@@ -162,10 +183,11 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
   if (order.length > MAX_CANDIDATES) unknown.push(`${order.length - MAX_CANDIDATES} more candidate(s) were not read (cap ${MAX_CANDIDATES}): ${order.slice(MAX_CANDIDATES).map(([n]) => `#${n}`).join(", ")}`);
   const prior: PriorArtRow[] = [], age = (iso: string | undefined): number | null => { const t = Date.parse(iso ?? ""); return Number.isFinite(t) ? Math.max(0, Math.floor((now() - t) / 86_400_000)) : null; };
   const views = new Map<number, PrView>(), linked: LinkedItem[] = [], baseAt = ((): string | null => { const r = git(["log", "-1", "--format=%cI", base]); return r.rc === 0 && r.stdout.trim() ? r.stdout.trim() : null; })();
-  const link = (n: number, kind: "pr" | "issue", title: string | undefined, body: string | undefined, created: string | undefined): void => { if (linked.length < LINKED_MAX && (title || body)) linked.push({ number: n, kind, title: clip(scrub(title ?? ""), 120), body: scrub(String(body ?? "")).replace(/\r\n?/g, "\n").trim().slice(0, LINKED_BODY_CHARS), created_at: String(created ?? "") }); };
+  const link = (n: number, kind: "pr" | "issue", title: string | undefined, body: string | undefined, d: { created?: string; settled?: string | null; updated?: string }): void => { if (linked.length < LINKED_MAX && (title || body)) linked.push({ number: n, kind, title: clip(scrub(title ?? ""), 120), body: scrub(String(body ?? "")).replace(/\r\n?/g, "\n").trim().slice(0, LINKED_BODY_CHARS), created_at: String(d.created ?? ""), settled_at: String(d.settled ?? ""), updated_at: String(d.updated ?? "") }); };
+  const assocOf = (page: string, path: string): string => { const ar = gh(page, ["api", path, "--jq", ".author_association"]); return ar && ar.rc === 0 && /^[A-Z_]{2,30}$/.test(ar.stdout.trim()) ? ar.stdout.trim() : "UNKNOWN"; }; // not a gh view field (gh 2.105.0): one REST read; unreadable is UNKNOWN, which is untrusted
   for (const [n, f] of order.slice(0, MAX_CANDIDATES)) {
     const by = [...f.by], issueRow = (label: FactLabel, source: string): PriorArtRow => ({ author: "n/a", trusted: false, number: n, kind: "issue", label, source, state: (f.state ?? "UNKNOWN").toUpperCase(), title: "", url: f.url ?? `https://github.com/${a.slug}/issues/${n}`, draft: null, age_days: null, review: "n/a", ci: "n/a", mergeable: "n/a", base: null, merged_at: null, closes: "unknown", found_by: by });
-    if (f.kind === "issue") { prior.push(issueRow(f.state ? "VERIFIED" : "REPORTED", f.state ? "gh issue list" : "issue timeline")); if (baseAt && linked.length < LINKED_MAX) { const iv = gh(`issue #${n}`, ["issue", "view", String(n), "--repo", a.slug, "--json", "title,body,createdAt"]), o = iv && iv.rc === 0 ? parse<{ title?: string; body?: string; createdAt?: string }>(iv.stdout) : null; if (o && linkedAllowed("issue", false, o.createdAt, baseAt)) link(n, "issue", o.title, o.body, o.createdAt); } continue; }
+    if (f.kind === "issue") { prior.push(issueRow(f.state ? "VERIFIED" : "REPORTED", f.state ? "gh issue list" : "issue timeline")); if (baseAt && linked.length < LINKED_MAX) { const iv = gh(`issue #${n}`, ["issue", "view", String(n), "--repo", a.slug, "--json", "title,body,createdAt,updatedAt"]), o = iv && iv.rc === 0 ? parse<{ title?: string; body?: string; createdAt?: string; updatedAt?: string }>(iv.stdout) : null; if (o && linkedAllowed("issue", false, { createdAt: o.createdAt }, baseAt)) link(n, "issue", o.title, linkedBodyAllowed(assocOf(`issue #${n} author association`, `repos/${a.slug}/issues/${n}`), o.updatedAt, baseAt) ? o.body : "", { created: o.createdAt, settled: o.createdAt, updated: o.updatedAt }); } continue; }
     const before = unknown.length, r = gh(`pull request #${n}`, ["pr", "view", String(n), "--repo", a.slug, "--json", PR_FIELDS]);
     const v = r && r.rc === 0 ? parse<PrView>(r.stdout) : null;
     if (!v || typeof v.state !== "string") {
@@ -176,9 +198,8 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
     }
     views.set(n, v);
     const closes = Array.isArray(v.closingIssuesReferences) && v.closingIssuesReferences.some((c) => c?.number === a.number && (!c.repository?.name || `${c.repository.owner?.login ?? ""}/${c.repository.name}`.toLowerCase() === a.slug.toLowerCase()));
-    if (linkedAllowed("pr", closes, v.createdAt, baseAt)) link(n, "pr", v.title, v.body, v.createdAt); // never the text of a pull request that closes this issue
-    // The author association is not a gh pr view field (gh 2.105.0), so it is one REST read. Unreadable is UNKNOWN, which is untrusted.
-    const ar = gh(`pull request #${n} author association`, ["api", `repos/${a.slug}/pulls/${n}`, "--jq", ".author_association"]), assoc = ar && ar.rc === 0 && /^[A-Z_]{2,30}$/.test(ar.stdout.trim()) ? ar.stdout.trim() : "UNKNOWN";
+    const assoc = assocOf(`pull request #${n} author association`, `repos/${a.slug}/pulls/${n}`);
+    if (linkedAllowed("pr", closes, v, baseAt)) link(n, "pr", v.title, linkedBodyAllowed(assoc, v.updatedAt, baseAt) ? v.body : "", { created: v.createdAt, settled: v.state.toUpperCase() === "MERGED" ? v.mergedAt : v.closedAt, updated: v.updatedAt }); // never a pull request that closes this issue or settled after the base; its text only from a trusted author
     const byMaintainer = TRUSTED_AUTHORS.has(assoc), review = v.reviewDecision ? String(v.reviewDecision) : "none";
     // A title is text from the pull request's author: it is quoted only for OWNER, MEMBER and COLLABORATOR authors; anyone else contributes a number and structured fields only.
     prior.push({ author: assoc, trusted: byMaintainer || review === "APPROVED", number: n, kind: "pr", label: "VERIFIED", source: `gh pr view ${n}`, state: v.state.toUpperCase(), title: byMaintainer ? clip(redactSecrets(v.title ?? "").replace(/["`]/g, "'"), 80) : "", url: v.url ?? `https://github.com/${a.slug}/pull/${n}`, draft: typeof v.isDraft === "boolean" ? v.isDraft : null, age_days: age(v.createdAt), review, ci: ciOf(v.statusCheckRollup), mergeable: typeof v.mergeable === "string" && v.mergeable ? v.mergeable : "UNKNOWN", base: v.baseRefName ?? null, merged_at: v.mergedAt ?? null, closes: closes ? "yes" : saysNotClosing(String(v.body ?? ""), a.number) ? "says not" : "no link", found_by: by });
