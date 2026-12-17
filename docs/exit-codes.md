@@ -183,6 +183,22 @@ CI gates that tested `[ $rc -eq 1 ]` for these inputs must move to `[ $rc -ne 0 
 | 3 | INCONCLUSIVE: nothing was scanned (0 files) |
 | 64 | Unknown option (`--path DIR` and `--help` are supported; `--help` exits 0) |
 
+## `loki verify-pr` (and `loki start <PR url>`)
+
+`loki verify-pr` has its own codes, and `loki start <PR url>` returns them unchanged (it runs verify-pr, not the engine, so
+the run outcome table above does not apply). Details: [verify-pr.md](verify-pr.md).
+
+| Code | Result | Meaning |
+|---|---|---|
+| 0 | VERIFIED | A Check line from a trusted linked issue fails on base and passes on the pull request, and the suites pass |
+| 5 | TESTED | No trusted Check line; the pull request's own tests fail on base and pass on head (not independent proof) |
+| 2 | NOT PROVEN, blocked | Usage error, or Loki could not run the checks (no Docker, image, install); no verdict about the code |
+| 3 | NOT PROVEN, no proof | Nothing to run: no trusted Check line and no test file the pull request adds or changes |
+| 4 | NOT PROVEN | The checks ran and did not hold |
+
+`loki verify-pr reseal --from FILE` exits 0 (1 with `--require-verified` when the result is not VERIFIED, 2 for a file that
+is not a verify-pr result).
+
 ## `loki receipt verify <run-id>`
 
 `loki receipt verify <run-id>` (also `loki proof verify`) is `loki verify
