@@ -59,8 +59,11 @@ When no trusted `Check:` line exists, Loki uses the test files the pull request 
    that shows the new code exists, not that it is right.
 2. On the pull request the same tests must pass, with a runner report that shows a passing test.
 3. The suites of the packages the pull request touches must pass on the pull request. A suite that fails there still
-   passes this rule when every failing test already fails the same way on the base commit; the result names them.
+   passes this rule when every failing test (by name) already fails on the base commit; the result names them.
 4. A pull request that changes test runner configuration, or that deletes test files, is NOT PROVEN.
+
+The pull request's own files are the ones GitHub lists for it (against the merge base), so a commit on the base branch that
+the pull request does not have is never taken for its change. A tree with a symlink pointing outside it is blocked.
 
 ## The "Loki verify" check on GitHub
 

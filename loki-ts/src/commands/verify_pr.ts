@@ -7,7 +7,7 @@
 // because no proof exists to run, 4 NOT PROVEN because the proof ran and failed.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { parseContract } from "../features/contract.ts";
@@ -84,7 +84,8 @@ export function bootRecord(hits: string | undefined): { files: Set<string>; reas
 }
 
 export interface PrRef { repo: string; number: number }
-export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[] }
+/** `files`: the files the pull request itself changes as GitHub lists them (against the merge base, renames with their old path); undefined when they could not be read. */
+export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[] }
 export interface Checkout { baseDir: string; headDir: string; changed: string[] }
 export interface IssueInfo { body: string; repo?: string; author?: string; authorAssociation?: string; updatedAt?: string; lookupFailed?: boolean }
 /** `reported` maps a suite command to the same suite asked to write a runner report (REPORT_TOKEN), when its test script is one recognised runner invocation. */
@@ -164,7 +165,9 @@ export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env):
     baseRefOid: string; headRefOid: string; closingIssuesReferences?: { number: number; repository?: { name?: string; owner?: { login?: string } } }[];
   };
   const issueRefs = (j.closingIssuesReferences ?? []).map((i) => `${i.repository?.owner?.login ?? ref.repo.split("/")[0]}/${i.repository?.name ?? ref.repo.split("/")[1]}#${i.number}`);
-  return { baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://github.com/${ref.repo}.git`, issueRefs };
+  let files: string[] | undefined;
+  try { files = sh(["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/files`, "--jq", ".[] | .filename, (.previous_filename // empty)"], env).split("\n").filter(Boolean); } catch { files = undefined; }
+  return { baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://github.com/${ref.repo}.git`, issueRefs, files };
 }
 
 /** Fetch with safe_git into workDir (hooks, fsmonitor, ext:: off, token stripped), then export each tree with `git archive`: no checkout, so no hooks or filters run.
@@ -410,12 +413,27 @@ export function ownTestGroups(baseDir: string, headDir: string, changed: readonl
   return { groups: [...by.values()], deleted, skipped };
 }
 
+/** Symlinks in an exported tree whose target is absolute or leaves the tree (the sandbox refuses the same). Checked before any host-side copy, which would follow them. */
+export function escapingSymlinks(root: string): string[] {
+  const out: string[] = [], walk = (d: string): void => {
+    for (const e of (() => { try { return readdirSync(join(root, d), { withFileTypes: true }); } catch { return []; } })()) {
+      const rel = d ? `${d}/${e.name}` : e.name;
+      if (e.isSymbolicLink()) {
+        let t = ""; try { t = readlinkSync(join(root, rel)); } catch { out.push(rel); continue; }
+        if (t.startsWith("/") || posix.normalize(posix.join(posix.dirname(rel), t)).startsWith("..")) out.push(rel);
+      } else if (e.isDirectory() && rel !== ".git") walk(rel);
+    }
+  };
+  walk("");
+  return out;
+}
+
 /** The base tree with the pull request's test-side files (tests, fixtures, snapshots) laid over it: what the base commit does when asked the pull request's questions. A fresh copy, so no other run sees it. */
-function overlayTree(co: Checkout, workDir: string): string {
+function overlayTree(co: Checkout, own: readonly string[], workDir: string): string {
   const dir = join(workDir, "overlay");
   rmSync(dir, { recursive: true, force: true });
   cpSync(co.baseDir, dir, { recursive: true, verbatimSymlinks: true });
-  for (const f of co.changed.filter(isTestSidePath)) {
+  for (const f of own.filter(isTestSidePath)) {
     const src = join(co.headDir, f), dst = join(dir, f);
     if (existsSync(src)) { mkdirSync(dirname(dst), { recursive: true }); copyFileSync(src, dst); } else rmSync(dst, { force: true });
   }
@@ -460,6 +478,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     }
   }
   const co = timed("checkout_s", () => deps.checkout(ref, meta, workDir));
+  const links = [...new Set([...escapingSymlinks(co.baseDir), ...escapingSymlinks(co.headDir)])];
+  if (links.length > 0) return { ...np(`sandbox blocked: the tree has symlinks that point outside it, which Loki does not copy or run: ${links.slice(0, 5).join(", ")}`), blocked: true };
   // Image and dependencies, once per tree, after the cheap refusals; a failure here is BLOCKED, never a verdict about the code.
   type Prep = { image: string; base?: string; head?: string };
   const prepare = (): Prep | VerifyPrResult => {
@@ -484,7 +504,10 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
 
   if (why !== null) {
     // Second source of proof: the pull request's own tests. Never VERIFIED.
-    const own = ownTestGroups(co.baseDir, co.headDir, co.changed);
+    // The pull request's own files: GitHub's list (against the merge base), so a commit on the base branch the pull request does not have is never taken for its change.
+    const mine = meta.files ? co.changed.filter((f) => meta.files!.includes(f)) : co.changed;
+    if (!meta.files) res.notes.push("the pull request's own file list could not be read, so its files were taken from the diff against the base commit");
+    const own = ownTestGroups(co.baseDir, co.headDir, mine);
     res.checks = own.groups.map((g) => g.cmd);
     if (own.groups.length) res.suggestedCheck = own.groups[0]!.suggest;
     if (own.deleted.length > 0) return np(`no trusted issue check (${why}), and the pull request deletes test files, so its own tests cannot be the proof: ${own.deleted.join(", ")}`);
@@ -494,7 +517,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     if (cfg.length > 0) return np(`the PR adds or changes test runner config, so its passing tests are not proof: ${cfg.join(", ")}`);
     const prep = prepare();
     if (!isPrep(prep)) return prep;
-    const overlay = overlayTree(co, workDir), added = addedByPr(co.baseDir, co.headDir, co.changed, isTestSidePath);
+    const overlay = overlayTree(co, mine, workDir), added = addedByPr(co.baseDir, co.headDir, mine, isTestSidePath);
     for (const g of own.groups) {
       const rc = reportedCheck(g.cmd);
       if ("reason" in rc) return np(rc.reason);
@@ -520,8 +543,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
       const sub = suiteAlreadyFailing(r, b);
       if (!sub.ok) return np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${s}; ${sub.reason}`);
-      const name = (f: (typeof sub.already)[number]): string => (f.load ? `${f.id.split(" > ")[0]} (could not load)` : f.id), first = sub.already[0]!.message.trim().split("\n")[0]!.slice(0, 160);
-      res.notes.push(`package suite ${s}: ${sub.already.length} test(s) fail on the pull request and already fail the same way on the base commit, so the pull request did not cause them: ${sub.already.slice(0, 5).map(name).join("; ")}${sub.already.length > 5 ? `; and ${sub.already.length - 5} more` : ""}${first ? ` (first failure: ${first})` : ""}`);
+      const name = (f: (typeof sub.already)[number]): string => (f.load ? `${f.id.split(" > ")[0]} (could not load)` : f.id), first = (sub.already[0]?.message ?? "").trim().split("\n")[0]!.slice(0, 160);
+      res.notes.push(`package suite ${s}: ${sub.already.length} test(s) fail on the pull request and already fail on the base commit (the same tests by name), so the pull request did not cause them: ${sub.already.slice(0, 5).map(name).join("; ")}${sub.already.length > 5 ? `; and ${sub.already.length - 5} more` : ""}${first ? ` (first failure: ${first})` : ""}`);
     }
     return { ...res, verdict: "TESTED", reasons: [`no trusted issue check: ${why}`, TESTED_TEXT] };
   }
@@ -588,7 +611,7 @@ export const exitCodeFor = (res: VerifyPrResult): number => (res.verdict === "VE
 export interface CheckRun { name: "Loki verify"; head_sha: string; status: "completed"; conclusion: "success" | "neutral" | "failure"; output: { title: string; summary: string } }
 export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
   const sha = headSha ?? res.head ?? "", short = (s: string | null): string => (s ? s.slice(0, 7) : "unknown");
-  if (headSha && res.head !== headSha) return { name: "Loki verify", head_sha: sha, status: "completed", conclusion: "neutral", output: { title: "No result for this commit", summary: `The result Loki received is for commit ${short(res.head)}, not ${short(headSha)}, so it says nothing about this commit. Re-run the check.` } };
+  if (headSha && res.head !== null && res.head !== headSha) return { name: "Loki verify", head_sha: sha, status: "completed", conclusion: "neutral", output: { title: "No result for this commit", summary: `The result Loki received is for commit ${short(res.head)}, not ${short(headSha)}, so it says nothing about this commit. Re-run the check.` } };
   const kind = res.verdict === "VERIFIED" ? "VERIFIED" : res.verdict === "TESTED" ? "TESTED" : res.blocked ? "BLOCKED" : res.noProof ? "NO PROOF" : "NOT PROVEN";
   const conclusion = kind === "VERIFIED" ? "success" : kind === "NOT PROVEN" ? "failure" : "neutral";
   const title = {

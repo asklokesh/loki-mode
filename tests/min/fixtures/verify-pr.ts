@@ -1,7 +1,7 @@
 // Driver for tests/min/verify-pr.sh: the verify-pr rules (loki-ts/src/commands/verify_pr.ts, contrib/verify_pr_f2p.ts) through judgePr with a fake
 // sandbox, plus the pure helpers (image pick, install plan, own test groups, check run text, result file reading). No docker, no network, no gh.
 // Prints "PASS: <leg>" or "FAIL: <leg>: <why>", then "VPR-DONE". Usage: bun verify-pr.ts <repo root> <tmp dir>
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const [, , ROOT, TMP] = process.argv;
@@ -33,11 +33,11 @@ const PKG = JSON.stringify({ name: "calc", scripts: { test: "vitest run" }, devD
 const BASE = { "package.json": PKG, "package-lock.json": "{}", "src/calc.ts": "export function double(x: number) { return x * 2 }\n", "tests/calc.test.ts": "old test\n" };
 
 /** judgePr with a fake sandbox: `answer(dir, cmd, opts)` decides each run; image and install are stubs unless given. Records every sandbox call. */
-function run(t: ReturnType<typeof trees>, answer: (side: "base" | "overlay" | "head", cmd: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string } = {}) {
+function run(t: ReturnType<typeof trees>, answer: (side: "base" | "overlay" | "head", cmd: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string; files?: string[] } = {}) {
   const calls: { side: string; cmd: string; deps?: string }[] = [];
   const side = (dir: string): "base" | "overlay" | "head" => (dir === t.headDir ? "head" : dir === t.baseDir ? "base" : "overlay");
   const deps: Deps = {
-    prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: over.issueRefs ?? [] }),
+    prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: over.issueRefs ?? [], files: over.files }),
     issue: (r: string) => ({ body: over.issueBody ?? "", repo: r.split("#")[0], author: "o", authorAssociation: over.assoc ?? "OWNER" }),
     checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed }),
     sandbox: (dir: string, cmd: string, opts?: { deps?: string }) => { calls.push({ side: side(dir), cmd, deps: opts?.deps }); return answer(side(dir), cmd); },
@@ -98,7 +98,7 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   const own = (s: string) => (s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
   const old = junit([{ name: "db", fail: "bcrypt binding missing", cls: "tests/db.test.ts" }, { name: "doubles" }]);
   const r = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(1, old) : own(s)));
-  expect("T6 suite red on head, its failing tests already fail on base: TESTED, the note names them", r.res.verdict === "TESTED" && r.res.notes.some((x: string) => /already fail the same way on the base commit.*tests\/db\.test\.ts > db/.test(x)), JSON.stringify(r.res));
+  expect("T6 suite red on head, its failing tests already fail on base: TESTED, the note names them", r.res.verdict === "TESTED" && r.res.notes.some((x: string) => /already fail on the base commit.*tests\/db\.test\.ts > db/.test(x)), JSON.stringify(r.res));
   expect("T6b the suite was asked for its junit report on both sides (npm test -- report flags)", r.calls.filter((c) => isSuite(c.cmd)).length === 2 && r.calls.filter((c) => isSuite(c.cmd)).every((c) => c.cmd.includes("-- --reporter=junit --outputFile=__LOKI_REPORT__")), JSON.stringify(r.calls));
   const r2 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }, { name: "new", fail: "y", cls: "tests/db.test.ts" }])) : done(1, old)) : own(s)));
   expect("T6c a suite test failing on head and not on base: NOT PROVEN, named", r2.res.verdict === "NOT PROVEN" && /fail on the pull request and not on the base commit: tests\/db\.test\.ts > new/.test(r2.res.reasons.join(" ")), JSON.stringify(r2.res.reasons));
@@ -131,6 +131,21 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   expect("T8d an install that fails is BLOCKED (exit 2), never a verdict about the PR", r4.code === 2 && r4.res.blocked === true && /sandbox blocked: no lockfile/.test(r4.res.reasons.join(" ")) && r4.calls.length === 0, JSON.stringify(r4.res));
   const r5 = run(trees(BASE, headChange), () => done(0), { image: () => ({ blocked: "docker not found (docker)" }) });
   expect("T8e no image is BLOCKED (exit 2)", r5.code === 2 && /docker not found/.test(r5.res.reasons.join(" ")), JSON.stringify(r5.res));
+}
+// T9: the pull request's own files come from GitHub's list (against the merge base). A test file the base branch added after the pull
+// request branched reads as deleted in a two-dot diff; with the list it is not the pull request's and is neither run nor called deleted.
+{
+  const t = trees({ ...BASE, "tests/main.test.ts": "added on main later\n" }, { ...headChange, "tests/main.test.ts": null });
+  const ans = (s: string, cmd: string) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
+  const wide = run(t, ans), narrow = run(t, ans, { files: ["src/calc.ts", "tests/calc.test.ts"] });
+  expect("T9 with GitHub's file list a test file only the base branch added is not taken as deleted by the pull request: TESTED (without the list: NOT PROVEN)", narrow.res.verdict === "TESTED" && wide.res.verdict === "NOT PROVEN" && /deletes test files.*tests\/main\.test\.ts/.test(wide.res.reasons.join(" ")) && !narrow.calls.some((c) => c.cmd.includes("main.test")), JSON.stringify([narrow.res.reasons, wide.res.reasons]));
+}
+// T10: a symlink in either tree that points outside it is refused before any host-side copy or run.
+{
+  const t = trees(BASE, headChange);
+  symlinkSync("../../../outside", join(t.baseDir, "tests/escape"));
+  const r = run(t, () => done(0));
+  expect("T10 a base tree symlink pointing outside the tree: BLOCKED, named, nothing installed or run", r.code === 2 && /symlinks that point outside it.*tests\/escape/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
 }
 // P: pure helpers.
 {
