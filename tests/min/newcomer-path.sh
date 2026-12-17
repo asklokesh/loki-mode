@@ -191,8 +191,9 @@ grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$bare_out" && ok "L034 key-only ru
 [ -s "$bare_repo.sdk.log" ] && ok "L034 sessions ran through the SDK binary ($(wc -l < "$bare_repo.sdk.log" | tr -d ' ') calls)" || bad "L034 the SDK binary never ran"
 { grep -q 'export function multiply' "$bare_repo/calc.ts" || git -C "$bare_repo" for-each-ref --format='%(refname:short)' 'refs/heads/loki/' | while read -r b; do git -C "$bare_repo" show "$b:calc.ts"; done | grep -q 'export function multiply'; } && ok "L034 the session's change landed (checkout or run branch)" || bad "L034 calc.ts has no multiply()"
 # S1b FINISH-LINE on the bundled SDK (the default invoker): an implement session whose final text has no finish line is resumed; each turn here is auto-compacted
-# (E2E_SDK_STUB_COMPACT), so the implement record counts the compactions the SDK stream reported. It never finishes, but every acceptance line is met by
-# Loki's own proof run, so seal discloses the unfinished reply on NOT PROVEN and does not cap it (11.145.0, the list decides): the run is VERIFIED.
+# (E2E_SDK_STUB_COMPACT), so the implement record counts the compactions the SDK stream reported. It never finishes. Every acceptance line is met by Loki's
+# own run of the proof script, but that script was written by the same session that wrote the code (a text goal has no independent prover), so the
+# unfinished reply caps the run at PARTIAL (#841); only a proof an independent prover wrote turns it into a disclosure.
 fixture_repo key-nofinish
 OUT="$(cd "$REPO" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_INVOKER ANTHROPIC_BASE_URL=http://127.0.0.1:9 \
     PATH="$BARE" ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM" E2E_STUB_MODE=done E2E_STUB_NOFINISH=never E2E_SDK_STUB_COMPACT=1 \
@@ -203,9 +204,9 @@ f = next((json.loads(l)["data"].get("finish") for l in open(ev[0]) if "\"stage.c
 print("none" if f is None else "%s|%s|%s" % (f.get("continues"), f.get("ended"), f.get("compactions")))' "$REPO" 2>/dev/null)"
 # NO-DEFAULT-BUDGET: no continue count by default; the continues end on 2 rounds in a row without progress. Each continue reply here names only work the
 # first reply already named (the docs for multiply) and no count, so neither is progress (util/conflict_resume.ts continueMoved): 2 continues.
-case "$SDKF" in "2|no progress|"[1-9]*) grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && grep -q 'implement ended without a finish line (no progress after 2 resumes).*every one of which is met; disclosed, does not cap' "$REPO"/.loki/runs/*/receipt.json \
-    && ok "S1b SDK path: a reply with no finish line is resumed until 2 rounds in a row make no progress (2 continues, no count cap), the record counts the SDK's compactions (${SDKF##*|}), and with every acceptance line met the unfinished reply is disclosed, not a cap (VERIFIED)" \
-    || bad "S1b SDK path: finish $SDKF but outcome $(printf '%s\n' "$OUT" | grep '^Outcome:') or no unfinished disclosure on NOT PROVEN" ;;
+case "$SDKF" in "2|no progress|"[1-9]*) grep -Eq '^Outcome:[[:space:]]+PARTIAL' <<< "$OUT" && grep -q 'implement ended without a finish line (no progress after 2 resumes): ' "$REPO"/.loki/runs/*/receipt.json && ! grep -q 'without a finish line[^"]*disclosed, does not cap' "$REPO"/.loki/runs/*/receipt.json \
+    && ok "S1b SDK path: a reply with no finish line is resumed until 2 rounds in a row make no progress (2 continues, no count cap), the record counts the SDK's compactions (${SDKF##*|}), and with the proof written by the same session the unfinished reply caps the run (PARTIAL, #841)" \
+    || bad "S1b SDK path: finish $SDKF but outcome $(printf '%s\n' "$OUT" | grep '^Outcome:') or the unfinished line is missing or still disclosed on NOT PROVEN" ;;
   *) bad "S1b SDK path: finish record '$SDKF' (want 2|no progress|<compactions>)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /' ;; esac
 fixture_repo key-full
 run_goal "$REPO" "$FULLPATH"; full_rc=$RC; full_out="$OUT"; full_repo="$REPO"

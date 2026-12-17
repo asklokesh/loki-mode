@@ -1646,6 +1646,14 @@ console.log([j(ks), j(none), j(k3), j([p1.ok, p1.steps, p1.by_item, (p1.without_
 [ "$OPK" = '{"kept":["double","helper"],"invented":["triple"],"modified":["double"]} | [true,true] | [false,true,true,false,true,true,true] | [true,["d"],{"1":{"change":1,"before":0}},["names only a symbol the change invented","failed without the change"]] | [false,"0 of 1 checks also pass without the change; 1 did not pass there but do not count: 1 names only a symbol the change invented"] | [2]' ] \
     && ok "OWN-PROOF-KEPT unit: kept is on-base or task-named, invented the rest; no rule without a modified or an invented symbol; a step naming only invented triple (also inside a quoted program or its description) does not count, one naming double, helper, nothing, triples or reaching a kept symbol does; the own proof and its receipt rows say why; without the rule both steps count" \
     || bad "OWN-PROOF-KEPT unit gave: $OPK"
+# UNFINISHED-AUTHOR (#841; seal.ts proverWroteProof): an unfinished session with every acceptance line met is disclosed only when an independent prover wrote
+# the proof (implement proof_author status "script", not reused from an earlier attempt); otherwise its line caps the run (newcomer-path S1b is the end-to-end
+# leg). Plant: proverWroteProof returns true (cell 2 to 5 read true; S1b reads VERIFIED).
+P841="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const s = await import("./src/engine10/stages/seal.ts");
+console.log([{ proof_author: { status: "script" } }, { proof_author: { status: "script", reused_from: "r1" } }, { proof_author: { status: "no script" } }, { proof_author: { status: "not run" } }, {}].map((i) => s.proverWroteProof(i)).join(","));
+' 2>&1)"
+[ "$P841" = "true,false,false,false,false" ] && ok "UNFINISHED-AUTHOR unit: only a script an independent prover wrote in this run lets an unfinished session be disclosed" || bad "UNFINISHED-AUTHOR unit gave: $P841"
 
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # BY-THIS-CHANGE (proof_rerun.ts itemSplit, pr.ts acceptanceHead): a line with a check that fails without the change is "met by this change"; one whose
