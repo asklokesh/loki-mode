@@ -404,7 +404,8 @@ export function ownTestGroups(baseDir: string, headDir: string, changed: readonl
     const cd = g.dir === "." ? "" : `cd ${shq(g.dir)} && `, files = g.files.map(shq).join(" ");
     const bins = parents(g.dir).map((_, i) => `$PWD${"/..".repeat(i)}/node_modules/.bin`).join(":");
     g.cmd = g.runner === "pytest" ? `${cd}python -m pytest ${files}` : `${cd}PATH="${bins}:$PATH" ${g.runner}${g.runner === "vitest" ? " run" : ""} ${files}`;
-    g.suggest = g.runner === "pytest" ? g.cmd : `${cd}npx ${g.runner}${g.runner === "vitest" ? " run" : ""} ${g.files.join(" ")}`;
+    const plain = (v: string): string => (/^[\w./@+-]+$/.test(v) ? v : shq(v)), cdp = g.dir === "." ? "" : `cd ${plain(g.dir)} && `, fp = g.files.map(plain).join(" ");
+    g.suggest = g.runner === "pytest" ? `${cdp}python -m pytest ${fp}` : `${cdp}npx ${g.runner}${g.runner === "vitest" ? " run" : ""} ${fp}`;
   }
   return { groups: [...by.values()], deleted, skipped };
 }
@@ -606,7 +607,7 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
     ...(kind === "TESTED" ? [TESTED_TEXT, ""] : []),
     `Base \`${short(res.base)}\` against head \`${short(res.head)}\`${res.image ? `, in ${res.image.split("@")[0]} with no network and no token` : ""}${res.durations?.["total_s"] !== undefined ? `, ${res.durations["total_s"]}s` : ""}.`,
     ...(res.checks.length ? ["", `**What ran** (from ${res.source === "pr-tests" ? "the pull request's own tests" : "the linked issue"})`, "", ...res.checks.slice(0, 10).map((c) => `- \`${line(c).replace(/`/g, "'")}\``)] : []),
-    ...(res.reasons.length ? ["", "**Why**", "", ...res.reasons.map((r) => `- ${line(r)}`)] : []),
+    ...(res.reasons.some((r) => r !== TESTED_TEXT) ? ["", "**Why**", "", ...res.reasons.filter((r) => r !== TESTED_TEXT).map((r) => `- ${line(r)}`)] : []),
     ...(res.notes.length ? ["", "**Notes**", "", ...res.notes.slice(0, 12).map((n) => `- ${line(n)}`)] : []),
     ...how].join("\n");
   return { name: "Loki verify", head_sha: sha, status: "completed", conclusion, output: { title, summary: summary.slice(0, 60000) } };
