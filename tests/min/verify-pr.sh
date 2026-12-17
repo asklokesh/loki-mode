@@ -198,7 +198,7 @@ PY6
 )"
 [ "$w6" = ok ] && ok "W6 both jobs install Bun (oven-sh/setup-bun) before loki" || bad "W6 a job runs loki without Bun first: $w6"
 # B1: the bash route (no Bun) names the Bun requirement instead of "Unknown command".
-b1="$(LOKI_LEGACY_BASH=1 bash "$ROOT/bin/loki" verify-pr not-a-pr 2>&1)"; b1rc=$?
+b1="$(bash "$ROOT/autonomy/loki" verify-pr not-a-pr 2>&1)"; b1rc=$?
 case "$b1rc:$b1" in 2:*"needs the Bun runtime"*) ok "B1 without Bun, loki verify-pr says it needs Bun (exit 2)" ;; *) bad "B1 rc=$b1rc: $b1" ;; esac
 
 finish
