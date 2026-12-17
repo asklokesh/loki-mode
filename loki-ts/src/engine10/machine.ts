@@ -470,7 +470,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const c = untouched ? null : await runStage("commit", false), committed = c?.status === "completed" && outputs.commit?.committed === true; // whatever the session left is committed
       const commitFail = c?.status === "failed" ? `closure round ${round}: its commit failed (${String((c.data as Obj | undefined)?.commit_error ?? c.reason ?? "git commit failed")}); its change is not in this commit` : null;
       outputs.commit = committed ? { ...outputs.commit, scope_notes: [...new Set([...((saved.commit?.scope_notes as string[] | undefined) ?? []), ...((outputs.commit?.scope_notes as string[] | undefined) ?? [])])] } : saved.commit;
-      const next = measured && !commitFail ? await evaluateSeal(sctx, capCtl.signal) : null, read = next !== null && !("failed" in next) ? next : null;
+      const next = measured && !commitFail ? await evaluateSeal(sctx, capCtl.signal, ev.review) : null, /* CLOSURE-FOLLOW (#842): the review reads only what this round changed since the kept reading */ read = next !== null && !("failed" in next) ? next : null;
       const afterOpen = read ? (legacy ? closurePlan(read.reasons).items.length : fir.openItemsOf(read.reasons).length) : before.open, verdictAfter = read ? read.verdict : next === null ? "not measured" : "FAILED";
       const moved = read !== null && (closureMoved(before.open, afterOpen, verdictAfter) || (!legacy && before.verdict === "FAILED" && (verdictAfter === "PARTIAL" || (verdictAfter === "FAILED" && afterOpen < before.open))));
       let cleanUndo = false; // the round was taken back to the kept reading exactly (no revert commit on top, nothing left in the tree)

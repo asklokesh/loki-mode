@@ -1353,6 +1353,30 @@ console.log([j(h(undefined)), j(h(null)), j(h("x")), j(h({})), j(h({ ...b, level
 ' 2>&1)"
 [ "$RH7" = '[] | [] | [] | [] | [] | [] | 1 | true | 2 | reviewer finding still open after the fix: alpha | 1 | true | 1y,1y,1y' ] \
     && ok "REVIEW-HOLDS unit 7: reviewHolds gives nothing for no state, a pass, or a flag the session rebutted; one line for a block, for a follow-up that did not say, and for an unread change; one line per finding still open" || bad "REVIEW-HOLDS unit 7 gave: $RH7"
+# REVIEW-REREAD and CLOSURE-FOLLOW units (#842; closure.ts reviewReread, reviewHoldsAfter; seal.ts followMerged): an open finding of the implement loop's review
+# whose code changed after that review is read again from its tree, and only a finding the read lists as still open (or a question for the person, or a new
+# DEFECT, UNMET or unkinded finding in the changed code) still holds; without a usable read (none, no STILL OPEN line, not a model read) every hold stays as it
+# was. After a closure round the seal review reads only the round's change: an earlier note it lists as still open is kept word for word, and the level stays
+# a block while a block note is open. Plants: reviewHoldsAfter ignores still_open (RR cell 6 loses "A bug"); followMerged keeps the follow-up's level only
+# (CF cell 1 reads pass and minVerdict VERIFIED); followMerged accepts a follow-up with no STILL OPEN line (CF cell 4 reads a review, not null).
+RRF="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const x = await import("./src/engine10/closure.ts"), sl = await import("./src/engine10/stages/seal.ts"), xv = await import("./src/engine10/stages/xreview.ts"), j = JSON.stringify;
+const T1 = "a".repeat(40), T2 = "b".repeat(40), M = { reviewed_by: "model", provider: "claude" };
+const s1 = { level: "flag", findings: 2, follow: true, still_open: ["A bug", "QUESTION: which"], changed_unread: false, tree: T1, read: { notes: [] } };
+const sb = { level: "block", findings: 1, follow: false, still_open: null, changed_unread: false, tree: T1, read: { notes: ["cross-review block (claude): DEFECT: x"] } };
+const su = { level: "pass", findings: 0, follow: false, still_open: null, changed_unread: true, tree: T1, read: { notes: [] } };
+const rr = x.reviewReread(s1, T2), H = (s, r, f) => j(x.reviewHoldsAfter(s, r, f));
+const rrCells = [j(x.reviewReread(s1, T1)), j(rr), j(x.reviewReread({ ...s1, still_open: null }, T2)), j(x.reviewReread(sb, T2)), j(x.reviewReread({ ...s1, tree: undefined }, T2)),
+  H(s1, rr, { ...M, level: "pass", notes: [], still_open: [1] }), H(s1, rr, { ...M, level: "pass", notes: [], still_open: [] }), H(s1, rr, { ...M, level: "pass", notes: [], still_open: null }) === j(x.reviewHolds(s1)), H(s1, rr, null) === j(x.reviewHolds(s1)),
+  H(s1, rr, { ...M, level: "flag", notes: ["cross-review flag (claude): DEFECT: y", "cross-review flag (claude): INFO: z"], kinds: ["DEFECT", "INFO"], still_open: [] }),
+  H(sb, x.reviewReread(sb, T2), { ...M, level: "pass", notes: [], still_open: [1] }), H(su, x.reviewReread(su, T2), { ...M, level: "pass", notes: [], still_open: [] }), H(su, x.reviewReread(su, T2), { level: "not_run", notes: [], provider: "claude" }) === j(x.reviewHolds(su))];
+const prev = { ...M, level: "block", notes: ["cross-review block (claude): DEFECT: a", "cross-review block (claude): DEFECT: b"], kinds: ["DEFECT", "DEFECT"] };
+const f = (fr) => { const m = sl.followMerged(prev, fr); return m ? [m.level, m.notes.length, m.notes.join("+"), xv.minVerdict("VERIFIED", m)].join("/") : "null"; };
+const cfCells = [f({ ...M, level: "pass", notes: [], still_open: [2] }), f({ ...M, level: "pass", notes: [], still_open: [] }), f({ ...M, level: "flag", notes: ["cross-review flag (claude): DEFECT: c"], kinds: ["DEFECT"], still_open: [] }), f({ ...M, level: "pass", notes: [] }), f(null), f({ level: "not_run", notes: [], provider: "claude" })];
+console.log(rrCells.join(" | ") + " || " + cfCells.join(" | "));
+' 2>&1)"
+[ "$RRF" = 'null | {"from":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","findings":["A bug"]} | null | {"from":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","findings":["DEFECT: x"]} | null | ["reviewer finding still open after the fix: QUESTION: which","reviewer finding still open after the fix: A bug"] | ["reviewer finding still open after the fix: QUESTION: which"] | true | true | ["reviewer finding still open after the fix: QUESTION: which","changed after the last review: a review of that change found: DEFECT: y"] | ["review block open: the last review of this change in the run was a block","reviewer finding still open after the fix: DEFECT: x"] | [] | true || block/1/cross-review block (claude): DEFECT: b/PARTIAL | pass/0//VERIFIED | flag/1/cross-review flag (claude): DEFECT: c/VERIFIED | null | null | null' ] \
+    && ok "REVIEW-REREAD and CLOSURE-FOLLOW units: a finding whose code changed is read again and holds only while the read lists it open (a question always holds, a new DEFECT holds, a closed one and an unread change that the read saw do not); no usable read keeps every hold; after a closure round an earlier note stays word for word while open and a block stays a block" || bad "REVIEW-REREAD and CLOSURE-FOLLOW units gave: $RRF"
 # HANDBACK-KINDS (11.193.0 lane B): a flag review hands only DEFECT, UNMET and untagged findings to the fix turn; LIMIT and INFO are disclosed; the count the label rule reads stays raw.
 # Plant HB-1: remove the kind filter in handBackReasons (the soft reasons stay in the list): the first cell reads 7, not 2, and goes red.
 HB1="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '

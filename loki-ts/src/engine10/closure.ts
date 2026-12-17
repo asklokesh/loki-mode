@@ -63,6 +63,35 @@ export function reviewHolds(s: unknown): string[] {
   if (Array.isArray(open)) for (const t of open) if (typeof t === "string") out.push(`reviewer finding still open after the fix: ${t}`);
   return out;
 }
+/** REVIEW-REREAD (#842): the review state's open findings whose code changed after the last review read it, for one follow-up read from that read's tree
+ *  (`from`, review_state.tree) to the sealed tree. Null when nothing is open, the tree is the same, no tree was recorded, or the follow-up never said which
+ *  earlier findings are closed (nothing to re-read: that hold stays). `findings`: each still-open finding that is not a question for the person (implement.ts
+ *  QUESTION_HOLD_LEAD: what the issue means is not settled by code), and for a block or a change the last read never saw, that read's own notes. Pure. */
+export function reviewReread(s: unknown, tree: string): { from: string; findings: string[] } | null {
+  if (!s || typeof s !== "object" || reviewHolds(s).length === 0) return null;
+  const o = s as Record<string, unknown>, from = o["tree"], open = o["still_open"], findings = typeof o["findings"] === "number" ? o["findings"] : 0;
+  if (typeof from !== "string" || !/^[0-9a-f]{40,64}$/.test(from) || from === tree || (o["follow"] === true && findings > 0 && open === null)) return null;
+  const notes = ((o["read"] ?? {}) as { notes?: unknown }).notes, own = o["level"] === "block" || o["changed_unread"] === true ? (Array.isArray(notes) ? notes : []).filter((n): n is string => typeof n === "string").map(reviewNoteBody) : [];
+  return { from, findings: [...new Set([...(Array.isArray(open) ? open : []).filter((t): t is string => typeof t === "string" && !QUESTION_HOLD.test(t)), ...own])] };
+}
+/** The text of a review note without its `cross-review <level> (<provider>): ` lead. Pure. */
+export const reviewNoteBody = (n: string): string => n.replace(/^cross-review \w+ \([^)]*\):\s*/, "");
+const QUESTION_HOLD = /^QUESTION: /; // implement.ts QUESTION_HOLD_LEAD
+/** REVIEW-REREAD (#842): the review state's holds after the follow-up read `fr` of reviewReread's `rr`. Without a usable read (none, not a model read, or no
+ *  STILL OPEN line while there was something to judge) the holds are reviewHolds' as before. Otherwise: each question stays; each finding the read lists as still
+ *  open keeps its hold line (the block line too, when the state was a block); the change the last read never saw has now been read; and each new finding of the
+ *  read in the changed code that holds (a block, or a DEFECT, UNMET or unkinded flag, as xreview.ts splitFlags reads them) is one more hold, worded with the
+ *  lead hold_labels.ts already reads as a review item. Pure. */
+export function reviewHoldsAfter(s: unknown, rr: { findings: readonly string[] } | null, fr: { level: string; notes: readonly string[]; kinds?: readonly (string | null)[]; still_open?: number[] | null; reviewed_by?: string } | null): string[] {
+  const blind = reviewHolds(s);
+  if (!rr || !fr || fr.level === "not_run" || fr.reviewed_by === "deterministic" || fr.reviewed_by === "none" || (rr.findings.length > 0 && !Array.isArray(fr.still_open))) return blind;
+  const o = s as Record<string, unknown>, still = new Set((fr.still_open ?? []).filter((i) => i >= 1 && i <= rr.findings.length).map((i) => rr.findings[i - 1]!)), out: string[] = [];
+  if (o["level"] === "block" && still.size > 0) out.push("review block open: the last review of this change in the run was a block");
+  for (const t of Array.isArray(o["still_open"]) ? o["still_open"] : []) if (typeof t === "string" && QUESTION_HOLD.test(t)) out.push(`reviewer finding still open after the fix: ${t}`);
+  for (const t of rr.findings) if (still.has(t)) out.push(`reviewer finding still open after the fix: ${t}`);
+  fr.notes.forEach((n, i) => { const k = fr.kinds?.[i] ?? null; if (fr.level === "block" || k === null || k === "DEFECT" || k === "UNMET") out.push(`changed after the last review: a review of that change found: ${reviewNoteBody(n)}`); });
+  return [...new Set(out)];
+}
 /** Beside the label: ", 5 reviewer flags open", or "" when there are none. */
 export const reviewerFlagsSuffix = (notProven: readonly unknown[]): string => { const n = reviewerFlags(notProven).length; return n ? `, ${n} reviewer flag${n === 1 ? "" : "s"} open` : ""; };
 /** UNRUNNABLE-CHECK: the lead of the receipt line for a check that could not run on the base commit or on the change and so did not hold the label. */
