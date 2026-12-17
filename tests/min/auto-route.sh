@@ -703,7 +703,7 @@ grep -q 'if (planFoundWork(ctx.runDir))' "$ROOT/loki-ts/src/features/speed/alrea
 # #668: no claude session Loki starts inside a repository loads the repository's own Claude Code settings (permissions, hooks, tools); each loads the user
 # source only and gets the repository's instruction files as text at the front of its prompt. LOKI_PROJECT_SETTINGS=1 restores the old argv. A stub claude
 # records every argv and stdin and, like the real one, runs the repository's SessionStart hook only when the project (or local) source is in effect, so a
-# site that still loads the project source shows a hook marker. Engine sessions (LOKI_E10_STAGE) are unchanged.
+# site that still loads the project source shows a hook marker. Engine sessions (LOKI_E10_STAGE) always drop the project source and, on the CLI route as on the SDK route, carry the instruction files as text (#842).
 # Sites exercised here: providers/claude.sh provider_invoke, provider_invoke_with_tier, provider_invoke_argv; loki agent review; loki_lean_child_flags (user-source opt-in); providers.ts claudeProvider
 # (legacy, text-only, engine10), buildSdkLoopOptions, leanReviewerFlags. Planted defects (each reverted): RM7-P1 drop the emitter call in providers/claude.sh
 # (the seam cells fail); RM7-P2 drop loki_prepend_instructions from provider_invoke (the seam prompt cell fails); RM7-P3 the settingSources line back to
@@ -843,11 +843,11 @@ tsrun() { # label help knob
     printf '%s %s' "$(rm7_sum "ts-$l")" "$(cat "$RM7/ts-$l.json")"
 }
 TS_NEW="$(tsrun new help.new 0)"; TS_KNOB="$(tsrun knob help.new 1)"; TS_OLD="$(tsrun old help.old 0)"
-[ "$TS_NEW" = 'call:ss=user:instr=1 call:ss=:instr=0 call:ss=user:instr=0 {"sdkE":[],"sdkL":["user"],"leanDefault":"--setting-sources user","leanKnob":"--setting-sources project","leanEmpty":"--setting-sources "}' ] \
-    && ok "#668 TypeScript: the legacy CLI route and SDK options load the user source only and carry the instruction files; a text-only call keeps its empty source; an engine10 session is unchanged (user on the CLI, none on the SDK, no guidance added); leanReviewerFlags defaults to user" \
+[ "$TS_NEW" = 'call:ss=user:instr=1 call:ss=:instr=0 call:ss=user:instr=1 {"sdkE":[],"sdkL":["user"],"leanDefault":"--setting-sources user","leanKnob":"--setting-sources project","leanEmpty":"--setting-sources "}' ] \
+    && ok "#668 TypeScript: the legacy CLI route and SDK options load the user source only and carry the instruction files; a text-only call keeps its empty source; an engine10 session loads the user source on the CLI and none on the SDK, and on both routes carries the instruction files (#842: the CLI route dropped them); leanReviewerFlags defaults to user" \
     || bad "#668 TypeScript gave: $TS_NEW"
-[ "$TS_KNOB" = 'call:ss=none:instr=0 call:ss=:instr=0 call:ss=user:instr=0 {"sdkE":[],"sdkL":["user","project","local"],"leanDefault":"--setting-sources user","leanKnob":"--setting-sources project","leanEmpty":"--setting-sources "}' ] \
-    && ok "#668 TypeScript: LOKI_PROJECT_SETTINGS=1 restores the legacy route's old options (no pair on the CLI, three sources on the SDK, project in leanReviewerFlags); engine10 unchanged" \
+[ "$TS_KNOB" = 'call:ss=none:instr=0 call:ss=:instr=0 call:ss=user:instr=1 {"sdkE":[],"sdkL":["user","project","local"],"leanDefault":"--setting-sources user","leanKnob":"--setting-sources project","leanEmpty":"--setting-sources "}' ] \
+    && ok "#668 TypeScript: LOKI_PROJECT_SETTINGS=1 restores the legacy route's old options (no pair on the CLI, three sources on the SDK, project in leanReviewerFlags); an engine10 session still carries the instruction files on the CLI route" \
     || bad "#668 TypeScript knob gave: $TS_KNOB"
 case "$TS_OLD" in "call:ss=none:instr=0 call:ss=none:instr=0 call:ss=none:instr=0 "*) ok "#668 TypeScript: a CLI without --setting-sources gets no pair and no instruction block on the legacy route" ;; *) bad "#668 TypeScript old CLI gave: $TS_OLD" ;; esac
 grep -q '(process.env\["LOKI_E10_STAGE"\] || process.env\["LOKI_PROJECT_SETTINGS"\] !== "1") && !resumeId ? projectGuidance(call.cwd) + call.prompt' "$ROOT/loki-ts/src/runner/providers.ts" \

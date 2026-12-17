@@ -800,7 +800,8 @@ export function claudeProvider(): ProviderInvoker {
         // claude.sh:32 PROVIDER_PROMPT_FLAG
         "-p",
       ];
-      const prompt = legacyUserSource && !sessionArgv.includes("--resume") ? projectGuidance(call.cwd) + call.prompt : call.prompt; // #668: the instruction files the dropped project source used to load (a resumed session already holds them)
+      const guidanceInPrompt = (process.env["LOKI_E10_STAGE"] || process.env["LOKI_PROJECT_SETTINGS"] !== "1") && call.textOnly !== true && claudeFlagSupported("--setting-sources"); // the sessions that drop the project source: an engine session (always, as on the SDK route below) and the legacy route unless LOKI_PROJECT_SETTINGS=1
+      const prompt = guidanceInPrompt && !sessionArgv.includes("--resume") ? projectGuidance(call.cwd) + call.prompt : call.prompt; // #668: the instruction files the dropped project source used to load (a resumed session already holds them); the engine session on this route lost them until now
       // #827: a prompt over ARGV_PROMPT_MAX bytes goes on stdin (`claude -p` with no prompt argument reads it there), never as one argument, so a large
       // issue body, brief or context pack never meets the operating system's per-argument limit (128 KiB on Linux). A smaller one stays an argument.
       const onStdin = Buffer.byteLength(prompt) > ARGV_PROMPT_MAX;
