@@ -315,11 +315,12 @@ export function continuedFrom(intake: Record<string, unknown> | undefined | null
   return { continues: pick };
 }
 /** RELEASE B: the promise list the plan stage recorded (engine10/stages/plan.ts promiseFor), from the plan stage event (data.promise, or data.promise_none
- *  with the reason), else the intake-promise judge event of a plan stage that was cut. Lines are text and a check kind; null when nothing was recorded. */
+ *  with the reason), else the judge event of a plan stage that was cut: "understand" (RELEASE A: the stated lines the understand call read in a request
+ *  with no list of its own) or "intake-promise" (a run recorded before RELEASE A). Lines are text and a check kind; null when nothing was recorded. */
 const PROMISE_CHECKS = new Set(["test", "command", "read", "none", "unclassified"]);
 export function promiseView(evs: readonly { type: string; stage?: string | null; data: Record<string, unknown> }[]): { source: string; lines: { line: string; check: string }[] } | { none: string } | null {
   const pe = evs.findLast((e) => (e.type === "stage.completed" || e.type === "stage.skipped" || e.type === "stage.failed") && e.stage === "plan")?.data;
-  const raw = (pe?.promise as { source?: unknown; lines?: unknown } | undefined) ?? (() => { const j = evs.findLast((e) => e.type === "judge" && e.data["key"] === "intake-promise")?.data["promise"]; return Array.isArray(j) ? { source: "judge", lines: j } : undefined; })();
+  const raw = (pe?.promise as { source?: unknown; lines?: unknown } | undefined) ?? (() => { const j = evs.findLast((e) => e.type === "judge" && (e.data["key"] === "understand" || e.data["key"] === "intake-promise") && Array.isArray(e.data["promise"]))?.data["promise"]; return Array.isArray(j) ? { source: "judge", lines: j } : undefined; })();
   const lines = Array.isArray(raw?.lines) ? (raw!.lines as { line?: unknown; check?: unknown }[]).filter((l) => typeof l?.line === "string" && l.line.trim() !== "").map((l) => ({ line: String(l.line).slice(0, 300), check: PROMISE_CHECKS.has(String(l.check)) ? String(l.check) : "unclassified" })).slice(0, 10) : [];
   if (lines.length) return { source: raw?.source === "plan" ? "plan" : "judge", lines };
   return typeof pe?.promise_none === "string" && pe.promise_none ? { none: pe.promise_none.slice(0, 300) } : null;

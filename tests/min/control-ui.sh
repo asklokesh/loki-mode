@@ -363,7 +363,7 @@ case "$res" in *PASS*) ;; *) bad "runners driver printed no legs: $(head -3 <<< 
 
 
 # RELEASE B: the Hub shows what a run without its own acceptance list promised before the build (runs.ts promiseView, from the plan stage event, else the
-# intake-promise judge event of a cut plan stage), apart from acceptance; and a skipped stage on the strip says why (detail.ts timelineOf, the plan's reason
+# judge event of a cut plan stage: intake-promise before Release A, understand after it), apart from acceptance; and a skipped stage on the strip says why (detail.ts timelineOf, the plan's reason
 # before the Wall's default one). Plants B-P1 to B-P4 are listed in the header.
 PRV="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, r = await import(R + "/packages/control-plane/src/server/runs.ts"), d = await import(R + "/packages/control-plane/ui/src/lib/detail.ts"), j = JSON.stringify;
@@ -373,10 +373,12 @@ const strip = d.timelineOf(d.foldStages(st, false, null, null), false, null)[1];
 console.log([j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { promise: { source: "judge", lines } } }])),
   j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "intake-promise", promise: [lines[0]] } }])),
   j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { promise_none: "LOKI_JUDGE is off, so no model wrote the list" } }])),
-  j(r.promiseView([{ type: "stage.completed", stage: "plan", data: {} }])), strip.why, strip.duration].join("|"));
+  j(r.promiseView([{ type: "stage.completed", stage: "plan", data: {} }])), strip.why, strip.duration,
+  j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "understand", size: "normal", promise: [{ line: "Expired sessions are deleted", check: "unclassified" }] } }])),
+  j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "understand", size: "normal" } }]))].join("|"));
 ' 2>&1)"
-[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|small task: implementer plans; 2 promised lines written before the build|skipped: small task: implementer plans; 2 promised...' ] \
-    && ok "Release B Hub: a run without its own list shows the promise the plan stage recorded (an unknown check reads unclassified), the judge event of a cut plan stage, or why no list was written; nothing recorded is null; a skipped Contract stage shows the plan's own reason" \
+[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|small task: implementer plans; 2 promised lines written before the build|skipped: small task: implementer plans; 2 promised...|{"source":"judge","lines":[{"line":"Expired sessions are deleted","check":"unclassified"}]}|null' ] \
+    && ok "Release B Hub: a run without its own list shows the promise the plan stage recorded (an unknown check reads unclassified), the judge event of a cut plan stage (intake-promise for a run recorded before Release A, understand after it; an understand event with no promise, as for an issue with its own list, is null), or why no list was written; nothing recorded is null; a skipped Contract stage shows the plan's own reason" \
     || bad "Release B Hub gave: $PRV"
 
 finish
