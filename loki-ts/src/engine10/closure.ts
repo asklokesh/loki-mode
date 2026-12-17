@@ -66,12 +66,15 @@ export function reviewHolds(s: unknown): string[] {
 /** REVIEW-REREAD (#842): the review state's open findings whose code changed after the last review read it, for one follow-up read from that read's tree
  *  (`from`, review_state.tree) to the sealed tree. Null when nothing is open, the tree is the same, no tree was recorded, or the follow-up never said which
  *  earlier findings are closed (nothing to re-read: that hold stays). `findings`: each still-open finding that is not a question for the person (implement.ts
- *  QUESTION_HOLD_LEAD: what the issue means is not settled by code), and for a block or a change the last read never saw, that read's own notes. Pure. */
+ *  QUESTION_HOLD_LEAD: what the issue means is not settled by code), and for a block or a change the last read never saw, that read's own notes (null when
+ *  that read had more findings than its capped notes show). Pure. */
 export function reviewReread(s: unknown, tree: string): { from: string; findings: string[] } | null {
   if (!s || typeof s !== "object" || reviewHolds(s).length === 0) return null;
   const o = s as Record<string, unknown>, from = o["tree"], open = o["still_open"], findings = typeof o["findings"] === "number" ? o["findings"] : 0;
   if (typeof from !== "string" || !/^[0-9a-f]{40,64}$/.test(from) || from === tree || (o["follow"] === true && findings > 0 && open === null)) return null;
-  const notes = ((o["read"] ?? {}) as { notes?: unknown }).notes, own = o["level"] === "block" || o["changed_unread"] === true ? (Array.isArray(notes) ? notes : []).filter((n): n is string => typeof n === "string").map(reviewNoteBody) : [];
+  const rd = (o["read"] ?? {}) as { notes?: unknown; reasons?: unknown }, notes = Array.isArray(rd.notes) ? rd.notes : [], needOwn = o["level"] === "block" || o["changed_unread"] === true;
+  if (needOwn && Array.isArray(rd.reasons) && rd.reasons.length > notes.length) return null; // the read's notes are a capped view: a finding past the cap could never be named still open
+  const own = needOwn ? notes.filter((n): n is string => typeof n === "string").map(reviewNoteBody) : [];
   return { from, findings: [...new Set([...(Array.isArray(open) ? open : []).filter((t): t is string => typeof t === "string" && !QUESTION_HOLD.test(t)), ...own])] };
 }
 /** The text of a review note without its `cross-review <level> (<provider>): ` lead. Pure. */

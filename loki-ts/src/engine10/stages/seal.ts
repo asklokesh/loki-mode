@@ -567,13 +567,29 @@ export interface SealEvaluation { verdict: Verdict; reasons: CapReason[]; notPro
  *  read the whole change at `head` (a full read, or a follow-up merged onto one: followMerged). `depth`: follow-ups since the full read; `costs`: their reviewer
  *  cost ids, so the published reading still counts what the earlier reads cost. */
 export interface SealReview { head: string; xr: CrossReview; depth: number; costs: string[] }
+/** REVIEW-REREAD: only a delta that touches a file of the change is read again. The recorded tree is the worktree's (implement), the sealed one the commit's,
+ *  so files the commit left out differ with no code change; a reviewer told "the author changed the code" over such a delta could close a hold whose code
+ *  never moved. False when the delta cannot be computed. */
+async function rereadTouchesChange(repoDir: string, from: string, head: string, rawDiff: readonly string[]): Promise<boolean> {
+  const d = await safeGitRun(repoDir, ["diff", "--name-only", "-z", "--no-renames", from, head, "--", ".", EXCLUDE_LOKI], { timeoutMs: 20000 }).catch(() => null);
+  if (!d || d.exitCode !== 0) return false;
+  const changed = new Set(rawDiff.filter((_, i) => i % 2 === 1));
+  return d.stdout.split("\0").some((f) => f !== "" && changed.has(f));
+}
+/** REVIEW-REREAD: one read per run for the same recorded tree, findings and sealed head, so a second reading of an unchanged head (closure, publish) gets the
+ *  same answer and a reviewer's variance never reads as progress. Only a usable read is kept. */
+const REREAD_SEEN = new Map<string, CrossReview>();
+async function rereadOnce(runDir: string, rr: { from: string; findings: readonly string[] }, head: string, read: () => Promise<CrossReview | null>): Promise<CrossReview | null> {
+  const key = JSON.stringify([runDir, rr.from, head, rr.findings]), had = REREAD_SEEN.get(key); if (had) return had;
+  const r = await read(); if (modelReviewRan(r)) REREAD_SEEN.set(key, r); return r;
+}
 const LEVEL_RANK: Record<string, number> = { pass: 0, flag: 1, block: 2 };
 /** CLOSURE-FOLLOW (#842): the earlier reading's review `prev` carried through the follow-up read `fr` of what changed since it. Each earlier note the follow-up
  *  lists as still open is kept word for word with its kind (so a round that closed nothing reads the same holds), then the follow-up's own notes; the level is
  *  the worse of the follow-up's and, when an earlier note stays open, the earlier one. Null (read the whole change again) when the follow-up did not run, was
- *  not a model read, or did not say which earlier notes stay open. Pure. */
+ *  not a model read, or did not say which earlier notes stay open, or when the earlier review had more findings than notes (its notes are capped). Pure. */
 export function followMerged(prev: CrossReview, fr: CrossReview | null): CrossReview | null {
-  if (!modelReviewRan(fr) || (prev.notes.length > 0 && !Array.isArray(fr.still_open))) return null;
+  if (!modelReviewRan(fr) || (prev.notes.length > 0 && !Array.isArray(fr.still_open)) || (prev.reasons?.length ?? 0) > prev.notes.length) return null; // the notes are a capped view (parseReview MAX_NOTES): a finding past the cap could never be named still open
   const keep = new Set(fr.still_open ?? []), kept = prev.notes.flatMap((_, i) => (keep.has(i + 1) ? [i] : [])), { still_open: _so, ...rest } = fr;
   const level = kept.length && (LEVEL_RANK[prev.level] ?? 0) > (LEVEL_RANK[fr.level] ?? 0) ? prev.level : fr.level, reasons = [...(kept.length ? prev.reasons ?? [] : []), ...(fr.reasons ?? [])];
   return { ...rest, level, notes: [...kept.map((i) => prev.notes[i]!), ...fr.notes], ...(prev.kinds || fr.kinds ? { kinds: [...kept.map((i) => prev.kinds?.[i] ?? null), ...fr.notes.map((_, i) => fr.kinds?.[i] ?? null)] } : {}), ...(reasons.length ? { reasons } : {}) };
@@ -677,7 +693,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const supply = await supplyGuard(ctx.repoDir, rawDiff.filter((_, i) => i % 2 === 1), readDeclared(ctx.repoDir), process.env);
     const verdict1: Verdict = sealOnlyPass() && verdict0 === "VERIFIED" ? "PARTIAL" : supplyVerdict(verdict0, supply); // BACKSTOP-SEAL: a tree sealed after a time-limit kill is never VERIFIED
     // REVIEW-REREAD (#842): the implement loop's open review findings whose code changed after its last read are read again, from that read's tree to this one; without a usable read they hold as before (closure.ts reviewHoldsAfter)
-    const rsState = o.implement?.review_state, rsRe = reviewReread(rsState, tree), rsRead = rsRe ? await timed("review of the code changed after the run's last review", () => crossReview(ctx, verdict1, head, signal, false, { from: rsRe.from, earlier: rsRe.findings, n: 90 })) : null, revHolds = reviewHoldsAfter(rsState, rsRe, rsRead);
+    const rsState = o.implement?.review_state, rsRe = reviewReread(rsState, tree), rsRead = rsRe && (await rereadTouchesChange(ctx.repoDir, rsRe.from, head, rawDiff)) ? await rereadOnce(ctx.runDir, rsRe, head, () => timed("review of the code changed after the run's last review", () => crossReview(ctx, verdict1, head, signal, false, { from: rsRe.from, earlier: rsRe.findings, n: 90 }))) : null, revHolds = reviewHoldsAfter(rsState, rsRe, rsRead);
     const reusedRead = sealReuse(o.implement?.review_state, tree, process.env) ? (o.implement!.review_state as { read: Obj }).read : null; // SEAL-REUSE (#702, #691): the implement loop's last read saw this tree and blocked it; the label is held, so no second review is paid for
     if (reusedRead) sealSteps.push({ step: "cross review", seconds: 0, reused: true });
     const sinceXr = !reusedRead && since && since.head !== head && modelReviewRan(since.xr) ? followMerged(since.xr, await timed("cross review of the round's change", () => crossReview(ctx, verdict1, head, signal, false, { from: since.head, earlier: since.xr.notes.map(reviewNoteBody), n: 100 + since.depth }))) : null; // CLOSURE-FOLLOW (#842): after a closure round only what it changed is read, and each earlier note is kept or closed by name
@@ -817,7 +833,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     if (leanProved.length > 0) notProven.add(`${LEAN_PROVED_LEAD}${leanProved.join(", ")}`); // G3 (a): a disclosed note, never a hold
     for (const n of strs((o.implement?.review_state as { disclosed?: unknown } | undefined)?.disclosed)) notProven.add(n); // the reviewer notes the implement stage disclosed (a missing field adds nothing)
     const ownP = ownMemo ? await ownMemo : null; if (ownP && !ownP.ok && ownP.why && (!proof || proofCap)) notProven.add(`Loki ran the proof script without the change and it did not show the change: ${ownP.why} (disclosed, does not cap by itself: the missing proof holds the label)`);
-    if (ownP?.hidden_start) notProven.add(`${ownP.hidden_start} step(s) of the own proof failed without the change only where something the change adds is missing (a start failure above the last lines they printed), so they are not counted as proof`); // HIDDEN-START (#742): those steps are out of the count; the label reads the count
+    if (ownP?.hidden_start) notProven.add(`${ownP.hidden_start} step(s) of the own proof failed without the change only where something the change adds is missing (a start failure above the last lines they printed), so they are not counted as proof (disclosed, does not cap by itself: the missing proof holds the label)`); // HIDDEN-START (#742): those steps are out of the count; the label reads the count
     if (pubGap.length > 0) notProven.add(`${UNEXERCISED_PUBLIC}: ${pubGap.join(", ")}`);
     if (specGap.length > 0) notProven.add(`${SPEC_SITE_UNCOVERED}: ${specGap.join(", ")}`);
     if (externalRun(o) && !(Array.isArray(o.wall?.files) && o.wall.files.length > 0)) notProven.add(EXTERNAL_NO_WALL); // FC-EXTERNAL-SEAL-WITHOUT-WALL-VERIFIED
