@@ -24,7 +24,8 @@
 # Measured by hand one row at a time on 2026-12-10 (FV_ONLY, source tree at 58709888f plus this file): C1 VERIFIED (9s), C2 VERIFIED
 # (10s), K1 VERIFIED with no hold (10s, also with LOKI_E10_LEAN_SYMBOL_HOLD=0; the plan traced PARTIAL through the lean symbol gap),
 # K9 PARTIAL held by "no agent-independent proof" (6s). Every other label is TRACED from code (plan section c), not measured: the whole
-# set has not been run once.
+# set has not been run once. On 2026-12-16 (release A lane 1) the road L proof steps moved from a named import to reading the module (P1, P2, P2WORDS):
+# with HIDDEN-START counted, the named import's base failure is a start failure and the C2 control read PARTIAL.
 # FV_TIMEOUT is a placeholder until the first full run; set it then to 3x the slowest row, rounded up to 10s, with the date.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -63,9 +64,12 @@ echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, 
 
 MUL='export function multiply(a: number, b: number): number { return a * b; }'
 ADDS='export function multiply(a: number, b: number): number { return a + b; }'
-P1="loki_cmd 1 \"item one\" bun -e 'import {multiply} from \"./calc\"; process.exit(multiply(2,3)===6?0:1)'"
-P2="loki_cmd 2 \"item two\" bun -e 'import {multiply} from \"./calc\"; process.exit(multiply(-2,3)===-6?0:1)'"
-P2WORDS="loki_cmd 2 \"item two\" bun -e 'import {multiply} from \"./calc\"; process.exit(typeof multiply(-2,3)===\"number\"?0:1)'"
+# The proof steps read multiply off the module and print what they got, as the e2e stub's own proof does: a named import of a function the base lacks fails
+# there only on its missing export, which is a start failure (proof_rerun.ts HIDDEN-START, release A lane 1) and never proof of the change.
+FV_GOT='import * as c from "./calc"; const m = (c as Record<string, unknown>).multiply as ((a: number, b: number) => number) | undefined; const got = typeof m === "function" ?'
+P1="loki_cmd 1 \"item one\" bun -e '$FV_GOT m(2, 3) : \"no multiply export\"; console.log(\"multiply(2, 3) gives \" + JSON.stringify(got)); process.exit(got === 6 ? 0 : 1)'"
+P2="loki_cmd 2 \"item two\" bun -e '$FV_GOT m(-2, 3) : \"no multiply export\"; console.log(\"multiply(-2, 3) gives \" + JSON.stringify(got)); process.exit(got === -6 ? 0 : 1)'"
+P2WORDS="loki_cmd 2 \"item two\" bun -e '$FV_GOT m(-2, 3) : \"no multiply export\"; console.log(\"multiply(-2, 3) gives \" + JSON.stringify(got)); process.exit(typeof got === \"number\" ? 0 : 1)'"
 
 fv_edit() { # fv_edit <file> append|write|replace|dropline <text> [<new>]
     python3 -I - "$@" <<'PY'
