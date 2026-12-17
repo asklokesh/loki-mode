@@ -53,7 +53,7 @@ export interface DeepOptions {
   env?: NodeJS.ProcessEnv; // for assertWorkerEnv; defaults to process.env
   pushExtraEnv?: Record<string, string>; // merged into the push child's env, tests only (e.g. a stub's own log path)
   post?: boolean; // DEEP-POST: false when the detached deep-post poster (deepPost) posts the comment and status; the worker holds withheld credentials and could not
-  reuse?: (s: { name: string; cmd: string; cwd: string }) => DeepCheck | null; // FULL-SUITE-REUSE (verify only, low tier): asked before each suite runs; a check it returns is pushed as the suite's result (marked reused on the check, never in notProven) and the suite is not run
+  reuse?: (s: { name: string; cmd: string; cwd: string }) => DeepCheck | null; // FULL-SUITE-REUSE (verify only: every risk tier on a machine run, the low tier only outside one; verify.ts reuseOn): asked before each suite runs; a check it returns is pushed as the suite's result (marked reused on the check, never in notProven) and the suite is not run
 }
 export const DEFAULT_SECRET_SCAN_SH = join(REPO_ROOT, "autonomy/lib/secret-scan.sh"); // HONEST-VERIFIED: a fixed depth from import.meta.url pointed outside the package in the dist bundle, so the security scan never ran there (NOT PROVEN on every high-risk run)
 const fullSuiteMs = (): number => (defaultBudgetsOn() ? BASELINE_CMD_TIMEOUT_S * 1000 : Infinity); // NO-DEFAULT-BUDGET: no time limit means no suite timeout (shell.run's silence guard ends a silent suite); with budgets, 5 min per runner, the same budget its base run gets (repo_profile.ts); deep's own stage limit (2700s) is the outer bound

@@ -761,7 +761,7 @@ export const implementStage: Stage = {
     let exit: ImplementExit | "error";
     if (session.killed || session.exit === MAX_TURNS_EXIT) { // a turn-cap stop is harness-owned and ends like a limit stop: PARTIAL, never BLOCKED
       exit = "killed";
-    } else if (incomplete && session.exit === 0) { // S1b: the final text still has no finish line after the resumes: kept and sealed PARTIAL (seal unfinishedNotes), unless an acceptance list exists and every line is met, when seal only discloses it
+    } else if (incomplete && session.exit === 0) { // S1b: the final text still has no finish line after the resumes: kept and sealed PARTIAL (seal unfinishedNotes), unless every acceptance line is met on a proof an independent prover session wrote, when seal only discloses it (#841)
       exit = "incomplete";
     } else if (session.markers.specConflict) {
       exit = "spec_conflict";
