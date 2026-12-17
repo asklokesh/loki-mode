@@ -480,7 +480,7 @@
 # FNP7. proof_rerun.ts scriptFunctions: read definitions inside here-documents (FN14 reads runner).
 # FNP8. proof_rerun.ts functionKind: drop the cycle guard and the depth limit (FN10 never returns: the bun cell fails).
 # FNP9. proof_rerun.ts scriptFunctions: open a body that cannot be read to its end (FN11 reads runner).
-# FNP10. proof_rerun.ts ownProofOf: let hidden_start change ok (`ok: steps.length > 0 && hidden === 0`; FN18 reads false first).
+# FNP10. proof_rerun.ts threeRuns: count a HIDDEN-START step again (default `hidden = false`; FN18 reads 2 steps first, FN20 3 steps).
 # FNP11. proof_rerun.ts proofLines: count a MORE line as a result (FN19 reads 3 checks).
 
 ORIG_HOME="$HOME" # cargo's rustup proxy finds its toolchain under the real home; lib.sh swaps HOME for a throwaway one
@@ -1538,8 +1538,8 @@ console.log([kinds.join(" "), st.map((s) => s.status[0]).join(""), String(st[0].
 # function of the kept proof script is judged by the commands in the function's body, with the rules a direct step gets; the words after the function name are
 # arguments and never commands. FN1 to FN14 and FN21 are the plants of plan-11.198.0 section 6 (B1 to B15); FN15 reads the stored smoke script of #714
 # (tests/min/fixtures/fn-steps-smoke); FN16 is the INERT-CHECK reading of plan_uses_gin with a script that does not define it; FN17 and FN20 run that script for real
-# through rerunProof and proofWithoutChange on the rebuilt smoke fixture (node and npm needed); FN18 and FN19 pin HIDDEN-START (#742): the own proof counts
-# hidden start failures without changing ok, and a MORE line never counts as a result.
+# through rerunProof and proofWithoutChange on the rebuilt smoke fixture (node and npm needed); FN18 and FN19 pin HIDDEN-START (#742): a step whose wider output
+# shows a start failure is taken out of the own proof's count (hidden_start says how many), and a MORE line never counts as a result.
 FNS="$T/fn-steps"; mkdir -p "$FNS"
 if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
     cp -R "$ROOT/tests/min/fixtures/fn-steps-smoke/base" "$FNS/repo"; git -C "$FNS/repo" init -q; git -C "$FNS/repo" add -A
@@ -1615,15 +1615,37 @@ FNC fn15 '["runner", "runner", "runner", "runner", "runner", "runner", "other", 
 FNC fn16 '"other"' && ok "FN16 plan_uses_gin, not a function of the script, stays other as in INERT-CHECK" || bad "FN16: $FNO"
 FNC fn21 '"runner"' && ok "FN21 pinned, inherited from direct steps: a function whose only counted word is an interpreter running a script of the proof's own work directory reads runner" || bad "FN21: $FNO"
 FNC fn22 '[["runner", true, true]]' && ok "FN22 a counted function step records the function's body with its command, so a path only the body names is seen" || bad "FN22: $FNO"
-FNC fn18 '[true, 2, 1, true, 2, 0]' && ok "FN18 HIDDEN-START: a counted step whose wider output names a missing symbol is counted in hidden_start (1) and ok and the steps are unchanged" || bad "FN18: $FNO"
-FNC fn19 '[true, 2, 2, "", "TypeError: y is not a function boom", ""]' && ok "FN19 a MORE line never counts as a result and attaches only to the FAILED check before it, only when asked" || bad "FN19: $FNO"
+FNC fn18 '[true, 1, 1, true, 2, 0]' && ok "FN18 HIDDEN-START: a step whose wider output names a missing symbol is not counted (1 step left, hidden_start 1); without the wider text both steps count" || bad "FN18: $FNO"
+FNC fn19 '[true, 2, 2, "", "TypeError: y is not a function boom", ""]' && ok "FN19 a MORE line never counts as a result and attaches only to the FAILED check before it, only when asked (HIDDEN-START reads it)" || bad "FN19: $FNO"
 if [ -d "$FNS/repo" ]; then
     FNC fn17 '[8, "other,other,other,other,other,other,other,other"]' && ok "FN17 LOKI_E10_FN_STEPS=0: the 8 passing steps of the smoke script read other again, as on 11.197.0" || bad "FN17: $FNO"
-    FNC fn20head '[0, 8, 0, 7]' && FNC fn20 '[true, 3, 2, "failed without the change,failed without the change,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
-        && ok "FN20 the smoke script for real: 7 of 8 steps count on the change; the own proof is ok with 3 steps, the two cli_out steps are start failures; hidden_start 2 (the js_check steps; run_tests prints only the last 8 lines of npm test, below its SyntaxError, so the 40-line text cannot see it); proof-rerun.json has no MORE text" || bad "FN20: $FNO"
+    FNC fn20head '[0, 8, 0, 7]' && FNC fn20 '[true, 1, 2, "start failure,start failure,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
+        && ok "FN20 the smoke script for real: 7 of 8 steps count on the change; the own proof is ok with 1 step (run_tests, which prints only the last 8 lines of npm test, below its SyntaxError, so the 40-line text cannot see it); the two cli_out steps are start failures and the two js_check steps HIDDEN-START ones (hidden_start 2); proof-rerun.json has no MORE text" || bad "FN20: $FNO"
 else
     echo "  SKIP: FN17 and FN20 (node or npm is not installed)"
 fi
+
+# OWN-PROOF-KEPT (#840; seal.ts keptSymbols, ownStepRule; proof_rerun.ts failsWithoutChange, withoutOutcomes, itemSplit, ownProofOf `counts`): when a change modifies
+# a symbol the base has, a step of the own proof whose command and description name a symbol the change invented and neither name nor reach a kept one is not
+# counted; a step that names no changed symbol (a command-line or HTTP step) still is, and so is a symbol the task names. The receipt says why ("names only a
+# symbol the change invented"). The wo_legs "calls a new function", "exists only" and "exists plus calls" legs and PROOF-REACH R3 and R6 below are the same
+# rule end to end (their own proof read VERIFIED before #840). Plants: ownStepRule returns undefined (K3 reads true,true,true,true,true,true; the wo_legs read
+# VERIFIED); keptSymbols drops the task-named test (K1 reads helper as invented); namesSymbol reads identifierSet instead of the raw text (K3's quoted step counts).
+OPK="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const s = await import("./src/engine10/stages/seal.ts"), m = await import("./src/engine10/proof_rerun.ts"), j = JSON.stringify;
+const ks = s.keptSymbols({ all: ["double", "triple", "helper"], onBase: new Set(["double", "calc"]) }, "fix double(a) and add helper(x)");
+const none = [s.ownStepRule(s.keptSymbols({ all: ["triple"], onBase: new Set() }, "x")) === undefined, s.ownStepRule(s.keptSymbols({ all: ["double"], onBase: new Set(["double"]) }, "x")) === undefined];
+const rule = s.ownStepRule(ks)!, reached = s.ownStepRule(ks, (t) => t.includes("main"))!;
+const st = (cmd, what = "check") => ({ cmd, what });
+const k3 = [rule(st("python3 -c '\''import calc; print(calc.triple(2))'\''")), rule(st("python3 -c '\''import calc; print(calc.triple(calc.double(1)))'\''")), rule(st("curl -s http://127.0.0.1:8080/x")), rule(st("node -e x", "triple gives 6")), rule(st("node -e helper(2)")), rule(st("node -e triples(2)")), reached(st("node cli.js main triple"))];
+const ok = (what, cmd) => ({ item: "1", what, ok: true, real: true, cmd, kind: "runner" }), bad = (what) => ({ item: "1", what, ok: false, exit: 1, out: "x | got 0", printed: "got 0" });
+const H = [ok("t", "python3 -c calc.triple(2)"), ok("d", "python3 -c calc.double(2)")], W = H.map((c) => bad(c.what));
+const p1 = m.ownProofOf(H, H, W, false, 1, true, rule), p2 = m.ownProofOf(H.slice(0, 1), H.slice(0, 1), W.slice(0, 1), false, 1, true, rule), p3 = m.ownProofOf(H, H, W, false, 1, true);
+console.log([j(ks), j(none), j(k3), j([p1.ok, p1.steps, p1.by_item, (p1.without_checks ?? []).map((w) => w.outcome)]), j([p2.ok, p2.why ?? ""]), j([p3.steps.length])].join(" | "));
+' 2>&1)"
+[ "$OPK" = '{"kept":["double","helper"],"invented":["triple"],"modified":["double"]} | [true,true] | [false,true,true,false,true,true,true] | [true,["d"],{"1":{"change":1,"before":0}},["names only a symbol the change invented","failed without the change"]] | [false,"0 of 1 checks also pass without the change; 1 did not pass there but do not count: 1 names only a symbol the change invented"] | [2]' ] \
+    && ok "OWN-PROOF-KEPT unit: kept is on-base or task-named, invented the rest; no rule without a modified or an invented symbol; a step naming only invented triple (also inside a quoted program or its description) does not count, one naming double, helper, nothing, triples or reaching a kept symbol does; the own proof and its receipt rows say why; without the rule both steps count" \
+    || bad "OWN-PROOF-KEPT unit gave: $OPK"
 
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # BY-THIS-CHANGE (proof_rerun.ts itemSplit, pr.ts acceptanceHead): a line with a check that fails without the change is "met by this change"; one whose
