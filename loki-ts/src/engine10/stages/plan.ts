@@ -12,7 +12,7 @@ import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; import { classifyE
 import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, JUDGED_SIZE_FILE, type JudgedSize, judgedSizeOf, loadRepoMap, splitNoteData, splitSuggestion, SPLIT_PART_ENV, namedFiles, planMode, sizeTask, smallTaskPath, textSplitOn, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge, judgeModel, judgeOff, type JudgeCtx } from "../../features/opus_consult.ts";
 import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, defaultBudgetsOn, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
-import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts";
+import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 import { assumptionsBlock, CHOICE_PREFIX } from "../../features/spec_ambiguity.ts";
 import { loadTaskText } from "./wall.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
@@ -220,6 +220,7 @@ export const planStage: Stage = {
 
     const iterationId = `${ctx.runId}-plan`;
     const cardOn = intentCardEnabled(process.env);
+    { const known = [...new Set([...relevantFiles, ...(readUnderstand(ctx.runDir)?.files ?? [])])].slice(0, 200); if (known.length) process.env[GUIDANCE_PATHS_ENV] = JSON.stringify(known); } // RELEASE A: the plan session reads CLAUDE.md and AGENTS.md on the path to the files it is given and the understand call named (runner/providers.ts projectGuidanceRead)
     const runPlan = (onSonnet: boolean) => ctx.sessions.run({
       stage: "plan",
       brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), pr.routed && !pr.preset, cardOn, mutationStrict(), true, prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + preflightBriefBlock(prior.intake).map((b) => `\n\n${b}`).join("") + (pr.preset ? `\n\n${PRESET_PLAN_INSTRUCTION}` : ""),

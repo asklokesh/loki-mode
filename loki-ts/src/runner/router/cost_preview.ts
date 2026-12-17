@@ -18,7 +18,7 @@ import { readOriginUrl } from "../../util/engine_origin.ts";
 import { resolveRunProvider } from "../state.ts";
 import { REMOVED_PROVIDERS, VALID_PROVIDERS, unsupportedProviderMessage } from "../types.ts";
 import { PROVIDER_DEFAULT_MODEL, roleModel } from "../../util/claude_model.ts";
-import { thinRoute } from "../../e10ext/context.ts";
+import { thinRoute } from "../../e10ext/context.ts"; import { WORK_ROAD_ENV } from "../../engine10/types.ts";
 import { patchEnabled } from "../../features/patch_protocol.ts";
 import { proofRerunOn } from "../../engine10/proof_rerun.ts";
 import { routerActive } from "./unit_model.ts";
@@ -49,13 +49,15 @@ export const pipelineKeyOn = (env: Env): boolean => env["LOKI_COST_PIPELINE_KEY"
 
 /**
  * RM9: the key of the run about to start, pure over the road and the configuration. "<road>: author" plus " + proof writer" exactly when
- * implement.ts (the `thin` gate) starts the prove session: thinRoute (claude, an issue, no plan, not Haiku, LOKI_E10_THIN_WRAP) and no router
+ * implement.ts (the `thin` gate) starts the prove session: thinRoute (claude, an issue or a text task on the work road with acceptance lines, no plan, not Haiku,
+ * LOKI_E10_THIN_WRAP) and no router
  * and no patch call and the proof re-run on. A dev role pin is the model thinRoute sees and lifts the router (implement.ts `routed`).
  * tests/min/outcome-metrics.sh compares this to the gate text in implement.ts for every switch combination.
  */
 export function pipelineKey(road: string, provider: string, model: string | undefined, env: Env): string {
   const devPin = roleModel("dev", env as NodeJS.ProcessEnv, provider), routed = routerActive(env) && !devPin;
-  const proofWriter = thinRoute(provider, road === "issue" ? "issue" : road, 1, null, devPin ?? model, env as NodeJS.ProcessEnv) && !routed && !patchEnabled(env as NodeJS.ProcessEnv) && proofRerunOn(env as NodeJS.ProcessEnv);
+  const roadEnv = (road === "work" ? { ...env, [WORK_ROAD_ENV]: "1" } : env) as NodeJS.ProcessEnv; // RELEASE A: the work road is a text task the supervisor marks with WORK_ROAD_ENV
+  const proofWriter = thinRoute(provider, road === "work" ? "text" : road, 1, null, devPin ?? model, roadEnv) && !routed && !patchEnabled(env as NodeJS.ProcessEnv) && proofRerunOn(env as NodeJS.ProcessEnv);
   return `${road}: author${proofWriter ? " + proof writer" : ""}`;
 }
 

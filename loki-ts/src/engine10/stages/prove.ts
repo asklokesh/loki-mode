@@ -20,7 +20,7 @@ import { safeGit } from "../../util/safe_git.ts";
 import { missingServices, readEnvCardFile } from "../../util/stack_tools.ts";
 import { checkAsks, listBrief } from "./prove_list.ts";
 import { resumeForProve } from "../../util/conflict_resume.ts";
-import { ISSUE_FINISH_LINE, STAGE_BUDGETS, taskBlock, type Obj, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult } from "../types.ts";
+import { ISSUE_FINISH_LINE, STAGE_BUDGETS, taskBlock, taskWording, type Obj, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult } from "../types.ts";
 import { ENTRY_PATH_PROOF_LINE, entryPathProofOn, OLD_RECORD_PROOF_LINE, PROOF_SCRIPT_LINE } from "../../e10ext/context.ts";
 import { repoCardOn, SETUP_FIRST_LINE } from "../../e10ext/repomemory.ts";
 import { PROOF_SCRIPT, PROVES_NOTHING_FIX } from "../proof_rerun.ts";
@@ -442,13 +442,17 @@ export const PROOF_AUTHOR_RULES = "Take what each check expects from the issue's
 // again with Write (70 to 91 s each). The guard stays; the brief says which tools to use. LOKI_E10_PROOF_WRITE_LINE=0 gives the 11.197 brief.
 export const PROOF_WRITE_LINE = "Write the script file with the Write tool and change it with the Edit tool. Do not put the script's text inside a shell command (a heredoc, a redirect, python or sed): such a command is refused and the text has to be written again. Copying a file with cp is fine.";
 export const proofWriteLineOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_WRITE_LINE"] ?? "").trim());
+/** RELEASE A: Loki counts a check as proof only when, run on the code without the change, it starts and reports a wrong result (proof_rerun.ts ownProofOf);
+ *  a check that fails there only because something the change adds is missing proves nothing. The prover is told so, so its checks can count. */
+export const PROOF_WITHOUT_CHANGE_LINE = "Loki also runs your script on the code as it was before the change. A check proves the change only when it starts there, runs and reports a result the issue's line does not accept. A check that fails there only because something the change adds is missing (an import, a function, a command, a file or a route) proves nothing. So reach what is new through what already existed before the change wherever the issue allows it (an existing command, page, route or public function), and check the result the line asks for.";
 export const PROOF_AUTHOR_CHANGE_RULE = "Change a check only when it is wrong against the issue's line or no longer reaches the product after this change; never to make it pass.";
 export const PROOF_AUTHOR_AGAIN_LEAD = "Loki ran your script again by itself. What changed since, and what it found:";
 /** The prover's brief. The first round quotes the issue exactly as the implement brief quotes it; a later round (a resume of the same session) carries what
  *  changed since (`extra`) and the rule for changing a check. Never the author's reply: the caller passes none. */
-export function proofAuthorBrief(issueText: string, cardLine: string | null, knownText: string | null, firstRound: boolean, extra: string, env: NodeJS.ProcessEnv = process.env, hasAuthor = true): string {
-  if (!firstRound) return [PROOF_AUTHOR_AGAIN_LEAD, extra, PROOF_AUTHOR_CHANGE_RULE, PROOF_AUTHOR_RULES].filter(Boolean).join("\n\n");
-  return [PROOF_AUTHOR_ROLE, taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, ...(proofWriteLineOn(env) ? [PROOF_WRITE_LINE] : []), ...(repoCardOn(env) ? [SETUP_FIRST_LINE] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, cardLine ?? "", knownText ?? "", PROOF_AUTHOR_RULES, extra].filter(Boolean).join("\n\n");
+export function proofAuthorBrief(issueText: string, cardLine: string | null, knownText: string | null, firstRound: boolean, extra: string, env: NodeJS.ProcessEnv = process.env, hasAuthor = true, text = false): string {
+  const w = (l: string): string => (text ? taskWording(l) : l); // RELEASE A: a text goal's prover reads "the task" in Loki's own lines; the quoted task and Loki's findings are never reworded
+  if (!firstRound) return [PROOF_AUTHOR_AGAIN_LEAD, extra, w(PROOF_AUTHOR_CHANGE_RULE), w(PROOF_AUTHOR_RULES)].filter(Boolean).join("\n\n");
+  return [w(PROOF_AUTHOR_ROLE), taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, ...(proofWriteLineOn(env) ? [PROOF_WRITE_LINE] : []), ...(repoCardOn(env) ? [SETUP_FIRST_LINE] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, w(PROOF_WITHOUT_CHANGE_LINE), cardLine ?? "", knownText ?? "", w(PROOF_AUTHOR_RULES), extra].filter(Boolean).join("\n\n");
 }
 export interface ProofAuthorOpts {
   issue: string; cardLine: string | null; knownText: string | null; extra: string;
@@ -468,7 +472,7 @@ const scriptLeft = (dir: string): boolean => { try { const st = statSync(join(di
 /** One prover round: a fresh session (`${runId}-prv`, stage "prove") in the repository with the author's scratch as LOKI_SCRATCH and TMPDIR, or, with
  *  o.prior, one resume of that session. Afterwards every repository path it changed is put back. `script`: the scratch holds a non-empty loki-proof.sh. */
 export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promise<ProofAuthorRun> {
-  const t0 = Date.now(), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), brief = proofAuthorBrief(o.issue, o.cardLine, o.knownText, !o.prior, o.extra, process.env, o.hasAuthor !== false);
+  const t0 = Date.now(), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), brief = proofAuthorBrief(o.issue, o.cardLine, o.knownText, !o.prior, o.extra, process.env, o.hasAuthor !== false, ctx.outputs().intake?.source === "text");
   let opts: SessionRunOptions, session: SessionResult, iterationId: string, ran = true;
   if (o.prior) {
     opts = o.prior.opts;
