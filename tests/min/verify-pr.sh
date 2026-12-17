@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# loki verify-pr (loki-ts/src/commands/verify_pr.ts, contrib/verify_pr_f2p.ts, scripts/verify-pr-sandbox.sh, .github/workflows/loki-verify-pr.yml).
+# New suite: no suite tested verify-pr after its unit tests were deleted in 5bacd9a02a. Hermetic: docker and gh are stubs, nothing reaches
+# the network, and the CLI runs from loki-ts/src in a throwaway HOME.
+#   rules     T1-T8 through judgePr with a fake sandbox (tests/min/fixtures/verify-pr.ts): TESTED from the pull request's own tests (exit 5,
+#             never VERIFIED), a base failure that only says something the pull request adds is missing does not count (#840), nor a file
+#             that could not load; the suite subset rule on the TESTED path only and never on an empty report; a trusted issue check that
+#             fails stays NOT PROVEN; runner config, deleted tests, an install or image that fails (BLOCKED)
+#   helpers   P1-P8 image pick, install plans (scripts off, lockfile only, Yarn 2 and no lockfile refused, pip wheels only), own test groups;
+#             C1-C4 the check run text and conclusions, the result file read as data, the init workflow; R1 report parsing
+#   sandbox   S1-S6 the container argv (nobody-owned tmpfs, no network for checks, dependencies read-only, install mode), no token in the
+#             docker client's environment, a setup failure is ERROR, the pinned image pulled once and LOKI_VPR_IMAGE never pulled
+#   cli       L1-L6 help, no experimental gate, init in a scratch repository, reseal --from (neutral TESTED, --require-verified, a refused
+#             post is a warning, the posted body, a result for another commit)
+#   github    W1-W5 the reusable workflow: workflow_call only, no pull_request_target, read-only verify job, report job with checks: write
+#             only and no checkout, no expression inside a run script; release.sh bumps both new files
+#
+# Planted defects used to prove this suite can fail (2026-12-17, each planted alone, run, restored from the commit, rerun green):
+#   see the commit message that added this suite for the list and the legs that went red.
+source "$(dirname "$0")/lib.sh"
+need bun
+need git
+need python3
+cd "$ROOT" || exit 2
+echo "TEST: loki verify-pr"
+export LOKI_NO_COMPLETIONS=1 TMPDIR="$T/tmp"
+mkdir -p "$T/tmp" "$T/bin" "$T/fx"
+unset LOKI_VPR_IMAGE LOKI_VPR_MEMORY LOKI_VPR_CPUS LOKI_VPR_DISK LOKI_VPR_TIMEOUT
+L() { bun --no-env-file --config=/dev/null "$ROOT/loki-ts/src/cli.ts" "$@"; }
+
+# ---- rules and helpers (the fixture prints PASS/FAIL lines) ----
+res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr.ts" "$ROOT" "$T/fx" 2>&1)"
+while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
+grep -qx 'VPR-DONE' <<< "$res" || { bad "the verify-pr fixture did not finish"; tail -15 <<< "$res" | sed 's/^/    | /'; }
+
+# ---- sandbox ----
+SB="$ROOT/scripts/verify-pr-sandbox.sh"
+mkdir -p "$T/repo" "$T/deps" "$T/out"; echo hi > "$T/repo/a.txt"
+argv="$(bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps" --cmd true --image img:1 --print-argv)"
+case "$argv" in *"--network
+none"*"/work:rw,exec,nosuid,size=1g,uid=65534,gid=65534,mode=0700"*"--memory
+2g"*"--cpus
+2"*"$T/deps:/deps:ro"*) ok "S1 a check run: no network, a nobody-owned /work (Docker leaves a root-owned one under --workdir), 2g, 2 CPUs, dependencies read-only" ;;
+    *) bad "S1 check argv: $(tr '\n' ' ' <<< "$argv")" ;; esac
+iargv="$(bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps" --install --cmd true --image img:1 --print-argv)"
+case "$iargv" in *"--network"*|*"/deps:ro"*) bad "S2 install argv: $(tr '\n' ' ' <<< "$iargv")" ;;
+    *"$T/deps:/deps
+"*"--user
+65534:65534"*) ok "S2 an install run: network on, the dependency folder writable, still as nobody" ;;
+    *) bad "S2 install argv: $(tr '\n' ' ' <<< "$iargv")" ;; esac
+lim="$(LOKI_VPR_MEMORY=4g LOKI_VPR_CPUS=1.5 LOKI_VPR_DISK=768m bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --print-argv | tr '\n' ' ')"
+bad_lim="$(LOKI_VPR_MEMORY='2g --privileged' bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --print-argv 2>&1; echo "rc=$?")"
+case "$lim" in *"size=768m"*"--memory 4g"*"--cpus 1.5"*) case "$bad_lim" in *"rc=2"*) ok "S3 one override each (LOKI_VPR_MEMORY, LOKI_VPR_CPUS, LOKI_VPR_DISK); a value that is not a size is refused" ;; *) bad "S3 bad limit accepted: $bad_lim" ;; esac ;;
+    *) bad "S3 limits: $lim" ;; esac
+# A docker stub: info and image inspect succeed (unless the pull marker says otherwise), run answers the nonce protocol.
+cat > "$T/bin/docker" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+env > "$STUB_ENV"
+case "$1" in
+  info) exit 0 ;;
+  image) [ "${STUB_NO_IMAGE:-}" = 1 ] && ! grep -qxF "$3" "$STUB_LOG.pulled" 2>/dev/null && exit 1; exit 0 ;;
+  pull) printf '%s\n' "$3" >> "$STUB_LOG.pulled"; exit 0 ;;
+  run) read -r n; if [ "${STUB_SETUP_FAIL:-}" = 1 ]; then echo "LOKI_VPR_SETUP $n copy the tree to /work"; exit 125; fi; echo out; echo "LOKI_VPR_END $n 0"; exit 0 ;;
+esac
+exit 0
+SH
+chmod +x "$T/bin/docker"
+export STUB_LOG="$T/docker.log" STUB_ENV="$T/docker.env"
+cat > "$T/sb.ts" <<'TS'
+const vp = await import(`${process.env.ROOT}/loki-ts/src/commands/verify_pr.ts`);
+const mode = process.argv[2], env = { ...process.env, GH_TOKEN: "ghp_SECRETvalue123", GITHUB_TOKEN: "ghs_SECRETvalue456" };
+if (mode === "run") console.log(JSON.stringify(vp.defaultSandbox(process.env.REPO_DIR, "true", env, { image: "img:1" })));
+if (mode === "pin") console.log(JSON.stringify([vp.ensureImage("node:22@sha256:x", true, env), vp.ensureImage("mine:1", false, env)]));
+TS
+sb() { env ROOT="$ROOT" REPO_DIR="$T/repo" LOKI_VPR_DOCKER="$T/bin/docker" "$@"; }
+r1="$(sb bun --no-env-file --config=/dev/null "$T/sb.ts" run)"
+if grep -q '"status":"COMPLETED","exit_code":0' <<< "$r1" && ! grep -qE 'SECRETvalue' "$STUB_ENV" "$STUB_LOG"; then ok "S4 a sandbox run completes and the docker client never sees GH_TOKEN or GITHUB_TOKEN (env or argv)"; else bad "S4 run: $r1 / $(grep -c SECRET "$STUB_ENV" "$STUB_LOG")"; fi
+r2="$(sb env STUB_SETUP_FAIL=1 bun --no-env-file --config=/dev/null "$T/sb.ts" run)"
+case "$r2" in *'"status":"ERROR"'*"sandbox setup failed: copy the tree to /work"*) ok "S5 a failed setup step (copy into /work) is ERROR, never the check's own exit code" ;; *) bad "S5 setup failure: $r2" ;; esac
+: > "$STUB_LOG"; rm -f "$STUB_LOG.pulled"
+r3="$(sb env STUB_NO_IMAGE=1 bun --no-env-file --config=/dev/null "$T/sb.ts" pin)"
+pulls="$(grep -c '^pull ' "$STUB_LOG")"
+case "$r3" in '[{"ok":true},{"blocked":"image not present locally: mine:1'*) [ "$pulls" = 1 ] && grep -q '^pull --quiet node:22@sha256:x$' "$STUB_LOG" && ok "S6 a missing pinned image is pulled once, explicitly; a missing LOKI_VPR_IMAGE image is BLOCKED and never pulled" || bad "S6 pulls: $(cat "$STUB_LOG")" ;;
+    *) bad "S6 ensureImage: $r3" ;; esac
+
+# ---- cli ----
+help="$(L verify-pr --help 2>&1)"; rc=$?
+[ "$rc" = 0 ] && has "L1 help names TESTED, exit 5 and init" "$help" "5 tested" && has "L1b help names init" "$help" "loki verify-pr init"
+gate="$(env -u LOKI_VERIFY_PR bun --no-env-file --config=/dev/null "$ROOT/loki-ts/src/cli.ts" verify-pr not-a-pr 2>&1)"; rc=$?
+[ "$rc" = 2 ] && case "$gate" in *experimental*) bad "L2 the experimental gate is still there: $gate" ;; *"not a PR url"*) ok "L2 no LOKI_VERIFY_PR gate: a bad reference is a usage error, exit 2" ;; *) bad "L2: $gate" ;; esac || bad "L2 rc=$rc: $gate"
+mkdir -p "$T/proj" && git -C "$T/proj" init -q
+init1="$(cd "$T/proj" && L verify-pr init 2>&1)"; rc1=$?
+wf="$T/proj/.github/workflows/loki-verify.yml"
+init2="$(cd "$T/proj" && L verify-pr init 2>&1)"; rc2=$?
+noinit="$(mkdir -p "$T/nogit" && cd "$T/nogit" && GIT_CEILING_DIRECTORIES="$T" L verify-pr init 2>&1)"; rc3=$?
+if [ "$rc1" = 0 ] && grep -qx "    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v$VERSION_NOW" "$wf" && [ -z "$(git -C "$T/proj" log --oneline 2>/dev/null)" ] \
+   && [ "$rc2" = 0 ] && grep -q "already there" <<< "$init2" && [ "$rc3" = 2 ]; then ok "L3 init writes the caller pinned to v$VERSION_NOW, commits nothing, leaves an existing file alone, and refuses outside a repository"
+else bad "L3 init: rc $rc1/$rc2/$rc3: $init1 | $init2 | $noinit"; fi
+has "L3b init says what to do next" "$init1" "git add .github/workflows/loki-verify.yml"
+H="$(printf 'b%.0s' $(seq 40))"
+printf '%s\n' "{\"verdict\":\"TESTED\",\"reasons\":[\"no trusted issue check: no linked issue\"],\"pr\":{\"repo\":\"o/r\",\"number\":7},\"base\":\"$(printf 'a%.0s' $(seq 40))\",\"head\":\"$H\",\"checks\":[\"vitest run t.test.ts\"],\"criteria\":0,\"blocked\":false,\"issues\":[],\"notes\":[],\"source\":\"pr-tests\",\"suggestedCheck\":\"npx vitest run t.test.ts\"}" > "$T/res.json"
+cat > "$T/bin/gh" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$GH_LOG"; cat > "$GH_BODY"
+[ "${GH_FAIL:-}" = 1 ] && { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
+echo '{}'
+SH
+chmod +x "$T/bin/gh"
+export GH_LOG="$T/gh.log" GH_BODY="$T/gh.body"
+rs="$(cd "$T" && L verify-pr reseal --from "$T/res.json" --out "$T/rs" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && grep -q '"conclusion": "neutral"' "$T/rs/loki-verify-check.json" && grep -q "^## Loki verify: Tested" "$T/rs/loki-verify-summary.md" && [ ! -s "$GH_LOG" ] \
+    && ok "L4 reseal --from a TESTED result: neutral check and a job summary, nothing run and nothing posted without --post" || bad "L4 reseal: rc $rc: $rs"
+rq="$(cd "$T" && L verify-pr reseal --from "$T/res.json" --out "$T/rs" --require-verified 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "L4b --require-verified exits 1 on TESTED" "$rq" "VERIFIED is required" || bad "L4b rc=$rc: $rq"
+rp="$(cd "$T" && PATH="$T/bin:$PATH" GH_FAIL=1 L verify-pr reseal --from "$T/res.json" --out "$T/rs" --post --head "$H" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && has "L5 a refused post (a fork's read-only token) is a warning and exit 0" "$rp" "warning: could not post" || bad "L5 rc=$rc: $rp"
+: > "$GH_LOG"
+rp2="$(cd "$T" && PATH="$T/bin:$PATH" L verify-pr reseal --from "$T/res.json" --out "$T/rs" --post --head "$H" 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && grep -qx "api -X POST repos/o/r/check-runs --input -" "$GH_LOG" && python3 -c "import json,sys; b=json.load(open(sys.argv[1])); sys.exit(0 if b['name']=='Loki verify' and b['head_sha']==sys.argv[2] and b['conclusion']=='neutral' and b['status']=='completed' else 1)" "$GH_BODY" "$H"
+then ok "L5b --post sends one check run named Loki verify on the head commit"; else bad "L5b post: rc $rc $(cat "$GH_LOG") $(head -c 300 "$GH_BODY")"; fi
+other="$(printf 'c%.0s' $(seq 40))"
+(cd "$T" && L verify-pr reseal --from "$T/res.json" --out "$T/rs2" --head "$other" >/dev/null 2>&1)
+grep -q '"title": "No result for this commit"' "$T/rs2/loki-verify-check.json" && ok "L6 a result for another commit than --head is a neutral 'No result for this commit'" || bad "L6 $(cat "$T/rs2/loki-verify-check.json")"
+echo '{"verdict":"VERIFIED","pr":{"repo":"o/r","number":7},"head":"nothex"}' > "$T/bad.json"
+(cd "$T" && L verify-pr reseal --from "$T/bad.json" --out "$T/rs3" >/dev/null 2>&1); rc=$?
+[ "$rc" = 2 ] && [ ! -e "$T/rs3/loki-verify-check.json" ] && ok "L6b a result file that is not a verify-pr result is refused (exit 2) and posts nothing" || bad "L6b rc=$rc"
+
+# ---- github ----
+WF="$ROOT/.github/workflows/loki-verify-pr.yml"
+wfres="$(python3 -I - "$WF" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+lines = [l for l in text.split("\n") if not l.lstrip().startswith("#")]
+body = "\n".join(lines)
+out = []
+on = re.search(r"^on:\n((?:[ ].*\n)+)", body, re.M).group(1)
+out.append("W1 " + ("ok" if re.findall(r"^  (\w[\w-]*):", on, re.M) == ["workflow_call"] and "pull_request_target" not in body else "bad: " + on))
+def job(name):
+    m = re.search(r"^  %s:\n((?:(?:    .*)?\n)+?)(?=^  \w|\Z)" % name, body, re.M)
+    return m.group(1) if m else ""
+v, r = job("verify"), job("report")
+vp = re.search(r"^    permissions:\n((?:      .*\n)+)", v, re.M); rp = re.search(r"^    permissions:\n((?:      .*\n)+)", r, re.M)
+vperm = sorted(re.findall(r"^      ([\w-]+): (\w+)", vp.group(1), re.M)) if vp else None
+rperm = sorted(re.findall(r"^      ([\w-]+): (\w+)", rp.group(1), re.M)) if rp else None
+out.append("W2 " + ("ok" if vperm == [("contents", "read"), ("issues", "read"), ("pull-requests", "read")] and re.search(r"^permissions: \{\}$", body, re.M) else "bad: %s" % vperm))
+out.append("W3 " + ("ok" if rperm == [("checks", "write")] and "actions/checkout" not in r and "needs: verify" in r and "reseal --from" in r and "--head \"$HEAD_SHA\"" in r else "bad: %s" % rperm))
+bad = []
+for m in re.finditer(r"^(\s+)run: \|\n((?:\1  .*\n|\n)+)", body, re.M):
+    if "${{" in m.group(2): bad.append(m.group(2)[:80])
+out.append("W4 " + ("ok" if not bad and body.count("run: |") >= 4 else "bad: %s" % bad))
+print("\n".join(out))
+PY
+)"
+for w in W1 W2 W3 W4; do
+    line="$(grep "^$w " <<< "$wfres")"
+    case "$line" in
+        "$w ok") case "$w" in W1) ok "W1 the reusable workflow's only trigger is workflow_call, and pull_request_target appears nowhere outside comments" ;; W2) ok "W2 nothing by default; the verify job (it runs pull request code) reads only: contents, pull-requests, issues" ;;
+                   W3) ok "W3 the report job holds only checks: write, checks out nothing, reads the result with reseal --from and posts for the event's head sha" ;; W4) ok "W4 no \${{ }} expression inside any run script (values reach scripts through env)" ;; esac ;;
+        *) bad "$w ${line:-missing}" ;;
+    esac
+done
+rel="$ROOT/scripts/release.sh"
+if grep -q 'for f in .github/workflows/loki-verify-pr.yml docs/verify-pr.md; do' "$rel" && grep -q '"loki-verify-pr.yml version default"' "$rel" \
+   && grep -q '^RELEASE_COMMIT_FILES=.*\.github/workflows/loki-verify-pr\.yml docs/verify-pr\.md"' "$rel"; then
+    cp "$WF" "$T/wf.yml"; cp "$ROOT/docs/verify-pr.md" "$T/doc.md"
+    for f in "$T/wf.yml" "$T/doc.md"; do sed -E -i.bak 's#(loki-verify-pr\.yml@v)[0-9]+\.[0-9]+\.[0-9]+#\19.9.9#' "$f"; done
+    sed -E -i.bak "s/^([[:space:]]*default: ')[0-9]+\.[0-9]+\.[0-9]+(')\$/\19.9.9\2/" "$T/wf.yml"
+    if grep -q 'loki-verify-pr\.yml@v9\.9\.9$' "$T/wf.yml" && grep -q 'loki-verify-pr\.yml@v9\.9\.9$' "$T/doc.md" && grep -q "^        default: '9.9.9'$" "$T/wf.yml" \
+       && grep -q "loki-verify-pr\.yml@v$VERSION_NOW\$" "$WF" && grep -q "default: '$VERSION_NOW'\$" "$WF" && grep -q "loki-verify-pr\.yml@v$VERSION_NOW\$" "$ROOT/docs/verify-pr.md"
+    then ok "W5 release.sh bumps the reusable workflow (caller ref and version default) and docs/verify-pr.md, stages both, and both name v$VERSION_NOW today"
+    else bad "W5 the release.sh patterns do not match the files' version slots"; fi
+else bad "W5 release.sh does not bump or stage loki-verify-pr.yml and docs/verify-pr.md"; fi
+
+finish
