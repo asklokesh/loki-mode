@@ -79,7 +79,7 @@ line that would make the pull request provable.
 The caller uses the reusable workflow:
 
 ```yaml
-uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.247.0
+uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.247.1
 ```
 
 It runs on `pull_request` only, never `pull_request_target`. Two jobs keep the pull request's code away from any write

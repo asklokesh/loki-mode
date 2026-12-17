@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.247.1 - The Loki verify workflow installs Bun
+
+### Fixed
+- The reusable workflow `loki-verify-pr.yml` now installs Bun in both jobs before `loki`. On 11.247.0 a GitHub runner had no Bun, so `loki` fell back to its bash route, which has no `verify-pr`, and no "Loki verify" check was posted (#844). The runner also moves to Node 22.
+- Without Bun, `loki verify-pr` now says it needs Bun instead of "Unknown command".
+
+### Limits
+- Update the caller to `@v11.247.1` (`loki verify-pr init --force` rewrites it). A caller pinned to `@v11.247.0` keeps the old workflow.
+
+### Truth meter
+- Truth meter: not measured on this candidate (f5b555b72); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (f5b555b72).
+- False VERIFIED set: not run on this candidate (f5b555b72).
+- Blind score: not run on this candidate (f5b555b72).
+- Real runs: not run on this candidate (none recorded for v11.247.1).
+
 ## v11.247.0 - The "Loki verify" check for any pull request
 
 `loki verify-pr` is no longer experimental. It runs a pull request's checks on the base commit and on the pull request, each in a fresh container with no network and no token, and says what that proves. It works on a pull request from any person or agent and makes no model call. `loki verify-pr init` adds it as a check on every pull request of a repository. See Limits: the reusable workflow has not yet run on GitHub at release time.
