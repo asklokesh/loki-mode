@@ -178,7 +178,7 @@ os.chdir(repo)
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", root + "/bin/loki", goal], env)
-buf, end, asked_at, sent, quiet = b"", time.time() + 110, None, False, b""
+buf, end, asked_at, sent, quiet = b"", time.time() + 90, None, False, b""
 prompt = b"Choose 1-2, Enter for 1: "
 def pump(s):
     global buf
@@ -196,13 +196,26 @@ while time.time() < end:
             if not pump(0.3): break
         quiet = buf[asked_at:]
         os.write(fd, {"enter": b"\r", "2": b"2\r", "ctrlc": b"\x03"}[keys]); sent = True
-_, status = os.waitpid(pid, 0)
+def reap(s):  # never block: a run still alive at the deadline (a question asked again and again) fails the leg instead of hanging it
+    t1 = time.time()
+    while time.time() - t1 < s:
+        done, st = os.waitpid(pid, os.WNOHANG)
+        if done: return st
+        pump(0.2)
+    return None
+status = reap(5)
+if status is None:
+    os.write(fd, b"\x03"); status = reap(20)
+if status is None:
+    try: os.killpg(pid, signal.SIGKILL)
+    except OSError: pass
+    status = reap(5)
 text = buf.decode("utf8", "replace")
 q = text.find("Should multiply round its result?")
 redraw = re.search(r"\x1b\[\d*[AJ]|\x1b\[2K", quiet.decode("utf8", "replace"))
 sys.stdout.write(text + "\nASK_ASKED=%d\nASK_CHOICES=%d\nASK_REDRAW_WHILE_ASKED=%d\nASK_RC=%d\n" % (asked_at is not None,
   int("1. Return the exact product  (default: the request does not say)" in text and "2. Round to an integer" in text),
-  1 if redraw else 0, os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
+  1 if redraw else 0, 97 if status is None else os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
 PY
 )"
 }
