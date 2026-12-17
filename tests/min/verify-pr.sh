@@ -16,7 +16,13 @@
 #             only and no checkout, no expression inside a run script; release.sh bumps both new files
 #
 # Planted defects used to prove this suite can fail (2026-12-17, each planted alone, run, restored from the commit, rerun green):
-#   see the commit message that added this suite for the list and the legs that went red.
+#   P1 addedNamesIn ignored (a missing added name counts)      -> T2, T3 red     P8 TESTED posts success                    -> C1, L4, L4b, L5b red
+#   P2 a file that could not load counts as a base failure     -> T4 red         P9 runner config guard off for own tests   -> T8 red
+#   P3 an empty suite report is a subset                       -> fixture crash  P10 docker client gets the caller's env    -> S4 red
+#   P4 issue path suite no longer strict                       -> T7b red        P11 npm ci without --ignore-scripts        -> P3 red
+#   P5 own tests replace a trusted issue check                 -> T7, T7b, T7c   P12 a result for another commit accepted   -> C1, L6 red
+#   P6 /work tmpfs without uid/gid/mode                        -> S1 red         P13 LOKI_VPR_IMAGE pulled when missing     -> S6 red
+#   P7 setup failure marker ignored                            -> S5 red
 source "$(dirname "$0")/lib.sh"
 need bun
 need git
