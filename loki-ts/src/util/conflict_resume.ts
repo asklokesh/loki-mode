@@ -44,13 +44,13 @@ export function blockedCompletion(events: readonly EventEnvelope[], mark: number
   return c && c.data["verdict"] === "SPEC_CONFLICT" ? c : null;
 }
 
-/** The events a resume reasons over: a hard-killed resume's unsigned tail (see killedTailIndexes) is dropped first; with an answer pending, the blocked attempt's stage events from the conflicting stage on (plan when it declared the change out of repo, else implement), its run.completed and its log.sealed are dropped. Events after the answer are kept. */
+/** The events a resume reasons over: a hard-killed resume's unsigned tail (see killedTailIndexes) is dropped first; with an answer pending, the blocked attempt's stage events from the conflicting stage on (plan when it declared the change out of repo or stopped on a question, else implement), its run.completed and its log.sealed are dropped. Events after the answer are kept. */
 export function effectiveEvents(events: readonly EventEnvelope[], assumeNext = false): readonly EventEnvelope[] {
   const gone = killedTailIndexes(events); // a hard-killed resume's unsigned tail is never counted as settled work
   if (gone.size) events = events.filter((_, i) => !gone.has(i));
   const mark = answerMark(events, assumeNext);
   if (mark < 0 || !blockedCompletion(events, mark)) return events;
-  const plan = events.slice(0, mark).findLast((e) => e.type === "stage.completed" && e.stage === "plan"), drop = new Set(plan?.data["out_of_repo"] === true ? FROM_PLAN : AFTER_PLAN);
+  const plan = events.slice(0, mark).findLast((e) => e.type === "stage.completed" && e.stage === "plan"), drop = new Set(plan?.data["out_of_repo"] === true || plan?.data["question_blocked"] === true ? FROM_PLAN : AFTER_PLAN); // RELEASE A: a question the plan stage stopped on is asked again over the answered task
   return events.filter((e, i) => i >= mark || !((e.stage !== null && drop.has(e.stage)) || e.type === "run.completed" || e.type === "log.sealed"));
 }
 

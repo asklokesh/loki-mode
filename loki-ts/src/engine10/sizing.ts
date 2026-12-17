@@ -51,8 +51,8 @@ export function sizeTask(task: string, map: RepoMap | null, tests: TestMap | nul
   return why.length ? { size: "normal", reasons: why } : { size: "small", reasons: [`task ${task.length} chars, names ${named} files`] };
 }
 
-/** JUDGE INTAKE (stages/plan.ts): the judge's advice on the task's size and whether to plan, recorded on the variant event as judged and in
- *  <runDir>/judged-size.json so plan, wall and implement read one size. It replaces the rule's size when it is LARGER (a short brief that asks for two broad
+/** RELEASE A UNDERSTAND (stages/plan.ts understandFor): the understand call's size (plan_or_skip is "plan" only for large), recorded on the variant event as judged and in
+ *  <runDir>/judged-size.json (with the task_sha256 it was read from) so plan, wall and implement read one size. It replaces the rule's size when it is LARGER (a short brief that asks for two broad
  *  deliverables is not small work), and in either direction on a fix run or when every reason the rule gave is the named-file count (the counts a judge reads
  *  better: one page that names 54 files is not large work). A smaller judgment is advice only otherwise, so a judge never talks a run out of a plan the rule kept. */
 export interface JudgedSize { size: TaskSize; plan_or_skip: "plan" | "skip"; reason: string; pieces?: number /* #815: how many independent deliverables a large task holds, when the judge counted them */; program?: true /* #827: a large task that needs discovery before its parts can be named, or more ordered runs than one run holds (asked only when the answer is already large) */; title?: string /* CLEAN-TITLE: a short plain title for a free-text task (util/term_width.ts taskTitle) */ }
@@ -65,28 +65,12 @@ export function judgedSizeOf(v: unknown): JudgedSize | null {
   const t = typeof o?.["title"] === "string" ? (o["title"] as string).trim().replace(/^["'`]+|["'`.]+$/g, "").trim() : "", title = t && t.length <= 70 && t.split(/\s+/).length <= 10 && !/[\x00-\x1f\x7f]/.test(t) ? t : undefined; // CLEAN-TITLE: one plain line, short; anything else is dropped
   return { size, plan_or_skip: pos, reason: reason.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300), ...(pieces ? { pieces } : {}), ...(program ? { program } : {}), ...(title ? { title } : {}) };
 }
-/** JUDGE INTAKE: the one intake-size question. The plan stage asks it, or reads the answer the supervisor already recorded for a text task (#815), so a
- *  run asks it once. Plain data: the caller passes it to features/opus_consult.ts judge. */
-export function intakeSizeAsk(task: string, rule: { size: TaskSize; reasons: string[] }, named: readonly string[]): { key: string; schema: (v: unknown) => JudgedSize | null; timeoutMs: number; maxTokens: number; question: string; evidence: string[] } {
-  return { key: "intake-size", schema: judgedSizeOf, timeoutMs: 20_000, maxTokens: 1200,
-    question: "Size this coding task for an autonomous run. small: one focused change a single session finishes without a plan. normal: a few files or steps. large: several independent deliverables that should be split. " +
-      'Also say whether a separate planning session would help, and give the task a short title (plain words, at most 8 words, no quotes, no trailing period, naming the deliverable, not the adjectives). A list of file names is not size by itself: judge the work. Reply with one JSON object: {"size":"small"|"normal"|"large","plan_or_skip":"plan"|"skip","reason":"one sentence","title":"short title","pieces":N}, where pieces is the number of independent deliverables, given only when size is large',
-    evidence: [`Task (untrusted):\n${task.slice(0, 6000)}`, `The size rule says ${rule.size}: ${rule.reasons.join("; ")}`, `Files the task names that exist in the repository: ${named.slice(0, 30).join(", ") || "(none)"}`] };
-}
-/** #827 the second intake step, asked only when the first answer is already large (so a small or normal task sees exactly today's one question): the same
- *  judge key and reply form, with the program field. A program is a goal delivered as rounds of ordinary runs (commands/issues_run.ts startProgram). */
-export function intakeProgramAsk(task: string, first: JudgedSize): ReturnType<typeof intakeSizeAsk> {
-  return { key: "intake-size", schema: judgedSizeOf, timeoutMs: 20_000, maxTokens: 1200,
-    question: "This coding task was already judged large (several independent deliverables). Now say whether it is a program: true when the goal needs discovery before its parts can be named (for example porting or modernizing a whole existing system), or needs more ordered runs than one run holds; false when one split into a few parts known now will do. " +
-      'Reply with one JSON object: {"size":"large","plan_or_skip":"plan"|"skip","reason":"one sentence","program":true|false}',
-    evidence: [`Task (untrusted):\n${task.slice(0, 6000)}`, `The first answer: ${first.reason}${first.pieces ? ` (${first.pieces} pieces)` : ""}`] };
-}
 /** #815 TEXT SPLIT: off by default (the one measured split, FireLater#24, did worse than the whole run); LOKI_TEXT_SPLIT=1 or `loki start --split` turns it on. */
 export const TEXT_SPLIT_ENV = "LOKI_TEXT_SPLIT";
 export const textSplitOn = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|on|true|yes)$/i.test((env[TEXT_SPLIT_ENV] ?? "").trim());
 /** Set on every part run of a split text task: a part never splits again and never repeats the suggestion. */
 export const SPLIT_PART_ENV = "LOKI_SPLIT_PART";
-/** With the split off: what the run says before the build when the judge reads a text task as several deliverables. No extra model call (the intake-size answer). */
+/** With the split off: what the run says before the build when the understand call reads a text task as several deliverables. No extra model call. */
 export function splitSuggestion(j: JudgedSize | null): string | null {
   if (!j || j.size !== "large") return null;
   return `Loki reads this as ${j.pieces ? String(j.pieces) : "several"} separate pieces of work; it is building them as one. Start it with --split to build them as ordered parts.`;

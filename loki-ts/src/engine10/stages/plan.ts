@@ -4,20 +4,21 @@ import { fullSpecText } from "../../util/spec_file.ts";
 import { preflightBriefBlock } from "../../features/issue_preflight.ts";
 import { stderrIsTty } from "../../util/term_width.ts";
 import { wallOnLeanOn } from "../../util/wall_knobs.ts";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { RepoMap } from "../repomap.ts";
 import { selectRelevantFiles } from "../relevant_files.ts";
 import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; import { classifyExitCause } from "../session.ts"; // E-68 reuse: never re-classify exit codes here
-import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, intakeSizeAsk, JUDGED_SIZE_FILE, loadRepoMap, splitNoteData, readJudgedSize, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge, judgeOff } from "../../features/opus_consult.ts";
+import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, JUDGED_SIZE_FILE, type JudgedSize, judgedSizeOf, loadRepoMap, splitNoteData, splitSuggestion, SPLIT_PART_ENV, namedFiles, planMode, sizeTask, smallTaskPath, textSplitOn, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge, judgeModel, judgeOff, type JudgeCtx } from "../../features/opus_consult.ts";
 import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, defaultBudgetsOn, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts";
-import { assumptionsBlock } from "../../features/spec_ambiguity.ts";
+import { assumptionsBlock, CHOICE_PREFIX } from "../../features/spec_ambiguity.ts";
 import { loadTaskText } from "./wall.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { planFallbackModel, planRoute, PRESET_PLAN_INSTRUCTION, ROUTER_UNITS_INSTRUCTION } from "../../runner/router/plan_route.ts";
-import { acceptanceLines, applyIntent, confirmRequested, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseLine, type PromiseList, promiseLineOf, promiseMaxLines, promiseOf, promiseQuestion, readPromise } from "../../util/intent_card.ts";
+import { applyIntent, assumptionLines, attended, CONSOLE_ACCEPTANCE_ENV, confirmedBasis, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm } from "../../util/intent_card.ts";
+import { createHash } from "node:crypto"; import { ISSUE_CONTEXT_HEAD } from "../fetch_issue.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { listRepoFiles } from "../repomap.ts"; import { contentSearch, rankRelevant } from "../../util/relevance.ts"; import { isTestSidePath } from "../../util/test_file_text.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { behaviorChangeInstruction, mutationStrict, readBehaviorChange } from "../../util/mutation_proof.ts";
 
@@ -33,12 +34,6 @@ const PLAN_OUTPUT_FILENAME = "plan-output.txt";
 function planOutputPath(runDir: string): string { return join(runDir, PLAN_OUTPUT_FILENAME); }
 
 export { selectRelevantFiles };
-
-/** The plan session is also the consent gate and the cap sizer. LOKI_CONFIRM keeps it at every size; for a normal task it is also kept when the intent card is shown on a terminal, or when the task names no files in a multi-package repo (nothing else would size the run cap). A small task never plans. The counts are lazy: they are read only when reached. */
-export function keepsPlanForConsentOrCap(env: NodeJS.ProcessEnv, tty: boolean, size: string, named: () => number, packages: () => number): boolean {
-  if (confirmRequested(env)) return true;
-  return size === "normal" && ((intentCardEnabled(env) && tty) || (named() === 0 && packages() > 1));
-}
 
 /** plain-first (#701): an issue that carries its own acceptance list, at any size, is implemented without a separate plan session (the implementer plans), unless LOKI_E10_PLAN forces or disables the plan. */
 export function ownListSkipsPlan(mode: "auto" | "always" | "never", source: unknown, lines: number): boolean {
@@ -75,54 +70,111 @@ export function buildPlanBrief(task: string, relevantFiles: string[], outputPath
   ].join("\n\n"));
 }
 
-/** RELEASE B PROMISE LIST (util/intent_card.ts): a run whose intake recorded no acceptance list of its own gets one before implement, written by a model:
- *  the plan card's Acceptance lines when the plan session wrote some, else one judge call over the task and the repository (no call when `call` is false:
- *  the stage has no time left). Recorded in <runDir>/promise.json and returned for the plan stage event (promise, or promise_none with the reason). Never throws.
- *  NO-LIMITS (#827): without LOKI_E10_DEFAULT_BUDGETS=1 the judge reads the whole task (a spec handed over as its file included), in parts of
- *  PROMISE_PART_CHARS when it is longer, with the same key and question per part; a part that gives no usable list becomes a line marked not checkable
- *  (check none) naming that part, so the run cannot read VERIFIED over a part of the task no line covers. With budgets on: one call over the first 6000 characters. */
-export async function promiseFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "emit">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, card: string[] | null, call: boolean): Promise<{ promise?: PromiseList; promise_none?: string }> {
+/** RELEASE A UNDERSTAND: the one model call that reads the request before any build. It replaces the intake-size judge, the promise-list judge (and its
+ *  parts loop) and the regex ambiguity score. Evidence, in the order check P1 tested: the task, the comments of people the repository trusts, the
+ *  repository rules (AGENTS.md, CLAUDE.md and REVIEW.md at the base), the files (the count, the top level and the paths the task points at: path names,
+ *  symbols and the content search of util/relevance.ts), the test runners; then the items the issue links to (issue_preflight.ts, never a pull request that
+ *  closes the issue). Stored in <runDir>/understand.json keyed by sha256 of the task this stage reads, so an answer given through `loki answer` (which joins
+ *  the task) asks again. Never throws. */
+export const UNDERSTAND_FILE = "understand.json";
+export interface UnderstandRecord {
+  v: 1; task_sha256: string; outcome: "answered" | "failed" | "off"; tries: number; failure?: string; answer: Understanding | null;
+  files: string[]; // the paths the files evidence showed, best first (for cap sizing and the brief)
+  asked?: { attended: boolean; answers: { question: string; choice: number | null; by: "person" | "default" | "none"; basis: DecisionBasis; evidence: string }[] };
+}
+export const UNDERSTAND_TASK_MAX = 200_000; const RULES_CHARS = 3000, FILES_SHOWN = 40;
+const taskSha = (task: string): string => createHash("sha256").update(task).digest("hex");
+/** The task text and the trusted comment section fetch_issue appended (ISSUE_CONTEXT_HEAD), apart; an answer `loki answer` joined after it stays task text. Pure. */
+export function splitComments(task: string): { text: string; comments: string } {
+  const at = task.indexOf(ISSUE_CONTEXT_HEAD); if (at < 0) return { text: task, comments: "" };
+  const rest = task.slice(at), m = /\n\n(?:Clarification answering "|Decide for the person:)/.exec(rest), end = m ? at + m.index : task.length;
+  return { text: `${task.slice(0, at).trimEnd()}${task.slice(end)}`, comments: task.slice(at, end).trim() };
+}
+export function readUnderstand(runDir: string): UnderstandRecord | null {
+  try { const o = JSON.parse(readFileSync(join(runDir, UNDERSTAND_FILE), "utf8")) as UnderstandRecord; return o?.v === 1 && typeof o.task_sha256 === "string" ? { ...o, answer: understandOf(o.answer) } : null; } catch { return null; }
+}
+const writeUnderstand = (runDir: string, r: UnderstandRecord): void => { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, UNDERSTAND_FILE), JSON.stringify(r), "utf8"); } catch { /* the stage event still carries the outcome */ } };
+/** The evidence blocks, in the tested order, then the linked items. */
+export function understandEvidence(o: { repoDir: string; baseSha?: string }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null): { blocks: string[]; files: string[] } {
+  const full = fullSpecText(task), answers = full === task ? "" : (/\n\n(?:Clarification answering "|Decide for the person:)[\s\S]*$/.exec(task)?.[0] ?? ""); // a spec handed over as its file is read whole; an answer `loki answer` joined to the task stays
+  const { text, comments } = splitComments(full + answers), body = text.length > UNDERSTAND_TASK_MAX ? `${text.slice(0, UNDERSTAND_TASK_MAX)}\n[... the task continues for ${text.length - UNDERSTAND_TASK_MAX} more characters, not shown]` : text;
+  let ref: string | null = null; try { ref = instructionRef(o.repoDir, { ...process.env, ...(o.baseSha ? { LOKI_E10_BASE_SHA: o.baseSha } : {}) }); } catch { ref = null; }
+  let all: string[] = map?.files ?? []; try { const l = listRepoFiles(o.repoDir, Number.MAX_SAFE_INTEGER); if (l.files.length) all = l.files; } catch { /* the map's list */ }
+  const ruleFiles = ["AGENTS.md", "CLAUDE.md", "REVIEW.md"].flatMap((name) => [name, ...all.filter((p) => p.endsWith(`/${name}`) && p.split("/").length === 2).slice(0, 1)]);
+  const rules = ref ? filesAtRef(o.repoDir, ref, ruleFiles).map((f) => `--- ${f.path} ---\n${f.text.length > RULES_CHARS ? `${f.text.slice(0, RULES_CHARS)}\n[... cut at ${RULES_CHARS} characters]` : f.text}`) : [];
+  const top = [...new Set(all.map((p) => (p.includes("/") ? `${p.split("/")[0]}/` : p)))].slice(0, 80);
+  const content = contentSearch(o.repoDir, fullSpecText(task), all.length);
+  const picked = rankRelevant(fullSpecText(task), map ?? { files: all, entries: [], truncated: false }, FILES_SHOWN, o.repoDir, content).map((p) => p.path);
+  const runners = (tests?.runners ?? []).map((r) => { const ev = (tests as { evidence?: Partial<Record<string, string>> } | null)?.evidence?.[r]; return ev ? `${r} (${ev})` : r; });
+  const settled = (Array.isArray(intake?.["assumptions"]) ? (intake!["assumptions"] as unknown[]) : []).filter((a): a is string => typeof a === "string" && a.startsWith(CHOICE_PREFIX)); // intake's open-choice lines (features/spec_ambiguity.ts resolveChoices and the precedent vote)
+  const pf = (intake?.["issue_preflight"] as { linked?: { number: number; kind: string; title: string; body: string }[] } | undefined)?.linked ?? [];
+  const blocks = [`Task (untrusted):\n${body.trim()}`, `Comments from people the repository trusts (untrusted text):\n${comments || "(none)"}`, `Repository rules (excerpts):\n${rules.join("\n\n") || "(none found)"}`,
+    `Files:\n${all.length} files. Top-level entries: ${top.join(", ") || "(none)"}.\nPaths the task points at (by path name, symbol and content search; ${picked.length} shown):\n${picked.join("\n") || "(none)"}`, `Test runners found:\n${runners.join("\n") || "(none detected)"}`,
+    ...(settled.length ? [`Open choices in the request the harness already settled before this call, with their evidence (record them as decided; do not ask them again):\n${settled.map((a) => `- ${a}`).join("\n")}`] : []),
+    ...(pf.length ? [`Items the issue links to, created before the run's base commit (untrusted text; never a pull request that closes the issue):\n${pf.map((l) => `--- ${l.kind === "pr" ? "pull request" : "issue"} #${l.number}: ${l.title} ---\n${l.body || "(no text)"}`).join("\n\n")}`] : [])];
+  return { blocks, files: picked };
+}
+/** The understand answer for `task`: the recorded one when its task_sha256 matches, else one call (LOKI_E10_DEFAULT_BUDGETS=1: one try at 45 s; otherwise
+ *  60 s and one retry). A null or invalid reply twice is recorded as failed, with the reason, and the run goes on on the request's own words (no lines invented). */
+export async function understandAnswer(o: { runDir: string; repoDir: string; baseSha?: string; emit?: JudgeCtx["emit"] }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null): Promise<UnderstandRecord> {
+  const sha = taskSha(task), cached = readUnderstand(o.runDir);
+  if (cached && cached.task_sha256 === sha) return cached;
+  if (judgeOff() || !judgeModel()) { const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: "off", tries: 0, answer: null, files: [] }; writeUnderstand(o.runDir, r); return r; }
+  const ev = understandEvidence(o, task, intake, map, tests), budgets = defaultBudgetsOn(), tries = budgets ? 1 : 2;
+  let answer: Understanding | null = null, n = 0;
+  for (; n < tries && !answer; ) { n++; answer = await judge({ runDir: o.runDir, repoDir: o.repoDir, stage: "plan", ...(o.emit ? { emit: o.emit } : {}) }, { key: UNDERSTAND_KEY, schema: understandOf, question: UNDERSTAND_QUESTION, evidence: ev.blocks, timeoutMs: budgets ? 45_000 : 60_000, maxTokens: 6000, eventData: (u) => ({ size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, lines: u.acceptance.length, questions: u.questions.length, blocking: u.questions.filter((q) => q.blocks).length, not_here: u.not_here !== null }) }); }
+  const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: answer ? "answered" : "failed", tries: n, answer, files: ev.files, ...(answer ? {} : { failure: `the understand call gave no usable answer in ${n} ${n === 1 ? "try" : "tries"}; the run goes on on the request's own words, with no acceptance lines added` }) };
+  writeUnderstand(o.runDir, r); return r;
+}
+/** The issue's own words, its trusted comments and the base, for confirming a default's evidence (util/intent_card.ts confirmedBasis). */
+function evidenceSources(runDir: string, repoDir: string, task: string, baseSha: string | undefined): EvidenceSources {
+  let comments: EvidenceSources["comments"] = [];
+  try { const i = JSON.parse(readFileSync(process.env.LOKI_E10_ISSUE_JSON ?? join(runDir, "issue.json"), "utf8")) as { comments?: unknown }; if (Array.isArray(i.comments)) comments = i.comments.filter((c): c is { author: string; association: string; body: string } => typeof c?.author === "string" && typeof c?.association === "string" && typeof c?.body === "string"); } catch { /* a text goal has no comments */ }
+  const ref = ((): string | null => { try { return instructionRef(repoDir, { ...process.env, ...(baseSha ? { LOKI_E10_BASE_SHA: baseSha } : {}) }); } catch { return null; } })();
+  return { task: splitComments(task).text, comments, isTest: isTestSidePath, fileAtBase: (p) => (ref && !p.includes("..") ? filesAtRef(repoDir, ref, [p])[0]?.text ?? null : null) };
+}
+/** What the plan stage does with the answer: the promise (stated lines only decide the label; implied and added lines are kept beside them for the brief and
+ *  the pull request), the size, the printed card, the questions (asked when a person is present, else their defaults taken and recorded), consent, and the
+ *  two stops (not in this repository, a question no default can settle). Returns the stage data and whether the run stops here. Never throws. */
+export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, signal?: AbortSignal): Promise<{ data: Record<string, unknown>; judged: JudgedSize | null; stop: boolean }> {
   try {
-    if (issueAcceptanceOf(intake).length) return {}; // the issue's own list is the promise (intake records it)
-    const cached = readPromise(ctx.runDir); if (cached) return { promise: cached };
-    let list: PromiseList | null = null;
-    const fromCard = (card ?? []).map(promiseLineOf).filter((l) => l.line).slice(0, promiseMaxLines());
-    if (fromCard.length) list = { source: "plan", lines: fromCard };
-    else if (!call) return { promise_none: "the plan wrote no acceptance lines and the stage had no time left to ask for them" };
-    else if (judgeOff()) return { promise_none: "LOKI_JUDGE is off, so no model wrote the list" };
-    else {
-      const budgets = defaultBudgetsOn(), parts = budgets ? [{ text: task.slice(0, 6000), from: 1, to: 0 }] : textParts(fullSpecText(task), PROMISE_PART_CHARS), got: PromiseLine[] = [], missed: string[] = [];
-      for (const [i, part] of parts.entries()) {
-        const lines = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, { key: "intake-promise", schema: promiseOf, eventData: (l) => ({ promise: l, ...(parts.length > 1 ? { part: i + 1, parts: parts.length } : {}) }), timeoutMs: budgets ? 20_000 : 120_000, maxTokens: budgets ? 1200 : 8000, question: promiseQuestion(process.env, { k: i + 1, n: parts.length }),
-          evidence: [`Task (untrusted)${parts.length > 1 ? `, part ${i + 1} of ${parts.length} (lines ${part.from} to ${part.to})` : ""}:\n${part.text}`, `Repository files (first 80):\n${(map?.files ?? []).slice(0, 80).join("\n") || "(no repository map)"}`, `Test runners found: ${tests?.runners.join(", ") || "(none)"}`, `Files the task names that exist: ${namedFiles(budgets ? task : part.text, map).slice(0, 30).join(", ") || "(none)"}`] });
-        if (lines) { for (const l of lines) if (!got.some((g) => g.line === l.line)) got.push(l); } else missed.push(`part ${i + 1} of ${parts.length} of the task (lines ${part.from} to ${part.to}) has no acceptance line: the model call gave no usable list for it`);
-      }
-      if (!got.length) return { promise_none: "the model call gave no usable list" };
-      list = { source: "judge", lines: [...got, ...missed.map((line) => ({ line, check: "none" as const }))] };
+    const rec = await understandAnswer({ runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: ctx.baseSha, emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, task, intake, map, tests), u = rec.answer, own = issueAcceptanceOf(intake);
+    const summary = { outcome: rec.outcome, tries: rec.tries, ...(rec.failure ? { failure: rec.failure } : {}), ...(u ? { size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, implied: u.acceptance.filter((a) => a.source === "implied").length, added: u.acceptance.filter((a) => a.source === "added").length, assumptions: u.assumptions.length, contradictions: u.contradictions, questions: u.questions.length, not_here: u.not_here } : {}) };
+    for (const f of [PROMISE_FILE, JUDGED_SIZE_FILE]) { try { rmSync(join(ctx.runDir, f), { force: true }); } catch { /* rewritten below or absent */ } } // a file from an earlier task text never outlives it
+    if (rec.outcome === "failed") process.stderr.write(`loki: ${rec.failure}\n`);
+    if (!u) return { data: { understand: summary, ...(rec.outcome === "off" ? { promise_none: "LOKI_JUDGE is off, so no model wrote the list" } : own.length ? {} : { promise_none: rec.failure ?? "no answer" }) }, judged: null, stop: false };
+    const stated = own.length ? [] : u.acceptance.filter((a) => a.source === "stated"), shown = u.acceptance.filter((a) => (own.length ? !own.some((l) => l.toLowerCase() === a.line.toLowerCase()) : a.source !== "stated"));
+    const unread = own.length ? 0 : Math.max(0, fullSpecText(task).length - UNDERSTAND_TASK_MAX); // NO-LIMITS (#827): a task longer than the call reads gets a line no check can meet, so the run cannot read VERIFIED over text the call never saw
+    const plines = [...stated.map((a) => ({ line: promiseLineOf(a.line).line, check: "unclassified" as const })).filter((l) => l.line), ...(unread ? [{ line: `the last ${unread} characters of the task were not read by the understand call, so no line covers them`, check: "none" as const }] : [])];
+    const promise: PromiseList | null = plines.length ? { source: "judge", lines: plines } : null;
+    const judged = judgedSizeOf({ size: u.size, plan_or_skip: u.size === "large" ? "plan" : "skip", reason: `the understand call read the request as ${u.size}`, title: u.title })!; // CLEAN-TITLE: judgedSizeOf keeps a short plain title and drops anything else
+    try { mkdirSync(ctx.runDir, { recursive: true }); if (promise) writeFileSync(join(ctx.runDir, PROMISE_FILE), JSON.stringify({ ...promise, also: shown, task_sha256: rec.task_sha256 }), "utf8"); writeFileSync(join(ctx.runDir, JUDGED_SIZE_FILE), JSON.stringify({ ...judged, task_sha256: rec.task_sha256 }), "utf8"); } catch { /* the stage event still carries both */ }
+    const cardOn = intentCardEnabled(process.env), card = understandCard(u, own), consoleOwns = process.env[CONSOLE_ACCEPTANCE_ENV] === "1";
+    if (cardOn) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${(consoleOwns ? card.filter((l) => !own.some((x) => l === `Acceptance: ${x}`)) : card).join("\n")}\n`);
+    const base = { understand: summary, ...(promise ? { promise } : own.length ? {} : { promise_none: "the understand answer has no line the request states" }), ...(shown.length ? { understand_shown: shown } : {}), ...(cardOn ? { intent_enabled: true, intent_card: card } : {}), understand_assumptions: assumptionLines(u) };
+    if (u.not_here) return { data: { ...base, out_of_repo: true, spec_conflict_reason: `out-of-repo: ${u.not_here.reason}${u.not_here.evidence ? ` (evidence: ${u.not_here.evidence})` : ""}` }, judged, stop: true }; // FC-OUT-OF-REPO: the same BLOCKED path the plan session's scope file used
+    // ASK ONCE: with a person present every question is asked (numbered choices, Enter takes the default, no timeout); without one each default is taken and recorded,
+    // and the run stops only on a question that blocks (no default can be defended) unless LOKI_E10_ASSUME=1 (the resume choice that proceeds on defaults).
+    const qs = u.questions, here = attended(process.env), src = evidenceSources(ctx.runDir, ctx.repoDir, task, ctx.baseSha), answers: NonNullable<UnderstandRecord["asked"]>["answers"] = [];
+    const prior = rec.asked && rec.asked.answers.length === qs.length ? rec.asked : null; // a resumed stage with the same task never asks twice
+    const got = prior ? null : here && qs.length ? await workerAsk(qs.map((q) => ({ question: q.question, choices: q.choices, default: defaultIndex(q), why: q.default_reason.slice(0, 160) })), ctx.runDir, process.env, (d) => ctx.emit("variant", "plan", d), signal) : null;
+    if (prior) answers.push(...prior.answers);
+    else for (const [i, q] of qs.entries()) {
+      const d = defaultIndex(q), person = got?.[i];
+      if (typeof person === "number") answers.push({ question: q.question, choice: person, by: "person", basis: "answered", evidence: "the person chose it before the build" });
+      else if (q.blocks && process.env.LOKI_E10_ASSUME !== "1") answers.push({ question: q.question, choice: null, by: "none", basis: "none", evidence: "no default can be defended from the evidence" });
+      else { const c = confirmedBasis(q.default_reason, src, d === null ? "" : q.choices[d]!); answers.push({ question: q.question, choice: d, by: d === null ? "none" : "default", basis: d === null ? "none" : c.basis, evidence: d === null ? "the default names none of the choices" : c.evidence }); }
     }
-    try { mkdirSync(ctx.runDir, { recursive: true }); writeFileSync(join(ctx.runDir, PROMISE_FILE), JSON.stringify(list), "utf8"); } catch { /* the event still carries it */ }
-    return { promise: list };
-  } catch { return { promise_none: "the list could not be written" }; }
+    if (!prior) writeUnderstand(ctx.runDir, { ...rec, asked: { attended: here && got !== null, answers } });
+    const blocked = qs.flatMap((q, i) => (answers[i]?.by === "none" && q.blocks ? [q] : []));
+    const decisions = qs.flatMap((q, i) => { const a = answers[i]; return a && !(a.by === "none" && q.blocks) ? [decisionLine(q, a.choice, a.basis, a.evidence, a.by === "default" ? q.default_reason : "")] : []; });
+    const data = { ...base, ...(decisions.length ? { understand_decisions: decisions } : {}) };
+    if (blocked.length) { const q = blocked[0]!; return { data: { ...data, question_blocked: true, spec_conflict_reason: `question before the build: ${blocked.map((b) => `${b.question} Choices: ${b.choices.map((c, k) => `${k + 1}. ${c}`).join("; ")}`).join(" | ")}`, spec_conflict_question: { summary: cleanLine(q.question, 240), choices: q.choices.filter((c) => c.length <= 80).slice(0, 4) } }, judged, stop: true }; }
+    if (await workerConfirm(ctx.runDir, process.env, (d) => ctx.emit("variant", "plan", d), (l) => process.stderr.write(`${l}\n`), signal)) return { data: { ...data, intent_declined: true }, judged, stop: true };
+    return { data, judged, stop: false };
+  } catch (e) { return { data: { understand: { outcome: "failed", failure: `the understand step failed: ${String((e as Error)?.message ?? e).slice(0, 200)}` } }, judged: null, stop: false }; }
 }
-const PROMISE_CALL_S = 25; // the judge timeout (20s) plus margin, inside planStage.limitS; checked only with LOKI_E10_DEFAULT_BUDGETS=1 (#827: the call is never skipped for time otherwise)
-/** NO-LIMITS (#827): the size of one part of a long task the promise judge reads (one call's evidence, well inside what the provider takes). */
-export const PROMISE_PART_CHARS = 24000;
-/** `text` in parts of at most `max` characters, split at line ends (a longer line is split inside), each with its 1-based first and last line. Pure. */
-export function textParts(text: string, max: number): { text: string; from: number; to: number }[] {
-  const out: { text: string; from: number; to: number }[] = []; let cur: string[] = [], size = 0, from = 1, to = 1;
-  const flush = (): void => { if (cur.length) out.push({ text: cur.join("\n"), from, to }); cur = []; size = 0; };
-  for (const [i, l0] of text.split("\n").entries()) {
-    for (let l = l0, first = true; first || l.length; first = false) {
-      const piece = l.slice(0, max); l = l.slice(piece.length);
-      if (size + piece.length + 1 > max && cur.length) flush();
-      if (!cur.length) from = i + 1;
-      cur.push(piece); size += piece.length + 1; to = i + 1;
-    }
-  }
-  flush();
-  return out.length ? out : [{ text: "", from: 1, to: 1 }];
-}
-export const promiseRoom = (durationS: number): boolean => !defaultBudgetsOn() || durationS + PROMISE_CALL_S < planStage.limitS; // the skeptic's correction: planStage.limitS is a constant, so the gate is the budgets switch
+const cleanLine = (t: string, n: number): string => { const c = Array.from(t.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim()); return c.length > n ? `${c.slice(0, n - 3).join("")}...` : c.join(""); };
 const promiseNote = (p: { promise?: PromiseList }): string => (p.promise ? `; ${p.promise.lines.length} promised line${p.promise.lines.length === 1 ? "" : "s"} written before the build` : "");
 
 export const planStage: Stage = {
@@ -141,24 +193,27 @@ export const planStage: Stage = {
     const testMap = (prior.intake?.testmap as TestMap | undefined) ?? null;
 
     const rule = sizeTask(task, loaded, testMap); // E-45: a small task skips this session and the implementer plans
-    // JUDGE INTAKE: one judge call reads the task's size and whether to plan; a larger judged size is used (a small rule becomes a planned large run), a smaller one only on a fix run or a file-count size (sizing.ts effectiveSize)
-    const judged = readJudgedSize(ctx.runDir) ?? await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, intakeSizeAsk(task, rule, namedFiles(fullTask, loaded))); // #815: a text task's answer may already be recorded by the supervisor (one call per run)
-    if (judged) try { writeFileSync(join(ctx.runDir, JUDGED_SIZE_FILE), JSON.stringify(judged), "utf8"); } catch { /* wall and implement then keep the rule */ }
+    // RELEASE A UNDERSTAND: one call reads the request before any session (understandFor); its size is used when larger than the rule's (sizing.ts effectiveSize)
+    const und = await understandFor(ctx, prior.intake, task, loaded, testMap, signal), judged = und.judged;
     const sz = effectiveSize(rule, judged, task);
     const mode = planMode();
     const pr = await planRoute(ctx.runDir, ctx.provider, process.env, ctx.repoDir); // R1-10 (runner/router/plan_route.ts): flag off adds nothing
     // FC-35: with the router on a task still plans (Opus must route it); only an explicit LOKI_E10_PLAN=0 skips, and records why. A large task keeps the plan session; small and normal fold the plan into the implement brief.
     const hard = pr.preset ? hardReason(sz.size, loaded, task) : null, routedPlan = pr.routed && (!pr.preset || hard !== null); // LOKI_ROUTER=auto: Opus plans only a hard task
     const ownList = ownListSkipsPlan(mode, prior.intake?.source, issueAcceptanceOf(prior.intake).length), bare = bareRun(ctx.provider, prior.intake?.source); // BARE-SESSION D6 (LOKI_E10_PLAN=always is refused with bare at start)
-    const judgedPlan = judged?.plan_or_skip === "plan" && sz.size !== "large" && !pr.preset; // JUDGE INTAKE: a judged "plan" keeps the session the size rule would skip (never a pin, bare or own-list skip; under LOKI_ROUTER=auto hardReason decides, since that plan runs on Opus); a judged "skip" stays advice
-    const skip = bare || mode === "never" || ownList || (mode === "auto" && sz.size !== "large" && !judgedPlan && !routedPlan && !keepsPlanForConsentOrCap(process.env, stderrIsTty(), sz.size, () => namedFiles(fullTask, loaded).length, () => loadProjectApi(ctx.repoDir)?.packages().length ?? 0));
+    // RELEASE A: consent, the card and the out-of-repository stop now come from the understand call, so small and normal tasks never keep a plan session for them
+    const skip = und.stop || bare || mode === "never" || ownList || (mode === "auto" && sz.size !== "large" && !routedPlan);
     // E-64: wall.ts makes this same check to skip itself; a forced plan (LOKI_E10_PLAN=always) also forces "wall", since it still gets its own Wall.
     const path = mode === "always" || (wallEnabled() && wallOnLeanOn()) ? "wall" : smallTaskPath(sz.size, hasRelevantTests(task, loaded, testMap, ctx.tests.impacted));
-    ctx.emit("variant", null, { size: sz.size, reasons: sz.reasons, ...(judged ? { judged: { ...judged, used: sz.size === judged.size && rule.size !== judged.size, plan_used: judgedPlan && mode === "auto" && !bare && !ownList } } : {}), plan_mode: mode, plan_skipped: skip, wall_model: wallEnabled() ? wallFirstModel(sz.size) : null, wall_model_reauthor: wallEnabled() ? wallModel() : null, small_task_path: path, cascade: cascadeEnabled() });
+    ctx.emit("variant", null, { size: sz.size, reasons: sz.reasons, ...(judged ? { judged: { ...judged, used: sz.size === judged.size && rule.size !== judged.size } } : {}), plan_mode: mode, plan_skipped: skip, wall_model: wallEnabled() ? wallFirstModel(sz.size) : null, wall_model_reauthor: wallEnabled() ? wallModel() : null, small_task_path: path, cascade: cascadeEnabled() });
+    const split = prior.intake?.source !== "issue" && judged?.size === "large" && !textSplitOn(process.env) && !process.env[SPLIT_PART_ENV] ? splitSuggestion(judged) : null; // #815: the split sentence for a text goal read as several pieces (the Hub's Promised card reads it)
+    if (split) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${split}\n`); // the worker's stdout is the event stream: a person reads stderr
+    const pm = { ...und.data, size: sz.size, ...(split ? { split_note: split } : splitNoteData(ctx.runDir)) };
+    if (und.stop) { pr.record({ planModel: "none", skipReason: "the understand call stopped the run before any session" }); return { status: "completed", data: { plan: "", relevant_files: [], iteration_ids: [], ...pm } }; } // a stop must reach outputs.plan (machine.ts reads out_of_repo, question_blocked and intent_declined there)
     if (skip) pr.record({ planModel: "none", skipReason: bare ? BARE_PLAN_REASON : ownList ? OWN_LIST_REASON : mode === "never" || !pr.preset ? "plan stage skipped (LOKI_E10_PLAN=0)" : `no plan session: task sized ${sz.size} and not hard` });
     if (skip && mode === "auto") seedPlanScope(ctx.runDir, namedFiles(fullTask, loaded)); // the scope guard reads plan-scope.json
-    if (skip && (ownList || bare)) await applyIntent("", intentCardEnabled(process.env), ctx.runDir, () => {}, issueAcceptanceOf(prior.intake)); // #701: no plan session means no card, but the issue's own acceptance lines are still shown (intent_card.ts prints them for an empty plan)
-    if (skip) { const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, null, true)), ...splitNoteData(ctx.runDir) }; return { status: "skipped", data: { size: sz.size, ...pm }, reason: (bare ? BARE_PLAN_REASON : mode === "never" ? "LOKI_E10_PLAN=0" : ownList ? OWN_LIST_REASON : `${sz.size === "small" ? "small" : "normal"} task: implementer plans`) + promiseNote(pm) }; }
+    if (skip && (ownList || bare) && !Array.isArray(und.data["intent_card"])) await applyIntent("", intentCardEnabled(process.env), ctx.runDir, () => {}, issueAcceptanceOf(prior.intake)); // #701: no understand card was printed, but the issue's own acceptance lines are still shown
+    if (skip) return { status: "skipped", data: pm, reason: (bare ? BARE_PLAN_REASON : mode === "never" ? "LOKI_E10_PLAN=0" : ownList ? OWN_LIST_REASON : `${sz.size === "small" ? "small" : "normal"} task: implementer plans`) + promiseNote(pm as { promise?: PromiseList }) };
 
     const relevantFiles = selectRelevantFiles(fullTask, repoMap, undefined, ctx.repoDir);
     const outputPath = planOutputPath(ctx.runDir);
@@ -190,7 +245,6 @@ export const planStage: Stage = {
       mkdirSync(ctx.runDir, { recursive: true });
       const stderrPath = join(ctx.runDir, `${iterationId}.stderr.log`);
       writeFileSync(stderrPath, session.stderrTail ?? "", "utf8");
-      const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, null, promiseRoom(session.durationS))), ...splitNoteData(ctx.runDir) }; // RELEASE B: implement still plans; the run still gets its promise list
       return { status: "failed", reason: classifyExitCause(session.exit, false, undefined, session.stderrTail, ctx.provider), data: { iteration_ids: [iterationId], duration_s: session.durationS, stderr_path: stderrPath, ...pm } };
     }
 
@@ -198,7 +252,6 @@ export const planStage: Stage = {
     // T3: empty plan or LOKI_INTENT_CARD=0 is silent and changes nothing.
     const ic = await applyIntent(rawPlan, cardOn, ctx.runDir, (d) => ctx.emit("variant", "plan", d), issueAcceptanceOf(prior.intake));
     const plan = planForBrief(ic.rest, relative(ctx.repoDir, outputPath)); // repo-relative: the session's cwd is the repository, and the plan text reaches the PR body
-    const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, acceptanceLines({ intent_card: ic.data["intent_card"] }), promiseRoom(session.durationS))), ...splitNoteData(ctx.runDir) }; // RELEASE B: the card's lines, else one call while the stage has room
     const route_record = pr.record({ planModel, planModelNote }), oor = planOutOfRepo(ctx.runDir); // FC-OUT-OF-REPO: ends the run as BLOCKED before implement/fix spend anything
     return {
       status: "completed",
@@ -207,11 +260,11 @@ export const planStage: Stage = {
         relevant_files: relevantFiles,
         iteration_ids: [iterationId],
         duration_s: session.durationS,
+        ...pm, // the understand data; the plan session's own card below replaces the understand card it read
         ...ic.data,
         ...pr.units(), ...(oor ? { out_of_repo: true, spec_conflict_reason: `out-of-repo: ${oor.reason}` } : {}),
         ...(route_record ? { route_record } : {}),
         ...readBehaviorChange(ctx.runDir), // T2: model-declared, strict only
-        ...pm,
       },
     };
   },

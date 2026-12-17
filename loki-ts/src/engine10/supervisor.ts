@@ -27,7 +27,7 @@ import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_in
 import { formatHeartbeatLine, formatStageLine, spendSoFar, failedNoPrLine, formatSummary, prFailureOf, heldByKindsOf, notProvenForDisplay, preModelTiming, EXIT, exitCodeOf, outcomeOf, reasonOf, currentAttempt, usageLimitOfRun, type Outcome } from "./output.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, LiveConsole } from "../e10ext/console.ts";
 import { SAFE_BUN_FLAGS, envWithPwd, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
-import { askIntent, confirmRequested, issueAcceptance, CONSOLE_ACCEPTANCE_ENV } from "../util/intent_card.ts";
+import { askQuestions, type AskQuestion, confirmRequested, issueAcceptance, CONSOLE_ACCEPTANCE_ENV } from "../util/intent_card.ts";
 import { assertPreflight, PreflightError } from "./preflight.ts"; import { noteRefusal, noteRefusalFromEvents, type PreflightBlocker } from "../util/funnel.ts";
 import { resolveModel } from "./session.ts";
 import { cleanTreeId, failedCheckNames, recordFingerprints } from "../util/failure_memory.ts";
@@ -260,14 +260,15 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   withholdGithubTokens(workerEnv); if (opts.resume) workerEnv.LOKI_E10_RESUME = "1";
   if (opts.started?.["road"] === "work") workerEnv[WORK_ROAD_ENV] = "1"; else delete workerEnv[WORK_ROAD_ENV]; // RW-02 ONE ROAD: every worker of a run, a resumed one included (its started data is the first run.started), reads the road the run was started on
   if (opts.started?.["session_mode"] === "bare") workerEnv[SESSION_MODE_ENV] = "bare"; else delete workerEnv[SESSION_MODE_ENV]; delete workerEnv.LOKI_E10_BARE_SESSION; // BARE-SESSION: the same for the build-session mode; the per-call marker is never inherited
-  // T3: the worker has no terminal; only the supervisor can ask the LOKI_CONFIRM question.
-  workerEnv.LOKI_INTENT_TTY = env.LOKI_CONFIRM === "1" && process.stdin.isTTY === true && process.stdout.isTTY === true ? "1" : "0";
+  // RELEASE A ASK ONCE: the worker has no terminal; only the supervisor can ask. A person is present when stdin and stdout are a terminal, unless they opted out
+  // (LOKI_E10_INTAKE_ASK=0, or LOKI_E10_ASSUME=1: proceed on the recorded defaults). The understand questions and LOKI_CONFIRM consent both go through it.
+  workerEnv.LOKI_INTENT_TTY = process.stdin.isTTY === true && process.stdout.isTTY === true && env.LOKI_E10_INTAKE_ASK !== "0" && env.LOKI_E10_ASSUME !== "1" ? "1" : "0";
   if ((globalThis as Record<symbol, unknown>)[Symbol.for("loki.consoleOwnsTerminal")] === true) workerEnv[CONSOLE_ACCEPTANCE_ENV] = "1"; else delete workerEnv[CONSOLE_ACCEPTANCE_ENV]; // #765: the live console lists the issue's acceptance lines, so the worker's card does not print them a second time; an inherited value never decides
   const capS = opts.capS ?? envCapS(env.LOKI_E10_CAP_S) ?? (budgetsOn(env) ? DEFAULT_CAP_S : Infinity); // NO-DEFAULT-BUDGET: no user limit, no cap
   const ceilingS = Math.max(capS, opts.capCeilingS ?? capS);
   const backstopMs = backstopS(ceilingS, opts.graceS ?? BACKSTOP_GRACE_S) * 1000; // hard SIGKILL safety net for a stage blocking past the worker's own soft cap (Infinity: never armed)
   const escalateMs = Number.isFinite(ceilingS) ? Math.max(0, Math.min(2000, ceilingS * 1000 - backstopMs)) : 2000; // SIGTERM->SIGKILL clamped so a trapping worker cannot outlive the cap
-  let lastEventMs = Date.now(); const hang = Number.isFinite(ceilingS) ? undefined : { silenceS: hangSilenceS(env), lastEventMs: () => lastEventMs }; // NO-DEFAULT-BUDGET: with no backstop, a worker silent this long with no process of its own is hung
+  let lastEventMs = Date.now(), asking = false; const hang = Number.isFinite(ceilingS) ? undefined : { silenceS: hangSilenceS(env), lastEventMs: () => (asking ? Date.now() : lastEventMs) }; // NO-DEFAULT-BUDGET: with no backstop, a worker silent this long with no process of its own is hung; a worker waiting for the person's answer is not
   let spawnArgv: string[] = opts.workerArgv; try { spawnArgv = ulimitArgv(opts.workerArgv, workerEnv); } catch { /* spawnWorker refuses the same input */ } log.append("capability.recorded", null, { stages: workerStages().map((st) => stageCapability(st, envWithPwd(workerEnv, opts.repoDir), spawnArgv)) }); // GAME10-05a: worker stages are read from the env and argv spawnWorker is given; pr is recorded by recordSpawnEnv at its own spawn
   let sealed: Record<string, unknown> | null = null; const origBranch = opts.restoreBranch !== undefined ? opts.restoreBranch : currentBranch(opts.repoDir), sessionGroups = new Set<number>(); // session children are detached (own group), so the worker's group kill misses them
   let sizedQuoteSaid = false, keepHintSaid = false;
@@ -278,8 +279,8 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
     if (e?.type === "session.started" && typeof e.data.pgid === "number") sessionGroups.add(e.data.pgid); if (e?.type === "receipt.sealed") { sealed = e.data; log.checkpoint(e.data["receipt_sha256"]); }
     if (e?.type === "variant" && !sizedQuoteSaid) { const sl = sizedQuoteLine(env, opts.sizedQuote !== true, false, e.type, e.data.size, join(opts.repoDir, ".loki", "runs"), env.LOKI_E10_COST_ESTIMATE, Number(opts.started?.["max_cost_usd"]) || 0); if (typeof e.data.size === "string") sizedQuoteSaid = true; if (sl) process.stdout.write(`${sl}\n`); } // #694: once the run has sized its task, a second quote from finished runs of that size
     else if (e?.type === "stage.started" && !sizedQuoteSaid && opts.sizedQuote === true && !["intake", "plan", "wall"].includes(String(e.stage))) { sizedQuoteSaid = true; const cl = carriedQuoteLine(env, false, env.LOKI_E10_COST_ESTIMATE, Number(opts.started?.["max_cost_usd"]) || 0); if (cl) process.stdout.write(`${cl}\n`); } // #760 (e): no sized variant by the first stage after sizing: the carried start estimate, once
-    if (e?.type === "variant" && e.data.intent_confirm === true && workerEnv.LOKI_INTENT_TTY === "1") {
-      void askIntent(String(e.data.card ?? ""), join(opts.repoDir, ".loki", "runs", opts.runId));
+    if (e?.type === "variant" && e.data.intent_question === true && Array.isArray(e.data.questions) && workerEnv.LOKI_INTENT_TTY === "1" && !asking) {
+      asking = true; void askQuestions(e.data.questions as AskQuestion[], join(opts.repoDir, ".loki", "runs", opts.runId)).catch(() => { /* the worker keeps waiting; a cancel stops it */ }).finally(() => { asking = false; lastEventMs = Date.now(); });
     }
   };
   let workerStopped = false;
@@ -412,33 +413,6 @@ export function roadReason(road: string, task: string, o: { spec: boolean; sealP
   if (!proveByRunningOn(env)) return "LOKI_E10_PROVE_BY_RUNNING=0"; if (deliverables(task, []).large) return "a large spec (several deliverables): its own road and the group split";
   return "plain road";
 }
-/** #815: the intake-size judgment of a text task, asked once before the worker starts and recorded where the plan stage reads it (sizing.ts JUDGED_SIZE_FILE).
- *  The same question and evidence the plan stage would send (sizing.ts intakeSizeAsk), with the repository's file list for the named files. null: no answer
- *  (LOKI_JUDGE=off, a failed call), and the plan stage then asks as before. Never throws. */
-/** #827: whether a goal the intake judge reads as large is also asked the program question and, on yes, enters the program driver with no flag. OFF:
- *  a program starts only on `loki start --program`, and a large task makes exactly one judge call, as in v11.233.0. Turn it on only after one real-model
- *  program run has been measured end to end, and once the program opens a pull request at its end (today it prints the push and gh pr create commands). */
-export const PROGRAM_AUTO_ENTRY = false;
-export async function textIntakeSize(repoDir: string, runDir: string, task: string): Promise<import("./sizing.ts").JudgedSize | null> {
-  try {
-    const sz = await import("./sizing.ts"), { judge, judgeOff } = await import("../features/opus_consult.ts");
-    if (judgeOff()) return null;
-    const recorded = sz.readJudgedSize(runDir); if (recorded) return recorded;
-    let map: import("./repomap.ts").RepoMap | null = null; try { map = (await import("./repomap.ts")).buildRepoMap(repoDir); } catch { /* sized from the text alone */ }
-    mkdirSync(runDir, { recursive: true });
-    // The call's ledger line must carry this run's id (util/child_ledger.ts appendChildLedger reads LOKI_E10_RUN_ID), or the run's Cost line and ledger
-    // total would leave it out: the worker sets the id only later. Set for the call alone, then put back.
-    const prevRun = process.env["LOKI_E10_RUN_ID"]; process.env["LOKI_E10_RUN_ID"] = basename(runDir);
-    let judged: import("./sizing.ts").JudgedSize | null;
-    try {
-      judged = await judge({ runDir, repoDir }, sz.intakeSizeAsk(task, sz.sizeTask(task, map, null), sz.namedFiles(task, map)));
-      if (PROGRAM_AUTO_ENTRY && judged?.size === "large" && !process.env[sz.SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { const pg = await judge({ runDir, repoDir }, sz.intakeProgramAsk(task, judged)); if (pg?.program) judged = { ...judged, program: true }; } // #827: the program question, only after a large answer, and only once automatic entry is on
-    }
-    finally { if (prevRun === undefined) delete process.env["LOKI_E10_RUN_ID"]; else process.env["LOKI_E10_RUN_ID"] = prevRun; }
-    if (judged) writeFileSync(join(runDir, sz.JUDGED_SIZE_FILE), JSON.stringify(judged), "utf8");
-    return judged;
-  } catch { return null; }
-}
 export function runRoad(task: string, o: { isIssue: boolean; spec: boolean; sealPatch: boolean; provider: string }, env: NodeJS.ProcessEnv = process.env): "issue" | "spec" | "work" | "text" {
   const supplied = env["LOKI_E10_ISSUE_JSON"];
   return o.isIssue || (!!supplied && existsSync(supplied)) ? "issue" : o.spec ? "spec" : workRoad(task, o, env) ? "work" : "text";
@@ -547,7 +521,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     else if (a === WORDS_FLAG) briefWords = true; // #765: the router marked the task as the words of a --brief, never an issue reference
     else if (a === "--fresh") fresh = true; // SB-12: skip the interrupted-run offer
     else if (a === "--split") process.env.LOKI_TEXT_SPLIT = "1"; // #815: one switch with LOKI_TEXT_SPLIT=1 (engine10/sizing.ts textSplitOn)
-    else if (a === "--program") program = true; // #827: deliver the goal as a program (commands/issues_run.ts startProgram); entry by this request only (PROGRAM_AUTO_ENTRY)
+    else if (a === "--program") program = true; // #827: deliver the goal as a program (commands/issues_run.ts startProgram); entry by this request only
     else if (a === "--repo" || a.startsWith("--repo=")) { const v = a.includes("=") ? a.slice(7) : args[++i]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("engine10: --repo needs a checkout folder\n"); noteRefusal("unsupported_flag"); return 2; } repos.push(v); } // fleet lane 10 (#828): with --program, another repository the program may change (repeatable)
     else if (a === "--hub") remote = true; // fleet lane 5 (#828): with --program, every part runs on a Hub worker (refused at start when no Hub work queue answers). Not --remote: the removed legacy `--remote URL` is still refused with its own line by the shell front
     else if (!eoo && /^--isolation(=|$)/.test(a)) { const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[i + 1]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("engine10: --isolation needs a value: none, worktree, container or worktree,container\n"); noteRefusal("unsupported_flag"); return 2; } isoFlag = isoFlag === null ? v : `${isoFlag},${v}`; isoDrop.add(i); if (!a.includes("=")) isoDrop.add(++i); } // ISOLATION (#232): the run's own worktree; CONTAINER (#828): a second --isolation adds to the first (-w with --isolation container)
@@ -735,11 +709,11 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (sealPatch === null) { const fc = claimFolder(repoDir, runId); if (!fc.ok) { process.stderr.write(`loki: ${folderBusyLine(repoDir, fc.owner, worktreeCommand(repoDir))}\n`); noteRefusal("other"); return 2; } if (fc.mode === "taken") process.env[RUN_OWNER_ENV] = runId; } // ONE RUN PER FOLDER (#745): before the base is read and before any spend; a run this folder's owner started passes
   const prPlan = noPr || sealPatch !== null ? null : prBasePlan(repoDir, { baseCurrent: process.env.LOKI_BASE_CURRENT === "1" });
   if (prPlan?.action === "refuse") { process.stderr.write(`loki: ${prPlan.line}\n`); noteRefusal("other"); return 2; }
-  let modelTitle: string | undefined; // CLEAN-TITLE: the title the intake judge wrote for a text task, recorded on run.started below
-  { // #815 TEXT SPLIT: a text task the intake judge reads as several independent deliverables. The judge is the plan stage's one intake-size call, asked here
-    // and recorded (judged-size.json), so the plan stage reads it instead of asking again. Split on (LOKI_TEXT_SPLIT=1, --split): the parts are planned, shown
-    // and built (commands/issues_run.ts startTextEpic); null runs the task as one run. Split off (the default): one plain sentence before the build, and the same
-    // sentence on the plan stage's event for the Hub (split-note.json). Never for an issue, a spec, a sealed patch, --deep, --json, a continued draft or a part run.
+  let modelTitle: string | undefined; // CLEAN-TITLE: the understand call's title when --split asked it here; else the task's first clause (the plan stage records the model's title for the pull request)
+  { // #815 TEXT SPLIT: a text task the understand call reads as several independent deliverables. Split on (LOKI_TEXT_SPLIT=1, --split): the call is asked
+    // here and recorded (understand.json), the parts are planned, shown and built (commands/issues_run.ts startTextEpic); null runs the task as one run. Split off
+    // (the default): no call here; the plan stage asks it and says the split sentence before the build (and on its event for the Hub). Never for an issue, a spec,
+    // a sealed patch, --deep, --json, a continued draft or a part run.
     const sz = await import("./sizing.ts");
     const textGoal = (road === "work" || road === "text") && !isIssue && spec === null && sealPatch === null && !deep && !json && continueFrom === null && process.env.LOKI_SPEED !== "0" && !process.env.LOKI_UNIT_ID && !process.env[sz.SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE;
     if (remote && !program) { process.stderr.write("loki: --hub runs the parts of a program on Hub workers; give it with --program\n"); noteRefusal("unsupported_flag"); return 2; } // fleet lane 5 (#828)
@@ -748,11 +722,12 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       const open = existsSync(join(repoDir, ".loki", "milestones")) && process.env.LOKI_NO_RESUME !== "1" ? (await import("../features/speed/run_group.ts")).openProgramFor(repoDir, task) : null; // #827: the same goal with an open program continues it (--fresh sets the old record aside and starts a new program), never as one run beside it
       if (open) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: open.rec.goal, ...(repos.length ? { repos } : {}), ...(fresh ? { fresh: true } : {}), ...(remote ? { remote: true } : {}) });
       if (program) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: task, explicit: true, ...(repos.length ? { repos } : {}), ...(fresh ? { fresh: true } : {}), ...(many.parallel !== undefined ? { parallel: many.parallel } : {}), ...(remote ? { remote: true } : {}) }); // #827: --program, the one way in for a new program (and the one way to restart a stopped one)
-      const judged = await textIntakeSize(repoDir, runDir, task); modelTitle = judged?.title;
-      if (PROGRAM_AUTO_ENTRY && judged?.program) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: task }); // #827: a large goal the judge reads as a program (off: PROGRAM_AUTO_ENTRY)
-      if (judged?.size === "large") {
-        if (sz.textSplitOn(process.env)) { const ep = await irm.startTextEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd, task, reason: judged.reason, ...(judged.pieces ? { pieces: judged.pieces } : {}) }); if (ep !== null) return ep; }
-        else { const note = sz.splitSuggestion(judged); if (note) { process.stdout.write(`${note}\n`); try { writeFileSync(join(runDir, sz.SPLIT_NOTE_FILE), JSON.stringify({ note }), "utf8"); } catch { /* the terminal line was said */ } } }
+      if (sz.textSplitOn(process.env)) { // --split (opt-in): the understand call is asked here, before the worker, so the parts can be planned; the plan stage then reads the recorded answer (same task, same hash) and makes no second call
+        const prevRun = process.env["LOKI_E10_RUN_ID"]; process.env["LOKI_E10_RUN_ID"] = runId; // the call's ledger line carries this run's id (util/child_ledger.ts), as the worker's would
+        let rec: import("./stages/plan.ts").UnderstandRecord | null = null;
+        try { mkdirSync(runDir, { recursive: true }); rec = await (await import("./stages/plan.ts")).understandAnswer({ runDir, repoDir }, task, undefined, null, null); } catch { rec = null; } finally { if (prevRun === undefined) delete process.env["LOKI_E10_RUN_ID"]; else process.env["LOKI_E10_RUN_ID"] = prevRun; }
+        modelTitle = rec?.answer?.title;
+        if (rec?.answer?.size === "large") { const ep = await irm.startTextEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd, task, reason: `the understand call read the request as large: ${rec.answer.title}` }); if (ep !== null) return ep; }
       }
     }
   }

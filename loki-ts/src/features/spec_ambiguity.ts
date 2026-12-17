@@ -1,29 +1,9 @@
 import { noteRoleModel, roleModel } from "../util/claude_model.ts";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"; import { join } from "node:path";
+import { readFileSync, statSync } from "node:fs"; import { join } from "node:path";
 import { symbolSpans } from "../util/context_pack.ts"; import { safeGit } from "../util/safe_git.ts"; import { ISSUE_CONTEXT_HEAD, type IssueComment } from "../engine10/fetch_issue.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
-// Deterministic spec-ambiguity scoring for Intake (no LLM), kept outside the size-capped engine10 core.
-export interface AmbiguityHit { kind: "marker" | "open_question" | "hedge" | "vague"; excerpt: string; weight: number }
-const AMBIGUITY_RULES: Array<{ kind: AmbiguityHit["kind"]; weight: number; re: RegExp }> = [
-  { kind: "marker", weight: 2, re: /\b(?:TBD|TBC|TODO|FIXME)\b|\?\?\?|\b[Tt]o be (?:decided|determined|defined|confirmed)\b/ }, // placeholders are case-sensitive: a status word like \"todo\" is prose, not a marker,
-  { kind: "hedge", weight: 1, re: /\b(?:or something|somehow|maybe|perhaps|whatever|and so on|etc\.?|if possible|some kind of|as needed|as appropriate|appropriately|probably)\b/i },
-  { kind: "vague", weight: 1, re: /\b(?:fast|quick(?:ly)?|scalable|user-friendly|intuitive|robust|modern|performant|efficient|nice|clean|easy|simple)\b/i },
-];
-/** Deterministic spec-ambiguity score (the no-LLM half of `loki grill`'s interrogation: unresolved markers, open questions, hedges, unmeasured quality words). A sentence with a digit never counts as vague. 0 for a clear spec. */
-export function scoreAmbiguity(task: string): { score: number; hits: AmbiguityHit[] } {
-  const hits: AmbiguityHit[] = [];
-  for (const sent of sentencesOf(task)) {
-    const cps = Array.from(sent), excerpt = cps.length > 100 ? `${cps.slice(0, 97).join("")}...` : sent; // by code point: never splits a surrogate pair
-    if (/\?$/.test(sent) && /\b(?:should|which|what|whether|how|or)\b/i.test(sent)) { hits.push({ kind: "open_question", excerpt, weight: 2 }); continue; }
-    for (const r of AMBIGUITY_RULES) if (r.re.test(sent) && !(r.kind === "vague" && /\d/.test(sent))) { hits.push({ kind: r.kind, excerpt, weight: r.weight }); break; }
-  }
-  return { score: hits.reduce((n, h) => n + h.weight, 0), hits };
-}
-export const ambiguityThreshold = (): number => { const n = Number(process.env.LOKI_E10_AMBIGUITY_THRESHOLD); return Number.isFinite(n) && n > 0 ? n : 5; };
-/** Interactive = a person can answer now. LOKI_E10_INTAKE_ASK=1|0 forces it; LOKI_E10_ASSUME=1 (the resume choice) always proceeds on recorded assumptions. */
-export function intakeInteractive(): boolean { if (process.env.LOKI_E10_ASSUME === "1") return false; const f = process.env.LOKI_E10_INTAKE_ASK; return f === "1" ? true : f === "0" ? false : Boolean(process.stdin.isTTY && process.stdout.isTTY); }
-export const questionFor = (h: AmbiguityHit): string => h.kind === "open_question" ? h.excerpt : `Spec says: "${h.excerpt}" - what exactly is required (a concrete value, behaviour or acceptance check)?`;
-export const assumptionFor = (h: AmbiguityHit): string => `"${h.excerpt}" taken literally: the smallest change that satisfies the stated text, no extra scope`;
+// Open choices for Intake (no LLM), kept outside the size-capped engine10 core. RELEASE A: the regex ambiguity score, its threshold and its never-reached ask path
+// are gone; the understand call (engine10/stages/plan.ts) names what a request leaves out and asks once.
 // ---- Open choices: an explicit either/or in the task is settled from evidence (no model call), not left for the model to guess. ----
 /** Sibling test transplant (Go): the siblings' visible tests, generalized with TYPE and RET slots and filled with the target. */
 export interface Transplant { binding: boolean; why: string; statements: string[]; test: string }
@@ -303,25 +283,17 @@ export const choiceLine = (c: ChoiceResolution): string => {
 };
 /** The lines worth sending: a choice nothing decided and nothing could inform (no precedent, not an acceptable-outputs list) is just a question ("faster or cheaper?"), not a spec choice, so it emits nothing. */
 export const emitChoiceLines = (cs: ChoiceResolution[]): string[] => cs.filter((c) => c.basis !== "none" || c.precedent || c.any).map(choiceLine);
-/** Ambiguity gate: one batched question set, never a silent stall or a guessing loop. Interactive: `stop` carries the checkpoint file and resume offer. Headless: `data` carries the assumptions (copied into the receipt) and intake goes on. A clear spec yields `data: {}`.
- *  An explicit open choice (resolveChoices) is answered from evidence first: its line joins the assumptions, and a choice that evidence settled is not asked of a person. */
-export function ambiguityGate(task: string, runDir: string, ctx: ChoiceCtx = {}): { stop?: { failData: Record<string, unknown>; reason: string }; data: Record<string, unknown> } {
-  const choices = resolveChoices(task, ctx), choiceLines = emitChoiceLines(choices), settled = choices.filter((c) => c.basis !== "none").map((c) => c.sentence);
-  const amb = scoreAmbiguity(task), hits = amb.hits.filter((h) => !settled.some((s) => s === h.excerpt || (h.excerpt.endsWith("...") && s.startsWith(h.excerpt.slice(0, -3)))));
-  const score = hits.reduce((n, h) => n + h.weight, 0);
-  if (score < ambiguityThreshold()) return { data: choiceLines.length ? { assumptions: choiceLines } : {} };
-  const qs = [...new Set(hits.map(questionFor))].slice(0, 8), assumptions = [...new Set(hits.map(assumptionFor))].slice(0, 8);
-  if (!intakeInteractive()) return { data: { ambiguity_score: score, assumptions: [...assumptions, ...choiceLines] } };
-  mkdirSync(runDir, { recursive: true });
-  const checkpoint = join(runDir, "intake-questions.md");
-  writeFileSync(checkpoint, `# Spec needs clarification (ambiguity score ${score})\n\n${qs.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`, "utf8");
-  return { data: {}, stop: { failData: { ambiguity_score: score, questions: qs, checkpoint }, reason: `spec is ambiguous (score ${score}); ${qs.length} question(s) in ${checkpoint}. Resume: answer them in the task text and rerun, run \`loki grill\` for a deeper interrogation, or rerun with LOKI_E10_ASSUME=1 to proceed on recorded assumptions` } };
+/** Open-choice gate: an explicit either/or in the task is settled from evidence (resolveChoices) and its line joins the assumptions (copied into the receipt and
+ *  the brief). Deterministic and never a stop: what a request leaves open is the understand call's to ask (engine10/stages/plan.ts). A task with no open choice yields `data: {}`. */
+export function ambiguityGate(task: string, ctx: ChoiceCtx = {}): { stop?: { failData: Record<string, unknown>; reason: string }; data: Record<string, unknown> } {
+  const lines = emitChoiceLines(resolveChoices(task, ctx));
+  return { data: lines.length ? { assumptions: lines } : {} };
 }
 /** Per-run prompt lines (after the task, never in the cache-stable prefix) telling plan and implement to work on the recorded assumptions instead of guessing. Empty when none. A choice line (CHOICE_PREFIX) says it was settled from evidence, so it gets its own header. */
 export function assumptionsBlock(assumptions: unknown): string[] {
   const list = Array.isArray(assumptions) ? assumptions.filter((a): a is string => typeof a === "string" && a.length > 0) : [];
   const num = (xs: string[]): string => xs.map((a, i) => `${i + 1}. ${a}`).join("\n"), choices = list.filter((a) => a.startsWith(CHOICE_PREFIX)), plain = list.filter((a) => !a.startsWith(CHOICE_PREFIX));
-  return [...(plain.length ? [`The task text is ambiguous and nobody could be asked. Work on these recorded assumptions, no extra scope, and say in your final message where one mattered:\n${num(plain)}`] : []),
+  return [...(plain.length ? [`The task leaves these points unsaid; work on these recorded assumptions, no extra scope, and say in your final message where one mattered:\n${num(plain)}`] : []),
     ...(choices.length ? [`The task leaves a choice open. Each line gives the option to implement and the evidence from the task and the repo (or the rule to follow when none decides it); follow it, no extra scope, and name the option you implemented in your final message:\n${num(choices)}`] : [])];
 }
 

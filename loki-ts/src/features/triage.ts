@@ -1,7 +1,6 @@
 // Triage router: implement, spec or human for one work item before a run is spent. New file: spec_ambiguity.ts only scores text, and issues_run.ts triage is an opt-in model call for `loki issues run`; nothing owned per-item routing for `loki backlog` (the only caller that skips work) or recording a class on a direct run.
 import { buildTestMap } from "../engine10/testmap.ts";
 import { deliverables, issueWholeFirst } from "./decompose.ts";
-import { ambiguityThreshold, scoreAmbiguity } from "./spec_ambiguity.ts";
 
 export type TriageClass = "implement" | "spec" | "human";
 export const TRIAGE_CLASSES: readonly TriageClass[] = ["implement", "spec", "human"];
@@ -27,9 +26,9 @@ const ANCHORS: ReadonlyArray<[string, RegExp]> = [
   ["stated change", /\b(?:change|set|rename|move|switch|update)\b[^.\n]{1,60}\bto\b/i],
 ];
 
-/** Deterministic class for one item. Rules, first match wins: override label, secrets/prod/destructive, large, ambiguous, vague, implement. Large is
+/** Deterministic class for one item. Rules, first match wins: override label, secrets/prod/destructive, large, vague, implement (RELEASE A: the regex ambiguity rule is gone; a run asks what its request leaves open in its understand call). Large is
  *  decided only by features/decompose.ts deliverables (the rule sizing and `loki start owner/repo#N` use) and runs: the engine splits it into
- *  slices (MASS-2). Only vague or ambiguous items get a drafted spec. Missing tests, UI and infra work still run: Loki writes its own tests and
+ *  slices (MASS-2). Only vague items get a drafted spec. Missing tests, UI and infra work still run: Loki writes its own tests and
  *  verifies once at the end. Total: it always decides, so no model call is needed. */
 export function triageItem(item: TriageItem, repo?: RepoSignals): TriageResult {
   const labels = (item.labels ?? []).map((l) => l.trim().toLowerCase()), body = item.body ?? "", text = `${item.title}\n\n${body}`;
@@ -41,8 +40,6 @@ export function triageItem(item: TriageItem, repo?: RepoSignals): TriageResult {
   if (prod) return { class: "human", reason: `production or destructive operation ("${clip(prod, 40)}")`, rule: "prod" };
   const size = deliverables(text, labels);
   if (size.large) return { class: "implement", reason: `large (${size.reason}); ${item.split === false ? "runs as one run, Jira and Linear items do not split yet" : issueWholeFirst() ? "runs as one run" : "runs split into slices"}`, rule: "large" }; // WHOLE-FIRST: the child `loki start` does not split up front
-  const amb = scoreAmbiguity(text), threshold = ambiguityThreshold();
-  if (amb.score >= threshold) return { class: "spec", reason: `ambiguous: score ${amb.score} (threshold ${threshold}), e.g. "${clip(amb.hits[0]?.excerpt ?? "", 50)}"`, rule: "ambiguous" };
   const anchor = ANCHORS.find(([, re]) => re.test(text));
   if (!anchor) return { class: "spec", reason: "vague: no file, function, value or expected result named", rule: "vague" };
   return { class: "implement", reason: `concrete target (${anchor[0]})${repo ? `, ${repo.tests} test file(s) via ${repo.runners.slice(0, 3).join(", ")}` : ""}`, rule: "implement" };
@@ -60,12 +57,13 @@ const validTriage = (x: unknown): { class: TriageClass; reason: string } | null 
 type Gate = { stop?: { failData: Record<string, unknown>; reason: string }; data: Record<string, unknown> };
 
 /** Intake hook around ambiguityGate: records, never routes. A direct run (`loki "<goal>"`, `loki start owner/repo#N`) always runs exactly as the gate decided; only `loki backlog` skips or drafts.
- *  A backlog child carries its class in LOKI_TRIAGE_CLASS/LOKI_TRIAGE_REASON (recorded, never re-triaged); a direct run is triaged only when the ambiguity gate fired. LOKI_TRIAGE=0 records nothing. */
+ *  A backlog child carries its class in LOKI_TRIAGE_CLASS/LOKI_TRIAGE_REASON (recorded, never re-triaged); a direct run records a class only when the rules read it as spec or human (or a gate stopped it). LOKI_TRIAGE=0 records nothing. */
 export function triageGate(task: string, repoDir: string, gate: Gate, env: NodeJS.ProcessEnv = process.env): Gate {
   const given = validTriage({ class: env.LOKI_TRIAGE_CLASS, reason: env.LOKI_TRIAGE_REASON });
-  const fired = Boolean(gate.stop) || "ambiguity_score" in gate.data;
-  if (!given && (env.LOKI_TRIAGE === "0" || !fired)) return gate;
-  const triage = given ?? (({ class: c, reason }) => ({ class: c, reason }))(triageItem({ title: task }, repoSignals(repoDir)));
+  if (!given && env.LOKI_TRIAGE === "0") return gate;
+  const own = given ? null : triageItem({ title: task }); // RELEASE A: the regex ambiguity gate is gone, so a direct run records the class whenever the rules read spec or human (no repository read: the implement reason is the only one that names it)
+  if (!given && !gate.stop && own?.class === "implement") return gate;
+  const triage = given ?? (own!.class === "implement" ? (({ class: c, reason }) => ({ class: c, reason }))(triageItem({ title: task }, repoSignals(repoDir))) : { class: own!.class, reason: own!.reason });
   return gate.stop ? { ...gate, stop: { ...gate.stop, failData: { ...gate.stop.failData, triage } } } : { ...gate, data: { ...gate.data, triage } };
 }
 

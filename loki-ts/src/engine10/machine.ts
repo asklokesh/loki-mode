@@ -1,4 +1,5 @@
 // Loki 10 state machine (ENGINE.md section 4): stage table, Plan || Wall, optional() loader, stage limits, global cap, stop reasons (stalled, fatal). Siblings arrive only through RunContext; stages come from ./stages/<name>.ts.
+import { understoodAssumptions } from "../util/intent_card.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { baseDepsLinker } from "../util/base_guard.ts";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -288,12 +289,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const res = r as StageResult;
     if (res.status === "completed") {
       const durationS = dur();
-      res.data.duration_s = durationS; outputs[name] = res.data; // RECEIPT-TRUTH: seal sums time.stages from outputs, so every stage records its own duration_s here; same object (not a copy) because intake mutates its own data after the stage ends (D61-04)
+      res.data.duration_s = durationS; outputs[name] = res.data; if (name === "plan" && outputs.intake) { const a = understoodAssumptions(outputs.intake, res.data); if (a) outputs.intake.assumptions = a; } // RELEASE A: the understand call's decisions and assumptions join intake's (in place: the record is shared) // RECEIPT-TRUTH: seal sums time.stages from outputs, so every stage records its own duration_s here; same object (not a copy) because intake mutates its own data after the stage ends (D61-04)
       const diff_stat = snapBefore ? treeDiffStat(ctx.repoDir, snapBefore, treeSnapshot(ctx.repoDir)) : null; // absent = unmeasured or no change, never a fabricated zero
       if (regenDropOn()) noteRegenerated(ctx.runDir, name, ((diff_stat?.paths as { path: string }[] | undefined) ?? []).map((p) => p.path)); // RD: a check's writes join the set, a model stage's writes leave it
       ctx.emit("stage.completed", name, { ...res.data, duration_s: durationS, ...(diff_stat ? { diff_stat } : {}) });
     } else if (res.status === "skipped") {
       if (Array.isArray(res.data.not_proven)) outputs[name] = res.data; // TEN-COST-09: a skip that disclosed what it left unproven reaches seal
+      if (name === "plan" && outputs.intake) { const a = understoodAssumptions(outputs.intake, res.data); if (a) outputs.intake.assumptions = a; } // RELEASE A: the understand lines of a skipped plan stage still join intake's assumptions
       ctx.emit("stage.skipped", name, { ...res.data, reason: res.reason ?? "skipped by stage" });
     } else {
       ctx.emit("stage.failed", name, { ...res.data, duration_s: dur(), reason: res.reason ?? "failed" });
@@ -561,8 +563,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       }
       if (opts.resize && !resized && (todo.includes("plan") || todo.includes("wall"))) { resized = true; try { const sized = opts.resize(), add = Number(process.env["LOKI_E10_CAP_FIXED_S"]) > 0 ? 0 : proveReserveS(); applyResize(add > 0 ? Math.max(sized, Math.min(sized + add, capCeilingS(!(Number(parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"])) > 0)))) : sized); } catch { /* an unreadable plan scope keeps the current cap */ } } // Q1 PROVE: a sized cap grows by the stage budget, never past the cap ceiling; an explicit cap does not grow
       if (fatal) { stopped = fatal; jumped = true; continue; }
-      if (outputs.plan?.out_of_repo === true && !jumped) { // FC-OUT-OF-REPO: seal reads implement.exit, so BLOCKED reuses the spec-conflict path
-        outputs.implement = { exit: "spec_conflict", spec_conflict_reason: outputs.plan.spec_conflict_reason ?? "out-of-repo", changed_files: [] };
+      if ((outputs.plan?.out_of_repo === true || outputs.plan?.question_blocked === true) && !jumped) { // FC-OUT-OF-REPO and RELEASE A ASK ONCE: seal reads implement.exit, so BLOCKED (not in this repository, or a question no default settles) reuses the spec-conflict path and `loki answer` resumes it
+        outputs.implement = { exit: "spec_conflict", spec_conflict_reason: outputs.plan.spec_conflict_reason ?? (outputs.plan.out_of_repo === true ? "out-of-repo" : "a question before the build"), changed_files: [] };
         jumped = true; continue;
       }
       if (outputs.plan?.intent_declined === true) return { outputs, capHit, stopped: "intent declined" }; // T3: user answered n at the intent card

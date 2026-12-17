@@ -29,7 +29,7 @@
 #   linear:          the Linear listing (features/tracker_intake.ts listTrackerIssues, fetch injected with
 #                    tests/min/fixtures/triage/linear-issues.json) asks for one team's open items and its
 #                    items triage the same way; `loki backlog linear:TEAM` names LINEAR_API_KEY when unset.
-#   direct run:      triage never stops or refuses `loki "<goal>"`: when the ambiguity gate fires, a
+#   direct run:      triage never stops or refuses `loki "<goal>"`: when the rules read it as spec or human, a
 #                    spec-class and a human-class goal both RUN to VERIFIED and carry the triage block in
 #                    the receipt; a backlog child's class lands in the signed receipt, the run events and
 #                    the PR line; a clear goal is untouched (no triage key, receipt shape unchanged).

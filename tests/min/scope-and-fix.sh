@@ -1330,7 +1330,7 @@ res("G4 D3: a full suite red on base at calc.test.ts::x that the change newly br
 const oor = { plan: { out_of_repo: true, spec_conflict_reason: "out-of-repo: the change belongs in the hosted billing service" }, implement: { exit: "spec_conflict", spec_conflict_reason: "out-of-repo: the change belongs in the hosted billing service", changed_files: [] }, verify: { checks: [] }, commit: {} } as never;
 const machSrc = readFileSync("$ROOT/loki-ts/src/engine10/machine.ts", "utf8");
 const qbl = { plan: { question_blocked: true, spec_conflict_reason: "a question only the person can answer" }, implement: { exit: "spec_conflict", spec_conflict_reason: "a question only the person can answer", changed_files: [] }, verify: { checks: [] }, commit: {} } as never;
-res("G4 out-of-repo wiring: the plan's out-of-repo stop is unchanged, it still pins implement.exit spec_conflict and seals SPEC_CONFLICT (a question before any work, outside the measured rule); a plan stopped on a blocking question (question_blocked) is the same stop", lab(oor, [], true) === "SPEC_CONFLICT" && lab(qbl, [], true) === "SPEC_CONFLICT" && g4.planStop(qbl) && !g4.planStop({ plan: {} } as never) && machSrc.includes('if (outputs.plan?.out_of_repo === true && !jumped) {') && machSrc.includes('outputs.implement = { exit: "spec_conflict", spec_conflict_reason: outputs.plan.spec_conflict_reason ?? "out-of-repo", changed_files: [] };'));
+res("G4 out-of-repo wiring: the plan's out-of-repo stop is unchanged, it still pins implement.exit spec_conflict and seals SPEC_CONFLICT (a question before any work, outside the measured rule); a plan stopped on a blocking question (question_blocked) is the same stop", lab(oor, [], true) === "SPEC_CONFLICT" && lab(qbl, [], true) === "SPEC_CONFLICT" && g4.planStop(qbl) && !g4.planStop({ plan: {} } as never) && machSrc.includes('if ((outputs.plan?.out_of_repo === true || outputs.plan?.question_blocked === true) && !jumped) {') && machSrc.includes('outputs.implement = { exit: "spec_conflict", spec_conflict_reason: outputs.plan.spec_conflict_reason ?? (outputs.plan.out_of_repo === true ? "out-of-repo" : "a question before the build"), changed_files: [] };')); // RELEASE A rewrite: machine.ts now jumps on question_blocked too (lane 2), so the pinned line names both stops
 res("G4 opt-out: LOKI_E10_MEASURED_LABELS=0 restores the marker rule (the unmeasured claim reads SPEC_CONFLICT); a failed commit is FAILED under a claim", offLab === "SPEC_CONFLICT" && lab(co(cv(), { commit: { failed: true } })) === "FAILED");
 // The stored runs, trimmed by mkfixture.py: the last output of each stage and the receipt's checks. A fix round's conflict is pinned as machine.ts does it
 // (its collateral and base-red claims would re-run verify, which a replay cannot); the receipt's checks minus verify's pre-existing ones are the live checks.
@@ -1737,7 +1737,7 @@ console.log([all, facts.includes("(script cut: 1000 more characters not shown)")
 # ---------------------------------------------------------------- spec choice evidence (features/spec_ambiguity.ts resolveChoices)
 cat > "$T/spec-choice.ts" <<'TS'
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 const src = `${process.env.ROOT}/loki-ts/src/`;
 const { ambiguityGate, assumptionsBlock, choiceLine, emitChoiceLines, parsePrecedentVote, resolveChoices, siblingBodies, voteOpenChoices } = await import(src + "features/spec_ambiguity.ts");
 const { buildImplementBrief } = await import(src + "engine10/stages/implement.ts");
@@ -1796,7 +1796,7 @@ const bg2 = one("`getLimit(10)` currently returns `pageSize + 1`. Should it retu
 res("existing tests: a test pinning a value the issue calls current behavior is not evidence", bg2.basis === "none");
 const bg3 = one("Which limit should getLimit use? Should it return `pageSize + 1` or `Math.min(pageSize, 10)`?", { repoDir: BR })!;
 res("existing tests: with no bug or expectation stated, the pinned option still wins", bg3.basis === "existing_tests" && bg3.picked === 0);
-res("no line for a plain question nothing could inform (faster or cheaper)", ambiguityGate("Should the import be faster or cheaper to run?", `${process.env.T}/run`, {}).data.assumptions === undefined && emitChoiceLines(resolveChoices("Should the import be faster or cheaper to run?")).length === 0);
+res("no line for a plain question nothing could inform (faster or cheaper)", ambiguityGate("Should the import be faster or cheaper to run?", {}).data.assumptions === undefined && emitChoiceLines(resolveChoices("Should the import be faster or cheaper to run?")).length === 0);
 res("a none-basis acceptable-outputs list still emits its coexist line", emitChoiceLines([z0]).length === 1);
 const zl = one("Is `parseKey` right?\n\nShould `parseKey` return a string or should `parseKey` return a number?", { repoDir: R, issueNumber: 77 } as never)!;
 res("evidence: nothing is searched by issue number (a commit naming the issue is never read), history is the base commit's only", zl.basis === "none" && !zl.evidence.includes("#77") && !zl.evidence.includes("mentioning the issue"));
@@ -1929,14 +1929,15 @@ res("parsePrecedentVote: option, neither, out of range, garbage", parsePrecedent
 }
 res("acceptable-outputs list that can coexist: the line asks for one design producing every output", choiceLine(z0).includes("every one of them") && !choiceLine(one(Q)!).includes("every one of them"));
 // the gate and the brief
-delete process.env.LOKI_E10_ASSUME; process.env.LOKI_E10_INTAKE_ASK = "0";
-const g = ambiguityGate(P, `${process.env.T}/run`, {});
+// RELEASE A: the gate keeps only the evidence-settled choice lines and never stops a run; what a request leaves open is asked by the understand call (stages/plan.ts).
+// Rewritten: the two "interactive" rows pinned the regex score's stop (LOKI_E10_AMBIGUITY_THRESHOLD and LOKI_E10_INTAKE_ASK=1), which release A deletes.
+const g = ambiguityGate(P, {});
 res("gate: a lone choice records its line in assumptions and no ambiguity_score (triage is not fired)", (g.data.assumptions as string[]).length === 1 && !("ambiguity_score" in g.data));
-res("gate: a clear task still gives empty data", Object.keys(ambiguityGate("Fix the off-by-one in paginate().", `${process.env.T}/run`).data).length === 0);
-process.env.LOKI_E10_INTAKE_ASK = "1"; process.env.LOKI_E10_AMBIGUITY_THRESHOLD = "2";
-res("gate: interactive, a choice settled by evidence is not put to a person", ambiguityGate(Q + tail, `${process.env.T}/run`, { comments: [mk("maint", "We should expose the supplied value object from GenericFlag.Get consistently.")] }).stop === undefined);
-res("gate: interactive, an unsettled choice is still asked", ambiguityGate(Q, `${process.env.T}/run`, {}).stop !== undefined);
-delete process.env.LOKI_E10_INTAKE_ASK; delete process.env.LOKI_E10_AMBIGUITY_THRESHOLD;
+res("gate: a clear task still gives empty data", Object.keys(ambiguityGate("Fix the off-by-one in paginate().").data).length === 0);
+process.env.LOKI_E10_INTAKE_ASK = "1";
+res("gate: a choice settled by evidence gives its line and no stop, even with a person present", ((r) => r.stop === undefined && (r.data.assumptions as string[] | undefined)?.length === 1)(ambiguityGate(Q + tail, { comments: [mk("maint", "We should expose the supplied value object from GenericFlag.Get consistently.")] })));
+res("gate: an unsettled choice no longer stops the run (no regex score, no checkpoint file)", ambiguityGate(Q, {}).stop === undefined && !existsSync(`${process.env.T}/run/intake-questions.md`));
+delete process.env.LOKI_E10_INTAKE_ASK;
 const line = choiceLine(m1);
 const brief = buildImplementBrief("the task text", null, [], "", null, [line, "\"fast\" taken literally: the smallest change"]);
 const plainBrief = buildImplementBrief("the task text", null, []);
@@ -6969,18 +6970,19 @@ res("L5 plan: a 12-line plan reaches the brief whole by default; 10 lines with b
 const long = Array.from({ length: 4000 }, (_, i) => `step ${i + 1}: change module ${i + 1}`).join("\n"), lb = pl.planForBrief(long, "/r/plan-output.txt", {});
 res("L5 plan: a plan longer than a brief carries is its head plus the plan file to read, naming its line count", lb.length < pl.PLAN_INLINE_MAX && lb.includes("/r/plan-output.txt") && lb.includes("4000 lines") && lb.includes("step 1: change module 1"));
 res("L5 plan: the brief asks for every step by default and at most 10 lines with budgets", (() => { const d = pl.buildPlanBrief("t", [], "/x/plan-output.txt"); process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; const b = pl.buildPlanBrief("t", [], "/x/plan-output.txt"); delete process.env["LOKI_E10_DEFAULT_BUDGETS"]; return !d.includes("at most 10") && d.includes("every step the task needs") && b.includes("at most 10 short lines"); })());
-res("L5 plan: the promise call is never skipped for time by default; with budgets past 65 s it is", (() => { const a = pl.promiseRoom(80); process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; const b = pl.promiseRoom(80), c = pl.promiseRoom(10); delete process.env["LOKI_E10_DEFAULT_BUDGETS"]; return a === true && b === false && c === true; })());
-{ const t = Array.from({ length: 900 }, (_, i) => `line ${i} `.padEnd(99, "x")).join("\n"), ps = pl.textParts(t, pl.PROMISE_PART_CHARS);
-  res("L5 plan: a long task splits into parts that hold all of it, line ranges in order", ps.length === 4 && ps.map((p: { text: string }) => p.text).join("\n") === t && ps[0].from === 1 && ps[ps.length - 1].to === 900); }
-{ // the promise judge over a long task, in parts; a part with no usable answer becomes a line marked not checkable naming it
-  process.env["LOKI_JUDGE"] = "on"; let calls = 0;
-  oc.__setJudgeCallForTests(async () => { calls++; return { text: calls === 2 ? "no json here" : JSON.stringify({ lines: [{ line: `part answer ${calls}`, check: "test" }] }), usd: 0, outcome: "ok" }; });
-  const task = Array.from({ length: 700 }, (_, i) => `- requirement ${i}: `.padEnd(99, "r")).join("\n"), mk = (n: string) => { const x = join(W, `prm-${n}`); mkdirSync(x, { recursive: true }); return { runDir: x, repoDir: x, emit: () => {} }; };
-  const r = await pl.promiseFor(mk("parts"), { source: "text" }, task, null, null, null, true), lines = r.promise?.lines ?? [];
-  res("L5 promise: a long task is read in parts, the same call per part, and every part's lines are kept", calls === 3 && lines.some((l: { line: string }) => l.line === "part answer 1") && lines.some((l: { line: string }) => l.line === "part answer 3"));
-  res("L5 promise: a part with no usable answer is a not checkable line naming it, so the run cannot read VERIFIED over it", lines.some((l: { line: string; check: string }) => l.check === "none" && l.line.includes("part 2 of 3")));
-  calls = 0; process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; await pl.promiseFor(mk("budgets"), { source: "text" }, task, null, null, null, true); delete process.env["LOKI_E10_DEFAULT_BUDGETS"];
-  res("L5 promise: with budgets one call, as before", calls === 1);
+// RELEASE A rewrite: promiseRoom, textParts and the promise judge's parts loop are gone (one understand call replaces them). Pinned instead: the call is retried
+// once on a null reply (one try with budgets), a task longer than the call reads gets a line no check can meet (so the run cannot read VERIFIED over unread
+// text), and only the stated lines reach promise.json's lines (the label's list); implied and added lines sit beside them.
+{ process.env["LOKI_JUDGE"] = "on"; let calls = 0, reply: unknown = null;
+  oc.__setJudgeCallForTests(async () => { calls++; return { text: reply === null ? "no json here" : JSON.stringify(reply), usd: 0, outcome: "ok" }; });
+  const mk = (n: string) => { const x = join(W, `und-${n}`); mkdirSync(x, { recursive: true }); return { runDir: x, repoDir: x, baseSha: "", emit: () => {} }; };
+  const r0 = await pl.understandFor(mk("retry"), { source: "text" }, "Add a flag.", null, null); const two = calls;
+  calls = 0; process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; await pl.understandFor(mk("budgets"), { source: "text" }, "Add a flag.", null, null); delete process.env["LOKI_E10_DEFAULT_BUDGETS"];
+  res("L5 understand: a null reply is retried once (one try with budgets), recorded as failed with no line invented", two === 2 && calls === 1 && (r0.data["understand"] as { outcome: string }).outcome === "failed" && r0.data["promise"] === undefined);
+  reply = { size: "large", title: "Big spec", acceptance: [{ line: "the importer reads CSV", source: "stated" }, { line: "existing tests pass", source: "implied", from: "AGENTS.md" }, { line: "a progress bar", source: "added" }], assumptions: [], contradictions: [], questions: [], not_here: null };
+  const big = "- requirement: ".padEnd(99, "r") + "\n" + "x".repeat(pl.UNDERSTAND_TASK_MAX + 500), rb = await pl.understandFor(mk("long"), { source: "text" }, big, null, null), lines = (rb.data["promise"] as { lines: { line: string; check: string }[] } | undefined)?.lines ?? [];
+  res("L5 understand: a task longer than the call reads gets a not checkable line naming the unread characters", lines.some((l) => l.check === "none" && /not read by the understand call/.test(l.line)));
+  res("L5 understand: only stated lines are the promise; implied and added lines are kept beside them", lines.filter((l) => l.check !== "none").map((l) => l.line).join("|") === "the importer reads CSV" && (rb.data["understand_shown"] as unknown[]).length === 2);
   oc.__setJudgeCallForTests(null); delete process.env["LOKI_JUDGE"];
 }
 // 4. acceptance lines: none cut.
@@ -6990,7 +6992,7 @@ const eight = { lines: Array.from({ length: 8 }, (_, i) => ({ line: `promise ${i
 res("L5 acceptance: a promise of 8 lines is kept whole by default; 5 with budgets", ic.promiseOf(eight)?.length === 8 && (() => { process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; const n = ic.promiseOf(eight)?.length; delete process.env["LOKI_E10_DEFAULT_BUDGETS"]; return n === 5; })());
 const card = ["What I think you want: x", ...Array.from({ length: 12 }, (_, i) => `Acceptance: check ${i}`)];
 res("L5 acceptance: a 13-line card keeps every line and all 12 Acceptance lines by default; 5 and 10 with budgets", ic.parseIntentCard(card.join("\n")).card?.length === 13 && ic.acceptanceLines({ intent_card: card }).length === 12 && (() => { process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; const a = ic.parseIntentCard(card.join("\n")).card?.length, b = ic.acceptanceLines({ intent_card: card }).length; delete process.env["LOKI_E10_DEFAULT_BUDGETS"]; return a === 5 && b === 10; })());
-res("L5 acceptance: the promise question asks for every line by default and 1 to 5 with budgets, and names the part", ic.promiseQuestion({}).includes("one acceptance line for each thing") && ic.promiseQuestion(B).includes("Write 1 to 5 acceptance lines") && ic.promiseQuestion({}, { k: 2, n: 3 }).includes("below is part 2"));
+res("L5 acceptance: the understand question is the one check P1 froze (sha256 of the text and a newline)", (await import("node:crypto")).createHash("sha256").update(ic.UNDERSTAND_QUESTION + "\n").digest("hex") === "1e4b0bfb4c38884e3e1ca3c0d9f94a3aa9ef7e5612e702a74c492f12089e85cd");
 res("L5 acceptance: the card brief asks for one Acceptance line per thing asked by default; 3 to 5 lines with budgets", ic.intentCardInstruction(false, {}).includes("3 or more lines") && ic.intentCardInstruction(false, B).includes("3 to 5 lines") && ic.intentCardInstruction(true, {}).includes("they are the scope"));
 // 5. the line check and the review: a large diff in parts by file, nothing dropped; merged with today's meaning.
 const sec = (f: string, n: number) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -0,0 +1,${n} @@\n` + Array.from({ length: n }, (_, i) => `+${f} line ${i}`).join("\n") + "\n";
@@ -7028,7 +7030,7 @@ grep -q '^EXIT 0$' <<< "$out" || bad "L5 scope unit script crashed or exited non
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
-[ "$(grep -c '^OK ' <<< "$out")" = 33 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 33"
+[ "$(grep -c '^OK ' <<< "$out")" = 31 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 31"
 # L5 end
 
 finish

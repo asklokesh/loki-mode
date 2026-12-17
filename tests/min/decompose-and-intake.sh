@@ -818,61 +818,60 @@ console.log(out.join("|"));
 [ "$PLB" = "skipped:BARE:false|skipped:BARE:true|skipped:normal task: implementer plans:false|skipped:the issue has its own acceptance list: the implementer plans:true|skipped:BARE:false|planned|title|plan" ] \
     && ok "BARE-SESSION T5: a bare run skips the plan stage with the bare reason for a prose issue, one with its own list (whose lines are still shown) and a large issue a full run plans; the same inputs in full mode keep today's reasons and plan the large one, and with no plan a prose issue is judged on its title line (F3) where a plan's acceptance lines would be used" \
     || bad "BARE-SESSION T5 gave: $PLB"
-# --- JUDGE INTAKE up: planStage.run on a fake context with judged-size.json already in the run dir (so no judge call). A free-text task the rule sizes small by
-# its character count (names 0 files) that the judge reads as large with a plan runs as large and is planned; with no judgment the same task skips the plan.
-# A judged-smaller answer never lowers a task the rule sized large by structure (not a file count, not a fix run): it is still planned and the judgment unused.
+# --- JUDGE INTAKE up, RELEASE A form: planStage.run on a fake context with a stubbed understand answer (the size judge is gone; the understand call sizes).
+# A free-text task the rule sizes small by its character count (names 0 files) that the understand call reads as large runs as large and is planned; with
+# the judge off the same task skips the plan. A smaller answer never lowers a task the rule sized large by structure (not a file count, not a fix run): it is
+# still planned and the answer unused. Rewritten: the "plan" row (a judged "plan" kept a session the size rule would skip) pinned JUDGE INTAKE A2, which
+# release A deletes with the separate size call: small and normal tasks never keep a plan session now, under the router preset too.
 # Plants: (1) sizing.ts effectiveSize: drop "|| larger" (the up row reads skipped:small:true:false); (2) widen larger to any disagreement,
-# judged.size !== rule.size (the down row reads skipped:small:true:true). A2: a judged "plan" on a size the rule would not plan keeps the plan session (the
-# plan row), except under LOKI_ROUTER=auto, where that plan runs on Opus and hardReason decides (the preset row). Plant (3): plan.ts: drop "!judgedPlan &&"
-# from skip (the plan row reads skipped:small:true:false:false). Plant (4): plan.ts: drop "&& !pr.preset" from judgedPlan (the preset row reads planned).
+# judged.size !== rule.size (the down row reads skipped:small:true:true); (3) plan.ts: drop "&& sz.size !== \"large\"" from skip (the up row reads skipped).
 JUP="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process");
-for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "off"; // this unit reads the rule-only plan record; a judge call off the CLI invoker would run the SDK binary
-const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), sz = await import(R + "/loki-ts/src/engine10/sizing.ts");
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_INTENT_CARD = "0"; // no card on stderr: this leg reads stdout
+const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), sz = await import(R + "/loki-ts/src/engine10/sizing.ts"), oc = await import(R + "/loki-ts/src/features/opus_consult.ts");
+let size = null; oc.__setJudgeCallForTests(async () => ({ text: JSON.stringify({ size, title: "Redesign and chat", acceptance: [{ line: "every page uses the shared layout", source: "stated" }], assumptions: [], contradictions: [], questions: [], not_here: null }), usd: 0, outcome: "ok" }));
 const run = async (name, task, judged) => {
   const d = T + "/jup-" + name, rd = d + "/.loki/runs/r"; fs.mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d });
   fs.writeFileSync(d + "/repomap.json", JSON.stringify({ files: ["src/app.ts", "src/app.test.ts"], entries: [], truncated: false }));
-  if (judged) fs.writeFileSync(rd + "/" + sz.JUDGED_SIZE_FILE, JSON.stringify(judged));
+  if (judged) { process.env.LOKI_JUDGE = "on"; size = judged; } else process.env.LOKI_JUDGE = "off";
   const evs = [], intake = { source: "text", task, repomap_ref: d + "/repomap.json", testmap: { runners: ["bun"], tests: [] } };
-  const ctx = { provider: "claude", repoDir: d, runDir: rd, outputs: () => ({ intake }), emit: (t, _s, data) => { if (t === "variant") evs.push(data); }, tests: { impacted: () => [] }, sessions: { run: async () => { throw new Error("no session may start"); } } };
+  const ctx = { provider: "claude", repoDir: d, runDir: rd, baseSha: "", outputs: () => ({ intake }), emit: (t, _s, data) => { if (t === "variant") evs.push(data); }, tests: { impacted: () => [] }, sessions: { run: async () => { throw new Error("no session may start"); } } };
   let st; try { const r = await pl.planStage.run(ctx, new AbortController().signal); st = r.status; } catch (e) { st = String(e?.message ?? e).includes("no session may start") ? "planned" : "error:" + String(e?.message ?? e).slice(0, 80); }
-  const v = evs[0] ?? {}; return [st, v.size, v.plan_skipped, v.judged ? v.judged.used : "none", (v.reasons ?? []).some((x) => x.startsWith("judged large instead: Two broad deliverables"))].join(":");
+  const v = evs[0] ?? {}; return [st, v.size, v.plan_skipped, v.judged ? v.judged.used : "none", (v.reasons ?? []).some((x) => x.startsWith("judged large instead: the understand call read the request as large"))].join(":");
 };
 const text = "Redesign the whole user interface of this application so every page follows one consistent modern design with a shared layout, navigation, typography and colour scheme, and add an AI chat assistant that can talk to several model providers and carry out every action the backend offers on behalf of the signed-in user, asking before anything destructive. Keep the existing behaviour working while both of these land, and make the assistant easy to switch between providers from a settings page.";
 const epic = process.env.EPIC_TITLE + "\n\n" + process.env.EPIC_BODY;
 console.log([text.length < sz.smallMaxChars() ? "short" : "long",
   await run("none", text, null),
-  await run("up", text, { size: "large", plan_or_skip: "plan", reason: "Two broad deliverables that should be planned first." }),
-  await run("plan", text, { size: "small", plan_or_skip: "plan", reason: "Small, but the two parts need an order." }),
-  await (async () => { process.env.LOKI_ROUTER = "auto"; try { return await run("preset", text, { size: "small", plan_or_skip: "plan", reason: "Small, but the two parts need an order." }); } finally { delete process.env.LOKI_ROUTER; } })(),
-  await run("down", epic, { size: "small", plan_or_skip: "skip", reason: "one page" })].join("|"));
-' 2>&1)"
-[ "$JUP" = "short|skipped:small:true:none:false|planned:large:false:true:true|planned:small:false:false:false|skipped:small:true:false:false|planned:large:false:false:false" ] \
-    && ok "JUDGE INTAKE up: a short free-text task the rule sizes small (0 named files) is planned as large when the judge says large, with the judged reason on the size, and is planned at its own size when the judge says plan; a judged-small answer does not lower a task the rule sized large by structure" \
+  await run("up", text, "large"),
+  await run("small", text, "small"),
+  await (async () => { process.env.LOKI_ROUTER = "auto"; try { return await run("preset", text, "small"); } finally { delete process.env.LOKI_ROUTER; } })(),
+  await run("down", epic, "small")].join("|"));
+' 2>&1 | grep -v '^Loki reads this as ')" # the up row says the split sentence on stdout first
+[ "$JUP" = "short|skipped:small:true:none:false|planned:large:false:true:true|skipped:small:true:false:false|skipped:small:true:false:false|planned:large:false:false:false" ] \
+    && ok "JUDGE INTAKE up: a short free-text task the rule sizes small (0 named files) is planned as large when the understand call reads it as large, with that reason on the size; a small answer skips the plan (router preset too); a small answer does not lower a task the rule sized large by structure" \
     || bad "JUDGE INTAKE up gave: $JUP"
-# --- RELEASE B promise list (written, not run: the founder deferred suites to the final pass). A run with no acceptance list of its own gets one before
-# implement, written by a model: planStage.run on the skip path with a stubbed judge records it on the stage data and says so in the skip reason; promiseFor
-# keeps an issue's own list (no promise), reads a plan card's lines with their check tags (an untagged line is unclassified), and records why when the
-# judge is off. Plants: (B-E1) plan.ts promiseFor: drop the issueAcceptanceOf early return (the issue row reads a promise); (B-E2) intent_card.ts
-# promiseLineOf: ignore the check tag (the card row reads unclassified); (B-E3) plan.ts skip: drop "...pm" from the skipped data (the skip row reads none).
+# --- RELEASE B promise list, RELEASE A form: the understand call writes it. A run with no acceptance list of its own gets one before implement: planStage.run on
+# the skip path with a stubbed understand answer records only the stated lines as the promise (unclassified: the call tags source, not check) and says so in the
+# skip reason, with the implied and added lines kept beside them; an issue with its own list gets no promise (its list stands); judge off records why. Rewritten:
+# the plan card row pinned promiseFor's card input, which release A deletes (the plan session no longer writes the promise).
+# Plants: (B-E1) plan.ts understandFor: drop "own.length ? [] :" from stated (the issue row reads a promise); (B-E3) plan.ts skip: drop "data: pm" for
+# data: {} (the skip row reads none); (B-E4) plan.ts: promise from every acceptance line instead of the stated ones (the skip row reads 3 lines).
 PRM="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process"), j = JSON.stringify;
-for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "on";
-const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), oc = await import(R + "/loki-ts/src/features/opus_consult.ts"), sz = await import(R + "/loki-ts/src/engine10/sizing.ts");
-oc.__setJudgeCallForTests(async () => ({ text: j({ lines: [{ line: "The settings page lists every provider", check: "test" }, { line: "The redesign feels coherent", check: "none" }] }), usd: 0, outcome: "ok" }));
-const d = T + "/prm-skip", rd = d + "/.loki/runs/r"; fs.mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d });
-fs.writeFileSync(d + "/repomap.json", j({ files: ["src/app.ts"], entries: [], truncated: false })); fs.writeFileSync(rd + "/" + sz.JUDGED_SIZE_FILE, j({ size: "small", plan_or_skip: "skip", reason: "one change" }));
-const intake = { source: "text", task: "Add a settings page that lists the AI providers.", repomap_ref: d + "/repomap.json", testmap: { runners: ["bun"], tests: [] } };
-const ctx = { provider: "claude", repoDir: d, runDir: rd, outputs: () => ({ intake }), emit: () => {}, tests: { impacted: () => [] }, sessions: { run: async () => { throw new Error("no session may start"); } } };
-const r = await pl.planStage.run(ctx, new AbortController().signal), p = r.data.promise;
-const mk = (n) => { const x = T + "/prm-" + n; fs.mkdirSync(x, { recursive: true }); return { runDir: x, repoDir: x, emit: () => {} }; };
-const issue = await pl.promiseFor(mk("issue"), { source: "issue", issue_acceptance: ["z"] }, "t", null, null, null, true);
-const card = await pl.promiseFor(mk("card"), { source: "text" }, "t", null, null, ["Acceptance: x works (check: command)", "Acceptance: y"], true);
-process.env.LOKI_JUDGE = "off"; const off = await pl.promiseFor(mk("off"), { source: "text" }, "t", null, null, null, true);
-console.log([r.status, r.reason, p ? p.source + ":" + p.lines.map((l) => l.check).join(",") : "none", j(issue), card.promise?.lines.map((l) => l.check + "=" + l.line).join(","), off.promise_none].join("|"));
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "on"; process.env.LOKI_INTENT_CARD = "0";
+const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), oc = await import(R + "/loki-ts/src/features/opus_consult.ts");
+oc.__setJudgeCallForTests(async () => ({ text: "Read.\n" + j({ size: "small", title: "Settings page", acceptance: [{ line: "The settings page lists every provider", source: "stated" }, { line: "Existing tests pass", source: "implied", from: "AGENTS.md" }, { line: "A test covers the list", source: "added" }], assumptions: [], contradictions: [], questions: [], not_here: null }), usd: 0, outcome: "ok" }));
+const run = async (n, intake0) => { const d = T + "/prm-" + n, rd = d + "/.loki/runs/r"; fs.mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d }); fs.writeFileSync(d + "/repomap.json", j({ files: ["src/app.ts"], entries: [], truncated: false }));
+  const intake = { task: "Add a settings page that lists the AI providers.", repomap_ref: d + "/repomap.json", testmap: { runners: ["bun"], tests: [] }, ...intake0 };
+  const ctx = { provider: "claude", repoDir: d, runDir: rd, baseSha: "", outputs: () => ({ intake }), emit: () => {}, tests: { impacted: () => [] }, sessions: { run: async () => { throw new Error("no session may start"); } } };
+  return pl.planStage.run(ctx, new AbortController().signal); };
+const r = await run("skip", { source: "text" }), p = r.data.promise, issue = await run("issue", { source: "issue", issue_acceptance: ["z"] });
+process.env.LOKI_JUDGE = "off"; const off = await run("off", { source: "text" });
+console.log([r.status, r.reason, p ? p.source + ":" + p.lines.map((l) => l.check + "=" + l.line).join(",") : "none", (r.data.understand_shown ?? []).map((l) => l.source).join(","), j(issue.data.promise ?? null), off.data.promise_none].join("|"));
 ' 2>&1)"
-[ "$PRM" = "skipped|small task: implementer plans; 2 promised lines written before the build|judge:test,none|{}|command=x works,unclassified=y|LOKI_JUDGE is off, so no model wrote the list" ] \
-    && ok "Release B promise list: a skipped plan still records a model-written promise list with what checks each line, and says so; an issue's own list stands; plan card lines keep their check tags; judge off records why" \
+[ "$PRM" = "skipped|small task: implementer plans; 1 promised line written before the build|judge:unclassified=The settings page lists every provider|implied,added|null|LOKI_JUDGE is off, so no model wrote the list" ] \
+    && ok "Release B promise list: a skipped plan records the understand call's stated lines as the promise and says so; implied and added lines sit beside them; an issue's own list stands; judge off records why" \
     || bad "Release B promise list gave: $PRM"
 # --- RELEASE B2 (written, not run): the promise list is the run's lines on every road. fallbackLines returns promise.json's lines first (a line written as
 # not checkable keeps its mark, so it reads not checked and holds the run), labelAsks hands them to the proof loop and seal, the title line is used only
@@ -2378,8 +2377,9 @@ fi
 #  43. issues_run.ts runEpicCore: drop `if (o.preview) d.out(splitPreview(...))` (TS3 shows no acceptance lines before the first part runs).
 #  44. issues_run.ts runPartsLocal: drop the SKIPPED rows for parts never run (TS3 reads 1 part in epic.json).
 #  45. supervisor.ts: gate the split on `!sz.textSplitOn(process.env)` (TS5 wiring fails).
+#  49. plan.ts: drop "!textSplitOn(process.env) &&" from split (TS5 wiring fails).
 #  46. server/runs.ts runDetail: drop split_note (TS6 fails).
-#  47. supervisor.ts textIntakeSize: drop the LOKI_E10_RUN_ID set around the call (TS7 reads the judge's ledger line outside the run's total).
+#  47. supervisor.ts --split understand call: drop the LOKI_E10_RUN_ID set around it (TS7 source pin fails).
 #  48. control-plane spawn.ts runFlags: drop the --split push, or accept a non-boolean split (TS7 fails).
 TS="$(ROOT="$ROOT" PT="$T/ts" bun --no-env-file --config=/dev/null -e '
 const sz = await import(process.env.ROOT + "/loki-ts/src/engine10/sizing.ts");
@@ -2427,30 +2427,27 @@ grep -qxF 'part null asked 0' <<< "$TS" && ok "text split TS2: a part run of a s
 grep -q '^local rc6 calls 1 first {"first":"Milestone 1 of 2: part s1.","before":true,"part":"1"} | loki: the intake judge read it as 2 independent deliverables: a UI redesign and a chat agent are separate products; asking for a split into ordered parts, each built and proved on its own | task split into 2 parts: s1, s2<-s1; up to 1 at once | Outcome: *PARTIAL | rows s1:PARTIAL,s2:SKIPPED$' <<< "$TS" \
     && ok "text split TS3: with no origin the parts are shown with their acceptance lines before the first part runs, run in order in this folder as part runs, part 1 PARTIAL stops part 2, and the whole reads PARTIAL with both parts recorded" || bad "text split TS3: local path wrong: $(grep '^local' <<< "$TS")"
 grep -q '^refused null | task split refused (.*); asking once more | loki: split refused (.*); running the task as one run$' <<< "$TS" && ! grep -q '#0' <<< "$TS" && ok "text split TS4: a split into one part is asked once more, then refused with the reason, nothing runs, the task runs as one run, and no line says #0" || bad "text split TS4: refusal wrong: $(grep '^refused' <<< "$TS")"
-awk '/^  const road = runRoad\(task,/{r=NR} /textIntakeSize\(repoDir, runDir, task\)/{j=NR} /if \(sz\.textSplitOn\(process\.env\)\) \{ const ep = await irm\.startTextEpic/{s=NR} /sz\.splitSuggestion\(judged\)/{n=NR} /writeFileSync\(join\(runDir, sz\.SPLIT_NOTE_FILE\)/{w=NR} /^  const headLines = /{h=NR} END{exit !(r && j && s && n && w && h && r < j && j < s && s < n && n <= w && w < h)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+# RELEASE A rewrite of TS5: textIntakeSize is gone. The supervisor asks the understand call before the worker only when the split is on (it needs the size to
+# split), and the plan stage, which reads the same recorded answer (same task, same hash), says the sentence when the split is off and puts it on its event.
+awk '/^  const road = runRoad\(task,/{r=NR} /if \(sz\.textSplitOn\(process\.env\)\) \{ \/\/ --split/{s=NR} /understandAnswer\(\{ runDir, repoDir \}, task, undefined, null, null\)/{j=NR} /const ep = await irm\.startTextEpic/{e=NR} /^  const headLines = /{h=NR} END{exit !(r && s && j && e && h && r < s && s < j && j < e && e < h)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+    && ! grep -q 'textIntakeSize\|SPLIT_NOTE_FILE' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && grep -q '"--split"' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q '^_ROUTE_E10_FLAGS=.* --split ' "$ROOT/autonomy/route.sh" && grep -q 'bool("--split"' "$ROOT/loki-ts/src/cli/registry.ts" \
-    && grep -q 'intakeSizeAsk(task, rule, namedFiles(fullTask, loaded))' "$ROOT/loki-ts/src/engine10/stages/plan.ts" && [ "$(grep -c 'splitNoteData(ctx.runDir)' "$ROOT/loki-ts/src/engine10/stages/plan.ts")" = 3 ] \
-    && ok "text split TS5: after the road is decided and before the header, the supervisor asks the intake judge once, splits only when the split is on, else says the sentence and records it; --split crosses the shell router and the registry; the plan stage reuses the recorded answer and puts the sentence on every plan event" || bad "text split TS5: wiring wrong"
+    && grep -qF '!textSplitOn(process.env) && !process.env[SPLIT_PART_ENV] ? splitSuggestion(judged) : null' "$ROOT/loki-ts/src/engine10/stages/plan.ts" && grep -qF '...(split ? { split_note: split } : splitNoteData(ctx.runDir))' "$ROOT/loki-ts/src/engine10/stages/plan.ts" \
+    && ok "text split TS5: with the split on, the supervisor asks the understand call once after the road is decided and before the header, and splits on a large answer; with it off the plan stage says the sentence and puts it on every plan event; --split crosses the shell router and the registry" || bad "text split TS5: wiring wrong"
 TS6="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const r = await import(process.env.ROOT + "/packages/control-plane/src/server/runs.ts");
 console.log(r.splitNoteView([{ type: "stage.completed", stage: "plan", data: { split_note: "Loki reads this as 2 separate pieces of work" } }]) + " | " + r.splitNoteView([{ type: "stage.completed", stage: "plan", data: {} }]));' 2>&1)"
 [ "$TS6" = "Loki reads this as 2 separate pieces of work | null" ] && grep -q '...(splitNote ? { split_note: splitNote } : {})' "$ROOT/packages/control-plane/src/server/runs.ts" && grep -q 'd?.split_note ? <p className="sub">{d.split_note}</p>' "$ROOT/packages/control-plane/ui/src/components/WorkDetail.tsx" \
     && ok "text split TS6: the Hub reads the sentence from the plan event and shows it on the Promised card" || bad "text split TS6: Hub wiring wrong: $TS6"
 
-TS7="$(cd "$T" && mkdir -p ts7 && git -C ts7 init -q -b main && cd ts7 && ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
-const oc = await import(process.env.ROOT + "/loki-ts/src/features/opus_consult.ts");
-const cl = await import(process.env.ROOT + "/loki-ts/src/util/child_ledger.ts");
-const sv = await import(process.env.ROOT + "/loki-ts/src/engine10/supervisor.ts");
+# RELEASE A rewrite of TS7: the pre-worker call is the understand call (--split only), inline in the supervisor. Pinned at source: LOKI_E10_RUN_ID is set
+# to the run's id around it (so its ledger line is in the run's Cost line and total) and put back after; the Hub's split flag is unchanged.
+TS7="$(cd "$T" && ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const sp = await import(process.env.ROOT + "/packages/control-plane/src/server/spawn.ts");
-const run = "e10-20261211T000000Z-abcd";
-let seen = "";
-oc.__setJudgeCallForTests(async (sys, prompt, phase) => { seen = process.env.LOKI_E10_RUN_ID ?? "unset"; cl.appendChildLedger(process.cwd() + "/.loki", { phase, model: "m", usd: 0.0123, input_tokens: 10, output_tokens: 5, source: "ts-spawn" }); return { text: "{\"size\":\"large\",\"plan_or_skip\":\"plan\",\"reason\":\"two products\",\"pieces\":2}", usd: 0.0123, outcome: "ok" }; });
-delete process.env.LOKI_JUDGE; delete process.env.LOKI_E10_RUN_ID;
-const j = await sv.textIntakeSize(process.cwd(), process.cwd() + "/.loki/runs/" + run, "redesign the UI and add a chat agent");
-console.log("cost " + (j && j.pieces) + " " + seen + " " + (process.env.LOKI_E10_RUN_ID ?? "unset") + " " + cl.sumChildLedger(process.cwd() + "/.loki", run).partialUsd);
 console.log("flags " + JSON.stringify(sp.runFlags({ split: true }).flags) + " " + sp.runFlags({ split: "yes" }).ok + " " + JSON.stringify(sp.runFlags({}).flags));' 2>&1)"
-grep -qxF 'cost 2 e10-20261211T000000Z-abcd unset 0.0123' <<< "$TS7" && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/NewWork.tsx" \
-    && ok "text split TS7: the pre-worker intake judge's ledger line carries the run's id (so the Cost line and ledger total include it) and the id is put back; the Hub's Split box sends --split through /v1/start and /v1/contract, and only a boolean is accepted" || bad "text split TS7: $TS7"
+awk '/const prevRun = process\.env\["LOKI_E10_RUN_ID"\]; process\.env\["LOKI_E10_RUN_ID"\] = runId;/{a=NR} /understandAnswer\(\{ runDir, repoDir \}/{b=NR} /finally \{ if \(prevRun === undefined\) delete process\.env\["LOKI_E10_RUN_ID"\]; else process\.env\["LOKI_E10_RUN_ID"\] = prevRun; \}/{c=NR} END{exit !(a && b && c && a < b && b <= c)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+    && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/NewWork.tsx" \
+    && ok "text split TS7: the pre-worker understand call (--split) runs with the run's id set (so the Cost line and ledger total include it) and the id is put back; the Hub's Split box sends --split through /v1/start and /v1/contract, and only a boolean is accepted" || bad "text split TS7: $TS7"
 
 # #827 P2: the program planner (planWave, decomposeBrief program mode, parseDecomposition program mode) and the program label (programOutcome).
 # Source level, stub sessions only: no model is called. PW5 is the attack-blocker leg: a planner that cannot answer is never "run as one run".
@@ -2706,10 +2703,10 @@ if (process.env.PD_CHILD === "kill") { // FL6, the child: part b's post-merge ch
 
 // PD12 P1 and C: the program field only on a large answer, no pieces ceiling, the second question only after large and with the same key; the parallel number a user gives is used as given
 { const j = (v) => JSON.stringify(sz.judgedSizeOf(v)), sv = await import(ROOT + "/loki-ts/src/engine10/supervisor.ts");
-  const L = { size: "large", plan_or_skip: "plan", reason: "r" }, first = sz.intakeSizeAsk("t", { size: "normal", reasons: [] }, []), second = sz.intakeProgramAsk("t", L);
+  const L = { size: "large", plan_or_skip: "plan", reason: "r" };
   fs.mkdirSync(D + "/lim", { recursive: true }); fs.writeFileSync(D + "/lim/limits.json", JSON.stringify({ v: 1, max_runs: 9 }));
-  f.push("PD12 " + [j({ ...L, program: true }), j({ size: "normal", plan_or_skip: "skip", reason: "r", program: true }), j({ ...L, pieces: 25 }), /program/i.test(first.question), second.key, /"program":true\|false/.test(second.question),
-    ir.parseIssuesArgs(["--parallel", "9"]).parallel, ir.startParallel({ LOKI_START_PARALLEL: "8" }), ir.startParallel({}), rr.limits(D + "/lim").repo, sv.PROGRAM_AUTO_ENTRY].join(" ")); }
+  f.push("PD12 " + [j({ ...L, program: true }), j({ size: "normal", plan_or_skip: "skip", reason: "r", program: true }), j({ ...L, pieces: 25 }),
+    ir.parseIssuesArgs(["--parallel", "9"]).parallel, ir.startParallel({ LOKI_START_PARALLEL: "8" }), ir.startParallel({}), rr.limits(D + "/lim").repo, "PROGRAM_AUTO_ENTRY" in sv].join(" ")); }
 
 // PD13 C: the local parts of a split task are keyed by id; a part that fails holds only its dependents, an independent part still runs
 { const R = repo("pd13"); fs.mkdirSync(R + "/run", { recursive: true }); let out = "";
@@ -2760,16 +2757,16 @@ grep -qxF 'FL17 0 1+2+3+4 PARTIAL c VERIFIED' <<< "$PD" \
     && ok "program FL17: the closing check reopens a line whose proof fails on the final tree; a part proves it again and the next closing check is green" || bad "FL17: $(grep '^FL17 ' <<< "$PD")"
 grep -qxF 'FL18 6 gen.cbl+old/a.cbl+old/b.cbl old/b.cbl t/old.test true red_without_old 0,1,0 true true true' <<< "$PD" \
     && ok "program FL18: the inventory is measured and accounted; the integrator seals the characterization part's tests from its copied receipt, their strength is measured on the old tree, they run green on the final program tree with the old files removed, and an uncovered file caps the label at PARTIAL" || bad "FL18: $(grep '^FL18 ' <<< "$PD")"
-grep -qxF 'PD12 {"size":"large","plan_or_skip":"plan","reason":"r","program":true} {"size":"normal","plan_or_skip":"skip","reason":"r"} {"size":"large","plan_or_skip":"plan","reason":"r","pieces":25} false intake-size true 9 8 3 9 false' <<< "$PD" \
-    && ok "program PD12: judgedSizeOf keeps program only on a large answer and has no pieces ceiling; the first question never mentions a program; the program question uses the same judge key; --parallel, LOKI_START_PARALLEL and limits.json max_runs are used as given; automatic entry from the judge is off (PROGRAM_AUTO_ENTRY)" || bad "PD12: $(grep '^PD12 ' <<< "$PD")"
+# RELEASE A rewrite of PD12: the intake-size and program questions are gone with the size judge (no model asks for a program; --program is the one way in).
+grep -qxF 'PD12 {"size":"large","plan_or_skip":"plan","reason":"r","program":true} {"size":"normal","plan_or_skip":"skip","reason":"r"} {"size":"large","plan_or_skip":"plan","reason":"r","pieces":25} 9 8 3 9 false' <<< "$PD" \
+    && ok "program PD12: judgedSizeOf keeps program only on a large answer and has no pieces ceiling; --parallel, LOKI_START_PARALLEL and limits.json max_runs are used as given; no automatic entry from a model exists (PROGRAM_AUTO_ENTRY is gone)" || bad "PD12: $(grep '^PD12 ' <<< "$PD")"
 grep -qxF 'PD13 1 s1:FAILED,s2:PARTIAL,s3:SKIPPED (waits on s1) false' <<< "$PD" \
     && ok "program PD13: the local parts of a split task are keyed by id; a FAILED part holds only the part that depends on it, an independent part still runs, and no program record is left under .loki/milestones" || bad "PD13: $(grep '^PD13 ' <<< "$PD")"
-awk '/openProgramFor\(repoDir, task\)/{o=NR} /if \(program\) return irm\.startProgram/{f=NR} /const judged = await textIntakeSize\(repoDir, runDir, task\)/{j=NR} /if \(PROGRAM_AUTO_ENTRY && judged\?\.program\) return irm\.startProgram/{p=NR} /if \(judged\?\.size === "large"\) \{$/{l=NR} END{exit !(o && f && j && p && l && o < f && f < j && j < p && p < l)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
-    && grep -qF 'if (PROGRAM_AUTO_ENTRY && judged?.size === "large" && !process.env[sz.SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { const pg = await judge({ runDir, repoDir }, sz.intakeProgramAsk(task, judged))' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
-    && grep -qxF 'export const PROGRAM_AUTO_ENTRY = false;' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q ' --split --program "' "$ROOT/autonomy/route.sh" && grep -q 'bool("--program"' "$ROOT/loki-ts/src/cli/registry.ts" \
+awk '/openProgramFor\(repoDir, task\)/{o=NR} /if \(program\) return irm\.startProgram/{f=NR} /understandAnswer\(\{ runDir, repoDir \}, task, undefined, null, null\)/{j=NR} END{exit !(o && f && j && o < f && f < j)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+    && ! grep -q 'PROGRAM_AUTO_ENTRY\|intakeProgramAsk' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q ' --split --program "' "$ROOT/autonomy/route.sh" && grep -q 'bool("--program"' "$ROOT/loki-ts/src/cli/registry.ts" \
     && grep -qF 'openProgramFor(rd)' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -qF 'if (!plan.ok && plan.blocked) {' "$ROOT/loki-ts/src/commands/issues_run.ts" \
     && grep -qF '(source === "issue" && !env[SPLIT_PART_ENV])' "$ROOT/loki-ts/src/engine10/stages/intake.ts" \
-    && ok "program PD14: the supervisor continues (or with --fresh replaces) an open program for the same goal before the intake judge, enters the driver on --program before the judge, keeps the program question and automatic entry behind PROGRAM_AUTO_ENTRY (off), --program crosses the shell router and the registry, a bare start continues the open program, a blocked split planner is never run as one run, and a program part asks no separate already-done session" || bad "program PD14: supervisor, split or intake wiring wrong"
+    && ok "program PD14: the supervisor continues (or with --fresh replaces) an open program for the same goal before any model call, enters the driver on --program before the --split understand call, no model asks for a program (no automatic entry), --program crosses the shell router and the registry, a bare start continues the open program, a blocked split planner is never run as one run, and a program part asks no separate already-done session" || bad "program PD14: supervisor, split or intake wiring wrong"
 
 # #827 P4b: one program through the REAL engine on the e2e stub (bin/loki, the engine's own part runs, seal and receipts). A wrapper around the stub
 # answers the intake judge (large, then program), writes the planner's wave files, and has the implement session of part <id> add part_<id>() to
@@ -2791,10 +2788,9 @@ prompt=""; args=("$@"); i=0
 while [ $i -lt ${#args[@]} ]; do [ "${args[$i]}" = "-p" ] && prompt="${args[$((i+1))]:-}"; i=$((i+1)); done
 [ -z "$prompt" ] && [ ! -t 0 ] && { prompt="$(cat)"; exec 0<<<"$prompt"; }
 case "$prompt" in
-  "Question (intake-size)"*)
-    case "$prompt" in *"Now say whether it is a program"*) echo "intake-size program" >> "$WAVES/judge.log" ;; *) echo "intake-size size" >> "$WAVES/judge.log" ;; esac
-    if case "$prompt" in *"Now say whether it is a program"*) true ;; *) false ;; esac; then r='{\"size\":\"large\",\"plan_or_skip\":\"plan\",\"reason\":\"a goal built in rounds\",\"program\":true}'
-    else r='{\"size\":\"large\",\"plan_or_skip\":\"plan\",\"reason\":\"two parts\",\"pieces\":2,\"title\":\"calc parts\"}'; fi
+  "Question (understand)"*)
+    echo "understand" >> "$WAVES/judge.log"
+    r='{\"size\":\"large\",\"title\":\"calc parts\",\"acceptance\":[{\"line\":\"calc.ts exports part_a\",\"source\":\"stated\"}],\"assumptions\":[],\"contradictions\":[],\"questions\":[],\"not_here\":null}'
     echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$r\",\"total_cost_usd\":0.001,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}"; exit 0 ;;
   *"You are planning the next wave of a program"*)
     k="$(printf '%s\n' "$prompt" | sed -n 's/^This is wave \([0-9]*\)\. .*/\1/p' | head -1)"
@@ -2853,10 +2849,10 @@ else
 fi
 
 pe_setup plain none; pe_run
-if [ "$(cat "$PE_W/waves/judge.log" 2>/dev/null)" = "intake-size size" ] && [ ! -e "$PE_R/.loki/milestones" ] && [ ! -e "$PE_W/waves/planner.log" ] \
-    && grep -q '^Loki reads this as 2 separate pieces of work; it is building them as one\. Start it with --split to build them as ordered parts\.$' <<< "$OUT" && grep -q '^Outcome: ' <<< "$OUT" \
+if [ "$(cat "$PE_W/waves/judge.log" 2>/dev/null)" = "understand" ] && [ ! -e "$PE_R/.loki/milestones" ] && [ ! -e "$PE_W/waves/planner.log" ] \
+    && grep -q '^Loki reads this as several separate pieces of work; it is building them as one\. Start it with --split to build them as ordered parts\.$' <<< "$OUT" && grep -q '^Outcome: ' <<< "$OUT" \
     && [ "$(git -C "$PE_R" for-each-ref --format='%(refname)' 'refs/heads/loki/prog-*' | grep -c .)" = 0 ]; then
-    ok "program PE4: a goal the judge reads as large and program, started without --program, takes the ordinary path: one judge question (no program question), no planner, no program record or branch, the split sentence and one run"
+    ok "program PE4: a goal the understand call reads as large, started without --program, takes the ordinary path: one understand call (no program question), no planner, no program record or branch, the split sentence and one run"
 else
     bad "program PE4: rc $RC, judge '$(cat "$PE_W/waves/judge.log" 2>/dev/null | tr '\n' ' ')', milestones $([ -e "$PE_R/.loki/milestones" ] && echo yes || echo no)"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'
 fi
