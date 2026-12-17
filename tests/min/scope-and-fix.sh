@@ -1662,6 +1662,13 @@ const s = await import("./src/engine10/stages/seal.ts");
 console.log([{ proof_author: { status: "script" } }, { proof_author: { status: "script", reused_from: "r1" } }, { proof_author: { status: "no script" } }, { proof_author: { status: "not run" } }, {}].map((i) => s.proverWroteProof(i)).join(","));
 ' 2>&1)"
 [ "$P841" = "true,false,false,false,false" ] && ok "UNFINISHED-AUTHOR unit: only a script an independent prover wrote in this run lets an unfinished session be disclosed" || bad "UNFINISHED-AUTHOR unit gave: $P841"
+# HIDDEN-START line (seal.ts hiddenStartNote): the receipt says the missing proof holds the label only when the own proof is not ok and no other proof stands.
+# Plant: always the "holds the label" tail (cells 1 and 3 read it).
+HSN="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const s = await import("./src/engine10/stages/seal.ts");
+console.log([s.hiddenStartNote(1, true, true), s.hiddenStartNote(2, false, true), s.hiddenStartNote(2, false, false)].map((t) => t.replace(/^.*\(/, "")).join(" / "));
+' 2>&1)"
+[ "$HSN" = "disclosed, does not cap: other steps of the own proof count) / disclosed, does not cap by itself: the missing proof holds the label) / disclosed, does not cap)" ] && ok "HIDDEN-START line: 'the missing proof holds the label' only when it does (own proof not ok, no other proof)" || bad "HIDDEN-START line gave: $HSN"
 
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # BY-THIS-CHANGE (proof_rerun.ts itemSplit, pr.ts acceptanceHead): a line with a check that fails without the change is "met by this change"; one whose

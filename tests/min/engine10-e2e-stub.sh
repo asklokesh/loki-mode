@@ -3549,7 +3549,7 @@ fn_own() { python3 -I -c 'import json, os, sys
 try: r = json.load(open(os.path.join(sys.argv[1], "receipt.json")))
 except Exception: print("no receipt"); sys.exit(0)
 o = r.get("own_proof")
-hs = sum(1 for x in r.get("not_proven", []) if "step(s) of the own proof failed without the change only where something the change adds is missing" in x and "not counted as proof" in x)
+hs = sum(1 for x in r.get("not_proven", []) if "step(s) of the own proof failed without the change only where a symbol the change invented is missing" in x and "not counted as proof" in x)
 print("own=none" if not o else "own=%s steps=%d without=%s hidden_start=%s hidden_line=%d" % (o.get("ok"), len(o.get("steps") or []), ",".join(str(x.get("outcome")) for x in (o.get("without_checks") or [])), o.get("hidden_start", 0), hs))' "$RWRUN"; }
 printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "item one" %s\nloki_cmd 2 "item two" %s\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
 rw_engine fndirect "$RWD/list.md"; FN_D="$(rw_facts) $(fn_own)"
