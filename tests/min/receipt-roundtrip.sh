@@ -18,6 +18,10 @@
 #   P6 review_queue.ts judgePassport: trust the envelope's embedded key instead of --pubkey; PR 7 turns READY.
 #   P7 review_queue.ts assess: pass process.env to classifyRisk; PR 3 is no longer high (the test exports LOKI_RISK_TIER=low).
 #   P8 autonomy/loki _merge_pr_gated: replace the receipt head_sha filter with `true`; the stale-head leg merges.
+#   Q1 autonomy/loki cmd_merge run: drop --require-verified for a Loki pull request (gargs stays empty): the queue leg with no receipt merges.
+#   Q2 autonomy/loki _pr_is_loki_own: return 1 for every branch: the queue legs for a Loki branch with no or a PARTIAL receipt merge.
+#   Q3 autonomy/loki _pr_is_loki_own: return 1 when the branch cannot be read: the unreadable-branch leg merges.
+#   Q4 autonomy/loki _pr_is_loki_own: return 0 for every branch: the non-Loki queue leg is refused and prints no "carries no Loki receipt" line.
 #   M1 (#682) receipt_surface.ts renderReceiptComment: pass the whole comment through maskOutbound (masking at the sink): the R1 canary leg fails on the passport.
 #   H1 seal.ts: leave the "check fails" kind out of held_by; the F0 held_by leg fails (fails [] vs [...]).
 #   V7a closure.ts ruleMode: read "observe" as enforce; S1 fails.
@@ -383,7 +387,7 @@ case "$1 $2" in
     "pr list") cat "$G/list.json" ;;
     "pr checks") rc="$(cat "$G/checks-$3" 2>/dev/null || echo 0)"; [ "$rc" = 1 ] && echo "ci fail"; exit "$rc" ;;
     "pr diff") cat "$G/diff-$3.patch" ;;
-    "pr view") case "$*" in *comments*) cat "$G/comments-$3.txt" 2>/dev/null ;; *headRefOid*) cat "$G/head-$3" ;; *isDraft*) echo false ;; esac ;;
+    "pr view") case "$*" in *comments*) cat "$G/comments-$3.txt" 2>/dev/null ;; *headRefOid*) cat "$G/head-$3" ;; *isDraft*) echo false ;; *headRefName*) cat "$G/branch-$3" 2>/dev/null ;; esac ;;
     "pr edit"|"pr merge"|"label create") exit 0 ;;
     *) exit 1 ;;
 esac
@@ -457,6 +461,35 @@ grep -q "^pr merge" "$GH_LOG" && bad "merge gate: merged a PR head with no recei
 out="$(gate "$PP/bad" "$HEAD_SHA")"
 has "merge gate: a PARTIAL run receipt is refused as a verdict" "$out" "gate: verdict"
 grep -q "^pr merge" "$GH_LOG" && bad "merge gate: merged a PARTIAL run" || ok "merge gate: no gh pr merge for a PARTIAL run"
+
+# The merge queue (loki merge run): a Loki pull request (head branch loki/<run id>) needs the same VERIFIED receipt as `merge pr --require-verified`;
+# any other pull request keeps merging on green checks alone and the queue says it carries no Loki receipt; an unreadable branch counts as Loki's.
+mkdir -p "$PP/norcpt/.loki"
+qrun() { # qrun <repoDir> <branch or empty> [--dry-run] -> queue output
+    printf '%s' "$HEAD_SHA" > "$PP/gh/head-1"; printf '%s' "$2" > "$PP/gh/branch-1"; : > "$GH_LOG"
+    (cd "$1" && printf '1\n' > .loki/merge-queue && env PATH="$PP/bin:$PATH" LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/k.pem" bash "$ROOT/bin/loki" merge run ${3:+"$3"} 2>&1)
+}
+nomerge() { grep -q "^pr merge" "$GH_LOG" && bad "$1: merged" || ok "$1: no gh pr merge"; }
+out="$(qrun "$PP/good" loki/e10-q1)"
+has "merge queue: a Loki pull request with a VERIFIED receipt for its head merges" "$out" "#1: merged"
+grep -q "^pr merge 1 --squash --match-head-commit $HEAD_SHA$" "$GH_LOG" && ok "merge queue: gh pr merge is pinned to the PR head" || bad "merge queue log: $(cat "$GH_LOG")"
+case "$out" in *"carries no Loki receipt"*) bad "merge queue: a Loki pull request was called receipt-less: $out" ;; *) ok "merge queue: a Loki pull request is not called receipt-less" ;; esac
+out="$(qrun "$PP/norcpt" loki/e10-q2)"
+has "merge queue: a Loki pull request with no receipt is refused at gate: head" "$out" "#1: not merged, gate: head"
+has "merge queue: the refused Loki pull request stays queued" "$out" "#1: left in queue"
+nomerge "merge queue: Loki pull request with no receipt"
+out="$(qrun "$PP/bad" loki/e10-q3)"
+has "merge queue: a Loki pull request whose run is PARTIAL is refused at gate: verdict" "$out" "gate: verdict"
+nomerge "merge queue: Loki pull request with a PARTIAL receipt"
+out="$(qrun "$PP/norcpt" '')"
+has "merge queue: a branch that cannot be read is treated as Loki's and refused" "$out" "gate: head"
+nomerge "merge queue: unreadable branch"
+out="$(qrun "$PP/norcpt" feature/hand-written)"
+has "merge queue: a pull request that is not Loki's merges on green checks" "$out" "#1: merged"
+has "merge queue: and the queue says it carries no Loki receipt" "$out" "#1: not a Loki pull request, it carries no Loki receipt; merging on green checks alone"
+out="$(qrun "$PP/norcpt" loki/e10-q5 --dry-run)"
+has "merge queue --dry-run: names the receipt rule for a Loki pull request" "$out" "#1: Loki pull request, would also need a VERIFIED receipt for its head"
+nomerge "merge queue --dry-run"
 
 
 # --- F0 held_by: seal's reasons (the holds that keep the verdict below VERIFIED) are written into the receipt as held_by; a VERIFIED receipt has none ---

@@ -12,6 +12,13 @@ each merge the next PR is rebased onto the new base and must pass checks again.
 PRs that are red, time out, or fail to rebase stay in the queue; the command
 exits nonzero. Nothing is force-pushed and no check is bypassed.
 
+A Loki pull request (head branch `loki/<run id>`) also needs a VERIFIED receipt for
+its head commit, exactly as with `loki merge pr --require-verified`; one without it
+stays in the queue and the refusal names the gate. A pull request that is not Loki's
+merges on green checks alone, as before, and the queue prints one line saying it
+carries no Loki receipt. If the branch name cannot be read, the pull request is
+treated as Loki's. `--dry-run` says which rule each pull request would get.
+
     loki merge pr <pr|branch> [--require-verified] [--delete-branch]
 
 One PR through the same gate. It is refused (PR left open) when it is a draft,

@@ -560,7 +560,7 @@ cat > "$GHB/gh" <<'EOF'
 #!/usr/bin/env bash
 # stub gh for the merge gate: a non-draft PR at $GH_HEAD, green checks, merges recorded in $GH_LOG
 case "$1 $2" in
-    "pr view") case "$*" in *isDraft*) echo false ;; *headRefOid*) echo "$GH_HEAD" ;; *url,author*) [ -n "${GH_URL-x}" ] || exit 1; printf '%s\t%s\n' "${GH_URL:-https://github.com/acme/pay/pull/5}" "${GH_AUTHOR:-octo}" ;; *reviews*) printf '%s\n' "${GH_REVIEWER:-}" ;; *) exit 1 ;; esac ;;
+    "pr view") case "$*" in *isDraft*) echo false ;; *headRefOid*) echo "$GH_HEAD" ;; *url,author*) [ -n "${GH_URL-x}" ] || exit 1; printf '%s\t%s\n' "${GH_URL:-https://github.com/acme/pay/pull/5}" "${GH_AUTHOR:-octo}" ;; *reviews*) printf '%s\n' "${GH_REVIEWER:-}" ;; *headRefName*) printf '%s\n' "${GH_BRANCH:-feature/x}" ;; *) exit 1 ;; esac ;;
     "pr checks") exit 0 ;;
     "pr merge") echo "merge $*" >> "$GH_LOG"; exit 0 ;;
     *) exit 1 ;;
