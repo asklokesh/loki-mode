@@ -1533,8 +1533,9 @@ run_pr new-g6 new
 f="$(pr_facts)"; set -- $f
 [ "$6" = FAILED ] && ok "G6: a low-tier run with a new full-suite failure seals FAILED at the seal, not VERIFIED with a later deep-worker failure (the work still goes out as a draft PR)" || bad "G6: low-tier new failure gave verdict $6 ($f)"
 # K5: the G6 leg above (a break only the full suite sees) must still read FAILED with FULL-SUITE-FINAL-ONLY and FULL-SUITE-REUSE on (both default on).
-# G6 RELIEF unit (verify.ts fullSuiteKey, depStamp, deferFullSuite, reusableRun, nextSuiteRuns; deep.ts runFullSuite reuse). K1: the key moves with a changed
-# file's content, an added untracked file, a deleted file and a dependency entry, and (a deliberate deviation from the spec's per-package scope) with a changed
+# G6 RELIEF unit (verify.ts fullSuiteKey, suiteEnvStamp, depStamp, deferFullSuite, reusableRun, nextSuiteRuns; deep.ts runFullSuite reuse). K1: the key moves with a changed
+# file's content, an added untracked file, a deleted file, a dependency entry, the suite's environment and any new model session (reuse runs at every tier, so
+# a session that changed an ignored file never reuses a result), and (a deliberate deviation from the spec's per-package scope) with a changed
 # file in another package too: a package suite reads its dependencies' sources and a relative import across packages declares nothing, so every changed
 # path is in every suite's key. depStamp ignores a runner cache and moves with an added or reinstalled package. deferFullSuite defers at low tier only on a
 # red that feeds the fix round. reusableRun (K3, K3b, 7i): equal key and a pass or fail record reuses, marked on the check; another key, a stopped
@@ -1546,7 +1547,9 @@ const { mkdirSync, writeFileSync } = await import("node:fs"); const { spawnSync 
 const H = { "calc.ts": "a1", "calc.test.ts": "b1" }, B = { baseSha: "s0", name: "full suite: bun", cmd: "bun test", cwd: ".", hashes: H, deps: ["node_modules/x=pkg:10:1"] }, K = (o) => v.fullSuiteKey({ ...B, ...o }), k0 = K({});
 const PA = { cwd: "packages/a", name: "full suite: a" };
 const k1 = [K({}) === k0, K({ hashes: { ...H, "calc.ts": "a2" } }) !== k0, K({ hashes: { ...H, "new.ts": "c1" } }) !== k0, K({ hashes: { ...H, "calc.ts": "-" } }) !== k0, K({ deps: [...B.deps, "node_modules/y=pkg:3:1"] }) !== k0,
-  K({ ...PA, hashes: { ...H, "packages/b/x.ts": "d1" } }) !== K(PA), K({ ...PA, hashes: { ...H, "root.ts": "r1" } }) !== K(PA), K({ hashes: { "calc.test.ts": "b1", "calc.ts": "a1" } }) === k0].every(Boolean);
+  K({ ...PA, hashes: { ...H, "packages/b/x.ts": "d1" } }) !== K(PA), K({ ...PA, hashes: { ...H, "root.ts": "r1" } }) !== K(PA), K({ hashes: { "calc.test.ts": "b1", "calc.ts": "a1" } }) === k0,
+  K({ env: "e1" }) !== k0, K({ env: "e1" }) !== K({ env: "e2" }), K({ env: "e1", sessions: ["i1"] }) !== K({ env: "e1", sessions: ["i1", "i2"] }), K({ env: "e1", sessions: ["i2", "i1"] }) === K({ env: "e1", sessions: ["i1", "i2"] }),
+  v.suiteEnvStamp({ A: "1", B: "2" }) === v.suiteEnvStamp({ B: "2", A: "1" }), v.suiteEnvStamp({ A: "1" }) !== v.suiteEnvStamp({ A: "2" })].every(Boolean);
 const d = process.env.G6R_DIR; mkdirSync(d + "/node_modules/foo", { recursive: true }); writeFileSync(d + "/node_modules/foo/package.json", "{\"version\":\"1.0.0\"}");
 const s1 = v.depStamp(d, "."); mkdirSync(d + "/node_modules/.vite", { recursive: true }); writeFileSync(d + "/node_modules/.vite/dep.json", "{}"); const s2 = v.depStamp(d, ".");
 mkdirSync(d + "/node_modules/bar", { recursive: true }); writeFileSync(d + "/node_modules/bar/package.json", "{}"); const s3 = v.depStamp(d, ".");
