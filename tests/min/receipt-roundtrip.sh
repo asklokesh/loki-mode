@@ -1116,4 +1116,22 @@ for d in tk-none tk-empty; do
         && ok "F6 $d (no list configured): VERIFIED rc 0 as before, no registration wording" || bad "F6 $d gave rc $rc: $(tr '\n' '|' <<< "$out" | cut -c1-300)"
 done
 
+
+# RELEASE A: the Seal accuracy line is written only from a measured number. Unmeasured results give no key; a measured stratum gives
+# the line; a receipt signed with the old "Seal accuracy: not measured" text shows nothing. Plant: sealAccuracyBlock returns the key
+# for a null line (unmeasured key appears), or receiptSealAccuracy accepts any "Seal accuracy" text.
+SA="$T/seal-acc"; mkdir -p "$SA/results" && printf '{"defects":[{"id":"d1"}]}' > "$SA/manifest.json"
+r="$(cd "$ROOT/loki-ts" && SA="$SA" bun -e '
+const { createHash } = await import("node:crypto"); const { readFileSync, writeFileSync } = await import("node:fs");
+const o = await import("./src/util/run_outputs.ts"); const { getVersion } = await import("./src/version.ts");
+const d = process.env.SA!, corpus = createHash("sha256").update(readFileSync(d + "/manifest.json")).digest("hex"), env = { LOKI_SEEDED_DEFECTS_DIR: d };
+const write = (run: Record<string, unknown>) => writeFileSync(d + "/results/wrong-pass.json", JSON.stringify({ manifest_sha256: corpus, runs: [run] }));
+const checks = [{ cmd: "pytest -q", result: "pass" }];
+write({ model: "sonnet", loki_version: getVersion(), n: 1, wrong_pass: 0 });
+const unmeasured = JSON.stringify(o.sealAccuracyBlock(["app.py"], checks, "sonnet", env));
+write({ model: "sonnet", loki_version: getVersion(), corpus_sha256: corpus, measured_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), strata: [{ language: "python", runner: "pytest", n: 40, wrong_pass: 1, wilson_upper_95: 0.12 }] });
+const measured = o.sealAccuracyBlock(["app.py"], checks, "sonnet", env).seal_accuracy ?? "none";
+console.log([unmeasured, measured.startsWith("Seal accuracy for python/pytest at this tier: 1 wrong pass in 40"), o.receiptSealAccuracy({ seal_accuracy: "Seal accuracy: not measured" }), o.receiptSealAccuracy({ seal_accuracy: measured }) === measured].join(","));' 2>&1 | tail -1)"
+[ "$r" = "{},true,,true" ] && ok "RELEASE A Seal accuracy: no line unless measured; a measured stratum gives it; an old not-measured line shows nothing" || bad "RELEASE A Seal accuracy gave: $r"
+
 finish

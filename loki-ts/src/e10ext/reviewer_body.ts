@@ -2,12 +2,12 @@
 // prints "not recorded", never a number. Task text is untrusted: truncated, never executed.
 import { fragmentNoticeLine } from "../project_model/conventions.ts";
 import { noteOf } from "../util/base_guard.ts";
-import { getVersion } from "../version.ts"; import { parseSliceHead, SEAL_ACCURACY_NOT_MEASURED } from "../util/run_outputs.ts";
+import { getVersion } from "../version.ts"; import { parseSliceHead } from "../util/run_outputs.ts";
 import { ALREADY_FAILING_ON_BASE, checkResultLabel } from "../util/check_result.ts"; import { aweOn, proofCardOf } from "../util/receipt_surface.ts"; import { intentLine, stripTemplate } from "../util/intent_card.ts"; import { WALL_FILE } from "./commit_filter.ts";
 export interface ReviewerBodyInput {
   verdict: string; draftReason: string | null; notProven: string[];
   receiptPath: string | null; receiptSha256: string | null; signed: boolean | null; runId: string;
-  outputs: Partial<Record<string, Record<string, unknown>>>; sealAccuracy?: string; // the receipt's signed accuracy line (GAME10-03c)
+  outputs: Partial<Record<string, Record<string, unknown>>>; sealAccuracy?: string | null; // the receipt's signed accuracy line (GAME10-03c), absent when nothing was measured
   receipt?: Record<string, unknown> | null; // AWE-3: the sealed receipt.json; adds the proof, conventions and cost sections (LOKI_AWE_LIVE_COST=0 or no receipt: byte-identical body)
 }
 const MAX_CRITERIA = 8, MAX_FILES = 10, MAX_CMDS = 5, W = 160;
@@ -86,7 +86,7 @@ export function renderReviewerBody(i: ReviewerBodyInput, env: NodeJS.ProcessEnv 
   L.push("## How it was tested", `- Verdict: ${i.verdict}${i.draftReason ? ` (DRAFT: ${i.draftReason})` : ""}`, ...(noteOf(i.outputs.intake) ? [`- Note: ${noteOf(i.outputs.intake)}`] : []), ...tested(i.outputs), ...sealStepLines(i.receipt), "", ...(rc && aweOn("LOKI_AWE_PROOF_CARD", env) ? proofSection(rc) : [])); // FC-15: unclipped, the evidence paths are the point
   const wp = i.outputs.seal?.["wall_published"] as { files?: unknown; cmds?: unknown } | undefined; if (arr<string>(wp?.files).length > 0) L.push("## Acceptance tests", "Published in this branch: the Wall tests that ran and passed in verify.", ...arr<string>(wp?.files).map((f) => `- ${clip(f)}`), ...arr<string>(wp?.cmds).map((c) => `- Run: \`${clip(c)}\``), ""); /* FC-VERIFIED-PR-WITHOUT-ITS-TEST */ L.push("## NOT PROVEN", ...(i.notProven.length > 0 ? i.notProven.map((p) => `- ${p}`) : ["- none"]), "");
   if (rc) L.push(...costSection(rc));
-  L.push("## Receipt", `- Digest: ${i.receiptSha256 ? `sha256:${i.receiptSha256}` : "not recorded"}${i.signed === null ? "" : i.signed ? " (signed)" : " (UNSIGNED)"}`, `- ${i.sealAccuracy ?? SEAL_ACCURACY_NOT_MEASURED}`);
+  L.push("## Receipt", `- Digest: ${i.receiptSha256 ? `sha256:${i.receiptSha256}` : "not recorded"}${i.signed === null ? "" : i.signed ? " (signed)" : " (UNSIGNED)"}`, ...(i.sealAccuracy ? [`- ${i.sealAccuracy}`] : []));
   const rel = /(?:^|\/)(\.loki\/runs\/[^/]+\/receipt\.json)$/.exec(i.receiptPath ?? "")?.[1]; if (rel) L.push(`- File: ${rel}`); // repo-relative only: an absolute local path never goes into a public PR
   L.push(`- Verify: \`loki verify ${i.runId}\``);
   if (i.verdict === "VERIFIED") L.push(`- On another machine: the Proof passport in the Loki receipt comment (when issued) verifies offline (\`loki verify --pubkey pubkey.jwk receipt.dsse.json\`)${/^\d+\.\d+\.\d+/.test(version) ? "; or add this step to a workflow:" : "; or add the receipt-check action"}`);

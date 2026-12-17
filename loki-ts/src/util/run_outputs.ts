@@ -67,37 +67,37 @@ export function seededCorpusBlock(env: NodeJS.ProcessEnv = process.env): { seede
     return { seeded_corpus: { corpus_version: version, corpus_defects: ids.length, catch_rate: rate } };
   } catch { return {}; }
 }
-export const SEAL_ACCURACY_NOT_MEASURED = "Seal accuracy: not measured";
 const SEAL_ACCURACY_MAX_AGE_MS = 7 * 86_400_000, SPEC_PREFIXES = ["spec", "test", "check"];
 const LANG_BY_EXT: Record<string, string> = { ".py": "python", ".js": "javascript", ".ts": "typescript", ".go": "go", ".rs": "rust", ".java": "java", ".rb": "ruby", ".sh": "shell" };
 /** GAME10-03: the one Seal accuracy line, read from benchmarks/seeded-defects/results/wrong-pass.json (never typed). The stratum is the changed
  *  code's language (first changed file that is not a spec, test or check file, as measure.py picks it), the first passing check's runner, and the
- *  tier of the run measured with this receipt's model. The line says "not measured" for a loki version mismatch, a corpus other than the current
+ *  tier of the run measured with this receipt's model. There is no line (null) for a loki version mismatch, a corpus other than the current
  *  manifest, a missing stratum or a run measured over 7 days ago (its measured_at; missing or unparseable means not measured). The line sits in the signed body, so editing it breaks receipt_sha256. */
-export function sealAccuracyLine(changed: readonly string[], checks: readonly { cmd: string; result: string }[], model: string, env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): string {
+export function sealAccuracyLine(changed: readonly string[], checks: readonly { cmd: string; result: string }[], model: string, env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): string | null {
   try {
     const dir = env["LOKI_SEEDED_DEFECTS_DIR"] || join(REPO_ROOT, "benchmarks", "seeded-defects"), file = join(dir, "results", "wrong-pass.json");
     const corpus = createHash("sha256").update(readFileSync(join(dir, "manifest.json"))).digest("hex");
     const res = JSON.parse(readFileSync(file, "utf8")) as { manifest_sha256?: unknown; runs?: Record<string, unknown>[] };
-    if (res.manifest_sha256 !== corpus || !Array.isArray(res.runs)) return SEAL_ACCURACY_NOT_MEASURED;
+    if (res.manifest_sha256 !== corpus || !Array.isArray(res.runs)) return null;
     const first = changed.map((f) => basename(f)).find((b) => !SPEC_PREFIXES.some((p) => b.startsWith(p)));
     const lang = first === undefined ? "unknown" : LANG_BY_EXT[first.slice(first.lastIndexOf(".")).toLowerCase()] ?? "unknown";
     const runner = checks.find((c) => c.result === "pass")?.cmd.trim().split(/\s+/)[0];
     const run = res.runs.find((r) => typeof r["model"] === "string" && resolveClaudeModel(r["model"]) === resolveClaudeModel(model));
-    if (!runner || !run || run["loki_version"] !== getVersion() || run["corpus_sha256"] !== corpus || !Array.isArray(run["strata"])) return SEAL_ACCURACY_NOT_MEASURED;
+    if (!runner || !run || run["loki_version"] !== getVersion() || run["corpus_sha256"] !== corpus || !Array.isArray(run["strata"])) return null;
     const at = typeof run["measured_at"] === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(run["measured_at"]) ? Date.parse(run["measured_at"]) : NaN, age = nowMs - at; // the writer's own timestamp; file mtime resets on checkout
-    if (!(age >= 0 && age <= SEAL_ACCURACY_MAX_AGE_MS)) return SEAL_ACCURACY_NOT_MEASURED;
+    if (!(age >= 0 && age <= SEAL_ACCURACY_MAX_AGE_MS)) return null;
     const row = (run["strata"] as Record<string, unknown>[]).find((r) => r["language"] === lang && r["runner"] === runner);
     const n = row?.["n"], wp = row?.["wrong_pass"], up = row?.["wilson_upper_95"];
-    if (typeof n !== "number" || typeof wp !== "number" || typeof up !== "number" || !Number.isInteger(n) || !Number.isInteger(wp) || n < 1 || wp < 0 || wp > n || !(up >= 0 && up <= 1)) return SEAL_ACCURACY_NOT_MEASURED;
+    if (typeof n !== "number" || typeof wp !== "number" || typeof up !== "number" || !Number.isInteger(n) || !Number.isInteger(wp) || n < 1 || wp < 0 || wp > n || !(up >= 0 && up <= 1)) return null;
     return `Seal accuracy for ${lang}/${runner} at this tier: ${wp} wrong pass${wp === 1 ? "" : "es"} in ${n} seeded defects, 95% upper bound ${(up * 100).toFixed(1)}%, measured on ${getVersion()}`;
-  } catch { return SEAL_ACCURACY_NOT_MEASURED; }
+  } catch { return null; }
 }
-/** GAME10-03c: the signed accuracy line as a receipt carries it, for the PR body and `loki verify`. A missing or malformed field reads "not measured"; nothing is recomputed. */
-export const receiptSealAccuracy = (r: unknown): string => { const v = (r as { seal_accuracy?: unknown } | null)?.seal_accuracy; return typeof v === "string" && /^Seal accuracy[^\x00-\x1f\x7f]{0,300}$/.test(v) ? v : SEAL_ACCURACY_NOT_MEASURED; };
-export const sealAccuracyOfFile = (path: string | null): string => { try { return receiptSealAccuracy(JSON.parse(readFileSync(path ?? "", "utf8"))); } catch { return SEAL_ACCURACY_NOT_MEASURED; } };
-export function sealAccuracyBlock(changed: readonly string[], checks: readonly { cmd: string; result: string }[], model: string, env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): { seal_accuracy: string } {
-  return { seal_accuracy: sealAccuracyLine(changed, checks, model, env, nowMs) };
+/** GAME10-03c: the signed accuracy line as a receipt carries it, for the PR body and `loki verify`. A missing or malformed field, or the "not measured" line older receipts signed, gives null and no line is shown; nothing is recomputed. */
+export const receiptSealAccuracy = (r: unknown): string | null => { const v = (r as { seal_accuracy?: unknown } | null)?.seal_accuracy; return typeof v === "string" && /^Seal accuracy for [^\x00-\x1f\x7f]{0,300}$/.test(v) ? v : null; };
+export const sealAccuracyOfFile = (path: string | null): string | null => { try { return receiptSealAccuracy(JSON.parse(readFileSync(path ?? "", "utf8"))); } catch { return null; } };
+export function sealAccuracyBlock(changed: readonly string[], checks: readonly { cmd: string; result: string }[], model: string, env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): { seal_accuracy?: string } {
+  const line = sealAccuracyLine(changed, checks, model, env, nowMs);
+  return line === null ? {} : { seal_accuracy: line };
 }
 
 const REVERTED = "unrelated edit reverted:";
