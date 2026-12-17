@@ -927,22 +927,26 @@ console.log([thin === want, kept.every((k) => once(thin, k)), banned.filter((b) 
 # RELEASE A ONE BRIEF: every Claude route carries the decisions made, the repository's REVIEW.md rules (read from the base commit, on the path to the known
 # files) and the verified setup. Cell 1: the bare brief puts the decisions and the rules after the preflight block on both routes, the full route keeping its spec
 # block first. Cell 2: repoRulesBlock reads REVIEW.md at the root and in a known file's folder from the base commit (not the working tree), cuts a long text
-# and says so, and is "" with no base or no file. Plants: bareImplementBrief drops p.decisions (cell 1 reads false); repoRulesBlock reads the working tree
+# and says so, and is "" with no base or no file. Cell 3: the files the implement stage knows (implement.ts knownFiles: its own lists and understand.json's)
+# set LOKI_E10_GUIDANCE_PATHS, and the session's guidance read then carries the nested api/AGENTS.md and names its folder (none without the paths). Plants: bareImplementBrief drops p.decisions (cell 1 reads false); repoRulesBlock reads the working tree
 # (cell 2's edited-tree cell reads false).
 OB="$(cd "$ROOT/loki-ts" && OBT="$T/one-brief" bun --no-env-file --config=/dev/null -e '
 const cx = await import("./src/e10ext/context.ts"), ty = await import("./src/engine10/types.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs");
-const q = ty.taskBlock("add dark mode").join("\n\n"), p = { quotedTask: q, preflight: ["PRE"], contract: "CONTRACT", specBlocks: ["SPEC"], decisions: ["DECISIONS"], rules: "RULES", repoCard: "CARD", cardLine: null, finish: ty.TEXT_FINISH_LINE };
+const q = ty.taskBlock("add dark mode").join("\n\n"), p = { quotedTask: q, preflight: ["PRE"], contract: "CONTRACT", specBlocks: ["SPECBLOCK-1"], decisions: ["DECISIONS"], rules: "RULES", repoCard: "CARD", cardLine: null, finish: ty.TEXT_FINISH_LINE };
 const thin = cx.bareImplementBrief({ ...p, route: "thin" }, {}), full = cx.bareImplementBrief({ ...p, route: "full" }, {});
-const c1 = thin.startsWith([q, "PRE", "DECISIONS", "RULES", "CONTRACT"].join("\n\n")) && thin.includes("CARD\n\n" + cx.BARE_BOUNDARY) && !thin.includes("SPEC") && full.startsWith([q, "PRE", "SPEC", "DECISIONS", "RULES", "CONTRACT"].join("\n\n")) && thin.endsWith(ty.TEXT_FINISH_LINE);
+const c1 = thin.startsWith([q, "PRE", "DECISIONS", "RULES", "CONTRACT"].join("\n\n")) && thin.includes("CARD\n\n" + cx.BARE_BOUNDARY) && !thin.includes("SPECBLOCK-1") && full.startsWith([q, "PRE", "SPECBLOCK-1", "DECISIONS", "RULES", "CONTRACT"].join("\n\n")) && thin.endsWith(ty.TEXT_FINISH_LINE);
 const d = process.env.OBT; mkdirSync(d + "/api", { recursive: true }); const g = (...a) => execFileSync("git", ["-C", d, "-c", "user.name=t", "-c", "user.email=t@e.invalid", ...a], { encoding: "utf8" }).trim();
-g("init", "-q"); writeFileSync(d + "/REVIEW.md", "Never log a session token.\n"); writeFileSync(d + "/api/REVIEW.md", "Every handler checks the tenant.\n" + "x".repeat(9000) + "\n"); writeFileSync(d + "/api/h.ts", "x\n"); g("add", "."); g("commit", "-qm", "base");
+g("init", "-q"); writeFileSync(d + "/REVIEW.md", "Never log a session token.\n"); writeFileSync(d + "/api/REVIEW.md", "Every handler checks the tenant.\n" + "x".repeat(9000) + "\n"); writeFileSync(d + "/api/h.ts", "x\n"); writeFileSync(d + "/api/AGENTS.md", "Nested rule for the api folder.\n"); g("add", "."); g("commit", "-qm", "base");
 const base = g("rev-parse", "HEAD"); writeFileSync(d + "/REVIEW.md", "Planted on the work branch.\n");
 const b = cx.repoRulesBlock(d, base, ["api/h.ts"]), root = cx.repoRulesBlock(d, base, []);
+const im = await import("./src/engine10/stages/implement.ts"), pv = await import("./src/runner/providers.ts"), rd = d + "-run"; mkdirSync(rd, { recursive: true }); writeFileSync(rd + "/understand.json", JSON.stringify({ v: 1, task_sha256: "x", outcome: "answered", tries: 1, answer: null, files: ["web/page.tsx"] }));
+const known = im.knownFiles(rd, ["api/h.ts"], [], undefined), gr = pv.projectGuidanceRead(d, { LOKI_E10_BASE_SHA: base, [pv.GUIDANCE_PATHS_ENV]: JSON.stringify(known) });
+const c3 = JSON.stringify(known) === JSON.stringify(["api/h.ts", "web/page.tsx"]) && gr.text.includes("Nested rule for the api folder.") && (gr.record.folders ?? []).includes("api") && !pv.projectGuidanceRead(d, { LOKI_E10_BASE_SHA: base }).text.includes("Nested rule for the api folder.");
 const c2 = [b.startsWith(cx.REPO_RULES_LEAD + "\n"), b.includes("Never log a session token.") && b.includes("Every handler checks the tenant."), !b.includes("Planted on the work branch"), b.includes("[cut at 8000 characters; the rest is in REVIEW.md, api/REVIEW.md]"), root.includes("Never log a session token.") && !root.includes("tenant"), cx.repoRulesBlock(d, undefined, ["api/h.ts"]) === "", cx.repoRulesBlock(d + "/api", "0000000000000000000000000000000000000000", []) === ""];
-console.log([c1, ...c2].join(" "));
+console.log([c1, ...c2, c3].join(" "));
 ' 2>&1 | tail -1)"
-[ "$OB" = "true true true true true true true true" ] \
-    && ok "RELEASE A one brief: the bare brief carries the decisions and the review rules on both routes and the repository card on the thin route; repoRulesBlock reads REVIEW.md at the root and on the path to a known file from the base commit only, says where a long text was cut, and gives nothing with no base" \
+[ "$OB" = "true true true true true true true true true" ] \
+    && ok "RELEASE A one brief: the bare brief carries the decisions and the review rules on both routes and the repository card on the thin route; repoRulesBlock reads REVIEW.md at the root and on the path to a known file from the base commit only, says where a long text was cut, and gives nothing with no base; the known files (understand.json's included) make the session read a nested AGENTS.md" \
     || bad "RELEASE A one brief gave: $OB"
 
 prep_changeset() { # a public package that keeps changesets (the fixture's own manifest is private)

@@ -923,7 +923,7 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   const brief = sa.assumptionsBlock(a).join("\n"), sec = pr.assumedSection(a, r.data["understand"] as never, 'loki start "<the same task>"');
   const lines = im.statedLineCount(intake, undefined, { LOKI_E10_RUN_DIR: ctx.runDir }), titleOnly = im.statedLineCount(intake, undefined, { LOKI_E10_RUN_DIR: join(W, "none") });
   res("ASK1 vague goal: the assumption reaches the brief and the PR section, holds no label, and the stated line puts the goal on the thin route",
-    a.length === 1 && brief.includes("dark mode follows the system setting") && sec.startsWith(pr.ASSUMED_HEAD + "\n") && sec.includes("dark mode follows the system setting. Why: none. No test checks it and it does not hold the label")
+    a.length === 1 && brief.includes("dark mode follows the system setting") && sec.startsWith(pr.ASSUMED_HEAD + "\n") && sec.includes("dark mode follows the system setting. Why: none. No check was tied to it and it does not hold the label")
     && !se.runPickedChoice(a[0]!) && lines === 1 && titleOnly === 0 && cx.thinRoute("claude", "text", lines, null, "sonnet", { LOKI_E10_WORK_ROAD: "1" }) && !cx.thinRoute("claude", "text", titleOnly, null, "sonnet", { LOKI_E10_WORK_ROAD: "1" }) && !cx.thinRoute("claude", "text", lines, null, "haiku", { LOKI_E10_WORK_ROAD: "1" }),
     { a, sec, lines, titleOnly });
 }
@@ -947,7 +947,7 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   const sec = pr.assumedSection([...d, ...d2], null, "loki start x");
   res("ASK3 unattended default: an invented quote reads Evidence (none) and holds the label; a quote from the request reads task_preferred and does not; the PR says which",
     d.length === 1 && d[0]!.includes("Evidence (none)") && se.runPickedChoice(d[0]!) && d2.length === 1 && d2[0]!.includes("Evidence (task_preferred)") && !se.runPickedChoice(d2[0]!)
-    && sec.includes("Loki chose option 1, Delete them") && sec.includes("holds the label below VERIFIED until a person confirms it") && sec.includes("(task preferred). The reason decides it, so it does not hold the label")
+    && sec.includes("Loki chose option 1, Delete them") && sec.includes("No evidence Loki could confirm decides it, so it holds the label below VERIFIED until a person confirms it") && sec.includes("(task preferred). The reason decides it, so it does not hold the label")
     && JSON.stringify([...d, ...d2].map(se.runPickedChoice)) === "[true,false]" && r.data["question_blocked"] === undefined, { d, d2, sec });
 }
 // Leg 4: a blocking question unattended stops the run before any session (question_blocked, with the card); the PR leads with the held head; loki answer's

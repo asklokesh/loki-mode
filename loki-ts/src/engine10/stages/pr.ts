@@ -194,11 +194,11 @@ export function assumedSection(assumptions: unknown, understand: { outcome?: unk
   if (!list.length && !failed) return "";
   const item = (a: string): string => {
     const m = /^Open choice: "(.*)" -> implement option (\d+): "(.*)"\. Evidence \(([a-z_]+)\): (.*?)\.?$/s.exec(a), held = runPickedChoice(a);
-    const holds = held ? "Nothing in the repository decides it, so it holds the label below VERIFIED until a person confirms it." : m?.[4] === "existing_tests" ? "An existing test decides it (named in the reason), so it does not hold the label." : "The reason decides it, so it does not hold the label.";
+    const holds = held ? "No evidence Loki could confirm decides it, so it holds the label below VERIFIED until a person confirms it." : m?.[4] === "existing_tests" ? "An existing test decides it (named in the reason), so it does not hold the label." : "The reason decides it, so it does not hold the label.";
     if (m) return `- ${one(m[1]!, 200)}: Loki chose option ${m[2]}, ${one(m[3]!, 160)}. Why: ${one(m[5]!)} (${m[4]!.replace(/_/g, " ")}). ${holds}`;
     if (a.startsWith("Open choice:")) return `- ${one(a, 500)} ${holds}`;
     const p = /^(.*) \(evidence: (.*)\)$/s.exec(a);
-    return `- ${one(p ? p[1]! : a)}. Why: ${p ? one(p[2]!, 200) : "not recorded"}. No test checks it and it does not hold the label; check it against what you meant.`;
+    return `- ${one(p ? p[1]! : a)}. Why: ${p ? one(p[2]!, 200) : "not recorded"}. No check was tied to it and it does not hold the label; check it against what you meant.`;
   };
   return [ASSUMED_HEAD, `If one is wrong, start again with the right choice written in the task (${rerun}); Loki then builds that instead.`, "", ...(failed ? [`- ${failed}`] : []), ...list.map(item), ""].join("\n") + "\n";
 }

@@ -3813,15 +3813,15 @@ case "$TWF" in "PARTIAL thin=true exit=done pa=no_script rounds=1 "*" reruns=0 l
     [ "$TWSESS" = "author prover " ] && ok "THIN-WRAP stub run 11: the prover left no script, the author's own script is not run, and the run is PARTIAL with the independent-proof note; no author turn asks for a script" || bad "THIN-WRAP stub run 11 sessions: '$TWSESS'" ;;
     *) bad "THIN-WRAP stub run 11 gave: $TWF (sessions '$TWSESS')" ;; esac
 # RELEASE A ASK5: a text goal with its own list (list.md, two lines, the work road) now takes the thin route: the author once, then a prover that did not write
-# the change. The change is wrong (multiply returns a + b) and the prover's two checks only show that multiply exists, which also fails, silently, on the code
-# without the change. The line check marks both lines MET. The run must not read VERIFIED: an existence check is no proof of what the line asks.
-# Plant: thinRoute back to `source === "issue"` (the text goal takes the full route: thin=false, brief=full).
-tw_cfg; echo wrong > "$TWD/cfg/first"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
+# the change. Cell 11's shape on a text goal: the change is wrong (multiply returns a + b), the author leaves its own proof script whose checks pass, the
+# prover leaves none, and the line check marks both lines MET. The author's script never counts, so the run must not read VERIFIED, and it is held by the
+# independent-proof note. Plants: thinRoute back to `source === "issue"` (thin=false, brief=full); noOwnProofNotes ignores `independent` (noindep=no).
+tw_cfg; echo wrong > "$TWD/cfg/first"; tw_script author.sh 'true' 'true'
 TW_TASK="$RWD/list.md" tw_engine text-wrong; TWF="$(tw_facts)"
 case "$TWF" in "VERIFIED "*) bad "RELEASE A ASK5: a wrong text-goal change read VERIFIED: $TWF" ;;
-    *" thin=true exit=done pa=script "*" brief=thin "*" leak=no")
+    "PARTIAL thin=true exit=done pa=no_script "*" rerun=no noindep=yes "*" brief=thin "*" leak=no")
     [ "$TWSESS" = "author prover " ] && grep -qE '"road": ?"work"' "$TWRUN/events.jsonl" && grep -qF 'Then run the product the way a person reaches what you changed' "$TWRUN/implement-brief.txt" && grep -qF 'LOKI_UNFINISHED: <what is left> when something the task requires' "$TWRUN/implement-brief.txt" \
-        && ok "RELEASE A ASK5: a wrong text-goal change on the thin route (the author once, an independent prover, the run-the-product line and the task's finish line in the brief) is not VERIFIED when its proof only shows a new function exists ($TWF)" || bad "RELEASE A ASK5 sessions '$TWSESS' road or brief: $(grep -o '"road": *"[a-z]*"' "$TWRUN/events.jsonl" | head -1)" ;;
+        && ok "RELEASE A ASK5: a wrong text-goal change on the thin route (the author once, an independent prover, the run-the-product line and the task's finish line in the brief) whose author left a passing script of its own and whose prover left none is PARTIAL with the independent-proof note, never VERIFIED ($TWF)" || bad "RELEASE A ASK5 sessions '$TWSESS' road or brief: $(grep -oE '"road": ?"[a-z]*"' "$TWRUN/events.jsonl" | head -1)" ;;
     *) bad "RELEASE A ASK5 gave: $TWF (sessions '$TWSESS')" ;; esac
 # Cell 12: LOKI_E10_THIN_WRAP=0 is the 11.185.0 route: the full brief on file, no prover, no thin record. (The RW-02 issue json legs above keep their exact
 # 11.185.0 expectations with the same switch.)
