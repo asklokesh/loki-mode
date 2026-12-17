@@ -73,10 +73,13 @@ export function reviewReread(s: unknown, tree: string): { from: string; findings
   const o = s as Record<string, unknown>, from = o["tree"], open = o["still_open"], findings = typeof o["findings"] === "number" ? o["findings"] : 0;
   if (typeof from !== "string" || !/^[0-9a-f]{40,64}$/.test(from) || from === tree || (o["follow"] === true && findings > 0 && open === null)) return null;
   const rd = (o["read"] ?? {}) as { notes?: unknown; reasons?: unknown }, notes = Array.isArray(rd.notes) ? rd.notes : [], needOwn = o["level"] === "block" || o["changed_unread"] === true;
-  if (needOwn && Array.isArray(rd.reasons) && rd.reasons.length > notes.length) return null; // the read's notes are a capped view: a finding past the cap could never be named still open
+  if (needOwn && notesCapped(notes.length, Array.isArray(rd.reasons) ? rd.reasons.length : 0)) return null; // the read's notes are a capped view: a finding past the cap could never be named still open
   const own = needOwn ? notes.filter((n): n is string => typeof n === "string").map(reviewNoteBody) : [];
   return { from, findings: [...new Set([...(Array.isArray(open) ? open : []).filter((t): t is string => typeof t === "string" && !QUESTION_HOLD.test(t)), ...own])] };
 }
+/** A review's notes are cut at xreview.ts MAX_NOTES (5) while its reasons are grouped whole findings, so a review that shows that many notes, or more reasons
+ *  than notes, may hold findings no note names: nothing can be re-judged by number then. Pure. */
+export const notesCapped = (notes: number, reasons: number): boolean => notes >= 5 || reasons > notes;
 /** The text of a review note without its `cross-review <level> (<provider>): ` lead. Pure. */
 export const reviewNoteBody = (n: string): string => n.replace(/^cross-review \w+ \([^)]*\):\s*/, "");
 const QUESTION_HOLD = /^QUESTION: /; // implement.ts QUESTION_HOLD_LEAD
