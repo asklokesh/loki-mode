@@ -80,6 +80,9 @@ A check proves the change only with a test that fails on the base commit and pas
 runner's report. A run on the base commit that crashed before any test is not a failure of a test. With `bun test`, a test
 file that imports something the base commit does not have yet is such a crash, so give an existing name in that test.
 
+A dependency Loki does not read (named only in `setup.py` or under `[tool.poetry.dependencies]`) is missing on both commits, so a
+pull request that adds a module of that name can turn such a check green: read what it adds.
+
 Limits: a test helper outside any test-named folder or file counts as source, and the code under test runs in the same
 process as the test, so a VERIFIED result does not replace reading the diff of an author you do not trust. When one
 account opened both the issue and the pull request, the result says so. GitHub lets anyone with write access edit another
