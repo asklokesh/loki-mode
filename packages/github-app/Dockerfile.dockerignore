@@ -16,5 +16,6 @@
 **/dist
 **/.env
 **/.env.*
+**/*.env
 **/*.log
 **/.DS_Store

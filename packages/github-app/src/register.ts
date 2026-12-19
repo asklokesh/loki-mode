@@ -3,8 +3,8 @@
 // the App id, private key and webhook secret, which go to a file with mode 600 that the person names. Nothing secret is printed or logged.
 import { Octokit } from "octokit";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, existsSync, openSync, writeSync } from "node:fs";
-import { hostInfo } from "./config.ts";
+import { closeSync, openSync, unlinkSync, writeSync } from "node:fs";
+import { hostInfo, installUrl } from "./config.ts";
 import { manifest } from "./manifest.ts";
 
 const USAGE = `Usage: bun run register -- --url https://where-the-service-runs.example --out ./loki-verify-app.env [--org ORG] [--name NAME] [--private]
@@ -45,7 +45,13 @@ export async function main(argv: string[], env: Record<string, string | undefine
   if (a.error || !a.url || !a.out) { process.stderr.write(`${a.error ?? "--url and --out are required"}\n\n${USAGE}`); return 2; }
   let hi;
   try { hi = hostInfo(env["GH_HOST"]); new URL(a.url); if (!/^https?:\/\//i.test(a.url)) throw new Error("--url must start with http:// or https://"); } catch (e) { process.stderr.write(`${(e as Error).message}\n`); return 2; }
-  if (existsSync(a.out)) { process.stderr.write(`${a.out} already exists; name a new file so no credentials are overwritten\n`); return 2; }
+  // The file is made before anything is registered: the one-time code and the key exist only once, so a path that cannot be written must fail now.
+  let fd: number;
+  try { fd = openSync(a.out, "wx", 0o600); } catch (e) {
+    process.stderr.write((e as { code?: string }).code === "EEXIST" ? `${a.out} already exists; name a new file so no credentials are overwritten\n` : `cannot create ${a.out}: ${(e as Error).message.split("\n")[0]}\n`);
+    return 2;
+  }
+  let wrote = false, closed = false;
 
   const state = randomBytes(16).toString("hex");
   let done = false;
@@ -74,10 +80,8 @@ export async function main(argv: string[], env: Record<string, string | undefine
         try {
           const ox = new Octokit({ ...(hi.api ? { baseUrl: hi.api } : {}), userAgent: "loki-verify-app-register" });
           const c = (await ox.request("POST /app-manifests/{code}/conversions", { code })).data as { id: number; slug: string; pem: string; webhook_secret: string; html_url?: string };
-          const fd = openSync(a.out!, "wx", 0o600);
-          try { writeSync(fd, envFile(c, hi.host)); } finally { closeSync(fd); }
-          chmodSync(a.out!, 0o600);
-          process.stdout.write(`Registered App ${c.slug} (id ${c.id}).\nWrote ${a.out} (mode 600): APP_ID, APP_SLUG, WEBHOOK_SECRET, PRIVATE_KEY${hi.host ? ", GH_HOST" : ""}. Nothing secret was printed.\nInstall link: ${hi.web}/apps/${c.slug}/installations/new\nNext: run the service with these values in its environment (packages/github-app/README.md).\n`);
+          try { writeSync(fd, envFile(c, hi.host && hi.web.startsWith("http://") ? hi.web : hi.host)); wrote = true; } finally { closeSync(fd); closed = true; }
+          process.stdout.write(`Registered App ${c.slug} (id ${c.id}).\nWrote ${a.out} (mode 600): APP_ID, APP_SLUG, WEBHOOK_SECRET, PRIVATE_KEY${hi.host ? ", GH_HOST" : ""}. Nothing secret was printed.\nInstall link: ${c.html_url ? `${c.html_url.replace(/\/+$/, "")}/installations/new` : installUrl(hi, c.slug)}\nNext: run the service with these values in its environment (packages/github-app/README.md).\n`);
           setTimeout(() => finish(0), 200);
           return new Response("Registered. The credentials were written to the file you named. You can close this tab.\n");
         } catch (e) {
@@ -93,6 +97,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
   process.stdout.write(`Open http://127.0.0.1:${port}/ in your browser to register on ${hi.web}.\n`);
   const code = await finished;
   void server.stop();
+  if (!wrote) { if (!closed) closeSync(fd); try { unlinkSync(a.out); } catch { /* nothing to remove */ } }
   return code;
 }
 

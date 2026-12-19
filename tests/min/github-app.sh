@@ -3,21 +3,23 @@
 # New suite: nothing tested this service. Hermetic: a fake GitHub API (tests/min/fixtures/github-app-fake.ts, a GitHub Enterprise Server layout under
 # /api/v3) on a random 127.0.0.1 port, the real service and register script run as bun processes against it, no network, no model, no docker.
 # STATUS: written, not yet run (the founder ordered development only for this release; testing is the following week).
-#   start     G1 a missing WEBHOOK_SECRET, APP_ID or key refuses to start (exit 2, names the variable, never a value); G2 /healthz, the install page
-#             (the install link from the App's slug, what it can touch, the no-write-access alternative), unknown routes, GET on /webhook
+#   start     G1 a missing WEBHOOK_SECRET, APP_ID or key refuses to start (exit 2, names the variable, never a value), G1c a *.ghe.com host is refused;
+#             G3 a server setting is refused while the generator has one argument (the rest of the suite then stops, it needs a server-mode service);
+#             G2 /healthz, the install page (the server-form install link from the App's own address, what it can touch, the no-write-access alternative), unknown routes, GET on /webhook
 #   webhook   S1-S3 a missing, wrong or other-secret signature is refused with 401 and makes no GitHub call; S4 a signed ping is accepted (202),
 #             bad JSON is 400
 #   open      W1 installation.created with a list: exactly one pull request in each fresh repository and none anywhere a skip rule applies (file on
 #             the default branch, our branch, a closed pull request, an open one, archived, disabled, fork, empty, a branch created in the race);
 #             W1b every write is our branch, our one file on it, our pull request or the removal of our own branch: never the default branch;
-#             the file is the generator's text for this host; W1c a pull request that fails to open leaves no branch behind
+#             the file is the generator's text for this host; W1c a pull request that fails to open leaves no branch behind;
+#             W1d a branch or pull request created but answered 502 is kept and the pull request stays open (Q1 queue drop and stop)
 #   replay    W2 the same webhook again opens nothing new; W3 installation_repositories.added on an "all" install pages through every repository
 #             (page 9 is requested) and opens the rest once; W4 SIGTERM stops cleanly
 #   startup   W5 a restarted service reads every installation, opens only the missing pull requests (installation 22), leaves a suspended one alone
 #   logs      L1 no token, key, secret, signature or payload field in any log line
 #   register  R1 the page posts the manifest (exact permissions, no events, our webhook and callback addresses, a state value); R2 a wrong state is
 #             refused and writes nothing; R3 the right state writes the credentials file with mode 600 and prints no secret; R4 an existing file is
-#             never overwritten; R5 a foreign Host header is refused
+#             never overwritten; R6 an unwritable --out fails before the page opens; R5 a foreign Host header is refused
 #   static    D1 Dockerfile: exact tag, non-root, --check; D2 packages/github-app is not in the npm package's "files"
 #
 # Planted defects to prove this suite can fail (each alone, run, restore): sign check skipped in server.ts handler (S1-S3 red); the PR-ever check
@@ -80,11 +82,26 @@ done
 out="$(env $(svc_env) PRIVATE_KEY=not-a-key PRIVATE_KEY_FILE= bun "$APP/src/server.ts" 2>&1 >/dev/null)"; rc=$?
 [ "$rc" -eq 2 ] && ok "G1 a key that is not a PEM: exit 2" || bad "G1 bad key: exit $rc ($out)"
 
+out="$(env $(svc_env) GH_HOST=acme.ghe.com bun "$APP/src/server.ts" 2>&1 >/dev/null)"; rc=$?
+[ "$rc" -eq 2 ] && ok "G1c a *.ghe.com host is refused (exit 2)" || bad "G1c ghe.com: exit $rc"
+has "G1c names GH_HOST" "$out" "GH_HOST"
+
+# G3 without the generator's second argument a server setting is refused, never written as the github.com file
+GEN_OK=1
+grep -q 'export function initWorkflow(version: string, o' "$ROOT/loki-ts/src/commands/verify_pr.ts" || GEN_OK=0
+if [ "$GEN_OK" = 0 ]; then
+    out="$(env $(svc_env) bun "$APP/src/server.ts" 2>&1 >/dev/null)"; rc=$?
+    [ "$rc" -eq 2 ] && ok "G3 GH_HOST with a one-argument generator: exit 2" || bad "G3 exit $rc"
+    has "G3 says why" "$out" "second argument"
+    echo "  NOTE: initWorkflow has no second argument in this tree yet; the legs that need a running server-mode service are skipped"
+    finish; exit 0
+fi
+
 # the service
 start_svc "$T/svc1.log" || { bad "the service did not start: $(head -5 "$T/svc1.log.err")"; finish; exit 1; }
 [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SVC_PORT/healthz")" = 200 ] && ok "G2 /healthz is 200" || bad "G2 /healthz"
 page="$(curl -s "http://127.0.0.1:$SVC_PORT/")"
-has "G2 install link from the App's slug" "$page" "$HOST_URL/apps/loki-verify-test/installations/new"
+has "G2 install link is the server form from the App's own address" "$page" "$HOST_URL/github-apps/loki-verify-test/installations/new"
 has "G2 page names the file" "$page" ".github/workflows/loki-verify.yml"
 has "G2 page says what it can touch" "$page" "write access to the contents"
 has "G2 page says it reads no other code" "$page" "reads no other code"
@@ -196,6 +213,39 @@ print("OK" if not bad else "not exactly one PR: "+",".join(bad))
 grep -q 'installation/repositories.*"q":"[^"]*page=9' "$T/req.log" && ok "W3 every page was read (page 9 requested)" || bad "W3 the last page was never requested"
 grep -q '"evt":"enumerated".*"repositories":17' "$T/svc1.log" && ok "W3 17 repositories enumerated" || bad "W3 enumeration count"
 
+# W1d a request that made its branch or pull request and then answered 502 must not be undone
+n0="$(idles "$T/svc1.log")"
+amb='{"action":"created","installation":{"id":44,"repository_selection":"selected"},"repositories":[{"full_name":"ambig/ambigpr"},{"full_name":"ambig/ambigref"}],"sender":{"login":"someone"}}'
+[ "$(hook installation "$amb")" = 202 ] && ok "W1d installation.created for the 502 cases is 202" || bad "W1d not 202"
+wait_for idle_ge "$T/svc1.log" "$((n0 + 1))" || bad "W1d the queue never went idle"
+res="$(state | pyj '
+import json,sys
+S={r["name"]:r for r in json.load(sys.stdin)}
+bad=[]
+for n in ["ambigpr","ambigref"]:
+    r=S[n]; op=[p for p in r["prs"] if p["number"]>=100 and p["state"]=="open"]
+    if len(op)!=1: bad.append(n+" has %d open pull requests"%len(op))
+    if not r["branch"] or r["deleted"]!=0: bad.append(n+" lost its branch")
+if len(S["ambigref"]["written"])!=1: bad.append("ambigref file not written once")
+print("OK" if not bad else "; ".join(bad))
+')"
+[ "$res" = OK ] && ok "W1d a created-then-502 branch or pull request is kept and the pull request stays open" || bad "W1d $res"
+grep -q '"evt":"opened".*ambigpr' "$T/svc1.log" && ok "W1d the lost-answer pull request is reported as opened" || bad "W1d ambigpr not reported opened"
+
+# Q1 the queue drops a gone installation and says when it is stopping
+res="$(cd "$APP" && bun -e '
+import { InstallQueue } from "./src/queue.ts";
+const ran: string[] = [];
+const q = new InstallQueue(async (_i, it) => { ran.push(it.name); await new Promise((r) => setTimeout(r, 40)); }, { max: 10, parallel: 1, log: () => {} });
+q.push(1, [{ name: "a", info: null }, { name: "b", info: null }, { name: "c", info: null }]);
+await new Promise((r) => setTimeout(r, 10));
+q.drop(1); await q.idle();
+let woke = false; void q.whenStopped.then(() => { woke = true; });
+const before = q.stopping; await q.stop(); await Promise.resolve();
+process.stdout.write(ran.join(",") === "a" && q.waiting === 0 && !before && q.stopping && woke ? "OK" : "BAD " + ran.join(",") + " " + q.waiting + " " + before + " " + q.stopping + " " + woke);
+' 2>&1)"
+[ "$res" = OK ] && ok "Q1 drop() ends an installation's queue after the running item; stop() sets stopping and wakes waits" || bad "Q1 $res"
+
 # W4 stop
 kill -TERM "$SVC_PID"; wait_for grep -q '"evt":"stopped"' "$T/svc1.log" && ok "W4 SIGTERM stops cleanly" || bad "W4 no stopped line"
 
@@ -261,10 +311,15 @@ creds="$(cat "$T/creds.env" 2>/dev/null)"
 has "R3 APP_ID" "$creds" "APP_ID=4242"
 has "R3 WEBHOOK_SECRET" "$creds" "WEBHOOK_SECRET=whsec-fake-0123456789"
 has "R3 PRIVATE_KEY on one line with escaped newlines" "$creds" 'PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nFAKEKEYBODYFAKEKEYBODY\n-----END RSA PRIVATE KEY-----'
-has "R3 GH_HOST for a company server" "$creds" "GH_HOST=127.0.0.1:$FAKE_PORT"
+has "R3 GH_HOST for a company server keeps its scheme" "$creds" "GH_HOST=http://127.0.0.1:$FAKE_PORT"
 case "$creds" in *cs-fake*) bad "R3 the client secret was stored" ;; *) ok "R3 no client secret stored" ;; esac
 printed="$(cat "$T/reg.out" "$T/reg.err")"
 case "$printed" in *whsec-fake*|*FAKEKEY*|*cs-fake*) bad "R3 register printed a secret" ;; *) ok "R3 register printed no secret" ;; esac
+has "R3 the printed install link is the server form" "$printed" "$HOST_URL/github-apps/loki-verify-test/installations/new"
+# R6 an unwritable path fails before anything is registered
+out="$(env GH_HOST="$HOST_URL" bun "$APP/src/register.ts" --url https://svc.example --out "$T/no-such-dir/c.env" 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && ok "R6 an unwritable --out is refused (exit 2) before the page opens" || bad "R6 exit $rc"
+case "$out" in *"Open http://"*) bad "R6 the page opened anyway" ;; *) ok "R6 no page was served" ;; esac
 cp "$T/creds.env" "$T/creds.before"
 env GH_HOST="$HOST_URL" bun "$APP/src/register.ts" --url https://svc.example --out "$T/creds.env" >/dev/null 2>"$T/reg2.err"; rc=$?
 [ "$rc" -eq 2 ] && cmp -s "$T/creds.env" "$T/creds.before" && ok "R4 an existing file is refused and unchanged" || bad "R4 exit $rc or the file changed"

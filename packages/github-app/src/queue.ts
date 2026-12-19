@@ -17,6 +17,9 @@ export class InstallQueue {
   private total = 0;
   private stopped = false;
   private idleWaiters: Array<() => void> = [];
+  private markStopped: () => void = () => {};
+  /** Resolves when stop() is called: lets a long wait (a rate-limit sleep, the pause between pull requests) end early. */
+  readonly whenStopped: Promise<void> = new Promise((r) => { this.markStopped = r; });
   constructor(private run: Run, private o: { max: number; parallel: number; log: Log }) {}
 
   /** Queues items for an installation; items over the cap are dropped and logged, never silently. */
@@ -56,8 +59,12 @@ export class InstallQueue {
     if (this.active.size === 0 && this.pending.size === 0) { this.o.log("idle"); for (const w of this.idleWaiters.splice(0)) w(); }
   }
 
+  /** Drops everything still queued for one installation (it was uninstalled or suspended). A repository already running finishes. */
+  drop(installation: number): void { const m = this.pending.get(installation); if (m) { this.total -= m.size; m.clear(); } }
+  /** True once stop() was called: a handler that walks many repositories checks it between repositories. */
+  get stopping(): boolean { return this.stopped; }
   /** Drops everything queued and resolves once the repository in progress (if any) is finished, so a stop never leaves a branch without its pull request. */
-  stop(): Promise<void> { this.stopped = true; this.pending.clear(); this.total = 0; return this.idle(); }
+  stop(): Promise<void> { this.stopped = true; this.pending.clear(); this.total = 0; this.markStopped(); return this.idle(); }
   get waiting(): number { return this.total; }
   /** Resolves when nothing is queued or running. */
   idle(): Promise<void> { return this.active.size === 0 && this.pending.size === 0 ? Promise.resolve() : new Promise((r) => this.idleWaiters.push(r)); }

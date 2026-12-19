@@ -8,6 +8,7 @@
 # Option 2). .env.example is the committed placeholder template.
 .env
 .env.*
+*.env
 !.env.example
 .loki-oauth-credentials.json
 

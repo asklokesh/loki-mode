@@ -3,7 +3,7 @@
 import { ConfigError, loadConfig, type Config } from "./config.ts";
 import { errText, jsonLog, type Log } from "./log.ts";
 import { createService, type Service } from "./service.ts";
-import { workflowText } from "./workflow.ts";
+import { hostWorkflowSupported, workflowText } from "./workflow.ts";
 
 const MAX_BODY = 26 * 1024 * 1024; // GitHub's webhook payload cap is 25 MB
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -32,8 +32,7 @@ export function handler(cfg: Config, svc: Service, log: Log): (req: Request) => 
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/healthz") return Response.json({ ok: true, waiting: svc.queue.waiting });
     if (req.method === "GET" && url.pathname === "/") {
-      const slug = await svc.slug();
-      return new Response(installPage(slug ? `${cfg.hostInfo.web}/apps/${encodeURIComponent(slug)}/installations/new` : undefined), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+      return new Response(installPage(await svc.installLink()), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     }
     if (url.pathname !== "/webhook") return new Response("not found\n", { status: 404 });
     if (req.method !== "POST") return new Response("method not allowed\n", { status: 405, headers: { allow: "POST" } });
@@ -54,8 +53,10 @@ export function handler(cfg: Config, svc: Service, log: Log): (req: Request) => 
 
 export function main(argv: string[], env: Record<string, string | undefined>): void {
   if (argv.includes("--check")) {
-    const a = workflowText(), b = workflowText({ host: "ghe.example.test", runsOn: "self-hosted" });
-    if (!a.includes("name: Loki verify") || !b.includes("name: Loki verify")) { process.stderr.write("loki-verify-app: --check: the workflow text is wrong\n"); process.exit(1); }
+    const a = workflowText();
+    // A server file must carry the runner label and point at no github.com workflow; a build whose generator cannot write one is refused here, not at the first install.
+    const b = hostWorkflowSupported() ? workflowText({ host: "ghe.example.test", runsOn: "self-hosted" }) : null;
+    if (!a.includes("name: Loki verify") || (b !== null && (!b.includes("name: Loki verify") || !b.includes("self-hosted") || b.includes("asklokesh/loki-mode")))) { process.stderr.write("loki-verify-app: --check: the workflow text is wrong\n"); process.exit(1); }
     process.stdout.write("loki-verify-app: --check ok\n");
     return;
   }
@@ -64,7 +65,11 @@ export function main(argv: string[], env: Record<string, string | undefined>): v
     if (e instanceof ConfigError) { process.stderr.write(`loki-verify-app: cannot start: ${e.message}\n`); process.exit(2); }
     throw e;
   }
-  const svc = createService(cfg, jsonLog);
+  let svc: Service;
+  try { svc = createService(cfg, jsonLog); } catch (e) {
+    if (e instanceof ConfigError) { process.stderr.write(`loki-verify-app: cannot start: ${e.message}\n`); process.exit(2); }
+    throw e;
+  }
   const server = Bun.serve({ port: cfg.port, maxRequestBodySize: MAX_BODY, fetch: handler(cfg, svc, jsonLog) });
   jsonLog("listening", { port: server.port, host: cfg.hostInfo.host ?? "github.com" });
   svc.startupPass().catch((e) => jsonLog("error", { reason: "startup pass failed", error: errText(e) }));

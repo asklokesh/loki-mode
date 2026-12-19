@@ -19,9 +19,13 @@ export function hostInfo(raw: string | undefined): HostInfo {
   if (v === "" || /^(https?:\/\/)?(www\.)?github\.com\/?$/i.test(v)) return { host: undefined, api: undefined, web: "https://github.com" };
   let u: URL;
   try { u = new URL(/^https?:\/\//i.test(v) ? v : `https://${v}`); } catch { throw new ConfigError("GH_HOST is not a valid host or URL"); }
+  if (/(^|\.)ghe\.com$/i.test(u.hostname)) throw new ConfigError("GH_HOST: a GitHub Enterprise Cloud data residency host (*.ghe.com) keeps its API at api.<host>, which this service does not support yet");
   if (u.username || u.password || (u.pathname !== "/" && u.pathname !== "") || u.search || u.hash) throw new ConfigError("GH_HOST must be a bare host or origin, with no credentials or path");
   return { host: u.host, api: `${u.origin}/api/v3`, web: u.origin };
 }
+
+/** Where an App is installed: /apps/<slug> on github.com, /github-apps/<slug> on a GitHub Enterprise Server (its documented form). */
+export const installUrl = (hi: HostInfo, slug: string): string => `${hi.web}/${hi.host ? "github-apps" : "apps"}/${encodeURIComponent(slug)}/installations/new`;
 
 export interface Config {
   appId: number;
