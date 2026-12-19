@@ -1,0 +1,173 @@
+// Driver for tests/min/control-ui.sh: GET /v1/verify-pr/checks and GET /v1/verify-pr/setup (packages/control-plane/src/server/repos.ts), release 11.250.0.
+// Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: control-hub.ts drives the Hub's older read routes and none owns the pull request check routes.
+// In-process, gh stubbed (the ghImpl seam), nothing bound, no network, no real gh. Usage: bun control-verify-routes.ts <repo root> <temp dir>
+//
+// Planted defects (each applied to one file after this driver was written, seen red, then restored with git checkout; run 2026-12-19):
+//   P1 repos.ts parseChecks: take runs[runs.length - 1] (the oldest rerun) instead of the newest: V1 "a rerun" red.
+//   P2 repos.ts kindOfExternalId: return m[1] without checking the list: V3 red.
+//   P3 repos.ts mountVerifyPr: drop the peerIsLoopback guard of /setup: V5 red.
+//   P4 repos.ts setup: treat any non-zero gh answer on the file as "not set up": S2 "a gh failure is not a 404" red.
+//   P5 repos.ts checks: skip the 60 s cache: V7 red.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
+process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json");
+const CP = join(ROOT, "packages/control-plane/src");
+const verFile = join(T, "VERSION"); writeFileSync(verFile, "9.8.7\n"); process.env.LOKI_VERSION_FILE = verFile;
+const { createApp } = await import(join(CP, "server/app.ts"));
+const schema = await import(join(CP, "db/schema.ts"));
+const vp = await import(join(ROOT, "loki-ts/src/commands/verify_pr.ts"));
+for (const k of ["log", "warn", "error", "info", "debug"] as const) (console as unknown as Record<string, () => void>)[k] = () => {};
+process.stderr.write = (() => true) as typeof process.stderr.write;
+
+const out: string[] = [];
+const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
+const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
+const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
+
+type Gh = (argv: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
+let n = 0;
+const mk = (gh: Gh) => { const dir = join(T, `app-${++n}`); rmSync(dir, { recursive: true, force: true }); mkdirSync(join(dir, "repo"), { recursive: true }); return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ghImpl: gh }); };
+const call = async (t: ReturnType<typeof mk>, path: string, peer = "127.0.0.1") => {
+  const r = await t.app.fetch(new Request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1" } }), { requestIP: () => ({ address: peer }) });
+  const text = await r.text(); let json: any = {}; try { json = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: r.status, text, json };
+};
+
+const run = (o: { name?: string; ext?: string | null; title?: string; summary?: string; conclusion?: string | null; at?: string | null }) => ({ name: o.name ?? "Loki verify", externalId: o.ext ?? null, title: o.title ?? "", summary: o.summary ?? "", conclusion: o.conclusion ?? null, status: "COMPLETED", completedAt: o.at ?? null, permalink: "https://github.com/acme/api/runs/1" });
+const node = (num: number, runs: unknown[][], extra: Record<string, unknown> = {}) => ({ number: num, title: `Change ${num}`, url: `https://github.com/acme/api/pull/${num}`, updatedAt: "2026-12-18T10:00:00Z", author: { login: "dev1" }, headRefOid: "a".repeat(40), commits: { nodes: [{ commit: { checkSuites: { nodes: runs.map((r) => ({ checkRuns: { nodes: r } })) } } }] }, ...extra });
+const answer = (nodes: unknown[], total = nodes.length) => JSON.stringify({ data: { repository: { pullRequests: { totalCount: total, nodes } } } });
+
+await leg("V1 the answer's shape: one row per open pull request, the newest Loki verify run of its head commit, the run's own text", async () => {
+  const calls: string[][] = [];
+  const t = mk(async (argv) => { calls.push(argv); return { code: 0, stdout: answer([
+    node(7, [[run({ ext: "loki-verify/1 VERIFIED", title: "Verified: the test went from failing to passing", summary: "S", conclusion: "SUCCESS", at: "2026-12-18T09:00:00Z" })]]),
+    node(8, [[run({ ext: "loki-verify/1 FAILED", title: "older", conclusion: "FAILURE", at: "2026-12-18T08:00:00Z" })], [run({ ext: "loki-verify/1 TESTED", title: "a rerun", conclusion: "NEUTRAL", at: "2026-12-18T09:30:00Z" }), run({ name: "Other check", ext: "loki-verify/1 BLOCKED" })]]),
+  ], 3), stderr: "" }; });
+  const r = await call(t, "/v1/verify-pr/checks?repo=acme/api");
+  eq(r.status, 200, r.text.slice(0, 200));
+  eq(Object.keys(r.json).sort(), ["prs", "read_at", "repo", "truncated"], "top keys");
+  eq([r.json.repo, r.json.truncated, r.json.prs.length], ["acme/api", true, 2], "repo, truncated (3 open, 2 read), rows");
+  eq(Object.keys(r.json.prs[0]).sort(), ["author", "check", "head_sha", "number", "title", "updated_at", "url"], "row keys");
+  eq(r.json.prs[0].check, { kind: "VERIFIED", conclusion: "success", title: "Verified: the test went from failing to passing", summary: "S", url: "https://github.com/acme/api/runs/1", completed_at: "2026-12-18T09:00:00Z" }, "first check");
+  eq([r.json.prs[1].check.kind, r.json.prs[1].check.title], ["TESTED", "a rerun"], "a rerun: the newest run wins, a differently named check is ignored");
+  ok(calls.length === 1 && calls[0]![0] === "api" && calls[0]![1] === "graphql", "one gh call for the repository");
+  ok(!Number.isNaN(Date.parse(r.json.read_at)), "read_at is a time");
+  t.close();
+});
+
+await leg("V2 a pull request with no Loki verify check has check null", async () => {
+  const t = mk(async () => ({ code: 0, stdout: answer([node(1, [[]]), node(2, [])]), stderr: "" }));
+  const r = await call(t, "/v1/verify-pr/checks?repo=acme/api");
+  eq([r.status, r.json.prs.map((p: any) => p.check), r.json.truncated], [200, [null, null], false], "no checks");
+  t.close();
+});
+
+await leg("V3 kind comes from external_id; null without it, with another form or with an unknown kind", async () => {
+  const kinds = ["VERIFIED", "TESTED", "FAILED", "NOT_PROVEN", "NO_PROOF", "BLOCKED", "QUEUE", "OTHER_COMMIT"];
+  const nodes = [...kinds.map((k, i) => node(i + 1, [[run({ ext: `loki-verify/1 ${k}`, title: k })]])), node(20, [[run({ title: "old", ext: null })]]), node(21, [[run({ ext: "loki-verify/2 VERIFIED" })]]), node(22, [[run({ ext: "loki-verify/1 SHINY" })]]), node(23, [[run({ ext: "something else" })]])];
+  const t = mk(async () => ({ code: 0, stdout: answer(nodes), stderr: "" }));
+  const r = await call(t, "/v1/verify-pr/checks?repo=acme/api");
+  eq(r.json.prs.map((p: any) => p.check.kind), [...kinds, null, null, null, null], "kinds");
+  eq(r.json.prs[8].check.title, "old", "a check from before the external_id keeps its title");
+  t.close();
+});
+
+await leg("V4 a gh failure is 502 with its plain sentence; unreadable output is 502 too", async () => {
+  const t = mk(async () => ({ code: 1, stdout: "", stderr: "gh: HTTP 401: Bad credentials" }));
+  const r = await call(t, "/v1/verify-pr/checks?repo=acme/api");
+  eq([r.status, r.json.error], [502, "The GitHub CLI (gh) is not signed in, or its sign-in has expired. Run gh auth login, then refresh."], "401");
+  const t2 = mk(async () => ({ code: 0, stdout: "not json", stderr: "" }));
+  eq((await call(t2, "/v1/verify-pr/checks?repo=acme/api")).status, 502, "unreadable");
+  const t3 = mk(async () => ({ code: 1, stdout: "", stderr: "spawn gh ENOENT" }));
+  ok((await call(t3, "/v1/verify-pr/checks?repo=acme/api")).json.error.includes("to read the pull requests"), "gh missing names what it was for");
+  t.close(); t2.close(); t3.close();
+});
+
+await leg("V5 a caller that is not on this machine is refused by both routes, and gh is never run", async () => {
+  let ran = 0;
+  const t = mk(async () => { ran++; return { code: 0, stdout: answer([]), stderr: "" }; });
+  const a = await call(t, "/v1/verify-pr/checks?repo=acme/api", "10.0.0.9"), b = await call(t, "/v1/verify-pr/setup?repo=acme/api", "10.0.0.9");
+  ok(a.status === 403 && b.status === 403, `statuses ${a.status} ${b.status}`);
+  eq(ran, 0, "gh ran for a remote caller");
+  const auth = await import(join(CP, "server/auth.ts"));
+  eq([auth.requiredScope("GET", "/v1/verify-pr/checks"), auth.requiredScope("GET", "/v1/verify-pr/setup")], ["machine", "machine"], "scopes");
+  t.close();
+});
+
+await leg("V6 a repository name that is not owner/name is 400 and gh is never run", async () => {
+  let ran = 0;
+  const t = mk(async () => { ran++; return { code: 0, stdout: answer([]), stderr: "" }; });
+  for (const bad of ["", "acme", "acme/api/extra", "a b/c", "../x/y", "acme/api;rm", "-x/y"]) {
+    for (const route of ["checks", "setup"]) eq((await call(t, `/v1/verify-pr/${route}?repo=${encodeURIComponent(bad)}`)).status, 400, `${route} ${JSON.stringify(bad)}`);
+  }
+  eq((await call(t, "/v1/verify-pr/checks")).status, 400, "no repo");
+  eq(ran, 0, "gh ran for a bad name");
+  t.close();
+});
+
+await leg("V7 the answer is kept 60 seconds per repository, refresh=1 asks again, one repository failing does not spoil another", async () => {
+  let ran = 0, fail = false;
+  const t = mk(async (argv) => { ran++; return fail && argv.some((a) => a === "name=bad") ? { code: 1, stdout: "", stderr: "HTTP 404" } : { code: 0, stdout: answer([node(1, [[]])]), stderr: "" }; });
+  await call(t, "/v1/verify-pr/checks?repo=acme/api"); await call(t, "/v1/verify-pr/checks?repo=acme/api");
+  eq(ran, 1, "second read from memory");
+  await call(t, "/v1/verify-pr/checks?repo=acme/api&refresh=1");
+  eq(ran, 2, "refresh asks gh");
+  fail = true;
+  eq((await call(t, "/v1/verify-pr/checks?repo=acme/bad")).status, 502, "bad repo");
+  eq((await call(t, "/v1/verify-pr/checks?repo=acme/api")).status, 200, "other repo still answers");
+  t.close();
+});
+
+const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/(.{60})/g, "$1\n");
+const setupGh = (file: string | null, o: { branchFail?: boolean; fileErr?: string } = {}): Gh => async (argv) => {
+  if (argv[1] === "repos/acme/api") return o.branchFail ? { code: 1, stdout: "", stderr: "HTTP 401" } : { code: 0, stdout: "trunk\n", stderr: "" };
+  if (argv[1]?.startsWith("repos/acme/api/contents/.github/workflows/loki-verify.yml?ref=trunk")) return file === null ? { code: 1, stdout: "", stderr: o.fileErr ?? "gh: Not Found (HTTP 404)" } : { code: 0, stdout: b64(file) + "\n", stderr: "" };
+  return { code: 1, stdout: "", stderr: `unexpected ${argv.join(" ")}` };
+};
+
+await leg("S1 file and file_no_action equal what loki verify-pr init writes for this version, byte for byte; the link fills the file in", async () => {
+  const t = mk(setupGh(null));
+  const r = await call(t, "/v1/verify-pr/setup?repo=acme/api");
+  eq(r.status, 200, r.text.slice(0, 200));
+  eq(Object.keys(r.json).sort(), ["default_branch", "file", "file_no_action", "fit", "installed", "link", "repo", "version"], "keys");
+  eq(r.json.file, vp.initWorkflow("9.8.7"), "file");
+  eq(r.json.file_no_action, vp.initWorkflow("9.8.7", { runsOn: "self-hosted" }), "file without an action");
+  ok(r.json.file.includes("loki-verify-pr.yml@v9.8.7") && !r.json.file_no_action.includes("uses: asklokesh/loki-mode"), "the two files differ the way the plan says");
+  eq([r.json.repo, r.json.default_branch, r.json.version], ["acme/api", "trunk", "9.8.7"], "names");
+  eq(r.json.link, vp.newFileLink("github.com", "acme/api", "trunk", vp.initWorkflow("9.8.7")), "link");
+  t.close();
+});
+
+await leg("S2 installed: the pinned version of the file on the default branch; null on a 404; a gh failure is an error, never 'not set up'", async () => {
+  const caller = vp.initWorkflow("11.249.0"), server = vp.initWorkflow("11.249.0", { runsOn: "self-hosted" });
+  const t1 = mk(setupGh(caller)), t2 = mk(setupGh(server)), t3 = mk(setupGh(null)), t4 = mk(setupGh("name: other\n")), t5 = mk(setupGh(null, { fileErr: "HTTP 401: Bad credentials" })), t6 = mk(setupGh(null, { branchFail: true }));
+  eq((await call(t1, "/v1/verify-pr/setup?repo=acme/api")).json.installed, { version: "11.249.0" }, "caller file");
+  eq((await call(t2, "/v1/verify-pr/setup?repo=acme/api")).json.installed, { version: "11.249.0" }, "file with no action");
+  eq((await call(t3, "/v1/verify-pr/setup?repo=acme/api")).json.installed, null, "404");
+  eq((await call(t4, "/v1/verify-pr/setup?repo=acme/api")).json.installed, { version: null }, "a file that pins nothing");
+  const e = await call(t5, "/v1/verify-pr/setup?repo=acme/api");
+  eq([e.status, typeof e.json.error], [502, "string"], "a failed read of the file is 502, not null");
+  eq((await call(t6, "/v1/verify-pr/setup?repo=acme/api")).status, 502, "no default branch");
+  for (const t of [t1, t2, t3, t4, t5, t6]) t.close();
+});
+
+await leg("S3 fit is null without a checkout and is fitLines of the checkout this machine has for the repository", async () => {
+  const t = mk(setupGh(null));
+  eq((await call(t, "/v1/verify-pr/setup?repo=acme/api")).json.fit, null, "no checkout");
+  const dir = join(T, "co-api"); rmSync(dir, { recursive: true, force: true }); mkdirSync(join(dir, "tests"), { recursive: true });
+  const git = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: T } });
+  git("init", "-q"); git("remote", "add", "origin", "https://github.com/acme/api.git");
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ devDependencies: { vitest: "1" } })); writeFileSync(join(dir, "tests/a.test.ts"), "import {test} from 'vitest'; test('a', () => {});\n");
+  git("add", "."); 
+  t.db.insert(schema.localRepos).values({ sourceId: "src-api", realpath: dir, name: "api", discoveredAt: "2026-12-18T00:00:00Z" }).run();
+  const r = await call(t, "/v1/verify-pr/setup?repo=acme/api");
+  ok(Array.isArray(r.json.fit) && r.json.fit[0].startsWith("What the check can run in this repository"), `fit ${JSON.stringify(r.json.fit)}`);
+  eq(r.json.fit, vp.fitLines(dir, ["package.json", "tests/a.test.ts"]), "the same lines the command prints");
+  ok(r.json.fit.some((l: string) => l.includes("1 file")), "the one test file is counted");
+  ok(!JSON.stringify(r.json).includes(T), "no folder path leaves the server");
+  t.close();
+});
+
+for (const l of out) process.stdout.write(`${l}\n`);
