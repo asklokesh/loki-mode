@@ -46,7 +46,7 @@ Or without a container: `bun src/server.ts` with the same variables in the envir
 | `APP_SLUG` | the App's name in its install URL; read from GitHub when unset |
 | `PACE_MS` | pause after each opened pull request, default 1000 (GitHub asks for about a second between writes) |
 
-When the workflow generator in the build has no second argument, `GH_HOST` and `RUNS_ON` are refused at start (exit 2) rather than writing the github.com file for a server that cannot resolve it.
+A `GH_HOST` or `RUNS_ON` the workflow generator refuses stops the service at start (exit 2).
 
 Routes: `GET /` the install page, `GET /healthz`, `POST /webhook` (signature required; 401 without a valid `X-Hub-Signature-256`, 202 once accepted).
 
@@ -72,4 +72,4 @@ Uninstall the App from the organization or account settings (GitHub then stops s
 
 ## Notes for whoever builds on this
 
-`src/workflow.ts` imports the one generator, `initWorkflow(version, { host, runsOn })` in `loki-ts/src/commands/verify_pr.ts`, and passes the repository's `VERSION` file as it was at build time. The second argument is not in this tree's generator yet (another lane); until that lands, `src/workflow.ts` sees the generator takes one argument and refuses `GH_HOST` and `RUNS_ON` instead of writing the github.com caller file for a server. That import pulls the engine's graph into the bundle (about 700 modules, 7.6 MB). Moving `initWorkflow` into a small module that `verify_pr.ts` re-exports would shrink the image and drop three of the Dockerfile's installs.
+`src/workflow.ts` imports the one generator, `initWorkflow(version, { host, runsOn })` in `loki-ts/src/commands/verify_pr.ts`, and passes the repository's `VERSION` file as it was at build time. That import pulls the engine's graph into the bundle (about 700 modules, 7.6 MB). Moving `initWorkflow` into a small module that `verify_pr.ts` re-exports would shrink the image and drop three of the Dockerfile's installs.

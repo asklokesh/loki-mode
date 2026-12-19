@@ -3,7 +3,7 @@
 import { ConfigError, loadConfig, type Config } from "./config.ts";
 import { errText, jsonLog, type Log } from "./log.ts";
 import { createService, type Service } from "./service.ts";
-import { hostWorkflowSupported, workflowText } from "./workflow.ts";
+import { workflowText } from "./workflow.ts";
 
 const MAX_BODY = 26 * 1024 * 1024; // GitHub's webhook payload cap is 25 MB
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -54,9 +54,9 @@ export function handler(cfg: Config, svc: Service, log: Log): (req: Request) => 
 export function main(argv: string[], env: Record<string, string | undefined>): void {
   if (argv.includes("--check")) {
     const a = workflowText();
-    // A server file must carry the runner label and point at no github.com workflow; a build whose generator cannot write one is refused here, not at the first install.
-    const b = hostWorkflowSupported() ? workflowText({ host: "ghe.example.test", runsOn: "self-hosted" }) : null;
-    if (!a.includes("name: Loki verify") || (b !== null && (!b.includes("name: Loki verify") || !b.includes("self-hosted") || b.includes("asklokesh/loki-mode")))) { process.stderr.write("loki-verify-app: --check: the workflow text is wrong\n"); process.exit(1); }
+    // A server file must carry the runner label and point at no github.com workflow.
+    const b = workflowText({ host: "ghe.example.test", runsOn: "ci-check" });
+    if (!a.includes("name: Loki verify") || !b.includes("name: Loki verify") || !b.includes("ci-check") || b.includes("asklokesh/loki-mode/.github")) { process.stderr.write("loki-verify-app: --check: the workflow text is wrong\n"); process.exit(1); }
     process.stdout.write("loki-verify-app: --check ok\n");
     return;
   }

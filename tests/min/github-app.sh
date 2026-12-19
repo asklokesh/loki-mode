@@ -4,7 +4,7 @@
 # /api/v3) on a random 127.0.0.1 port, the real service and register script run as bun processes against it, no network, no model, no docker.
 # STATUS: written, not yet run (the founder ordered development only for this release; testing is the following week).
 #   start     G1 a missing WEBHOOK_SECRET, APP_ID or key refuses to start (exit 2, names the variable, never a value), G1c a *.ghe.com host is refused;
-#             G3 a server setting is refused while the generator has one argument (the rest of the suite then stops, it needs a server-mode service);
+#             G3 a runner label the generator refuses stops the service at start;
 #             G2 /healthz, the install page (the server-form install link from the App's own address, what it can touch, the no-write-access alternative), unknown routes, GET on /webhook
 #   webhook   S1-S3 a missing, wrong or other-secret signature is refused with 401 and makes no GitHub call; S4 a signed ping is accepted (202),
 #             bad JSON is 400
@@ -86,16 +86,10 @@ out="$(env $(svc_env) GH_HOST=acme.ghe.com bun "$APP/src/server.ts" 2>&1 >/dev/n
 [ "$rc" -eq 2 ] && ok "G1c a *.ghe.com host is refused (exit 2)" || bad "G1c ghe.com: exit $rc"
 has "G1c names GH_HOST" "$out" "GH_HOST"
 
-# G3 without the generator's second argument a server setting is refused, never written as the github.com file
-GEN_OK=1
-grep -q 'export function initWorkflow(version: string, o' "$ROOT/loki-ts/src/commands/verify_pr.ts" || GEN_OK=0
-if [ "$GEN_OK" = 0 ]; then
-    out="$(env $(svc_env) bun "$APP/src/server.ts" 2>&1 >/dev/null)"; rc=$?
-    [ "$rc" -eq 2 ] && ok "G3 GH_HOST with a one-argument generator: exit 2" || bad "G3 exit $rc"
-    has "G3 says why" "$out" "second argument"
-    echo "  NOTE: initWorkflow has no second argument in this tree yet; the legs that need a running server-mode service are skipped"
-    finish; exit 0
-fi
+# G3 a runner label the generator refuses stops the service at start
+out="$(env $(svc_env) RUNS_ON='a;b' bun "$APP/src/server.ts" 2>&1 >/dev/null)"; rc=$?
+[ "$rc" -eq 2 ] && ok "G3 a bad RUNS_ON: exit 2" || bad "G3 exit $rc"
+has "G3 names RUNS_ON" "$out" "RUNS_ON"
 
 # the service
 start_svc "$T/svc1.log" || { bad "the service did not start: $(head -5 "$T/svc1.log.err")"; finish; exit 1; }
@@ -173,15 +167,11 @@ PY
 exp="$(cd "$APP" && HU="127.0.0.1:$FAKE_PORT" bun -e 'import {workflowText} from "./src/workflow.ts"; process.stdout.write(workflowText({host: process.env.HU, runsOn: "ci-runner"}))')"
 got="$(printf '%s' "$S" | pyj 'import json,sys;print([r for r in json.load(sys.stdin) if r["name"]=="fresh"][0]["written"][0]["content"],end="")')"
 [ -n "$exp" ] && [ "$exp" = "$got" ] && ok "W1b the file is the generator's text for this host" || bad "W1b the file differs from the generator output"
-# the generator contract for a server that is not github.com (only once the generator takes the second argument)
-if grep -q 'export function initWorkflow(version: string, o' "$ROOT/loki-ts/src/commands/verify_pr.ts"; then
-    case "$got" in *asklokesh/loki-mode*) bad "W1b the GHES file references asklokesh/loki-mode" ;; *) ok "W1b the GHES file references no github.com action or workflow" ;; esac
-    case "$got" in *ubuntu-latest*) bad "W1b the GHES file uses ubuntu-latest" ;; *) ok "W1b the GHES file does not use ubuntu-latest" ;; esac
-    case "$got" in *upload-artifact@v4*|*download-artifact@v4*) bad "W1b the GHES file uses artifact v4" ;; *) ok "W1b the GHES file uses no artifact v4 action" ;; esac
-    has "W1b RUNS_ON reaches the file" "$got" "ci-runner"
-else
-    echo "  NOTE: initWorkflow has no second argument in this tree yet; the GHES contract legs are skipped"
-fi
+# the generator contract for a server that is not github.com
+case "$got" in *asklokesh/loki-mode*) bad "W1b the GHES file references asklokesh/loki-mode" ;; *) ok "W1b the GHES file references no github.com action or workflow" ;; esac
+case "$got" in *ubuntu-latest*) bad "W1b the GHES file uses ubuntu-latest" ;; *) ok "W1b the GHES file does not use ubuntu-latest" ;; esac
+case "$got" in *upload-artifact@v4*|*download-artifact@v4*) bad "W1b the GHES file uses artifact v4" ;; *) ok "W1b the GHES file uses no artifact v4 action" ;; esac
+has "W1b RUNS_ON reaches the file" "$got" "ci-runner"
 
 # W2 replay
 n_put="$(grep -c '"m":"PUT"' "$T/req.log")"
