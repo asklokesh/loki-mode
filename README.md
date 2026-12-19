@@ -133,7 +133,7 @@ OPENROUTER_API_KEY=sk-or-... loki start --provider opencode --model openrouter/d
 
 ## Verify any pull request
 
-`loki verify-pr owner/repo#N` runs a pull request's checks on its base commit and on its head, each in a fresh container with no network and no token, and needs only Docker. VERIFIED (exit 0) means a `Check:` line in the linked issue, written by an owner, member or collaborator, fails before the change and passes after it. TESTED (exit 5) means there is no such line and the pull request's own tests fail before and pass after; the same author wrote both, so that is not independent proof. `loki verify-pr init` writes a ten-line workflow that posts this as the "Loki verify" check on every pull request. Details: [docs/verify-pr.md](docs/verify-pr.md).
+`loki verify-pr owner/repo#N` runs a pull request's checks on its base commit and on its head, each in a fresh container with no network and no token, and needs only Docker. VERIFIED (exit 0) means a `Check:` line in the linked issue, written by an owner, member or collaborator, fails before the change and passes after it, with a test the pull request did not write or change. TESTED (exit 5) means there is no such independent proof, and the pull request's own tests fail before and pass after; the same author wrote both. `loki verify-pr init` writes a ten-line workflow that posts this as the "Loki verify" check on every pull request. Details: [docs/verify-pr.md](docs/verify-pr.md).
 
 ## Control Plane
 
