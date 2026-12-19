@@ -22,6 +22,8 @@
 #             for a private server: a planted token is in the fetch's header and nowhere else, refusals in plain words, GH_HOST; N1-N3 the server
 #             workflow (self-contained, two jobs and the queue job, the hand-over without artifacts); N4-N6 init --runs-on on github.com;
 #             I1-I4 init --link
+#   first error E1-E8 the first error of a run that failed on the pull request (whose, cleaned, labelled, never a verdict) and external_id; NET1-NET4 what
+#             the check sends to Loki's makers: nothing (plan 11.250.0 item 4, its N2 and N3; N1-N6 here are the server files)
 #   github    W1-W5 the reusable workflow: workflow_call only, no pull_request_target, read-only verify job, report job with checks: write
 #             only and no checkout, no expression inside a run script; Q1-Q5 the merge queue job; D1 the docs file; release.sh bumps both new files
 #
@@ -452,7 +454,7 @@ out.append("Q4 " + ("ok" if not bad and job(wf, "queue") and job(srv, "queue") e
 def script(t):
     q = job(t, "queue"); m = re.search(r"^        run: \|\n((?:          .*\n)+)", q, re.M)
     return [l.strip() for l in m.group(1).split("\n") if l.strip() and "GH_HOST" not in l and "set -uo" not in l] if m else None
-out.append("Q5 " + ("ok" if script(wf) and script(wf) == script(srv) else "bad"))
+out.append("Q5 " + ("ok" if script(wf) and script(wf) == script(srv) and "external_id='loki-verify/1 QUEUE'" in " ".join(script(wf)) else "bad"))
 print("\n".join(out))
 PYQ
 )"
@@ -460,7 +462,7 @@ for q in Q1 Q2 Q3 Q4 Q5; do
     line="$(grep "^$q " <<< "$qres")"
     case "$line" in
         "$q ok") case "$q" in Q1) ok "Q1 the caller and the server file list merge_group; the reusable workflow gets it from its caller and has a queue job" ;; Q2) ok "Q2 the queue job (reusable and server file) runs only on merge_group, holds only checks: write, checks out and installs nothing, and posts neutral" ;;
-                   Q3) ok "Q3 verify and report still run only for a pull_request event, in both files" ;; Q4) ok "Q4 no \${{ }} expression inside the queue job's script" ;; Q5) ok "Q5 the queue script is the same in the reusable workflow and the server file" ;; esac ;;
+                   Q3) ok "Q3 verify and report still run only for a pull_request event, in both files" ;; Q4) ok "Q4 no \${{ }} expression inside the queue job's script" ;; Q5) ok "Q5 the queue script is the same in the reusable workflow and the server file, and carries the kind QUEUE (E5)" ;; esac ;;
         *) bad "$q ${line:-missing}" ;;
     esac
 done
@@ -500,6 +502,47 @@ print("ok" if not bad else "bad " + ",".join(bad))
 PY6
 )"
 [ "$w6" = ok ] && ok "W6 both jobs install Bun (oven-sh/setup-bun) before loki" || bad "W6 a job runs loki without Bun first: $w6"
+# NET1-NET4: what the check sends to Loki's makers. The real bin/loki runs as on a GitHub runner: CI set, a home folder never used before, the opt-outs
+# lib.sh sets taken away. curl, wget and the model CLIs are stand-ins that record their call, and every fetch of Bun goes to a recording proxy.
+mkdir -p "$T/nbin"
+for c in curl wget claude opencode; do printf '#!/bin/bash\nprintf "%%s %%s\\n" "%s" "$*" >> "$NET_LOG"\nexit 0\n' "$c" > "$T/nbin/$c"; done; chmod +x "$T/nbin/"*
+cat > "$T/proxy.py" <<'PYN'
+import socketserver, sys
+class H(socketserver.StreamRequestHandler):
+    def handle(self):
+        with open(sys.argv[1], "a") as f: f.write("proxy " + self.rfile.readline().decode("latin1").strip() + "\n")
+        self.wfile.write(b"HTTP/1.1 502 no\r\ncontent-length: 0\r\n\r\n")
+s = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H); s.daemon_threads = True
+open(sys.argv[2], "w").write(str(s.server_address[1]) + "\n"); s.serve_forever()
+PYN
+: > "$T/net.proxy"; python3 -I "$T/proxy.py" "$T/net.proxy" "$T/net.port" & net_pid=$!
+for _ in $(seq 100); do [ -s "$T/net.port" ] && break; sleep 0.05; done; nport="$(cat "$T/net.port")"
+# netrun <name> [VAR=value...] -- <loki arguments>: sets nrc; calls go to $T/net-<name>.
+netrun() { local name="$1" v=(); shift; while [ "$1" != -- ]; do v+=("$1"); shift; done; shift
+    export V_LOG="$T/v-net"; mkdir -p "$T/nh-$name" "$T/nw"; : > "$T/net-$name"
+    (cd "$T/nw" && env -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u LOKI_NO_UPDATE_CHECK HOME="$T/nh-$name" NET_LOG="$T/net-$name" PATH="$T/nbin:$T/gbin:$PATH" CI=true GITHUB_ACTIONS=true HTTP_PROXY="http://127.0.0.1:$nport" HTTPS_PROXY="http://127.0.0.1:$nport" \
+        LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" LOKI_VPR_DOCKER="$T/bin/docker" LOKI_VPR_IMAGE=img:1 "${v[@]+"${v[@]}"}" bash "$ROOT/bin/loki" "$@" > "$T/net-$name.out" 2>&1 < /dev/null); nrc=$?; }
+netrun help -- verify-pr --help; n1=$nrc
+netrun check -- verify-pr "o/r#7" --json --out "$T/nw/out"; n2=$nrc
+netrun post -- verify-pr reseal --from "$T/nw/out/verify-pr-result.json" --out "$T/nw/out" --post; n3=$nrc
+netrun homeon LOKI_TELEMETRY=on LOKI_TELEMETRY_DISABLED=true -- verify-pr --help; n4=$nrc
+# The same command with reports asked for, last: once its report is in the log, the earlier ones, sent the same way, had their time too.
+netrun control LOKI_TELEMETRY=on -- verify-pr --help
+for _ in $(seq 200); do grep -q '^curl ' "$T/net-control" && break; sleep 0.05; done
+[ ! -s "$T/net.proxy" ] && quiet=1 || quiet=0
+HTTPS_PROXY="http://127.0.0.1:$nport" bun --no-env-file --config=/dev/null -e 'await fetch("https://loki.invalid/").catch(() => {})' >/dev/null 2>&1
+kill "$net_pid" 2>/dev/null; wait "$net_pid" 2>/dev/null
+if grep -q '^curl .*posthog' "$T/net-control" && grep -q '^proxy CONNECT loki.invalid' "$T/net.proxy"; then ok "NET1 the recorders see a usage report sent with curl and a fetch made by Bun"; else bad "NET1 control: $(head -c 300 "$T/net-control") / $(cat "$T/net.proxy")"; fi
+if [ "$n1" = 0 ] && grep -q 'loki verify-pr init' "$T/net-help.out" && [ "$n2" != 2 ] && [ -s "$T/nw/out/verify-pr-result.json" ] && [ "$n3" = 0 ] && grep -q 'check-runs' "$V_LOG.gh" && [ "$quiet" = 1 ] && [ ! -s "$T/net-help" ] && [ ! -s "$T/net-check" ] && [ ! -s "$T/net-post" ]
+then ok "NET2 in CI the help, a whole check and posting its result make no call with curl, wget or Bun's fetch and start no model"; else bad "NET2 $n1/$n2/$n3 quiet=$quiet: $(cat "$T/net-help" "$T/net-check" "$T/net-post" | head -c 400) $(head -c 300 "$T/net-check.out") $(head -c 200 "$T/net.proxy")"; fi
+envres="$(python3 -I - "$WF" "$SWF" <<'PYE'
+import re, sys
+print(" ".join("ok" if re.search(r"^env:\n(?:  .*\n)*?  LOKI_TELEMETRY_DISABLED: 'true'\n", open(f).read(), re.M) else "bad" for f in sys.argv[1:3]))
+PYE
+)"
+[ "$envres" = "ok ok" ] && [ "$n4" = 0 ] && [ ! -s "$T/net-homeon" ] && ok "NET3 both workflow files set LOKI_TELEMETRY_DISABLED for every job, which wins over a runner that has reports turned on" || bad "NET3 files: $envres, run $n4: $(head -c 200 "$T/net-homeon")"
+doc_sends="$(sed -n '/^## What the Loki verify check sends, and where$/,/^## /p' "$doc")"
+[ "$(grep -c '^- ' <<< "$doc_sends")" = 6 ] && grep -qx -- "- It calls no model. It sends nothing to Loki's makers." <<< "$doc_sends" && ok "NET4 the docs have the six lines on what the check sends" || bad "NET4 $doc_sends"
 # B1: the bash route (no Bun) names the Bun requirement instead of "Unknown command".
 b1="$(bash "$ROOT/autonomy/loki" verify-pr not-a-pr 2>&1)"; b1rc=$?
 case "$b1rc:$b1" in 2:*"needs the Bun runtime"*) ok "B1 without Bun, loki verify-pr says it needs Bun (exit 2)" ;; *) bad "B1 rc=$b1rc: $b1" ;; esac

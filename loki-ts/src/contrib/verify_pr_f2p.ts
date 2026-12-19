@@ -202,7 +202,8 @@ export function addedByPr(baseDir: string, headDir: string, changed: readonly st
 /** Failure texts that mean "this does not exist here": a missing function, export, name or attribute, or a module that cannot be found. */
 const MISSING_SYMBOL = [/([A-Za-z_$][\w$]*)\)? is not a (?:function|constructor)/g, /\b([A-Za-z_$][\w$]*) is not defined/g, /does not provide an export named '([\w$]+)'/g, /"([\w$]+)" is not exported/g,
   /name '(\w+)' is not defined/g, /cannot import name '(\w+)'/g, /has no attribute '(\w+)'/g, /\(reading '([\w$]+)'\)/g];
-const MISSING_MODULE = [/Cannot find module '([^']+)'/g, /Failed to resolve import "([^"]+)"/g, /Failed to load url (\S+)/g, /No module named '([\w.]+)'/g, /Cannot find package '([^']+)'/g, /(?:No such file or directory|ENOENT)[^'"\n]*['"]([^'"\n]+)['"]/g];
+const NO_MODULE = [/Cannot find module '([^']+)'/g, /Failed to resolve import "([^"]+)"/g, /Failed to load url (\S+)/g, /No module named '([\w.]+)'/g, /Cannot find package '([^']+)'/g];
+const MISSING_MODULE = [...NO_MODULE, /(?:No such file or directory|ENOENT)[^'"\n]*['"]([^'"\n]+)['"]/g];
 
 /** The names the pull request adds that a failure text says are missing; empty when the failure is about something else. */
 export function addedNamesIn(message: string, added: Added): string[] {
@@ -213,6 +214,40 @@ export function addedNamesIn(message: string, added: Added): string[] {
     if (added.modules.has(stem) || added.modules.has(last) || [...added.modules].some((p) => p.includes("/") && spec.replace(/^\.\//, "").endsWith(p.replace(/\.[^.]+$/, "")))) hit.add(spec);
   }
   return [...hit];
+}
+
+/** One line of a run's own text, made safe to show: no escape sequences, control or invisible characters and no backticks, at most 200 characters. Repeated until nothing changes, so a line read back from a saved result is the same line. */
+export function cleanLine(text: string): string {
+  for (let s = text; ; ) {
+    const t = s.replace(/(?:\x1b|#x1B)\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "").replace(/\s+/g, " ").replace(/[\p{Cc}\p{Cf}\p{Cs}`]/gu, "").replace(/ +/g, " ").trim().slice(0, 200).replace(/\p{Cs}/gu, "").trim();
+    if (t === s) return t;
+    s = t;
+  }
+}
+const textLines = (text: string): string[] => text.split(/[\r\n\u0085\u2028\u2029]+/).map(cleanLine).filter((l) => l !== "");
+/** A line that names an error, as Python, Node, bun and pytest (after its "E" mark) print one, or a shell's "not found". */
+const ERROR_LINE = /^(?:E )?(?:Uncaught )?[\w.]*(?:Error|Exception|error|ERROR)(?: \[\w+\])?: \S|: (?:command )?not found$/;
+/** What a runner writes first when a whole file could not load: it names no error, the lines after it do. */
+const NO_ERROR_NAMED = /^(?:collection failure|(?:\u25cf )?Test suite failed to run)$/;
+/** The first line of one failure's text; when that only says a file did not load, the line that says why. */
+export function failureLine(message: string): string {
+  const l = textLines(message);
+  return (NO_ERROR_NAMED.test(l[0] ?? "") ? l.find((x) => /^E /.test(x))?.slice(2) ?? l[1] : l[0]) ?? "";
+}
+/** The first error of a run that failed on the pull request: the first failing test's own line from the runner's report (one not in `known`, the tests that fail on base too, when there is one); with no report, the last line of the output that names an error, else its last line. Null for a run that did not fail. It is the pull request's own text: shown, never read for a verdict. */
+export function firstErrorOf(r: SandboxResult, known?: ReadonlySet<string>): string | null {
+  if (r.status !== "COMPLETED" || r.exit_code === null || r.exit_code === 0) return null;
+  const failures = parseReport(r.report)?.failures ?? [], first = failures.find((f) => !known?.has(f.id)) ?? failures[0];
+  const own = first ? failureLine(first.message) : "";
+  if (own !== "") return own;
+  const out = textLines(r.output ?? ""), errors = out.filter((l) => ERROR_LINE.test(l));
+  return (first ? errors[0] : errors[errors.length - 1] ?? out[out.length - 1])?.replace(/^E /, "") ?? null; // bun's report has no text for a failure; its output has
+}
+/** The package or command a first error says is missing, or null. Only a bare name at the start of the error counts: a path, an alias or a part of a package says nothing about what was installed, and a test may quote such a sentence. */
+export function missingName(line: string, exit: number | null): string | null {
+  const text = line.replace(/^(?:[\w.]*(?:Error|error)(?: \[\w+\])?: )+/, "");
+  for (const re of NO_MODULE) for (const m of text.matchAll(re)) if (m.index === 0 && /^(?:@[a-z0-9][\w.-]*\/)?\w[\w.-]*$/i.test(m[1]!) && !(m[0].startsWith("No module named") && m[1]!.includes("."))) return m[1]!;
+  return exit === 127 ? /(?:^|[:\s])([\w.@+-]+): (?:command )?not found$/.exec(line)?.[1] ?? null : null;
 }
 
 export type OwnOutcome = { ok: true; counted: string[] } | { ok: false; blocked: boolean; reason: string };

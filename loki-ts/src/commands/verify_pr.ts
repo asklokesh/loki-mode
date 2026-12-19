@@ -17,7 +17,7 @@ import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_is
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
-import { addedByPr, checkFiles, checkNamesFile, extractChecks, extractTestFences, judgeF2p, judgeOwnTests, MAX_CMD, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, suiteAlreadyFailing, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
+import { addedByPr, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, suiteAlreadyFailing, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
@@ -146,9 +146,30 @@ export interface VerifyPrResult {
   suggestedCheck?: string;
   /** The pull request's own test (path and head content), suggested as a loki-test fence for the linked issue: given that way it is the issue's test, at exactly these bytes. */
   suggestedTest?: { path: string; content: string };
+  /** The first error of the run that failed on the pull request: text from the pull request's own run, cleaned (cleanLine). Shown as text only; no verdict, kind or colour reads it. The last reason ends with it. */
+  firstError?: string;
+  /** The package or command that error says is missing, when the pull request's files have nothing of that name. */
+  notInstalled?: string;
   image?: string;
   /** Seconds per step: checkout, image, install, base, head, suites, total. */
   durations?: Record<string, number>;
+}
+
+/** The line above the first error in the check, so nobody takes the pull request's own text for Loki's. */
+export const FIRST_ERROR_TEXT = "The first error the test runner printed (text from the pull request's own run):";
+/** What withFirstError adds to a reason; the check shows the error on its own line instead, as code. */
+const errorTail = (r: Pick<VerifyPrResult, "firstError" | "notInstalled">): string => (r.firstError ? `${r.notInstalled ? ` ${r.notInstalled} was not installed in the container.` : ""} First error: ${r.firstError}` : "");
+/** A result whose last reason is about `run`, with that run's first error. Nothing else of the result changes. */
+function withFirstError(res: VerifyPrResult, run: SandboxResult, headDir: string, known?: ReadonlySet<string>): VerifyPrResult {
+  const firstError = res.blocked ? null : firstErrorOf(run, known);
+  if (!firstError) return res;
+  const name = missingName(firstError, run.exit_code), found = { firstError, ...(name !== null && !treeHas(headDir, name) ? { notInstalled: name } : {}) }, last = res.reasons.at(-1) ?? "";
+  return { ...res, reasons: [...res.reasons.slice(0, -1), `${last}${last.endsWith(".") ? "" : "."}${errorTail(found)}`], ...found };
+}
+/** True when the tree has a folder or a source file of that name: then a missing module can be the repository's own, not a package. True as well when the tree cannot be read. */
+function treeHas(root: string, name: string): boolean {
+  const want = basename(name);
+  try { return readdirSync(root, { recursive: true, encoding: "utf8" }).some((f) => { const b = basename(f); return b === want || b.replace(/\.(?:pyi?|[cm]?[jt]sx?|vue|svelte)$/, "") === want; }); } catch { return true; }
 }
 
 /** One block of what a VERIFIED or TESTED result does not show. */
@@ -820,14 +841,14 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       if (r.status === "BLOCKED") return { ...np(`sandbox blocked on package suite: ${s}`), blocked: true };
       if (r.status === "COMPLETED" && r.exit_code === 0) { res.notes.push(`package suite passed on the pull request: ${s}`); continue; }
       if (r.status !== "COMPLETED") return np(`package suite did not pass (${r.status} ${r.exit_code}): ${s}`);
-      if (!rep) return np(`the package suite fails on the pull request (exit ${r.exit_code}) and its test script is not one vitest or jest call, so Loki cannot tell whether the change caused it: ${s}`);
+      if (!rep) return withFirstError(np(`the package suite fails on the pull request (exit ${r.exit_code}) and its test script is not one vitest or jest call, so Loki cannot tell whether the change caused it: ${s}`), r, co.headDir);
       const b = timed("suites_s", () => deps.sandbox(co.baseDir, rep, { image: prep.image, deps: prep.base }));
       if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
       const sub = suiteAlreadyFailing(r, b);
       const unsure = !meta.files || behind.length > 0, otherDeps = prep.base !== prep.head;
-      if (!sub.ok) return { ...np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${s}; ${sub.reason}${sub.failed && behind.length > 0 ? `. The branch is behind its base commit (${few(behind)} differ), so a test the base moved on can be the cause: update the branch, then Loki can tell` : ""}`), ...(sub.failed && !unsure && !(otherDeps && sub.load) ? { failed: true as const } : {}) };
-      const failing = sub.already.filter((f) => !f.load).map((f) => f.id), unloadable = [...new Set(sub.already.filter((f) => f.load).map((f) => f.id.split(" > ")[0]!))], first = (sub.already[0]?.message ?? "").trim().split("\n")[0]!.slice(0, 160);
-      res.notes.push(`package suite ${s}: ${sub.already.length} failure(s) on the pull request already fail on the base commit (the same tests by name), so the pull request did not cause them${failing.length ? `; tests: ${few(failing)}` : ""}${unloadable.length ? `; files that could not load on either commit: ${few(unloadable, 10)}` : ""}${first ? ` (first failure: ${first})` : ""}`);
+      if (!sub.ok) return withFirstError({ ...np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${s}; ${sub.reason}${sub.failed && behind.length > 0 ? `. The branch is behind its base commit (${few(behind)} differ), so a test the base moved on can be the cause: update the branch, then Loki can tell` : ""}`), ...(sub.failed && !unsure && !(otherDeps && sub.load) ? { failed: true as const } : {}) }, r, co.headDir, new Set(parseReport(b.report)?.failures.map((f) => f.id)));
+      const failing = sub.already.filter((f) => !f.load).map((f) => f.id), unloadable = [...new Set(sub.already.filter((f) => f.load).map((f) => f.id.split(" > ")[0]!))], first = failureLine(sub.already[0]?.message ?? "");
+      res.notes.push(`package suite ${s}: ${sub.already.length} failure(s) on the pull request already fail on the base commit (the same tests by name), so the pull request did not cause them${failing.length ? `; tests: ${few(failing)}` : ""}${unloadable.length ? `; files that could not load on either commit: ${few(unloadable, 10)}` : ""}${first ? ` (first failure: \`${first}\`)` : ""}`);
     }
     return null;
   };
@@ -862,7 +883,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       const lh = loadHit(!!rc.boot, head, mine);
       for (const f of lh.hit ?? []) bootHit.add(f);
       const o = judgeOwnTests(g.cmd, base, head, added);
-      if (!o.ok) return { ...np(o.reason), blocked: o.blocked };
+      if (!o.ok) return withFirstError({ ...np(o.reason), blocked: o.blocked }, head, co.headDir);
       if (lh.rec?.reason) also.push(`Loki could not record everything the test runner loaded (${lh.rec.reason})`);
       res.notes.push(`${o.counted.length} test(s) in ${g.files.join(", ")} fail on the base commit and pass on the pull request`);
       const telling = g === own.groups[0] ? g.files.find((f) => o.counted.some((id) => id.startsWith(`${f} > `))) : undefined;
@@ -915,9 +936,9 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       // Does it pass with the pull request's own files and dependencies? Then it is the pull request's proof; if not, the trusted check failed.
       const whole = timed("head_s", () => deps.sandbox(co.headDir, cmd, { image: prep.image, deps: prep.head })), w = judgeF2p(c, base, whole);
       if (w.ok || (whole.status === "COMPLETED" && whole.exit_code === 0 && reportShowsPass(whole.report))) return ownTestsPath(`no independent check: the linked issue's check passes only with ${[...(tests.length ? [`test-side files the pull request adds or changes (${few(tests)})`] : []), ...(depFiles.length ? [`package manifests or dependencies it changes (${few(depFiles)})`] : []), ...(old.length ? [`the older files of a branch that is behind its base commit (${few(old)}; update the branch)`] : [])].join(" and ")}, so ${tests.length + depFiles.length > 0 ? "it is the pull request's own proof" : "it does not hold with the base commit's files"}: ${c}`, true);
-      return { ...np(w.reason), blocked: w.blocked };
+      return withFirstError({ ...np(w.reason), blocked: w.blocked }, whole, co.headDir);
     }
-    if (!o.ok) return { ...np(o.reason), blocked: o.blocked };
+    if (!o.ok) return withFirstError({ ...np(o.reason), blocked: o.blocked }, head, co.headDir);
     if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing check is not proof: ${c}`);
     const names = reportedFiles(head.report), ran = kept.filter((f) => reportNamesFile(names, f));
     if (ran.length > 0) return ownTestsPath(`no independent check: the linked issue's check ran tests in files the pull request adds or changes (${few(ran)}): ${c}`, true);
@@ -939,6 +960,7 @@ export function explainLines(res: VerifyPrResult): string[] {
   const all = [`pr: ${prName(res.pr)}`, `verdict: ${res.verdict}`, `base: ${res.base ?? "-"}  head: ${res.head ?? "-"}`, `criteria in linked issues: ${res.criteria}`, `checks: ${res.checks.length}${res.source === "pr-tests" ? " (the pull request's own tests)" : ""}`,
     ...res.checks.map((c, i) => `  ${i + 1}. ${c.replace(/\s+/g, " ").slice(0, 160)}`),
     ...(res.reasons.length ? ["reasons:", ...res.reasons.map((r) => `  - ${r.replace(/\s+/g, " ").slice(0, 200)}`)] : []),
+    ...(res.firstError ? [`first error: ${res.firstError}`] : []),
     ...(res.notes.length ? ["notes:", ...res.notes.map((n) => `  - ${n.replace(/\s+/g, " ").slice(0, 200)}`)] : []),
     ...(res.issues.length ? ["linked issues:", ...res.issues.map((i) => `  ${i.ref}: ${i.trusted ? "trusted" : "NOT trusted"} (${i.association ?? "unknown association"})`)] : [])];
   if (all.length <= EXPLAIN_MAX_LINES) return all;
@@ -957,13 +979,17 @@ export function receiptStatus(res: VerifyPrResult): { context: "loki/receipt"; s
 export const exitCodeFor = (res: VerifyPrResult): number => (res.verdict === "VERIFIED" ? 0 : res.verdict === "TESTED" ? 5 : res.blocked ? 2 : res.noProof ? 3 : 4);
 
 /** The "Loki verify" check run for a result, written for a person: the result first, what ran, base against head, why, and how to make it provable. success only for VERIFIED on the default branch; neutral for VERIFIED on another one, TESTED, no proof and blocked; failure only when a test that passed on the base commit fails on the pull request, or it removed the package's test script (result.failed); other NOT PROVEN is neutral. A result for another commit than `headSha` is neutral and says so. */
-export interface CheckRun { name: "Loki verify"; head_sha: string; status: "completed"; conclusion: "success" | "neutral" | "failure"; output: { title: string; summary: string } }
+/** What a program reads from a check run: GitHub stores `external_id` and gives it back, and people never see it. QUEUE is the merge queue's neutral answer (QUEUE_SCRIPT). */
+export type CheckKind = "VERIFIED" | "TESTED" | "FAILED" | "NOT_PROVEN" | "NO_PROOF" | "BLOCKED" | "QUEUE" | "OTHER_COMMIT";
+const externalId = (k: CheckKind): string => `loki-verify/1 ${k}`;
+export interface CheckRun { name: "Loki verify"; head_sha: string; external_id: string; status: "completed"; conclusion: "success" | "neutral" | "failure"; output: { title: string; summary: string } }
 export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
   const sha = headSha ?? res.head ?? "", short = (s: string | null): string => (s ? s.slice(0, 7) : "unknown");
-  if (headSha && res.head !== null && res.head !== headSha) return { name: "Loki verify", head_sha: sha, status: "completed", conclusion: "neutral", output: { title: "No result for this commit", summary: `The result Loki received is for commit ${short(res.head)}, not ${short(headSha)}, so it says nothing about this commit. Re-run the check.` } };
+  if (headSha && res.head !== null && res.head !== headSha) return { name: "Loki verify", head_sha: sha, external_id: externalId("OTHER_COMMIT"), status: "completed", conclusion: "neutral", output: { title: "No result for this commit", summary: `The result Loki received is for commit ${short(res.head)}, not ${short(headSha)}, so it says nothing about this commit. Re-run the check.` } };
   const kind = res.verdict === "VERIFIED" ? "VERIFIED" : res.verdict === "TESTED" ? "TESTED" : res.blocked ? "BLOCKED" : res.noProof ? "NO PROOF" : "NOT PROVEN";
   const conclusion = kind === "VERIFIED" ? (res.limit === undefined ? "success" : "neutral") : kind === "NOT PROVEN" && res.failed === true ? "failure" : "neutral";
-  const issueFails = res.reasons.some((r) => /^check still fails on head/.test(r)), newFails = res.reasons.some((r) => /test\(s\) fail on the pull request and not on the base commit/.test(r));
+  const tail = errorTail(res), reasons = res.reasons.map((r) => (tail !== "" && r.endsWith(tail) ? r.slice(0, -tail.length) : r)); // the pull request's text is not read below, only shown
+  const issueFails = reasons.some((r) => /^check still fails on head/.test(r)), newFails = reasons.some((r) => /test\(s\) fail on the pull request and not on the base commit/.test(r));
   const title = {
     VERIFIED: `Verified${res.limit === undefined ? "" : ", but not against the default branch"}: the linked issue's check fails on the base commit and passes here`,
     TESTED: "Tested: the pull request's own tests fail on the base commit and pass here",
@@ -983,11 +1009,12 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
     ...(kind === "NOT PROVEN" ? [res.failed === true ? "A test fails on this pull request and not on the base commit, or the pull request removed the tests. The reason is under Why." : issueFails ? "The linked issue's check fails on the base commit and on this pull request, so nothing cancels out what Loki's container lacks and Loki cannot tell whether the change is wrong. The reason is under Why." : newFails ? "A test fails on this pull request and not on the base commit, but Loki cannot tell whether the change caused it. The reason is under Why." : "Nothing here says the change is wrong. Loki could not show that it works. The reason is under Why.", ""] : []),
     `Base \`${short(res.base)}\` against head \`${short(res.head)}\`${res.image ? `, in ${res.image.split("@")[0]} with no network and no token` : ""}${res.durations?.["total_s"] !== undefined ? `, ${res.durations["total_s"]}s` : ""}.`,
     ...(res.checks.length ? ["", `**What ran** (from ${res.source === "pr-tests" ? "the pull request's own tests" : "the linked issue"})`, "", ...res.checks.slice(0, 10).map((c) => `- \`${line(c).replace(/`/g, "'")}\``)] : []),
-    ...(res.reasons.some((r) => r !== TESTED_TEXT) ? ["", "**Why**", "", ...res.reasons.filter((r) => r !== TESTED_TEXT).map((r) => `- ${line(r)}`)] : []),
+    ...(reasons.some((r) => r !== TESTED_TEXT) ? ["", "**Why**", "", ...reasons.filter((r) => r !== TESTED_TEXT).map((r) => `- ${line(r)}`)] : []),
+    ...(kind === "NOT PROVEN" && res.firstError ? ["", FIRST_ERROR_TEXT, "", `\`${res.firstError}\``, ...(res.notInstalled ? ["", `\`${res.notInstalled}\` was not installed in the container.`] : [])] : []),
     ...(kind === "VERIFIED" || kind === "TESTED" ? ["", "**What this does not show**", "", NOT_SHOWN_TEXT] : []),
     ...(res.notes.length ? ["", "**Notes**", "", ...res.notes.slice(0, 12).map((n) => `- ${line(n, 1500)}`)] : []),
     ...how].join("\n");
-  return { name: "Loki verify", head_sha: sha, status: "completed", conclusion, output: { title, summary: summary.slice(0, 60000) } };
+  return { name: "Loki verify", head_sha: sha, external_id: externalId(kind === "NOT PROVEN" ? (res.failed === true ? "FAILED" : "NOT_PROVEN") : kind === "NO PROOF" ? "NO_PROOF" : kind), status: "completed", conclusion, output: { title, summary: summary.slice(0, 60000) } };
 }
 
 /** A result file read back as data (the report job of the GitHub workflow reads the verify job's artifact): the fields a check run uses, checked for type and shape; null when it is not a verify-pr result. */
@@ -1001,8 +1028,9 @@ export function readResultFile(text: string): VerifyPrResult | null {
   if (pr.host !== undefined && (typeof pr.host !== "string" || cleanHost(pr.host) !== pr.host)) return null;
   const issues = (Array.isArray(j["issues"]) ? j["issues"] : []).filter((i): i is Record<string, unknown> => !!i && typeof i === "object").slice(0, 10).map((i) => ({ ref: String(i["ref"] ?? ""), author: typeof i["author"] === "string" ? i["author"] : null, association: typeof i["association"] === "string" ? i["association"] : null, updatedAt: null, trusted: i["trusted"] === true }));
   const durations = j["durations"] && typeof j["durations"] === "object" ? Object.fromEntries(Object.entries(j["durations"] as object).filter(([, v]) => typeof v === "number")) : undefined;
+  const firstError = typeof j["firstError"] === "string" ? cleanLine(j["firstError"]) : "", notInstalled = firstError && typeof j["notInstalled"] === "string" && /^[\w@./+-]{1,200}$/.test(j["notInstalled"]) ? j["notInstalled"] : "";
   return { verdict: j["verdict"] as VerifyPrResult["verdict"], reasons: strs(j["reasons"]), pr: { repo: pr.repo, number: pr.number as number, ...(pr.host === undefined || pr.host === GITHUB ? {} : { host: pr.host as string }) }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
-    blocked: j["blocked"] === true, noProof: j["noProof"] === true, ...(j["failed"] === true ? { failed: true as const } : {}), issues, notes: strs(j["notes"]), limit: j["limit"] === undefined ? undefined : String(j["limit"]).slice(0, 300), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
+    blocked: j["blocked"] === true, noProof: j["noProof"] === true, ...(j["failed"] === true ? { failed: true as const } : {}), ...(firstError ? { firstError } : {}), ...(notInstalled ? { notInstalled } : {}), issues, notes: strs(j["notes"]), limit: j["limit"] === undefined ? undefined : String(j["limit"]).slice(0, 300), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
     suggestedCheck: typeof j["suggestedCheck"] === "string" ? j["suggestedCheck"].slice(0, 500) : undefined,
     suggestedTest: (() => { const t = j["suggestedTest"] as { path?: unknown; content?: unknown } | undefined; return t && typeof t.path === "string" && typeof t.content === "string" && PASTE_PATH.test(t.path) && Buffer.byteLength(t.content) <= FENCE_FILE_BYTES ? { path: t.path, content: t.content } : undefined; })(), image: typeof j["image"] === "string" ? j["image"].slice(0, 200) : undefined, durations };
 }
@@ -1026,7 +1054,7 @@ function runnerLabels(v: string): string[] | null {
 }
 /** The step of the `queue` job, in both generated files and in .github/workflows/loki-verify-pr.yml (keep the three equal): it posts the neutral "Loki verify" check on a merge queue's commit. Values come in through env, never inside the script. */
 const QUEUE_SCRIPT = `          case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "::error::The merge queue gave no commit to answer for."; exit 1 ;; esac
-          gh api -X POST "repos/$REPO/check-runs" -f name='Loki verify' -f head_sha="$HEAD_SHA" -f status=completed -f conclusion=neutral \\
+          gh api -X POST "repos/$REPO/check-runs" -f name='Loki verify' -f head_sha="$HEAD_SHA" -f external_id='loki-verify/1 QUEUE' -f status=completed -f conclusion=neutral \\
             -f 'output[title]=Checked on the pull request before it entered the queue' \\
             -f "output[summary]=Loki did not run again on the queue's merge commit. The result on the pull request is the one that counts."`;
 /** The workflow `loki verify-pr init` writes, pinned to this release. For github.com: about ten lines that call the reusable workflow, unless `runsOn` is given (comma-separated runner labels): then the self-contained file below, which uses no action and no reusable workflow, for an organization that allows only its own. For any other `host` (a GitHub Enterprise Server, which cannot call it and has no GitHub-hosted runners and no v4 artifacts): the same two jobs in one self-contained file, for `runsOn` (default self-hosted). `requireVerified` turns that setting on in either file. */
