@@ -9,6 +9,7 @@ import { ago, workHref } from "../lib/model";
 import { labelClass, labelText, piecesCaption, spentCaption, usd, workMoney, workTotals } from "../lib/pages";
 import { Icon } from "./Icon";
 import { IssuesCard } from "./RepoIssues";
+import { VerifySetup } from "./VerifySetup";
 
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 
@@ -30,6 +31,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
           <button className="btn" onClick={() => onShowWork(name)}>Show its runs in All work</button>
         </div>
 
+        {name ? <VerifySetup repo={name} /> : null}
         {issues ?? null}
 
         {d.workMissing ? <div className="card"><p className="plain">This control service does not list pieces of work yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</p></div>

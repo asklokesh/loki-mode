@@ -50,6 +50,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
         <div className="brand"><span className="mark">L</span>Loki Hub</div>
         <nav className="nav" aria-label="Views">
           {NAV.map(([v, i]) => link(v, i, v === "needs"))}
+          {hubLink("checks", "check")}
           <div className="sec">Repositories</div>
           {repos.length === 0 ? <div className="repo none">None seen yet</div> : repos.map((r) => (
             <a key={r} className={`repo${repo === r ? " filtered" : ""}`} href={href.repo(r)} aria-current={hub === "repo" && repoPage === r ? "page" : undefined} onClick={close}><i />{r}</a>

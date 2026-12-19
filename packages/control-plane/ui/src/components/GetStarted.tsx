@@ -11,11 +11,17 @@ export interface StartData { facts: StepFacts; doctorErr: string | null; failing
 const done = (on: boolean | null): string | undefined => (on ? "did" : undefined);
 
 /** The page, pure in its props. */
-export function GetStartedView({ d, onNew, onSearch }: { d: StartData; onNew: () => void; onSearch?: () => void }) {
+export function GetStartedView({ d, onNew, onSearch, firstRepo = null }: { d: StartData; onNew: () => void; onSearch?: () => void; firstRepo?: string | null }) {
   const st = stepStates(d.facts), doc = d.facts.doctor;
   return (
     <section className="page">
       <div className="dwrap narrow">
+        <div className="card">
+          <h3>The fastest start: a check on your pull requests</h3>
+          <p className="plain">No model, no cost, about ten lines.</p>
+          {firstRepo ? <div className="btns"><a className="btn pri" href={href.repo(firstRepo)}>Set it up on {firstRepo}</a></div> : null}
+        </div>
+        <h3>Hand work to Loki</h3>
         <p className="lede">Four steps from nothing to a change you can merge. A step is ticked when this control service knows it is done.</p>
         <div className="card">
           <ol className="steps">
@@ -57,7 +63,7 @@ export function GetStartedView({ d, onNew, onSearch }: { d: StartData; onNew: ()
   );
 }
 
-export function GetStarted({ onNew, onSearch, tick = 0 }: { onNew: () => void; onSearch?: () => void; tick?: number }) {
+export function GetStarted({ onNew, onSearch, tick = 0, firstRepo = null }: { onNew: () => void; onSearch?: () => void; tick?: number; firstRepo?: string | null }) {
   const [d, setD] = useState<StartData>({ facts: { doctor: null, reporters: null, runs: null, finished: null }, doctorErr: null, failing: [] });
   useEffect(() => {
     let alive = true;
@@ -74,5 +80,5 @@ export function GetStarted({ onNew, onSearch, tick = 0 }: { onNew: () => void; o
     getRunners().then((r) => { if (alive) setD((o) => ({ ...o, facts: { ...o.facts, reporters: r.runners.length } })); }).catch(() => { /* falls back to the run count */ });
     return () => { alive = false; };
   }, [tick]);
-  return <GetStartedView d={d} onNew={onNew} onSearch={onSearch} />;
+  return <GetStartedView d={d} onNew={onNew} onSearch={onSearch} firstRepo={firstRepo} />;
 }
