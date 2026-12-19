@@ -1,23 +1,24 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Shell } from "./components/Shell";
+import { EmptyState, Loading, RepoUnknown, Shell } from "./components/Shell";
 import { WorkList } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
 import { NewWork } from "./components/NewWork";
 import { Spend } from "./components/Spend";
 import { Causes } from "./components/Causes";
 import { Settings } from "./components/Settings";
-import { ChangesArea, Overview, type ListState } from "./components/Changes";
+import { ChangesArea, ChangesEmpty, Overview, type ListState } from "./components/Changes";
 import { Org } from "./components/Org";
 import { Palette, paletteActions } from "./components/Palette";
 import { Checks } from "./components/Checks";
+import { VerifySetup } from "./components/VerifySetup";
 import { Repo } from "./components/Repo";
 import { Runners } from "./components/Runners";
 import { GetStarted } from "./components/GetStarted";
 import { Connect } from "./components/Connect";
 import { Real } from "./components/Real";
 import { getService, getWork, notServed, type WorkCounts, type WorkItem } from "./api";
-import { repoList, useData, usePrState, useSeen, useTenancy, useTheme } from "./lib/data";
+import { repoList, useData, usePrState, useRedChecks, useRepoKnown, useSeen, useTableLabels, useTenancy, useTheme } from "./lib/data";
 import { bucket, bucketByLatest, isRunning, releaseLine, repoName, runKey, TITLES, VIEWS, workCountsSeen, workInRepo, type View } from "./lib/model";
 import { href, parse, useRoute } from "./lib/router";
 
@@ -81,11 +82,11 @@ export function App() {
       if (e.key === "j" || e.key === "k" || e.key === "ArrowDown" || e.key === "ArrowUp") {
         const links = [...document.querySelectorAll<HTMLAnchorElement>(".list a.row")];
         if (links.length === 0) return;
-        const i = links.findIndex((a) => a.getAttribute("aria-selected") === "true"), down = e.key === "j" || e.key === "ArrowDown";
+        const i = links.findIndex((a) => a.getAttribute("aria-current") === "true" || a.getAttribute("aria-selected") === "true"), down = e.key === "j" || e.key === "ArrowDown";
         const next = links[i < 0 ? 0 : Math.min(links.length - 1, Math.max(0, i + (down ? 1 : -1)))]!;
         e.preventDefault(); location.hash = next.getAttribute("href")!; next.scrollIntoView({ block: "nearest" });
       } else if (cur && /^[1-9]$/.test(e.key)) {
-        const tab = document.querySelectorAll<HTMLAnchorElement>(".tabs a")[Number(e.key) - 1];
+        const tab = document.querySelectorAll<HTMLAnchorElement>(".tabs:not(.views) a")[Number(e.key) - 1];
         if (tab) { e.preventDefault(); location.hash = tab.getAttribute("href")!; }
       } else if (cur && e.key === "Escape" && at.change) { e.preventDefault(); location.hash = href.view("changes"); }
       else if (cur && e.key === "Escape" && (at.run || at.work)) { e.preventDefault(); location.hash = href.view(lastRef.current); }
@@ -104,7 +105,11 @@ export function App() {
   }), [bucketed]);
   const workCounts = useWorkCounts(d.tick, repo, seen);
   const counts: Record<string, number> = workCounts ? { ...workCounts } : runCounts;
-  const repos = useMemo(() => repoList(d.repos, d.runs), [d.repos, d.runs]);
+  const repos = useMemo(() => repoList(d.runs), [d.runs]);
+  const red = useRedChecks(repos, d.tick);
+  const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
+  const fresh = !d.loading && !d.error && d.runs.length === 0; // nothing has ever run: one sentence and one first step, not empty lists
+  useTableLabels();
 
   const view = route.view;
   const listView: ListView = route.run || route.work || !isListView(view) ? last : view;
@@ -119,19 +124,29 @@ export function App() {
 
   let main;
   const showWork = (r: string): void => { setRepo(r); location.hash = href.view("all"); };
-  if (hub === "repo") main = <div className="body"><Repo name={route.repo ?? ""} onShowWork={showWork} tick={d.tick} onHandIn={(r) => { setNewRepo(r); setNewOpen(true); }} /></div>;
+  const handIn = (r: string): void => { setNewRepo(r); setNewOpen(true); };
+  if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
+  // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
+  else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
+  else if (hub === "repo") main = <div className="body"><Repo name={route.repo ?? ""} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
   else if (hub === "runners") main = <div className="body"><Runners tick={d.tick} /></div>;
   else if (hub === "get-started") main = <div className="body"><GetStarted onNew={() => setNewOpen(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={repos[0] ?? null} /></div>;
   else if (hub === "connect") main = <div className="body"><Connect /></div>;
   else if (hub === "real") main = <div className="body"><Real /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
-  else if (d.error && d.runs.length === 0) main = <div className="body"><div className="err" style={{ gridColumn: "1/-1" }}>{d.error}</div></div>;
+  else if (d.error && d.runs.length === 0) main = <div className="body"><section className="page"><div className="dwrap"><div className="err" role="alert">{d.error}</div><div className="btns"><button className="btn" onClick={d.reload}>Try again</button></div></div></section></div>;
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} prs={prs} /></div>;
   else if (view === "causes") main = <div className="body"><Causes repo={repo} finished={d.runs.filter((r) => !isRunning(r)).length} /></div>;
   else if (view === "setup") main = <div className="body"><Settings repos={repos} tick={d.tick} /></div>;
+  else if ((view === "overview" || (view === "changes" && !route.change)) && fresh) main = <div className="body"><ChangesEmpty /></div>;
   else if (view === "overview") main = <div className="body"><Overview finished={finished} /></div>;
   else if (orgOn) main = <div className="body"><Org tab={route.org ?? "members"} who={tenancy.who} /></div>;
   else if (view === "changes") main = <ChangesArea st={chg} set={setChg} repos={repos} change={route.change ?? null} finished={finished} />;
+  else if (fresh && !route.run && !route.work) main = (
+    <div className="body"><section className="page"><div className="dwrap">
+      <EmptyState say="No work here yet. Each piece of work shows up here as soon as Loki starts on it." next={<a className="btn pri" href={href.hub("get-started")}>Get started</a>} />
+    </div></section></div>
+  );
   else main = (
     <div className="body" id="body">
       <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={rows.slice(0, shown)} selected={sel} selectedWork={route.work?.id ?? null} filter={repo} seen={seen} onClearFilter={() => setRepo(null)} prs={listView === "delivered" ? prs : undefined}
@@ -147,7 +162,7 @@ export function App() {
   );
 
   return (
-    <Shell view={isPage || view === "changes" ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || !!route.work || (view === "changes" && !!route.change)) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
+    <Shell view={isPage || view === "changes" ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} redChecks={red} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || !!route.work || (view === "changes" && !!route.change)) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
       {main}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} runs={d.runs} actions={paletteActions({ repos, org: tenancy.on, onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
       <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo ?? repo} onStarted={d.reload} />

@@ -7,11 +7,11 @@ const cls = { live: "wire live", prev: "wire prev", none: "wire" } as const;
 const evCls = { "real-run": "wire live", suite: "wire prev", "code-only": "wire" } as const;
 
 function RealTable({ rows, evidence }: { rows: readonly RealRow[]; evidence: boolean }) {
-  if (!rows.length) return <p className="lede">None.</p>;
+  if (!rows.length) return <p className="plain" style={{ marginLeft: 4 }}>None.</p>;
   return (
     <div className="card flush">
       <div className="tw"><table>
-        <thead><tr><th>Part</th><th>State</th>{evidence ? <th>Evidence</th> : null}<th>Behind it</th></tr></thead>
+        <thead><tr><th>Part</th><th>State</th>{evidence ? <th>Evidence</th> : null}<th>How it is reached</th></tr></thead>
         <tbody>{rows.map((r) => (
           <tr key={r.part}>
             <td>{r.part}</td>
@@ -28,23 +28,23 @@ function RealTable({ rows, evidence }: { rows: readonly RealRow[]; evidence: boo
 export function Real() {
   const hub = realGroups(REAL), features = realGroups(REAL_FEATURES);
   return (
-    <section className="page">
+    <section className="page" tabIndex={0} aria-label="What is real today">
       <div className="dwrap narrow">
-        <p className="lede">Every page in this Hub reads the runs this control service holds; none shows example data. Each part says what shows it works: a real run on a real repository, a test suite (on the release tree named), or only the code. Code-only parts still work when used; they are listed apart.</p>
+        <p className="lede">Every page in this Hub reads the runs this control service holds; none shows example data. Each part says what shows it works: a real run on a real repository, a test suite (on the release named), or only the code. Code-only parts are there to use, but nothing has shown them working yet, so they are listed apart.</p>
         <div className="legend">
           <span><span className="wire live">live</span> released and on</span>
           <span><span className="wire prev">preview</span> released, off until you set its switch</span>
           <span><span className="wire">not built</span> not in this release</span>
         </div>
-        <h3>Hub parts</h3>
+        <h2>Hub parts</h2>
         <RealTable rows={hub.proven} evidence />
-        <h3>{EXPERIMENTAL_HEADING}</h3>
+        <h2>{EXPERIMENTAL_HEADING}</h2>
         <RealTable rows={hub.experimental} evidence />
-        <h3>Not built</h3>
+        <h2>Not built</h2>
         <RealTable rows={hub.notBuilt} evidence={false} />
-        <h3>Features in the release notes</h3>
+        <h2>Features in the release notes</h2>
         <RealTable rows={features.proven} evidence />
-        <h3>{EXPERIMENTAL_HEADING}</h3>
+        <h2>{EXPERIMENTAL_HEADING}</h2>
         <RealTable rows={features.experimental} evidence />
       </div>
     </section>

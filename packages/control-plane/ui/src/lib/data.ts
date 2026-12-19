@@ -1,8 +1,9 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { choicesOf as choicesOfRuns } from "../components/FilterBar";
-import { getPrState, getRunDetail, getStartRequest, getWork, getWorkspace, listAllRuns, notServed, probeWhoami, watchRuns, type RunRow, type StartAck, type WhoAmI, type WorkQuery, type WorkResponse } from "../api";
+import { getPrState, getRepoIssues, getRunDetail, getStartRequest, getWork, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type RunRow, type StartAck, type WhoAmI, type WorkQuery, type WorkResponse } from "../api";
 import { isRunning, runKey, repoName, startView, tenancyFrom, type PrView } from "./model";
+import { hubGet, isRedCheck, type CheckLike } from "./pages";
 
 export interface Data { runs: RunRow[]; repos: string[]; blocked: ReadonlySet<string>; error: string | null; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean }
 
@@ -76,11 +77,80 @@ export function useWork(q: WorkQuery, refresh: unknown, enabled = true): WorkSta
   return { data, error, loading, served, retry };
 }
 
-/** Repositories the runs name, for the sidebar filter; when no run names one, the checkouts the workspace knows. */
-export function repoList(repos: string[], runs: RunRow[]): string[] {
+/** The repositories a run names: the only ones the sidebar lists. A folder the server merely found or was started in is not one Loki worked in. */
+export function repoList(runs: RunRow[]): string[] {
   const s = new Set<string>();
   for (const r of runs) { const n = repoName(r); if (n !== "unknown") s.add(n); }
-  return [...(s.size ? s : new Set(repos))].sort();
+  return [...s].sort();
+}
+/** GET /v1/repos/issues said this machine has neither a run nor a record of the repository (repos.ts resolveRepo). Any other failure is not that. */
+export const isUnknownRepo = (e: unknown): boolean => e instanceof HttpError && (e.code === "repo_unknown" || (e.status === 400 && /not a repository this machine knows/.test(e.message)));
+/** Whether Loki has worked in a repository: true at once when a run names it, else asked of the server (a record without a run counts). Null while it is
+ *  not known, so the page never shows an error first. */
+export function useRepoKnown(name: string | null, repos: readonly string[], loading: boolean): boolean | null {
+  const [a, setA] = useState<{ name: string; known: boolean } | null>(null);
+  const named = !!name && repos.some((r) => r.toLowerCase() === name.toLowerCase() || r.endsWith(`/${name}`));
+  useEffect(() => {
+    if (!name || named || loading) return;
+    let alive = true;
+    const put = (known: boolean): void => { if (alive) setA({ name, known }); };
+    getRepoIssues(name).then(() => put(true), (e: unknown) => put(!isUnknownRepo(e)));
+    return () => { alive = false; };
+  }, [name, named, loading]);
+  return named ? true : a && a.name === name ? a.known : null;
+}
+
+/** How many open pull requests of these repositories have a red "Loki verify" check, for the sidebar. Asked one repository at a time (the server keeps an
+ *  answer for a minute) and at most every five minutes. Null when it is not known: nothing answered, or a repository failed and no red one was seen. */
+export const CHECK_REPOS = 10, CHECK_EVERY_MS = 300_000;
+export async function redChecks(repos: readonly string[], read: (repo: string) => Promise<{ prs: { check: CheckLike | null }[] }>): Promise<number | null> {
+  let red = 0, missed = false;
+  for (const r of repos.filter((x) => x.includes("/")).slice(0, CHECK_REPOS)) {
+    try { red += (await read(r)).prs.filter((p) => isRedCheck(p.check)).length; }
+    catch (e) { missed = true; if (e instanceof HttpError && (e.status === 403 || e.status === 404)) break; } // not this machine, or an older server: every other one answers the same
+  }
+  return repos.some((x) => x.includes("/")) && !(missed && red === 0) ? red : null;
+}
+export function useRedChecks(repos: readonly string[], tick: number): number | null {
+  const [n, setN] = useState<number | null>(null);
+  const key = repos.join("\n"), last = useRef({ key: "", at: 0 });
+  useEffect(() => {
+    if (!key) { setN(null); return; }
+    if (last.current.key === key && Date.now() - last.current.at < CHECK_EVERY_MS) return;
+    last.current = { key, at: Date.now() };
+    void redChecks(key.split("\n"), (r) => hubGet(`/v1/verify-pr/checks?repo=${encodeURIComponent(r)}`)).then((x) => { if (last.current.key === key) setN(x); });
+  }, [key, tick]);
+  return n;
+}
+
+/** The one table rule's other half (styles.css, under 620 px): writes each cell's column name into data-label, and the table roles that a stacked layout
+ *  would otherwise lose. A cell that spans columns, and one under an empty heading, gets no name. */
+export function labelTables(root: ParentNode): void {
+  const role = (e: Element, r: string): void => { if (e.getAttribute("role") !== r) e.setAttribute("role", r); };
+  for (const t of root.querySelectorAll<HTMLTableElement>(".tw table")) {
+    const heads = [...t.querySelectorAll("thead th")];
+    role(t, "table");
+    for (const g of t.querySelectorAll("thead,tbody")) role(g, "rowgroup");
+    for (const h of heads) role(h, "columnheader");
+    for (const tr of t.querySelectorAll("tr")) {
+      role(tr, "row");
+      let col = 0;
+      for (const c of tr.querySelectorAll<HTMLTableCellElement>("td")) {
+        const name = c.colSpan > 1 ? "" : heads[col]?.textContent?.trim() ?? "";
+        col += c.colSpan; role(c, "cell");
+        if (c.dataset.label !== name) c.dataset.label = name;
+      }
+    }
+  }
+}
+/** Keeps every table on the page labelled as pages come and go. */
+export function useTableLabels(): void {
+  useEffect(() => {
+    labelTables(document);
+    const o = new MutationObserver(() => labelTables(document));
+    o.observe(document.body, { childList: true, subtree: true });
+    return () => o.disconnect();
+  }, []);
 }
 /** One repository a new run can start in. value is what POST /v1/start and POST /v1/contract accept as repo: the folder name of the service's own
  *  directory (default_repo) or of a checkout this machine discovered (GET /v1/repos repos, the local_repos names that routes/start.ts and contract.ts
