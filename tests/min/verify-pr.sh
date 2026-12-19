@@ -328,10 +328,23 @@ PY
 then ok "I1 init --link prints one link to the new-file page of origin's real default branch, holding exactly the file init writes; it writes nothing and looks up only the branch"; else bad "I1 rc=$rc: $lk1 / $(cat "$V_LOG.gh")"; fi
 : > "$V_LOG.gh"; lk2="$(K --link other/repo --branch release/1.0)"; rc=$?
 [ "$rc" = 0 ] && [ ! -s "$V_LOG.gh" ] && grep -q '^https://github\.com/other/repo/new/release/1\.0?filename=' <<< "$lk2" && ok "I2 a named repository and branch need no lookup at all" || bad "I2 rc=$rc: $lk2"
-lk3="$(K --link --branch HEAD)"; r3=$?; lk4="$(V_NO_REPO=1 K --link a/b)"; r4=$?; lk5="$(K --link '../x')"; r5=$?; lk6="$(K --link --host ghe.example.com)"; r6=$?; lk7="$(K --runs-on x)"; r7=$?
-[ "$r3$r4$r5$r6$r7" = 22222 ] && grep -q 'HEAD is not one' <<< "$lk3" && grep -q 'could not read the default branch of a/b.*404.*--branch NAME' <<< "$lk4" && grep -q 'origin is on github.com' <<< "$lk6" && ok "I3 HEAD, a repository gh cannot read, a bad owner/repo, an origin on another server and labels without a server are refused with the reason" || bad "I3 $r3$r4$r5$r6$r7: $lk3 | $lk4 | $lk5 | $lk6 | $lk7"
+lk3="$(K --link --branch HEAD)"; r3=$?; lk4="$(V_NO_REPO=1 K --link a/b)"; r4=$?; lk5="$(K --link '../x')"; r5=$?; lk6="$(K --link --host ghe.example.com)"; r6=$?; lk7="$(K --runs-on 'a b')"; r7=$?
+[ "$r3$r4$r5$r6$r7" = 22222 ] && grep -q 'HEAD is not one' <<< "$lk3" && grep -q 'could not read the default branch of a/b.*404.*--branch NAME' <<< "$lk4" && grep -q 'origin is on github.com' <<< "$lk6" && ok "I3 HEAD, a repository gh cannot read, a bad owner/repo, an origin on another server and a runner label that is not a plain label are refused with the reason" || bad "I3 $r3$r4$r5$r6$r7: $lk3 | $lk4 | $lk5 | $lk6 | $lk7"
 lk8="$(K --link o/r --branch main --host ghe.example.com --runs-on self-hosted,linux)"; rc=$?
 [ "$rc" = 0 ] && grep -q '^https://ghe\.example\.com/o/r/new/main?filename=[^&]*$' <<< "$lk8" && case "$lk8" in *"$(cat "$SWF")"*) true ;; *) false ;; esac && ok "I4 a file too long for a link (the server workflow) is printed to paste instead, with the page to paste it into" || bad "I4 rc=$rc: $(head -c 400 <<< "$lk8")"
+
+# N4-N6: --runs-on on github.com writes the file that calls no action and no reusable workflow; without it nothing changes.
+mkdir -p "$T/gh1" "$T/gh2" && git -C "$T/gh1" init -q && git -C "$T/gh2" init -q
+g1="$(cd "$T/gh1" && L verify-pr init --runs-on ubuntu-latest 2>&1)"; grc=$?; GWF="$T/gh1/.github/workflows/loki-verify.yml"
+if [ "$grc" = 0 ] && ! grep -q 'uses:' "$GWF" && grep -q 'GH_TOKEN: ${{ github.token }}' "$GWF" && ! grep -q 'GH_ENTERPRISE_TOKEN' "$GWF" && [ "$(grep -c '^    runs-on: ubuntu-latest$' "$GWF")" = 2 ] && grep -qx '# Written by `loki verify-pr init --runs-on ubuntu-latest`. Uses no action and no artifact.' "$GWF" \
+   && grep -q 'This file calls no action and no reusable workflow, so an organization that allows only its own actions can run it.' <<< "$g1" && ! grep -q 'Enterprise Server' <<< "$g1"
+then ok "N4 init --runs-on ubuntu-latest on github.com writes the self-contained file: no uses: line, GH_TOKEN, the labels on both jobs, and it says it calls no action"; else bad "N4 rc=$grc $g1 $(head -c 600 "$GWF")"; fi
+cp "$GWF" "$T/gh1.before"; (cd "$T/gh1" && L verify-pr init --force >/dev/null 2>&1)
+same=0; cmp -s "$GWF" "$T/gh1.before" && same=1
+sed -i.bak "s/REQUIRE_VERIFIED: 'false'/REQUIRE_VERIFIED: 'true'/" "$GWF"; (cd "$T/gh1" && L verify-pr init --force >/dev/null 2>&1)
+if [ "$same" = 1 ] && [ "$(grep -c '^    runs-on: ubuntu-latest$' "$GWF")" = 2 ] && grep -q "REQUIRE_VERIFIED: 'true'" "$GWF" && ! grep -q 'uses:' "$GWF"; then ok "N5 init --force on that file keeps its runner labels and require-verified (it stays the self-contained file)"; else bad "N5 $(head -c 400 "$GWF")"; fi
+(cd "$T/gh2" && L verify-pr init >/dev/null 2>&1); PWF="$T/gh2/.github/workflows/loki-verify.yml"
+[ "$(wc -l < "$PWF" | tr -d ' ')" -le 11 ] && grep -qx "    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v$VERSION_NOW" "$PWF" && ok "N6 plain init on github.com still writes the ten-line caller of the reusable workflow" || bad "N6 $(cat "$PWF")"
 
 # ---- github ----
 WF="$ROOT/.github/workflows/loki-verify-pr.yml"

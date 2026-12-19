@@ -148,11 +148,20 @@ The caller uses the reusable workflow:
 uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.248.0
 ```
 
-It runs on `pull_request` only, never `pull_request_target`, and also when a pull request is edited, because that is how its
+If your organization allows only its own actions and reusable workflows, the caller cannot run until an admin approves
+the entries it uses. For that case:
+
+```bash
+loki verify-pr init --runs-on ubuntu-latest
+```
+
+writes one longer file that calls no action and no reusable workflow: the same two jobs, with the labels you give.
+
+Both files run on `pull_request` only, never `pull_request_target`, and also when a pull request is edited, because that is how its
 target branch changes. A check belongs to a commit, not to a target branch, so a result against another branch than the
 default one is never a success: the pull request could be pointed at the default branch afterwards. A file written by an
 older version has no `types:` line: run `loki verify-pr init --force` to get it. That replaces the file and keeps two things
-from it: `require-verified: true` and, in a server file, the runner labels. If you changed anything else, add the `types:`
+from it: `require-verified: true` and, in a file that calls no action, the runner labels. If you changed anything else, add the `types:`
 line and the new version tag by hand instead.
 
 Two jobs keep the pull request's code away from any write token: `verify` (read-only token) runs `loki verify-pr` and uploads the result; `report` (only `checks: write`) checks out
@@ -220,7 +229,7 @@ runner. Keep approval on for runs from forks, and prefer a runner that is thrown
 | --- | --- |
 | `loki verify-pr <pr>` | Run the checks and print the result (`--json`, `--out DIR`). |
 | `loki verify-pr init --link [owner/repo] [--branch NAME]` | Print a link to GitHub's new-file page with the workflow filled in. |
-| `loki verify-pr init [--force] [--host HOST [--runs-on LABELS]]` | Write `.github/workflows/loki-verify.yml`, for github.com or for a GitHub Enterprise Server. |
+| `loki verify-pr init [--force] [--host HOST] [--runs-on LABELS]` | Write `.github/workflows/loki-verify.yml`: the short caller, or with `--runs-on` or `--host` the longer file that calls no action. |
 | `loki verify-pr explain <pr>` | Print the result as at most 60 lines. |
 | `loki verify-pr reseal <pr>` | Run again and write `loki-receipt-status.json` (the `loki/receipt` commit status). |
 | `loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified]` | Turn a saved result into the check without running anything; `--post` posts it. |
