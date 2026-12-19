@@ -24,4 +24,9 @@ echo "TEST: control-plane type check"
 out="$(cd "$ROOT/loki-ts" && bunx tsc --noEmit -p ../packages/control-plane/tsconfig.json 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "control plane: tsc --noEmit -p packages/control-plane/tsconfig.json is clean" || bad "control plane tsc reported errors: $(grep -c 'error TS' <<< "$out") ($(grep 'error TS' <<< "$out" | head -5 | tr '\n' ' '))"
 
+echo "TEST: github-app type check"
+[ -d "$ROOT/packages/github-app/node_modules" ] || bun install --cwd "$ROOT/packages/github-app" --frozen-lockfile --ignore-scripts >/dev/null 2>&1
+out="$(cd "$ROOT/loki-ts" && bunx tsc --noEmit -p ../packages/github-app/tsconfig.json 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && ok "github app: tsc --noEmit -p packages/github-app/tsconfig.json is clean" || bad "github app tsc reported errors: $(grep -c 'error TS' <<< "$out") ($(grep 'error TS' <<< "$out" | head -5 | tr '\n' ' '))"
+
 finish
