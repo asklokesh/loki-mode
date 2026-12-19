@@ -29,9 +29,9 @@ export function setupError(e: unknown, host: string): ReactNode {
   if ((e instanceof HttpError && e.status === 403 && !e.code) || (notServed(e) && !here)) return NOT_HERE;
   if (notServed(e)) return <>This control service does not set up the check yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</>;
   const text = (e as Error).message || "GitHub could not be read.";
-  // 502 is what gh said. Its own "run gh auth login" needs only the place; a slow or refusing GitHub is not a sign-in problem.
+  // 502 is what gh said. Its own "run gh auth login" needs only the place; a slow GitHub or an empty repository is not a sign-in problem.
   if (e instanceof HttpError && e.status === 502 && /gh auth/.test(text)) return `${text} Do that on the machine that serves this page.`;
-  if (e instanceof HttpError && e.status === 502 && !/try again/i.test(text)) return <>{text} Sign in with <span className="cmd">gh auth login</span> on the machine that serves this page.</>;
+  if (e instanceof HttpError && e.status === 502 && /sign(ed|-)? ?in|GitHub could not/i.test(text)) return <>{text} Sign in with <span className="cmd">gh auth login</span> on the machine that serves this page.</>;
   return text;
 }
 
@@ -125,19 +125,19 @@ export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh }: S
   );
 }
 
-/** Loads the card on mount and on Refresh (each load asks GitHub twice, so never on a timer). An answer for another repository is dropped. */
+/** Loads the card on mount and on Refresh (refresh=1: past the answer the server keeps for a minute; each read asks GitHub twice, so never on a timer). An answer for another repository is dropped. */
 export function VerifySetup({ repo }: { repo: string }) {
   const [st, setSt] = useState<SetupState>({ data: null, err: null, loading: true });
   const [noAction, setNoAction] = useState(false);
   const seq = useRef(0), slug = ownerName(repo);
-  const load = useCallback((): void => {
+  const load = useCallback((again = false): void => {
     const my = ++seq.current;
     if (!slug) return;
     setSt((o) => ({ ...o, loading: true }));
-    hubGet<Setup>(`/v1/verify-pr/setup?repo=${encodeURIComponent(slug)}`)
+    hubGet<Setup>(`/v1/verify-pr/setup?repo=${encodeURIComponent(slug)}${again ? "&refresh=1" : ""}`)
       .then((data) => { if (my === seq.current) setSt({ data, err: null, loading: false }); })
       .catch((e: unknown) => { if (my === seq.current) setSt((o) => ({ ...o, err: setupError(e, location.hostname), loading: false })); });
   }, [slug]);
   useEffect(() => { setSt({ data: null, err: null, loading: true }); setNoAction(false); load(); return () => { seq.current++; }; }, [load]);
-  return <VerifySetupView repo={repo} st={st} noAction={noAction} onNoAction={setNoAction} onRefresh={load} />;
+  return <VerifySetupView repo={repo} st={st} noAction={noAction} onNoAction={setNoAction} onRefresh={() => load(true)} />;
 }

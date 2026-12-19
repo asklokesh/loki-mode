@@ -6,7 +6,7 @@
 // Planted defects used to prove these legs can fail (each run once, then restored):
 //   U1b VerifySetup.tsx newPage: always d.link. U2 VerifySetup.tsx file: always d.file (the caller file under the switch). U3 VerifySetup.tsx on:
 //   `d ? d.installed ?? { version: null } : null` (claims "on" when the file is not there). U4 setupError: drop the 403 line. U5 GetStarted.tsx: take PickRepo out.
-//   U6 VerifySetup.tsx: drop tabIndex from the file box. U7 Repo.tsx: unknown = false. N1 Connect.tsx: drop one line of NETWORK_LINES.
+//   U6 VerifySetup.tsx: drop tabIndex from the file box. U7 Repo.tsx: draw the issues card first. U3b VerifySetup.tsx: drop refresh=1. N1 Connect.tsx: drop one line of NETWORK_LINES; docs/verify-pr.md: change one line.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -69,7 +69,7 @@ await leg("U4 each state has its own sentence: reading, not signed in, not on th
   const bad = (e: unknown, host = "localhost"): string => card({}, { data: null, err: vs.setupError(e, host) });
   has(card({}, { data: null, loading: true }), "Reading GitHub");
   has(bad(new HttpError(502, "The GitHub CLI (gh) is not signed in.")), "The GitHub CLI (gh) is not signed in. Sign in with gh auth login on the machine that serves this page.");
-  has(bad(new HttpError(502, "gh is not signed in. Run gh auth login, then refresh.")), "Run gh auth login, then refresh. Do that on the machine that serves this page."); hasNot(bad(new HttpError(502, "GitHub took too long to answer. Try again in a moment.")), "gh auth login");
+  has(bad(new HttpError(502, "gh is not signed in. Run gh auth login, then refresh.")), "Run gh auth login, then refresh. Do that on the machine that serves this page."); for (const x of ["GitHub took too long to answer. Try again in a moment.", "GitHub gave no default branch for this repository. It may be empty."]) hasNot(bad(new HttpError(502, x)), "gh auth login"); has(bad(new HttpError(502, "GitHub could not give this repository: odd")), "Sign in with gh auth login");
   has(bad(new HttpError(403, "loopback only")), vs.NOT_HERE); has(bad(new HttpError(404, "x"), "hub.example.com"), vs.NOT_HERE);
   has(bad(new HttpError(404, "x")), "This control service does not set up the check yet."); hasNot(bad(new HttpError(403, "This token lacks a scope.", "scope_missing")), vs.NOT_HERE);
   has(card({ fit: null }), "Loki has no checkout of this repository on this machine, so it cannot read its files here. Run loki verify-pr init inside a clone to see this.");
@@ -84,18 +84,19 @@ await leg("U5 Get started opens with the check, links the first repository, and 
   ok(words(h).indexOf("The fastest start") < words(h).indexOf("Hand work to Loki"), "the check comes first"); ok(hrefs(h).includes("#repo/acme%2Fapi"), "no link to the repository");
   for (const x of [none, folder]) { has(x, "Repository on GitHub, as owner/name"); hasNot(x, "Set it up on"); }
 });
-await leg("U7 a repository this machine does not know: one plain sentence, the setup card, no error and no zero cards", () => {
-  const d = { work: [], workErr: null, workMissing: false, know: null, knowErr: "none", noCheckout: true };
-  const draw = (o: Record<string, unknown>): string => html(createElement(rp.RepoView, { name: "acme/new", d: { ...d, ...o }, onShowWork: noop, issues: createElement("div", { className: "err" }, "repo is not a repository"), setup: createElement("div", {}, "SETUP") }));
-  has(draw({}), "Loki has not worked in this repository on this machine.", "SETUP"); hasNot(draw({}), "repo is not a repository", "Pieces of work", "not measured");
-  ok(!/class="err"/.test(draw({})), "an error element is drawn"); has(draw({ noCheckout: false }), "Pieces of work", "repo is not a repository");
+await leg("U7 a repository's page draws the setup card above Open issues", () => {
+  const h = html(createElement(rp.RepoView, { name: "acme/api", d: { work: [], workErr: null, workMissing: false, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
+  has(h, "Loki verify on pull requests", "Reading GitHub", "ISSUES CARD"); ok(words(h).indexOf("Loki verify on pull requests") < words(h).indexOf("ISSUES CARD"), "the setup card is under the issues");
 });
 await leg("N1 Deploy and connect opens with what the check sends: every line, each with a file that exists; no Trackers or Chat box", () => {
   const h = html(createElement(cn.Connect));
-  const want = ["It runs on your GitHub runners. Your code is fetched there and stays there.", "It downloads loki-mode and Bun from the npm registry, a container image from Docker Hub, and your own dependencies from the registries your lockfile names.",
+  const want = ["It runs on your GitHub runners. Your code is fetched there and stays there.", "It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and your own dependencies from the package registries your project uses.",
     "The pull request's code runs in containers with no network and no token.", "It writes one check on the pull request, through GitHub.", "It calls no model. It sends nothing to Loki's makers.", "This Hub reads the checks from GitHub with the login of the machine it runs on, and stores none of them."];
   has(h, "What the Loki verify check sends, and where", ...want); hasNot(h, "Trackers", "Chat", "Slack", "Jira");
   ok(words(h).indexOf(want[0]!) < words(h).indexOf("On one machine"), "the card is not first");
+  // docs/verify-pr.md says the same lines under the same heading: a line changed or cut in one and not the other is red. (Its lane adds the section.)
+  const docs = readFileSync(join(ROOT, "docs/verify-pr.md"), "utf8").split("\n## What the Loki verify check sends, and where\n")[1];
+  if (docs !== undefined) { const said = docs.split("\n## ")[0]!.split(/\n- /).slice(1).map((l) => l.split("\n\n")[0]!.replace(/\s+/g, " ").trim()), shows = cn.NETWORK_LINES.map((n: { line: string }) => n.line); ok(JSON.stringify(said) === JSON.stringify(shows), `docs/verify-pr.md says ${JSON.stringify(said)}`); }
   for (const n of cn.NETWORK_LINES) ok(existsSync(join(ROOT, n.file)), `${n.file} is not in this tree`);
 });
 
@@ -120,7 +121,7 @@ if (b) try {
   ok(made.success, `bundle failed: ${made.logs.map(String).join("; ").slice(0, 400)}`);
   const js = await made.outputs.find((o: any) => o.path.endsWith(".js"))!.text(), css = readFileSync(join(ui, "styles.css"), "utf8"), axe = readFileSync(join(CP, "node_modules/axe-core/axe.min.js"), "utf8");
   const ORIGIN = "http://localhost:9";
-  /** One page at one size and theme. answer: the setup route's status and body. Every other Hub route answers 404 with the code a Hub gives for a repository it does not know. */
+  /** One page at one size and theme. answer: the setup route's status and body. The other Hub routes answer empty. */
   const open = async (q: string, o: { w?: number; dark?: boolean; answer?: () => [number, unknown]; work?: boolean } = {}): Promise<{ page: any; asked: string[] }> => {
     const ctx = await b.newContext({ viewport: { width: o.w ?? 1280, height: 900 }, colorScheme: o.dark ? "dark" : "light", reducedMotion: "reduce" });
     await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: ORIGIN }).catch(noop);
@@ -135,7 +136,9 @@ if (b) try {
       if (u.pathname === "/v1/work") return json(200, { work: [], counts: {} });
       if (u.pathname === "/v1/runners") return json(200, { runners: [] });
       if (u.pathname === "/v1/doctor") return json(200, { checks: [{ name: "git", status: "pass", detail: "2.50" }] });
-      return json(404, { error: "not a repository Loki has seen on this machine", code: "repo_unknown", repo: "acme/api" });
+      if (u.pathname === "/v1/repos/issues") return json(200, { repo: "acme/api", key: "github.com/acme/api", issues: [], prs_checked: true, truncated: false, can_start: true, cannot_start_why: null, checkouts: [] });
+      if (u.pathname === "/v1/repo/knowledge") return json(200, { repo: "acme/api", instructions: [], notes: [] });
+      return json(404, { error: "no such route" });
     });
     await page.goto(`${ORIGIN}/${q}`); await page.waitForLoadState("networkidle");
     return { page, asked };
@@ -152,17 +155,19 @@ if (b) try {
     ok((await page.locator("pre.cmd").textContent()) === file_no_action, "the switch did not change the file");
     ok((await page.getByText("Copied", { exact: true }).count()) === 0, "Copied still shows for the other file");
     await page.getByRole("button", { name: "Copy the file" }).press("Enter"); await page.getByText("Copied", { exact: true }).waitFor({ timeout: 3000 }); ok((await clip()) === file_no_action, "the longer file was not copied");
-    ok(asked.filter((a) => a.startsWith("/v1/verify-pr/setup")).length === 1 && !asked.some((a) => a.startsWith("/v1/repos/issues")) && !asked.some((a) => a.startsWith("OUTSIDE")), `asked: ${asked.join(" ")}`);
+    ok(asked.filter((a) => a.startsWith("/v1/verify-pr/setup")).length === 1 && !asked.some((a) => a.startsWith("OUTSIDE")), `asked: ${asked.join(" ")}`);
     await page.context().close();
   });
   await leg("U3b in the browser: Refresh turns the card to on after the file is added, and a failed Refresh keeps the last answer and says so", async () => {
     let n = 0;
-    const { page } = await open("?p=repo&repo=acme%2Fapi", { answer: () => (++n === 1 ? [200, setup()] : n === 2 ? [200, setup({ installed: { version: "11.250.0" } })] : [502, { error: "GitHub took too long to answer. Try again in a moment." }]) });
+    const { page, asked } = await open("?p=repo&repo=acme%2Fapi", { answer: () => (++n === 1 ? [200, setup()] : n === 2 ? [200, setup({ installed: { version: "11.250.0" } })] : [502, { error: "GitHub took too long to answer. Try again in a moment." }]) });
+    const refresh = page.getByRole("region", { name: "Loki verify on pull requests" }).getByRole("button", { name: "Refresh" });
     ok((await text(page)).includes("This repository does not run the check yet."), "first answer");
-    await page.getByRole("button", { name: "Refresh" }).click(); await page.getByText("The check is on, pinned to loki-mode 11.250.0.").waitFor({ timeout: 3000 });
+    await refresh.click(); await page.getByText("The check is on, pinned to loki-mode 11.250.0.").waitFor({ timeout: 3000 });
     ok(!(await text(page)).includes("Add this file"), "the steps stayed");
-    await page.getByRole("button", { name: "Refresh" }).click(); await page.getByText("This is from the last time GitHub answered.").waitFor({ timeout: 3000 });
+    await refresh.click(); await page.getByText("This is from the last time GitHub answered.").waitFor({ timeout: 3000 });
     ok((await text(page)).includes("The check is on"), "the last answer went away");
+    ok(asked.filter((a) => a === "/v1/verify-pr/setup?repo=acme%2Fapi&refresh=1").length === 2, `Refresh reads the answer the server kept: ${asked.join(" ")}`);
     await page.context().close();
   });
   await leg("U5b in the browser: with no repository known, a pasted GitHub address opens that repository's page; anything else says what to type", async () => {
