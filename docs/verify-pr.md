@@ -49,6 +49,9 @@ file wins over a file at the same path in the pull request.
 - A fence that breaks a rule, has no path or is never closed is NOT PROVEN with the reason; nothing is cut or skipped.
 - A test that contains ``` lines needs a longer fence (four backticks).
 - A fence in an issue that is not trusted is ignored.
+- `Check:` lines and fences are also read from comments on that issue by owners, members and collaborators (the newest 16 KB
+  of them), but never from a comment by the pull request's author. The result names the author of each comment it used or
+  left out for that reason.
 
 The command must run vitest, jest, pytest or bun test, because Loki reads the runner's own report file, never only an exit
 code. When a pull request comes out TESTED, the result shows its own test as a fence plus the `Check:` line, ready to paste
@@ -59,17 +62,22 @@ code. When a pull request comes out TESTED, the result shows its own test as a f
 - The check runs on the pull request with every test-side file it adds or changes set back to the base commit (added ones
   removed): tests, helpers, fixtures, mocks, snapshots and setup files, recognised by folder and file name whatever the
   case, plus any file the `Check:` line names.
-- It runs with the base commit's dependencies, because a changed lockfile can name another test runner.
+  Files behind a symlink that a test folder or the `Check:` line goes through are set back too.
+- It runs with the base commit's dependencies, `package.json` files and lockfiles: they decide which program `npx`, `yarn`
+  or `pnpm` starts (a `bin` entry or a script can stand in for the test runner).
 - If the check then fails but passes with the pull request's own files or dependencies, the result says so and falls to
   the pull request's own tests: TESTED at best. The same happens when the pull request adds or changes a symlink, the
   package's test script or an existing `imports` entry, or when the runner's report shows the check ran tests in a file
   the pull request changed. A check that fails either way is NOT PROVEN.
 - A pull request that changes test runner configuration is NOT PROVEN. That includes `.npmrc`, `.env.test`, compiled
-  Python files and anything under `node_modules/` or `__mocks__/`.
+  Python files, anything under `node_modules/` or `__mocks__/`, and keys of `package.json` such as `babel` or `mocha`.
+- When the branch is behind its base, the check takes the base commit's version of the files above that only the base branch
+  changed, and the result says so.
 
 Limits: a test helper outside any test-named folder or file counts as source, and the code under test runs in the same
 process as the test, so a VERIFIED result does not replace reading the diff of an author you do not trust. When one
-account opened both the issue and the pull request, the result says so.
+account opened both the issue and the pull request, the result says so. GitHub lets anyone with write access edit another
+person's issue or comment, and Loki does not look at who edited it.
 
 ## What runs where
 
@@ -126,9 +134,9 @@ loki verify-pr init
 ```
 
 writes the same file into the current repository and commits nothing. Commit and push it. Every pull request then gets a
-check named "Loki verify": success for VERIFIED; neutral for TESTED, no proof and blocked; failure when the checks ran
-and did not hold. Its text says what ran, base against head, why, and what to add to the issue to make the pull request
-provable.
+check named "Loki verify": success for VERIFIED on a pull request to the default branch; neutral for VERIFIED on one to any
+other branch, for TESTED, no proof and blocked; failure when the checks ran and did not hold. Its text says what ran, base
+against head, why, and what to add to the issue to make the pull request provable.
 
 The file has to reach the default branch: GitHub runs the check only on pull requests that have it. `init` warns when the
 clone already knows (from `origin/HEAD`, without a network call) that the default branch does not have the file.
@@ -139,11 +147,21 @@ The caller uses the reusable workflow:
 uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.247.1
 ```
 
-It runs on `pull_request` only, never `pull_request_target`. Two jobs keep the pull request's code away from any write
-token: `verify` (read-only token) runs `loki verify-pr` and uploads the result; `report` (only `checks: write`) checks out
+It runs on `pull_request` only, never `pull_request_target`, and also when a pull request is edited, because that is how its
+target branch changes. A check belongs to a commit, not to a target branch, so a result against another branch than the
+default one is never a success: the pull request could be pointed at the default branch afterwards. A file written by an
+older version has no `types:` line: run `loki verify-pr init --force` to get it.
+
+Two jobs keep the pull request's code away from any write token: `verify` (read-only token) runs `loki verify-pr` and uploads the result; `report` (only `checks: write`) checks out
 nothing, reads the result as data with `loki verify-pr reseal --from`, and posts the check on the head commit. A pull
 request from a fork gets a read-only token, so its check cannot be posted; the job summary still shows the result. To make
-merging wait for VERIFIED, pass `with: { require-verified: true }` and make the check required.
+merging wait for VERIFIED, pass `with: { require-verified: true }` and make the check required. Pull requests to a branch
+other than the default one then never pass it.
+
+**A required check is only as safe as the workflow file.** GitHub runs a `pull_request` workflow from the pull request's own
+version of the file, so someone who can push a branch to the repository can edit `loki-verify.yml`, or add a workflow, and
+post a green "Loki verify" without running anything. If you rely on the check, require a code owner's review for
+`.github/workflows/`, or use a required workflow set by the organization.
 
 ## Private repositories
 

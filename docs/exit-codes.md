@@ -196,7 +196,8 @@ the run outcome table above does not apply). Details: [verify-pr.md](verify-pr.m
 | 3 | NOT PROVEN, no proof | Nothing to run: no trusted Check line and no test file the pull request adds or changes |
 | 4 | NOT PROVEN | The checks ran and did not hold |
 
-`loki verify-pr reseal --from FILE` exits 0 (1 with `--require-verified` when the result is not VERIFIED, 2 for a file that
+`loki verify-pr reseal --from FILE` exits 0 (1 with `--require-verified` when the result is not VERIFIED or the
+pull request does not target the default branch, 2 for a file that
 is not a verify-pr result).
 
 ## `loki receipt verify <run-id>`

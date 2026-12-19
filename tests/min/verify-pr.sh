@@ -6,9 +6,10 @@
 #             never VERIFIED), a base failure that only says something the pull request adds is missing does not count (#840), nor a file
 #             that could not load; one suite subset rule for TESTED and VERIFIED, never on an empty report; a trusted issue check that
 #             fails stays NOT PROVEN; runner config, deleted tests, an install or image that fails (BLOCKED)
-#   hands     H1a-H1r the ways a pull request can reach the test that proves it (the named test, helpers, fixtures, snapshots, setup files,
-#             symlinks, test script, import map, lockfile, node_modules, report file names); G1 .gitattributes cannot change the export;
-#             H3a-H3q loki-test fences in the issue; U1-U6 the ready-to-paste suggestion
+#   hands     H1a-H1w the ways a pull request can reach the test that proves it (the named test, helpers, fixtures, snapshots, setup files,
+#             symlinks and the folders they lead to, test script, bin, babel key, import map, lockfile, node_modules, report file names) and a
+#             branch that is only behind; M1-M2 what is read from GitHub; G1 .gitattributes cannot change the export;
+#             H3a-H3r loki-test fences in the issue and its comments; U1-U6 the ready-to-paste suggestion
 #   helpers   P1-P8 image pick, install plans (scripts off, lockfile only, Yarn 2 and no lockfile refused, pip wheels only), own test groups;
 #             C1-C4 the check run text and conclusions, the result file read as data, the init workflow; R1 report parsing
 #   sandbox   S1-S6 the container argv (nobody-owned tmpfs, no network for checks, dependencies read-only, install mode), no token in the
@@ -34,8 +35,8 @@
 #   Q10 pip builds sdists -> P7; Q11 a bad result file accepted -> C3, L6b; Q12 a refused post fails the job -> L5; Q13 init commits -> L3;
 #   Q14 symlink refusal off -> T10; Q15 own files from the two-commit diff -> T9; W-a a pull_request_target trigger -> W1;
 #   W-b the verify job can write -> W2; W-c the report job checks out -> W3; W-d an expression inside a run script -> W3, W4.
-# H1h-H1r, G1, H3j-H3q, U4-U6, L3d, L3e, V1-V6, K1-K4, N1-N3 and I1-I4 were written 2026-12-19 and have not been run or seen red yet (testing
-# follows development).
+# H1h-H1w, M1, M2, G1, H3j-H3r, C1b, U4-U6, L3d, L3e, V1-V6, K1-K4, N1-N3 and I1-I4 were written 2026-12-19 and have not been run
+# or seen red yet (testing follows development).
 source "$(dirname "$0")/lib.sh"
 need bun
 need git
@@ -187,6 +188,7 @@ case "$*" in
   "auth token"*) [ -n "${V_GH_TOKEN:-}" ] || exit 1; printf '%s\n' "$V_GH_TOKEN" ;;
   "pr view"*) printf '{"baseRefOid":"%s","headRefOid":"%s","closingIssuesReferences":[],"author":{"login":"a"}}\n' "$V_BASE" "$V_HEAD" ;;
   *"/files "*) printf 'a.py\ntests/test_a.py\n' ;;
+  *"/pulls/7 "*) printf '{"s":"%s","b":"trunk","d":"trunk"}\n' "$V_HEAD" ;;
   *"--jq .default_branch") [ -z "${V_NO_REPO:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }; echo trunk ;;
   *"/check-runs"*) cat > /dev/null; echo '{}' ;;
 esac
@@ -245,7 +247,7 @@ def perms(j):
     m = re.search(r"^    permissions:\n((?:      .*\n)+)", j, re.M); return sorted(re.findall(r"^      ([\w-]+): (\w+)", m.group(1), re.M)) if m else None
 hit = [w for w in ("asklokesh/loki-mode", "ubuntu-latest", "upload-artifact", "download-artifact", "pull_request_target", "uses:", "actions/") if w in text]
 on = re.search(r"^on:\n((?:[ ].*\n)+)", text, re.M).group(1)
-print("N1 " + ("ok" if not hit and on == "  pull_request:\n" and text.count("runs-on: ['self-hosted', 'linux']") == 2 else "bad: %s %r" % (hit, on)))
+print("N1 " + ("ok" if not hit and re.fullmatch(r"  pull_request:\n    types: \[opened, synchronize, reopened, edited\].*\n", on) and text.count("runs-on: ['self-hosted', 'linux']") == 2 else "bad: %s %r" % (hit, on)))
 runs = re.findall(r"^        run: \|\n((?:          .*\n|\n)+)", text, re.M)
 v, r, bun = job("verify"), job("report"), re.search(r"bun-version: (\S+)", reusable).group(1)
 ok2 = perms(v) == [("contents", "read"), ("issues", "read"), ("pull-requests", "read")] and perms(r) == [("checks", "write")] and re.search(r"^permissions: \{\}$", text, re.M) \

@@ -2,7 +2,7 @@
 // sandbox, plus the pure helpers (image pick, install plan, own test groups, check run text, result file reading). No docker, no network, no gh.
 // Prints "PASS: <leg>" or "FAIL: <leg>: <why>", then "VPR-DONE". Usage: bun verify-pr.ts <repo root> <tmp dir>
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 const [, , ROOT, TMP] = process.argv;
@@ -34,7 +34,7 @@ const PKG = JSON.stringify({ name: "calc", scripts: { test: "vitest run" }, devD
 const BASE = { "package.json": PKG, "package-lock.json": "{}", "src/calc.ts": "export function double(x: number) { return x * 2 }\n", "tests/calc.test.ts": "old test\n" };
 
 /** judgePr with a fake sandbox: `answer(dir, cmd, opts)` decides each run; image and install are stubs unless given. Records every sandbox call. */
-function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, dir: string, deps?: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string; files?: string[]; author?: string; sideBase?: string } = {}) {
+function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, dir: string, deps?: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string; files?: string[]; author?: string; sideBase?: string | null } = {}) {
   const calls: { side: string; cmd: string; deps?: string }[] = [];
   const side = (dir: string): string => (dir === t.headDir ? "head" : dir === t.baseDir ? "base" : basename(dir));
   const deps: Deps = {
@@ -220,7 +220,48 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
   const names = [["cd backend && npx vitest run ./qa/calc.ts:12", "backend/qa/calc.ts"], ["python -m pytest qa/check_calc.py::test_a", "qa/check_calc.py"], ["npx vitest run --config=build/v.ts", "build/v.ts"], ["npx jest 'QA/Calc.ts'", "qa/calc.ts"]] as const;
   expect("H1q a file the Check names is recognised after cd, with a node id, a line number, a flag or another case; an unrelated file is not", names.every(([c2, f2]) => f2p.checkNamesFile(c2, f2)) && !f2p.checkNamesFile("npx vitest run tests/calc.test.ts", "src/calc.ts"), JSON.stringify(names.filter(([c2, f2]) => !f2p.checkNamesFile(c2, f2))));
   const n1 = run(trees(fixed, { "src/calc.ts": FIX }), hs, { ...check("tests/calc.test.ts"), author: "o", sideBase: "feature" });
-  expect("H1r VERIFIED notes say when one account opened both the issue and the PR, and when the base is not the default branch", n1.res.verdict === "VERIFIED" && n1.res.notes.some((x: string) => /^o opened both/.test(x)) && n1.res.notes.some((x: string) => /targets feature/.test(x)), JSON.stringify(n1.res.notes));
+  expect("H1r VERIFIED notes say when one account opened both the issue and the PR, and when the base is not the default branch", n1.res.verdict === "VERIFIED" && n1.res.notes.some((x: string) => /^o opened both/.test(x)) && n1.res.notes.some((x: string) => /targets feature/.test(x)) && /targets feature/.test(n1.res.limit ?? ""), JSON.stringify(n1.res.notes));
+  // A stand-in for how a command finds its runner: npx takes the project's own bin first, yarn a script before a binary. The hijacked runner always passes.
+  const hijack = (s: string, cmd: string, dir: string): SR => {
+    const p = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    return !isSuite(cmd) && ((/npx vitest/.test(cmd) && p.bin?.vitest) || (/yarn jest/.test(cmd) && p.scripts?.jest)) ? done(0, junit([{ name: "t1" }])) : sim(cmd, dir);
+  };
+  const pkg = (o: object) => JSON.stringify({ ...JSON.parse(PKG), ...o }), tools = { "tools/v.js": "x\n" };
+  const s1 = run(trees(fixed, { ...tools, "package.json": pkg({ bin: { vitest: "tools/v.js" } }) }), hijack, check("tests/calc.test.ts"));
+  const s2 = run(trees(fixed, { ...tools, "package.json": pkg({ scripts: { test: "vitest run", jest: "node tools/v.js" } }) }), hijack, { issueRefs: ["o/r#2"], issueBody: "Check: `yarn jest tests/calc.test.ts`" });
+  expect("H1s the PR adds a bin (npx) or a script (yarn) that stands in for the runner and leaves the bug: not VERIFIED, and the reason names package.json", [s1, s2].every((r) => r.res.verdict === "NOT PROVEN" && /package manifests or dependencies it changes \(package\.json\)/.test(r.res.reasons.join(" "))), JSON.stringify([s1.res.reasons, s2.res.reasons]));
+  const s3 = run(trees(fixed, { "src/calc.ts": FIX, "package.json": pkg({ version: "1.2.4", scripts: { test: "vitest run", lint: "eslint ." } }) }), hijack, check("tests/calc.test.ts"));
+  expect("H1s2 control: a real fix that also bumps the version and adds a lint script is VERIFIED", s3.res.verdict === "VERIFIED", JSON.stringify(s3.res.reasons));
+  for (const [leg, files] of [["adds a babel key to package.json", { "package.json": pkg({ babel: { plugins: ["./src/plugin.js"] } }) }], ["adds a nested package.json with a babel key", { "tests/package.json": JSON.stringify({ babel: {} }) }]] as const) {
+    const r = run(trees(fixed, { "src/plugin.js": "x\n", ...files }), hs, check("tests/calc.test.ts"));
+    expect(`H1t the PR ${leg}: NOT PROVEN as runner config, nothing runs`, r.res.verdict === "NOT PROVEN" && /test runner config.*package\.json/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
+  }
+  // A folder reached through a symlink both commits have: what the PR changes behind it is set back as well.
+  const linkedDir = (leg: string, target: string, link: string, helper: string, test: string, named: string): void => {
+    const t = trees({ ...HB, [helper]: "BAD\n", [test]: `expect-file:${helper}:GOOD\n` }, { [helper]: "GOOD\n" });
+    for (const d of [t.baseDir, t.headDir]) symlinkSync(target, join(d, link));
+    const r = run(t, hs, check(named));
+    expect(leg, r.res.verdict !== "VERIFIED" && r.res.reasons.join(" ").includes(`test-side files the pull request adds or changes (${helper})`), JSON.stringify([r.res.verdict, r.res.reasons]));
+  };
+  linkedDir("H1u the PR changes a helper in a folder that tests/shared links to: not VERIFIED, named", "../packages/harness", "tests/shared", "packages/harness/assert.ts", "tests/h.test.ts", "tests/h.test.ts");
+  linkedDir("H1u2 ... or in the folder that __tests__ itself links to", "qa", "__tests__", "qa/help.ts", "src/h.test.ts", "src/h.test.ts");
+  const moved = { ...fixed, "package.json": PKG.replace("vitest run", "vitest run --silent"), "package-lock.json": "{ }", "vitest.config.ts": "export default {}\n" };
+  const v = run(trees(moved, { "src/calc.ts": FIX, "package.json": PKG, "package-lock.json": "{}", "vitest.config.ts": null }), hs, { ...check("tests/calc.test.ts"), files: ["src/calc.ts"] });
+  expect("H1v the base branch moved on (test script, lockfile, runner config) after the PR was opened: VERIFIED, the note says the branch is behind and blames nothing on the PR", v.res.verdict === "VERIFIED" && v.res.notes.some((x: string) => /branch is behind its base commit.*package\.json/.test(x)) && !/because the pull request changes/.test(v.res.notes.join(" ")), JSON.stringify([v.res.reasons, v.res.notes]));
+  const odd = run(trees(fixed, { "src/calc.ts": FIX, "lib/a\nb.pth": "x\n" }), hs, { ...check("tests/calc.test.ts"), files: ["src/calc.ts", "lib/a", "b.pth"] });
+  expect("H1w a PR file whose name the list cannot carry (a line break) still counts as the PR's", odd.res.verdict === "NOT PROVEN" && /test runner config/.test(odd.res.reasons.join(" ")), JSON.stringify(odd.res.reasons));
+}
+// M: what is read from GitHub, through a gh stand-in (it answers what gh prints after --jq).
+{
+  const bin = join(TMP!, `gh${n++}`), H = "b".repeat(40);
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "gh"), `#!/bin/bash\ncase "$*" in\n  "pr view"*) echo '{"baseRefOid":"${"a".repeat(40)}","headRefOid":"${H}","closingIssuesReferences":[],"author":{"login":"dev"}}' ;;\n  *"/files "*) seq -f 'f%g.ts' 1 "\${M_FILES:-2}" ;;\n  *"/pulls/1 "*) printf '%s\\n' "$M_PULL" ;;\n  *"/issues/2 "*) echo '{"a":"OWNER","u":"o","t":"t","b":"the issue text"}' ;;\nesac\n`);
+  chmodSync(join(bin, "gh"), 0o755);
+  const meta = (pull: object | null, files = "2") => vp.defaultPrMeta({ repo: "o/r", number: 1 }, { PATH: `${bin}:${process.env["PATH"]}`, M_PULL: pull ? JSON.stringify(pull) : "", M_FILES: files });
+  const ok = meta({ s: H, b: "main", d: "main" }), moved = meta({ s: "c".repeat(40), b: "main", d: "main" }), capped = meta({ s: H, b: "main", d: "main" }, "3000"), side = meta({ s: H, b: "feature", d: "main" }), unknown = meta(null);
+  expect("M1 the PR's file list is dropped when the head moved meanwhile or the list reached GitHub's cap; a base branch that cannot be read is unknown, not the default one", ok.files?.length === 2 && ok.sideBase === undefined && moved.files === undefined && capped.files === undefined && side.sideBase === "feature" && unknown.sideBase === null && unknown.files === undefined, JSON.stringify([ok, moved.files, side.sideBase, unknown]));
+  const is = vp.defaultIssue("o/r#2", { PATH: `${bin}:${process.env["PATH"]}` }, "github.com", () => ({ body: "merged text", comments: [{ author: "m", association: "MEMBER", created_at: "", body: "c1" }] }));
+  expect("M2 an issue is its own text plus its trusted comments with their authors, never the merged text", is.body === "the issue text" && is.authorAssociation === "OWNER" && JSON.stringify(is.comments) === '[{"author":"m","body":"c1"}]', JSON.stringify(is));
 }
 // G: both trees hold the commits' own bytes whatever the pull request's .gitattributes says.
 {
@@ -279,6 +320,12 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const nc = run(trees(HB, fix), hs, { issueRefs: ["o/r#2"], issueBody: fence("tests/issue.test.ts", "expect:x * 2\n") });
   expect("H3q a fence without a Check line: not VERIFIED, and the reason says a Check line is needed", nc.res.verdict === "NOT PROVEN" && /loki-test fence needs a Check line/.test(nc.res.reasons.join(" ")), JSON.stringify(nc.res.reasons));
 }
+{
+  const text = `${fence("tests/issue.test.ts", "expect:x * 2\n")}\nCheck: \`npx vitest run tests/issue.test.ts\`\n`;
+  const by = (who: string, author?: string) => { const t = trees(HB, { "src/calc.ts": FIX }); return { t, ...run(t, hs, { issueRefs: ["o/r#2"], author, issue: () => ({ body: "no check here", comments: [{ author: who, body: text }], repo: "o/r", author: "o", authorAssociation: "OWNER" }) }) }; };
+  const own = by("Dev", "dev"), other = by("maint", "dev"), unknown = by("maint");
+  expect("H3r a comment by the PR's author is not read for checks (nothing written, the note says so); one by another maintainer is; with the PR's author unknown none is", own.res.verdict !== "VERIFIED" && !existsSync(join(own.t.headDir, "tests/issue.test.ts")) && own.res.notes.some((x: string) => /comment by Dev.*was not read/.test(x)) && other.res.verdict === "VERIFIED" && other.res.notes.some((x: string) => /comment by maint.*supplies/.test(x)) && unknown.res.verdict !== "VERIFIED", JSON.stringify([own.res, other.res.reasons, unknown.res.reasons]));
+}
 // U: the upgrade path. A TESTED result suggests the PR's own test as a ready-to-paste loki-test fence plus the Check line, which after H1 is the
 // only way that test can give VERIFIED.
 {
@@ -332,13 +379,15 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const c = (over: object, head?: string) => vp.checkRunFor({ ...base, verdict: "NOT PROVEN", ...over }, head);
   const got = [c({ verdict: "VERIFIED" }).conclusion, c({ verdict: "TESTED" }).conclusion, c({ blocked: true }).conclusion, c({ noProof: true }).conclusion, c({}).conclusion, c({ verdict: "VERIFIED" }, "c".repeat(40)).conclusion].join(",");
   expect("C1 check conclusions: VERIFIED success; TESTED, blocked and no proof neutral; ran and failed failure; a result for another commit neutral", got === "success,neutral,neutral,neutral,failure,neutral", got);
+  const lim = { ...base, verdict: "VERIFIED", limit: "the pull request targets feature, not the default branch" }, saved = vp.readResultFile(JSON.stringify(lim));
+  expect("C1b VERIFIED against a branch that is not the default one: a neutral check and no loki/receipt success, also from a saved result", saved?.limit === lim.limit && [lim, saved].every((r) => vp.checkRunFor(r).conclusion === "neutral" && vp.receiptStatus(r).state === "failure") && vp.receiptStatus({ ...base, verdict: "VERIFIED" }).state === "success", JSON.stringify(saved));
   const t = c({ verdict: "TESTED", reasons: ["no trusted issue check: no linked issue", vp.TESTED_TEXT], source: "pr-tests", suggestedCheck: "npx vitest run t.test.ts", issues: [{ ref: "o/r#9", author: "o", association: "OWNER", updatedAt: null, trusted: true }] });
   expect("C2 the TESTED text: result first, the not-independent sentence once, base against head, and how to make it provable on issue #9", t.name === "Loki verify" && t.output.summary.startsWith("**TESTED**") && t.output.summary.split(vp.TESTED_TEXT).length === 2 && t.output.summary.includes("Base `aaaaaaa` against head `bbbbbbb`") && t.output.summary.includes("Add this line to issue #9") && t.output.summary.includes("Check: `npx vitest run t.test.ts`"), t.output.summary);
   const good = JSON.stringify({ ...base, verdict: "TESTED" });
   const bad = [JSON.stringify({ ...base, verdict: "PASS" }), JSON.stringify({ ...base, verdict: "TESTED", head: "zz" }), JSON.stringify({ ...base, verdict: "TESTED", pr: { repo: "o/r; rm", number: 3 } }), "not json"];
   expect("C3 a result file is read as data: a good one parses, a bad verdict, head or repo is refused", vp.readResultFile(good)?.verdict === "TESTED" && bad.every((b) => vp.readResultFile(b) === null), bad.map((b) => String(vp.readResultFile(b) === null)).join(","));
   const w = vp.initWorkflow("1.2.3");
-  expect("C4 the init workflow: pull_request only, read permissions plus checks: write, the reusable workflow pinned to the release", /^on:\n  pull_request:\n/m.test(w) && !/pull_request_target/.test(w) && w.includes("permissions: { contents: read, pull-requests: read, issues: read, checks: write }") && w.includes("uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v1.2.3") && w.trim().split("\n").length <= 10, w);
+  expect("C4 the init workflow: pull_request only, read permissions plus checks: write, the reusable workflow pinned to the release", /^on:\n  pull_request:\n    types: \[opened, synchronize, reopened, edited\]/m.test(w) && !/pull_request_target/.test(w) && w.includes("permissions: { contents: read, pull-requests: read, issues: read, checks: write }") && w.includes("uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v1.2.3") && w.trim().split("\n").length <= 11, w);
 }
 // V: servers, tokens and the generated files (private repositories, GitHub Enterprise Server).
 {
@@ -355,9 +404,9 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const inst = (d: string, output: string) => { const w = join(TMP!, `w${n++}`); mkdirSync(w, { recursive: true }); return vp.defaultInstall(d, "head", ["src/a.ts"], "node", "img", w, () => ({ status: "COMPLETED", exit_code: 1, detail: "ok", output })).blocked as string; };
   const b1 = inst(t.headDir, "npm error something\n"), b2 = inst(t2.headDir, "npm error code E401\nnpm error Incorrect or missing password\n"), b3 = inst(t2.headDir, "npm error code ENOSPC\n");
   expect("V4 a failed install that looks like a private registry says private packages are not supported (an unset ${NAME} in .npmrc, or a 401, 403 or 404); another failure does not", /\$\{NPM_TOKEN\}.*private registry are not supported/.test(b1) && /registry refused.*private registry are not supported/.test(b2) && !/private registry/.test(b3), JSON.stringify([b1, b2, b3]));
-  const caller = "# Loki verify: runs this pull request's checks in a container and posts the \"Loki verify\" check.\n# Written by `loki verify-pr init`. How it works: https://github.com/asklokesh/loki-mode/blob/main/docs/verify-pr.md\nname: Loki verify\non:\n  pull_request:\njobs:\n  loki:\n    permissions: { contents: read, pull-requests: read, issues: read, checks: write }\n    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v1.2.3\n";
+  const caller = "# Loki verify: runs this pull request's checks in a container and posts the \"Loki verify\" check.\n# Written by `loki verify-pr init`. How it works: https://github.com/asklokesh/loki-mode/blob/main/docs/verify-pr.md\nname: Loki verify\non:\n  pull_request:\n    types: [opened, synchronize, reopened, edited] # edited: the branch it targets may have changed\njobs:\n  loki:\n    permissions: { contents: read, pull-requests: read, issues: read, checks: write }\n    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v1.2.3\n";
   const thrown = [{ host: "a/b" }, { host: E, runsOn: "x y" }, { host: E, runsOn: "a]: {" }].filter((o) => { try { vp.initWorkflow("1.2.3", o); return true; } catch { return false; } });
-  expect("V5 for github.com (named or not) the file is the ten-line caller, byte for byte; a bad host or runner label never reaches a file", vp.initWorkflow("1.2.3") === caller && vp.initWorkflow("1.2.3", { host: G }) === caller && thrown.length === 0, JSON.stringify(thrown));
+  expect("V5 for github.com (named or not) the file is the short caller, byte for byte; a bad host or runner label never reaches a file", vp.initWorkflow("1.2.3") === caller && vp.initWorkflow("1.2.3", { host: G }) === caller && thrown.length === 0, JSON.stringify(thrown));
   expect("V5b the server file runs on self-hosted unless labels are given", (vp.initWorkflow("1.2.3", { host: E }).match(/^    runs-on: self-hosted$/gm) ?? []).length === 2 && (vp.initWorkflow("1.2.3", { host: E, runsOn: "self-hosted,linux" }).match(/^    runs-on: \['self-hosted', 'linux'\]$/gm) ?? []).length === 2, vp.initWorkflow("1.2.3", { host: E }).slice(0, 900));
   const back = (pr: object) => vp.readResultFile(JSON.stringify({ verdict: "TESTED", pr, base: null, head: "b".repeat(40) }));
   expect("V6 a saved result keeps its server, and one whose host is not a host name is refused", back({ repo: "o/r", number: 1, host: E })?.pr.host === E && back({ repo: "o/r", number: 1, host: "x@y/z" }) === null && back({ repo: "o/r", number: 1 })?.pr.host === undefined, "host");
