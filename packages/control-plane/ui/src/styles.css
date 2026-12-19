@@ -148,7 +148,8 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .lchip,.filters button{border-radius:999px;padding:5px 13px;font-size:12.5px;font-weight:500;color:var(--fg2);background:var(--sunk);border:0}
 .lchip:hover,.filters button:hover{color:var(--fg)}
 .lchip[aria-pressed="true"],.filters button[aria-pressed="true"]{background:var(--ink);color:var(--onink)}
-.filter{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12.5px;color:var(--fg2)}
+.filter label{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.filter{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px;font-size:12.5px;color:var(--fg2)}
 .filter .iconbtn{width:24px!important;height:24px!important;box-shadow:none;background:var(--sunk)}
 .filter .iconbtn svg{width:13px;height:13px}
 .filter select{border:1px solid var(--line2);border-radius:999px;padding:4px 10px;background:var(--panel);margin-left:6px;max-width:220px}
@@ -201,18 +202,18 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .scrub{display:flex;gap:6px;background:var(--ink);color:var(--onink);border-radius:22px;padding:8px;margin:14px 0 0;box-shadow:var(--sh);overflow-x:auto;list-style:none}
 .scrub .sg{border-radius:15px;padding:10px 14px;min-width:max-content;background:rgba(127,127,140,.22);font-size:12.5px;white-space:nowrap}
 .scrub .sg b{display:block;font:700 14px var(--disp)}
-.scrub .sg span{opacity:.7}
+.scrub .sg span{opacity:.85}
 .scrub .sg.on{background:var(--panel);color:var(--fg)}
 .scrub .sg.now{background:var(--ac);color:var(--onac)}
 .scrub .sg.fail{background:var(--badbg);color:var(--bad)}
-.scrub .sg.wait{opacity:.5}
+.scrub .sg.wait{opacity:.78}
 
 /* cards and content */
 .card{background:var(--panel);border-radius:24px;padding:22px 24px;margin-top:14px;box-shadow:var(--sh);min-width:0}
 .card.flush{padding:6px 8px}
 .card h2,.card h3{font-size:16px;font-weight:700}
-.dwrap>h2,.dwrap>h3{font-size:18px;font-weight:700;margin:34px 4px 0}
-.dwrap>h2+.lede,.dwrap>h3+.lede{margin:6px 4px 0}
+.page>.dwrap>h2,.page>.dwrap>h3{font-size:18px;font-weight:700;margin:34px 4px 0}
+.page>.dwrap>h2+.lede,.page>.dwrap>h3+.lede{margin:6px 4px 0}
 .card.lead{background:linear-gradient(135deg,var(--panel) 55%,var(--acbg))}
 .card .big{font:700 26px/1.1 var(--disp);letter-spacing:-.03em;font-variant-numeric:tabular-nums;margin-top:6px}
 .card small{color:var(--fg3);font-size:12.5px;display:block}
@@ -297,13 +298,13 @@ td .bar i,.tl .bar i{display:block;height:100%;background:var(--ac);border-radiu
 
 /* get started, deploy and connect */
 pre.cmd{display:block;margin:12px 0 0;background:var(--ink);color:var(--onink);border:0;border-radius:16px;padding:14px 16px;font:12.5px/1.65 var(--mono);overflow-x:auto;white-space:pre;user-select:text}
-pre.cmd .c{opacity:.55}
+pre.cmd .c{opacity:.72}
 .cmd{font:12.5px var(--mono);background:var(--sunk);border-radius:6px;padding:1px 6px;user-select:all}
 .steps{counter-reset:s;list-style:none;margin:8px 0 0;padding:0}
 .steps li{counter-increment:s;display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;padding:14px 0;border-top:1px solid var(--line)}
 .steps li:first-child{border-top:0}
 .steps li::before{content:counter(s);width:28px;height:28px;border-radius:50%;background:var(--sunk);color:var(--fg);display:grid;place-items:center;font:600 12.5px var(--sans)}
-.steps li.did::before{content:"";background:var(--okbg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%230F7446' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E") center/14px no-repeat}
+.steps li.did::before{content:"";background:var(--okbg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%231B9A5F' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E") center/14px no-repeat}
 .arch{display:grid;grid-template-columns:minmax(0,1fr) 44px minmax(0,1.15fr) 44px minmax(0,1fr);align-items:stretch;margin-top:16px}
 .col{display:grid;gap:10px;align-content:start}
 .col>h4{margin:0 0 2px;font-size:12px;color:var(--fg3);font-weight:600}
