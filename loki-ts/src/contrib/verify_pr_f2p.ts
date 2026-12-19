@@ -11,21 +11,72 @@ export type F2pOutcome =
   | { ok: false; blocked: boolean; reason: string };
 
 const MAX_CHECKS = 5;
-const MAX_CMD = 500;
+export const MAX_CMD = 500;
 
-/** Runnable checks the issue author wrote: `Check: \`cmd\`` lines and ```loki-check fences. Only the issue body is read, never the PR body. */
+/** One fenced block of an issue body, read as GitHub renders it: it closes on a line with at least as many of the same mark (so a longer fence can hold ``` lines), and the fence's own indentation is taken off its lines. `closed` is false when the body ends first. */
+interface Fence { info: string; lines: string[]; closed: boolean }
+function* markdownParts(text: string): Generator<string | Fence> {
+  let cur: Fence | null = null, mark = "", indent = 0;
+  for (const ln of text.split(/\r?\n/)) {
+    if (cur) {
+      const c = /^(\s*)(`{3,}|~{3,})\s*$/.exec(ln);
+      if (c && c[1]!.length <= indent + 3 && c[2]![0] === mark[0] && c[2]!.length >= mark.length) { cur.closed = true; yield cur; cur = null; }
+      else cur.lines.push(ln.slice(Math.min(indent, /^\s*/.exec(ln)![0].length)));
+      continue;
+    }
+    const f = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(ln);
+    if (f && !(f[2]![0] === "`" && f[3]!.includes("`"))) { indent = f[1]!.length; mark = f[2]!; cur = { info: f[3]!.trim(), lines: [], closed: false }; }
+    else yield ln;
+  }
+  if (cur) yield cur;
+}
+
+/** Runnable checks the issue author wrote: `Check: \`cmd\`` lines and ```loki-check fences. Only the issue is read, never the PR body. */
 export function extractChecks(issueBody: string): string[] {
   const out: string[] = [];
   const add = (c: string): void => { const t = c.trim(); if (t && t.length <= MAX_CMD && !out.includes(t) && out.length < MAX_CHECKS) out.push(t); };
-  let fence = false, inCheck = false;
-  for (const ln of issueBody.split(/\r?\n/)) {
-    const f = /^\s*(```|~~~)\s*(\S*)/.exec(ln);
-    if (f) { if (fence) { fence = false; inCheck = false; } else { fence = true; inCheck = f[2] === "loki-check"; } continue; }
-    if (fence) { if (inCheck) add(ln); continue; }
-    const m = /^\s*(?:[-*+]\s+)?check:\s*`([^`]+)`/i.exec(ln);
+  for (const p of markdownParts(issueBody)) {
+    if (typeof p !== "string") { if (/^loki-check(?:\s|$)/.test(p.info)) p.lines.forEach(add); continue; }
+    const m = /^\s*(?:[-*+]\s+)?check:\s*`([^`]+)`/i.exec(p);
     if (m) add(m[1]!);
   }
   return out;
+}
+
+/** A test file the issue author supplies: a ```loki-test path=<repo path> fence. `problem` says why a fence cannot be read; it is reported, never skipped. No cap here: the caller refuses too many or too large ones with the reason, never a silent cut. */
+export interface TestFence { path: string; body: string; problem?: string }
+export function extractTestFences(issueBody: string): TestFence[] {
+  const out: TestFence[] = [];
+  for (const p of markdownParts(issueBody)) {
+    if (typeof p === "string" || !/^loki-test(?:\s|$)/.test(p.info)) continue;
+    const path = /^loki-test\s+path=(\S+)$/.exec(p.info)?.[1] ?? "";
+    out.push({ path, body: p.lines.map((l) => `${l}\n`).join(""), ...(path === "" ? { problem: "a fence must say where its test goes, on its first line: loki-test path=<repository path without spaces>" } : p.closed ? {} : { problem: `the fence for ${path} is never closed` }) });
+  }
+  return out;
+}
+
+/** True when a check command names the file `f`, whatever folder the command changes into first (`cd pkg && ...`), with a pytest node id, a line number or a --flag=value around it, or as a dotted Python module. Case is ignored: two spellings are one file on some hosts. Over-matching is the safe side: a named file is taken from the base commit. */
+export function checkNamesFile(cmd: string, f: string): boolean {
+  const low = `/${f.toLowerCase()}`, dotted = low.endsWith(".py") ? low.slice(1, -3).replace(/\//g, ".") : "";
+  return cmd.toLowerCase().split(/[\s"'`=,;&|()<>]+/).map((t) => t.replace(/::.*$/, "").replace(/:\d+$/, "").replace(/^(?:\.{0,2}\/)+/, "")).some((t) => /[./]/.test(t) && (low.endsWith(`/${t}`) || `/${t}`.endsWith(low) || t === dotted));
+}
+
+/** The test files a runner report says it ran: jest's `testResults[].name`, the `file` attribute where the runner writes one (bun), else junit class and suite names (vitest: the file path; pytest: the dotted module, with its test classes taken off). */
+export function reportedFiles(report: string | undefined): string[] {
+  const r = (report ?? "").trim(), out = new Set<string>();
+  if (r.startsWith("{")) {
+    try { for (const t of (JSON.parse(r) as { testResults?: { name?: unknown }[] }).testResults ?? []) if (typeof t.name === "string") out.add(t.name); } catch { /* reportShowsPass refuses it */ }
+  } else {
+    const tags = [...r.matchAll(/<(testcase|testsuite)\b((?:[^>"]|"[^"]*")*)>/g)], attr = (t: RegExpMatchArray, n: string): string => unxml(new RegExp(`\\s${n}="([^"]*)"`).exec(t[2]!)?.[1] ?? "");
+    const files = tags.map((t) => attr(t, "file"));
+    for (const v of files.some(Boolean) ? files : tags.map((t) => attr(t, t[1] === "testcase" ? "classname" : "name"))) out.add(v);
+  }
+  return [...out].filter(Boolean);
+}
+/** True when one of those names is the repository file `f` (the runner may have run in a subfolder, or report absolute paths). */
+export function reportNamesFile(names: readonly string[], f: string): boolean {
+  const py = f.endsWith(".py") ? `.${f.slice(0, -3).replace(/\//g, ".")}` : null;
+  return names.some((v) => v === f || `/${f}`.endsWith(`/${v}`) || v.endsWith(`/${f}`) || (py !== null && !v.includes("/") && py.endsWith(`.${v.replace(/(?:\.[A-Z_]\w*)+$/, "")}`)));
 }
 
 /** Repo-relative file paths a check command names that exist in `dir`. Used to detect a check whose test the PR deleted. */
@@ -176,7 +227,7 @@ export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxRes
   return { ok: false, blocked: false, reason: `no test that fails on the base commit passes on the pull request: ${cmd}` };
 }
 
-/** A package suite red on head still passes the TESTED rule when both sides wrote a readable runner report with tests in it and every test failing on head already fails on base. `already` lists those failures for the notes. */
+/** A package suite red on head still passes (for TESTED and for VERIFIED) when both sides wrote a readable runner report with tests in it and every test failing on head already fails on base. `already` lists those failures for the notes. */
 export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string } {
   if (base.status !== "COMPLETED") return { ok: false, reason: `the suite did not complete on the base commit (${base.status}${base.detail ? `: ${base.detail}` : ""}), so its failures on head cannot be compared` };
   const h = parseReport(head.report), b = parseReport(base.report);

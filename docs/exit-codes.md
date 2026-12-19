@@ -190,8 +190,8 @@ the run outcome table above does not apply). Details: [verify-pr.md](verify-pr.m
 
 | Code | Result | Meaning |
 |---|---|---|
-| 0 | VERIFIED | A Check line from a trusted linked issue fails on base and passes on the pull request, and the suites pass |
-| 5 | TESTED | No trusted Check line; the pull request's own tests fail on base and pass on head (not independent proof) |
+| 0 | VERIFIED | A Check line from a trusted linked issue fails on base and passes on the pull request with tests the pull request did not write or change, and the suites pass or fail only as on base |
+| 5 | TESTED | No such independent proof; the pull request's own tests fail on base and pass on head (not independent proof) |
 | 2 | NOT PROVEN, blocked | Usage error, or Loki could not run the checks (no Docker, image, install); no verdict about the code |
 | 3 | NOT PROVEN, no proof | Nothing to run: no trusted Check line and no test file the pull request adds or changes |
 | 4 | NOT PROVEN | The checks ran and did not hold |

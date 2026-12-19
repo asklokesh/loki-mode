@@ -4,13 +4,16 @@
 # the network, and the CLI runs from loki-ts/src in a throwaway HOME.
 #   rules     T1-T8 through judgePr with a fake sandbox (tests/min/fixtures/verify-pr.ts): TESTED from the pull request's own tests (exit 5,
 #             never VERIFIED), a base failure that only says something the pull request adds is missing does not count (#840), nor a file
-#             that could not load; the suite subset rule on the TESTED path only and never on an empty report; a trusted issue check that
+#             that could not load; one suite subset rule for TESTED and VERIFIED, never on an empty report; a trusted issue check that
 #             fails stays NOT PROVEN; runner config, deleted tests, an install or image that fails (BLOCKED)
+#   hands     H1a-H1r the ways a pull request can reach the test that proves it (the named test, helpers, fixtures, snapshots, setup files,
+#             symlinks, test script, import map, lockfile, node_modules, report file names); G1 .gitattributes cannot change the export;
+#             H3a-H3q loki-test fences in the issue; U1-U6 the ready-to-paste suggestion
 #   helpers   P1-P8 image pick, install plans (scripts off, lockfile only, Yarn 2 and no lockfile refused, pip wheels only), own test groups;
 #             C1-C4 the check run text and conclusions, the result file read as data, the init workflow; R1 report parsing
 #   sandbox   S1-S6 the container argv (nobody-owned tmpfs, no network for checks, dependencies read-only, install mode), no token in the
 #             docker client's environment, a setup failure is ERROR, the pinned image pulled once and LOKI_VPR_IMAGE never pulled
-#   cli       L1-L6 help, no experimental gate, init in a scratch repository, reseal --from (neutral TESTED, --require-verified, a refused
+#   cli       L1-L6 help, no experimental gate, init in a scratch repository and its default-branch warning, reseal --from (neutral TESTED, --require-verified, a refused
 #             post is a warning, the posted body, a result for another commit)
 #   github    W1-W5 the reusable workflow: workflow_call only, no pull_request_target, read-only verify job, report job with checks: write
 #             only and no checkout, no expression inside a run script; release.sh bumps both new files
@@ -19,7 +22,7 @@
 #   P1 addedNamesIn ignored (a missing added name counts)      -> T2, T3 red     P8 TESTED posts success                    -> C1, L4, L4b, L5b red
 #   P2 a file that could not load counts as a base failure     -> T4 red         P9 runner config guard off for own tests   -> T8 red
 #   P3 an empty suite report is a subset                       -> T6d red        P10 docker client gets the caller's env    -> S4 red
-#   P4 issue path suite no longer strict                       -> T7b red        P11 npm ci without --ignore-scripts        -> P3 red
+#   P4 issue path suite rule (was strict, now shared)          -> T7b red        P11 npm ci without --ignore-scripts        -> P3 red
 #   P5 own tests replace a trusted issue check                 -> T7, T7b, T7c   P12 a result for another commit accepted   -> C1, L6 red
 #   P6 /work tmpfs without uid/gid/mode                        -> S1 red         P13 LOKI_VPR_IMAGE pulled when missing     -> S6 red
 #   P7 setup failure marker ignored                            -> S5 red
@@ -28,6 +31,7 @@
 #   Q10 pip builds sdists -> P7; Q11 a bad result file accepted -> C3, L6b; Q12 a refused post fails the job -> L5; Q13 init commits -> L3;
 #   Q14 symlink refusal off -> T10; Q15 own files from the two-commit diff -> T9; W-a a pull_request_target trigger -> W1;
 #   W-b the verify job can write -> W2; W-c the report job checks out -> W3; W-d an expression inside a run script -> W3, W4.
+# H1h-H1r, G1, H3j-H3q, U4-U6, L3d and L3e were written 2026-12-19 and have not been run or seen red yet (testing follows development).
 source "$(dirname "$0")/lib.sh"
 need bun
 need git
@@ -110,6 +114,17 @@ if [ "$rc1" = 0 ] && grep -qx "    uses: asklokesh/loki-mode/.github/workflows/l
 else bad "L3 init: rc $rc1/$rc2/$rc3: $init1 | $init2 | $noinit"; fi
 has "L3b init says what to do next" "$init1" "git add .github/workflows/loki-verify.yml"
 has "L3c init says how to reach VERIFIED: a loki-test fence in the issue" "$init1" "loki-test path="
+# L3d/L3e: origin/HEAD is read from the clone, so init can say that the default branch lacks the workflow without a network call.
+mkdir -p "$T/up" && git -C "$T/up" init -q && git -C "$T/up" symbolic-ref HEAD refs/heads/trunk
+vgit() { git -C "$1" -c user.name=t -c user.email=t@example.com -c commit.gpgSign=false -c core.hooksPath=/dev/null "${@:2}"; }
+vgit "$T/up" commit -q --allow-empty -m base && git clone -q "$T/up" "$T/clone" 2>/dev/null
+warn1="$(cd "$T/clone" && L verify-pr init 2>&1)"; wrc1=$?
+warn2="$(cd "$T/clone" && L verify-pr init 2>&1)"; wrc2=$?
+if [ "$wrc1" = 0 ] && [ "$wrc2" = 0 ] && grep -q "warning: .*not on the default branch (trunk" <<< "$warn1" && grep -q "not on the default branch (trunk" <<< "$warn2" && ! grep -q "default branch (trunk" <<< "$init1"
+then ok "L3d init warns that the default branch lacks the workflow, also when the file is already there; a repository with no origin gets no warning"; else bad "L3d $wrc1/$wrc2: $warn1 | $warn2"; fi
+mkdir -p "$T/up/.github/workflows" && cp "$T/clone/.github/workflows/loki-verify.yml" "$T/up/.github/workflows/" && vgit "$T/up" add .github/workflows/loki-verify.yml && vgit "$T/up" commit -q -m wf && vgit "$T/clone" fetch -q origin
+warn3="$(cd "$T/clone" && L verify-pr init 2>&1)"
+grep -q "already there" <<< "$warn3" && ! grep -q "warning" <<< "$warn3" && ok "L3e no warning once the default branch has the workflow" || bad "L3e $warn3"
 H="$(printf 'b%.0s' $(seq 40))"
 printf '%s\n' "{\"verdict\":\"TESTED\",\"reasons\":[\"no trusted issue check: no linked issue\"],\"pr\":{\"repo\":\"o/r\",\"number\":7},\"base\":\"$(printf 'a%.0s' $(seq 40))\",\"head\":\"$H\",\"checks\":[\"vitest run t.test.ts\"],\"criteria\":0,\"blocked\":false,\"issues\":[],\"notes\":[],\"source\":\"pr-tests\",\"suggestedCheck\":\"npx vitest run t.test.ts\"}" > "$T/res.json"
 cat > "$T/bin/gh" <<'SH'

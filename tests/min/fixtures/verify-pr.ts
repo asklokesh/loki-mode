@@ -1,6 +1,7 @@
 // Driver for tests/min/verify-pr.sh: the verify-pr rules (loki-ts/src/commands/verify_pr.ts, contrib/verify_pr_f2p.ts) through judgePr with a fake
 // sandbox, plus the pure helpers (image pick, install plan, own test groups, check run text, result file reading). No docker, no network, no gh.
 // Prints "PASS: <leg>" or "FAIL: <leg>: <why>", then "VPR-DONE". Usage: bun verify-pr.ts <repo root> <tmp dir>
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
@@ -33,14 +34,14 @@ const PKG = JSON.stringify({ name: "calc", scripts: { test: "vitest run" }, devD
 const BASE = { "package.json": PKG, "package-lock.json": "{}", "src/calc.ts": "export function double(x: number) { return x * 2 }\n", "tests/calc.test.ts": "old test\n" };
 
 /** judgePr with a fake sandbox: `answer(dir, cmd, opts)` decides each run; image and install are stubs unless given. Records every sandbox call. */
-function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, dir: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string; files?: string[] } = {}) {
+function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, dir: string, deps?: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string; files?: string[]; author?: string; sideBase?: string } = {}) {
   const calls: { side: string; cmd: string; deps?: string }[] = [];
   const side = (dir: string): string => (dir === t.headDir ? "head" : dir === t.baseDir ? "base" : basename(dir));
   const deps: Deps = {
-    prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: over.issueRefs ?? [], files: over.files }),
+    prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: over.issueRefs ?? [], files: over.files, author: over.author, sideBase: over.sideBase }),
     issue: (r: string) => ({ body: over.issueBody ?? "", repo: r.split("#")[0], author: "o", authorAssociation: over.assoc ?? "OWNER" }),
     checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed }),
-    sandbox: (dir: string, cmd: string, opts?: { deps?: string }) => { calls.push({ side: side(dir), cmd, deps: opts?.deps }); return answer(side(dir), cmd, dir); },
+    sandbox: (dir: string, cmd: string, opts?: { deps?: string }) => { calls.push({ side: side(dir), cmd, deps: opts?.deps }); return answer(side(dir), cmd, dir, opts?.deps); },
     packageSuites: vp.defaultPackageSuites,
     image: () => ({ image: "img", kind: "node" as const }),
     install: (_d: string, s: "base" | "head") => ({ deps: `/deps-${s}`, note: `installed ${s}` }),
@@ -187,6 +188,51 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
   const g = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n" }, { "src/calc.ts": FIX }), hs, check("tests/calc.test.ts"));
   expect("H1g control: a base test the PR leaves alone, red on base and green with the PR's source change: VERIFIED", g.res.verdict === "VERIFIED" && g.code === 0, JSON.stringify([g.res.verdict, g.res.reasons]));
 }
+// H1 h-q: the other ways a pull request can reach the test that proves it.
+{
+  const fixed = { ...HB, "tests/calc.test.ts": "expect:x * 2\n" };
+  const a = run(trees(fixed, { "tests/other.test.ts": "expect:x\n" }), hs, check("tests/calc.test.ts"));
+  expect("H1h a trusted Check that fails on the pull request itself stays NOT PROVEN (exit 4) when the PR also adds a test file", a.res.verdict === "NOT PROVEN" && a.code === 4 && a.res.source === "issue" && /still fails on head/.test(a.res.reasons.join(" ")), JSON.stringify([a.code, a.res.reasons]));
+  const b = run(trees({ ...fixed, "tests/other.test.ts": "expect:x\n" }, { "src/calc.ts": FIX, "tests/other.test.ts": "expect:double\n" }), hs, check("tests/calc.test.ts"));
+  expect("H1i control: a real fix that also edits another test is VERIFIED, the note names the file set back, and the check's head run is the tree with base tests", b.res.verdict === "VERIFIED" && b.res.notes.some((x: string) => /set back to the base commit: tests\/other\.test\.ts/.test(x)) && b.calls.some((c) => c.side === "head-base-tests" && c.cmd.includes("tests/calc.test.ts")), JSON.stringify([b.res.reasons, b.res.notes, b.calls]));
+  const lockAns = (s: string, cmd: string, dir: string, deps?: string): SR => (isSuite(cmd) ? done(0) : dir.endsWith("base") || deps !== "/deps-head" ? done(1, junit([{ name: "t1", fail: "x" }])) : done(0, junit([{ name: "t1" }])));
+  const c = run(trees(fixed, { "src/calc.ts": FIX, "package-lock.json": "{ }" }), lockAns, check("tests/calc.test.ts"));
+  expect("H1j a check that passes only with dependencies the PR changes is not VERIFIED, and the reason names the lockfile", c.res.verdict === "NOT PROVEN" && /dependencies it changes \(package-lock\.json\)/.test(c.res.reasons.join(" ")), JSON.stringify(c.res.reasons));
+  const d = run(trees(fixed, { "src/calc.ts": FIX, "package.json": PKG.replace("vitest run", "true") }), hs, check("tests/calc.test.ts"));
+  expect("H1k the PR rewrites the package's test script: not VERIFIED, named", d.res.verdict !== "VERIFIED" && /package\.json \(scripts\.test\)/.test(d.res.reasons.join(" ")), JSON.stringify(d.res.reasons));
+  const imp = (to: string) => JSON.stringify({ ...JSON.parse(PKG), imports: { "#assert": to } });
+  const e = run(trees({ ...fixed, "package.json": imp("./lib/a.js") }, { "src/calc.ts": FIX, "package.json": imp("./lib/b.js") }), hs, check("tests/calc.test.ts"));
+  expect("H1l the PR points an existing imports entry elsewhere: not VERIFIED", e.res.verdict !== "VERIFIED" && /imports #assert/.test(e.res.reasons.join(" ")), JSON.stringify(e.res.reasons));
+  const tl = trees(fixed, { "src/calc.ts": FIX });
+  symlinkSync("../src/calc.ts", join(tl.headDir, "tests/extra.ts")); tl.changed.push("tests/extra.ts");
+  const f = run(tl, hs, check("tests/calc.test.ts"));
+  expect("H1m the PR adds a symlink: not VERIFIED, named", f.res.verdict !== "VERIFIED" && /symlinks.*tests\/extra\.ts/.test(f.res.reasons.join(" ")), JSON.stringify(f.res.reasons));
+  const own = (s: string, cmd: string): SR => (isSuite(cmd) ? done(0) : s === "base" ? done(1) : done(0, junit([{ name: "t1", cls: "src/calc.check.ts" }])));
+  const g = run(trees(fixed, { "src/calc.ts": FIX, "src/calc.check.ts": "x\n" }), own, { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run`" });
+  expect("H1n the runner's report shows the check ran tests in a file the PR adds under a name no rule knows: not VERIFIED", g.res.verdict !== "VERIFIED" && /ran tests in files the pull request adds or changes \(src\/calc\.check\.ts\)/.test(g.res.reasons.join(" ")), JSON.stringify(g.res.reasons));
+  for (const p of ["node_modules/vitest/index.js", "pkg/node_modules/.bin/jest", ".npmrc", ".env.test", "lib/__pycache__/calc.cpython-312.pyc"]) {
+    const r = run(trees(fixed, { "src/calc.ts": FIX, [p]: "x\n" }), hs, check("tests/calc.test.ts"));
+    expect(`H1o the PR adds ${p}: NOT PROVEN as runner config, nothing runs`, r.res.verdict === "NOT PROVEN" && /test runner config/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
+  }
+  const side = ["Tests/calc.test.ts", "src/calc.TEST.ts", "src/test-utils/render.ts", "spec/helper.rb", "src/testHelpers.ts", "src/db.mock.ts", "e2e/login.ts", "pkg/conftest.py", "a/__Snapshots__/x.txt", "jest-setup.js", "src/globalSetup.ts"];
+  const source = ["src/calc.ts", "src/latest.ts", "src/contest/view.ts", "setup.py", "src/setup.ts", "src/snapshot.ts", "src/attestation.ts"];
+  expect("H1p test-side names count in any case and at any depth, and ordinary source does not", side.every(vp.isProofSidePath) && !source.some(vp.isProofSidePath), JSON.stringify([side.filter((x) => !vp.isProofSidePath(x)), source.filter(vp.isProofSidePath)]));
+  const names = [["cd backend && npx vitest run ./qa/calc.ts:12", "backend/qa/calc.ts"], ["python -m pytest qa/check_calc.py::test_a", "qa/check_calc.py"], ["npx vitest run --config=build/v.ts", "build/v.ts"], ["npx jest 'QA/Calc.ts'", "qa/calc.ts"]] as const;
+  expect("H1q a file the Check names is recognised after cd, with a node id, a line number, a flag or another case; an unrelated file is not", names.every(([c2, f2]) => f2p.checkNamesFile(c2, f2)) && !f2p.checkNamesFile("npx vitest run tests/calc.test.ts", "src/calc.ts"), JSON.stringify(names.filter(([c2, f2]) => !f2p.checkNamesFile(c2, f2))));
+  const n1 = run(trees(fixed, { "src/calc.ts": FIX }), hs, { ...check("tests/calc.test.ts"), author: "o", sideBase: "feature" });
+  expect("H1r VERIFIED notes say when one account opened both the issue and the PR, and when the base is not the default branch", n1.res.verdict === "VERIFIED" && n1.res.notes.some((x: string) => /^o opened both/.test(x)) && n1.res.notes.some((x: string) => /targets feature/.test(x)), JSON.stringify(n1.res.notes));
+}
+// G: both trees hold the commits' own bytes whatever the pull request's .gitattributes says.
+{
+  const src = join(TMP!, `g${n++}`), git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", ...a], { cwd: src, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  mkdirSync(join(src, "tests"), { recursive: true });
+  git("init", "-q"); writeFileSync(join(src, "tests/hard.test.ts"), "$Format:%H$\n"); git("add", "tests/hard.test.ts"); git("commit", "-qm", "base");
+  const b = git("rev-parse", "HEAD");
+  writeFileSync(join(src, ".gitattributes"), "tests/hard.test.ts export-ignore\n* export-subst\n"); git("add", ".gitattributes"); git("commit", "-qm", "pr");
+  const h = git("rev-parse", "HEAD"); git("update-ref", "refs/pull/1/head", h);
+  const co = vp.defaultCheckout({ repo: "o/r", number: 1 }, { baseSha: b, headSha: h, cloneUrl: src, issueRefs: [] }, join(TMP!, `g${n++}`)), at = join(co.headDir, "tests/hard.test.ts");
+  expect("G1 a .gitattributes in the PR cannot drop a test from the exported tree (export-ignore) or rewrite one (export-subst)", existsSync(at) && readFileSync(at, "utf8") === "$Format:%H$\n" && co.changed.join(",") === ".gitattributes", JSON.stringify([existsSync(at), co.changed]));
+}
 const fence = (path: string, body: string) => "```loki-test path=" + path + "\n" + body + "```\n";
 const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/r#2"], issueBody: `${fences}\nCheck: \`npx vitest run ${f}\`\n` });
 {
@@ -215,6 +261,24 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const i = run(ti, hs, { ...fenced(fence("tests/issue.test.ts", "expect:x * 2\n")), assoc: "NONE" });
   expect("H3i an untrusted issue's fence is ignored: nothing written, not VERIFIED", i.res.verdict !== "VERIFIED" && !existsSync(join(ti.headDir, "tests/issue.test.ts")), JSON.stringify(i.res.verdict));
 }
+{
+  const fix = { "src/calc.ts": FIX }, np = (leg: string, body: string, why: RegExp, t = trees(HB, fix)) => {
+    const r = run(t, hs, { issueRefs: ["o/r#2"], issueBody: body });
+    expect(leg, r.res.verdict === "NOT PROVEN" && why.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
+  };
+  const line = "Check: `npx vitest run tests/issue.test.ts`\n";
+  np("H3j a loki-test fence without path=: NOT PROVEN with the reason, never skipped", "```loki-test\nexpect:x\n```\n" + line, /loki-test: a fence must say where/);
+  np("H3k a fence that is never closed: NOT PROVEN with the reason", line + "```loki-test path=tests/issue.test.ts\nexpect:x * 2\n", /never closed/);
+  np("H3l a fence path that is a folder in the tree: NOT PROVEN", fence("tests/issue.test.ts", "expect:x\n") + line, /is a folder/, trees(HB, { ...fix, "tests/issue.test.ts/index.js": "x" }));
+  np("H3m a fence path under node_modules: NOT PROVEN", fence("tests/node_modules/a.test.ts", "expect:x\n") + line, /not a relative test-side path/);
+  np("H3n one path in two fences: NOT PROVEN", fence("tests/issue.test.ts", "a\n") + fence("tests/Issue.test.ts", "b\n") + line, /two fences/);
+  const got = f2p.extractTestFences("- item\n  ````loki-test path=tests/a.test.ts\n  one\n  ```\n    two\n  ```\n  ````\nCheck: `npx vitest run tests/a.test.ts`\n");
+  expect("H3o a longer fence holds ``` lines, and an indented fence loses only its own indentation", got.length === 1 && got[0].body === "one\n```\n  two\n```\n" && !got[0].problem, JSON.stringify(got));
+  const inner = f2p.extractChecks("```loki-test path=tests/a.test.ts\nCheck: `npx jest evil`\n```\nCheck: `npx jest good`\n~~~loki-check\nnpx jest two\n~~~\n");
+  expect("H3p a Check line inside a loki-test fence is test text, not a check", inner.join("|") === "npx jest good|npx jest two", JSON.stringify(inner));
+  const nc = run(trees(HB, fix), hs, { issueRefs: ["o/r#2"], issueBody: fence("tests/issue.test.ts", "expect:x * 2\n") });
+  expect("H3q a fence without a Check line: not VERIFIED, and the reason says a Check line is needed", nc.res.verdict === "NOT PROVEN" && /loki-test fence needs a Check line/.test(nc.res.reasons.join(" ")), JSON.stringify(nc.res.reasons));
+}
 // U: the upgrade path. A TESTED result suggests the PR's own test as a ready-to-paste loki-test fence plus the Check line, which after H1 is the
 // only way that test can give VERIFIED.
 {
@@ -226,6 +290,17 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   expect("U2 the check text gives the ready-to-paste fence with the test's body and then the Check line", cr.output.summary.includes("```loki-test path=t.test.ts\nit('x', () => {})\n```") && cr.output.summary.includes("Check: `npx vitest run t.test.ts`"), cr.output.summary);
   const back = vp.readResultFile(JSON.stringify({ ...base, verdict: "TESTED", suggestedTest: { path: "t.test.ts", content: "body\n" } }));
   expect("U3 a saved result carries the suggested test back (reseal --from)", back?.suggestedTest?.path === "t.test.ts" && back?.suggestedTest?.content === "body\n", JSON.stringify(back?.suggestedTest));
+}
+{
+  const content = "it('x', () => { const a = `1`;\n```\n})\n", res = { reasons: [], pr: { repo: "o/r", number: 3 }, base: "a".repeat(40), head: "b".repeat(40), checks: ["c"], criteria: 0, blocked: false, issues: [], notes: [], verdict: "TESTED", source: "pr-tests", suggestedCheck: "npx vitest run tests/t.test.ts", suggestedTest: { path: "tests/t.test.ts", content } };
+  const sum = vp.checkRunFor(res).output.summary as string, block = /^`````text\n([\s\S]*?)\n`````$/m.exec(sum)?.[1] ?? "";
+  const back = f2p.extractTestFences(block);
+  expect("U4 the suggestion read back as an issue body gives the same test, byte for byte, and its check, also when the test holds ``` lines", back.length === 1 && back[0].path === "tests/t.test.ts" && back[0].body === content && f2p.extractChecks(block).join() === "npx vitest run tests/t.test.ts", sum);
+  const t = trees(BASE, { ...headChange, "tests/calc.test.ts": "x".repeat(33 * 1024) });
+  const r = run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }]))));
+  expect("U5 a test too large for a fence is not suggested, and no Check line names it", r.res.verdict === "TESTED" && r.res.suggestedTest === undefined && r.res.suggestedCheck === undefined, JSON.stringify(r.res.suggestedCheck));
+  const bad = vp.readResultFile(JSON.stringify({ ...res, suggestedTest: { path: "a b`c", content: "x" } }));
+  expect("U6 a saved result with a path that could break the check text drops the suggestion", bad !== null && bad.suggestedTest === undefined, JSON.stringify(bad?.suggestedTest));
 }
 // P: pure helpers.
 {

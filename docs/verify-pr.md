@@ -12,8 +12,8 @@ loki verify-pr init                      # add the "Loki verify" check to every 
 
 | Result | Exit | What happened |
 | --- | --- | --- |
-| VERIFIED | 0 | A `Check:` line in the issue the pull request fixes failed on the base commit and passed on the pull request, and the suites of the packages it touches pass. The issue was written by an owner, member or collaborator of the repository, so the test and the change come from different hands. |
-| TESTED | 5 | There is no such `Check:` line, and the pull request's own tests fail on the base commit and pass on the pull request. The same author wrote the change and the tests, so this is not independent proof. |
+| VERIFIED | 0 | A `Check:` line in the issue the pull request fixes, written by an owner, member or collaborator of the repository, failed on the base commit and passed on the pull request, with a test the pull request did not write or change. The suites of the packages it touches pass, or fail only in tests that already fail on the base commit (the result names those tests and the files that could not load). |
+| TESTED | 5 | There is no such independent proof, and the pull request's own tests fail on the base commit and pass on the pull request. The same author wrote the change and the tests, so this is not independent proof. |
 | NOT PROVEN | 4 | The checks ran and did not hold: for example the tests also pass on the base commit, fail on the pull request, or fail on the base commit only because a function or file the pull request adds is missing there. |
 | NOT PROVEN, no proof | 3 | There was nothing to run: no trusted `Check:` line and no test file the pull request adds or changes. |
 | NOT PROVEN, blocked | 2 | Loki could not run the checks (no Docker, an image it could not pull, dependencies it could not install). This says nothing about the code. |
@@ -22,14 +22,53 @@ The result is written to `.loki/verify-pr/verify-pr-result.json` (or `--out DIR`
 
 ## Make a pull request VERIFIED
 
-Add a line to the issue the pull request fixes (link it with `Fixes #N` in the pull request description):
+Give the test in the issue the pull request fixes (link it with `Fixes #N` in the pull request description). Either name
+a test the base commit already has:
 
 ```text
 Check: `npx vitest run tests/unit/errorUtils.test.ts`
 ```
 
+or write the test into the issue in a `loki-test` fence and name it in the `Check:` line:
+
+````text
+```loki-test path=backend/tests/unit/pagination-integers.test.ts
+import { describe, it, expect } from 'vitest';
+...
+```
+Check: `cd backend && npx vitest run tests/unit/pagination-integers.test.ts`
+````
+
+Loki writes each fence's body to its path in both the base commit and the pull request before the checks run. The issue's
+file wins over a file at the same path in the pull request.
+
+- The path is relative, without spaces, inside the repository and test-side: a test file, or a file under `tests/`,
+  `__tests__/`, `testdata/` or `__snapshots__/`. It may not go through a symlink.
+- At most 5 fences, 32 KiB each and 48 KiB together (GitHub caps an issue at 65,536 characters).
+- A fence that breaks a rule, has no path or is never closed is NOT PROVEN with the reason; nothing is cut or skipped.
+- A test that contains ``` lines needs a longer fence (four backticks).
+- A fence in an issue that is not trusted is ignored.
+
 The command must run vitest, jest, pytest or bun test, because Loki reads the runner's own report file, never only an exit
-code. Loki prints a suggested line when a pull request comes out TESTED.
+code. When a pull request comes out TESTED, the result shows its own test as a fence plus the `Check:` line, ready to paste
+(unless the test is over 32 KiB). Read it first: from the issue it counts as the owner's test, with exactly those lines.
+
+### How the test stays out of the pull request's hands
+
+- The check runs on the pull request with every test-side file it adds or changes set back to the base commit (added ones
+  removed): tests, helpers, fixtures, mocks, snapshots and setup files, recognised by folder and file name whatever the
+  case, plus any file the `Check:` line names.
+- It runs with the base commit's dependencies, because a changed lockfile can name another test runner.
+- If the check then fails but passes with the pull request's own files or dependencies, the result says so and falls to
+  the pull request's own tests: TESTED at best. The same happens when the pull request adds or changes a symlink, the
+  package's test script or an existing `imports` entry, or when the runner's report shows the check ran tests in a file
+  the pull request changed. A check that fails either way is NOT PROVEN.
+- A pull request that changes test runner configuration is NOT PROVEN. That includes `.npmrc`, `.env.test`, compiled
+  Python files and anything under `node_modules/` or `__mocks__/`.
+
+Limits: a test helper outside any test-named folder or file counts as source, and the code under test runs in the same
+process as the test, so a VERIFIED result does not replace reading the diff of an author you do not trust. When one
+account opened both the issue and the pull request, the result says so.
 
 ## What runs where
 
@@ -51,7 +90,7 @@ Limits per container, each with one override: memory 2g (`LOKI_VPR_MEMORY`), 2 C
 
 ## The pull request's own tests (TESTED)
 
-When no trusted `Check:` line exists, Loki uses the test files the pull request adds or changes:
+When no independent check holds, Loki uses the test files the pull request adds or changes:
 
 1. The head versions of those test files are laid over the base commit and run there: at least one test must fail.
    A failure counts only when it is a single test's own failure that passes on the pull request. A file that could not
@@ -59,7 +98,8 @@ When no trusted `Check:` line exists, Loki uses the test files the pull request 
    that shows the new code exists, not that it is right.
 2. On the pull request the same tests must pass, with a runner report that shows a passing test.
 3. The suites of the packages the pull request touches must pass on the pull request. A suite that fails there still
-   passes this rule when every failing test (by name) already fails on the base commit; the result names them.
+   passes this rule when every failing test (by name) already fails on the base commit; the result names them. The
+   same rule applies to VERIFIED.
 4. A pull request that changes test runner configuration, or that deletes test files, is NOT PROVEN.
 
 The pull request's own files are the ones GitHub lists for it (against the merge base), so a commit on the base branch that
@@ -73,8 +113,11 @@ loki verify-pr init
 
 writes `.github/workflows/loki-verify.yml` (about ten lines, pinned to your Loki version) and commits nothing. Commit and
 push it. Every pull request then gets a check named "Loki verify": success for VERIFIED; neutral for TESTED, no proof and
-blocked; failure when the checks ran and did not hold. Its text says what ran, base against head, why, and the `Check:`
-line that would make the pull request provable.
+blocked; failure when the checks ran and did not hold. Its text says what ran, base against head, why, and what to add to
+the issue to make the pull request provable.
+
+The file has to reach the default branch: GitHub runs the check only on pull requests that have it. `init` warns when the
+clone already knows (from `origin/HEAD`, without a network call) that the default branch does not have the file.
 
 The caller uses the reusable workflow:
 

@@ -1,21 +1,22 @@
 // VPR-2: `loki verify-pr <url|owner/repo#N>`. Verdict is VERIFIED only if a check derived from the linked issue went
-// red on the PR base and green on the PR head AND the touched packages' suites passed. With no trusted check, the PR's
-// own tests are the proof: TESTED (exit 5) when they fail on base and pass on head, never VERIFIED. All PR code runs
+// red on the PR base and green on the PR head, with every test-side file the PR touches set back to base (or taken from
+// the issue's loki-test fence) and base's dependencies, AND the touched packages' suites passed or fail only as on base.
+// Otherwise the PR's own tests are the proof: TESTED (exit 5) when they fail on base and pass on head. All PR code runs
 // through the VPR-1 sandbox (scripts/verify-pr-sandbox.sh), dependencies are installed per tree in their own container;
 // the host only fetches with safe_git and reads files. No model call. Docs: docs/verify-pr.md.
 // Exit codes align with `loki verify`: 0 VERIFIED, 5 TESTED, 2 NOT PROVEN because the sandbox was blocked/usage, 3 NOT PROVEN
 // because no proof exists to run, 4 NOT PROVEN because the proof ran and failed.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { parseContract } from "../features/contract.ts";
 import { fetchIssue } from "../engine10/fetch_issue.ts";
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
-import { addedByPr, extractChecks, judgeF2p, judgeOwnTests, referencedFiles, reportedCheck, REPORT_TOKEN, suiteAlreadyFailing, type SandboxResult } from "../contrib/verify_pr_f2p.ts";
+import { addedByPr, checkNamesFile, extractChecks, extractTestFences, judgeF2p, judgeOwnTests, MAX_CMD, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, REPORT_TOKEN, suiteAlreadyFailing, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
 
@@ -24,8 +25,8 @@ function textMatchesOrUnreadable(path: string, test: (txt: string) => boolean): 
   try { return test(readFileSync(path, "utf8")); } catch { return true; }
 }
 
-/** Changed in a PR, these always count as runner config whatever they hold: transpiler config (babel), interpreter startup hooks (sitecustomize.py, usercustomize.py, *.pth), mocha config, and anything under a __mocks__ directory (the runner applies those without the test asking, and a `roots` setting can move them out of the repo root). */
-const ALWAYS_CONFIG = /(?:^|\/)(?:babel\.config\.[\w.]+|\.babelrc(?:\.[\w.]+)?|(?:site|user)customize\.py|[^/]+\.pth|\.mocharc(?:\.[\w.]+)?)$|(?:^|\/)__mocks__\//;
+/** Changed in a PR, these always count as runner config whatever they hold: transpiler config (babel), interpreter startup hooks (sitecustomize.py, usercustomize.py, *.pth), mocha, swc and postcss config, package manager settings (an .npmrc `node-options` line preloads a file into every npx run), the .env files a test runner reads by itself, compiled Python (an unchecked .pyc runs instead of its source), and anything under a __mocks__ or node_modules directory (the runner applies the first without the test asking; a committed node_modules entry can stand in for the runner itself). */
+const ALWAYS_CONFIG = /(?:^|\/)(?:babel\.config\.[\w.]+|\.babelrc(?:\.[\w.]+)?|(?:site|user)customize\.py|[^/]+\.pth|[^/]+\.pyc|\.mocharc(?:\.[\w.]+)?|\.swcrc|(?:postcss\.config|\.postcssrc)(?:\.[\w.]+)?|\.npmrc|\.yarnrc(?:\.yml)?|\.pnpmfile\.[cm]?js|\.pnp\.[\w.]+|\.env(?:\.(?:test|local|test\.local))?)$|(?:^|\/)(?:__mocks__|node_modules)\//i;
 /** Repo paths named by a JS or TS runner config at the root or in an ancestor dir of a changed file, at either side: quoted paths in a REPORT_RUNNERS config (setup files, global setup, module mapper targets, preload; a target with a capture such as `<rootDir>/src/$1` yields its directory prefix, kept with a trailing slash so every file under it counts, only when that prefix names a substitute module such as `mocks/` or `stubs/` (an alias to real source like `src/$1`, a bare or `./` prefix and a Windows-separator target are ignored); only the runner's `key` of a shared manifest). Editing such a file changes what the runner loads even when the config itself is unchanged. Python plugin loading is not read from text: the sandbox records what the runner, its plugins and its conftests load (the runner's `boot` recorder). */
 const SUBSTITUTE_DIR = /(^|\/)(__mocks__|mocks?|stubs?|fakes?|fixtures?)(\/|$)/i;
 function configRefs(changed: readonly string[], roots: readonly string[]): Set<string> {
@@ -84,8 +85,8 @@ export function bootRecord(hits: string | undefined): { files: Set<string>; reas
 }
 
 export interface PrRef { repo: string; number: number }
-/** `files`: the files the pull request itself changes as GitHub lists them (against the merge base, renames with their old path); undefined when they could not be read. */
-export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[] }
+/** `files`: the files the pull request itself changes as GitHub lists them (against the merge base, renames with their old path); undefined when they could not be read. `author`: who opened it. `sideBase`: the branch it targets when that is not the repository's default branch. */
+export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string }
 export interface Checkout { baseDir: string; headDir: string; changed: string[] }
 export interface IssueInfo { body: string; repo?: string; author?: string; authorAssociation?: string; updatedAt?: string; lookupFailed?: boolean }
 /** `reported` maps a suite command to the same suite asked to write a runner report (REPORT_TOKEN), when its test script is one recognised runner invocation. */
@@ -110,7 +111,7 @@ export interface VerifyPrDeps {
   err: (s: string) => void;
 }
 export interface VerifyPrResult {
-  /** VERIFIED: a check from a trusted linked issue failed on base and passed on head. TESTED: no such check, and the pull request's own tests failed on base and passed on head (not independent proof). */
+  /** VERIFIED: a check from a trusted linked issue failed on base and passed on head, with tests the pull request did not write or change. TESTED: no such check, and the pull request's own tests failed on base and passed on head (not independent proof). */
   verdict: "VERIFIED" | "TESTED" | "NOT PROVEN";
   reasons: string[];
   pr: PrRef;
@@ -126,8 +127,10 @@ export interface VerifyPrResult {
   notes: string[];
   /** Where the proof came from: the linked issue's Check lines, or the pull request's own tests. */
   source?: "issue" | "pr-tests";
-  /** A Check line that would make this pull request provable, for the person reading the result. */
+  /** The command of a Check line that would make this pull request provable, for the person reading the result. */
   suggestedCheck?: string;
+  /** The pull request's own test (path and head content), suggested as a loki-test fence for the linked issue: given that way it is the issue's test, at exactly these bytes. */
+  suggestedTest?: { path: string; content: string };
   image?: string;
   /** Seconds per step: checkout, image, install, base, head, suites, total. */
   durations?: Record<string, number>;
@@ -161,13 +164,15 @@ export function defaultIssue(ref: string, env: NodeJS.ProcessEnv = process.env, 
 }
 
 export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env): PrMeta {
-  const j = JSON.parse(sh(["pr", "view", String(ref.number), "--repo", ref.repo, "--json", "baseRefOid,headRefOid,closingIssuesReferences"], env)) as {
-    baseRefOid: string; headRefOid: string; closingIssuesReferences?: { number: number; repository?: { name?: string; owner?: { login?: string } } }[];
+  const j = JSON.parse(sh(["pr", "view", String(ref.number), "--repo", ref.repo, "--json", "baseRefOid,headRefOid,closingIssuesReferences,author"], env)) as {
+    baseRefOid: string; headRefOid: string; author?: { login?: string }; closingIssuesReferences?: { number: number; repository?: { name?: string; owner?: { login?: string } } }[];
   };
   const issueRefs = (j.closingIssuesReferences ?? []).map((i) => `${i.repository?.owner?.login ?? ref.repo.split("/")[0]}/${i.repository?.name ?? ref.repo.split("/")[1]}#${i.number}`);
   let files: string[] | undefined;
   try { files = sh(["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/files`, "--jq", ".[] | .filename, (.previous_filename // empty)"], env).split("\n").filter(Boolean); } catch { files = undefined; }
-  return { baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://github.com/${ref.repo}.git`, issueRefs, files };
+  let sideBase: string | undefined;
+  try { sideBase = sh(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", "select(.base.ref != .base.repo.default_branch) | .base.ref"], env).trim() || undefined; } catch { /* only a note depends on it */ }
+  return { baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://github.com/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
 }
 
 /** Fetch with safe_git into workDir (hooks, fsmonitor, ext:: off, token stripped), then export each tree with `git archive`: no checkout, so no hooks or filters run.
@@ -176,6 +181,9 @@ export function defaultCheckout(ref: PrRef, meta: PrMeta, workDir: string): Chec
   const repo = join(workDir, "git");
   mkdirSync(repo, { recursive: true });
   safeGit(repo, ["init", "-q"]);
+  // Both trees must hold the commits' own bytes: a .gitattributes in the pull request could otherwise leave a failing test out of the export (export-ignore) or rewrite one. This file wins over any in the tree.
+  mkdirSync(join(repo, ".git/info"), { recursive: true });
+  writeFileSync(join(repo, ".git/info/attributes"), "* -export-ignore -export-subst -text -ident !eol !working-tree-encoding\n");
   for (const sha of [meta.baseSha, meta.headSha]) if (!/^[0-9a-f]{40,64}$/.test(sha)) throw new Error(`bad sha: ${sha}`);
   try { safeGit(repo, ["fetch", "-q", "--no-tags", "--depth=1", meta.cloneUrl, meta.baseSha, meta.headSha], { stdio: ["ignore", "pipe", "pipe"] }); }
   catch { safeGit(repo, ["fetch", "-q", "--no-tags", meta.cloneUrl, "+refs/heads/*:refs/remotes/o/*", `+refs/pull/${ref.number}/head:refs/loki/pr`], { stdio: ["ignore", "pipe", "pipe"] }); }
@@ -382,7 +390,7 @@ export function defaultPackageSuites(baseDir: string, headDir: string, changed: 
 }
 
 /** The pull request's own test files, grouped by the folder and runner that run them: vitest or jest for a JS or TS test in a package whose test script or dependencies name that runner, pytest for a Python test. `deleted` are test files the pull request removes; `skipped` are test files no recognised runner can run. */
-export interface OwnTestGroup { dir: string; runner: "vitest" | "jest" | "pytest"; files: string[]; cmd: string; suggest: string }
+export interface OwnTestGroup { dir: string; runner: "vitest" | "jest" | "pytest"; files: string[]; cmd: string }
 export function ownTestGroups(baseDir: string, headDir: string, changed: readonly string[]): { groups: OwnTestGroup[]; deleted: string[]; skipped: string[] } {
   const by = new Map<string, OwnTestGroup>(), deleted: string[] = [], skipped: string[] = [];
   for (const f of changed) {
@@ -399,7 +407,7 @@ export function ownTestGroups(baseDir: string, headDir: string, changed: readonl
       runner = "pytest";
     }
     if (dir === undefined || runner === null) { skipped.push(f); continue; }
-    const key = `${dir}\0${runner}`, g = by.get(key) ?? { dir, runner, files: [], cmd: "", suggest: "" };
+    const key = `${dir}\0${runner}`, g = by.get(key) ?? { dir, runner, files: [], cmd: "" };
     g.files.push(dir === "." ? f : posix.relative(dir, f));
     by.set(key, g);
   }
@@ -407,20 +415,24 @@ export function ownTestGroups(baseDir: string, headDir: string, changed: readonl
     const cd = g.dir === "." ? "" : `cd ${shq(g.dir)} && `, files = g.files.map(shq).join(" ");
     const bins = parents(g.dir).map((_, i) => `$PWD${"/..".repeat(i)}/node_modules/.bin`).join(":");
     g.cmd = g.runner === "pytest" ? `${cd}python -m pytest ${files}` : `${cd}PATH="${bins}:$PATH" ${g.runner}${g.runner === "vitest" ? " run" : ""} ${files}`;
-    const plain = (v: string): string => (/^[\w./@+-]+$/.test(v) ? v : shq(v)), cdp = g.dir === "." ? "" : `cd ${plain(g.dir)} && `, fp = g.files.map(plain).join(" ");
-    g.suggest = g.runner === "pytest" ? `${cdp}python -m pytest ${fp}` : `${cdp}npx ${g.runner}${g.runner === "vitest" ? " run" : ""} ${fp}`;
   }
   return { groups: [...by.values()], deleted, skipped };
 }
 
-/** Symlinks in an exported tree whose target is absolute or leaves the tree (the sandbox refuses the same). Checked before any host-side copy, which would follow them. */
-export function escapingSymlinks(root: string): string[] {
-  const out: string[] = [], walk = (d: string): void => {
+/** The command a person would write in a Check line for one test file of a group. */
+function suggestCheck(g: OwnTestGroup, file: string): string {
+  const plain = (v: string): string => (/^[\w./@+-]+$/.test(v) ? v : shq(v)), cd = g.dir === "." ? "" : `cd ${plain(g.dir)} && `;
+  return `${cd}${g.runner === "pytest" ? "python -m pytest" : `npx ${g.runner}${g.runner === "vitest" ? " run" : ""}`} ${plain(file)}`;
+}
+
+/** Every symlink in an exported tree. `escapes` is set when its target is absolute or leaves the tree (the sandbox refuses the same): checked before any host-side copy, which would follow it. */
+function treeSymlinks(root: string): { path: string; escapes: boolean }[] {
+  const out: { path: string; escapes: boolean }[] = [], walk = (d: string): void => {
     for (const e of (() => { try { return readdirSync(join(root, d), { withFileTypes: true }); } catch { return []; } })()) {
       const rel = d ? `${d}/${e.name}` : e.name;
       if (e.isSymbolicLink()) {
-        let t = ""; try { t = readlinkSync(join(root, rel)); } catch { out.push(rel); continue; }
-        if (t.startsWith("/") || posix.normalize(posix.join(posix.dirname(rel), t)).startsWith("..")) out.push(rel);
+        let t = "/"; try { t = readlinkSync(join(root, rel)); } catch { /* unreadable: counts as escaping */ }
+        out.push({ path: rel, escapes: t.startsWith("/") || posix.normalize(posix.join(posix.dirname(rel), t)).startsWith("..") });
       } else if (e.isDirectory() && rel !== ".git") walk(rel);
     }
   };
@@ -428,16 +440,84 @@ export function escapingSymlinks(root: string): string[] {
   return out;
 }
 
-/** The base tree with the pull request's test-side files (tests, fixtures, snapshots) laid over it: what the base commit does when asked the pull request's questions. A fresh copy, so no other run sees it. */
-function overlayTree(co: Checkout, own: readonly string[], workDir: string): string {
-  const dir = join(workDir, "overlay");
+const lstatOr = (p: string): ReturnType<typeof lstatSync> | null => { try { return lstatSync(p); } catch { return null; } };
+/** The first folder above `f` in `root` that is a symlink or a file there, or null: writing or deleting `f` would then reach another path. */
+function blockedParent(root: string, f: string): string | null {
+  for (const d of parents(dirname(f)).reverse()) { if (d === ".") continue; const st = lstatOr(join(root, d)); if (!st) return null; if (!st.isDirectory()) return d; }
+  return null;
+}
+/** A fresh copy of `tree` in which each of `files` is what `source` has at that path, or is gone when `source` has none. Symlinks are copied as links. Used both ways: base with the pull request's tests laid over it (TESTED), and the pull request with the base commit's tests put back (VERIFIED). */
+function treeWith(tree: string, source: string, files: readonly string[], dir: string): string {
   rmSync(dir, { recursive: true, force: true });
-  cpSync(co.baseDir, dir, { recursive: true, verbatimSymlinks: true });
-  for (const f of own.filter(isTestSidePath)) {
-    const src = join(co.headDir, f), dst = join(dir, f);
-    if (existsSync(src)) { mkdirSync(dirname(dst), { recursive: true }); copyFileSync(src, dst); } else rmSync(dst, { force: true });
+  cpSync(tree, dir, { recursive: true, verbatimSymlinks: true });
+  for (const f of files) if (blockedParent(dir, f) === null) rmSync(join(dir, f), { recursive: true, force: true });
+  for (const f of files) {
+    const src = join(source, f), dst = join(dir, f), st = blockedParent(source, f) === null ? lstatOr(src) : null;
+    if (!st || st.isDirectory()) continue;
+    const up = blockedParent(dir, f);
+    if (up !== null) unlinkSync(join(dir, up));
+    mkdirSync(dirname(dst), { recursive: true });
+    if (st.isSymbolicLink()) symlinkSync(readlinkSync(src), dst); else copyFileSync(src, dst);
   }
   return dir;
+}
+
+/** Folder names whose files belong to the tests, and file names that do wherever they are: helpers, fixtures, mocks, snapshots, setup files. Wider than isTestSidePath and blind to case on purpose: a file wrongly counted here costs a VERIFIED (the check then fails without it and the result says why), one missed could give a false VERIFIED. */
+const PROOF_DIR = /^(?:tests?|specs?|testing|e2e|cypress|playwright|mocks?|fakes?|stubs?|fixtures?|snapshots?|testdata|testutils?|testhelpers?|testlib|testkit|__(?:tests?|specs?|mocks?|fixtures?|snapshots?|stubs?|pycache)__|tests?[-_.][\w-]+|[\w-]+[-_]tests?)$/i;
+const PROOF_FILE = /^(?:conftest\.py|.+\.(?:snap|pyc)|setup[-_.]?(?:tests?|vitest|jest|mocha|files)\b.*|global[-_.]?(?:setup|teardown)\b.*|(?:vitest|jest|mocha|pytest|playwright|cypress)[-_.](?:global[-_.]?)?(?:setup|teardown|env\w*|utils?|helpers?)\b.*|tests?[-_.]?(?:utils?|helpers?|support|setup|teardown|fixtures?|data|lib|kit|env|base)\b.*|.+[-_.](?:mocks?|stubs?|fakes?|fixtures?|specs?|tests?)\.\w+)$/i;
+/** Files whose change can make a test pass while the source stays wrong. The linked issue's check runs on head with every such file the pull request adds or changes set back to the base commit, so it proves the change, not the pull request's own tests (different hands). */
+export const isProofSidePath = (f: string): boolean =>
+  isTestSidePath(f) || isTestSidePath(f.toLowerCase()) || PROOF_FILE.test(basename(f)) || f.split("/").slice(0, -1).some((d) => PROOF_DIR.test(d));
+/** What a package.json change does to the proof, each as `<file> (<entry>)`: a rewritten test, pretest or posttest script decides what the package suite runs, and a remapped `imports` entry decides what a test imports. Entries that only appear are not counted, except a script that now runs around an existing test script. */
+function manifestProofChanges(baseDir: string, headDir: string, changed: readonly string[]): string[] {
+  const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? v as Record<string, unknown> : {}), out: string[] = [];
+  for (const f of changed) {
+    if (basename(f) !== "package.json") continue;
+    const b = readJson(join(baseDir, f)), h = readJson(join(headDir, f));
+    if (!b || !h) continue;
+    const bs = obj(b["scripts"]), hs = obj(h["scripts"]), bi = obj(b["imports"]), hi = obj(h["imports"]);
+    if (bs["test"] !== undefined) for (const k of ["pretest", "test", "posttest"]) if (hs[k] !== undefined ? bs[k] !== hs[k] : k !== "test" && bs[k] !== undefined) out.push(`${f} (scripts.${k})`);
+    for (const k of Object.keys(bi)) if (JSON.stringify(bi[k]) !== JSON.stringify(hi[k])) out.push(`${f} (imports ${k})`);
+  }
+  return out;
+}
+/** Files that decide which dependencies are installed, the test runner among them. */
+const DEPS_FILE = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|bun\.lockb?|pyproject\.toml|setup\.(?:py|cfg)|requirements[\w.-]*\.txt|go\.(?:mod|sum))$/;
+
+/** Caps for loki-test fences, sized to GitHub's 65,536-character issue body. */
+const FENCE_MAX = 5, FENCE_FILE_BYTES = 32 * 1024, FENCE_TOTAL_BYTES = 48 * 1024;
+/** Why the trusted issue's loki-test fences cannot be used, or null. Each path must be relative, inside the repository, test-side (isTestSidePath) and reach no symlink, file or folder in the way in any tree. */
+function fenceProblem(fences: readonly TestFence[], trees: readonly string[]): string | null {
+  if (fences.length > FENCE_MAX) return `loki-test: the linked issue has ${fences.length} fences and at most 5 are read; none is dropped silently, so the issue needs fewer`;
+  let total = 0;
+  const seen = new Set<string>();
+  for (const f of fences) {
+    if (f.problem) return `loki-test: ${f.problem}`;
+    const n = Buffer.byteLength(f.body), p = posix.normalize(f.path), parts = p.split("/");
+    total += n;
+    if (n > FENCE_FILE_BYTES) return `loki-test: ${f.path} holds ${Math.ceil(n / 1024)} KiB and a fence may hold at most 32 KiB`;
+    if (p.startsWith("/") || parts[0] === ".." || p !== f.path.replace(/^\.\//, "") || p.length > 300 || /[\x00-\x1f\\]/.test(p) || parts.some((x) => x.length > 200 || /^(?:\.git|node_modules)$/i.test(x)) || !isTestSidePath(p)) return `loki-test: ${f.path.slice(0, 200)} is not a relative test-side path inside the repository (a test file, or a file under tests/, __tests__/, testdata/ or __snapshots__/)`;
+    if (seen.has(p.toLowerCase())) return `loki-test: ${p} appears in two fences`;
+    seen.add(p.toLowerCase());
+    for (const root of trees) {
+      const up = blockedParent(root, p), at = up === null ? lstatOr(join(root, p)) : null;
+      if (up !== null || at?.isSymbolicLink()) return `loki-test: ${p} goes through a symlink or a file (${up ?? p}), which could lead away from the test files`;
+      if (at && !at.isFile()) return `loki-test: ${p} is a folder in the repository`;
+    }
+  }
+  return total > FENCE_TOTAL_BYTES ? `loki-test: the fences hold ${Math.ceil(total / 1024)} KiB together and at most 48 KiB are read` : null;
+}
+/** Paths a suggested fence can carry on its `path=` line and in the check text. */
+const PASTE_PATH = /^[^\s`'"\\\x00-\x1f]{1,300}$/;
+/** The suggested test as a ready-to-paste loki-test fence and its Check line; the fence is longer than any run of backticks in the test, so the test cannot end it. */
+function pasteLines(t: { path: string; content: string }, check: string): string[] {
+  const tick = "`".repeat([...t.content.matchAll(/`+/g)].reduce((n, m) => Math.max(n, m[0].length + 1), 3));
+  return [`${tick}loki-test path=${t.path}`, ...t.content.replace(/\r?\n$/, "").split(/\r?\n/), tick, `Check: \`${check}\``];
+}
+/** Writes the fences into every tree (the issue's file wins over one at the same path) and returns their paths. Call it only when fenceProblem is null. */
+function placeFences(fences: readonly TestFence[], trees: readonly string[]): string[] {
+  for (const root of trees) for (const f of fences) { const d = join(root, posix.normalize(f.path)); mkdirSync(dirname(d), { recursive: true }); rmSync(d, { force: true }); writeFileSync(d, f.body); }
+  return fences.map((f) => posix.normalize(f.path));
 }
 
 export function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPrResult {
@@ -451,15 +531,16 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   const np = (r: string): VerifyPrResult => ({ ...res, reasons: [...res.reasons, r] });
   const missing = (r: string): VerifyPrResult => ({ ...np(`no proof: ${r}`), noProof: true });
   const timed = <T>(k: string, f: () => T): T => { const t = Date.now(); try { return f(); } finally { durations[k] = Math.round(((durations[k] ?? 0) * 1000 + Date.now() - t) / 100) / 10; } };
+  const few = (l: readonly string[], n = 5): string => `${l.slice(0, n).join(", ")}${l.length > n ? ` and ${l.length - n} more` : ""}`;
   const meta = deps.prMeta(ref);
   res.base = meta.baseSha; res.head = meta.headSha;
   // Why no trusted issue gives a check; null when one does. With a reason, the pull request's own tests are the proof (TESTED at best).
   let why: string | null = null;
+  const bodies: string[] = [];
   if (meta.issueRefs.length === 0) why = "no linked issue: nothing to derive a check from";
   else {
     const baseRepo = ref.repo.toLowerCase();
     const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-    const bodies: string[] = [];
     const lookups: boolean[] = [];
     for (const r of meta.issueRefs) {
       const i = deps.issue(r);
@@ -478,17 +559,27 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     }
   }
   const co = timed("checkout_s", () => deps.checkout(ref, meta, workDir));
-  const links = [...new Set([...escapingSymlinks(co.baseDir), ...escapingSymlinks(co.headDir)])];
+  const links = [...new Set([co.baseDir, co.headDir].flatMap(treeSymlinks).filter((l) => l.escapes).map((l) => l.path))];
   if (links.length > 0) return { ...np(`sandbox blocked: the tree has symlinks that point outside it, which Loki does not copy or run: ${links.slice(0, 5).join(", ")}`), blocked: true };
+  // Test files the trusted issue supplies (loki-test fences): a fence that cannot be used is NOT PROVEN with the reason, before anything runs.
+  const fences = bodies.flatMap(extractTestFences), badFence = fences.length > 0 ? fenceProblem(fences, [co.baseDir, co.headDir]) : null;
+  if (badFence !== null) { res.source = "issue"; return np(badFence); }
+  if (fences.length > 0 && why !== null) why += "; its loki-test fence needs a Check line that runs the test";
+  const fenced = new Set(fences.length > 0 && why === null ? placeFences(fences, [co.baseDir, co.headDir]) : []);
+  if (fenced.size > 0) res.notes.push(`the linked issue supplies ${fenced.size} test file(s), written to both commits before the checks: ${[...fenced].join(", ")}`);
+  // The pull request's own files: GitHub's list (against the merge base), so a commit on the base branch the pull request does not have is never taken for its change. A path the issue's fence replaced is the issue's file.
+  const mine = (meta.files ? co.changed.filter((f) => meta.files!.includes(f)) : co.changed).filter((f) => !fenced.has(f));
   // Image and dependencies, once per tree, after the cheap refusals; a failure here is BLOCKED, never a verdict about the code.
   type Prep = { image: string; base?: string; head?: string };
-  const prepare = (): Prep | VerifyPrResult => {
+  let prepped: Prep | VerifyPrResult | null = null;
+  const prepare = (): Prep | VerifyPrResult => (prepped ??= prepareOnce());
+  const prepareOnce = (): Prep | VerifyPrResult => {
     const im = timed("image_s", () => deps.image(co.headDir, co.changed));
     if ("blocked" in im) return { ...np(`sandbox blocked: ${im.blocked}`), blocked: true };
     res.image = im.image;
     const out: Prep = { image: im.image };
     for (const side of ["base", "head"] as const) {
-      const got = timed("install_s", () => deps.install(side === "base" ? co.baseDir : co.headDir, side, co.changed, im.kind, im.image, workDir));
+      const got = timed("install_s", () => deps.install(side === "base" ? co.baseDir : co.headDir, side, [...new Set([...co.changed, ...fenced])], im.kind, im.image, workDir));
       if ("blocked" in got) return { ...np(`sandbox blocked: ${got.blocked}`), blocked: true };
       out[side] = got.deps;
       if (got.note) res.notes.push(got.note);
@@ -496,40 +587,14 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     return out;
   };
   const isPrep = (p: Prep | VerifyPrResult): p is Prep => !("verdict" in p);
-  const loadHit = (cmdBooted: boolean, head: SandboxResult): { stop?: string; rec: ReturnType<typeof bootRecord> | null } => {
-    const rec = cmdBooted && head.status === "COMPLETED" ? bootRecord(head.hits) : null, changedSet = new Set(co.changed);
-    const hit = rec ? [...rec.files].filter((f) => changedSet.has(f)) : [];
+  /** `own`: the changed files that carry the pull request's bytes in the tree that ran. */
+  const loadHit = (cmdBooted: boolean, head: SandboxResult, own: readonly string[]): { stop?: string; rec: ReturnType<typeof bootRecord> | null } => {
+    const rec = cmdBooted && head.status === "COMPLETED" ? bootRecord(head.hits) : null, hit = rec ? own.filter((f) => rec.files.has(f)) : [];
     return hit.length > 0 ? { stop: `the PR adds or changes files that the test runner, a plugin or a conftest loads before it collects tests (recorded in the sandbox), so a passing check is not proof: ${hit.join(", ")}`, rec } : { rec };
   };
 
-  if (why !== null) {
-    // Second source of proof: the pull request's own tests. Never VERIFIED.
-    // The pull request's own files: GitHub's list (against the merge base), so a commit on the base branch the pull request does not have is never taken for its change.
-    const mine = meta.files ? co.changed.filter((f) => meta.files!.includes(f)) : co.changed;
-    if (!meta.files) res.notes.push("the pull request's own file list could not be read, so its files were taken from the diff against the base commit");
-    const own = ownTestGroups(co.baseDir, co.headDir, mine);
-    res.checks = own.groups.map((g) => g.cmd);
-    if (own.groups.length) res.suggestedCheck = own.groups[0]!.suggest;
-    if (own.deleted.length > 0) return np(`no trusted issue check (${why}), and the pull request deletes test files, so its own tests cannot be the proof: ${own.deleted.join(", ")}`);
-    if (own.groups.length === 0) return missing(`${why}; and the pull request adds or changes no test file Loki can run (a vitest or jest test in a package that uses that runner, or a pytest test)${own.skipped.length ? `: ${own.skipped.slice(0, 5).join(", ")} need another runner` : ""}`);
-    res.source = "pr-tests";
-    const cfg = runnerConfigChanged(co.changed, co.headDir, co.baseDir);
-    if (cfg.length > 0) return np(`the PR adds or changes test runner config, so its passing tests are not proof: ${cfg.join(", ")}`);
-    const prep = prepare();
-    if (!isPrep(prep)) return prep;
-    const overlay = overlayTree(co, mine, workDir), added = addedByPr(co.baseDir, co.headDir, mine, isTestSidePath);
-    for (const g of own.groups) {
-      const rc = reportedCheck(g.cmd);
-      if ("reason" in rc) return np(rc.reason);
-      const base = timed("base_s", () => deps.sandbox(overlay, rc.cmd, { image: prep.image, deps: prep.base }));
-      const head = timed("head_s", () => deps.sandbox(co.headDir, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: prep.head }));
-      const lh = loadHit(!!rc.boot, head);
-      if (lh.stop) return np(lh.stop);
-      const o = judgeOwnTests(g.cmd, base, head, added);
-      if (!o.ok) return { ...np(o.reason), blocked: o.blocked };
-      if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing test is not proof: ${g.cmd}`);
-      res.notes.push(`${o.counted.length} test(s) in ${g.files.join(", ")} fail on the base commit and pass on the pull request`);
-    }
+  /** One suite rule for both paths: a package suite passes when it exits 0 on head, or when it is red on head, both sides wrote a readable runner report with tests in it, and every test failing on head already fails on base. The note names those tests and the files that could not load. Null when every suite passes. */
+  const runSuites = (prep: Prep): VerifyPrResult | null => {
     const ps = deps.packageSuites(co.baseDir, co.headDir, co.changed);
     if (ps.removed.length > 0) return np(`package test script removed by the PR: ${ps.removed.join(", ")}`);
     if (ps.suites.length === 0) res.notes.push("no package suites found");
@@ -543,15 +608,58 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
       const sub = suiteAlreadyFailing(r, b);
       if (!sub.ok) return np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${s}; ${sub.reason}`);
-      const name = (f: (typeof sub.already)[number]): string => (f.load ? `${f.id.split(" > ")[0]} (could not load)` : f.id), first = (sub.already[0]?.message ?? "").trim().split("\n")[0]!.slice(0, 160);
-      res.notes.push(`package suite ${s}: ${sub.already.length} test(s) fail on the pull request and already fail on the base commit (the same tests by name), so the pull request did not cause them: ${sub.already.slice(0, 5).map(name).join("; ")}${sub.already.length > 5 ? `; and ${sub.already.length - 5} more` : ""}${first ? ` (first failure: ${first})` : ""}`);
+      const failing = sub.already.filter((f) => !f.load).map((f) => f.id), unloadable = [...new Set(sub.already.filter((f) => f.load).map((f) => f.id.split(" > ")[0]!))], first = (sub.already[0]?.message ?? "").trim().split("\n")[0]!.slice(0, 160);
+      res.notes.push(`package suite ${s}: ${sub.already.length} failure(s) on the pull request already fail on the base commit (the same tests by name), so the pull request did not cause them${failing.length ? `; tests: ${few(failing)}` : ""}${unloadable.length ? `; files that could not load on either commit: ${few(unloadable, 10)}` : ""}${first ? ` (first failure: ${first})` : ""}`);
     }
-    return { ...res, verdict: "TESTED", reasons: [`no trusted issue check: ${why}`, TESTED_TEXT] };
-  }
+    return null;
+  };
+
+  /** The pull request's own test as something an owner can paste into the issue: its head content and the Check line that runs it. Nothing is suggested when it cannot go in a fence, because naming the pull request's own test gives TESTED again. */
+  const suggest = (g: OwnTestGroup, file: string): void => {
+    const path = g.dir === "." ? file : `${g.dir}/${file}`, check = suggestCheck(g, file), at = join(co.headDir, path), st = lstatOr(at);
+    const content = st?.isFile() && st.size <= FENCE_FILE_BYTES ? readFileSync(at, "utf8") : null;
+    if (content === null || !PASTE_PATH.test(path) || !isTestSidePath(path) || check.length > MAX_CMD) return;
+    res.suggestedTest = { path, content }; res.suggestedCheck = check;
+  };
+
+  /** The pull request's own tests as the proof. Never VERIFIED. `first` is the first reason: why no independent check counts. `ran` says a check from the issue ran, so having no own test to run is not "nothing to run". */
+  const ownTestsPath = (first: string, ran = false): VerifyPrResult => {
+    if (!meta.files) res.notes.push("the pull request's own file list could not be read, so its files were taken from the diff against the base commit");
+    const own = ownTestGroups(co.baseDir, co.headDir, mine);
+    res.checks = own.groups.map((g) => g.cmd);
+    if (own.groups.length) suggest(own.groups[0]!, own.groups[0]!.files[0]!);
+    if (own.deleted.length > 0) return np(`${first}; and the pull request deletes test files, so its own tests cannot be the proof: ${own.deleted.join(", ")}`);
+    if (own.groups.length === 0) return (ran ? np : missing)(`${first}; and the pull request adds or changes no test file Loki can run (a vitest or jest test in a package that uses that runner, or a pytest test)${own.skipped.length ? `: ${own.skipped.slice(0, 5).join(", ")} need another runner` : ""}`);
+    res.source = "pr-tests";
+    const cfg = runnerConfigChanged(co.changed, co.headDir, co.baseDir);
+    if (cfg.length > 0) return np(`the PR adds or changes test runner config, so its passing tests are not proof: ${cfg.join(", ")}`);
+    const prep = prepare();
+    if (!isPrep(prep)) return prep;
+    const overlay = treeWith(co.baseDir, co.headDir, mine.filter(isTestSidePath), join(workDir, "overlay")), added = addedByPr(co.baseDir, co.headDir, mine, isTestSidePath);
+    for (const g of own.groups) {
+      const rc = reportedCheck(g.cmd);
+      if ("reason" in rc) return np(rc.reason);
+      const base = timed("base_s", () => deps.sandbox(overlay, rc.cmd, { image: prep.image, deps: prep.base }));
+      const head = timed("head_s", () => deps.sandbox(co.headDir, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: prep.head }));
+      const lh = loadHit(!!rc.boot, head, co.changed);
+      if (lh.stop) return np(lh.stop);
+      const o = judgeOwnTests(g.cmd, base, head, added);
+      if (!o.ok) return { ...np(o.reason), blocked: o.blocked };
+      if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing test is not proof: ${g.cmd}`);
+      res.notes.push(`${o.counted.length} test(s) in ${g.files.join(", ")} fail on the base commit and pass on the pull request`);
+      const telling = g === own.groups[0] ? g.files.find((f) => o.counted.some((id) => id.startsWith(`${f} > `))) : undefined;
+      if (telling) suggest(g, telling); // a file whose test really failed on base makes the better check
+    }
+    const sr = runSuites(prep);
+    if (sr) return sr;
+    return { ...res, verdict: "TESTED", reasons: [first, TESTED_TEXT] };
+  };
+
+  if (why !== null) return ownTestsPath(`no trusted issue check: ${why}`);
 
   res.source = "issue";
   for (const c of res.checks) {
-    const gone = referencedFiles(c, co.baseDir).filter((p) => !existsSync(join(co.headDir, p)));
+    const gone = referencedFiles(c, co.baseDir).filter((p) => !existsSync(join(co.headDir, p)) && mine.some((f) => f === p || f.startsWith(`${p}/`)));
     if (gone.length > 0) return np(`test removed by the PR: ${gone.join(", ")}`);
   }
   const reported = new Map<string, string>(), booted = new Set<string>();
@@ -563,24 +671,40 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   }
   const cfg = runnerConfigChanged(co.changed, co.headDir, co.baseDir);
   if (cfg.length > 0) return np(`the PR adds or changes test runner config, so a passing check is not proof: ${cfg.join(", ")}`);
+  // Different hands: what the pull request can reach that would decide its own check. A symlink it adds or changes can stand in for any test file, and a rewritten test script or import map changes what runs, so neither leaves an independent check.
+  const linked = co.changed.filter((f) => [co.baseDir, co.headDir].some((d) => blockedParent(d, f) === null && lstatOr(join(d, f))?.isSymbolicLink()));
+  if (linked.length > 0) return ownTestsPath(`no independent check: the pull request adds or changes symlinks, which can stand in for a test file: ${few(linked)}`);
+  const rewired = manifestProofChanges(co.baseDir, co.headDir, co.changed);
+  if (rewired.length > 0) return ownTestsPath(`no independent check: the pull request changes what the tests run or import: ${few(rewired)}`);
   const prep = prepare();
   if (!isPrep(prep)) return prep;
+  // The check runs on head with every test-side file that differs from base set back to base (added ones removed), as are the files it names and the files a test-side symlink points at, and with base's dependencies (a changed lockfile can name another test runner): a pass then comes from the change.
+  const viaLink = new Set(treeSymlinks(co.baseDir).filter((l) => isProofSidePath(l.path) || res.checks.some((c) => checkNamesFile(c, l.path))).flatMap((l) => { try { return [relative(realpathSync(co.baseDir), realpathSync(join(co.baseDir, l.path)))]; } catch { return []; } }));
+  const reverted = co.changed.filter((f) => !fenced.has(f) && (isProofSidePath(f) || viaLink.has(f) || res.checks.some((c) => checkNamesFile(c, f)))), kept = co.changed.filter((f) => !fenced.has(f) && !reverted.includes(f));
+  const checkHead = reverted.length > 0 ? treeWith(co.headDir, co.baseDir, reverted, join(workDir, "head-base-tests")) : co.headDir, depFiles = co.changed.filter((f) => DEPS_FILE.test(f));
+  if (reverted.length > 0) res.notes.push(`the linked issue's check ran on the pull request with the test-side files it changes set back to the base commit: ${few(reverted)}`);
+  if (depFiles.length > 0) res.notes.push(`the linked issue's check ran on the pull request with the base commit's dependencies, because the pull request changes ${few(depFiles)}`);
   for (const c of res.checks) {
-    const base = timed("base_s", () => deps.sandbox(co.baseDir, c, { image: prep.image, deps: prep.base })), head = timed("head_s", () => deps.sandbox(co.headDir, reported.get(c)!, { image: prep.image, deps: prep.head }));
-    const lh = loadHit(booted.has(c), head);
+    const cmd = reported.get(c)!, base = timed("base_s", () => deps.sandbox(co.baseDir, c, { image: prep.image, deps: prep.base })), head = timed("head_s", () => deps.sandbox(checkHead, cmd, { image: prep.image, deps: prep.base }));
+    const lh = loadHit(booted.has(c), head, kept);
     if (lh.stop) return np(lh.stop);
     const o = judgeF2p(c, base, head);
+    if (!o.ok && !o.blocked && base.status === "COMPLETED" && base.exit_code !== 0 && reverted.length + depFiles.length > 0) {
+      // Does it pass with the pull request's own files and dependencies? Then it is the pull request's proof; if not, the trusted check failed.
+      const whole = timed("head_s", () => deps.sandbox(co.headDir, cmd, { image: prep.image, deps: prep.head })), w = judgeF2p(c, base, whole);
+      if (w.ok) return ownTestsPath(`no independent check: the linked issue's check passes only with ${[...(reverted.length ? [`test-side files the pull request adds or changes (${few(reverted)})`] : []), ...(depFiles.length ? [`dependencies it changes (${few(depFiles)})`] : [])].join(" and ")}, so it is the pull request's own proof: ${c}`, true);
+      return { ...np(w.reason), blocked: w.blocked };
+    }
     if (!o.ok) return { ...np(o.reason), blocked: o.blocked };
     if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing check is not proof: ${c}`);
+    const names = reportedFiles(head.report), ran = kept.filter((f) => reportNamesFile(names, f));
+    if (ran.length > 0) return ownTestsPath(`no independent check: the linked issue's check ran tests in files the pull request adds or changes (${few(ran)}): ${c}`, true);
   }
-  const ps = deps.packageSuites(co.baseDir, co.headDir, co.changed);
-  if (ps.removed.length > 0) return np(`package test script removed by the PR: ${ps.removed.join(", ")}`);
-  if (ps.suites.length === 0) res.notes.push("no package suites found");
-  for (const s of ps.suites) {
-    const r = timed("suites_s", () => deps.sandbox(co.headDir, s, { image: prep.image, deps: prep.head }));
-    if (r.status === "BLOCKED") return { ...np(`sandbox blocked on package suite: ${s}`), blocked: true };
-    if (r.status !== "COMPLETED" || r.exit_code !== 0) return np(`package suite did not pass (${r.status} ${r.exit_code}): ${s}`);
-  }
+  const sr = runSuites(prep);
+  if (sr) return sr;
+  const same = res.issues.filter((i) => i.trusted && i.author !== null && i.author === meta.author).map((i) => i.ref);
+  if (same.length > 0) res.notes.push(`${meta.author} opened both this pull request and ${same.join(", ")}: the check comes from the issue, not from the pull request, but not from another person`);
+  if (meta.sideBase) res.notes.push(`the pull request targets ${meta.sideBase}, not the default branch: the tests on that branch count as the base commit's, so check who put them there`);
   return { ...res, verdict: "VERIFIED" };
 }
 
@@ -621,17 +745,19 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
     "NO PROOF": "No proof: there was nothing Loki could run",
     "NOT PROVEN": "Not proven: the checks ran and did not hold",
   }[kind];
-  const line = (s: string): string => s.replace(/\s+/g, " ").slice(0, 400);
+  const line = (s: string, max = 400): string => s.replace(/\s+/g, " ").slice(0, max);
   const issue = res.issues.find((i) => i.trusted) ?? res.issues[0];
-  const how = kind === "VERIFIED" ? [] : ["", "**How to make it provable**", "",
-    issue ? `Add this line to issue ${issue.ref.replace(/^.*#/, "#")}${issue.trusted ? "" : " (or to an issue opened by an owner, member or collaborator of this repository, linked with Fixes #N)"}:` : "Link the pull request to an issue opened by an owner, member or collaborator (write `Fixes #N` in its description), and add this line to that issue:",
-    "", `    Check: \`${res.suggestedCheck ?? "<the test command that fails before this change and passes after it>"}\``, "", "The command must run vitest, jest, pytest or bun test. Loki runs it on the base commit and on this pull request, each in a fresh container."];
+  const what = res.suggestedTest ? "this" : "this line", where = issue ? `Add ${what} to issue ${issue.ref.replace(/^.*#/, "#")}${issue.trusted ? "" : " (or to an issue opened by an owner, member or collaborator of this repository, linked with Fixes #N)"}:` : `Link the pull request to an issue opened by an owner, member or collaborator (write \`Fixes #N\` in its description), and add ${what} to that issue:`;
+  const check = res.suggestedCheck ?? "<the test command that fails before this change and passes after it>", paste = res.suggestedTest ? pasteLines(res.suggestedTest, check) : [], outer = "`".repeat((/^`+/.exec(paste[0] ?? "")?.[0].length ?? 3) + 1);
+  const how = kind === "VERIFIED" ? [] : ["", "**How to make it provable**", "", where, "",
+    ...(paste.length ? [`${outer}text`, ...paste, outer, "", "This is the pull request's own test. Read it first: from the issue it counts as the owner's test, with exactly these lines. If it needs other new test files, add a fence for each."] : [`    Check: \`${check}\``, "", "The test it runs must be on the base commit already, or come from the issue in a `loki-test` fence: a test the pull request adds or changes is not independent proof."]),
+    "", "The command must run vitest, jest, pytest or bun test. Loki runs it on the base commit and on this pull request, each in a fresh container."];
   const summary = [`**${kind}**`, "",
     ...(kind === "TESTED" ? [TESTED_TEXT, ""] : []),
     `Base \`${short(res.base)}\` against head \`${short(res.head)}\`${res.image ? `, in ${res.image.split("@")[0]} with no network and no token` : ""}${res.durations?.["total_s"] !== undefined ? `, ${res.durations["total_s"]}s` : ""}.`,
     ...(res.checks.length ? ["", `**What ran** (from ${res.source === "pr-tests" ? "the pull request's own tests" : "the linked issue"})`, "", ...res.checks.slice(0, 10).map((c) => `- \`${line(c).replace(/`/g, "'")}\``)] : []),
     ...(res.reasons.some((r) => r !== TESTED_TEXT) ? ["", "**Why**", "", ...res.reasons.filter((r) => r !== TESTED_TEXT).map((r) => `- ${line(r)}`)] : []),
-    ...(res.notes.length ? ["", "**Notes**", "", ...res.notes.slice(0, 12).map((n) => `- ${line(n)}`)] : []),
+    ...(res.notes.length ? ["", "**Notes**", "", ...res.notes.slice(0, 12).map((n) => `- ${line(n, 1500)}`)] : []),
     ...how].join("\n");
   return { name: "Loki verify", head_sha: sha, status: "completed", conclusion, output: { title, summary: summary.slice(0, 60000) } };
 }
@@ -648,7 +774,8 @@ export function readResultFile(text: string): VerifyPrResult | null {
   const durations = j["durations"] && typeof j["durations"] === "object" ? Object.fromEntries(Object.entries(j["durations"] as object).filter(([, v]) => typeof v === "number")) : undefined;
   return { verdict: j["verdict"] as VerifyPrResult["verdict"], reasons: strs(j["reasons"]), pr: { repo: pr.repo, number: pr.number as number }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
     blocked: j["blocked"] === true, noProof: j["noProof"] === true, issues, notes: strs(j["notes"]), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
-    suggestedCheck: typeof j["suggestedCheck"] === "string" ? j["suggestedCheck"].slice(0, 500) : undefined, image: typeof j["image"] === "string" ? j["image"].slice(0, 200) : undefined, durations };
+    suggestedCheck: typeof j["suggestedCheck"] === "string" ? j["suggestedCheck"].slice(0, 500) : undefined,
+    suggestedTest: (() => { const t = j["suggestedTest"] as { path?: unknown; content?: unknown } | undefined; return t && typeof t.path === "string" && typeof t.content === "string" && PASTE_PATH.test(t.path) && Buffer.byteLength(t.content) <= FENCE_FILE_BYTES ? { path: t.path, content: t.content } : undefined; })(), image: typeof j["image"] === "string" ? j["image"].slice(0, 200) : undefined, durations };
 }
 
 /** Posts the check run with gh. A pull request from a fork gets a read-only token, so a refused post is a warning, never a failed job. */
@@ -673,25 +800,34 @@ jobs:
 `;
 }
 const lokiVersion = (): string => { try { return readFileSync(join(REPO_ROOT, "VERSION"), "utf8").trim(); } catch { return "0.0.0"; } };
+/** The default branch as this clone knows it (origin/HEAD, no network call) when the caller workflow is not on it: GitHub runs a pull_request workflow from the pull request's own merge, so a caller that lives only on a side branch never runs for other pull requests. Null when it is there, or when the clone does not know. */
+function notOnDefaultBranch(top: string, rel: string): string | null {
+  const git = (args: string[]): string | null => { const r = spawnSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...tokenFreeEnv(process.env), GIT_NO_LAZY_FETCH: "1" } }); return r.status === 0 ? r.stdout.trim() : null; };
+  const ref = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  return ref && git(["ls-tree", "--full-tree", "--name-only", ref, rel]) === "" ? ref.replace(/^refs\/remotes\/origin\//, "") : null;
+}
 /** `loki verify-pr init [--force]`: writes .github/workflows/loki-verify.yml in the current repository and prints what to do next. Never commits. */
 export function runInit(args: readonly string[], cwd: string, out: (s: string) => void, err: (s: string) => void): number {
   const force = args.includes("--force");
   if (args.some((a) => a !== "--force")) return (err("Usage: loki verify-pr init [--force]\n"), 2);
   let top: string;
   try { top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: tokenFreeEnv(process.env) }).trim(); } catch { return (err("loki verify-pr init: run it inside the git repository you want checked\n"), 2); }
-  const rel = ".github/workflows/loki-verify.yml", file = join(top, rel), version = lokiVersion();
-  if (existsSync(file) && !force) return (out(`${rel} is already there; nothing changed (use --force to replace it).\n`), 0);
+  const rel = ".github/workflows/loki-verify.yml", file = join(top, rel), version = lokiVersion(), def = notOnDefaultBranch(top, rel);
+  const warn = (): void => { if (def !== null) err(`loki verify-pr init: warning: ${rel} is not on the default branch (${def}, as of your last fetch). Until it is, the check runs only on pull requests whose branch already has the file.\n`); };
+  if (existsSync(file) && !force) { out(`${rel} is already there; nothing changed (use --force to replace it).\n`); warn(); return 0; }
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, initWorkflow(version));
-  out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n  2. Open or update a pull request: the "Loki verify" check appears on it.\n     Without more setup it says TESTED when the pull request's own tests fail before the change and pass after it.\n  3. For VERIFIED, add a line such as  Check: \`npx vitest run tests/the.test.ts\`  to the issue the pull request fixes\n     (an issue opened by an owner, member or collaborator, linked with Fixes #N).\n`);
+  out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n     Get it onto the default branch${def !== null ? ` (${def})` : ""}: the check runs only on pull requests that have this file.\n  2. Open or update a pull request: the "Loki verify" check appears on it.\n     Without more setup it says TESTED when the pull request's own tests fail before the change and pass after it.\n  3. For VERIFIED, put the test in the issue the pull request fixes (an issue opened by an owner, member or\n     collaborator, linked with Fixes #N):\n       \`\`\`loki-test path=tests/the.test.ts\n       <the test>\n       \`\`\`\n       Check: \`npx vitest run tests/the.test.ts\`\n     A Check line alone is enough when the test is already on the base commit. A test the pull request adds or changes\n     gives TESTED at best; the check's text then shows it as a fence you can paste into the issue.\n`);
+  warn();
   return 0;
 }
 
 const USAGE = `Usage: loki verify-pr <https://github.com/o/r/pull/N | o/r#N> [--out DIR] [--json]
 Runs the pull request's checks on its base commit and on its head, each in a fresh container with no network and no token.
-  VERIFIED  a Check line in the linked issue (written by an owner, member or collaborator) fails on base and passes on head,
-            and the touched packages' suites pass.
-  TESTED    no such Check line, and the pull request's own tests fail on base and pass on head. Not independent proof:
+  VERIFIED  a Check line in the linked issue (written by an owner, member or collaborator) fails on base and passes on head
+            with a test the pull request did not write or change: one on the base commit, or one the issue gives in a
+            \`\`\`loki-test path=FILE fence. The touched packages' suites pass, or fail only where they fail on base.
+  TESTED    no such proof, and the pull request's own tests fail on base and pass on head. Not independent proof:
             the same author wrote the change and the tests.
 Docker is the only requirement: the image is picked from the repository (Node, Python or Go, pinned by digest, pulled once;
 LOKI_VPR_IMAGE overrides it) and dependencies are installed per commit with install scripts off.
@@ -838,6 +974,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     out(`pr: ${ref.repo}#${ref.number}\nverdict: ${result.verdict}\n`);
     for (const r of result.reasons) out(`  ${r}\n`);
     for (const n of result.notes) out(`  note: ${n}\n`);
+    if (result.verdict === "TESTED" && result.suggestedTest && result.suggestedCheck) out(`\nTo make it VERIFIED, read the pull request's test and add it to the issue it fixes, as this:\n\n${pasteLines(result.suggestedTest, result.suggestedCheck).join("\n")}\n`);
   }
   return exitCodeFor(result);
 }
