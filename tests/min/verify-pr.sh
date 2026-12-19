@@ -15,6 +15,9 @@
 #             docker client's environment, a setup failure is ERROR, the pinned image pulled once and LOKI_VPR_IMAGE never pulled
 #   cli       L1-L6 help, no experimental gate, init in a scratch repository and its default-branch warning, reseal --from (neutral TESTED, --require-verified, a refused
 #             post is a warning, the posted body, a result for another commit)
+#   servers   V1-V6 host confusion, GH_HOST, the scoped fetch header, private packages, the generated file; K1-K4 the CLI against a git that stands in
+#             for a private server: a planted token is in the fetch's header and nowhere else, refusals in plain words, GH_HOST; N1-N3 the server
+#             workflow (self-contained, two jobs, the hand-over without artifacts); I1-I4 init --link
 #   github    W1-W5 the reusable workflow: workflow_call only, no pull_request_target, read-only verify job, report job with checks: write
 #             only and no checkout, no expression inside a run script; release.sh bumps both new files
 #
@@ -31,7 +34,8 @@
 #   Q10 pip builds sdists -> P7; Q11 a bad result file accepted -> C3, L6b; Q12 a refused post fails the job -> L5; Q13 init commits -> L3;
 #   Q14 symlink refusal off -> T10; Q15 own files from the two-commit diff -> T9; W-a a pull_request_target trigger -> W1;
 #   W-b the verify job can write -> W2; W-c the report job checks out -> W3; W-d an expression inside a run script -> W3, W4.
-# H1h-H1r, G1, H3j-H3q, U4-U6, L3d and L3e were written 2026-12-19 and have not been run or seen red yet (testing follows development).
+# H1h-H1r, G1, H3j-H3q, U4-U6, L3d, L3e, V1-V6, K1-K4, N1-N3 and I1-I4 were written 2026-12-19 and have not been run or seen red yet (testing
+# follows development).
 source "$(dirname "$0")/lib.sh"
 need bun
 need git
@@ -40,6 +44,7 @@ cd "$ROOT" || exit 2
 echo "TEST: loki verify-pr"
 export LOKI_NO_COMPLETIONS=1 TMPDIR="$T/tmp"
 mkdir -p "$T/tmp" "$T/bin" "$T/fx"
+unset GH_HOST GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 unset LOKI_VPR_IMAGE LOKI_VPR_MEMORY LOKI_VPR_CPUS LOKI_VPR_DISK LOKI_VPR_TIMEOUT
 L() { bun --no-env-file --config=/dev/null "$ROOT/loki-ts/src/cli.ts" "$@"; }
 
@@ -71,7 +76,7 @@ case "$lim" in *"size=768m"*"--memory 4g"*"--cpus 1.5"*) case "$bad_lim" in *"rc
 cat > "$T/bin/docker" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$STUB_LOG"
-env > "$STUB_ENV"
+env | grep -v '^V_' >> "$STUB_ENV" # V_*: the stand-ins' own switches (servers section), which hold planted values
 case "$1" in
   info) exit 0 ;;
   image) [ "${STUB_NO_IMAGE:-}" = 1 ] && ! grep -qxF "$3" "$STUB_LOG.pulled" 2>/dev/null && exit 1; exit 0 ;;
@@ -152,6 +157,129 @@ grep -q '"title": "No result for this commit"' "$T/rs2/loki-verify-check.json" &
 echo '{"verdict":"VERIFIED","pr":{"repo":"o/r","number":7},"head":"nothex"}' > "$T/bad.json"
 (cd "$T" && L verify-pr reseal --from "$T/bad.json" --out "$T/rs3" >/dev/null 2>&1); rc=$?
 [ "$rc" = 2 ] && [ ! -e "$T/rs3/loki-verify-check.json" ] && ok "L6b a result file that is not a verify-pr result is refused (exit 2) and posts nothing" || bad "L6b rc=$rc"
+
+# ---- servers: private repositories and a company's own GitHub ----
+# git and gh stand-ins. The fetch of $FAKE_URL is served from a local repository; every call's argv and environment are recorded, with the
+# repository's config after the fetch and each archive. The planted tokens have no real token's shape, so no secret scanner reads them as one.
+mkdir -p "$T/gbin" "$T/pr/tests"
+REAL_GIT="$(command -v git)"; export REAL_GIT
+cat > "$T/gbin/git" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$V_LOG.argv"
+cmd=""; for a in "$@"; do case "$a" in fetch|archive) cmd="$a"; break ;; esac; done
+if [ "$cmd" = fetch ]; then
+  env | grep '^GIT_' >> "$V_LOG.fetch"; env | grep -E '^(GH|GITHUB)_' >> "$V_LOG.rest"
+  if [ -n "${V_REFUSE:-}" ]; then printf '%s\n' "$V_REFUSE" >&2; exit 128; fi
+  args=(); for a in "$@"; do [ "$a" = "$FAKE_URL" ] && a="$FAKE_REPO"; args+=("$a"); done
+  "$REAL_GIT" "${args[@]}"; rc=$?
+  cat .git/config .git/FETCH_HEAD >> "$V_LOG.rest" 2>/dev/null
+  exit "$rc"
+fi
+env | grep -v '^V_' >> "$V_LOG.rest"
+"$REAL_GIT" "$@"; rc=$?
+if [ "$cmd" = archive ]; then prev=""; for a in "$@"; do [ "$prev" = -o ] && cat "$a" >> "$V_LOG.rest"; prev="$a"; done; fi
+exit "$rc"
+SH
+cat > "$T/gbin/gh" <<'SH'
+#!/bin/bash
+printf '%s|%s\n' "${GH_HOST:-unset}" "$*" >> "$V_LOG.gh"
+case "$*" in
+  "auth token"*) [ -n "${V_GH_TOKEN:-}" ] || exit 1; printf '%s\n' "$V_GH_TOKEN" ;;
+  "pr view"*) printf '{"baseRefOid":"%s","headRefOid":"%s","closingIssuesReferences":[],"author":{"login":"a"}}\n' "$V_BASE" "$V_HEAD" ;;
+  *"/files "*) printf 'a.py\ntests/test_a.py\n' ;;
+  *"--jq .default_branch") [ -z "${V_NO_REPO:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }; echo trunk ;;
+  *"/check-runs"*) cat > /dev/null; echo '{}' ;;
+esac
+exit 0
+SH
+chmod +x "$T/gbin/git" "$T/gbin/gh"
+git -C "$T/pr" init -q; printf 'x = 1\n' > "$T/pr/a.py"; printf 'requests==2.0.0\n' > "$T/pr/requirements.txt"
+vgit "$T/pr" add a.py requirements.txt && vgit "$T/pr" commit -q -m base; V_BASE="$(git -C "$T/pr" rev-parse HEAD)"
+printf 'x = 2\n' > "$T/pr/a.py"; printf 'def test_a():\n    assert True\n' > "$T/pr/tests/test_a.py"
+vgit "$T/pr" add a.py tests/test_a.py && vgit "$T/pr" commit -q -m head; V_HEAD="$(git -C "$T/pr" rev-parse HEAD)"
+git -C "$T/pr" update-ref refs/pull/7/head "$V_HEAD"; git -C "$T/pr" config uploadpack.allowAnySHA1InWant true
+export V_BASE V_HEAD FAKE_REPO="$T/pr" FAKE_URL="https://github.com/o/r.git"
+TOK="planted-value-for-github-com" ETOK="planted-value-for-the-server"
+b64() { printf 'x-access-token:%s' "$1" | base64 | tr -d '\n'; }
+# vrun <name> VAR=value...: one `loki verify-pr o/r#7` against the stand-ins; sets V_LOG, vrc.
+vrun() { V_LOG="$T/v-$1"; export V_LOG; mkdir -p "$V_LOG.d"; : > "$STUB_LOG"; : > "$STUB_ENV"; shift
+    (cd "$V_LOG.d" && env PATH="$T/gbin:$PATH" LOKI_VPR_DOCKER="$T/bin/docker" LOKI_VPR_IMAGE=img:1 "$@" bun --no-env-file --config=/dev/null "$ROOT/loki-ts/src/cli.ts" verify-pr "o/r#7" --json --out "$V_LOG.d/out" > "$V_LOG.d/stdout" 2> "$V_LOG.d/stderr"); vrc=$?; }
+# clean_of <value>...: true when no planted value, plain or as the header carries it, is anywhere but in the fetch's own environment.
+clean_of() { local v; for v in "$@"; do ! grep -rqF -e "$v" -e "$(b64 "$v")" "$V_LOG.argv" "$V_LOG.rest" "$V_LOG.gh" "$V_LOG.d" "$STUB_LOG" "$STUB_ENV" || return 1; done; }
+vrun k1 GH_TOKEN="$TOK"
+if [ "$vrc" != 2 ] && grep -q '^run ' "$STUB_LOG" && grep -q '/deps ' "$STUB_LOG" && grep -qxF "GIT_CONFIG_VALUE_1=Authorization: Basic $(b64 "$TOK")" "$V_LOG.fetch" && grep -qxF 'GIT_CONFIG_KEY_1=http.https://github.com/.extraheader' "$V_LOG.fetch" \
+   && grep -qxF 'GIT_CONFIG_KEY_2=http.followRedirects' "$V_LOG.fetch" && grep -qxF 'GIT_CONFIG_VALUE_2=false' "$V_LOG.fetch" && ! grep -q 'extraheader' "$V_LOG.rest"
+then ok "K1 a token is used for the fetch: a header for https://github.com/ alone, redirects off, and no other git call has it"; else bad "K1 rc $vrc: $(head -c 400 "$V_LOG.d/stdout") $(head -c 300 "$V_LOG.d/stderr")"; fi
+clean_of "$TOK" && ok "K1b the planted token is in no git command line, .git/config, archive, container argv or environment, result, stdout or stderr" || bad "K1b the token leaked: $(grep -rlF -e "$TOK" -e "$(b64 "$TOK")" "$T"/v-k1* "$STUB_LOG" "$STUB_ENV" | tr '\n' ' ')"
+vrun k1c V_GH_TOKEN="$TOK"
+[ "$vrc" != 2 ] && grep -qF "$(b64 "$TOK")" "$V_LOG.fetch" && grep -qx 'github.com|auth token --hostname github.com' "$V_LOG.gh" && clean_of "$TOK" && ok "K1c without a token in the environment, gh's own login for that host is used, with the same care" || bad "K1c rc $vrc: $(cat "$V_LOG.gh")"
+vrun k1d
+[ "$vrc" != 2 ] && ! grep -q extraheader "$V_LOG.fetch" && ok "K1d a public repository with no token at all works as before, with no header" || bad "K1d rc $vrc: $(head -c 400 "$V_LOG.d/stdout")"
+vrun k2 GH_TOKEN="$TOK" V_REFUSE="fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403"
+[ "$vrc" = 2 ] && grep -q 'github.com refused to give Loki the commits of o/r.*contents: read' "$V_LOG.d/stdout" && [ "$(grep -c ' fetch ' "$V_LOG.argv")" = 1 ] && clean_of "$TOK" && ok "K2 a 403 on the fetch is blocked (exit 2) and names the permission: contents: read" || bad "K2 rc $vrc: $(head -c 600 "$V_LOG.d/stdout")"
+vrun k2b V_REFUSE="fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+[ "$vrc" = 2 ] && grep -q 'No token was found.*gh auth login --hostname github.com' "$V_LOG.d/stdout" && ok "K2b a private repository with no token is blocked and says how to give one" || bad "K2b rc $vrc: $(head -c 600 "$V_LOG.d/stdout")"
+vrun k2c GH_TOKEN="$TOK" V_REFUSE="fatal: odd failure with $TOK and $(b64 "$TOK") in it"
+[ "$vrc" = 2 ] && grep -q 'odd failure with \[redacted\] and \[redacted\] in it' "$V_LOG.d/stdout" && clean_of "$TOK" && ok "K2c a git error that repeats the token is redacted, plain and encoded" || bad "K2c rc $vrc: $(head -c 600 "$V_LOG.d/stdout" | tr -d '\n' | sed "s/$TOK/<leaked>/g")"
+FAKE_URL="https://ghe.example.com/o/r.git" vrun k3 GH_HOST=ghe.example.com GH_TOKEN="$TOK" GH_ENTERPRISE_TOKEN="$ETOK"
+if [ "$vrc" != 2 ] && grep -qF "http.https://ghe.example.com/.extraheader" "$V_LOG.fetch" && grep -qF "$(b64 "$ETOK")" "$V_LOG.fetch" && ! grep -qF "$(b64 "$TOK")" "$V_LOG.fetch" && ! grep -qv '^ghe\.example\.com|' "$V_LOG.gh" \
+   && clean_of "$TOK" "$ETOK" && grep -q '"host": "ghe.example.com"' "$V_LOG.d/out/verify-pr-result.json"
+then ok "K3 with GH_HOST every gh call and the fetch go to that server, with its own token and never the github.com one; the result names the server"; else bad "K3 rc $vrc: $(sort -u "$V_LOG.gh" | head -5 | tr '\n' ' ') $(head -c 400 "$V_LOG.d/stdout")"; fi
+kres="$V_LOG.d/out/verify-pr-result.json"; : > "$V_LOG.gh"
+post1="$(cd "$T" && PATH="$T/gbin:$PATH" L verify-pr reseal --from "$kres" --out "$T/k3p" --post 2>&1)"; p1=$?; sent1="$(cat "$V_LOG.gh")"
+(cd "$T" && GH_HOST=ghe.example.com PATH="$T/gbin:$PATH" L verify-pr reseal --from "$kres" --out "$T/k3p" --post >/dev/null 2>&1); p2=$?
+[ "$p1" = 2 ] && [ -z "$sent1" ] && [ "$p2" = 0 ] && grep -qx 'ghe.example.com|api -X POST repos/o/r/check-runs --input -' "$V_LOG.gh" && ok "K3b a saved result is posted to its own server only, and only when GH_HOST names it" || bad "K3b $p1/$p2: $post1 / $(cat "$V_LOG.gh")"
+badhost="$(GH_HOST='someone:planted-in-host@ghe.example.com' L verify-pr 'o/r#7' 2>&1)"; rc=$?
+other="$(L verify-pr https://github.com.evil.com/o/r/pull/7 2>&1)"; rc2=$?
+[ "$rc" = 2 ] && [ "$rc2" = 2 ] && grep -q 'GH_HOST must be a host name' <<< "$badhost" && ! grep -q planted-in-host <<< "$badhost" && grep -q 'servers accepted: github.com' <<< "$other" && ok "K4 a GH_HOST with user info is refused without repeating it, and a look-alike host is refused with the servers accepted" || bad "K4 $rc/$rc2: $badhost | $other"
+
+mkdir -p "$T/srv" && git -C "$T/srv" init -q
+srv="$(cd "$T/srv" && L verify-pr init --host ghe.example.com --runs-on self-hosted,linux 2>&1)"; rc=$?
+SWF="$T/srv/.github/workflows/loki-verify.yml"
+nres="$(python3 -I - "$SWF" "$ROOT/.github/workflows/loki-verify-pr.yml" "$VERSION_NOW" "$T" 2>&1 <<'PY'
+import re, sys
+text, reusable, version, out = open(sys.argv[1]).read(), open(sys.argv[2]).read(), sys.argv[3], sys.argv[4]
+def job(name):
+    m = re.search(r"^  %s:\n((?:(?:    .*)?\n)+?)(?=^  \w|\Z)" % name, text, re.M); return m.group(1) if m else ""
+def perms(j):
+    m = re.search(r"^    permissions:\n((?:      .*\n)+)", j, re.M); return sorted(re.findall(r"^      ([\w-]+): (\w+)", m.group(1), re.M)) if m else None
+hit = [w for w in ("asklokesh/loki-mode", "ubuntu-latest", "upload-artifact", "download-artifact", "pull_request_target", "uses:", "actions/") if w in text]
+on = re.search(r"^on:\n((?:[ ].*\n)+)", text, re.M).group(1)
+print("N1 " + ("ok" if not hit and on == "  pull_request:\n" and text.count("runs-on: ['self-hosted', 'linux']") == 2 else "bad: %s %r" % (hit, on)))
+runs = re.findall(r"^        run: \|\n((?:          .*\n|\n)+)", text, re.M)
+v, r, bun = job("verify"), job("report"), re.search(r"bun-version: (\S+)", reusable).group(1)
+ok2 = perms(v) == [("contents", "read"), ("issues", "read"), ("pull-requests", "read")] and perms(r) == [("checks", "write")] and re.search(r"^permissions: \{\}$", text, re.M) \
+    and len(runs) == 5 and not any("${{" in x for x in runs) and all("loki-mode@%s bun@%s\n" % (version, bun) in j for j in (v, r)) and "git " not in "".join(re.findall(r"^          .*\n", r, re.M))
+print("N2 " + ("ok" if ok2 else "bad: %s %s %d" % (perms(v), perms(r), len(runs))))
+for i, x in enumerate(runs): open("%s/srv-run%d.sh" % (out, i), "w").write(re.sub(r"^          ", "", x, flags=re.M))
+PY
+)"
+grep -qx 'N1 ok' <<< "$nres" && [ "$rc" = 0 ] && grep -q "not yet been run on a real one" <<< "$srv" && ok "N1 init --host writes a self-contained file: pull_request only, the given runner labels, no action, no reusable workflow, no GitHub-hosted runner, no artifact" || bad "N1 rc=$rc $nres $srv"
+grep -qx 'N2 ok' <<< "$nres" && ok "N2 it keeps the two jobs apart (read-only verify, checks: write report with no checkout), has no expression in a script, and installs this loki-mode and the reusable workflow's Bun, both exact" || bad "N2 $nres"
+synt=0; for f in "$T"/srv-run[0-4].sh; do bash -n "$f" 2>/dev/null || synt=1; done
+# handover <runner temp>: the hand-over step as the runner runs it; prints what it put in GITHUB_OUTPUT.
+handover() { : > "$1/gh-out"; RUNNER_TEMP="$1" GITHUB_OUTPUT="$1/gh-out" bash --noprofile --norc -eo pipefail "$T/srv-run2.sh" >/dev/null 2>&1; cat "$1/gh-out"; }
+mkdir -p "$T/rt1/loki-verify" "$T/rt2/loki-verify" "$T/rt3"; cp "$T/res.json" "$T/rt1/loki-verify/verify-pr-result.json"; head -c 200000 /dev/zero | tr '\0' x > "$T/rt2/loki-verify/verify-pr-result.json"
+h1="$(handover "$T/rt1")"; h2="$(handover "$T/rt2")"; h3="$(handover "$T/rt3")"
+if [ "$synt" = 0 ] && [ "$(printf '%s' "${h1#result=}" | base64 --decode)" = "$(cat "$T/res.json")" ] && [ "${#h2}" -lt 400 ] && grep -q '^problem=The result is .* at most 120000' <<< "$h2" && [ "$h3" = "problem=The verify job left no result" ]
+then ok "N3 the hand-over gives the result back byte for byte; one that is too large, or missing, is said and never cut"; else bad "N3 syntax $synt: $(head -c 80 <<< "$h1") | $(head -c 200 <<< "$h2") | $h3"; fi
+
+export V_LOG="$T/v-link"; : > "$V_LOG.gh"
+mkdir -p "$T/lk" && git -C "$T/lk" init -q && git -C "$T/lk" remote add origin git@github.com:o/r.git
+K() { (cd "$T/lk" && PATH="$T/gbin:$PATH" L verify-pr init "$@" 2>&1); }
+lk1="$(K --link)"; rc=$?
+if [ "$rc" = 0 ] && [ "$(cat "$V_LOG.gh")" = "github.com|api repos/o/r --jq .default_branch" ] && [ ! -e "$T/lk/.github" ] && grep -q 'Create a new branch and start a pull request' <<< "$lk1" && python3 -I - "$(head -1 <<< "$lk1")" "$wf" <<'PY'
+import sys, urllib.parse as u
+p = u.urlsplit(sys.argv[1]); q = u.parse_qs(p.query, strict_parsing=True)
+sys.exit(0 if (p.scheme, p.netloc, p.path) == ("https", "github.com", "/o/r/new/trunk") and q["filename"] == [".github/workflows/loki-verify.yml"] and q["value"] == [open(sys.argv[2]).read()] and len(sys.argv[1]) < 5800 else 1)
+PY
+then ok "I1 init --link prints one link to the new-file page of origin's real default branch, holding exactly the file init writes; it writes nothing and looks up only the branch"; else bad "I1 rc=$rc: $lk1 / $(cat "$V_LOG.gh")"; fi
+: > "$V_LOG.gh"; lk2="$(K --link other/repo --branch release/1.0)"; rc=$?
+[ "$rc" = 0 ] && [ ! -s "$V_LOG.gh" ] && grep -q '^https://github\.com/other/repo/new/release/1\.0?filename=' <<< "$lk2" && ok "I2 a named repository and branch need no lookup at all" || bad "I2 rc=$rc: $lk2"
+lk3="$(K --link --branch HEAD)"; r3=$?; lk4="$(V_NO_REPO=1 K --link a/b)"; r4=$?; lk5="$(K --link '../x')"; r5=$?; lk6="$(K --link --host ghe.example.com)"; r6=$?; lk7="$(K --runs-on x)"; r7=$?
+[ "$r3$r4$r5$r6$r7" = 22222 ] && grep -q 'HEAD is not one' <<< "$lk3" && grep -q 'could not read the default branch of a/b.*404.*--branch NAME' <<< "$lk4" && grep -q 'origin is on github.com' <<< "$lk6" && ok "I3 HEAD, a repository gh cannot read, a bad owner/repo, an origin on another server and labels without a server are refused with the reason" || bad "I3 $r3$r4$r5$r6$r7: $lk3 | $lk4 | $lk5 | $lk6 | $lk7"
+lk8="$(K --link o/r --branch main --host ghe.example.com --runs-on self-hosted,linux)"; rc=$?
+[ "$rc" = 0 ] && grep -q '^https://ghe\.example\.com/o/r/new/main?filename=[^&]*$' <<< "$lk8" && case "$lk8" in *"$(cat "$SWF")"*) true ;; *) false ;; esac && ok "I4 a file too long for a link (the server workflow) is printed to paste instead, with the page to paste it into" || bad "I4 rc=$rc: $(head -c 400 <<< "$lk8")"
 
 # ---- github ----
 WF="$ROOT/.github/workflows/loki-verify-pr.yml"

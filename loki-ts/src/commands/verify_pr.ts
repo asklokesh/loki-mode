@@ -12,11 +12,13 @@ import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, read
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { parseContract } from "../features/contract.ts";
-import { fetchIssue } from "../engine10/fetch_issue.ts";
+import { hostKind } from "../e10ext/rungs.ts";
+import { fetchIssue, type Execer } from "../engine10/fetch_issue.ts";
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { addedByPr, checkNamesFile, extractChecks, extractTestFences, judgeF2p, judgeOwnTests, MAX_CMD, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, REPORT_TOKEN, suiteAlreadyFailing, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
+import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
 
@@ -84,7 +86,8 @@ export function bootRecord(hits: string | undefined): { files: Set<string>; reas
   return torn ? { files, reason: torn } : { files };
 }
 
-export interface PrRef { repo: string; number: number }
+/** `host`: the GitHub server of the pull request when it is not github.com. */
+export interface PrRef { repo: string; number: number; host?: string }
 /** `files`: the files the pull request itself changes as GitHub lists them (against the merge base, renames with their old path); undefined when they could not be read. `author`: who opened it. `sideBase`: the branch it targets when that is not the repository's default branch. */
 export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string }
 export interface Checkout { baseDir: string; headDir: string; changed: string[] }
@@ -139,54 +142,130 @@ export interface VerifyPrResult {
 /** The pull request's own tests and the issue check give different kinds of proof; this sentence says which one TESTED is. */
 export const TESTED_TEXT = "The pull request's own tests fail on the base commit and pass on the pull request. The same author wrote the change and the tests, so this is not independent proof.";
 
-/** `https://github.com/o/r/pull/N` or `o/r#N`; anything else is refused. */
-export function parsePrRef(s: string): PrRef | null {
-  const u = /^https:\/\/github\.com\/([A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*)\/pull\/(\d+)(?:[/?#].*)?$/.exec(s) ?? /^([A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*)#(\d+)$/.exec(s);
-  if (!u || u[1]!.split("/").some((x) => x.includes(".."))) return null;
-  return { repo: u[1]!, number: Number(u[2]) };
+const GITHUB = "github.com";
+/** A host name with an optional port, lowercased; null for anything else (a scheme, user info, a path, a space, an empty label). */
+export function cleanHost(v: string): string | null {
+  const h = v.trim().toLowerCase(), m = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)(?::([1-9]\d{0,4}))?$/.exec(h);
+  return m && m[1]!.length <= 253 && Number(m[2] ?? 1) <= 65535 ? h : null;
+}
+/** The GitHub server `o/r#N` means: GH_HOST, the gh command line's own setting, else github.com. Null when GH_HOST is set to something that is not a host name. */
+export const ghHost = (env: NodeJS.ProcessEnv = process.env): string | null => ((env["GH_HOST"] ?? "").trim() === "" ? GITHUB : cleanHost(env["GH_HOST"]!));
+const BAD_GH_HOST = "GH_HOST must be a host name such as ghe.example.com, with an optional port: no scheme, user or path";
+/** `o/r#N` with its server in front when that is not github.com. */
+const prName = (r: PrRef): string => `${r.host ? `${r.host}/` : ""}${r.repo}#${r.number}`;
+
+/** `https://<host>/o/r/pull/N`, where the host is github.com or exactly GH_HOST, or `o/r#N` on GH_HOST; anything else is refused. */
+export function parsePrRef(s: string, host: string | null = ghHost()): PrRef | null {
+  const u = /^https:\/\/([^/?#\s]+)\/([A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*)\/pull\/(\d+)(?:[/?#].*)?$/.exec(s), m = u ? null : /^([A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*)#(\d+)$/.exec(s);
+  const at = u ? u[1]!.toLowerCase() : host, repo = u ? u[2] : m?.[1], number = Number(u ? u[3] : m?.[2]);
+  if (!repo || !at || (at !== GITHUB && at !== host) || repo.split("/").some((x) => x.includes(".."))) return null;
+  return { repo, number, ...(at === GITHUB ? {} : { host: at }) };
 }
 
+/** The variables gh reads a token for `host` from: GH_TOKEN and GITHUB_TOKEN for github.com and ghe.com, the ENTERPRISE pair for a company's own server. None when they belong to GH_HOST and `host` is another server of the same kind: a token goes only to the server it was given for. */
+function tokenVars(host: string, env: NodeJS.ProcessEnv): readonly string[] {
+  const cloud = (h: string): boolean => h === GITHUB || h.endsWith(".ghe.com"), own = ghHost(env) ?? GITHUB;
+  return !cloud(host) ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : host !== own && cloud(own) ? [] : ["GH_TOKEN", "GITHUB_TOKEN"];
+}
+/** The environment of every gh call here: pinned to the pull request's server, whatever server gh would pick by itself. */
+function ghEnv(env: NodeJS.ProcessEnv, host: string): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env, GH_HOST: host };
+  if (tokenVars(host, env).length === 0) for (const k of ["GH_TOKEN", "GITHUB_TOKEN"]) delete out[k];
+  return out;
+}
 /** A stalled gh must not hang verify-pr: the kill surfaces as a thrown error, the same path as any other gh failure. */
 const ghTimeoutMs = (env: NodeJS.ProcessEnv): number => { const n = Number(env["LOKI_VPR_GH_TIMEOUT_MS"]); return Number.isFinite(n) && n > 0 ? n : 60_000; };
-const sh = (args: string[], env: NodeJS.ProcessEnv): string => execFileSync("gh", args, { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: ghTimeoutMs(env), killSignal: "SIGKILL" });
+const sh = (args: string[], env: NodeJS.ProcessEnv, host: string): string => execFileSync("gh", args, { encoding: "utf8", env: ghEnv(env, host), stdio: ["ignore", "pipe", "pipe"], timeout: ghTimeoutMs(env), killSignal: "SIGKILL" });
 
+/** The token for one server: from the environment, else gh's own login. Null when there is none, or when this process was given withheld ones. */
+function ghToken(host: string, env: NodeJS.ProcessEnv): string | null {
+  const ok = (t: string): string | null => (/^[\x21-\x7e]+$/.test(t) && !t.startsWith(SENTINEL_PREFIX) ? t : null), vars = tokenVars(host, env);
+  for (const k of vars) { const t = (env[k] ?? "").trim(); if (t !== "") return ok(t); }
+  try { return ok(sh(["auth", "token", "--hostname", host], env, host).trim()); } catch { return null; }
+}
+const basicAuth = (token: string): string => Buffer.from(`x-access-token:${token}`).toString("base64");
+/** `text` without any of `secrets`, as given or in the form the fetch header carries. */
+const redact = (text: string, secrets: readonly (string | null | undefined)[]): string =>
+  secrets.filter((t): t is string => !!t && t.length > 3).flatMap((t) => [t, basicAuth(t)]).reduce((s, t) => s.split(t).join("[redacted]"), text);
+const envTokens = (env: NodeJS.ProcessEnv): string[] => GITHUB_TOKEN_VARS.map((k) => (env[k] ?? "").trim()).filter((t) => t !== "");
+
+/** Loki could not start on the pull request, for a reason a person can act on; the message is the whole reason. */
+class PrBlocked extends Error {}
+
+/** fetchIssue for any server. autonomy/issue-providers.sh reads github.com issues only, so on another server the issue itself comes from the REST API and the rest (trusted comments, state) is read as before. */
+const issueExec = (env: NodeJS.ProcessEnv, host: string): Execer => (cmd, args) => {
+  if (cmd !== "bash" || host === GITHUB) return execFileSync(cmd, args, { encoding: "utf8", env: ghEnv(env, host), timeout: Number(env["LOKI_FETCH_ISSUE_TIMEOUT_MS"]) || 60_000, killSignal: "SIGKILL" });
+  const m = /^([^#]+)#(\d+)$/.exec(args[args.length - 1] ?? "");
+  if (!m) throw new Error("not an owner/repo#N issue reference");
+  const j = JSON.parse(sh(["api", `repos/${m[1]!}/issues/${m[2]!}`], env, host)) as { number?: number; title?: string; body?: string | null; labels?: (string | { name?: string })[]; user?: { login?: string } | null; html_url?: string; created_at?: string };
+  if (j.number !== Number(m[2])) throw new Error(`asked ${host} for issue ${m[2]} and got ${String(j.number)}`);
+  return JSON.stringify({ provider: "github", number: j.number, title: j.title ?? "", body: j.body ?? "", labels: (j.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? "")), author: j.user?.login ?? "", url: j.html_url ?? "", created_at: j.created_at ?? "", repo: m[1]! });
+};
 /** Issue body plus who wrote it and their association with the repo (the trust signal). `gh issue view --json` has no
  *  authorAssociation field, so the association comes from the REST issue object. A failed lookup is flagged, never guessed. */
-export function defaultIssue(ref: string, env: NodeJS.ProcessEnv = process.env, fetch: (r: string) => { body?: string } = fetchIssue): IssueInfo {
+export function defaultIssue(ref: string, env: NodeJS.ProcessEnv = process.env, host: string = GITHUB, fetch: (r: string) => { body?: string } = (r) => fetchIssue(r, issueExec(env, host))): IssueInfo {
   const body = fetch(ref).body ?? "";
   const m = /^([^#]+)#(\d+)$/.exec(ref);
   if (!m) return { body, lookupFailed: true };
   try {
-    const j = JSON.parse(sh(["api", `repos/${m[1]!}/issues/${m[2]!}`, "--jq", "{a:.author_association,u:.user.login,t:.updated_at}"], env)) as { a?: string; u?: string; t?: string };
+    const j = JSON.parse(sh(["api", `repos/${m[1]!}/issues/${m[2]!}`, "--jq", "{a:.author_association,u:.user.login,t:.updated_at}"], env, host)) as { a?: string; u?: string; t?: string };
     if (!j.a) return { body, repo: m[1]!, lookupFailed: true };
     return { body, repo: m[1]!, author: j.u, authorAssociation: j.a, updatedAt: j.t };
   } catch { return { body, repo: m[1]!, lookupFailed: true }; }
 }
 
 export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env): PrMeta {
-  const j = JSON.parse(sh(["pr", "view", String(ref.number), "--repo", ref.repo, "--json", "baseRefOid,headRefOid,closingIssuesReferences,author"], env)) as {
+  const host = ref.host ?? GITHUB;
+  const j = JSON.parse(sh(["pr", "view", String(ref.number), "--repo", ref.repo, "--json", "baseRefOid,headRefOid,closingIssuesReferences,author"], env, host)) as {
     baseRefOid: string; headRefOid: string; author?: { login?: string }; closingIssuesReferences?: { number: number; repository?: { name?: string; owner?: { login?: string } } }[];
   };
   const issueRefs = (j.closingIssuesReferences ?? []).map((i) => `${i.repository?.owner?.login ?? ref.repo.split("/")[0]}/${i.repository?.name ?? ref.repo.split("/")[1]}#${i.number}`);
   let files: string[] | undefined;
-  try { files = sh(["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/files`, "--jq", ".[] | .filename, (.previous_filename // empty)"], env).split("\n").filter(Boolean); } catch { files = undefined; }
+  try { files = sh(["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/files`, "--jq", ".[] | .filename, (.previous_filename // empty)"], env, host).split("\n").filter(Boolean); } catch { files = undefined; }
   let sideBase: string | undefined;
-  try { sideBase = sh(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", "select(.base.ref != .base.repo.default_branch) | .base.ref"], env).trim() || undefined; } catch { /* only a note depends on it */ }
-  return { baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://github.com/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
+  try { sideBase = sh(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", "select(.base.ref != .base.repo.default_branch) | .base.ref"], env, host).trim() || undefined; } catch { /* only a note depends on it */ }
+  return { baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://${host}/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
 }
 
-/** Fetch with safe_git into workDir (hooks, fsmonitor, ext:: off, token stripped), then export each tree with `git archive`: no checkout, so no hooks or filters run.
+/** The environment of the one git call that may carry a token, the fetch: the header goes in as GIT_CONFIG_* entries git reads for `host` alone, so it is on no command line and in no file, and redirects are off so it cannot follow one elsewhere. An empty entry first drops any header the user's own config sets for that host; git tracing is off because it can print headers. safeGit still withholds every token variable. */
+export function fetchEnv(env: NodeJS.ProcessEnv, host: string, token: string | null): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env, LC_ALL: "C" }; // refusedFetch reads git's own words
+  if (token === null) return out;
+  for (const k of Object.keys(out)) if (/^GIT_(?:TRACE|CURL_VERBOSE)/.test(k)) delete out[k];
+  const n = Number(out["GIT_CONFIG_COUNT"]), at = Number.isInteger(n) && n > 0 ? n : 0, scope = `http.https://${host}/`;
+  const add: [string, string][] = [[`${scope}.extraheader`, ""], [`${scope}.extraheader`, `Authorization: Basic ${basicAuth(token)}`], ["http.followRedirects", "false"], [`${scope}.followRedirects`, "false"]];
+  add.forEach(([k, v], i) => { out[`GIT_CONFIG_KEY_${at + i}`] = k; out[`GIT_CONFIG_VALUE_${at + i}`] = v; });
+  out["GIT_CONFIG_COUNT"] = String(at + add.length);
+  return out;
+}
+/** Why the server refused the fetch, in plain words, or null when git failed for another reason. */
+function refusedFetch(stderr: string, ref: PrRef, host: string, token: boolean): string | null {
+  if (token && /returned error: 30[1278]\b/.test(stderr)) return `${host} answered the fetch of ${ref.repo} with a redirect, which Loki does not follow with a token: use the repository's current name`;
+  if (!/returned error: 40[134]\b|Authentication failed|could not read (?:Username|Password)|Repository not found|repository '[^']*' not found/i.test(stderr)) return null;
+  return `${host} refused to give Loki the commits of ${ref.repo}. ${token
+    ? "The token needs read access to the repository's contents: `contents: read` in a workflow's permissions, Contents: Read-only on a fine-grained token, or the repo scope on a classic token (authorized for the organization when it uses single sign-on)"
+    : `No token was found, and a private repository needs one with read access to its contents (contents: read): sign in with \`gh auth login --hostname ${host}\`, or set ${tokenVars(host, { GH_HOST: host })[0]}`}`;
+}
+
+/** Fetch with safe_git into workDir (hooks, fsmonitor, ext:: off), then export each tree with `git archive`: no checkout, so no hooks or filters run.
+ *  The fetch carries the token for the pull request's own server when there is one (fetchEnv), so a private repository works; every other git call here is token-free.
  *  Only the two commits are fetched, one deep (the diff needs their trees, not their history); a host that refuses a fetch by commit gets the old full fetch. */
-export function defaultCheckout(ref: PrRef, meta: PrMeta, workDir: string): Checkout {
-  const repo = join(workDir, "git");
+export function defaultCheckout(ref: PrRef, meta: PrMeta, workDir: string, env: NodeJS.ProcessEnv = process.env): Checkout {
+  const host = ref.host ?? GITHUB, repo = join(workDir, "git");
   mkdirSync(repo, { recursive: true });
   safeGit(repo, ["init", "-q"]);
   // Both trees must hold the commits' own bytes: a .gitattributes in the pull request could otherwise leave a failing test out of the export (export-ignore) or rewrite one. This file wins over any in the tree.
   mkdirSync(join(repo, ".git/info"), { recursive: true });
   writeFileSync(join(repo, ".git/info/attributes"), "* -export-ignore -export-subst -text -ident !eol !working-tree-encoding\n");
   for (const sha of [meta.baseSha, meta.headSha]) if (!/^[0-9a-f]{40,64}$/.test(sha)) throw new Error(`bad sha: ${sha}`);
-  try { safeGit(repo, ["fetch", "-q", "--no-tags", "--depth=1", meta.cloneUrl, meta.baseSha, meta.headSha], { stdio: ["ignore", "pipe", "pipe"] }); }
-  catch { safeGit(repo, ["fetch", "-q", "--no-tags", meta.cloneUrl, "+refs/heads/*:refs/remotes/o/*", `+refs/pull/${ref.number}/head:refs/loki/pr`], { stdio: ["ignore", "pipe", "pipe"] }); }
+  const token = meta.cloneUrl.startsWith(`https://${host}/`) ? ghToken(host, env) : null, fenv = fetchEnv(env, host, token);
+  const fetch = (...args: string[]): string | null => { // null when it worked, else git's own error text
+    try { safeGit(repo, ["fetch", "-q", "--no-tags", ...args], { stdio: ["ignore", "pipe", "pipe"], env: fenv }); return null; }
+    catch (e) { return redact(String((e as { stderr?: unknown }).stderr ?? "").trim() || String(e), [token, ...envTokens(env)]); }
+  };
+  let failed = fetch("--depth=1", meta.cloneUrl, meta.baseSha, meta.headSha);
+  if (failed !== null && refusedFetch(failed, ref, host, token !== null) === null) failed = fetch(meta.cloneUrl, "+refs/heads/*:refs/remotes/o/*", `+refs/pull/${ref.number}/head:refs/loki/pr`);
+  if (failed !== null) throw new PrBlocked(refusedFetch(failed, ref, host, token !== null) ?? `could not fetch the commits of ${ref.repo} from ${host}: ${failed.split("\n").pop()!.slice(0, 200)}`);
   const dirs = { baseDir: join(workDir, "base"), headDir: join(workDir, "head") };
   for (const [sha, dir] of [[meta.baseSha, dirs.baseDir], [meta.headSha, dirs.headDir]] as const) {
     if (!/^[0-9a-f]{40,64}$/.test(sha)) throw new Error(`bad sha: ${sha}`);
@@ -338,6 +417,13 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
   }
   return steps.length ? { files: [...files], cmd: `set -e\n${steps.join("\n")}`, what: what.join("; ") } : null;
 }
+/** What to add to a failed install's reason when it looks like a private package registry: the registry refused (401, 403, 404), or a staged .npmrc takes a value from a variable, which is never set there. */
+function privatePackages(output: string, npmrcs: readonly string[]): string {
+  const unset = [...new Set(npmrcs.flatMap((t) => t.split("\n").filter((l) => !/^\s*[#;]/.test(l)).join("\n").match(/\$\{\w+\}/g) ?? []))];
+  const refused = /\bE40[134]\b|ERR_PNPM_FETCH_40[134]|\b40[134] (?:Not Found|Unauthorized|Forbidden|Client Error|Error)\b|\berror:? 40[134]\b|authentication required|terminal prompts disabled|Failed to replace env in config/i.test(output);
+  if (!refused && unset.length === 0) return "";
+  return `. ${unset.length ? `.npmrc uses ${unset.slice(0, 3).join(", ")}, which is not set there` : "A package registry refused the request"}: packages from a private registry are not supported, because the install gets no token (docs/verify-pr.md)`;
+}
 /** One tree's install, in its own container: only manifests and lockfiles go in, the dependencies come out into a per-run folder that every later run of this tree mounts read-only. */
 export function defaultInstall(dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, run: (dir: string, cmd: string, opts?: SandboxOpts) => SandboxResult): { deps?: string; note?: string } | { blocked: string } {
   const plan = installPlan(dir, changed, kind);
@@ -353,7 +439,7 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
   const r = run(stage, plan.cmd, { image, deps, install: true });
   if (r.status === "COMPLETED" && r.exit_code === 0) { writeFileSync(done, ""); return { deps, note: `dependencies installed for the ${side} commit from ${plan.what}, install scripts off` }; }
   const tail = (r.output ?? "").trim().split("\n").slice(-3).join(" | ").replace(/\s+/g, " ").slice(0, 300);
-  return { blocked: `installing the ${side} commit's dependencies failed (${r.status}${r.exit_code !== null ? ` exit ${r.exit_code}` : ""}${r.detail && r.detail !== "ok" ? `: ${r.detail}` : ""})${tail ? `: ${tail}` : ""}` };
+  return { blocked: `installing the ${side} commit's dependencies failed (${r.status}${r.exit_code !== null ? ` exit ${r.exit_code}` : ""}${r.detail && r.detail !== "ok" ? `: ${r.detail}` : ""})${tail ? `: ${tail}` : ""}${r.status === "COMPLETED" ? privatePackages(r.output ?? "", plan.files.filter((f) => basename(f) === ".npmrc").map((f) => readFileSync(join(stage, f), "utf8"))) : ""}` };
 }
 
 const shq = (v: string): string => `'${v.replace(/'/g, "'\\''")}'`;
@@ -711,7 +797,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
 export const EXPLAIN_MAX_LINES = 60;
 /** The clause matrix for a PR comment: verdict, criteria, one line per check, then reasons, notes and issue trust, cut to EXPLAIN_MAX_LINES. */
 export function explainLines(res: VerifyPrResult): string[] {
-  const all = [`pr: ${res.pr.repo}#${res.pr.number}`, `verdict: ${res.verdict}`, `base: ${res.base ?? "-"}  head: ${res.head ?? "-"}`, `criteria in linked issues: ${res.criteria}`, `checks: ${res.checks.length}${res.source === "pr-tests" ? " (the pull request's own tests)" : ""}`,
+  const all = [`pr: ${prName(res.pr)}`, `verdict: ${res.verdict}`, `base: ${res.base ?? "-"}  head: ${res.head ?? "-"}`, `criteria in linked issues: ${res.criteria}`, `checks: ${res.checks.length}${res.source === "pr-tests" ? " (the pull request's own tests)" : ""}`,
     ...res.checks.map((c, i) => `  ${i + 1}. ${c.replace(/\s+/g, " ").slice(0, 160)}`),
     ...(res.reasons.length ? ["reasons:", ...res.reasons.map((r) => `  - ${r.replace(/\s+/g, " ").slice(0, 200)}`)] : []),
     ...(res.notes.length ? ["notes:", ...res.notes.map((n) => `  - ${n.replace(/\s+/g, " ").slice(0, 200)}`)] : []),
@@ -766,28 +852,41 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
 export function readResultFile(text: string): VerifyPrResult | null {
   let j: Record<string, unknown>;
   try { j = JSON.parse(text) as Record<string, unknown>; } catch { return null; }
-  const pr = j["pr"] as { repo?: unknown; number?: unknown } | undefined, sha = (v: unknown): string | null => (typeof v === "string" && /^[0-9a-f]{40,64}$/.test(v) ? v : null);
+  const pr = j["pr"] as { repo?: unknown; number?: unknown; host?: unknown } | undefined, sha = (v: unknown): string | null => (typeof v === "string" && /^[0-9a-f]{40,64}$/.test(v) ? v : null);
   const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 50) : []);
   if (!["VERIFIED", "TESTED", "NOT PROVEN"].includes(j["verdict"] as string) || !pr || typeof pr.repo !== "string" || !/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/.test(pr.repo) || !Number.isInteger(pr.number) || (pr.number as number) < 1) return null;
   if (j["head"] !== null && sha(j["head"]) === null) return null;
+  if (pr.host !== undefined && (typeof pr.host !== "string" || cleanHost(pr.host) !== pr.host)) return null;
   const issues = (Array.isArray(j["issues"]) ? j["issues"] : []).filter((i): i is Record<string, unknown> => !!i && typeof i === "object").slice(0, 10).map((i) => ({ ref: String(i["ref"] ?? ""), author: typeof i["author"] === "string" ? i["author"] : null, association: typeof i["association"] === "string" ? i["association"] : null, updatedAt: null, trusted: i["trusted"] === true }));
   const durations = j["durations"] && typeof j["durations"] === "object" ? Object.fromEntries(Object.entries(j["durations"] as object).filter(([, v]) => typeof v === "number")) : undefined;
-  return { verdict: j["verdict"] as VerifyPrResult["verdict"], reasons: strs(j["reasons"]), pr: { repo: pr.repo, number: pr.number as number }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
+  return { verdict: j["verdict"] as VerifyPrResult["verdict"], reasons: strs(j["reasons"]), pr: { repo: pr.repo, number: pr.number as number, ...(pr.host === undefined || pr.host === GITHUB ? {} : { host: pr.host as string }) }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
     blocked: j["blocked"] === true, noProof: j["noProof"] === true, issues, notes: strs(j["notes"]), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
     suggestedCheck: typeof j["suggestedCheck"] === "string" ? j["suggestedCheck"].slice(0, 500) : undefined,
     suggestedTest: (() => { const t = j["suggestedTest"] as { path?: unknown; content?: unknown } | undefined; return t && typeof t.path === "string" && typeof t.content === "string" && PASTE_PATH.test(t.path) && Buffer.byteLength(t.content) <= FENCE_FILE_BYTES ? { path: t.path, content: t.content } : undefined; })(), image: typeof j["image"] === "string" ? j["image"].slice(0, 200) : undefined, durations };
 }
 
 /** Posts the check run with gh. A pull request from a fork gets a read-only token, so a refused post is a warning, never a failed job. */
-function postCheckRun(repo: string, run: CheckRun, env: NodeJS.ProcessEnv, err: (s: string) => void): boolean {
-  const r = spawnSync("gh", ["api", "-X", "POST", `repos/${repo}/check-runs`, "--input", "-"], { input: JSON.stringify(run), encoding: "utf8", env, stdio: ["pipe", "ignore", "pipe"], timeout: ghTimeoutMs(env), killSignal: "SIGKILL" });
+function postCheckRun(pr: PrRef, run: CheckRun, env: NodeJS.ProcessEnv, err: (s: string) => void): boolean {
+  const r = spawnSync("gh", ["api", "-X", "POST", `repos/${pr.repo}/check-runs`, "--input", "-"], { input: JSON.stringify(run), encoding: "utf8", env: ghEnv(env, pr.host ?? GITHUB), stdio: ["pipe", "ignore", "pipe"], timeout: ghTimeoutMs(env), killSignal: "SIGKILL" });
   if (r.status === 0) return true;
-  err(`loki verify-pr: warning: could not post the "Loki verify" check (${(r.stderr ?? String(r.error ?? "")).trim().split("\n")[0]?.slice(0, 160) || `gh exited ${r.status}`}). A pull request from a fork gets a read-only token, so this is expected there; the job summary still has the result.\n`);
+  err(`loki verify-pr: warning: could not post the "Loki verify" check (${redact(r.stderr ?? String(r.error ?? ""), envTokens(env)).trim().split("\n")[0]?.slice(0, 160) || `gh exited ${r.status}`}). A pull request from a fork gets a read-only token, so this is expected there; the job summary still has the result.\n`);
   return false;
 }
 
-/** The caller workflow `loki verify-pr init` writes: about ten lines, pinned to this release. */
-export function initWorkflow(version: string): string {
+/** The Bun the generated server workflow installs: the same as bun-version in .github/workflows/loki-verify-pr.yml (tests/min/verify-pr.sh compares them). */
+export const BUN_VERSION = "1.3.13";
+/** The result is handed to the report job in one environment variable, and Linux refuses to start a program with one of 128 KiB or more; a job output may hold 1 MB. */
+const HANDOFF_MAX = 120_000;
+/** The runner labels of `--runs-on`, or null when one is not a plain label. */
+function runnerLabels(v: string): string[] | null {
+  const l = v.split(",").map((x) => x.trim());
+  return l.length <= 10 && l.every((x) => /^[A-Za-z0-9][\w.-]{0,99}$/.test(x)) ? l : null;
+}
+/** The workflow `loki verify-pr init` writes, pinned to this release. For github.com: about ten lines that call the reusable workflow. For any other `host` (a GitHub Enterprise Server, which cannot call it and has no GitHub-hosted runners and no v4 artifacts): the same two jobs in one self-contained file, for `runsOn` (comma-separated runner labels, default self-hosted). */
+export function initWorkflow(version: string, o: { host?: string; runsOn?: string } = {}): string {
+  const host = o.host === undefined ? GITHUB : cleanHost(o.host);
+  if (host === null) throw new Error("initWorkflow: not a host name");
+  if (host !== GITHUB) return serverWorkflow(version, host, o.runsOn ?? "self-hosted");
   return `# Loki verify: runs this pull request's checks in a container and posts the "Loki verify" check.
 # Written by \`loki verify-pr init\`. How it works: https://github.com/asklokesh/loki-mode/blob/main/docs/verify-pr.md
 name: Loki verify
@@ -799,6 +898,122 @@ jobs:
     uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v${version}
 `;
 }
+/** The self-contained workflow. Its steps mirror .github/workflows/loki-verify-pr.yml; keep the two in step. Every script first leaves the workspace: on a runner that is reused, another job's checkout can still lie there, and Bun and npm read config from the current folder. */
+function serverWorkflow(version: string, host: string, runsOn: string): string {
+  const labels = runnerLabels(runsOn);
+  if (labels === null) throw new Error("initWorkflow: not a list of runner labels");
+  const on = labels.length === 1 && /^[a-z][a-z0-9_-]*$/i.test(labels[0]!) && !/^(?:true|false|yes|no|on|off|null)$/i.test(labels[0]!) ? labels[0]! : `[${labels.map((l) => `'${l}'`).join(", ")}]`;
+  const token = tokenVars(host, { GH_HOST: host })[0]!;
+  const install = `      - name: Install Loki Mode
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@${version} bun@${BUN_VERSION}
+          echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"`;
+  return `# Loki verify: runs this pull request's checks in a container and posts the "Loki verify" check.
+# Written by \`loki verify-pr init --host ${host}\` for a GitHub Enterprise Server. Uses no action and no artifact.
+# The runner needs Docker, Node 20 or later with npm, gh, git and bash, and network to the npm registry and the image registry.
+# Two jobs: the pull request's code runs only in containers, in the job whose token can only read. The job that can post
+# the check never sees that code: it checks out nothing and reads the result as data.
+name: Loki verify
+on:
+  pull_request:
+permissions: {}
+defaults:
+  run:
+    shell: bash
+env:
+  LOKI_CONTROL: '0'
+  LOKI_TELEMETRY_DISABLED: 'true'
+jobs:
+  verify:
+    runs-on: ${on}
+    timeout-minutes: 60
+    concurrency:
+      group: loki-verify-\${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read        # fetch the base and head commits
+      pull-requests: read   # read the pull request and its linked issues
+      issues: read          # read the linked issue's Check lines and its author
+    outputs:
+      result: \${{ steps.handoff.outputs.result }}
+      problem: \${{ steps.handoff.outputs.problem }}
+    steps:
+${install}
+      - name: Run the pull request's checks in containers
+        env:
+          ${token}: \${{ github.token }}
+          REPO: \${{ github.repository }}
+          PR: \${{ github.event.pull_request.number }}
+          # Optional repository or organization variable: an image already on the runner, used instead of Loki's own.
+          LOKI_VPR_IMAGE: \${{ vars.LOKI_VPR_IMAGE }}
+        run: |
+          set -uo pipefail
+          cd "$RUNNER_TEMP"
+          export GH_HOST="\${GITHUB_SERVER_URL#https://}"
+          case "$PR" in ''|*[!0-9]*) echo "::error::Pull request number must be digits, got '$PR'."; exit 1 ;; esac
+          OUT="$RUNNER_TEMP/loki-verify"
+          mkdir -p "$OUT"
+          RC=0
+          loki verify-pr "\${REPO}#\${PR}" --json --out "$OUT" > "$OUT/stdout.json" || RC=$?
+          echo "loki verify-pr exited $RC (0 verified, 5 tested, 2 blocked, 3 no proof, 4 not proven)"
+          loki verify-pr reseal --from "$OUT/verify-pr-result.json" --out "$OUT" || true
+          [ ! -f "$OUT/loki-verify-summary.md" ] || cat "$OUT/loki-verify-summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Hand the result to the report job
+        id: handoff
+        run: |
+          set -uo pipefail
+          RES="$RUNNER_TEMP/loki-verify/verify-pr-result.json"
+          if [ ! -f "$RES" ]; then echo "problem=The verify job left no result" >> "$GITHUB_OUTPUT"; exit 0; fi
+          B64="$(base64 < "$RES" | tr -d '\\n')"
+          if [ "\${#B64}" -gt ${HANDOFF_MAX} ]; then
+            echo "problem=The result is \${#B64} characters and at most ${HANDOFF_MAX} can be handed to the report job (the verify job's summary has it)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "result=$B64" >> "$GITHUB_OUTPUT"
+  report:
+    needs: verify
+    if: \${{ always() && needs.verify.result != 'skipped' && needs.verify.result != 'cancelled' }}
+    runs-on: ${on}
+    timeout-minutes: 10
+    permissions:
+      checks: write   # the "Loki verify" check run on the head commit
+    steps:
+${install}
+      - name: Post the Loki verify check
+        env:
+          ${token}: \${{ github.token }}
+          HEAD_SHA: \${{ github.event.pull_request.head.sha }}
+          RESULT_B64: \${{ needs.verify.outputs.result }}
+          PROBLEM: \${{ needs.verify.outputs.problem }}
+          REQUIRE_VERIFIED: 'false'   # 'true' fails this job unless the result is VERIFIED
+        run: |
+          set -uo pipefail
+          cd "$RUNNER_TEMP"
+          export GH_HOST="\${GITHUB_SERVER_URL#https://}"
+          OUT="$RUNNER_TEMP/loki-verify"
+          RES="$OUT/handed-over.json"
+          mkdir -p "$OUT"
+          if [ -z "$RESULT_B64" ]; then
+            echo "::warning::\${PROBLEM:-The verify job handed over no result}, so no check was posted."
+            [ "$REQUIRE_VERIFIED" != "true" ] || exit 1
+            exit 0
+          fi
+          printf '%s' "$RESULT_B64" | base64 --decode > "$RES" || { echo "::error::The result could not be decoded."; exit 1; }
+          FLAGS=(--post --head "$HEAD_SHA")
+          [ "$REQUIRE_VERIFIED" != "true" ] || FLAGS+=(--require-verified)
+          RC=0
+          loki verify-pr reseal --from "$RES" --out "$OUT" "\${FLAGS[@]}" || RC=$?
+          [ ! -f "$OUT/loki-verify-summary.md" ] || cat "$OUT/loki-verify-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$RC"
+`;
+}
+const CALLER = ".github/workflows/loki-verify.yml";
+/** GitHub's own page for a new file, with this file's path and contents filled in. `content` undefined: the path only. */
+export const newFileLink = (host: string, repo: string, branch: string, content?: string): string =>
+  `https://${host}/${repo}/new/${branch.split("/").map(encodeURIComponent).join("/")}?filename=${encodeURIComponent(CALLER)}${content === undefined ? "" : `&value=${encodeURIComponent(content)}`}`;
+/** A longer link is not printed: the server may refuse it, and the file is given to paste instead. */
+export const LINK_MAX = 5800;
 const lokiVersion = (): string => { try { return readFileSync(join(REPO_ROOT, "VERSION"), "utf8").trim(); } catch { return "0.0.0"; } };
 /** The default branch as this clone knows it (origin/HEAD, no network call) when the caller workflow is not on it: GitHub runs a pull_request workflow from the pull request's own merge, so a caller that lives only on a side branch never runs for other pull requests. Null when it is there, or when the clone does not know. */
 function notOnDefaultBranch(top: string, rel: string): string | null {
@@ -806,18 +1021,60 @@ function notOnDefaultBranch(top: string, rel: string): string | null {
   const ref = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
   return ref && git(["ls-tree", "--full-tree", "--name-only", ref, rel]) === "" ? ref.replace(/^refs\/remotes\/origin\//, "") : null;
 }
-/** `loki verify-pr init [--force]`: writes .github/workflows/loki-verify.yml in the current repository and prints what to do next. Never commits. */
-export function runInit(args: readonly string[], cwd: string, out: (s: string) => void, err: (s: string) => void): number {
-  const force = args.includes("--force");
-  if (args.some((a) => a !== "--force")) return (err("Usage: loki verify-pr init [--force]\n"), 2);
-  let top: string;
-  try { top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: tokenFreeEnv(process.env) }).trim(); } catch { return (err("loki verify-pr init: run it inside the git repository you want checked\n"), 2); }
-  const rel = ".github/workflows/loki-verify.yml", file = join(top, rel), version = lokiVersion(), def = notOnDefaultBranch(top, rel);
-  const warn = (): void => { if (def !== null) err(`loki verify-pr init: warning: ${rel} is not on the default branch (${def}, as of your last fetch). Until it is, the check runs only on pull requests whose branch already has the file.\n`); };
-  if (existsSync(file) && !force) { out(`${rel} is already there; nothing changed (use --force to replace it).\n`); warn(); return 0; }
+const INIT_USAGE = `Usage: loki verify-pr init [--force] [--host HOST [--runs-on LABEL[,LABEL]]]
+       loki verify-pr init --link [owner/repo] [--branch NAME] [--host HOST [--runs-on LABEL[,LABEL]]]
+`;
+interface InitArgs { force: boolean; link: boolean; repo?: string; host?: string; runsOn?: string; branch?: string }
+/** The flags of `loki verify-pr init`, or null for anything it does not take. */
+function parseInitArgs(args: readonly string[]): InitArgs | null {
+  const o: InitArgs = { force: false, link: false }, valued = { "--host": "host", "--runs-on": "runsOn", "--branch": "branch" } as const;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!, next = args[i + 1], key = valued[a as keyof typeof valued];
+    if (key) { if (o[key] !== undefined || !next || next.startsWith("-")) return null; o[key] = next; i++; }
+    else if (a === "--force") o.force = true;
+    else if (a === "--link") o.link = true;
+    else if (!a.startsWith("-") && o.repo === undefined) o.repo = a;
+    else return null;
+  }
+  return (o.link ? o.force : o.repo !== undefined || o.branch !== undefined) ? null : o;
+}
+/** `loki verify-pr init`: writes .github/workflows/loki-verify.yml in the current repository and prints what to do next; never commits. With --link it writes nothing and prints the address of GitHub's new-file page with the file filled in. The server is --host, else GH_HOST, else github.com. */
+export function runInit(args: readonly string[], cwd: string, out: (s: string) => void, err: (s: string) => void, env: NodeJS.ProcessEnv = process.env): number {
+  const o = parseInitArgs(args), usage = (why: string): number => (err(`loki verify-pr init: ${why}\n`), 2);
+  if (!o) return (err(INIT_USAGE), 2);
+  const host = o.host === undefined ? ghHost(env) : cleanHost(o.host);
+  if (host === null) return usage(o.host === undefined ? BAD_GH_HOST : "--host must be a host name such as ghe.example.com, with an optional port: no scheme, user or path");
+  if (o.runsOn !== undefined && host === GITHUB) return usage("--runs-on is for a GitHub Enterprise Server: give its --host too");
+  if (o.runsOn !== undefined && runnerLabels(o.runsOn) === null) return usage("--runs-on takes runner labels separated by commas, such as self-hosted,linux");
+  const gitOut = (a: string[]): string | null => { try { return execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: tokenFreeEnv(env) }).trim(); } catch { return null; } };
+  const version = lokiVersion(), content = initWorkflow(version, { host, runsOn: o.runsOn }), origin = hostKind(gitOut(["remote", "get-url", "origin"]), host.replace(/:\d+$/, ""));
+  const elsewhere = origin.host !== null && origin.host !== host.replace(/:\d+$/, "");
+  if (o.link) {
+    const repo = o.repo ?? (elsewhere ? null : origin.slug);
+    if (!repo && elsewhere) return usage(`this repository's origin is on ${origin.host}, not ${host}: give --host ${origin.host}, or name the owner/repo`);
+    if (!repo || !/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/.test(repo) || repo.includes("..")) return usage(`${repo ? "not an owner/repo" : "no origin to read the repository from"}: loki verify-pr init --link owner/repo`);
+    let branch = o.branch;
+    if (branch === undefined) {
+      try { branch = sh(["api", `repos/${repo}`, "--jq", ".default_branch"], env, host).trim(); }
+      catch (e) { return usage(`could not read the default branch of ${repo} on ${host} (${redact(String((e as { stderr?: unknown }).stderr ?? e), envTokens(env)).trim().split("\n")[0]!.slice(0, 160)}). Sign in with \`gh auth login --hostname ${host}\`, or name it: --branch NAME`); }
+    }
+    if (branch === "" || branch === "HEAD" || branch.length > 255 || /[\s~^:?*[\\\x00-\x1f\x7f]|\.\.|\/\/|^[-/]|\/$/.test(branch)) return usage("the branch must be the name of a real branch, such as main (HEAD is not one)");
+    const url = newFileLink(host, repo, branch, content), then = `Read it, then choose "Create a new branch and start a pull request" on that page.\n`;
+    if (url.length < LINK_MAX) return (out(`${url}\n${then}`), 0);
+    out(`The file is too long for a link that fills it in, so paste it yourself. Open\n${newFileLink(host, repo, branch)}\nand paste this file. ${then}\n${content}`);
+    return 0;
+  }
+  const top = gitOut(["rev-parse", "--show-toplevel"]);
+  if (top === null) return usage("run it inside the git repository you want checked");
+  const rel = CALLER, file = join(top, rel), def = notOnDefaultBranch(top, rel);
+  const warn = (): void => {
+    if (def !== null) err(`loki verify-pr init: warning: ${rel} is not on the default branch (${def}, as of your last fetch). Until it is, the check runs only on pull requests whose branch already has the file.\n`);
+    if (elsewhere) err(`loki verify-pr init: warning: this repository's origin is on ${origin.host} and the file is for ${host}. If it is a GitHub Enterprise Server: loki verify-pr init --force --host ${origin.host}\n`);
+  };
+  if (existsSync(file) && !o.force) { out(`${rel} is already there; nothing changed (use --force to replace it).\n`); warn(); return 0; }
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, initWorkflow(version));
-  out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n     Get it onto the default branch${def !== null ? ` (${def})` : ""}: the check runs only on pull requests that have this file.\n  2. Open or update a pull request: the "Loki verify" check appears on it.\n     Without more setup it says TESTED when the pull request's own tests fail before the change and pass after it.\n  3. For VERIFIED, put the test in the issue the pull request fixes (an issue opened by an owner, member or\n     collaborator, linked with Fixes #N):\n       \`\`\`loki-test path=tests/the.test.ts\n       <the test>\n       \`\`\`\n       Check: \`npx vitest run tests/the.test.ts\`\n     A Check line alone is enough when the test is already on the base commit. A test the pull request adds or changes\n     gives TESTED at best; the check's text then shows it as a fence you can paste into the issue.\n`);
+  writeFileSync(file, content);
+  out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n${host === GITHUB ? "" : `It is for the GitHub Enterprise Server ${host} and has not yet been run on a real one. What its runner needs: docs/verify-pr.md\n`}\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n     Get it onto the default branch${def !== null ? ` (${def})` : ""}: the check runs only on pull requests that have this file.\n  2. Open or update a pull request: the "Loki verify" check appears on it.\n     Without more setup it says TESTED when the pull request's own tests fail before the change and pass after it.\n  3. For VERIFIED, put the test in the issue the pull request fixes (an issue opened by an owner, member or\n     collaborator, linked with Fixes #N):\n       \`\`\`loki-test path=tests/the.test.ts\n       <the test>\n       \`\`\`\n       Check: \`npx vitest run tests/the.test.ts\`\n     A Check line alone is enough when the test is already on the base commit. A test the pull request adds or changes\n     gives TESTED at best; the check's text then shows it as a fence you can paste into the issue.\n`);
   warn();
   return 0;
 }
@@ -833,7 +1090,12 @@ Docker is the only requirement: the image is picked from the repository (Node, P
 LOKI_VPR_IMAGE overrides it) and dependencies are installed per commit with install scripts off.
 --json prints the verify-pr-result.json verdict object on stdout instead of the text summary.
 Exit: 0 verified, 5 tested, 2 usage or blocked (no verdict), 3 no proof to run, 4 the proof ran and did not hold.
+A private repository needs a token that can read its contents: GH_TOKEN, GITHUB_TOKEN or gh's own login. Only the fetch of the
+commits uses it. GH_HOST names a GitHub Enterprise Server (its token: GH_ENTERPRISE_TOKEN or gh's login); unset means github.com.
        loki verify-pr init [--force]   write .github/workflows/loki-verify.yml (the "Loki verify" check on every pull request).
+                                       --host HOST [--runs-on LABEL[,LABEL]] writes the file for a GitHub Enterprise Server.
+       loki verify-pr init --link [owner/repo] [--branch NAME]
+                                       write nothing; print a link to GitHub's new-file page with that file filled in.
        loki verify-pr respond <o/r#N>  the same as loki address <o/r#N> [--post]: answer review comments on a Loki PR (loki address --help).
        loki verify-pr explain <o/r#N>  print the clause matrix (verdict, criteria, checks, reasons) in at most 60 lines.
        loki verify-pr reseal <o/r#N>   re-run the proof and write loki-receipt-status.json (the loki/receipt commit status for the PR head).
@@ -904,7 +1166,9 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   const err = inject.err ?? ((s: string) => void process.stderr.write(s));
   if (args.includes("--help") || args.includes("-h")) return (out(USAGE), 0);
   if (args[0] === "respond") return runAddress(args.slice(1), out, err);
-  if (args[0] === "init") return runInit(args.slice(1), process.cwd(), out, err);
+  if (args[0] === "init") return runInit(args.slice(1), process.cwd(), out, err, env);
+  const host = ghHost(env);
+  if (host === null) return (err(`loki verify-pr: ${BAD_GH_HOST}\n`), 2);
   const verb = args[0] === "explain" || args[0] === "reseal" ? args[0] : null;
   const rest = verb ? args.slice(1) : [...args];
   let outDir = join(process.cwd(), ".loki", "verify-pr");
@@ -926,13 +1190,14 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     try { text = readFileSync(from, "utf8"); } catch { return (err(`loki verify-pr: cannot read ${from}\n`), 2); }
     const res = readResultFile(text);
     if (!res) return (err(`loki verify-pr: ${from} is not a verify-pr result\n`), 2);
+    if (post && res.pr.host && res.pr.host !== host) return (err(`loki verify-pr: the result is for a pull request on ${res.pr.host}, and GH_HOST is ${host}, so nothing was posted: set GH_HOST=${res.pr.host} to post it\n`), 2);
     const run = checkRunFor(res, head || undefined), status = receiptStatus(res);
     mkdirSync(outDir, { recursive: true });
     writeFileSync(join(outDir, "loki-verify-check.json"), `${JSON.stringify(run, null, 2)}\n`);
     writeFileSync(join(outDir, "loki-verify-summary.md"), `## Loki verify: ${run.output.title}\n\n${run.output.summary}\n`);
     writeFileSync(join(outDir, "loki-receipt-status.json"), `${JSON.stringify(status)}\n`);
     out(`Loki verify: ${run.conclusion} (${run.output.title})\n`);
-    if (post) { if (run.head_sha) postCheckRun(res.pr.repo, run, env, err); else err("loki verify-pr: warning: the result names no head commit, so no check was posted\n"); }
+    if (post) { if (run.head_sha) postCheckRun(res.pr, run, env, err); else err("loki verify-pr: warning: the result names no head commit, so no check was posted\n"); }
     if (need && run.conclusion !== "success") return (err(`loki verify-pr: VERIFIED is required and the result is ${res.verdict}\n`), 1);
     return 0;
   }
@@ -940,10 +1205,10 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   const asJson = ji >= 0 && !verb;
   if (asJson) rest.splice(ji, 1);
   if (rest.length !== 1 || outDir === "") return (err(USAGE), 2);
-  const ref = parsePrRef(rest[0]!);
-  if (!ref) return (err(`loki verify-pr: not a PR url or owner/repo#N: ${rest[0]}\n`), 2);
+  const ref = parsePrRef(rest[0]!, host);
+  if (!ref) return (err(`loki verify-pr: not a PR url or owner/repo#N: ${rest[0]}${/^https?:/.test(rest[0]!) ? ` (servers accepted: ${host === GITHUB ? "github.com; for a GitHub Enterprise Server set GH_HOST to its host name" : `github.com and ${host} (GH_HOST)`})` : ""}\n`), 2);
   const base: Omit<VerifyPrDeps, "image" | "install"> = {
-    prMeta: (r) => defaultPrMeta(r, env), issue: (r) => defaultIssue(r, env), checkout: defaultCheckout,
+    prMeta: (r) => defaultPrMeta(r, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
     sandbox: (d, c, op) => defaultSandbox(d, c, env, op), packageSuites: defaultPackageSuites, outDir, env, out, err,
   };
   const deps: VerifyPrDeps = {
@@ -958,7 +1223,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     result = judgePr(ref, deps, work);
   } catch (e) {
     // Loki could not finish (GitHub, git or the host failed): no verdict about the pull request, so blocked.
-    result = { verdict: "NOT PROVEN", reasons: [`could not evaluate the PR: ${String(e).slice(0, 200)}`], pr: ref, base: null, head: null, checks: [], criteria: 0, blocked: true, issues: [], notes: [] };
+    result = { verdict: "NOT PROVEN", reasons: [e instanceof PrBlocked ? e.message : `could not evaluate the PR: ${redact(String(e), envTokens(env)).slice(0, 200)}`], pr: ref, base: null, head: null, checks: [], criteria: 0, blocked: true, issues: [], notes: [] };
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -971,7 +1236,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     out(`loki/receipt: ${status.state} (${status.description})\n`);
   } else if (asJson) out(`${JSON.stringify(result, null, 2)}\n`);
   else {
-    out(`pr: ${ref.repo}#${ref.number}\nverdict: ${result.verdict}\n`);
+    out(`pr: ${prName(ref)}\nverdict: ${result.verdict}\n`);
     for (const r of result.reasons) out(`  ${r}\n`);
     for (const n of result.notes) out(`  note: ${n}\n`);
     if (result.verdict === "TESTED" && result.suggestedTest && result.suggestedCheck) out(`\nTo make it VERIFIED, read the pull request's test and add it to the issue it fixes, as this:\n\n${pasteLines(result.suggestedTest, result.suggestedCheck).join("\n")}\n`);

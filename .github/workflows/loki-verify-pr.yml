@@ -25,6 +25,8 @@
 #            still has the result.
 # A called workflow can only lower the caller's token permissions, so the calling job must grant contents: read,
 # pull-requests: read, issues: read and checks: write.
+# For github.com only. A GitHub Enterprise Server cannot call it: `loki verify-pr init --host HOST` writes a
+# self-contained file with the same two jobs (serverWorkflow in loki-ts/src/commands/verify_pr.ts). Change both together.
 # This workflow is checked offline (tests/min/verify-pr.sh: triggers, permissions, no checkout in report, no
 # expression inside a run script, Bun installed before loki in both jobs) and was first run on GitHub on 11.247.0.
 name: Loki - Verify pull request (reusable)
@@ -79,7 +81,8 @@ jobs:
 
       - name: Run the pull request's checks in containers
         env:
-          # Read-only here. Loki uses it for GitHub reads and never passes it into a container.
+          # Read-only here. Loki uses it for GitHub reads and to fetch the pull request's commits (so a private
+          # repository works), and never passes it into a container.
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}

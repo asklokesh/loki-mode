@@ -668,6 +668,8 @@ _help_verify_pr() {
     echo "Usage: loki verify-pr <https://github.com/o/r/pull/N | o/r#N> [--out DIR] [--json]"
     echo "       loki verify-pr init [--force]   write .github/workflows/loki-verify.yml: the \"Loki verify\" check"
     echo "                                        on every pull request (never commits)"
+    echo "                                        --host HOST [--runs-on LABELS]: for a GitHub Enterprise Server"
+    echo "       loki verify-pr init --link [o/r]   print a link to GitHub's new-file page with that file filled in"
     echo "       loki verify-pr respond <o/r#N> [--post]   same as loki address: answer review comments on a"
     echo "                                        Loki PR, one verified run per comment; --post pushes and replies"
     echo "       loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified]"
@@ -682,7 +684,8 @@ _help_verify_pr() {
     echo "Anything else is NOT PROVEN. Writes verify-pr-result.json; --json also prints it."
     echo "Needs Docker only: the image is picked from the repository and pulled once, and"
     echo "dependencies are installed per commit with install scripts off. PR code runs only in"
-    echo "the container (no network, no token). Docs: docs/verify-pr.md"
+    echo "the container (no network, no token). A private repository needs GH_TOKEN, GITHUB_TOKEN or a"
+    echo "gh login that can read it; GH_HOST names a GitHub Enterprise Server. Docs: docs/verify-pr.md"
     echo ""
     echo "Exit codes: 0 verified, 5 tested, 2 usage or blocked (no verdict), 3 no proof to run, 4 the proof ran and did not hold."
 }

@@ -1,11 +1,12 @@
 # Verify any pull request
 
 `loki verify-pr` runs a pull request's checks on its base commit and on its head, each in a fresh container, and tells you
-what that proves. It makes no model call. The only requirement is Docker.
+what that proves. It makes no model call. It needs Docker, git, and `gh` signed in.
 
 ```bash
 loki verify-pr owner/repo#123            # or https://github.com/owner/repo/pull/123
-loki verify-pr init                      # add the "Loki verify" check to every pull request of this repository
+loki verify-pr init --link owner/repo    # a link that opens GitHub's new-file page with the "Loki verify" check filled in
+loki verify-pr init                      # or write that file into this repository
 ```
 
 ## What the result means
@@ -80,7 +81,9 @@ account opened both the issue and the pull request, the result says so.
 - Dependencies are installed once per commit, in their own container that has network but no token, with install scripts
   off: `npm ci`, `pnpm install` or `yarn install` from the lockfile with `--ignore-scripts`, pip with wheels only (the
   project itself is never installed), or `go mod download`. A missing lockfile, Yarn 2 or later and bun lockfiles are not
-  supported and come out blocked. Packages that need their install scripts (native modules such as bcrypt) are then
+  supported and come out blocked. Packages from a private npm or pip registry are not supported either, because the
+  install gets no token: the result is blocked, and says so when the registry answered 401, 403 or 404 or when `.npmrc`
+  takes a value from a variable. Packages that need their install scripts (native modules such as bcrypt) are then
   missing; tests that load them fail on both commits, and Loki reports them as already failing.
 - Every later run mounts those dependencies read-only.
 
@@ -108,13 +111,24 @@ the pull request does not have is never taken for its change. A tree with a syml
 ## The "Loki verify" check on GitHub
 
 ```bash
+loki verify-pr init --link owner/repo    # without owner/repo: the repository this folder's origin names
+```
+
+prints a link to GitHub's new-file page with `.github/workflows/loki-verify.yml` filled in (about ten lines, pinned to your
+Loki version), on the repository's default branch or on `--branch NAME`. Open it, read the file, and choose "Create a new
+branch and start a pull request". The command itself changes nothing; its only network call asks `gh` for the default
+branch. GitHub documents no way to fill in a new file's contents from a link, so this may stop working. If the page opens
+empty, or the file is too long for a link (then the command prints the file), copy and paste it instead. To get the file
+on disk:
+
+```bash
 loki verify-pr init
 ```
 
-writes `.github/workflows/loki-verify.yml` (about ten lines, pinned to your Loki version) and commits nothing. Commit and
-push it. Every pull request then gets a check named "Loki verify": success for VERIFIED; neutral for TESTED, no proof and
-blocked; failure when the checks ran and did not hold. Its text says what ran, base against head, why, and what to add to
-the issue to make the pull request provable.
+writes the same file into the current repository and commits nothing. Commit and push it. Every pull request then gets a
+check named "Loki verify": success for VERIFIED; neutral for TESTED, no proof and blocked; failure when the checks ran
+and did not hold. Its text says what ran, base against head, why, and what to add to the issue to make the pull request
+provable.
 
 The file has to reach the default branch: GitHub runs the check only on pull requests that have it. `init` warns when the
 clone already knows (from `origin/HEAD`, without a network call) that the default branch does not have the file.
@@ -131,14 +145,59 @@ nothing, reads the result as data with `loki verify-pr reseal --from`, and posts
 request from a fork gets a read-only token, so its check cannot be posted; the job summary still shows the result. To make
 merging wait for VERIFIED, pass `with: { require-verified: true }` and make the check required.
 
-Private repositories are not supported yet: the pull request's commits are fetched without a token.
+## Private repositories
+
+They work like public ones when there is a token that can read the repository's contents. In the workflow that is the job's
+own token, through the `contents: read` the file already grants. On your machine it is `GH_TOKEN`, else `GITHUB_TOKEN`,
+else the login `gh` has for that server.
+
+Of the git calls, only the fetch of the pull request's commits gets the token (the `gh` calls use it as `gh` does). Git
+receives it through its environment, for that server's address only and with redirects off, so it is not on a command
+line, in the fetched repository's configuration, in a container or in the result. A fetch the server refuses is blocked,
+and the result says which permission is missing. With no token a public repository works as before.
+
+Private packages are a separate matter and are not supported: see the install rules above.
+
+## GitHub Enterprise Server
+
+**Built, not yet run on a real GitHub Enterprise Server.** Try it on one repository first.
+
+`GH_HOST`, the `gh` command line's own variable, names the server (a host name, with a port if it needs one); unset means
+github.com. `owner/repo#N` then means that server, and `https://HOST/owner/repo/pull/N` is accepted for github.com and for
+exactly that host. The token for it is `GH_ENTERPRISE_TOKEN`, else `GITHUB_ENTERPRISE_TOKEN`, else the login `gh` has
+for it; `GH_TOKEN` is for github.com (and `*.ghe.com`), as in `gh`, and is never sent to your server. `loki start <PR url>`
+and `loki verify <PR url>` know github.com URLs only, so use `loki verify-pr` for such a server.
+
+```bash
+GH_HOST=ghe.example.com loki verify-pr owner/repo#123
+loki verify-pr init --host ghe.example.com --runs-on self-hosted,linux
+```
+
+A server cannot call the reusable workflow on github.com, so `init --host` writes the whole workflow into
+`.github/workflows/loki-verify.yml`: the same two jobs, with no third-party action. `--runs-on` takes the labels of your
+runner (default `self-hosted`). The result goes from the job that runs the checks to the job that posts them as a job
+output; one too large for that (about 90 KB) is not posted, and the first job's summary has it. `init --link --host`
+usually prints the file to paste, because it is too long for a link.
+
+The runner needs:
+
+- Linux, with Docker that its user can call, and a temporary folder the Docker daemon can mount (a runner that is itself
+  a container usually cannot offer that).
+- Node 20 or later with npm, `gh`, `git`, `bash` and `tar`.
+- Network to the npm registry (Loki Mode and Bun are installed from it, at exact versions) and to the registry of the
+  container images, or the repository or organization variable `LOKI_VPR_IMAGE` naming an image already on the runner.
+  Dependencies of the pull request come from their public registries.
+
+The pull request's code runs only in containers, but a pull request can also change workflow files, and those run on your
+runner. Keep approval on for runs from forks, and prefer a runner that is thrown away after each job.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `loki verify-pr <pr>` | Run the checks and print the result (`--json`, `--out DIR`). |
-| `loki verify-pr init [--force]` | Write `.github/workflows/loki-verify.yml`. |
+| `loki verify-pr init --link [owner/repo] [--branch NAME]` | Print a link to GitHub's new-file page with the workflow filled in. |
+| `loki verify-pr init [--force] [--host HOST [--runs-on LABELS]]` | Write `.github/workflows/loki-verify.yml`, for github.com or for a GitHub Enterprise Server. |
 | `loki verify-pr explain <pr>` | Print the result as at most 60 lines. |
 | `loki verify-pr reseal <pr>` | Run again and write `loki-receipt-status.json` (the `loki/receipt` commit status). |
 | `loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified]` | Turn a saved result into the check without running anything; `--post` posts it. |

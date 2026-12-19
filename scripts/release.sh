@@ -480,7 +480,8 @@ bump_all_version_files() {
         "npm install -g loki-mode@${new}\$" \
         "loki-issue-to-pr.yml.example npm install"
     # The "Loki verify" reusable workflow and its doc page: the caller ref and the version input default.
-    # `loki verify-pr init` writes the caller from VERSION, so it needs no slot of its own.
+    # `loki verify-pr init` writes its file from VERSION (the caller, the --host file and the --link page alike), so it
+    # needs no slot of its own.
     for f in .github/workflows/loki-verify-pr.yml docs/verify-pr.md; do
         update_version_slot "$ROOT_DIR/$f" \
             "s#(loki-verify-pr\\.yml@v)${digits}#\\1${new}#" \
