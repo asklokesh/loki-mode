@@ -29,7 +29,8 @@ export type DeepContext = RunContext & {
 export interface DeepCheck extends ReceiptCheck {
   base_matches?: string[]; // #765 (deep only, attributeBase): "<file>:<head line>" of secret-like lines already on the base that the change did not add; a disclosure, never a failure
   secret_matches?: string[]; // SECRET-PUSH: set on every security scan fail: "<file>:<head line>" per secret hit ([] when only a secure-scan HIGH finding failed it); never the matched text
-  secret_names?: string[]; // PUSH-SCAN (secretsOnly): new files whose name alone looks like a secret file, with no secret found in them
+  secret_names?: string[]; // PUSH-SCAN (pushScan): new files whose name alone looks like a secret file, with no secret found in them
+  possible_secrets?: string[]; // PUSH-SCAN (pushScan): "<file>:<head line>" of lines the generic matcher flags that are no known key format and do not look generated; for a person to read, never a fail
   load_external?: string[]; // UNRUNNABLE-EXTERNAL: the external modules a harness-owned load error misses on base and head alike (load_owner.ts harnessLoad)
   load_note?: string; // UNRUNNABLE-EXTERNAL: the exact NOT PROVEN line that load error produced, so verify can list it as a could-not-run note
   reused?: boolean; // FULL-SUITE-REUSE: this result is the previous verify's run of the same suite on the same key (verify.ts reusableRun), not a new run
@@ -47,7 +48,7 @@ export interface DeepOptions {
   noBaseMeasure?: boolean; baseRunner?: AsyncBaselineRunner; // DEEP-BASE: units only (skip the base run, or stand in for the shell)
   attributeBase?: boolean; // #765 (deep only, with scanAddedSince): also scan the whole head file of each changed file the base had, and record its matches on lines the change did not add as base_matches (never a failure); the secret-name path check also covers each base file the change added text to
   scanAddedSince?: string; // PR-FIRST-4 (verify only): scan just the lines added since this commit, and the path of a file new since it, so a match already on base never fails the run
-  secretsOnly?: boolean; // PUSH-SCAN (stages/pr.ts scanBeforePush only, with scanAddedSince): just the two secret matchers, the only part a push refusal reads; secure-scan.py is not run, a root tests/ or fixtures/ folder gets the matcher's own exemption for such folders, and a file name alone is recorded (secret_names), never a fail
+  pushScan?: { fresh: string[] }; // PUSH-SCAN (stages/pr.ts scanBeforePush only): ctx.repoDir is a plain folder that holds each changed file with every line the push does not add left blank, and fresh is the files new since the base. Just the two secret matchers run, the only part a push refusal reads: secure-scan.py does not, a root tests/ or fixtures/ folder gets the matcher's own exemption for such folders, only a real key format or a value that looks generated fails, and any other match (possible_secrets) or a file name alone (secret_names) is recorded
   fullSuiteTimeoutMs?: number;
   ownedOnly?: boolean; // NTF (verify only): run only the package suites that own a changed file
   scope?: boolean; suiteTimeoutMs?: () => number; ensureBase?: (spec: { name: string; cmd: string; cwd: string; run: string }) => Promise<void>; // RW-01 (verify only, package suites): scopedSuites, the per-suite timeout from the stage time left, and the on-demand base run (package_suite.ts runPackageSuites)
@@ -164,14 +165,14 @@ async function runAppBoot(ctx: RunContext, opts: DeepOptions, checks: DeepCheck[
 /** SECRET-PUSH: the 0-based line indexes of `rel` (under `root`) that secret-scan.sh's content matcher flags, at most `cap`, found by bisection:
  *  the matcher is per line (grep and its deny filter read one line at a time), so a slice hits exactly when one of its lines does. Each probe
  *  keeps the file's relative name, so the matcher's path exemptions apply as they did. Null when the file cannot be read or a probe fails. */
-export async function secretLines(scriptPath: string, root: string, rel: string, cap = 5): Promise<number[] | null> {
+export async function secretLines(scriptPath: string, root: string, rel: string, cap = 5, strength = ""): Promise<number[] | null> {
   let lines: string[];
   try { lines = readFileSync(join(root, rel), "utf8").split("\n"); } catch { return null; }
   if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   const dir = mkdtempSync(join(tmpdir(), "loki-secline-")), probe = join(dir, rel), found: number[] = [];
   const hits = async (lo: number, hi: number): Promise<boolean> => {
     writeFileSync(probe, lines.slice(lo, hi).join("\n") + "\n");
-    const r = await run(["bash", "-c", '. "$1" || exit 3; _commit_scan_secret_file "$2"', "_", scriptPath, probe], { timeoutMs: 10_000 });
+    const r = await run(["bash", "-c", '. "$1" || exit 3; _commit_scan_secret_file "$2" "$3"', "_", scriptPath, probe, strength], { timeoutMs: 10_000 });
     if (r.exitCode !== 0 && r.exitCode !== 1) throw new Error(`probe exit ${r.exitCode}`);
     return r.exitCode === 0;
   };
@@ -186,16 +187,16 @@ export async function secretLines(scriptPath: string, root: string, rel: string,
 const NAME_EXEMPT = /(^|\/)(__tests__|tests?|spec|e2e|fixtures|__fixtures__)\/|\.(example|sample|template|dist)(\.|$)|\.(test|spec)\./;
 /** One "security scan" check over the changed files: secret-scan.sh's two matchers (sourced, never edited) plus secure-scan.py.  A secret hit or a HIGH secure-scan finding is fail; else a missing or broken scanner is not_run (NOT PROVEN), never pass. */
 export async function runSecretScan(ctx: RunContext, changed: string[], opts: DeepOptions, checks: DeepCheck[], notProven: Set<string>): Promise<void> {
-  const scriptPath = opts.secretScanShPath ?? DEFAULT_SECRET_SCAN_SH, name = "security scan", cmd = opts.secretsOnly ? "secret-scan.sh" : "secret-scan.sh + secure-scan.py";
+  const scriptPath = opts.secretScanShPath ?? DEFAULT_SECRET_SCAN_SH, name = "security scan", cmd = opts.pushScan ? "secret-scan.sh" : "secret-scan.sh + secure-scan.py";
   if (!existsSync(scriptPath)) { checks.push({ name, cmd, result: "not_run", duration_s: 0 }); notProven.add(`not run: ${name} (secret-scan.sh not found)`); return; }
   if (changed.length === 0) { checks.push({ name, cmd, result: "pass", duration_s: 0 }); return; }
-  const inline = 'script="$1"; mode="$2"; shift 2; . "$script" || exit 3; hit=0; for f in "$@"; do if { [ "$mode" != path ] && _commit_scan_secret_file "$f"; } || { [ "$mode" != content ] && _commit_path_looks_secret "$f"; }; then printf "%s\\n" "$f"; hit=1; fi; done; exit "$hit"';
+  const inline = 'script="$1"; mode="$2"; shift 2; . "$script" || exit 3; hit=0; for f in "$@"; do if { [ "$mode" != path ] && _commit_scan_secret_file "$f" "$mode"; } || { case "$mode" in path|both) _commit_path_looks_secret "$f" ;; *) false ;; esac; }; then printf "%s\\n" "$f"; hit=1; fi; done; exit "$hit"';
   // Every scan runs on repo-relative names (from repoDir, or from the added-lines copy), so a parent directory such as
   // /home/u/credential-service/ never reaches the path heuristic.  A killed scan (null exit) is -1, never a clean 0 or 1.
   const started = Date.now(), gaps: string[] = [], reasons: string[] = [], outs: { code: number; hits: string[]; mode: string }[] = [];
   const scan = async (mode: string, cwd: string, files: string[]): Promise<void> => {
     if (!files.length) return;
-    const pre = opts.secretsOnly && mode === "content" ? "./" : ""; // the matcher exempts test data by "*/tests/*": without a leading folder, tests/x at the root never matched it
+    const pre = opts.pushScan && mode !== "path" ? "./" : ""; // the matcher exempts test data by "*/tests/*": without a leading folder, tests/x at the root never matched it
     const s = await run(["bash", "-c", inline, "_", scriptPath, mode, ...files.map((f) => pre + f)], { cwd, timeoutMs: 30_000 });
     outs.push({ code: s.exitCode ?? -1, hits: s.stdout.split("\n").map((l) => l.trim().slice(l.startsWith(pre) ? pre.length : 0)).filter(Boolean), mode });
   };
@@ -207,8 +208,19 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
       located.set(f, idx === null ? [`${f} (line not located)`] : idx.map((i) => { const n = lineOf(f, i); return n === null ? `${f} (line not located)` : `${f}:${n}`; }));
     }
   };
+  const possible: string[] = [];
   let sec: Awaited<ReturnType<typeof secureScanChanged>>;
-  if (opts.scanAddedSince) {
+  if (opts.pushScan) {
+    await scan("content", ctx.repoDir, changed);
+    const flagged = outs.filter((o) => o.code !== 3).flatMap((o) => o.hits), unfinished = outs.splice(0).filter((o) => o.code !== 1 || o.hits.length === 0).map((o) => ({ ...o, hits: [] })); // the matches are judged again below; a scan that did not finish stays a gap
+    await scan("firm", ctx.repoDir, flagged);
+    const firm = new Set(outs.flatMap((o) => o.hits));
+    for (const f of firm) located.set(f, (await secretLines(scriptPath, ctx.repoDir, f, 5, "firm"))?.map((i) => `${f}:${i + 1}`) ?? [`${f} (line not located)`]);
+    for (const f of flagged) if (!firm.has(f)) possible.push(...((await secretLines(scriptPath, ctx.repoDir, f))?.map((i) => `${f}:${i + 1}`) ?? [`${f} (line not located)`]));
+    outs.push(...unfinished);
+    await scan("path", ctx.repoDir, opts.pushScan.fresh);
+    sec = { ok: true, findings: [] };
+  } else if (opts.scanAddedSince) {
     const base = opts.scanAddedSince, root = mkdtempSync(join(tmpdir(), "loki-verify-secscan-")), fresh: string[] = [], copied: string[] = [], unread: string[] = [], headLines = new Map<string, number[]>(), hadBase: string[] = [], addedTo: string[] = [];
     try {
       for (const f of changed) {
@@ -236,7 +248,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
       // secrets/credentials.json still fails. A base file the change only deleted from adds nothing and is not checked.
       await scan("path", ctx.repoDir, opts.attributeBase ? [...fresh, ...addedTo] : fresh);
       await locate(root, (f, i) => { const m = headLines.get(f); return m ? (m[i] ?? null) : i + 1; }); // a fresh file was copied whole
-      sec = opts.secretsOnly ? { ok: true, findings: [] } : await secureScanChanged(root, copied, opts.secureScanPath);
+      sec = await secureScanChanged(root, copied, opts.secureScanPath);
       if (opts.attributeBase && hadBase.length > 0) { // #765: the lines the base already had are attributed to it; a scan that cannot finish here leaves no disclosure and changes nothing
         const b = await run(["bash", "-c", inline, "_", scriptPath, "content", ...hadBase], { cwd: ctx.repoDir, timeoutMs: 30_000 });
         if (b.exitCode === 1) for (const f of b.stdout.split("\n").map((l) => l.trim()).filter(Boolean)) {
@@ -253,7 +265,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
   // A hit printed before a scan died is still a hit; any exit outside 0 / 1-with-hits / 3 means the scan did not finish.
   // PUSH-SCAN: the path heuristic was written for an auto-commit, where a false hit only leaves a file uncommitted. Before a push a name alone (.npmrc with
   // engine-strict=true, a public ca.pem) is recorded for a person to read, not failed.
-  const byName = (o: { mode: string }): boolean => !!opts.secretsOnly && o.mode === "path", seen = outs.filter((o) => o.code !== 3);
+  const byName = (o: { mode: string }): boolean => !!opts.pushScan && o.mode === "path", seen = outs.filter((o) => o.code !== 3);
   const hits = [...new Set(seen.filter((o) => !byName(o)).flatMap((o) => o.hits))], names = [...new Set(seen.filter(byName).flatMap((o) => o.hits))].filter((f) => !hits.includes(f) && !NAME_EXEMPT.test(f)), high = sec.findings.filter((f) => String(f.severity).toUpperCase() === "HIGH");
   if (outs.some((o) => o.code === 3)) gaps.push("secret-scan.sh failed to load");
   for (const o of outs) if (o.code !== 0 && o.code !== 3 && !(o.code === 1 && o.hits.length > 0)) gaps.push(`secret scan did not finish (exit ${o.code})`);
@@ -262,7 +274,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
   if (hits.length > 0) reasons.push(`secret match: ${matches.join(", ")}`);
   if (high.length > 0) reasons.push(`secure-scan: ${high.map((f) => `${f.rule}: ${f.file}:${f.line}`).join(", ")}`);
   const result = reasons.length > 0 ? "fail" : gaps.length > 0 ? "not_run" : "pass";
-  checks.push({ name, cmd, result, duration_s: (Date.now() - started) / 1000, ...(result === "pass" ? {} : { reason: (result === "fail" ? reasons : gaps).join("; ") }), ...(result === "fail" ? { secret_matches: matches } : {}), ...(baseMatches.length ? { base_matches: baseMatches } : {}), ...(names.length ? { secret_names: names } : {}) });
+  checks.push({ name, cmd, result, duration_s: (Date.now() - started) / 1000, ...(result === "pass" ? {} : { reason: (result === "fail" ? reasons : gaps).join("; ") }), ...(result === "fail" ? { secret_matches: matches } : {}), ...(baseMatches.length ? { base_matches: baseMatches } : {}), ...(names.length ? { secret_names: names } : {}), ...(possible.length ? { possible_secrets: possible } : {}) });
   if (result === "not_run") notProven.add(`not run: ${name} (${gaps.join("; ")})`);
 }
 /** #765, display only: how the base reads in the deep comment ("main (d00e244)", from the merge fact's or the receipt's target and the base sha) and

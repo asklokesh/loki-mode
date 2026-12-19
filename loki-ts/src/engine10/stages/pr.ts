@@ -4,7 +4,7 @@ import { knowledgePrLine } from "../../e10ext/knowledge_facts.ts"; // KNOWLEDGE:
 import { preflightPrSection } from "../../features/issue_preflight.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os"; import { join } from "node:path";
+import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
 import { proveTable } from "./prove.ts";
 import { type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, pushArgv } from "../types.ts";
 import { renderBrief } from "../../util/reviewer_brief.ts";
@@ -91,61 +91,75 @@ export function runPushPr(a: { repoDir: string; branch: string; title: string; b
 }
 function runPushMr(a: Parameters<typeof runPushPr>[0]): PushPrResult { if (a.base) return { ok: false, reason: "engine10-push-gitlab.sh push-mr has no --base: refusing a stacked push to a gitlab.com origin" }; const r = spawnBounded([a.gitlabScriptPath ?? DEFAULT_PUSH_GITLAB_SH, "push-mr", a.repoDir, a.branch, a.title, a.bodyFile, ...(a.draft ? ["--draft"] : [])], a.env ?? pushEnv(a.repoDir, a.pinnedOrigin)); if (r.status !== 0) return { ok: false, reason: failReason("engine10-push-gitlab.sh", "push-mr", r) }; const url = lastNonEmptyLine(r.stdout ?? ""); return MR_URL_RE.test(url) ? { ok: true, url, localOk: false, existing: null } : { ok: false, reason: `engine10-push-gitlab.sh push-mr printed no valid MR URL (got: ${url || "(empty)"})` }; } // TEN-ADOPTION-09: runPushPr's GitLab twin. push-mr has no --base (refused, never dropped) and prints only the MR URL, so existing stays null (never fabricated).
 /** PUSH-SCAN: the secret check every push makes on what it sends, whatever the change's risk and whatever verify recorded: verify scans on the high tier only,
- *  and a commit can gain content after it (a restored stash, a commit hook, knowledge files). The one scanner (deep.ts runSecretScan, its two secret matchers,
- *  added lines only) reads a throwaway worktree that holds just the changed files, never the checkout (a finished run has put the user's branch back). First the
- *  net change base..ref; then, because a push sends the history too, each commit's files that are in no version the tip or the base has (a secret committed and
- *  removed later). Left out of the history part: commits already on origin, and merge commits (read at the tip only). check: the test.result the caller
- *  records; refusal: a match, by verify's own rule (seal.ts secretPushRefusal); note: something to read before merging, either a scan that could not finish
- *  (check.result not_run; that push goes on, as a high-tier run whose scan did not run is still pushed) or a file whose name alone looks secret. Never throws. */
+ *  and a commit can gain content after it (a restored stash, a commit hook, knowledge files). The one scanner (deep.ts runSecretScan, pushScan) reads a throwaway
+ *  folder written from the commits themselves, never the checkout (a finished run has put the user's branch back) and through no filter driver (git-crypt, LFS):
+ *  each changed file with the lines the push does not add left blank. First the net change base..ref; then, because a push sends the history too, each commit's
+ *  files that are in no version the tip or the base has (a secret committed and removed later). Left out of the history part: commits already on origin, and merge
+ *  commits (read at the tip only). check: the test.result the caller records; refusal: a real key format or a value that looks generated, by verify's own rule
+ *  (seal.ts secretPushRefusal); note: something to read before merging, either a scan that could not finish (check.result not_run; that push goes on, as a
+ *  high-tier run whose scan did not run is still pushed) or a file whose name alone looks secret. Any other match of the generic matcher is mostly ordinary code
+ *  (`maxTokens: DEFAULT_MAX_TOKENS`): one line names the place and it changes nothing else. Never throws. */
 export interface PushScan { check: Record<string, unknown> & { result: "pass" | "fail" | "not_run" }; refusal: PushRefusal | null; note: string | null }
 export async function scanBeforePush(a: { repoDir: string; base: string | null | undefined; ref: string; branch: string; secretScanShPath?: string }): Promise<PushScan> {
-  const t0 = Date.now(), { runSecretScan } = await import("./deep.ts"), { secretPushRefusal } = await import("./seal.ts"), found: Parameters<typeof runSecretScan>[3] = [], gaps: string[] = [], names = new Set<string>();
-  const git = (dir: string, args: string[]): string => safeGit(dir, args, { timeout: 120_000 });
-  const changed = (from: string, to: string): Map<string, string> => { // path -> new blob
-    const raw = git(a.repoDir, ["diff-tree", "-r", "--no-renames", "--raw", "-z", from, to]).split("\0"), m = new Map<string, string>(); // ":<old mode> <new mode> <old blob> <new blob> <status>", then the path
-    for (let i = 0; i + 1 < raw.length; i += 2) { const [, mode, was, now, st] = raw[i]!.split(" "); if (st !== "D" && mode !== "160000" && was !== now) m.set(raw[i + 1]!, now!); } // a deletion, a submodule pointer and a mode change add no line
+  const t0 = Date.now(), { runSecretScan } = await import("./deep.ts"), { secretPushRefusal } = await import("./seal.ts"), found: Parameters<typeof runSecretScan>[3] = [], gaps: string[] = [], names = new Set<string>(), possible = new Set<string>();
+  const git = (args: string[]): string => safeGit(a.repoDir, args, { timeout: 120_000, maxBuffer: 512 * 1024 * 1024 });
+  type Change = { was: string; now: string; fresh: boolean };
+  const changed = (from: string, to: string): Map<string, Change> => { // path -> its two blobs; was is all zeros when no line of the file was there before
+    const raw = git(["diff-tree", "-r", "--no-renames", "--raw", "-z", from, to]).split("\0"), m = new Map<string, Change>(); // ":<old mode> <new mode> <old blob> <new blob> <status>", then the path
+    for (let i = 0; i + 1 < raw.length; i += 2) { const [, mode, was, now, st] = raw[i]!.split(" "); if (st !== "D" && mode !== "160000" && was !== now) m.set(raw[i + 1]!, { was: st === "T" ? "0".repeat(was!.length) : was!, now: now!, fresh: st === "A" }); } // a deletion, a submodule pointer and a mode change add no line; a file that became a symlink (T) is shown as a new one
     return m;
   };
-  let head = "", files: string[] = [], step = `${a.ref} could not be read`, root: string | null = null, wt = "";
+  const addedLines = (from: string, to: string): Map<string, string[]> => { // "<old blob>..<new blob>" -> the new file's lines, the ones that were there before left blank
+    const m = new Map<string, string[]>(); let cur: string[] | null = null, at = -1;
+    for (const l of git(["diff-tree", "-r", "-p", "-U0", "--full-index", "--text", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", from, to]).split("\n")) {
+      if (l.startsWith("diff --git ")) { cur = null; at = -1; continue; }
+      if (cur === null) { const ix = /^index ([0-9a-f]+\.\.[0-9a-f]+)/.exec(l); if (ix) { cur = []; m.set(ix[1]!, cur); } continue; }
+      const h = l.startsWith("@@") ? /^@@ -\S+ \+(\d+)/.exec(l) : null;
+      if (h) at = Number(h[1]) - 1; else if (at >= 0 && l.startsWith("+")) { while (cur.length < at) cur.push(""); cur[at++] = l.slice(1); } // before the first @@ a "+++" line is the header
+    }
+    return m;
+  };
+  let head = "", files: string[] = [], step = `${a.ref} could not be read`, root: string | null = null;
   try {
-    head = git(a.repoDir, ["rev-parse", "-q", "--verify", `${a.ref}^{commit}`]).trim();
+    head = git(["rev-parse", "-q", "--verify", `${a.ref}^{commit}`]).trim();
     step = "no base commit is recorded, so the added lines are not known"; if (!a.base || !/^[0-9a-f]{40,64}$/.test(a.base)) throw new Error(step);
     step = `the change since ${a.base.slice(0, 12)} could not be read`;
     const net = changed(a.base, head); files = [...net.keys()];
-    const rounds = files.length ? [{ from: a.base, at: head, files }] : [];
+    const rounds = files.length ? [{ from: a.base, at: head, files: net }] : [];
     step = "the commits this push sends could not be read";
-    for (const l of git(a.repoDir, ["rev-list", "--parents", "--no-merges", head, "--not", a.base, "--remotes=origin"]).split("\n").filter(Boolean)) {
-      const [at, from = a.base] = l.split(" ") as [string, string?], own = [...changed(from, at)].filter(([f, blob]) => net.get(f) !== blob).map(([f]) => f);
-      const past = own.length ? changed(a.base, at) : null, left = own.filter((f) => past!.has(f)); // a file put back to what the base has adds nothing new
-      if (left.length) rounds.push({ from, at, files: left });
+    for (const l of git(["rev-list", "--parents", "--no-merges", head, "--not", a.base, "--remotes=origin"]).split("\n").filter(Boolean)) {
+      const [at, from = a.base] = l.split(" ") as [string, string?], own = [...changed(from, at)].filter(([f, c]) => net.get(f)?.now !== c.now);
+      const past = own.length ? changed(a.base, at) : null, left = new Map(own.filter(([f]) => past!.has(f))); // a file put back to what the base has adds nothing new
+      if (left.size) rounds.push({ from, at, files: left });
     }
-    if (rounds.length) {
-      step = "the pushed commit could not be checked out for the scan";
-      root = mkdtempSync(join(tmpdir(), "loki-push-scan-")); wt = join(root, "tree");
-      git(a.repoDir, ["worktree", "add", "-q", "--detach", "--no-checkout", wt, head]);
-    }
-    for (const r of rounds) {
-      step = r.at === head ? "the pushed commit could not be checked out for the scan" : `commit ${r.at.slice(0, 12)} could not be checked out for the scan`;
-      git(wt, ["-c", "core.sparseCheckout=false", "read-tree", r.at]);
-      for (let i = 0; i < r.files.length; i += 200) git(wt, ["-c", "core.sparseCheckout=false", "-c", "core.symlinks=false", "checkout-index", "-f", "--", ...r.files.slice(i, i + 200)]); // a symlink as its target's text, which is what is pushed
-      if (r.files.some((f) => !existsSync(join(wt, f)))) throw new Error(step); // the scanner reads a missing file as a deleted one
+    if (files.length > 100) process.stderr.write(`loki: checking ${files.length} changed files for secrets before the push\n`);
+    root = mkdtempSync(join(tmpdir(), "loki-push-scan-"));
+    for (const [n, r] of rounds.entries()) {
+      step = r.at === head ? "the lines this push adds could not be read" : `the lines commit ${r.at.slice(0, 12)} adds could not be read`;
+      const lines = addedLines(r.from, r.at), dir = join(root, String(n)), todo: string[] = [];
+      for (const [f, c] of r.files) {
+        const text = lines.get(`${c.was}..${c.now}`), to = join(dir, f);
+        if (text === undefined || !to.startsWith(`${dir}/`)) throw new Error(step); // no diff for a changed file, or a path that leaves the folder: not read, never clean
+        if (!text.length && !c.fresh) continue; // only lines were removed
+        mkdirSync(dirname(to), { recursive: true }); writeFileSync(to, text.join("\n") + "\n", { flag: "wx" }); todo.push(f); // wx: two names this disk cannot tell apart are not read as one
+      }
       step = "the scan stopped with an error";
       const got: typeof found = [], tag = r.at === head ? "" : ` in commit ${r.at.slice(0, 12)}`;
-      for (let i = 0; i < r.files.length; i += 150) await runSecretScan({ repoDir: wt } as RunContext, r.files.slice(i, i + 150), { scanAddedSince: r.from, secretsOnly: true, ...(a.secretScanShPath ? { secretScanShPath: a.secretScanShPath } : {}) }, got, new Set()); // in batches: each scan has its own 30 s limit
+      for (let i = 0; i < todo.length; i += 150) { const part = todo.slice(i, i + 150); await runSecretScan({ repoDir: dir } as RunContext, part, { pushScan: { fresh: part.filter((f) => r.files.get(f)!.fresh) }, ...(a.secretScanShPath ? { secretScanShPath: a.secretScanShPath } : {}) }, got, new Set()); } // in batches: each scan has its own 30 s limit
       for (const c of got) {
         found.push(!tag ? c : { ...c, ...(c.reason ? { reason: `${c.reason}${tag}` } : {}), ...(c.secret_matches ? { secret_matches: c.secret_matches.map((m) => `${m}${tag}`) } : {}) });
         for (const n of c.secret_names ?? []) if (!tag || !net.has(n)) names.add(`${n}${tag}`);
+        for (const p of c.possible_secrets ?? []) possible.add(`${p}${tag}`);
       }
       if (got.some((c) => c.result === "fail")) break; // refused already: an older version of the same line is not listed again
     }
-  } catch { gaps.push(step); } finally {
-    if (root) { try { git(a.repoDir, ["worktree", "remove", "--force", wt]); } catch { /* pruned by git later */ } rmSync(root, { recursive: true, force: true }); }
-  }
+  } catch { gaps.push(step); } finally { if (root) rmSync(root, { recursive: true, force: true }); }
   for (const c of found) if (c.result === "not_run") gaps.push(c.reason ?? "secret-scan.sh not found");
   const named = names.size ? `no secret was found, but the name of ${[...names].join(", ")} looks like a secret file` : "";
   const bad = found.filter((c) => c.result === "fail"), result = bad.length ? "fail" as const : gaps.length ? "not_run" as const : "pass" as const, reason = (bad.length ? bad.map((c) => c.reason ?? "") : gaps.length ? [...new Set(gaps)] : [named]).filter(Boolean).join("; ");
-  const check = { name: "security scan", cmd: "secret-scan.sh", result, duration_s: (Date.now() - t0) / 1000, before_push: true, head_sha: head, base_sha: a.base ?? null, files: files.length, ...(reason ? { reason } : {}), ...(bad.length ? { secret_matches: bad.flatMap((c) => c.secret_matches ?? []) } : {}), ...(names.size ? { secret_names: [...names] } : {}) };
-  const refusal = secretPushRefusal({ checks: [check] }, "");
+  const check = { name: "security scan", cmd: "secret-scan.sh", result, duration_s: (Date.now() - t0) / 1000, before_push: true, head_sha: head, base_sha: a.base ?? null, files: files.length, ...(reason ? { reason } : {}), ...(bad.length ? { secret_matches: bad.flatMap((c) => c.secret_matches ?? []) } : {}), ...(names.size ? { secret_names: [...names] } : {}), ...(possible.size ? { possible_secrets: [...possible] } : {}) };
+  const refusal = secretPushRefusal({ checks: [check] }, ""), places = [...possible];
+  if (places.length && !refusal) process.stderr.write(`loki: ${places.slice(0, 10).join(", ")}${places.length > 10 ? ` and ${places.length - 10} more` : ""} may hold a secret (no known key format, so the push goes on): read ${places.length > 1 ? "those lines" : "that line"}\n`);
   return { check, refusal: refusal && { ...refusal, command: `git push -u origin ${a.branch}` }, note: result === "not_run" ? `not run: security scan (${reason})` : result === "pass" && named ? `security scan: ${named}` : null };
 }
 /** PUSH-SCAN: the one line printed when the push goes on with a note (an unfinished scan, or a secret-like file name). */

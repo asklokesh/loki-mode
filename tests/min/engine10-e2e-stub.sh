@@ -1691,10 +1691,11 @@ grep -q 'q7ZpLm4Rt8' <<< "$OUT" && bad "secret match: the matched text was print
 # PUSH-SCAN: verify's security scan runs on the high tier only, so a low or medium risk change with a secret was pushed unscanned. Every push now scans
 # the commit it sends first (stages/pr.ts scanBeforePush, the same runSecretScan). A low risk run that adds the planted line pushes nothing, keeps its branch and
 # prints the same refusal line; a clean low risk run is pushed; both leave a test.result of stage pr in events.jsonl.
-# Plants to try (not yet run): PSa pr.ts runPr: set `refused = null` after the scan (the planted run reaches the origin); PSb pr.ts scanBeforePush: scan
-# a.repoDir in place of wt (the checkout is back on main, so the planted run passes); PSc pr.ts: drop `scanNote` from the verdict line (the broken scanner opens
+# A generic match that is no key format and does not look generated (code-*, weak) is named in one line and pushed as it was.
+# Plants to try (not yet run): PSa pr.ts runPr: set `refused = null` after the scan (the planted run reaches the origin); PSb deep.ts pushScan: skip the firm
+# scan and keep the first one's hits (the code-* cells refuse); PSj pr.ts addedLines: keep context lines as added (base-only refuses); PSc pr.ts: drop `scanNote` from the verdict line (the broken scanner opens
 # a ready PR); PSf pr.ts scanBeforePush: drop the rev-list loop (history and history-drop pass); PSg deep.ts: drop byName from hits (npmrc refuses); PSh supervisor.ts:
-# prDraft = verdict !== "VERIFIED" (the .npmrc run reads as ready); PSi pr.ts runPr: skip the scan on a recorded pass (runpr-recorded-pass); PSd deep.ts: drop the "./" prefix (the roottest cell refuses); PSe any push route: call runPushPr without the scan (the routes leg).
+# prDraft = verdict !== "VERIFIED" (the .npmrc run reads as ready); PSi pr.ts runPr: skip the scan on a recorded pass (runpr-recorded-pass); PSd deep.ts: drop the "./" prefix (the roottest cell names a place); PSe any push route: call runPushPr without the scan (the routes leg).
 push_scan_facts() { python3 -I - "$RUNDIR" <<'PY'
 import json, os, sys
 rd = sys.argv[1]
@@ -1714,7 +1715,6 @@ f="$(push_scan_facts)"; br="loki/$(basename "$RUNDIR")"
 [ -n "$(git -C "$REPO" rev-parse --verify -q "$br")" ] && ok "push scan: the run branch is kept locally" || bad "push scan: the run branch is gone"
 has "push scan: the same refusal line as the high tier" "$OUT" "engine10: run $(basename "$RUNDIR"): not pushed: the security scan matched a secret at calc.ts:5; review it, then push by hand: git push -u origin $br"
 grep -q 'q7ZpLm4Rt8' <<< "$OUT" && bad "push scan: the matched text was printed" || ok "push scan: the matched text is never printed"
-git -C "$REPO" worktree list | grep -q 'loki-push-scan' && bad "push scan: the throwaway worktree was left" || ok "push scan: the throwaway worktree is gone"
 run_pr pushclean none LOKI_RISK_TIER=low
 f="$(push_scan_facts)"; br="loki/$(basename "$RUNDIR")"
 [ "$f" = 'False 1 1 pass null True 0' ] && [ -n "$(git -C "$D/origin.git" rev-parse --verify -q "$br")" ] && ok "push scan: a clean low risk run is pushed and its pull request opened, with the passing scan recorded" || { bad "push scan clean facts: $f"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
@@ -1727,7 +1727,7 @@ grep -q '^PR: .*(draft' <<< "$OUT" && ok "push scan: the summary shows the pull 
 
 # Unit: scanBeforePush and the routes that share it, over a throwaway repository whose checkout stays on main (as a finished run leaves it). The planted
 # values are assembled here, so no secret-shaped literal is in the repository.
-PS="$T/pushscan"; mkdir -p "$PS/r"; git -C "$PS/r" init -q -b main; git -C "$PS/r" config user.name e2e; git -C "$PS/r" config user.email e2e@example.invalid
+PS="$T/pushscan"; mkdir -p "$PS/r" "$PS/tmp"; git -C "$PS/r" init -q -b main; git -C "$PS/r" config user.name e2e; git -C "$PS/r" config user.email e2e@example.invalid
 cat > "$PS/t.ts" <<'TS'
 const SRC = process.env.PS_SRC!, D = process.env.PS_DIR!, R = `${D}/r`;
 const { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync, chmodSync } = await import("node:fs"), { dirname } = await import("node:path"), { execFileSync } = await import("node:child_process");
@@ -1752,9 +1752,18 @@ branch("npmrc", () => put(".npmrc", "engine-strict=true\n"));
 branch("names-exempt", () => { put(".env.example", "PORT=1\n"); put("tests/certs/ca.pem", "public\n"); });
 branch("env-real", () => put(".env", `T=${tok}\n`));
 branch("docs", () => put("README.md", "only words\n"));
+// ordinary code the generic matcher flags: pushed, with the place recorded; a generated-looking value is refused wherever it is
+const codeLines = ["  maxTokens: DEFAULT_MAX_TOKENS,", "  constructor(private authService: AuthenticationService) {}", 'const TOKEN_KEY = "autonomi.cloud.token";', "// DB: postgres://u:p@h/db"];
+codeLines.forEach((l, i) => branch(`code-${i}`, () => put("src/c.ts", `\n${l}\n`)));
+branch("generated", () => put("src/g.ts", `export const cfg = { apiKey: "${"q7Zp" + "Lm4Rt8" + "Vw2Xy6Bn"}" };\n`));
+branch("plusplus", () => put("src/p.ts", `++ ${tok}\n`));
 const out: string[] = [];
 for (const n of ["new", "base-only", "deletes", "roottest", "roottest-real", "link", "npmrc", "names-exempt", "env-real", "history-back", "docs"]) out.push(`${n}=${await scan(n)}`);
 out.push(`history=${(await scan("history")).replace(h1.slice(0, 12), "H1")}`, `history-drop=${(await scan("history-drop")).replace(h2.slice(0, 12), "H2")}`);
+out.push(`code=${(await Promise.all(codeLines.map(async (_l, i) => { const s = await p.scanBeforePush({ repoDir: R, base, ref: `refs/heads/loki/code-${i}`, branch: "b" }); return `${s.check.result}/${s.refusal}/${s.note}/${(s.check.possible_secrets as string[]).join("+")}`; }))).join(" ")}`, `generated=${await scan("generated")}`, `plusplus=${await scan("plusplus")}`);
+// a required filter driver in the repository's own config (git-crypt, a local LFS install) neither stops the scan nor changes what it reads
+branch("filtered", () => { put(".gitattributes", "*.enc filter=f\n"); put("a.enc", "plain words\n"); }); for (const [k, v] of [["clean", "cat"], ["smudge", "cat"], ["required", "true"]] as const) g("config", `filter.f.${k}`, v);
+out.push(`filtered=${await scan("filtered")}`);
 g("update-ref", "refs/remotes/origin/pushed", h1); out.push(`history-public=${await scan("history")}`); g("update-ref", "-d", "refs/remotes/origin/pushed");
 // modernize: a fresh run scans from its own start, a resumed one from the recorded start, an old log from where the branch left origin's default branch
 const mc = await import(`${SRC}/util/modernize_coordinator.ts`), ml = await import(`${SRC}/engine10/modernize/log.ts`), mid = "mod-20261219T000000Z-abcdef", later = g("rev-parse", "loki/docs");
@@ -1776,8 +1785,9 @@ const high = (result: string) => ({ checks: [{ name: "security scan", result, ..
 out.push(`runpr-secret=${await runPr("new", {})}`, `runpr-broken=${await runPr("docs", {}, { secretScanShPath: `${D}/none.sh` })}`, `runpr-recorded-fail=${await runPr("docs", high("fail"))}`, `runpr-recorded-pass=${(await runPr("new", high("pass")))}`, `runpr-name=${await runPr("npmrc", {})}`);
 console.log(out.join("\n"));
 TS
-U="$(cd "$ROOT/loki-ts" && PS_SRC="$ROOT/loki-ts/src" PS_DIR="$PS" LOKI_PR_LABEL=0 GH_CONFIG_DIR="$PS/gh" PATH="$FIX/bin:$PATH" bun "$PS/t.ts" 2>"$PS/err")"
+U="$(cd "$ROOT/loki-ts" && PS_SRC="$ROOT/loki-ts/src" PS_DIR="$PS" TMPDIR="$PS/tmp" LOKI_PR_LABEL=0 GH_CONFIG_DIR="$PS/gh" PATH="$FIX/bin:$PATH" bun "$PS/t.ts" 2>"$PS/err")"
 for want in "new=fail|src/a.ts:2|-" "base-only=pass|-|-" "deletes=pass|-|-" "roottest=pass|-|-" "roottest-real=fail|tests/login.ts:1|-" "link=fail|note:1|-" "docs=pass|-|-" \
+    "code=pass/null/null/src/c.ts:2 pass/null/null/src/c.ts:2 pass/null/null/src/c.ts:2 pass/null/null/src/c.ts:2" "generated=fail|src/g.ts:1|-" "plusplus=fail|src/p.ts:1|-" "filtered=pass|-|-" \
     "npmrc=pass|-|security scan: no secret was found, but the name of .npmrc looks like a secret file" "names-exempt=pass|-|-" "env-real=fail|.env:1|-" "history-back=pass|-|-" \
     "history=fail|src/h.ts:1 in commit H1|-" "history-drop=fail|creds.txt:1 in commit H2|-" "history-public=pass|-|-" "wavebase=start,null,start,base,base" \
     "noscanner=not_run|-|not run: security scan (secret-scan.sh not found)" "nobase=not_run|-|not run: security scan (no base commit is recorded, so the added lines are not known)" \
@@ -1787,6 +1797,8 @@ for want in "new=fail|src/a.ts:2|-" "base-only=pass|-|-" "deletes=pass|-|-" "roo
     grep -qxF -- "$want" <<< "$U" && ok "push scan unit: $want" || bad "push scan unit: want $want, got: $(grep "^${want%%=*}=" <<< "$U" || tail -2 "$PS/err")"
 done
 grep -q 'not run: security scan (secret-scan.sh not found); pushing loki/docs anyway, so check the diff for secrets before you merge' "$PS/err" && ok "push scan unit: an unfinished scan prints its one line" || bad "push scan unit: no line for the unfinished scan: $(tail -3 "$PS/err")"
+[ -z "$(find "$PS/tmp" -maxdepth 1 -name 'loki-push-scan-*')" ] && ok "push scan unit: the throwaway folders are gone" || bad "push scan unit: a throwaway folder was left"
+grep -q '^loki: src/c.ts:2 may hold a secret (no known key format, so the push goes on): read that line$' "$PS/err" && ok "push scan unit: a possible secret prints its one line" || bad "push scan unit: no line for a possible secret: $(tail -3 "$PS/err")"
 # Routes: each file that starts a push of work, through the push script or with git itself, calls the scan; a new file that spawns push-pr shows up in the list.
 PSR=""
 for r in commands/issues_combine.ts:runScannedPushPr commands/issues_run.ts:runScannedPushPr commands/issues_run.ts:scanBeforePush commands/queue.ts:scanBeforePush runner/attempts.ts:scanBeforePush util/pr_lessons.ts:scanBeforePush util/modernize_coordinator.ts:scanBeforePush; do

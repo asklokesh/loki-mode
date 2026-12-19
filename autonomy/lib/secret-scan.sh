@@ -22,7 +22,10 @@ _commit_scan_secret_file() {
     # (autonomy/verify.sh verify_secret_scan_file) so the commit-time gate matches
     # the verification gate's behavior. Top-level (not nested) so tests can
     # override it for the mutation/non-vacuity proof.
-    local file="${1:-}"
+    # A second argument "firm" (the scan before a push, deep.ts pushScan) counts only what is a key by itself: a tier 1 format, or a tier 2
+    # value that looks generated (one run of 16 or more letters and digits with three separate groups of digits). An identifier, a
+    # dotted name or a word list (`maxTokens: DEFAULT_MAX_TOKENS`, TOKEN_KEY = "app.cloud.token") is not.
+    local file="${1:-}" strength="${2:-}"
     [ -n "$file" ] && [ -f "$file" ] || return 1
 
     # TEMPLATE / FIXTURE PATHS: a file whose NAME declares it is an example is
@@ -57,14 +60,13 @@ _commit_scan_secret_file() {
         '(^|[^A-Za-z0-9])SK[0-9a-f]{32}([^A-Za-z0-9]|$)'  # Twilio API key SID
         'AccountKey=[A-Za-z0-9+/]{40,}={0,2}'       # Azure storage account key
     )
-    local p
-    for p in "${tier1[@]}"; do
-        # -e terminates option parsing so a pattern beginning with '-' (the PEM
-        # block) is not mistaken for a flag.
-        if LC_ALL=C grep -Eq -e "$p" "$file" 2>/dev/null; then
-            return 0
-        fi
-    done
+    # One grep for all formats: a push scans every changed file. -e terminates option
+    # parsing so a pattern beginning with '-' (the PEM block) is not mistaken for a flag.
+    local p formats=()
+    for p in "${tier1[@]}"; do formats+=(-e "$p"); done
+    if LC_ALL=C grep -Eq "${formats[@]}" "$file" 2>/dev/null; then
+        return 0
+    fi
 
     # Deny filter for TIER 2: a matched line is IGNORED if it is plainly a
     # placeholder or an environment-variable reference rather than a literal.
@@ -96,6 +98,11 @@ _commit_scan_secret_file() {
     # A parser's `const tokens = tokenizeSearchQuery(input);` failed a whole run as a "secret match" (FireLater#24, 2026-11-16).
     local kept
     kept="$(LC_ALL=C grep -EiI "$tier2|$bearer|$uricred" "$file" 2>/dev/null | LC_ALL=C grep -Eiv "$deny" 2>/dev/null)"
+    [ -n "$kept" ] || return 1
+    if [ "$strength" = firm ]; then
+        surviving="$(printf '%s\n' "$kept" | LC_ALL=C grep -Eio "($tier2|$bearer|$uricred)"'\(?' 2>/dev/null | LC_ALL=C grep -v '($' 2>/dev/null | LC_ALL=C grep -Eo '[A-Za-z0-9]{16,}' 2>/dev/null | LC_ALL=C grep -E '[0-9][A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*[0-9][A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*[0-9]' 2>/dev/null)"
+        [ -n "$surviving" ]; return
+    fi
     # In a source file whose language quotes its string literals, a generic match whose unquoted value is a member chain is code, not a literal:
     # `tokens: record.finish.tokens,` (opencode packages/core/src/session/runner/step.ts) failed the security scan and refused the push on all
     # 5 oc58562 seeds. Any other unquoted value (KEY=value inside a string, a comment, a docstring, a hex number) still counts, as do quoted
