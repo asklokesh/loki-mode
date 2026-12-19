@@ -1,7 +1,8 @@
 // One repository's page (#repo/<name>): its pieces of work with attempts and spend (GET /v1/work?repo=), the totals they add up to, and what
 // Loki knows about it (GET /v1/repo/knowledge: the instructions files and notes as the route returns them). Read only. Hand in work opens New
 // work with this repository set when the shell passes onHandIn; without it the button is not drawn. Its open GitHub issues, with a start of several,
-// are the Open issues card (RepoIssues.tsx), drawn above the work list.
+// are the Open issues card (RepoIssues.tsx), drawn above the work list. The Loki verify card (VerifySetup.tsx) comes first: it needs no run of Loki.
+// A repository this machine has no checkout and no work for gets one plain sentence, not empty cards and not an error.
 import { useEffect, useState, type ReactNode } from "react";
 import { getKnowledge, getRunners, getWork, HttpError, notServed, type RepoKnowledge, type Runner, type WorkItem } from "../api";
 import { href, withQuery } from "../lib/router";
@@ -13,28 +14,30 @@ import { VerifySetup } from "./VerifySetup";
 
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 
-export interface RepoData { work: WorkItem[] | null; workErr: string | null; workMissing: boolean; know: RepoKnowledge | null; knowErr: string | null; runners?: Runner[] | null } // runners: HUB FILTERS R2, the runners seen for this repository (null: not loaded or not served)
+export interface RepoData { work: WorkItem[] | null; workErr: string | null; workMissing: boolean; know: RepoKnowledge | null; knowErr: string | null; /** the machine has no checkout under this name (knowledge answered repo_unknown) */ noCheckout?: boolean; runners?: Runner[] | null } // runners: HUB FILTERS R2, the runners seen for this repository (null: not loaded or not served)
 
 /** The Open issues card of one repository, keyed by it: going to another repository's page mounts a new card (fresh list, selection and result),
  *  so a start still in flight on the old one can never fill the new page with the old repository's issues or answer. */
 export const issuesCard = (name: string): ReactNode => (name ? <IssuesCard key={name} repo={name} /> : null);
 
-/** The repository page, pure in its props, so a test can draw it from fixed data. issues is the Open issues card (IssuesCard, or IssuesView in a test). */
-export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: string; d: RepoData; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode }) {
-  const t = d.work ? workTotals(d.work) : null;
+/** The repository page, pure in its props, so a test can draw it from fixed data. issues is the Open issues card (IssuesCard, or IssuesView in a test); setup replaces the
+ *  Loki verify card in a test (the page passes none and the card loads itself). */
+export function RepoView({ name, d, onShowWork, onHandIn, issues, setup }: { name: string; d: RepoData; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode; setup?: ReactNode }) {
+  const t = d.work ? workTotals(d.work) : null, unknown = !!d.noCheckout && d.work?.length === 0;
   return (
     <section className="page">
       <div className="dwrap">
-        <p className="lede">Every piece of work Loki has recorded in this repository, with its attempts and what it cost.</p>
+        <p className="lede">{unknown ? "Loki has not worked in this repository on this machine." : "Every piece of work Loki has recorded in this repository, with its attempts and what it cost."}</p>
         <div className="btns">
           {onHandIn ? <button className="btn pri" onClick={() => onHandIn(name)}><Icon id="plus" />Hand in work</button> : null}
-          <button className="btn" onClick={() => onShowWork(name)}>Show its runs in All work</button>
+          {unknown ? null : <button className="btn" onClick={() => onShowWork(name)}>Show its runs in All work</button>}
         </div>
 
-        {name ? <VerifySetup repo={name} /> : null}
-        {issues ?? null}
+        {name ? (setup ?? <VerifySetup key={name} repo={name} />) : null}
+        {unknown ? null : issues ?? null}
 
-        {d.workMissing ? <div className="card"><p className="plain">This control service does not list pieces of work yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</p></div>
+        {unknown ? null
+          : d.workMissing ? <div className="card"><p className="plain">This control service does not list pieces of work yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</p></div>
           : d.workErr ? <div className="err" role="status">{d.workErr}</div>
           : !t ? <div className="empty">Loading</div>
           : (
@@ -67,7 +70,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
             <p className="plain">{d.runners.map((r) => `${r.name}${r.where ? ` (${r.where})` : ""}, ${r.state}${r.version ? `, Loki ${r.version}` : ""}`).join("; ")}. <a href={withQuery(href.hub("runners"), { repo: name, include_gone: "1" })}>See them on Runners</a></p>
           </div>
         ) : null}
-        <div className="card">
+        {unknown ? null : <div className="card">
           <h3>What Loki knows about this repository</h3>
           {d.knowErr ? <p className="plain">{d.knowErr}</p> : !d.know ? <div className="empty">Loading</div> : (
             <>
@@ -84,7 +87,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
               </ul>
             </>
           )}
-        </div>
+        </div>}
       </div>
     </section>
   );
@@ -107,9 +110,11 @@ export function Repo({ name, onShowWork, onHandIn, tick = 0 }: { name: string; o
     let alive = true;
     const put = (p: Partial<RepoData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
     getKnowledge(name).then((k) => put({ know: k, knowErr: null }))
-      .catch((e: unknown) => put({ know: null, knowErr: e instanceof HttpError && e.code === "repo_unknown" ? "Loki has no checkout of this repository on the machine that serves this page, so it cannot read its instructions here." : (e as Error).message }));
+      .catch((e: unknown) => put({ know: null, noCheckout: e instanceof HttpError && e.code === "repo_unknown", knowErr: e instanceof HttpError && e.code === "repo_unknown" ? "Loki has no checkout of this repository on the machine that serves this page, so it cannot read its instructions here." : (e as Error).message }));
     return () => { alive = false; };
   }, [name]);
   useEffect(() => { if (!name) return; let alive = true; getRunners({ repo: name, include_gone: "1" }).then((r) => { if (alive) setD((o) => ({ ...o, runners: r.runners })); }).catch(() => { if (alive) setD((o) => ({ ...o, runners: null })); }); return () => { alive = false; }; }, [name, tick]); // HUB FILTERS R2
-  return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} issues={issuesCard(name)} />;
+  // The issues card asks GitHub, so it waits until both answers say the machine knows the repository: a name it does not know never flashes an error.
+  const settled = (d.work || d.workErr) && (d.know || d.knowErr);
+  return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} issues={settled ? issuesCard(name) : null} />;
 }
