@@ -54,8 +54,8 @@
 #   23. autonomy/route.sh: accept --engine legacy again: the --engine legacy and LOKI_ENGINE=legacy refusal route checks fail.
 #   24. retired with the legacy engine (#777).
 #   25. loki-ts/src/commands/start.ts: the PRD_MAX refusal put back: the two over-100000-byte --dry-run checks fail.
-#   First screen: in an empty folder with no git and a fresh HOME, `loki --help` exits 0, lists exactly the 11 core
-#              commands (start chat status verify receipt stop undo deploy doctor config control), points a new user at
+#   First screen: in an empty folder with no git and a fresh HOME, `loki --help` exits 0, lists exactly the commands with
+#              real-run or suite evidence (start status verify verify-pr stop doctor control), points a new user at
 #              `loki doctor --fix`, shows none of the old front-page commands as a row (edit quick setup models plan resume
 #              cost), and each of those old names still runs (--help exits 0).
 #   26. autonomy/lib/help-core.sh: add a `quick` row to help_core_commands: the first-screen rows check fails.
@@ -473,12 +473,12 @@ out="$(cd "$REPO" && "${l009_env[@]}" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" 
 [ "$rc" -eq 0 ] && ok "--dry-run on a PRD over 100000 bytes previews it (exit 0)" || bad "--dry-run on a PRD over 100000 bytes exited $rc: $(tail -2 <<< "$out")"
 case "$out" in *"over the 100000-byte limit"*|*"legacy engine"*) bad "--dry-run on a PRD over 100000 bytes still names a size limit or the legacy engine" ;; *) ok "--dry-run on a PRD over 100000 bytes names no size limit and no legacy engine" ;; esac
 
-# First screen of a new user: empty folder, fresh HOME, no git. The front page is the 11 core commands; old names still run.
+# First screen of a new user: empty folder, fresh HOME, no git. The front page lists the commands with real-run or suite evidence; old names still run.
 FS="$T/first-screen"; mkdir -p "$FS"
 out="$(cd "$FS" && bash "$ROOT/bin/loki" --help 2>&1 </dev/null)"; rc=$?
 [ "$rc" -eq 0 ] && ok "first screen: loki --help in an empty folder exits 0" || bad "first screen: loki --help exited $rc"
 fs_rows="$(printf '%s\n' "$out" | awk '/^  [a-z]/ && $1 != "loki" { print $1 }' | sort | tr '\n' ' ')"
-[ "$fs_rows" = "chat config control deploy doctor receipt start status stop undo verify " ] && ok "first screen: exactly the 11 core commands" || bad "first screen rows: '$fs_rows'"
+[ "$fs_rows" = "control doctor start status stop verify verify-pr " ] && ok "first screen: the commands with real-run or suite evidence (the code-only core commands are in loki help all)" || bad "first screen rows: '$fs_rows'"
 has "first screen: points a new user at loki doctor --fix" "$out" "first run: loki doctor --fix"
 old_bad=""
 for c in edit quick setup models plan resume cost; do
