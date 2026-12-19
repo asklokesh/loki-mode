@@ -297,18 +297,18 @@ def perms(j):
     m = re.search(r"^    permissions:\n((?:      .*\n)+)", j, re.M); return sorted(re.findall(r"^      ([\w-]+): (\w+)", m.group(1), re.M)) if m else None
 hit = [w for w in ("asklokesh/loki-mode", "ubuntu-latest", "upload-artifact", "download-artifact", "pull_request_target", "uses:", "actions/") if w in text]
 on = re.search(r"^on:\n((?:[ ].*\n)+)", text, re.M).group(1)
-print("N1 " + ("ok" if not hit and re.fullmatch(r"  pull_request:\n    types: \[opened, synchronize, reopened, edited\].*\n", on) and text.count("runs-on: ['self-hosted', 'linux']") == 2 else "bad: %s %r" % (hit, on)))
+print("N1 " + ("ok" if not hit and re.fullmatch(r"  pull_request:\n    types: \[opened, synchronize, reopened, edited\].*\n  merge_group:.*\n", on) and text.count("runs-on: ['self-hosted', 'linux']") == 3 else "bad: %s %r" % (hit, on)))
 runs = re.findall(r"^        run: \|\n((?:          .*\n|\n)+)", text, re.M)
 v, r, bun = job("verify"), job("report"), re.search(r"bun-version: (\S+)", reusable).group(1)
 ok2 = perms(v) == [("contents", "read"), ("issues", "read"), ("pull-requests", "read")] and perms(r) == [("checks", "write")] and re.search(r"^permissions: \{\}$", text, re.M) \
-    and len(runs) == 5 and not any("${{" in x for x in runs) and all("loki-mode@%s bun@%s\n" % (version, bun) in j for j in (v, r)) and "git " not in "".join(re.findall(r"^          .*\n", r, re.M))
+    and len(runs) == 6 and not any("${{" in x for x in runs) and all("loki-mode@%s bun@%s\n" % (version, bun) in j for j in (v, r)) and "git " not in "".join(re.findall(r"^          .*\n", r, re.M))
 print("N2 " + ("ok" if ok2 else "bad: %s %s %d" % (perms(v), perms(r), len(runs))))
 for i, x in enumerate(runs): open("%s/srv-run%d.sh" % (out, i), "w").write(re.sub(r"^          ", "", x, flags=re.M))
 PY
 )"
 grep -qx 'N1 ok' <<< "$nres" && [ "$rc" = 0 ] && grep -q "not yet been run on a real one" <<< "$srv" && ok "N1 init --host writes a self-contained file: pull_request only, the given runner labels, no action, no reusable workflow, no GitHub-hosted runner, no artifact" || bad "N1 rc=$rc $nres $srv"
 grep -qx 'N2 ok' <<< "$nres" && ok "N2 it keeps the two jobs apart (read-only verify, checks: write report with no checkout), has no expression in a script, and installs this loki-mode and the reusable workflow's Bun, both exact" || bad "N2 $nres"
-synt=0; for f in "$T"/srv-run[0-4].sh; do bash -n "$f" 2>/dev/null || synt=1; done
+synt=0; for f in "$T"/srv-run[0-5].sh; do bash -n "$f" 2>/dev/null || synt=1; done
 # handover <runner temp>: the hand-over step as the runner runs it; prints what it put in GITHUB_OUTPUT.
 handover() { : > "$1/gh-out"; RUNNER_TEMP="$1" GITHUB_OUTPUT="$1/gh-out" bash --noprofile --norc -eo pipefail "$T/srv-run2.sh" >/dev/null 2>&1; local hrc=$?; cat "$1/gh-out"; return "$hrc"; }
 mkdir -p "$T/rt1/loki-verify" "$T/rt2/loki-verify" "$T/rt3"; cp "$T/res.json" "$T/rt1/loki-verify/verify-pr-result.json"; head -c 200000 /dev/zero | tr '\0' x > "$T/rt2/loki-verify/verify-pr-result.json"
@@ -336,13 +336,13 @@ lk8="$(K --link o/r --branch main --host ghe.example.com --runs-on self-hosted,l
 # N4-N6: --runs-on on github.com writes the file that calls no action and no reusable workflow; without it nothing changes.
 mkdir -p "$T/gh1" "$T/gh2" && git -C "$T/gh1" init -q && git -C "$T/gh2" init -q
 g1="$(cd "$T/gh1" && L verify-pr init --runs-on ubuntu-latest 2>&1)"; grc=$?; GWF="$T/gh1/.github/workflows/loki-verify.yml"
-if [ "$grc" = 0 ] && ! grep -q 'uses:' "$GWF" && grep -q 'GH_TOKEN: ${{ github.token }}' "$GWF" && ! grep -q 'GH_ENTERPRISE_TOKEN' "$GWF" && [ "$(grep -c '^    runs-on: ubuntu-latest$' "$GWF")" = 2 ] && grep -qx '# Written by `loki verify-pr init --runs-on ubuntu-latest`. Uses no action and no artifact.' "$GWF" \
+if [ "$grc" = 0 ] && ! grep -q 'uses:' "$GWF" && grep -q 'GH_TOKEN: ${{ github.token }}' "$GWF" && ! grep -q 'GH_ENTERPRISE_TOKEN' "$GWF" && [ "$(grep -c '^    runs-on: ubuntu-latest$' "$GWF")" = 3 ] && grep -qx '# Written by `loki verify-pr init --runs-on ubuntu-latest`. Uses no action and no artifact.' "$GWF" \
    && grep -q 'This file calls no action and no reusable workflow, so an organization that allows only its own actions can run it.' <<< "$g1" && ! grep -q 'Enterprise Server' <<< "$g1"
-then ok "N4 init --runs-on ubuntu-latest on github.com writes the self-contained file: no uses: line, GH_TOKEN, the labels on both jobs, and it says it calls no action"; else bad "N4 rc=$grc $g1 $(head -c 600 "$GWF")"; fi
+then ok "N4 init --runs-on ubuntu-latest on github.com writes the self-contained file: no uses: line, GH_TOKEN, the labels on all three jobs, and it says it calls no action"; else bad "N4 rc=$grc $g1 $(head -c 600 "$GWF")"; fi
 cp "$GWF" "$T/gh1.before"; (cd "$T/gh1" && L verify-pr init --force >/dev/null 2>&1)
 same=0; cmp -s "$GWF" "$T/gh1.before" && same=1
 sed -i.bak "s/REQUIRE_VERIFIED: 'false'/REQUIRE_VERIFIED: 'true'/" "$GWF"; (cd "$T/gh1" && L verify-pr init --force >/dev/null 2>&1)
-if [ "$same" = 1 ] && [ "$(grep -c '^    runs-on: ubuntu-latest$' "$GWF")" = 2 ] && grep -q "REQUIRE_VERIFIED: 'true'" "$GWF" && ! grep -q 'uses:' "$GWF"; then ok "N5 init --force on that file keeps its runner labels and require-verified (it stays the self-contained file)"; else bad "N5 $(head -c 400 "$GWF")"; fi
+if [ "$same" = 1 ] && [ "$(grep -c '^    runs-on: ubuntu-latest$' "$GWF")" = 3 ] && grep -q "REQUIRE_VERIFIED: 'true'" "$GWF" && ! grep -q 'uses:' "$GWF"; then ok "N5 init --force on that file keeps its runner labels and require-verified (it stays the self-contained file)"; else bad "N5 $(head -c 400 "$GWF")"; fi
 (cd "$T/gh2" && L verify-pr init >/dev/null 2>&1); PWF="$T/gh2/.github/workflows/loki-verify.yml"
 [ "$(wc -l < "$PWF" | tr -d ' ')" -le 11 ] && grep -qx "    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v$VERSION_NOW" "$PWF" && ok "N6 plain init on github.com still writes the ten-line caller of the reusable workflow" || bad "N6 $(cat "$PWF")"
 
@@ -378,6 +378,49 @@ for w in W1 W2 W3 W4; do
         "$w ok") case "$w" in W1) ok "W1 the reusable workflow's only trigger is workflow_call, and pull_request_target appears nowhere outside comments" ;; W2) ok "W2 nothing by default; the verify job (it runs pull request code) reads only: contents, pull-requests, issues" ;;
                    W3) ok "W3 the report job holds only checks: write, checks out nothing, reads the result with reseal --from and posts for the event's head sha" ;; W4) ok "W4 no \${{ }} expression inside any run script (values reach scripts through env)" ;; esac ;;
         *) bad "$w ${line:-missing}" ;;
+    esac
+done
+# Q1-Q5: a merge queue waits for the required check on its own commit, so both generated files list merge_group and the reusable workflow and the
+# server file each have a `queue` job that only answers neutral. verify and report keep their pull_request condition.
+qres="$(python3 -I - "$WF" "$SWF" "$PWF" <<'PYQ'
+import re, sys
+wf, srv, caller = (open(a).read() for a in sys.argv[1:4])
+def strip(t): return "\n".join(l for l in t.split("\n") if not l.lstrip().startswith("#"))
+def job(t, name):
+    m = re.search(r"^  %s:\n((?:(?:    .*)?\n)+?)(?=^  \w|\Z)" % name, strip(t), re.M); return m.group(1) if m else ""
+out = []
+out.append("Q1 " + ("ok" if re.search(r"^  merge_group:", caller, re.M) and re.search(r"^  merge_group:", srv, re.M) and not re.search(r"^  merge_group:", wf, re.M) and "merge_group" in job(wf, "queue") else "bad"))
+res = []
+for label, t in (("reusable", wf), ("server", srv)):
+    q = job(t, "queue")
+    perms = sorted(re.findall(r"^      ([\w-]+): (\w+)", re.search(r"^    permissions:\n((?:      .*\n)+)", q, re.M).group(1), re.M)) if re.search(r"^    permissions:\n((?:      .*\n)+)", q, re.M) else None
+    good = bool(q) and perms == [("checks", "write")] and re.search(r"^    if: github\.event_name == 'merge_group'$", q, re.M) \
+        and not re.search(r"checkout|npm |uses:|\bbun\b|\bloki ", q) and "conclusion=neutral" in q and "require-verified" not in q.lower() and "conclusion=success" not in q
+    res.append("%s %s" % (label, "ok" if good else "bad: %r %r" % (perms, q[:60])))
+out.append("Q2 " + ("ok" if all(r.endswith(" ok") or " ok" in r.split(":")[0] for r in res) and not any("bad" in r for r in res) else "bad: %s" % res))
+conds = []
+for t in (wf, srv):
+    v, r = job(t, "verify"), job(t, "report")
+    conds.append(bool(re.search(r"^    if: .*github\.event_name == 'pull_request'", v, re.M)) and bool(re.search(r"^    if: .*github\.event_name == 'pull_request'", r, re.M)))
+out.append("Q3 " + ("ok" if all(conds) else "bad: %s" % conds))
+bad = []
+for t in (wf, srv):
+    for m in re.finditer(r"^(\s+)run: \|\n((?:\1  .*\n|\n)+)", job(t, "queue"), re.M):
+        if "${{" in m.group(2): bad.append(m.group(2)[:60])
+out.append("Q4 " + ("ok" if not bad and job(wf, "queue") and job(srv, "queue") else "bad: %s" % bad))
+def script(t):
+    q = job(t, "queue"); m = re.search(r"^        run: \|\n((?:          .*\n)+)", q, re.M)
+    return [l.strip() for l in m.group(1).split("\n") if l.strip() and "GH_HOST" not in l and "set -uo" not in l] if m else None
+out.append("Q5 " + ("ok" if script(wf) and script(wf) == script(srv) else "bad"))
+print("\n".join(out))
+PYQ
+)"
+for q in Q1 Q2 Q3 Q4 Q5; do
+    line="$(grep "^$q " <<< "$qres")"
+    case "$line" in
+        "$q ok") case "$q" in Q1) ok "Q1 the caller and the server file list merge_group; the reusable workflow gets it from its caller and has a queue job" ;; Q2) ok "Q2 the queue job (reusable and server file) runs only on merge_group, holds only checks: write, checks out and installs nothing, and posts neutral" ;;
+                   Q3) ok "Q3 verify and report still run only for a pull_request event, in both files" ;; Q4) ok "Q4 no \${{ }} expression inside the queue job's script" ;; Q5) ok "Q5 the queue script is the same in the reusable workflow and the server file" ;; esac ;;
+        *) bad "$q ${line:-missing}" ;;
     esac
 done
 rel="$ROOT/scripts/release.sh"

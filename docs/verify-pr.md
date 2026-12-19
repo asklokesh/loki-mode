@@ -172,6 +172,13 @@ and make "Loki verify" a required check. The setting turns every neutral result 
 verify" blocks only failures, because GitHub lets a neutral check satisfy a required one. With both set, pull requests to a
 branch other than the default one never pass, and neither do pull requests from forks, whose check cannot be posted.
 
+**Merge queues.** With a merge queue, a required check must also run for the queue's own commit, or the queue waits for a
+check that never arrives and the merge fails. The file `init` writes now lists `merge_group` and has a small job for it: it
+runs nothing and posts a neutral "Loki verify" on the queue's commit, saying that the result on the pull request is the
+one that counts. A pull request still has to pass the required check to enter the queue, so `require-verified` is not
+weakened. A file written by an earlier version does not have this: run `loki verify-pr init --force` to get it. This is
+built and tested offline; it has not yet been run on a real merge queue.
+
 **A required check is only as safe as the workflow file.** GitHub runs a `pull_request` workflow from the pull request's own
 version of the file, so someone who can push a branch to the repository can edit `loki-verify.yml`, or add a workflow, and
 post a green "Loki verify" without running anything. If you rely on the check, require a code owner's review for

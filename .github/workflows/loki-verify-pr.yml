@@ -166,3 +166,26 @@ jobs:
           loki verify-pr reseal --from "$RES" --out "$OUT" "${FLAGS[@]}" || RC=$?
           [ ! -f "$OUT/loki-verify-summary.md" ] || cat "$OUT/loki-verify-summary.md" >> "$GITHUB_STEP_SUMMARY"
           exit "$RC"
+
+  queue:
+    # A merge queue waits for the required check on its own commit. Nothing runs again here: this only answers,
+    # neutral, and the result on the pull request is the one that counts. It checks out nothing, installs nothing and
+    # runs no pull request code; it never goes through require-verified, so its neutral stays neutral. The caller must
+    # list merge_group under on: (`loki verify-pr init --force` writes it).
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: write   # the "Loki verify" check run on the queue's commit
+    steps:
+      - name: Answer the merge queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -uo pipefail
+          case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "::error::The merge queue gave no commit to answer for."; exit 1 ;; esac
+          gh api -X POST "repos/$REPO/check-runs" -f name='Loki verify' -f head_sha="$HEAD_SHA" -f status=completed -f conclusion=neutral \
+            -f 'output[title]=Checked on the pull request before it entered the queue' \
+            -f "output[summary]=Loki did not run again on the queue's merge commit. The result on the pull request is the one that counts."

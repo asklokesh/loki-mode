@@ -940,6 +940,11 @@ function runnerLabels(v: string): string[] | null {
   const l = v.split(",").map((x) => x.trim());
   return l.length <= 10 && l.every((x) => /^[A-Za-z0-9][\w.-]{0,99}$/.test(x)) ? l : null;
 }
+/** The step of the `queue` job, in both generated files and in .github/workflows/loki-verify-pr.yml (keep the three equal): it posts the neutral "Loki verify" check on a merge queue's commit. Values come in through env, never inside the script. */
+const QUEUE_SCRIPT = `          case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "::error::The merge queue gave no commit to answer for."; exit 1 ;; esac
+          gh api -X POST "repos/$REPO/check-runs" -f name='Loki verify' -f head_sha="$HEAD_SHA" -f status=completed -f conclusion=neutral \\
+            -f 'output[title]=Checked on the pull request before it entered the queue' \\
+            -f "output[summary]=Loki did not run again on the queue's merge commit. The result on the pull request is the one that counts."`;
 /** The workflow `loki verify-pr init` writes, pinned to this release. For github.com: about ten lines that call the reusable workflow, unless `runsOn` is given (comma-separated runner labels): then the self-contained file below, which uses no action and no reusable workflow, for an organization that allows only its own. For any other `host` (a GitHub Enterprise Server, which cannot call it and has no GitHub-hosted runners and no v4 artifacts): the same two jobs in one self-contained file, for `runsOn` (default self-hosted). `requireVerified` turns that setting on in either file. */
 export function initWorkflow(version: string, o: { host?: string; runsOn?: string; requireVerified?: boolean } = {}): string {
   const host = o.host === undefined ? GITHUB : cleanHost(o.host);
@@ -951,6 +956,7 @@ name: Loki verify
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited] # edited: the branch it targets may have changed
+  merge_group: # a merge queue waits for the required check on its own commit; the queue job answers it
 jobs:
   loki:
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
@@ -982,6 +988,7 @@ name: Loki verify
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited] # edited: the branch it targets may have changed
+  merge_group: # a merge queue waits for the required check on its own commit; the queue job answers it
 permissions: {}
 defaults:
   run:
@@ -991,6 +998,7 @@ env:
   LOKI_TELEMETRY_DISABLED: 'true'
 jobs:
   verify:
+    if: github.event_name == 'pull_request'
     runs-on: ${on}
     timeout-minutes: 60
     concurrency:
@@ -1038,7 +1046,7 @@ ${install}
           echo "result=$B64" >> "$GITHUB_OUTPUT"
   report:
     needs: verify
-    if: \${{ always() && needs.verify.result != 'skipped' && needs.verify.result != 'cancelled' }}
+    if: \${{ always() && github.event_name == 'pull_request' && needs.verify.result != 'skipped' && needs.verify.result != 'cancelled' }}
     runs-on: ${on}
     timeout-minutes: 10
     permissions:
@@ -1071,6 +1079,24 @@ ${install}
           loki verify-pr reseal --from "$RES" --out "$OUT" "\${FLAGS[@]}" || RC=$?
           [ ! -f "$OUT/loki-verify-summary.md" ] || cat "$OUT/loki-verify-summary.md" >> "$GITHUB_STEP_SUMMARY"
           exit "$RC"
+  queue:
+    # A merge queue waits for the required check on its own commit. Nothing runs again here: this only answers, neutral, and
+    # the result on the pull request is the one that counts. It checks out nothing, installs nothing and runs no pull request code.
+    if: github.event_name == 'merge_group'
+    runs-on: ${on}
+    timeout-minutes: 5
+    permissions:
+      checks: write   # the "Loki verify" check run on the queue's commit
+    steps:
+      - name: Answer the merge queue
+        env:
+          ${token}: \${{ github.token }}
+          REPO: \${{ github.repository }}
+          HEAD_SHA: \${{ github.event.merge_group.head_sha }}
+        run: |
+          set -uo pipefail
+          export GH_HOST="\${GITHUB_SERVER_URL#https://}"
+${QUEUE_SCRIPT}
 `;
 }
 const CALLER = ".github/workflows/loki-verify.yml";
