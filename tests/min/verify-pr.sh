@@ -59,6 +59,11 @@
 #   Existing legs changed because the rule changed: T5c (own tests red on head is now the container reason, not "fail on the pull request
 #   itself"), C1 (NOT PROVEN is neutral unless failed), I3 (--runs-on x is no longer refused on github.com, so a bad label is the refusal),
 #   V5, V5b, N1, N2, N4, N5 (the caller and the server file gain merge_group, and the server file a third job).
+#   11.250.0 lane A, 2026-12-19, each planted alone in a committed tree, seen red, restored: the line taken from base instead of head -> E1-E4, E6;
+#   'collection failure' kept as the error -> E1b; the first output line -> E2; no cleaning -> E1b, E2-E4, E8; a quoted "No module named" counts, or
+#   the pull request's own files not looked at -> E4; FAILED dropped -> E5, E7; the check's words read from the error text -> E6; a suite error that
+#   is also on base -> E7; a saved first error trusted -> E8; LOKI_TELEMETRY_DISABLED removed from the reusable workflow -> NET3; CI no longer turns
+#   reports off in autonomy/telemetry.sh -> NET2; the queue's external_id dropped in one file -> Q5. NET1 is the control; NET4 was not planted.
 source "$(dirname "$0")/lib.sh"
 need bun
 need git
