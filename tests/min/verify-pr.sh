@@ -202,7 +202,7 @@ case "$g5b" in *UNRELATED_TOKEN*) bad "G5b an .npmrc the install does not stage 
 g9="$(fitrepo g9 "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.test.ts; mk \$'go/\\e[31mred_test.go'")"
 case "$g9" in *$'\x1b'*) bad "G9 a control character was printed" ;; *"for example go/?[31mred_test.go"*) ok "G9 control characters in a file name are not printed" ;; *) bad "G9 $g9" ;; esac
 doc="$ROOT/docs/verify-pr.md"
-grep -q 'Package suites run only after the pull request.s own tests or the issue.s check hold' "$doc" && grep -q 'and have three jobs' "$doc" && grep -q 'run on `pull_request` and on `merge_group`' "$doc" && ok "G8 the docs say package suites run only after the own tests or the issue's check hold; G10 both files run on merge_group and have three jobs" || bad "G8/G10 docs"
+grep -q 'Package suites run only after the pull request.s own tests or the issue.s check hold' "$doc" && grep -q 'Both files have three jobs' "$doc" && grep -q 'run on `pull_request` and `merge_group`, never' "$doc" && ! grep -q 'on `pull_request` only' "$doc" && ok "G8 the docs say package suites run only after the own tests or the issue's check hold; G10 both files run on merge_group and have three jobs" || bad "G8/G10 docs"
 # L3d/L3e: origin/HEAD is read from the clone, so init can say that the default branch lacks the workflow without a network call.
 mkdir -p "$T/up" && git -C "$T/up" init -q && git -C "$T/up" symbolic-ref HEAD refs/heads/trunk
 vgit() { git -C "$1" -c user.name=t -c user.email=t@example.com -c commit.gpgSign=false -c core.hooksPath=/dev/null "${@:2}"; }

@@ -113,9 +113,9 @@ export interface VerifyPrDeps {
   sandbox: (dir: string, cmd: string, opts?: SandboxOpts) => SandboxResult;
   packageSuites: (baseDir: string, headDir: string, changed: readonly string[]) => PackageSuites;
   /** The image for this pull request, present locally (Loki pulls its own pinned image once); `blocked` when there is none. */
-  image: (headDir: string, changed: readonly string[]) => { image: string; kind: VprKind | null } | { blocked: string };
+  image: (headDir: string, changed: readonly string[], issue?: { checks: readonly string[]; baseDir: string }) => { image: string; kind: VprKind | null } | { blocked: string };
   /** Installs one tree's dependencies in their own container (network on, no token, install scripts off) and returns the folder to mount read-only, or nothing when the tree needs none. `blocked` is never a verdict about the pull request. */
-  install: (dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string) => { deps?: string; note?: string } | { blocked: string };
+  install: (dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, baseDir?: string) => { deps?: string; note?: string } | { blocked: string };
   outDir: string;
   env: NodeJS.ProcessEnv;
   out: (s: string) => void;
@@ -346,16 +346,27 @@ function statedVersions(root: string, files: readonly string[], kind: "node" | "
   const out: string[] = [], dirs = [...new Set((files.length ? files : ["x"]).flatMap((f) => parents(dirname(f))))].sort((a, b) => b.length - a.length);
   for (const d of dirs) {
     const pin = (kind === "node" ? [".nvmrc", ".node-version"] : [".python-version"]).map((n) => readText(join(root, d, n)).trim().split(/\s/)[0] ?? "").find(Boolean);
-    const m = pin && /^v?(\d+(?:\.\d+)?)/.exec(pin);
+    const lts: Record<string, string> = { "lts/iron": "20", "lts/jod": "22", "lts/krypton": "24" }, m = pin && /^v?(\d+(?:\.\d+)?)/.exec(lts[pin.toLowerCase()] ?? pin);
     if (m) out.push(kind === "node" ? `^${m[1]!.split(".")[0]}` : `~${m[1]}`);
     if (kind === "node") { const e = (readJson(join(root, d, "package.json"))?.["engines"] as { node?: unknown } | undefined)?.node; if (typeof e === "string") out.push(e); }
-    else { const r = /^\s*requires-python\s*=\s*["']([^"']+)["']/m.exec(readText(join(root, d, "pyproject.toml")))?.[1]; if (r) out.push(r.split(",").map((x) => x.trim().replace(/^==\s*(\d+\.\d+)(?:\.\*)?$/, "~$1").replace(/^~=\s*(\d+)\.(\d+)$/, ">=$1.$2 <4").replace(/^!=.*/, "").replace(/\.\*$/, "")).filter(Boolean).join(" ")); }
+    else { const r = /^\s*requires-python\s*=\s*["']([^"']+)["']/m.exec(readText(join(root, d, "pyproject.toml")))?.[1]; if (r) out.push(r); }
   }
   return out;
 }
+/** One version against one stated range. A Python range is read by its own rules, at the minor version where it pins a patch: an image has one patch release, and a project that pins another runs on it all the same. */
+function fitsRange(v: string, range: string, kind: "node" | "python"): boolean {
+  if (kind === "node" || /^[~^]\d/.test(range)) { try { return Bun.semver.satisfies(v, range); } catch { return false; } }
+  const num = (s: string): number[] => s.split(".").map(Number), have = num(v), cmp = (w: number[], n = w.length): number => { for (let i = 0; i < n; i++) { const d = (have[i] ?? 0) - (w[i] ?? 0); if (d) return d; } return 0; };
+  return range.split(",").map((x) => x.trim()).filter(Boolean).every((x) => {
+    const m = /^(===?|~=|!=|>=|<=|>|<)\s*(\d+(?:\.\d+)*)(\.\*)?/.exec(x);
+    if (!m) return false;
+    const w = num(m[2]!), minor = Math.min(w.length, 2);
+    return m[1] === "!=" ? !(m[3] || w.length < 3 ? cmp(w) === 0 : false) : m[1]!.startsWith("==") ? cmp(w, minor) === 0 : m[1] === "~=" ? cmp(w) >= 0 && cmp(w, Math.max(1, w.length - 1)) === 0 : m[1] === ">=" ? cmp(w, minor) >= 0 : m[1] === "<=" ? cmp(w, minor) <= 0 : m[1] === ">" ? cmp(w, minor) > 0 || (w.length > 2 && cmp(w, minor) === 0) : cmp(w) < 0;
+  });
+}
 /** The image whose version fits every stated range; when none fits all, the one that fits the nearest range; else the kind's default. */
 function versionImage(root: string, files: readonly string[], kind: "node" | "python"): string {
-  const want = statedVersions(root, files, kind), fits = (v: string, r: string): boolean => { try { return Bun.semver.satisfies(v, r); } catch { return false; } };
+  const want = statedVersions(root, files, kind), fits = (v: string, r: string): boolean => fitsRange(v, r, kind);
   return (VPR_VERSIONS[kind].find(([v]) => want.every((r) => fits(v, r))) ?? VPR_VERSIONS[kind].find(([v]) => want.length > 0 && fits(v, want[0]!)) ?? VPR_VERSIONS[kind][0]!)[1];
 }
 const MANIFEST_KIND: readonly (readonly [VprKind, RegExp])[] = [["node", /^package\.json$/], ["python", /^(?:pyproject\.toml|setup\.py|requirements[\w.-]*\.txt)$/], ["go", /^go\.mod$/]];
@@ -369,14 +380,17 @@ function ownerKind(root: string, file: string): VprKind | null {
   }
 }
 /** The kind most changed test files run under (ties: node, python, go), else the kind most changed files belong to, else the repository root's; the image is LOKI_VPR_IMAGE when set, else the pinned image of that kind in a version the repository accepts (node when there is no manifest). */
-export function pickImage(headDir: string, changed: readonly string[], env: NodeJS.ProcessEnv = process.env): { image: string; kind: VprKind | null; pinned: boolean } {
+export function pickImage(headDir: string, changed: readonly string[], env: NodeJS.ProcessEnv = process.env, issue?: { checks: readonly string[]; baseDir: string }): { image: string; kind: VprKind | null; pinned: boolean } {
   const votes = new Map<VprKind, number>();
   // The tests decide: a pull request with one Python test and ten web files needs Python. With no test file, the owner of most changed files does.
   const tests = changed.filter((f) => isTestFile(f) && existsSync(join(headDir, f))), testKind = (f: string): VprKind | null => (f.endsWith(".py") ? "python" : /\.[cm]?[jt]sx?$/.test(f) ? "node" : f.endsWith(".go") ? "go" : null);
+  // An independent check runs in the language of its own runner and in the version the base commit states, whatever the pull request adds.
+  const named = (issue?.checks ?? []).map((c) => { const r = reportedCheck(c); return "reason" in r ? null : r.runner === "pytest" ? "python" as const : "node" as const; }).find((k) => k !== null);
+  if (named) votes.set(named, changed.length + 1);
   for (const f of tests.length ? tests : changed) { const k = (tests.length ? testKind(f) : null) ?? ownerKind(headDir, f); if (k) votes.set(k, (votes.get(k) ?? 0) + 1); }
   const kind = votes.size ? (["node", "python", "go"] as const).reduce((a, k) => ((votes.get(k) ?? 0) > (votes.get(a) ?? 0) ? k : a), "node" as VprKind) : ownerKind(headDir, "x");
   const own = env["LOKI_VPR_IMAGE"];
-  return own ? { image: own, kind, pinned: false } : { image: kind === "go" ? VPR_IMAGES.go : versionImage(headDir, tests.length ? tests : changed, kind ?? "node"), kind, pinned: true };
+  return own ? { image: own, kind, pinned: false } : { image: kind === "go" ? VPR_IMAGES.go : versionImage(issue?.baseDir ?? headDir, tests.length ? tests : changed, kind ?? "node"), kind, pinned: true };
 }
 const dockerBin = (env: NodeJS.ProcessEnv): string => env["LOKI_VPR_DOCKER"] || "docker";
 /** Makes sure the image is present: an image Loki pinned is pulled once, explicitly, if missing; an image named in LOKI_VPR_IMAGE must already be there. The sandbox itself never pulls (--pull never). */
@@ -428,6 +442,7 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
       const at = (f: string): string => (ld === "." ? f : `${ld}/${f}`), root = readJson(join(dir, at("package.json"))) ?? {};
       let inst: string;
       // Bun comes from npm at one version; its own binary package is called directly, so no install script runs. It stays in /deps like pnpm and yarn do.
+      if (lock.startsWith("bun.") && /^\s*(?:\[\s*install\s*\.\s*security|scanner\s*=|security\s*=)/m.test(readText(join(dir, at("bunfig.toml"))))) return { blocked: `${at("bunfig.toml")} names a security scanner, which is code that runs during install, so it is not supported` };
       if (lock.startsWith("bun.")) inst = `npm install --prefix /deps/.cache/bun --ignore-scripts --no-audit --no-fund --cache /deps/.cache/npm bun@${BUN_VERSION} && mkdir -p /deps/.corepack/bin && cp "$(ls -d /deps/.cache/bun/node_modules/@oven/bun-linux-*/bin/bun | grep -v -e musl -e baseline | head -n 1)" /deps/.corepack/bin/bun && /deps/.corepack/bin/bun install --frozen-lockfile --ignore-scripts --backend=copyfile --cache-dir /deps/.cache/bun-cache`;
       else if (lock === "yarn.lock") {
         if (existsSync(join(dir, at(".yarnrc.yml"))) || /^yarn@[2-9]/.test(String(root["packageManager"] ?? ""))) return { blocked: `${at("yarn.lock")}: Yarn 2 or later can run repository code during install (yarnPath, plugins), so it is not supported` };
@@ -483,10 +498,19 @@ function privatePackages(output: string, npmrcs: readonly string[]): string {
   return `. ${unset.length ? `.npmrc uses ${unset.slice(0, 3).join(", ")}, which is not set there` : "A package registry refused the request"}: packages from a private registry are not supported, because the install gets no token (docs/verify-pr.md)`;
 }
 /** One tree's install, in its own container: only manifests and lockfiles go in, the dependencies come out into a per-run folder that every later run of this tree mounts read-only. */
-export function defaultInstall(dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, run: (dir: string, cmd: string, opts?: SandboxOpts) => SandboxResult): { deps?: string; note?: string } | { blocked: string } {
-  const plan = installPlan(dir, changed, kind);
-  if (plan === null) return {};
-  if ("blocked" in plan) return plan;
+export function defaultInstall(dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, run: (dir: string, cmd: string, opts?: SandboxOpts) => SandboxResult, baseDir?: string): { deps?: string; note?: string } | { blocked: string } {
+  const full = installPlan(dir, changed, kind);
+  if (full === null) return {};
+  if ("blocked" in full) return full;
+  // The install container has a network. What the base commit already installs may build there; what the pull request adds or changes may not: wheels only, nothing from a URL.
+  const old = side === "head" && baseDir !== undefined ? installPlan(baseDir, changed, kind) : full;
+  const same = old !== null && !("blocked" in old) && old.cmd === full.cmd && old.files.join("\0") === full.files.join("\0") && (old === full || full.files.every((f) => readText(join(dir, f)) === readText(join(baseDir!, f))));
+  if (!same) {
+    const lines = (d: string, p: typeof full): string[] => [...p.files.filter((f) => /\.txt$/.test(f)).flatMap((f) => readText(join(d, f)).split("\n")), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1))].map((l) => l.trim());
+    const had = new Set(old !== null && !("blocked" in old) ? lines(baseDir!, old) : []), odd = kind === "python" ? lines(dir, full).filter((l) => !had.has(l) && /^(?:-(?!r\s)|git\+|https?:|file:|\.{0,2}\/(?!deps|repo))|@\s*(?:git\+|https?:|file:)/.test(l)) : [];
+    if (odd.length > 0) return { blocked: `the pull request adds a dependency that is not from the package index, or an option for pip, and Loki does not install either: ${odd.slice(0, 3).map((x) => x.slice(0, 80)).join(", ")}` };
+  }
+  const plan = same ? full : { ...full, cmd: full.cmd.replaceAll("--prefer-binary", "--only-binary=:all:") };
   // Keyed by the image, the command and every staged byte: a head commit that stages the same manifests and lockfiles as base mounts base's install (read-only either way).
   const h = createHash("sha256").update(`${image}\0${plan.cmd}\0`);
   for (const f of [...plan.files].sort()) h.update(`${f}\0`).update(readFileSync(join(dir, f))).update("\0");
@@ -753,12 +777,12 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   let prepped: Prep | VerifyPrResult | null = null;
   const prepare = (): Prep | VerifyPrResult => (prepped ??= prepareOnce());
   const prepareOnce = (): Prep | VerifyPrResult => {
-    const im = timed("image_s", () => deps.image(co.headDir, co.changed));
+    const im = timed("image_s", () => deps.image(co.headDir, co.changed, why === null ? { checks: res.checks, baseDir: co.baseDir } : undefined));
     if ("blocked" in im) return { ...np(`sandbox blocked: ${im.blocked}`), blocked: true };
     res.image = im.image;
     const out: Prep = { image: im.image };
     for (const side of ["base", "head"] as const) {
-      const got = timed("install_s", () => deps.install(side === "base" ? co.baseDir : co.headDir, side, [...new Set([...co.changed, ...fenced])], im.kind, im.image, workDir));
+      const got = timed("install_s", () => deps.install(side === "base" ? co.baseDir : co.headDir, side, [...new Set([...co.changed, ...fenced])], im.kind, im.image, workDir, co.baseDir));
       if ("blocked" in got) return { ...np(`sandbox blocked: ${got.blocked}`), blocked: true };
       out[side] = got.deps;
       if (got.note) res.notes.push(got.note);
@@ -778,7 +802,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     if (ps.removed.length > 0) {
       // Red only for a package whose own package.json is in the pull request and still there on head; a deleted package or an out-of-date branch is not the pull request switching its suite off.
       const own = ps.removed.filter((d) => { const pj = d === "." ? "package.json" : `${d}/package.json`; return mine.includes(pj) && existsSync(join(co.headDir, pj)); });
-      return own.length > 0 ? { ...np(`package test script removed by the PR: ${own.join(", ")}`), failed: true } : np(`the pull request's branch does not have the package test script the base commit has (the package was deleted or the branch is behind), so update the branch: ${ps.removed.join(", ")}`);
+      return own.length > 0 ? { ...np(`package test script removed by the PR: ${own.join(", ")}`), failed: true } : np(`the pull request's branch does not have the package test script the base commit has ${ps.removed.every((d) => mine.includes(d === "." ? "package.json" : `${d}/package.json`)) ? "(it deletes the package)" : "(the branch is behind), so update the branch"}: ${ps.removed.join(", ")}`);
     }
     if (ps.suites.length === 0) res.notes.push("no package suites found");
     for (const s of ps.suites) {
@@ -791,7 +815,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       const b = timed("suites_s", () => deps.sandbox(co.baseDir, rep, { image: prep.image, deps: prep.base }));
       if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
       const sub = suiteAlreadyFailing(r, b);
-      if (!sub.ok) return { ...np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${s}; ${sub.reason}${sub.failed && behind.length > 0 ? `. The branch is behind its base commit (${few(behind)} differ), so a test the base moved on can be the cause: update the branch, then Loki can tell` : ""}`), ...(sub.failed && behind.length === 0 ? { failed: true as const } : {}) };
+      const unsure = !meta.files || behind.length > 0, otherDeps = prep.base !== prep.head;
+      if (!sub.ok) return { ...np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${s}; ${sub.reason}${sub.failed && behind.length > 0 ? `. The branch is behind its base commit (${few(behind)} differ), so a test the base moved on can be the cause: update the branch, then Loki can tell` : ""}`), ...(sub.failed && !unsure && !(otherDeps && sub.load) ? { failed: true as const } : {}) };
       const failing = sub.already.filter((f) => !f.load).map((f) => f.id), unloadable = [...new Set(sub.already.filter((f) => f.load).map((f) => f.id.split(" > ")[0]!))], first = (sub.already[0]?.message ?? "").trim().split("\n")[0]!.slice(0, 160);
       res.notes.push(`package suite ${s}: ${sub.already.length} failure(s) on the pull request already fail on the base commit (the same tests by name), so the pull request did not cause them${failing.length ? `; tests: ${few(failing)}` : ""}${unloadable.length ? `; files that could not load on either commit: ${few(unloadable, 10)}` : ""}${first ? ` (first failure: ${first})` : ""}`);
     }
@@ -817,16 +842,13 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     res.source = "pr-tests";
     // TESTED already says the author wrote both the change and the tests, and it is never an approval: what else the author could have used to make the tests pass is named for the reader. VERIFIED keeps refusing all of it (below).
     const cfg = runnerConfigChanged(mine, co.headDir, co.baseDir), also: string[] = [], bootHit = new Set<string>();
-    if (own.deleted.length > 0) also.push(`it deletes test files (${few(own.deleted)})`);
-    if (cfg.length > 0) also.push(`it changes files that decide how the tests run (${few(cfg)})`);
-    const setup = cfg.filter((f) => basename(f) !== "package.json" && (ALWAYS_CONFIG.test(f) || REPORT_RUNNERS.some((r) => r.config.test(basename(f))) || isProofSidePath(f)));
     const prep = prepare();
     if (!isPrep(prep)) return prep;
-    const overlay = treeWith(co.baseDir, co.headDir, mine.filter((f) => isTestSidePath(f) || setup.includes(f)), join(workDir, "overlay")), added = addedByPr(co.baseDir, co.headDir, mine, isTestSidePath);
+    const overlay = treeWith(co.baseDir, co.headDir, mine.filter((f) => isTestSidePath(f) || cfg.includes(f)), join(workDir, "overlay")), added = addedByPr(co.baseDir, co.headDir, mine, isTestSidePath);
     for (const g of own.groups) {
       const rc = reportedCheck(g.cmd);
       if ("reason" in rc) return np(rc.reason);
-      const base = timed("base_s", () => deps.sandbox(overlay, rc.cmd, { image: prep.image, deps: prep.base }));
+      const base = timed("base_s", () => deps.sandbox(overlay, rc.cmd, { image: prep.image, deps: cfg.length > 0 ? prep.head : prep.base })); // with the head's test setup go the head's dependencies, so a base failure comes from the source alone
       const head = timed("head_s", () => deps.sandbox(co.headDir, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: prep.head }));
       const lh = loadHit(!!rc.boot, head, mine);
       for (const f of lh.hit ?? []) bootHit.add(f);
@@ -839,8 +861,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     }
     const sr = runSuites(prep);
     if (sr) return sr;
-    if (bootHit.size > 0) also.push(`the test runner, a plugin or a conftest loads files it changes before any test starts (${few([...bootHit])})`);
-    return { ...res, verdict: "TESTED", reasons: [first, TESTED_TEXT, ...(also.length ? [`Read these with the tests, because they can change what a passing test means. The pull request: ${[...new Set(also)].join("; ")}.`] : [])] };
+    const look = [cfg.length ? `The pull request changes files that decide how the tests run, so read them with the tests: ${few(cfg)}` : "", bootHit.size ? `The pull request changes files the test runner, a plugin or a conftest loads before any test starts, so read them with the tests: ${few([...bootHit])}` : "", ...new Set(also), own.deleted.length ? `The pull request deletes test files: ${few(own.deleted)}` : ""].filter(Boolean);
+    return { ...res, verdict: "TESTED", reasons: [first, TESTED_TEXT, ...look] };
   };
 
   if (why !== null) return ownTestsPath(`no trusted issue check: ${why}`);
@@ -1398,8 +1420,8 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   };
   const deps: VerifyPrDeps = {
     ...base,
-    image: (dir, changed) => { const p = pickImage(dir, changed, env), e = ensureImage(p.image, p.pinned, env); return "blocked" in e ? e : { image: p.image, kind: p.kind }; },
-    install: (dir, side, changed, kind, image, workDir) => defaultInstall(dir, side, changed, kind, image, workDir, deps.sandbox),
+    image: (dir, changed, issue) => { const p = pickImage(dir, changed, env, issue), e = ensureImage(p.image, p.pinned, env); return "blocked" in e ? e : { image: p.image, kind: p.kind }; },
+    install: (dir, side, changed, kind, image, workDir, baseDir) => defaultInstall(dir, side, changed, kind, image, workDir, deps.sandbox, baseDir),
     ...inject,
   };
   const work = mkdtempSync(join(tmpdir(), "loki-vpr-work-"));

@@ -83,8 +83,8 @@ person's issue or comment, and Loki does not look at who edited it.
 
 ## What runs where
 
-- The pull request's code runs only inside containers: no network, no token or secret, as user nobody, with the source
-  copied fresh into each run, so no run can change what a later run sees.
+- The pull request's code runs only inside containers with no network, no token or secret, as user nobody, with the source
+  copied fresh into each run, so no run can change what a later run sees. Only the install container below has a network.
 - The image comes from the repository: the pull request's test files decide between Node, Python and Go, and then the
   version the repository accepts does: `.nvmrc`, `.node-version` or `engines.node` (Node 20, 22, 24 or 26; 22 when it fits),
   `.python-version` or `requires-python` (Python 3.10 to 3.14; 3.12 when it fits), Go 1.23. Each image is the official slim
@@ -92,8 +92,9 @@ person's issue or comment, and Loki does not look at who edited it.
   never pulls it).
 - Dependencies are installed once per commit, in their own container that has network but no token and none of the
   repository's source, only its manifests, lockfiles and patch files: `npm ci`, `pnpm install`, `yarn install` or
-  `bun install` from the lockfile with install scripts off; `pip` for Python (it builds a source package when there is no
-  wheel, and the project itself is never installed); `go mod download`. When the whole set of Python packages cannot be
+  `bun install` from the lockfile with install scripts off; `pip` for Python (the base commit's packages may be built from source when there is no
+  wheel; packages the pull request adds or changes must have a wheel and come from the package index, because building
+  one runs its code; the project itself is never installed); `go mod download`. When the whole set of Python packages cannot be
   installed, each is tried alone and the result names the missing ones. A missing lockfile and Yarn 2 or later come out
   blocked. Packages from a private npm or pip registry are not supported either, because the install gets no token: the
   result is blocked, and says so when the registry answered 401, 403 or 404 or when `.npmrc` takes a value from a
@@ -186,14 +187,14 @@ loki verify-pr init --runs-on ubuntu-latest
 
 writes one longer file that calls no action and no reusable workflow: the same two jobs and the merge queue job, with the labels you give.
 
-Both files run on `pull_request` only, never `pull_request_target`, and also when a pull request is edited, because that is how its
+Both files run on `pull_request` and `merge_group`, never `pull_request_target`, and also when a pull request is edited, because that is how its
 target branch changes. A check belongs to a commit, not to a target branch, so a result against another branch than the
 default one is never a success: the pull request could be pointed at the default branch afterwards. A file written by an
 older version has no `types:` line: run `loki verify-pr init --force` to get it. That replaces the file and keeps two things
 from it: `require-verified: true` and, in a file that calls no action, the runner labels. If you changed anything else, add the `types:`
 line and the new version tag by hand instead.
 
-Both files run on `pull_request` and on `merge_group`, and have three jobs. Two keep the pull request's code away from any write token: `verify` (read-only token) runs `loki verify-pr` and uploads the result; `report` (only `checks: write`) checks out
+Both files have three jobs. Two keep the pull request's code away from any write token: `verify` (read-only token) runs `loki verify-pr` and uploads the result; `report` (only `checks: write`) checks out
 nothing, reads the result as data with `loki verify-pr reseal --from`, and posts the check on the head commit. The third, `queue`, only answers a merge queue (below). A pull
 request from a fork gets a read-only token, so its check cannot be posted; the job summary still shows the result. To make
 merging wait for VERIFIED, do both: pass `with: { require-verified: true }` (in a server file, set `REQUIRE_VERIFIED: 'true'`)

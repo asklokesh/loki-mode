@@ -188,7 +188,7 @@ export function addedByPr(baseDir: string, headDir: string, changed: readonly st
 /** Failure texts that mean "this does not exist here": a missing function, export, name or attribute, or a module that cannot be found. */
 const MISSING_SYMBOL = [/([A-Za-z_$][\w$]*)\)? is not a (?:function|constructor)/g, /\b([A-Za-z_$][\w$]*) is not defined/g, /does not provide an export named '([\w$]+)'/g, /"([\w$]+)" is not exported/g,
   /name '(\w+)' is not defined/g, /cannot import name '(\w+)'/g, /has no attribute '(\w+)'/g, /\(reading '([\w$]+)'\)/g];
-const MISSING_MODULE = [/Cannot find module '([^']+)'/g, /Failed to resolve import "([^"]+)"/g, /Failed to load url (\S+)/g, /No module named '([\w.]+)'/g, /Cannot find package '([^']+)'/g];
+const MISSING_MODULE = [/Cannot find module '([^']+)'/g, /Failed to resolve import "([^"]+)"/g, /Failed to load url (\S+)/g, /No module named '([\w.]+)'/g, /Cannot find package '([^']+)'/g, /(?:No such file or directory|ENOENT)[^'"\n]*['"]([^'"\n]+)['"]/g];
 
 /** The names the pull request adds that a failure text says are missing; empty when the failure is about something else. */
 export function addedNamesIn(message: string, added: Added): string[] {
@@ -228,7 +228,7 @@ export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxRes
 }
 
 /** A package suite red on head still passes (for TESTED and for VERIFIED) when both sides wrote a readable runner report with tests in it and every test failing on head already fails on base. `already` lists those failures for the notes. */
-export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string; failed?: true } {
+export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string; failed?: true; /** Every regression is a file that could not load, which a dependency missing here also explains. */ load?: boolean } {
   if (base.status !== "COMPLETED") return { ok: false, reason: `the suite did not complete on the base commit (${base.status}${base.detail ? `: ${base.detail}` : ""}), so its failures on head cannot be compared` };
   const h = parseReport(head.report), b = parseReport(base.report);
   if (!h || !b || h.run === 0 || b.run === 0) return { ok: false, reason: "the suite left no readable runner report with tests in it on both sides, so its failures on head cannot be compared" };
@@ -236,6 +236,6 @@ export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): {
   const old = new Set(b.failures.map((f) => f.id)), fresh = h.failures.filter((f) => !old.has(f.id));
   // Red only for a regression: a test that passed on base fails on head, or a test file that passed tests on base cannot load on head. A new test that fails on head is not one.
   const brokeFile = (f: ReportFailure): boolean => (f.load ? [...b.passed].some((p) => p.startsWith(`${f.id.split(" > ")[0]} > `)) : b.passed.has(f.id));
-  if (fresh.length > 0) return { ok: false, ...(fresh.some(brokeFile) ? { failed: true as const } : {}), reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => f.id).join("; ")}` };
+  if (fresh.length > 0) return { ok: false, ...(fresh.some(brokeFile) ? { failed: true as const, load: fresh.filter(brokeFile).every((f) => f.load) } : {}), reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => f.id).join("; ")}` };
   return { ok: true, already: h.failures };
 }
