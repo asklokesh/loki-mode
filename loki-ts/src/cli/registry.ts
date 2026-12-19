@@ -4,7 +4,7 @@
 // names, front page and completions equal to this registry).
 //
 // Classes (one verdict per top-level entry, see docs/CLI-CORE-VERBS.md):
-//   KEEP     shown in `loki --help` and completions: the 11 core commands.
+//   KEEP     the core commands, shown in `loki help all` and completions.
 //   HIDE     keeps working, never shown in help or completions (machine consumers,
 //            CI, dev and enterprise ops); listed under "Integration and maintenance"
 //            in `loki help all`.
