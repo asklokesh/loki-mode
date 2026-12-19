@@ -116,7 +116,14 @@ export function reportShowsPass(report: string | undefined): boolean {
   return cases - skipped > 0 && bad === 0 && counted === 0;
 }
 
-/** Decides one check. `base` must exit non-zero and `head` must exit zero AND its runner-written report must show a pass (a bare exit 0 is not proof); any sandbox non-completion is NOT PROVEN, never a pass or a fail. */
+/** The files a check names that exist in `dir`, and the folder it runs in when it names none, as paths from the repository root: what decides which dependencies and which version the check needs. */
+export function checkFiles(check: string, dir: string): string[] {
+  const at = (/(?:^|&&|;)\s*cd\s+["']?([^"'&;|\s]+)/.exec(check)?.[1] ?? ".").replace(/^\.\//, "").replace(/\/+$/, "") || ".", from = at.startsWith("/") || at.split("/").includes("..") ? "." : at;
+  const named = referencedFiles(check.replace(/(?:^|&&|;)\s*cd\s+\S+/, " "), from === "." ? dir : join(dir, from)).map((f) => f.replace(/^\.\//, "").replace(/::.*$/, ""));
+  return (named.length ? named : ["x.py"]).map((f) => (from === "." ? f : `${from}/${f}`));
+}
+
+/** Decides one check. On `base` its runner-written report must show a test that fails there and passes on `head` (or a test file that cannot load there and whose tests pass on head): a run that only crashed, or never started a test, says nothing about the behaviour. `head` must exit zero AND its report must show a pass (a bare exit 0 is not proof); any sandbox non-completion is NOT PROVEN, never a pass or a fail. */
 export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult): F2pOutcome {
   for (const [side, r] of [["base", base], ["head", head]] as const) {
     if (r.status === "BLOCKED") return { ok: false, blocked: true, reason: `sandbox blocked on ${side}: ${r.detail ?? "unavailable"}` };
@@ -125,6 +132,10 @@ export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult
   if (base.exit_code === 0) return { ok: false, blocked: false, reason: `check does not discriminate (passes on base): ${check}` };
   if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `check still fails on head (exit ${head.exit_code}): ${check}` };
   if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${check}` };
+  const b = parseReport(base.report), h = parseReport(head.report);
+  if (!b || !h) return { ok: false, blocked: false, reason: `the check failed on the base commit (exit ${base.exit_code}) without a readable runner report, so why it failed cannot be told: ${check}` };
+  const turned = b.failures.some((f) => h.passed.has(f.id) || (f.load && f.id.split(" > ").filter((x) => x !== "" && x !== "(file)").some((x) => [...h.passed].some((p) => p.startsWith(`${x} > `)))));
+  if (!turned) return { ok: false, blocked: false, reason: `no test that fails on the base commit passes on the pull request: ${check}` };
   return { ok: true };
 }
 

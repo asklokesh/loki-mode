@@ -17,7 +17,7 @@ import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_is
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
-import { addedByPr, checkNamesFile, extractChecks, extractTestFences, judgeF2p, judgeOwnTests, MAX_CMD, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, REPORT_TOKEN, suiteAlreadyFailing, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
+import { addedByPr, checkFiles, checkNamesFile, extractChecks, extractTestFences, judgeF2p, judgeOwnTests, MAX_CMD, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, REPORT_TOKEN, suiteAlreadyFailing, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
@@ -390,7 +390,7 @@ export function pickImage(headDir: string, changed: readonly string[], env: Node
   for (const f of tests.length ? tests : changed) { const k = (tests.length ? testKind(f) : null) ?? ownerKind(headDir, f); if (k) votes.set(k, (votes.get(k) ?? 0) + 1); }
   const kind = votes.size ? (["node", "python", "go"] as const).reduce((a, k) => ((votes.get(k) ?? 0) > (votes.get(a) ?? 0) ? k : a), "node" as VprKind) : ownerKind(headDir, "x");
   const own = env["LOKI_VPR_IMAGE"];
-  return own ? { image: own, kind, pinned: false } : { image: kind === "go" ? VPR_IMAGES.go : versionImage(issue?.baseDir ?? headDir, tests.length ? tests : changed, kind ?? "node"), kind, pinned: true };
+  return own ? { image: own, kind, pinned: false } : { image: kind === "go" ? VPR_IMAGES.go : versionImage(issue?.baseDir ?? headDir, issue ? issue.checks.flatMap((c) => checkFiles(c, issue.baseDir)) : tests.length ? tests : changed, kind ?? "node"), kind, pinned: true };
 }
 const dockerBin = (env: NodeJS.ProcessEnv): string => env["LOKI_VPR_DOCKER"] || "docker";
 /** Makes sure the image is present: an image Loki pinned is pulled once, explicitly, if missing; an image named in LOKI_VPR_IMAGE must already be there. The sandbox itself never pulls (--pull never). */
@@ -442,7 +442,7 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
       const at = (f: string): string => (ld === "." ? f : `${ld}/${f}`), root = readJson(join(dir, at("package.json"))) ?? {};
       let inst: string;
       // Bun comes from npm at one version; its own binary package is called directly, so no install script runs. It stays in /deps like pnpm and yarn do.
-      if (lock.startsWith("bun.") && /^\s*(?:\[\s*install\s*\.\s*security|scanner\s*=|security\s*=)/m.test(readText(join(dir, at("bunfig.toml"))))) return { blocked: `${at("bunfig.toml")} names a security scanner, which is code that runs during install, so it is not supported` };
+      if (lock.startsWith("bun.") && /^\s*(?:\[\s*install\s*\.\s*security|(?:[\w.]*\.)?(?:scanner|security)\s*=)/m.test(readText(join(dir, at("bunfig.toml"))))) return { blocked: `${at("bunfig.toml")} names a security scanner, which is code that runs during install, so it is not supported` };
       if (lock.startsWith("bun.")) inst = `npm install --prefix /deps/.cache/bun --ignore-scripts --no-audit --no-fund --cache /deps/.cache/npm bun@${BUN_VERSION} && mkdir -p /deps/.corepack/bin && cp "$(ls -d /deps/.cache/bun/node_modules/@oven/bun-linux-*/bin/bun | grep -v -e musl -e baseline | head -n 1)" /deps/.corepack/bin/bun && /deps/.corepack/bin/bun install --frozen-lockfile --ignore-scripts --backend=copyfile --cache-dir /deps/.cache/bun-cache`;
       else if (lock === "yarn.lock") {
         if (existsSync(join(dir, at(".yarnrc.yml"))) || /^yarn@[2-9]/.test(String(root["packageManager"] ?? ""))) return { blocked: `${at("yarn.lock")}: Yarn 2 or later can run repository code during install (yarnPath, plugins), so it is not supported` };
@@ -507,7 +507,7 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
   const same = old !== null && !("blocked" in old) && old.cmd === full.cmd && old.files.join("\0") === full.files.join("\0") && (old === full || full.files.every((f) => readText(join(dir, f)) === readText(join(baseDir!, f))));
   if (!same) {
     const lines = (d: string, p: typeof full): string[] => [...p.files.filter((f) => /\.txt$/.test(f)).flatMap((f) => readText(join(d, f)).split("\n")), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1))].map((l) => l.trim());
-    const had = new Set(old !== null && !("blocked" in old) ? lines(baseDir!, old) : []), odd = kind === "python" ? lines(dir, full).filter((l) => !had.has(l) && /^(?:-(?!r\s)|git\+|https?:|file:|\.{0,2}\/(?!deps|repo))|@\s*(?:git\+|https?:|file:)/.test(l)) : [];
+    const had = new Set(old !== null && !("blocked" in old) ? lines(baseDir!, old) : []), odd = kind === "python" ? lines(dir, full).filter((l) => !had.has(l) && !l.startsWith("#") && (/[a-z][a-z0-9+.-]*:\/\//i.test(l) || /^(?:git\+|file:|\.{0,2}\/(?!deps|repo))|@\s*file:/i.test(l) || (/^-/.test(l) && !/^(?:-r|-c|--requirement|--constraint)(?:\s|=)|^--hash=/.test(l)))) : [];
     if (odd.length > 0) return { blocked: `the pull request adds a dependency that is not from the package index, or an option for pip, and Loki does not install either: ${odd.slice(0, 3).map((x) => x.slice(0, 80)).join(", ")}` };
   }
   const plan = same ? full : { ...full, cmd: full.cmd.replaceAll("--prefer-binary", "--only-binary=:all:") };
@@ -773,16 +773,18 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   const listed = meta.files ? new Set(meta.files) : null, diff = co.changed.filter((f) => !fenced.has(f));
   const mine = diff.filter((f) => !listed || listed.has(f) || /[\x00-\x1f\x7f\ufffd]/.test(f)), behind = diff.filter((f) => !mine.includes(f));
   // Image and dependencies, once per tree, after the cheap refusals; a failure here is BLOCKED, never a verdict about the code.
-  type Prep = { image: string; base?: string; head?: string };
+  type Prep = { image: string; kind: VprKind | null; base?: string; head?: string };
   let prepped: Prep | VerifyPrResult | null = null;
   const prepare = (): Prep | VerifyPrResult => (prepped ??= prepareOnce());
   const prepareOnce = (): Prep | VerifyPrResult => {
     const im = timed("image_s", () => deps.image(co.headDir, co.changed, why === null ? { checks: res.checks, baseDir: co.baseDir } : undefined));
     if ("blocked" in im) return { ...np(`sandbox blocked: ${im.blocked}`), blocked: true };
     res.image = im.image;
-    const out: Prep = { image: im.image };
+    const out: Prep = { image: im.image, kind: im.kind };
+    // For an issue's check the check says which folder's dependencies it needs, never the files the pull request happens to touch.
+    const wanted = why === null ? res.checks.flatMap((c) => checkFiles(c, co.baseDir)) : [], forInstall = why === null && im.kind === "python" ? wanted : [...new Set([...wanted, ...co.changed, ...fenced])];
     for (const side of ["base", "head"] as const) {
-      const got = timed("install_s", () => deps.install(side === "base" ? co.baseDir : co.headDir, side, [...new Set([...co.changed, ...fenced])], im.kind, im.image, workDir, co.baseDir));
+      const got = timed("install_s", () => deps.install(side === "base" ? co.baseDir : co.headDir, side, forInstall, im.kind, im.image, workDir, co.baseDir));
       if ("blocked" in got) return { ...np(`sandbox blocked: ${got.blocked}`), blocked: true };
       out[side] = got.deps;
       if (got.note) res.notes.push(got.note);
@@ -805,6 +807,13 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       return own.length > 0 ? { ...np(`package test script removed by the PR: ${own.join(", ")}`), failed: true } : np(`the pull request's branch does not have the package test script the base commit has ${ps.removed.every((d) => mine.includes(d === "." ? "package.json" : `${d}/package.json`)) ? "(it deletes the package)" : "(the branch is behind), so update the branch"}: ${ps.removed.join(", ")}`);
     }
     if (ps.suites.length === 0) res.notes.push("no package suites found");
+    // Package suites are Node's. In another language's container they can only fail, which says nothing: they matter when the pull request touches what they cover.
+    if (prep.kind !== null && prep.kind !== "node" && ps.suites.length > 0 && !deps.env["LOKI_VPR_IMAGE"]) {
+      const web = deps.packageSuites(co.baseDir, co.headDir, mine.filter((f) => /\.(?:[cm]?[jt]sx?|vue|svelte|astro|json|css|scss|html)$/i.test(f))).suites;
+      if (web.length > 0) return np(`the pull request also changes files of a Node package, and its suite cannot run beside ${prep.kind} tests in one container, so Loki cannot tell whether it still passes: ${few(web)}`);
+      res.notes.push(`package suites not run, because the pull request changes no file they cover and they need Node: ${few(ps.suites)}`);
+      return null;
+    }
     for (const s of ps.suites) {
       const rep = ps.reported?.[s];
       const r = timed("suites_s", () => deps.sandbox(co.headDir, rep ?? s, { image: prep.image, deps: prep.head }));
@@ -848,7 +857,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     for (const g of own.groups) {
       const rc = reportedCheck(g.cmd);
       if ("reason" in rc) return np(rc.reason);
-      const base = timed("base_s", () => deps.sandbox(overlay, rc.cmd, { image: prep.image, deps: cfg.length > 0 ? prep.head : prep.base })); // with the head's test setup go the head's dependencies, so a base failure comes from the source alone
+      const base = timed("base_s", () => deps.sandbox(overlay, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: cfg.length > 0 ? prep.head : prep.base })); // with the head's test setup go the head's dependencies, so a base failure comes from the source alone
       const head = timed("head_s", () => deps.sandbox(co.headDir, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: prep.head }));
       const lh = loadHit(!!rc.boot, head, mine);
       for (const f of lh.hit ?? []) bootHit.add(f);
@@ -898,7 +907,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   if (depFiles.length > 0) res.notes.push(`the linked issue's check ran on the pull request with the base commit's dependencies and package manifests, because the pull request changes ${few(depFiles)}`);
   if (old.length > 0) res.notes.push(`the pull request's branch is behind its base commit, so the linked issue's check took the base commit's version of ${few(old)}`);
   for (const c of res.checks) {
-    const cmd = reported.get(c)!, base = timed("base_s", () => deps.sandbox(co.baseDir, c, { image: prep.image, deps: prep.base })), head = timed("head_s", () => deps.sandbox(checkHead, cmd, { image: prep.image, deps: prep.base }));
+    const cmd = reported.get(c)!, base = timed("base_s", () => deps.sandbox(co.baseDir, cmd, { image: prep.image, deps: prep.base })), head = timed("head_s", () => deps.sandbox(checkHead, cmd, { image: prep.image, deps: prep.base }));
     const lh = loadHit(booted.has(c), head, kept);
     if (lh.stop) return np(lh.stop);
     const o = judgeF2p(c, base, head);
