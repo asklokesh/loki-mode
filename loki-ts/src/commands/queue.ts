@@ -927,6 +927,9 @@ export async function pushPart(pp: PartPrep, env: NodeJS.ProcessEnv): Promise<{ 
   if (!existsSync(join(runDir, "events.jsonl"))) return { ok: false, lost: false, why: "the part's run did not start (no event log); nothing to push" };
   const head = String(Bun.spawnSync(["git", "-C", pp.wt, "rev-parse", "HEAD"], { stdout: "pipe", stderr: "pipe" }).stdout ?? "").trim();
   if (!/^[0-9a-f]{40,64}$/.test(head)) return { ok: false, lost: false, why: "the part's worktree has no commit" };
+  const pr = await import("../engine10/stages/pr.ts"), scan = await pr.scanBeforePush({ repoDir: pp.wt, base: pp.fetched, ref: head, branch: pp.names.branch }); // PUSH-SCAN: the part's work against the tip this worker fetched
+  if (scan.refusal) return { ok: false, lost: false, why: (await import("../engine10/stages/seal.ts")).secretPushLine({ ...scan.refusal, command: `git push origin ${head}:refs/heads/${pp.names.branch}` }) };
+  if (scan.note) process.stderr.write(pr.pushScanNoteLine(scan.note, pp.names.branch));
   const ev = await gi.evidenceCommit(pp.wt, pp.runId, head, pp.ident);
   if ("why" in ev) return { ok: false, lost: false, why: ev.why };
   let last: Awaited<ReturnType<typeof gi.pushAttemptResult>> = { ok: false, lost: false, why: "not pushed" };

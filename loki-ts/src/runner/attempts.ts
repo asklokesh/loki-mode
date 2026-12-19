@@ -58,7 +58,7 @@ export interface AttemptDeps {
   receiptDir: string;
   baseSha(): string;
   /** Opens the PR for the winner (normal PR behavior). Undefined when the user passed --no-pr. Returns the PR url. */
-  openPr?(winnerWorktree: string, baseSha: string): string;
+  openPr?(winnerWorktree: string, baseSha: string): string | Promise<string>;
   /** Runs before attempt 1; throws when the PR could not be opened anyway (unusable pinned origin), so no attempts are wasted. */
   preflight?(): void;
   /** Console output; defaults to stdout. */
@@ -189,7 +189,7 @@ export async function runAttempts(n: number, deps: AttemptDeps): Promise<number>
       if (!deps.openPr) pr = { mode: "skipped_no_pr" };
       else {
         try {
-          pr = { mode: "opened", url: deps.openPr(winWt, baseSha) };
+          pr = { mode: "opened", url: await deps.openPr(winWt, baseSha) };
         } catch (e) {
           pr = { mode: "failed", error: e instanceof Error ? e.message : String(e) };
         }
@@ -357,7 +357,7 @@ export function productionDeps(repoDir: string, runDirect: () => Promise<number>
       },
       // Only the winner's engine10 branch is pushed, and only by engine10-push.sh push-pr (_loki_trusted_push): origin is the value
       // pinned above, the fetch runs into a fresh template-less repo and gh runs neutral. This code never runs git push or gh itself.
-      openPr: (wt: string, _base: string) => {
+      openPr: async (wt: string, base: string) => {
         if (!pinnedOrigin) throw new Error("no PR opened: the origin pinned before the attempts is missing");
         // Stragglers the engine left uncommitted ride on the branch (nothing stageable exits nonzero; not a failure).
         try { git(wt, ["add", "-A", "--", ".", ":(exclude).loki"]); } catch { /* nothing stageable */ }
@@ -371,6 +371,9 @@ export function productionDeps(repoDir: string, runDirect: () => Promise<number>
         // after an existing operator branch (release/*, gh-pages) and fast-forward it.
         git(wt, ["branch", "-f", "--", winnerBranch, "HEAD"]);
         const branch = winnerBranch;
+        const { pushScanNoteLine, scanBeforePush } = await import("../engine10/stages/pr.ts"), scan = await scanBeforePush({ repoDir: wt, base, ref: `refs/heads/${branch}`, branch }); // PUSH-SCAN: the stragglers above included
+        if (scan.refusal) throw new Error((await import("../engine10/stages/seal.ts")).secretPushLine(scan.refusal));
+        if (scan.note) process.stderr.write(pushScanNoteLine(scan.note, branch)); // the pull request is a draft already
         mkdirSync(receiptDir, { recursive: true });
         const bodyFile = join(receiptDir, "pr-body.md");
         writeFileSync(bodyFile, `Winner of a \`loki start --attempts\` run. Receipts for every attempt are kept under ${receiptDir}.\n`);

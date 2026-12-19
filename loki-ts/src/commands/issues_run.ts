@@ -1714,6 +1714,12 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (!item) {
         const hs = await call("GET", "/v1/queue/settings").catch(() => ({ status: 0, body: {} as Record<string, unknown> })), halt = (hs.body.settings as { halted?: boolean; reason?: string | null } | undefined);
         if (hs.status === 200 && halt?.halted) return hubWait(x, `waiting: the Hub is halted${halt.reason ? ` (${halt.reason})` : ""}, so no part is sent to it; run loki start to continue after it resumes`);
+        { // PUSH-SCAN: the tip can hold parts that ran on this machine and were never pushed
+          const pr = await import("../engine10/stages/pr.ts"), from = ((): string => { try { return safeGit(o.repoDir, ["merge-base", `refs/heads/${baseOf(o.repoDir, p!.rec.base_branch)}`, tip]).trim(); } catch { return ""; } })();
+          const scan = await pr.scanBeforePush({ repoDir: o.repoDir, base: from, ref: tip, branch: names.branch });
+          if (scan.refusal) return hubWait(x, `waiting: ${(await import("../engine10/stages/seal.ts")).secretPushLine({ ...scan.refusal, command: `git push origin ${tip}:refs/heads/${names.branch}` })}; run loki start to continue`);
+          if (scan.note) process.stderr.write(pr.pushScanNoteLine(scan.note, names.branch));
+        }
         const pushed = await gi.pushAttemptBase(o.repoDir, rm.origin, tip, names.branch, env);
         if (!pushed.ok) return hubWait(x, `waiting: ${pushed.why}; run loki start to continue`);
         const e = await call("POST", "/v1/queue/items", { kind: "part", ref: names.key, dedupe_key: names.key, repo: rm.repo, request: { origin: rm.origin, branch: names.branch, base_sha: tip, run_id: runId, program: progId, part: x.id, attempt: x.attempt, change_id: `program-${key}`, provider: o.provider, slice: x.slice, issue: { title, body } } }).catch((er: unknown) => ({ status: 0, body: { error: er instanceof Error ? er.message : String(er) } as Record<string, unknown> }));
@@ -2111,11 +2117,11 @@ async function programPublish(repoDir: string, p: import("../features/speed/run_
   const baseSha = g(["rev-parse", "--verify", "-q", `refs/heads/${a.target}^{commit}`]);
   if (baseSha && g(["diff", "--name-only", baseSha, a.tipNow, "--", ".", ":(exclude).loki"]) === "") return { ok: false, why: `${branch} has no change against ${a.target}, so there is nothing to review` };
   if (!existsSync(a.bodyFile)) return { ok: false, why: "the pull request body could not be written" };
-  const draft = a.outcome !== "VERIFIED" || !rec.label_on || rec.label_on.tree !== a.tipNow;
   const pr = await import("../engine10/stages/pr.ts");
   const onOrigin = g(["rev-parse", "--verify", "-q", `refs/remotes/origin/${a.target}`]) !== "" && !pr.isGitlabOrigin(pub.origin); // --base only for a target the origin is known to have (fork mode and GitLab refuse it); else the origin's default
-  const r = pr.runPushPr({ repoDir, branch, title: a.title, bodyFile: a.bodyFile, draft, pinnedOrigin: pub.origin, ...(onOrigin ? { base: a.target } : {}) });
+  const r = await pr.runScannedPushPr({ repoDir, branch, title: a.title, bodyFile: a.bodyFile, draft: a.outcome !== "VERIFIED" || !rec.label_on || rec.label_on.tree !== a.tipNow, pinnedOrigin: pub.origin, ...(onOrigin ? { base: a.target } : {}), scanBase: g(["merge-base", `refs/heads/${a.target}`, a.tipNow]) });
   if (!r.ok) return { ok: false, why: r.reason };
+  const draft = r.draft !== false;
   let note: string | null = null;
   if (r.existing === true) { const u = pr.runPrReady({ repoDir, branch, bodyFile: a.bodyFile, url: r.url, pinnedOrigin: pub.origin, keepDraft: draft, title: a.title }); if (!u.ok) note = `its body was not updated: ${u.reason}`; }
   rec.publish = { origin: pub.origin, url: r.url, draft, head: a.tipNow, at: new Date().toISOString() };

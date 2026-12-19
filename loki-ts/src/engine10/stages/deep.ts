@@ -46,6 +46,7 @@ export interface DeepOptions {
   noBaseMeasure?: boolean; baseRunner?: AsyncBaselineRunner; // DEEP-BASE: units only (skip the base run, or stand in for the shell)
   attributeBase?: boolean; // #765 (deep only, with scanAddedSince): also scan the whole head file of each changed file the base had, and record its matches on lines the change did not add as base_matches (never a failure); the secret-name path check also covers each base file the change added text to
   scanAddedSince?: string; // PR-FIRST-4 (verify only): scan just the lines added since this commit, and the path of a file new since it, so a match already on base never fails the run
+  secretsOnly?: boolean; // PUSH-SCAN (stages/pr.ts scanBeforePush only, with scanAddedSince): just the two secret matchers, the only part a push refusal reads; secure-scan.py is not run, and a root tests/ or fixtures/ folder gets the matcher's own exemption for such folders
   fullSuiteTimeoutMs?: number;
   ownedOnly?: boolean; // NTF (verify only): run only the package suites that own a changed file
   scope?: boolean; suiteTimeoutMs?: () => number; ensureBase?: (spec: { name: string; cmd: string; cwd: string; run: string }) => Promise<void>; // RW-01 (verify only, package suites): scopedSuites, the per-suite timeout from the stage time left, and the on-demand base run (package_suite.ts runPackageSuites)
@@ -182,7 +183,7 @@ export async function secretLines(scriptPath: string, root: string, rel: string,
 }
 /** One "security scan" check over the changed files: secret-scan.sh's two matchers (sourced, never edited) plus secure-scan.py.  A secret hit or a HIGH secure-scan finding is fail; else a missing or broken scanner is not_run (NOT PROVEN), never pass. */
 export async function runSecretScan(ctx: RunContext, changed: string[], opts: DeepOptions, checks: DeepCheck[], notProven: Set<string>): Promise<void> {
-  const scriptPath = opts.secretScanShPath ?? DEFAULT_SECRET_SCAN_SH, name = "security scan", cmd = "secret-scan.sh + secure-scan.py";
+  const scriptPath = opts.secretScanShPath ?? DEFAULT_SECRET_SCAN_SH, name = "security scan", cmd = opts.secretsOnly ? "secret-scan.sh" : "secret-scan.sh + secure-scan.py";
   if (!existsSync(scriptPath)) { checks.push({ name, cmd, result: "not_run", duration_s: 0 }); notProven.add(`not run: ${name} (secret-scan.sh not found)`); return; }
   if (changed.length === 0) { checks.push({ name, cmd, result: "pass", duration_s: 0 }); return; }
   const inline = 'script="$1"; mode="$2"; shift 2; . "$script" || exit 3; hit=0; for f in "$@"; do if { [ "$mode" != path ] && _commit_scan_secret_file "$f"; } || { [ "$mode" != content ] && _commit_path_looks_secret "$f"; }; then printf "%s\\n" "$f"; hit=1; fi; done; exit "$hit"';
@@ -191,8 +192,9 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
   const started = Date.now(), gaps: string[] = [], reasons: string[] = [], outs: { code: number; hits: string[]; mode: string }[] = [];
   const scan = async (mode: string, cwd: string, files: string[]): Promise<void> => {
     if (!files.length) return;
-    const s = await run(["bash", "-c", inline, "_", scriptPath, mode, ...files], { cwd, timeoutMs: 30_000 });
-    outs.push({ code: s.exitCode ?? -1, hits: s.stdout.split("\n").map((l) => l.trim()).filter(Boolean), mode });
+    const pre = opts.secretsOnly && mode === "content" ? "./" : ""; // the matcher exempts test data by "*/tests/*": without a leading folder, tests/x at the root never matched it
+    const s = await run(["bash", "-c", inline, "_", scriptPath, mode, ...files.map((f) => pre + f)], { cwd, timeoutMs: 30_000 });
+    outs.push({ code: s.exitCode ?? -1, hits: s.stdout.split("\n").map((l) => l.trim().slice(l.startsWith(pre) ? pre.length : 0)).filter(Boolean), mode });
   };
   // SECRET-PUSH: where each secret hit is, as "<file>:<head line>" (never the matched text). `lineOf` maps a scanned line index to its head line.
   const located = new Map<string, string[]>(), baseMatches: string[] = [];
@@ -231,7 +233,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
       // secrets/credentials.json still fails. A base file the change only deleted from adds nothing and is not checked.
       await scan("path", ctx.repoDir, opts.attributeBase ? [...fresh, ...addedTo] : fresh);
       await locate(root, (f, i) => { const m = headLines.get(f); return m ? (m[i] ?? null) : i + 1; }); // a fresh file was copied whole
-      sec = await secureScanChanged(root, copied, opts.secureScanPath);
+      sec = opts.secretsOnly ? { ok: true, findings: [] } : await secureScanChanged(root, copied, opts.secureScanPath);
       if (opts.attributeBase && hadBase.length > 0) { // #765: the lines the base already had are attributed to it; a scan that cannot finish here leaves no disclosure and changes nothing
         const b = await run(["bash", "-c", inline, "_", scriptPath, "content", ...hadBase], { cwd: ctx.repoDir, timeoutMs: 30_000 });
         if (b.exitCode === 1) for (const f of b.stdout.split("\n").map((l) => l.trim()).filter(Boolean)) {
