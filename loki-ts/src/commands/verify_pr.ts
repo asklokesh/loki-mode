@@ -538,12 +538,12 @@ export function defaultPackageSuites(baseDir: string, headDir: string, changed: 
 
 /** The pull request's own test files, grouped by the folder and runner that run them: vitest or jest for a JS or TS test in a package whose test script or dependencies name that runner, pytest for a Python test. `deleted` are test files the pull request removes; `skipped` are test files no recognised runner can run. */
 export interface OwnTestGroup { dir: string; runner: "vitest" | "jest" | "bun" | "pytest"; files: string[]; cmd: string; config?: string }
-/** The ` --config <file>` of the package's test scripts when they all name one file for this runner: without it the runner starts with other settings (path aliases, environment) than the project's own. */
+/** The ` --config <file>` the package's `test` script gives this runner, else the one its other test scripts agree on: without it the runner starts with other settings (path aliases, environment) than the project's own. */
 function scriptConfig(dir: string, runner: string): string {
-  const scripts = Object.entries((readJson(join(dir, "package.json"))?.["scripts"] as Record<string, unknown> | undefined) ?? {}).filter(([k, v]) => /^test(?:$|:)/.test(k) && typeof v === "string") as [string, string][];
-  const named = [...new Set(scripts.flatMap(([, v]) => v.split(/&&|\|\||;/)).filter((c) => new RegExp(`(?:^|[\\s/])${runner}(?:\\s|$)`).test(c)).map((c) => /\s(?:--config|-c)[=\s]+["']?([\w./@-]+)/.exec(c)?.[1] ?? ""))];
-  const f = named.length === 1 ? named[0]! : "";
-  return f && !f.split("/").includes("..") && existsSync(join(dir, f)) ? ` --config ${shq(f)}` : "";
+  const scripts = Object.entries((readJson(join(dir, "package.json"))?.["scripts"] as Record<string, unknown> | undefined) ?? {}).filter((e): e is [string, string] => /^test(?:$|:)/.test(e[0]) && typeof e[1] === "string");
+  const named = (l: [string, string][]): string[] => [...new Set(l.flatMap(([, v]) => v.split(/&&|\|\||;/)).filter((c) => new RegExp(`(?:^|[\\s/])${runner}(?:\\s|$)`).test(c)).map((c) => /\s(?:--config|-c)[=\s]+["']?([\w./@-]+)/.exec(c)?.[1] ?? ""))];
+  const own = named(scripts.filter(([k]) => k === "test")), all = own.length ? own : named(scripts), f = all.length === 1 ? all[0]! : "";
+  return f && !f.startsWith("/") && !f.split("/").includes("..") && existsSync(join(dir, f)) ? ` --config ${shq(f)}` : "";
 }
 export function ownTestGroups(baseDir: string, headDir: string, changed: readonly string[]): { groups: OwnTestGroup[]; deleted: string[]; skipped: string[] } {
   const by = new Map<string, OwnTestGroup>(), deleted: string[] = [], skipped: string[] = [];
