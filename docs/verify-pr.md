@@ -16,7 +16,7 @@ loki verify-pr init                      # or write that file into this reposito
 | --- | --- | --- |
 | VERIFIED | 0 | A `Check:` line in the issue the pull request fixes, written by an owner, member or collaborator of the repository, failed on the base commit and passed on the pull request, with a test the pull request did not write or change. The suites of the packages it touches pass, or fail only in tests that already fail on the base commit (the result names those tests and the files that could not load). |
 | TESTED | 5 | There is no such independent proof, and the pull request's own tests fail on the base commit and pass on the pull request. The same author wrote the change and the tests, so this is not independent proof. |
-| NOT PROVEN | 4 | The checks ran and did not hold: for example the tests also pass on the base commit, fail on the pull request, or fail on the base commit only because a function or file the pull request adds is missing there. The check on the pull request is grey unless a test that passed on the base commit fails on the pull request, the linked issue's check still fails on it, or it removes the package's test script: then it is red. Tests of the pull request that fail in Loki's container only are grey, because the container has no network and no services. |
+| NOT PROVEN | 4 | The checks ran and did not hold: for example the tests also pass on the base commit, fail on the pull request, or fail on the base commit only because a function or file the pull request adds is missing there. The check on the pull request is grey unless a test that passed on the base commit fails on the pull request (also when a test file that passed tests there cannot load), or it removes the package's test script: then it is red. A branch that is behind its base commit is never red for a suite failure, because the base may have changed that test. Tests of the pull request that fail in Loki's container only are grey, because the container has no network and no services, and so is a linked issue's check that still fails (it failed on the base commit too). The suites of the packages the pull request touches run only after the pull request's own tests, or the issue's check, hold; before that no suite runs and none can turn the check red. |
 | NOT PROVEN, no proof | 3 | There was nothing to run: no trusted `Check:` line and no test file the pull request adds or changes. |
 | NOT PROVEN, blocked | 2 | Loki could not run the checks (no Docker, an image it could not pull, dependencies it could not install). This says nothing about the code. |
 
@@ -160,7 +160,7 @@ so this may stop working. If the page opens empty, or the file is too long for a
 copy and paste it instead.
 
 Every pull request then gets a check named "Loki verify": success for VERIFIED on a pull request to the default branch; neutral for VERIFIED on one to any
-other branch, for TESTED, no proof, blocked and NOT PROVEN; failure only when a test that passed on the base commit fails on the pull request, the linked issue's check still fails on it, or it removes the package's test script. Its text says what ran, base
+other branch, for TESTED, no proof, blocked and NOT PROVEN; failure only when a test that passed on the base commit fails on the pull request, or it removes the package's test script. Package suites run only after the pull request's own tests or the issue's check hold. Its text says what ran, base
 against head, why, and what to add to the issue to make the pull request provable. A VERIFIED or TESTED result also says what it does not show: only the listed tests ran, in a container with no network, so it does not show that the change is complete or safe to deploy. The exit code does not depend on the colour.
 
 The file has to reach the default branch: GitHub runs the check only on pull requests that have it. `init` warns when the
@@ -175,7 +175,7 @@ the entries it uses. For that case:
 loki verify-pr init --runs-on ubuntu-latest
 ```
 
-writes one longer file that calls no action and no reusable workflow: the same two jobs, with the labels you give.
+writes one longer file that calls no action and no reusable workflow: the same two jobs and the merge queue job, with the labels you give.
 
 Both files run on `pull_request` only, never `pull_request_target`, and also when a pull request is edited, because that is how its
 target branch changes. A check belongs to a commit, not to a target branch, so a result against another branch than the
@@ -184,8 +184,8 @@ older version has no `types:` line: run `loki verify-pr init --force` to get it.
 from it: `require-verified: true` and, in a file that calls no action, the runner labels. If you changed anything else, add the `types:`
 line and the new version tag by hand instead.
 
-Two jobs keep the pull request's code away from any write token: `verify` (read-only token) runs `loki verify-pr` and uploads the result; `report` (only `checks: write`) checks out
-nothing, reads the result as data with `loki verify-pr reseal --from`, and posts the check on the head commit. A pull
+Both files run on `pull_request` and on `merge_group`, and have three jobs. Two keep the pull request's code away from any write token: `verify` (read-only token) runs `loki verify-pr` and uploads the result; `report` (only `checks: write`) checks out
+nothing, reads the result as data with `loki verify-pr reseal --from`, and posts the check on the head commit. The third, `queue`, only answers a merge queue (below). A pull
 request from a fork gets a read-only token, so its check cannot be posted; the job summary still shows the result. To make
 merging wait for VERIFIED, do both: pass `with: { require-verified: true }` (in a server file, set `REQUIRE_VERIFIED: 'true'`)
 and make "Loki verify" a required check. The setting turns every neutral result into a failure. Without it a required "Loki
@@ -233,7 +233,7 @@ loki verify-pr init --host ghe.example.com --runs-on self-hosted,linux
 ```
 
 A server cannot call the reusable workflow on github.com, so `init --host` writes the whole workflow into
-`.github/workflows/loki-verify.yml`: the same two jobs, with no third-party action. `--runs-on` takes the labels of your
+`.github/workflows/loki-verify.yml`: the same two jobs and the merge queue job, with no third-party action. `--runs-on` takes the labels of your
 runner (default `self-hosted`). The result goes from the job that runs the checks to the job that posts them as a job
 output; one too large for that (about 90 KB) is not posted, and the first job's summary has it. `init --link --host`
 usually prints the file to paste, because it is too long for a link.

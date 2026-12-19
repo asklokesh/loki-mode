@@ -49,6 +49,11 @@
 #   (refusal restored, or --runs-on ignored -> N4, N5); Q1-Q5 merge queue (queue condition dropped in either file, a checkout added to the
 #   queue job -> Q2; merge_group left out of the caller -> V5, Q1; report loses its pull_request condition -> Q3); D1 the docs file equals
 #   what init writes (docs edited, or initWorkflow edited -> D1).
+#   Review fixes, 2026-12-19: G2 (behind branch grey), G3a/G3b (script removal red only for a package whose package.json is in the pull
+#   request and still on head), G4a-G4c (long or cut file list), G5/G5b (refusal names its folder; only staged .npmrc read), G7-G7c (a file that
+#   passed tests on base and cannot load is red; wording), G8-G10 (docs), G9 (control characters). Each was red on the code before the fix
+#   (stash of loki-ts/src: F5, G2, G3a, G3b, G7, G7c, FIT6, G4a, G4b, G5, G5b, G9 red), green after. F5 now pins the ruling: an issue check
+#   that still fails is grey; FIT6 now pins "may be blocked if a package needs it" for a token variable.
 #   Existing legs changed because the rule changed: T5c (own tests red on head is now the container reason, not "fail on the pull request
 #   itself"), C1 (NOT PROVEN is neutral unless failed), I3 (--runs-on x is no longer refused on github.com, so a bad label is the refusal),
 #   V5, V5b, N1, N2, N4, N5 (the caller and the server file gain merge_group, and the server file a third job).
@@ -169,13 +174,29 @@ case "$f4" in *"no lockfile for package.json"*"every pull request comes out bloc
 f5="$(fitrepo w5 "mk main.go; mk main_test.go")"
 case "$f5" in *'No vitest, jest or pytest test was found, so every pull request will say "No proof".'*"1 file needs another runner, for example main_test.go"*) case "$f5" in *"install  "*) bad "FIT5 an install line with nothing to run: $f5" ;; *) ok "FIT5 only Go tests: no runnable test, every pull request will say No proof, and no install line" ;; esac ;; *) bad "FIT5 $f5" ;; esac
 f6="$(fitrepo w6 "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.test.ts; printf '%s\n' '//npm.pkg.github.com/:_authToken=\${NPM_TOKEN}' > .npmrc")"
-case "$f6" in *'.npmrc uses ${NPM_TOKEN}, which is not set there: packages from a private registry are not supported'*"every pull request comes out blocked"*) ok "FIT6 an .npmrc that takes a token from a variable: the private-registry reason and blocked" ;; *) bad "FIT6 $f6" ;; esac
+case "$f6" in *'.npmrc uses ${NPM_TOKEN}, which is not set in the container: a pull request that touches the repository may be blocked if a package needs it'*) case "$f6" in *"every pull request comes out blocked"*) bad "FIT6 a token variable is not a sure block: $f6" ;; *) ok "FIT6 an .npmrc that takes a token from a variable: said as 'may be blocked if a package needs it', not as every pull request blocked" ;; esac ;; *) bad "FIT6 $f6" ;; esac
 fwf="$T/fit/w1/.github/workflows/loki-verify.yml"; cp "$fwf" "$T/fit/w1.before"
 f7="$(cd "$T/fit/w1" && L verify-pr init 2>&1)"
 case "$f7" in *"already there; nothing changed"*"tests it can run     2 files: vitest in ."*) cmp -s "$fwf" "$T/fit/w1.before" && ok "FIT7 with the file already there the lines still print and the file is unchanged" || bad "FIT7 file changed" ;; *) bad "FIT7 $f7" ;; esac
 case "$f1" in *"To see a result now, close and reopen a pull request that is already open and has no merge conflict."*"New pull requests get the check by themselves."*) case "$f1" in *"Without more setup"*) bad "FIT8 the old TESTED promise is still printed" ;; *) ok "FIT8 step 2 says to close and reopen an open pull request, and no longer promises TESTED" ;; esac ;; *) bad "FIT8 $f1" ;; esac
 f9="$(fitrepo w9 "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.test.ts; for i in 1 2 3 4 5 6 7; do mk services/s\$i/pyproject.toml '[project]';  mk services/s\$i/tests/test_a.py; done")"
 case "$f9" in *"pytest in services/s1,"*"pytest in services/s6 and 2 more"*) ok "FIT9 a monorepo lists at most 6 runner folders and counts the rest" ;; *) bad "FIT9 $f9" ;; esac
+# Review fixes: a long file list, the folder a refusal names, only the staged .npmrc, control characters.
+bigrepo() { local d="$T/fit/$1"; mkdir -p "$d/tests" && git -C "$d" init -q; (cd "$d" && mk package.json "$VT"; mk package-lock.json '{}'; mk tests/a.test.ts; git add -A
+    local blob; blob="$(git hash-object -w --stdin < /dev/null)"
+    awk -v b="$blob" -v n="$2" 'BEGIN{p="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"; for(i=0;i<n;i++) printf "100644 %s\tpad/%s-%d.txt\n", b, p, i}' | git update-index --add --index-info; L verify-pr init 2>&1); }
+g4a="$(bigrepo g4a 12000)"
+case "$g4a" in *"tests it can run     1 file: vitest in ."*) case "$g4a" in *"No vitest, jest or pytest test was found"*) bad "G4a no-test message with tests present" ;; *) ok "G4a a file list over 1 MB (12000 files) is read whole: the tests are found" ;; esac ;; *) bad "G4a $(head -c 600 <<< "$g4a")" ;; esac
+g4b="$(bigrepo g4b 20500)"
+case "$g4b" in *"No vitest, jest or pytest test was found"*|*'"No proof"'*) bad "G4b a cut list said No proof: $g4b" ;; *"so what the check can run is not known"*"Only the first 20000 files"*) ok "G4b a list cut at 20000 files says it is cut and what it cannot tell, never No proof" ;; *) bad "G4b $(head -c 800 <<< "$g4b")" ;; esac
+g5="$(fitrepo g5 "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.test.ts; mk web/package.json '$VT'; mk web/yarn.lock; mk web/.yarnrc.yml; mk web/t.test.ts")"
+case "$g5" in *"Until that changes, pull requests that touch web come out blocked."*) case "$g5" in *"every pull request comes out blocked"*) bad "G5 too wide: $g5" ;; *"package-lock.json (npm ci)"*) ok "G5 a refusal in web/ names web, not every pull request, and the root install still shows" ;; *) bad "G5 $g5" ;; esac ;; *) bad "G5 $g5" ;; esac
+g5b="$(fitrepo g5b "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.test.ts; printf '%s\n' '//x/:_authToken=\${UNRELATED_TOKEN}' > docs.npmrc; mkdir -p docs; mv docs.npmrc docs/.npmrc")"
+case "$g5b" in *UNRELATED_TOKEN*) bad "G5b an .npmrc the install does not stage was read: $g5b" ;; *"package-lock.json (npm ci)"*) ok "G5b only the .npmrc files the install stages are read" ;; *) bad "G5b $g5b" ;; esac
+g9="$(fitrepo g9 "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.test.ts; mk \$'go/\\e[31mred_test.go'")"
+case "$g9" in *$'\x1b'*) bad "G9 a control character was printed" ;; *"for example go/?[31mred_test.go"*) ok "G9 control characters in a file name are not printed" ;; *) bad "G9 $g9" ;; esac
+doc="$ROOT/docs/verify-pr.md"
+grep -q 'Package suites run only after the pull request.s own tests or the issue.s check hold' "$doc" && grep -q 'and have three jobs' "$doc" && grep -q 'run on `pull_request` and on `merge_group`' "$doc" && ok "G8 the docs say package suites run only after the own tests or the issue's check hold; G10 both files run on merge_group and have three jobs" || bad "G8/G10 docs"
 # L3d/L3e: origin/HEAD is read from the clone, so init can say that the default branch lacks the workflow without a network call.
 mkdir -p "$T/up" && git -C "$T/up" init -q && git -C "$T/up" symbolic-ref HEAD refs/heads/trunk
 vgit() { git -C "$1" -c user.name=t -c user.email=t@example.com -c commit.gpgSign=false -c core.hooksPath=/dev/null "${@:2}"; }

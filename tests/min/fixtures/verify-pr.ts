@@ -400,7 +400,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   expect("F4c a new suite test that fails on head and has no result on base is not a regression: neutral, not failed", r4c.res.verdict === "NOT PROVEN" && r4c.res.failed === undefined && conc(r4c) === "neutral", JSON.stringify(r4c.res));
   const chk = { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" };
   const r5 = run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1)), chk);
-  expect("F5 the trusted issue's check still fails on the pull request: failed, a failure check", r5.res.failed === true && conc(r5) === "failure" && r5.code === 4, JSON.stringify(r5.res));
+  expect("F5 the trusted issue's check still fails on the pull request (it failed on base too): grey, its own title and first line, exit 4, never red", r5.res.failed === undefined && r5.code === 4 && conc(r5) === "neutral" && vp.checkRunFor(r5.res).output.title === "Not proven: the linked issue's check still fails on this pull request" && /fails on the base commit and on this pull request/.test(vp.checkRunFor(r5.res).output.summary), JSON.stringify(r5.res));
   const r5b = run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : done(0, junit([{ name: "doubles" }]))), chk);
   expect("F5b a trusted issue check that also passes on base does not discriminate: neutral, not failed", r5b.res.verdict === "NOT PROVEN" && r5b.res.failed === undefined && conc(r5b) === "neutral", JSON.stringify(r5b.res));
   const noScript = JSON.stringify({ name: "calc", devDependencies: { vitest: "^2" } });
@@ -408,10 +408,30 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   expect("F6 the PR removes the package test script: failed, a failure check", r6.res.verdict === "NOT PROVEN" && r6.res.failed === true && /test script removed/.test(r6.res.reasons.join(" ")) && conc(r6) === "failure", JSON.stringify(r6.res));
   const r6b = run(trees(BASE, { "src/calc.ts": "x\n", "tests/calc.test.ts": null }), () => done(0));
   expect("F6b the PR deletes a test file: neutral, not failed (the deletion is named in the reason)", r6b.res.failed === undefined && conc(r6b) === "neutral" && /deletes test files/.test(r6b.res.reasons.join(" ")), JSON.stringify(r6b.res));
+  // Review fixes (2026-12-19): a behind branch, a deleted package, a file that cannot load, and the wording.
+  const dbBase = junit([{ name: "db", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }]), dbHead = junit([{ name: "db", fail: "now broken", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }]);
+  const suiteAns = (headRep: string, baseRep: string) => (s: string, cmd: string) => (isSuite(cmd) ? (s === "head" ? done(1, headRep) : done(1, baseRep)) : own(s));
+  const g2 = run(trees(BASE, { ...headChange, "tests/db.test.ts": "main changed this\n" }), suiteAns(dbHead, dbBase), { files: Object.keys(headChange) });
+  expect("G2 a suite test that passed on base fails on head, but the branch is behind its base: grey, and it says to update the branch", g2.res.verdict === "NOT PROVEN" && g2.res.failed === undefined && conc(g2) === "neutral" && /update the branch, then Loki can tell/.test(g2.res.reasons.join(" ")), JSON.stringify(g2.res));
+  const PK = JSON.stringify({ name: "p", scripts: { test: "vitest run" }, devDependencies: { vitest: "^2" } });
+  const g3a = run(trees({ ...BASE, "pkg/package.json": PK, "pkg/src/x.ts": "a\n" }, { ...headChange, "pkg/package.json": null, "pkg/src/x.ts": null }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)));
+  expect("G3a the PR deletes a whole package: its test script is gone with it, grey, not red", g3a.res.verdict === "NOT PROVEN" && g3a.res.failed === undefined && conc(g3a) === "neutral", JSON.stringify(g3a.res));
+  const g3b = run(trees({ ...BASE, "pkg/package.json": PK, "pkg/src/x.ts": "a\n" }, { ...headChange, "pkg/package.json": JSON.stringify({ name: "p" }), "pkg/src/x.ts": "b\n", "package.json": PKG.replace("calc", "calc2") }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)), { files: ["src/calc.ts", "tests/calc.test.ts", "pkg/src/x.ts", "package.json"] });
+  expect("G3b another package.json is in the pull request, the package that lost its script is not: grey, not red", g3b.res.verdict === "NOT PROVEN" && g3b.res.failed === undefined && /does not have the package test script/.test(g3b.res.reasons.join(" ")), JSON.stringify(g3b.res));
+  const g7 = run(trees(BASE, headChange), suiteAns(junit([{ name: "tests/db.test.ts", cls: "tests/db.test.ts", fail: "SyntaxError: Unexpected token" }]), junit([{ name: "db", cls: "tests/db.test.ts" }])));
+  expect("G7 a test file that passed tests on base cannot load on head: failed, red", g7.res.failed === true && conc(g7) === "failure", JSON.stringify(g7.res));
+  const g7b = run(trees(BASE, headChange), suiteAns(junit([{ name: "tests/db.test.ts", cls: "tests/db.test.ts", fail: "SyntaxError: Unexpected token" }]), junit([{ name: "other", cls: "tests/other.test.ts" }])));
+  expect("G7b a file that could not load and had no passing test on base is not a regression: grey", g7b.res.verdict === "NOT PROVEN" && g7b.res.failed === undefined, JSON.stringify(g7b.res));
+  const g7c = vp.checkRunFor(r4c.res).output.summary;
+  expect("G7c new suite failures never read 'Nothing here says the change is wrong'", !g7c.includes("Nothing here says the change is wrong") && /A test fails on this pull request and not on the base commit, but Loki cannot tell/.test(g7c) && vp.checkRunFor(g2.res).output.summary.includes("Loki cannot tell whether the change caused it"), g7c.slice(0, 200));
   const r7 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(1) : own(s)), { packageSuites: () => ({ suites: ["npm test"], removed: [] }) });
   expect("F7 a package suite that fails on head and has no single vitest or jest script: neutral, the new reason, not failed", r7.res.failed === undefined && conc(r7) === "neutral" && /the package suite fails on the pull request \(exit 1\) and its test script is not one vitest or jest call, so Loki cannot tell whether the change caused it: npm test/.test(r7.res.reasons.join(" ")), JSON.stringify(r7.res));
   const sav = (o: object) => vp.readResultFile(JSON.stringify({ verdict: "NOT PROVEN", pr: { repo: "o/r", number: 3 }, base: null, head: "b".repeat(40), ...o }));
   expect("F8 a saved result keeps failed: true and drops any other value", sav({ failed: true })?.failed === true && sav({ failed: "yes" })?.failed === undefined && sav({})?.failed === undefined && vp.checkRunFor(sav({ failed: true })!).conclusion === "failure" && vp.checkRunFor(sav({ failed: "yes" })!).conclusion === "neutral", "failed");
+}
+{
+  const none = vp.fitLines(TMP!, null).join("\n");
+  expect("G4c when the file list cannot be read, init says so and never says No proof", /could not be read, so what the check can run is not known/.test(none) && !/No proof/.test(none), none);
 }
 // C: the check run and the result file.
 {
