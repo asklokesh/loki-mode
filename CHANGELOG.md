@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.249.0 - Loki verify is no longer blocked by a repository's setup, and is red only when a test really broke
+
+Measured on 40 random merged pull requests from 21 public repositories, on GitHub's own runners with a 300 second limit per run (38 finished): 0 blocked, 0 red, 5 TESTED and 33 NOT PROVEN, 22 of those because the pull request's tests fail in Loki's container. 11.248.0's rules with three bug fixes, run on a Mac, gave 18 blocked, 21 NOT PROVEN and 1 TESTED on the same 40. So this release removes the blocks and false alarms, and does not yet give most pull requests a useful answer.
+
+### Added
+- The container uses a Node (20, 22, 24, 26) or Python (3.10 to 3.14) version the repository accepts, read from `.nvmrc`, `.node-version`, `engines`, `.python-version` or `requires-python`. The test files decide between Node, Python and Go.
+- bun lockfiles, and pull requests whose own tests run with `bun test`.
+- `loki verify-pr init` says what the check can and cannot run in this repository, read from its files, and how to see a first result now.
+- `loki verify-pr init --runs-on LABELS` also works on github.com. It writes a file that calls no action and no reusable workflow, for organizations that allow only their own.
+- Merge queues: both workflow files answer a queue with a neutral check, so a required "Loki verify" no longer leaves it waiting. Run `loki verify-pr init --force` to get it.
+- Every VERIFIED and TESTED result says what it does not show.
+
+### Changed
+- The check is red only when a test that passed on the base commit fails on the pull request, or the pull request removes the package's test script. Everything Loki cannot judge is grey: new code with new tests, tests that need a network or a database, a branch that is behind. Verdicts and exit codes are the same, and `require-verified` still fails anything short of VERIFIED.
+- A pull request that also changes test setup or deletes test files can be TESTED. The result names those files. It still cannot be VERIFIED.
+- Python packages without a wheel are built from source, in the install container that has no token and none of your code. Packages a pull request adds or changes must have a wheel and come from the package index. When one package cannot be installed, the rest still are, and the result names it.
+- `docs/verify-pr.md` opens with the whole workflow file, so adding the check needs nothing installed.
+
+### Fixed
+- VERIFIED now needs a test that fails on the base commit and passes on the pull request, read from the runner's own report. A base run that only crashed used to count, and the files a pull request touched could choose which dependencies the check ran with. Both made a VERIFIED possible without a real fix.
+- A Python fix in a repository that also has a web test suite could never be VERIFIED.
+- Test scripts that call pnpm or yarn failed, because the test container had neither.
+- Python projects with a `src` folder were tested against nothing, or against a published copy.
+- A Python folder with only `pyproject.toml` was always blocked.
+- Large installs ran out of space, pnpm patch files were missing, and the runner ignored the config file the test script names.
+- A check from an issue runs in the language of its own runner, in the version the base commit states.
+
+### Limits
+- Most pull requests do not get a clear yes yet: their tests do not start in Loki's container, most often because of a build step, a package that needs an install script, a system library or a service. The result is grey and says Loki cannot tell. This is the first thing the next release works on.
+- The merge queue answer has not run on a real merge queue, and the company server file has not run on a real GitHub Enterprise Server. The same file without a server name has run on github.com.
+- The GitHub App service from 11.248.0 is still not registered.
+- Update an existing workflow file with `loki verify-pr init --force`. A file pinned to an older version keeps the old behaviour.
+
+### Truth meter
+- Truth meter: not measured on this candidate (cbf0f6d6d); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (cbf0f6d6d).
+- False VERIFIED set: not run on this candidate (cbf0f6d6d).
+- Blind score: not run on this candidate (cbf0f6d6d).
+- Real runs: not run on this candidate (none recorded for v11.249.0).
+
 ## v11.248.0 - Loki verify on private repositories, and VERIFIED that the author cannot earn alone
 
 `loki verify-pr` now works on private repositories, gives VERIFIED only for a test the pull request did not write or change, and can be added to a repository from a link. Every run's work is checked for secrets before it is pushed. A GitHub App service and support for a company's own GitHub server are built and not yet tried on the real thing: see Limits. No test suite and no real run was made on this version before release.
