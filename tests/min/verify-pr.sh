@@ -35,7 +35,7 @@
 #   Q10 pip builds sdists -> P7; Q11 a bad result file accepted -> C3, L6b; Q12 a refused post fails the job -> L5; Q13 init commits -> L3;
 #   Q14 symlink refusal off -> T10; Q15 own files from the two-commit diff -> T9; W-a a pull_request_target trigger -> W1;
 #   W-b the verify job can write -> W2; W-c the report job checks out -> W3; W-d an expression inside a run script -> W3, W4.
-# H1h-H1w, M1, M2, G1, H3j-H3r, C1b, U4-U6, L3d, L3e, V1-V6, K1-K4, N1-N3 and I1-I4 were written 2026-12-19 and have not been run
+# H1h-H1w, M1, M2, G1, H3j-H3r, C1b, U4-U6, L3d-L3f, L4c, V1-V7, K1-K4, N1-N3 and I1-I4 were written 2026-12-19 and have not been run
 # or seen red yet (testing follows development).
 source "$(dirname "$0")/lib.sh"
 need bun
@@ -118,6 +118,16 @@ noinit="$(mkdir -p "$T/nogit" && cd "$T/nogit" && GIT_CEILING_DIRECTORIES="$T" L
 if [ "$rc1" = 0 ] && grep -qx "    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v$VERSION_NOW" "$wf" && [ -z "$(git -C "$T/proj" log --oneline 2>/dev/null)" ] \
    && [ "$rc2" = 0 ] && grep -q "already there" <<< "$init2" && [ "$rc3" = 2 ]; then ok "L3 init writes the caller pinned to v$VERSION_NOW, commits nothing, leaves an existing file alone, and refuses outside a repository"
 else bad "L3 init: rc $rc1/$rc2/$rc3: $init1 | $init2 | $noinit"; fi
+# L3f: --force keeps require-verified and, in a server file, the runner labels, and says that other changes are gone.
+mkdir -p "$T/keep/.github/workflows" "$T/keeps" && git -C "$T/keep" init -q && git -C "$T/keeps" init -q; kwf="$T/keep/.github/workflows/loki-verify.yml"
+printf 'name: Loki verify\non:\n  pull_request:\njobs:\n  loki:\n    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.247.1\n    with:\n      require-verified: true\n' > "$kwf"
+keep1="$(cd "$T/keep" && L verify-pr init --force 2>&1)"; k1=$?; keepf="$(cat "$kwf")"
+(cd "$T/keeps" && L verify-pr init --host ghe.example.com --runs-on self-hosted,linux >/dev/null 2>&1); swf="$T/keeps/.github/workflows/loki-verify.yml"
+sed -i.bak "s/REQUIRE_VERIFIED: 'false'/REQUIRE_VERIFIED: 'true'/" "$swf"; cp "$swf" "$T/keeps.before"; (cd "$T/keeps" && L verify-pr init --force --host ghe.example.com >/dev/null 2>&1)
+printf '    # with: { require-verified: true }\n' > "$kwf"; keep2="$(cd "$T/keep" && L verify-pr init --force 2>&1)"
+if [ "$k1" = 0 ] && grep -qx '    with: { require-verified: true }' <<< "$keepf" && grep -q 'types: \[opened' <<< "$keepf" && grep -q 'Kept from it: require-verified: true\. Any other change' <<< "$keep1" && cmp -s "$swf" "$T/keeps.before" \
+   && ! grep -q 'require-verified' "$kwf" && grep -q 'Kept from it: nothing' <<< "$keep2"
+then ok "L3f init --force carries require-verified and a server file's runner labels over, never a commented one, and says what it did not keep"; else bad "L3f $k1: $keep1 | $keep2 | $keepf"; fi
 has "L3b init says what to do next" "$init1" "git add .github/workflows/loki-verify.yml"
 has "L3c init says how to reach VERIFIED: a loki-test fence in the issue" "$init1" "loki-test path="
 # L3d/L3e: origin/HEAD is read from the clone, so init can say that the default branch lacks the workflow without a network call.
@@ -146,6 +156,7 @@ rs="$(cd "$T" && L verify-pr reseal --from "$T/res.json" --out "$T/rs" 2>&1)"; r
     && ok "L4 reseal --from a TESTED result: neutral check and a job summary, nothing run and nothing posted without --post" || bad "L4 reseal: rc $rc: $rs"
 rq="$(cd "$T" && L verify-pr reseal --from "$T/res.json" --out "$T/rs" --require-verified 2>&1)"; rc=$?
 [ "$rc" = 1 ] && has "L4b --require-verified exits 1 on TESTED" "$rq" "VERIFIED is required" || bad "L4b rc=$rc: $rq"
+grep -q '"conclusion": "failure"' "$T/rs/loki-verify-check.json" && grep -q '^VERIFIED on the default branch is required here' "$T/rs/loki-verify-summary.md" && ok "L4c with --require-verified the check itself is a failure (a neutral one satisfies a required check)" || bad "L4c $(head -c 400 "$T/rs/loki-verify-check.json")"
 rp="$(cd "$T" && PATH="$T/bin:$PATH" GH_FAIL=1 L verify-pr reseal --from "$T/res.json" --out "$T/rs" --post --head "$H" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && has "L5 a refused post (a fork's read-only token) is a warning and exit 0" "$rp" "warning: could not post" || bad "L5 rc=$rc: $rp"
 : > "$GH_LOG"
@@ -220,7 +231,7 @@ vrun k1d
 vrun k2 GH_TOKEN="$TOK" V_REFUSE="fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403"
 [ "$vrc" = 2 ] && grep -q 'github.com refused to give Loki the commits of o/r.*contents: read' "$V_LOG.d/stdout" && [ "$(grep -c ' fetch ' "$V_LOG.argv")" = 1 ] && clean_of "$TOK" && ok "K2 a 403 on the fetch is blocked (exit 2) and names the permission: contents: read" || bad "K2 rc $vrc: $(head -c 600 "$V_LOG.d/stdout")"
 vrun k2b V_REFUSE="fatal: could not read Username for 'https://github.com': terminal prompts disabled"
-[ "$vrc" = 2 ] && grep -q 'No token was found.*gh auth login --hostname github.com' "$V_LOG.d/stdout" && ok "K2b a private repository with no token is blocked and says how to give one" || bad "K2b rc $vrc: $(head -c 600 "$V_LOG.d/stdout")"
+[ "$vrc" = 2 ] && ! grep -q '2\.31' "$V_LOG.d/stdout" && grep -q 'No token was found.*gh auth login --hostname github.com' "$V_LOG.d/stdout" && ok "K2b a private repository with no token is blocked and says how to give one" || bad "K2b rc $vrc: $(head -c 600 "$V_LOG.d/stdout")"
 vrun k2c GH_TOKEN="$TOK" V_REFUSE="fatal: odd failure with $TOK and $(b64 "$TOK") in it"
 [ "$vrc" = 2 ] && grep -q 'odd failure with \[redacted\] and \[redacted\] in it' "$V_LOG.d/stdout" && clean_of "$TOK" && ok "K2c a git error that repeats the token is redacted, plain and encoded" || bad "K2c rc $vrc: $(head -c 600 "$V_LOG.d/stdout" | tr -d '\n' | sed "s/$TOK/<leaked>/g")"
 FAKE_URL="https://ghe.example.com/o/r.git" vrun k3 GH_HOST=ghe.example.com GH_TOKEN="$TOK" GH_ENTERPRISE_TOKEN="$ETOK"
@@ -260,11 +271,11 @@ grep -qx 'N1 ok' <<< "$nres" && [ "$rc" = 0 ] && grep -q "not yet been run on a 
 grep -qx 'N2 ok' <<< "$nres" && ok "N2 it keeps the two jobs apart (read-only verify, checks: write report with no checkout), has no expression in a script, and installs this loki-mode and the reusable workflow's Bun, both exact" || bad "N2 $nres"
 synt=0; for f in "$T"/srv-run[0-4].sh; do bash -n "$f" 2>/dev/null || synt=1; done
 # handover <runner temp>: the hand-over step as the runner runs it; prints what it put in GITHUB_OUTPUT.
-handover() { : > "$1/gh-out"; RUNNER_TEMP="$1" GITHUB_OUTPUT="$1/gh-out" bash --noprofile --norc -eo pipefail "$T/srv-run2.sh" >/dev/null 2>&1; cat "$1/gh-out"; }
+handover() { : > "$1/gh-out"; RUNNER_TEMP="$1" GITHUB_OUTPUT="$1/gh-out" bash --noprofile --norc -eo pipefail "$T/srv-run2.sh" >/dev/null 2>&1; local hrc=$?; cat "$1/gh-out"; return "$hrc"; }
 mkdir -p "$T/rt1/loki-verify" "$T/rt2/loki-verify" "$T/rt3"; cp "$T/res.json" "$T/rt1/loki-verify/verify-pr-result.json"; head -c 200000 /dev/zero | tr '\0' x > "$T/rt2/loki-verify/verify-pr-result.json"
-h1="$(handover "$T/rt1")"; h2="$(handover "$T/rt2")"; h3="$(handover "$T/rt3")"
-if [ "$synt" = 0 ] && [ "$(printf '%s' "${h1#result=}" | base64 --decode)" = "$(cat "$T/res.json")" ] && [ "${#h2}" -lt 400 ] && grep -q '^problem=The result is .* at most 120000' <<< "$h2" && [ "$h3" = "problem=The verify job left no result" ]
-then ok "N3 the hand-over gives the result back byte for byte; one that is too large, or missing, is said and never cut"; else bad "N3 syntax $synt: $(head -c 80 <<< "$h1") | $(head -c 200 <<< "$h2") | $h3"; fi
+h1="$(handover "$T/rt1")"; hc1=$?; h2="$(handover "$T/rt2")"; hc2=$?; h3="$(handover "$T/rt3")"; hc3=$?
+if [ "$synt" = 0 ] && [ "$hc1$hc2$hc3" = 001 ] && [ "$(printf '%s' "${h1#result=}" | base64 --decode)" = "$(cat "$T/res.json")" ] && [ "${#h2}" -lt 400 ] && grep -q '^problem=The result is .* at most 120000' <<< "$h2" && [ "$h3" = "problem=The verify job left no result" ]
+then ok "N3 the hand-over gives the result back byte for byte; one that is too large, or missing, is said and never cut; a missing one fails the job"; else bad "N3 syntax $synt, exits $hc1$hc2$hc3: $(head -c 80 <<< "$h1") | $(head -c 200 <<< "$h2") | $h3"; fi
 
 export V_LOG="$T/v-link"; : > "$V_LOG.gh"
 mkdir -p "$T/lk" && git -C "$T/lk" init -q && git -C "$T/lk" remote add origin git@github.com:o/r.git

@@ -1,7 +1,8 @@
 # Verify any pull request
 
 `loki verify-pr` runs a pull request's checks on its base commit and on its head, each in a fresh container, and tells you
-what that proves. It makes no model call. It needs Docker, git, and `gh` signed in.
+what that proves. It makes no model call. It needs Docker, git (2.31 or later for a private
+repository), and `gh` signed in.
 
 ```bash
 loki verify-pr owner/repo#123            # or https://github.com/owner/repo/pull/123
@@ -150,13 +151,17 @@ uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.247.1
 It runs on `pull_request` only, never `pull_request_target`, and also when a pull request is edited, because that is how its
 target branch changes. A check belongs to a commit, not to a target branch, so a result against another branch than the
 default one is never a success: the pull request could be pointed at the default branch afterwards. A file written by an
-older version has no `types:` line: run `loki verify-pr init --force` to get it.
+older version has no `types:` line: run `loki verify-pr init --force` to get it. That replaces the file and keeps two things
+from it: `require-verified: true` and, in a server file, the runner labels. If you changed anything else, add the `types:`
+line and the new version tag by hand instead.
 
 Two jobs keep the pull request's code away from any write token: `verify` (read-only token) runs `loki verify-pr` and uploads the result; `report` (only `checks: write`) checks out
 nothing, reads the result as data with `loki verify-pr reseal --from`, and posts the check on the head commit. A pull
 request from a fork gets a read-only token, so its check cannot be posted; the job summary still shows the result. To make
-merging wait for VERIFIED, pass `with: { require-verified: true }` and make the check required. Pull requests to a branch
-other than the default one then never pass it.
+merging wait for VERIFIED, do both: pass `with: { require-verified: true }` (in a server file, set `REQUIRE_VERIFIED: 'true'`)
+and make "Loki verify" a required check. The setting turns every neutral result into a failure. Without it a required "Loki
+verify" blocks only failures, because GitHub lets a neutral check satisfy a required one. With both set, pull requests to a
+branch other than the default one never pass, and neither do pull requests from forks, whose check cannot be posted.
 
 **A required check is only as safe as the workflow file.** GitHub runs a `pull_request` workflow from the pull request's own
 version of the file, so someone who can push a branch to the repository can edit `loki-verify.yml`, or add a workflow, and
@@ -201,7 +206,7 @@ The runner needs:
 
 - Linux, with Docker that its user can call, and a temporary folder the Docker daemon can mount (a runner that is itself
   a container usually cannot offer that).
-- Node 20 or later with npm, `gh`, `git`, `bash` and `tar`.
+- Node 20 or later with npm, `gh`, `git` (2.31 or later for private repositories), `bash` and `tar`.
 - Network to the npm registry (Loki Mode and Bun are installed from it, at exact versions) and to the registry of the
   container images, or the repository or organization variable `LOKI_VPR_IMAGE` naming an image already on the runner.
   Dependencies of the pull request come from their public registries.

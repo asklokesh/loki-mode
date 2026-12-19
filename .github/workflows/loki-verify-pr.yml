@@ -22,7 +22,8 @@
 #            (`loki verify-pr reseal --from`, which rejects a file that is not a verify-pr result) and posts one
 #            check run, "Loki verify", on the pull request's head commit: success only for VERIFIED on the
 #            default branch; neutral for VERIFIED on another one, TESTED, no proof and blocked; failure when the
-#            proof ran and did not hold. A result for another commit is posted as neutral. A fork's read-only token cannot post: that is a warning and the job summary
+#            proof ran and did not hold. With require-verified every result but success is posted as failure, because
+#            GitHub lets a neutral check satisfy a required one. A result for another commit is posted as neutral. A fork's read-only token cannot post: that is a warning and the job summary
 #            still has the result.
 # A called workflow can only lower the caller's token permissions, so the calling job must grant contents: read,
 # pull-requests: read, issues: read and checks: write.
@@ -41,7 +42,7 @@ on:
         required: false
         default: '11.247.1'
       require-verified:
-        description: 'Fail the report job unless the result is VERIFIED on the default branch (a TESTED result then blocks a merge that requires this check).'
+        description: 'Fail the report job and the "Loki verify" check unless the result is VERIFIED on the default branch (a TESTED result then blocks a merge that requires the check).'
         type: boolean
         required: false
         default: false
