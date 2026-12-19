@@ -1,7 +1,7 @@
 // One repository's page (#repo/<name>): its pieces of work with attempts and spend (GET /v1/work?repo=), the totals they add up to, and what
 // Loki knows about it (GET /v1/repo/knowledge: the instructions files and notes as the route returns them). Read only. Hand in work opens New
 // work with this repository set when the shell passes onHandIn; without it the button is not drawn. Its open GitHub issues, with a start of several,
-// are the Open issues card (RepoIssues.tsx), drawn above the work list.
+// are the Open issues card (RepoIssues.tsx), drawn above the work list. The Loki verify card (VerifySetup.tsx) comes first: it needs no earlier run.
 import { useEffect, useState, type ReactNode } from "react";
 import { getKnowledge, getRunners, getWork, HttpError, notServed, type RepoKnowledge, type Runner, type WorkItem } from "../api";
 import { href, withQuery } from "../lib/router";
@@ -31,7 +31,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
           <button className="btn" onClick={() => onShowWork(name)}>Show its runs in All work</button>
         </div>
 
-        {name ? <VerifySetup repo={name} /> : null}
+        {name ? <VerifySetup key={name} repo={name} /> : null}
         {issues ?? null}
 
         {d.workMissing ? <div className="card"><p className="plain">This control service does not list pieces of work yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</p></div>

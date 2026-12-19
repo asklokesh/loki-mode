@@ -1,0 +1,244 @@
+// Driver for tests/min/control-ui.sh: the Loki verify setup card on a repository's page, Get started's first card, and the network card on Deploy
+// and connect (release 11.250.0, items 3 and 4). Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: control-ui.ts draws from fixed props only; these
+// legs also open the real components in a browser (switch, copy, axe-core, widths), with GitHub's answers stubbed. Nothing leaves this machine.
+// Usage: bun control-setup.ts <repo root> [<folder for screenshots>]
+//
+// Planted defects used to prove these legs can fail (each run once, then restored):
+//   Review fixes: U1 drop the sentence of what it can run, or draw `none` under the steps; U2 always the self-hosted sentence; U3 "The check is on" back; U4c the sign-in advice on every 502;
+//   U3c drop the focus listener; U3d noAction={pick ?? false}; U3e Refresh disabled={st.loading}; U6 drop clip and qbtn from Get started's card, or clip from the setup card; N1 change NETWORK_NOTE.
+//   U1b VerifySetup.tsx newPage: always d.link. U2 VerifySetup.tsx file: always d.file (the caller file under the switch). U3 VerifySetup.tsx on:
+//   `d ? d.installed ?? { version: null } : null` (claims "on" when the file is not there). U4 setupError: drop the 403 line. U5 GetStarted.tsx: take PickRepo out.
+//   U6 VerifySetup.tsx: drop tabIndex from the file box. U7 Repo.tsx: draw the issues card first. U3b VerifySetup.tsx: drop refresh=1. N1 Connect.tsx: drop one line of NETWORK_LINES; docs/verify-pr.md: change one line.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { userInfo } from "node:os";
+import { join } from "node:path";
+const ROOT = process.argv[2]!, SHOTS = process.argv[3];
+const CP = join(ROOT, "packages/control-plane"), ui = join(CP, "ui/src");
+const { createElement } = await import(join(CP, "ui/node_modules/react/index.js"));
+const { renderToStaticMarkup } = await import(join(CP, "ui/node_modules/react-dom/server.js"));
+const vs = await import(join(ui, "components/VerifySetup.tsx"));
+const gs = await import(join(ui, "components/GetStarted.tsx"));
+const cn = await import(join(ui, "components/Connect.tsx"));
+const rp = await import(join(ui, "components/Repo.tsx"));
+const { HttpError } = await import(join(ui, "api.ts"));
+const { fitLines, initWorkflow, newFileLink } = await import(join(ROOT, "loki-ts/src/commands/verify_pr.ts"));
+
+const leg = (name: string, f: () => void | Promise<void>): Promise<void> => Promise.resolve().then(f).then(() => console.log(`PASS ${name}`), (e: Error) => console.log(`FAIL ${name}: ${String(e?.message ?? e).replace(/\s+/g, " ").slice(0, 900)}`));
+const ok = (c: unknown, w: string): void => { if (!c) throw new Error(w); };
+const noop = (): void => {};
+const html = (el: unknown): string => renderToStaticMarkup(el);
+/** The words a person reads: tags out, entities back, white space as one space. */
+const words = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ").replace(/ ([.,:])(?=\s|$)/g, "$1");
+const has = (h: string, ...w: string[]): void => { for (const x of w) ok(words(h).includes(x), `missing "${x}" in: ${words(h).slice(0, 600)}`); };
+const hasNot = (h: string, ...w: string[]): void => { for (const x of w) ok(!words(h).includes(x), `"${x}" must not be there`); };
+
+const FIT = ["What the check can run in this repository (read from its files; nothing was run):", "  tests it can run     12 files: vitest in web, pytest in api", "  install              npm ci, install scripts off", "  not checked          whether the tests need a network, a database or install scripts: those fail in the container"];
+const file = initWorkflow("11.250.0"), file_no_action = initWorkflow("11.250.0", { runsOn: "ubuntu-latest" });
+const setup = (o: Record<string, unknown> = {}) => ({ repo: "acme/api", default_branch: "main", installed: null, file, file_no_action, link: newFileLink("github.com", "acme/api", "main", file), fit: FIT, ...o });
+const card = (o: Record<string, unknown> = {}, st: Record<string, unknown> = {}, p: Record<string, unknown> = {}): string =>
+  html(createElement(vs.VerifySetupView, { repo: "acme/api", st: { data: setup(o), err: null, loading: false, ...st }, noAction: false, onNoAction: noop, onRefresh: noop, ...p }));
+/** The file box's text, exactly. */
+const shown = (h: string): string => (/<pre[^>]*>([\s\S]*?)<\/pre>/.exec(h)?.[1] ?? "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
+const hrefs = (h: string): string[] => [...h.matchAll(/href="([^"]*)"/g)].map((m) => m[1]!.replace(/&#x27;/g, "'").replace(/&amp;/g, "&"));
+
+await leg("U1 not set up: the sentence, what it can run, the three steps in order, the file byte for byte, and GitHub's page with the file filled in", () => {
+  const h = card();
+  for (const x of [h, card({ fit: null })]) { has(x, 'It can run vitest, jest, pytest and bun tests. With other tests it says "No proof".', "which GitHub may charge for on private repositories"); ok(words(x).indexOf("It can run vitest") < words(x).indexOf("Add this file"), "what it can run comes after the steps"); }
+  // A repository with no test it can run: init's own line, once, before step 1.
+  const no = fitLines(ROOT, ["README.md"]), line = no[1]!.trim(), nh = card({ fit: no });
+  ok(/^No .* test was found/.test(line), `init's line is now: ${line}`); ok(words(nh).split(line).length === 2 && words(nh).indexOf(line) < words(nh).indexOf("Add this file"), "the line is not said once, before step 1"); hasNot(h, "test was found");
+  has(h, "Loki verify on pull requests", "This repository does not run the check yet.", "Add this file as .github/workflows/loki-verify.yml on main.", "When the file is on main, close and reopen an open pull request that has no merge conflict to see a result now.", "Read the result here under Pull request checks, or on the pull request.", "Open GitHub with the file filled in");
+  hasNot(h, "no cost"); ok((h.match(/<li><div>/g) ?? []).length === 3 && /<ol class="steps">/.test(h), "three steps in an ordered list");
+  ok(shown(h) === file, "the file differs from initWorkflow");
+  ok(hrefs(h).includes(newFileLink("github.com", "acme/api", "main", file)), "the link is not the server's");
+  ok(hrefs(h).includes("#checks?repo=acme%2Fapi"), `no link to this repository's checks: ${hrefs(h).filter((x) => x.startsWith("#"))}`);
+});
+await leg("U2 the switch shows the longer file that calls no action, names its runner, and opens GitHub without the short file filled in", () => {
+  const h = card({}, {}, { noAction: true });
+  has(h, "My organization allows only its own actions", "Not sure? On GitHub, open your organization's Settings, then Actions, then General.", "It runs on GitHub's own machines. If you use your own runners, replace ubuntu-latest with their label everywhere in the file.");
+  has(card({ file_no_action: initWorkflow("11.250.0", { runsOn: "self-hosted" }) }, {}, { noAction: true }), "with the label self-hosted", "To use GitHub's own machines, replace that label with ubuntu-latest everywhere in the file.");
+  ok(/<label><input type="checkbox"[^>]*checked=""/.test(h), "the switch is a checked checkbox inside its label");
+  ok(shown(h) === file_no_action && file_no_action !== file, "the longer file is not the one shown");
+  ok(!hrefs(h).some((x) => x.includes("&value=")) && hrefs(h).includes(newFileLink("github.com", "acme/api", "main")), "the link still fills in the short file");
+  hasNot(h, "with the file filled in");
+});
+await leg("U3 the file is there: its branch and version, a newer file only when the Hub's is newer, what to do when no result comes, and never 'on' (GitHub may refuse to run it)", () => {
+  const same = card({ installed: { version: "11.250.0" } }), old = card({ installed: { version: "11.9.0" } }), ahead = card({ installed: { version: "11.251.0" } }), odd = card({ installed: { version: null } });
+  has(same, "The file is on main. It uses loki-mode 11.250.0.", "See its results on Pull request checks", "open the repository's Actions tab on GitHub. If it says the workflow is not allowed, open Replace the file below and tick the box.");
+  for (const x of [same, old, ahead, odd]) hasNot(x, "The check is on");
+  hasNot(same, "A newer file is available.", "Add this file"); hasNot(ahead, "A newer file is available."); hasNot(odd, "A newer file is available.", "null");
+  has(odd, "The file is on main. It does not say which version of loki-mode it uses.");
+  has(old, "The file is on main. It uses loki-mode 11.9.0. A newer file is available.", "Copy the file", "Update the file", "If loki-verify-pr.yml is not in it, tick the box below.", "runs-on", "require-verified");
+  ok(shown(old) === file, "the newer file is not shown");
+  // A server that reads the old file's settings: the card says what the new one keeps, and does not send the person to look for it.
+  const kept = card({ installed: { version: "11.9.0", no_action: true, runs_on: "linux-big", require_verified: true } }, {}, { noAction: true });
+  has(kept, "This one keeps require-verified and the runner label linux-big from your file."); hasNot(kept, "Look at the old file first");
+  ok(hrefs(old).includes("https://github.com/acme/api/edit/main/.github/workflows/loki-verify.yml"), "an existing file opens in GitHub's editor, not the new-file page");
+  hasNot(card(), "The file is on main.");
+});
+await leg("U4 each state has its own sentence: reading, not signed in, not on this machine, an older Hub, no checkout, not a GitHub name", () => {
+  const bad = (e: unknown, host = "localhost"): string => card({}, { data: null, err: vs.setupError(e, host) });
+  has(card({}, { data: null, loading: true }), "Reading GitHub");
+  has(bad(new HttpError(502, "The GitHub CLI (gh) is not signed in.")), "The GitHub CLI (gh) is not signed in. Sign in with gh auth login on the machine that serves this page.");
+  has(bad(new HttpError(502, "gh is not signed in. Run gh auth login, then refresh.")), "Run gh auth login, then refresh. Do that on the machine that serves this page."); for (const x of ["GitHub took too long to answer. Try again in a moment.", "GitHub gave no default branch for this repository. It may be empty."]) hasNot(bad(new HttpError(502, x)), "gh auth login"); 
+  // U4c: the sign-in advice only where signing in helps.
+  const net = bad(new HttpError(502, "GitHub could not give this repository: error connecting to api.github.com")), perm = bad(new HttpError(502, "This GitHub sign-in may not read this. Its token lacks the permission, or the organization does not allow it."));
+  has(net, "error connecting to api.github.com. Try Refresh in a moment."); has(perm, "Ask an admin of the organization to allow it."); for (const x of [net, perm]) hasNot(x, "gh auth login", "Sign in with");
+  has(bad(new HttpError(403, "loopback only")), vs.NOT_HERE); has(bad(new HttpError(404, "x"), "hub.example.com"), vs.NOT_HERE);
+  has(bad(new HttpError(404, "x")), "This control service does not set up the check yet."); hasNot(bad(new HttpError(403, "This token lacks a scope.", "scope_missing")), vs.NOT_HERE);
+  has(card({ fit: null }), "Loki has no copy of this repository on this machine, so it cannot read its files here. To see this, run loki verify-pr init inside a copy of the repository. It also writes the file there if it is missing.");
+  has(card({}, {}, { repo: "control-plane", st: { data: null, err: null, loading: true } }), "The check works on repositories on GitHub");
+  for (const l of ["12 files: vitest in web, pytest in api", "npm ci, install scripts off", FIT[0]!]) has(card(), l);
+  for (const [t, want] of [["acme/api", "acme/api"], [" https://github.com/acme/.github/pull/3?x=1 ", "acme/.github"], ["github.com/a/b.git", "a/b"], ["control-plane", null], ["a/..", null], ["a/b c", null], ["https://evil.example/a/b", null]] as const) ok(vs.ownerName(t) === want, `ownerName(${t}) = ${vs.ownerName(t)}`);
+});
+const start = (firstRepo: string | null): string => html(createElement(gs.GetStartedView, { d: { facts: { doctor: null, reporters: null, runs: null, finished: null }, doctorErr: null, failing: [] }, onNew: noop, firstRepo }));
+await leg("U5 Get started opens with the check, links the first repository, and asks for one when the Hub knows none on GitHub; the four steps stay", () => {
+  const h = start("acme/api"), none = start(null), folder = start("control-plane");
+  has(h, "The fastest start: a check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Hand work to Loki", "Check this machine", "Read the result and decide");
+  hasNot(h, "no cost", "your own GitHub runners"); ok(words(h).indexOf("The fastest start") < words(h).indexOf("Hand work to Loki"), "the check comes first"); ok(hrefs(h).includes("#repo/acme%2Fapi"), "no link to the repository");
+  for (const x of [none, folder]) { has(x, "Repository on GitHub, as owner/name"); hasNot(x, "Set it up on"); }
+});
+await leg("U7 a repository's page draws the setup card above Open issues", () => {
+  const h = html(createElement(rp.RepoView, { name: "acme/api", d: { work: [], workErr: null, workMissing: false, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
+  has(h, "Loki verify on pull requests", "Reading GitHub", "ISSUES CARD"); ok(words(h).indexOf("Loki verify on pull requests") < words(h).indexOf("ISSUES CARD"), "the setup card is under the issues");
+});
+await leg("N1 Deploy and connect opens with what the check sends: every line, each with a file that exists; no Trackers or Chat box", () => {
+  const h = html(createElement(cn.Connect));
+  const want = ["It runs on your GitHub runners. Your code is fetched there and stays there.", "It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and your own dependencies from the package registries your project uses.",
+    "The pull request's code runs in containers with no network and no token.", "It writes one check on the pull request, through GitHub.", "It calls no model. It sends nothing to Loki's makers.", "This Hub reads the checks from GitHub with the login of the machine it runs on, and stores none of them."];
+  has(h, "What the Loki verify check sends, and where", ...want, cn.NETWORK_NOTE); hasNot(h, "Trackers", "Chat", "Slack", "Jira");
+  ok(words(h).indexOf(want[0]!) < words(h).indexOf("On one machine"), "the card is not first");
+  // docs/verify-pr.md says the same lines under the same heading: a line changed or cut in one and not the other is red. (Its lane adds the section.)
+  const docs = readFileSync(join(ROOT, "docs/verify-pr.md"), "utf8").split("\n## What the Loki verify check sends, and where\n")[1];
+  if (docs !== undefined) ok(docs.split("\n## ")[0]!.replace(/\s+/g, " ").trim().endsWith(` ${cn.NETWORK_NOTE}`), "docs/verify-pr.md does not end the section with the paragraph the page shows");
+  if (docs !== undefined) { const said = docs.split("\n## ")[0]!.split(/\n- /).slice(1).map((l) => l.split("\n\n")[0]!.replace(/\s+/g, " ").trim()), shows = cn.NETWORK_LINES.map((n: { line: string }) => n.line); ok(JSON.stringify(said) === JSON.stringify(shows), `docs/verify-pr.md says ${JSON.stringify(said)}`); }
+  for (const n of cn.NETWORK_LINES) ok(existsSync(join(ROOT, n.file)), `${n.file} is not in this tree`);
+});
+
+// ---- The real components in a browser ----
+/** An installed Chromium: playwright's own, else any headless shell in its cache (the home of the account: control-ui.sh gives this driver an empty HOME), else Chrome. */
+async function browser(): Promise<any> {
+  const { chromium } = await import(join(CP, "node_modules/playwright-core/index.mjs"));
+  const home = process.platform === "darwin" ? `/Users/${userInfo().username}/Library/Caches` : `/home/${userInfo().username}/.cache`, cache = join(home, "ms-playwright");
+  const shells = existsSync(cache) ? readdirSync(cache).filter((d) => d.startsWith("chromium_headless_shell-")).sort().reverse().flatMap((d) => readdirSync(join(cache, d)).map((s) => join(cache, d, s, "chrome-headless-shell"))).filter((p) => existsSync(p)) : [];
+  for (const o of [{}, ...shells.map((executablePath) => ({ executablePath })), { channel: "chrome" }]) { try { return await chromium.launch(o); } catch { /* the next one */ } }
+  throw new Error("no Chromium to open the pages in: run 'bunx playwright install chromium-headless-shell' in packages/control-plane");
+}
+let b: any = null;
+await leg("a browser opens for the legs below", async () => { b = await browser(); });
+if (b) try {
+  const ENTRY = join(ui, "control-setup-entry.tsx"); // in memory only, placed beside App.tsx so its imports resolve as App's do
+  const entry = `import { createRoot } from "react-dom/client"; import { createElement as h } from "react"; import { Sprite } from "${ui}/components/Icon"; import { Repo } from "${ui}/components/Repo"; import { GetStarted } from "${ui}/components/GetStarted"; import { Connect } from "${ui}/components/Connect"; import "${ui}/styles.css";
+    const name = new URLSearchParams(location.search).get("p"), at = new URLSearchParams(location.search).get("repo"), no = () => {};
+    const page = name === "repo" ? h(Repo, { name: at, onShowWork: no, onHandIn: no }) : name === "start" ? h(GetStarted, { onNew: no, onSearch: no, firstRepo: at }) : h(Connect);
+    createRoot(document.getElementById("root")).render(h("main", { className: "main" }, h(Sprite), h("div", { className: "bar" }, h("h1", null, "Loki Hub")), h("div", { id: "view" }, page)));`;
+  const made = await Bun.build({ entrypoints: [ENTRY], files: { [ENTRY]: entry }, target: "browser", define: { "process.env.NODE_ENV": '"production"' } } as never).catch((e: unknown) => ({ success: false, logs: (e as AggregateError).errors ?? [e], outputs: [] as any[] }));
+  ok(made.success, `bundle failed: ${made.logs.map(String).join("; ").slice(0, 400)}`);
+  const js = await made.outputs.find((o: any) => o.path.endsWith(".js"))!.text(), css = readFileSync(join(ui, "styles.css"), "utf8"), axe = readFileSync(join(CP, "node_modules/axe-core/axe.min.js"), "utf8");
+  const ORIGIN = "http://localhost:9";
+  /** One page at one size and theme. answer: the setup route's status and body. The other Hub routes answer empty. */
+  const open = async (q: string, o: { w?: number; dark?: boolean; answer?: () => [number, unknown]; work?: boolean } = {}): Promise<{ page: any; asked: string[] }> => {
+    const ctx = await b.newContext({ viewport: { width: o.w ?? 1280, height: 900 }, colorScheme: o.dark ? "dark" : "light", reducedMotion: "reduce" });
+    await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: ORIGIN }).catch(noop);
+    const page = await ctx.newPage(), asked: string[] = [];
+    await page.route("**/*", (r: any) => {
+      const u = new URL(r.request().url()), json = (status: number, body: unknown) => r.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+      if (u.origin !== ORIGIN) { asked.push(`OUTSIDE ${u.href}`); return r.abort(); }
+      if (u.pathname === "/") return r.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Loki Hub</title><style>${css}</style></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>` });
+      if (u.pathname === "/app.js") return r.fulfill({ contentType: "text/javascript", body: js });
+      asked.push(u.pathname + u.search);
+      if (u.pathname === "/v1/verify-pr/setup") return json(...(o.answer ?? (() => [200, setup()] as [number, unknown]))());
+      if (u.pathname === "/v1/work") return json(200, { work: [], counts: {} });
+      if (u.pathname === "/v1/runners") return json(200, { runners: [] });
+      if (u.pathname === "/v1/doctor") return json(200, { checks: [{ name: "git", status: "pass", detail: "2.50" }] });
+      if (u.pathname === "/v1/repos/issues") return json(200, { repo: "acme/api", key: "github.com/acme/api", issues: [], prs_checked: true, truncated: false, can_start: true, cannot_start_why: null, checkouts: [] });
+      if (u.pathname === "/v1/repo/knowledge") return json(200, { repo: "acme/api", instructions: [], notes: [] });
+      return json(404, { error: "no such route" });
+    });
+    await page.goto(`${ORIGIN}/${q}`); await page.waitForLoadState("networkidle");
+    return { page, asked };
+  };
+  const text = (p: any): Promise<string> => p.evaluate(() => (document.querySelector("#view") as HTMLElement).innerText.replace(/\s+/g, " "));
+
+  await leg("U2b in the browser: the switch and Copy work from the keyboard, Copied is announced, and what is copied is the file shown", async () => {
+    const { page, asked } = await open("?p=repo&repo=acme%2Fapi");
+    const clip = (): Promise<string> => page.evaluate(() => navigator.clipboard.readText());
+    ok((await page.locator("pre.cmd").textContent()) === file, "the short file is not shown first");
+    await page.getByRole("button", { name: "Copy the file" }).focus(); await page.keyboard.press("Enter");
+    await page.locator('[role="status"]', { hasText: "Copied" }).waitFor({ timeout: 3000 }); ok((await clip()) === file, "the short file was not copied");
+    await page.getByRole("checkbox", { name: "My organization allows only its own actions" }).focus(); await page.keyboard.press("Space");
+    ok((await page.locator("pre.cmd").textContent()) === file_no_action, "the switch did not change the file");
+    ok((await page.getByText("Copied", { exact: true }).count()) === 0, "Copied still shows for the other file");
+    await page.getByRole("button", { name: "Copy the file" }).press("Enter"); await page.getByText("Copied", { exact: true }).waitFor({ timeout: 3000 }); ok((await clip()) === file_no_action, "the longer file was not copied");
+    ok(asked.filter((a) => a.startsWith("/v1/verify-pr/setup")).length === 1 && !asked.some((a) => a.startsWith("OUTSIDE")), `asked: ${asked.join(" ")}`);
+    await page.context().close();
+  });
+  await leg("U3b in the browser: Refresh turns the card to on after the file is added, and a failed Refresh keeps the last answer and says so", async () => {
+    let n = 0;
+    const { page, asked } = await open("?p=repo&repo=acme%2Fapi", { answer: () => (++n === 1 ? [200, setup()] : n === 2 ? [200, setup({ installed: { version: "11.250.0" } })] : [502, { error: "GitHub took too long to answer. Try again in a moment." }]) });
+    const refresh = page.getByRole("region", { name: "Loki verify on pull requests" }).getByRole("button", { name: "Refresh" });
+    ok((await text(page)).includes("This repository does not run the check yet."), "first answer");
+    await refresh.click(); await page.getByText("The file is on main. It uses loki-mode 11.250.0.").waitFor({ timeout: 3000 });
+    ok(!(await text(page)).includes("Add this file"), "the steps stayed");
+    await refresh.click(); await page.getByText("This is from the last time GitHub answered.").waitFor({ timeout: 3000 });
+    ok((await text(page)).includes("The file is on main."), "the last answer went away");
+    ok(asked.filter((a) => a === "/v1/verify-pr/setup?repo=acme%2Fapi&refresh=1").length === 2, `Refresh reads the answer the server kept: ${asked.join(" ")}`);
+    await page.context().close();
+  });
+  await leg("U3c in the browser: after the GitHub link was opened, coming back to the page reads again until the file is there; before that, and after, it does not", async () => {
+    let there = false;
+    const { page, asked } = await open("?p=repo&repo=acme%2Fapi", { answer: () => [200, setup(there ? { installed: { version: "11.250.0" } } : {})] });
+    const reads = (): number => asked.filter((a) => a.startsWith("/v1/verify-pr/setup")).length, back = async (): Promise<void> => { await page.evaluate(() => window.dispatchEvent(new Event("focus"))); await page.waitForLoadState("networkidle"); await page.waitForTimeout(100); };
+    await back(); ok(reads() === 1, `read again with no link opened: ${reads()}`);
+    await page.context().route("https://github.com/**", (r: any) => r.fulfill({ contentType: "text/html", body: "GitHub" }));
+    const tab = page.context().waitForEvent("page"); await page.getByRole("link", { name: "Open GitHub with the file filled in" }).click(); await (await tab).close();
+    await back(); ok(reads() >= 2 && (await text(page)).includes("does not run the check yet"), `no read on coming back: ${reads()}`);
+    there = true; await back(); await page.getByText("The file is on main. It uses loki-mode 11.250.0.").waitFor({ timeout: 3000 });
+    const n = reads(); await back(); ok(reads() === n, "still reads on every focus after the file is there");
+    await page.context().close();
+  });
+  await leg("U3d in the browser: a repository with the longer file is offered the longer file, until the person clears the box", async () => {
+    const { page } = await open("?p=repo&repo=acme%2Fapi", { answer: () => [200, setup({ installed: { version: "11.249.0", no_action: true, runs_on: "ubuntu-latest", require_verified: false } })] });
+    await page.getByText("Update the file", { exact: true }).click(); const box = page.getByRole("checkbox", { name: "My organization allows only its own actions" });
+    ok(await box.isChecked() && (await page.locator("pre.cmd").textContent()) === file_no_action, "the update offers the short file");
+    await box.uncheck(); ok((await page.locator("pre.cmd").textContent()) === file, "the box does not change the file");
+    await page.context().close();
+  });
+  await leg("U3e in the browser: Enter on Refresh keeps the focus on Refresh while it reads, and a second press then asks nothing", async () => {
+    const { page, asked } = await open("?p=repo&repo=acme%2Fapi"), btn = page.getByRole("region", { name: "Loki verify on pull requests" }).locator(".ihead button");
+    let go: () => void = noop; const held = new Promise<void>((r) => { go = r; });
+    await page.route("**/v1/verify-pr/setup**", async (r: any) => { asked.push("HELD"); await held; await r.fulfill({ contentType: "application/json", body: JSON.stringify(setup()) }); });
+    await btn.focus(); await page.keyboard.press("Enter"); await page.getByRole("button", { name: "Reading" }).waitFor({ timeout: 3000 });
+    const at = (): Promise<string> => page.evaluate(() => document.activeElement?.closest(".ihead") ? "refresh" : document.activeElement?.tagName ?? "none");
+    ok((await at()) === "refresh", `while reading the focus is on ${await at()}`); await page.keyboard.press("Enter"); go();
+    await page.getByRole("button", { name: "Refresh", exact: true }).first().waitFor({ timeout: 3000 }); ok((await at()) === "refresh", `after reading the focus is on ${await at()}`);
+    ok(asked.filter((a) => a === "HELD").length === 1, "the second press asked GitHub again");
+    await page.context().close();
+  });
+  await leg("U5b in the browser: with no repository known, a pasted GitHub address opens that repository's page; anything else says what to type", async () => {
+    const { page } = await open("?p=start"), box = page.getByLabel("Repository on GitHub, as owner/name");
+    await box.fill("my repo"); await box.press("Enter"); await page.getByText("Give it as owner/name, or paste its GitHub address.").waitFor({ timeout: 3000 }); ok(!(await page.evaluate(() => location.hash)), "went somewhere");
+    await box.fill("https://github.com/acme/api/pulls"); await box.press("Enter"); ok((await page.evaluate(() => location.hash)) === "#repo/acme%2Fapi", "did not open the repository's page");
+    await page.context().close();
+  });
+  const LONG = `${"o".repeat(39)}/${"n".repeat(79)}`; // as long as GitHub allows an owner, and a long name
+  const PAGES: [string, string, (() => [number, unknown])?][] = [["setup", "?p=repo&repo=acme%2Fapi"], ["on", "?p=repo&repo=acme%2Fapi", () => [200, setup({ installed: { version: "11.249.0" }, fit: null })]], ["error", "?p=repo&repo=acme%2Fapi", () => [502, { error: "The GitHub CLI (gh) is not signed in, or its sign-in has expired. Run gh auth login, then refresh." }]], ["start", "?p=start&repo=acme%2Fapi"], ["connect", "?p=connect"],
+    ["long", "?p=repo&repo=acme%2Fapi", () => [200, setup({ default_branch: "b".repeat(120) })]], ["long-on", "?p=repo&repo=acme%2Fapi", () => [200, setup({ default_branch: "b".repeat(120), installed: { version: "11.249.0" } })]], ["none", "?p=repo&repo=acme%2Fapi", () => [200, setup({ fit: fitLines(ROOT, ["README.md"]) })]], ["start-long", `?p=start&repo=${encodeURIComponent(LONG)}`]];
+  for (const w of [1280, 375]) await leg(`U6 at ${w} px, light and dark: no page scrolls sideways, and axe-core (WCAG A and AA) finds nothing in the new cards`, async () => {
+    const wrong: string[] = [];
+    for (const [name, q, answer] of PAGES) for (const dark of [false, true]) {
+      const { page } = await open(q, { w, dark, answer });
+      await page.evaluate(() => { for (const d of document.querySelectorAll("details")) d.open = true; });
+      if (SHOTS) { await page.addStyleTag({ content: "html,body,#root,.main{height:auto!important;overflow:visible!important}#view,.page{overflow:visible!important}" }); await page.screenshot({ path: join(SHOTS, `${name}-${w}-${dark ? "dark" : "light"}.png`), fullPage: true }); }
+      const wide = await page.evaluate(() => [document.documentElement, document.querySelector("#view")!, document.querySelector(".page")!].some((e) => e.scrollWidth > e.clientWidth + 1));
+      if (wide) wrong.push(`${name} ${dark ? "dark" : "light"} scrolls sideways`);
+      const spills = await page.evaluate(() => [...document.querySelectorAll(".btn")].filter((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent!.slice(0, 40)));
+      for (const s of spills) wrong.push(`${name}: the button "${s}" does not hold its text`);
+      await page.evaluate(axe);
+      const found = await page.evaluate(async () => { const at = document.querySelector('[aria-labelledby="vs-h"],[aria-labelledby="net-h"],[aria-labelledby="gs-h"]'); const r = await (window as any).axe.run(at, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] }); return r.violations.map((v: any) => `${v.id} ${v.nodes.slice(0, 3).map((x: any) => x.target.join(" ")).join(", ")}`); });
+      for (const f of found) wrong.push(`${name} ${dark ? "dark" : "light"}: ${f}`);
+      await page.context().close();
+    }
+    ok(wrong.length === 0, wrong.join("; "));
+  });
+} catch (e) { console.log(`FAIL the browser legs stopped: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 600)}`); } finally { await b.close(); }

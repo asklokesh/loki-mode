@@ -1,7 +1,21 @@
-// Deploy and connect (#connect): how the Hub fits with the machines that run Loki, and the three ways to run it. Every command here exists in this
+// Deploy and connect (#connect): what the Loki verify check sends and where (NETWORK_LINES and NETWORK_NOTE, the same words as docs/verify-pr.md), how the Hub fits with the machines that run Loki, and the three ways to run it. Every command here exists in this
 // tree: `loki control serve` (loki-ts/src/commands/control.ts), docker/Dockerfile.control-plane, the chart at deploy/helm/control-plane, and the
 // runner settings LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN (loki-ts/src/e10ext/ship_hook.ts). Static: no fetch, no controls.
 import { Icon } from "./Icon";
+
+/** What leaves the network when the check runs, one line each, and the file in the loki-mode repository that shows it. docs/verify-pr.md has the same
+ *  lines: change both together. A line that is not proven is taken out, not softened. */
+export const NETWORK_LINES: readonly { line: string; file: string }[] = [
+  { line: "It runs on your GitHub runners. Your code is fetched there and stays there.", file: ".github/workflows/loki-verify-pr.yml" },
+  { line: "It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and your own dependencies from the package registries your project uses.", file: "loki-ts/src/commands/verify_pr.ts" },
+  { line: "The pull request's code runs in containers with no network and no token.", file: "scripts/verify-pr-sandbox.sh" },
+  { line: "It writes one check on the pull request, through GitHub.", file: ".github/workflows/loki-verify-pr.yml" },
+  { line: "It calls no model. It sends nothing to Loki's makers.", file: "autonomy/telemetry.sh" },
+  { line: "This Hub reads the checks from GitHub with the login of the machine it runs on, and stores none of them.", file: "packages/control-plane/src/server/repos.ts" },
+];
+
+/** The paragraph under the lines, also the same words as docs/verify-pr.md: what the check's text can hold, and what GitHub keeps. */
+export const NETWORK_NOTE = "The check's text can hold the first error of a run and a test the pull request adds. GitHub also keeps the result with the workflow run (the short file stores it as an artifact for 7 days).";
 
 const Node = ({ b, s }: { b: string; s: string }) => <div className="node"><b>{b}</b><span>{s}</span></div>;
 
@@ -10,7 +24,17 @@ export function Connect() {
     <section className="page">
       <div className="dwrap">
         <p className="lede">The Hub is one small service. Runners do the work wherever the code is allowed to be, and report to it.</p>
+        <section className="card" aria-labelledby="net-h">
+          <h3 id="net-h">What the Loki verify check sends, and where</h3>
+          <ul className="plainlist">{NETWORK_LINES.map((n) => <li key={n.line}>{n.line}</li>)}</ul>
+          <p className="plain">{NETWORK_NOTE}</p>
+          <details><summary>Where to check each line</summary>
+            <p className="plain">In the loki-mode repository on GitHub:</p>
+            <ol className="plainlist">{NETWORK_LINES.map((n) => <li key={n.line}><a className="mono" style={{ overflowWrap: "anywhere" }} href={`https://github.com/asklokesh/loki-mode/blob/main/${n.file}`} target="_blank" rel="noreferrer">{n.file}</a></li>)}</ol>
+          </details>
+        </section>
         <div className="card">
+          <h3>How the Hub fits with your runners</h3>
           <div className="arch">
             <div className="col"><h4>Where work runs</h4>
               <Node b="A person's CLI" s="loki start, on a laptop" />
@@ -29,8 +53,6 @@ export function Connect() {
             <div className="arrow"><Icon id="arrow" /></div>
             <div className="col"><h4>What runners talk to</h4>
               <Node b="Source control" s="GitHub pull requests and issues" />
-              <Node b="Trackers" s="Jira, Linear, ServiceNow, each off until set" />
-              <Node b="Chat" s="Slack notifications, when a webhook is set" />
               <Node b="Model providers" s="called by the runner doing the work" />
             </div>
           </div>

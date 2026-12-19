@@ -1,29 +1,46 @@
-// Get started (#get-started): four steps from nothing to a change you can merge, each ticked only when the server knows it is done (GET
+// Get started (#get-started): first the check on pull requests (it needs no model and no run of Loki; VerifySetup.tsx has the steps), then four
+// steps from nothing to a change you can merge, each ticked only when the server knows it is done (GET
 // /v1/doctor for this machine, GET /v1/runners for a runner reporting here, GET /v1/stats for a run and a finished run), the label glossary,
 // and the pointer to Search or do anything.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { getRunners, getStats } from "../api";
 import { href } from "../lib/router";
 import { GLOSSARY, hubGet, labelClass, labelText, stepStates, type DoctorCheck, type StepFacts } from "../lib/pages";
+import { ownerName } from "./VerifySetup";
 
 export interface StartData { facts: StepFacts; doctorErr: string | null; failing: DoctorCheck[] }
 
 const done = (on: boolean | null): string | undefined => (on ? "did" : undefined);
 
-/** The page, pure in its props. */
+/** Names a repository on GitHub and opens its page, where the check is set up. For a first visit, when the Hub knows no repository yet, or another one. */
+function PickRepo() {
+  const [text, setText] = useState(""), [bad, setBad] = useState(false);
+  const go = (e: FormEvent): void => { e.preventDefault(); const slug = ownerName(text); if (slug) location.hash = href.repo(slug); else setBad(true); };
+  return (
+    <form onSubmit={go}>
+      <label className="f">Repository on GitHub, as owner/name
+        <input className="inp" autoCapitalize="none" autoComplete="off" spellCheck={false} value={text} aria-invalid={bad} aria-describedby="gs-repo-msg" onChange={(e) => { setText(e.target.value); setBad(false); }} />
+      </label>
+      <p id="gs-repo-msg" className="msg" role="status">{bad ? "Give it as owner/name, or paste its GitHub address." : ""}</p>
+      <div className="btns"><button className="btn pri">Set it up</button></div>
+    </form>
+  );
+}
+
+/** The page, pure in its props. firstRepo: the first repository the Hub knows; a name that is not owner/name is not on GitHub as far as Loki knows. */
 export function GetStartedView({ d, onNew, onSearch, firstRepo = null }: { d: StartData; onNew: () => void; onSearch?: () => void; firstRepo?: string | null }) {
-  const st = stepStates(d.facts), doc = d.facts.doctor;
+  const st = stepStates(d.facts), doc = d.facts.doctor, first = ownerName(firstRepo ?? "");
   return (
     <section className="page">
       <div className="dwrap narrow">
+        <section className="card clip" aria-labelledby="gs-h">
+          <h3 id="gs-h">The fastest start: a check on your pull requests</h3>
+          <p className="plain">One file of about ten lines. It uses no AI model, so there is no model bill. It runs on GitHub Actions and uses your Actions minutes, which GitHub may charge for on private repositories.</p>
+          {first ? <><div className="btns"><a className="btn pri qbtn" href={href.repo(first)}>Set it up on {first}</a></div><details><summary>Another repository</summary><PickRepo /></details></> : <PickRepo />}
+        </section>
         <div className="card">
-          <h3>The fastest start: a check on your pull requests</h3>
-          <p className="plain">No model, no cost, about ten lines.</p>
-          {firstRepo ? <div className="btns"><a className="btn pri" href={href.repo(firstRepo)}>Set it up on {firstRepo}</a></div> : null}
-        </div>
-        <h3>Hand work to Loki</h3>
-        <p className="lede">Four steps from nothing to a change you can merge. A step is ticked when this control service knows it is done.</p>
-        <div className="card">
+          <h3>Hand work to Loki</h3>
+          <p className="plain">Four steps from nothing to a change you can merge. A step is ticked when this control service knows it is done.</p>
           <ol className="steps">
             <li className={done(st.machine)}><div><b>Check this machine</b>
               <div className="plain">Loki looks for a model login, git and the GitHub CLI, and fixes what it can.</div>
