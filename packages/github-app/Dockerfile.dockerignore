@@ -1,0 +1,21 @@
+# Build context for packages/github-app/Dockerfile only (BuildKit reads <Dockerfile>.dockerignore in place of the root .dockerignore).
+# An allowlist: everything is excluded, then the paths the Dockerfile copies are let back in, minus host-built or host-installed files.
+*
+!packages/github-app/
+!packages/control-plane/package.json
+!packages/control-plane/bun.lock
+!packages/control-plane/src/
+!loki-ts/package.json
+!loki-ts/bun.lock
+!loki-ts/src/
+!loki-ts/data/
+!schemas/
+!VERSION
+!autonomy/lib/setup-requirements.json
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+**/*.env
+**/*.log
+**/.DS_Store
