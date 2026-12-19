@@ -109,6 +109,7 @@ if [ "$rc1" = 0 ] && grep -qx "    uses: asklokesh/loki-mode/.github/workflows/l
    && [ "$rc2" = 0 ] && grep -q "already there" <<< "$init2" && [ "$rc3" = 2 ]; then ok "L3 init writes the caller pinned to v$VERSION_NOW, commits nothing, leaves an existing file alone, and refuses outside a repository"
 else bad "L3 init: rc $rc1/$rc2/$rc3: $init1 | $init2 | $noinit"; fi
 has "L3b init says what to do next" "$init1" "git add .github/workflows/loki-verify.yml"
+has "L3c init says how to reach VERIFIED: a loki-test fence in the issue" "$init1" "loki-test path="
 H="$(printf 'b%.0s' $(seq 40))"
 printf '%s\n' "{\"verdict\":\"TESTED\",\"reasons\":[\"no trusted issue check: no linked issue\"],\"pr\":{\"repo\":\"o/r\",\"number\":7},\"base\":\"$(printf 'a%.0s' $(seq 40))\",\"head\":\"$H\",\"checks\":[\"vitest run t.test.ts\"],\"criteria\":0,\"blocked\":false,\"issues\":[],\"notes\":[],\"source\":\"pr-tests\",\"suggestedCheck\":\"npx vitest run t.test.ts\"}" > "$T/res.json"
 cat > "$T/bin/gh" <<'SH'
