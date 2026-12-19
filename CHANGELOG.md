@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.248.0 - Loki verify on private repositories, and VERIFIED that the author cannot earn alone
+
+`loki verify-pr` now works on private repositories, gives VERIFIED only for a test the pull request did not write or change, and can be added to a repository from a link. Every run's work is checked for secrets before it is pushed. A GitHub App service and support for a company's own GitHub server are built and not yet tried on the real thing: see Limits. No test suite and no real run was made on this version before release.
+
+### Added
+- Private repositories: `loki verify-pr` and the "Loki verify" check fetch the pull request's commits with `GH_TOKEN`, `GITHUB_TOKEN` or the login of `gh`. Only that fetch gets the token; containers, the saved result and the log do not. A refused fetch names the missing permission.
+- `loki verify-pr init --link [owner/repo]` prints a link that opens GitHub's new-file page with the workflow filled in, so no terminal is needed in the repository itself.
+- A test can come with the issue: a trusted issue may hold up to 5 `loki-test path=FILE` blocks, written to both commits before its `Check:` line runs (#847).
+- A company's own GitHub server: `GH_HOST` names it, and `loki verify-pr init --host HOST --runs-on LABELS` writes a workflow that needs nothing from github.com.
+- `packages/github-app`, a service for a "Loki verify" GitHub App: install it on chosen repositories and it opens one pull request in each, adding the workflow file. It stores nothing and never merges. It is not part of the npm package.
+- A secret check before every push of a run's work, at every risk level and over every commit being sent. Until now only high risk changes were checked before the push. A known key format or a generated-looking value is not pushed, and one line names the file and line. A weaker match (a word password, a suspicious file name) is named in one line and still pushed.
+
+### Changed
+- VERIFIED needs a test from different hands: the issue's check runs with the pull request's own test files, helpers, fixtures, mocks, snapshots, `package.json` and lockfiles set back to the base commit. A check that passes only with the pull request's files gives TESTED at best, with the reason (#845).
+- A pull request that changes test runner configuration in more places (`babel` and `mocha` keys, `.npmrc`, `.env.test`, `node_modules`) is NOT PROVEN.
+- A TESTED result shows the pull request's own test as a ready-to-paste block for the issue (#848).
+- With `require-verified: true` the "Loki verify" check itself now fails on anything short of VERIFIED. Before, it stayed neutral, which GitHub accepts for a required check. `loki verify-pr init --force` keeps that setting.
+- The check is neutral when a VERIFIED pull request targets a branch other than the default one.
+- `loki --help` lists only commands shown to work on a real run or in a passing suite. `chat`, `receipt`, `undo`, `deploy` and `config` still run and are listed by `loki help all` (#777).
+
+### Fixed
+- VERIFIED is reachable when a package's suite already fails on the base commit: the same tests may fail on both, and the result names them (#846).
+- A pull request is no longer blamed for changes that only the base branch made.
+- Publishing an interrupted run respects a secret match the run had already recorded.
+- The run summary says draft whenever the pull request was opened as a draft.
+
+### Limits
+- Not tested before release: no test suite and no real pull request was run on this version. The code was type-checked, built and read by reviewers. Testing is the next step.
+- The GitHub App is not registered and has never run against GitHub. The company server support has never run on a real GitHub Enterprise Server.
+- Private repositories need git 2.31 or later on the machine that runs the check.
+- Repositories that need private packages come out blocked: installs get no token.
+- Update the workflow file with `loki verify-pr init --force`. A file pinned to an older version keeps the old behaviour.
+- `loki github publish` and the GitHub Actions publish job are not covered by the secret check. If the check cannot finish, Loki says so and opens the pull request as a draft.
+- A required check is only as safe as its workflow file: someone who can push a branch can edit it. `docs/verify-pr.md` says how to protect it.
+
+### Truth meter
+- Truth meter: not measured on this candidate (80d69df4b); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (80d69df4b).
+- False VERIFIED set: not run on this candidate (80d69df4b).
+- Blind score: not run on this candidate (80d69df4b).
+- Real runs: not run on this candidate (none recorded for v11.248.0).
+
 ## v11.247.1 - The Loki verify workflow installs Bun
 
 ### Fixed

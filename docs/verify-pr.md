@@ -145,7 +145,7 @@ clone already knows (from `origin/HEAD`, without a network call) that the defaul
 The caller uses the reusable workflow:
 
 ```yaml
-uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.247.1
+uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.248.0
 ```
 
 It runs on `pull_request` only, never `pull_request_target`, and also when a pull request is edited, because that is how its
