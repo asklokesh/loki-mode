@@ -70,7 +70,8 @@ code. When a pull request comes out TESTED, the result shows its own test as a f
   the pull request's own tests: TESTED at best. The same happens when the pull request adds or changes a symlink, the
   package's test script or an existing `imports` entry, or when the runner's report shows the check ran tests in a file
   the pull request changed. A check that fails either way is NOT PROVEN.
-- A pull request that changes test runner configuration is NOT PROVEN. That includes `.npmrc`, `.env.test`, compiled
+- A pull request that changes test runner configuration cannot be VERIFIED: it falls to the pull request's own tests, TESTED
+  at best. That includes `.npmrc`, `.env.test`, compiled
   Python files, anything under `node_modules/` or `__mocks__/`, and keys of `package.json` such as `babel` or `mocha`.
 - When the branch is behind its base, the check takes the base commit's version of the files above that only the base branch
   changed, and the result says so.
@@ -84,16 +85,22 @@ person's issue or comment, and Loki does not look at who edited it.
 
 - The pull request's code runs only inside containers: no network, no token or secret, as user nobody, with the source
   copied fresh into each run, so no run can change what a later run sees.
-- The image comes from the repository: `package.json` picks `node:22-bookworm-slim`, `pyproject.toml`, `setup.py` or
-  `requirements*.txt` pick `python:3.12-slim-bookworm`, `go.mod` picks `golang:1.23-bookworm`, each pinned by digest and
-  pulled once. `LOKI_VPR_IMAGE` replaces the choice (that image must already be present; Loki never pulls it).
-- Dependencies are installed once per commit, in their own container that has network but no token, with install scripts
-  off: `npm ci`, `pnpm install` or `yarn install` from the lockfile with `--ignore-scripts`, pip with wheels only (the
-  project itself is never installed), or `go mod download`. A missing lockfile, Yarn 2 or later and bun lockfiles are not
-  supported and come out blocked. Packages from a private npm or pip registry are not supported either, because the
-  install gets no token: the result is blocked, and says so when the registry answered 401, 403 or 404 or when `.npmrc`
-  takes a value from a variable. Packages that need their install scripts (native modules such as bcrypt) are then
-  missing; tests that load them fail on both commits, and Loki reports them as already failing.
+- The image comes from the repository: the pull request's test files decide between Node, Python and Go, and then the
+  version the repository accepts does: `.nvmrc`, `.node-version` or `engines.node` (Node 20, 22, 24 or 26; 22 when it fits),
+  `.python-version` or `requires-python` (Python 3.10 to 3.14; 3.12 when it fits), Go 1.23. Each image is the official slim
+  one, pinned by digest and pulled once. `LOKI_VPR_IMAGE` replaces the choice (that image must already be present; Loki
+  never pulls it).
+- Dependencies are installed once per commit, in their own container that has network but no token and none of the
+  repository's source, only its manifests, lockfiles and patch files: `npm ci`, `pnpm install`, `yarn install` or
+  `bun install` from the lockfile with install scripts off; `pip` for Python (it builds a source package when there is no
+  wheel, and the project itself is never installed); `go mod download`. When the whole set of Python packages cannot be
+  installed, each is tried alone and the result names the missing ones. A missing lockfile and Yarn 2 or later come out
+  blocked. Packages from a private npm or pip registry are not supported either, because the install gets no token: the
+  result is blocked, and says so when the registry answered 401, 403 or 404 or when `.npmrc` takes a value from a
+  variable. Packages that need their install scripts (native modules such as bcrypt) or a system library are missing;
+  tests that load them fail on both commits, and Loki says it cannot tell.
+- A test script may call pnpm, yarn or bun: the one that installed the dependencies is there, without a network. A Python
+  project's `src` folder is on the import path, as an editable install would put it.
 - Every later run mounts those dependencies read-only.
 
 Limits per container, each with one override: memory 2g (`LOKI_VPR_MEMORY`), 2 CPUs (`LOKI_VPR_CPUS`), a 1g work folder
@@ -112,7 +119,9 @@ When no independent check holds, Loki uses the test files the pull request adds 
 3. The suites of the packages the pull request touches must pass on the pull request. A suite that fails there still
    passes this rule when every failing test (by name) already fails on the base commit; the result names them. The
    same rule applies to VERIFIED.
-4. A pull request that changes test runner configuration, or that deletes test files, is NOT PROVEN.
+4. Changed test runner configuration, deleted test files, and changed files that the runner loads before any test starts do
+   not stop TESTED, because the same author wrote the tests anyway. The result names them, so a reader can look there
+   first. Changed runner configuration is laid over the base commit together with the tests.
 
 The pull request's own files are the ones GitHub lists for it (against the merge base), so a commit on the base branch that
 the pull request does not have is never taken for its change. A tree with a symlink pointing outside it is blocked.
