@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 export const MODERNIZE_EVENT_TYPES = [
   "modernize.started", "inventory.completed", "estimate.printed",
-  "oracle.captured", "oracle.flagged", "unit.planned",
+  "oracle.captured", "oracle.flagged", "waves.started", "unit.planned",
   "codemod.skipped", "wave.started", "unit.started", "unit.variant", "budget.hit",
   "unit.equivalence", "unit.resliced", "unit.completed", "unit.not_proven", "wave.verified",
   "wave.shipped", "route.switched", "modernize.completed",

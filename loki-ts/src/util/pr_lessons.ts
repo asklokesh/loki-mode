@@ -11,7 +11,7 @@ import { atomicWriteJson } from "./atomic.ts";
 import { diffAgainstBase, safeGit, tokenFreeEnv } from "./safe_git.ts";
 import { REPO_ROOT } from "./paths.ts";
 import { spawnSync } from "node:child_process";
-import { DEFAULT_PUSH_SH, toPushShellArgs } from "../engine10/stages/pr.ts";
+import { DEFAULT_PUSH_SH, pushScanNoteLine, scanBeforePush, toPushShellArgs } from "../engine10/stages/pr.ts";
 import { githubRepoFromUrl, readOriginUrl } from "./engine_origin.ts";
 import { conflictReasonOf } from "../engine10/events.ts";
 import type { EventEnvelope, Receipt } from "../engine10/types.ts";
@@ -1314,6 +1314,9 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
       const liveHead = await fetchHeadOid(gh, pr.repo, pr.num);
       if (liveHead !== proofHead) throw new GhError(`head moved after proof: PR head is ${liveHead.slice(0, 12) || "unknown"} but the proof head was ${proofHead.slice(0, 12)}; refusing to push or reply.`);
       if (diffAgainstBase(repoDir, proofHead, `refs/heads/${headRef}`) !== true) throw new GhError(`nothing to push: ${headRef} has no change against the PR head ${proofHead.slice(0, 12)}; no reply posted.`);
+      const scan = await scanBeforePush({ repoDir, base: proofHead, ref: `refs/heads/${headRef}`, branch: headRef }); // PUSH-SCAN: what this push adds to the pull request; a branch that is already public cannot go back to a draft, so an unfinished scan prints its line
+      if (scan.refusal) throw new GhError((await import("../engine10/stages/seal.ts")).secretPushLine(scan.refusal));
+      if (scan.note) process.stderr.write(pushScanNoteLine(scan.note, headRef));
       push(headRef, origin!);
       if (status) { // RECEIPT-STATUS carried forward: every pushed commit came from a VERIFIED address run, so the new head is as good as the old one was
         let was = ""; try { const s = JSON.parse(await ghText(gh, ["api", `repos/${pr.repo}/commits/${proofHead}/status`])) as { statuses?: { context?: string; state?: string }[] }; was = String((s.statuses ?? []).find((x) => x?.context === "loki/receipt")?.state ?? ""); } catch { was = ""; }

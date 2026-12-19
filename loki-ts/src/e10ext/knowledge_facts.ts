@@ -525,11 +525,13 @@ function holdOut(repoDir: string, runDir: string, rel: string, baseSha: string):
     return { path: rel, saved, base: baseSha };
   } catch { return null; }
 }
-export type KnowledgePush = (branch: string, title: string, bodyFile: string) => { ok: true; url: string } | { ok: false; reason: string };
+type KnowledgePushed = { ok: true; url: string } | { ok: false; reason: string };
+/** base: the commit the branch was made from, so the push can scan what the file adds. */
+export type KnowledgePush = (branch: string, title: string, bodyFile: string, base: string) => KnowledgePushed | Promise<KnowledgePushed>;
 /** After the work pull request exists: the held-out knowledge file is committed alone on loki/knowledge-<run id>, made from the run's base commit
  *  with git plumbing (no checkout, the working tree is untouched), and opened as its own pull request through the same push child and checks as
  *  the work. Returns one line for the run's output, or null when this run holds no separate knowledge. Never throws: a failure never fails the run. */
-export function deliverSeparateKnowledge(a: { repoDir: string; runDir: string; runId: string; workPrUrl: string; push: KnowledgePush }): string | null {
+export async function deliverSeparateKnowledge(a: { repoDir: string; runDir: string; runId: string; workPrUrl: string; push: KnowledgePush }): Promise<string | null> {
   let sep: SeparateKnowledge | undefined;
   try { sep = (JSON.parse(readFileSync(join(a.runDir, RUN_RESULT_FILE), "utf8")) as { separate?: SeparateKnowledge }).separate; } catch { return null; }
   if (!sep || typeof sep.saved !== "string" || typeof sep.path !== "string" || !/^[0-9a-f]{40,64}$/.test(String(sep.base))) return null;
@@ -551,7 +553,7 @@ export function deliverSeparateKnowledge(a: { repoDir: string; runDir: string; r
     if (!same) git(["update-ref", `refs/heads/${branch}`, commit]); // a replayed pr stage keeps the commit it already made, so its push stays the same
     const body = join(a.runDir, "knowledge-pr", "body.md");
     writeFileSync(body, `What Loki learned in run ${a.runId}, kept apart from the work so it can be reviewed on its own. It adds one file, ${sep.path}.\n\nThe work pull request: ${a.workPrUrl}\n`, "utf8");
-    const r = a.push(branch, `Loki knowledge from run ${a.runId}`, body);
+    const r = await a.push(branch, `Loki knowledge from run ${a.runId}`, body, sep.base);
     return r.ok ? `loki: opened the knowledge pull request ${r.url} (branch ${branch})` : fail(r.reason.split("\n")[0]!.slice(0, 200));
   } catch (e) { return fail(String((e as Error)?.message ?? e).slice(0, 200)); }
 }

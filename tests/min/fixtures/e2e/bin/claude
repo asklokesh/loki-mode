@@ -47,6 +47,7 @@
 # fixit turns the wrong multiply() right; twostep needs two rounds; replace swaps E2E_STUB_FIX_FROM for E2E_STUB_FIX_TO in E2E_STUB_FIX_FILE. E2E_STUB_ITER_LOG gets "<stage> <iteration> <prompt bytes>"
 # per call; E2E_STUB_USAGE=<n> records n output tokens per session (input = prompt bytes / 4) as the session's cost.
 # E2E_STUB_SECRET=1: the implement session also appends a searchConfig line to calc.ts that the security scan matches as a secret (tests/min/engine10-e2e-stub.sh).
+# E2E_STUB_NPMRC=1: the implement session also adds a .npmrc with no secret in it (tests/min/engine10-e2e-stub.sh PUSH-SCAN).
 # E2E_STUB_LIMIT=<engine stage> with E2E_STUB_LIMIT_MARK=<file>: that stage's first session hits a weekly usage limit (stderr line, exit 1).
 # E2E_STUB_REVIEW=PASS|FLAG|BLOCK: the seal cross-review session replies with that verdict (tests/min/engine10-e2e-stub.sh).
 #   overlay: a plain `-p <task>` call copies E2E_STUB_OVERLAY over the cwd (h2h benchmark harness)
@@ -620,6 +621,7 @@ if [ "$stage" = "implement" ]; then
     if [ "${E2E_STUB_UNUSED_IMPORT:-}" = "1" ]; then python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write("import fs from \"node:fs\";\n" + s)'; fi # LINT-OWN: an import the change never uses
     if [ "${E2E_STUB_LINTBAD:-}" = "1" ]; then printf '#!/usr/bin/env bash\nif true; then\n  echo BROKEN_A\n' > tool.sh; fi
     if [ "${E2E_STUB_SECRET:-}" = "1" ] && ! grep -q searchConfig calc.ts; then printf '\nexport const searchConfig = { apiKey: "%s" };\n' "q7Zp$(printf 'Lm4Rt8')Vw2Xy6Bn" >> calc.ts; fi # SECRET-PUSH: a config key the security scan's tier 2 matches (calc.ts line 5)
+    if [ "${E2E_STUB_NPMRC:-}" = "1" ]; then printf 'engine-strict=true\n' > .npmrc; fi # PUSH-SCAN: a secret-like name, nothing secret in it
     if [ "${E2E_STUB_MODE:-}" = "attempts" ]; then # EXP-0010: the session in attempts/B<E2E_STUB_RIGHT> is right, every other one wrong
       n=0; case "$(pwd -P)" in */loki-attempts-*/B[0-9]*) n="$(pwd -P)"; n="${n##*/B}" ;; esac
       op='+'; [ "$n" = "${E2E_STUB_RIGHT:-none}" ] && op='*'

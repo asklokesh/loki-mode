@@ -55,7 +55,8 @@ export interface CombineSlice {
   pr?: string | null;
 }
 export interface Resolve { (o: { cwd: string; slice: CombineSlice; files: string[]; hunks: string }): Promise<{ usd: number | null }> }
-export type PushPr = (a: { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null }) => { ok: true; url: string } | { ok: false; reason: string };
+export type PushPr = (a: { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null; scanBase: string /* PUSH-SCAN: the lines added since it are checked for secrets first */ }) => Pushed | Promise<Pushed>;
+type Pushed = { ok: true; url: string } | { ok: false; reason: string };
 export interface CombineIo {
   resolve: Resolve;
   push: PushPr;
@@ -352,8 +353,8 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
     if (!o.pinnedOrigin) { res.reason = "no pinned origin: the combined branch was built but not pushed"; await publishFallback(o, dropped, res); return res; }
     const bodyFile = join(dir, "pr-body.md");
     writeFileSync(bodyFile, body);
-    const pushArgs = { repoDir: o.repoDir, title: io.title(res.verdict, ""), bodyFile, draft: o.draft || res.verdict !== "VERIFIED", pinnedOrigin: o.pinnedOrigin };
-    let pushed = io.push({ ...pushArgs, branch });
+    const pushArgs = { repoDir: o.repoDir, title: io.title(res.verdict, ""), bodyFile, draft: o.draft || res.verdict !== "VERIFIED", pinnedOrigin: o.pinnedOrigin, scanBase: o.baseSha };
+    let pushed = await io.push({ ...pushArgs, branch });
     // RERUN (FireLater#24 on 11.141.6): an earlier run of this issue left loki/<n>-combined on the origin, and this run's branch starts again at the base,
     // so the push is refused as a non-fast-forward. Only then (the origin holds the branch at a commit this run's head does not contain) publish under
     // this run's own name, never a forced push. Any other push failure keeps its own reason. Earlier PRs are listed in the body, never closed or edited.
@@ -362,7 +363,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
       if (git(o.repoDir, ["branch", alt, head]).status === 0) { // no -f: a local branch of that name is never overwritten
         const earlier = earlierCombinedPrs(io.gh, o.slug, n, alt);
         if (earlier.length) writeFileSync(bodyFile, body + supersedesText(earlier));
-        const again = io.push({ ...pushArgs, branch: alt });
+        const again = await io.push({ ...pushArgs, branch: alt });
         if (again.ok) { io.say(`${tag} ${branch} already exists on the origin from an earlier run; this run's change is on ${alt}\n`); pushed = again; res.branch = alt; }
         else git(o.repoDir, ["branch", "-D", alt]); // only the branch this run just created
       }
@@ -408,7 +409,7 @@ async function publishFallback(o: CombineInput, dropped: Map<string, string>, re
     const files = lines(out(o.repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", s.parent && o.slices.some((x) => x.id === s.parent) ? o.slices.find((x) => x.id === s.parent)!.branch : o.baseSha, s.branch, "--", ".", ":(exclude).loki"]));
     mkdirSync(dir, { recursive: true });
     writeFileSync(bodyFile, [`${o.issue.number > 0 ? `Slice ${s.id} of ${o.slug}#${o.issue.number}` : `Part ${s.id} of a split task`}, opened as its own pull request because ${one(why)}.${s.parent && !base ? ` This branch also holds slice ${s.parent}${res.pr ? `, which is in ${res.pr}` : ""}; merge that first.` : ""}`, "", sliceSection(s, { files, notProven: receiptNotProven(rec), receiptSha: typeof rec?.["receipt_sha256"] === "string" ? rec["receipt_sha256"] as string : null }), o.io.link("PARTIAL").trim()].join("\n") + "\n");
-    const p = s.pr ? { ok: true as const, url: s.pr } : o.io.push({ repoDir: o.repoDir, branch: s.branch, title: o.io.title(s.verdict, s.task), bodyFile, draft: true, pinnedOrigin: o.pinnedOrigin, base });
+    const p = s.pr ? { ok: true as const, url: s.pr } : await o.io.push({ repoDir: o.repoDir, branch: s.branch, title: o.io.title(s.verdict, s.task), bodyFile, draft: true, pinnedOrigin: o.pinnedOrigin, base, scanBase: o.baseSha });
     if (p.ok) pushedBranch.set(s.id, s.branch);
     res.fallback.push({ id: s.id, pr: p.ok ? p.url : null, reason: p.ok ? why : `${why}; its PR was not opened (${clip(one(p.reason), 160)})` });
   }
@@ -437,7 +438,7 @@ export async function defaultCombineIo(o: { repoDir: string; lokiDir: string; pr
       await runner.run({ stage: "fix", brief: resolveBrief(slice, files, hunks), tier: "development", iterationId: `issues-combine-${slice.id}-${Date.now()}`, limitS: 600, signal: new AbortController().signal, cwd });
       return { usd };
     },
-    push: (a) => pr.runPushPr(a),
+    push: (a) => pr.runScannedPushPr(a),
     status: (a) => pr.runReceiptStatus(a),
     gh: o.gh,
     runTests: (dir, refs) => new RealBaseTestRunner().runEach(dir, refs, 4, true),

@@ -3,10 +3,10 @@
 import { knowledgePrLine } from "../../e10ext/knowledge_facts.ts"; // KNOWLEDGE: one body line when the run wrote .loki-knowledge/ or the agent-file pointer
 import { preflightPrSection } from "../../features/issue_preflight.ts";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os"; import { join } from "node:path";
 import { proveTable } from "./prove.ts";
-import { type PushArgs, type RunContext, type Stage, type StageResult, type Verdict, pushArgv } from "../types.ts";
+import { type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, pushArgv } from "../types.ts";
 import { renderBrief } from "../../util/reviewer_brief.ts";
 import { hooks } from "../hooks.ts";
 import { renderReviewerBody } from "../../e10ext/reviewer_body.ts";
@@ -48,6 +48,7 @@ export interface PrOptions {
   /** Injectable for tests; defaults to the real script next to this checkout. */
   onSpawnEnv?: (env: NodeJS.ProcessEnv) => void; // GAME10-05a: receives the exact env object the push script is spawned with
   pushScriptPath?: string; gitlabPushScriptPath?: string; // the GitLab twin (TEN-ADOPTION-09), same injection rule
+  secretScanShPath?: string; // PUSH-SCAN: secret-scan.sh override, tests only
 }
 export const DEFAULT_PUSH_SH = join(REPO_ROOT, "autonomy/lib/engine10-push.sh");
 export const PR_URL_RE = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
@@ -89,6 +90,75 @@ export function runPushPr(a: { repoDir: string; branch: string; title: string; b
   return { ok: true, url, localOk, existing: markers.includes("reused") ? true : markers.includes("created") ? false : null }; // null = unknown, never fabricated
 }
 function runPushMr(a: Parameters<typeof runPushPr>[0]): PushPrResult { if (a.base) return { ok: false, reason: "engine10-push-gitlab.sh push-mr has no --base: refusing a stacked push to a gitlab.com origin" }; const r = spawnBounded([a.gitlabScriptPath ?? DEFAULT_PUSH_GITLAB_SH, "push-mr", a.repoDir, a.branch, a.title, a.bodyFile, ...(a.draft ? ["--draft"] : [])], a.env ?? pushEnv(a.repoDir, a.pinnedOrigin)); if (r.status !== 0) return { ok: false, reason: failReason("engine10-push-gitlab.sh", "push-mr", r) }; const url = lastNonEmptyLine(r.stdout ?? ""); return MR_URL_RE.test(url) ? { ok: true, url, localOk: false, existing: null } : { ok: false, reason: `engine10-push-gitlab.sh push-mr printed no valid MR URL (got: ${url || "(empty)"})` }; } // TEN-ADOPTION-09: runPushPr's GitLab twin. push-mr has no --base (refused, never dropped) and prints only the MR URL, so existing stays null (never fabricated).
+/** PUSH-SCAN: the secret check every push makes on what it sends, whatever the change's risk and whatever verify recorded: verify scans on the high tier only,
+ *  and a commit can gain content after it (a restored stash, a commit hook, knowledge files). The one scanner (deep.ts runSecretScan, its two secret matchers,
+ *  added lines only) reads a throwaway worktree that holds just the changed files, never the checkout (a finished run has put the user's branch back). First the
+ *  net change base..ref; then, because a push sends the history too, each commit's files that are in no version the tip or the base has (a secret committed and
+ *  removed later). Left out of the history part: commits already on origin, and merge commits (read at the tip only). check: the test.result the caller
+ *  records; refusal: a match, by verify's own rule (seal.ts secretPushRefusal); note: something to read before merging, either a scan that could not finish
+ *  (check.result not_run; that push goes on, as a high-tier run whose scan did not run is still pushed) or a file whose name alone looks secret. Never throws. */
+export interface PushScan { check: Record<string, unknown> & { result: "pass" | "fail" | "not_run" }; refusal: PushRefusal | null; note: string | null }
+export async function scanBeforePush(a: { repoDir: string; base: string | null | undefined; ref: string; branch: string; secretScanShPath?: string }): Promise<PushScan> {
+  const t0 = Date.now(), { runSecretScan } = await import("./deep.ts"), { secretPushRefusal } = await import("./seal.ts"), found: Parameters<typeof runSecretScan>[3] = [], gaps: string[] = [], names = new Set<string>();
+  const git = (dir: string, args: string[]): string => safeGit(dir, args, { timeout: 120_000 });
+  const changed = (from: string, to: string): Map<string, string> => { // path -> new blob
+    const raw = git(a.repoDir, ["diff-tree", "-r", "--no-renames", "--raw", "-z", from, to]).split("\0"), m = new Map<string, string>(); // ":<old mode> <new mode> <old blob> <new blob> <status>", then the path
+    for (let i = 0; i + 1 < raw.length; i += 2) { const [, mode, was, now, st] = raw[i]!.split(" "); if (st !== "D" && mode !== "160000" && was !== now) m.set(raw[i + 1]!, now!); } // a deletion, a submodule pointer and a mode change add no line
+    return m;
+  };
+  let head = "", files: string[] = [], step = `${a.ref} could not be read`, root: string | null = null, wt = "";
+  try {
+    head = git(a.repoDir, ["rev-parse", "-q", "--verify", `${a.ref}^{commit}`]).trim();
+    step = "no base commit is recorded, so the added lines are not known"; if (!a.base || !/^[0-9a-f]{40,64}$/.test(a.base)) throw new Error(step);
+    step = `the change since ${a.base.slice(0, 12)} could not be read`;
+    const net = changed(a.base, head); files = [...net.keys()];
+    const rounds = files.length ? [{ from: a.base, at: head, files }] : [];
+    step = "the commits this push sends could not be read";
+    for (const l of git(a.repoDir, ["rev-list", "--parents", "--no-merges", head, "--not", a.base, "--remotes=origin"]).split("\n").filter(Boolean)) {
+      const [at, from = a.base] = l.split(" ") as [string, string?], own = [...changed(from, at)].filter(([f, blob]) => net.get(f) !== blob).map(([f]) => f);
+      const past = own.length ? changed(a.base, at) : null, left = own.filter((f) => past!.has(f)); // a file put back to what the base has adds nothing new
+      if (left.length) rounds.push({ from, at, files: left });
+    }
+    if (rounds.length) {
+      step = "the pushed commit could not be checked out for the scan";
+      root = mkdtempSync(join(tmpdir(), "loki-push-scan-")); wt = join(root, "tree");
+      git(a.repoDir, ["worktree", "add", "-q", "--detach", "--no-checkout", wt, head]);
+    }
+    for (const r of rounds) {
+      step = r.at === head ? "the pushed commit could not be checked out for the scan" : `commit ${r.at.slice(0, 12)} could not be checked out for the scan`;
+      git(wt, ["-c", "core.sparseCheckout=false", "read-tree", r.at]);
+      for (let i = 0; i < r.files.length; i += 200) git(wt, ["-c", "core.sparseCheckout=false", "-c", "core.symlinks=false", "checkout-index", "-f", "--", ...r.files.slice(i, i + 200)]); // a symlink as its target's text, which is what is pushed
+      if (r.files.some((f) => !existsSync(join(wt, f)))) throw new Error(step); // the scanner reads a missing file as a deleted one
+      step = "the scan stopped with an error";
+      const got: typeof found = [], tag = r.at === head ? "" : ` in commit ${r.at.slice(0, 12)}`;
+      for (let i = 0; i < r.files.length; i += 150) await runSecretScan({ repoDir: wt } as RunContext, r.files.slice(i, i + 150), { scanAddedSince: r.from, secretsOnly: true, ...(a.secretScanShPath ? { secretScanShPath: a.secretScanShPath } : {}) }, got, new Set()); // in batches: each scan has its own 30 s limit
+      for (const c of got) {
+        found.push(!tag ? c : { ...c, ...(c.reason ? { reason: `${c.reason}${tag}` } : {}), ...(c.secret_matches ? { secret_matches: c.secret_matches.map((m) => `${m}${tag}`) } : {}) });
+        for (const n of c.secret_names ?? []) if (!tag || !net.has(n)) names.add(`${n}${tag}`);
+      }
+      if (got.some((c) => c.result === "fail")) break; // refused already: an older version of the same line is not listed again
+    }
+  } catch { gaps.push(step); } finally {
+    if (root) { try { git(a.repoDir, ["worktree", "remove", "--force", wt]); } catch { /* pruned by git later */ } rmSync(root, { recursive: true, force: true }); }
+  }
+  for (const c of found) if (c.result === "not_run") gaps.push(c.reason ?? "secret-scan.sh not found");
+  const named = names.size ? `no secret was found, but the name of ${[...names].join(", ")} looks like a secret file` : "";
+  const bad = found.filter((c) => c.result === "fail"), result = bad.length ? "fail" as const : gaps.length ? "not_run" as const : "pass" as const, reason = (bad.length ? bad.map((c) => c.reason ?? "") : gaps.length ? [...new Set(gaps)] : [named]).filter(Boolean).join("; ");
+  const check = { name: "security scan", cmd: "secret-scan.sh", result, duration_s: (Date.now() - t0) / 1000, before_push: true, head_sha: head, base_sha: a.base ?? null, files: files.length, ...(reason ? { reason } : {}), ...(bad.length ? { secret_matches: bad.flatMap((c) => c.secret_matches ?? []) } : {}), ...(names.size ? { secret_names: [...names] } : {}) };
+  const refusal = secretPushRefusal({ checks: [check] }, "");
+  return { check, refusal: refusal && { ...refusal, command: `git push -u origin ${a.branch}` }, note: result === "not_run" ? `not run: security scan (${reason})` : result === "pass" && named ? `security scan: ${named}` : null };
+}
+/** PUSH-SCAN: the one line printed when the push goes on with a note (an unfinished scan, or a secret-like file name). */
+export const pushScanNoteLine = (note: string, branch: string): string => `loki: ${note}; pushing ${branch} anyway, so check the diff for secrets before you merge\n`;
+/** PUSH-SCAN for a push with no run context of its own (a combined or program branch, a slice, the knowledge file): scan, then runPushPr. A match is a
+ *  failed push with the refusal line as its reason; a note prints its line and opens a draft. */
+export async function runScannedPushPr(a: Parameters<typeof runPushPr>[0] & { scanBase: string | null | undefined }): Promise<PushPrResult & { draft?: boolean }> {
+  const { scanBase, ...p } = a, scan = await scanBeforePush({ repoDir: a.repoDir, base: scanBase, ref: a.src ?? `refs/heads/${a.branch}`, branch: a.branch });
+  if (scan.refusal) return { ok: false, reason: (await import("./seal.ts")).secretPushLine(scan.refusal) };
+  if (scan.note) process.stderr.write(pushScanNoteLine(scan.note, a.branch));
+  const draft = p.draft || scan.note !== null;
+  return { ...runPushPr({ ...p, draft }), draft };
+}
 /** M-21 N3: replace a reused PR's body (and title) and mark it ready through engine10-push.sh pr-ready (same pinned origin and token scoping as push-pr); keepDraft only replaces. */
 export function runPrReady(a: { repoDir: string; branch: string; bodyFile: string; url: string; pinnedOrigin: string; scriptPath?: string; env?: NodeJS.ProcessEnv; keepDraft?: boolean; title?: string }): { ok: true } | { ok: false; reason: string } {
   const env = a.env ?? pushEnv(a.repoDir, a.pinnedOrigin);
@@ -291,12 +361,24 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const pinnedOrigin = ctx.pinnedOrigin;
   if (!pinnedOrigin) return { status: "failed", data: {}, reason: "no pinned origin: refusing to push (Rule of Two)" };
   const seal = (ctx.outputs().seal ?? {}) as { verdict?: Verdict; not_proven?: string[]; receipt_path?: string; receipt_sha256?: string; signed?: boolean; route_line?: string; mutation_line?: string };
+  // PUSH-SCAN: before anything leaves the machine, on every route that ends here (the live run, a resumed run, a publish of a finished run). A secret match
+  // verify recorded refuses again; anything else is scanned now, a pass verify recorded included: the commit can hold what verify never saw (a restored
+  // stash, the backstop commit). A scan that could not finish holds the label like a high-tier one: PARTIAL, a draft, the reason first. A file that only has
+  // a secret-like name opens a draft that says so and keeps the label.
+  const sl = await import("./seal.ts"), vdone = ctx.outputs().verify as Record<string, unknown> | undefined, scanBase = (ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha ?? ctx.baseSha;
+  let refused = sl.secretPushRefusal(vdone, ctx.runId), scanNote: string | null = null, scanGap = false;
+  if (!refused) {
+    const scan = await scanBeforePush({ repoDir: ctx.repoDir, base: typeof scanBase === "string" ? scanBase : null, ref: `refs/heads/${ctx.branch}`, branch: ctx.branch, secretScanShPath: opts.secretScanShPath });
+    ctx.emit("test.result", "pr", scan.check); refused = scan.refusal; scanNote = scan.note; scanGap = scan.check.result === "not_run";
+  }
+  if (refused) return { status: "failed", data: { push_refused: refused }, reason: sl.secretPushLine(refused) };
+  if (scanNote) process.stderr.write(pushScanNoteLine(scanNote, ctx.branch));
   const scopeGate = prScopeGate(ctx, seal.verdict ?? "PARTIAL", seal.not_proven ?? [], (() => { try { return !!seal.receipt_path && "pr_base" in (JSON.parse(readFileSync(seal.receipt_path, "utf8")) as object); } catch { return false; } })()); // PR-BASE: the one call of the pre-open check; an unknown verdict is never treated as VERIFIED (fail-safe)
   const mg = prMergeGate(ctx.repoDir, ctx.runDir, `refs/heads/${ctx.branch}`, scopeGate.scope.target, seal.not_proven ?? []); // BASE-SYNC (#762): the target may have moved during the run; prScopeGate fetched it
-  const verdict: Verdict = mg.hold && scopeGate.verdict === "VERIFIED" ? "PARTIAL" : scopeGate.verdict;
-  const notProven = collapseNotProven([...mg.notProven, ...scopeGate.notProven, ...(seal.not_proven ?? [])]); // FC-OUTCOME-FLOOD: display only; receipt.json keeps the full list
+  const verdict: Verdict = (mg.hold || scanGap) && scopeGate.verdict === "VERIFIED" ? "PARTIAL" : scopeGate.verdict;
+  const notProven = collapseNotProven([...(scanGap && !(seal.not_proven ?? []).includes(scanNote!) ? [scanNote!] : []), ...mg.notProven, ...scopeGate.notProven, ...(seal.not_proven ?? [])]); // FC-OUTCOME-FLOOD: display only; receipt.json keeps the full list
   const capHit = ctx.capHit?.() ?? false;
-  const draft = verdict !== "VERIFIED" || capHit || process.env.LOKI_PR_DRAFT === "1" || (ctx as PrContext).draft === true; // MASS-1: `loki issues run --draft` asks for drafts only; it never un-drafts
+  const draft = verdict !== "VERIFIED" || scanNote !== null || capHit || process.env.LOKI_PR_DRAFT === "1" || (ctx as PrContext).draft === true; // MASS-1: `loki issues run --draft` asks for drafts only; it never un-drafts
   const base = stackBase(process.env);
   if (base === null) return { status: "failed", data: {}, reason: "LOKI_PR_BASE is not a valid branch name: refusing to push" };
   { // EMPTY-PUSH: never push a branch that changes nothing against the run's base (FireLater#24 on 11.162.0 pushed one, then gh pr create failed); unknown goes on
@@ -359,7 +441,8 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const assumed = heldRun ? "" : assumedSection((ctx.outputs().intake as { assumptions?: unknown } | undefined)?.assumptions, planEv?.data["understand"] as { outcome?: unknown; failure?: unknown } | undefined, rerun, { notProven }); // RELEASE A: right after the label, never again for a choice NOT PROVEN lists (the same function writes HANDOFF.md and the terminal lines); a held run asks its question instead
   const reviewerBody = lead + (dl ? displayHead(dl, notProven, sealedReceipt?.["prove"]) + assumed : "") + decidedSection(ctx.outputs().implement as Record<string, unknown> | undefined) + acceptanceHead(verdict, sealedReceipt, dl !== null) + (dl ? "" : partialHead(verdict, notProven, sealedReceipt?.["prove"])) + (lead ? "" : failedHead(verdict, failing, notProven)) + (dl ? "" : assumed) + reviewFindingsSection(sealedReceipt) + driftSection(sealedReceipt) + stopNote + renderReviewerBody({ verdict, draftReason: draftReason(verdict, capHit), notProven, receiptPath: seal.receipt_path ?? null, receiptSha256: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, runId: ctx.runId, outputs: ctx.outputs(), sealAccuracy: sealAccuracyOfFile(seal.receipt_path ?? null), receipt: sealedReceipt }); // AWE-3: proof, conventions and cost sections read the sealed receipt
   const tpl = readPrTemplate(ctx.repoDir), shaped = tpl === null ? reviewerBody : applyPrTemplate(reviewerBody, tpl, receiptProof(verdict, ctx.outputs(), seal.receipt_sha256 ?? null)); // no template: today's body, byte-identical
-  writeFileSync(bodyFile, mg.bodyLead + withAiMarker(withSealRoute(shaped, process.env, seal), aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model })) + intentSection(ctx.outputs().plan ?? planEv?.data) + specPrLine(process.env) + triagePrLine(ctx.outputs().intake) + preflightPrSection(ctx.outputs().intake) + scopeGate.line +evidenceSection(seal.receipt_path) + briefSection(ctx) + beforeAfter + (seal.mutation_line ? `\n${seal.mutation_line}\n` : "") + knowledgePrLine(ctx.runDir) + link + stackSection(process.env, base, link !== "", ctx.repoDir) + (ctx.handoffMd ?? ""), "utf8");
+  const scanLead = scanNote && !scanGap ? `**Check this before you merge**: ${quoteSafe(scanNote)}. This pull request is a draft for that reason.\n\n` : scanNote ? `**The security scan did not finish before this branch was pushed** (${quoteSafe(scanNote.replace(/^not run: security scan \(|\)$/g, ""))}). Check the diff for secrets before you merge.\n\n` : "";
+  writeFileSync(bodyFile, scanLead + mg.bodyLead + withAiMarker(withSealRoute(shaped, process.env, seal), aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model })) + intentSection(ctx.outputs().plan ?? planEv?.data) + specPrLine(process.env) + triagePrLine(ctx.outputs().intake) + preflightPrSection(ctx.outputs().intake) + scopeGate.line +evidenceSection(seal.receipt_path) + briefSection(ctx) + beforeAfter + (seal.mutation_line ? `\n${seal.mutation_line}\n` : "") + knowledgePrLine(ctx.runDir) + link + stackSection(process.env, base, link !== "", ctx.repoDir) + (ctx.handoffMd ?? ""), "utf8");
   const title = prTitle(verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing, dl?.label ?? null); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
   const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
   const env = pushEnv(ctx.repoDir, pinnedOrigin); opts.onSpawnEnv?.(env);
@@ -421,8 +504,9 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const commentMiss = !commentOn ? null : stillHeld() ? postReceiptComment({ scriptPath, env, runDir: ctx.runDir, url, timeoutMs: prChildTimeoutMs(), comment: receiptComment }) : "receipt comment not posted (the claim was taken over)";
   if (commentMiss) notProvenOut.push(commentMiss);
   if (verdict !== "SPEC_CONFLICT" && stillHeld()) await (await import("../../integrations/writeback.ts")).writeBack({ phase: verdict === "FAILED" ? "failed" : "done", ...(verdict === "FAILED" ? { reason: `failing: ${failing.join(", ") || "see the receipt"}` } : {}), verdict, prUrl: url, receiptSha256: seal.receipt_sha256 ?? null, task: String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? "") }); // B6: opt-in, never throws
-  { const kl = (await import("../../e10ext/knowledge_facts.ts")).deliverSeparateKnowledge({ repoDir: ctx.repoDir, runDir: ctx.runDir, runId: ctx.runId, workPrUrl: url, push: (branch, title, bodyFile) => runPushPr({ repoDir: ctx.repoDir, branch, title, bodyFile, draft: false, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env }) }); if (kl) process.stderr.write(`${kl}\n`); } // knowledge.delivery: separate-pr, its own pull request after the work one; never fails the run
+  { const kl = await (await import("../../e10ext/knowledge_facts.ts")).deliverSeparateKnowledge({ repoDir: ctx.repoDir, runDir: ctx.runDir, runId: ctx.runId, workPrUrl: url, push: (branch, title, bodyFile, from) => runScannedPushPr({ repoDir: ctx.repoDir, branch, title, bodyFile, draft: false, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, scanBase: from }) }); if (kl) process.stderr.write(`${kl}\n`); } // knowledge.delivery: separate-pr, its own pull request after the work one; never fails the run
   notProvenOut.push(...contNotes, ...claimNotes, ...(fenceNote ? [fenceNote] : []));
+  if (scanGap && !(seal.not_proven ?? []).includes(scanNote!)) notProvenOut.unshift(scanNote!); // PUSH-SCAN
   if (scopeGate.notProven.length) notProvenOut.unshift(...scopeGate.notProven); // PR-BASE: the run's own not-proven list and console carry the reason too
   return { status: "completed", data: { pr_url: url, draft, existing, pr_scope: scopeGate.scope, ...(notProvenOut.length ? { not_proven: notProvenOut } : {}) } };
 }

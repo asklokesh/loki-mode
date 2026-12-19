@@ -182,6 +182,7 @@ export const PR_NOT_OPENED = "PR not opened: ";
  *  refused stacked base, which a second try meets again. The one rule for the publish hint and for util/run_outputs.ts publishFinished. */
 export const publishableNote = (n: unknown): n is string => typeof n === "string" && n.startsWith(PR_NOT_OPENED) && !/^PR not opened: (policy denied|continue: )/.test(n);
 export function prFailureOf(notProven: readonly string[], runId: string): PrFailure | null {
+  const no = notProven.find((n) => typeof n === "string" && n.startsWith("not pushed: ")); if (no) return { branch: `loki/${runId}`, why: no.slice("not pushed: ".length), publish: null }; // a secret match (seal.ts secretPushLine): its own words name the place and the command
   const l = notProven.find((n) => typeof n === "string" && n.startsWith(PR_NOT_OPENED)); if (!l) return null;
   const why = l.slice(PR_NOT_OPENED.length).replace(/^engine10-push(?:-gitlab)?\.sh push-(?:pr|mr) failed \(exit \d+\): /, "").replace(/^engine10-push(?:-gitlab)?: /, "").replace(/[\x00-\x1f\x7f]+/g, " ").trim();
   return { branch: `loki/${runId}`, why: why || "the push script gave no reason", publish: publishableNote(l) ? `loki start --resume ${runId}` : null };
@@ -189,7 +190,7 @@ export function prFailureOf(notProven: readonly string[], runId: string): PrFail
 /** The final summary (Outcome first, A-130), section 11. Joined by "\n", no trailing newline. */
 export function formatSummary(input: SummaryInput): string {
   const pf = input.pr ? null : input.prFailed ?? null, pad1 = " ".repeat(LABEL_WIDTH);
-  if (pf) input = { ...input, notProven: input.notProven.filter((n) => !n.startsWith(PR_NOT_OPENED)) }; // said once, on the PR line; never one of the items
+  if (pf) input = { ...input, notProven: input.notProven.filter((n) => !n.startsWith(PR_NOT_OPENED) && !n.startsWith("not pushed: ")) }; // said once, on the PR line; never one of the items
   const prLine = input.pr
     ? `${labelCol("PR")}${input.pr.url}${input.pr.draft ? (input.pr.draftReason ? ` (draft: ${input.pr.draftReason})` : " (draft)") : ""}` // #760 (b): never "(draft: draft)"
     : pf ? [`${labelCol("PR")}not opened; the work is safe on branch ${pf.branch}`, `${pad1}why: ${clipWords(pf.why, 300)}`, ...(pf.publish ? [`${pad1}publish it: ${pf.publish}`] : [])].join("\n")
