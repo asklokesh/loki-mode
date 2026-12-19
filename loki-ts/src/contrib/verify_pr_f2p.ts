@@ -8,7 +8,7 @@ import { scanJunitCases } from "../util/python.ts";
 export interface SandboxResult { status: "COMPLETED" | "TIMEOUT" | "ERROR" | "BLOCKED"; exit_code: number | null; detail?: string; output?: string; report?: string; hits?: string }
 export type F2pOutcome =
   | { ok: true }
-  | { ok: false; blocked: boolean; reason: string; failed?: true };
+  | { ok: false; blocked: boolean; reason: string };
 
 const MAX_CHECKS = 5;
 export const MAX_CMD = 500;
@@ -123,7 +123,7 @@ export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult
     if (r.status !== "COMPLETED" || r.exit_code === null) return { ok: false, blocked: false, reason: `check did not complete on ${side} (${r.status}): ${check}` };
   }
   if (base.exit_code === 0) return { ok: false, blocked: false, reason: `check does not discriminate (passes on base): ${check}` };
-  if (head.exit_code !== 0) return { ok: false, blocked: false, failed: true, reason: `check still fails on head (exit ${head.exit_code}): ${check}` };
+  if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `check still fails on head (exit ${head.exit_code}): ${check}` };
   if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${check}` };
   return { ok: true };
 }
@@ -234,7 +234,8 @@ export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): {
   if (!h || !b || h.run === 0 || b.run === 0) return { ok: false, reason: "the suite left no readable runner report with tests in it on both sides, so its failures on head cannot be compared" };
   if (h.failures.length === 0) return { ok: false, reason: `the suite exited ${head.exit_code} on head with no failing test in its report` };
   const old = new Set(b.failures.map((f) => f.id)), fresh = h.failures.filter((f) => !old.has(f.id));
-  // Red only for a test that passed on base: a new test that fails on head is not a regression.
-  if (fresh.length > 0) return { ok: false, ...(fresh.some((f) => b.passed.has(f.id)) ? { failed: true as const } : {}), reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => f.id).join("; ")}` };
+  // Red only for a regression: a test that passed on base fails on head, or a test file that passed tests on base cannot load on head. A new test that fails on head is not one.
+  const brokeFile = (f: ReportFailure): boolean => (f.load ? [...b.passed].some((p) => p.startsWith(`${f.id.split(" > ")[0]} > `)) : b.passed.has(f.id));
+  if (fresh.length > 0) return { ok: false, ...(fresh.some(brokeFile) ? { failed: true as const } : {}), reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => f.id).join("; ")}` };
   return { ok: true, already: h.failures };
 }
