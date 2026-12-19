@@ -119,34 +119,54 @@ the pull request does not have is never taken for its change. A tree with a syml
 
 ## The "Loki verify" check on GitHub
 
-```bash
-loki verify-pr init --link owner/repo    # without owner/repo: the repository this folder's origin names
+Here is the whole file. You need no install, no terminal and no login to use it:
+
+```yaml
+# Loki verify: runs this pull request's checks in a container and posts the "Loki verify" check.
+# Written by `loki verify-pr init`. How it works: https://github.com/asklokesh/loki-mode/blob/main/docs/verify-pr.md
+name: Loki verify
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited] # edited: the branch it targets may have changed
+  merge_group: # a merge queue waits for the required check on its own commit; the queue job answers it
+jobs:
+  loki:
+    permissions: { contents: read, pull-requests: read, issues: read, checks: write }
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.248.0
 ```
 
-prints a link to GitHub's new-file page with `.github/workflows/loki-verify.yml` filled in (about ten lines, pinned to your
-Loki version), on the repository's default branch or on `--branch NAME`. Open it, read the file, and choose "Create a new
-branch and start a pull request". The command itself changes nothing; its only network call asks `gh` for the default
-branch. GitHub documents no way to fill in a new file's contents from a link, so this may stop working. If the page opens
-empty, or the file is too long for a link (then the command prints the file), copy and paste it instead. To get the file
-on disk:
+1. Add it as `.github/workflows/loki-verify.yml` on the default branch.
+2. Close and reopen a pull request that is already open and has no merge conflict. New pull requests get the check by themselves.
+3. Read the check named "Loki verify" on the pull request.
+
+If your organization allows only its own actions and reusable workflows, use the longer file that calls none: `loki verify-pr init --runs-on ubuntu-latest` writes it (see below).
+
+To get the file from the command line instead, in the repository:
 
 ```bash
 loki verify-pr init
 ```
 
-writes the same file into the current repository and commits nothing. Commit and push it. Every pull request then gets a
-check named "Loki verify": success for VERIFIED on a pull request to the default branch; neutral for VERIFIED on one to any
+writes the same file into the current repository and commits nothing. Commit and push it. To get a link instead:
+
+```bash
+loki verify-pr init --link owner/repo    # without owner/repo: the repository this folder's origin names
+```
+
+prints a link to GitHub's new-file page with the file filled in, on the repository's default branch or on `--branch NAME`.
+Open it, read the file, and choose "Create a new branch and start a pull request". The command itself changes nothing; its
+only network call asks `gh` for the default branch. GitHub documents no way to fill in a new file's contents from a link,
+so this may stop working. If the page opens empty, or the file is too long for a link (then the command prints the file),
+copy and paste it instead.
+
+Every pull request then gets a check named "Loki verify": success for VERIFIED on a pull request to the default branch; neutral for VERIFIED on one to any
 other branch, for TESTED, no proof, blocked and NOT PROVEN; failure only when a test that passed on the base commit fails on the pull request, the linked issue's check still fails on it, or it removes the package's test script. Its text says what ran, base
 against head, why, and what to add to the issue to make the pull request provable. A VERIFIED or TESTED result also says what it does not show: only the listed tests ran, in a container with no network, so it does not show that the change is complete or safe to deploy. The exit code does not depend on the colour.
 
 The file has to reach the default branch: GitHub runs the check only on pull requests that have it. `init` warns when the
 clone already knows (from `origin/HEAD`, without a network call) that the default branch does not have the file.
 
-The caller uses the reusable workflow:
-
-```yaml
-uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.248.0
-```
+The caller in the file above uses the reusable workflow.
 
 If your organization allows only its own actions and reusable workflows, the caller cannot run until an admin approves
 the entries it uses. For that case:

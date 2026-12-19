@@ -11,17 +11,19 @@
 #             branch that is only behind; M1-M2 what is read from GitHub; G1 .gitattributes cannot change the export;
 #             H3a-H3r loki-test fences in the issue and its comments; U1-U6 the ready-to-paste suggestion
 #   helpers   P1-P8 image pick, install plans (scripts off, lockfile only, Yarn 2 and no lockfile refused, pip wheels only), own test groups;
-#             C1-C4 the check run text and conclusions, the result file read as data, the init workflow; R1 report parsing
+#             C1-C5 the check run text and conclusions, the result file read as data, the init workflow, what a result does not show;
+#             R1 report parsing; F1-F8 the check is red only when a test fails (failed), F9 the same through reseal --from
 #   sandbox   S1-S8 the container argv (nobody-owned tmpfs, no network for checks, dependencies read-only, install mode), no token in the
 #             docker client's environment, a setup failure is ERROR, the pinned image pulled once and LOKI_VPR_IMAGE never pulled,
 #             a package manager kept for test scripts, a Python src folder on the path
-#   cli       L1-L6 help, no experimental gate, init in a scratch repository and its default-branch warning, reseal --from (neutral TESTED, --require-verified, a refused
+#   cli       FIT1-FIT9 what init says the check can run; L1-L6 help, no experimental gate, init in a scratch repository and its default-branch warning, reseal --from (neutral TESTED, --require-verified, a refused
 #             post is a warning, the posted body, a result for another commit)
 #   servers   V1-V6 host confusion, GH_HOST, the scoped fetch header, private packages, the generated file; K1-K4 the CLI against a git that stands in
 #             for a private server: a planted token is in the fetch's header and nowhere else, refusals in plain words, GH_HOST; N1-N3 the server
-#             workflow (self-contained, two jobs, the hand-over without artifacts); I1-I4 init --link
+#             workflow (self-contained, two jobs and the queue job, the hand-over without artifacts); N4-N6 init --runs-on on github.com;
+#             I1-I4 init --link
 #   github    W1-W5 the reusable workflow: workflow_call only, no pull_request_target, read-only verify job, report job with checks: write
-#             only and no checkout, no expression inside a run script; release.sh bumps both new files
+#             only and no checkout, no expression inside a run script; Q1-Q5 the merge queue job; D1 the docs file; release.sh bumps both new files
 #
 # Planted defects used to prove this suite can fail (2026-12-17, each planted alone, run, restored from the commit, rerun green):
 #   P1 addedNamesIn ignored (a missing added name counts)      -> T2, T3 red     P8 TESTED posts success                    -> C1, L4, L4b, L5b red
@@ -36,8 +38,20 @@
 #   Q10 pip builds sdists -> P7; Q11 a bad result file accepted -> C3, L6b; Q12 a refused post fails the job -> L5; Q13 init commits -> L3;
 #   Q14 symlink refusal off -> T10; Q15 own files from the two-commit diff -> T9; W-a a pull_request_target trigger -> W1;
 #   W-b the verify job can write -> W2; W-c the report job checks out -> W3; W-d an expression inside a run script -> W3, W4.
-# H1h-H1w, M1, M2, G1, H3j-H3r, C1b, U4-U6, L3d-L3f, L4c, V1-V7, K1-K4, N1-N3 and I1-I4 were written 2026-12-19 and have not been run
-# or seen red yet (testing follows development).
+# H1h-H1w, M1, M2, G1, H3j-H3r, C1b, U4-U6, L3d-L3f, L4c, V1-V7, K1-K4, N1-N3 and I1-I4 were written 2026-12-19 and run the same day:
+# 153 of 153 on 9006432a47. Of those, V5, V5b, N1, N2 and I3 were later seen red when the rule each one pins was changed on purpose
+# (init --runs-on on github.com, the merge_group trigger and queue job); for the rest, red was not seen.
+#   Legs written 2026-12-19 for 11.249.0 (rel-11249), each run and each seen red by one planted defect, restored from its commit, rerun green:
+#   F1-F8 and C1, C5 red only when a test fails (every NOT PROVEN neutral -> F4, F5, F6, F8, C1; failed dropped in readResultFile -> F8, F9;
+#   failed set on own-test refusals -> F1, F2, F3; "not failing on base" for "passed on base" -> F4c; does-not-show block removed -> C5;
+#   removed test script grey -> F6; issue check failing grey -> F5); FIT1-FIT9 what init says the check can run (installPlan skipped ->
+#   FIT1-FIT4, FIT6; skipped files dropped -> FIT1, FIT5; private-registry reading dropped -> FIT6); N4-N6 init --runs-on on github.com
+#   (refusal restored, or --runs-on ignored -> N4, N5); Q1-Q5 merge queue (queue condition dropped in either file, a checkout added to the
+#   queue job -> Q2; merge_group left out of the caller -> V5, Q1; report loses its pull_request condition -> Q3); D1 the docs file equals
+#   what init writes (docs edited, or initWorkflow edited -> D1).
+#   Existing legs changed because the rule changed: T5c (own tests red on head is now the container reason, not "fail on the pull request
+#   itself"), C1 (NOT PROVEN is neutral unless failed), I3 (--runs-on x is no longer refused on github.com, so a bad label is the refusal),
+#   V5, V5b, N1, N2, N4, N5 (the caller and the server file gain merge_group, and the server file a third job).
 source "$(dirname "$0")/lib.sh"
 need bun
 need git
@@ -423,6 +437,16 @@ for q in Q1 Q2 Q3 Q4 Q5; do
         *) bad "$q ${line:-missing}" ;;
     esac
 done
+# D1: the first yaml block under "The Loki verify check on GitHub" in the docs is the file init writes, byte for byte, so a release cannot leave it stale.
+cat > "$T/d1.ts" <<'TS'
+import { readFileSync } from "node:fs";
+const vp = await import(`${process.env.ROOT}/loki-ts/src/commands/verify_pr.ts`);
+const doc = readFileSync(`${process.env.ROOT}/docs/verify-pr.md`, "utf8"), v = readFileSync(`${process.env.ROOT}/VERSION`, "utf8").trim();
+const sec = doc.slice(doc.indexOf('## The "Loki verify" check on GitHub')), m = /```yaml\n([\s\S]*?)```/.exec(sec);
+console.log(m && m[1] === vp.initWorkflow(v) ? "D1 ok" : `D1 bad: ${JSON.stringify(m?.[1]?.slice(0, 200))}`);
+TS
+d1="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null "$T/d1.ts" 2>&1)"
+[ "$d1" = "D1 ok" ] && ok "D1 the file in the docs is exactly what init writes for this version" || bad "D1 $d1"
 rel="$ROOT/scripts/release.sh"
 if grep -q 'for f in .github/workflows/loki-verify-pr.yml docs/verify-pr.md; do' "$rel" && grep -q '"loki-verify-pr.yml version default"' "$rel" \
    && grep -q '^RELEASE_COMMIT_FILES=.*\.github/workflows/loki-verify-pr\.yml docs/verify-pr\.md"' "$rel"; then
