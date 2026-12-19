@@ -1,17 +1,38 @@
 #!/usr/bin/env bash
 # Core help screen and help topics for `loki help`. Source this file; it
-# defines functions only. The front page lists exactly the 11 KEEP commands of
-# loki-ts/src/cli/registry.ts (tests/min/cli-entrypoints.sh compares them). The
-# hidden and renamed commands stay in show_help_all (autonomy/loki), reached
-# with `loki help all`. #777: the core commands whose registry evidence is
-# code-only sit under the Experimental heading (registry EXPERIMENTAL_HEADING and
-# experimentalCoreCommands); the evidence line names the rest by class. Both are
-# hand-written here and compared to the registry by tests/min/cli-entrypoints.sh.
+# defines functions only. #777: the front page lists only the commands whose
+# registry evidence is real-run or suite (registry frontPageCommands: the KEEP
+# commands with evidence, plus verify-pr) and names the code-only core commands
+# in one line pointing to `loki help all`. `loki help all` (autonomy/loki) lists
+# all 11 KEEP commands, the code-only ones under the Experimental heading
+# (registry EXPERIMENTAL_HEADING and experimentalCoreCommands); the hidden and
+# renamed commands stay there too. All of it is hand-written here and compared
+# to the registry by tests/min/cli-entrypoints.sh; nothing is removed from dispatch.
 
 # Topics reachable as `loki help <topic>`. Keep in sync with help_topic_text.
 LOKI_HELP_TOPICS="providers exit-codes"
 
-# The 11 core commands, grouped. Shared by the front page and `loki help all`.
+# The commands with real-run or suite evidence, grouped: the front page.
+help_front_commands() {
+    echo "Build:"
+    echo "  loki \"<goal>\"              Build it: a goal, a PRD file, or an issue (owner/repo#N)"
+    echo "  start [input] [options]    Same, with options (--no-pr, --max-cost USD, --model, --provider, --dry-run, --deploy)"
+    echo ""
+    echo "Check:"
+    echo "  status [--json]            What is running, how it ended, what to do next"
+    echo "  verify [base] [--fast]     Deterministic verification with CI exit codes (--json)"
+    echo "  verify-pr <PR>             Run a pull request's checks on its base and its head in containers (init adds it to every PR)"
+    echo ""
+    echo "Control and setup:"
+    echo "  stop                       Stop the running build"
+    echo "  doctor [--fix]             Check and repair your setup (first run: loki doctor --fix)"
+    echo "  control serve              The local UI"
+    echo ""
+    echo "Not yet proven on a real run, so not listed here (all still run): chat, receipt, undo, deploy, config. See loki help all."
+    echo "Evidence: start and verify-pr were shown working on real runs; status, verify, stop, doctor and control passed test suites only."
+}
+
+# All 11 core commands, grouped, the code-only ones under Experimental. Used by `loki help all`.
 help_core_commands() {
     echo "Build:"
     echo "  loki \"<goal>\"              Build it: a goal, a PRD file, or an issue (owner/repo#N)"
@@ -32,15 +53,13 @@ help_core_commands() {
     echo "  undo <run>                 Plan (--plan) or apply an undo of a run"
     echo "  deploy                     Deploy a VERIFIED run"
     echo "  config list|get|set        Show or change settings (config list --json)"
-    echo ""
-    echo "Evidence: start was shown working on real runs; status, verify, stop, doctor and control passed test suites only."
 }
 
 help_core_screen() {
     local version="$1"
     echo "Loki Mode v${version}"
     echo ""
-    help_core_commands
+    help_front_commands
     echo ""
     echo "Default spend cap per run: none, the run stops when done or making no progress (--max-cost USD sets one). Exit codes: docs/exit-codes.md"
     echo "loki <command> --help   |   loki help all   |   loki help <topic> (${LOKI_HELP_TOPICS// /, })"

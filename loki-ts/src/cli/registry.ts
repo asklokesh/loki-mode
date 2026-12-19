@@ -51,6 +51,7 @@ export interface CmdSpec {
   migrate?: string; // FOLD: the replacement command; REMOVED: the replacement sentence
   where?: "bash" | "bun" | "both"; // top level only
   hidden?: boolean;
+  front?: boolean; // non-KEEP command that `loki --help` also lists when its evidence is beyond code (frontPageCommands)
   flags?: readonly FlagSpec[];
   positionals?: readonly PositionalSpec[];
   subcommands?: readonly CmdSpec[];
@@ -62,8 +63,9 @@ export interface CmdSpec {
 //   suite      a passing leg, named in a finished test-suite log, on a release tree (the tree is in the basis;
 //              as of 11.220.0 the only such logs are on the 11.213.0 tree, so later code under a suite row is unchecked).
 //   code-only  neither: the code exists, nothing has shown it working. Unknown is code-only, never more.
-// `loki --help` puts code-only core commands under EXPERIMENTAL_HEADING (autonomy/lib/help-core.sh, compared
-// to this file by tests/min/cli-entrypoints.sh); the Hub page "What is real today" reads FEATURES below.
+// `loki --help` lists only commands with real-run or suite evidence (frontPageCommands) and names the code-only
+// core ones in one line pointing to `loki help all`, where they stay under EXPERIMENTAL_HEADING
+// (autonomy/lib/help-core.sh, compared to this file by tests/min/cli-entrypoints.sh); the Hub page "What is real today" reads FEATURES below.
 export type EvidenceClass = "real-run" | "suite" | "code-only";
 export interface Evidence { cls: EvidenceClass; basis: string }
 export const EVIDENCE_WORD: Record<EvidenceClass, string> = { "real-run": "real run", suite: "suite", "code-only": "code only" };
@@ -248,7 +250,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("claim", "HIDE", "bun", "List the issue claims on origin (loki/issue-N branches) or take a stopped holder's issue over", "ADR-0007 branch claim and fence", { subcommands: [sub("list", "Claims on origin with tip, holder run, pull request and squat flags", { flags: [bool("--json", "Print the claims as a JSON array")] })], flags: [{ name: "--takeover", type: "int", placeholder: "<n>", desc: "Take issue <n> over: one fast-forward commit leased on the tip shown; the old holder's next push is refused" }, bool("--yes", "With --takeover: skip the confirmation")], example: "loki claim --takeover 42" }),
   cmd("undo", "KEEP", "bun", "Plan or apply an undo of a run", "UNDO-1/2: --plan is read-only, apply behind LOKI_UNDO=1", { flags: [bool("--plan", "Read-only plan"), bool("--list", "List runs that can be undone"), bool("--dry-run", "Report what would be undone; change nothing"), bool("--json", "JSON plan (with --plan)"), bool("--allow-unsigned", "Accept an unsigned receipt (with --plan)"), bool("--yes", "Skip the confirm prompt"), bool("--close-pr", "Also close the PR")], positionals: [{ name: "run", type: "dynamic", dynamic: "runs" }] }),
-  cmd("verify-pr", "FOLD", "bun", "Run a PR's checks on base and head in a container", "VPR-2: fail-to-pass check (VERIFIED from the issue, TESTED from the PR's own tests)", { migrate: "loki verify <PR url>", flags: [{ name: "--out", type: "path", desc: "Result directory" }, bool("--json", "Print the verdict object on stdout")], positionals: [{ name: "pr", type: "string" }], subcommands: [sub("init", "Write .github/workflows/loki-verify.yml (the Loki verify check on every pull request)", { flags: [bool("--force", "Replace an existing file")] }), sub("respond", "Same as loki address: answer review comments on a Loki PR (--post pushes and replies)", { positionals: [{ name: "pr", type: "string" }] }), sub("explain", "Print the clause matrix in at most 60 lines", { positionals: [{ name: "pr", type: "string" }] }), sub("reseal", "Write the receipt status, or with --from turn a saved result into the Loki verify check", { flags: [{ name: "--from", type: "path", desc: "A saved verify-pr-result.json (nothing is run)" }, bool("--post", "Post the check on the head commit"), { name: "--head", type: "string", desc: "The head commit the check is for" }, bool("--require-verified", "Exit 1 unless the result is VERIFIED")], positionals: [{ name: "pr", type: "string" }] })] }),
+  cmd("verify-pr", "FOLD", "bun", "Run a PR's checks on base and head in a container", "VPR-2: fail-to-pass check (VERIFIED from the issue, TESTED from the PR's own tests)", { migrate: "loki verify <PR url>", front: true, evidence: realRun("11.247.0 release notes: one real pull request, asklokesh/FireLater#115, TESTED in 175 seconds, 7 tests failed on the base commit and passed on the pull request; only the TESTED result is recorded as measured, and the reusable workflow had not run on GitHub at 11.247.0 (11.247.1 fixed a missing Bun there)"), flags: [{ name: "--out", type: "path", desc: "Result directory" }, bool("--json", "Print the verdict object on stdout")], positionals: [{ name: "pr", type: "string" }], subcommands: [sub("init", "Write .github/workflows/loki-verify.yml (the Loki verify check on every pull request)", { flags: [bool("--force", "Replace an existing file")] }), sub("respond", "Same as loki address: answer review comments on a Loki PR (--post pushes and replies)", { positionals: [{ name: "pr", type: "string" }] }), sub("explain", "Print the clause matrix in at most 60 lines", { positionals: [{ name: "pr", type: "string" }] }), sub("reseal", "Write the receipt status, or with --from turn a saved result into the Loki verify check", { flags: [{ name: "--from", type: "path", desc: "A saved verify-pr-result.json (nothing is run)" }, bool("--post", "Post the check on the head commit"), { name: "--head", type: "string", desc: "The head commit the check is for" }, bool("--require-verified", "Exit 1 unless the result is VERIFIED")], positionals: [{ name: "pr", type: "string" }] })] }),
   cmd("address", "HIDE", "bun", "Answer review comments on a Loki pull request", "R1 PR review loop: one verified run per comment; --post pushes and replies", { flags: [bool("--post", "Push the branch and post one reply per comment"), bool("--watch", "Keep following the pull request from fresh clones until it is merged or closed (7 days at most)"), { name: "--interval", type: "int", placeholder: "<s>", desc: "With --watch: seconds between passes, 30 to 86400 (default 300)" }, bool("--once", "With --watch: one pass, then stop"), { name: "--dir", type: "path", desc: "With --watch: where the clones and kept replies go" }], positionals: [{ name: "pr", type: "string" }] }),
   cmd("answer", "FOLD", "bun", "Answer a BLOCKED run (it continues under the same run id), or a review question on a PARTIAL run", "v10 blocked-run flow; review questions on PARTIAL runs", { migrate: "loki start --answer \"<text>\"", flags: [str("--text", "<text>", "Answer text inline; on a PARTIAL run's review question it is posted on the issue and the next loki start continues the draft with it"), str("--choice", "<n>", "Pick one of the offered answers by number"), bool("--decide", "Let Loki decide from the issue and the project; the run is labelled PARTIAL until a person confirms"), bool("--accept", "On a PARTIAL run's review question: record that the change is fair as it is (the Hub's It is fair decision)")], positionals: [{ name: "run", type: "dynamic", dynamic: "runs" }] }),
   cmd("engine10", "HIDE", "bun", "v10 engine router", "The v10 engine", {
@@ -464,7 +466,13 @@ export function visibleCommands(): CmdSpec[] {
   return REGISTRY.filter((c) => c.cls === "KEEP").sort((a, b) => rank(a) - rank(b));
 }
 
-/** The core commands `loki --help` lists under EXPERIMENTAL_HEADING: visible and code-only, in CORE_ORDER. */
+/** The commands the `loki --help` front page lists: KEEP (or `front`) with real-run or suite evidence, in CORE_ORDER, front extras after. */
+export function frontPageCommands(): CmdSpec[] {
+  return REGISTRY.filter((c) => (c.cls === "KEEP" || (c.front && c.cls !== "REMOVED")) && evidenceOf(c).cls !== "code-only")
+    .sort((a, b) => { const r = (c: CmdSpec): number => { const i = (CORE_ORDER as readonly string[]).indexOf(c.name); return i < 0 ? CORE_ORDER.length : i; }; return r(a) - r(b); });
+}
+
+/** The core commands the front page leaves out (one line points to `loki help all`) and `loki help all` lists under EXPERIMENTAL_HEADING: visible and code-only, in CORE_ORDER. */
 export function experimentalCoreCommands(): CmdSpec[] {
   return visibleCommands().filter((c) => evidenceOf(c).cls === "code-only");
 }

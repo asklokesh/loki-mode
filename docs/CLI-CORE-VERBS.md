@@ -1,11 +1,17 @@
 # Core verbs (CLI reference)
 
-The 11 commands in `loki --help`, with their main flags. The complete generated
+The 11 core commands, with their main flags. The complete generated
 command table is `docs/CLI-REFERENCE.md` (do not edit that file by hand).
-`loki help` prints the 11; `loki help all` adds the hidden and renamed commands;
+`loki --help` (and `loki help`) lists only the commands with evidence of working, a real run or a passing suite log
+(`start`, `status`, `verify`, `verify-pr`, `stop`, `doctor`, `control`, the evidence class of each named in the registry), and
+names the others (`chat`, `receipt`, `undo`, `deploy`, `config`) in one line that points to `loki help all`. Those five
+are not removed or renamed and still run; `loki help all` lists all 11, those five under Experimental (not yet proven on a
+real run), and adds the hidden and renamed commands;
 `loki help <topic>` prints a topic (start, models, providers, agents, verify,
 exit-codes, config); `loki help <command>` runs `<command> --help`. Every other command keeps working
-unchanged; it is just not shown on the front page.
+unchanged; it is just not shown on the front page. The front page is derived from the registry
+(`frontPageCommands` in `loki-ts/src/cli/registry.ts`); the help text is hand-written and compared to it by `tests/min/cli-entrypoints.sh`
+(these comparisons have been written but not yet run).
 
 `loki start` is the primary path. Everything else is a shortcut, a check, or an
 alternative surface for the same engine. Claude Code is the default Tier-1

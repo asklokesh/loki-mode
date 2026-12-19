@@ -53,7 +53,7 @@ export function renderDoc(repoRoot: string): string {
   out.push("## Counts", "");
   for (const k of ["KEEP", "HIDE", "FOLD", "REMOVED"]) out.push(`- ${k}: ${counts[k]}`);
   out.push(`- Total rows: ${rows.length}`, `- Registry paths (commands and nested subcommands): ${registryPaths().length}`, "");
-  out.push("## Commands", "", "Evidence (#777): real run, suite (a passing leg in a finished suite log on a release tree) or code only (nothing has shown it working; it still runs). `loki --help` lists code-only core commands under Experimental.", "");
+  out.push("## Commands", "", "Evidence (#777): real run, suite (a passing leg in a finished suite log on a release tree) or code only (nothing has shown it working; it still runs). `loki --help` lists only commands with real-run or suite evidence; the code-only core commands are named in one line and listed under Experimental in `loki help all`.", "");
   out.push("| Command | Where dispatched | Class | Evidence | Reason | Replacement |", "| --- | --- | --- | --- | --- | --- |");
   for (const r of rows) out.push(`| ${r.command} | ${r.where} | ${r.cls} | ${r.evidence} | ${r.reason} | ${r.migrate.replace(/\|/g, "\\|")} |`);
   out.push("", "## Registry gaps (nested paths dispatched but not yet in the registry)", "");
