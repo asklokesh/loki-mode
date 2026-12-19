@@ -19,7 +19,8 @@
 #   logs      L1 no token, key, secret, signature or payload field in any log line
 #   register  R1 the page posts the manifest (exact permissions, no events, our webhook and callback addresses, a state value); R2 a wrong state is
 #             refused and writes nothing; R3 the right state writes the credentials file with mode 600 and prints no secret; R4 an existing file is
-#             never overwritten; R6 an unwritable --out fails before the page opens; R5 a foreign Host header is refused
+#             never overwritten; R6 an unwritable --out fails before the page opens; R5 a foreign Host header is refused;
+#             R7 a stopped registration removes its empty file
 #   static    D1 Dockerfile: exact tag, non-root, --check; D2 packages/github-app is not in the npm package's "files"
 #
 # Planted defects to prove this suite can fail (each alone, run, restore): sign check skipped in server.ts handler (S1-S3 red); the PR-ever check
@@ -236,6 +237,18 @@ process.stdout.write(ran.join(",") === "a" && q.waiting === 0 && !before && q.st
 ' 2>&1)"
 [ "$res" = OK ] && ok "Q1 drop() ends an installation's queue after the running item; stop() sets stopping and wakes waits" || bad "Q1 $res"
 
+# Q2 the startup pass is tried again until it succeeds; a 429 is left to the service's own wait, which honours Retry-After
+res="$(cd "$APP" && bun -e '
+import { startupUntilDone } from "./src/server.ts";
+let calls = 0; const waits: number[] = [], logged: string[] = [];
+const queue = { stopping: false, whenStopped: new Promise<void>(() => {}) };
+await startupUntilDone({ queue, startupPass: async () => { if (++calls < 8) throw new Error("no network yet"); } } as never, (e, f) => { logged.push(`${e}:${f?.retry_in_ms}`); }, async (ms) => { waits.push(ms); });
+const ok = calls === 8 && waits.join(",") === "30000,60000,120000,240000,480000,600000,600000" && logged.length === 7 && logged[0] === "error:30000";
+process.stdout.write(ok ? "OK" : `BAD ${calls} ${waits.join(",")} ${logged.join(",")}`);
+' 2>&1)"
+[ "$res" = OK ] && ok "Q2 a failed startup pass is tried again after 30 s, then at growing intervals up to 10 minutes" || bad "Q2 $res"
+grep -q 'doNotRetry: \[.*\b429\b' "$APP/src/service.ts" && ok "Q2b the retry plugin leaves a 429 to the service's own wait" || bad "Q2b 429 is retried by the plugin"
+
 # W4 stop
 kill -TERM "$SVC_PID"; wait_for grep -q '"evt":"stopped"' "$T/svc1.log" && ok "W4 SIGTERM stops cleanly" || bad "W4 no stopped line"
 
@@ -310,6 +323,14 @@ has "R3 the printed install link is the server form" "$printed" "$HOST_URL/githu
 out="$(env GH_HOST="$HOST_URL" bun "$APP/src/register.ts" --url https://svc.example --out "$T/no-such-dir/c.env" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && ok "R6 an unwritable --out is refused (exit 2) before the page opens" || bad "R6 exit $rc"
 case "$out" in *"Open http://"*) bad "R6 the page opened anyway" ;; *) ok "R6 no page was served" ;; esac
+# R7 stopping the script before GitHub answered leaves no empty file behind
+for sig in INT TERM; do
+    env GH_HOST="$HOST_URL" python3 -I -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' bun "$APP/src/register.ts" --url https://svc.example --out "$T/stop.env" >"$T/stop.out" 2>&1 & # a background job starts with SIGINT ignored
+    SP=$!; PIDS+=("$SP"); wait_for grep -q 'Open http://127.0.0.1:' "$T/stop.out"; was=no; [ -e "$T/stop.env" ] && was=yes
+    kill "-$sig" "$SP"; wait "$SP"; rc=$?
+    [ "$rc" -eq 130 ] && [ "$was" = yes ] && [ ! -e "$T/stop.env" ] && ok "R7 SIG$sig: exit 130 and the empty credentials file is removed" || bad "R7 SIG$sig: exit $rc, file made $was, left $([ -e "$T/stop.env" ] && echo yes || echo no)"
+    rm -f "$T/stop.env"
+done
 cp "$T/creds.env" "$T/creds.before"
 env GH_HOST="$HOST_URL" bun "$APP/src/register.ts" --url https://svc.example --out "$T/creds.env" >/dev/null 2>"$T/reg2.err"; rc=$?
 [ "$rc" -eq 2 ] && cmp -s "$T/creds.env" "$T/creds.before" && ok "R4 an existing file is refused and unchanged" || bad "R4 exit $rc or the file changed"

@@ -51,6 +51,14 @@ export function handler(cfg: Config, svc: Service, log: Log): (req: Request) => 
   };
 }
 
+/** Runs the startup pass until it has succeeded once: nothing else picks up what a lost queue or a missed webhook left behind. */
+export async function startupUntilDone(svc: Pick<Service, "startupPass" | "queue">, log: Log, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<void> {
+  for (let wait = 30_000; !svc.queue.stopping; wait = Math.min(wait * 2, 600_000)) {
+    try { await svc.startupPass(); return; } catch (e) { log("error", { reason: "startup pass failed", error: errText(e), retry_in_ms: wait }); }
+    await Promise.race([sleep(wait), svc.queue.whenStopped]);
+  }
+}
+
 export function main(argv: string[], env: Record<string, string | undefined>): void {
   if (argv.includes("--check")) {
     const a = workflowText();
@@ -72,7 +80,7 @@ export function main(argv: string[], env: Record<string, string | undefined>): v
   }
   const server = Bun.serve({ port: cfg.port, maxRequestBodySize: MAX_BODY, fetch: handler(cfg, svc, jsonLog) });
   jsonLog("listening", { port: server.port, host: cfg.hostInfo.host ?? "github.com" });
-  svc.startupPass().catch((e) => jsonLog("error", { reason: "startup pass failed", error: errText(e) }));
+  void startupUntilDone(svc, jsonLog);
   const stop = (): void => { void server.stop().then(() => svc.queue.stop()).then(() => { jsonLog("stopped"); process.exit(0); }); };
   process.on("SIGTERM", stop); process.on("SIGINT", stop);
 }

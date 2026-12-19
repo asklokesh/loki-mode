@@ -32,7 +32,8 @@ export interface Service {
 }
 
 export function createService(cfg: Config, log: Log, sleep: (ms: number) => Promise<void> = sleepReal): Service {
-  const Client = Octokit.defaults({ ...(cfg.hostInfo.api ? { baseUrl: cfg.hostInfo.api } : {}), userAgent: "loki-verify-app", throttle: { enabled: false }, retry: { doNotRetry: [400, 401, 403, 404, 409, 410, 422, 451] } });
+  // 403 and 429 are not the retry plugin's: it ignores Retry-After, and limitWaitMs below waits as long as GitHub says.
+  const Client = Octokit.defaults({ ...(cfg.hostInfo.api ? { baseUrl: cfg.hostInfo.api } : {}), userAgent: "loki-verify-app", throttle: { enabled: false }, retry: { doNotRetry: [400, 401, 403, 404, 409, 410, 422, 429, 451] } });
   const app = new App({ appId: cfg.appId, privateKey: cfg.privateKey, webhooks: { secret: cfg.webhookSecret }, Octokit: Client as unknown as typeof Octokit });
   const workflow = workflowText({ host: cfg.hostInfo.host, runsOn: cfg.runsOn });
   const rates = new Map<number, Rate>();

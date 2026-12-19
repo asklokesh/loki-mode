@@ -95,6 +95,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
   });
   port = server.port as number;
   process.stdout.write(`Open http://127.0.0.1:${port}/ in your browser to register on ${hi.web}.\n`);
+  for (const s of ["SIGINT", "SIGTERM"] as const) process.once(s, () => finish(wrote ? 0 : 130)); // Ctrl-C: the empty file is removed below
   const code = await finished;
   void server.stop();
   if (!wrote) { if (!closed) closeSync(fd); try { unlinkSync(a.out); } catch { /* nothing to remove */ } }
