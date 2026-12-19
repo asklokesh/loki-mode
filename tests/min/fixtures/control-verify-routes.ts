@@ -8,6 +8,9 @@
 //   P3 repos.ts mountVerifyPr: drop the peerIsLoopback guard of /setup: V5 red.
 //   P4 repos.ts setup: treat any non-zero gh answer on the file as "not set up": S2 "a gh failure is not a 404" red.
 //   P5 repos.ts checks: skip the 60 s cache: V7 red.
+//   P6 (review fixes) query back to checkSuites(first:20) with no suite filter: V8 red. P7 -f back to -F for owner and name: V8 red.
+//   P8 ghRunner: drop the killed check: V9 red. P9 drop the SAML line of ghTrouble: V10 red. P10 drop the sec-fetch-site check: V11 red.
+//   P11 drop the gh limiter: V11 red. P12 checkoutOf compares the folder name, not the origin: S4 red. P13 branch rule back to the old regexp: S5 red.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -113,19 +116,82 @@ await leg("V7 the answer is kept 60 seconds per repository, refresh=1 asks again
   await call(t, "/v1/verify-pr/checks?repo=acme/api"); await call(t, "/v1/verify-pr/checks?repo=acme/api");
   eq(ran, 1, "second read from memory");
   await call(t, "/v1/verify-pr/checks?repo=acme/api&refresh=1");
+  eq(ran, 1, "refresh within 2 seconds of the last read is ignored");
+  await new Promise((r) => setTimeout(r, 2100));
+  await call(t, "/v1/verify-pr/checks?repo=acme/api&refresh=1");
   eq(ran, 2, "refresh asks gh");
   fail = true;
   eq((await call(t, "/v1/verify-pr/checks?repo=acme/bad")).status, 502, "bad repo");
+  const ranBad = ran; await call(t, "/v1/verify-pr/checks?repo=acme/bad");
+  eq(ran, ranBad, "a failure is remembered for a few seconds");
   eq((await call(t, "/v1/verify-pr/checks?repo=acme/api")).status, 200, "other repo still answers");
   t.close();
 });
 
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/(.{60})/g, "$1\n");
 const setupGh = (file: string | null, o: { branchFail?: boolean; fileErr?: string } = {}): Gh => async (argv) => {
-  if (argv[1] === "repos/acme/api") return o.branchFail ? { code: 1, stdout: "", stderr: "HTTP 401" } : { code: 0, stdout: "trunk\n", stderr: "" };
-  if (argv[1]?.startsWith("repos/acme/api/contents/.github/workflows/loki-verify.yml?ref=trunk")) return file === null ? { code: 1, stdout: "", stderr: o.fileErr ?? "gh: Not Found (HTTP 404)" } : { code: 0, stdout: b64(file) + "\n", stderr: "" };
+  if (argv[3] === "repos/acme/api") return o.branchFail ? { code: 1, stdout: "", stderr: "HTTP 401" } : { code: 0, stdout: "trunk\n", stderr: "" };
+  if (argv[3]?.startsWith("repos/acme/api/contents/.github/workflows/loki-verify.yml?ref=trunk")) return file === null ? { code: 1, stdout: "", stderr: o.fileErr ?? "gh: Not Found (HTTP 404)" } : { code: 0, stdout: b64(file) + "\n", stderr: "" };
   return { code: 1, stdout: "", stderr: `unexpected ${argv.join(" ")}` };
 };
+
+const repos = await import(join(CP, "server/repos.ts"));
+
+await leg("V8 the query filters check suites by name at the suite level, and owner and name are sent as strings", async () => {
+  const calls: string[][] = [];
+  const t = mk(async (argv) => { calls.push(argv); return { code: 0, stdout: answer([]), stderr: "" }; });
+  eq((await call(t, "/v1/verify-pr/checks?repo=gabrielecirulli/2048")).status, 200, "numeric name");
+  const q = calls[0]!.find((a) => a.startsWith("query="))!;
+  ok(q.includes('checkSuites(first:5,filterBy:{checkName:"Loki verify"})'), `suite filter missing: ${q.slice(0, 200)}`);
+  ok(calls[0]!.includes("name=2048") && calls[0]![calls[0]!.indexOf("name=2048") - 1] === "-f", "name goes with -f");
+  ok(calls[0]![calls[0]!.indexOf("owner=gabrielecirulli") - 1] === "-f", "owner goes with -f");
+  ok(calls[0]!.includes("--hostname") && calls[0]![calls[0]!.indexOf("--hostname") + 1] === "github.com", "pinned to github.com");
+  t.close();
+});
+
+await leg("V9 a gh that is killed at its timeout gives the took-too-long sentence, never Node's command line", async () => {
+  const bin = join(T, "slow-gh"); writeFileSync(bin, "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+  const r = await repos.ghRunner(bin, 300)(["api", "graphql", "-f", "query=query{secret}"]);
+  eq([r.code, r.stderr], [124, "timed out"], "killed gh");
+  ok(/took too long/.test(repos.ghTrouble(r.stderr, r.code, "the pull requests")), "sentence");
+  const fail = join(T, "failing-gh"); writeFileSync(fail, "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+  const f = await repos.ghRunner(fail, 2000)(["api", "graphql", "-f", "query=query{secret}"]);
+  ok(!f.stderr.includes("query{secret}") && f.code === 3, `a failing gh leaks no argv: ${JSON.stringify(f)}`);
+});
+
+await leg("V10 gh's own words: SAML, no permission, resource limits and a rate limit each get their own plain sentence", async () => {
+  const say = (e: string) => repos.ghTrouble(e, 1, "the pull requests");
+  ok(/single sign-on/.test(say("Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. (HTTP 403)")), "saml");
+  ok(/may not read this/.test(say("Resource not accessible by personal access token (HTTP 403)")), "not accessible");
+  ok(/too much to read/.test(say("gh: Resource limits for this query exceeded.")), "limits");
+  ok(/too much to read/.test(say("stdout maxBuffer length exceeded")), "buffer");
+  ok(/rate limit/.test(say("API rate limit exceeded (HTTP 403)")), "rate limit kept");
+});
+
+await leg("V11 a request from another site is refused and runs no gh; ten reads at once share one; gh runs at most four at a time", async () => {
+  let ran = 0, now = 0, peak = 0;
+  const t = mk(async (argv) => { ran++; now++; peak = Math.max(peak, now); await new Promise((r) => setTimeout(r, 40)); now--; return argv[1] === "graphql" ? { code: 0, stdout: answer([]), stderr: "" } : setupGh(null)(argv); });
+  const hit = (path: string, h: Record<string, string>) => t.app.fetch(new Request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1", ...h } }), { requestIP: () => ({ address: "127.0.0.1" }) });
+  for (const route of ["checks", "setup"]) {
+    eq((await hit(`/v1/verify-pr/${route}?repo=acme/api`, { "sec-fetch-site": "cross-site" })).status, 403, `${route} cross-site`);
+    eq((await hit(`/v1/verify-pr/${route}?repo=acme/api`, { origin: "https://evil.example" })).status, 403, `${route} foreign origin`);
+  }
+  eq(ran, 0, "gh ran for another site");
+  await Promise.all(Array.from({ length: 10 }, () => hit("/v1/verify-pr/setup?repo=acme/api", { "sec-fetch-site": "same-origin" })));
+  eq(ran, 2, "ten simultaneous setup reads: one branch read and one file read");
+  ran = 0; peak = 0;
+  await Promise.all(Array.from({ length: 12 }, (_, i) => hit(`/v1/verify-pr/checks?repo=acme/r${i}`, {})));
+  eq(ran, 12, "twelve repositories");
+  ok(peak <= 4, `peak ${peak} gh at once`);
+  t.close();
+});
+
+await leg("V12 a Hub that listens beyond this machine does not mount the routes: 404, not 403", async () => {
+  const dir = join(T, "app-open"); rmSync(dir, { recursive: true, force: true }); mkdirSync(join(dir, "repo"), { recursive: true });
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: false, ghImpl: async () => ({ code: 0, stdout: answer([]), stderr: "" }) });
+  for (const route of ["checks", "setup"]) eq((await call(t, `/v1/verify-pr/${route}?repo=acme/api`)).status, 404, route);
+  t.close();
+});
 
 await leg("S1 file and file_no_action equal what loki verify-pr init writes for this version, byte for byte; the link fills the file in", async () => {
   const t = mk(setupGh(null));
@@ -161,13 +227,42 @@ await leg("S3 fit is null without a checkout and is fitLines of the checkout thi
   git("init", "-q"); git("remote", "add", "origin", "https://github.com/acme/api.git");
   writeFileSync(join(dir, "package.json"), JSON.stringify({ devDependencies: { vitest: "1" } })); writeFileSync(join(dir, "tests/a.test.ts"), "import {test} from 'vitest'; test('a', () => {});\n");
   git("add", "."); 
-  t.db.insert(schema.localRepos).values({ sourceId: "src-api", realpath: dir, name: "api", discoveredAt: "2026-12-18T00:00:00Z" }).run();
-  const r = await call(t, "/v1/verify-pr/setup?repo=acme/api");
+  t.close();
+  const t2 = mk(setupGh(null)); // a fresh app: the first read above is kept for a minute
+  t2.db.insert(schema.localRepos).values({ sourceId: "src-api", realpath: dir, name: "api", discoveredAt: "2026-12-18T00:00:00Z" }).run();
+  const r = await call(t2, "/v1/verify-pr/setup?repo=acme/api");
   ok(Array.isArray(r.json.fit) && r.json.fit[0].startsWith("What the check can run in this repository"), `fit ${JSON.stringify(r.json.fit)}`);
   eq(r.json.fit, vp.fitLines(dir, ["package.json", "tests/a.test.ts"]), "the same lines the command prints");
   ok(r.json.fit.some((l: string) => l.includes("1 file")), "the one test file is counted");
   ok(!JSON.stringify(r.json).includes(T), "no folder path leaves the server");
-  t.close();
+  t2.close();
+});
+
+await leg("S4 the checkout is found by its origin: any folder name, any letter case, github.com only", async () => {
+  const mkco = (folder: string, url: string) => {
+    const dir = join(T, folder); rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: T } });
+    git("init", "-q"); git("remote", "add", "origin", url); writeFileSync(join(dir, "package.json"), "{}"); git("add", ".");
+    return dir;
+  };
+  const add = (t: ReturnType<typeof mk>, id: string, dir: string, name: string) => t.db.insert(schema.localRepos).values({ sourceId: id, realpath: dir, name, discoveredAt: "2026-12-18T00:00:00Z" }).run();
+  const t = mk((argv) => setupGh(null)(argv.map((a) => a.toLowerCase()))); // GitHub names are not case sensitive
+  add(t, "s1", mkco("lokimode-x", "git@github.com:acme/api.git"), "lokimode-x");
+  ok(Array.isArray((await call(t, "/v1/verify-pr/setup?repo=Acme/API")).json.fit), "renamed folder, other letter case");
+  const t2 = mk(setupGh(null));
+  add(t2, "s2", mkco("tool-gl", "https://gitlab.example.com/acme/api.git"), "tool-gl");
+  eq((await call(t2, "/v1/verify-pr/setup?repo=acme/api")).json.fit, null, "another host is not this repository");
+  t.close(); t2.close();
+});
+
+await leg("S5 a default branch with a plus sign works; an empty answer has its own sentence", async () => {
+  const plus: Gh = async (argv) => argv[3] === "repos/acme/api" ? { code: 0, stdout: "release+next\n", stderr: "" } : { code: 1, stdout: "", stderr: "HTTP 404" };
+  const r = await call(mk(plus), "/v1/verify-pr/setup?repo=acme/api");
+  eq([r.status, r.json.default_branch], [200, "release+next"], r.text.slice(0, 200));
+  ok(r.json.link.includes("release%2Bnext"), "the branch is encoded in the link");
+  const none: Gh = async () => ({ code: 0, stdout: "\n", stderr: "" });
+  const e = await call(mk(none), "/v1/verify-pr/setup?repo=acme/api");
+  ok(e.status === 502 && /no default branch/.test(e.json.error) && !/gh printed/.test(e.json.error), e.text);
 });
 
 for (const l of out) process.stdout.write(`${l}\n`);
