@@ -1,4 +1,4 @@
-// Deploy and connect (#connect): what the Loki verify check sends and where (NETWORK_LINES, the same words as docs/verify-pr.md), how the Hub fits with the machines that run Loki, and the three ways to run it. Every command here exists in this
+// Deploy and connect (#connect): what the Loki verify check sends and where (NETWORK_LINES and NETWORK_NOTE, the same words as docs/verify-pr.md), how the Hub fits with the machines that run Loki, and the three ways to run it. Every command here exists in this
 // tree: `loki control serve` (loki-ts/src/commands/control.ts), docker/Dockerfile.control-plane, the chart at deploy/helm/control-plane, and the
 // runner settings LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN (loki-ts/src/e10ext/ship_hook.ts). Static: no fetch, no controls.
 import { Icon } from "./Icon";
@@ -14,6 +14,9 @@ export const NETWORK_LINES: readonly { line: string; file: string }[] = [
   { line: "This Hub reads the checks from GitHub with the login of the machine it runs on, and stores none of them.", file: "packages/control-plane/src/server/repos.ts" },
 ];
 
+/** The paragraph under the lines, also the same words as docs/verify-pr.md: what the check's text can hold, and what GitHub keeps. */
+export const NETWORK_NOTE = "The check's text can hold the first error of a run and a test the pull request adds. GitHub also keeps the result with the workflow run (the short file stores it as an artifact for 7 days).";
+
 const Node = ({ b, s }: { b: string; s: string }) => <div className="node"><b>{b}</b><span>{s}</span></div>;
 
 export function Connect() {
@@ -24,6 +27,7 @@ export function Connect() {
         <section className="card" aria-labelledby="net-h">
           <h3 id="net-h">What the Loki verify check sends, and where</h3>
           <ul className="plainlist">{NETWORK_LINES.map((n) => <li key={n.line}>{n.line}</li>)}</ul>
+          <p className="plain">{NETWORK_NOTE}</p>
           <details><summary>Where to check each line</summary>
             <p className="plain">In the loki-mode repository on GitHub:</p>
             <ol className="plainlist">{NETWORK_LINES.map((n) => <li key={n.line}><a className="mono" style={{ overflowWrap: "anywhere" }} href={`https://github.com/asklokesh/loki-mode/blob/main/${n.file}`} target="_blank" rel="noreferrer">{n.file}</a></li>)}</ol>

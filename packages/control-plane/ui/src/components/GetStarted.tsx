@@ -33,10 +33,10 @@ export function GetStartedView({ d, onNew, onSearch, firstRepo = null }: { d: St
   return (
     <section className="page">
       <div className="dwrap narrow">
-        <section className="card" aria-labelledby="gs-h">
+        <section className="card clip" aria-labelledby="gs-h">
           <h3 id="gs-h">The fastest start: a check on your pull requests</h3>
-          <p className="plain">No model, no cost, about ten lines. It runs on your own GitHub runners, so it uses your Actions minutes.</p>
-          {first ? <><div className="btns"><a className="btn pri" href={href.repo(first)}>Set it up on {first}</a></div><details><summary>Another repository</summary><PickRepo /></details></> : <PickRepo />}
+          <p className="plain">One file of about ten lines. It uses no AI model, so there is no model bill. It runs on GitHub Actions and uses your Actions minutes, which GitHub may charge for on private repositories.</p>
+          {first ? <><div className="btns"><a className="btn pri qbtn" href={href.repo(first)}>Set it up on {first}</a></div><details><summary>Another repository</summary><PickRepo /></details></> : <PickRepo />}
         </section>
         <div className="card">
           <h3>Hand work to Loki</h3>
