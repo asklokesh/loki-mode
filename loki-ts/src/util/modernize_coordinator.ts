@@ -116,6 +116,14 @@ export async function runWaves(plan: ClusterResult, d: WaveDeps): Promise<WavesR
   }
 }
 
+/** PUSH-SCAN base: the commit the run first started on, recorded (waves.started) so a resumed run, whose HEAD may already hold merged units, reads the same one.
+ *  A log from before that record falls back to where the wave branch left origin's default branch; with neither there is no known base (null) and the scan says it could not run. */
+export function waveScanBase(d: Pick<WaveDeps, "repoDir" | "mid" | "resume" | "baseSha">, branch: string): string | null {
+  if (!d.resume) return d.baseSha;
+  const began = readModernizeEvents(d.repoDir, d.mid).find((e) => e.type === "waves.started")?.data["base_sha"];
+  if (typeof began === "string") return began;
+  try { return safeGit(d.repoDir, ["merge-base", "refs/remotes/origin/HEAD", `refs/heads/${branch}`]).trim(); } catch { return null; }
+}
 async function runWavesInner(plan: ClusterResult, d: WaveDeps, acc: RunAcc): Promise<WavesResult> {
   const waves: WaveReport[] = [];
   const verdicts = acc.verdicts;
@@ -136,9 +144,7 @@ async function runWavesInner(plan: ClusterResult, d: WaveDeps, acc: RunAcc): Pro
     d.log.append("unit.not_proven", { unit: u.id, reasons: [why] });
   }
   let baseSha = d.baseSha;
-  // PUSH-SCAN base: where the wave branch left origin's default branch. Without one, the commit this process started on; after a crash that commit may
-  // already hold merged units, so a resumed run with no origin/HEAD has no known base and the scan says it could not run.
-  const scanFrom = (branch: string): string | null => { try { return safeGit(d.repoDir, ["merge-base", "refs/remotes/origin/HEAD", `refs/heads/${branch}`]).trim(); } catch { return d.resume ? null : d.baseSha; } };
+  if (!d.resume) d.log.append("waves.started", { base_sha: d.baseSha }); // read back by waveScanBase
   for (let i = 0; i < plan.waves.length; i++) {
     const n = i + 1;
     const gate = nextWaveGate(verdicts);
@@ -180,7 +186,7 @@ async function runWavesInner(plan: ClusterResult, d: WaveDeps, acc: RunAcc): Pro
     let url: string | null = null, reason: string | null = null, didShip = false;
     if (d.ship && !shipped.has(n)) {
       const branch = (d.branchFor ?? ((w) => `loki/modernize-${d.mid}-wave-${w}`))(n), units = ids.map((id) => shipUnitOf(d, id, byUnit.get(id)));
-      const scan = waveIsDraft(verdict, units) || !d.pinnedOrigin.trim() ? null : await scanBeforePush({ repoDir: d.repoDir, base: scanFrom(branch), ref: `refs/heads/${branch}`, branch }); // PUSH-SCAN; shipWave pushes neither a draft wave nor one with no origin
+      const scan = waveIsDraft(verdict, units) || !d.pinnedOrigin.trim() ? null : await scanBeforePush({ repoDir: d.repoDir, base: waveScanBase(d, branch), ref: `refs/heads/${branch}`, branch }); // PUSH-SCAN; shipWave pushes neither a draft wave nor one with no origin
       if (scan?.note) process.stderr.write(pushScanNoteLine(scan.note, branch));
       const r = scan?.refusal ? { shipped: false, url: null, reason: secretPushLine(scan.refusal) } : shipWave({
         repoDir: d.repoDir, mid: d.mid, wave: n, branch, pinnedOrigin: d.pinnedOrigin, verdict, units, log: d.log, ...(d.push ? { push: d.push } : {}),

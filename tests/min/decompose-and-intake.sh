@@ -3304,6 +3304,15 @@ fs.mkdirSync(D + "/wk", { recursive: true });
     / --hub /.test(fs.readFileSync(ROOT + "/autonomy/route.sh", "utf8").split("\n").find((l) => l.startsWith("_ROUTE_E10_FLAGS=")) ?? ""), fs.readFileSync(ROOT + "/loki-ts/src/cli/registry.ts", "utf8").includes('bool("--hub", "Experimental.'),
     fs.readFileSync(ROOT + "/loki-ts/src/engine10/supervisor.ts", "utf8").includes('else if (a === "--hub") remote = true;')].join(" ")); h.a.close(); }
 
+// RP11 PUSH-SCAN: a tip with a secret-like line waits and names the push by hand; once the attempt branch is on origin the next start sends the part
+{ const R = repo("rp11"), goal = "reviewed by hand", h = hub(), key = rg.programKey(goal).slice(0, 16), B = "refs/heads/loki/p-" + key + "/a/a1", plan = mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] })]);
+  g(R, "checkout", "-q", "-b", "work"); fs.writeFileSync(R + "/conf.txt", "ghp" + "_" + "aB3d".repeat(9) + "\n"); g(R, "add", "conf.txt"); g(R, "commit", "-q", "-m", "local"); const at = g(R, "rev-parse", "HEAD"); g(R, "checkout", "-q", "main");
+  const p0 = async (o) => { g(R, "update-ref", "refs/heads/loki/prog-" + key, at); return plan(o); }; // the program branch is ahead of main, as after a part that ran on this machine
+  const r1 = await go(R, goal, p0, h), n1 = (await items(h)).length, cmd = /push by hand: git push origin ([0-9a-f]{40}):(\S+?); then run loki start to continue/.exec(r1.out);
+  if (cmd) g(R, "push", "-q", "origin", cmd[1] + ":" + cmd[2]);
+  const p2 = go(R, goal, mkPlan([]), h); await until(async () => (await items(h)).length > 0); setWanted(R, goal, "held", "done looking"); await p2;
+  f.push("RP11 " + [n1, /matched a secret at conf\.txt:1/.test(r1.out), cmd?.[2] === B, (await items(h)).length, part(rec(R, goal), "a").attempt, g(R + ".git", "rev-parse", B) === at].join(" ")); h.a.close(); }
+
 for (const l of f) console.log(l);
 process.exit(0);
 RPJS
@@ -3330,6 +3339,8 @@ grep -qxF 'RP9 400 200 worker-a:trusted,worker-b:claimed 0 0 done true true 130 
     && ok "remote RP9: a reported runner key is only a claim (a kid that is not its key's is refused); the owner trusts worker A, whose part lands with its key kept on the part; worker B's part is held with the plain reason naming its runner and the program waits; after the owner trusts B the next start lands B's attempt without running it again and the program closes VERIFIED; a revocation or a new key never rewrites what landed" || bad "RP9: $(grep '^RP9 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP10 0 true 1 true 0 true true 0 true 2 true true true true' <<< "$RP" \
     && ok "remote RP10: loki control runners keys lists runner, key id and state; trust and revoke need the reported kid (a wrong kid exits 1, bad usage 2); the held-program line names that command; --hub crosses the router, the registry (experimental) and the supervisor" || bad "RP10: $(grep '^RP10 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP11 0 true true 1 1 true' <<< "$RP" \
+    && ok "remote RP11: a program tip with a secret-like line is not sent and the line names the push by hand; after that push the next start enqueues the same attempt" || bad "RP11: $(grep '^RP11 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 
 # Fleet lane 10 (#828): the program's one pull request (issues_run.ts programPublish over engine10/stages/pr.ts runPushPr and runPrReady). Source level: the
 # planner, the part runs and the proof re-run are stubs; git, the push script and the local bare origins are real; a github.com origin goes through a

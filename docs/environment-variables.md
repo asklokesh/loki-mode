@@ -438,13 +438,19 @@ detected full test command (the `deep.ts` per-runner table); a full-test
 failure counts like any failing check, and a `not_run` result is added to
 `not_proven`. Reviewer, council and security scan are not run by fast verify at
 any tier, so they stay recorded as not run; nothing marks a skipped check as
-passing. Whatever the tier, every push Loki makes of a run's work first checks
-the lines that commit adds for secrets (the secret part of the security scan,
-`stages/pr.ts` `scanBeforePush`). A match is not pushed: the branch stays on this
-machine and one line names the file and line. When that check cannot finish, the
-push goes on, the pull request is a draft where Loki opens it, and one line says
-so. `loki github publish` and the GitHub Actions publish job push outside this
-path and are not covered. Record shape: `{version, tier, computed, reasons[], stats{files, lines,
+passing. Whatever the tier, a push Loki makes of a run's work first checks for
+secrets (the secret part of the security scan, `stages/pr.ts` `scanBeforePush`):
+the lines the change adds against its base, and the lines each commit being sent
+added and a later one removed, because the history is pushed too. A match is not
+pushed: the branch stays on this machine and one line names the file, the line
+and, for an earlier commit, the commit. A new file that only has a secret-like
+name (`.npmrc`, `*.pem`) is pushed, the pull request is a draft where Loki can
+open one as a draft, and one line names the file; at the high tier verify itself
+still refuses such a name. When the check cannot finish, the push goes on in the
+same way and one line says so. Not covered: what a merge commit adds and a later
+commit removes, commits already on origin, the run folder a Hub worker pushes as
+its evidence commit (`.loki/runs/<id>`), `loki github publish`, and the GitHub
+Actions publish job. Record shape: `{version, tier, computed, reasons[], stats{files, lines,
 sensitive[], tests_modified[], tests_deleted[], api[]}, checks_selected[],
 checks_deferred[], override?, override_ignored?, summary}`.
 

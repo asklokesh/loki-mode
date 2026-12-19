@@ -29,6 +29,7 @@ export type DeepContext = RunContext & {
 export interface DeepCheck extends ReceiptCheck {
   base_matches?: string[]; // #765 (deep only, attributeBase): "<file>:<head line>" of secret-like lines already on the base that the change did not add; a disclosure, never a failure
   secret_matches?: string[]; // SECRET-PUSH: set on every security scan fail: "<file>:<head line>" per secret hit ([] when only a secure-scan HIGH finding failed it); never the matched text
+  secret_names?: string[]; // PUSH-SCAN (secretsOnly): new files whose name alone looks like a secret file, with no secret found in them
   load_external?: string[]; // UNRUNNABLE-EXTERNAL: the external modules a harness-owned load error misses on base and head alike (load_owner.ts harnessLoad)
   load_note?: string; // UNRUNNABLE-EXTERNAL: the exact NOT PROVEN line that load error produced, so verify can list it as a could-not-run note
   reused?: boolean; // FULL-SUITE-REUSE: this result is the previous verify's run of the same suite on the same key (verify.ts reusableRun), not a new run
@@ -46,7 +47,7 @@ export interface DeepOptions {
   noBaseMeasure?: boolean; baseRunner?: AsyncBaselineRunner; // DEEP-BASE: units only (skip the base run, or stand in for the shell)
   attributeBase?: boolean; // #765 (deep only, with scanAddedSince): also scan the whole head file of each changed file the base had, and record its matches on lines the change did not add as base_matches (never a failure); the secret-name path check also covers each base file the change added text to
   scanAddedSince?: string; // PR-FIRST-4 (verify only): scan just the lines added since this commit, and the path of a file new since it, so a match already on base never fails the run
-  secretsOnly?: boolean; // PUSH-SCAN (stages/pr.ts scanBeforePush only, with scanAddedSince): just the two secret matchers, the only part a push refusal reads; secure-scan.py is not run, and a root tests/ or fixtures/ folder gets the matcher's own exemption for such folders
+  secretsOnly?: boolean; // PUSH-SCAN (stages/pr.ts scanBeforePush only, with scanAddedSince): just the two secret matchers, the only part a push refusal reads; secure-scan.py is not run, a root tests/ or fixtures/ folder gets the matcher's own exemption for such folders, and a file name alone is recorded (secret_names), never a fail
   fullSuiteTimeoutMs?: number;
   ownedOnly?: boolean; // NTF (verify only): run only the package suites that own a changed file
   scope?: boolean; suiteTimeoutMs?: () => number; ensureBase?: (spec: { name: string; cmd: string; cwd: string; run: string }) => Promise<void>; // RW-01 (verify only, package suites): scopedSuites, the per-suite timeout from the stage time left, and the on-demand base run (package_suite.ts runPackageSuites)
@@ -181,6 +182,8 @@ export async function secretLines(scriptPath: string, root: string, rel: string,
   };
   try { mkdirSync(dirname(probe), { recursive: true }); await walk(0, lines.length); return found; } catch { return null; } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+/** PUSH-SCAN: test data and templates (.env.example, tests/certs/ca.pem), the paths secret-scan.sh's content matcher treats the same way: their name says nothing. */
+const NAME_EXEMPT = /(^|\/)(__tests__|tests?|spec|e2e|fixtures|__fixtures__)\/|\.(example|sample|template|dist)(\.|$)|\.(test|spec)\./;
 /** One "security scan" check over the changed files: secret-scan.sh's two matchers (sourced, never edited) plus secure-scan.py.  A secret hit or a HIGH secure-scan finding is fail; else a missing or broken scanner is not_run (NOT PROVEN), never pass. */
 export async function runSecretScan(ctx: RunContext, changed: string[], opts: DeepOptions, checks: DeepCheck[], notProven: Set<string>): Promise<void> {
   const scriptPath = opts.secretScanShPath ?? DEFAULT_SECRET_SCAN_SH, name = "security scan", cmd = opts.secretsOnly ? "secret-scan.sh" : "secret-scan.sh + secure-scan.py";
@@ -248,7 +251,10 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
     sec = await secureScanChanged(ctx.repoDir, changed, opts.secureScanPath);
   }
   // A hit printed before a scan died is still a hit; any exit outside 0 / 1-with-hits / 3 means the scan did not finish.
-  const hits = [...new Set(outs.filter((o) => o.code !== 3).flatMap((o) => o.hits))], high = sec.findings.filter((f) => String(f.severity).toUpperCase() === "HIGH");
+  // PUSH-SCAN: the path heuristic was written for an auto-commit, where a false hit only leaves a file uncommitted. Before a push a name alone (.npmrc with
+  // engine-strict=true, a public ca.pem) is recorded for a person to read, not failed.
+  const byName = (o: { mode: string }): boolean => !!opts.secretsOnly && o.mode === "path", seen = outs.filter((o) => o.code !== 3);
+  const hits = [...new Set(seen.filter((o) => !byName(o)).flatMap((o) => o.hits))], names = [...new Set(seen.filter(byName).flatMap((o) => o.hits))].filter((f) => !hits.includes(f) && !NAME_EXEMPT.test(f)), high = sec.findings.filter((f) => String(f.severity).toUpperCase() === "HIGH");
   if (outs.some((o) => o.code === 3)) gaps.push("secret-scan.sh failed to load");
   for (const o of outs) if (o.code !== 0 && o.code !== 3 && !(o.code === 1 && o.hits.length > 0)) gaps.push(`secret scan did not finish (exit ${o.code})`);
   if (!sec.ok) gaps.push(sec.error ?? "secure-scan failed");
@@ -256,7 +262,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
   if (hits.length > 0) reasons.push(`secret match: ${matches.join(", ")}`);
   if (high.length > 0) reasons.push(`secure-scan: ${high.map((f) => `${f.rule}: ${f.file}:${f.line}`).join(", ")}`);
   const result = reasons.length > 0 ? "fail" : gaps.length > 0 ? "not_run" : "pass";
-  checks.push({ name, cmd, result, duration_s: (Date.now() - started) / 1000, ...(result === "pass" ? {} : { reason: (result === "fail" ? reasons : gaps).join("; ") }), ...(result === "fail" ? { secret_matches: matches } : {}), ...(baseMatches.length ? { base_matches: baseMatches } : {}) });
+  checks.push({ name, cmd, result, duration_s: (Date.now() - started) / 1000, ...(result === "pass" ? {} : { reason: (result === "fail" ? reasons : gaps).join("; ") }), ...(result === "fail" ? { secret_matches: matches } : {}), ...(baseMatches.length ? { base_matches: baseMatches } : {}), ...(names.length ? { secret_names: names } : {}) });
   if (result === "not_run") notProven.add(`not run: ${name} (${gaps.join("; ")})`);
 }
 /** #765, display only: how the base reads in the deep comment ("main (d00e244)", from the merge fact's or the receipt's target and the base sha) and

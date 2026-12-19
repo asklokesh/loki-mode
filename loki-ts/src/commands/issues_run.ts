@@ -1714,10 +1714,12 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (!item) {
         const hs = await call("GET", "/v1/queue/settings").catch(() => ({ status: 0, body: {} as Record<string, unknown> })), halt = (hs.body.settings as { halted?: boolean; reason?: string | null } | undefined);
         if (hs.status === 200 && halt?.halted) return hubWait(x, `waiting: the Hub is halted${halt.reason ? ` (${halt.reason})` : ""}, so no part is sent to it; run loki start to continue after it resumes`);
-        { // PUSH-SCAN: the tip can hold parts that ran on this machine and were never pushed
-          const pr = await import("../engine10/stages/pr.ts"), from = ((): string => { try { return safeGit(o.repoDir, ["merge-base", `refs/heads/${baseOf(o.repoDir, p!.rec.base_branch)}`, tip]).trim(); } catch { return ""; } })();
+        if (!(await gi.remoteTip(o.repoDir, rm.origin, `refs/heads/${names.branch}`, env))) { // PUSH-SCAN: the tip can hold parts that ran on this machine and were never pushed. An attempt branch already on origin (the push by hand the line below asks for) sends nothing, so it is not scanned again
+          const pr = await import("../engine10/stages/pr.ts"), inTip = (from: string, to: string): boolean => { try { safeGit(o.repoDir, ["merge-base", "--is-ancestor", from, to]); return true; } catch { return false; } };
+          let from = ((): string => { try { return safeGit(o.repoDir, ["merge-base", `refs/heads/${baseOf(o.repoDir, p!.rec.base_branch)}`, tip]).trim(); } catch { return ""; } })();
+          for (const q of p!.rec.waves.flatMap((w) => Object.values(w.parts))) if (q !== x && q.remote?.item && q.base_sha && (!from || inTip(from, q.base_sha)) && inTip(q.base_sha, tip)) from = q.base_sha; // a part the Hub took was cut from a commit that is on origin: only what came after it is new
           const scan = await pr.scanBeforePush({ repoDir: o.repoDir, base: from, ref: tip, branch: names.branch });
-          if (scan.refusal) return hubWait(x, `waiting: ${(await import("../engine10/stages/seal.ts")).secretPushLine({ ...scan.refusal, command: `git push origin ${tip}:refs/heads/${names.branch}` })}; run loki start to continue`);
+          if (scan.refusal) return hubWait(x, `waiting: ${(await import("../engine10/stages/seal.ts")).secretPushLine({ ...scan.refusal, command: `git push origin ${tip}:refs/heads/${names.branch}` })}; then run loki start to continue`);
           if (scan.note) process.stderr.write(pr.pushScanNoteLine(scan.note, names.branch));
         }
         const pushed = await gi.pushAttemptBase(o.repoDir, rm.origin, tip, names.branch, env);
