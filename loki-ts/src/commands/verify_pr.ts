@@ -399,7 +399,7 @@ function packageJsons(root: string, dir: string): string[] {
     for (const n of listDir(join(root, d))) {
       if (out.length >= 2000) return;
       const rel = d === "." ? n : `${d}/${n}`;
-      if (n === "package.json" || n.endsWith(".patch")) out.push(rel);
+      if ((n === "package.json" || n.endsWith(".patch")) && lstatOr(join(root, rel))?.isFile()) out.push(rel);
       else if (depth < 12 && n !== "node_modules" && n !== ".git") { try { if (readdirSync(join(root, rel))) walk(rel, depth + 1); } catch { /* a file */ } }
     }
   };
@@ -427,19 +427,20 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
     for (const [ld, lock] of locks) {
       const at = (f: string): string => (ld === "." ? f : `${ld}/${f}`), root = readJson(join(dir, at("package.json"))) ?? {};
       let inst: string;
-      if (lock.startsWith("bun.")) return { blocked: `${at(lock)}: bun lockfiles are not supported yet` };
-      if (lock === "yarn.lock") {
+      // Bun comes from npm at one version; its own binary package is called directly, so no install script runs. It stays in /deps like pnpm and yarn do.
+      if (lock.startsWith("bun.")) inst = `npm install --prefix /deps/.cache/bun --ignore-scripts --no-audit --no-fund --cache /deps/.cache/npm bun@${BUN_VERSION} && mkdir -p /deps/.corepack/bin && cp "$(ls -d /deps/.cache/bun/node_modules/@oven/bun-linux-*/bin/bun | grep -v -e musl -e baseline | head -n 1)" /deps/.corepack/bin/bun && /deps/.corepack/bin/bun install --frozen-lockfile --ignore-scripts --backend=copyfile --cache-dir /deps/.cache/bun-cache`;
+      else if (lock === "yarn.lock") {
         if (existsSync(join(dir, at(".yarnrc.yml"))) || /^yarn@[2-9]/.test(String(root["packageManager"] ?? ""))) return { blocked: `${at("yarn.lock")}: Yarn 2 or later can run repository code during install (yarnPath, plugins), so it is not supported` };
         if (/yarn-path/.test((() => { try { return readFileSync(join(dir, at(".yarnrc")), "utf8"); } catch { return ""; } })())) return { blocked: `${at(".yarnrc")} sets yarn-path, which runs a file from the repository during install` };
         inst = "COREPACK_HOME=/deps/.corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack yarn install --frozen-lockfile --ignore-scripts --non-interactive --cache-folder /deps/.cache/yarn";
       } else if (lock === "pnpm-lock.yaml") inst = "COREPACK_HOME=/deps/.corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --store-dir /deps/.cache/pnpm";
       else inst = "npm ci --ignore-scripts --no-audit --no-fund --cache /deps/.cache/npm";
-      for (const f of [lock, ".npmrc", ".yarnrc", "pnpm-workspace.yaml"]) add(at(f));
+      for (const f of [lock, ".npmrc", ".yarnrc", "pnpm-workspace.yaml", "bunfig.toml"]) add(at(f));
       for (const f of packageJsons(dir, ld)) files.add(f);
       const pm = lock === "yarn.lock" ? "yarn" : lock === "pnpm-lock.yaml" ? "pnpm" : ""; // a test script may call it, and a check run has no network: it stays in /deps/.corepack with its shim (verify-pr-sandbox.sh puts that on PATH)
       if (pm) steps.push(`mkdir -p /deps/.corepack/bin && corepack enable --install-directory /deps/.corepack/bin ${pm}`);
       steps.push(`rm -rf /deps/.src && mkdir /deps/.src && cp -R /repo/. /deps/.src/ && cd ${shq(`/deps/.src/${ld}`)} && ${inst} && cd /deps/.src && find . -name node_modules -prune -type d | while IFS= read -r n; do mkdir -p "/deps/$(dirname "$n")" && rm -rf "/deps/$n" && mv "$n" "/deps/$n" || exit 1; done && cd /deps && rm -rf /deps/.src`);
-      what.push(`${at(lock)} (${inst.split(" --")[0]!.replace(/^COREPACK\S+ COREPACK\S+ /, "")})`);
+      what.push(`${at(lock)} (${lock.startsWith("bun.") ? "bun install" : inst.split(" --")[0]!.replace(/^COREPACK\S+ COREPACK\S+ /, "")})`);
     }
   } else if (kind === "python") {
     const py = changed.filter((f) => f.endsWith(".py"));
@@ -536,7 +537,7 @@ export function defaultPackageSuites(baseDir: string, headDir: string, changed: 
 }
 
 /** The pull request's own test files, grouped by the folder and runner that run them: vitest or jest for a JS or TS test in a package whose test script or dependencies name that runner, pytest for a Python test. `deleted` are test files the pull request removes; `skipped` are test files no recognised runner can run. */
-export interface OwnTestGroup { dir: string; runner: "vitest" | "jest" | "pytest"; files: string[]; cmd: string; config?: string }
+export interface OwnTestGroup { dir: string; runner: "vitest" | "jest" | "bun" | "pytest"; files: string[]; cmd: string; config?: string }
 /** The ` --config <file>` of the package's test scripts when they all name one file for this runner: without it the runner starts with other settings (path aliases, environment) than the project's own. */
 function scriptConfig(dir: string, runner: string): string {
   const scripts = Object.entries((readJson(join(dir, "package.json"))?.["scripts"] as Record<string, unknown> | undefined) ?? {}).filter(([k, v]) => /^test(?:$|:)/.test(k) && typeof v === "string") as [string, string][];
@@ -553,22 +554,23 @@ export function ownTestGroups(baseDir: string, headDir: string, changed: readonl
     if (/\.[cm]?[jt]sx?$/.test(f)) {
       dir = parents(dirname(f)).find((d) => existsSync(join(headDir, d, "package.json")));
       const pkg = dir === undefined ? null : readJson(join(headDir, dir, "package.json"));
-      const names = pkg ? [String((pkg["scripts"] as Record<string, unknown> | undefined)?.["test"] ?? ""), ...["dependencies", "devDependencies"].flatMap((k) => Object.keys((pkg[k] as object | undefined) ?? {}))].join(" ") : "";
-      runner = /\bvitest\b/.test(names) ? "vitest" : /\bjest\b/.test(names) ? "jest" : null;
+      // The runner a test script calls, else the one the package depends on by its exact name (@types/jest is not jest).
+      const script = Object.entries((pkg?.["scripts"] as Record<string, unknown> | undefined) ?? {}).filter(([k]) => /^test(?:$|:)/.test(k)).map(([, v]) => String(v)).join("\n"), has = (n: string): boolean => ["dependencies", "devDependencies"].some((k) => n in ((pkg?.[k] as object | undefined) ?? {}));
+      runner = /\bvitest\b/.test(script) ? "vitest" : /\bjest\b/.test(script) ? "jest" : /\bbun (?:run )?test\b/.test(script) && !has("vitest") && !has("jest") ? "bun" : has("vitest") ? "vitest" : has("jest") ? "jest" : null;
     } else if (f.endsWith(".py")) {
       dir = parents(dirname(f)).find((d) => listDir(join(headDir, d)).some((n) => /^(?:pyproject\.toml|setup\.py|setup\.cfg|pytest\.ini|tox\.ini)$/.test(n))) ?? ".";
       runner = "pytest";
     }
     if (dir === undefined || runner === null) { skipped.push(f); continue; }
     const key = `${dir}\0${runner}`, g = by.get(key) ?? { dir, runner, files: [], cmd: "" };
-    if (runner !== "pytest" && g.files.length === 0) g.config = scriptConfig(join(headDir, dir), runner);
+    if ((runner === "vitest" || runner === "jest") && g.files.length === 0) g.config = scriptConfig(join(headDir, dir), runner);
     g.files.push(dir === "." ? f : posix.relative(dir, f));
     by.set(key, g);
   }
   for (const g of by.values()) {
     const cd = g.dir === "." ? "" : `cd ${shq(g.dir)} && `, files = g.files.map(shq).join(" ");
     const bins = parents(g.dir).map((_, i) => `$PWD${"/..".repeat(i)}/node_modules/.bin`).join(":");
-    g.cmd = g.runner === "pytest" ? `${cd}python -m pytest ${files}` : `${cd}PATH="${bins}:$PATH" ${g.runner}${g.runner === "vitest" ? " run" : ""}${g.config ?? ""} ${files}`;
+    g.cmd = g.runner === "pytest" ? `${cd}python -m pytest ${files}` : g.runner === "bun" ? `${cd}bun test ${g.files.map((f) => shq(`./${f}`)).join(" ")}` : `${cd}PATH="${bins}:$PATH" ${g.runner}${g.runner === "vitest" ? " run" : ""}${g.config ?? ""} ${files}`;
   }
   return { groups: [...by.values()], deleted, skipped };
 }
@@ -576,7 +578,7 @@ export function ownTestGroups(baseDir: string, headDir: string, changed: readonl
 /** The command a person would write in a Check line for one test file of a group. */
 function suggestCheck(g: OwnTestGroup, file: string): string {
   const plain = (v: string): string => (/^[\w./@+-]+$/.test(v) ? v : shq(v)), cd = g.dir === "." ? "" : `cd ${plain(g.dir)} && `;
-  return `${cd}${g.runner === "pytest" ? "python -m pytest" : `npx ${g.runner}${g.runner === "vitest" ? " run" : ""}`} ${plain(file)}`;
+  return `${cd}${g.runner === "pytest" ? "python -m pytest" : g.runner === "bun" ? "bun test" : `npx ${g.runner}${g.runner === "vitest" ? " run" : ""}`} ${plain(file)}`;
 }
 
 /** Every symlink in an exported tree. `escapes` is set when its target is absolute or leaves the tree (the sandbox refuses the same): checked before any host-side copy, which would follow it. */
