@@ -1,6 +1,6 @@
 // VPR-2: the fail-to-pass (F2P) check for `loki verify-pr`. A check derived from the LINKED ISSUE must FAIL on the PR
 // base and PASS on the PR head. Pure decision logic plus check extraction; execution is injected (the VPR-1 sandbox).
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { scanJunitCases } from "../util/python.ts";
@@ -116,10 +116,13 @@ export function reportShowsPass(report: string | undefined): boolean {
   return cases - skipped > 0 && bad === 0 && counted === 0;
 }
 
-/** The files a check names that exist in `dir`, and the folder it runs in when it names none, as paths from the repository root: what decides which dependencies and which version the check needs. */
+/** The files a check names that exist in `dir` (a test id after `::` is dropped, a folder stands for a file in it), and the folder it runs in when it names none, as paths from the repository root: what decides which dependencies and which version the check needs. */
 export function checkFiles(check: string, dir: string): string[] {
   const at = (/(?:^|&&|;)\s*cd\s+["']?([^"'&;|\s]+)/.exec(check)?.[1] ?? ".").replace(/^\.\//, "").replace(/\/+$/, "") || ".", from = at.startsWith("/") || at.split("/").includes("..") ? "." : at;
-  const named = referencedFiles(check.replace(/(?:^|&&|;)\s*cd\s+\S+/, " "), from === "." ? dir : join(dir, from)).map((f) => f.replace(/^\.\//, "").replace(/::.*$/, ""));
+  const root = from === "." ? dir : join(dir, from), run = REPORT_RUNNERS.map((r) => new RegExp(String.raw`(?<![\w./-])${r.find.source}`).exec(check)).find((m) => m !== null);
+  const isDir = (f: string): boolean => { try { return statSync(join(root, f)).isDirectory(); } catch { return false; } };
+  // Only what follows the runner names tests: a folder called "python" is not what `python -m pytest` runs.
+  const named = referencedFiles(check.slice(run ? run.index + run[0].length : 0).replace(/::[^\s"']*/g, "").replace(/^\s*run\b/, ""), root).map((f) => f.replace(/^\.\//, "").replace(/\/+$/, "")).map((f) => (f === "." || f === "" ? "x.py" : isDir(f) ? `${f}/x.py` : f));
   return (named.length ? named : ["x.py"]).map((f) => (from === "." ? f : `${from}/${f}`));
 }
 
@@ -134,7 +137,7 @@ export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult
   if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${check}` };
   const b = parseReport(base.report), h = parseReport(head.report);
   if (!b || !h) return { ok: false, blocked: false, reason: `the check failed on the base commit (exit ${base.exit_code}) without a readable runner report, so why it failed cannot be told: ${check}` };
-  const turned = b.failures.some((f) => h.passed.has(f.id) || (f.load && f.id.split(" > ").filter((x) => x !== "" && x !== "(file)").some((x) => [...h.passed].some((p) => p.startsWith(`${x} > `)))));
+  const turned = b.failures.some((f) => h.passed.has(f.id) || (f.load && f.id.split(" > ").filter((x) => x !== "" && x !== "(file)").some((x) => [...h.passed].some((p) => p.startsWith(`${x} > `) || p.startsWith(`${x}.`)))));
   if (!turned) return { ok: false, blocked: false, reason: `no test that fails on the base commit passes on the pull request: ${check}` };
   return { ok: true };
 }

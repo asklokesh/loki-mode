@@ -76,6 +76,10 @@ code. When a pull request comes out TESTED, the result shows its own test as a f
 - When the branch is behind its base, the check takes the base commit's version of the files above that only the base branch
   changed, and the result says so.
 
+A check proves the change only with a test that fails on the base commit and passes on the pull request, read from the
+runner's report. A run on the base commit that crashed before any test is not a failure of a test. With `bun test`, a test
+file that imports something the base commit does not have yet is such a crash, so give an existing name in that test.
+
 Limits: a test helper outside any test-named folder or file counts as source, and the code under test runs in the same
 process as the test, so a VERIFIED result does not replace reading the diff of an author you do not trust. When one
 account opened both the issue and the pull request, the result says so. GitHub lets anyone with write access edit another

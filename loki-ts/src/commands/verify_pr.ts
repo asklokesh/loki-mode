@@ -17,7 +17,7 @@ import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_is
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
-import { addedByPr, checkFiles, checkNamesFile, extractChecks, extractTestFences, judgeF2p, judgeOwnTests, MAX_CMD, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, REPORT_TOKEN, suiteAlreadyFailing, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
+import { addedByPr, checkFiles, checkNamesFile, extractChecks, extractTestFences, judgeF2p, judgeOwnTests, MAX_CMD, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, suiteAlreadyFailing, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
@@ -442,7 +442,7 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
       const at = (f: string): string => (ld === "." ? f : `${ld}/${f}`), root = readJson(join(dir, at("package.json"))) ?? {};
       let inst: string;
       // Bun comes from npm at one version; its own binary package is called directly, so no install script runs. It stays in /deps like pnpm and yarn do.
-      if (lock.startsWith("bun.") && /^\s*(?:\[\s*install\s*\.\s*security|(?:[\w.]*\.)?(?:scanner|security)\s*=)/m.test(readText(join(dir, at("bunfig.toml"))))) return { blocked: `${at("bunfig.toml")} names a security scanner, which is code that runs during install, so it is not supported` };
+      if (lock.startsWith("bun.") && /security|scanner/i.test(readText(join(dir, at("bunfig.toml"))))) return { blocked: `${at("bunfig.toml")} names a security scanner, which is code that runs during install, so it is not supported` };
       if (lock.startsWith("bun.")) inst = `npm install --prefix /deps/.cache/bun --ignore-scripts --no-audit --no-fund --cache /deps/.cache/npm bun@${BUN_VERSION} && mkdir -p /deps/.corepack/bin && cp "$(ls -d /deps/.cache/bun/node_modules/@oven/bun-linux-*/bin/bun | grep -v -e musl -e baseline | head -n 1)" /deps/.corepack/bin/bun && /deps/.corepack/bin/bun install --frozen-lockfile --ignore-scripts --backend=copyfile --cache-dir /deps/.cache/bun-cache`;
       else if (lock === "yarn.lock") {
         if (existsSync(join(dir, at(".yarnrc.yml"))) || /^yarn@[2-9]/.test(String(root["packageManager"] ?? ""))) return { blocked: `${at("yarn.lock")}: Yarn 2 or later can run repository code during install (yarnPath, plugins), so it is not supported` };
@@ -506,7 +506,7 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
   const old = side === "head" && baseDir !== undefined ? installPlan(baseDir, changed, kind) : full;
   const same = old !== null && !("blocked" in old) && old.cmd === full.cmd && old.files.join("\0") === full.files.join("\0") && (old === full || full.files.every((f) => readText(join(dir, f)) === readText(join(baseDir!, f))));
   if (!same) {
-    const lines = (d: string, p: typeof full): string[] => [...p.files.filter((f) => /\.txt$/.test(f)).flatMap((f) => readText(join(d, f)).split("\n")), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1))].map((l) => l.trim());
+    const lines = (d: string, p: typeof full): string[] => [...p.files.filter((f) => /\.txt$/.test(f)).flatMap((f) => readText(join(d, f)).replace(/\\\r?\n/g, "").split("\n")), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1))].map((l) => l.trim());
     const had = new Set(old !== null && !("blocked" in old) ? lines(baseDir!, old) : []), odd = kind === "python" ? lines(dir, full).filter((l) => !had.has(l) && !l.startsWith("#") && (/[a-z][a-z0-9+.-]*:\/\//i.test(l) || /^(?:git\+|file:|\.{0,2}\/(?!deps|repo))|@\s*file:/i.test(l) || (/^-/.test(l) && !/^(?:-r|-c|--requirement|--constraint)(?:\s|=)|^--hash=/.test(l)))) : [];
     if (odd.length > 0) return { blocked: `the pull request adds a dependency that is not from the package index, or an option for pip, and Loki does not install either: ${odd.slice(0, 3).map((x) => x.slice(0, 80)).join(", ")}` };
   }
@@ -809,7 +809,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     if (ps.suites.length === 0) res.notes.push("no package suites found");
     // Package suites are Node's. In another language's container they can only fail, which says nothing: they matter when the pull request touches what they cover.
     if (prep.kind !== null && prep.kind !== "node" && ps.suites.length > 0 && !deps.env["LOKI_VPR_IMAGE"]) {
-      const web = deps.packageSuites(co.baseDir, co.headDir, mine.filter((f) => /\.(?:[cm]?[jt]sx?|vue|svelte|astro|json|css|scss|html)$/i.test(f))).suites;
+      const web = deps.packageSuites(co.baseDir, co.headDir, mine.filter((f) => !/\.(?:pyi?|go|md|rst|txt|toml|cfg|ini)$|(?:^|\/)go\.(?:mod|sum)$/i.test(f))).suites;
       if (web.length > 0) return np(`the pull request also changes files of a Node package, and its suite cannot run beside ${prep.kind} tests in one container, so Loki cannot tell whether it still passes: ${few(web)}`);
       res.notes.push(`package suites not run, because the pull request changes no file they cover and they need Node: ${few(ps.suites)}`);
       return null;
@@ -914,7 +914,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     if (!o.ok && !o.blocked && base.status === "COMPLETED" && base.exit_code !== 0 && reverted.length > 0) {
       // Does it pass with the pull request's own files and dependencies? Then it is the pull request's proof; if not, the trusted check failed.
       const whole = timed("head_s", () => deps.sandbox(co.headDir, cmd, { image: prep.image, deps: prep.head })), w = judgeF2p(c, base, whole);
-      if (w.ok) return ownTestsPath(`no independent check: the linked issue's check passes only with ${[...(tests.length ? [`test-side files the pull request adds or changes (${few(tests)})`] : []), ...(depFiles.length ? [`package manifests or dependencies it changes (${few(depFiles)})`] : []), ...(old.length ? [`the older files of a branch that is behind its base commit (${few(old)}; update the branch)`] : [])].join(" and ")}, so ${tests.length + depFiles.length > 0 ? "it is the pull request's own proof" : "it does not hold with the base commit's files"}: ${c}`, true);
+      if (w.ok || (whole.status === "COMPLETED" && whole.exit_code === 0 && reportShowsPass(whole.report))) return ownTestsPath(`no independent check: the linked issue's check passes only with ${[...(tests.length ? [`test-side files the pull request adds or changes (${few(tests)})`] : []), ...(depFiles.length ? [`package manifests or dependencies it changes (${few(depFiles)})`] : []), ...(old.length ? [`the older files of a branch that is behind its base commit (${few(old)}; update the branch)`] : [])].join(" and ")}, so ${tests.length + depFiles.length > 0 ? "it is the pull request's own proof" : "it does not hold with the base commit's files"}: ${c}`, true);
       return { ...np(w.reason), blocked: w.blocked };
     }
     if (!o.ok) return { ...np(o.reason), blocked: o.blocked };
