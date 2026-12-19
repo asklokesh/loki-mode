@@ -1086,6 +1086,33 @@ function notOnDefaultBranch(top: string, rel: string): string | null {
   const ref = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
   return ref && git(["ls-tree", "--full-tree", "--name-only", ref, rel]) === "" ? ref.replace(/^refs\/remotes\/origin\//, "") : null;
 }
+const FIT_MAX_FILES = 20_000;
+/** What the check can run in the repository at `top`, said before the first pull request, from `files` (its tracked paths) alone: the same test groups, install plan and private-registry reading the check uses. Nothing is run. `cut` says the file list was cut at FIT_MAX_FILES. */
+export function fitLines(top: string, files: readonly string[], cut = false): string[] {
+  const own = ownTestGroups(top, top, files), row = (k: string, v: string): string => `  ${k.padEnd(21)}${v}`;
+  const total = own.groups.reduce((n, g) => n + g.files.length, 0), more = (l: readonly string[], max = 6): string => `${l.slice(0, max).join(", ")}${l.length > max ? ` and ${l.length - max} more` : ""}`;
+  const out = ["What the check can run in this repository (read from its files; nothing was run):"];
+  if (total === 0) out.push("  No vitest, jest or pytest test was found, so every pull request will say \"No proof\".");
+  else out.push(row("tests it can run", `${total} file${total === 1 ? "" : "s"}: ${more(own.groups.map((g) => `${g.runner} in ${g.dir}`))}`));
+  if (own.skipped.length > 0) out.push(row("tests it cannot run", `${own.skipped.length} file${own.skipped.length === 1 ? " needs" : "s need"} another runner, for example ${own.skipped[0]}`));
+  if (total > 0) {
+    const of = (k: "node" | "python"): string[] => own.groups.filter((g) => (g.runner === "pytest") === (k === "python")).flatMap((g) => g.files.map((f) => (g.dir === "." ? f : `${g.dir}/${f}`)));
+    const npmrcs = files.filter((f) => basename(f) === ".npmrc").slice(0, 20).map((f) => { try { return readFileSync(join(top, f), "utf8"); } catch { return ""; } });
+    const said: string[] = [], refused: string[] = [];
+    for (const k of ["node", "python"] as const) {
+      const touched = of(k), plan = touched.length ? installPlan(top, touched, k) : null;
+      if (plan === null) continue;
+      if ("blocked" in plan) { refused.push(plan.blocked); continue; }
+      const priv = k === "node" ? privatePackages("", npmrcs) : "";
+      if (priv) refused.push(`${plan.what}${priv}`); else said.push(`${plan.what}${k === "node" ? ", install scripts off" : ""}`);
+    }
+    if (refused.length > 0) out.push(row("install", `${refused.join("; ")}. Until that changes, every pull request comes out blocked. This says nothing about your code.`));
+    else if (said.length > 0) out.push(row("install", said.join("; ")));
+    out.push(row("not checked", "whether the tests need a network, a database or install scripts: those fail in the container"));
+  }
+  if (cut) out.push(`  Only the first ${FIT_MAX_FILES} files of the repository were read.`);
+  return out;
+}
 const INIT_USAGE = `Usage: loki verify-pr init [--force] [--host HOST [--runs-on LABEL[,LABEL]]]
        loki verify-pr init --link [owner/repo] [--branch NAME] [--host HOST [--runs-on LABEL[,LABEL]]]
 `;
@@ -1136,14 +1163,15 @@ export function runInit(args: readonly string[], cwd: string, out: (s: string) =
     if (def !== null) err(`loki verify-pr init: warning: ${rel} is not on the default branch (${def}, as of your last fetch). Until it is, the check runs only on pull requests whose branch already has the file.\n`);
     if (elsewhere) err(`loki verify-pr init: warning: this repository's origin is on ${origin.host} and the file is for ${host}. If it is a GitHub Enterprise Server: loki verify-pr init --force --host ${origin.host}\n`);
   };
-  if (existsSync(file) && !o.force) { out(`${rel} is already there; nothing changed (use --force to replace it).\n`); warn(); return 0; }
+  const listed = (gitOut(["ls-files", "-z"]) ?? "").split("\0").filter((f) => f !== ""), fit = `${fitLines(top, listed.slice(0, FIT_MAX_FILES), listed.length > FIT_MAX_FILES).join("\n")}\n`;
+  if (existsSync(file) && !o.force) { out(`${rel} is already there; nothing changed (use --force to replace it).\n${fit}`); warn(); return 0; }
   mkdirSync(dirname(file), { recursive: true });
   const old = existsSync(file) ? readFileSync(file, "utf8") : null, kept = old === null ? null : keptSettings(old), runsOn = o.runsOn ?? (host === GITHUB ? undefined : kept?.runsOn);
   const text = kept ? initWorkflow(version, { host, runsOn, requireVerified: kept.requireVerified }) : content;
   writeFileSync(file, text);
   const carried = [...(kept?.requireVerified ? ["require-verified: true"] : []), ...(o.runsOn === undefined && runsOn ? [`runner labels ${runsOn}`] : [])];
   if (old !== null && old !== text) out(`Replaced the earlier ${rel}. Kept from it: ${carried.join(", ") || "nothing (no require-verified: true in it)"}. Any other change you made to that file is gone: compare with git diff ${rel} before you commit.\n`);
-  out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n${host === GITHUB ? "" : `It is for the GitHub Enterprise Server ${host} and has not yet been run on a real one. What its runner needs: docs/verify-pr.md\n`}\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n     Get it onto the default branch${def !== null ? ` (${def})` : ""}: the check runs only on pull requests that have this file.\n  2. Open or update a pull request: the "Loki verify" check appears on it.\n     Without more setup it says TESTED when the pull request's own tests fail before the change and pass after it.\n  3. For VERIFIED, put the test in the issue the pull request fixes (an issue opened by an owner, member or\n     collaborator, linked with Fixes #N):\n       \`\`\`loki-test path=tests/the.test.ts\n       <the test>\n       \`\`\`\n       Check: \`npx vitest run tests/the.test.ts\`\n     A Check line alone is enough when the test is already on the base commit. A test the pull request adds or changes\n     gives TESTED at best; the check's text then shows it as a fence you can paste into the issue.\n`);
+  out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n${host === GITHUB ? "" : `It is for the GitHub Enterprise Server ${host} and has not yet been run on a real one. What its runner needs: docs/verify-pr.md\n`}\n${fit}\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n     Get it onto the default branch${def !== null ? ` (${def})` : ""}: the check runs only on pull requests that have this file.\n  2. To see a result now, close and reopen a pull request that is already open and has no merge conflict.\n     New pull requests get the check by themselves.\n  3. For VERIFIED, put the test in the issue the pull request fixes (an issue opened by an owner, member or\n     collaborator, linked with Fixes #N):\n       \`\`\`loki-test path=tests/the.test.ts\n       <the test>\n       \`\`\`\n       Check: \`npx vitest run tests/the.test.ts\`\n     A Check line alone is enough when the test is already on the base commit. A test the pull request adds or changes\n     gives TESTED at best; the check's text then shows it as a fence you can paste into the issue.\n`);
   warn();
   return 0;
 }

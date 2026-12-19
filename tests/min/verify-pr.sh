@@ -140,6 +140,28 @@ if [ "$k1" = 0 ] && grep -qx '    with: { require-verified: true }' <<< "$keepf"
 then ok "L3f init --force carries require-verified and a server file's runner labels over, never a commented one, and says what it did not keep"; else bad "L3f $k1: $keep1 | $keep2 | $keepf"; fi
 has "L3b init says what to do next" "$init1" "git add .github/workflows/loki-verify.yml"
 has "L3c init says how to reach VERIFIED: a loki-test fence in the issue" "$init1" "loki-test path="
+# FIT1-FIT9: init says what the check can run, read from the tracked files alone (nothing runs, no network).
+fitrepo() { local d="$T/fit/$1"; mkdir -p "$d" && git -C "$d" init -q; (cd "$d" && eval "$2"; git add -A; L verify-pr init 2>&1); }
+VT='{"name":"a","scripts":{"test":"vitest run"},"devDependencies":{"vitest":"^2"}}'
+mk() { mkdir -p "$(dirname "$1")"; printf '%s\n' "${2:-x}" > "$1"; }
+f1="$(fitrepo w1 "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.test.ts; mk e2e/login.spec.ts; mk b_test.go")"
+case "$f1" in *"tests it can run     2 files: vitest in ."*"tests it cannot run  1 file needs another runner, for example b_test.go"*"package-lock.json (npm ci), install scripts off"*"not checked          whether the tests need a network"*) ok "FIT1 vitest with a package-lock.json: the runner and folder, the install command, the Go test that cannot run, and what is not checked" ;; *) bad "FIT1 $f1" ;; esac
+f2="$(fitrepo w2 "mk package.json '$VT'; mk bun.lock '{}'; mk tests/a.test.ts")"
+case "$f2" in *"bun.lock: bun lockfiles are not supported yet. Until that changes, every pull request comes out blocked. This says nothing about your code."*) ok "FIT2 a bun lockfile: the reason installPlan gives, and that every pull request will come out blocked" ;; *) bad "FIT2 $f2" ;; esac
+f3="$(fitrepo w3 "mk package.json '$VT'; mk yarn.lock; mk .yarnrc.yml; mk tests/a.test.ts")"
+case "$f3" in *"yarn.lock: Yarn 2 or later can run repository code during install"*"every pull request comes out blocked"*) ok "FIT3 Yarn 2 with .yarnrc.yml: refused with installPlan's own words" ;; *) bad "FIT3 $f3" ;; esac
+f4="$(fitrepo w4 "mk package.json '$VT'; mk tests/a.test.ts")"
+case "$f4" in *"no lockfile for package.json"*"every pull request comes out blocked"*) ok "FIT4 dependencies and no lockfile: blocked, with the reason" ;; *) bad "FIT4 $f4" ;; esac
+f5="$(fitrepo w5 "mk main.go; mk main_test.go")"
+case "$f5" in *'No vitest, jest or pytest test was found, so every pull request will say "No proof".'*"1 file needs another runner, for example main_test.go"*) case "$f5" in *"install  "*) bad "FIT5 an install line with nothing to run: $f5" ;; *) ok "FIT5 only Go tests: no runnable test, every pull request will say No proof, and no install line" ;; esac ;; *) bad "FIT5 $f5" ;; esac
+f6="$(fitrepo w6 "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.test.ts; printf '%s\n' '//npm.pkg.github.com/:_authToken=\${NPM_TOKEN}' > .npmrc")"
+case "$f6" in *'.npmrc uses ${NPM_TOKEN}, which is not set there: packages from a private registry are not supported'*"every pull request comes out blocked"*) ok "FIT6 an .npmrc that takes a token from a variable: the private-registry reason and blocked" ;; *) bad "FIT6 $f6" ;; esac
+fwf="$T/fit/w1/.github/workflows/loki-verify.yml"; cp "$fwf" "$T/fit/w1.before"
+f7="$(cd "$T/fit/w1" && L verify-pr init 2>&1)"
+case "$f7" in *"already there; nothing changed"*"tests it can run     2 files: vitest in ."*) cmp -s "$fwf" "$T/fit/w1.before" && ok "FIT7 with the file already there the lines still print and the file is unchanged" || bad "FIT7 file changed" ;; *) bad "FIT7 $f7" ;; esac
+case "$f1" in *"To see a result now, close and reopen a pull request that is already open and has no merge conflict."*"New pull requests get the check by themselves."*) case "$f1" in *"Without more setup"*) bad "FIT8 the old TESTED promise is still printed" ;; *) ok "FIT8 step 2 says to close and reopen an open pull request, and no longer promises TESTED" ;; esac ;; *) bad "FIT8 $f1" ;; esac
+f9="$(fitrepo w9 "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.test.ts; for i in 1 2 3 4 5 6 7; do mk services/s\$i/pyproject.toml '[project]';  mk services/s\$i/tests/test_a.py; done")"
+case "$f9" in *"pytest in services/s1,"*"pytest in services/s6 and 2 more"*) ok "FIT9 a monorepo lists at most 6 runner folders and counts the rest" ;; *) bad "FIT9 $f9" ;; esac
 # L3d/L3e: origin/HEAD is read from the clone, so init can say that the default branch lacks the workflow without a network call.
 mkdir -p "$T/up" && git -C "$T/up" init -q && git -C "$T/up" symbolic-ref HEAD refs/heads/trunk
 vgit() { git -C "$1" -c user.name=t -c user.email=t@example.com -c commit.gpgSign=false -c core.hooksPath=/dev/null "${@:2}"; }
