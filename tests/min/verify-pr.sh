@@ -10,10 +10,10 @@
 #             symlinks and the folders they lead to, test script, bin, babel key, import map, lockfile, node_modules, report file names) and a
 #             branch that is only behind; M1-M2 what is read from GitHub; G1 .gitattributes cannot change the export;
 #             H3a-H3r loki-test fences in the issue and its comments; U1-U6 the ready-to-paste suggestion
-#   helpers   P1-P8 image pick, install plans (scripts off, lockfile only, Yarn 2 and no lockfile refused, pip wheels only), own test groups;
+#   helpers   P1-P8 image pick, install plans (scripts off, lockfile only, Yarn 2 and no lockfile refused, pip with each package alone when the set fails), P12-P16 image version, language from the tests, patches, groups, runner config; own test groups;
 #             C1-C5 the check run text and conclusions, the result file read as data, the init workflow, what a result does not show;
 #             R1 report parsing; F1-F8 the check is red only when a test fails (failed), F9 the same through reseal --from
-#   sandbox   S1-S8 the container argv (nobody-owned tmpfs, no network for checks, dependencies read-only, install mode), no token in the
+#   sandbox   S1-S9 the container argv (nobody-owned tmpfs, no network for checks, dependencies read-only, install mode), no token in the
 #             docker client's environment, a setup failure is ERROR, the pinned image pulled once and LOKI_VPR_IMAGE never pulled,
 #             a package manager kept for test scripts, a Python src folder on the path
 #   cli       FIT1-FIT9 what init says the check can run; L1-L6 help, no experimental gate, init in a scratch repository and its default-branch warning, reseal --from (neutral TESTED, --require-verified, a refused
@@ -93,10 +93,16 @@ pargv="$(bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps7" --cmd true
 case "$argv" in *COREPACK*) bad "S7 corepack settings without a package manager in /deps" ;; *)
     case "$pargv" in *"COREPACK_HOME=/deps/.corepack"*"COREPACK_ENABLE_NETWORK=0"*"pnpm_config_verify_deps_before_run=false"*":/deps/.corepack/bin "*) ok "S7 a kept package manager is last on PATH, offline, and never installs by itself" ;; *) bad "S7 corepack argv: $pargv" ;; esac ;; esac
 # S8 runs the wrapper's own lines that find src folders, with /work and /cap moved into the temp folder.
+mkdir -p "$T/s8/work/pkg/src"; touch "$T/s8/work/pkg/setup.py" "$T/s8/work/pkg/src/__init__.py"
 mkdir -p "$T/s8/work/backend/src" "$T/s8/work/lib/src" "$T/s8/work/node_modules/x/src" "$T/s8/cap"; touch "$T/s8/work/backend/pyproject.toml" "$T/s8/work/node_modules/x/setup.py"
-sed -n '/^if \[ -n "${PYTHONPATH:-}" \]; then$/,/^fi$/p' "$SB" | sed "s#/work#$T/s8/work#g; s#/cap#$T/s8/cap#g" > "$T/s8/run.sh"; echo 'printf "%s" "${PYTHONPATH:-none}"' >> "$T/s8/run.sh"
-s8="$(PYTHONPATH=/deps/.py sh "$T/s8/run.sh")|$(env -u PYTHONPATH sh "$T/s8/run.sh")"
-[ "$s8" = "$T/s8/work/backend/src:/deps/.py|none" ] && ok "S8 a Python project's src folder comes before the installed packages; a src folder with no project file, and node_modules, do not count" || bad "S8 src path: $s8"
+sed -n '/^if \[ -n "${PYTHONPATH:-}" \]; then$/,/^fi$/p' "$SB" | sed "s#/work#$T/s8/work#g; s#/cap#$T/s8/cap#g" > "$T/s8/run.sh"; echo 'printf "%s,%s" "${PYTHONPATH:-none}" "${LOKI_VPR_SRC:-none}"' >> "$T/s8/run.sh"
+s8="$(PYTHONPATH=/deps/.py H= sh "$T/s8/run.sh")|$(env -u PYTHONPATH H= sh "$T/s8/run.sh")|$(PYTHONPATH=/deps/.py H=1 sh "$T/s8/run.sh")"
+[ "$s8" = "$T/s8/work/backend/src:/deps/.py,none|none,none|/deps/.py,$T/s8/work/backend/src:" ] && ok "S8 a Python project's src folder comes before the installed packages, in a recorded run only through the recorder; a src with no project file, one that is itself a package, and node_modules do not count" || bad "S8 src path: $s8"
+# S9: src/json.py of the pull request, named like a module the recorder itself needs, with the recorder's own start-up files on the host's Python.
+mkdir -p "$T/s9/b" "$T/s9/p/src"; cp "$ROOT/scripts/vpr-pytest-boot/loki_vpr_boot.py" "$T/s9/b/"; cp "$ROOT/scripts/vpr-pytest-boot/loki_vpr_site.py" "$T/s9/b/sitecustomize.py"
+printf 'import os\nopen(os.environ["S9_MARK"], "a").write("ran\\n")\n' | tee "$T/s9/p/src/json.py" > "$T/s9/p/src/mine.py"
+(cd "$T/s9/p" && env S9_MARK="$T/s9/early" LOKI_VPR_ROOT="$(pwd -P)" LOKI_VPR_SRC="$(pwd -P)/src" PYTHONNOUSERSITE=1 PYTHONPATH="$T/s9/b" python3 -c 'import json; json.dumps; import os, sys; os.environ["S9_MARK"] += "2"; import mine' 9>"$T/s9/hits" 2>"$T/s9/err")
+[ ! -e "$T/s9/early" ] && [ -e "$T/s9/early2" ] && [ "$(head -1 "$T/s9/hits")" = '{"start":1}' ] && grep -q '"src/mine.py"' "$T/s9/hits" && ok "S9 a src file named like a standard module does not run before the load recorder; src modules import and are recorded" || bad "S9 recorder start: $(ls "$T/s9") $(head -3 "$T/s9/hits") $(tail -2 "$T/s9/err")"
 # A docker stub: info and image inspect succeed (unless the pull marker says otherwise), run answers the nonce protocol.
 cat > "$T/bin/docker" <<'SH'
 #!/bin/bash

@@ -123,10 +123,13 @@ const srcOnly = { "src/calc.ts": "export function double(x: number) { return x +
   const r4 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`", assoc: "NONE" });
   expect("T7d an untrusted issue's check is ignored; the PR's own tests give TESTED, never VERIFIED", r4.res.verdict === "TESTED" && /untrusted issue/.test(r4.res.reasons[0]), JSON.stringify(r4.res.reasons));
 }
-// T8: the guards apply to the PR's own tests: runner config, deleted tests, nothing runnable, install blocked.
+// T8: the pull request's own tests with changed runner config or deleted tests: TESTED at best, and the result names both; nothing runnable, install blocked.
 {
-  const r = run(trees(BASE, { ...headChange, "vitest.config.ts": "export default {}\n" }), () => done(0));
-  expect("T8 the PR changes vitest.config.ts: NOT PROVEN before anything runs", r.res.verdict === "NOT PROVEN" && /test runner config/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
+  const ans = (s: string, cmd: string) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
+  const r = run(trees({ ...BASE, "tests/old.test.ts": "x\n" }, { ...headChange, "vitest.config.ts": "export default {}\n", "tests/old.test.ts": null }), ans), why = r.res.reasons.join(" ");
+  expect("T8 the PR also changes vitest.config.ts and deletes a test file: TESTED, never VERIFIED, and the result names both", r.code === 5 && r.res.verdict === "TESTED" && /decide how the tests run \(vitest\.config\.ts\)/.test(why) && /deletes test files \(tests\/old\.test\.ts\)/.test(why), JSON.stringify(r.res.reasons));
+  const rf = run(trees(BASE, { ...headChange, "vitest.config.ts": "export default {}\n" }), () => done(0, junit([{ name: "doubles" }])));
+  expect("T8f changed config does not make a test that also passes on the base commit count", rf.res.verdict === "NOT PROVEN", JSON.stringify(rf.res.reasons));
   const r2 = run(trees(BASE, { "src/calc.ts": "x\n", "tests/calc.test.ts": null }), () => done(0));
   expect("T8b the PR deletes its test file: NOT PROVEN", r2.res.verdict === "NOT PROVEN" && /deletes test files/.test(r2.res.reasons.join(" ")), JSON.stringify(r2.res.reasons));
   const r3 = run(trees(BASE, { "src/calc.ts": "x\n" }), () => done(0));
@@ -142,7 +145,7 @@ const srcOnly = { "src/calc.ts": "export function double(x: number) { return x +
   const t = trees({ ...BASE, "tests/main.test.ts": "added on main later\n" }, { ...headChange, "tests/main.test.ts": null });
   const ans = (s: string, cmd: string) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
   const wide = run(t, ans), narrow = run(t, ans, { files: ["src/calc.ts", "tests/calc.test.ts"] });
-  expect("T9 with GitHub's file list a test file only the base branch added is not taken as deleted by the pull request: TESTED (without the list: NOT PROVEN)", narrow.res.verdict === "TESTED" && wide.res.verdict === "NOT PROVEN" && /deletes test files.*tests\/main\.test\.ts/.test(wide.res.reasons.join(" ")) && !narrow.calls.some((c) => c.cmd.includes("main.test")), JSON.stringify([narrow.res.reasons, wide.res.reasons]));
+  expect("T9 with GitHub's file list a test file only the base branch added is not taken as deleted by the pull request (without the list it is named)", narrow.res.verdict === "TESTED" && !/deletes test files/.test(narrow.res.reasons.join(" ")) && /deletes test files.*tests\/main\.test\.ts/.test(wide.res.reasons.join(" ")) && !narrow.calls.some((c) => c.cmd.includes("main.test")), JSON.stringify([narrow.res.reasons, wide.res.reasons]));
 }
 // T10: a symlink in either tree that points outside it is refused before any host-side copy or run.
 {
@@ -212,7 +215,7 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
   expect("H1n the runner's report shows the check ran tests in a file the PR adds under a name no rule knows: not VERIFIED", g.res.verdict !== "VERIFIED" && /ran tests in files the pull request adds or changes \(src\/calc\.check\.ts\)/.test(g.res.reasons.join(" ")), JSON.stringify(g.res.reasons));
   for (const p of ["node_modules/vitest/index.js", "pkg/node_modules/.bin/jest", ".npmrc", ".env.test", "lib/__pycache__/calc.cpython-312.pyc"]) {
     const r = run(trees(fixed, { "src/calc.ts": FIX, [p]: "x\n" }), hs, check("tests/calc.test.ts"));
-    expect(`H1o the PR adds ${p}: NOT PROVEN as runner config, nothing runs`, r.res.verdict === "NOT PROVEN" && /test runner config/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
+    expect(`H1o the PR adds ${p}: never VERIFIED, named as deciding how the tests run, nothing runs`, r.res.verdict === "NOT PROVEN" && /decide how the tests run/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
   }
   const side = ["Tests/calc.test.ts", "src/calc.TEST.ts", "src/test-utils/render.ts", "spec/helper.rb", "src/testHelpers.ts", "src/db.mock.ts", "e2e/login.ts", "pkg/conftest.py", "a/__Snapshots__/x.txt", "jest-setup.js", "src/globalSetup.ts"];
   const source = ["src/calc.ts", "src/latest.ts", "src/contest/view.ts", "setup.py", "src/setup.ts", "src/snapshot.ts", "src/attestation.ts"];
@@ -234,7 +237,7 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
   expect("H1s2 control: a real fix that also bumps the version and adds a lint script is VERIFIED", s3.res.verdict === "VERIFIED", JSON.stringify(s3.res.reasons));
   for (const [leg, files] of [["adds a babel key to package.json", { "package.json": pkg({ babel: { plugins: ["./src/plugin.js"] } }) }], ["adds a nested package.json with a babel key", { "tests/package.json": JSON.stringify({ babel: {} }) }]] as const) {
     const r = run(trees(fixed, { "src/plugin.js": "x\n", ...files }), hs, check("tests/calc.test.ts"));
-    expect(`H1t the PR ${leg}: NOT PROVEN as runner config, nothing runs`, r.res.verdict === "NOT PROVEN" && /test runner config.*package\.json/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
+    expect(`H1t the PR ${leg}: never VERIFIED, named as deciding how the tests run, nothing runs`, r.res.verdict === "NOT PROVEN" && /decide how the tests run.*package\.json/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
   }
   // A folder reached through a symlink both commits have: what the PR changes behind it is set back as well.
   const linkedDir = (leg: string, target: string, link: string, helper: string, test: string, named: string): void => {
@@ -249,7 +252,7 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
   const v = run(trees(moved, { "src/calc.ts": FIX, "package.json": PKG, "package-lock.json": "{}", "vitest.config.ts": null }), hs, { ...check("tests/calc.test.ts"), files: ["src/calc.ts"] });
   expect("H1v the base branch moved on (test script, lockfile, runner config) after the PR was opened: VERIFIED, the note says the branch is behind and blames nothing on the PR", v.res.verdict === "VERIFIED" && v.res.notes.some((x: string) => /branch is behind its base commit.*package\.json/.test(x)) && !/because the pull request changes/.test(v.res.notes.join(" ")), JSON.stringify([v.res.reasons, v.res.notes]));
   const odd = run(trees(fixed, { "src/calc.ts": FIX, "lib/a\nb.pth": "x\n" }), hs, { ...check("tests/calc.test.ts"), files: ["src/calc.ts", "lib/a", "b.pth"] });
-  expect("H1w a PR file whose name the list cannot carry (a line break) still counts as the PR's", odd.res.verdict === "NOT PROVEN" && /test runner config/.test(odd.res.reasons.join(" ")), JSON.stringify(odd.res.reasons));
+  expect("H1w a PR file whose name the list cannot carry (a line break) still counts as the PR's", odd.res.verdict === "NOT PROVEN" && /decide how the tests run/.test(odd.res.reasons.join(" ")), JSON.stringify(odd.res.reasons));
 }
 // M: what is read from GitHub, through a gh stand-in (it answers what gh prints after --jq).
 {
@@ -369,14 +372,26 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const pq = vp.installPlan(pnpm.headDir, pnpm.changed, "node");
   expect("P6 pnpm: --ignore-scripts and --ignore-pnpmfile", pq && "cmd" in pq && /--ignore-scripts --ignore-pnpmfile/.test(pq.cmd), JSON.stringify(pq));
   const pyp = vp.installPlan(py.headDir, py.changed, "python");
-  expect("P7 python: wheels only into /deps/.py, the pyproject dependencies and test extra, never the project itself", pyp && "cmd" in pyp && /--only-binary=:all: --target \/deps\/\.py 'requests>=2' 'pytest>=8'$/.test(pyp.cmd) && !/ \.( |$)/.test(pyp.cmd), JSON.stringify(pyp));
+  expect("P7 python: into /deps/.py, the pyproject dependencies and test extra, never the project itself; when the whole set fails each is tried alone and a missing one is named", pyp && "cmd" in pyp && /--prefer-binary --target \/deps\/\.py 'requests>=2' 'pytest>=8' \|\| \{/.test(pyp.cmd) && /'requests>=2' \|\| echo 'loki: not installed: requests>=2'/.test(pyp.cmd) && /\[ -d \/deps\/\.py\/pytest \]/.test(pyp.cmd) && !/ \.( |$)/.test(pyp.cmd), JSON.stringify(pyp));
   expect("P9 pnpm: the package manager and its shim stay in /deps/.corepack, so a test script that calls it runs with no network", pq && "cmd" in pq && /corepack enable --install-directory \/deps\/\.corepack\/bin pnpm/.test(pq.cmd) && /COREPACK_HOME=\/deps\/\.corepack /.test(pq.cmd) && !/COREPACK_HOME=\/tmp/.test(pq.cmd) && plan && "cmd" in plan && !/corepack/.test(plan.cmd), JSON.stringify(pq));
   const sub = trees({ "backend/pyproject.toml": "[project]\nname='x'\ndependencies=['requests>=2']\n", "backend/a.py": "x" }, { "backend/a.py": "y" });
   const ps = vp.installPlan(sub.headDir, sub.changed, "python");
   expect("P10 python: a subfolder with only pyproject.toml installs without entering that folder, which is not staged", ps && "cmd" in ps && ps.files.length === 0 && !/\bcd /.test(ps.cmd) && /'requests>=2'/.test(ps.cmd), JSON.stringify(ps));
   const subr = trees({ "backend/requirements.txt": "requests\n", "backend/a.py": "x" }, { "backend/a.py": "y" });
   const pr2 = vp.installPlan(subr.headDir, subr.changed, "python");
-  expect("P11 python: a requirements file is read from its own folder", pr2 && "cmd" in pr2 && pr2.files.join() === "backend/requirements.txt" && /cd '\/repo\/backend' && .* -r 'requirements\.txt'/.test(pr2.cmd), JSON.stringify(pr2));
+  expect("P11 python: a requirements file is read from its own folder", pr2 && "cmd" in pr2 && pr2.files.join() === "backend/requirements.txt" && /cd '\/repo\/backend'\n.* -r 'requirements\.txt'/.test(pr2.cmd), JSON.stringify(pr2));
+  const img = (files: Record<string, string>, ch: Record<string, string>) => { const x = trees(files, ch), r = vp.pickImage(x.headDir, x.changed, {}); return `${r.kind} ${r.image.split("@")[0]}`; };
+  const PJ = (node: string) => JSON.stringify({ engines: { node } });
+  const im = [img({ "package.json": PJ(">=24 <26") }, { "a.ts": "x" }), img({ "package.json": "{}", ".nvmrc": "v20.11.1\n" }, { "a.ts": "x" }), img({ "package.json": PJ(">=18") }, { "a.ts": "x" }), img({ "package.json": PJ("26") }, { "a.ts": "x" }), img({ "package.json": PJ("^99") }, { "a.ts": "x" }),
+    img({ "pyproject.toml": "[project]\nrequires-python = \">=3.13,<4\"\n" }, { "a.py": "x" }), img({ "pyproject.toml": "[project]\nrequires-python = \">=3.9,!=3.12.0\"\n" }, { "a.py": "x" }), img({ "pyproject.toml": "[project]\nrequires-python = \"==3.11.*\"\n" }, { "a.py": "x" }), img({ "setup.py": "", ".python-version": "3.10\n" }, { "a.py": "x" })];
+  expect("P12 the image's version is one the repository accepts, the default when it accepts that or states none we have", im.join(", ") === "node node:24-bookworm-slim, node node:20-bookworm-slim, node node:22-bookworm-slim, node node:26-bookworm-slim, node node:22-bookworm-slim, python python:3.13-slim-bookworm, python python:3.12-slim-bookworm, python python:3.11-slim-bookworm, python python:3.10-slim-bookworm", im.join(", "));
+  expect("P13 the test files decide the language: one Python test among web files runs on Python", img({ "package.json": "{}", "api/pyproject.toml": "" }, { "a.ts": "1", "b.ts": "2", "c.ts": "3", "api/tests/test_a.py": "x" }).startsWith("python "));
+  const pt = trees({ "package.json": PKG, "pnpm-lock.yaml": "", "patches/a@1.patch": "x" }, { "src/a.ts": "x" }), ptp = vp.installPlan(pt.headDir, pt.changed, "node");
+  expect("P14 patch files are staged, and caches and temp files stay off the in-memory /tmp", ptp && "cmd" in ptp && ptp.files.includes("patches/a@1.patch") && !/ \/tmp\//.test(ptp.cmd) && /TMPDIR=\/deps\/\.cache\/tmp/.test(ptp.cmd) && /rm -rf \/deps\/\.cache$/.test(ptp.cmd), JSON.stringify(ptp));
+  const dg = trees({ "pyproject.toml": "[project]\nname='x'\n[dependency-groups]\nlint=['ruff']\nshared=['attrs']\ntest=['pytest>=8', {include-group='shared'}]\n", "requirements/test.txt": "x\n", "requirements/docs.txt": "x\n" }, { "a.py": "y" }), dgp = vp.installPlan(dg.headDir, dg.changed, "python");
+  expect("P15 python: included dependency groups and requirements/test.txt are installed, docs and lint are not", dgp && "cmd" in dgp && /'attrs'/.test(dgp.cmd) && /-r 'requirements\/test\.txt'/.test(dgp.cmd) && !/docs|ruff/.test(dgp.cmd), JSON.stringify(dgp));
+  const cf = (test: string) => { const x = trees({ "package.json": JSON.stringify({ scripts: { test }, devDependencies: { vitest: "1" } }), "vitest.unit.ts": "", "src/a.ts": "x" }, { "src/a.test.ts": "x" }); return vp.ownTestGroups(x.baseDir, x.headDir, x.changed).groups[0].cmd; };
+  expect("P16 the runner starts with the config the test script names, and with none when the file is missing or outside", / vitest run --config 'vitest\.unit\.ts' /.test(cf("tsc && vitest run --config vitest.unit.ts")) && !/--config/.test(cf("vitest run --config nope.ts") + cf("vitest run -c ../x.ts") + cf("vitest run")), cf("tsc && vitest run --config vitest.unit.ts"));
   const g = vp.ownTestGroups(py.baseDir, py.headDir, py.changed);
   expect("P8 a Python test groups under pytest at the project folder", g.groups.length === 1 && g.groups[0].runner === "pytest" && g.groups[0].cmd === "python -m pytest 'tests/test_a.py'", JSON.stringify(g));
 }
