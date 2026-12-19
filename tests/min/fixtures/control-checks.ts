@@ -35,17 +35,21 @@ const RES: Record<string, Record<string, unknown>> = {
   FAILED: { ...base, verdict: "NOT PROVEN", failed: true, source: "pr-tests", firstError: ERR, reasons: ["1 test(s) fail on the pull request and not on the base commit: tests/login.test.ts"] },
   NOT_PROVEN: { ...base, verdict: "NOT PROVEN", source: "pr-tests", reasons: ["the pull request's own tests pass on the base commit too"] },
   NO_PROOF: { ...base, verdict: "NOT PROVEN", noProof: true, checks: [], reasons: ["no linked issue has a Check line, and the pull request changes no test"] },
+  // Verified against a branch that is not the default one: verify_pr.ts sets limit and writes this note, and the check is neutral.
+  OTHER_BRANCH: { ...base, verdict: "VERIFIED", source: "issue", limit: "the pull request targets dev, not the default branch", notes: [...base.notes, "the pull request targets dev, not the default branch: the tests on the branch it targets count as the base commit's"] },
   BLOCKED: { ...base, verdict: "NOT PROVEN", blocked: true, checks: [], reasons: ["`package.json` has no lockfile next to it, so its dependencies cannot be installed"] },
 };
 type Out = { conclusion: string; external_id?: string; output: { title: string; summary: string } };
 const runOf = (k: string): Out => (k === "OTHER_COMMIT" ? vp.checkRunFor(RES["TESTED"], "c".repeat(40)) : vp.checkRunFor(RES[k]));
-const check = (k: string, min: number, over: object = {}): object => { const r = runOf(k); return { kind: k, conclusion: r.conclusion, title: r.output.title, summary: r.output.summary, url: "https://github.com/acme/web/runs/1", completed_at: at(min), ...over }; };
+const check = (k: string, min: number, over: object = {}): object => { const r = runOf(k); return { kind: k === "OTHER_BRANCH" ? "VERIFIED" : k, conclusion: r.conclusion, title: r.output.title, summary: r.output.summary, url: "https://github.com/acme/web/runs/1", completed_at: at(min), ...over }; };
 const pr = (repo: string, number: number, title: string, c: object | null, min = 30): object => ({ number, title, url: `https://github.com/${repo}/pull/${number}`, author: "dana", head_sha: HEAD, updated_at: at(min), check: c });
 // What the runner printed, as the plan words it (item 1): shown under Why, the line as code.
 const withError = (form: (e: string) => string): object => { const c = check("FAILED", 200) as { summary: string }; return { ...c, summary: c.summary.includes("The first error the test runner printed") ? c.summary : c.summary.replace("**Why**\n", `**Why**\n\nThe first error the test runner printed (text from the pull request's own run):${form(ERR)}\n`) }; };
+// Checks without a kind, with the titles Loki 11.247 to 11.249 wrote (git show v11.248.0:loki-ts/src/commands/verify_pr.ts).
+const OLD_NOT_PROVEN = "Not proven: the checks ran and did not hold", old = (conclusion: string | null, title: string): object => ({ kind: null, conclusion, title, summary: "**NOT PROVEN**\n\nplain", url: null, completed_at: at(3000) });
 const WEB = [pr("acme/web", 11, "Keep people signed in after a password change", check("TESTED", 5)), pr("acme/web", 12, "Show the order total in the basket", check("VERIFIED", 2)), pr("acme/web", 13, "Retry a failed login once", withError((e) => `\n\n    ${e}`)),
   pr("acme/web", 14, "Round prices the same way everywhere", check("NOT_PROVEN", 90)), pr("acme/web", 15, "Update the footer links", null, 8)];
-const API = [pr("acme/api", 4, "Move the worker to Node 24", check("BLOCKED", 1)), pr("acme/api", 5, "Reword the rate limit message", check("NO_PROOF", 50)), pr("acme/api", 6, "Log the request id", { kind: null, conclusion: "neutral", title: "Tested: the pull request's own tests fail on the base commit and pass here", summary: "**TESTED**\n\nplain", url: null, completed_at: at(3000) })];
+const API = [pr("acme/api", 4, "Move the worker to Node 24", check("BLOCKED", 1)), pr("acme/api", 5, "Reword the rate limit message", check("NO_PROOF", 50)), pr("acme/api", 6, "Log the request id", old("failure", OLD_NOT_PROVEN))];
 const answer = (repo: string, prs: object[], over: object = {}): object => ({ repo, read_at: at(0), truncated: false, prs, ...over });
 const read = (answer: object | null, over: object = {}): object => ({ answer, error: null, status: answer ? 200 : 0, loading: false, at: NOW, ...over });
 const READS = { "acme/web": read(answer("acme/web", WEB)), "acme/api": read(answer("acme/api", API)) };
@@ -56,20 +60,30 @@ const rowsOf = (html: string): { key: string; chip: string; text: string }[] => 
 
 await leg("K1 one row per pull request, each chip with its word and the check's own title as the sentence", () => {
   const rows = rowsOf(draw({ query: { show: "all" } })), chip = Object.fromEntries(rows.map((r) => [r.key, r.chip]));
-  eq(chip, { "acme/web#13": "A test fails", "acme/api#4": "Blocked", "acme/web#14": "Not proven", "acme/api#6": "Older result", "acme/api#5": "Nothing to run", "acme/web#15": "No check yet", "acme/web#11": "Tested", "acme/web#12": "Verified" }, "chips");
+  eq(chip, { "acme/web#13": "A test fails", "acme/api#4": "Blocked", "acme/web#14": "Not proven", "acme/api#6": "Not proven", "acme/api#5": "Nothing to run", "acme/web#15": "No check yet", "acme/web#11": "Tested", "acme/web#12": "Verified" }, "chips");
   for (const k of ["TESTED", "VERIFIED", "FAILED", "NOT_PROVEN", "NO_PROOF", "BLOCKED"]) ok(rows.some((r) => r.text.includes(runOf(k).output.title)), `no row says: ${runOf(k).output.title}`);
   ok(rows.find((r) => r.key === "acme/web#12")!.text.includes("checked 2m ago"), "the row says how long ago");
-  eq([["success", "VERIFIED"], ["failure", "FAILED"], ["neutral", "OLDER"], ["timed_out", "BLOCKED"], [null, "NONE"]].map(([c]) => ck.stateOf({ kind: null, conclusion: c, title: "", summary: "", url: null, completed_at: null })), ["VERIFIED", "FAILED", "OLDER", "BLOCKED", "NONE"], "a check without a kind is read from its conclusion alone");
+  eq([["success", "VERIFIED"], ["failure", "OLDER"], ["neutral", "OLDER"], ["timed_out", "BLOCKED"], [null, "NONE"]].map(([c]) => ck.stateOf({ kind: null, conclusion: c, title: "", summary: "", url: null, completed_at: null })), ["VERIFIED", "OLDER", "OLDER", "BLOCKED", "NONE"], "a check without a kind or a title is read from its conclusion alone, and red alone does not say a test fails");
+  const titled: [string, string, string][] = [["failure", OLD_NOT_PROVEN, "NOT_PROVEN"], ["failure", "Not proven: a test fails on this pull request", "FAILED"], ["neutral", "Not proven: the tests that ran do not show that the change works", "NOT_PROVEN"],
+    ["neutral", "Blocked: Loki could not run the checks (this says nothing about the code)", "BLOCKED"], ["neutral", "No proof: there was nothing Loki could run", "NO_PROOF"], ["neutral", "Tested: the pull request's own tests fail on the base commit and pass here", "TESTED"],
+    ["success", "Verified: the linked issue's check fails on the base commit and passes here", "VERIFIED"], ["neutral", "Verified, but not against the default branch: the linked issue's check fails on the base commit and passes here", "OTHER_BRANCH"], ["neutral", "No result for this commit", "NONE"]];
+  for (const [c, title, want] of titled) eq(ck.stateOf(old(c, title)), want, `an earlier Loki wrote "${title}" (${c})`);
+  for (const k of Object.keys(RES)) eq(ck.stateOf(check(k, 1)), k, "the state of what checkRunFor writes"), eq(ck.stateOf({ ...check(k, 1), kind: null }), k, "the same result without its kind");
   eq([ck.sentenceOf({ kind: null, conclusion: "timed_out", title: "" }), ck.sentenceOf({ kind: null, conclusion: null, title: "" })], ["The check did not finish (timed out).", "Loki verify is still running on the latest commit."], "a check with no title still gets a sentence");
 });
 
 await leg("K2 the default list holds what needs a person, red first and then blocked, also when the red one is older; each filter holds its own rows", () => {
   eq(rowsOf(draw({})).map((r) => r.key), ["acme/web#13", "acme/api#4"], "needs a look"); // the red check is 200 minutes old, the blocked one 1 minute
   eq(rowsOf(draw({ query: { show: "all" } })).map((r) => r.key).slice(0, 2), ["acme/web#13", "acme/api#4"], "all starts the same way");
-  eq(["verified", "tested", "unproven", "none"].map((show) => rowsOf(draw({ query: { show } })).map((r) => r.key).join()), ["acme/web#12", "acme/web#11", "acme/web#14,acme/api#5", "acme/web#15"], "the other filters");
+  eq(["verified", "tested", "unproven", "none"].map((show) => rowsOf(draw({ query: { show } })).map((r) => r.key).join()), ["acme/web#12", "acme/web#11", "acme/web#14,acme/api#6,acme/api#5", "acme/web#15"], "the other filters");
   eq(rowsOf(draw({ query: { show: "all", repo: "acme/api" } })).length, API.length, "one repository");
   const d = draw({}); ok(d.includes("Retry a failed login once</h2>"), "a wide screen shows the first row's detail without a click"); ok(!/class="split open"/.test(d), "a phone shows the list until a row is opened");
   ok(/class="split open"/.test(draw({ query: { pr: "acme/web#12" } })), "an opened row replaces the list on a phone");
+  ok(!/aria-current="true"|<h2/.test(draw({ narrow: true })), "with the detail out of sight no row is marked as the one on screen");
+  const dev = [pr("acme/web", 21, "Merge into dev", check("OTHER_BRANCH", 3)), WEB[1]!], side = (query: object): string => draw({ known: ["acme/web"], reads: { "acme/web": read(answer("acme/web", dev)) }, query });
+  eq(rowsOf(side({ show: "verified" })).map((r) => r.key), ["acme/web#12"], "proven against another branch is not under Verified"); eq(rowsOf(side({ show: "branch" })).map((r) => `${r.key} ${r.chip}`), ["acme/web#21 Verified, other branch"], "it has its own chip and filter");
+  const t = words(side({ show: "branch", pr: "acme/web#21" })); ok(t.includes("The proof is against the branch dev , not the default branch. Check who put the tests there") && !t.includes("needs nothing more"), `what to do: ${t.slice(0, 900)}`);
+  ok(/<span class="chip idle">Verified, other branch</.test(side({ show: "branch" })), "its chip is not green");
 });
 
 await leg("K3 every state has its own sentence and a next step", () => {
@@ -81,17 +95,36 @@ await leg("K3 every state has its own sentence and a next step", () => {
   has(words(none), "None of these pull requests has a Loki verify check. Set it up on a repository's page."); ok(none.includes('href="#repo/acme%2Fweb"'), "the link to the repository's page"); ok(!words(none).includes("Nothing needs a look"), "no check at all is not an all clear");
   has(one(read(answer("acme/web", [WEB[1]!]))), "Nothing needs a look. Show the open pull request");
   const out = "The GitHub CLI (gh) is not signed in, or its sign-in has expired. Run gh auth login, then refresh.", err = read(null, { error: out, status: 502 });
-  has(one(err), `Could not read acme/web. ${out} Sign in with gh auth login on the machine that serves this page.`);
+  has(one(err), `Could not read acme/web. ${out}`);
+  const hint = (error: string): boolean => one(read(null, { error, status: 502 })).includes("Sign in with gh auth login on the machine");
+  eq([out, "This GitHub sign-in is not authorized for the organization's single sign-on. Run gh auth refresh, authorize it for the organization on GitHub, then refresh.", "This GitHub sign-in may not read this. Its token lacks the permission, or the organization does not allow it.",
+    "Loki needs the GitHub CLI (gh) to read the pull requests. Install it, then run gh auth login.", "GitHub did not find this repository, or this sign-in cannot see it. Check gh auth status, then refresh.", "You are not logged in to any GitHub hosts."].map(hint), [false, false, false, false, false, true], "the sign-in hint only where signing in is the fix and is not said yet");
   ok(!one(err).includes("No open pull request"), "a failed read is not an empty list");
   ok(!one(read(null, { error: "GitHub took too long to answer. Try again in a moment.", status: 502 })).includes("Sign in with"), "a slow GitHub is not a sign-in problem");
   const part = draw({ reads: { ...READS, "acme/api": err } }); has(words(part), "Could not read acme/api."); eq(rowsOf(part).map((r) => r.key), ["acme/web#13"], "one repository failing does not hide the others");
   const kept = draw({ reads: { ...READS, "acme/api": { ...READS["acme/api"], error: out, status: 502 } } }); eq(rowsOf(kept).length, 2, "a failed refresh keeps the rows already read");
+  // An all clear speaks only of what was read.
+  const NONE_OPEN = read(answer("acme/web", [])), CLEAR = read(answer("acme/web", [WEB[1]!]));
+  has(words(draw({ reads: { "acme/web": NONE_OPEN, "acme/api": err } })), "No open pull request in acme/web. acme/api was not read."); has(words(draw({ reads: { "acme/web": CLEAR, "acme/api": err } })), "Nothing needs a look in acme/web. acme/api was not read.");
+  has(words(draw({ known: ["acme/web", ...Array.from({ length: 10 }, (_, i) => `acme/r${i}`)], reads: { "acme/web": CLEAR, ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`acme/r${i}`, NONE_OPEN])) } })), "Nothing needs a look in acme/web, acme/r0 and 8 more.");
+  has(one(read(answer("acme/web", [WEB[1]!], { truncated: true }))), "Nothing needs a look among the pull requests read.");
+  const blocked = one(read(answer("acme/web", [{ ...WEB[1]!, check: old("neutral", "Blocked: Loki could not run the checks (this says nothing about the code)") }]))); ok(!blocked.includes("Nothing needs a look") && blocked.includes("acme/web #12"), "an earlier Loki's Blocked needs a look");
+  const older = one(read(answer("acme/web", [{ ...WEB[1]!, check: old("failure", OLD_NOT_PROVEN) }]))); has(older, "No red or blocked result, but 1 result comes from an earlier version of Loki, which did not say whether a test fails."); ok(!older.includes("Nothing needs a look"), "no all clear over it");
+  // Only a repository added by hand is known, and the Hub could not say which others there are, or has not yet.
+  const lost = words(draw({ known: ["acme/web"], added: ["acme/web"], knownError: "The Hub did not answer.", reads: { "acme/web": CLEAR } })); has(lost, "Could not list every repository Loki has worked in. The Hub did not answer. Try again"); has(lost, "Nothing needs a look in acme/web.");
+  ok(!words(draw({ known: ["acme/web"], listing: true, reads: { "acme/web": CLEAR } })).includes("Nothing needs a look."), "no all clear while the repositories are still being listed");
   const away = one(read(null, { error: "loopback only", status: 403 })); has(away, "This page reads GitHub with the login of the machine that serves the Hub, so it works only when you open the Hub on that machine."); ok(!away.includes("loopback"), "no developer word");
   const empty = draw({ known: [], reads: {} }); has(words(empty), "Loki has not worked in a GitHub repository on this machine yet."); ok(/<input[^>]*placeholder="owner\/name"/.test(empty), "a repository can be named");
   has(words(draw({ known: null, knownError: "The Hub did not answer.", reads: {} })), "The Hub did not answer. Try again");
   const many = Array.from({ length: 13 }, (_, i) => `acme/r${i}`); has(words(draw({ known: many, reads: {} })), "3 more repositories were not read."); eq(ck.askFor(many, undefined).length, 10, "ten at most"); eq(ck.askFor(many, "acme/r12"), ["acme/r12"], "a picked one is always read");
   has(one(read(answer("acme/web", WEB, { truncated: true }))), "acme/web has more open pull requests. These are the 5 that changed last.");
-  has(words(draw({ query: { pr: "acme/web#99" } })), "acme/web#99 is not among the open pull requests read here.");
+  has(words(draw({ query: { pr: "acme/web#99" } })), "acme/web#99 is not among the open pull requests read here. It may be merged or closed.");
+  // A link to one pull request, where a phone shows nothing but the detail.
+  const link = (r: object | null): string => { const h = draw({ known: [], reads: r ? { "acme/web": r } : {}, query: { pr: "acme/web#13" } }); return words(h.slice(h.indexOf('<section class="detail"'))); };
+  eq(ck.askFor([], undefined, "acme/web#13"), ["acme/web"], "a link's own repository is read"); eq(ck.askFor(many, undefined, "acme/web#13").length, 10, "still ten at most");
+  has(link(null), "Pull request checks Reading GitHub"); has(link(err), `Could not read acme/web. ${out} Try again`); has(link(read(null, { error: "loopback only", status: 403 })), "it works only when you open the Hub on that machine.");
+  for (const r of [null, err, read(null, { error: "loopback only", status: 403 })]) ok(!link(r).includes("merged or closed"), "closed is said only after a good read");
+  has(link(read(answer("acme/web", [WEB[4]!], { truncated: true }))), "acme/web#13 is not among the 1 open pull requests that changed last"); has(link(read(answer("acme/web", WEB))), "Retry a failed login once");
 });
 
 await leg("K4 the detail splits what checkRunFor really writes, for every kind, and loses none of it", () => {
@@ -102,14 +135,18 @@ await leg("K4 the detail splits what checkRunFor really writes, for every kind, 
     const detail = html.slice(html.indexOf('<section class="detail"')), outside = words(detail.replace(/<details[\s\S]*?<\/details>/g, "")), full = plain(words(detail));
     ok(outside.includes(title), `${k}: the title is the first sentence`);
     // every line of the check is on the page, apart from its Markdown marks
-    for (const l of summary.split("\n")) { const w = plain(l.replace(/^- |^ {4}/, "").replace(/^\*\*([^*]+)\*\*/, "$1")); if (!w || /^`{3,}/.test(l) || /^\*\*[A-Z ]+\*\*$/.test(l)) continue; const want = w.replace(/^Whatran\((.+)\)$/, "$1").replace(/^Howtomakeitprovable$/, "Whattodonext"); ok(full.includes(want), `${k}: lost "${want.slice(0, 120)}"`); }
+    for (const l of summary.split("\n")) { const w = plain(l.replace(/^- |^ {4}/, "").replace(/^\*\*([^*]+)\*\*/, "$1")); if (!w || /^`{3,}/.test(l) || /^\*\*[A-Z ]+\*\*$/.test(l)) continue; const want = w.replace(/^Whatran\((.+)\)$/, "$1").replace(/^Howtomakeitprovable$/, "Whattodonext").replace(/ThereasonisunderWhy\.$/, ""); ok(full.includes(want), `${k}: lost "${want.slice(0, 120)}"`); }
     if (k === "OTHER_COMMIT") { ok(outside.includes("Re-run the check."), "another commit's result says what to do"); continue; }
     ok(names.every((n: string) => ["What ran", "Why", "What this does not show", "Notes"].includes(n)), `${k}: a heading this page does not know: ${names.join(", ")}`);
     ok(t.commits?.startsWith("Base `aaaaaaa` against head `bbbbbbb`"), `${k}: the commits line`);
     eq(names.includes("What ran"), (res!["checks"] as string[]).length > 0, `${k}: What ran`);
-    eq(names.includes("What this does not show"), k === "VERIFIED" || k === "TESTED", `${k}: What this does not show`);
-    eq(t.next.length > 0, k !== "VERIFIED", `${k}: how to make it provable`);
+    eq(names.includes("What this does not show"), k === "VERIFIED" || k === "OTHER_BRANCH" || k === "TESTED", `${k}: What this does not show`);
+    eq(t.next.length > 0, k !== "VERIFIED" && k !== "OTHER_BRANCH", `${k}: how to make it provable`);
     ok(outside.includes("What to do next"), `${k}: what to do next is not behind a click`);
+    if (["FAILED", "NOT_PROVEN", "NO_PROOF", "BLOCKED"].includes(k)) ok(plain(outside).includes(plain((res!["reasons"] as string[])[0]!)) && !outside.includes("under Why"), `${k}: the reason is in view, without a click: ${outside}`);
+    const fill = summary.includes("<the test command"); eq(fill, ["FAILED", "NOT_PROVEN", "NO_PROOF", "BLOCKED"].includes(k), `${k}: the placeholder`);
+    if (fill) ok(words(detail).includes("Replace the part in angle brackets with your test command first.") && !/<button[^>]*>Copy</.test(detail), `${k}: a line to fill in is not offered to copy`);
+    ok(/<span[^>]*aria-live="off"[^>]*>Checked /.test(detail), `${k}: the clock is not read aloud each minute`);
     for (const s of ["the install left out fsevents", "Where it ran"]) ok(!outside.includes(s), `${k}: "${s}" belongs behind Details`);
     ok(/<summary>Details<\/summary>/.test(detail) && !/<details[^>]* open/.test(detail), `${k}: Details are closed`);
     ok(detail.includes('href="https://github.com/acme/web/pull/1"') && detail.includes("Open on GitHub"), `${k}: the link to GitHub`);
@@ -137,7 +174,7 @@ await leg("K5 no sample text, no score, no total that is not a count of the rows
     const html = draw({ query: { show } }), t = words(html);
     ok(!/sample|demo|lorem|score|%|coverage|trend|life ?cycle|level/i.test(t.replace(/"[^"]*"/g, "")), `a word that does not belong: ${/.{20}(sample|demo|lorem|score|%|coverage|trend|life ?cycle|level).{20}/i.exec(t)?.[0]}`);
     const pills = [...html.matchAll(/<button aria-pressed="[^"]+">([^<]+)<\/button>/g)].map((m) => m[1]);
-    eq(pills, ["Needs a look 2", "Verified 1", "Tested 1", "Not proven 2", "No check yet 1", "All 8"], "every count is a count of rows");
+    eq(pills, ["Needs a look 2", "Verified 1", "Tested 1", "Not proven 3", "No check yet 1", "All 8"], "every count is a count of rows");
   }
   ok(words(draw({})).includes("Verified and Tested show that tests went from failing to passing. They do not show that the change is complete."), "what the words do not mean");
   ok(!/[\u2013\u2014]|\p{Extended_Pictographic}/u.test(readFileSync(join(UI, "src/components/Checks.tsx"), "utf8")), "a dash or picture character in the source");
@@ -157,9 +194,10 @@ try {
     writeFileSync(join(dir, "index.html"), '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Loki Hub</title><link rel="icon" href="data:,"><link rel="stylesheet" href="main.css"></head><body><div id="root"></div><script type="module" src="main.js"></script></body></html>');
     const asked: string[] = [], live = (a: object): object => { const shift = Date.now() - NOW; return JSON.parse(JSON.stringify(a), (_k, v) => (typeof v === "string" && /^\d{4}-\d\d-\d\dT/.test(v) ? new Date(Date.parse(v) + shift).toISOString() : v)); };
     let work: string[] = KNOWN;
+    const says: Record<string, () => Response | Promise<Response>> = {}; // what one repository answers instead, for the states a person meets on a bad day
     server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: (req) => {
       const u = new URL(req.url), json = (b: unknown, status = 200): Response => Response.json(b, { status });
-      if (u.pathname === "/v1/verify-pr/checks") { asked.push(u.search); const r = u.searchParams.get("repo")!; return r === "acme/web" ? json(live(answer(r, WEB))) : r === "acme/api" ? json(live(answer(r, API))) : json(live(answer(r, []))); }
+      if (u.pathname === "/v1/verify-pr/checks") { asked.push(u.search); const r = u.searchParams.get("repo")!; return says[r] ? says[r]!() : r === "acme/web" ? json(live(answer(r, WEB))) : r === "acme/api" ? json(live(answer(r, API))) : json(live(answer(r, []))); }
       if (u.pathname === "/v1/work") return json({ work: work.map((r, i) => ({ id: `w${i}`, issue_ref: null, title: "t", origin_repo: r, label: "VERIFIED", reason: null, bucket: "delivered", attempts: 1, cost_usd_total: null, latest: { source_id: "s", run_id: `r${i}`, label: "VERIFIED", started_at: at(1) }, runs: [] })), counts: { needs: 0, running: 0, delivered: 0, all: 0 }, hidden: { count: 0, examples: [] } });
       if (u.pathname === "/v1/stream") return new Response(new ReadableStream({ start() { /* held open: no run changes */ } }), { headers: { "content-type": "text/event-stream" } });
       if (u.pathname === "/v1/runs") return json({ runs: [], next_cursor: null });
@@ -169,10 +207,10 @@ try {
     } });
     const url = `http://127.0.0.1:${server.port}/`, axeSrc = readFileSync(join(CP, "node_modules/axe-core/axe.min.js"), "utf8");
     const SIZES = { desktop: { width: 1440, height: 900 }, phone: { width: 375, height: 812 } } as const;
-    const open = async (size: keyof typeof SIZES, scheme: "light" | "dark", hash: string) => {
+    const open = async (size: keyof typeof SIZES, scheme: "light" | "dark", hash: string, until = ".list .filters, .list form") => {
       const ctx = await browser!.newContext({ viewport: SIZES[size], colorScheme: scheme, reducedMotion: "reduce" }), page = await ctx.newPage(), errors: string[] = [];
       page.on("pageerror", (e) => errors.push(e.message)); page.setDefaultTimeout(10_000);
-      await page.goto(`${url}#${hash}`); await page.waitForSelector(".list .filters, .list form", { state: "attached" });
+      await page.goto(`${url}#${hash}`); await page.waitForSelector(until, { state: "attached" });
       return { page, errors, close: () => ctx.close() };
     };
     const key = (p: { evaluate: (f: string) => Promise<unknown> }): Promise<unknown> => p.evaluate("decodeURIComponent(location.hash)");
@@ -203,6 +241,8 @@ try {
         await page.keyboard.press("j"); eq(await key(page), "#checks?pr=acme/api#4", "j opens the second row, the first is already shown");
         await page.keyboard.press("ArrowUp"); eq(await key(page), "#checks?pr=acme/web#13", "the arrow goes back up");
         await page.keyboard.press("Escape"); eq(await key(page), "#checks", "Escape");
+        await page.keyboard.press("j"); await page.focus('.filters button:has-text("Not proven")'); await page.keyboard.press("Enter"); await page.waitForSelector('.filters button[aria-pressed="true"]:has-text("Not proven")');
+        await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"); ok(String(await page.evaluate("document.activeElement.textContent")).startsWith("Not proven"), "a filter keeps the focus");
       } finally { await close(); }
       const ph = await open("phone", "light", "checks");
       try {
@@ -210,7 +250,25 @@ try {
         eq(await ph.page.evaluate("[document.activeElement.tagName, getComputedStyle(document.querySelector('.list')).display].join()"), "H2,none", "the focus moves to the opened pull request");
         await ph.page.keyboard.press("Tab"); eq(await ph.page.evaluate("document.activeElement.textContent"), "Copy the error", "the next stop");
         await ph.page.keyboard.press("Escape"); await ph.page.waitForSelector(".list a.row"); eq(await ph.page.evaluate("document.activeElement.dataset.pr"), "acme/web#13", "the focus returns to the same row");
+        eq(await ph.page.evaluate("document.querySelectorAll('.list a.row[aria-current]').length"), 0, "nothing is open, so no row is marked");
+        await ph.page.keyboard.press("j"); await ph.page.waitForSelector(".detail h2"); eq(await key(ph.page), "#checks?pr=acme/web#13", "j opens the first row, the most important one");
+        await ph.page.click(".menubtn"); await ph.page.waitForSelector(".app.nav-open"); await ph.page.keyboard.press("Escape"); eq(await key(ph.page), "#checks?pr=acme/web#13", "Escape belongs to the open menu, not to the page behind it");
       } finally { await ph.close(); }
+    });
+    await leg("K7b a link to one pull request on a phone says what it waits for and why it cannot show it, with a way back", async () => {
+      let go: () => void = () => undefined;
+      const held = new Promise<void>((r) => { go = r; });
+      const see = async (f: () => Response | Promise<Response>, text: string, then?: (p: Awaited<ReturnType<typeof open>>["page"]) => Promise<void>): Promise<void> => {
+        says["acme/web"] = f; const { page, close } = await open("phone", "light", "checks?pr=acme%2Fweb%2313", ".detail .back");
+        try {
+          await page.waitForSelector(`.detail:has-text("${text}")`); ok(await page.isVisible(".detail .back"), "the way back"); ok(!(await page.innerText(".detail")).includes("merged or closed"), `"${text}" is not "merged or closed"`);
+          if (shots) await page.screenshot({ path: join(shots, `phone-link-${text.replace(/\W+/g, "-").slice(0, 20)}.png`) });
+          await then?.(page);
+        } finally { await close(); delete says["acme/web"]; }
+      };
+      await see(async () => { await held; return Response.json(live(answer("acme/web", WEB))); }, "Reading GitHub", async (p) => { go(); await p.waitForSelector('.detail h2:has-text("Retry a failed login once")'); });
+      await see(() => Response.json({ error: "loopback only" }, { status: 403 }), "only when you open the Hub on that machine");
+      await see(() => Response.json({ error: "GitHub took too long to answer. Try again in a moment." }, { status: 502 }), "Could not read acme/web. GitHub took too long", async (p) => { delete says["acme/web"]; await p.click('.detail button:text-is("Try again")'); await p.waitForSelector('.detail h2:has-text("Retry a failed login once")'); });
     });
     await leg("K8 one click copies the text for the issue; a filter is in the address; Refresh asks GitHub again; a repository added here is read, kept and can be removed", async () => {
       const { page, close } = await open("desktop", "light", "checks?show=tested");
@@ -223,6 +281,8 @@ try {
         work = []; await page.evaluate("location.hash = '#checks'"); await page.reload(); await page.fill(".list input.inp", "not a name"); await page.click('button:text-is("Add it to this page")'); await page.waitForSelector('[role="alert"]:has-text("owner/name")');
         await page.fill(".list input.inp", "https://github.com/acme/web"); await page.keyboard.press("Enter"); await page.waitForSelector('.list a.row[data-pr="acme/web#13"]');
         await page.reload(); await page.waitForSelector('.list a.row[data-pr="acme/web#13"]'); await page.click('summary:text-is("Add a repository")'); await page.click('button:text-is("Remove")'); await page.waitForSelector('h3:text-is("Which repository?")');
+        work = Array.from({ length: 12 }, (_, i) => `acme/r${i}`); says["acme/new"] = () => Response.json(live(answer("acme/new", [pr("acme/new", 1, "Just added", check("FAILED", 1))])));
+        await page.reload(); await page.waitForSelector('.list:has-text("2 more repositories were not read.")'); await page.click('summary:text-is("Add a repository")'); await page.fill(".list input.inp", "acme/new"); await page.keyboard.press("Enter"); await page.waitForSelector('.list a.row[data-pr="acme/new#1"]');
       } finally { await close(); }
     });
   }
