@@ -335,6 +335,29 @@ export const VPR_IMAGES: Record<VprKind, string> = {
   python: "python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
   go: "golang:1.23-bookworm@sha256:167053a2bb901972bf2c1611f8f52c44d5fe7e762e5cab213708d82c421614db",
 };
+/** The other versions a repository may ask for, with the exact version inside each image. The default of a kind comes first, so it wins whenever the repository accepts it. */
+export const VPR_VERSIONS: { node: readonly (readonly [string, string])[]; python: readonly (readonly [string, string])[] } = {
+  node: [["22.24.0", VPR_IMAGES.node], ["24.24.0", "node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202"], ["26.15.1", "node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214"], ["20.20.2", "node:20-bookworm-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0"]],
+  python: [["3.12.16", VPR_IMAGES.python], ["3.13.18", "python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7"], ["3.14.11", "python:3.14-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85"], ["3.11.18", "python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254"], ["3.10.22", "python:3.10-slim-bookworm@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370"]],
+};
+const readText = (p: string): string => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
+/** The version ranges the repository states for the folders of `files`: a version file or engines field for Node, a version file or requires-python for Python. Nearest folder first. */
+function statedVersions(root: string, files: readonly string[], kind: "node" | "python"): string[] {
+  const out: string[] = [], dirs = [...new Set((files.length ? files : ["x"]).flatMap((f) => parents(dirname(f))))].sort((a, b) => b.length - a.length);
+  for (const d of dirs) {
+    const pin = (kind === "node" ? [".nvmrc", ".node-version"] : [".python-version"]).map((n) => readText(join(root, d, n)).trim().split(/\s/)[0] ?? "").find(Boolean);
+    const m = pin && /^v?(\d+(?:\.\d+)?)/.exec(pin);
+    if (m) out.push(kind === "node" ? `^${m[1]!.split(".")[0]}` : `~${m[1]}`);
+    if (kind === "node") { const e = (readJson(join(root, d, "package.json"))?.["engines"] as { node?: unknown } | undefined)?.node; if (typeof e === "string") out.push(e); }
+    else { const r = /^\s*requires-python\s*=\s*["']([^"']+)["']/m.exec(readText(join(root, d, "pyproject.toml")))?.[1]; if (r) out.push(r.split(",").map((x) => x.trim().replace(/^==\s*(\d+\.\d+)(?:\.\*)?$/, "~$1").replace(/^~=\s*(\d+)\.(\d+)$/, ">=$1.$2 <4").replace(/^!=.*/, "").replace(/\.\*$/, "")).filter(Boolean).join(" ")); }
+  }
+  return out;
+}
+/** The image whose version fits every stated range; when none fits all, the one that fits the nearest range; else the kind's default. */
+function versionImage(root: string, files: readonly string[], kind: "node" | "python"): string {
+  const want = statedVersions(root, files, kind), fits = (v: string, r: string): boolean => { try { return Bun.semver.satisfies(v, r); } catch { return false; } };
+  return (VPR_VERSIONS[kind].find(([v]) => want.every((r) => fits(v, r))) ?? VPR_VERSIONS[kind].find(([v]) => want.length > 0 && fits(v, want[0]!)) ?? VPR_VERSIONS[kind][0]!)[1];
+}
 const MANIFEST_KIND: readonly (readonly [VprKind, RegExp])[] = [["node", /^package\.json$/], ["python", /^(?:pyproject\.toml|setup\.py|requirements[\w.-]*\.txt)$/], ["go", /^go\.mod$/]];
 const listDir = (d: string): string[] => { try { return readdirSync(d); } catch { return []; } };
 /** The kind of project that owns `file`: the manifest in the nearest folder above it that has one (node, then python, then go in one folder). */
@@ -345,13 +368,15 @@ function ownerKind(root: string, file: string): VprKind | null {
     if (d === "." || d === "/" || d === "") return null;
   }
 }
-/** The kind most changed files belong to (ties: node, python, go), else the repository root's; the image is LOKI_VPR_IMAGE when set, else the pinned image for that kind (node when there is no manifest). */
+/** The kind most changed test files run under (ties: node, python, go), else the kind most changed files belong to, else the repository root's; the image is LOKI_VPR_IMAGE when set, else the pinned image of that kind in a version the repository accepts (node when there is no manifest). */
 export function pickImage(headDir: string, changed: readonly string[], env: NodeJS.ProcessEnv = process.env): { image: string; kind: VprKind | null; pinned: boolean } {
   const votes = new Map<VprKind, number>();
-  for (const f of changed) { const k = ownerKind(headDir, f); if (k) votes.set(k, (votes.get(k) ?? 0) + 1); }
+  // The tests decide: a pull request with one Python test and ten web files needs Python. With no test file, the owner of most changed files does.
+  const tests = changed.filter((f) => isTestFile(f) && existsSync(join(headDir, f))), testKind = (f: string): VprKind | null => (f.endsWith(".py") ? "python" : /\.[cm]?[jt]sx?$/.test(f) ? "node" : f.endsWith(".go") ? "go" : null);
+  for (const f of tests.length ? tests : changed) { const k = (tests.length ? testKind(f) : null) ?? ownerKind(headDir, f); if (k) votes.set(k, (votes.get(k) ?? 0) + 1); }
   const kind = votes.size ? (["node", "python", "go"] as const).reduce((a, k) => ((votes.get(k) ?? 0) > (votes.get(a) ?? 0) ? k : a), "node" as VprKind) : ownerKind(headDir, "x");
   const own = env["LOKI_VPR_IMAGE"];
-  return own ? { image: own, kind, pinned: false } : { image: VPR_IMAGES[kind ?? "node"], kind, pinned: true };
+  return own ? { image: own, kind, pinned: false } : { image: kind === "go" ? VPR_IMAGES.go : versionImage(headDir, tests.length ? tests : changed, kind ?? "node"), kind, pinned: true };
 }
 const dockerBin = (env: NodeJS.ProcessEnv): string => env["LOKI_VPR_DOCKER"] || "docker";
 /** Makes sure the image is present: an image Loki pinned is pulled once, explicitly, if missing; an image named in LOKI_VPR_IMAGE must already be there. The sandbox itself never pulls (--pull never). */
@@ -368,21 +393,23 @@ export function ensureImage(image: string, pinned: boolean, env: NodeJS.ProcessE
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
 const readJson = (p: string): Record<string, unknown> | null => { try { return JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>; } catch { return null; } };
 const parents = (d: string): string[] => { const out: string[] = []; for (let x = d; ; x = dirname(x)) { out.push(x === "" ? "." : x); if (x === "." || x === "/" || x === "") return out; } };
-/** Every package.json under `dir` outside node_modules (workspace members need theirs for the install to resolve), at most 500. */
+/** Every package.json under `dir` outside node_modules (workspace members need theirs for the install to resolve), and the patch files a lockfile can name, at most 2000. */
 function packageJsons(root: string, dir: string): string[] {
   const out: string[] = [], walk = (d: string, depth: number): void => {
     for (const n of listDir(join(root, d))) {
-      if (out.length >= 500) return;
+      if (out.length >= 2000) return;
       const rel = d === "." ? n : `${d}/${n}`;
-      if (n === "package.json") out.push(rel);
-      else if (depth < 6 && n !== "node_modules" && n !== ".git") { try { if (readdirSync(join(root, rel))) walk(rel, depth + 1); } catch { /* a file */ } }
+      if (n === "package.json" || n.endsWith(".patch")) out.push(rel);
+      else if (depth < 12 && n !== "node_modules" && n !== ".git") { try { if (readdirSync(join(root, rel))) walk(rel, depth + 1); } catch { /* a file */ } }
     }
   };
   walk(dir, 0);
   return out;
 }
-const PIP = "python -m pip install --no-cache-dir --disable-pip-version-check --no-input --only-binary=:all: --target /deps/.py";
-/** What to install for one tree, from its manifests and lockfiles read as data: the files to give the install container (only manifests, lockfiles and package manager settings, never source) and the command it runs. Install scripts are always off: npm, pnpm and yarn run with --ignore-scripts (pnpm also --ignore-pnpmfile), pip takes wheels only (--only-binary=:all:, and the project itself is never installed), go only downloads modules. Null when nothing needs installing. */
+/** Printed by the install for each Python package that could not be installed; defaultInstall turns it into a note. */
+const NOT_INSTALLED = "loki: not installed: ";
+const PIP = "python -m pip install --no-cache-dir --disable-pip-version-check --no-input --prefer-binary --target /deps/.py";
+/** What to install for one tree, from its manifests and lockfiles read as data: the files to give the install container (only manifests, lockfiles and package manager settings, never source) and the command it runs. Install scripts are always off: npm, pnpm and yarn run with --ignore-scripts (pnpm also --ignore-pnpmfile), pip prefers wheels and builds a source package when there is no wheel (in this container: no token, none of the repository's source), and the project itself is never installed, go only downloads modules. Null when nothing needs installing. */
 export function installPlan(dir: string, changed: readonly string[], kind: VprKind | null): { files: string[]; cmd: string; what: string } | { blocked: string } | null {
   const files = new Set<string>(), steps: string[] = [], what: string[] = [];
   const add = (f: string): void => { if (existsSync(join(dir, f))) files.add(f); };
@@ -404,9 +431,9 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
       if (lock === "yarn.lock") {
         if (existsSync(join(dir, at(".yarnrc.yml"))) || /^yarn@[2-9]/.test(String(root["packageManager"] ?? ""))) return { blocked: `${at("yarn.lock")}: Yarn 2 or later can run repository code during install (yarnPath, plugins), so it is not supported` };
         if (/yarn-path/.test((() => { try { return readFileSync(join(dir, at(".yarnrc")), "utf8"); } catch { return ""; } })())) return { blocked: `${at(".yarnrc")} sets yarn-path, which runs a file from the repository during install` };
-        inst = "COREPACK_HOME=/deps/.corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack yarn install --frozen-lockfile --ignore-scripts --non-interactive --cache-folder /tmp/yarn-cache";
-      } else if (lock === "pnpm-lock.yaml") inst = "COREPACK_HOME=/deps/.corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --store-dir /tmp/pnpm-store";
-      else inst = "npm ci --ignore-scripts --no-audit --no-fund --cache /tmp/npm-cache";
+        inst = "COREPACK_HOME=/deps/.corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack yarn install --frozen-lockfile --ignore-scripts --non-interactive --cache-folder /deps/.cache/yarn";
+      } else if (lock === "pnpm-lock.yaml") inst = "COREPACK_HOME=/deps/.corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --store-dir /deps/.cache/pnpm";
+      else inst = "npm ci --ignore-scripts --no-audit --no-fund --cache /deps/.cache/npm";
       for (const f of [lock, ".npmrc", ".yarnrc", "pnpm-workspace.yaml"]) add(at(f));
       for (const f of packageJsons(dir, ld)) files.add(f);
       const pm = lock === "yarn.lock" ? "yarn" : lock === "pnpm-lock.yaml" ? "pnpm" : ""; // a test script may call it, and a check run has no network: it stays in /deps/.corepack with its shim (verify-pr-sandbox.sh puts that on PATH)
@@ -418,21 +445,24 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
     const py = changed.filter((f) => f.endsWith(".py"));
     const pd = (py.length ? py : ["x.py"]).map((f) => parents(dirname(f)).find((d) => listDir(join(dir, d)).some((n) => /^(?:pyproject\.toml|setup\.py|requirements[\w.-]*\.txt)$/.test(n)))).find((d) => d !== undefined);
     if (pd === undefined) return null;
-    const at = (f: string): string => (pd === "." ? f : `${pd}/${f}`), reqs = listDir(join(dir, pd)).filter((n) => /^requirements[\w.-]*\.txt$/.test(n)).sort(), pkgs: string[] = [];
+    const at = (f: string): string => (pd === "." ? f : `${pd}/${f}`), reqs = [...listDir(join(dir, pd)).filter((n) => /^requirements[\w.-]*\.txt$/.test(n)), ...listDir(join(dir, pd, "requirements")).filter((n) => /^(?:base|main|tests?|testing|ci|dev)[\w.-]*\.txt$/.test(n)).map((n) => `requirements/${n}`)].sort(), pkgs: string[] = [];
     reqs.forEach((r) => add(at(r)));
     if (existsSync(join(dir, at("pyproject.toml")))) {
       try {
         const t = Bun.TOML.parse(readFileSync(join(dir, at("pyproject.toml")), "utf8")) as { project?: { dependencies?: unknown; "optional-dependencies"?: Record<string, unknown> }; "dependency-groups"?: Record<string, unknown> };
         const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
         pkgs.push(...strs(t.project?.dependencies));
-        for (const g of ["test", "tests", "testing", "dev"]) pkgs.push(...strs(t.project?.["optional-dependencies"]?.[g]), ...strs(t["dependency-groups"]?.[g]));
+        const group = (g: string, seen: string[] = []): string[] => (seen.includes(g) || !Array.isArray(t["dependency-groups"]?.[g]) ? [] : (t["dependency-groups"]![g] as unknown[]).flatMap((x) => (typeof x === "string" ? [x] : group(String((x as { "include-group"?: unknown } | null)?.["include-group"] ?? ""), [...seen, g]))));
+        for (const g of ["test", "tests", "testing", "unit", "ci", "dev", "develop", "development"]) pkgs.push(...strs(t.project?.["optional-dependencies"]?.[g]), ...group(g));
       } catch { return { blocked: `${at("pyproject.toml")} could not be read as TOML` }; }
     }
     const all = [...new Set(pkgs)], mentionsPytest = all.some((p) => /^pytest\b/i.test(p)) || reqs.some((r) => /^\s*pytest\b/im.test((() => { try { return readFileSync(join(dir, at(r)), "utf8"); } catch { return ""; } })()));
     if (!mentionsPytest) all.push("pytest");
     // Only a requirements file is read relative to its folder; with none, the folder is not staged at all.
-    steps.push(`${reqs.length ? `cd ${shq(`/repo/${pd}`)} && ` : ""}${PIP} ${[...reqs.flatMap((r) => ["-r", shq(r)]), ...all.map(shq)].join(" ")}`);
-    what.push(`${reqs.length ? reqs.map(at).join(", ") : "no requirements file"}${all.length ? ` and ${all.length} package(s) from pyproject.toml${mentionsPytest ? "" : " plus pytest"}` : ""} (pip, wheels only)`);
+    // One package that cannot be installed here (no wheel and no compiler, a tool for another system) must not block tests that never load it: then each is tried alone and the missing ones are named.
+    const items = [...reqs.map((r) => `-r ${shq(r)}`), ...all.map(shq)], alone = items.map((x) => `${PIP} ${x} || echo ${shq(`${NOT_INSTALLED}${x.replace(/'/g, "")}`)}`);
+    steps.push(`${reqs.length ? `cd ${shq(`/repo/${pd}`)}\n` : ""}${PIP} ${items.join(" ")} || {\n${alone.join("\n")}\n[ -d /deps/.py/pytest ]\n}`);
+    what.push(`${reqs.length ? reqs.map(at).join(", ") : "no requirements file"}${all.length ? ` and ${all.length} package(s) from pyproject.toml${mentionsPytest ? "" : " plus pytest"}` : ""} (pip)`);
   } else if (kind === "go") {
     const gd = changed.map((f) => parents(dirname(f)).find((d) => existsSync(join(dir, d, "go.mod")))).find((d) => d !== undefined) ?? (existsSync(join(dir, "go.mod")) ? "." : undefined);
     if (gd === undefined) return null;
@@ -441,7 +471,8 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
     steps.push(`cd ${shq(`/repo/${gd}`)} && GOPATH=/tmp/gopath GOMODCACHE=/deps/.gomod GOFLAGS=-mod=mod GOTOOLCHAIN=local go mod download`);
     what.push(`${at("go.mod")} (go mod download)`);
   }
-  return steps.length ? { files: [...files], cmd: `set -e\n${steps.join("\n")}`, what: what.join("; ") } : null;
+  // Caches and temp files go beside the dependencies, on disk: /tmp is memory, and a large install fills it.
+  return steps.length ? { files: [...files], cmd: `set -e\nmkdir -p /deps/.cache/tmp\nexport TMPDIR=/deps/.cache/tmp\n${steps.join("\n")}\nrm -rf /deps/.cache`, what: what.join("; ") } : null;
 }
 /** What to add to a failed install's reason when it looks like a private package registry: the registry refused (401, 403, 404), or a staged .npmrc takes a value from a variable, which is never set there. */
 function privatePackages(output: string, npmrcs: readonly string[]): string {
@@ -463,7 +494,10 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
   for (const f of plan.files) { mkdirSync(dirname(join(stage, f)), { recursive: true }); copyFileSync(join(dir, f), join(stage, f)); }
   mkdirSync(stage, { recursive: true }); mkdirSync(deps, { recursive: true }); chmodSync(deps, 0o777); // the install runs as nobody
   const r = run(stage, plan.cmd, { image, deps, install: true });
-  if (r.status === "COMPLETED" && r.exit_code === 0) { writeFileSync(done, ""); return { deps, note: `dependencies installed for the ${side} commit from ${plan.what}, install scripts off` }; }
+  if (r.status === "COMPLETED" && r.exit_code === 0) {
+    const missing = (r.output ?? "").split("\n").filter((l) => l.startsWith(NOT_INSTALLED)).map((l) => l.slice(NOT_INSTALLED.length).trim());
+    writeFileSync(done, ""); return { deps, note: `dependencies installed for the ${side} commit from ${plan.what}, install scripts off${missing.length ? `; could not be installed here, so a test that needs one fails: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}` : ""}` };
+  }
   const tail = (r.output ?? "").trim().split("\n").slice(-3).join(" | ").replace(/\s+/g, " ").slice(0, 300);
   return { blocked: `installing the ${side} commit's dependencies failed (${r.status}${r.exit_code !== null ? ` exit ${r.exit_code}` : ""}${r.detail && r.detail !== "ok" ? `: ${r.detail}` : ""})${tail ? `: ${tail}` : ""}${r.status === "COMPLETED" ? privatePackages(r.output ?? "", plan.files.filter((f) => basename(f) === ".npmrc").map((f) => readFileSync(join(stage, f), "utf8"))) : ""}` };
 }
@@ -502,7 +536,14 @@ export function defaultPackageSuites(baseDir: string, headDir: string, changed: 
 }
 
 /** The pull request's own test files, grouped by the folder and runner that run them: vitest or jest for a JS or TS test in a package whose test script or dependencies name that runner, pytest for a Python test. `deleted` are test files the pull request removes; `skipped` are test files no recognised runner can run. */
-export interface OwnTestGroup { dir: string; runner: "vitest" | "jest" | "pytest"; files: string[]; cmd: string }
+export interface OwnTestGroup { dir: string; runner: "vitest" | "jest" | "pytest"; files: string[]; cmd: string; config?: string }
+/** The ` --config <file>` of the package's test scripts when they all name one file for this runner: without it the runner starts with other settings (path aliases, environment) than the project's own. */
+function scriptConfig(dir: string, runner: string): string {
+  const scripts = Object.entries((readJson(join(dir, "package.json"))?.["scripts"] as Record<string, unknown> | undefined) ?? {}).filter(([k, v]) => /^test(?:$|:)/.test(k) && typeof v === "string") as [string, string][];
+  const named = [...new Set(scripts.flatMap(([, v]) => v.split(/&&|\|\||;/)).filter((c) => new RegExp(`(?:^|[\\s/])${runner}(?:\\s|$)`).test(c)).map((c) => /\s(?:--config|-c)[=\s]+["']?([\w./@-]+)/.exec(c)?.[1] ?? ""))];
+  const f = named.length === 1 ? named[0]! : "";
+  return f && !f.split("/").includes("..") && existsSync(join(dir, f)) ? ` --config ${shq(f)}` : "";
+}
 export function ownTestGroups(baseDir: string, headDir: string, changed: readonly string[]): { groups: OwnTestGroup[]; deleted: string[]; skipped: string[] } {
   const by = new Map<string, OwnTestGroup>(), deleted: string[] = [], skipped: string[] = [];
   for (const f of changed) {
@@ -520,13 +561,14 @@ export function ownTestGroups(baseDir: string, headDir: string, changed: readonl
     }
     if (dir === undefined || runner === null) { skipped.push(f); continue; }
     const key = `${dir}\0${runner}`, g = by.get(key) ?? { dir, runner, files: [], cmd: "" };
+    if (runner !== "pytest" && g.files.length === 0) g.config = scriptConfig(join(headDir, dir), runner);
     g.files.push(dir === "." ? f : posix.relative(dir, f));
     by.set(key, g);
   }
   for (const g of by.values()) {
     const cd = g.dir === "." ? "" : `cd ${shq(g.dir)} && `, files = g.files.map(shq).join(" ");
     const bins = parents(g.dir).map((_, i) => `$PWD${"/..".repeat(i)}/node_modules/.bin`).join(":");
-    g.cmd = g.runner === "pytest" ? `${cd}python -m pytest ${files}` : `${cd}PATH="${bins}:$PATH" ${g.runner}${g.runner === "vitest" ? " run" : ""} ${files}`;
+    g.cmd = g.runner === "pytest" ? `${cd}python -m pytest ${files}` : `${cd}PATH="${bins}:$PATH" ${g.runner}${g.runner === "vitest" ? " run" : ""}${g.config ?? ""} ${files}`;
   }
   return { groups: [...by.values()], deleted, skipped };
 }
@@ -723,9 +765,9 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   };
   const isPrep = (p: Prep | VerifyPrResult): p is Prep => !("verdict" in p);
   /** `own`: the changed files that carry the pull request's bytes in the tree that ran. */
-  const loadHit = (cmdBooted: boolean, head: SandboxResult, own: readonly string[]): { stop?: string; rec: ReturnType<typeof bootRecord> | null } => {
+  const loadHit = (cmdBooted: boolean, head: SandboxResult, own: readonly string[]): { stop?: string; hit?: string[]; rec: ReturnType<typeof bootRecord> | null } => {
     const rec = cmdBooted && head.status === "COMPLETED" ? bootRecord(head.hits) : null, hit = rec ? own.filter((f) => rec.files.has(f)) : [];
-    return hit.length > 0 ? { stop: `the PR adds or changes files that the test runner, a plugin or a conftest loads before it collects tests (recorded in the sandbox), so a passing check is not proof: ${hit.join(", ")}`, rec } : { rec };
+    return hit.length > 0 ? { hit, stop: `the PR adds or changes files that the test runner, a plugin or a conftest loads before it collects tests (recorded in the sandbox), so a passing check is not proof: ${hit.join(", ")}`, rec } : { rec };
   };
 
   /** One suite rule for both paths: a package suite passes when it exits 0 on head, or when it is red on head, both sides wrote a readable runner report with tests in it, and every test failing on head already fails on base. The note names those tests and the files that could not load. Null when every suite passes. */
@@ -764,31 +806,35 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     const own = ownTestGroups(co.baseDir, co.headDir, mine);
     res.checks = own.groups.map((g) => g.cmd);
     if (own.groups.length) suggest(own.groups[0]!, own.groups[0]!.files[0]!);
-    if (own.deleted.length > 0) return np(`${first}; and the pull request deletes test files, so its own tests cannot be the proof: ${own.deleted.join(", ")}`);
+    if (own.groups.length === 0 && own.deleted.length > 0) return np(`${first}; and the pull request only deletes test files, so it has no test of its own to run: ${few(own.deleted)}`);
     if (own.groups.length === 0) return (ran ? np : missing)(`${first}; and the pull request adds or changes no test file Loki can run (a vitest or jest test in a package that uses that runner, or a pytest test)${own.skipped.length ? `: ${own.skipped.slice(0, 5).join(", ")} need another runner` : ""}`);
     res.source = "pr-tests";
-    const cfg = runnerConfigChanged(mine, co.headDir, co.baseDir);
-    if (cfg.length > 0) return np(`the PR adds or changes test runner config, so its passing tests are not proof: ${cfg.join(", ")}`);
+    // TESTED already says the author wrote both the change and the tests, and it is never an approval: what else the author could have used to make the tests pass is named for the reader. VERIFIED keeps refusing all of it (below).
+    const cfg = runnerConfigChanged(mine, co.headDir, co.baseDir), also: string[] = [], bootHit = new Set<string>();
+    if (own.deleted.length > 0) also.push(`it deletes test files (${few(own.deleted)})`);
+    if (cfg.length > 0) also.push(`it changes files that decide how the tests run (${few(cfg)})`);
+    const setup = cfg.filter((f) => basename(f) !== "package.json" && (ALWAYS_CONFIG.test(f) || REPORT_RUNNERS.some((r) => r.config.test(basename(f))) || isProofSidePath(f)));
     const prep = prepare();
     if (!isPrep(prep)) return prep;
-    const overlay = treeWith(co.baseDir, co.headDir, mine.filter(isTestSidePath), join(workDir, "overlay")), added = addedByPr(co.baseDir, co.headDir, mine, isTestSidePath);
+    const overlay = treeWith(co.baseDir, co.headDir, mine.filter((f) => isTestSidePath(f) || setup.includes(f)), join(workDir, "overlay")), added = addedByPr(co.baseDir, co.headDir, mine, isTestSidePath);
     for (const g of own.groups) {
       const rc = reportedCheck(g.cmd);
       if ("reason" in rc) return np(rc.reason);
       const base = timed("base_s", () => deps.sandbox(overlay, rc.cmd, { image: prep.image, deps: prep.base }));
       const head = timed("head_s", () => deps.sandbox(co.headDir, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: prep.head }));
       const lh = loadHit(!!rc.boot, head, mine);
-      if (lh.stop) return np(lh.stop);
+      for (const f of lh.hit ?? []) bootHit.add(f);
       const o = judgeOwnTests(g.cmd, base, head, added);
       if (!o.ok) return { ...np(o.reason), blocked: o.blocked };
-      if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing test is not proof: ${g.cmd}`);
+      if (lh.rec?.reason) also.push(`Loki could not record everything the test runner loaded (${lh.rec.reason})`);
       res.notes.push(`${o.counted.length} test(s) in ${g.files.join(", ")} fail on the base commit and pass on the pull request`);
       const telling = g === own.groups[0] ? g.files.find((f) => o.counted.some((id) => id.startsWith(`${f} > `))) : undefined;
       if (telling) suggest(g, telling); // a file whose test really failed on base makes the better check
     }
     const sr = runSuites(prep);
     if (sr) return sr;
-    return { ...res, verdict: "TESTED", reasons: [first, TESTED_TEXT] };
+    if (bootHit.size > 0) also.push(`the test runner, a plugin or a conftest loads files it changes before any test starts (${few([...bootHit])})`);
+    return { ...res, verdict: "TESTED", reasons: [first, TESTED_TEXT, ...(also.length ? [`Read these with the tests, because they can change what a passing test means. The pull request: ${[...new Set(also)].join("; ")}.`] : [])] };
   };
 
   if (why !== null) return ownTestsPath(`no trusted issue check: ${why}`);
@@ -806,7 +852,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     reported.set(c, rc.boot ? rc.boot(rc.cmd) : rc.cmd);
   }
   const cfg = runnerConfigChanged(mine, co.headDir, co.baseDir);
-  if (cfg.length > 0) return np(`the PR adds or changes test runner config, so a passing check is not proof: ${cfg.join(", ")}`);
+  if (cfg.length > 0) return ownTestsPath(`no independent check: the pull request changes files that decide how the tests run, so a passing check is not proof: ${few(cfg)}`);
   // Different hands: what the pull request can reach that would decide its own check. A symlink it adds or changes can stand in for any test file, and a rewritten test script or import map changes what runs, so neither leaves an independent check.
   const isLink = (f: string): boolean => [co.baseDir, co.headDir].some((d) => blockedParent(d, f) === null && lstatOr(join(d, f))?.isSymbolicLink()), linked = mine.filter(isLink);
   if (linked.length > 0) return ownTestsPath(`no independent check: the pull request adds or changes symlinks, which can stand in for a test file: ${few(linked)}`);

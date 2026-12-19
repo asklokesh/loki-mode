@@ -105,7 +105,9 @@ NAME="loki-vpr-$$-${NONCE:0:8}"
 # Each node_modules under /deps gets a fresh folder in /work whose entries link to /deps; a relative link (a workspace
 # package, a pnpm store entry) is copied as the same relative link so it resolves inside /work.
 # A Python project with a src folder is tested from that folder, as an editable install would: the project itself is never
-# installed, so without it the tests import nothing, or a published copy that came in as a dependency.
+# installed, so without it the tests import nothing, or a published copy that came in as a dependency. A src that is itself
+# a package is imported by name and stays off the path. In a recorded run the recorder adds the folders after it has
+# started (loki_vpr_site.py), so a file there named like a standard module cannot run before the record.
 # shellcheck disable=SC2016  # the script is for the container shell, not this one
 WRAPPER='read -r N
 LOKI_VPR_CMD="$1" T="$2" M="$3" R="$4" H="$5" I="$6"
@@ -140,9 +142,9 @@ rm -f /cap/nm
 fi
 if [ -n "${PYTHONPATH:-}" ]; then
 find /work -maxdepth 5 \( -name node_modules -o -name .git \) -prune -o -type f \( -name pyproject.toml -o -name setup.py -o -name setup.cfg \) -print > /cap/pp 2>/dev/null
-P=""; while IFS= read -r f; do d="${f%/*}/src"; case ":$P" in *":$d:"*) ;; *) [ ! -d "$d" ] || P="$P$d:" ;; esac; done < /cap/pp
+P=""; while IFS= read -r f; do d="${f%/*}/src"; case ":$P" in *":$d:"*) ;; *) [ ! -d "$d" ] || [ -e "$d/__init__.py" ] || P="$P$d:" ;; esac; done < /cap/pp
 rm -f /cap/pp
-export PYTHONPATH="$P$PYTHONPATH"
+if [ -n "$H" ]; then export LOKI_VPR_SRC="$P"; else export PYTHONPATH="$P$PYTHONPATH"; fi
 fi
 if [ -n "$H" ]; then
 mkfifo /cap/h || setup_fail "mkfifo"
