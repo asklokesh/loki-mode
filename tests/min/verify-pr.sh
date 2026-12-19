@@ -12,8 +12,9 @@
 #             H3a-H3r loki-test fences in the issue and its comments; U1-U6 the ready-to-paste suggestion
 #   helpers   P1-P8 image pick, install plans (scripts off, lockfile only, Yarn 2 and no lockfile refused, pip wheels only), own test groups;
 #             C1-C4 the check run text and conclusions, the result file read as data, the init workflow; R1 report parsing
-#   sandbox   S1-S6 the container argv (nobody-owned tmpfs, no network for checks, dependencies read-only, install mode), no token in the
-#             docker client's environment, a setup failure is ERROR, the pinned image pulled once and LOKI_VPR_IMAGE never pulled
+#   sandbox   S1-S8 the container argv (nobody-owned tmpfs, no network for checks, dependencies read-only, install mode), no token in the
+#             docker client's environment, a setup failure is ERROR, the pinned image pulled once and LOKI_VPR_IMAGE never pulled,
+#             a package manager kept for test scripts, a Python src folder on the path
 #   cli       L1-L6 help, no experimental gate, init in a scratch repository and its default-branch warning, reseal --from (neutral TESTED, --require-verified, a refused
 #             post is a warning, the posted body, a result for another commit)
 #   servers   V1-V6 host confusion, GH_HOST, the scoped fetch header, private packages, the generated file; K1-K4 the CLI against a git that stands in
@@ -73,6 +74,15 @@ lim="$(LOKI_VPR_MEMORY=4g LOKI_VPR_CPUS=1.5 LOKI_VPR_DISK=768m bash "$SB" --repo
 bad_lim="$(LOKI_VPR_MEMORY='2g --privileged' bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --print-argv 2>&1; echo "rc=$?")"
 case "$lim" in *"size=768m"*"--memory 4g"*"--cpus 1.5"*) case "$bad_lim" in *"rc=2"*) ok "S3 one override each (LOKI_VPR_MEMORY, LOKI_VPR_CPUS, LOKI_VPR_DISK); a value that is not a size is refused" ;; *) bad "S3 bad limit accepted: $bad_lim" ;; esac ;;
     *) bad "S3 limits: $lim" ;; esac
+mkdir -p "$T/deps7/.corepack/bin" "$T/deps7/.py"
+pargv="$(bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps7" --cmd true --image img:1 --print-argv | tr '\n' ' ')"
+case "$argv" in *COREPACK*) bad "S7 corepack settings without a package manager in /deps" ;; *)
+    case "$pargv" in *"COREPACK_HOME=/deps/.corepack"*"COREPACK_ENABLE_NETWORK=0"*"pnpm_config_verify_deps_before_run=false"*":/deps/.corepack/bin "*) ok "S7 a kept package manager is last on PATH, offline, and never installs by itself" ;; *) bad "S7 corepack argv: $pargv" ;; esac ;; esac
+# S8 runs the wrapper's own lines that find src folders, with /work and /cap moved into the temp folder.
+mkdir -p "$T/s8/work/backend/src" "$T/s8/work/lib/src" "$T/s8/work/node_modules/x/src" "$T/s8/cap"; touch "$T/s8/work/backend/pyproject.toml" "$T/s8/work/node_modules/x/setup.py"
+sed -n '/^if \[ -n "${PYTHONPATH:-}" \]; then$/,/^fi$/p' "$SB" | sed "s#/work#$T/s8/work#g; s#/cap#$T/s8/cap#g" > "$T/s8/run.sh"; echo 'printf "%s" "${PYTHONPATH:-none}"' >> "$T/s8/run.sh"
+s8="$(PYTHONPATH=/deps/.py sh "$T/s8/run.sh")|$(env -u PYTHONPATH sh "$T/s8/run.sh")"
+[ "$s8" = "$T/s8/work/backend/src:/deps/.py|none" ] && ok "S8 a Python project's src folder comes before the installed packages; a src folder with no project file, and node_modules, do not count" || bad "S8 src path: $s8"
 # A docker stub: info and image inspect succeed (unless the pull marker says otherwise), run answers the nonce protocol.
 cat > "$T/bin/docker" <<'SH'
 #!/bin/bash

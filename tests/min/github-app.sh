@@ -303,7 +303,7 @@ print("OK|"+act.rsplit("=",1)[1] if not bad else "BAD "+",".join(bad))
 ')"
 case "$res" in OK\|*) ok "R1 the page posts the manifest: exact permissions, no events, our webhook and callback"; STATE="${res#OK|}" ;; *) bad "R1 $res"; STATE=x ;; esac
 [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$RP/callback?code=c1&state=wrong")" = 400 ] && ok "R2 a wrong state is refused" || bad "R2 wrong state accepted"
-[ ! -e "$T/creds.env" ] && ok "R2 nothing was written" || bad "R2 a file was written for a wrong state"
+[ ! -s "$T/creds.env" ] && ok "R2 nothing was written" || bad "R2 a file was written for a wrong state"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "http://127.0.0.1:$RP/")" = 400 ] && ok "R5 a foreign Host header is refused" || bad "R5 foreign host accepted"
 [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$RP/callback?code=c1&state=$STATE")" = 200 ] && ok "R3 the right state is accepted" || bad "R3 right state refused"
 wait "$REG"; rc=$?

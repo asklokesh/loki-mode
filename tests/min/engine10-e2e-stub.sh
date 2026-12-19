@@ -1708,7 +1708,7 @@ print(any(c.get("name") == "security scan" for c in rec.get("checks", [])), sum(
       sum(str(n).startswith("not pushed: the security scan matched a secret at ") for n in done.get("not_proven", [])))
 PY
 }
-run_pr pushsecret none LOKI_RISK_TIER=low E2E_STUB_SECRET=1
+run_pr pushsecret none LOKI_RISK_TIER=low E2E_STUB_SECRET=1 E2E_STUB_SECRET_KEY=token # an apiKey line raises the tier by itself (check_result.ts SEM_RULES), and then verify scans first
 f="$(push_scan_facts)"; br="loki/$(basename "$RUNDIR")"
 [ "$f" = 'False 0 1 fail ["calc.ts:5"] True 1' ] && ok "push scan: a low risk run that adds a secret opens no PR; verify did not scan, the push step did, and events.jsonl names calc.ts:5" || { bad "push scan secret facts: $f"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ -z "$(git -C "$D/origin.git" rev-parse --verify -q "$br")" ] && ok "push scan: nothing was pushed" || bad "push scan: $br reached the origin"

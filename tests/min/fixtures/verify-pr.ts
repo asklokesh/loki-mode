@@ -370,6 +370,13 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   expect("P6 pnpm: --ignore-scripts and --ignore-pnpmfile", pq && "cmd" in pq && /--ignore-scripts --ignore-pnpmfile/.test(pq.cmd), JSON.stringify(pq));
   const pyp = vp.installPlan(py.headDir, py.changed, "python");
   expect("P7 python: wheels only into /deps/.py, the pyproject dependencies and test extra, never the project itself", pyp && "cmd" in pyp && /--only-binary=:all: --target \/deps\/\.py 'requests>=2' 'pytest>=8'$/.test(pyp.cmd) && !/ \.( |$)/.test(pyp.cmd), JSON.stringify(pyp));
+  expect("P9 pnpm: the package manager and its shim stay in /deps/.corepack, so a test script that calls it runs with no network", pq && "cmd" in pq && /corepack enable --install-directory \/deps\/\.corepack\/bin pnpm/.test(pq.cmd) && /COREPACK_HOME=\/deps\/\.corepack /.test(pq.cmd) && !/COREPACK_HOME=\/tmp/.test(pq.cmd) && plan && "cmd" in plan && !/corepack/.test(plan.cmd), JSON.stringify(pq));
+  const sub = trees({ "backend/pyproject.toml": "[project]\nname='x'\ndependencies=['requests>=2']\n", "backend/a.py": "x" }, { "backend/a.py": "y" });
+  const ps = vp.installPlan(sub.headDir, sub.changed, "python");
+  expect("P10 python: a subfolder with only pyproject.toml installs without entering that folder, which is not staged", ps && "cmd" in ps && ps.files.length === 0 && !/\bcd /.test(ps.cmd) && /'requests>=2'/.test(ps.cmd), JSON.stringify(ps));
+  const subr = trees({ "backend/requirements.txt": "requests\n", "backend/a.py": "x" }, { "backend/a.py": "y" });
+  const pr2 = vp.installPlan(subr.headDir, subr.changed, "python");
+  expect("P11 python: a requirements file is read from its own folder", pr2 && "cmd" in pr2 && pr2.files.join() === "backend/requirements.txt" && /cd '\/repo\/backend' && .* -r 'requirements\.txt'/.test(pr2.cmd), JSON.stringify(pr2));
   const g = vp.ownTestGroups(py.baseDir, py.headDir, py.changed);
   expect("P8 a Python test groups under pytest at the project folder", g.groups.length === 1 && g.groups[0].runner === "pytest" && g.groups[0].cmd === "python -m pytest 'tests/test_a.py'", JSON.stringify(g));
 }

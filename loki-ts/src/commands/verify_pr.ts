@@ -400,11 +400,13 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
       if (lock === "yarn.lock") {
         if (existsSync(join(dir, at(".yarnrc.yml"))) || /^yarn@[2-9]/.test(String(root["packageManager"] ?? ""))) return { blocked: `${at("yarn.lock")}: Yarn 2 or later can run repository code during install (yarnPath, plugins), so it is not supported` };
         if (/yarn-path/.test((() => { try { return readFileSync(join(dir, at(".yarnrc")), "utf8"); } catch { return ""; } })())) return { blocked: `${at(".yarnrc")} sets yarn-path, which runs a file from the repository during install` };
-        inst = "COREPACK_HOME=/tmp/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack yarn install --frozen-lockfile --ignore-scripts --non-interactive --cache-folder /tmp/yarn-cache";
-      } else if (lock === "pnpm-lock.yaml") inst = "COREPACK_HOME=/tmp/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --store-dir /tmp/pnpm-store";
+        inst = "COREPACK_HOME=/deps/.corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack yarn install --frozen-lockfile --ignore-scripts --non-interactive --cache-folder /tmp/yarn-cache";
+      } else if (lock === "pnpm-lock.yaml") inst = "COREPACK_HOME=/deps/.corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --store-dir /tmp/pnpm-store";
       else inst = "npm ci --ignore-scripts --no-audit --no-fund --cache /tmp/npm-cache";
       for (const f of [lock, ".npmrc", ".yarnrc", "pnpm-workspace.yaml"]) add(at(f));
       for (const f of packageJsons(dir, ld)) files.add(f);
+      const pm = lock === "yarn.lock" ? "yarn" : lock === "pnpm-lock.yaml" ? "pnpm" : ""; // a test script may call it, and a check run has no network: it stays in /deps/.corepack with its shim (verify-pr-sandbox.sh puts that on PATH)
+      if (pm) steps.push(`mkdir -p /deps/.corepack/bin && corepack enable --install-directory /deps/.corepack/bin ${pm}`);
       steps.push(`rm -rf /deps/.src && mkdir /deps/.src && cp -R /repo/. /deps/.src/ && cd ${shq(`/deps/.src/${ld}`)} && ${inst} && cd /deps/.src && find . -name node_modules -prune -type d | while IFS= read -r n; do mkdir -p "/deps/$(dirname "$n")" && rm -rf "/deps/$n" && mv "$n" "/deps/$n" || exit 1; done && cd /deps && rm -rf /deps/.src`);
       what.push(`${at(lock)} (${inst.split(" --")[0]!.replace(/^COREPACK\S+ COREPACK\S+ /, "")})`);
     }
@@ -424,7 +426,8 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
     }
     const all = [...new Set(pkgs)], mentionsPytest = all.some((p) => /^pytest\b/i.test(p)) || reqs.some((r) => /^\s*pytest\b/im.test((() => { try { return readFileSync(join(dir, at(r)), "utf8"); } catch { return ""; } })()));
     if (!mentionsPytest) all.push("pytest");
-    steps.push(`cd ${shq(`/repo/${pd}`)} && ${PIP} ${[...reqs.flatMap((r) => ["-r", shq(r)]), ...all.map(shq)].join(" ")}`);
+    // Only a requirements file is read relative to its folder; with none, the folder is not staged at all.
+    steps.push(`${reqs.length ? `cd ${shq(`/repo/${pd}`)} && ` : ""}${PIP} ${[...reqs.flatMap((r) => ["-r", shq(r)]), ...all.map(shq)].join(" ")}`);
     what.push(`${reqs.length ? reqs.map(at).join(", ") : "no requirements file"}${all.length ? ` and ${all.length} package(s) from pyproject.toml${mentionsPytest ? "" : " plus pytest"}` : ""} (pip, wheels only)`);
   } else if (kind === "go") {
     const gd = changed.map((f) => parents(dirname(f)).find((d) => existsSync(join(dir, d, "go.mod")))).find((d) => d !== undefined) ?? (existsSync(join(dir, "go.mod")) ? "." : undefined);
