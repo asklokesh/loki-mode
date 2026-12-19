@@ -133,6 +133,8 @@ export interface VerifyPrResult {
   blocked: boolean;
   /** True when there was no usable proof to run (missing), as opposed to proof that ran and failed. */
   noProof?: boolean;
+  /** True only when a test or check Loki ran fails on the pull request and the base commit does not explain it, or the pull request removed the package's test script. Only then is the "Loki verify" check red. */
+  failed?: true;
   /** Every linked issue considered: author, association, last edit, and whether it was trusted as a check source. */
   issues: { ref: string; author: string | null; association: string | null; updatedAt: string | null; trusted: boolean }[];
   notes: string[];
@@ -149,6 +151,8 @@ export interface VerifyPrResult {
   durations?: Record<string, number>;
 }
 
+/** One block of what a VERIFIED or TESTED result does not show. */
+export const NOT_SHOWN_TEXT = "Only the tests listed above ran, on these two commits, in a container with no network. This does not show that the change is complete, that it is safe to deploy, or that code these tests do not reach still works.";
 /** The pull request's own tests and the issue check give different kinds of proof; this sentence says which one TESTED is. */
 export const TESTED_TEXT = "The pull request's own tests fail on the base commit and pass on the pull request. The same author wrote the change and the tests, so this is not independent proof.";
 
@@ -727,18 +731,19 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   /** One suite rule for both paths: a package suite passes when it exits 0 on head, or when it is red on head, both sides wrote a readable runner report with tests in it, and every test failing on head already fails on base. The note names those tests and the files that could not load. Null when every suite passes. */
   const runSuites = (prep: Prep): VerifyPrResult | null => {
     const ps = deps.packageSuites(co.baseDir, co.headDir, mine);
-    if (ps.removed.length > 0) return np(mine.some((f) => basename(f) === "package.json") ? `package test script removed by the PR: ${ps.removed.join(", ")}` : `the pull request's branch does not have the package test script the base commit has, so update the branch: ${ps.removed.join(", ")}`);
+    if (ps.removed.length > 0) return mine.some((f) => basename(f) === "package.json") ? { ...np(`package test script removed by the PR: ${ps.removed.join(", ")}`), failed: true } : np(`the pull request's branch does not have the package test script the base commit has, so update the branch: ${ps.removed.join(", ")}`);
     if (ps.suites.length === 0) res.notes.push("no package suites found");
     for (const s of ps.suites) {
       const rep = ps.reported?.[s];
       const r = timed("suites_s", () => deps.sandbox(co.headDir, rep ?? s, { image: prep.image, deps: prep.head }));
       if (r.status === "BLOCKED") return { ...np(`sandbox blocked on package suite: ${s}`), blocked: true };
       if (r.status === "COMPLETED" && r.exit_code === 0) { res.notes.push(`package suite passed on the pull request: ${s}`); continue; }
-      if (!rep || r.status !== "COMPLETED") return np(`package suite did not pass (${r.status} ${r.exit_code}): ${s}`);
+      if (r.status !== "COMPLETED") return np(`package suite did not pass (${r.status} ${r.exit_code}): ${s}`);
+      if (!rep) return np(`the package suite fails on the pull request (exit ${r.exit_code}) and its test script is not one vitest or jest call, so Loki cannot tell whether the change caused it: ${s}`);
       const b = timed("suites_s", () => deps.sandbox(co.baseDir, rep, { image: prep.image, deps: prep.base }));
       if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
       const sub = suiteAlreadyFailing(r, b);
-      if (!sub.ok) return np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${s}; ${sub.reason}`);
+      if (!sub.ok) return { ...np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${s}; ${sub.reason}`), ...(sub.failed ? { failed: true as const } : {}) };
       const failing = sub.already.filter((f) => !f.load).map((f) => f.id), unloadable = [...new Set(sub.already.filter((f) => f.load).map((f) => f.id.split(" > ")[0]!))], first = (sub.already[0]?.message ?? "").trim().split("\n")[0]!.slice(0, 160);
       res.notes.push(`package suite ${s}: ${sub.already.length} failure(s) on the pull request already fail on the base commit (the same tests by name), so the pull request did not cause them${failing.length ? `; tests: ${few(failing)}` : ""}${unloadable.length ? `; files that could not load on either commit: ${few(unloadable, 10)}` : ""}${first ? ` (first failure: ${first})` : ""}`);
     }
@@ -827,9 +832,9 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       // Does it pass with the pull request's own files and dependencies? Then it is the pull request's proof; if not, the trusted check failed.
       const whole = timed("head_s", () => deps.sandbox(co.headDir, cmd, { image: prep.image, deps: prep.head })), w = judgeF2p(c, base, whole);
       if (w.ok) return ownTestsPath(`no independent check: the linked issue's check passes only with ${[...(tests.length ? [`test-side files the pull request adds or changes (${few(tests)})`] : []), ...(depFiles.length ? [`package manifests or dependencies it changes (${few(depFiles)})`] : []), ...(old.length ? [`the older files of a branch that is behind its base commit (${few(old)}; update the branch)`] : [])].join(" and ")}, so ${tests.length + depFiles.length > 0 ? "it is the pull request's own proof" : "it does not hold with the base commit's files"}: ${c}`, true);
-      return { ...np(w.reason), blocked: w.blocked };
+      return { ...np(w.reason), blocked: w.blocked, ...(w.failed ? { failed: true as const } : {}) };
     }
-    if (!o.ok) return { ...np(o.reason), blocked: o.blocked };
+    if (!o.ok) return { ...np(o.reason), blocked: o.blocked, ...(o.failed ? { failed: true as const } : {}) };
     if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing check is not proof: ${c}`);
     const names = reportedFiles(head.report), ran = kept.filter((f) => reportNamesFile(names, f));
     if (ran.length > 0) return ownTestsPath(`no independent check: the linked issue's check ran tests in files the pull request adds or changes (${few(ran)}): ${c}`, true);
@@ -868,19 +873,19 @@ export function receiptStatus(res: VerifyPrResult): { context: "loki/receipt"; s
 /** The exit code for a result: 0 VERIFIED, 5 TESTED, 2 blocked, 3 no proof to run, 4 the proof ran and did not hold. */
 export const exitCodeFor = (res: VerifyPrResult): number => (res.verdict === "VERIFIED" ? 0 : res.verdict === "TESTED" ? 5 : res.blocked ? 2 : res.noProof ? 3 : 4);
 
-/** The "Loki verify" check run for a result, written for a person: the result first, what ran, base against head, why, and how to make it provable. success only for VERIFIED on the default branch; neutral for VERIFIED on another one, TESTED, no proof and blocked; failure when the proof ran and did not hold. A result for another commit than `headSha` is neutral and says so. */
+/** The "Loki verify" check run for a result, written for a person: the result first, what ran, base against head, why, and how to make it provable. success only for VERIFIED on the default branch; neutral for VERIFIED on another one, TESTED, no proof and blocked; failure only when a test that passed on the base commit fails on the pull request (result.failed), the trusted issue's check still fails on it, or it removed the package's test script; other NOT PROVEN is neutral. A result for another commit than `headSha` is neutral and says so. */
 export interface CheckRun { name: "Loki verify"; head_sha: string; status: "completed"; conclusion: "success" | "neutral" | "failure"; output: { title: string; summary: string } }
 export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
   const sha = headSha ?? res.head ?? "", short = (s: string | null): string => (s ? s.slice(0, 7) : "unknown");
   if (headSha && res.head !== null && res.head !== headSha) return { name: "Loki verify", head_sha: sha, status: "completed", conclusion: "neutral", output: { title: "No result for this commit", summary: `The result Loki received is for commit ${short(res.head)}, not ${short(headSha)}, so it says nothing about this commit. Re-run the check.` } };
   const kind = res.verdict === "VERIFIED" ? "VERIFIED" : res.verdict === "TESTED" ? "TESTED" : res.blocked ? "BLOCKED" : res.noProof ? "NO PROOF" : "NOT PROVEN";
-  const conclusion = kind === "VERIFIED" ? (res.limit === undefined ? "success" : "neutral") : kind === "NOT PROVEN" ? "failure" : "neutral";
+  const conclusion = kind === "VERIFIED" ? (res.limit === undefined ? "success" : "neutral") : kind === "NOT PROVEN" && res.failed === true ? "failure" : "neutral";
   const title = {
     VERIFIED: `Verified${res.limit === undefined ? "" : ", but not against the default branch"}: the linked issue's check fails on the base commit and passes here`,
     TESTED: "Tested: the pull request's own tests fail on the base commit and pass here",
     BLOCKED: "Blocked: Loki could not run the checks (this says nothing about the code)",
     "NO PROOF": "No proof: there was nothing Loki could run",
-    "NOT PROVEN": "Not proven: the checks ran and did not hold",
+    "NOT PROVEN": res.failed === true ? "Not proven: a test fails on this pull request" : "Not proven: the tests that ran do not show that the change works",
   }[kind];
   const line = (s: string, max = 400): string => s.replace(/\s+/g, " ").slice(0, max);
   const issue = res.issues.find((i) => i.trusted) ?? res.issues[0];
@@ -891,9 +896,11 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
     "", "The command must run vitest, jest, pytest or bun test. Loki runs it on the base commit and on this pull request, each in a fresh container."];
   const summary = [`**${kind}**`, "",
     ...(kind === "TESTED" ? [TESTED_TEXT, ""] : []),
+    ...(kind === "NOT PROVEN" ? [res.failed === true ? "A test fails on this pull request and not on the base commit, or the pull request removed the tests. The reason is under Why." : "Nothing here says the change is wrong. Loki could not show that it works. The reason is under Why.", ""] : []),
     `Base \`${short(res.base)}\` against head \`${short(res.head)}\`${res.image ? `, in ${res.image.split("@")[0]} with no network and no token` : ""}${res.durations?.["total_s"] !== undefined ? `, ${res.durations["total_s"]}s` : ""}.`,
     ...(res.checks.length ? ["", `**What ran** (from ${res.source === "pr-tests" ? "the pull request's own tests" : "the linked issue"})`, "", ...res.checks.slice(0, 10).map((c) => `- \`${line(c).replace(/`/g, "'")}\``)] : []),
     ...(res.reasons.some((r) => r !== TESTED_TEXT) ? ["", "**Why**", "", ...res.reasons.filter((r) => r !== TESTED_TEXT).map((r) => `- ${line(r)}`)] : []),
+    ...(kind === "VERIFIED" || kind === "TESTED" ? ["", "**What this does not show**", "", NOT_SHOWN_TEXT] : []),
     ...(res.notes.length ? ["", "**Notes**", "", ...res.notes.slice(0, 12).map((n) => `- ${line(n, 1500)}`)] : []),
     ...how].join("\n");
   return { name: "Loki verify", head_sha: sha, status: "completed", conclusion, output: { title, summary: summary.slice(0, 60000) } };
@@ -911,7 +918,7 @@ export function readResultFile(text: string): VerifyPrResult | null {
   const issues = (Array.isArray(j["issues"]) ? j["issues"] : []).filter((i): i is Record<string, unknown> => !!i && typeof i === "object").slice(0, 10).map((i) => ({ ref: String(i["ref"] ?? ""), author: typeof i["author"] === "string" ? i["author"] : null, association: typeof i["association"] === "string" ? i["association"] : null, updatedAt: null, trusted: i["trusted"] === true }));
   const durations = j["durations"] && typeof j["durations"] === "object" ? Object.fromEntries(Object.entries(j["durations"] as object).filter(([, v]) => typeof v === "number")) : undefined;
   return { verdict: j["verdict"] as VerifyPrResult["verdict"], reasons: strs(j["reasons"]), pr: { repo: pr.repo, number: pr.number as number, ...(pr.host === undefined || pr.host === GITHUB ? {} : { host: pr.host as string }) }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
-    blocked: j["blocked"] === true, noProof: j["noProof"] === true, issues, notes: strs(j["notes"]), limit: j["limit"] === undefined ? undefined : String(j["limit"]).slice(0, 300), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
+    blocked: j["blocked"] === true, noProof: j["noProof"] === true, ...(j["failed"] === true ? { failed: true as const } : {}), issues, notes: strs(j["notes"]), limit: j["limit"] === undefined ? undefined : String(j["limit"]).slice(0, 300), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
     suggestedCheck: typeof j["suggestedCheck"] === "string" ? j["suggestedCheck"].slice(0, 500) : undefined,
     suggestedTest: (() => { const t = j["suggestedTest"] as { path?: unknown; content?: unknown } | undefined; return t && typeof t.path === "string" && typeof t.content === "string" && PASTE_PATH.test(t.path) && Buffer.byteLength(t.content) <= FENCE_FILE_BYTES ? { path: t.path, content: t.content } : undefined; })(), image: typeof j["image"] === "string" ? j["image"].slice(0, 200) : undefined, durations };
 }

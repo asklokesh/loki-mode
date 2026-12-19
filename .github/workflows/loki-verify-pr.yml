@@ -21,8 +21,8 @@
 #   report   holds checks: write, checks out nothing and runs no pull request code. It reads the result as data
 #            (`loki verify-pr reseal --from`, which rejects a file that is not a verify-pr result) and posts one
 #            check run, "Loki verify", on the pull request's head commit: success only for VERIFIED on the
-#            default branch; neutral for VERIFIED on another one, TESTED, no proof and blocked; failure when the
-#            proof ran and did not hold. With require-verified every result but success is posted as failure, because
+#            default branch; neutral for VERIFIED on another one, TESTED, no proof, blocked and NOT PROVEN; failure
+#            only when a test fails that the base commit does not explain (the result says failed). With require-verified every result but success is posted as failure, because
 #            GitHub lets a neutral check satisfy a required one. A result for another commit is posted as neutral. A fork's read-only token cannot post: that is a warning and the job summary
 #            still has the result.
 # A called workflow can only lower the caller's token permissions, so the calling job must grant contents: read,

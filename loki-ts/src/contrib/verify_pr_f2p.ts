@@ -8,7 +8,7 @@ import { scanJunitCases } from "../util/python.ts";
 export interface SandboxResult { status: "COMPLETED" | "TIMEOUT" | "ERROR" | "BLOCKED"; exit_code: number | null; detail?: string; output?: string; report?: string; hits?: string }
 export type F2pOutcome =
   | { ok: true }
-  | { ok: false; blocked: boolean; reason: string };
+  | { ok: false; blocked: boolean; reason: string; failed?: true };
 
 const MAX_CHECKS = 5;
 export const MAX_CMD = 500;
@@ -123,7 +123,7 @@ export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult
     if (r.status !== "COMPLETED" || r.exit_code === null) return { ok: false, blocked: false, reason: `check did not complete on ${side} (${r.status}): ${check}` };
   }
   if (base.exit_code === 0) return { ok: false, blocked: false, reason: `check does not discriminate (passes on base): ${check}` };
-  if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `check still fails on head (exit ${head.exit_code}): ${check}` };
+  if (head.exit_code !== 0) return { ok: false, blocked: false, failed: true, reason: `check still fails on head (exit ${head.exit_code}): ${check}` };
   if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${check}` };
   return { ok: true };
 }
@@ -208,7 +208,7 @@ export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxRes
     if (r.status === "BLOCKED") return { ok: false, blocked: true, reason: `sandbox blocked on ${side}: ${r.detail ?? "unavailable"}` };
     if (r.status !== "COMPLETED" || r.exit_code === null) return { ok: false, blocked: false, reason: `the pull request's tests did not complete on ${side} (${r.status}${r.detail ? `: ${r.detail}` : ""}): ${cmd}` };
   }
-  if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `the pull request's tests fail on the pull request itself (exit ${head.exit_code}): ${cmd}` };
+  if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `the pull request's tests fail in Loki's container (exit ${head.exit_code}), which has no network and no services, so Loki cannot tell whether the change or the container is the cause: ${cmd}` };
   if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${cmd}` };
   if (base.exit_code === 0) return { ok: false, blocked: false, reason: `the pull request's tests also pass on the base commit, so they do not show what the change does: ${cmd}` };
   const b = parseReport(base.report), h = parseReport(head.report);
@@ -228,12 +228,13 @@ export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxRes
 }
 
 /** A package suite red on head still passes (for TESTED and for VERIFIED) when both sides wrote a readable runner report with tests in it and every test failing on head already fails on base. `already` lists those failures for the notes. */
-export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string } {
+export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string; failed?: true } {
   if (base.status !== "COMPLETED") return { ok: false, reason: `the suite did not complete on the base commit (${base.status}${base.detail ? `: ${base.detail}` : ""}), so its failures on head cannot be compared` };
   const h = parseReport(head.report), b = parseReport(base.report);
   if (!h || !b || h.run === 0 || b.run === 0) return { ok: false, reason: "the suite left no readable runner report with tests in it on both sides, so its failures on head cannot be compared" };
   if (h.failures.length === 0) return { ok: false, reason: `the suite exited ${head.exit_code} on head with no failing test in its report` };
   const old = new Set(b.failures.map((f) => f.id)), fresh = h.failures.filter((f) => !old.has(f.id));
-  if (fresh.length > 0) return { ok: false, reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => f.id).join("; ")}` };
+  // Red only for a test that passed on base: a new test that fails on head is not a regression.
+  if (fresh.length > 0) return { ok: false, ...(fresh.some((f) => b.passed.has(f.id)) ? { failed: true as const } : {}), reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => f.id).join("; ")}` };
   return { ok: true, already: h.failures };
 }

@@ -92,7 +92,7 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   const r2 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1) : done(0, junit([{ name: "doubles" }]))));
   expect("T5b base red with no runner report: NOT PROVEN", r2.res.verdict === "NOT PROVEN" && /without a readable runner report/.test(r2.res.reasons.join(" ")), JSON.stringify(r2.res.reasons));
   const r3 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "x" }]))));
-  expect("T5c own tests red on head: NOT PROVEN", r3.res.verdict === "NOT PROVEN" && /fail on the pull request itself/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res.reasons));
+  expect("T5c own tests red on head: NOT PROVEN", r3.res.verdict === "NOT PROVEN" && /fail in Loki's container \(exit 1\).*no network and no services/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res.reasons));
 }
 // T6: suites. Red on head with every failing test already failing on base: TESTED with a note. A new failure, or no report, is NOT PROVEN.
 {
@@ -380,16 +380,51 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const g = vp.ownTestGroups(py.baseDir, py.headDir, py.changed);
   expect("P8 a Python test groups under pytest at the project folder", g.groups.length === 1 && g.groups[0].runner === "pytest" && g.groups[0].cmd === "python -m pytest 'tests/test_a.py'", JSON.stringify(g));
 }
+// F: red only when a test fails. res.failed is true only for a suite test that passed on base and fails on head, a trusted issue check that still
+// fails on head, or a removed package test script; every other NOT PROVEN is neutral (checkRunFor). The verdict and exit code do not change.
+{
+  const conc = (r: { res: object }) => vp.checkRunFor(r.res).conclusion as string;
+  const own = (s: string) => (s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
+  const r1 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : done(0, junit([{ name: "doubles" }]))));
+  expect("F1 own tests pass on both commits: NOT PROVEN, exit 4, a neutral check, not failed", r1.res.verdict === "NOT PROVEN" && r1.code === 4 && r1.res.failed === undefined && conc(r1) === "neutral" && vp.checkRunFor(r1.res).output.title === "Not proven: the tests that ran do not show that the change works", JSON.stringify(r1.res));
+  const r2 = run(trees(BASE, { "src/calc.ts": "export function double(x: number) { return x * 2 }\nexport function triple(x: number) { return x * 3 }\n", "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "triples", fail: "TypeError: (0 , __vi_import_0__.triple) is not a function" }])) : done(0, junit([{ name: "triples" }]))));
+  expect("F2 tests fail on base only for a name the PR adds: neutral, not failed", r2.res.verdict === "NOT PROVEN" && r2.res.failed === undefined && conc(r2) === "neutral", JSON.stringify(r2.res));
+  const r3 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "x" }]))));
+  expect("F3 own tests fail on head: neutral with the container reason, not failed", r3.res.failed === undefined && conc(r3) === "neutral" && /fail in Loki's container \(exit 1\), which has no network and no services, so Loki cannot tell whether the change or the container is the cause/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res));
+  const was = junit([{ name: "db", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }]);
+  const r4 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "now broken", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }])) : done(1, was)) : own(s)));
+  expect("F4 a suite test that passed on base fails on head: failed, a failure check, still exit 4", r4.res.verdict === "NOT PROVEN" && r4.res.failed === true && r4.code === 4 && conc(r4) === "failure" && vp.checkRunFor(r4.res).output.title === "Not proven: a test fails on this pull request", JSON.stringify(r4.res));
+  const r4b = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }])) : done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }]))) : own(s)));
+  expect("F4b a suite test failing on both commits is not a regression: TESTED, not failed", r4b.res.verdict === "TESTED" && r4b.res.failed === undefined, JSON.stringify(r4b.res));
+  const r4c = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "new", fail: "y", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }])) : done(1, was)) : own(s)));
+  expect("F4c a new suite test that fails on head and has no result on base is not a regression: neutral, not failed", r4c.res.verdict === "NOT PROVEN" && r4c.res.failed === undefined && conc(r4c) === "neutral", JSON.stringify(r4c.res));
+  const chk = { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" };
+  const r5 = run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1)), chk);
+  expect("F5 the trusted issue's check still fails on the pull request: failed, a failure check", r5.res.failed === true && conc(r5) === "failure" && r5.code === 4, JSON.stringify(r5.res));
+  const r5b = run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : done(0, junit([{ name: "doubles" }]))), chk);
+  expect("F5b a trusted issue check that also passes on base does not discriminate: neutral, not failed", r5b.res.verdict === "NOT PROVEN" && r5b.res.failed === undefined && conc(r5b) === "neutral", JSON.stringify(r5b.res));
+  const noScript = JSON.stringify({ name: "calc", devDependencies: { vitest: "^2" } });
+  const r6 = run(trees(BASE, { ...headChange, "package.json": noScript }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)));
+  expect("F6 the PR removes the package test script: failed, a failure check", r6.res.verdict === "NOT PROVEN" && r6.res.failed === true && /test script removed/.test(r6.res.reasons.join(" ")) && conc(r6) === "failure", JSON.stringify(r6.res));
+  const r6b = run(trees(BASE, { "src/calc.ts": "x\n", "tests/calc.test.ts": null }), () => done(0));
+  expect("F6b the PR deletes a test file: neutral, not failed (the deletion is named in the reason)", r6b.res.failed === undefined && conc(r6b) === "neutral" && /deletes test files/.test(r6b.res.reasons.join(" ")), JSON.stringify(r6b.res));
+  const r7 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(1) : own(s)), { packageSuites: () => ({ suites: ["npm test"], removed: [] }) });
+  expect("F7 a package suite that fails on head and has no single vitest or jest script: neutral, the new reason, not failed", r7.res.failed === undefined && conc(r7) === "neutral" && /the package suite fails on the pull request \(exit 1\) and its test script is not one vitest or jest call, so Loki cannot tell whether the change caused it: npm test/.test(r7.res.reasons.join(" ")), JSON.stringify(r7.res));
+  const sav = (o: object) => vp.readResultFile(JSON.stringify({ verdict: "NOT PROVEN", pr: { repo: "o/r", number: 3 }, base: null, head: "b".repeat(40), ...o }));
+  expect("F8 a saved result keeps failed: true and drops any other value", sav({ failed: true })?.failed === true && sav({ failed: "yes" })?.failed === undefined && sav({})?.failed === undefined && vp.checkRunFor(sav({ failed: true })!).conclusion === "failure" && vp.checkRunFor(sav({ failed: "yes" })!).conclusion === "neutral", "failed");
+}
 // C: the check run and the result file.
 {
   const base = { reasons: [], pr: { repo: "o/r", number: 3 }, base: "a".repeat(40), head: "b".repeat(40), checks: ["c"], criteria: 0, blocked: false, issues: [], notes: [] };
   const c = (over: object, head?: string) => vp.checkRunFor({ ...base, verdict: "NOT PROVEN", ...over }, head);
   const got = [c({ verdict: "VERIFIED" }).conclusion, c({ verdict: "TESTED" }).conclusion, c({ blocked: true }).conclusion, c({ noProof: true }).conclusion, c({}).conclusion, c({ verdict: "VERIFIED" }, "c".repeat(40)).conclusion].join(",");
-  expect("C1 check conclusions: VERIFIED success; TESTED, blocked and no proof neutral; ran and failed failure; a result for another commit neutral", got === "success,neutral,neutral,neutral,failure,neutral", got);
+  expect("C1 check conclusions: VERIFIED success; TESTED, blocked and no proof neutral; NOT PROVEN neutral unless failed, then failure; a result for another commit neutral", got === "success,neutral,neutral,neutral,neutral,neutral" && c({ failed: true }).conclusion === "failure", got);
   const lim = { ...base, verdict: "VERIFIED", limit: "the pull request targets feature, not the default branch" }, saved = vp.readResultFile(JSON.stringify(lim));
   expect("C1b VERIFIED against a branch that is not the default one: a neutral check and no loki/receipt success, also from a saved result", saved?.limit === lim.limit && [lim, saved].every((r) => vp.checkRunFor(r).conclusion === "neutral" && vp.receiptStatus(r).state === "failure") && vp.receiptStatus({ ...base, verdict: "VERIFIED" }).state === "success", JSON.stringify(saved));
   const t = c({ verdict: "TESTED", reasons: ["no trusted issue check: no linked issue", vp.TESTED_TEXT], source: "pr-tests", suggestedCheck: "npx vitest run t.test.ts", issues: [{ ref: "o/r#9", author: "o", association: "OWNER", updatedAt: null, trusted: true }] });
   expect("C2 the TESTED text: result first, the not-independent sentence once, base against head, and how to make it provable on issue #9", t.name === "Loki verify" && t.output.summary.startsWith("**TESTED**") && t.output.summary.split(vp.TESTED_TEXT).length === 2 && t.output.summary.includes("Base `aaaaaaa` against head `bbbbbbb`") && t.output.summary.includes("Add this line to issue #9") && t.output.summary.includes("Check: `npx vitest run t.test.ts`"), t.output.summary);
+  const shown = ["VERIFIED", "TESTED"].map((v) => c({ verdict: v }).output.summary.split(vp.NOT_SHOWN_TEXT).length - 1), hidden = [c({}), c({ failed: true }), c({ noProof: true }), c({ blocked: true })].map((x) => x.output.summary.includes("What this does not show") ? 1 : 0);
+  expect("C5 the 'what this does not show' block is in VERIFIED and TESTED once and in no other result", shown.join() === "1,1" && hidden.join() === "0,0,0,0" && vp.NOT_SHOWN_TEXT.startsWith("Only the tests listed above ran, on these two commits, in a container with no network."), JSON.stringify([shown, hidden]));
   const good = JSON.stringify({ ...base, verdict: "TESTED" });
   const bad = [JSON.stringify({ ...base, verdict: "PASS" }), JSON.stringify({ ...base, verdict: "TESTED", head: "zz" }), JSON.stringify({ ...base, verdict: "TESTED", pr: { repo: "o/r; rm", number: 3 } }), "not json"];
   expect("C3 a result file is read as data: a good one parses, a bad verdict, head or repo is refused", vp.readResultFile(good)?.verdict === "TESTED" && bad.every((b) => vp.readResultFile(b) === null), bad.map((b) => String(vp.readResultFile(b) === null)).join(","));

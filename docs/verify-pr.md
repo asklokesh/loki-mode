@@ -16,7 +16,7 @@ loki verify-pr init                      # or write that file into this reposito
 | --- | --- | --- |
 | VERIFIED | 0 | A `Check:` line in the issue the pull request fixes, written by an owner, member or collaborator of the repository, failed on the base commit and passed on the pull request, with a test the pull request did not write or change. The suites of the packages it touches pass, or fail only in tests that already fail on the base commit (the result names those tests and the files that could not load). |
 | TESTED | 5 | There is no such independent proof, and the pull request's own tests fail on the base commit and pass on the pull request. The same author wrote the change and the tests, so this is not independent proof. |
-| NOT PROVEN | 4 | The checks ran and did not hold: for example the tests also pass on the base commit, fail on the pull request, or fail on the base commit only because a function or file the pull request adds is missing there. |
+| NOT PROVEN | 4 | The checks ran and did not hold: for example the tests also pass on the base commit, fail on the pull request, or fail on the base commit only because a function or file the pull request adds is missing there. The check on the pull request is grey unless a test that passed on the base commit fails on the pull request, the linked issue's check still fails on it, or it removes the package's test script: then it is red. Tests of the pull request that fail in Loki's container only are grey, because the container has no network and no services. |
 | NOT PROVEN, no proof | 3 | There was nothing to run: no trusted `Check:` line and no test file the pull request adds or changes. |
 | NOT PROVEN, blocked | 2 | Loki could not run the checks (no Docker, an image it could not pull, dependencies it could not install). This says nothing about the code. |
 
@@ -136,8 +136,8 @@ loki verify-pr init
 
 writes the same file into the current repository and commits nothing. Commit and push it. Every pull request then gets a
 check named "Loki verify": success for VERIFIED on a pull request to the default branch; neutral for VERIFIED on one to any
-other branch, for TESTED, no proof and blocked; failure when the checks ran and did not hold. Its text says what ran, base
-against head, why, and what to add to the issue to make the pull request provable.
+other branch, for TESTED, no proof, blocked and NOT PROVEN; failure only when a test that passed on the base commit fails on the pull request, the linked issue's check still fails on it, or it removes the package's test script. Its text says what ran, base
+against head, why, and what to add to the issue to make the pull request provable. A VERIFIED or TESTED result also says what it does not show: only the listed tests ran, in a container with no network, so it does not show that the change is complete or safe to deploy. The exit code does not depend on the colour.
 
 The file has to reach the default branch: GitHub runs the check only on pull requests that have it. `init` warns when the
 clone already knows (from `origin/HEAD`, without a network call) that the default branch does not have the file.

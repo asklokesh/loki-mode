@@ -179,6 +179,13 @@ grep -q '"title": "No result for this commit"' "$T/rs2/loki-verify-check.json" &
 echo '{"verdict":"VERIFIED","pr":{"repo":"o/r","number":7},"head":"nothex"}' > "$T/bad.json"
 (cd "$T" && L verify-pr reseal --from "$T/bad.json" --out "$T/rs3" >/dev/null 2>&1); rc=$?
 [ "$rc" = 2 ] && [ ! -e "$T/rs3/loki-verify-check.json" ] && ok "L6b a result file that is not a verify-pr result is refused (exit 2) and posts nothing" || bad "L6b rc=$rc"
+sed 's/"verdict":"TESTED"/"verdict":"NOT PROVEN"/' "$T/res.json" > "$T/grey.json"
+sed 's/"verdict":"TESTED"/"verdict":"NOT PROVEN","failed":true/' "$T/res.json" > "$T/red.json"
+(cd "$T" && L verify-pr reseal --from "$T/grey.json" --out "$T/rg" >/dev/null 2>&1); rg0=$?
+(cd "$T" && L verify-pr reseal --from "$T/red.json" --out "$T/rr" >/dev/null 2>&1)
+(cd "$T" && L verify-pr reseal --from "$T/grey.json" --out "$T/rg2" --require-verified >/dev/null 2>&1); rg1=$?
+grep -q '"conclusion": "neutral"' "$T/rg/loki-verify-check.json" && grep -q '"conclusion": "failure"' "$T/rr/loki-verify-check.json" && grep -q '"conclusion": "failure"' "$T/rg2/loki-verify-check.json" && [ "$rg0" = 0 ] && [ "$rg1" = 1 ] \
+    && ok "F9 a NOT PROVEN result is neutral unless it says failed (then failure); --require-verified fails it and exits 1 either way" || bad "F9 rc $rg0 $rg1 $(cat "$T/rg/loki-verify-check.json" "$T/rr/loki-verify-check.json" 2>&1 | grep conclusion | tr '\n' ' ')"
 
 # ---- servers: private repositories and a company's own GitHub ----
 # git and gh stand-ins. The fetch of $FAKE_URL is served from a local repository; every call's argv and environment are recorded, with the
