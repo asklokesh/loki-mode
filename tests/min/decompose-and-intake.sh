@@ -3582,13 +3582,13 @@ grep -q 'else if (a === "--repo" || a.startsWith("--repo="))' "$ROOT/loki-ts/src
     && grep -qF -- '--repo) passthru+=(--repo "$val")' "$ROOT/autonomy/route.sh" && grep -q ' --limit --repo "' "$ROOT/autonomy/route.sh" && grep -q 'str("--repo", "<dir>", "Experimental. With --program' "$ROOT/loki-ts/src/cli/registry.ts" \
     && ok "program MPR8: --repo crosses the shell router (with its value), the registry (experimental) and the supervisor, which refuses it without --program" || bad "program MPR8: --repo wiring missing"
 
-# What loki status says about a program (tests/min/fixtures/program-status.ts): S1 its pull request, S2 a part's label is its sealed receipt's verdict, S3
-# the JSON keeps every field it had. Real sealed, signed receipts in a throwaway HOME (the fixture makes a signing key and refuses to run in any other).
+# What loki status says about a program (tests/min/fixtures/program-status.ts): S1 its pull request, S2 a part's label is the verdict of a receipt that
+# verifies, S3 the JSON keeps every field it had, S4 a stopped goal stays in sight, S5 each goal line by name. Real sealed, signed receipts in a throwaway HOME (the fixture makes a signing key and refuses to run in any other).
 echo "TEST: loki status on a program (program-status.ts)"
 mkdir -p "$T/ps/home"
 PSO="$(cd "$T/ps" && env -u LOKI_DIR -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_RECEIPT_SIGNING_KEY_FILE -u LOKI_RECEIPT_RETIRED_PUBKEYS GIT_CONFIG_GLOBAL=/dev/null HOME="$T/ps/home" \
     ROOT="$ROOT" PS_T="$T/ps" ${TO[@]+"${TO[@]}"} bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/program-status.ts" 2>&1)"; PSRC=$?
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$PSO"
-[ "$PSRC" -eq 0 ] && [ "$(grep -c '^  PASS: ' <<< "$PSO")" -eq 8 ] || bad "program status: the fixture did not finish its 8 legs (exit $PSRC): $(tail -5 <<< "$PSO")"
+[ "$PSRC" -eq 0 ] && [ "$(grep -c '^  PASS: ' <<< "$PSO")" -eq 13 ] || bad "program status: the fixture did not finish its 13 legs (exit $PSRC): $(tail -5 <<< "$PSO")"
 
 finish

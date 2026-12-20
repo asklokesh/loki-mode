@@ -228,33 +228,56 @@ loki start --program "Move the billing pages to the new design"
 
 This is new: no run on a real project has been recorded yet. Every part still carries its own proof.
 
-Loki plans a round of parts, runs each part as its own run, and merges what holds up into one branch of its own; your own
-branch is not touched. When a round settles it plans the next one. At the end it checks every line of the goal again on the
-finished branch and opens one pull request, a draft unless every line was proven. With `--no-pr`, or in a folder with no
-origin to push to, no pull request is opened.
+Loki turns the goal into a list of statements to prove, the goal lines. Then it works in rounds: it plans a few parts, runs
+each part as its own run, and merges the parts that pass into one branch of its own; your own branch is not touched. When a
+round of parts is done it plans the next one. At the end it checks every goal line again on the finished branch and opens one
+pull request, a draft unless every line was proven. With `--no-pr`, or in a folder with no origin to push to, no pull request
+is opened.
 
-**Where to watch it.** Run `loki status` in the folder you started it from. It says in one sentence whether the goal is
-running, waiting or finished, then lists the parts with their receipts, the goal lines proven so far, any question that is
-waiting for you with the command that answers it, the cost so far, the pull request once there is one, and what to do next.
-In the Hub (`loki control open`), the Goals page shows the same.
+**Where to watch it.** Run `loki status` in the top folder of the repository, the one that holds `.git`; the goal's record is
+kept there, also when you started the goal from a folder inside it. It shows the parts with their receipts, each goal line as
+proven, open or dropped, any question that is waiting for you with the command that answers it, the cost so far, the pull
+request once there is one, and what to do next. In the Hub (`loki control open`), open Goals to follow it there.
+
+Its first sentence says how the goal is doing:
+
+| It says | It means |
+|---------|----------|
+| is running now | Loki is working on it |
+| is waiting for ... | it waits for the one thing named: your answer, a new sign in, or your provider's usage limit |
+| is stopped (nothing is working on it) | its process ended: the computer restarted, the terminal closed, or Loki waits for you to sign in again or raise your cost limit. `loki start` goes on with it |
+| was stopped | you stopped it, or Loki did because several rounds in a row proved nothing new. Only `loki start --program` with the same goal goes on with it |
+| is finished | every goal line was proven, or dropped with a written reason |
+| was opened on another machine | this computer cannot tell whether it is running |
+
+Run these in the top folder of the repository too:
 
 | You want to | Run |
 |-------------|-----|
 | Answer a question a part asked | the `loki answer ...` command that `loki status` prints |
 | Tell it something before the next round | `loki answer --text "<your direction>"` |
-| Continue after the computer restarted or the terminal closed | `loki start` in the same folder |
-| Stop it | `loki stop` |
-| Start a stopped goal again | `loki start --program "<the same goal>"` |
+| Continue after the computer restarted or the terminal closed | `loki start` |
+| Stop it while Loki is working on it | `loki stop` |
+| Go on with a goal that was stopped | `loki start --program "<the same goal>"`, which `loki status` prints for you |
 
-The record is one file in the folder, `.loki/milestones/<id>.json`. Once a goal is stopped, by you or because rounds went by
-without closing a line, `loki status` no longer shows it; its record stays, so the last row of the table picks it up where it
-stopped.
+`loki stop` is for a goal Loki is working on. A goal that says "is stopped (nothing is working on it)" costs nothing while it
+waits, but `loki start` with nothing after it goes on with it (and so may the background helper, if you installed it with
+`loki control unattended install`). To do other work in that folder first, name it: `loki "<task>"`.
 
-**Reading it from a script.** `loki status --json` carries the goal under `program`. Two fields say what was shown:
+The record is one file in the folder, `.loki/milestones/<id>.json`. `loki status` shows one goal for each folder: the one that is
+open, or else the last one that finished or was stopped.
 
-- `parts[].label` is the verdict the part's own receipt holds, for example `VERIFIED` or `PARTIAL`. It is `null` when there is
-  no receipt to read it from: the part has not finished, or its receipt is missing, was changed after it was sealed, or belongs
-  to another run. It can differ from `parts[].state`: a part can be `held` with a `VERIFIED` receipt when its work did not merge.
+**Reading it from a script.** `loki status --json` carries the goal under `program`. These fields say what was shown:
+
+- `parts[].label` is the verdict the part's own receipt holds, for example `VERIFIED` or `PARTIAL`, and only when the receipt's
+  signature checks out with this machine's key or one that `loki.yaml` lists under `receipts.trusted_keys`. Otherwise it is
+  `null`: the part has not finished, or its receipt is missing, was changed, is not signed, is signed by a key not known here, or
+  belongs to another run. It can differ from `parts[].state`: a part can be `held` with a `VERIFIED` receipt when its work did
+  not merge.
+- `acceptance.lines` is every goal line with its `state` (`proven`, `open` or `dropped`), the part and receipt that proved it, and
+  the reason when it was dropped.
+- `state` is `stopped` both when the goal was stopped and when only its process ended; `wanted` is `stopped` in the first case
+  only. `stop_reason` says why it stopped or what it waits for, or is `null`.
 - `pull_request` is `{ "url", "draft" }`, or `null` until one is open. With several repositories (`--repo`) it is the one of the
   folder you started in, and `repos[]` lists each repository's own.
 
