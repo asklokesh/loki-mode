@@ -188,11 +188,12 @@ export interface DisplayFacts {
   advice?: Readonly<Record<string, ItemAdvice>> | null;
   /** The issue intake preflight's stop (features/issue_preflight.ts PreflightStop, receipt issue_preflight.stop): the run made no change because prior art
    *  already covers the issue. null when the run was not stopped. */
-  preflightStop?: { kind?: unknown; pr?: unknown; reason?: unknown; evidence?: unknown; tested?: unknown } | null;
+  preflightStop?: { kind?: unknown; pr?: unknown; reason?: unknown; evidence?: unknown; tested?: unknown; shown?: unknown } | null;
   /** What was found after the receipt was sealed and holds the label whatever the receipt says: the pull request step's own scan, and the last check (lastCheckItems). */
   late?: readonly DisplayItem[];
 }
 /** The next step when Loki only read that the work is there: no test of it ran, so a person looks before they rely on it. */
+export const THERE_LOOK = "Look at the code it named; if it does not do what you asked, start over";
 export const THERE_UNTESTED = "No test ran to show it, so look at the code named here; if it does not do what you asked, start over";
 /** A run that built nothing because the work was there already: what is there, the pull request that did it when it is known, and the evidence. Its label says
  *  the work was there (never that a change failed, never VERIFIED); what the signed record says is decided by what ran (stages/seal.ts). Pure. */
@@ -336,7 +337,8 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   items = askedFirst(items); const held = new Set(items.map((i) => i.raw)), key = (l: string): string => keyOf(itemOf("verify not proven", l, rs));
   const rest = lines.filter((l) => !held.has(l) && !seen.has(key(l))); // a line naming the same kind and file as a holding item is that item, not a disclosure
   const reviewerNotes = rest.filter((l) => REVIEWER_NOTE.test(l)).length, disclosures = rest.length - reviewerNotes;
-  if (f.preflightStop && typeof f.preflightStop === "object" && (base === "PARTIAL" || base === "ALREADY_SATISFIED")) { const t = preflightStopText(f.preflightStop); return { label: "ALREADY_SATISFIED", reason: t.reason, items: [], reviewerNotes, disclosures, rest, next: t.next }; } // no change was made, so nothing is work and nothing failed
+  if (f.preflightStop?.shown === false && base === "PARTIAL") { const what = String(f.preflightStop.reason ?? "Loki read this as already in the code; no test shows it"); return { label: "PARTIAL", reason: null, items: [{ kind: "already there, not shown", class: "decision", what, file: null, todo: THERE_LOOK, raw: what, cause: "person" }], reviewerNotes, disclosures, rest, next: THERE_LOOK }; } // nothing was built: the one open thing is whether that reading is right
+  if (f.preflightStop && f.preflightStop.shown !== false && typeof f.preflightStop === "object" && (base === "PARTIAL" || base === "ALREADY_SATISFIED")) { const t = preflightStopText(f.preflightStop); return { label: "ALREADY_SATISFIED", reason: t.reason, items: [], reviewerNotes, disclosures, rest, next: t.next }; } // no change was made, so nothing is work and nothing failed
   if (base !== "PARTIAL") return applyAdvice({ label: base, reason: null, items, reviewerNotes, disclosures, rest }, f.advice);
   const acc = f.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, failing = f.failingChecks ?? [];
   const work = items.filter((i) => i.class === "work").length;
@@ -395,13 +397,13 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     acceptance: acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
     prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, target: typeof target === "string" ? target : null,
     prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events),
-    preflightStop: preflightStopOf(receipt, done("intake"), done("plan")), late: [...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
+    preflightStop: preflightStopOf(receipt, done("intake"), done("plan"), done("implement")), late: [...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
   };
 }
 /** The stop a run recorded because the work was there: the receipt's issue_preflight.stop, else the plan's or intake's (the Hub reads events only). null when there is none. */
-function preflightStopOf(receipt: Record<string, unknown> | null, intake: Record<string, unknown> | undefined, plan: Record<string, unknown> | undefined): DisplayFacts["preflightStop"] {
+function preflightStopOf(receipt: Record<string, unknown> | null, intake: Record<string, unknown> | undefined, plan: Record<string, unknown> | undefined, implement?: Record<string, unknown>): DisplayFacts["preflightStop"] {
   const stopOf = (x: unknown): DisplayFacts["preflightStop"] => { const s = (x as { stop?: unknown } | null | undefined)?.stop; return s && typeof s === "object" && !Array.isArray(s) ? (s as NonNullable<DisplayFacts["preflightStop"]>) : null; };
-  return stopOf(receipt?.["issue_preflight"]) ?? stopOf(plan) ?? stopOf(intake?.["issue_preflight"]);
+  return stopOf(receipt?.["issue_preflight"]) ?? stopOf(implement) ?? stopOf(plan) ?? stopOf(intake?.["issue_preflight"]);
 }
 /** receipt.json at a sealed path, or null when there is none or it does not parse (the label then falls back to the events, never to READY on less). */
 export function readReceiptJson(path: unknown): Record<string, unknown> | null {
@@ -481,7 +483,7 @@ const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = 
 function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; prBranch: string | null /* the branch of the pull request this run goes on with */; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; say?: string }): Pick<RunResult, "who" | "next"> {
   const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
   const start = o.ref ? `loki start ${o.ref}` : null, same = start ? "" : " with the same words";
-  if (o.say) return { who: o.say === THERE_UNTESTED ? "you" : "nobody", next: { say: o.say, command: o.ref ? `loki start ${o.ref} --fresh` : null } };
+  if (o.say) return { who: o.say === THERE_UNTESTED || o.say === THERE_LOOK ? "you" : "nobody", next: { say: o.say, command: o.ref ? `loki start ${o.ref} --fresh` : null } };
   if (o.waiting) return loki("Wait: Loki is running the whole test suite and starting the app, and updates this result when it is done");
   if (o.stop === "spec conflict") return you("Answer the question, and the run goes on", `loki answer ${o.runId}`);
   if (o.stop === "log changed") return you(`Do not use this result; start it again${same}`, start);

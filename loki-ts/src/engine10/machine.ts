@@ -554,9 +554,9 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     /** ALREADY THERE (stages/plan.ts): the run builds nothing. Its evidence joins intake's record, which the commit, the seal and the result read, and the
      *  tests that ran on this code are the run's checks. True when the plan found it, on a first run and on one that goes on after a stop alike. */
     const foundThere = (): boolean => {
-      const p = outputs.plan, stop = p?.stop as import("./already_done.ts").AlreadyStop | undefined; if (p?.already_satisfied !== true || !stop || !outputs.intake) return false;
+      const built = outputs.implement?.already_satisfied === true, p = built ? outputs.implement : outputs.plan, stop = p?.stop as import("./already_done.ts").AlreadyStop | undefined; if (p?.already_satisfied !== true || !stop || !outputs.intake) return false;
       outputs.intake = { ...outputs.intake, already_satisfied: true, evidence: stop.evidence, issue_preflight: { ...(outputs.intake.issue_preflight as Obj | undefined), stop } };
-      outputs.verify = { checks: p.checks ?? [], flaky: [], failures_grouped: [], changed_files: [] }; return true;
+      outputs.verify = { checks: p.checks ?? [], flaky: [], failures_grouped: [], changed_files: [], ...(built ? { already_satisfied: true } : {}) }; return true; // a build's claim: the seal also runs the checks that session left
     };
     let jumped = foundThere(), resized = false, stopped: string | null = null;
     const sigs: string[] = [];
@@ -599,7 +599,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         jumped = true; continue;
       }
       if (outputs.plan?.intent_declined === true) return { outputs, capHit, stopped: "intent declined" }; // T3: user answered n at the intent card
-      if ((todo.includes("plan") && foundThere()) || todo.some((n, i) => mustJump(n, results[i] ?? null))) { jumped = true; continue; }
+      if (((todo.includes("plan") || todo.includes("implement")) && foundThere()) || todo.some((n, i) => mustJump(n, results[i] ?? null))) { jumped = true; continue; }
       if (todo[0] === "verify") {
         sigs.push(sigOf(outputs.verify, results[0]));
         let attemptsRan = false;

@@ -319,8 +319,9 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   }
   // FAILED-PR: a FAILED run with a sealed receipt and committed work opens a labelled DRAFT PR ("[FAILED: <check>]", the failing checks first), so committed work is never kept silently local.
   // SECRET-PUSH: the one exception is a security scan secret match (stages/seal.ts secretPushRefusal): that change must not leave the machine before a review, whatever the verdict.
-  const pushable = !!opts.pr && !cancelled && intact && !!origin && hasDiff, failedPr = deliverAsDraft(verdict, receiptVerdict, env);
   const doneOf = (stage: string): Record<string, unknown> | undefined => readEvents(log.path).findLast((e) => e.type === "stage.completed" && e.stage === stage)?.data;
+  const nothingBuilt = !!(doneOf("implement")?.["stop"] ?? doneOf("plan")?.["stop"]); // the work was there, or was read as there (already_done.ts): there is nothing to ask advice about
+  const pushable = !!opts.pr && !cancelled && intact && !!origin && hasDiff, failedPr = deliverAsDraft(verdict, receiptVerdict, env);
   let refusal = pushable ? secretPushRefusal(doneOf("verify"), opts.runId, doneOf("intake")) : null;
   if (pushable && refusal) process.stderr.write(`loki: run ${opts.runId}: ${secretPushLine(refusal)}\n`);
   else if (pushable && verdict !== "ALREADY_SATISFIED" && verdict !== "VERIFIED" && verdict !== "PARTIAL" && !failedPr) process.stderr.write(localBranchNote(opts.runId, verdict, opts.repoDir)); // FC-NO-PUSH-UNVERIFIED: SPEC_CONFLICT, and a FAILED run with no receipt
@@ -337,7 +338,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
       if (opts.deepArgv && deepAfterPr(verdict)) { noCheck = spawnDeep(opts.deepArgv, origin, { workerEnv, env, repoDir: opts.repoDir, append: (d) => log.append(d.type as never, "deep", d.data) }); checking = noCheck === null; if (noCheck) (await import("./stages/deep.ts")).noLastCheck(aliveDir, opts.runId, `the last check could not start: ${noCheck}`); }
     }
   }
-  if (verdict === "PARTIAL" && receiptVerdict && !cancelled && !log.tampered) try { // JUDGE: what is left is judged once, before the result is worked out (the pull request step asks first when there is one; advice.json holds the answer)
+  if (verdict === "PARTIAL" && receiptVerdict && !nothingBuilt && !cancelled && !log.tampered) try { // JUDGE: what is left is judged once, before the result is worked out (the pull request step asks first when there is one; advice.json holds the answer)
     const ev = readEvents(log.path), dl = displayLabel(displayFactsOf(ev, readReceiptJson(join(aliveDir, "receipt.json")), ev.some((e) => e.type === "cap.hit") ? "BUDGET_STOP" : verdict, readMergeState(aliveDir)));
     await (await import("../features/opus_consult.ts")).endOfRunAdvice({ runDir: aliveDir, repoDir: opts.repoDir, stage: "seal", emit: (t, st, d) => { log.append(t, st as StageName | null, d); } }, dl, dl.rest, env);
   } catch { /* the fixed next steps stand */ }

@@ -141,6 +141,13 @@ export async function understandAnswer(o: { runDir: string; repoDir: string; bas
   const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: answer ? "answered" : "failed", tries: n, answer, files: ev.files, ...(answer ? {} : { failure: `the understand call gave no usable answer in ${n} ${n === 1 ? "try" : "tries"}; the run goes on on the request's own words, with no acceptance lines added` }) };
   writeUnderstand(o.runDir, r); return r;
 }
+/** The plan stage's question about work that is there already, asked of what a build session cited; null when no model can be asked or it gives no usable answer. */
+export async function readClaim(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit">, task: string, intake: Record<string, unknown> | undefined, found: AlreadyDoneResult): Promise<AlreadyThere | null> {
+  if (judgeOff() || !judgeModel()) return null;
+  const ev = understandEvidence(ctx, task, intake, loadRepoMap(intake?.["repomap_ref"] as string | undefined), (intake?.["testmap"] as TestMap | undefined) ?? null);
+  const a = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement", emit: (t, st, d) => ctx.emit(t as "judge", st as "implement" | null, d) }, { key: "already", schema: (v) => { const u = answerOf(v, found.missing); return u?.already && u.already.missing !== "unknown" ? u.already : (v as { already?: { missing?: unknown } } | null)?.already?.missing === "much" ? { missing: "unknown" as const, evidence: [], left: [] } : null; }, question: `${UNDERSTAND_QUESTION}\n\n${ALREADY_ASK}`, evidence: [...ev.blocks, alreadyEvidence(found, intake?.["issue_preflight"])], timeoutMs: 60_000, maxTokens: 6000, eventData: (u) => ({ already: u.missing, left: u.left.length }) });
+  return a ?? null;
+}
 /** The issue's own words, its trusted comments and the base, for confirming a default's evidence (util/intent_card.ts confirmedBasis). */
 function evidenceSources(runDir: string, repoDir: string, task: string, baseSha: string | undefined): EvidenceSources {
   let comments: EvidenceSources["comments"] = [];

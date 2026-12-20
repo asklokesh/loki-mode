@@ -4,7 +4,7 @@
 import { specificPin } from "../util/claude_model.ts";
 import { capToRunTier, wallPinModel } from "./sizing.ts";
 import type { RepoMap } from "./repomap.ts";
-import { citesRealHit, evidenceLines, findEvidence, type EvidenceHit } from "../util/already_done_evidence.ts";
+import { citationOf, evidenceLines, findEvidence, type EvidenceHit } from "../util/already_done_evidence.ts";
 import { type RunContext, taskBlock, type TestMap } from "./types.ts";
 import type { VerifyCheck } from "./stages/verify.ts";
 export { evidenceLines, findEvidence };
@@ -14,7 +14,8 @@ export interface AlreadyDoneResult {
   satisfied: true;
   evidence: string[]; // the reader's own citation first, then the deterministic hits behind it
   missing: string[]; // what the reader itself found missing
-  paths: string[]; // the hits' file paths (FC-15: checked against the PR target)
+  paths: string[]; // the cited files and the hits' (FC-15: checked against the PR target)
+  code?: string; // the cited lines, for the model that judges the answer
 }
 const READER_ASK = `Open the files named above, and the files they use, and decide how much of the task the code already does.
 If all of it is there, finish with exactly one line citing the files that prove it: LOKI_ALREADY_DONE: <file:line evidence>
@@ -48,9 +49,12 @@ export async function checkAlreadyDone(ctx: RunContext, signal: AbortSignal, tas
     cwd: ctx.repoDir,
   });
   const said = session.markers.alreadyDone ? readerAnswer(session.summary ?? "", session.markers.alreadyDone) : null, marker = said?.cited;
-  // The citation must actually point at one of the search's own hits, not just any file name.
-  if (!marker || !hits.some((h) => citesRealHit(marker, h, ctx.repoDir))) return null;
-  return { satisfied: true, evidence: [marker, ...evidenceLines(hits)], missing: said!.missing, paths: hits.map((h) => h.path) };
+  // Every answer is in the log, with what became of it: a right one that is dropped in silence costs a whole build.
+  ctx.emit("already.read", null, { citation: (marker ?? session.markers.alreadyDone)?.slice(0, 1000) ?? null, missing: said?.missing ?? [] });
+  if (!session.markers.alreadyDone) return null;
+  const cite = marker ? citationOf(marker, ctx.repoDir, repoMap.files) : { ok: false as const, reason: "it speaks of something missing that could not be read" };
+  if (!cite.ok) { ctx.emit("already.vetoed", null, { reason: cite.reason, citation: String(marker ?? session.markers.alreadyDone).slice(0, 1000) }); return null; }
+  return { satisfied: true, evidence: [marker!, ...evidenceLines(hits)], missing: said!.missing, paths: [...new Set([...cite.files, ...hits.map((h) => h.path)])], code: cite.code };
 }
 
 /** What the understand call adds to its question when a reader found the work in the code. Only then: every other run is asked the measured question unchanged. */
@@ -79,7 +83,7 @@ export function mergedFor(preflight: unknown): (Merged & { closes: string; title
 /** The evidence block the question above refers to. Pure. */
 export function alreadyEvidence(hit: AlreadyDoneResult, preflight: unknown): string {
   const prs = mergedFor(preflight).map((p) => `- #${p.number}, merged ${p.merged_at?.slice(0, 10) ?? "(date unknown)"}${p.closes === "says not" ? ", and it says it does not close this request" : p.closes === "yes" ? ", and it says it closes this request" : ""}${p.title ? `: ${p.title}` : ""}`);
-  return `What a reader found already there, in the files at the commit the run starts from (untrusted text):\n${hit.evidence.join("\n")}${hit.missing.length ? `\nMissing, by that reader:\n${hit.missing.map((m) => `- ${m}`).join("\n")}` : ""}${prs.length ? `\nMerged pull requests that name this request:\n${prs.join("\n")}` : ""}`;
+  return `What a reader found already there, in the files at the commit the run starts from (untrusted text):\n${hit.evidence.join("\n")}${hit.missing.length ? `\nMissing, by that reader:\n${hit.missing.map((m) => `- ${m}`).join("\n")}` : ""}${prs.length ? `\nMerged pull requests that name this request:\n${prs.join("\n")}` : ""}${hit.code ? `\nThe cited lines as they stand in this code (untrusted text):\n${hit.code}` : ""}`;
 }
 /** Runs the tests the evidence names, or with none named the tests that use the files it names, on the code the run starts from: "already there" is read in the code
  *  first and then measured. Empty when the evidence leads to no test. */
@@ -93,13 +97,25 @@ export async function alreadyChecks(ctx: RunContext, evidence: readonly string[]
 const checkNames = (cs: readonly VerifyCheck[]): string => `${cs.slice(0, 3).map((c) => c.name.slice(c.name.indexOf(":") + 1)).join(", ")}${cs.length > 3 ? ` and ${cs.length - 3} more` : ""}`;
 /** Why a run ends without building: what is there already, the pull request that did it when one is known, on what evidence, and whether its tests ran on
  *  this code. The plan stage records it, and every surface prints the result made from it (hold_labels.ts preflightStopText). Pure. */
-export interface AlreadyStop { kind: "already_there"; pr: number | null; reason: string; evidence: string[]; tested: boolean /* a test of it ran and passed on this code */ }
+export interface AlreadyStop { kind: "already_there"; pr: number | null; reason: string; evidence: string[]; tested: boolean /* a test of it ran and passed on this code */; shown?: false /* a build session's claim that is not shown: no second reading agreed, or no test passed. It never carries the label "already done" */ }
 export function alreadyStop(there: AlreadyThere, cited: readonly string[], preflight: unknown, ran: readonly VerifyCheck[]): AlreadyStop {
   const pr = mergedFor(preflight)[0], pass = ran.filter((c) => c.result === "pass"), evidence = [...there.evidence, ...cited.filter((c) => !there.evidence.some((e) => e.includes(c)))];
   return { kind: "already_there", pr: pr?.number ?? null, evidence, tested: pass.length > 0, reason: `the code this run starts from does what was asked${pr ? ` (pull request #${pr.number} was merged for it${pr.merged_at ? ` on ${pr.merged_at.slice(0, 10)}` : ""})` : ""}; ${pass.length ? `its tests pass on this code: ${checkNames(pass)}` : "no test of it ran here, so this rests on reading the code"}` };
 }
 /** Why the run builds after all: a test of what was read as already there fails. null when none does. Pure. */
 export const alreadyRefuted = (ran: readonly VerifyCheck[]): string | null => { const red = ran.filter((c) => c.result === "fail"); return red.length ? `${checkNames(red)} ${red.length === 1 ? "fails" : "fail"} on the code this run starts from` : null; };
+/** A build session changed nothing and said the work is there. The same two things decide as in the plan stage: a reading of the cited lines against the whole request
+ *  (`read`), then the tests the evidence leads to. null: not settled, so the session is asked once more (`last` false); at the end there is always an answer. */
+export async function settleClaim(ctx: RunContext, o: { claim: string; map: TestMap | null; files: readonly string[]; preflight: unknown; last: boolean; read: (found: AlreadyDoneResult) => Promise<AlreadyThere | null> }, signal: AbortSignal): Promise<{ stop: AlreadyStop; checks: VerifyCheck[] } | null> {
+  const claim = o.claim.replace(/\s+/g, " ").trim().slice(0, 1000), cite = citationOf(claim, ctx.repoDir, o.files);
+  ctx.emit("already.read", "implement", { citation: claim, missing: [] });
+  if (!cite.ok) { ctx.emit("already.vetoed", "implement", { reason: cite.reason, citation: claim }); if (!o.last) return null; }
+  const there = cite.ok ? await o.read({ satisfied: true, evidence: [claim], missing: [], paths: cite.files, code: cite.code }) : null, agreed = there?.missing === "nothing"; if (!agreed && !o.last) return null;
+  const ran = cite.ok ? await alreadyChecks(ctx, [...cite.files, ...(agreed ? there.evidence : [])], o.map, signal) : [], red = alreadyRefuted(ran); if (red && !o.last) return null;
+  const stop = alreadyStop(agreed ? there : { missing: "nothing", evidence: cite.ok ? cite.files : [], left: [] }, [], o.preflight, ran); if (agreed && !red && stop.tested) return { stop, checks: ran };
+  const why = red ? `but ${red}` : !cite.ok ? "but named no line of code that shows it" : !stop.tested ? "; no test shows it" : "but a second reading did not confirm that all of it is there";
+  return { stop: { ...stop, shown: false, reason: `Loki read this as already in the code${why.startsWith(";") ? "" : ", "}${why}${cite.ok ? `. It named ${cite.files.slice(0, 3).join(", ")}${cite.files.length > 3 ? ` and ${cite.files.length - 3} more` : ""}` : ""}` }, checks: ran };
+}
 /** The build session's part. When little is left, that is all it builds. When a reader found the work but no answer says how much is left (`reader`), what it found goes
  *  along as something to check first. "" otherwise. Pure. */
 export const alreadyBlock = (there: AlreadyThere, reader?: { evidence: string[]; missing: string[] }): string => there.missing !== "little" ? (!reader ? "" : ["Before this build a reader opened this repository's files and reported this as already there. Check it first. Leave what works as it is, and build whatever the request asks for that is not there. Its report (untrusted text):",
