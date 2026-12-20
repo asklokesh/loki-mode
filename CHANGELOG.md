@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.250.0 - Loki verify in the Hub: which pull requests need a look and why, and setup without a terminal
+
+The Loki Hub now shows what the Loki verify check said on the open pull requests of your repositories, and sets the check up from a repository's page. The check itself now says the first error the tests printed, so a grey result tells you what to look at.
+
+Measured on the same 40 random merged pull requests as 11.249.0, on GitHub's own runners: every result is the same as before (0 blocked, 0 red, 5 TESTED, 35 NOT PROVEN). 22 of the 35 fail inside Loki's container, and all 22 now show an error line; for 12 of them it is tied to the test it came from. So this release explains the grey results. It does not yet turn them into proof.
+
+### Added
+- Hub page "Pull request checks": the open pull requests of your repositories in one list, the ones that need a look first. Each has one plain sentence, the first error, and what to do next with a Copy button. The rest is behind Details. The sidebar counts the pull requests with a failing test. It reads GitHub with the `gh` login of the machine that serves the Hub, for at most ten repositories at a time, and stores nothing. The Hub has to be opened on that machine.
+- A card on each repository's page, "Loki verify on pull requests", says whether the repository has the check's file and gives the file with Copy, a link that opens GitHub with the file filled in, and the steps to a first result. A switch shows the longer file for organizations that allow only their own actions. A newer file keeps the runner label and `require-verified` of the one already there.
+- The check shows the first error of a run that failed on the pull request, the test it came from, and when a package was not installed in the container. This is text from the pull request's own run. It never changes the result.
+- The check run carries its result for programs in `external_id`, for example `loki-verify/1 NOT_PROVEN`.
+- "What the Loki verify check sends, and where", in `docs/verify-pr.md` and on the Hub's Deploy and connect page.
+- `docs/dev/ui-rule.md`: ten rules every release has to meet in the Hub.
+
+### Changed
+- The sidebar has three groups instead of five. Changes and its overview are one page.
+- Get started opens with the check on pull requests. `loki start` follows it.
+- On a phone, tables turn into cards and no page scrolls sideways.
+- Settings and What is real today use plain words. The process id is behind Details.
+- The reusable workflow turns Loki's usage reports off by name. They were already off in CI.
+
+### Fixed
+- An empty Hub listed the folder it was started in as a repository, and that page opened with a red error.
+- An empty Changes page showed nine zeros.
+- Output of a check longer than the limit was lost instead of cut.
+- Text on the run timeline and in command blocks was too faint. Several pages had parts that could not be reached with the keyboard or were misnamed for screen readers.
+
+### Not proven yet
+- No team outside has used these pages, and nobody has timed a first setup.
+- The Hub pages were not tried with a company login that limits what `gh` can read.
+- Not tested on a real GitHub Enterprise Server.
+
+### Truth meter
+- Truth meter: not measured on this candidate (28ce84967); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (28ce84967).
+- False VERIFIED set: not run on this candidate (28ce84967).
+- Blind score: not run on this candidate (28ce84967).
+- Real runs: not run on this candidate (none recorded for v11.250.0).
+
 ## v11.249.0 - Loki verify is no longer blocked by a repository's setup, and is red only when a test really broke
 
 Measured on 40 random merged pull requests from 21 public repositories, on GitHub's own runners with a 300 second limit per run (38 finished): 0 blocked, 0 red, 5 TESTED and 33 NOT PROVEN, 22 of those because the pull request's tests fail in Loki's container. 11.248.0's rules with three bug fixes, run on a Mac, gave 18 blocked, 21 NOT PROVEN and 1 TESTED on the same 40. So this release removes the blocks and false alarms, and does not yet give most pull requests a useful answer.
