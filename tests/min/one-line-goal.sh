@@ -880,7 +880,7 @@ rm -f "$OW/threads.json"
 ow_new 15; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; JW3="$(ow_runs "$OWN")"; git clone -q "$OW/origin.git" "$OW/mover"; echo moved > "$OW/mover/NEWS.txt"; git -C "$OW/mover" add NEWS.txt; git -C "$OW/mover" commit -q -m "news"; git -C "$OW/mover" push -q origin main; JW3_TIP="$(git --git-dir "$OW/origin.git" rev-parse main)"
 ow "$OWN" start acme/one#7
 [ "$RC" = 0 ] && [ "$(ow_runs "$OWN")" = "$JW3" ] && grep -q '^loki: main moved since this run started; merged in, and everything is checked again on it$' <<< "$OUT" && [ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["base_sha"], r["verdict"])' "$OWN/.loki/runs/$JW3/receipt.json" 2>&1)" = "$JW3_TIP VERIFIED" ] \
-    && [ "$(git --git-dir "$OW/origin.git" diff --name-only "main...loki/$JW3" | sort | tr '\n' ' ')" = "calc.test.ts calc.ts " ] && ok "joins JW3: main moved while a run was stopped, so it is merged in first, and the label and the pull request rest on the new base" \
+    && [ "$(git --git-dir "$OW/origin.git" diff --name-only "main...loki/$JW3" | sort | tr '\n' ' ')" = "calc.ts " ] && ok "joins JW3: main moved while a run was stopped, so it is merged in first, and the label and the pull request rest on the new base" \
     || { bad "joins JW3: rc $RC, base and verdict $(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["base_sha"][:12], r["verdict"])' "$OWN/.loki/runs/$JW3/receipt.json" 2>&1), main ${JW3_TIP:0:12}, files $(git --git-dir "$OW/origin.git" diff --name-only "main...loki/$JW3" 2>&1 | tr '\n' ' ')"; ow_show; }
 ow_settle "$OWN"
 

@@ -27,7 +27,7 @@ import { resolveRunProvider } from "../runner/state.ts";
 import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { issueAcceptance } from "../util/intent_card.ts"; import { cmdSilenceS, defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
 import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
-import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { holdItemId, plainHold } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
+import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { DISPLAY_READY, holdItemId, LABELS, plainHold } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
 import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { stopRunNow, writeRunControl } from "../util/run_control.ts";
 import { askedSha, CONTINUE_HEAD, emptyWork, leaseClaim, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
@@ -389,9 +389,10 @@ export function withOpenPr(w: WorkRecord, o: OpenPrRead): WorkRecord {
 const OPEN_TASK = "finish what this pull request left open";
 const PR_CONTEXT_MAX = 8000;
 const UNREAD = "Loki could not read how its last run ended", DONE: ReadonlySet<string> = new Set(["VERIFIED", "ALREADY_SATISFIED"]);
-const STATED: Readonly<Record<string, string>> = { PARTIAL: "PARTIAL", "READY FOR REVIEW": "PARTIAL", "needs you": "PARTIAL", FAILED: "FAILED", "NEEDS ANSWER": "SPEC_CONFLICT", "safe to merge": "VERIFIED" };
-const statedVerdict = (title: string, body: string): string | null => /^- Verdict: ([A-Z_]+)\b/m.exec(body)?.[1]
-  ?? STATED[/^\[(PARTIAL|READY FOR REVIEW|FAILED|NEEDS ANSWER)\b/.exec(title.trim())?.[1] ?? /^## Loki: (PARTIAL|READY FOR REVIEW|FAILED|needs you|safe to merge)\b/m.exec(body)?.[1] ?? ""] ?? null;
+/** How a run ended as its pull request states it: the words of LABELS, which the title and the result at the top of the body are written with, and the two
+ *  headings of a pull request an older Loki opened. */
+const STATED: ReadonlyMap<string, string> = new Map([["safe to merge", "VERIFIED"], ["needs you", "PARTIAL"], ...Object.entries(LABELS).map(([label, l]): [string, string] => [l.words, l.words === "NEEDS ANSWER" ? "SPEC_CONFLICT" : l.words === "STOPPED" ? "FAILED" : label === DISPLAY_READY ? "PARTIAL" : label === "STALLED" ? "FAILED" : label])]);
+const statedVerdict = (title: string, body: string): string | null => /^- Verdict: ([A-Z_]+)\b/m.exec(body)?.[1] ?? STATED.get(/^## Loki: (.+?)\s*$/m.exec(body)?.[1] ?? "") ?? STATED.get(/^\[([A-Z ]+)/.exec(title.trim())?.[1] ?? "") ?? null;
 function newestCommentRunId(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { const id = runIdOfComment(b); if (id && ATTEMPT_ID.test(id)) return id; } return null; }
 function newestOutcome(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { if (!runIdOfComment(b)) continue; return /^- Outcome: ([A-Z_]+)\b/m.exec(b.replace(/\r\n?/g, "\n"))?.[1] ?? null; } return null; }
 /** The Loki-Run trailer of the pull request's head commit, when that commit is in this checkout. */
