@@ -5859,6 +5859,9 @@ leg("JE11 when no check of the whole pull request follows a fix, body, label and
 const OUTSIDE = /\.loki\/|e10-|\bPARTIAL\b|\bVERIFIED\b|receipt|trigger server|\/private\/|\/var\/|bundle/, replies = [...no.map((x) => pl.replyWords(x.posts[0] ?? "")), words, pl.replyWords((await go({ verdict: "VERIFIED", held_by: [] })).posts[0] ?? ""), ...["its receipt is unreadable", "the fix changed .github/workflows/ci.yml, a rule file a follow-up never changes on its own; a person makes that change", "the run changed nothing against the branch tip", "its security scan refused the push (push_refused in the receipt)"].map((reason) => pl.replyWords(pl.renderAddressReply({ kind: "thread", id: 1, url: "" }, { ok: false, reason, at: H0 })))];
 leg("JE11 every reply is at most three short sentences without a folder, a run id or a label, and says what is open and what happens next", replies.every((t) => t.length > 20 && t.length < 420 && !OUTSIDE.test(t) && (t.match(/[.](?= [A-Z]|$)/g) ?? []).length <= 3) && /^Loki made a change for this and did not push it: 1 of 2 things asked for is proven\. Still open: .+\. Loki tries it again when this branch changes\.$/.test(replies[3]!), replies);
 }
+// JE12
+{ const ev = await at("engine10/events.ts"), e = (seq: number, type: string, stage: string | null, data: object = {}) => ({ v: 1, seq, ts: "2026-12-20T00:00:00Z", run: "r", type, stage, data }), late = ev.fold([e(0, "stage.started", "intake"), e(1, "cost", "intake", { usd: 0.1 }), e(2, "stage.completed", "intake", { base_sha: "b" }), e(3, "cost", "intake", { usd: 0.1 })]).stages.intake, again = ev.fold([e(0, "stage.completed", "verify", { n: 1 }), e(1, "stage.started", "verify"), e(2, "heartbeat", "verify")]).stages.verify;
+leg("JE12 a cost that arrives after a stage ended does not hide its record (a run whose base was lost tried to publish nothing)", late.type === "stage.completed" && late.data.base_sha === "b" && again.type === "heartbeat", [late, again]); }
 // JE7
 const home = join(D, "hubhome"), seen: { path: string; host: string | null; auth: string | null }[] = [], token = "5".repeat(64); mkdirSync(join(home, ".loki", "control"), { recursive: true }); writeFileSync(join(home, ".loki", "control", "token"), token + "\n", { mode: 0o600 });
 const answer = (req: Request): Response => { const u = new URL(req.url); seen.push({ path: u.pathname, host: req.headers.get("host"), auth: req.headers.get("authorization") }); return Response.json({ measured_usd_micros: 1, tokens: 1, runs: 1, unpriced_runs: 0 }); };
@@ -5879,7 +5882,7 @@ TS
 JEO="$JEO
 $(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$JE/unit.ts" "$ROOT" "$JE" 2>&1)"
 while IFS= read -r line; do case "$line" in "OK "*) ok "joins ${line#OK }" ;; "NO "*) bad "joins ${line#NO }" ;; esac; done <<< "$JEO"
-[ "$(grep -c '^OK ' <<< "$JEO")" = 30 ] || { bad "joins: $(grep -c '^OK ' <<< "$JEO") of 30 legs of the ends passed"; grep -v '^OK \|^NO \|^REFUSED' <<< "$JEO" | tail -8 | cut -c1-300 | sed 's/^/    | /'; }
+[ "$(grep -c '^OK ' <<< "$JEO")" = 31 ] || { bad "joins: $(grep -c '^OK ' <<< "$JEO") of 31 legs of the ends passed"; grep -v '^OK \|^NO \|^REFUSED' <<< "$JEO" | tail -8 | cut -c1-300 | sed 's/^/    | /'; }
 # ---- LANE 1 legs (12.0.0) end ----
 
 # ---- LANE 2 legs (12.0.0) begin ----
@@ -5945,14 +5948,18 @@ cat > "$ATD/bin/claude" <<'ATSTUB'
 #!/bin/bash
 p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
 case "$p" in
-  "You are the Loki 10 already-done check."*) echo "LOKI_ALREADY_DONE: calc.ts:5 exports multiply"; exit 0 ;;
-  "Question (understand)"*) python3 -I -c '
-import json, sys
+  "You are the Loki 10 already-done check."*) [ "${AT_CITE:-}" = none ] && echo LOKI_DONE || echo "LOKI_ALREADY_DONE: ${AT_CITE:-calc.ts:5 exports multiply}"; exit 0 ;;
+  "Question (understand)"* | "Question (already)"*) python3 -I -c '
+import json, os, sys
 left = [x for x in sys.argv[2:] if x]
 a = {"size": "small", "title": "Add multiply", "acceptance": [{"line": "multiply(a, b) returns a * b", "source": "stated"}], "assumptions": [], "contradictions": [], "questions": [], "not_here": None}
-if "Add one more key to the same JSON object" in sys.argv[1]: a["already"] = {"missing": "little" if left else "nothing", "evidence": ["calc.ts:5 exports multiply, multiply.test.ts:4 tests it"], "left": left}
+if "Add one more key to the same JSON object" in sys.argv[1]: a["already"] = {"missing": os.environ.get("AT_READ") or ("little" if left else "nothing"), "evidence": [os.environ.get("AT_EV") or "calc.ts:5 exports multiply, multiply.test.ts:4 tests it"], "left": left}
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(a), "total_cost_usd": 0.001, "usage": {"input_tokens": 1, "output_tokens": 1}}))' "$p" "${AT_LEFT:-}"; exit 0 ;;
 esac
+if [ "${LOKI_E10_STAGE:-}" = implement ] && [ -n "$p" ] && [ -n "${AT_CLAIM:-}" ]; then # a build session that changes nothing and says the work is there
+    [ -z "${AT_PROOF:-}" ] || printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "multiply(3, 4) is 12" bun test multiply.test.ts\n' > "$LOKI_SCRATCH/loki-proof.sh"
+    echo "LOKI_ALREADY_DONE: $AT_CLAIM"; exit 0
+fi
 exec "$FIX/bin/claude" "$@"
 ATSTUB
 cat > "$ATD/bin/gh" <<'ATGH'
@@ -5968,7 +5975,7 @@ at_run() { # at_run <name> <command a person types> [VAR=value...]: in a fresh c
     local n="$1" cmd="$2" d="$ATD/$1"; shift 2; cp -R "$FIX/repo" "$d"
     printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> "$d/calc.ts"
     printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\n\ntest("multiply", () => { expect(multiply(3, 4)).toBe(12); });\n' > "$d/multiply.test.ts"
-    git -C "$d" init -q -b main; git -C "$d" config user.name e2e; git -C "$d" config user.email e2e@example.invalid; git -C "$d" add calc.ts calc.test.ts multiply.test.ts bunfig.toml; git -C "$d" commit -q -m base
+    git -C "$d" init -q -b main; git -C "$d" config user.name e2e; git -C "$d" config user.email e2e@example.invalid; mkdir -p "$d/core"; printf 'export const product = (a: number, b: number): number => a * b;\n' > "$d/core/product.ts"; printf '# calc\n\nIt adds.\n' > "$d/README.md"; git -C "$d" add calc.ts calc.test.ts multiply.test.ts bunfig.toml core/product.ts README.md; git -C "$d" commit -q -m base
     (cd "$d" && loki() { bash "$ROOT/bin/loki" "$@"; }; export FIX LOKI_ISSUE_PREFLIGHT=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ATD/bin/claude" PATH="$ATD/bin:$FIX/bin:$PATH" E2E_STUB_PROMPT_LOG="$ATD/$n.prompt" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem"
         unset LOKI_MODEL_OVERRIDE LOKI_RECEIPT_SIGNING_KEY; for v in "$@"; do export "${v?}"; done; eval "$cmd --no-pr") </dev/null > "$ATD/$n.out" 2>&1; echo $? > "$ATD/$n.rc"
     python3 -I -c 'import glob,json,sys; print(" ".join(e.get("stage") or "" for f in glob.glob(sys.argv[1]+"/.loki/runs/*/events.jsonl") for e in map(json.loads, open(f)) if e["type"]=="session.started"))' "$d" > "$ATD/$n.stages" 2>&1
@@ -5983,6 +5990,30 @@ case " $(cat "$ATD/anyway.stages") " in *" implement "*) [ -n "$ATCMD" ] && ok "
 ATP="$(cat "$ATD"/little.prompt.implement0 2>/dev/null)"
 case "$ATP" in *"Build only what is missing, and leave what works as it is."*"Missing:
 - multiply() is not in the README"*) ok "AT3 with one thing missing, the build session's own prompt asks for that only" ;; *) bad "AT3 the build session was not told what is missing: $(tail -c 600 <<< "$ATP" | tr '\n' '|') $(tail -6 "$ATD/little.out" | tr '\n' '|' | cut -c1-500)" ;; esac
+# WHAT COUNTS AS "ALREADY THERE" (FireLater#132: a right answer was dropped because the search had not found the file it named, and a build was paid for code that was there).
+#   AT4 the reader names a real file and line the search did not find: the run ends in the plan stage (plant: checkAlreadyDone wants one of the search's hits)
+#   AT5 a file that is not there, AT6 documentation alone: the request is built, and the log says what was dropped and why (plant: citationOf accepts both)
+#   AT7 a build session that changes nothing and names what is there: read once more, its tests run, one session, the same end as AT1 (plant: implement.ts does not settle the first claim)
+#   AT8 the same with no test that reaches it: one open thing, what it read, where to look and how to build it anyway; never "already done" (plant: seal.ts and hold_labels.ts do not look at shown)
+#   AT9 a claim the second reading does not confirm is asked once more and is never "already done", whatever tests pass (plant: settleClaim does not look at the reading)
+#   AT10 the checks such a session left are run by Loki and count for the line they name (plant: implement.ts does not keep them)
+at_run cite "loki start acme/calc#7" AT_CITE="core/product.ts:1 multiplies two numbers" & at_run nofile "loki start acme/calc#7" AT_CITE="core/nowhere.ts:3 multiplies" & at_run docs "loki start acme/calc#7" AT_CITE="README.md:3 and CHANGELOG.md:1 say so" & wait
+at_run claim "loki start acme/calc#7" AT_CITE=none AT_CLAIM="calc.ts:5 (exports multiply), :6 (returns the product)I checked it by hand." & at_run untested "loki start acme/calc#7" AT_CITE=none AT_CLAIM="core/product.ts:1 multiplies" AT_EV="core/product.ts:1 multiplies" & wait
+at_run doubted "loki start acme/calc#7" AT_CITE=none AT_CLAIM="calc.ts:1 add already exists" AT_READ=much & at_run proved "loki start acme/calc#7" AT_CITE=none AT_CLAIM="calc.ts:5 exports multiply" AT_READ=much AT_PROOF=1 & wait
+at_is() { # at_is <name>: exit code | sessions | verdict, label, who, open things | the one thing | next | lines "not addressed" | dropped answers, and what still holds a label that was given
+    python3 -I - "$ATD" "$1" <<'PY' 2>&1
+import glob, json, sys
+a, n = sys.argv[1:]; d = glob.glob(f"{a}/{n}/.loki/runs/*/")[0]; r = json.load(open(d + "receipt.json")); x = json.load(open(d + "result.json")); ev = [json.loads(l) for l in open(d + "events.jsonl")]
+print(open(f"{a}/{n}.rc").read().strip(), open(f"{a}/{n}.stages").read().strip(), f'{r["verdict"]} {x["label"]} {x["who"]} {len(x["left"])}', "; ".join(i["what"] for i in x["left"]), x["next"]["command"], sum(l.startswith("not addressed") for l in r["not_proven"]), "; ".join([e["data"]["reason"] for e in ev if e["type"] == "already.vetoed"] + [h["detail"] for h in r.get("held_by") or [] if r["verdict"] == "ALREADY_SATISFIED"]), sep=" | ")
+PY
+}
+ATX="$(at_is cite)"; [ "$ATX" = "0 | intake | ALREADY_SATISFIED ALREADY_SATISFIED nobody 0 |  | loki start acme/calc#7 --fresh | 0 | " ] && grep -q '"type":"already.read"' "$ATD"/cite/.loki/runs/*/events.jsonl && ok "AT4 a real file the search did not find is evidence: the run ends in the plan stage" || bad "AT4 '$ATX' $(tail -8 "$ATD/cite.out" | tr '\n' '|' | cut -c1-700)"
+ATX="$(at_is nofile)"; case "$ATX" in *" implement"*"core/nowhere.ts is not in this code") ok "AT5 a file that is not there ends nothing: the request is built, and the log says what was dropped" ;; *) bad "AT5 '$ATX'" ;; esac
+ATX="$(at_is docs)"; case "$ATX" in *" implement"*"it names only documentation") ok "AT6 documentation alone ends nothing" ;; *) bad "AT6 '$ATX'" ;; esac
+ATX="$(at_is claim)"; [ "$ATX" = "0 | intake implement | ALREADY_SATISFIED ALREADY_SATISFIED nobody 0 |  | loki start acme/calc#7 --fresh | 0 | " ] && grep -Eq '^Done: .*its tests pass on this code: .*multiply\.test\.ts' "$ATD/claim.out" && ok "AT7 a build that finds the work there ends like the plan stage does: one session, its tests run, nothing left" || bad "AT7 '$ATX' $(grep '^Done' "$ATD/claim.out" | cut -c1-400)"
+ATX="$(at_is untested)"; [ "$ATX" = "6 | intake implement | PARTIAL PARTIAL you 1 | Loki read this as already in the code; no test shows it. It named core/product.ts | loki start acme/calc#7 --fresh | 0 | " ] && ! grep -Eq -- '--resume|work is on branch|ALREADY' "$ATD/untested.out" && ok "AT8 with no test to show it there is one open thing, where to look, and how to build it anyway" || bad "AT8 '$ATX' $(tail -9 "$ATD/untested.out" | tr '\n' '|' | cut -c1-900)"
+ATX="$(at_is doubted)"; case "$ATX" in "6 | intake implement implement | PARTIAL PARTIAL you 1 | Loki read this as already in the code, but a second reading did not confirm that all of it is there. It named calc.ts | loki start acme/calc#7 --fresh | 0 | ") ok "AT9 a claim that a second reading does not confirm is never already done, though tests of the file it names pass" ;; *) bad "AT9 '$ATX'" ;; esac
+ATX="$(at_is proved)|$(python3 -I -c 'import glob,json,sys; r=json.load(open(glob.glob(sys.argv[1]+"/.loki/runs/*/receipt.json")[0])); print((r.get("proof_rerun") or {}).get("proved"), [a["status"] for a in r["issue_acceptance"]][:1])' "$ATD/proved" 2>&1)"; case "$ATX" in *"|1 ['met']") ok "AT10 the checks a session left are run by Loki and count for the line they name" ;; *) bad "AT10 '$ATX'" ;; esac
 # ---- LANE 2 legs (12.0.0) end ----
 
 # ---- LANE 3 legs (12.0.0) begin ----

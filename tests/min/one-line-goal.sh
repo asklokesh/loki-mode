@@ -1173,6 +1173,10 @@ rm -f "$OW"/jw26.*; OWENV+=(E2E_STUB_PROMPT_LOG="$OW/jw26"); OW_MODE=apply ow "$
 grep -q '^loki: Now the whole pull request is checked again after that fix$' <<< "$OUT" && ! grep -q "$JQN" <<< "$OUT" && grep -q 'FIRST TASK, before anything else: this branch is being merged with main' "$OW"/jw26.implement* 2>/dev/null \
     && ok "joins JW26: a conflict with the base after a review fix starts a build session that has it as its first task" || { bad "joins JW26: rc $RC, sessions $(tr '\n' ' ' < "$OW/stub.log")"; ow_show; }
 rm -f "$OW/threads.json"; OWENV+=(E2E_STUB_PROOF= E2E_STUB_APPLY_PATCH= E2E_STUB_APPLY_MARK=)
+#   JW27 a build that changed nothing opens no pull request and pushes nothing, and its next step is never "resume" (plant: seal.ts and hold_labels.ts do not look at shown)
+ow_new 38; : > "$OW/gh.log"; OW_MODE=already ow "$OWN" start acme/one#7; ow_settle "$OWN"
+[ "$RC" = 6 ] && [ -z "$(ls "$OW/prs")" ] && [ -z "$(git --git-dir "$OW/origin.git" for-each-ref "refs/heads/loki/$(ow_runs "$OWN")")" ] && ! grep -q '^pr create' "$OW/gh.log" && ! grep -Eq -- '--resume|could not be opened|work is on branch' <<< "$OUT" && grep -Eq '^Next: .*loki start acme/one#7 --fresh$' <<< "$OUT" && [ "$(grep -c '^Left: ' <<< "$OUT")" = 1 ] \
+    && ok "joins JW27: a build that found the work there pushes nothing and says where to look" || { bad "joins JW27: rc $RC"; ow_show; }
 # ---- LANE 3 legs (12.0.0) end ----
 
 # ---- LANE 4 legs (12.0.0) begin ----

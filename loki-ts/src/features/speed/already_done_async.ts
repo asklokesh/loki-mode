@@ -54,12 +54,12 @@ export function startAlreadyCheck(ctx: RunContext, signal: AbortSignal, task: st
   const stop = new AbortController(); signal.addEventListener("abort", () => stop.abort(), { once: true });
   const read = (async (): Promise<AlreadyDoneResult | null> => {
     const root = await pinBaseTree(ctx, stop.signal); if (!root) return null;
-    try { const hit = await checkAlreadyDone({ ...ctx, repoDir: join(root, "tree") }, stop.signal, task, repoMap, testMap); return hit && usable(hit) ? hit : null; }
+    try { const hit = await checkAlreadyDone({ ...ctx, repoDir: join(root, "tree") }, stop.signal, task, repoMap, testMap); if (!hit || usable(hit)) return hit; ctx.emit("already.vetoed", null, { reason: "it is not on the branch the pull request goes to", citation: hit.evidence[0] ?? "" }); return null; }
     catch { return null; } finally { dropRoot(root); } // no answer: the whole request is built
   })();
   pending.set(ctx.runDir, async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<null>((res) => { timer = setTimeout(() => { stop.abort(); res(null); }, WAIT_MS); });
+    const late = new Promise<null>((res) => { timer = setTimeout(() => { stop.abort(); ctx.emit("already.vetoed", null, { reason: `the reader gave no answer in ${WAIT_MS / 1000} s`, citation: "" }); res(null); }, WAIT_MS); });
     try { return await Promise.race([read, late]); } finally { clearTimeout(timer); }
   });
 }

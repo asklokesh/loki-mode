@@ -199,7 +199,8 @@ export function fold(events: EventEnvelope[]): Folded {
   };
   for (const e of events) {
     f.lastSeq = Math.max(f.lastSeq, e.seq);
-    if (e.stage !== null) f.stages[e.stage] = e;
+    // A stage that ended stays ended until it starts again: work beside it (the already-there reader) may report its cost after intake is done, and intake's record, with the base of the run, is still the record
+    if (e.stage !== null && (e.type.startsWith("stage.") || !/^stage\.(?:completed|failed|skipped)$/.test(f.stages[e.stage]?.type ?? ""))) f.stages[e.stage] = e;
     if (e.type === "stage.completed" && e.stage !== null && !f.completed.includes(e.stage)) f.completed.push(e.stage);
     else if (e.type === "run.started") f.run.started = e;
     else if (e.type === "run.completed") {
