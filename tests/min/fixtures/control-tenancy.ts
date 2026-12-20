@@ -553,7 +553,7 @@ await leg("fail open (review 2, item 2): with the tenancy tables gone, the owner
 });
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // The tamper check (server/integrity.ts). Plants, each restored: the file as it was before (a first completion ends the run); endOf takes any completion as
-// resumable; the two seal checks dropped; the rules left out of the fingerprint (the stored-row leg).
+// resumable; the two seal checks dropped; keyed always true (the no-key run reads tampered); the rules left out of the fingerprint (the stored-row leg).
 const { createPublicKey, generateKeyPairSync, sign, createHash } = await import("node:crypto");
 const sha256 = (x: string) => createHash("sha256").update(x).digest("hex");
 const signer = generateKeyPairSync("ed25519").privateKey, { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts")), { verifyRunIntegrity } = await import(join(CP, "server/integrity.ts"));
@@ -566,7 +566,7 @@ const log = (run: string, steps: [string, Record<string, unknown>?][]): Line[] =
 const STOP: [string, Record<string, unknown>?][] = [["run.started", { origin_repo: "acme/api" }], ["stage.started"], ["run.completed", { verdict: "FAILED", cancelled: true, outcome: "CANCELLED" }], ["log.sealed"]];
 const FINISH: [string, Record<string, unknown>?][] = [["stage.started"], ["receipt.sealed"], ["log.sealed"], ["pr.opened", { url: "https://github.com/acme/api/pull/1" }], ["run.completed", { verdict: "VERIFIED" }], ["log.sealed"]];
 const judge = (evs: Line[], k: unknown = keyed) => { const r = verifyRunIntegrity(evs, { pubkeyFor: k }); return r.tampered ? "tampered" : `${r.attested ? "attested" : "unattested"}${r.sig_checked ? ", signature checked" : ""}`; };
-await leg("a run the person stopped, resumed and finished reads VERIFIED in the Hub, not tampered; so do an answered question and a seal pass after a cap", async () => {
+await leg("a run the person stopped, resumed and finished reads VERIFIED in the Hub, not tampered; so do an answered question, a seal pass after a cap and a run sealed with no key", async () => {
   const resumed = log("rs1", [...STOP, ["run.resumed"], ["log.sealed"], ...FINISH]), u = mk({ token: OWNER });
   eq(judge(resumed), "attested, signature checked", "stopped, then resumed");
   eq(judge(resumed, noKey), "attested", "the same on a server without the key");
@@ -574,6 +574,8 @@ await leg("a run the person stopped, resumed and finished reads VERIFIED in the 
   eq(judge(log("rs2", [["run.started"], ["receipt.sealed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.completed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.resumed", asked], ["log.sealed"], ...FINISH])), "attested, signature checked", "a question, answered");
   eq(judge(log("rs3", [["run.started"], ["cap.hit"], ["log.sealed"], ...FINISH])), "attested, signature checked", "sealed after a cap");
   eq(judge(log("rs4", [...STOP, ["run.resumed"], ["log.sealed"], ["stage.started"]])), "attested, signature checked", "resumed and still running");
+  const bare = log("rs5", [["run.started"], ["receipt.sealed", { verdict: "PARTIAL", signed: false, kid: null }], ["run.completed", { verdict: "PARTIAL" }], ["receipt.sealed", { verdict: "PARTIAL", signed: false, kid: null }]]);
+  eq([judge(bare), judge([...bare, ev("rs5", 4, "run.completed", { verdict: "VERIFIED" })])], ["attested", "tampered"], "a run sealed again on a machine with no key; the same with a second completion");
   const save = process.env.LOKI_RECEIPT_SIGNING_KEY; process.env.LOKI_RECEIPT_SIGNING_KEY = signer.export({ type: "pkcs8", format: "pem" }) as string;
   try {
     eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcA", run_id: "rs1", events: resumed } })).status, 200, "ingest");

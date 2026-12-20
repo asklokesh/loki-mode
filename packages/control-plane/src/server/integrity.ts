@@ -60,16 +60,17 @@ export function sealedPrefix(evs: readonly EventEnvelope[]): EventEnvelope[] {
 
 export function verifyRunIntegrity(evs: readonly EventEnvelope[], opts: { pubkeyFor?: KeyResolver } = {}): RunIntegrity {
   const bad: string[] = [], end = endOf(evs), lines = evs.map(line), at = (type: string): number[] => evs.flatMap((e, i) => (e.type === type ? [i] : []));
-  const receipts = at("receipt.sealed"), seals = at("log.sealed"), signed = receipts.some((i) => evs[i]!.data["signed"] === true), sealed = end >= 0 && evs[end + 1]?.type === "log.sealed";
+  const receipts = at("receipt.sealed"), seals = at("log.sealed"), signed = receipts.some((i) => evs[i]!.data["signed"] === true), keyed = signed || seals.length > 0, sealed = end >= 0 && evs[end + 1]?.type === "log.sealed";
   if (end >= 0 || receipts.length > 0) { // a live run may still be missing a batch; once it claims an end, every seq must be present
     const gap = evs.findIndex((e, i) => e.seq !== i);
     if (gap >= 0) bad.push(`event log has a seq gap, duplicate or missing start at position ${gap} (seq ${evs[gap]!.seq})`);
   }
   if (evs.some((e) => e.type === "tamper.detected")) bad.push("the supervisor detected events.jsonl being modified during the run");
   for (const i of receipts) if (!/^[0-9a-f]{64}$/.test(String(evs[i]!.data["receipt_sha256"]))) bad.push(`receipt.sealed at seq ${evs[i]!.seq} has no valid receipt_sha256`);
-  if (receipts.some((s, k) => k > 0 && !answeredBlockedBetween(evs, receipts[k - 1]!, s))) bad.push("more than one receipt.sealed without an answered question between them; a run seals one receipt");
+  // `loki verify` holds only a signed log to these rules: a run sealed on a machine with no key has no seal lines, and a later receipt in it is not a forgery
+  if (keyed && receipts.some((s, k) => k > 0 && !answeredBlockedBetween(evs, receipts[k - 1]!, s))) bad.push("more than one receipt.sealed without an answered question between them; a run seals one receipt");
   if (end >= 0) {
-    if (evs.slice(end + (sealed ? 2 : 1)).some((e) => ["run.completed", "receipt.sealed", "log.sealed"].includes(e.type) || typeof e.data["verdict"] === "string")) bad.push("a verdict or a seal after the run's end is unauthenticated");
+    if (evs.slice(end + (sealed ? 2 : 1)).some((e) => e.type === "run.completed" || (keyed && (e.type === "receipt.sealed" || e.type === "log.sealed" || typeof e.data["verdict"] === "string")))) bad.push("a verdict or a seal after the run's end is unauthenticated");
     if (signed && !sealed) bad.push("signed receipt but no log.sealed line after run.completed");
   }
   const kid = seals.length ? evs[seals[0]!]!.data["kid"] : undefined, pub = typeof kid === "string" ? opts.pubkeyFor?.(kid) : undefined;
