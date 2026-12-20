@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.251.0 - Loki verify runs more pull requests' own tests, and Loki no longer blames a change for an app that does not start without it either
+
+Measured on the same 40 random merged pull requests from 21 public repositories as the two releases before, on GitHub's own runners with a 300 second limit per run. All 40 finished: 0 blocked, 0 red, 12 TESTED (11.250.0: 5) and 28 NOT PROVEN (35). 5 of the 12 say that the package's full suite could not be judged, so other tests were not checked. 20 of the 28 still fail inside Loki's container, and 4 test only code that is new in the pull request.
+
+### Added
+- Native packages work in the check. Packages whose install scripts the base commit already lets run (npm, Yarn 1, pnpm's allow list, bun's trusted list) download or build their files in the base commit's install. No install script runs for the pull request's own dependencies: the built files are copied when both lockfiles describe the package in the same words.
+- The check runs in the full official Node and Python images, with git and a compiler. The first download is about 400 MB, up from about 80 MB.
+- Python: requirements files for tests in the folders above the tested one are installed, and a repository with no Python manifest still gets pytest.
+- TESTED can now come with a limit. When the pull request's own tests fail on the base commit and pass here, but the package's full suite says nothing on either commit, the title ends with "the full suite could not be judged" and the first reason says other tests were not checked. The Hub shows that sentence. Before, this was NOT PROVEN. VERIFIED is still refused.
+
+### Changed
+- When a pull request's tests only miss its own new code on the base commit, the title says there was nothing to compare with. It stays NOT PROVEN.
+- The pull request cannot change how its dependencies are installed: `.npmrc`, `.yarnrc` and `bunfig.toml` are the base commit's, and a new pnpm setting, a package manager named by an address or a new package from git is blocked with the reason.
+
+### Fixed
+- The check after a Loki run said "app boot fails on this change" when the app did not start without the change either (asklokesh/loki-mode#765). It now starts the app on the base commit too. It blames the change only when the app starts there, says the start was not checked when both starts end with the very same errors, and otherwise leaves the question open.
+- That check left the containers of a Docker app running. It now stops the ones it started, and never ones that were already up.
+- A failed dependency install of a Node project could be reported as finished, so the tests then failed for a missing command. It is now blocked with the line that says what failed, after one more try.
+- VERIFIED could come out when no test of the package's suite passed on either commit.
+- A requirements file that does not end in .txt could bring a package from an address into the install.
+- Large pnpm workspaces could run out of memory while installing. An install now gets 4 GB.
+- A dropped image download ended in a blocked result. It is tried once more.
+- pnpm and Yarn projects on Node 26 could not be installed, because that image has no corepack.
+
+### Not proven yet
+- Tests that need a database, a browser, environment variables or a system library outside the image still come out NOT PROVEN.
+- Not tested on a real GitHub Enterprise Server, and no team outside has used it yet.
+
+### Truth meter
+- Truth meter: not measured on this candidate (2ddab18a3); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (2ddab18a3).
+- False VERIFIED set: not run on this candidate (2ddab18a3).
+- Blind score: not run on this candidate (2ddab18a3).
+- Real runs: not run on this candidate (none recorded for v11.251.0).
+
 ## v11.250.0 - Loki verify in the Hub: which pull requests need a look and why, and setup without a terminal
 
 The Loki Hub now shows what the Loki verify check said on the open pull requests of your repositories, and sets the check up from a repository's page. The check itself now says the first error the tests printed, so a grey result tells you what to look at.
