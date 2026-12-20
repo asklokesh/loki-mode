@@ -348,7 +348,7 @@ export async function runStopVerb(env: NodeJS.ProcessEnv = process.env, repoDir:
   if (live === null) { process.stderr.write("loki stop: no live Loki 10 run in this folder\n"); return 1; }
   const r = stopRunNow(live.dir, live.id);
   if (!r.ok) { process.stderr.write(`loki stop: run ${live.id}: ${r.reason}\n`); return 1; }
-  process.stdout.write(`Stopped run ${live.id} (SIGTERM to pid ${r.pid})\n`);
+  const pr = /^answer-(\d+)$/.exec(live.id)?.[1]; process.stdout.write(pr ? `Stopped the work on pull request #${pr}. Next: start again; it goes on with what is open there\n` : `Stopped run ${live.id} (SIGTERM to pid ${r.pid})\n`);
   return 0;
 }
 

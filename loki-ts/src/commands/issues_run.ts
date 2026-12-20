@@ -30,9 +30,9 @@ import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } f
 import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { stopRunNow, writeRunControl } from "../util/run_control.ts";
 import { askedSha, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, parseRemote, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
-import { rawHostId } from "../util/outbox.ts"; import { RUN_OWNER_ENV } from "../util/run_pid.ts";
+import { rawHostId } from "../util/outbox.ts"; import { RUN_OWNER_ENV, writeRunPid } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
-import { credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
+import { answered, PASS_STOPPED, credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
 import { REPO_ROOT } from "../util/paths.ts"; import { EARLY_DRAFT_MARK, receiptOfComment, trustedKeys } from "../util/receipt_record.ts"; import { runIdOfComment } from "../util/receipt_surface.ts";
 
 export interface GhIssue {
@@ -277,13 +277,13 @@ export function latestAttempt(repoDir: string, pr: { runId: string | null; branc
   if (pr.branch) for (const r of roots) { let names: string[] = []; try { names = readdirSync(r); } catch { continue; } for (const n of names) if (ATTEMPT_ID.test(n) && readContinue(join(r, n))?.branch === pr.branch) chain.add(n); }
   const opener = { runId: pr.runId, dir: find(pr.runId), elsewhere: false, chain: chain.size };
   const sha = pr.headSha && /^[0-9a-f]{40}$/.test(pr.headSha) ? pr.headSha : null;
-  // A run that only checked this head again added no commit, so the tip still names the run before it: the newest receipt about exactly this head comes first.
   const headOf = (d: string): unknown => { try { return (JSON.parse(readFileSync(join(d, "receipt.json"), "utf8")) as { head_sha?: unknown }).head_sha; } catch { return null; } };
-  if (sha) for (const id of [...chain].sort().reverse()) { const d = find(id); if (d && headOf(d) === sha) return { runId: id, dir: d, elsewhere: false, chain: chain.size }; }
   let tipHere = false; if (sha) { try { tipHere = git(["cat-file", "-t", sha]).trim() === "commit"; } catch { tipHere = false; } }
   if (tipHere) {
     let last = ""; try { last = git(["log", "-1", "--format=%(trailers:key=Loki-Run,valueonly)", sha!]).split("\n").map((x) => x.trim()).filter(Boolean).pop() ?? ""; } catch { last = ""; }
     if (ATTEMPT_ID.test(last)) {
+      // a run that only checked this head again added no commit, so the tip still names the run before it: a later run's receipt about exactly this head comes first
+      for (const id of [...chain].filter((x) => x > last).sort().reverse()) { const d = find(id); if (d && headOf(d) === sha) return { runId: id, dir: d, elsewhere: false, chain: chain.size }; }
       const d = find(last);
       if (d && chain.has(last)) return { runId: last, dir: d, elsewhere: false, chain: chain.size };
       if (!d) return { runId: last, dir: null, elsewhere: true, chain: chain.size };
@@ -2340,10 +2340,8 @@ export const freshRunId = (now: Date = new Date()): string => `e10-${now.toISOSt
 export interface ManagedBase { kind: "mirror" | "checkout"; git: string; record: string }
 export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "not_managed" | "fetch_failed" | "branch_unknown" | "copy_failed" | "verify_running";
 const realOr = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
-const run1 = (cwd: string, args: string[], timeout = 120_000): { code: number; out: string } => {
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
-  return { code: r.status ?? 1, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
-};
+const run1 = (cwd: string, args: string[], timeout = 120_000): { code: number; out: string } =>
+  answered(spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }));
 const ghKey = (slug: string): string | null => parseRemote(`https://github.com/${slug}`)?.key ?? null;
 /** The run directory copied to <record>/runs/<runId> (0700/0600, repo_record.ts copyTree): "runs/<runId>" only when the copy can be read back, at
  *  least its events.jsonl present at the destination with the source's byte size (lead ruling 6); else null, and a managed worktree is then kept. */
@@ -2639,6 +2637,12 @@ export async function followed(repoDir: string, issue: string, runId: string): P
   let record: string; try { record = recordDir(repoId(repoDir)); if (!existsSync(join(record, "record.json"))) return null; } catch { return null; }
   const w = await (await import("../util/pr_lessons.ts")).followPr(record, ref), a = w.attempts.find((x) => x.run_id === runId); return a && w.pr?.state === "merged" && movedOn(a, w.pr) && !w.items.some((i) => i.kind === "reverted") ? `${w.pr.url} was merged${w.pr.merged_at ? ` on ${w.pr.merged_at.slice(0, 10)}` : ""} while this run waited, so nothing is left to go on with. Next: loki start ${key} --fresh to build it again` : null;
 }
+/** What a start that answers a pull request works on, in one phrase: whose comments, which checks, a conflict. */
+export function reviewWork(items: WorkRecord["items"]): string {
+  const mine = workItems(items).filter((i) => i.id.startsWith("pr:")), of = (k: string): WorkRecord["items"] => mine.filter((i) => i.kind === k), and = (xs: string[]): string => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0] ?? "");
+  const c = of("review_comment"), who = [...new Set(c.map((i) => /^(\S+) (?:asked on|reviewed) /.exec(i.what)?.[1]).filter((x): x is string => !!x))], k = of("check_failed");
+  return and([...(c.length ? [`the ${c.length > 1 ? `${c.length} review comments` : "review comment"}${who.length ? ` of ${and(who)}` : ""}`] : []), ...(k.length ? [`${k.length > 1 ? "the failing checks" : "the failing check"} ${and(k.map((i) => i.what.replace(/^check /, "")))}`] : []), ...(of("merge_conflict").length ? ["the merge conflict"] : [])]) || "what is open there";
+}
 /** What came in on an open pull request whose own work is done: review comments, red checks, a conflict with its base. The same start works on them, as
  *  `loki address` does (commands/verify_pr.ts runAddress): a fresh clone at the pull request's head, one fix run each, the branch pushed once, every item
  *  answered. The issue is held meanwhile, like for any run, and what is open is read again at the end. */
@@ -2646,13 +2650,18 @@ async function answerReview(o: StartAsk, s: Extract<NextStep, { kind: "continue_
   if (!o.said) say(`${s.say}. To ${again}`); for (const i of workItems(s.items)) say(`  ${i.what}`);
   const id = freshRunId(), held = recordSession({ repoDir: o.repoDir, runId: id, runDir: join(o.repoDir, ".loki", "runs", id), task: m[0], isIssue: true, parentEnds: false, claim: true });
   if (held && "refused" in held) { say(held.refused); return 2; }
+  const n = /\/pull\/(\d+)$/.exec(s.pr.url)?.[1] ?? "", here = join(o.repoDir, ".loki", "runs", `answer-${n}`), notes: string[] = [];
+  mkdirSync(here, { recursive: true }); const dropPid = writeRunPid(here, `answer-${n}`); // `loki stop` in this folder finds this start by it, as it finds a run
   try {
-    const code = await (o.address ?? (async (pr, cap) => (Object.assign(process.env, groupEnv(process.env, cap, o.record ?? o.repoDir)), await import("./verify_pr.ts")).runAddress([pr, "--watch", "--once", "--post"], (x) => (o.json ? process.stderr : process.stdout).write(x))))(`${m[1]}#${/\/pull\/(\d+)$/.exec(s.pr.url)?.[1] ?? ""}`, o.capUsd ?? 0);
+    say(`Working on ${reviewWork(s.items)}`);
+    const code = await (o.address ?? (async (pr, cap) => { Object.assign(process.env, groupEnv(process.env, cap, o.record ?? o.repoDir)); const keep = (x: string): void => void notes.push(x.trim().replace(/^loki address --watch: /, "")); return (await import("./issues_watch.ts")).runPrWatch([pr, "--once", "--post"], { say: keep, err: keep, ...(o.json ? { out: 2 as const } : {}) }); }))(`${m[1]}#${n}`, o.capUsd ?? 0);
+    if (code === PASS_STOPPED) { say(`Stopped. What is open on ${s.pr.url} is still open. Next: start again; it goes on with that`); return code; }
+    if (code !== 0) for (const x of notes) say(x);
     const w = o.record ? await (await import("../util/pr_lessons.ts")).followPr(o.record, ref) : null, left = (w?.items ?? []).filter((i) => i.id.startsWith("pr:") && i.kind !== "unread"), asks = s.items.filter(asksPerson);
     const line = code !== 0 ? `${s.pr.url} could not be worked on to the end (the lines above say why). Next: start again` : left.length ? `${left.length} of them still need${left.length === 1 ? "s" : ""} you on ${s.pr.url}. Next: read the reply on ${left.length === 1 ? "it" : "each one"}` : asks.length ? `What came in on ${s.pr.url} is answered, and it still waits for your own answer: ${asks[0]!.what}${asks.length > 1 ? ` (and ${asks.length - 1} more)` : ""}. Next: decide that, then merge it` : `Every open item on ${s.pr.url} is answered. Next: review and merge it`;
     if (o.json) process.stdout.write(`${JSON.stringify({ ok: code === 0 && !left.length && !asks.length, step: s.kind, say: line, pr_url: s.pr.url, left: left.length + asks.length })}\n`); else say(line);
     return code !== 0 ? code : left.length || asks.length ? 6 : 0;
-  } finally { held?.release(); }
+  } finally { dropPid(); rmSync(here, { recursive: true, force: true }); held?.release(); }
 }
 /** `loki start` or `loki resume` with nothing named: goes on with the newest stopped run of this repository, wherever it ran. For an issue's run the
  *  issue itself, which the start then takes its step on as if it was named: a later pull request or an edit counts here too. null: there is none. */
