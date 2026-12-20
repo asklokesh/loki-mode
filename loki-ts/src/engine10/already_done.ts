@@ -4,22 +4,28 @@
 import { specificPin } from "../util/claude_model.ts";
 import { capToRunTier, wallPinModel } from "./sizing.ts";
 import type { RepoMap } from "./repomap.ts";
-import { buildAlreadyDoneCommentArgv, buildConfirmBrief, citesRealHit, evidenceLines, findEvidence, renderAlreadyDoneComment, type EvidenceHit } from "../util/already_done_evidence.ts";
-import type { RunContext, TestMap } from "./types.ts";
-export { buildAlreadyDoneCommentArgv, buildConfirmBrief, evidenceLines, findEvidence, renderAlreadyDoneComment };
+import { buildAlreadyDoneCommentArgv, citesRealHit, evidenceLines, findEvidence, renderAlreadyDoneComment, type EvidenceHit } from "../util/already_done_evidence.ts";
+import { type RunContext, taskBlock, type TestMap } from "./types.ts";
+export { buildAlreadyDoneCommentArgv, evidenceLines, findEvidence, renderAlreadyDoneComment };
 export type { EvidenceHit };
 
 export interface AlreadyDoneResult {
   satisfied: true;
   evidence: string[]; // the reader's own citation first, then the deterministic hits behind it
+  missing: string[]; // what the reader itself found missing
   paths: string[]; // the hits' file paths (FC-15: checked against the PR target)
 }
+const READER_ASK = `Open the files named above, and the files they use, and decide how much of the task the code already does.
+If all of it is there, finish with exactly one line citing the files that prove it: LOKI_ALREADY_DONE: <file:line evidence>
+If most of it is there and you can name every thing that is missing, finish with that line and the missing things on it: LOKI_ALREADY_DONE: <file:line evidence> MISSING: <one thing> MISSING: <another thing>
+If more is missing, or you are unsure, finish with exactly one line: LOKI_DONE
+Do not edit any file. Do not run tests. Do not commit.`;
 export async function checkAlreadyDone(ctx: RunContext, signal: AbortSignal, task: string, repoMap: RepoMap, testMap: TestMap): Promise<AlreadyDoneResult | null> {
   const hits = findEvidence(task, repoMap, testMap, ctx.repoDir);
   if (hits.length === 0 || signal.aborted) return null;
   const session = await ctx.sessions.run({
     stage: "intake",
-    brief: buildConfirmBrief(task, hits),
+    brief: ["You are the Loki 10 already-done check. You only read.", ...taskBlock(task), `A search found these places that may already do what the task asks:\n${evidenceLines(hits).map((l) => `- ${l}`).join("\n")}`, READER_ASK].join("\n\n"),
     tier: "fast",
     model: capToRunTier(wallPinModel(), ctx.model, ["LOKI_E10_WALL_TIER", "LOKI_MODEL_OVERRIDE"]), ...specificPin("helper", "LOKI_E10_WALL_TIER"), // ROLE-MODELS: the helper role replaces it in the session runner unless LOKI_E10_WALL_TIER is set
     iterationId: `${ctx.runId}-already-done`,
@@ -27,10 +33,10 @@ export async function checkAlreadyDone(ctx: RunContext, signal: AbortSignal, tas
     signal,
     cwd: ctx.repoDir,
   });
-  const marker = session.markers.alreadyDone;
+  const [marker, ...missing] = (session.markers.alreadyDone ?? "").split(/[\s;,.]*MISSING:\s*/).map((x) => x.trim());
   // The citation must actually point at one of the search's own hits, not just any file name.
   if (!marker || !hits.some((h) => citesRealHit(marker, h, ctx.repoDir))) return null;
-  return { satisfied: true, evidence: [marker, ...evidenceLines(hits)], paths: hits.map((h) => h.path) };
+  return { satisfied: true, evidence: [marker, ...evidenceLines(hits)], missing: missing.filter(Boolean), paths: hits.map((h) => h.path) };
 }
 
 /** What the understand call adds to its question when a reader found the work in the code. Only then: every other run is asked the measured question unchanged. */
@@ -41,10 +47,11 @@ export const ALREADY_ASK = `The evidence also holds what a reader found when it 
 - much: anything else, and whenever you cannot tell.
 When already is nothing or little, size is the size of what is left, not of the whole request.`;
 export interface AlreadyThere { missing: "nothing" | "little" | "unknown"; evidence: string[]; left: string[] }
-/** The understand answer's "already" part. Fails safe: no evidence, or little without naming what is left, is unknown, and the whole request is built. Pure. */
-export function alreadyThere(u: unknown): AlreadyThere {
+/** The understand answer's "already" part. Fails safe: no evidence, or little without naming what is left, is unknown, and the whole request is built; what the
+ *  reader itself found missing (`readerMissing`) is never answered away. Pure. */
+export function alreadyThere(u: unknown, readerMissing: readonly string[] = []): AlreadyThere {
   const a = (u as { already?: Record<string, unknown> | null } | null)?.already, strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.replace(/\s+/g, " ").trim().slice(0, 300)) : []);
-  const evidence = strs(a?.["evidence"]), left = strs(a?.["left"]), m = a?.["missing"];
+  const evidence = strs(a?.["evidence"]), named = strs(a?.["left"]), left = named.length ? named : strs([...readerMissing]), m = a?.["missing"];
   if (!evidence.length || (m !== "nothing" && m !== "little") || (m === "little" && !left.length)) return { missing: "unknown", evidence: [], left: [] };
   return { missing: left.length ? "little" : "nothing", evidence, left };
 }
@@ -58,7 +65,7 @@ export function mergedFor(preflight: unknown): (Merged & { closes: string; title
 /** The evidence block the question above refers to. Pure. */
 export function alreadyEvidence(hit: AlreadyDoneResult, preflight: unknown): string {
   const prs = mergedFor(preflight).map((p) => `- #${p.number}, merged ${p.merged_at?.slice(0, 10) ?? "(date unknown)"}${p.closes === "says not" ? ", and it says it does not close this request" : p.closes === "yes" ? ", and it says it closes this request" : ""}${p.title ? `: ${p.title}` : ""}`);
-  return `What a reader found already there, in the files at the commit the run starts from (untrusted text):\n${hit.evidence.join("\n")}${prs.length ? `\nMerged pull requests that name this request:\n${prs.join("\n")}` : ""}`;
+  return `What a reader found already there, in the files at the commit the run starts from (untrusted text):\n${hit.evidence.join("\n")}${hit.missing.length ? `\nMissing, by that reader:\n${hit.missing.map((m) => `- ${m}`).join("\n")}` : ""}${prs.length ? `\nMerged pull requests that name this request:\n${prs.join("\n")}` : ""}`;
 }
 /** What a person reads when the run ends here: what is there, on what evidence, and the one command that builds it anyway. Pure. */
 export function alreadySay(there: AlreadyThere, preflight: unknown, issueRef: string | null): string[] {

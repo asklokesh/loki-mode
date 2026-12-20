@@ -682,7 +682,7 @@ has "roles typo on a real run: --dev-model sonet exits before any session, namin
 # ALREADY THERE: before anything is built a reader opens the files of an issue that look done, and the understand call says what is missing. Nothing missing ends
 # the run before implement; little missing is all the build session is asked for; no evidence, "little" that names nothing, a judge that does not answer and a
 # reader that finds nothing all build the whole request. Real git repo, real planStage, startAlreadyCheck and runMachine; fake sessions and judge, no model call.
-# Planted defects, each turns its leg red: plan.ts drops the `if (check && und.already)` stop (A1, A5: implement starts); alreadyThere returns "nothing" without
+# Planted defects, each turns its leg red: plan.ts drops the `if (check && und.already)` stop (A1, A5: implement starts); alreadyThere ignores readerMissing (A6); alreadyThere returns "nothing" without
 # evidence (A3); alreadyBlock returns "" (A2); plan.ts asks ALREADY_ASK on every run (A4); settleAlreadyCheck never waits for the reader (A1).
 cat > "$T/there.ts" <<'TS'
 import { execFileSync } from "node:child_process";
@@ -720,6 +720,8 @@ leg("A2 little missing: the run goes on and the build session is asked for what 
 const stops = async (n: string, o: Parameters<typeof run>[1]) => { const x = await run(n, o), r = await x.plan(); return x.intake["already_satisfied"] === true || r.data["already_satisfied"] === true || ad.alreadyBlock(ad.alreadyThere(pl.readUnderstand(x.runDir)?.answer)) !== ""; };
 const safe = [await stops("noev", { judge: answer({ missing: "nothing", evidence: [], left: [] }) }), await stops("unnamed", { judge: answer({ missing: "little", evidence: ["x"], left: [] }) }), await stops("much", { judge: answer({ missing: "much", evidence: ["x"], left: ["y"] }) }), await stops("silent", { judge: null }), await stops("off", { off: true })];
 leg("A3 fails safe: no evidence, little without naming it, much, no usable answer and the judge off all build the whole request", safe.every((x) => x === false) && ad.alreadyThere({ already: { missing: "nothing", evidence: ["x"], left: ["y"] } }).missing === "little", safe);
+const a6 = await run("reader-missing", { reader: "src/f.ts:1 exports frobnicate. MISSING: the README section MISSING: a test of the empty input" }), r6 = await a6.plan(), u6 = pl.readUnderstand(a6.runDir).answer;
+leg("A6 what the reader itself found missing is asked about and never answered away: the run goes on and builds those things", r6.data["already_satisfied"] === undefined && JSON.stringify(u6.already) === JSON.stringify({ missing: "little", evidence: ["src/f.ts:1 exports frobnicate"], left: ["the README section", "a test of the empty input"] }) && asked.includes("Missing, by that reader:"), { u6, r6 });
 const a4 = await run("nohit", { reader: null }); await a4.plan(); const plainAsk = asked; const a4b = await run("target", { usable: false }); const r4b = await a4b.plan(); const offTarget = asked; const a4c = await run("hit"); await a4c.plan();
 leg("A4 the question is added only when a reader found the work on the pull request's target; every other run is asked the measured question unchanged", !plainAsk.includes('\\"already\\"') && plainAsk.includes(JSON.stringify(ic.UNDERSTAND_QUESTION).slice(1, 400)) && !offTarget.includes("What a reader found") && r4b.data["already_satisfied"] === undefined && asked.includes("What a reader found") && asked.includes("#7, merged 2026-01-02, and it says it does not close this request") && !asked.includes("#9"), { plain: plainAsk.slice(-300) });
 const through = async (n: string, judge?: Record<string, unknown>) => { const x = await run(n, judge ? { judge } : {}), ran: string[] = [], st = (name: string, f: () => Promise<unknown>) => ({ name, targetS: 1, limitS: 60, run: f });
@@ -731,7 +733,7 @@ process.stderr.write = w0 as never; process.exit(0);
 TS
 res="$(mkdir -p "$T/there" && cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/there.ts" "$ROOT" "$T/there" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "already there ${l#PASS }" ;; *) bad "already there ${l#FAIL }" ;; esac; done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" = 5 ] || bad "already there driver: expected 5 legs, got $(grep -c '^PASS ' <<< "$res")"
+[ "$(grep -c '^PASS ' <<< "$res")" = 6 ] || bad "already there driver: expected 6 legs, got $(grep -c '^PASS ' <<< "$res")"
 
 # RM7 begin
 # #668: no claude session Loki starts inside a repository loads the repository's own Claude Code settings (permissions, hooks, tools); each loads the user
