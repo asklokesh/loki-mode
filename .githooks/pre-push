@@ -5,7 +5,7 @@
 # It only catches what CI cannot catch AFTER the push already
 # happened -- the identity and syntax checks below run in well under a
 # second and were never the slow part.
-#   1. A bash syntax error slips into autonomy/run.sh or autonomy/loki
+#   1. A bash syntax error slips into autonomy/loki
 #   2. The WRONG git identity (Disney murel002) leaking onto a github.com push
 #      -- a real past incident: a commit landed as murel002 instead of asklokesh
 #      because the repo-local .git/config was not set before committing.

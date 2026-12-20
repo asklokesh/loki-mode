@@ -8,6 +8,19 @@ Loki Mode, by [Autonomi](https://www.autonomi.dev/), turns a spec or an issue in
 
 ---
 
+## Upgrading to 12.0.0
+
+Six things change for a person. Each has one thing to do.
+
+- The dashboard asks for a token. Loki keeps its own in `~/.loki/control/token`, and `loki control open` opens a private page that signs your browser in. An old bookmark of the dashboard address asks you to sign in: open it with `loki control open` instead.
+- A script that calls the Hub with curl now gets 401 without the token. Send `Authorization: Bearer $(cat ~/.loki/control/token)`. `loki`, `loki mcp` and the SDKs do this for you.
+- The old `/api/*` paths and `/metrics` are gone. Use the `/v1` routes in [control-plane-migration.md](control-plane-migration.md); Prometheus text is `GET /v1/metrics` or `loki metrics prometheus`.
+- Loki sends no usage reports unless you turn them on. If you want to share them, run `loki telemetry on`; otherwise do nothing.
+- Actions you take in the Hub are recorded under a name. Under a token you set in `LOKI_CONTROL_TOKEN` the name is `owner`; set `LOKI_ACTOR` to your own name to have it recorded instead ([authentication.md](authentication.md)).
+- Some older commands were folded into others or removed, and settings that nothing read are gone. A removed command exits 2 and names its replacement, `loki help renamed` lists them, and [environment-variables.md](environment-variables.md) lists the settings that exist. Change any script that still uses one, then run `loki doctor --fix`.
+
+---
+
 ## Install
 
 Pick one. All three install the same `loki` CLI.
