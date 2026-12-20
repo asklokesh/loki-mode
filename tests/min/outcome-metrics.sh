@@ -295,31 +295,35 @@ readers="$(grep -rln 'model-pricing' loki-ts/src | xargs grep -l 'readFileSync' 
 [ -z "$readers" ] && ok "no loki-ts/src file reads model-pricing.json at run time" || bad "runtime readers of model-pricing.json: $readers"
 
 # THE QUOTE (runner/router/cost_preview.ts): a band from every run that finished in this repository, failed and stopped ones included; its size's own band once three
-# of that size finished; "no history here" with none; never a number from anywhere else. Run folders are written as the engine writes them.
+# of that size finished; "no history here" with none, and why; a run that found the work already there is no build and is left out; never a number from anywhere else. Run folders are written as the engine writes them.
 # Planted defects, each turns its leg red: finishedRun skips a FAILED receipt or a run with no receipt (Q1, Q2); SIZE_RUNS 1 (Q3); a run with an unpriced
-# session counted by its partial sum (Q4); startText prints a figure with no history (Q5); sizeEstimate writes nothing (Q6).
+# session counted by its partial sum, or a stopped run by its sessions without the child calls (Q4); an already-there run in the band (Q9); one reason for both empty histories (Q10); startText prints a figure with no history (Q5); sizeEstimate writes nothing (Q6).
 QT="$T/quote.ts"
 cat > "$QT" <<'TS'
-import { mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const SRC = process.argv[2]!, repo = process.argv[3]!;
 const cp = await import(`${SRC}/runner/router/cost_preview.ts`);
 const runs = join(repo, ".loki", "runs"), leg = (n: string, c: boolean, d: unknown) => console.log(`${c ? "PASS" : "FAIL"} ${n}${c ? "" : `: ${JSON.stringify(d)}`}`);
-const mk = (i: number, size: string, verdict: string, usd: (number | null)[], s: number, o: { receipt?: boolean; end?: boolean } = {}) => {
+const mk = (i: number, size: string, verdict: string, usd: (number | null)[], s: number, o: { receipt?: boolean; end?: boolean; child?: number; there?: boolean } = {}) => {
   const id = `e10-20260101T00000${i}Z-000${i}`, d = join(runs, id), ts = (k: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, k)).toISOString(); mkdirSync(d, { recursive: true });
   const ev = (seq: number, type: string, stage: string | null, data: Record<string, unknown>, at = seq) => JSON.stringify({ v: 1, seq, ts: ts(at), run: id, type, stage, data });
-  writeFileSync(join(d, "events.jsonl"), [ev(0, "run.started", null, {}), ev(1, "variant", null, { size }), ...usd.map((u, k) => ev(2 + k, "cost", "implement", { session_id: `${id}-${k}`, usd: u })), ...(o.end === false ? [] : [ev(9, "run.completed", null, { verdict }, s)])].join("\n") + "\n");
-  if (o.receipt !== false) writeFileSync(join(d, "receipt.json"), JSON.stringify({ verdict, cost: { usd: usd.reduce<number>((a, u) => a + (u ?? 0), 0) }, time: { total_s: s } }));
+  writeFileSync(join(d, "events.jsonl"), [ev(0, "run.started", null, {}), ev(1, "variant", null, { size }), ...(o.there ? [ev(8, "stage.completed", "plan", { already_satisfied: true })] : []), ...usd.map((u, k) => ev(2 + k, "cost", "implement", { session_id: `${id}-${k}`, usd: u })), ...(o.end === false ? [] : [ev(9, "run.completed", null, { verdict, cost_usd: usd.includes(null) ? null : usd.reduce<number>((a, u) => a + u!, o.child ?? 0) }, s)])].join("\n") + "\n");
+  if (o.receipt !== false) writeFileSync(join(d, "receipt.json"), JSON.stringify({ verdict, cost: { usd: usd.includes(null) ? null : usd.reduce<number>((a, u) => a + u!, 0) }, time: { total_s: s } }));
 };
 const none = cp.estimateFor(repo);
-leg("Q5 no finished run: the line says there is no history here, names the flag that sets a limit, and quotes no dollars", cp.startText(none) === "estimate: no history here: no run has finished in this repository yet, so the cost is not known; --max-cost <usd> sets a limit" && !cp.startText(none, 5).includes("--max-cost") && cp.quoteAfterSizing({}, runs) === false, cp.startText(none));
-mk(1, "large", "VERIFIED", [2], 600); mk(2, "large", "FAILED", [40, 16], 7200); mk(3, "large", "FAILED", [1], 120, { receipt: false }); mk(4, "small", "PARTIAL", [0.5], 60);
+leg("Q5 no finished run: the line says there is no history here, names the flag that sets a limit, and quotes no dollars", cp.startText(none) === "estimate: no history here: no run has finished a build in this repository yet, so the cost is not known; --max-cost <usd> sets a limit" && !cp.startText(none, 5).includes("--max-cost") && cp.quoteAfterSizing({}, runs) === false, cp.startText(none));
+mk(1, "large", "VERIFIED", [2], 600); mk(2, "large", "FAILED", [40, 16], 7200); mk(3, "large", "FAILED", [0.6], 120, { receipt: false, child: 0.4 }); mk(4, "small", "PARTIAL", [0.5], 60);
 const est = cp.estimateFor(repo), text = (size?: string, cap = 0) => cp.startText({ ...est, ...(size ? { size } : {}) }, cap);
 leg("Q1 a failed run is in the band, so the quote shows the worst case", text("large") === "estimate: large runs here cost $1.00 to $56.00, typically $2.00, in 2 to 120 min, typically 10 (3 finished runs, failed and stopped ones included)", text("large"));
-leg("Q2 a stopped run with no receipt counts by its own cost events and its clock", est.ok && est.est.runs === 4 && est.est.usd[0] === 0.5 && est.by_size.large.runs === 3, est);
+leg("Q2 a stopped run with no receipt counts by the cost its last event carries, the child calls in it, and its clock", est.ok && est.est.runs === 4 && est.est.usd[0] === 0.5 && est.by_size.large.runs === 3, est);
 leg("Q3 fewer than three runs of the size: every run is quoted and the line says how many are like this one", text("small") === "estimate: runs here cost $0.50 to $56.00, typically $1.50, in 1 to 120 min, typically 6 (4 finished runs, failed and stopped ones included; 1 of them small, like this one)", text("small"));
 mk(5, "large", "FAILED", [3, null], 50, { receipt: false }); mk(6, "large", "PARTIAL", [9], 50, { receipt: false, end: false }); mkdirSync(join(runs, "e10-broken"), { recursive: true }); writeFileSync(join(runs, "e10-broken", "events.jsonl"), "{not json\n");
-leg("Q4 a run with a session nobody priced, a run still going and a broken folder are left out, never counted low", cp.finishedRuns(repo).length === 4, cp.finishedRuns(repo));
+leg("Q4 a run with a session nobody priced, a run still going and a broken folder are left out, never counted low", cp.estimateFor(repo).est.runs === 4 && JSON.stringify(cp.estimateFor(repo)) === JSON.stringify(est), cp.finishedRuns(repo));
+mk(7, "small", "PARTIAL", [0.03], 60, { there: true });
+leg("Q9 a run that found the work already there built nothing, so it is in no band", JSON.stringify(cp.estimateFor(repo)) === JSON.stringify(est), cp.estimateFor(repo));
+const bare = join(repo, "unpriced"); mkdirSync(join(bare, ".loki", "runs"), { recursive: true }); cpSync(join(runs, "e10-20260101T000005Z-0005"), join(bare, ".loki", "runs", "e10-20260101T000005Z-0005"), { recursive: true });
+leg("Q10 runs finished and none has a measured cost: the line says that, not that no run finished", cp.startText(cp.estimateFor(bare)) === "estimate: no history here: no finished run here has a measured cost yet, so the cost is not known; --max-cost <usd> sets a limit" && !cp.quoteAfterSizing({}, join(bare, ".loki", "runs")), cp.startText(cp.estimateFor(bare)));
 const env: Record<string, string> = { LOKI_E10_COST_ESTIMATE: cp.encodeEstimate({}, repo)! }, before = cp.quotedUsd(env); cp.sizeEstimate(env, "small"); const small = cp.quotedUsd(env); cp.sizeEstimate(env, "large");
 const rb = cp.receiptBlock(env, 2, false, 600).cost_preview as { estimate: Record<string, unknown>; actual: Record<string, unknown> };
 leg("Q6 the plan stage's size goes onto the carried estimate, and the receipt holds the quote that was shown with what it cost", before === 56 && small === 56 && rb.estimate["size"] === "large" && rb.estimate["usd_high"] === 56 && rb.estimate["runs"] === 3 && rb.actual["usd"] === 2 && (cp.receiptBlock({}, null, false, null).cost_preview as { estimate: string }).estimate.startsWith("NOT AVAILABLE (") && cp.quotedUsd({}) === null, rb);
@@ -329,7 +333,7 @@ leg("Q8 the highest above the person's cap is said; a run that never sized print
 TS
 res="$(mkdir -p "$T/quote-repo" && bun "$QT" "$ROOT/loki-ts/src" "$T/quote-repo" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "quote ${l#PASS }" ;; *) bad "quote ${l#FAIL }" ;; esac; done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" = 8 ] || bad "quote driver: expected 8 legs, got $(grep -c '^PASS ' <<< "$res")"
+[ "$(grep -c '^PASS ' <<< "$res")" = 10 ] || bad "quote driver: expected 10 legs, got $(grep -c '^PASS ' <<< "$res")"
 eo="$(cd "$ROOT/loki-ts" && LOKI_COST_PREVIEW=0 bun src/cli.ts estimate 2>&1)"
 [ "$eo" = "estimate: OFF (LOKI_COST_PREVIEW=0)" ] && ok "LOKI_COST_PREVIEW=0 makes loki estimate print OFF" || bad "LOKI_COST_PREVIEW=0 estimate: $eo"
 

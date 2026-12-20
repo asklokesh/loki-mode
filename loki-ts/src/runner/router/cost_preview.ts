@@ -1,11 +1,10 @@
 // What a run is likely to cost, said before it spends: the lowest, the typical (median) and the highest cost of the runs that finished in this repository, failed
-// and stopped ones included, because those cost money too. Nothing else is quoted: with no finished run here the line says so. Once the run's one size is
+// and stopped ones included, because those cost money too. Nothing else is quoted: with no finished run of a measured cost here the line says so. Once the run's one size is
 // known the band is that size's, when enough runs of it finished (SIZE_RUNS). LOKI_COST_PREVIEW=0 turns every quote off.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { repoKey } from "../../engine10/cache.ts";
 import { readEvents } from "../../engine10/events.ts";
-import { runCost } from "../../util/child_ledger.ts";
 import { readOriginUrl } from "../../util/engine_origin.ts";
 import { recordDir, repoId } from "../../util/repo_record.ts";
 import { resolveRunProvider } from "../state.ts";
@@ -22,35 +21,34 @@ export interface Estimate { runs: number; usd: [number, number]; usd_mid: number
 export type EstimateResult = { by_size?: Record<string, Estimate>; size?: string } & ({ ok: true; est: Estimate } | { ok: false; reason: string; prior?: { usd: [number, number] } /* never set: issues_run.ts perRun still reads it */ });
 export const previewOn = (env: Env): boolean => env["LOKI_COST_PREVIEW"] !== "0";
 
-export interface FinishedRun { run: string; usd: number; wallS: number | null; size?: string }
+export interface FinishedRun { run: string; usd: number | null /* not measured */; wallS: number | null; size?: string }
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
-/** One run folder as a finished run; null when it did not end, or when its cost was not measured (a partial sum would understate it). Never throws. */
-export function finishedRun(dir: string, lokiRoot?: string): FinishedRun | null {
+/** One run folder as a finished run; null when it did not end, or ended because the work was already there: it built nothing, so it says nothing about a build. Its cost is the
+ *  receipt's, else the one its last event carries (a stopped run has no receipt); both count the child calls, and neither holds a partial sum. Never throws. */
+export function finishedRun(dir: string): FinishedRun | null {
   try {
     const ev = readEvents(join(dir, "events.jsonl")), start = ev.find((e) => e.type === "run.started"), end = ev.findLast((e) => e.type === "run.completed");
-    if (!start || !end) return null;
+    if (!start || !end || (ev.some((e) => e.data["already_satisfied"] === true) && !ev.some((e) => e.type === "session.started" && e.stage === "implement"))) return null;
     const r = ((): { cost?: { usd?: unknown }; time?: { total_s?: unknown } } | null => { try { return JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8")); } catch { return null; } })(); // a stopped run has none
-    const usd = num(r?.cost?.usd) ?? num(runCost(ev, lokiRoot).usd); if (usd === null) return null;
-    const size = ev.findLast((e) => e.type === "variant" && typeof e.data["size"] === "string")?.data["size"] as string | undefined;
+    const usd = num(r?.cost?.usd) ?? num(end.data["cost_usd"]), size = ev.findLast((e) => e.type === "variant" && typeof e.data["size"] === "string")?.data["size"] as string | undefined;
     return { run: start.run, usd, wallS: num(r?.time?.total_s) ?? (ev.some((e) => e.type === "run.resumed") ? null : num((Date.parse(end.ts) - Date.parse(start.ts)) / 1000)), ...(size ? { size } : {}) };
   } catch { return null; }
 }
 /** The newest finished runs of a repository: this checkout's, and the copies its record keeps of runs in managed worktrees. */
 export function finishedRuns(repoDir: string, env: Env = process.env): FinishedRun[] {
-  const at = new Map<string, { dir: string; root?: string }>(), own = join(repoDir, ".loki");
-  const add = (root: string, lokiRoot?: string): void => { try { for (const id of readdirSync(root)) if (!at.has(id)) at.set(id, { dir: join(root, id), ...(lokiRoot ? { root: lokiRoot } : {}) }); } catch { /* no runs there */ } };
-  add(join(own, "runs"), own); try { add(join(recordDir(repoId(repoDir), env as NodeJS.ProcessEnv), "runs")); } catch { /* no record */ }
-  return [...at.keys()].sort().slice(-WINDOW).flatMap((id) => finishedRun(at.get(id)!.dir, at.get(id)!.root) ?? []);
+  const at = new Map<string, string>(), add = (root: string): void => { try { for (const id of readdirSync(root)) if (!at.has(id)) at.set(id, join(root, id)); } catch { /* no runs there */ } };
+  add(join(repoDir, ".loki", "runs")); try { add(join(recordDir(repoId(repoDir), env as NodeJS.ProcessEnv), "runs")); } catch { /* no record */ }
+  return [...at.keys()].sort().slice(-WINDOW).flatMap((id) => finishedRun(at.get(id)!) ?? []);
 }
 const median = (v: number[]): number => { const a = [...v].sort((x, y) => x - y), m = a.length >> 1; return a.length % 2 ? a[m]! : (a[m - 1]! + a[m]!) / 2; };
 export function bandOf(runs: readonly FinishedRun[]): Estimate | null {
-  if (!runs.length) return null;
-  const usd = runs.map((r) => r.usd), wall = runs.flatMap((r) => r.wallS ?? []);
-  return { runs: runs.length, usd: [Math.min(...usd), Math.max(...usd)], usd_mid: median(usd), wall_s: wall.length ? [Math.min(...wall), Math.max(...wall)] : null, wall_mid_s: wall.length ? median(wall) : null };
+  const priced = runs.filter((r) => r.usd !== null), usd = priced.map((r) => r.usd!), wall = priced.flatMap((r) => r.wallS ?? []);
+  if (!usd.length) return null;
+  return { runs: usd.length, usd: [Math.min(...usd), Math.max(...usd)], usd_mid: median(usd), wall_s: wall.length ? [Math.min(...wall), Math.max(...wall)] : null, wall_mid_s: wall.length ? median(wall) : null };
 }
 export function estimateFrom(runs: readonly FinishedRun[]): EstimateResult {
-  const est = bandOf(runs); if (!est) return { ok: false, reason: "no run has finished in this repository yet" };
-  const by_size: Record<string, Estimate> = {}; for (const size of new Set(runs.flatMap((r) => r.size ?? []))) by_size[size] = bandOf(runs.filter((r) => r.size === size))!;
+  const est = bandOf(runs); if (!est) return { ok: false, reason: runs.length ? "no finished run here has a measured cost yet" : "no run has finished a build in this repository yet" };
+  const by_size: Record<string, Estimate> = {}; for (const size of new Set(runs.flatMap((r) => r.size ?? []))) { const b = bandOf(runs.filter((r) => r.size === size)); if (b) by_size[size] = b; }
   return { ok: true, est, by_size };
 }
 /** The rest parameters are what callers outside this file still pass (the model, the road, the issue): no quote depends on them. */
@@ -133,7 +131,7 @@ export function quoteAccuracy(runsDir: string, last = 50): QuoteAccuracy {
 
 /** ONE estimate per run (#694): with finished runs here the start line holds it back and the run quotes once it knows its size (sizedQuoteLine). LOKI_COST_CONFIRM=1
  *  keeps the start-line quote, since its question needs a number before any spend. */
-export const quoteAfterSizing = (env: Env, runsDir: string): boolean => previewOn(env) && env["LOKI_COST_CONFIRM"] !== "1" && finishedRuns(resolve(runsDir, "../.."), env).length > 0;
+export const quoteAfterSizing = (env: Env, runsDir: string): boolean => previewOn(env) && env["LOKI_COST_CONFIRM"] !== "1" && bandOf(finishedRuns(resolve(runsDir, "../.."), env)) !== null;
 /** The estimate of a run that reached its first build stage without a size, so it never goes on with none at all. */
 export function carriedQuoteLine(env: Env, json: boolean, carriedRaw?: string, capUsd = 0): string { const r = carriedEstimate(carriedRaw); return previewOn(env) && !json && r ? startText(r, capUsd) : ""; }
 /** The line to print when a worker event is a `variant` carrying a size: once per run, only with the preview on and not under --json. */
@@ -147,7 +145,7 @@ export const ESTIMATE_HELP = `loki estimate - Show what a run is likely to cost
 Usage: loki estimate [--provider P] [--json]
 
 Prints the quote "loki start" prints: the lowest, the typical and the highest cost and time of the runs that finished in this
-repository, failed and stopped ones included. With no finished run it says so and quotes nothing. A run quotes the runs of its own
+repository, failed and stopped ones included. With no measured run it says so and quotes nothing. A run quotes the runs of its own
 size once it knows its size and ${SIZE_RUNS} of that size have finished. "loki stats --outcomes" reports how often the quote held.
 
 Options:
