@@ -182,6 +182,11 @@ done
 case "$(run bin/loki doctr 2>&1 </dev/null)" in *"Did you mean 'loki doctor'"*) ok "did you mean still catches a typo of a core command" ;; *) bad "did you mean no longer catches doctr" ;; esac
 bash_known="$(sed -n 's/^    local known="\(.*\)"$/\1/p' "$ROOT/autonomy/loki" | words)"
 [ "$bash_known" = "$core_sorted" ] && ok "the bash suggestion list is the 11 core commands" || bad "bash suggestion list: '$bash_known'"
+# One first command: the front page, the README and the first-hour page all send a new person to loki doctor --fix first.
+fc_bad=""
+for f in README.md docs/QUICKSTART.md; do grep -q 'loki doctor --fix' "$ROOT/$f" || fc_bad="$fc_bad $f"; done
+case "$help_out" in *'loki doctor --fix, then loki "<goal>"'*) ;; *) fc_bad="$fc_bad loki-help" ;; esac
+[ -z "$fc_bad" ] && ok "loki help, README and the first-hour page name the same first step: loki doctor --fix" || bad "no loki doctor --fix first step in:$fc_bad"
 # Settings: one list (SETTINGS in the registry) makes the page. The page equals what the list generates, every listed name is read by code outside the registry,
 # and the count of LOKI_ names the code reads does not grow unseen. Planted defects: hand-edit a row of docs/environment-variables.md; add a SETTINGS row for
 # LOKI_NOTHING_READS_THIS; add a new LOKI_ read to loki-ts/src.
