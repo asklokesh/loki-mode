@@ -4,8 +4,8 @@
 // attempt in full), an earlier attempt and an older server's row to #run/<source>/<run>: App's
 // keyboard handler steps J and K or the arrows over `.list a.row` by aria-current, and Enter follows the focused link.
 import type { RunRow, WorkItem } from "../api";
-import { href, setQuery, useRoute } from "../lib/router";
-import { goalsNeedingYou, goalTitle, goalWaitLine, type GoalRow } from "../lib/model";
+import { href, setQuery, useRoute, withQuery } from "../lib/router";
+import { goalRowsShown, goalTitle, goalWaitLine, heldByGoal, type GoalRow } from "../lib/model";
 import { FilterBar, filterValues, sinceOptions, type FilterSpec } from "./FilterBar";
 import { useEffect, useMemo, useState } from "react";
 import { inFolder, useWork } from "../lib/data";
@@ -51,16 +51,17 @@ type Props = {
   goals?: readonly GoalRow[];
 };
 
-/** The long goals that wait on a person, as the first rows of Needs you. Nothing when there are none, or on any other list. */
-export function GoalRows({ goals, selected = null }: { goals: readonly GoalRow[] | undefined; selected?: string | null }) {
-  const rows = goalsNeedingYou(goals);
+/** The long goals that wait on a person, as the first rows of Needs you: those the search words and the repository pick leave in (goalRowsShown). Nothing when there are none. */
+export function GoalRows({ goals, selected = null, q = "", repo = null }: { goals: readonly GoalRow[] | undefined; selected?: string | null; q?: string; repo?: string | null }) {
+  const rows = goalRowsShown(goals, q, repo);
   if (rows.length === 0) return null;
+  const twice = (g: GoalRow): boolean => rows.some((x) => x.program_id === g.program_id && x.repo !== g.repo);
   return <>{rows.map((g) => (
-    <a key={g.program_id} className="row" href={href.goal(g.program_id)} aria-current={selected === g.program_id ? "true" : undefined} data-goal={g.program_id}>
+    <a key={`${g.program_id} ${g.repo ?? ""}`} className="row" href={withQuery(href.goal(g.program_id), twice(g) && g.repo ? { repo: g.repo } : {})} aria-current={selected === g.program_id ? "true" : undefined} data-goal={g.program_id}>
       <span className="ic"><Dot t="warn" /></span>
       <span className="t">{goalTitle(g.goal)}</span>
       <span className="r"><span className="chip warn">LONG GOAL</span></span>
-      <span className="m">{goalWaitLine(g)}</span>
+      <span className="m" style={{ whiteSpace: "normal" }}>{g.origin ?? g.repo ? `${g.origin ?? g.repo} · ` : ""}{goalWaitLine(g)}</span>
     </a>
   ))}</>;
 }
@@ -92,7 +93,8 @@ export function WorkList(p: Props) {
   const ask = (b === "needs" || b === "delivered") && p.seen && p.seen.size > 0 ? "all" : b ?? "all";
   const w = useWork({ bucket: ask, repo: fv.repo ?? (p.filter && p.filter.includes("/") ? p.filter : null), q: sent, include_hidden: hidden, runner: fv.runner, actor: fv.actor, model: fv.model, since: fv.since }, sig, b !== null);
   if (b === null || !w.served) return <RunList {...p} />;
-  return <Work {...p} bucket={b} q={q} setQ={setQ} hidden={hidden} setHidden={setHidden} w={w} bar={<details className="ffold"><summary>{Object.keys(fv).length ? `Filters: ${Object.keys(fv).length} set` : "Filters"}</summary><FilterBar specs={specs} values={fv} onChange={setQuery} /></details>} />;
+  const gf = { on: !fv.runner && !fv.actor && !fv.model && !fv.since, repo: fv.repo ?? null };
+  return <Work {...p} gf={gf} bucket={b} q={q} setQ={setQ} hidden={hidden} setHidden={setHidden} w={w} bar={<details className="ffold"><summary>{Object.keys(fv).length ? `Filters: ${Object.keys(fv).length} set` : "Filters"}</summary><FilterBar specs={specs} values={fv} onChange={setQuery} /></details>} />;
 }
 
 function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { title: string; sub: string; q: string; setQ: (s: string) => void; filter: string | null; onClearFilter: () => void; children?: React.ReactNode }) {
@@ -107,7 +109,8 @@ function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { titl
   );
 }
 
-function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, seen, folders = {}, bar = null, goals }: Props & {
+function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, seen, folders = {}, bar = null, goals, gf = { on: true, repo: null } }: Props & {
+  gf?: { on: boolean; repo: string | null };
   bucket: "needs" | "running" | "delivered" | "all"; q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; w: ReturnType<typeof useWork>; bar?: React.ReactNode;
 }) {
   const [f, setF] = useState<WorkFilter>("all");
@@ -116,14 +119,15 @@ function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter
   useEffect(() => { setF("all"); setShown(SHOW); }, [bucket, filter]);
   const short = filter && !filter.includes("/") ? filter : null;
   const none = useMemo(() => new Set<string>(), []), marked = seen ?? none;
-  const all = (w.data?.work ?? []).map((i) => inFolder(i, i.latest.source_id, folders)).filter((i) => (!short || workInRepo(i, short)) && (bucket === "all" || workBucketSeen(i, marked) === bucket));
+  const all = (w.data?.work ?? []).map((i) => inFolder(i, i.latest.source_id, folders)).filter((i) => (!short || workInRepo(i, short)) && (bucket === "all" || workBucketSeen(i, marked) === bucket) && !(bucket === "needs" && heldByGoal(i.change_id, goals)));
   const extra = w.data as { truncated?: unknown; considered?: unknown } | null, truncated = extra?.truncated === true;
   const considered = typeof extra?.considered === "number" ? extra.considered : null;
   const items = all.filter((i) => workMatches(i.label, f));
   const runs = items.reduce((n, i) => n + i.attempts, 0);
   const pills = bucket !== "running";
   const searching = q.trim() !== "" || f !== "all";
-  const line = w.data ? workSub(items.length, runs, sub) : w.loading ? "Loading" : sub;
+  const goalsShown = bucket === "needs" && f === "all" && gf.on ? goalRowsShown(goals, q, gf.repo) : [];
+  const line = w.data ? workSub(items.length, runs, sub, goalsShown.length) : w.loading ? "Loading" : sub;
   const key = (s: { source_id: string; run_id: string }): string => `${s.source_id}/${s.run_id}`;
 
   const row = (i: WorkItem) => {
@@ -161,7 +165,7 @@ function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter
   let body: React.ReactNode;
   if (w.error && !w.data) body = <div className="err" role="alert">{w.error} <button className="btn" onClick={w.retry}>Try again</button></div>;
   else if (!w.data) body = <div className="empty" aria-busy="true">Loading</div>;
-  else if (all.length === 0 && bucket === "needs" && !q.trim() && goalsNeedingYou(goals).length > 0) body = null; // the waiting goals above are what is waiting
+  else if (all.length === 0 && goalsShown.length > 0) body = null; // the waiting goals above are what is waiting
   else if (all.length === 0) body = <div className="empty">{q.trim() ? "Nothing matches this search." : filter ? `Nothing here for ${filter}.` : EMPTY[bucket]}</div>;
   else if (items.length === 0) body = <div className="empty">Nothing here has this label. Pick All to see the rest.</div>;
   else body = items.slice(0, shown).map(row);
@@ -177,7 +181,7 @@ function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter
         ) : null}
       </Header>
       {w.error && w.data ? <div className="err" role="alert">Could not refresh: {w.error} <button className="btn" onClick={w.retry}>Try again</button></div> : null}
-      {bucket === "needs" && !q.trim() ? <GoalRows goals={goals} /> : null}
+      {goalsShown.length > 0 ? <GoalRows goals={goals} q={q} repo={gf.repo} /> : null}
       {body}
       {truncated ? <p className="msg" style={{ padding: "0 16px" }}>{`Only the newest ${considered ?? ""} runs were read, so older work is not in this list.`.replace("  ", " ")}</p> : null}
       {items.length > shown ? <button className="more" onClick={() => setShown((n) => n + SHOW)}>Show {items.length - shown} more</button> : null}
@@ -202,6 +206,7 @@ function RunList({ title, sub, rows, selected, filter, onClearFilter, empty, mor
   const [openKey, setOpenKey] = useState<string | null>(null);
   const hit = rows.filter((r) => matchesFilter(r, f, q));
   const groups = groupRuns(hit);
+  const goalsShown = bucketOfTitle(title) === "needs" && f === "all" ? goalRowsShown(goals, q) : [];
   const line = (r: RunRow, extra: React.ReactNode = null, sub = false) => (
     <a key={runKey(r)} className={`row${sub ? " sub" : ""}`} href={href.run(r.source_id, r.run_id)} aria-current={selected === runKey(r) ? "true" : undefined} data-run={runKey(r)}>
       <span className="ic"><Dot t={tone(r)} /></span>
@@ -227,8 +232,8 @@ function RunList({ title, sub, rows, selected, filter, onClearFilter, empty, mor
           {LIST_FILTERS.map(([k, label]) => <button key={k} className="lchip" aria-pressed={f === k} onClick={() => setF(k)}>{label}</button>)}
         </div>
       </Header>
-      {bucketOfTitle(title) === "needs" && !q.trim() ? <GoalRows goals={goals} /> : null}
-      {rows.length === 0 ? (bucketOfTitle(title) === "needs" && goalsNeedingYou(goals).length > 0 ? null : <div className="empty">{empty}</div>) : groups.length === 0 ? <div className="empty">Nothing matches. Clear the search or pick All.</div> : groups.map(group)}
+      {goalsShown.length > 0 ? <GoalRows goals={goals} q={q} /> : null}
+      {rows.length === 0 ? (goalsShown.length > 0 ? null : <div className="empty">{empty}</div>) : groups.length === 0 ? <div className="empty">Nothing matches. Clear the search or pick All.</div> : groups.map(group)}
       {more > 0 ? <button className="more" onClick={onMore}>Show {more} more</button> : null}
     </section>
   );

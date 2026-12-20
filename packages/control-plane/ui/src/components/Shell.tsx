@@ -27,9 +27,11 @@ export function Loading({ what, rows = 3 }: { what: string; rows?: number }) {
   return <div className="load" role="status"><span>{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
 }
 /** A change whose id is program-<16 hex> is one part of a long goal: the words, and the link to that goal (a link only when asked for one: a row of a list is itself a link). */
-export function PartOfGoal({ changeId, link = true }: { changeId: string | null | undefined; link?: boolean }) {
+export function PartOfGoal({ changeId, link = true, whole = false }: { changeId: string | null | undefined; link?: boolean; whole?: boolean }) {
   const id = goalIdOf(changeId);
   if (!id) return null;
+  // whole: the page of the change that holds every part of the goal, so it is the goal's whole work and not a part of it
+  if (whole) return link ? <span className="partof">All the parts of a long goal. <a href={href.goal(id)}>Open the goal</a></span> : <span className="partof">All the parts of a long goal</span>;
   return link ? <a className="partof" href={href.goal(id)}>Part of a long goal</a> : <span className="partof">Part of a long goal</span>;
 }
 /** A sentence that names a command between backticks: the command is drawn as one. */

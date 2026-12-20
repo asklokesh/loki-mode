@@ -508,9 +508,9 @@ export function workBucketSeen(i: Pick<WorkItem, "bucket" | "latest">, seen: Rea
   return i.bucket === "needs" && seen.has(`${i.latest.source_id}/${i.latest.run_id}`) ? "delivered" : i.bucket;
 }
 /** The sidebar counts from the pieces of work GET /v1/work?bucket=all returned, with "Mark as seen" applied: the same units and rule as the list. */
-export function workCountsSeen(items: readonly Pick<WorkItem, "bucket" | "latest">[], seen: ReadonlySet<string>): WorkCounts {
+export function workCountsSeen(items: readonly Pick<WorkItem, "bucket" | "latest" | "change_id">[], seen: ReadonlySet<string>, goals?: readonly (GoalWaitFields & Pick<GoalRow, "program_id">)[] | null): WorkCounts {
   const c: WorkCounts = { needs: 0, running: 0, delivered: 0, all: items.length };
-  for (const i of items) c[workBucketSeen(i, seen)]++;
+  for (const i of items) { const b = workBucketSeen(i, seen); if (b === "needs" && heldByGoal(i.change_id, goals)) continue; c[b]++; } // a waiting goal's own part is the goal's row, not a second one
   return c;
 }
 /** A piece of work is in a repository given by its full name (owner/name) or its short name (a checkout folder) when its origin, the repository
@@ -523,9 +523,10 @@ export const attemptsText = (n: number): string => `${n} attempt${n === 1 ? "" :
 export const bucketOfTitle = (title: string): "needs" | "running" | "delivered" | "all" | null =>
   (Object.entries(VIEWS) as ["needs" | "running" | "delivered" | "all", [string, string]][]).find(([, v]) => v[0] === title)?.[0] ?? null;
 /** The line under a list's heading from the rows on screen: "3 pieces of work. The 11 runs behind them are folded into these 3." */
-export function workSub(items: number, runs: number, fallback: string): string {
-  if (items === 0) return fallback;
-  const head = `${items} piece${items === 1 ? "" : "s"} of work.`;
+export function workSub(items: number, runs: number, fallback: string, goals = 0): string {
+  const g = goals > 0 ? `${goals} long goal${goals === 1 ? "" : "s"}` : "";
+  if (items === 0) return g ? `${g}.` : fallback;
+  const head = `${g ? `${g} and ` : ""}${items} piece${items === 1 ? "" : "s"} of work.`;
   return runs > items ? `${head} The ${runs} runs behind ${items === 1 ? "it are folded into this one" : `them are folded into these ${items}`}.` : head;
 }
 /** The line for rows that are not work (a Loki command recorded as a run). */
@@ -682,17 +683,46 @@ export interface GoalRow {
   waiting_for: { reason: string; resets_at: string | null } | null;
   questions: { part: string; run_id: string; question: string; answer_with: string }[];
   repo?: string; change_id?: string;
+  /** The record's own words: running, held or stopped, and why (the route sends both). Absent from an older route. */
+  wanted?: "running" | "held" | "stopped" | null; stop_reason?: string | null;
+  /** owner/name of the folder's origin, when the route sends it; repo is the folder's name. */
+  origin?: string | null;
 }
 /** The goal a change belongs to: its change id is program-<first 16 characters of the program id> (the id every part run is tagged with), else null. */
 export const goalIdOf = (changeId: string | null | undefined): string | null => /^program-([0-9a-f]{16})$/.exec(changeId ?? "")?.[1] ?? null;
-/** A goal that waits on a person: it has a question that is not answered, or its provider login or an answer is what it waits for. A finished goal and a stopped
- *  one wait on nobody; a usage limit is the provider's wait, not a person's. */
-export const goalNeedsYou = (g: Pick<GoalRow, "state" | "waiting_for" | "questions">): boolean =>
-  (g.state === "running" || g.state === "waiting" || g.state === "unknown") && ((g.questions?.length ?? 0) > 0 || g.waiting_for?.reason === "login" || g.waiting_for?.reason === "an answer");
+type GoalWaitFields = Pick<GoalRow, "state" | "waiting_for" | "questions" | "wanted">;
+/** The goal a change is the work of, when this machine's goals say so. */
+export const goalOfChange = <T extends Pick<GoalRow, "program_id">>(changeId: string | null | undefined, goals: readonly T[] | null | undefined): T | null => {
+  const id = goalIdOf(changeId);
+  return id ? (goals ?? []).find((g) => g.program_id === id) ?? null : null;
+};
+/** A goal that waits on a person, whether or not its process is still alive (`loki status` says stopped when the process is gone). A finished goal, and one the
+ *  record says is stopped, wait on nobody. Otherwise an open question, a hold (login, credit, the spending cap, a repository question) or an answer it waits for is
+ *  a person's turn. A usage limit is the provider's wait, not a person's. The Goals page and the frame both use this one rule. */
+export const goalNeedsYou = (g: GoalWaitFields): boolean => {
+  if (g.state === "finished" || g.wanted === "stopped") return false;
+  return (g.questions?.length ?? 0) > 0 || g.wanted === "held" || g.waiting_for?.reason === "login" || g.waiting_for?.reason === "an answer";
+};
 /** The goals that wait on a person, in the order they were read. */
-export const goalsNeedingYou = <T extends Pick<GoalRow, "state" | "waiting_for" | "questions">>(goals: readonly T[] | null | undefined): T[] => (goals ?? []).filter(goalNeedsYou);
-/** The sidebar counts with the waiting goals added to Needs you: one for each goal, beside the runs and pieces of work already counted. */
-export const countsWithGoals = <C extends Record<string, number>>(counts: C, goals: readonly Pick<GoalRow, "state" | "waiting_for" | "questions">[] | null | undefined): C =>
+export const goalsNeedingYou = <T extends GoalWaitFields>(goals: readonly T[] | null | undefined): T[] => (goals ?? []).filter(goalNeedsYou);
+/** True when a change is a part of a goal that is listed as waiting on a person: its part runs are that goal's own question, so they are left out of Needs you
+ *  (the count and the list both ask this), and the goal's row stands for them. */
+export const heldByGoal = (changeId: string | null | undefined, goals: readonly (GoalWaitFields & Pick<GoalRow, "program_id">)[] | null | undefined): boolean => {
+  const id = goalIdOf(changeId);
+  return !!id && goalsNeedingYou(goals).some((g) => g.program_id === id);
+};
+/** A goal is in a repository (given as owner/name or as a folder name) by its origin's owner/name when the route sends it, else by its folder name. */
+export function goalInRepo(g: Pick<GoalRow, "repo" | "origin">, repo: string): boolean {
+  if (g.origin) return g.origin === repo || g.origin.endsWith(`/${repo}`) || g.repo === repo;
+  return !!g.repo && (g.repo === repo || g.repo.endsWith(`/${repo}`) || repo.endsWith(`/${g.repo}`));
+}
+/** The waiting goals a list shows as rows: those in the repository picked (none picked: all) whose words, folder or repository hold the search text. */
+export function goalRowsShown<T extends GoalWaitFields & Pick<GoalRow, "goal" | "repo" | "origin">>(goals: readonly T[] | null | undefined, q = "", repo: string | null = null): T[] {
+  const s = q.trim().toLowerCase();
+  return goalsNeedingYou(goals).filter((g) => (!repo || goalInRepo(g, repo)) && (!s || `${g.goal} ${g.repo ?? ""} ${g.origin ?? ""}`.toLowerCase().includes(s)));
+}
+/** The sidebar counts with the waiting goals added to Needs you: one for each goal. The goal's own part runs were left out of the work counts (workCountsSeen). */
+export const countsWithGoals = <C extends Record<string, number>>(counts: C, goals: readonly GoalWaitFields[] | null | undefined): C =>
   ({ ...counts, needs: (counts["needs"] ?? 0) + goalsNeedingYou(goals).length });
 /** The first sentence of a goal, cut at a word when it is long: the row's title. */
 export function goalTitle(goal: string): string {
@@ -700,8 +730,9 @@ export function goalTitle(goal: string): string {
   return s.length > 110 ? `${s.slice(0, 110).replace(/\s+\S*$/, "")}...` : s;
 }
 /** The one plain sentence of a goal that waits on a person. */
-export function goalWaitLine(g: Pick<GoalRow, "questions" | "waiting_for">): string {
+export function goalWaitLine(g: Pick<GoalRow, "questions" | "waiting_for"> & Partial<Pick<GoalRow, "wanted">>): string {
   const n = g.questions?.length ?? 0;
   if (n > 0) return `Waiting for you: ${n} question${n === 1 ? "" : "s"}.`;
-  return g.waiting_for?.reason === "login" ? "Waiting for you: sign in to your provider again." : "Waiting for you: an answer.";
+  if (g.waiting_for?.reason === "login") return "Waiting for you: sign in to your provider again.";
+  return g.wanted === "held" && g.waiting_for?.reason !== "an answer" ? "Waiting for you: it is on hold." : "Waiting for you: an answer.";
 }

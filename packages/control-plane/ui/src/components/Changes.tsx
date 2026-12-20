@@ -5,12 +5,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { getChange, getStats, HttpError, listChanges, type ViewFilter, type ChangeDetail, type ChangeRow, type ChangesResponse, type StatsReport } from "../api";
 import {
-  accessText, ago, CHANGE_SECTIONS, goalIdOf, CHANGE_STATUSES, changeChip, changeCost, changeMatches, changeStatusText, changeTitle, changeTone, factFields,
+  accessText, ago, CHANGE_SECTIONS, goalIdOf, goalOfChange, goalTitle, type GoalRow, CHANGE_STATUSES, changeChip, changeCost, changeMatches, changeStatusText, changeTitle, changeTone, factFields,
   money, PERIODS, safePrHref, signedLine, sinceOf, splitFacts, tone, UNSIGNED_KIND, type ChangeSection, type KindFact,
 } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { FilterBar, filterValues, viewSpecs } from "./FilterBar";
-import { useFilterChoices } from "../lib/data";
+import { useFilterChoices, useGoals } from "../lib/data";
 import { Chip, Dot } from "./WorkList";
 import { Icon } from "./Icon";
 import { EmptyState, Loading, PartOfGoal } from "./Shell";
@@ -38,8 +38,10 @@ export const ChangesEmpty = () => <section className="page"><div className="dwra
 
 export interface ListState { status: string; repo: string; q: string; cursors: (string | null)[] }
 /** The list pane, pure: filters, a page of Changes and the paging buttons. Rows are links to #change/<id>; j and k step through them. */
-export function ChangeList({ page, err, loading, st, set, repos, selected, bar = null }: {
+export function ChangeList({ page, err, loading, st, set, repos, selected, bar = null, goals }: {
   page: ChangesResponse | null; err: Err | null; loading: boolean; st: ListState; set: (s: ListState) => void; repos: string[]; selected: string | null; bar?: React.ReactNode;
+  /** The goals this machine holds, to name a change that is the work of one by its first sentence. */
+  goals?: readonly GoalRow[];
 }) {
   const at = st.cursors.length - 1, first = Number(st.cursors[at] ?? 0) || 0;
   const rows = (page?.changes ?? []).filter((c) => changeMatches(c, st.q));
@@ -67,9 +69,9 @@ export function ChangeList({ page, err, loading, st, set, repos, selected, bar =
       {rows.map((c) => (
         <a key={c.change_id} className="row" href={href.change(c.change_id)} aria-current={selected === c.change_id ? "true" : undefined} data-change={c.change_id}>
           <span className="ic"><Dot t={changeTone(c)} /></span>
-          <span className="t">{changeTitle(c)}</span>
+          <span className="t">{goalOfChange(c.change_id, goals) ? goalTitle(goalOfChange(c.change_id, goals)!.goal) : changeTitle(c)}</span>
           <span className="r"><ChangeChip c={c} /><small>{changeCost(c)}</small></span>
-          <span className="s">{c.repo ?? "unknown repository"} · {changeStatusText(c.status)} · {c.run_count} run{c.run_count === 1 ? "" : "s"} · {ago(c.last_seen)}{goalIdOf(c.change_id) ? " · Part of a long goal" : ""}</span>
+          <span className="s">{goalIdOf(c.change_id) ? "Part of a long goal · " : ""}{c.repo ?? "unknown repository"} · {changeStatusText(c.status)} · {c.run_count} run{c.run_count === 1 ? "" : "s"} · {ago(c.last_seen)}</span>
         </a>
       ))}
       {page && total > 0 ? (
@@ -102,12 +104,12 @@ export function useChangePage(st: ListState, finished: number, f: ViewFilter = {
 /** The Changes body: the list pane and the open Change (or a hint), mounted only on #changes, so no other page fetches a Change. */
 export function ChangesArea({ st, set, repos, change, finished }: { st: ListState; set: (s: ListState) => void; repos: string[]; change: { id: string; section: ChangeSection } | null; finished: number }) {
   const route = useRoute(), choices = useFilterChoices(), specs = viewSpecs(choices, ["runner", "actor", "model", "since"]), fv = filterValues(specs, route.query); // HUB FILTERS R2
-  const p = useChangePage(st, finished, fv);
+  const p = useChangePage(st, finished, fv), goals = useGoals(finished).data?.programs;
   return (
     <div className="body" id="body">
-      <ChangeList page={p.page} err={p.err} loading={p.loading} st={st} set={set} repos={repos} selected={change?.id ?? null} bar={<FilterBar specs={specs} values={fv} onChange={(v) => { set({ ...st, cursors: [null] }); setQuery(v); }} />} />
+      <ChangeList page={p.page} err={p.err} loading={p.loading} st={st} set={set} repos={repos} selected={change?.id ?? null} goals={goals} bar={<FilterBar specs={specs} values={fv} onChange={(v) => { set({ ...st, cursors: [null] }); setQuery(v); }} />} />
       {change
-        ? <ChangeDetailPane id={change.id} section={change.section} tick={finished} back={<a className="back" href={href.view("changes")}><Icon id="back" />Changes</a>} />
+        ? <ChangeDetailPane id={change.id} section={change.section} tick={finished} goals={goals} back={<a className="back" href={href.view("changes")}><Icon id="back" />Changes</a>} />
         : <section className="detail" aria-live="polite"><div className="empty" style={{ paddingTop: 120 }}>Pick a change to see its runs, its signed record and what it cost.</div></section>}
     </div>
   );
@@ -116,7 +118,7 @@ export function ChangesArea({ st, set, repos, change, finished }: { st: ListStat
 // ---------------------------------------------------------------- one Change
 
 /** The page for one Change, pure in its props. The big picture first; runs, and decisions and deploys, each under their own address. */
-export function ChangePage({ c, err, section, back }: { c: ChangeDetail | null; err: Err | null; section: ChangeSection; back: React.ReactNode }) {
+export function ChangePage({ c, err, section, back, goals }: { c: ChangeDetail | null; err: Err | null; section: ChangeSection; back: React.ReactNode; goals?: readonly GoalRow[] }) {
   if (!c) return <section className="detail" aria-live="polite"><div className="dwrap">{back}{err ? <div className="err" role="status">{accessText("this change", OWNER_ONLY, err)}</div> : <Loading what="Reading this change" rows={5} />}</div></section>;
   const { signed, unsigned } = splitFacts(c);
   const unsignedN = c.unsigned_decision_count + c.unsigned_approval_count + c.unsigned_deploy_count + c.unsigned_link_count;
@@ -132,11 +134,11 @@ export function ChangePage({ c, err, section, back }: { c: ChangeDetail | null; 
           {back}
           <div className="dh">
             <ChangeChip c={c} />
-            <h2>{changeTitle(c)}</h2>
+            <h2>{goalOfChange(c.change_id, goals) ? goalTitle(goalOfChange(c.change_id, goals)!.goal) : changeTitle(c)}</h2>
             <div className="meta">
               <span>{c.repo ?? "unknown repository"}</span><span className="mono">{c.change_id}</span><span>{ago(c.last_seen)}</span>
               <PrRef url={c.pr_url} label={c.pr_state ? `pull request (${c.pr_state.state})` : "pull request"} />
-              <PartOfGoal changeId={c.change_id} />
+              <PartOfGoal changeId={c.change_id} whole />
             </div>
           </div>
           <nav className="tabs" aria-label="Sections of this change">
@@ -221,7 +223,7 @@ function FactLines({ items, signedGroup }: { items: KindFact[]; signedGroup: boo
   );
 }
 
-export function ChangeDetailPane({ id, section, tick, back }: { id: string; section: ChangeSection; tick: number; back: React.ReactNode }) {
+export function ChangeDetailPane({ id, section, tick, back, goals }: { id: string; section: ChangeSection; tick: number; back: React.ReactNode; goals?: readonly GoalRow[] }) {
   const [c, setC] = useState<ChangeDetail | null>(null);
   const [err, setErr] = useState<Err | null>(null);
   useEffect(() => { setC(null); setErr(null); }, [id]);
@@ -230,7 +232,7 @@ export function ChangeDetailPane({ id, section, tick, back }: { id: string; sect
     getChange(id).then((x) => { if (live) { setC(x); setErr(null); } }).catch((e) => { if (live) setErr(errOf(e)); });
     return () => { live = false; };
   }, [id, tick]);
-  return <ChangePage c={c} err={err} section={section} back={back} />;
+  return <ChangePage c={c} err={err} section={section} back={back} goals={goals} />;
 }
 
 // ---------------------------------------------------------------- the overview
