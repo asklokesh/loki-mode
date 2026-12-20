@@ -76,7 +76,6 @@
 #   P33 replay.ts: the function gets the real run folder           -> RP1 red
 #   P34 replay.ts: the network is left open                        -> RP1 red
 # Outcomes (2026-12-10, written, not yet run in this suite; each planted alone in receipt_record.ts against the O legs run directly, restored, cmp):
-#   Q1 ghSignedIn: always true                                     -> O4 red
 #   Q2 outcomeRows: no own-repository and own-host check           -> O5 red
 #   Q3 refreshOutcomes: final outcomes read again                  -> O6 red
 #   Q4 readPrOutcome: delivered == head not taken as as-delivered  -> O1, O5 red
@@ -85,8 +84,15 @@
 #   Q7 readPrOutcome: a diverged or behind head measured as edits   -> O9 red
 #   Q8 readPrOutcome: a full page with no revert read as "no"      -> O9 red
 #   Q9 readPrOutcome: file names kept with hidden Unicode          -> O9 red
-#   Q10 refreshOutcomes: a pull request cut mid-read still stored  -> O10 red
-#   Q11 outcomesBrief: the refresh without the 10 s deadline       -> O10 red
+# After the pull request (2026-12-20, each planted alone and the legs run, restored):
+#   Q10 refreshOutcomes: stops at the first unreadable pull request  -> O10 red
+#   Q11 refreshPr: an unfinished look read as complete               -> O16 red
+#   Q12 refreshPr: held and stopped items left out                   -> O17 red
+#   Q13 followPr: the look applied over a newer pull request         -> O19 red
+#   Q14 baseMoved: equal with fetching off read as false             -> O15 red
+#   Q15 refreshPr: a reverted merge not an item                      -> O12 red
+#   Q16 noteEnded: no look at a number that left the open list       -> O20 red
+#   Q17 outcomesBrief: the note without how many were unread         -> O18 red
 # Compare (2026-12-11, written, not yet run in this suite; each planted alone in compare_arms.ts against the legs run directly, restored, cmp):
 #   C1 MIN_PER_ARM and MIN_PAIRS 1                                 -> CM1, CM4 red
 #   C2 a pair's better side inverted                               -> CM3 red

@@ -321,22 +321,26 @@ export async function outcomeRows(repoDir: string, env: NodeJS.ProcessEnv = proc
 
 /** Reads the outcome of this repository's recent Loki pull requests and appends each to the record's outcomes.jsonl. Skips a pull request whose
  *  stored outcome is final (closed unmerged, or merged and read more than 14 days after the merge, past the revert window). At most `max` pull
- *  requests. A pull request gh cannot answer for is the answer: the reading stops there and `failed` names it. It runs where gh has its token (the
- *  supervisor, `loki runs --outcomes`), never in a build session. { skipped } when this folder has no record. Never throws. */
+ *  requests. A pull request gh cannot answer for is passed over and `failed` names it; when the first two in a row cannot be read gh itself is not
+ *  answering, and the rest are not tried. It runs where gh has its token (the supervisor before a build session starts, `loki runs --outcomes`),
+ *  never in a build session. { skipped } when this folder has no record. Never throws. */
 export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?: NodeJS.ProcessEnv; now?: Date; max?: number } = {}): Promise<{ read: number; failed?: string; skipped?: string }> {
   const env = o.env ?? process.env, rec = await outcomeRows(repoDir, env);
   if (!rec) return { read: 0, skipped: "this folder's repository has no Loki run record yet" };
   const rr = await import("./repo_record.ts"), gh = o.gh ?? realOutcomeGh(env), now = o.now ?? new Date();
-  let read = 0;
+  let read = 0, tried = 0;
+  const failed: number[] = [];
   for (const row of rec.rows.slice(0, o.max ?? 8)) {
     const s = row.outcome;
     if (s && (s.state === "closed" || (s.state === "merged" && s.merged_at && Date.parse(s.read_at) - Date.parse(s.merged_at) > REVERT_WINDOW_MS))) continue;
     const run = rec.runs.find((p) => p.start.run_id === row.run_id)!;
     const out = await readPrOutcome({ prUrl: run.end!.pr_url!, runId: row.run_id, verdict: run.end!.verdict, delivered: deliveredHeadOf(rec.dir, run), gh, now });
-    if (!out) return { read, failed: `pull request #${row.pr} could not be read (gh gave no answer), so the ones after it were not tried` };
+    tried++;
+    if (!out) { failed.push(row.pr); if (tried === 2 && failed.length === 2) break; continue; }
     try { rr.appendOutcome(rec.dir, out); read++; row.outcome = out; } catch { /* an unwritable record: the run goes on without it */ }
   }
-  return { read };
+  if (!failed.length) return { read };
+  return { read, failed: `pull request${failed.length === 1 ? "" : "s"} ${failed.map((n) => `#${n}`).join(", ")} could not be read (gh gave no answer)${tried === 2 && failed.length === 2 && read === 0 ? ", so the ones after were not tried" : ""}` };
 }
 
 /** Per label, how many pull requests (not runs) merged, were closed unmerged, were reverted, or are still open: what lets a label be shown to hold. Rows with no stored outcome are counted apart. */
@@ -393,7 +397,7 @@ export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runI
     if (/^(0|off|false|no)$/i.test((env["LOKI_OUTCOMES"] ?? "").trim())) { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ off: true, bytes: 0, comparison_id: cmp })}\n`, "utf8"); } catch { /* evidence only */ } return null; }
     const rec = await outcomeRows(ctx.repoDir, env), rows = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && r.outcome).slice(0, 8);
     const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ comparison_id: cmp, ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
-    if (!rows.length) { note({ rows: [], relevant: null, advice: null, bytes: 0 }); return null; }
+    if (!rows.length) { const unread = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && !r.outcome).length; note({ rows: [], relevant: null, advice: null, bytes: 0, ...(unread ? { unread, why: `${unread} earlier pull request${unread === 1 ? " is" : "s are"} recorded but nothing was read from them: no outcome is stored yet` } : {}) }); return null; }
     const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${r.outcome!.verdict ?? "unknown"}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}`; });
     const { judge } = await import("../features/opus_consult.ts");
     const ans = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement" }, {

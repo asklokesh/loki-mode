@@ -1067,12 +1067,15 @@ export function continueBaseSync(repoDir: string, runDir: string, rec: { head_sh
 }
 /** Has the target moved since a result was measured on `measuredOn`? True when its tip is another commit, false when it is that commit, null when the tip
  *  cannot be read (the target could not be fetched, or is not a commit): never a guess. Every continue asks it, so a label measured on an old base is
- *  measured again or capped, never carried over to a base it was not measured on. The target is fetched once, bounded, unless fetching is off. */
+ *  measured again or capped, never carried over to a base it was not measured on. The target is fetched once, bounded, unless fetching is off; then a
+ *  remote copy that already differs says true, and one that is equal says null, since a copy that was not refreshed proves nothing. */
 export function baseMoved(repoDir: string, measuredOn: string, target: string, env: NodeJS.ProcessEnv = process.env): boolean | null {
   if (!SHA40.test(measuredOn)) return null;
-  if (target.startsWith("origin/") && env.LOKI_E10_NO_FETCH !== "1" && !fetchTarget(repoDir, target, env)) return null;
+  const remote = target.startsWith("origin/"), stale = remote && env.LOKI_E10_NO_FETCH === "1";
+  if (remote && !stale && !fetchTarget(repoDir, target, env)) return null;
   const tip = git(repoDir, ["rev-parse", "--verify", "-q", `${target}^{commit}`]);
-  return tip && SHA40.test(tip) ? tip !== measuredOn : null;
+  if (!tip || !SHA40.test(tip)) return null;
+  return tip !== measuredOn ? true : stale ? null : false;
 }
 /** Intake, after the baseline on the target tip: put the run branch on the draft head and merge the target into it (first parent the draft head, so an
  *  abort lands back on it and the push stays a fast-forward). Clean: one merge commit with the run's trailer. Conflicts: the merge is left in progress with

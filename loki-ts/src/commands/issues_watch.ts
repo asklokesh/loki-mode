@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { followPr, isLokiPrBranch } from "../util/pr_lessons.ts";
+import { followPr, isLokiPrBranch, type GhClient } from "../util/pr_lessons.ts";
 import { listRuns, recordDir, withMirrorLock } from "../util/repo_record.ts";
 import { readEvents } from "../engine10/events.ts";
 import { workRefOfRun } from "../util/work_record.ts";
@@ -181,14 +181,22 @@ export function keepAddressRecord(clone: string, startOid: string, side: string)
 /** Whenever the watch looks at a pull request, what became of it goes into the work record of the issue it answers (state, head, outcome, what is open on
  *  it), so a merged or closed pull request is known to the next start and the record never stays at "opened". Only for a pull request a run on this
  *  machine opened; anything else is left alone. Never throws. */
-export async function noteFate(slug: string, number: number, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function noteFate(slug: string, number: number, env: NodeJS.ProcessEnv = process.env, gh?: GhClient): Promise<void> {
   try {
     const dir = recordDir(`github.com/${slug.toLowerCase()}`, env), url = `https://github.com/${slug}/pull/${number}`.toLowerCase();
     const run = existsSync(join(dir, "record.json")) ? listRuns(dir).findLast((p) => p.end?.pr_url?.toLowerCase() === url) : undefined;
     const id = run?.start.run_id, folder = id ? [join(dir, "runs", id), join(run!.start.path, ".loki", "runs", id)].find((d) => existsSync(join(d, "events.jsonl"))) : undefined;
     const ref = folder ? workRefOfRun(readEvents(join(folder, "events.jsonl"))) : null;
-    if (ref) await followPr(dir, ref);
+    if (ref) await followPr(dir, ref, gh);
   } catch { /* the watch goes on without it */ }
+}
+
+/** The service lists open pull requests only, so one that merged or closed simply leaves the list. Each number the service had answered that is no longer
+ *  open is looked at once more and forgotten, so the work record learns how it ended. Returns those numbers. */
+export async function noteEnded(slug: string, answered: Map<number, string>, open: readonly number[], note: typeof noteFate = noteFate): Promise<number[]> {
+  const gone = [...answered.keys()].filter((n) => !open.includes(n));
+  for (const n of gone) { await note(slug, n); answered.delete(n); }
+  return gone;
 }
 
 /** FOLLOW-UP pass: one `loki address` per pull request in `work` whose state changed since it was last answered, each in a fresh clone at the
@@ -259,6 +267,7 @@ export async function runIssuesWatch(args: readonly string[]): Promise<number> {
       if (t === null) say("follow-up skipped: gh could not list the open pull requests");
       else {
         if (t.steward.length) say(`follow-up: ${t.steward.map((n) => `#${n}`).join(", ")} carry the label ${STEWARD_LABEL}; PR Steward owns the fixes there, Loki steps aside`);
+        for (const n of await noteEnded(a.slug, lastPrint, [...t.work.map((p) => p.number), ...t.steward])) tries.delete(n);
         await followUpPass(a, t.work, { lastPrint, tries, say, ctl }, true);
       }
     }
