@@ -706,7 +706,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const after = wk.nextStep({ ...workWith(null), ...c });
     eq([c.pr.state, after.kind, after.closes, after.items.length], ["closed", "start", null, 0], "closed");
     const rv = await pl.refreshPr(workWith(null, []), forge({ state: "closed", merged_at: "2026-12-10T00:00:00Z", head: H }, { commits: [{ s: R, m: 'Revert "paging (#106)"\n\nThis reverts commit ' + M.slice(0, 7) }] }).gh), nv = wk.nextStep({ ...workWith(null, []), ...rv });
-    eq([rv.outcome?.reverted?.sha, rv.items.map((i: { id: string }) => i.id), nv.kind, /was merged with 1 open item/.test(nv.say)], [R, [`pr:reverted:${R.slice(0, 12)}`], "start", true], "a reverted merge is not work that stands");
+    eq([rv.outcome?.reverted?.sha, rv.items.map((i: { id: string }) => i.id), nv.kind, / was merged and then reverted, so its work is not there now; starting again$/.test(nv.say)], [R, [`pr:reverted:${R.slice(0, 12)}`], "start", true], "a reverted merge is not work that stands");
   });
   await leg("O13 an open pull request with an unresolved review comment and a failing check reads as open items and is continued; once they are settled the items go and it waits for review; a gh that cannot answer leaves the record as it was", async () => {
     const thread = { id: 5, body: "please rename x", path: "src/a.ts", line: 3, html_url: "u", user: { login: "alice" }, diff_hunk: "" }, failing = [{ id: 7, name: "ci", status: "completed", conclusion: "failure", output: { title: "1 failed" } }];
@@ -733,7 +733,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const stopped = { id: 90, body: "ci stopped\n" + pl.stoppedItemMark(ckey), user: { login: "me" } }, heldCheck = { id: 91, body: "ci held\n" + pl.heldItemMark(ckey, H), user: { login: "me" } };
     for (const [what, o, id] of [["stopped check", { checks: failing, issueComments: [stopped] }, `pr:check_failed`], ["held check", { checks: failing, issueComments: [heldCheck] }, `pr:check_failed`], ["held thread", { threads: [thread, held] }, `pr:review_comment`]] as [string, Open, string][]) {
       const m = await pl.refreshPr(workWith(null, []), forge({ state: "open", merged_at: null, head: H }, o).gh), st = wk.nextStep({ ...workWith(null, []), ...m });
-      eq([what, m.items.map((i: { cause: string }) => i.cause), m.items.every((i: { kind: string }) => id.endsWith(i.kind)), st.kind, / only you can decide/.test(st.say)], [what, ["person"], true, "wait", true], what);
+      eq([what, m.items.map((i: { cause: string }) => i.cause), m.items.every((i: { kind: string }) => id.endsWith(i.kind)), st.kind, /^https:\/\/\S+ waits for you: \S/.test(st.say)], [what, ["person"], true, "wait", true], what);
     }
   });
   await leg("O14 followPr stores what it read: the record knows the pull request merged, one outcome line is added, and a look that learns nothing adds none", async () => {
@@ -889,7 +889,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     let k = 0; const log = new ev.EventLog(join(dir, "events.jsonl"), s.id, () => new Date(Date.parse(s.at) + 1000 * k++).toISOString());
     log.append("run.started", null, { change_id: s.change ?? ref.id, branch: `loki/${s.id}`, ...(s.issue === null ? {} : { issue_ref: s.issue ?? ISSUE }) });
     if (s.session !== false) log.append("session.started", "implement", { session_id: "x" });
-    for (const st of s.settled ?? ["intake", "implement", "verify", "commit", "seal"]) log.append("stage.completed", st as never, st === "intake" ? { title: "Add paging", task: "t", task_sha256: "aa", source: "issue" } : {});
+    for (const st of s.settled ?? ["intake", "implement", "verify", "commit", "seal"]) log.append("stage.completed", st as never, st === "intake" ? { title: "Add paging", task: "t", task_sha256: "aa", asked_sha256: wr.askedSha("t"), source: "issue" } : {});
     if (s.pr) log.append("pr.opened", "pr", { url: PR });
     const v = s.end === null ? null : (s.end ?? { verdict: "VERIFIED", cost_usd: 1 });
     if (v) log.append("run.completed", null, { ...v, pr_url: s.pr ? PR : null });

@@ -314,7 +314,8 @@ check_case() { # check_case <name> <expected outcome regex>
 run_case failed wrong ""
 check_case failed 'FAILED|STALLED'
 run_case sigterm done TERM
-check_case sigterm CANCELLED
+check_case sigterm Stopped
+grep -Eq '^Who:[[:space:]]+you$' <<< "$OUT" && grep -Eq '^Left:[[:space:]]+you stopped it before it finished$' <<< "$OUT" && [ "$RC" != 0 ] && python3 -I -c 'import glob, json, sys; e = [json.loads(l) for f in glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]; d = [x["data"] for x in e if x["type"] == "run.completed"]; sys.exit(0 if d and d[-1].get("outcome") == "CANCELLED" else 1)' "$R" && ok "sigterm: the screen says Stopped, whose turn it is and what is left; the log keeps CANCELLED and the exit code is not 0" || bad "sigterm: rows, log or exit code: rc $RC $(grep -E '^(Outcome|Left|Who):' <<< "$OUT" | tr '\n' '|')"
 has "sigterm: the summary names the branch holding the run's work" "$OUT" "the run's work is on branch loki/"
 }
 
@@ -370,11 +371,11 @@ console.log("reruns=" + reruns);
         OUT="$(cd "$R" && E2E_STUB_MODE="$mode" E2E_STUB_FIX=fixit E2E_STUB_LIMIT="$stage" E2E_STUB_LIMIT_MARK="$T/ul-$name.mark" LOKI_E10_CAP_S=1800 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"; RC=$?
         ev="$(ls "$R"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
         [ -f "$T/ul-$name.mark" ] && ok "usage limit ($name): the stub's $stage session hit the limit" || { bad "usage limit ($name): the $stage session never ran"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; continue; }
-        grep -Eq '^Outcome:[[:space:]]+CANCELLED' <<< "$OUT" && ok "usage limit ($name): the run stops as a resumable stop (rc $RC), never FAILED or STALLED" || { bad "usage limit ($name): outcome is not CANCELLED (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
-        has "usage limit ($name): the Reason line names the stage, the limit and its reset" "$OUT" "paused by a provider usage limit at stage $stage (You've hit your weekly limit · resets Nov 18 at 12pm (America/New_York))"
-        has "usage limit ($name): the Reason line says the next start resumes it" "$OUT" "next loki start offers to resume it (settled stages are kept)"
-        has "usage limit ($name): the Reason line says why a capped run did not wait" "$OUT" "a time or cost limit is set for this run, so it did not wait for the reset"
-        [ "$(grep -c 'hit your weekly limit' <<< "$OUT")" = 1 ] && ok "usage limit ($name): the provider's limit line is printed once" || bad "usage limit ($name): the limit line is printed $(grep -c 'hit your weekly limit' <<< "$OUT") times"
+        grep -Eq '^Outcome:[[:space:]]+Stopped$' <<< "$OUT" && ok "usage limit ($name): the run stops as a resumable stop (rc $RC), never FAILED or STALLED" || { bad "usage limit ($name): outcome is not CANCELLED (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
+        has "usage limit ($name): the Left row names the provider's usage limit and its reset" "$OUT" "Left:       your AI provider's usage limit stopped it; it resets Nov 18 at 12pm (America/New_York) (this machine, not the change)"
+        grep -Eq "^Next:[[:space:]]+Start it again after the reset; it goes on from where it stopped: loki start --resume e10-[0-9TZ]+-[0-9a-f]+\$" <<< "$OUT" && ok "usage limit ($name): the Next row says to start again after the reset and gives the one resume command" || bad "usage limit ($name): the Next row: $(grep -E '^Next:' <<< "$OUT")"
+        grep -Eq '^Who:[[:space:]]+Loki$' <<< "$OUT" && ! grep -Eq '^Reason:' <<< "$OUT" && ok "usage limit ($name): the stop is Loki's and there is no second Reason line" || bad "usage limit ($name): Who/Reason rows: $(grep -E '^(Who|Reason):' <<< "$OUT")"
+        [ "$(grep -c 'resets Nov 18 at 12pm' <<< "$OUT")" = 1 ] && ok "usage limit ($name): the provider's reset is printed once" || bad "usage limit ($name): the reset is printed $(grep -c 'resets Nov 18 at 12pm' <<< "$OUT") times"
         ls "$R"/.loki/runs/*/receipt.json >/dev/null 2>&1 && bad "usage limit ($name): a receipt was sealed" || ok "usage limit ($name): no receipt was sealed"
         python3 -I - "$ev" "$stage" <<'PY' > "$T/ul-$name.check" 2>&1
 import json, sys
@@ -392,7 +393,7 @@ PY
         has "usage limit ($name): run.completed is a resumable pause" "$(cat "$T/ul-$name.check")" "paused=usage_limit:True"
         [ "$(git -C "$R" branch --show-current)" = feature ] && ok "usage limit ($name): checkout is back on its start branch" || bad "usage limit ($name): checkout is on '$(git -C "$R" branch --show-current)'"
         OUT="$(cd "$R" && E2E_STUB_MODE="$mode" E2E_STUB_FIX=fixit E2E_STUB_LIMIT="$stage" E2E_STUB_LIMIT_MARK="$T/ul-$name.mark" LOKI_E10_CAP_S=1800 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"; RC=$?
-        has "usage limit ($name): the next loki start of the same task resumes the paused run" "$OUT" "resumed run $(basename "$(dirname "$ev")"): VERIFIED"
+        grep -Eq "^loki: Going on with run $(basename "$(dirname "$ev")") after its [0-9]+ settled steps?\." <<< "$OUT" && grep -Eq '^Outcome:[[:space:]]+VERIFIED$' <<< "$OUT" && ok "usage limit ($name): the next loki start of the same task goes on with the paused run, and it ends VERIFIED" || bad "usage limit ($name): the next start did not go on with the paused run: $(grep -E '^(loki: Going on|Outcome:)' <<< "$OUT" | tr '\n' '|')"
         python3 -I - "$ev" "$stage" <<'PY' > "$T/ul-$name.resume" 2>&1
 import json, sys
 ev = [json.loads(l) for l in open(sys.argv[1])]
@@ -451,9 +452,10 @@ if [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null; then bad "detach: pid $DPID is
 [ "$(git -C "$DR" branch --show-current)" = feature ] && ok "detach: checkout is back on its start branch" || bad "detach: checkout is on '$(git -C "$DR" branch --show-current)'"
 [ "$(git -C "$DR" status --porcelain)" = "$DBEFORE" ] && ok "detach: git status --porcelain is unchanged" || bad "detach: porcelain was [$DBEFORE], now [$(git -C "$DR" status --porcelain)]"
 [ "$(cat "$DR/notes.txt" 2>/dev/null)" = 'my own notes, not part of the run' ] && ok "detach: the user's untracked file is untouched" || bad "detach: notes.txt changed or vanished"
-for i in $(seq 1 50); do grep -q 'Run finished' "$T/slack.jsonl" 2>/dev/null && break; sleep 0.1; done
+for i in $(seq 1 50); do grep -q 'Loki run e10-' "$T/slack.jsonl" 2>/dev/null && break; sleep 0.1; done
 SLK="$(cat "$T/slack.jsonl" 2>/dev/null)"
-has "detach: Slack got the finished message" "$SLK" "Run finished"
+has "detach: Slack got the finished message: the run, its label, the four lines" "$SLK" "Loki run e10-"
+grep -Fq 'VERIFIED\nDone: the one thing asked for is proven\nLeft: nothing\nWho: you\nNext: ' <<< "$SLK" && ok "detach: the Slack message is the label and the four lines of the result" || bad "detach: the Slack message is not the label and four lines: $(head -c 300 <<< "$SLK")"
 has "detach: the Slack message carries the outcome" "$SLK" "VERIFIED"
 kill -TERM "$WRAP_PID" 2>/dev/null; kill -TERM "$SINK_PID" 2>/dev/null; wait "$SINK_PID" 2>/dev/null
 
@@ -722,20 +724,20 @@ console.log([...first, off, rd("config.json"), got.length - n].join(" | "));' 2>
 [ "$HRO" = '7 | config.json,sub/gone.txt,tool.sh | {"a":1} | keep | x | x | true | theirs | 1 | off | 0' ] && ok "HARNESS-RESTORE: a Loki-run command leaves tracked files as it found them; created and untracked files are not touched; =0 restores nothing" || bad "HARNESS-RESTORE gave: $HRO"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # RERUN-REUSE (proof_rerun.ts saveRerun, cachedRerun): a result, green or red, is the one result of its tree and script; a changed tracked file or a
-# changed script has none; sealStepLines prints steps of 5 s or more and reused ones.
+# changed script has none.
 RR="$T/rerun-reuse"; mkdir -p "$RR/.loki/runs/r1"; printf 'a\n' > "$RR/app.txt"
 git -C "$RR" init -q -b main; git -C "$RR" config user.name e2e; git -C "$RR" config user.email e2e@example.invalid; git -C "$RR" add app.txt; git -C "$RR" commit -q -m base
 printf '#!/bin/bash\ntrue\n' > "$RR/.loki/runs/r1/loki-proof.sh"
 RRO="$(cd "$ROOT/loki-ts" && RR="$RR" bun --no-env-file --config=/dev/null -e '
-const { saveRerun, cachedRerun } = await import("./src/engine10/proof_rerun.ts"); const { sealStepLines } = await import("./src/e10ext/reviewer_body.ts");
+const { saveRerun, cachedRerun } = await import("./src/engine10/proof_rerun.ts");
 const { writeFileSync } = await import("node:fs");
 const d = process.env.RR, rd = d + "/.loki/runs/r1", green = { exit: 0, seconds: 9, proved: 2, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: {} };
 saveRerun(d, rd, green); const a = cachedRerun(d, rd)?.reused === true;
 writeFileSync(d + "/app.txt", "b\n"); const b = cachedRerun(d, rd);
 writeFileSync(d + "/app.txt", "a\n"); writeFileSync(rd + "/loki-proof.sh", "#!/bin/bash\nfalse\n"); const c = cachedRerun(d, rd);
 saveRerun(d, rd, { ...green, exit: 1, failed: 1 }); const e = cachedRerun(d, rd);
-console.log([a, String(b), String(c), e?.reused + ":" + e?.failed, sealStepLines({ seal_steps: [{ step: "proof script on the change", seconds: 0, reused: true }, { step: "copies", seconds: 346.2 }, { step: "small", seconds: 2 }] })[0]].join(" | "));' 2>&1)"
-[ "$RRO" = "true | null | null | true:1 | - Seal reran: proof script on the change (reused, tree and script unchanged); copies 346 s" ] && ok "RERUN-REUSE: a tree and script have one result, green or red, and a change of either has none, and the PR names what seal reran" || bad "RERUN-REUSE gave: $RRO"
+console.log([a, String(b), String(c), e?.reused + ":" + e?.failed].join(" | "));' 2>&1)"
+[ "$RRO" = "true | null | null | true:1" ] && ok "RERUN-REUSE: a tree and script have one result, green or red, and a change of either has none" || bad "RERUN-REUSE gave: $RRO"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # RESUME-BRANCH (e10ext/stop_restore.ts resumeOrigBranch): on the run branch the recorded start branch wins; elsewhere the current branch; a recorded
 # branch that is gone, a missing record, or a record naming the run branch gives null (the run end detaches at the base commit).
@@ -2449,7 +2451,7 @@ console.log([items.length, `${items.map((i) => i.class).join("")}|${plan.blocked
   c.CLOSURE_ROUNDS_BUILT && c.verifiedReceiptBlock({ LOKI_VERIFIED: "1" }).verified_mode.rounds.length === 1 && c.verifiedReceiptBlock({}).verified_mode === undefined,
   m.includes("if (todo[0] === \"seal\" && CLOSURE_ROUNDS_BUILT && (verifiedOn() || !judgeOff()) && !jumped && !capHit && !fatal") && m.includes("if (\"failed\" in ev) { sealKept = null; return false; }"),
   f.includes("if (defaultBudgetsOn() && !replan && !closure && priorRound >= MAX_FIX_ROUNDS") && f.includes("round >= 2 && !closure && !signal.aborted") && m.includes("if (legacy.blocked !== null)") && brief.includes("1. no fail-then-pass test\n   w1") && brief.trimEnd().endsWith(FINISH_LINE.trimEnd()),
-  ((c) => c.includes("\"revert\", \"--no-edit\", head1]") && c.includes("[\"reset\", \"-q\", \"--soft\", head0]") && c.includes("const flatGoOn = unbounded && !moved && read !== null && !untouched && !commitFail && measured && cleanUndo && flatRounds < noProgressRounds();") && c.includes("if (!moved || !read) break;"))(m.slice(m.indexOf("const closeOpenItems"), m.indexOf("if (judged.size)")))].join(","));' 2>&1)"
+  ((c) => c.includes("\"revert\", \"--no-edit\", head1]") && c.includes("[\"reset\", \"-q\", \"--soft\", head0]") && !c.includes("flatGoOn") && c.includes("if (!moved || !read) break;"))(m.slice(m.indexOf("const closeOpenItems"), m.indexOf("if (judged.size)")))].join(","));' 2>&1)"
 [ "$CR" = '2,ba|open choice the issue does not decide|1null,false/true/true/false,null|dollar limit ($5.00)|null|round limit (2),true,true,true,true' ] \
     && ok "closure rounds: a round works on class a and b holds only, once each, and not at all while a hold only a person can close is open; a reviewer note is not a hold; it is kept only when the label reaches VERIFIED or fewer holds stay open; bounds stop it only when set, dollars only when priced; the receipt records the rounds; nothing runs with neither --verified nor the judge; a closure session is not cut by the fix-round limit, which applies only with budgets on; the undo is a soft reset with a revert fallback, and with no budgets a flat round that was undone cleanly is followed by another up to noProgressRounds()" \
     || bad "closure rounds gave: $CR"
@@ -2724,12 +2726,12 @@ has "usage wait: the ISO reset of the rate_limit_event marker is read past the w
 
 # e2e (CLI invoker, stub claude, no cap): the stub's implement session hits the weekly limit once; the run waits (the reset does not parse: 30 s backoff),
 # records session.waiting, starts the implement session again with the note that work is already in the tree, and ends VERIFIED in the same run, its
-# Reason line saying it waited and went on by itself. Plant: pass no UsageWait in machine.ts (the run pauses CANCELLED again).
+# result reading Left: nothing; the wait itself is on stderr and in session.waiting. Plant: pass no UsageWait in machine.ts (the run pauses CANCELLED again).
 UWR="$T/repo-uw"; new_repo "$UWR"
 UWOUT="$(cd "$UWR" && E2E_STUB_MODE=done E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/uw.mark" E2E_STUB_PROMPT_LOG="$T/uw.prompt" ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
 UWEV="$(ls "$UWR"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$UWOUT" && ok "usage wait (e2e): an uncapped run hit by a usage limit in implement ends VERIFIED in the same start" || { bad "usage wait (e2e): outcome is not VERIFIED"; printf '%s\n' "$UWOUT" | tail -12 | sed 's/^/    | /'; }
-has "usage wait (e2e): the Reason line says the run waited for the usage limit and went on by itself" "$UWOUT" "for a provider usage limit to reset, then went on by itself"
+grep -Eq '^Left:[[:space:]]+nothing$' <<< "$UWOUT" && ! grep -Eq '^Reason:' <<< "$UWOUT" && ok "usage wait (e2e): after the wait the result reads Left: nothing, with no Reason row (the wait is said on stderr and recorded as session.waiting, below)" || bad "usage wait (e2e): result rows: $(grep -E '^(Left|Reason):' <<< "$UWOUT")"
 has "usage wait (e2e): stderr says at the start of the wait that the run goes on by itself" "$UWOUT" "the run goes on by itself"
 [ "$(ls "$UWR"/.loki/runs | wc -l | tr -d ' ')" = 1 ] && ok "usage wait (e2e): one run, no second start needed" || bad "usage wait (e2e): $(ls "$UWR"/.loki/runs | wc -l | tr -d ' ') run dirs"
 if [ -f "$UWEV" ]; then
@@ -2786,12 +2788,25 @@ const oc = s.childEnv(call, { provider: "opencode" }); out.push(`opencode=${"OPE
 console.log(out.join(" "));' 2>&1 | tail -1)"
 has "session env: secret-shaped names are withheld (count only) while toolchain, proxy, provider login and Loki's own names stay" "$SS" "toolchain=true withheld=6 gone=true auth=true registry=true:3 bedrock=true opencode=true"
 S10="$ROOT/loki-ts/src/engine10/session.ts" SUP="$ROOT/loki-ts/src/engine10/supervisor.ts"
-grep -q 'isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession(sessionExecutor(), cmd, args' "$S10" \
-    && ok "session.started carries the tier and the withheld count, and every session process starts through launchSession" || bad "session.started tier/count or launchSession wiring missing"
-grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' "$SUP" && grep -q 'road, isolation: isoTier.tier,' "$SUP" && grep -q 'JSON.parse(out), isolation: isoTier.tier' "$SUP" \
+grep -qF '...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession(sessionExecutor(), cmd, args' "$S10" \
+    && ok "session.started carries what confined the session (runIsolation: the tier, the network, the push rule, the names given) and the withheld count, and every session process starts through launchSession" || bad "session.started tier/count or launchSession wiring missing"
+grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' "$SUP" \
     && grep -q 'if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\\n`)' "$SUP" && ! grep -q 'engine legacy' "$SUP" \
-    && ok "the run prints its isolation tier with the start lines, records it on run.started and in --json, refuses an unavailable asked-for sandbox, and no message names the removed legacy engine" \
+    && ok "the run prints its isolation tier with the start lines, refuses an unavailable asked-for sandbox, and no message names the removed legacy engine" \
     || bad "supervisor isolation tier wiring missing"
+# The tier is recorded where it is read: the --json result, run.started (isolation, network, push) and the receipt's ran_under; read from a real stub run.
+IR="$T/repo-iso"; new_repo "$IR"
+IOUT="$(cd "$IR" && E2E_STUB_MODE=done ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr --json </dev/null 2>/dev/null)"
+IRES="$(IOUT="$IOUT" python3 -I - "$IR" <<'PY' 2>&1
+import glob, json, os, sys
+j = json.loads(next(l for l in os.environ["IOUT"].splitlines() if l.startswith("{")))
+ev = [json.loads(l) for f in glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]
+rs = next(e["data"] for e in ev if e["type"] == "run.started")
+ru = json.load(open(glob.glob(sys.argv[1] + "/.loki/runs/*/receipt.json")[0])).get("ran_under") or {}
+print(j.get("isolation"), "|", rs.get("isolation"), "|", bool(rs.get("network")) and bool(rs.get("push")), "|", ru.get("isolation"), "|", bool(ru.get("network")) and bool(ru.get("push")))
+PY
+)"
+[ "$IRES" = "process, no OS sandbox | process, no OS sandbox | True | process, no OS sandbox | True" ] && ok "the isolation tier is in the --json result, on run.started with the network and push words, and in the receipt's ran_under" || bad "isolation tier records: $IRES"
 
 # SESSION-KEEP (#827): the person's own keep list (session.keep_env in ~/.config/loki-mode/settings.json, never a repository file) keeps a
 # secret-looking name in every session; its NAMES (never values) and count are recorded; a repository's loki.yaml, .loki/config.yaml,
