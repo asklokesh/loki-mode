@@ -17,6 +17,8 @@ export const accountName = (): string => { try { return execFileSync("/usr/bin/i
  *  never as "local". proof: named (LOKI_ACTOR says so), github (the login gh is signed in with), git (the repository's user.name) and token (the account
  *  that can read the person's own Hub token file). policy_revision: sha256 of the policies file, null when none was set. */
 export interface Actor { who: string | null; proof: "token" | "github" | "named" | "git" | "none"; policy_revision: string | null }
+/** The policy a run was under, in words, for the receipt: the revision of the file that was read, or that none was set. */
+export const policyWords = (revision: string | null): string => (revision ? `policies file, sha256 ${revision}` : "no policies file was set for this run");
 export function actorOf(repoDir: string, policyRevision: string | null, env: NodeJS.ProcessEnv = process.env): Actor {
   const ways: [Actor["proof"], () => string | null | undefined][] = [["named", () => env["LOKI_ACTOR"]], ["github", () => githubLogin(env)], ["git", () => safeGit(repoDir, ["config", "user.name"])],
     ["token", () => { accessSync(hubTokenFile(env), constants.R_OK); return accountName(); }]];

@@ -12,6 +12,8 @@
 //
 // Side-effect free: reads env + filesystem only. Returns flags as an array of
 // alternating ["--flag", "value", ...] that the caller appends to its CLI argv.
+import { sessionIsolationTier } from "../runner/providers.ts";
+import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve as resolvePath, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -498,12 +500,6 @@ export const FIRST_PASS_EXCELLENCE_TEXT =
   "Deliver the finished, self-verified, genuinely-designed result in THIS pass. Additional iterations should be the exception, not the plan.\n" +
   designArchetypesText();
 
-// The --session-id stamp (LOKI_SESSION_STAMP) never reached a Loki 10 run (its caller passes no run id), so the setting and the UUIDv5 helpers
-// are gone. sessionStampArgv stays only because loki-ts/src/runner/providers.ts still imports and calls it; delete that call, then this.
-export function sessionStampArgv(): string[] {
-  return [];
-}
-
 // ---------------------------------------------------------------------------
 // EMBED 3b (v7.35.0, GitHub #167) -- --allowedTools POSITIVE ALLOWLIST for the
 // reviewer / adversarial / council subcalls. Mirror of
@@ -534,78 +530,6 @@ export const REVIEW_ALLOWLIST_TOKEN =
 // the repo's own .git/config and attributes (core.fsmonitor, diff drivers, textconv), so a
 // reviewer that must not mutate the worktree gets no git at all (FC-XREVIEW-BLIND-TOOLS).
 export const REVIEW_ALLOWLIST_NO_GIT = REVIEW_ALLOWLIST_TOKEN.split(",").filter((t) => !t.startsWith("Bash(git ")).join(",");
-
-
-// ---------------------------------------------------------------------------
-// Session-continuity Phase 2 (GitHub #165) -- LOKI_RESUME_SESSION recovery resume
-//
-// NAMING COLLISION WARNING: Loki already has a user-facing `loki heal/migrate
-// --resume` CHECKPOINT flag. LOKI_RESUME_SESSION governs the CLAUDE-CLI
-// session-resume layer (claude --resume <uuid>), NOT the Loki checkpoint resume.
-//
-// SCOPE: on the FIRST main-loop call of a RESTARTED run, emit
-// `claude --resume <stored-uuid>` (the stable per-run uuid from
-// .loki/state/claude-session.json) instead of a fresh stateless call, then
-// revert to normal. Recovery only, never a per-iteration chain. DEFAULT OFF
-// (argv byte-identical to v7.34). Mirrors loki_resume_session_enabled /
-// loki_session_fork_enabled / _loki_resume_target_uuid in claude-flags.sh.
-// ---------------------------------------------------------------------------
-
-// Recovery resume enabled AND supported? DEFAULT OFF (opt in LOKI_RESUME_SESSION=1),
-// gated on `claude --resume` support. Mirrors loki_resume_session_enabled (bash).
-export function resumeSessionEnabled(): boolean {
-  if (process.env["LOKI_RESUME_SESSION"] !== "1") return false;
-  return claudeFlagSupported("--resume");
-}
-
-// Fork the resumed session into a new id? Only honored with LOKI_RESUME_SESSION=1.
-// DEFAULT OFF. Gated on `claude --fork-session` support. Mirrors
-// loki_session_fork_enabled (bash).
-export function sessionForkEnabled(): boolean {
-  if (process.env["LOKI_SESSION_FORK"] !== "1") return false;
-  if (!resumeSessionEnabled()) return false;
-  return claudeFlagSupported("--fork-session");
-}
-
-// The stable per-run uuid to resume, read from .loki/state/claude-session.json
-// (written on the fresh run, survives into a restart). Returns the stored uuid
-// or null when absent / unreadable / malformed (caller then skips resume).
-// Mirrors _loki_resume_target_uuid (bash). targetDir defaults to cwd, matching
-// the bash LOKI_DIR/TARGET_DIR resolution.
-export function resumeTargetUuid(targetDir?: string): string | null {
-  const base = targetDir ?? process.env["TARGET_DIR"] ?? ".";
-  const lokiDir = process.env["LOKI_DIR"] ?? `${base}/.loki`;
-  const csPath = `${lokiDir}/state/claude-session.json`;
-  try {
-    const raw = readFileSync(csPath, "utf8");
-    const d = JSON.parse(raw) as unknown;
-    if (typeof d !== "object" || d === null) return null;
-    const u = (d as Record<string, unknown>)["claude_session_uuid"];
-    if (
-      typeof u === "string" &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(u)
-    ) {
-      return u;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-// The --resume (+ optional --fork-session) argv slice for the ONE recovery
-// resume call, or [] when disabled / no stored uuid. The Bun runner appends this
-// on the first main-loop call of a restarted run, INSTEAD of sessionStampArgv()
-// (mutual exclusion: --session-id and --resume never co-occur). Ported from the
-// former run.sh main-loop resume block.
-export function sessionResumeArgv(targetDir?: string): string[] {
-  if (!resumeSessionEnabled()) return [];
-  const uuid = resumeTargetUuid(targetDir);
-  if (!uuid) return [];
-  const argv = ["--resume", uuid];
-  if (sessionForkEnabled()) argv.push("--fork-session");
-  return argv;
-}
 
 // ---------------------------------------------------------------------------
 // v7.x caveman output-token compressor -- Bun-route parity predicates.
@@ -869,4 +793,21 @@ export function sdkPermissionOptions(
   if (allow) out.allowedTools = allow;
   if (deny) out.disallowedTools = deny;
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// What a session was given, for the run's record and the receipt
+// ---------------------------------------------------------------------------
+export interface RunIsolation { isolation: string; network: string; push: string; given: string[] }
+/** What confines the sessions of a run and what they hold, read from the environment a session is started with (engine10/session.ts childEnv): each field is
+ *  what Loki itself put in place, in words a person can read, and never "unknown". given: the names of the variables passed, never a value. */
+export function runIsolation(env: NodeJS.ProcessEnv): RunIsolation {
+  const isolation = sessionIsolationTier(env["LOKI_PROVIDER"] || "claude", env), box = isolation.startsWith("container"), sandbox = isolation === "process with OS sandbox";
+  const token = GITHUB_TOKEN_VARS.filter((k) => env[k] && !env[k]!.startsWith(SENTINEL_PREFIX));
+  return {
+    isolation,
+    network: box ? "open: the container can reach the internet" : sandbox ? "Loki sets no limit; Claude Code's sandbox applies its own to shell commands" : "open: a session can reach every host this machine can",
+    push: token.length ? `allowed: sessions were given ${token.join(" and ")}` : box ? "no GitHub login or key is given to the container" : sandbox ? "no GitHub login is given, and this account's key files cannot be read" : "no GitHub login is given; a key this account can use over SSH would still work",
+    given: Object.keys(env).filter((k) => env[k] !== undefined).sort(),
+  };
 }
