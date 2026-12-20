@@ -11,7 +11,7 @@ import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liv
 import { Chip } from "./WorkList";
 import { PartOfGoal } from "./Shell";
 import { Icon } from "./Icon";
-import { Record } from "./Record";
+import { Record, recordIds } from "./Record";
 import { Timeline } from "./Timeline";
 import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
@@ -301,7 +301,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
 
         {shown === "overview" && !running ? (
           <>
-            <Actions r={r} d={d} running={false} reason={reason} items={items} holding={holding} why={why} onGone={onGone} openHref={to("open")} next={next} fix={fixItems > 0 ? fix : null} caps={caps} sw={sw} onRetry={retry} />
+            <Actions r={r} d={d} running={false} reason={reason} items={items} holding={holding} why={why} onGone={onGone} openHref={to("open")} next={next} fix={fixItems > 0 ? fix : null} caps={caps} sw={sw} onRetry={retry} briefPr={prOpen && !(r.issue_ref ?? "").trim() ? safeHttpsHref(prNow) : null} />
             {d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={pr?.state ?? null} checking={pr?.checking ?? false} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={next === "publish"} /> : null}
             <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} />
             {tl}
@@ -385,7 +385,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
         {shown === "cost" ? <Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={running} /> : null}
 
         {shown === "history" && work ? <Attempts work={work} current={r} /> : null}
-        {shown === "record" && work ? <div className="card"><h3>Decisions, approvals and deploys</h3><Record id={work.change_id ?? work.id} tick={r.last_seq} /></div> : null}
+        {shown === "record" && work ? <div className="card"><h3>Decisions, approvals and deploys</h3><Record ids={recordIds(work)} tick={r.last_seq} /></div> : null}
         {sw.view && shown !== "overview" && shown !== "open" ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.text}</p> : null}
       </div>
     </section>
@@ -458,9 +458,11 @@ export function leadSentence(r: RunRow, holding: number, unmet: number, waiting 
   return g ? g[1].split(". ")[0]!.replace(/\.?$/, ".") : "Finished, not verified.";
 }
 
-function Actions({ r, d, running, reason, items, holding = items.length, why, onGone, openHref, steer = null, next = null, fix = null, caps = null, sw, onRetry }: {
+function Actions({ r, d, running, reason, items, holding = items.length, why, onGone, openHref, steer = null, next = null, fix = null, caps = null, sw, onRetry, briefPr = null }: {
   r: RunRow; d: RunDetail | null; running: boolean; reason: string | null; items: CheckItem[]; holding?: number; why: { k: string; t: string }[]; onGone: () => void; openHref?: string; steer?: React.ReactNode;
   next?: NextAction; fix?: FixAction | null; caps?: WorkCaps | null; sw: StartWatch; onRetry: () => void;
+  /** The open pull request of a brief (no issue to continue from): Start again would begin from nothing and open a second one. */
+  briefPr?: string | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
@@ -474,7 +476,7 @@ function Actions({ r, d, running, reason, items, holding = items.length, why, on
   const unmet = (d?.acceptance ?? []).filter((a) => a.status === "unmet").length, waiting = (d?.acceptance ?? []).filter((a) => a.status === "waiting").length;
   const v = String(verdictOf(r) ?? "").toUpperCase();
   const stopC = canDo("stop", caps), delC = canDo("delete", caps), againC = canDo(canContinue(r) ? "continue" : "again", caps, { running, issue: !!r.issue_ref });
-  const again = !running && !canContinue(r) && !!((r.issue_ref ?? "").trim() || d?.asked || r.title) && v !== "VERIFIED" && v !== "ALREADY_SATISFIED" && !q; // an issue or a brief: the retry starts the recorded task again
+  const again = !running && !canContinue(r) && !!((r.issue_ref ?? "").trim() || d?.asked || r.title) && v !== "VERIFIED" && v !== "ALREADY_SATISFIED" && !q && !briefPr; // an issue or a brief: the retry starts the recorded task again
   return (
     <div className={running ? "card" : "card lead"}>
       {card ? <QuestionCard card={card} source={r.source_id} run={r.run_id} />
@@ -489,12 +491,14 @@ function Actions({ r, d, running, reason, items, holding = items.length, why, on
         {!running && next === "ready" && openHref ? <a className="btn pri" href={openHref}>Mark the pull request ready</a> : null}
         {!running && items.length > 0 && openHref ? <a className={`btn${next === "check" ? " pri" : ""}`} href={openHref}>Check {holding === 1 ? "the one thing" : `the ${holding} things`}</a> : null}
         {canContinue(r) && !fix ? <button className={`btn${next === null ? " pri" : ""}`} disabled={busy || sw.busy || !againC.ok} title={againC.why ?? "Runs loki start on the issue again: it builds on this draft's branch, takes its open holds as the task and updates the same pull request"} onClick={onRetry}>Continue draft</button> : null}
+        {briefPr && !running ? <a className="btn" href={briefPr} target="_blank" rel="noopener noreferrer">Open on GitHub</a> : null}
         {again && !fix ? <button className={`btn${next === null ? " pri" : ""}`} disabled={busy || sw.busy || !againC.ok} title={againC.why ?? (r.issue_ref ? `Runs loki start ${r.issue_ref} again in this repository` : "Starts the recorded task again in this repository")} onClick={onRetry}>Start again</button> : null}
         {!running ? (confirm === "delete"
           ? <><button className="btn bad" disabled={busy} onClick={() => void (async () => { setBusy(true); try { await deleteRun(r.source_id, r.run_id); onGone(); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); setConfirm(null); } finally { setBusy(false); } })()}>Delete for good</button><button className="btn" onClick={() => setConfirm(null)}>Cancel</button></>
           : <button className="btn ghost" disabled={!delC.ok} title={delC.why ?? undefined} onClick={() => setConfirm("delete")}>Delete run</button>) : null}
       </div>
       {!r.pr_url && !running && tone(r) !== "ok" && r.issue_ref ? <p className="msg">To start this task again from a terminal, run <code className="cmd">loki start {r.issue_ref}</code> in the repository.</p> : null}
+      {briefPr && !running ? <p className="msg">Start again would begin from nothing and open a second pull request, so work on this one on GitHub.</p> : null}
       {!againC.ok && (canContinue(r) || again) && !fix && !running ? <p className="msg">{againC.why}</p> : null}
       {sw.view ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.text}</p> : null}
       {msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null}

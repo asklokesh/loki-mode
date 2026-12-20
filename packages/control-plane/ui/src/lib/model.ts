@@ -59,7 +59,7 @@ export const runKey = (r: Pick<RunRow, "source_id" | "run_id">): string => `${r.
 export type Bucket = "needs" | "running" | "delivered";
 /** The one rule for where a piece of work is listed (the list, the sidebar counts and the tab title all ask it). Work waits on a person only when there
  *  is something to do today: a question (SPEC_CONFLICT), a record that does not hold (TAMPERED), or a pull request nobody has finished (open, or not opened yet).
- *  A failure with no pull request is handed back under Delivered, where its page offers Continue or Start again. A pull request known merged or closed
+ *  A failure with no pull request is handed back under Delivered, where its page offers Continue or Start again; one with a pull request not yet merged or closed waits like the rest. A pull request known merged or closed
  *  unmerged leaves Needs you by itself; there is nothing to dismiss. */
 export function shelfOf(i: Pick<WorkItem, "bucket" | "label" | "latest">, pr: PrView | null = null): Bucket {
   if (i.bucket !== "needs") return i.bucket;
@@ -67,7 +67,7 @@ export function shelfOf(i: Pick<WorkItem, "bucket" | "label" | "latest">, pr: Pr
   if (/^(SPEC CONFLICT|TAMPERED)/.test(l)) return "needs";
   if (k === "merged" || k === "closed") return "delivered";
   if (l === "PARTIAL" || l === "READY FOR REVIEW") return "needs"; // finished work whose pull request is open or not yet opened
-  return /^FAILED/.test(l) || k === "none" ? "delivered" : "needs";
+  return k === "none" ? "delivered" : "needs";
 }
 
 export const money = (r: Pick<RunRow, "cost_usd" | "partial_usd">): string =>
@@ -449,11 +449,14 @@ export function workMatches(label: string | null | undefined, f: WorkFilter): bo
   return true;
 }
 /** The sidebar counts from the pieces of work GET /v1/work?bucket=all returned: the same units and the same rule (shelfOf) as the list. */
-export function workCounts(items: readonly Pick<WorkItem, "bucket" | "label" | "latest" | "change_id">[], pr: PrView | null, goals?: readonly (GoalWaitFields & Pick<GoalRow, "program_id">)[] | null): WorkCounts {
-  const c: WorkCounts = { needs: 0, running: 0, delivered: 0, all: items.length };
-  for (const i of items) { const b = shelfOf(i, pr); if (b === "needs" && heldByGoal(i.change_id, goals)) continue; c[b]++; } // a waiting goal's own part is the goal's row, not a second one
+export function workCounts(items: readonly Pick<WorkItem, "bucket" | "label" | "latest" | "change_id">[], pr: PrView | null, goals?: readonly Pick<GoalRow, "program_id">[] | null): WorkCounts {
+  const c: WorkCounts = { needs: 0, running: 0, delivered: 0, all: 0 };
+  for (const i of items) { if (partOfGoal(i.change_id, goals)) continue; c[shelfOf(i, pr)]++; c.all++; } // a goal read stands for its own parts: its row, not a second one
   return c;
 }
+/** The pieces of work a list shows: those the rule files under it (every list for All) that no goal's row stands for. */
+export const listedWork = <T extends Pick<WorkItem, "bucket" | "label" | "latest" | "change_id">>(items: readonly T[], list: Bucket | "all", pr: PrView | null, goals: readonly Pick<GoalRow, "program_id">[]): T[] =>
+  items.filter((i) => (list === "all" || shelfOf(i, pr) === list) && !partOfGoal(i.change_id, goals));
 /** A piece of work is in a repository given by its full name (owner/name) or its short name (a checkout folder) when its origin, the repository
  *  its issue names, or the folder it was made in, is that name or ends in /name. */
 export const workInRepo = (i: Pick<WorkItem, "origin_repo" | "issue_ref" | "folder">, name: string): boolean => { const r = repoName(i); return r === name || r.endsWith(`/${name}`); };
@@ -627,11 +630,11 @@ export const goalNeedsYou = (g: GoalWaitFields): boolean => {
 };
 /** The goals that wait on a person, in the order they were read. */
 export const goalsNeedingYou = <T extends GoalWaitFields>(goals: readonly T[] | null | undefined): T[] => (goals ?? []).filter(goalNeedsYou);
-/** True when a change is a part of a goal that is listed as waiting on a person: its part runs are that goal's own question, so they are left out of Needs you
- *  (the count and the list both ask this), and the goal's row stands for them. */
-export const heldByGoal = (changeId: string | null | undefined, goals: readonly (GoalWaitFields & Pick<GoalRow, "program_id">)[] | null | undefined): boolean => {
+/** True when a change is a part of a goal this machine read: the goal's row stands for its part runs on every list and in every count (workCounts and the
+ *  list both ask this), so a goal and its parts are never listed or counted twice. */
+export const partOfGoal = (changeId: string | null | undefined, goals: readonly Pick<GoalRow, "program_id">[] | null | undefined): boolean => {
   const id = goalIdOf(changeId);
-  return !!id && goalsNeedingYou(goals).some((g) => g.program_id === id);
+  return !!id && (goals ?? []).some((g) => g.program_id === id);
 };
 /** A goal is in a repository (given as owner/name or as a folder name) by its origin's owner/name when the route sends it, else by its folder name. */
 export function goalInRepo(g: Pick<GoalRow, "repo" | "origin">, repo: string): boolean {

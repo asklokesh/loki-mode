@@ -112,8 +112,8 @@ export function App() {
   }, []);
 
   // Goals that wait on a person join Needs you: counted here and listed first there. They are read apart (lib/data.ts useGoals) and never held up for.
-  // A goal waiting on a question stands for its own part runs, so those are left out of Needs you (one rule, heldByGoal, for the count and the list).
-  const allGoals = useGoals(d.tick).data?.programs;
+  // A goal stands for its own part runs, so those are left out of every list and count (one rule, partOfGoal, for the count and the list).
+  const goalsRead = useGoals(d.tick), allGoals = goalsRead.data?.programs;
   // Leaving a goal's page is when an answer may have just been sent: read again at once, so Needs you never says a question waits that was answered.
   const wasGoal = useRef(false);
   useEffect(() => { const on = route.hub === "goals" && !!route.goal; if (wasGoal.current && !on) readGoals(true); wasGoal.current = on; }, [route.hub, route.goal]);
@@ -160,7 +160,7 @@ export function App() {
   );
   else main = (
     <div className="body" id="body">
-      <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={d.runs} bucket={listView} tick={d.tick} selected={sel} selectedWork={route.work?.id ?? null} selectedGoal={route.goal ?? null} filter={repo} folders={d.folders} onClearFilter={() => setRepo(null)} prs={prs} goals={goals} />
+      <WorkList goalsState={goalsRead} title={title} sub={d.loading ? "Loading" : sub} rows={d.runs} bucket={listView} tick={d.tick} selected={sel} selectedWork={route.work?.id ?? null} selectedGoal={route.goal ?? null} filter={repo} folders={d.folders} onClearFilter={() => setRepo(null)} prs={prs} goals={goals} />
       {route.run
         ? <WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick}
             onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} />

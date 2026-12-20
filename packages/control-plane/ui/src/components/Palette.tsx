@@ -33,24 +33,26 @@ export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => 
   return a;
 }
 
-interface Hit { label: string; sub: string; open: string }
+export interface Hit { label: string; sub: string; open: string }
 const MAX_HITS = 8;
 
-/** Work matching q, from GET /v1/work. */
-function useWorkHits(q: string): Hit[] {
+/** Work matching q, from GET /v1/work; failed is true when the search did not answer, so that is said and never read as no match. */
+function useWorkHits(q: string): { hits: Hit[]; failed: boolean } {
   const [hits, setHits] = useState<Hit[]>([]);
+  const [failed, setFailed] = useState(false);
   const s = q.trim();
   useEffect(() => {
+    setFailed(false);
     if (!s) { setHits([]); return; }
     let alive = true;
     const t = setTimeout(() => {
       getWork({ bucket: "all", q: s }).then((w) => {
         if (alive) setHits(w.work.slice(0, MAX_HITS).map((x) => ({ label: x.title, sub: [x.issue_ref, `${x.attempts} attempt${x.attempts === 1 ? "" : "s"}`].filter(Boolean).join(" · "), open: workHref(x) })));
-      }).catch(() => { if (alive) setHits([]); });
+      }).catch(() => { if (alive) { setHits([]); setFailed(true); } });
     }, 150);
     return () => { alive = false; clearTimeout(t); };
   }, [s]);
-  return hits;
+  return { hits, failed };
 }
 
 export function Palette({ open, onClose, actions }: { open: boolean; onClose: () => void; actions: PaletteAction[] }) {
@@ -58,11 +60,12 @@ export function Palette({ open, onClose, actions }: { open: boolean; onClose: ()
   return <PaletteDialog onClose={onClose} actions={actions} />;
 }
 
-function PaletteDialog({ onClose, actions }: { onClose: () => void; actions: PaletteAction[] }) {
+/** The dialog; search is the work search (a test hands in its own answer). */
+export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onClose: () => void; actions: PaletteAction[]; search?: (q: string) => { hits: Hit[]; failed: boolean } }) {
   const dlg = useRef<HTMLDialogElement>(null), inp = useRef<HTMLInputElement>(null), res = useRef<HTMLDivElement>(null);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
-  const hits = useWorkHits(q);
+  const { hits, failed } = search(q);
   useEffect(() => {
     const d = dlg.current;
     if (d && !d.open) { try { d.showModal(); } catch { d.setAttribute("open", ""); } }
@@ -70,7 +73,8 @@ function PaletteDialog({ onClose, actions }: { onClose: () => void; actions: Pal
     return () => { if (d?.open) d.close(); };
   }, []);
   const n = q.trim().toLowerCase();
-  const acts = n ? actions.filter((a) => `${a.label} ${a.cli} ${a.group} ${a.words ?? ""}`.toLowerCase().includes(n)) : actions;
+  const found = n ? actions.filter((a) => `${a.label} ${a.cli} ${a.group} ${a.words ?? ""}`.toLowerCase().includes(n)) : actions;
+  const acts = found.filter((a) => a.group !== "Keys"), keys = found.filter((a) => a.group === "Keys"); // the keys are text to read, not rows to choose
   const items: { group: string; label: string; right: string; run: () => void }[] = [
     ...hits.map((h) => ({ group: "Work", label: h.label, right: h.sub, run: () => { location.hash = h.open; } })),
     ...acts.map((a) => ({ group: a.group, label: a.label, right: a.cli, run: a.go })),
@@ -90,7 +94,8 @@ function PaletteDialog({ onClose, actions }: { onClose: () => void; actions: Pal
       <input ref={inp} value={q} onChange={(e) => { setQ(e.target.value); setSel(0); }} placeholder="Type what you want to do, or search work" autoComplete="off"
         aria-label="Search or do anything" role="combobox" aria-expanded="true" aria-controls="pal-res" aria-activedescendant={items.length ? `pal-${at}` : undefined} />
       <div className="res" id="pal-res" ref={res} role="listbox" aria-label="Results">
-        {items.length === 0 ? <div className="pgrp">Nothing matches. Try fewer words.</div> : items.map((it, i) => {
+        {failed ? <div className="pgrp" role="alert">The search did not answer. Try again.</div> : null}
+        {items.length === 0 && keys.length === 0 && !failed ? <div className="pgrp">Nothing matches. Try fewer words.</div> : items.map((it, i) => {
           const head = it.group !== last ? <div className="pgrp" key={`g-${it.group}`}>{it.group}</div> : null;
           last = it.group;
           return [head, (
@@ -100,6 +105,7 @@ function PaletteDialog({ onClose, actions }: { onClose: () => void; actions: Pal
           )];
         })}
       </div>
+      {keys.length > 0 ? <div className="pkeys"><div className="pgrp">Keys</div>{keys.map((k) => <div key={k.label} className="pkey"><span>{k.label}</span><span className="cli">{k.cli}</span></div>)}</div> : null}
     </dialog>
   );
 }

@@ -430,6 +430,8 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
 .pal button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;width:100%;padding:10px 14px;border-radius:14px;align-items:center}
 .pal button>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pal button.sel{background:var(--sunk)}
+.pal .pkeys{padding:0 8px 8px;border-top:1px solid var(--line)}
+.pal .pkey{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;padding:6px 14px;font-size:14px;color:var(--fg2)}
 .pal .cli{font:12px var(--mono);color:var(--fg3)}
 .pal .sub{font-size:12px;margin:0;white-space:nowrap}
 .pgrp{font-size:11px;color:var(--fg3);letter-spacing:.08em;text-transform:uppercase;font-weight:600;padding:12px 14px 4px}

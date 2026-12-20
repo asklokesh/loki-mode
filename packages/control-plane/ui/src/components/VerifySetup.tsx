@@ -2,7 +2,7 @@
 // on and the three steps to a first result, with no terminal. New file beside Repo.tsx: the card has its own loading, error and copy state, and
 // Get started points at it. VerifySetupView is pure in its props so a test draws each state from fixed data; VerifySetup loads. It writes
 // nothing: the person adds the file on GitHub.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { HttpError, notServed } from "../api";
 import { releaseLine } from "../lib/model";
 import { hubGet } from "../lib/pages";
@@ -105,7 +105,7 @@ export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onO
           : on.version ? `The file is on ${d.default_branch}. It uses loki-mode ${on.version}.` : `The file is on ${d.default_branch}. It does not say which version of loki-mode it uses.`}
         {newer ? " A newer file is available." : ""}
       </p>
-      {!slug ? <p className="plain">Open the repository by its owner/name, as in <span className="mono">#repo/owner/name</span>.</p> : null}
+      {!slug ? <PickRepo /> : null}
       {d && st.err ? <p className="plain">This is from the last time GitHub answered. {st.err}</p> : null}
       {none ? <p className="note warn">{none.trim()}</p> : null}
       {d && !on ? (
@@ -170,4 +170,19 @@ export function VerifySetup({ repo }: { repo: string }) {
     return () => { window.removeEventListener("focus", back); document.removeEventListener("visibilitychange", back); };
   }, [load]);
   return <VerifySetupView repo={repo} st={st} noAction={pick ?? st.data?.installed?.no_action ?? false} onNoAction={setPick} onRefresh={() => load(true)} onOpen={() => { away.current = true; }} />;
+}
+
+/** Names a repository on GitHub and opens its page, where the check is set up. For a first visit, when the Hub knows no repository yet, or another one. */
+export function PickRepo() {
+  const [text, setText] = useState(""), [bad, setBad] = useState(false);
+  const go = (e: FormEvent): void => { e.preventDefault(); const slug = ownerName(text); if (slug) location.hash = href.repo(slug); else setBad(true); };
+  return (
+    <form onSubmit={go}>
+      <label className="f">Repository on GitHub, as owner/name
+        <input className="inp" autoCapitalize="none" autoComplete="off" spellCheck={false} value={text} aria-invalid={bad} aria-describedby="gs-repo-msg" onChange={(e) => { setText(e.target.value); setBad(false); }} />
+      </label>
+      <p id="gs-repo-msg" className="msg" role="status">{bad ? "Give it as owner/name, or paste its GitHub address." : ""}</p>
+      <div className="btns"><button className="btn pri">Set it up</button></div>
+    </form>
+  );
 }

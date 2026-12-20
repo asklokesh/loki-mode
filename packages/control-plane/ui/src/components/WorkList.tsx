@@ -4,12 +4,13 @@
 // over `.list a.row` by aria-current, and Enter follows the focused link.
 import type { RunRow, WorkItem } from "../api";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
-import { goalLine, goalRowsShown, goalShelf, goalTitle, heldByGoal, type Bucket, type GoalRow } from "../lib/model";
+import { goalLine, goalRowsShown, goalShelf, goalTitle, listedWork, type Bucket, type GoalRow } from "../lib/model";
 import { FilterBar, filterValues, sinceOptions, type FilterSpec } from "./FilterBar";
 import { useEffect, useMemo, useState } from "react";
-import { inFolder, useWork } from "../lib/data";
+import { inFolder, readGoals, useWork, type GoalsState } from "../lib/data";
+import { NOT_HERE } from "./Goals";
 import {
-  ago, attemptsText, workHref, chipText, hiddenText, prKind, shelfOf, tone, workChipClass, workInRepo, workLabelText, workMatches, workMoney, workReason, workSub, workTone, WORK_FILTERS, type PrView, type Tone, type WorkFilter,
+  ago, attemptsText, workHref, chipText, hiddenText, prKind, tone, workChipClass, workInRepo, workLabelText, workMatches, workMoney, workReason, workSub, workTone, WORK_FILTERS, type PrView, type Tone, type WorkFilter,
 } from "../lib/model";
 import { Icon, type IconId } from "./Icon";
 
@@ -47,7 +48,19 @@ type Props = {
   folders?: Readonly<Record<string, string>>;
   /** The goals this machine holds (lib/data.ts useGoals): those that wait on a person are listed first in Needs you, as rows that open the goal. */
   goals?: readonly GoalRow[];
+  /** How the read of the goals went: what could not be read is said above the rows, so a goal that waits on a person is never missing without a word. */
+  goalsState?: GoalsState;
 };
+
+/** The sentences for goals that could not be read: another machine, a failed read (with Try again), and each folder that was skipped. Nothing when all was read. */
+export function GoalsNotes({ g }: { g: GoalsState | undefined }) {
+  if (!g || !g.served) return null;
+  if (!g.here) return <p className="msg" role="status">{NOT_HERE}</p>;
+  return <>
+    {g.error ? <div className="err" role="alert">Could not read the long goals: {g.error} <button className="btn" onClick={() => readGoals(true)}>Try again</button></div> : null}
+    {(g.data?.skipped ?? []).map((k) => <div key={k.repo} className="note warn" role="status">Could not read the goals in {k.repo}. {k.why}</div>)}
+  </>;
+}
 
 /** The long goals of a list, as its first rows: those the search words and the repository pick leave in (goalRowsShown). Each opens the goal's page. Nothing when there are none. */
 export function GoalRows({ goals, list, selected = null, q = "", repo = null }: { goals: readonly GoalRow[] | undefined; list: Bucket | "all"; selected?: string | null; q?: string; repo?: string | null }) {
@@ -104,7 +117,7 @@ function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { titl
   );
 }
 
-function Work({ title, sub, selected, selectedWork = null, selectedGoal = null, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, folders = {}, bar = null, goals, gf = { on: true, repo: null } }: Props & {
+function Work({ title, sub, selected, selectedWork = null, selectedGoal = null, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, folders = {}, bar = null, goals, goalsState, gf = { on: true, repo: null } }: Props & {
   gf?: { on: boolean; repo: string | null };
   bucket: "needs" | "running" | "delivered" | "all"; q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; w: ReturnType<typeof useWork>; bar?: React.ReactNode;
 }) {
@@ -113,7 +126,8 @@ function Work({ title, sub, selected, selectedWork = null, selectedGoal = null, 
   const [shown, setShown] = useState(SHOW);
   useEffect(() => { setF("all"); setShown(SHOW); }, [bucket, filter]);
   const short = filter && !filter.includes("/") ? filter : null;
-  const all = (w.data?.work ?? []).map((i) => inFolder(i, i.latest.source_id, folders)).filter((i) => (!short || workInRepo(i, short)) && (bucket === "all" || shelfOf(i, prs) === bucket) && !(bucket === "needs" && heldByGoal(i.change_id, goals)));
+  const ofGoals = gf.on ? goalRowsShown(goals, "all", q, gf.repo) : []; // a goal's row stands for its parts on every list
+  const all = listedWork((w.data?.work ?? []).map((i) => inFolder(i, i.latest.source_id, folders)).filter((i) => !short || workInRepo(i, short)), bucket, prs, ofGoals);
   const extra = w.data as { truncated?: unknown; considered?: unknown } | null, truncated = extra?.truncated === true;
   const considered = typeof extra?.considered === "number" ? extra.considered : null;
   const items = all.filter((i) => workMatches(i.label, f));
@@ -175,6 +189,7 @@ function Work({ title, sub, selected, selectedWork = null, selectedGoal = null, 
         ) : null}
       </Header>
       {w.error && w.data ? <div className="err" role="alert">Could not refresh: {w.error} <button className="btn" onClick={w.retry}>Try again</button></div> : null}
+      <GoalsNotes g={goalsState} />
       {goalsShown.length > 0 ? <GoalRows goals={goals} list={bucket} selected={selectedGoal} q={q} repo={gf.repo} /> : null}
       {body}
       {truncated ? <p className="msg" style={{ padding: "0 16px" }}>{`Only the newest ${considered ?? ""} runs were read, so older work is not in this list.`.replace("  ", " ")}</p> : null}

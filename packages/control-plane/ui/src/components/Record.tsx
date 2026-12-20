@@ -2,7 +2,7 @@
 // counted in a signed, untampered run log first and the ones that are not in a separate closed group, so nothing is hidden and nothing unsigned counts.
 // New file: it replaces the Changes pages; no other component owns the signed record. Every server string is rendered as text. Read only.
 import { useEffect, useState } from "react";
-import { getChange, HttpError, type ChangeDetail } from "../api";
+import { getChange, HttpError, type ChangeDetail, type ChangeFact } from "../api";
 import { accessText, ago, factFields, signedLine, splitFacts, UNSIGNED_KIND, type KindFact } from "../lib/model";
 import { Icon } from "./Icon";
 import { Loading } from "./Shell";
@@ -55,15 +55,29 @@ export function RecordView({ c, err }: { c: ChangeDetail | null; err: Err | null
   );
 }
 
-/** Reads the change's record when the tab is open, and again when the runs change (tick). */
-export function Record({ id, tick }: { id: string; tick: number }) {
+/** The change ids a piece of work's record is read from: its own, and each attempt's (an attempt from before change ids were recorded carries its run id). */
+export const recordIds = (w: { id: string; change_id?: string; runs: readonly { change_id?: string }[] }): string[] => [...new Set([w.change_id ?? w.id, ...w.runs.flatMap((x) => (x.change_id ? [x.change_id] : []))])];
+
+/** One record from several: a piece of work whose attempts carry different change ids (an old attempt's change is its run id) shows them all as one list. */
+export function mergeChanges(cs: readonly ChangeDetail[]): ChangeDetail {
+  const cat = <K extends "policy_decisions" | "approvals" | "deploys" | "links">(k: K): ChangeFact[] => cs.flatMap((c) => c[k] ?? []);
+  return { ...cs[0]!, tampered: cs.some((c) => c.tampered), deploy: cs.find((c) => c.deploy)?.deploy ?? null, policy_decisions: cat("policy_decisions"), approvals: cat("approvals"), deploys: cat("deploys"), links: cat("links") };
+}
+
+/** Reads the record of each change id of the piece of work when the tab is open, and again when the runs change (tick). */
+export function Record({ ids, tick }: { ids: readonly string[]; tick: number }) {
   const [c, setC] = useState<ChangeDetail | null>(null);
   const [err, setErr] = useState<Err | null>(null);
-  useEffect(() => { setC(null); setErr(null); }, [id]);
+  const key = ids.join(" ");
+  useEffect(() => { setC(null); setErr(null); }, [key]);
   useEffect(() => {
     let live = true;
-    getChange(id).then((x) => { if (live) { setC(x); setErr(null); } }).catch((e) => { if (live) setErr(errOf(e)); });
+    Promise.allSettled(ids.map(getChange)).then((rs) => {
+      if (!live) return;
+      const ok = rs.flatMap((x) => (x.status === "fulfilled" ? [x.value] : [])), bad = rs.find((x) => x.status === "rejected") as PromiseRejectedResult | undefined;
+      setC(ok.length ? mergeChanges(ok) : null); setErr(bad ? errOf(bad.reason) : null);
+    });
     return () => { live = false; };
-  }, [id, tick]);
-  return <RecordView c={c} err={err} />;
+  }, [key, tick]); // eslint-disable-line react-hooks/exhaustive-deps -- key is ids
+  return <><RecordView c={c} err={err} />{c && err ? <p className="msg bad" role="status">{ids.length > 1 ? "Part of the record could not be read. " : ""}{accessText("the signed record", OWNER_ONLY, err)}</p> : null}</>;
 }

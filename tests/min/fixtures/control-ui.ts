@@ -31,7 +31,7 @@ await leg("S2: Needs you holds what a person can finish today: a question, a rec
   eq([at("PARTIAL"), at("READY FOR REVIEW"), at("SPEC_CONFLICT"), at("TAMPERED")], ["needs", "needs", "needs", "needs"], "waiting on a person");
   eq([at("FAILED"), at("FAILED_NO_MODEL"), at("VERIFIED"), at("UNVERIFIED")], ["delivered", "delivered", "delivered", "delivered"], "nothing to finish without a pull request");
   eq([at("VERIFIED", PR1, prs("open")), at("UNVERIFIED", PR1, prs("open")), at("VERIFIED", PR1, prs()), at("VERIFIED", PR1, prs(undefined, true)), at("VERIFIED", PR1, null)], ["needs", "needs", "needs", "needs", "needs"], "an open, unknown or checking pull request still waits");
-  eq(at("FAILED", PR1, prs("open")), "delivered", "a failure is not reviewed");
+  eq([at("FAILED", PR1, prs("open")), at("FAILED", PR1, prs()), at("FAILED", PR1, prs("merged")), at("FAILED", PR1, prs("closed"))], ["needs", "needs", "delivered", "delivered"], "a failure with a pull request waits for it like the rest");
 });
 await leg("S3: a pull request known merged or closed unmerged takes the work out of Needs you by itself, a PARTIAL one too; nobody has to mark it seen", () => {
   for (const label of ["VERIFIED", "PARTIAL", "READY FOR REVIEW", "UNVERIFIED"]) {
@@ -44,7 +44,7 @@ await leg("S4: the sidebar counts use the same rule as the list, a waiting goal'
   const items = [w("a", "PARTIAL"), w("b", "FAILED"), w("c", "VERIFIED", PR1), w("d", "VERIFIED", PR1), w("e", "PARTIAL", null, "program-1a2b3c4d5e6f7a8b"), item({ bucket: "running", label: "RUNNING" })];
   eq(model.workCounts(items, prs("open"), null), { needs: 4, running: 1, delivered: 1, all: 6 }, "open pull requests");
   eq(model.workCounts(items, { states: { [PR1]: { state: "merged" } }, checking: false }, null), { needs: 2, running: 1, delivered: 3, all: 6 }, "merged");
-  eq(model.workCounts(items, prs("open"), [{ program_id: "1a2b3c4d5e6f7a8b", state: "waiting", waiting_for: { reason: "an answer", resets_at: null }, questions: [] }]), { needs: 3, running: 1, delivered: 1, all: 6 }, "a goal's part");
+  eq(model.workCounts(items, prs("open"), [{ program_id: "1a2b3c4d5e6f7a8b", state: "waiting", waiting_for: { reason: "an answer", resets_at: null }, questions: [] }]), { needs: 3, running: 1, delivered: 1, all: 5 }, "a goal's part");
   ok0(!readFileSync(join(ui, "lib/data.ts"), "utf8").includes("loki-control-seen"), "a seen set is kept in the browser");
 });
 await leg("an unattested VERIFIED is never plain VERIFIED (FC-08)", () => {
@@ -681,6 +681,13 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const page = draw(rc.RecordView, { c: detail({ verdict: "VERIFIED", tampered: true }), err: null });
     if (!page.includes("TAMPERED") || !page.includes("cannot be trusted")) throw new Error("the record does not say tampered");
   });
+  await leg("record: a piece of work with two change ids (an old attempt's change is its run id) shows the approvals and deploys of both, and TAMPERED of either", () => {
+    const w = { id: "w1", change_id: "chg-aaaa", runs: [{ change_id: "chg-aaaa" }, { change_id: "old1" }, {}] };
+    eq([rc.recordIds(w), rc.recordIds({ id: "w2", runs: [{}] }), rc.recordIds({ id: "w3", change_id: "c", runs: [] })], [["chg-aaaa", "old1"], ["w2"], ["c"]], "the ids read");
+    const both = rc.mergeChanges([detail({ change_id: "chg-aaaa" }), detail({ change_id: "old1", tampered: true, approvals: [fact("2026-12-01T01:00:00Z", { action: "merge", decision: "approved", approver: "alice" }, true)], deploy: { status: "succeeded", environment: "prod" }, deploys: [fact("2026-12-01T02:00:00Z", { environment: "prod", status: "succeeded" }, true)] })]);
+    const html = draw(rc.RecordView, { c: both, err: null });
+    if (!(html.includes("2 entries from signed") && html.includes("Deploy succeeded in prod.") && html.includes("cannot be trusted"))) throw new Error("the earlier attempt's record is not on the page");
+  });
   await leg("changes (E2): unsigned events never appear in the signed group, and an event with no in_signed_log field is unsigned", () => {
     const d = detail({ approval_count: 1, unsigned_approval_count: 2,
       approvals: [fact("2026-12-01T01:00:00Z", { action: "merge", decision: "approved", approver: "alice-signed" }, true), fact("2026-12-01T02:00:00Z", { action: "merge", decision: "approved", approver: "mallory-unsigned" }, false),
@@ -906,6 +913,13 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     ok0(/<button class="btn[^"]*"[^>]*>Start again<\/button>/.test(brief), "no Start again on a brief"); ok0(!brief.includes("Mark as seen"), "a seen button");
     ok0(!/<button class="btn[^"]*" disabled=""[^>]*>Start again/.test(brief), "Start again is off");
   });
+  await leg("W2b a brief whose pull request is open is not offered Start again: it would begin from nothing and open a second one; Open on GitHub and one sentence stand in its place", () => {
+    const draft = { issue_ref: null, pr_url: "https://github.com/acme/api/pull/9", pr_draft: true, verdict: "PARTIAL", effective_verdict: "PARTIAL", display_label: "PARTIAL", task_source: "text", asked: "Redesign the settings page", title: "Redesign the settings page" };
+    const page = (r: Record<string, unknown>, pr: unknown = undefined) => renderToStaticMarkup(createElement(wd.RunPage, { r: { ...d, ...r }, d: { ...d, ...r }, err: null, section: "overview", back: null, onGone: () => {}, checks: { items: [], disclosed: { count: 0, groups: [] } }, decisions: null, events: [], work: wk, workPage: true, ...(pr ? { pr } : {}) }));
+    const open = page(draft);
+    ok0(!/>Start again</.test(open), "Start again on an open draft"); ok0(/<a class="btn"[^>]*href="https:\/\/github.com\/acme\/api\/pull\/9"[^>]*>Open on GitHub<\/a>/.test(open), "no Open on GitHub"); ok0(text(open).includes("Start again would begin from nothing"), "no sentence");
+    ok0(/>Start again</.test(page({ ...draft, pr_url: null, pr_draft: null })), "a brief with no pull request has lost Start again");
+  });
   await leg("W3 every tab has an address, Proof and Attempts too, and the digit keys count them all", () => {
     const over = onWork("overview"), nav = /<nav class="tabs"[\s\S]*?<\/nav>/.exec(over)![0];
     ok0(!nav.includes("<button"), "a tab is a button"); ok0(nav.includes('href="#work/chg-1/proof"') && nav.includes('href="#work/chg-1/history"') && nav.includes('href="#work/chg-1/record"'), "Proof, Attempts or the signed record has no address");
@@ -968,6 +982,15 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     ok0(view(three, { onAll: () => {} }).includes(">Mark all 2 fair</button>"), "no Mark all 2 fair for two undecided items");
     for (const [w, d, extra] of [["one item", dec(), { onAll: () => {} }], ["not decidable", dec({ decidable: false, items: [item({ id: "a1" }), item({ id: "a2" })] }), { onAll: () => {} }], ["all decided", dec({ items: [item({ id: "a1", decision: "fair" }), item({ id: "a2", decision: "fair" })] }), { onAll: () => {} }], ["no handler", three, {}]] as const)
       ok0(!view(d, extra).includes("Mark all"), `${w}: a Mark all button`);
+  });
+  await leg("B1b Mark all fair posts one fair decision for each undecided item and none for a decided one, and stops with the server's reason when one is refused", async () => {
+    const items = [item({ id: "a1" }), item({ id: "a2", decision: "fair" }), item({ id: "a3" }), item({ id: "a4" })], post = (id: string, d: "fair" | "not_fair") => api.postDecision("s", "r", id, d);
+    sent = []; answer = () => json({ ok: true, existing: false, decision: {}, all_fair: false, retry: null });
+    eq(await ci.markAllFair(items, post), "Recorded: 3 items are fair.", "the message");
+    eq(sent.map((x) => [x.method, x.path, x.body]), ["a1", "a3", "a4"].map((id) => ["POST", "/v1/runs/s/r/decisions", { item: id, decision: "fair" }]), "one post for each undecided item");
+    sent = []; answer = (x) => ((x.body as { item?: string } | null)?.item === "a3" ? json({ error: "Decisions are taken only on a run labelled READY FOR REVIEW.", code: "not_decidable" }, 409) : json({ ok: true, existing: false, decision: {}, all_fair: false, retry: null }));
+    let said = ""; try { await ci.markAllFair(items, post); } catch (e) { said = (e as Error).message; }
+    ok0(said.includes("READY FOR REVIEW"), `the refusal is not said: ${said}`); eq(sent.length, 2, "it stops at the refused item");
   });
   await leg("hub wiring: To check calls GET and POST decisions, ready and the returned retry request with the server's paths and bodies", async () => {
     sent = []; answer = (s) => json(s.path.endsWith("/decisions") && s.method === "POST" ? { ok: true, existing: false, decision: {}, all_fair: false, retry: { method: "POST", path: "/v1/runs/s%201/r/retry", headers: {}, body: {}, note: "n", note_carried: false } } : s.method === "GET" ? dec() : { ok: true });
@@ -1593,9 +1616,29 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const part = { bucket: "needs", label: "PARTIAL", change_id: `program-${gid}`, latest: { source_id: "s", run_id: "e10-1", pr_url: null } }, other = { bucket: "needs", label: "PARTIAL", change_id: "chg-x", latest: { source_id: "s", run_id: "r9", pr_url: null } }, g = [goal()];
     eq([model.workCounts([part, other] as never, null, g as never).needs, model.workCounts([part, other] as never, null, [] as never).needs, model.workCounts([part, other] as never, null).needs], [1, 2, 2], "a waiting goal's part is the goal's row");
     eq(model.countsWithGoals(model.workCounts([part, other] as never, null, g as never) as never, g as never).needs, 2, "one goal row and one other piece of work: two, never three");
-    ok(model.heldByGoal(`program-${gid}`, g as never) && !model.heldByGoal(`program-${gid}`, [goal({ state: "finished", waiting_for: null, questions: [] })] as never) && !model.heldByGoal("chg-x", g as never), "which changes the goal stands for");
+    ok(model.partOfGoal(`program-${gid}`, g as never) && model.partOfGoal(`program-${gid}`, [goal({ state: "finished", waiting_for: null, questions: [] })] as never) && !model.partOfGoal("chg-x", g as never) && !model.partOfGoal(`program-${gid}`, []), "a goal read stands for its parts, whatever its state");
     ok(model.goalInRepo({ repo: "api-work", origin: "acme/api" } as never, "acme/api") && model.goalInRepo({ repo: "api-work", origin: "acme/api" } as never, "api-work") && !model.goalInRepo({ repo: "api", origin: "other/api" } as never, "acme/api") && model.goalInRepo({ repo: "api" } as never, "acme/api"), "a repository is matched by its origin first");
     eq([model.goalRowsShown(g as never, "needs", "INVOICE").length, model.goalRowsShown(g as never, "needs", "zebra").length, model.goalRowsShown(g as never, "all", "", "acme/web").length, model.workSub(2, 2, "x", 1), model.workSub(0, 0, "x", 1), model.workSub(0, 0, "x")], [1, 0, 0, "1 long goal and 2 pieces of work.", "1 long goal.", "x"], "search, repository and the line above the list");
+  });
+  await leg("goals H8: a goal and its parts are one row and one count on every list, whatever the goal's state, and a part of a goal that was not read is its own work", async () => {
+    const part = (label: string, bucket: string, over: Record<string, unknown> = {}) => ({ bucket, label, change_id: `program-${gid}`, latest: { source_id: "s", run_id: "p1", pr_url: null }, ...over });
+    const run = goal({ state: "running", waiting_for: null, questions: [], wanted: "running" }), fin = goal({ state: "finished", waiting_for: null, questions: [] });
+    const total = (items: unknown[], goals: unknown[]) => model.countsWithGoals(model.workCounts(items as never, null, goals as never) as never, goals as never);
+    eq(total([part("RUNNING", "running")], [run]), { needs: 0, running: 1, delivered: 0, all: 1 }, "a running goal with a running part: one");
+    eq(total([part("VERIFIED", "delivered")], [fin]), { needs: 0, running: 0, delivered: 1, all: 1 }, "a finished goal with a verified part: one");
+    eq(total([part("PARTIAL", "needs")], [fin]), { needs: 0, running: 0, delivered: 1, all: 1 }, "a finished goal with a PARTIAL part and no pull request: finished, nothing waits");
+    eq(total([part("PARTIAL", "needs")], []), { needs: 1, running: 0, delivered: 0, all: 1 }, "no goal read: the part is its own work");
+    const rows = [part("RUNNING", "running"), part("PARTIAL", "needs"), part("PARTIAL", "needs", { change_id: "chg-x" })];
+    eq([model.listedWork(rows as never, "all", null, [run] as never).length, model.listedWork(rows as never, "running", null, [run] as never).length, model.listedWork(rows as never, "needs", null, [fin] as never).length, model.listedWork(rows as never, "all", null, []).length], [1, 0, 1, 3], "every list leaves a goal's parts to its row");
+  });
+  await leg("goals H9: goals that cannot be read are said above the rows: a failed read with Try again, each folder that was skipped, another machine; nothing when all was read", async () => {
+    const wl = await import(join(ui, "components/WorkList.tsx")), st = (o: Record<string, unknown>) => ({ data: null, error: null, loading: false, served: true, here: true, ...o });
+    const show = (o: Record<string, unknown> | undefined): string => draw(wl.GoalsNotes, { g: o === undefined ? undefined : st(o) });
+    const failed = show({ error: "the status command took too long" }), skipped = show({ data: { read_at: "t", programs: [], skipped: [{ repo: "shop", why: "`loki status` did not answer within 25 seconds." }] } });
+    ok(failed.includes("Could not read the long goals: the status command took too long") && failed.includes(">Try again</button>"), "a failed read is not said");
+    ok(skipped.includes("Could not read the goals in shop.") && skipped.includes("did not answer within 25 seconds"), "a skipped folder is not named");
+    ok(show({ here: false }).includes("Goals are read from the folders on the machine that serves the Hub"), "another machine is not said");
+    eq([show({ data: { read_at: "t", programs: [], skipped: [] } }), show({ served: false, error: "x" }), show(undefined)], ["", "", ""], "all read, an older server, not read yet: nothing");
   });
   await leg("goals H2: only a change whose id is program-<16 hex> is part of a long goal; its run page and its change page link the goal, a change list row says it", async () => {
     eq(["program-" + gid, "program-1a2b", "chg-one", "xprogram-" + gid, null, undefined].map((x) => model.goalIdOf(x as string)), [gid, null, null, null, null, null], "ids");
@@ -1608,6 +1651,19 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   await leg("goals H3: #goal/<id> is the route of one goal and marks no sidebar entry; #goals is no page, and Goals is no sidebar entry", () => {
     eq([router.parse("#goals").hub ?? null, router.parse("#goals").view, router.parse(`#goal/${gid}`).hub, router.parse(`#goal/${gid}`).goal, router.href.goal(gid)], [null, "needs", "goals", gid, `#goal/${gid}`], "routes");
     ok(!shell({}).includes("#goals"), "a Goals entry in the sidebar");
+  });
+  await leg("palette: the keys are text to read, not rows to choose, and a search that did not answer says so instead of saying nothing matches", async () => {
+    const acts = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }), up = (search: unknown, extra: Record<string, unknown> = {}) => draw(pal.PaletteDialog, { onClose: () => {}, actions: acts, search, ...extra });
+    const fine = up(() => ({ hits: [], failed: false })), down = up(() => ({ hits: [], failed: true }));
+    ok(fine.includes("Move down and up the list") && !/role="option"[^>]*><span>(Move down|Open the row|Back to the list|Open one tab|Start new work<|Open this search)/.test(fine), "a key is a row to choose");
+    ok(/class="pkey"><span>Start new work<\/span><span class="cli">n<\/span>/.test(fine), "the key rows are not drawn as text");
+    ok(down.includes("The search did not answer. Try again.") && !down.includes("Nothing matches"), "a failed search is not said");
+  });
+  await leg("set-up page: a folder with no GitHub name offers the form that takes owner/name, not a sentence about typing an address", async () => {
+    const vs = await import(join(ui, "components/VerifySetup.tsx")), page = (repo: string) => draw(vs.VerifySetupView, { repo, st: { data: null, err: null, loading: false }, noAction: false, onNoAction: () => {}, onRefresh: () => {} });
+    const bare = page("my-folder");
+    ok(bare.includes("Repository on GitHub, as owner/name") && bare.includes(">Set it up</button>") && !bare.includes("#repo/owner/name"), "the form is not there");
+    ok(!page("acme/api").includes("Repository on GitHub, as owner/name"), "the form is on a page that knows its repository");
   });
   await leg("goals H4: the palette has no Goals page to open: a goal is found by its row", () => {
     const a = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }) as { label: string; go?: unknown }[];
