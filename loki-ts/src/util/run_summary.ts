@@ -1,12 +1,7 @@
-// REVIEW HANDOFF contract (renderHandoff, composeHandoff, writeHandoff, handoffSection).
-// Goal: a reviewer decides accept or reject in under 2 minutes without reading agent logs.
-// Outputs: .loki/review/HANDOFF.md (about 30 lines) and .loki/review/handoff.json (same data,
-// version 1, plus spend and decide). Written atomically at the end of every engine10 `loki start`
-// run (verified, failed, partial, budget stop, stalled, blocked); not under --json or when
-// preflight refuses before any run state. supervisor.ts calls it once after the run and passes
-// the markdown to the PR stage as ctx.handoffMd, appended below the reviewer body. `loki chat`
-// /run prints HANDOFF.md only if written during that run. The default final summary carries
-// "review: .loki/review/HANDOFF.md" on its "Next:" line (withNextBlock).
+// REVIEW HANDOFF contract (renderHandoff, composeHandoff, writeHandoff): the details of a run for a person who wants more than its result.
+// Outputs: .loki/review/HANDOFF.md (about 30 lines) and .loki/review/handoff.json (same data, version 1, plus spend and decide). Written atomically at the
+// end of every engine10 `loki start` run; not under --json or when preflight refuses before any run state. The end of a run names the file on its Details
+// row (engine10/output.ts endOfRun), and `loki chat` /run prints it when it was written during that run. The pull request does not carry it.
 // Sections: header (outcome verbatim, draft flag), task, reason, run id, risk tier, elapsed,
 // spend, interventions; Change (diff stat, up to 5 largest hunks); Demonstrated (verify checks
 // with result pass); Failures; Not checked (not_run, skipped, flaky, receipt not_proven,
