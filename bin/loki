@@ -184,40 +184,13 @@ if [ -t 1 ] && [ -z "${CI:-}" ] && [ "${LOKI_NO_COMPLETIONS:-}" != "1" ] \
     bun "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" completion --auto </dev/null || true
 fi
 
-# v7.88.1 covert-path fix (council cF_r2 + cG_r2 sentinel edge): under on-by-default
-# diagnostics, NO telemetry may egress before the user has seen a disclosure once.
-# The cmd_start welcome only shows on `loki start`, so a first `loki version`/`doctor`
-# would otherwise egress covertly. _loki_disclose_telemetry_once prints a one-time
-# disclosure to the user's REAL stderr the first time collection is ACTUALLY enabled
-# at egress time. It is keyed on its OWN marker (~/.loki/.telemetry-disclosed), NOT
-# the .loki-first-run sentinel: the sentinel edge is that a first run in CI/auto-off
-# sets .loki-first-run while suppressing disclosure, which must NOT permanently
-# silence the disclosure on a later interactive (enabled) run. Every enabled egress
-# path (installed + cli_command) calls this first, so whichever fires first discloses.
-#
-# v7.89.0 (council cH_r1 AC4): the helper now lives in autonomy/telemetry.sh as
-# the SINGLE shared impl for both routes (the bash route in autonomy/loki calls
-# the same function before its foreground egress, so the copy never drifts).
-# Source it here at top level just for this helper -- telemetry.sh executes
-# nothing on source beyond defining functions and two host/key vars, so this is
-# side-effect-free for the shim. If the source fails for any reason, define a
-# local fallback so on-by-default disclosure is never silently skipped.
+# No usage report leaves this machine before the person turned reports on and
+# has seen the one-line notice once. _loki_disclose_telemetry_once (autonomy/telemetry.sh,
+# shared with the bash route) prints it before the first send. If telemetry.sh
+# cannot be sourced, _loki_telemetry_enabled is undefined too, so nothing is sent.
 if [ -f "$REPO_ROOT/autonomy/telemetry.sh" ]; then
     # shellcheck source=../autonomy/telemetry.sh
     source "$REPO_ROOT/autonomy/telemetry.sh" 2>/dev/null || true
-fi
-if ! declare -f _loki_disclose_telemetry_once >/dev/null 2>&1; then
-_loki_disclose_telemetry_once() {
-    local _marker="${HOME}/.loki/.telemetry-disclosed"
-    [ -f "$_marker" ] 2>/dev/null && return 0
-    printf '%s\n' \
-      "Loki Mode sends anonymous diagnostics (os, arch, version, error type only --" \
-      "never your code, prompts, paths, or keys) to help fix bugs. Off in enterprise/" \
-      "CI/air-gapped setups. Turn it off anytime: loki telemetry off  (docs/PRIVACY.md)" >&2
-    mkdir -p "${HOME}/.loki" 2>/dev/null || return 0
-    : > "$_marker" 2>/dev/null || true
-    return 0
-}
 fi
 
 # v7.4.13: one-shot first-run telemetry, MOVED from autonomy/loki main()

@@ -128,6 +128,8 @@ Optional:
 
 macOS and Linux are supported.
 
+Loki sends no usage reports unless you turn them on with `loki telemetry on`.
+
 ## More
 
 - [Installation](docs/INSTALLATION.md), [environment variables](docs/environment-variables.md), [exit codes](docs/exit-codes.md), [known issues](docs/KNOWN-ISSUES.md), [privacy and telemetry](docs/PRIVACY.md)

@@ -438,15 +438,15 @@ trap _min_cleanup EXIT
 # --- B1 work queue (LOKI_QUEUE=control): a job accepted before a restart runs after it. A Control Plane with the queue on; trigger server 1 with
 # one worker busy on job A (the stub sleeps), job B waits in the store; server 1 is killed (SIGKILL); server 2 leases B, and A once its lease expires.
 CPD="$T/tq"; mkdir -p "$CPD"; : > "$T/calls.log"; : > "$T/stub-pids"
-(cd "$CPD" && exec env LOKI_QUEUE=control LOKI_CONTROL_DB="$CPD/control.db" PORT=0 bun "$ROOT/packages/control-plane/src/server/serve.ts" >"$CPD/cp.log" 2>&1) &
+(cd "$CPD" && exec env LOKI_QUEUE=control LOKI_CONTROL_TOKEN=tq-hub LOKI_CONTROL_DB="$CPD/control.db" PORT=0 bun "$ROOT/packages/control-plane/src/server/serve.ts" >"$CPD/cp.log" 2>&1) &
 CP_PID=$!
 for _ in $(seq 1 100); do grep -q 'listening on' "$CPD/cp.log" 2>/dev/null && break; sleep 0.1; done
 CPU="$(sed -n 's/^loki-control listening on \(http:[^ ]*\)/\1/p' "$CPD/cp.log" | head -1 | sed 's:/*$::')"
-tsrv() { env LOKI_QUEUE=control LOKI_CONTROL_URL="$CPU" LOKI_API_TOKEN=tq-token LOKI_QUEUE_POLL_SEC=0.1 LOKI_QUEUE_LEASE_SEC=10 STUB_SLEEP="$2" \
+tsrv() { env LOKI_QUEUE=control LOKI_CONTROL_URL="$CPU" LOKI_CONTROL_TOKEN=tq-hub LOKI_API_TOKEN=tq-token LOKI_QUEUE_POLL_SEC=0.1 LOKI_QUEUE_LEASE_SEC=10 STUB_SLEEP="$2" \
     python3 "$SRV" --port "$1" --workers 1 >>"$CPD/trigger.log" 2>&1 & TQ_PID=$!
     for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$1/status" 2>/dev/null && break; sleep 0.1; done; }
 job() { curl -s -X POST -H 'Authorization: Bearer tq-token' -H 'Content-Type: application/json' --data "{\"spec\":\"$2\"}" "http://127.0.0.1:$1/jobs" | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("id",""))'; }
-cpstate() { curl -s "$CPU/v1/queue/items?limit=10" | python3 -I -c 'import json,sys;print(" ".join("%s=%s/%d" % (i["ref"], i["state"], i["attempts"]) for i in sorted(json.load(sys.stdin)["items"], key=lambda i: i["ref"])))'; }
+cpstate() { curl -s -H "Authorization: Bearer tq-hub" "$CPU/v1/queue/items?limit=10" | python3 -I -c 'import json,sys;print(" ".join("%s=%s/%d" % (i["ref"], i["state"], i["attempts"]) for i in sorted(json.load(sys.stdin)["items"], key=lambda i: i["ref"])))'; }
 TQ_PID=""
 trap 'kill "$CP_PID" ${TQ_PID:+"$TQ_PID"} 2>/dev/null; _min_cleanup' EXIT
 if [ -z "$CPU" ]; then bad "B1 restart: the Control Plane did not start: $(head -c 300 "$CPD/cp.log")"; else
@@ -503,6 +503,21 @@ print(mk(True).enqueue({"spec": "acme/calc#1", "job_id": "j1"}), mk(False).enque
 PY
 )"
 [ "$m3c" = "ok error" ] && ok "B1 review M3c: a lost answer is checked by key: stored means not kept in memory; not stored means kept in memory" || bad "B1 review M3c: $m3c"
+
+# The Hub asks for its token. With no LOKI_CONTROL_TOKEN the queue client uses the person's own token file, and only for the Hub this person started on this machine
+# (instance.json names a live pid and that address); a name for the same port is rewritten to the recorded address, and any other address gets no token.
+# Plant: send the token file's token to every address (drop the port and pid checks in _control_hub).
+own="$(python3 -I - "$SRV" "$T" <<'PY'
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("ts", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+h = os.path.join(sys.argv[2], "own-hub-home"); d = os.path.join(h, ".loki", "control"); os.makedirs(d)
+json.dump({"pid": os.getpid(), "url": "http://127.0.0.1:47999"}, open(os.path.join(d, "instance.json"), "w")); open(os.path.join(d, "token"), "w").write("file-token\n")
+def q(url, **extra):
+    c = m.ControlQueue.from_env(dict({"LOKI_QUEUE": "control", "LOKI_CONTROL_URL": url, "HOME": h}, **extra)); return "%s|%s" % (c.url, c.token)
+print(q("http://localhost:47999"), q("http://127.0.0.1:47998"), q("https://hub.example.com"), q("http://127.0.0.1:47999", LOKI_CONTROL_TOKEN="set"), sep=" ")
+PY
+)"
+[ "$own" = "http://127.0.0.1:47999|file-token http://127.0.0.1:47998|None https://hub.example.com|None http://127.0.0.1:47999|set" ] && ok "B1 token: the queue client sends the person's own token only to the Hub they started here (recorded address), LOKI_CONTROL_TOKEN wins, any other address gets none" || bad "B1 token: $own"
 
 # B1 review S3: the trigger server sends the repository normalized, and a job naming none under its own checkout key (capped per checkout).
 s3="$(python3 -I - "$SRV" <<'PY'
