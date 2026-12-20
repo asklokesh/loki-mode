@@ -1,4 +1,4 @@
-// What is real today (#real): which parts of the Hub and which documented features are released, what shows each one works (a real run,
+// What is real today (a fold in Settings): which parts of the Hub and which documented features are released, what shows each one works (a real run,
 // a test suite, or code only), and which are not built. The rows come from the CLI's evidence registry (lib/pages.ts REAL and
 // REAL_FEATURES, read from loki-ts/src/cli/registry.ts FEATURES, #777). Code-only rows sit under the Experimental heading. Static.
 import { EVIDENCE_WORD, EXPERIMENTAL_HEADING, REAL, REAL_FEATURES, REAL_WORD, realGroups, type RealRow } from "../lib/pages";

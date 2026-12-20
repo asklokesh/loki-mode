@@ -1,16 +1,17 @@
-// The work detail: one run of a piece of work, the big picture first (Overview), then one tab at a time: To check, Promised, Change, Proof, Cost and
-// time, Attempts. Tabs with an address use #run/<source>/<run>/<section>; Proof and Attempts switch in place. A running run shows its timeline with
+// The work detail: one run of a piece of work, the result first (Overview: what happened, the one next step, what holds it, the pull request), then one
+// tab at a time: To check, Promised, Change, Proof, Cost and time, Attempts. Every tab has an address (#work/<id>/<section>). A running run shows its timeline with
 // the current stage lit, what it is doing now from the live event stream, promised and spend so far, and Stop. Everything drawn comes from the run
 // detail, its events and stream, its checks, the pr-state route and the work list; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useState } from "react";
-import { continueRun, deleteRun, getDecisions, getPrState, getRunChecks, getRunDetail, getWork, getWorkItem, notServed, publishRun, stopRun, type CheckItem, type WorkCaps, type PrStateEntry, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, goalIdOf, canContinue, canDo, continuesLine, continuesOf, earlierAttempts, fixableItems, fixNote, statusSentence, workCostLine, workHref, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
+import { continueRun, deleteRun, getDecisions, getPrState, getRunChecks, getRunDetail, getWorkItem, publishRun, stopRun, type CheckItem, type WorkCaps, type PrStateEntry, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, statusSentence, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
-import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
+import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Chip } from "./WorkList";
 import { PartOfGoal } from "./Shell";
 import { Icon } from "./Icon";
+import { Record, recordIds } from "./Record";
 import { Timeline } from "./Timeline";
 import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
@@ -33,13 +34,11 @@ const LINE_WORD = { met: "PROVEN", unmet: "UNMET", waiting: "PENDING" } as const
 const lineWord = (s: keyof typeof LINE_WORD, running: boolean): string => (s === "waiting" && !running ? "NOT CHECKED" : LINE_WORD[s]);
 const GROUP_PAGE = 25, FILE_ROWS = 200;
 const num = (n: number | null | undefined): string => (typeof n === "number" ? n.toLocaleString("en-US") : "not recorded");
-type Extra = "proof" | "history";
-type Tab = RunSection | Extra;
 
 /** workView: the work page (#work/<change_id>) passes the piece of work it read (GET /v1/work/:id) and its caps; source and run are its latest
  *  attempt, tab links stay on the work page, and onStartedRun reads the work again once a new attempt began. Without it this is the pinned run page. */
-export function WorkDetail({ row, source, run, section, tick, bucket, onDismiss, onGone, onBack, backLabel, backHref, workView = null, onStartedRun }: {
-  row: RunRow | null; source: string; run: string; section: RunSection; tick: number; bucket: Bucket | null; onDismiss: (k: string) => void; onGone: () => void; onBack: () => void; backLabel: string; backHref: string;
+export function WorkDetail({ row, source, run, section, tick, onGone, onBack, backLabel, backHref, workView = null, onStartedRun }: {
+  row: RunRow | null; source: string; run: string; section: RunSection; tick: number; onGone: () => void; onBack: () => void; backLabel: string; backHref: string;
   workView?: { work: WorkItem; caps: WorkCaps | null } | null; onStartedRun?: () => void;
 }) {
   const [d, setD] = useState<RunDetail | null>(null);
@@ -60,7 +59,7 @@ export function WorkDetail({ row, source, run, section, tick, bucket, onDismiss,
 
   const r: RunDetail | RunRow | null = d ?? row;
   const running = r ? isRunning(r) : false;
-  const verdict = r?.verdict ?? null, issue = r?.issue_ref ?? null, prUrl = r?.pr_url ?? null, known = d !== null;
+  const verdict = r?.verdict ?? null, prUrl = r?.pr_url ?? null, known = d !== null;
 
   // Events: every page once, then, while the run is running, the live stream from the last seq read. A finished run reads its events once.
   useEffect(() => {
@@ -92,18 +91,15 @@ export function WorkDetail({ row, source, run, section, tick, bucket, onDismiss,
   }, [source, run, running, verdict, known, tick]);
 
   // The piece of work this run belongs to (the Attempts tab, the newer-attempt banner, the caps): the work page passes it; the pinned run page reads
-  // it by the run's change id (GET /v1/work/:id), and on a server without that route searches GET /v1/work as before.
+  // it by the run's change id (GET /v1/work/:id).
   const changeId = d?.change_id ?? null;
   useEffect(() => {
     if (workView) { setWork(workView.work); setCaps(workView.caps); return; }
     if (!known) return;
     let live = true;
-    const fuzzy = (): Promise<void> => getWork({ bucket: "all", repo: r?.origin_repo ?? null, q: issue ?? r?.title ?? run, include_hidden: true })
-      .then((w) => { if (live) { setWork(w.work.find((x) => x.latest.run_id === run || x.runs.some((a) => a.run_id === run && a.source_id === source)) ?? null); setCaps(w.caps ?? null); } });
-    getWorkItem(changeId ?? run).then((w) => { if (live) { setWork(w.work); setCaps(w.caps ?? null); } })
-      .catch((e: unknown) => { if (!live) return; if (notServed(e)) fuzzy().catch(() => { if (live) setWork(null); }); else setWork(null); }); // an older server: the Attempts tab is left out
+    getWorkItem(changeId ?? run).then((w) => { if (live) { setWork(w.work); setCaps(w.caps ?? null); } }).catch(() => { if (live) setWork(null); });
     return () => { live = false; };
-  }, [source, run, issue, known, changeId, workView, tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [source, run, known, changeId, workView, tick]);
 
   useEffect(() => {
     if (!prUrl) { setPr(null); return; }
@@ -113,16 +109,16 @@ export function WorkDetail({ row, source, run, section, tick, bucket, onDismiss,
   }, [prUrl, tick]);
 
   const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
-  if (!r) return <section className="detail" aria-live="polite"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
+  if (!r) return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
   const base = workView ? (s: RunSection): string => href.work(workView.work.change_id ?? workView.work.id, s) : undefined;
-  return <RunPage r={r} d={d} err={err} section={section} back={back} bucket={bucket} onDismiss={onDismiss} onGone={onGone} events={events} eventsCut={eventsCut} checks={checks} work={work} pr={pr} decisions={dec}
+  return <RunPage r={r} d={d} err={err} section={section} back={back} onGone={onGone} events={events} eventsCut={eventsCut} checks={checks} work={work} pr={pr} decisions={dec}
     caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} />;
 }
 
 /** The work page (#work/<change_id>): reads the piece of work (GET /v1/work/:id) on every tick and draws its latest attempt in full with WorkDetail,
  *  so a new attempt replaces the old one in place and the attempts list stays current. */
-export function WorkPage({ id, section, tick, rows, bucketOf, onDismiss, onGone, onBack, backLabel, backHref }: {
-  id: string; section: RunSection; tick: number; rows: readonly RunRow[]; bucketOf: (r: RunRow) => Bucket; onDismiss: (k: string) => void; onGone: () => void; onBack: () => void; backLabel: string; backHref: string;
+export function WorkPage({ id, section, tick, rows, onGone, onBack, backLabel, backHref }: {
+  id: string; section: RunSection; tick: number; rows: readonly RunRow[]; onGone: () => void; onBack: () => void; backLabel: string; backHref: string;
 }) {
   const [w, setW] = useState<{ work: WorkItem; caps: WorkCaps | null } | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -137,10 +133,10 @@ export function WorkPage({ id, section, tick, rows, bucketOf, onDismiss, onGone,
   const onStartedRun = (): void => { setAgain((n) => n + 1); for (const ms of [2000, 5000]) setTimeout(() => setAgain((n) => n + 1), ms); };
   if (!w) {
     const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
-    return <section className="detail" aria-live="polite"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
+    return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
   }
   const l = w.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
-  return <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} bucket={row ? bucketOf(row) : null} onDismiss={onDismiss} onGone={onGone} onBack={onBack} backLabel={backLabel} backHref={backHref}
+  return <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} onGone={onGone} onBack={onBack} backLabel={backLabel} backHref={backHref}
     workView={w} onStartedRun={onStartedRun} />;
 }
 
@@ -155,17 +151,15 @@ function fileOfRaw(raw: string, plain: string): string | null {
 /** caps: what this Hub can do (canDo draws a control that cannot succeed as disabled, with the reason). base: tab addresses (the work page keeps
  *  them on #work/<id>). workPage: this is the latest attempt of the work page, so the newer-attempt banner is never drawn and the earlier attempts
  *  and total cost are. onStarted: a start from this page began a run (the work page reads the work again and shows the new attempt in place). */
-export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, events = null, eventsCut = false, checks = null, work = null, pr = null, decisions = null, caps = null, base, workPage = false, onStarted }: {
-  r: RunDetail | RunRow; d: RunDetail | null; err: string | null; section: RunSection; back: React.ReactNode; bucket: Bucket | null; onDismiss: (k: string) => void; onGone: () => void;
+export function RunPage({ r, d, err, section, back, onGone, events = null, eventsCut = false, checks = null, work = null, pr = null, decisions = null, caps = null, base, workPage = false, onStarted }: {
+  r: RunDetail | RunRow; d: RunDetail | null; err: string | null; section: RunSection; back: React.ReactNode; onGone: () => void;
   events?: RunEvent[] | null; eventsCut?: boolean; checks?: RunChecks | null; work?: WorkItem | null; pr?: { state: PrStateEntry | null; checking: boolean } | null; decisions?: RunDecisions | null;
   caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void;
 }) {
-  const [extra, setExtra] = useState<Extra | null>(null);
   const [decAbsent, setDecAbsent] = useState(false);
   const [askedOpen, setAskedOpen] = useState(false); // CLEAN-TITLE: "What was asked" past its first lines
   const sw = useStartWatch();
   const [pub, setPub] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null; url: string | null }>({ busy: false, msg: null, url: null });
-  useEffect(() => { setExtra(null); }, [section, r.source_id, r.run_id]);
   useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null, url: null }); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const running = isRunning(r);
   const stages = d?.stages ?? [];
@@ -198,8 +192,8 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   const rest = groupHolds(open.filter((h) => !itemRaws.has(h.raw) && !delivery(h) && (h.holds === "no" || (h.holds === "unknown" && (!bad || partial)))));
   const why: { k: string; t: string }[] = [...(d?.stop_reason ? [{ k: "STOP", t: d.stop_reason }] : []), ...(r.integrity_reasons ?? []).map((t) => ({ k: "INTEGRITY", t }))];
   const files = r.diff_stat?.files ?? [];
-  const has: Record<Tab, boolean> = { overview: true, promised: acc.length > 0 || !!promise || !!d?.split_note, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0 };
-  const shown: Tab = extra && has[extra] ? extra : has[section] ? section : "overview";
+  const has: Record<RunSection, boolean> = { overview: true, promised: acc.length > 0 || !!promise || !!d?.split_note, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0, record: workPage && !!work };
+  const shown: RunSection = has[section] ? section : "overview";
   const to = (s: RunSection): string => (base ? base(s) : href.run(r.source_id, r.run_id, s));
   const reason = reasonLine(r, d, acc.length, proven, holding, holdingLine(hg));
   // The actions this page offers on a finished run, each with whether the server would take it (a disabled button says why).
@@ -247,18 +241,18 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
     ...(has.open ? [{ key: "open", label: "To check", count: holding, hot: holding > 0, href: to("open") }] : []),
     ...(has.promised ? [{ key: "promised", label: "Promised", count: promise ? `${promise.lines.length}` : contLine ? null : `${proven}/${acc.length}`, hot: unmet > 0, href: to("promised") }] : []),
     ...(has.change ? [{ key: "change", label: "Change", count: files.length, href: to("change") }] : []),
-    ...(has.proof ? [{ key: "proof", label: "Proof" }] : []),
+    ...(has.proof ? [{ key: "proof", label: "Proof", href: to("proof") }] : []),
     { key: "cost", label: "Cost and time", href: to("cost") },
-    ...(has.history && work ? [{ key: "history", label: "Attempts", count: work.attempts }] : []),
+    ...(has.history && work ? [{ key: "history", label: "Attempts", count: work.attempts, href: to("history") }] : []),
+    ...(has.record ? [{ key: "record", label: "Signed record", href: to("record") }] : []),
   ];
-  const pick = (k: string): void => setExtra(k === "proof" || k === "history" ? k : null);
   const eyebrow = [running ? "Running" : null, r.issue_ref ?? repoName(r), r.task_source, r.model].filter(Boolean).join(" · ");
   const prSafe = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
   const newer = !workPage && work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id) ? work : null;
   const tl = stages.length > 0 || running ? <Timeline stages={timelineOf(folded, running, r.pr_url)} current={running ? now.name : null} /> : null;
 
   return (
-    <section className="detail" aria-live="polite">
+    <section className="detail">
       <div className="dhead">
         <div className="dwrap">
           {back}
@@ -266,23 +260,22 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
           <h2 className="h-title">{r.title_full ?? runTitle(r)}</h2>
           <div className="meta">
             {running ? <span className="chip run">{now.name}</span> : <Chip r={r} />}
-            {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span title={unpricedWhy(r) ?? undefined}>{spentPhrase(r)}</span>{r.last_event_at ? <span>last heard from {ago(r.last_event_at)}</span> : null}</>
+            {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span title={unpricedWhy(r) ?? undefined}>{liveSpend(events)?.now.replace(/ so far\.$/, " spent").replace(/\.$/, "") ?? spentPhrase(r)}</span>{r.last_event_at ? <span>last heard from {ago(r.last_event_at)}</span> : null}</>
               : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
             {r.pr_url && (running || !d) ? (prSafe ? <a href={prSafe} target="_blank" rel="noopener noreferrer">{r.pr_draft ? "draft pull request" : "pull request"}{prNum ? ` #${prNum}` : ""} on {hostOf(prSafe)}</a> : <span className="clip">{r.pr_draft ? "draft pull request" : "pull request"}: {r.pr_url.slice(0, 200)}</span>) : null}
             {d?.merge?.state === true && d.merge.target ? <span>merges into {d.merge.target}</span> : null}
+            {workPage && work ? <a href={to("history")}>{attemptsText(work.attempts)}, {workMoney(work.cost_usd_total)}</a> : null}
           </div>
           {status ? <p className="plain" role="status">{status}.</p> : null}
           {goalIdOf(r.change_id ?? d?.change_id) ? <p className="plain"><PartOfGoal changeId={r.change_id ?? d?.change_id} /></p> : null}
           {d?.asked ? (() => { const a = d.asked, lines = a.split("\n"), long = lines.length > 4 || a.length > 360, head = long && !askedOpen ? `${lines.slice(0, 4).join("\n").slice(0, 360).replace(/\s+\S*$/, "")}...` : a; // CLEAN-TITLE: the whole request, under its short title
             return <div className="card"><div className="eyebrow">What was asked</div><p className="plain" style={{ whiteSpace: "pre-wrap" }}>{head}</p>{long ? <button className="more" onClick={() => setAskedOpen((o) => !o)}>{askedOpen ? "Show less" : "Show more"}</button> : null}</div>; })() : null}
-          <RunTabs tabs={tabs} active={shown} onPick={pick} />
+          <RunTabs tabs={tabs} active={shown} />
         </div>
       </div>
       <div className="dwrap dbody">
         {err ? <div className="err">{err}</div> : null}
         {newer ? <div className="card lead" role="status"><p className="plain"><b>A newer attempt exists.</b> This page shows an earlier attempt, pinned. <a href={workHref(newer)}>Open the work and its latest attempt</a></p></div> : null}
-        {workPage && work ? <WorkSummary work={work} /> : null}
-        {!running && d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={pr?.state ?? null} checking={pr?.checking ?? false} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={next === "publish"} /> : null}
 
         {shown === "overview" && running ? (
           <>
@@ -298,26 +291,20 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
                   {d?.split_note ? <p className="sub">{d.split_note}</p> : null}
                   <p className="plain">{contLine ?? (acc.length ? <><b>{acc.length} line{acc.length === 1 ? "" : "s"} to prove.</b> {proven ? `${proven} proven so far.` : "None is checked yet, which is normal: checking happens in Verify."}</> : promise ? <><b>{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"} promised before the build.</b> {PROMISE_NOT_PROVED}</> : promiseNone ? `No promise list was written: ${promiseNone}.` : "The promise list is set before the build starts. It is not recorded yet.")}</p></div>
                 <div className="card"><h3>Spend so far</h3>
-                  <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "No dollar price."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p></div>
+                  {(() => { const live = liveSpend(events); return live ? <p className="plain"><b>{live.now}</b>{live.quote ? ` ${live.quote}` : ""}{earlierRange(work, r.run_id)}</p>
+                    : <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "No dollar price."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p>; })()}</div>
               </div>
             </div>
-            <Actions r={r} d={d} running bucket={bucket} reason={null} items={[]} why={[]} onDismiss={onDismiss} onGone={onGone} steer={<Steer source={r.source_id} run={r.run_id} events={events} />} caps={caps} sw={sw} onRetry={retry} />
+            <Actions r={r} d={d} running reason={null} items={[]} why={[]} onGone={onGone} steer={<Steer source={r.source_id} run={r.run_id} events={events} />} caps={caps} sw={sw} onRetry={retry} />
           </>
         ) : null}
 
         {shown === "overview" && !running ? (
           <>
-            {tl}
-            <Actions r={r} d={d} running={false} bucket={bucket} reason={reason} items={items} holding={holding} why={why} onDismiss={onDismiss} onGone={onGone} openHref={to("open")} next={next} fix={fixItems > 0 ? fix : null} caps={caps} sw={sw} onRetry={retry} />
-            <div className="tiles">
-              {promise ? <a className="card fact" href={to("promised")}><div className="k">Promised</div><div className="v">{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"}</div><div className="s">written before the build, proved in Verify</div></a> : null}
-              {has.promised && !promise ? <a className={`card fact${proven === acc.length ? " t-ac" : ""}`} href={to("promised")}><div className="k">Promised</div><div className={`v${unmet ? " warn" : proven === acc.length ? " ok" : ""}`}>{contLine ? "Checked at the end" : `${proven} of ${acc.length}`}</div><div className="s">{contLine ?? (proven === acc.length ? "every line proven" : unmet ? `${unmet} not met` : `${acc.length - proven} not checked`)}</div></a> : null}
-              {(() => { const ro = ranOn(r); return ro ? <a className="card fact" href={ro.href ?? undefined}><div className="k">Ran on</div><div className="v" style={{ fontSize: 15 }}>{ro.name}</div><div className="s">{ro.detail}; started by {ro.by}</div></a> : null; })()}
-              {has.open ? <a className={`card fact${holding ? " t-ink" : ""}`} href={to("open")}><div className="k">To check</div><div className={`v${holding ? " warn" : ""}`}>{holding}</div><div className="s">{holding ? `${holding === 1 ? "keeps" : "keep"} it from verified` : "nothing holds the label"}</div></a> : null}
-              {has.change && r.diff_stat ? <a className="card fact" href={to("change")}><div className="k">Change</div><div className="v">{files.length} file{files.length === 1 ? "" : "s"}</div><div className="s"><span className="ok">+{r.diff_stat.added.toLocaleString("en-US")}</span> <span className="bad">-{r.diff_stat.removed.toLocaleString("en-US")}</span> lines</div></a> : null}
-              <a className="card fact" href={to("cost")}><div className="k">Cost and time</div><div className="v" title={unpricedWhy(r) ?? undefined}>{money(r) === "unpriced" ? "No dollar price" : money(r)}</div><div className="s">{typeof r.wall_s === "number" ? duration(r.wall_s) : r.model ?? "time not recorded"}</div></a>
-            </div>
+            <Actions r={r} d={d} running={false} reason={reason} items={items} holding={holding} why={why} onGone={onGone} openHref={to("open")} next={next} fix={fixItems > 0 ? fix : null} caps={caps} sw={sw} onRetry={retry} briefPr={prOpen && !(r.issue_ref ?? "").trim() ? safeHttpsHref(prNow) : null} />
+            {d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={pr?.state ?? null} checking={pr?.checking ?? false} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={next === "publish"} /> : null}
             <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} />
+            {tl}
             <Disclosed rest={rest} openHref={to("open")} />
           </>
         ) : null}
@@ -398,6 +385,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
         {shown === "cost" ? <Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={running} /> : null}
 
         {shown === "history" && work ? <Attempts work={work} current={r} /> : null}
+        {shown === "record" && work ? <div className="card"><h3>Decisions, approvals and deploys</h3><Record ids={recordIds(work)} tick={r.last_seq} /></div> : null}
         {sw.view && shown !== "overview" && shown !== "open" ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.text}</p> : null}
       </div>
     </section>
@@ -470,15 +458,16 @@ export function leadSentence(r: RunRow, holding: number, unmet: number, waiting 
   return g ? g[1].split(". ")[0]!.replace(/\.?$/, ".") : "Finished, not verified.";
 }
 
-function Actions({ r, d, running, bucket, reason, items, holding = items.length, why, onDismiss, onGone, openHref, steer = null, next = null, fix = null, caps = null, sw, onRetry }: {
-  r: RunRow; d: RunDetail | null; running: boolean; bucket: Bucket | null; reason: string | null; items: CheckItem[]; holding?: number; why: { k: string; t: string }[]; onDismiss: (k: string) => void; onGone: () => void; openHref?: string; steer?: React.ReactNode;
+function Actions({ r, d, running, reason, items, holding = items.length, why, onGone, openHref, steer = null, next = null, fix = null, caps = null, sw, onRetry, briefPr = null }: {
+  r: RunRow; d: RunDetail | null; running: boolean; reason: string | null; items: CheckItem[]; holding?: number; why: { k: string; t: string }[]; onGone: () => void; openHref?: string; steer?: React.ReactNode;
   next?: NextAction; fix?: FixAction | null; caps?: WorkCaps | null; sw: StartWatch; onRetry: () => void;
+  /** The open pull request of a brief (no issue to continue from): Start again would begin from nothing and open a second one. */
+  briefPr?: string | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
   const [confirm, setConfirm] = useState<"delete" | "stop" | null>(null);
   useEffect(() => { setMsg(null); setConfirm(null); }, [r.source_id, r.run_id]);
-  const key = runKey(r);
   const act = async (f: () => Promise<unknown>, ok: string): Promise<void> => {
     setBusy(true);
     try { await f(); setMsg({ t: ok, bad: false }); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setConfirm(null); }
@@ -487,7 +476,7 @@ function Actions({ r, d, running, bucket, reason, items, holding = items.length,
   const unmet = (d?.acceptance ?? []).filter((a) => a.status === "unmet").length, waiting = (d?.acceptance ?? []).filter((a) => a.status === "waiting").length;
   const v = String(verdictOf(r) ?? "").toUpperCase();
   const stopC = canDo("stop", caps), delC = canDo("delete", caps), againC = canDo(canContinue(r) ? "continue" : "again", caps, { running, issue: !!r.issue_ref });
-  const again = !running && !canContinue(r) && !!(r.issue_ref ?? "").trim() && v !== "VERIFIED" && v !== "ALREADY_SATISFIED" && !q;
+  const again = !running && !canContinue(r) && !!((r.issue_ref ?? "").trim() || d?.asked || r.title) && v !== "VERIFIED" && v !== "ALREADY_SATISFIED" && !q && !briefPr; // an issue or a brief: the retry starts the recorded task again
   return (
     <div className={running ? "card" : "card lead"}>
       {card ? <QuestionCard card={card} source={r.source_id} run={r.run_id} />
@@ -502,41 +491,17 @@ function Actions({ r, d, running, bucket, reason, items, holding = items.length,
         {!running && next === "ready" && openHref ? <a className="btn pri" href={openHref}>Mark the pull request ready</a> : null}
         {!running && items.length > 0 && openHref ? <a className={`btn${next === "check" ? " pri" : ""}`} href={openHref}>Check {holding === 1 ? "the one thing" : `the ${holding} things`}</a> : null}
         {canContinue(r) && !fix ? <button className={`btn${next === null ? " pri" : ""}`} disabled={busy || sw.busy || !againC.ok} title={againC.why ?? "Runs loki start on the issue again: it builds on this draft's branch, takes its open holds as the task and updates the same pull request"} onClick={onRetry}>Continue draft</button> : null}
-        {again && !fix ? <button className={`btn${next === null ? " pri" : ""}`} disabled={busy || sw.busy || !againC.ok} title={againC.why ?? `Runs loki start ${r.issue_ref} again in this repository`} onClick={onRetry}>Start again</button> : null}
-        {bucket === "needs" && !q && !running ? <button className="btn" onClick={() => onDismiss(key)}>Mark as seen</button> : null}
+        {briefPr && !running ? <a className="btn" href={briefPr} target="_blank" rel="noopener noreferrer">Open on GitHub</a> : null}
+        {again && !fix ? <button className={`btn${next === null ? " pri" : ""}`} disabled={busy || sw.busy || !againC.ok} title={againC.why ?? (r.issue_ref ? `Runs loki start ${r.issue_ref} again in this repository` : "Starts the recorded task again in this repository")} onClick={onRetry}>Start again</button> : null}
         {!running ? (confirm === "delete"
           ? <><button className="btn bad" disabled={busy} onClick={() => void (async () => { setBusy(true); try { await deleteRun(r.source_id, r.run_id); onGone(); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); setConfirm(null); } finally { setBusy(false); } })()}>Delete for good</button><button className="btn" onClick={() => setConfirm(null)}>Cancel</button></>
           : <button className="btn ghost" disabled={!delC.ok} title={delC.why ?? undefined} onClick={() => setConfirm("delete")}>Delete run</button>) : null}
       </div>
       {!r.pr_url && !running && tone(r) !== "ok" && r.issue_ref ? <p className="msg">To start this task again from a terminal, run <code className="cmd">loki start {r.issue_ref}</code> in the repository.</p> : null}
+      {briefPr && !running ? <p className="msg">Start again would begin from nothing and open a second pull request, so work on this one on GitHub.</p> : null}
       {!againC.ok && (canContinue(r) || again) && !fix && !running ? <p className="msg">{againC.why}</p> : null}
       {sw.view ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.text}</p> : null}
       {msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null}
-    </div>
-  );
-}
-
-/** The work page's strip above the latest attempt: the cost across attempts and the latest one's own, and every earlier attempt, collapsed, each
- *  linking to its pinned page. */
-function WorkSummary({ work }: { work: WorkItem }) {
-  const earlier = earlierAttempts(work);
-  return (
-    <div className="card">
-      <p className="plain"><b>Cost:</b> {workCostLine(work)}</p>
-      {earlier.length > 0 ? (
-        <details>
-          <summary>{earlier.length} earlier attempt{earlier.length === 1 ? "" : "s"}</summary>
-          <ul className="runlist">
-            {earlier.map((a) => (
-              <li key={`${a.source_id}/${a.run_id}`}>
-                <span className={workChipClass(a.label)}>{a.label.replace(/_/g, " ")}</span>
-                <span><a href={href.run(a.source_id, a.run_id)}>{ago(a.started_at) || "an unknown time"}</a> <span className="dim">{usd(a.cost_usd)}, {a.run_id}</span></span>
-              </li>
-            ))}
-          </ul>
-          {work.runs.length < work.attempts ? <p className="note">The newest {work.runs.length} of {work.attempts} attempts are listed.</p> : null}
-        </details>
-      ) : null}
     </div>
   );
 }
@@ -620,6 +585,7 @@ function Cost({ r, d, folded, events, cut, running }: { r: RunRow; d: RunDetail 
             <dt>Started</dt><dd>{ago(r.started_at ?? r.last_event_at)}</dd>
             {r.ended_at ? <><dt>Finished</dt><dd>{ago(r.ended_at)}</dd></> : null}
             <dt>Run</dt><dd className="mono">{r.run_id}</dd>
+            {(() => { const ro = ranOn(r); return ro ? <><dt>Ran on</dt><dd>{ro.href ? <a href={ro.href}>{ro.name}</a> : ro.name}, {ro.detail}; started by {ro.by}</dd></> : null; })()}
           </dl>
         </div>
       </div>
@@ -635,7 +601,7 @@ function Attempts({ work, current }: { work: WorkItem; current: RunRow }) {
       <p className="sub">{work.attempts} run{work.attempts === 1 ? "" : "s"}, {typeof work.cost_usd_total === "number" ? `${usd(work.cost_usd_total)} in all` : "not every run was priced"}.{work.runs.length < work.attempts ? ` The newest ${work.runs.length} are shown.` : ""}</p>
       <div className="tw">
         <table>
-          <thead><tr><th>Started</th><th>Result</th><th className="num">Cost</th><th className="num">Time</th><th style={{ width: "24%" }} /></tr></thead>
+          <thead><tr><th>Started</th><th>Result</th><th className="num">Cost</th><th className="num">Time</th><th style={{ width: "24%" }}><span className="sr">Share of the dearest attempt</span></th></tr></thead>
           <tbody>
             {work.runs.map((a) => {
               const me = a.run_id === current.run_id && a.source_id === current.source_id;

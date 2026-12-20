@@ -253,12 +253,12 @@ try {
       if (process.env["LOKI_CHECKS_SHOTS"]) for (const b of bad) console.error(b);
       ok(bad.length === 0, `${bad.length} findings, the first: ${bad[0]}`);
     });
-    await leg("K7 from the keyboard: j and the arrows step the rows, Escape returns to the list and, on a phone, the focus follows and Tab reaches Copy", async () => {
+    await leg("K7 from the keyboard: j and k step the rows and the arrows do not, Escape returns to the list and, on a phone, the focus follows and Tab reaches Copy", async () => {
       const { page, close } = await open("desktop", "light", "checks");
       try {
         await page.waitForSelector('.list a.row[aria-current="true"]');
         await page.keyboard.press("j"); eq(await key(page), "#checks?pr=acme/api#4", "j opens the second row, the first is already shown");
-        await page.keyboard.press("ArrowUp"); eq(await key(page), "#checks?pr=acme/web#13", "the arrow goes back up");
+        await page.keyboard.press("ArrowDown"); eq(await key(page), "#checks?pr=acme/api#4", "an arrow does not step the rows"); await page.keyboard.press("k"); eq(await key(page), "#checks?pr=acme/web#13", "k goes back up");
         await page.keyboard.press("Escape"); eq(await key(page), "#checks", "Escape");
         await page.evaluate("location.hash = '#checks?show=all&pr=acme%2Fweb%2314'"); await page.waitForSelector('.detail h2:has-text("Round prices")'); // the open row stays in the list under the filter
         await page.focus('.filters button:has-text("Not proven")'); await page.keyboard.press("Enter"); await page.waitForSelector('.filters button[aria-pressed="true"]:has-text("Not proven")');

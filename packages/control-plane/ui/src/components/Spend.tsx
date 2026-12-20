@@ -3,13 +3,12 @@
 // are counted apart, never as $0. Merge columns come from the pull request state GitHub reported (GET /v1/pr-state): a run with no PR link is
 // "No PR" and is not in the rate; a PR whose state could not be read is unknown, never "not merged".
 import { useEffect, useState } from "react";
-import { getOutcomes, getStats, getWork, notServed, type CostPerVerified, type RunRow, type StatsReport, type ViewFilter, type WorkResponse } from "../api";
+import { getOutcomes, getStats, getWork, type CostPerVerified, type RunRow, type StatsReport, type ViewFilter, type WorkResponse } from "../api";
 import { href, setQuery, useRoute } from "../lib/router";
 import { FilterBar, filterValues, viewSpecs } from "./FilterBar";
 import { useFilterChoices } from "../lib/data";
 import { mergeWeekly, weekly, type MergeWeek, type PrView } from "../lib/model";
 import { labelClass, labelText, latestMoney, usd, workMoney } from "../lib/pages";
-import { spendCaption } from "./Changes";
 
 const pct = (x: number): string => `${Math.round(x * 100)}%`;
 /** The rate cell: a percentage only from PRs whose state is known; otherwise why there is none. */
@@ -20,7 +19,14 @@ function rateCell(m: MergeWeek | undefined): string {
 }
 const PIECES = 50;
 
-export interface SpendData { stats: StatsReport | null; statsErr: string | null; cpv: CostPerVerified | null; cpvErr: string | null; work: WorkResponse | null; workErr: string | null; workMissing: boolean }
+export interface SpendData { stats: StatsReport | null; statsErr: string | null; cpv: CostPerVerified | null; cpvErr: string | null; work: WorkResponse | null; workErr: string | null }
+
+/** The measured spend tile's caption: how many runs were priced and which were left out of the sum. */
+export function spendCaption(s: { runs_total: number; cost: { measured_runs: number; partial_runs: number } }): string {
+  const priced = s.cost.measured_runs, partial = s.cost.partial_runs, none = Math.max(0, s.runs_total - priced - partial);
+  const left = [partial ? `${partial} not fully priced` : "", none ? `${none} with no price` : ""].filter(Boolean).join(", ");
+  return `${priced} of ${s.runs_total} run${s.runs_total === 1 ? "" : "s"} priced${left ? `; left out: ${left}` : ""}`;
+}
 
 /** The cost per verified change tile's caption. */
 export function cpvCaption(c: CostPerVerified | null): string {
@@ -52,8 +58,7 @@ export function SpendView({ d, runs, prs, bar = null }: { d: SpendData; runs: Ru
         <div className="card">
           <h2>Read this number honestly</h2>
           <p className="plain">Cost per verified change divides all priced spend by the verified runs, so every failed or repeated attempt counts against it. A run with an unpriced session is left out of spend, never counted as $0. The useful view is per piece of work: how many attempts it took, and what the last one cost.</p>
-          {d.workMissing ? <p className="plain">This control service does not list pieces of work yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</p>
-            : d.workErr ? <div className="err">{d.workErr}</div>
+          {d.workErr ? <div className="err">{d.workErr}</div>
             : !d.work ? <div className="empty">Loading</div>
             : work.length === 0 ? <div className="empty">No work recorded yet.</div>
             : (
@@ -100,13 +105,13 @@ export const runMatches = (r: Pick<RunRow, "origin_repo" | "runner" | "actor" | 
   (!f.repo || (r.origin_repo ?? "").toLowerCase() === f.repo.toLowerCase()) && (!f.runner || r.runner?.id === f.runner) && (!f.actor || r.actor === f.actor) && (!f.model || r.model === f.model) && (!f.since || (r.started_at ?? "") >= f.since);
 export function Spend({ runs, tick, prs }: { runs: RunRow[]; tick: number; prs: PrView | null }) {
   const route = useRoute(), choices = useFilterChoices(), specs = viewSpecs(choices, ["repo", "runner", "actor", "model", "since"]), fv = filterValues(specs, route.query), fk = JSON.stringify(fv); // HUB FILTERS R2
-  const [d, setD] = useState<SpendData>({ stats: null, statsErr: null, cpv: null, cpvErr: null, work: null, workErr: null, workMissing: false });
+  const [d, setD] = useState<SpendData>({ stats: null, statsErr: null, cpv: null, cpvErr: null, work: null, workErr: null });
   useEffect(() => {
     let alive = true;
     const put = (p: Partial<SpendData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
     getStats(fv.since ?? null, fv).then((s) => put({ stats: s, statsErr: null })).catch((e: Error) => put({ statsErr: e.message }));
     getOutcomes(fv).then((o) => put({ cpv: o.cost_per_verified_usd ?? null, cpvErr: null })).catch((e: Error) => put({ cpvErr: e.message }));
-    getWork({ bucket: "all", repo: fv.repo ?? null, runner: fv.runner, actor: fv.actor, model: fv.model, since: fv.since }).then((w) => put({ work: w, workErr: null, workMissing: false })).catch((e: unknown) => put({ work: null, workErr: (e as Error).message, workMissing: notServed(e) }));
+    getWork({ bucket: "all", repo: fv.repo ?? null, runner: fv.runner, actor: fv.actor, model: fv.model, since: fv.since }).then((w) => put({ work: w, workErr: null })).catch((e: Error) => put({ work: null, workErr: e.message }));
     return () => { alive = false; };
   }, [tick, fk]); // eslint-disable-line react-hooks/exhaustive-deps
   return <SpendView d={d} runs={runs.filter((r) => runMatches(r, fv))} prs={prs} bar={<FilterBar specs={specs} values={fv} onChange={setQuery} />} />;

@@ -2,7 +2,7 @@
 // "Search or do anything", New work) and the theme switch. Under 980px the sidebar is a drawer behind the menu button. Children are the main pane.
 // Also the two states every page shares: EmptyState (nothing to show: one sentence, one next step) and Loading (grey bars with their words).
 // Renders with no browser globals, so it can be drawn to static markup.
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { WhoAmI } from "../api";
 import { href, HUB_TITLES, type HubPage } from "../lib/router";
 import { goalIdOf, SERVICE_DOWN, TITLES, type View } from "../lib/model";
@@ -11,9 +11,11 @@ import { Icon, Sprite, type IconId } from "./Icon";
 /** The palette key as this computer names it: Cmd K on a Mac, Ctrl K elsewhere (a lower-case k steps the list, so the hint never shows K alone). */
 const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "") ? "Cmd" : "Ctrl";
 
+/** Repositories listed in the sidebar before a find box takes over. */
+const REPO_LIST = 10;
 const NAV: [View, IconId][] = [["needs", "inbox"], ["running", "run"], ["delivered", "check"], ["all", "all"]];
 /** The sidebar's words where they differ from the page titles in model.ts. */
-const LABEL: Partial<Record<View, string>> = { overview: "Changes", spend: "Spend and results" };
+const LABEL: Partial<Record<View, string>> = { spend: "Spend and results" };
 const label = (v: View): string => LABEL[v] ?? TITLES[v];
 
 const prefersDark = (): boolean => { try { return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches; } catch { return false; } };
@@ -27,11 +29,9 @@ export function Loading({ what, rows = 3 }: { what: string; rows?: number }) {
   return <div className="load" role="status"><span>{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
 }
 /** A change whose id is program-<16 hex> is one part of a long goal: the words, and the link to that goal (a link only when asked for one: a row of a list is itself a link). */
-export function PartOfGoal({ changeId, link = true, whole = false }: { changeId: string | null | undefined; link?: boolean; whole?: boolean }) {
+export function PartOfGoal({ changeId, link = true }: { changeId: string | null | undefined; link?: boolean }) {
   const id = goalIdOf(changeId);
   if (!id) return null;
-  // whole: the page of the change that holds every part of the goal, so it is the goal's whole work and not a part of it
-  if (whole) return link ? <span className="partof">All the parts of a long goal. <a href={href.goal(id)}>Open the goal</a></span> : <span className="partof">All the parts of a long goal</span>;
   return link ? <a className="partof" href={href.goal(id)}>Part of a long goal</a> : <span className="partof">Part of a long goal</span>;
 }
 /** A sentence that names a command between backticks: the command is drawn as one. */
@@ -51,7 +51,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
   view: View; down?: boolean; counts: Record<string, number>; repos: string[]; repo: string | null; onRepo: (r: string | null) => void; open: boolean;
   navOpen: boolean; setNavOpen: (b: boolean) => void; onNew: () => void; onToggleTheme: () => void; theme: Theme;
   /** lane E1: the server reports tenancy on, so the Organisation link shows; off, nothing about it appears */ org?: boolean;
-  /** the Hub page on screen (#repo, #runners, #get-started, #connect, #real), which then holds the current mark instead of a list view */ hub?: HubPage | null;
+  /** the Hub page on screen (#repo, #runners, #checks), which then holds the current mark instead of a list view */ hub?: HubPage | null;
   /** the repository whose page is open (#repo/<name>) */ repoPage?: string | null;
   /** opens "Search or do anything"; without it the search pill is not drawn */ onSearch?: () => void;
   /** the top bar's title when the page wants its own */ title?: string;
@@ -60,6 +60,8 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
   /** open pull requests whose "Loki verify" check is red (lib/data.ts useRedChecks); null: not known, so no number is shown */ redChecks?: number | null;
   children: ReactNode;
 }) {
+  const [find, setFind] = useState("");
+  const listed = repos.length <= REPO_LIST ? repos : find.trim() ? repos.filter((r) => r.toLowerCase().includes(find.trim().toLowerCase())) : repos.slice(0, REPO_LIST); // past ten, ten are listed and a box finds the rest
   const cur = (v: View): "page" | undefined => (!hub && view === v ? "page" : undefined);
   const close = (): void => setNavOpen(false);
   // The drawer (under 980px): opening it moves the focus into it; Escape closes it and gives the focus back to the menu button.
@@ -88,19 +90,15 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
         <nav className="nav" aria-label="Views">
           {NAV.map(([v, i]) => link(v, i, v === "needs"))}
           {hubLink("checks", "change", redChecks)}
-          {hubLink("goals", "list")}
           <div className="sec">Repositories</div>
-          {repos.length === 0 ? <div className="repo none">{counts.all ? "No name recorded yet" : "None seen yet"}</div> : repos.map((r) => (
+          {repos.length > REPO_LIST ? <input className="lfind" type="search" placeholder="Find a repository" aria-label="Find a repository" value={find} onChange={(e) => setFind(e.target.value)} style={{ margin: "2px 8px 6px", width: "calc(100% - 16px)" }} /> : null}
+          {repos.length === 0 ? <div className="repo none">{counts.all ? "No name recorded yet" : "None seen yet"}</div> : listed.map((r) => (
             <a key={r} className={`repo${repo === r ? " filtered" : ""}`} href={href.repo(r)} aria-current={hub === "repo" && repoPage === r ? "page" : undefined} onClick={close}><i />{r}</a>
           ))}
           <div className="sec">More</div>
           {hubLink("runners", "server")}
           {link("spend", "coin")}
           {link("causes", "why")}
-          <a href={href.view("overview")} aria-current={cur("overview") ?? cur("changes")} onClick={close}><Icon id="chart" />{label("changes")}</a>
-          {hubLink("get-started", "book")}
-          {hubLink("connect", "plug")}
-          {hubLink("real", "list")}
           {link("setup", "gear")}
           {org ? <a href={href.org()} aria-current={view === "org" && !hub ? "page" : undefined} onClick={close}><Icon id="org" />{TITLES.org}</a> : null}
         </nav>

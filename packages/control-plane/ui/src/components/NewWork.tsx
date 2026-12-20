@@ -7,9 +7,8 @@ import { useEffect, useRef, useState } from "react";
 import { getRepos, getWorkCaps, previewContract, startContract, startRun, type ContractView, type StartAck, type WorkCaps } from "../api";
 import { canDo, QUEUED_TEXT, startQueueLine } from "../lib/model";
 import { useStartWatch } from "../lib/data";
-import { choiceFor, startChoices, type RepoChoice } from "../lib/data";
+import { choiceFor, readGoals, startChoices, type RepoChoice } from "../lib/data";
 import { href } from "../lib/router";
-import { goalNotStarted, goalSetGoing } from "./Goals";
 import { Icon } from "./Icon";
 import { choiceOptions, ModelField, NO_CHOICE, pickRoles, ROLES, RunChoices, type RunChoice } from "./RunChoices";
 export { pickRoles, ROLES };
@@ -38,7 +37,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
   const [contract, setContract] = useState<ContractView | null>(null);
   const [budget, setBudget] = useState("");
   const [split, setSplit] = useState(false); // #815: --split, off by default
-  const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts; the Goals page (#goals) follows it
+  const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts; it shows as a row under Running
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState<{ command: string; goal?: boolean } | null>(null);
@@ -77,8 +76,8 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
     try {
       const words = normalizeTarget(target), r = await startRun(words, options());
       setOk({ command: ackLine(r), goal }); setTarget(""); setGoal(false); onStarted();
-      const end = sw.run(() => Promise.resolve(r));
-      if (goal) { goalSetGoing(words); void end.then((v) => { if (v.phase === "refused" || v.phase === "exited") goalNotStarted(words); }); } // the Goals page looks for it until it is there
+      void sw.run(() => Promise.resolve(r));
+      if (goal) for (const ms of [3000, 8000, 20000]) setTimeout(() => readGoals(true), ms); // its row appears under Running once Loki has opened it
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   const asIssue = goal && /^[^\s/]+\/[^\s/]+#\d+$/.test(normalizeTarget(target)); // `--program` takes words, not an issue: said here, before anything is sent
@@ -125,11 +124,11 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
         {err ? <p className="msg bad" role="alert">{err}</p> : null}
         {ok ? (
           <div role="status">
-            <p className={`msg${sw.view?.phase === "refused" || sw.view?.phase === "exited" ? " bad" : ""}`}>{ok.goal && sw.view?.phase !== "refused" && sw.view?.phase !== "exited" && sw.view?.phase !== "queued" ? <>Starting. Loki plans the first parts, then works on them. <a href={href.hub("goals")} onClick={onClose} style={{ textDecoration: "underline" }}>Follow it on the Goals page</a>.</> : sw.view?.phase === "running" ? "Running. It shows under Running in a few seconds." : sw.view?.phase === "queued" ? QUEUED_TEXT : sw.view ? sw.view.text : "Starting. It shows under Running in a few seconds."}</p>
+            <p className={`msg${sw.view?.phase === "refused" || sw.view?.phase === "exited" ? " bad" : ""}`}>{ok.goal && sw.view?.phase !== "refused" && sw.view?.phase !== "exited" && sw.view?.phase !== "queued" ? <>Starting. Loki plans the first parts, then works on them. <a href={href.view("running")} onClick={onClose} style={{ textDecoration: "underline" }}>Follow it under Running</a>.</> : sw.view?.phase === "running" ? "Running. It shows under Running in a few seconds." : sw.view?.phase === "queued" ? QUEUED_TEXT : sw.view ? sw.view.text : "Starting. It shows under Running in a few seconds."}</p>
             <details><summary>Details</summary><pre className="checkout">{ok.command}</pre></details>
           </div>
         ) : null}
-        {contract ? null : goal ? <p className="msg" style={{ marginTop: 0 }}>Loki writes down what the goal promises before it builds, and asks you only when a decision is yours. The Goals page shows both. You can stop it at any time.</p> : <p className="msg" style={{ marginTop: 0 }}>Show me the contract first runs the preflight only: you get the acceptance lines Loki will hold itself to, whether the branch merges, what it should cost and anything it cannot do. No model works on the change and nothing is spent until you start.</p>}
+        {contract ? null : goal ? <p className="msg" style={{ marginTop: 0 }}>Loki writes down what the goal promises before it builds, and asks you only when a decision is yours. The goal's page shows both. You can stop it at any time.</p> : <p className="msg" style={{ marginTop: 0 }}>Show me the contract first runs the preflight only: you get the acceptance lines Loki will hold itself to, whether the branch merges, what it should cost and anything it cannot do. No model works on the change and nothing is spent until you start.</p>}
       </form>
     </dialog>
   );

@@ -1,31 +1,16 @@
-// Get started (#get-started): first the check on pull requests (it needs no model and no run of Loki; VerifySetup.tsx has the steps), then four
+// Get started (the first run panel under the empty work list): first the check on pull requests (it needs no model and no run of Loki; VerifySetup.tsx has the steps), then four
 // steps from nothing to a change you can merge, each ticked only when the server knows it is done (GET
 // /v1/doctor for this machine, GET /v1/runners for a runner reporting here, GET /v1/stats for a run and a finished run), the label glossary,
 // and the pointer to Search or do anything.
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import { getRunners, getStats } from "../api";
 import { href } from "../lib/router";
 import { GLOSSARY, hubGet, labelClass, labelText, stepStates, type DoctorCheck, type StepFacts } from "../lib/pages";
-import { ownerName } from "./VerifySetup";
+import { ownerName, PickRepo } from "./VerifySetup";
 
 export interface StartData { facts: StepFacts; doctorErr: string | null; failing: DoctorCheck[] }
 
 const done = (on: boolean | null): string | undefined => (on ? "did" : undefined);
-
-/** Names a repository on GitHub and opens its page, where the check is set up. For a first visit, when the Hub knows no repository yet, or another one. */
-function PickRepo() {
-  const [text, setText] = useState(""), [bad, setBad] = useState(false);
-  const go = (e: FormEvent): void => { e.preventDefault(); const slug = ownerName(text); if (slug) location.hash = href.repo(slug); else setBad(true); };
-  return (
-    <form onSubmit={go}>
-      <label className="f">Repository on GitHub, as owner/name
-        <input className="inp" autoCapitalize="none" autoComplete="off" spellCheck={false} value={text} aria-invalid={bad} aria-describedby="gs-repo-msg" onChange={(e) => { setText(e.target.value); setBad(false); }} />
-      </label>
-      <p id="gs-repo-msg" className="msg" role="status">{bad ? "Give it as owner/name, or paste its GitHub address." : ""}</p>
-      <div className="btns"><button className="btn pri">Set it up</button></div>
-    </form>
-  );
-}
 
 /** The page, pure in its props. firstRepo: the first repository the Hub knows; a name that is not owner/name is not on GitHub as far as Loki knows. */
 export function GetStartedView({ d, onNew, onSearch, firstRepo = null }: { d: StartData; onNew: () => void; onSearch?: () => void; firstRepo?: string | null }) {

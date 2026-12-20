@@ -13,7 +13,7 @@ const runPath = (source: string, run: string): string => `/v1/runs/${encodeURICo
 export interface RunEvent { seq: number; ts: string; type: string; stage: string | null; data: Record<string, unknown> }
 
 /** Only the event types the detail reads are kept, so a long run's heartbeats and check results do not fill memory. */
-const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", "heartbeat", "cost", "blocked"]);
+const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", "heartbeat", "cost", "spend.now", "blocked"]);
 export const keepEvent = (e: RunEvent): boolean => KEEP.has(e.type);
 const MAX_KEPT = 2000;
 export const PAGE = 1000, MAX_PAGES = 5;
@@ -171,6 +171,19 @@ export function timelineOf(folded: readonly ShownStage[], running: boolean, prUr
     duration: g.status === "skipped" ? (skippedWhy(g) ? `skipped: ${clip(skippedWhy(g)!, 48)}` : "skipped") : g.status === "running" ? (g.seconds !== null ? `${duration(g.seconds)}, working` : "working")
       : g.status === "waiting" ? (running ? "next" : "not reached") : i === STAGES.length - 1 && prUrl ? "pull request opened" : g.seconds !== null ? duration(g.seconds) : null,
   }));
+}
+
+/** What a running run has spent so far, from the newest spend.now event (written with each heartbeat), in plain words; null when none arrived, so a
+ *  run that records no live spend shows what it always showed. usd null is "not measured yet", never $0. A line about the quote is only said, never acted on:
+ *  Loki stops a run only at a limit the person set. */
+export function liveSpend(events: readonly RunEvent[] | null | undefined): { now: string; quote: string | null } | null {
+  const e = [...(events ?? [])].reverse().find((x) => x.type === "spend.now");
+  if (!e) return null;
+  const d = e.data as { usd?: unknown; quoted_usd?: unknown }, spent = typeof d.usd === "number" && Number.isFinite(d.usd) ? d.usd : null, quoted = typeof d.quoted_usd === "number" && d.quoted_usd > 0 ? d.quoted_usd : null;
+  return {
+    now: spent === null ? "Nothing is measured yet." : `${usd(spent)} so far.`,
+    quote: spent !== null && quoted !== null && spent > 2 * quoted ? `That is more than twice the ${usd(quoted)} the start quoted. It goes on until it ends or you stop it.` : null,
+  };
 }
 
 /** Money per shown stage from the run's cost events. The proof session is its own line (it runs inside Build), and what no event carries is said apart. */

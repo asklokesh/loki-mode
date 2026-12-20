@@ -102,6 +102,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .page{overflow:auto;min-width:0;grid-column:1/-1}
 .page>.dwrap,.page>.in{padding:6px 26px 60px;max-width:1160px;width:100%;margin:0 auto}
 .dwrap.narrow,.page>.dwrap.narrow{max-width:900px}
+.dwrap .page,details>.page{overflow:visible;animation:none}.dwrap .page>.dwrap,details>.page>.dwrap{padding:0 0 12px;max-width:none}
 .lede{color:var(--fg2);font-size:14.5px;max-width:72ch}
 .sub{color:var(--fg3);font-size:13px;margin-top:2px}
 .eyebrow{font-size:12px;color:var(--fg3);font-weight:500}
@@ -429,6 +430,8 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
 .pal button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;width:100%;padding:10px 14px;border-radius:14px;align-items:center}
 .pal button>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pal button.sel{background:var(--sunk)}
+.pal .pkeys{padding:0 8px 8px;border-top:1px solid var(--line)}
+.pal .pkey{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;padding:6px 14px;font-size:14px;color:var(--fg2)}
 .pal .cli{font:12px var(--mono);color:var(--fg3)}
 .pal .sub{font-size:12px;margin:0;white-space:nowrap}
 .pgrp{font-size:11px;color:var(--fg3);letter-spacing:.08em;text-transform:uppercase;font-weight:600;padding:12px 14px 4px}

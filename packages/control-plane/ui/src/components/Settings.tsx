@@ -3,6 +3,8 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { HttpError, getHealth, getKnowledge, getProviders, getService, restartService, stopService, type ProviderRow, type RepoKnowledge, type ServiceInfo } from "../api";
 import { releaseLine, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
+import { Connect } from "./Connect";
+import { Real } from "./Real";
 import { Loading, Say } from "./Shell";
 
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
@@ -111,6 +113,8 @@ export function Settings({ repos, tick = 0 }: { repos: string[]; tick?: number }
         <div className="card"><h2>Providers</h2>
           {err ? <div className="err">{err}</div> : <ProvidersTable rows={rows} />}
         </div>
+        <details className="card"><summary><b>Deploy and connect</b></summary><Connect /></details>
+        <details className="card"><summary><b>What is real today</b></summary><Real /></details>
         <div className="card"><h2>Project knowledge</h2>
           {repos.length === 0 ? <p className="plain">No repository to choose yet. One is listed here when this Hub knows the name of a repository or folder Loki worked in.</p> : (
             <>
