@@ -6004,8 +6004,8 @@ else bad "RELEASE A What I assumed without a PR gave: $(sed -n '/^Outcome:/,$p' 
 # THE SPEND, WHILE IT RUNS. Every heartbeat is followed by spend.now: the dollars of the sessions that ended plus the priced usage of those still running, against
 # the top of the quote. Passing twice the quote is said once on stderr and stops nothing. The command record has one row per tool call.
 # Planted defects, each turns its leg red: session.ts drops emitSpend (S1); spendNow leaves out the running session (S1); passedTwice also kills the session (S2);
-# the line is said at every heartbeat (S2); spendNow returns 0 for nothing measured (S3); longestCommands keeps every sample as its own row (S4);
-# stages/fix.ts passes the round number to the effort again (S5).
+# the line is said at every heartbeat (S2); spendNow returns 0 for nothing measured, or keeps the highest figure it ever gave (S3); longestCommands keeps every sample as its own row, or looks at the last call only (S4);
+# stages/fix.ts passes the round number to the effort again (S5); archivePriorCosts leaves the earlier attempt's streamed usage in place (S6).
 cat > "$T/spend.ts" <<'TS'
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
@@ -6030,19 +6030,76 @@ const live = co.spendNow([], null, { live: [1.5, null] });
 const a = await go("within", 100), quiet = said; const b = await go("over", 1), over = said; said = ""; const c = await go("noquote", null);
 res("S1 every heartbeat carries the dollars so far, the running session's included", a.beats > 1 && a.spend.length === a.beats && a.spend.some((s) => (s["usd"] as number) > 1.5) && a.spend.every((s) => s["quoted_usd"] === 100 && s["sessions"] === 2) && live.usd === 1.5, a.spend);
 res("S2 passing twice the quote is said once, with the command that ends the run, and the session goes on to its own end", quiet === "" && over.split("more than twice the most it was quoted ($1.00). It goes on; loki stop ends it and keeps the work.").length === 2 && b.spend.length > 1 && !b.r.killed && b.r.exit === 0, { over, r: b.r });
-res("S3 nothing measured reads null, never 0; with no quote nothing is compared; a reader of the log alone never sees the figure fall", co.spendNow([], 3).usd === null && c.spend.every((s) => s["quoted_usd"] === null) && said === "" && co.spendNow([{ type: "cost", data: { session_id: "x", usd: 1 } }, { type: "spend.now", data: { usd: 4, sessions: 2 } }] as never, 1).usd === 4 && cp.quotedUsd({}) === null, c.spend);
+res("S3 nothing measured reads null, never 0; with no quote nothing is compared; a reader of the log alone gets the last figure until a session ends after it", co.spendNow([], 3).usd === null && c.spend.every((s) => s["quoted_usd"] === null) && said === "" && co.spendNow([{ type: "cost", data: { session_id: "x", usd: 1 } }, { type: "spend.now", data: { usd: 4, sessions: 2 } }] as never, 1).usd === 4 && co.spendNow([{ type: "spend.now", data: { usd: 5, sessions: 1 } }, { type: "cost", data: { session_id: "x", usd: 2 } }] as never, 1).usd === 2 && co.spendNow([{ type: "spend.now", data: { usd: 5, sessions: 1 } }] as never, 1, { live: [2] }).usd === 2 && cp.quotedUsd({}) === null, c.spend);
 const s = (at: number, e: number, what: string) => ({ at: at * 1000, tool: "Bash", elapsed_s: e, what });
+const beside = ss.longestCommands([s(30, 30, "npm test"), s(60, 40, "npm run build"), s(90, 90, "npm test"), s(120, 100, "npm run build"), s(150, 150, "npm test")]);
 const rows = ss.longestCommands([s(30, 30, "npm test"), s(60, 60, "npm test"), s(90, 89, "npm test"), s(130, 30, "npm test"), s(160, 61, "npm test"), s(400, 31, "build")], [89, 60, 30].map((seconds) => ({ tool: "Bash", seconds: seconds + 2, what: "npm test" })));
-res("S4 one row per call with its longest time, the parser's row per frame folded in, and the same command run twice is two rows", JSON.stringify(rows) === JSON.stringify([{ tool: "Bash", seconds: 91, what: "npm test" }, { tool: "Bash", seconds: 61, what: "npm test" }, { tool: "Bash", seconds: 31, what: "build" }]), rows);
+res("S4 one row per call with its longest time, the parser's row per frame folded in, the same command run twice is two rows, and two commands side by side are two rows", JSON.stringify(beside) === JSON.stringify([{ tool: "Bash", seconds: 150, what: "npm test" }, { tool: "Bash", seconds: 100, what: "npm run build" }]) && JSON.stringify(rows) === JSON.stringify([{ tool: "Bash", seconds: 91, what: "npm test" }, { tool: "Bash", seconds: 61, what: "npm test" }, { tool: "Bash", seconds: 31, what: "build" }]), { rows, beside });
 const fx = await import(`${R}/loki-ts/src/engine10/stages/fix.ts`), hk = (await import(`${R}/loki-ts/src/engine10/hooks.ts`)).hooks; (await import(`${R}/loki-ts/src/contrib/index.ts`)).registerContrib();
 const fixRepo = join(W, "fix"); mkdirSync(join(fixRepo, ".loki"), { recursive: true }); execFileSync("git", ["init", "-q"], { cwd: fixRepo }); execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"], { cwd: fixRepo });
 const efforts: unknown[] = []; for (const round of [0, 1, 2, 5]) await fx.fixStage.run({ provider: "claude", model: "sonnet", runId: "r", repoDir: fixRepo, runDir: join(fixRepo, ".loki"), baseSha: "HEAD", cost: { read: () => ({ cacheReadTokens: 0 }) }, emit: () => {}, outputs: () => ({ intake: { task: "t" }, verify: { failures_grouped: [{ signature: "bun:a", count: 1, sample: "s" }] }, ...(round ? { fix: { round, signatures: "other" } } : {}) }), sessions: { run: async (o: { effort?: string }) => { efforts.push(o.effort); return { exit: 0, killed: false, durationS: 1, markers: { done: true, alreadyDone: null, specConflict: null }, summary: "" }; } } } as never, new AbortController().signal);
+const again = join(W, "again"), arun = "e10-again", alog = join(again, ".loki", "runs", arun, "events.jsonl"), aev: { type: string; data: Record<string, unknown> }[] = []; mkdirSync(join(again, ".loki", "runs", arun), { recursive: true }); execFileSync("git", ["init", "-q"], { cwd: again });
+let aseq = 0; const aput = (type: string, stage: string | null, data: Record<string, unknown>) => { aev.push({ type, data }); appendFileSync(alog, JSON.stringify({ v: 1, seq: aseq++, ts: new Date().toISOString(), run: arun, type, stage, data }) + "\n"); }; aput("run.started", null, {});
+process.env.LOKI_E10_RUN_ID = arun; process.env.LOKI_E10_COST_ESTIMATE = JSON.stringify({ ok: true, est: { runs: 1, usd: [1, 2], usd_mid: 1, wall_s: null, wall_mid_s: null } }); said = "";
+const attempt = (usd: number, stream: string) => ss.createSessionRunner({ provider: "claude", lokiRoot: join(again, ".loki"), heartbeatMs: 150, emit: aput, childCommand: ["bash", ["-c", `mkdir -p .loki/metrics; ${stream}sleep 0.8; printf '%s' '${JSON.stringify({ total_cost_usd: usd, input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0, model: "claude-sonnet-5-5" })}' > .loki/metrics/result-cost-$LOKI_ITERATION.json; echo LOKI_DONE`]] })
+  .run({ stage: "implement", brief: "b", tier: "development", model: "claude-sonnet-5-5", iterationId: `${arun}-impl`, limitS: 30, signal: new AbortController().signal, cwd: again } as never);
+await attempt(3, `printf '%s' '${JSON.stringify({ input_tokens: 0, output_tokens: 200_000, cache_read_tokens: 0, cache_creation_tokens: 0, model: "claude-sonnet-5-5" })}' > .loki/metrics/partial-usage-$LOKI_ITERATION.json; `); const cut = aev.length; await attempt(0.2, "");
+const after = aev.slice(cut).filter((e) => e.type === "spend.now").map((e) => e.data["usd"]), costs = aev.filter((e) => e.type === "cost").map((e) => e.data["usd"]);
+res("S6 a session started again under the same id is not counted twice: the first attempt is its own cost, the second adds what it has used itself, and no warning is raised for money nobody spent", after.length > 1 && after.every((u) => u === 3) && costs.join() === "3,0.2" && !said.includes("more than twice"), { after, costs, said });
 res("S5 every fix round runs at the same effort, the sixth as the first", hk.effort !== undefined && efforts.length === 4 && efforts.every((e) => e === "high"), efforts);
 process.stderr.write = w0 as never; process.exit(0);
 TS
 out="$(mkdir -p "$T/spend" && cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/spend.ts" "$ROOT" "$T/spend" 2>&1)"
 while IFS= read -r line; do case "$line" in "OK "*) ok "spend ${line#OK }" ;; *) bad "spend ${line#NO }" ;; esac; done <<< "$out"
-[ "$(grep -c '^OK ' <<< "$out")" = 5 ] || bad "spend driver: expected 5 legs, got $(grep -c '^OK ' <<< "$out")"
+[ "$(grep -c '^OK ' <<< "$out")" = 6 ] || bad "spend driver: expected 6 legs, got $(grep -c '^OK ' <<< "$out")"
+
+# ALREADY THERE, TO THE END OF THE RUN. A real `loki start acme/calc#7` on a repository whose calc.ts already has multiply() and a passing test, with no issue
+# preflight record. The run builds nothing, says so with its evidence and the test that ran, names no "run it again", and the one command it prints really builds.
+# With something small missing, the build session's own prompt names that and nothing else. The wrapper answers the reader and the understand call.
+# Planted defects, each turns its leg red: intake.ts records no stop (AT1: "Run loki start on this task again"); alreadySay prints --fresh alone (AT2: the same ending
+# again); alreadySay takes the issue from the preflight record (AT2: no command); implement.ts sets left to "" (AT3).
+ATD="$T/there-e2e"; mkdir -p "$ATD/bin"
+cat > "$ATD/bin/claude" <<'ATSTUB'
+#!/bin/bash
+p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
+case "$p" in
+  "You are the Loki 10 already-done check."*) echo "LOKI_ALREADY_DONE: calc.ts:5 exports multiply"; exit 0 ;;
+  "Question (understand)"*) python3 -I -c '
+import json, sys
+left = [x for x in sys.argv[2:] if x]
+a = {"size": "small", "title": "Add multiply", "acceptance": [{"line": "multiply(a, b) returns a * b", "source": "stated"}], "assumptions": [], "contradictions": [], "questions": [], "not_here": None}
+if "Add one more key to the same JSON object" in sys.argv[1]: a["already"] = {"missing": "little" if left else "nothing", "evidence": ["calc.ts:5 exports multiply, multiply.test.ts:4 tests it"], "left": left}
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(a), "total_cost_usd": 0.001, "usage": {"input_tokens": 1, "output_tokens": 1}}))' "$p" "${AT_LEFT:-}"; exit 0 ;;
+esac
+exec "$FIX/bin/claude" "$@"
+ATSTUB
+cat > "$ATD/bin/gh" <<'ATGH'
+#!/bin/bash
+case "${1:-} ${2:-}" in
+  "auth "*) exit 0 ;;
+  "issue view") echo '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/calc/issues/7","state":"OPEN","closedByPullRequestsReferences":[],"comments":[]}' ;;
+  *) echo "stub gh: unsupported: $*" >&2; exit 1 ;;
+esac
+ATGH
+chmod +x "$ATD/bin/claude" "$ATD/bin/gh"
+at_run() { # at_run <name> <command a person types> [VAR=value...]: in a fresh checkout; output in $ATD/<name>.out, exit code in .rc, the stages that started a session in .stages
+    local n="$1" cmd="$2" d="$ATD/$1"; shift 2; cp -R "$FIX/repo" "$d"
+    printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> "$d/calc.ts"
+    printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\n\ntest("multiply", () => { expect(multiply(3, 4)).toBe(12); });\n' > "$d/multiply.test.ts"
+    git -C "$d" init -q -b main; git -C "$d" config user.name e2e; git -C "$d" config user.email e2e@example.invalid; git -C "$d" add calc.ts calc.test.ts multiply.test.ts bunfig.toml; git -C "$d" commit -q -m base
+    (cd "$d" && loki() { bash "$ROOT/bin/loki" "$@"; }; export FIX LOKI_ISSUE_PREFLIGHT=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ATD/bin/claude" PATH="$ATD/bin:$FIX/bin:$PATH" E2E_STUB_PROMPT_LOG="$ATD/$n.prompt" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem"
+        unset LOKI_MODEL_OVERRIDE LOKI_RECEIPT_SIGNING_KEY; for v in "$@"; do export "${v?}"; done; eval "$cmd --no-pr") </dev/null > "$ATD/$n.out" 2>&1; echo $? > "$ATD/$n.rc"
+    python3 -I -c 'import glob,json,sys; print(" ".join(e.get("stage") or "" for f in glob.glob(sys.argv[1]+"/.loki/runs/*/events.jsonl") for e in map(json.loads, open(f)) if e["type"]=="session.started"))' "$d" > "$ATD/$n.stages" 2>&1
+}
+at_run little "loki start acme/calc#7" AT_LEFT="multiply() is not in the README" & at_run there "loki start acme/calc#7"; ATO="$(cat "$ATD/there.out")"; ATCMD="$(sed -n 's/^To build it anyway: //p' "$ATD/there.out")"
+if [ "$(cat "$ATD/there.stages")" = intake ] && grep -qx '  calc.ts:5 exports multiply, multiply.test.ts:4 tests it' <<< "$ATO" && grep -qx 'Its tests pass on this code: multiply.test.ts.' <<< "$ATO" && [ "$(cat "$ATD/there.rc")" = 6 ] \
+    && grep -Eqx 'Outcome: +PARTIAL \(the code this run starts from does what was asked\)' <<< "$ATO" && grep -Eq '^Next: +Nothing to do: the code this run starts from does what was asked\. ' <<< "$ATO" && ! grep -Eqi 'task again|acceptance lines? not met|no tests ran' <<< "$ATO"
+then ok "AT1 an issue that is already there ends with no build session, its evidence, the test that ran, and nothing to do"; else bad "AT1 already there: rc $(cat "$ATD/there.rc"), sessions '$(cat "$ATD/there.stages")': $(tail -22 <<< "$ATO" | tr '\n' '|' | cut -c1-1500)"; fi
+at_run anyway "${ATCMD:-false}"; wait
+case " $(cat "$ATD/anyway.stages") " in *" implement "*) [ -n "$ATCMD" ] && ok "AT2 the command it prints builds it: $ATCMD" || bad "AT2 no command was printed" ;; *) bad "AT2 '$ATCMD' started no build session: $(tail -12 "$ATD/anyway.out" | tr '\n' '|' | cut -c1-900)" ;; esac
+ATP="$(cat "$ATD"/little.prompt.implement0 2>/dev/null)"
+case "$ATP" in *"Build only what is missing, and leave what works as it is."*"Missing:
+- multiply() is not in the README"*) ok "AT3 with one thing missing, the build session's own prompt asks for that only" ;; *) bad "AT3 the build session was not told what is missing: $(tail -c 600 <<< "$ATP" | tr '\n' '|') $(tail -6 "$ATD/little.out" | tr '\n' '|' | cut -c1-500)" ;; esac
 # ---- LANE 2 legs (12.0.0) end ----
 
 # ---- LANE 3 legs (12.0.0) begin ----

@@ -47,15 +47,15 @@ function pinBaseTree(ctx: RunContext, signal: AbortSignal): Promise<string | nul
 }
 /** How long the plan stage waits for the reader. Past it the reader is stopped and the whole request is built: a slow reader never holds a run. */
 const WAIT_MS = 90_000;
-export interface AlreadyCheck { hit: AlreadyDoneResult; /** records the run as already done (intake's own data) */ apply: (evidence: string[]) => void }
+export interface AlreadyCheck { hit: AlreadyDoneResult; /** the issue, as a person types it; null for a goal in words */ ref: string | null; /** records the run as already done, and why (intake's own data) */ apply: (evidence: string[], reason: string) => void }
 const pending = new Map<string, () => Promise<AlreadyCheck | null>>();
 /** Starts the check when the search finds a candidate. `usable` refuses evidence that is not on the pull request's target. */
-export function startAlreadyCheck(ctx: RunContext, signal: AbortSignal, task: string, repoMap: RepoMap, testMap: TestMap, usable: (r: AlreadyDoneResult) => boolean, apply: AlreadyCheck["apply"]): void {
+export function startAlreadyCheck(ctx: RunContext, signal: AbortSignal, task: string, repoMap: RepoMap, testMap: TestMap, usable: (r: AlreadyDoneResult) => boolean, apply: AlreadyCheck["apply"], ref: string | null): void {
   if (signal.aborted || !ctx.baseSha || findEvidence(task, repoMap, testMap, ctx.repoDir).length === 0) return;
   const stop = new AbortController(); signal.addEventListener("abort", () => stop.abort(), { once: true });
   const read = (async (): Promise<AlreadyCheck | null> => {
     const root = await pinBaseTree(ctx, stop.signal); if (!root) return null;
-    try { const hit = await checkAlreadyDone({ ...ctx, repoDir: join(root, "tree") }, stop.signal, task, repoMap, testMap); return hit && usable(hit) ? { hit, apply } : null; }
+    try { const hit = await checkAlreadyDone({ ...ctx, repoDir: join(root, "tree") }, stop.signal, task, repoMap, testMap); return hit && usable(hit) ? { hit, apply, ref } : null; }
     catch { return null; } finally { dropRoot(root); } // no answer: the whole request is built
   })();
   pending.set(ctx.runDir, async () => {

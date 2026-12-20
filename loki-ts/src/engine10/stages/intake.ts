@@ -8,7 +8,7 @@ import { cachedRepoMap, readTestMapCache, repoCacheDir, repoKey, writeTestMapCac
 import { githubRepoFromUrl, readOriginUrl } from "../supervisor.ts";
 import { buildAlreadyDoneCommentArgv, renderAlreadyDoneComment } from "../already_done.ts";
 import { startAlreadyCheck } from "../../features/speed/already_done_async.ts";
-import { hooks } from "../hooks.ts";
+import { hooks } from "../hooks.ts"; import { judgeModel, judgeOff } from "../../features/opus_consult.ts";
 import { snapshotContract } from "../../features/contract.ts";
 import { intakeBaseMerge, intakePrBase, lazyZeroBaseline, stackedOnLokiRun, startFromRefusal, unmergedEvidence, unmergedEvidenceNote } from "../../util/base_guard.ts";
 import { ignoreSnapshot } from "../../util/check_result.ts"; import { intakeProjectModel } from "../../project_model/discover.ts"; import { INSTALL_CAP_MS, intakeDeps, type DepsTiming, type IntakeTiming, type PhaseTiming } from "../../project_model/install.ts"; import { sha256 } from "./seal.ts"; import { splitDirty, untrackedAtIntake, snapshotUntracked } from "../../e10ext/preexisting_dirty.ts";
@@ -44,8 +44,8 @@ function loadIssue(path: string): IssueFields {
   const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   return { state: typeof raw.state === "string" ? raw.state.toLowerCase() : null };
 }
-/** The already-there reader runs for issue tasks (an issue can be stale) and when LOKI_E10_ALREADY_DONE_CHECK=1; =0 never (a person who asked to build it anyway). A direct task skips it: the implement session already answers LOKI_ALREADY_DONE with file:line evidence, so the outcome stays reachable without a second session (h2h 2026-11-01: 20 of 48 runs paid for it, none was already done). */
-export const alreadyDoneCheckOn = (source: "text" | "issue", env: NodeJS.ProcessEnv = process.env): boolean => env.LOKI_E10_ALREADY_DONE_CHECK !== "0" && ((source === "issue" && !env[SPLIT_PART_ENV]) || env.LOKI_E10_ALREADY_DONE_CHECK === "1"); // #827: a part of a split or a program (its issue file is the driver's, never a stale issue) asks no separate already-done session; its implement session still answers LOKI_ALREADY_DONE
+/** The already-there reader runs for issue tasks (an issue can be stale) and when LOKI_E10_ALREADY_DONE_CHECK=1; =0 never (a person who asked to build it anyway), nor with no model to judge what it finds. A direct task skips it: the implement session already answers LOKI_ALREADY_DONE with file:line evidence, so the outcome stays reachable without a second session (h2h 2026-11-01: 20 of 48 runs paid for it, none was already done). */
+export const alreadyDoneCheckOn = (source: "text" | "issue", env: NodeJS.ProcessEnv = process.env): boolean => env.LOKI_E10_ALREADY_DONE_CHECK !== "0" && !judgeOff(env) && judgeModel(env) !== null && ((source === "issue" && !env[SPLIT_PART_ENV]) || env.LOKI_E10_ALREADY_DONE_CHECK === "1"); // #827: a part of a split or a program (its issue file is the driver's, never a stale issue) asks no separate already-done session; its implement session still answers LOKI_ALREADY_DONE
 /** True only on a deterministic, positive signal: a false negative (state unknown) must never claim already-done. */
 function isAlreadyDone(issue: IssueFields): boolean { return issue.state === "closed"; } // gh 2.105.0 reports no merged flag on closedByPullRequestsReferences, so the issue state is the only signal here (loki-mode#723); the preflight stop checks the merged pull request itself
 /** SPEED-EXEC-SPEC-PREFETCH: start the exec-spec generator call the Wall stage will make on the lean path (wall.ts wallRoute decides, for both), so the model writes while intake runs the
@@ -140,7 +140,7 @@ async function runIntakeBody(ctx: RunContext, signal: AbortSignal, opts: IntakeO
   else if (readiness) process.stderr.write(`${readiness}\n`); // FV-readiness-env-3; D48 default mode: the supervisor folds it into the last line instead
   const untestable = untestableReason(testmap.runners, repoMap.files, process.env, ctx.repoDir); // FR05: said before any session, on every run, never folded
   if (untestable) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}loki: cannot run this repo's tests on this machine: ${untestable}. The run continues, but it cannot end VERIFIED.\n`);
-  const adOn = !cont && alreadyDoneCheckOn(source); tm.already_done = { skipped: adOn ? "read beside the plan stage, which waits for it before anything is built" : cont ? "a continued draft has work left" : "direct task: the implement session reports LOKI_ALREADY_DONE itself" };
+  const adOn = !cont && alreadyDoneCheckOn(source); tm.already_done = { skipped: adOn ? "read beside the plan stage, which waits for it before anything is built" : cont ? "a continued draft has work left" : source === "issue" ? "no reader: the check, or the model that judges what it finds, is off" : "direct task: the implement session reports LOKI_ALREADY_DONE itself" };
   const alreadyData = (evidence: string[]): Record<string, unknown> => {
     // The comment always exists (there is always something to tell the operator once evidence confirms no change is needed); only an issue run has somewhere to post it, so only that case gets an
     // argv. A text run gets the same body, but printed by the CLI (main(), below) instead -- posting an issue comment for a run with no issue would be meaningless.
@@ -170,7 +170,7 @@ async function runIntakeBody(ctx: RunContext, signal: AbortSignal, opts: IntakeO
     process.stderr.write(`engine10: ${stale.lokiOwn ? unmergedEvidenceNote(stale) : `evidence for the task is on ${stale.branch ?? "HEAD"} but not on ${stale.target}; implementing`}\n`);
     if (stale.lokiOwn) Object.assign(data, { unmerged_loki_work: { branch: stale.branch, target: stale.target, commits: stale.commits, message: unmergedEvidenceNote(stale) } });
     return false;
-  }, (evidence) => { Object.assign(data, alreadyData(evidence)); });
+  }, (evidence, reason) => { Object.assign(data, alreadyData(evidence), { issue_preflight: { ...preflight, stop: { kind: "already_there", reason, evidence } } }); }, issueRef); // the stop gives the end of the run its words: nothing to do, and no "run it again"
   return { status: "completed", data };
 }
 export const stage: Stage = {

@@ -201,10 +201,11 @@ estimate: large runs here cost $1.00 to $12.00, typically $2.00, in 5 to 60 min,
 
 - **The runs counted** are the newest 50 that finished in this repository with a measured cost, those that failed and those you
   stopped included, because they cost money too. Runs in managed worktrees count as well. A run with a session nobody priced is left
-  out rather than counted low.
+  out rather than counted low, and so is a run that found the work already there, because it built nothing.
 - **The size.** The run quotes runs of its own size once it knows its size and 3 of that size have finished. Before that it quotes
   every run here and says how many were like this one.
-- **No history.** With no finished run the line says so: `estimate: no history here: ...`. Loki shows no number it did not measure.
+- **No history.** With no finished run, or none with a measured cost, the line says which: `estimate: no history here: ...`. Loki shows
+  no number it did not measure.
 - **Subscription runs.** The dollars are what the same usage would cost at API prices, not an amount billed to you.
 
 The quote is not a cap. `--max-cost` sets one, and the line warns when the highest run here cost more than it.
@@ -220,9 +221,10 @@ highest amount quoted, Loki says so once and goes on. Only a cap you set stops a
 
 ## What decides how much a run may spend
 
-- **What is left to do.** Before it builds, Loki reads the request and the code. On an issue that looks done it opens the files and
-  asks what is missing. Nothing missing ends the run there, with the evidence and the command that builds it anyway. A little
-  missing means only that is built.
+- **What is left to do.** Before it builds, Loki reads the request and the code. On an issue that looks done it opens the files,
+  asks what is missing and runs the tests of what it found. Nothing missing ends the run there, with the evidence and the command
+  that builds it anyway. A little missing means only that is built. A failing test means the whole request is built. With the
+  judges off (`LOKI_JUDGE=off`) nothing is looked for first and the whole request is built.
 - **One size.** The same reading gives the run its size. The size no longer comes from words in the request.
 - **Plain sessions.** A run uses one session at a time for the build, whatever its size. `LOKI_E10_ULTRACODE=1` lets a session start
   its own agents; their cost is part of the run's.
