@@ -5936,10 +5936,11 @@ at_run() { # at_run <name> <command a person types> [VAR=value...]: in a fresh c
         unset LOKI_MODEL_OVERRIDE LOKI_RECEIPT_SIGNING_KEY; for v in "$@"; do export "${v?}"; done; eval "$cmd --no-pr") </dev/null > "$ATD/$n.out" 2>&1; echo $? > "$ATD/$n.rc"
     python3 -I -c 'import glob,json,sys; print(" ".join(e.get("stage") or "" for f in glob.glob(sys.argv[1]+"/.loki/runs/*/events.jsonl") for e in map(json.loads, open(f)) if e["type"]=="session.started"))' "$d" > "$ATD/$n.stages" 2>&1
 }
-at_run little "loki start acme/calc#7" AT_LEFT="multiply() is not in the README" & at_run there "loki start acme/calc#7"; ATO="$(cat "$ATD/there.out")"; ATCMD="$(sed -n 's/^To build it anyway: //p' "$ATD/there.out")"
-if [ "$(cat "$ATD/there.stages")" = intake ] && grep -qx '  calc.ts:5 exports multiply, multiply.test.ts:4 tests it' <<< "$ATO" && grep -qx 'Its tests pass on this code: multiply.test.ts.' <<< "$ATO" && [ "$(cat "$ATD/there.rc")" = 6 ] \
-    && grep -Eq '^Outcome: +PARTIAL' <<< "$ATO" && grep -Eqx '(Outcome: +PARTIAL \(|Done: +)the code this run starts from does what was asked\)?' <<< "$ATO" && grep -Eq '^Next: +Nothing to do: the code this run starts from does what was asked\. ' <<< "$ATO" && ! grep -Eqi 'task again|acceptance lines? not met|no tests ran' <<< "$ATO"
-then ok "AT1 an issue that is already there ends with no build session, its evidence, the test that ran, and nothing to do"; else bad "AT1 already there: rc $(cat "$ATD/there.rc"), sessions '$(cat "$ATD/there.stages")': $(tail -22 <<< "$ATO" | tr '\n' '|' | cut -c1-1500)"; fi
+at_run little "loki start acme/calc#7" AT_LEFT="multiply() is not in the README" & at_run there "loki start acme/calc#7"; ATO="$(cat "$ATD/there.out")"; ATCMD="$(sed -n 's/^Next: .*start over: //p' "$ATD/there.out")"
+ATV="$(python3 -I -c 'import glob,json,sys; d=glob.glob(sys.argv[1]+"/.loki/runs/*/")[0]; r=json.load(open(d+"receipt.json")); x=json.load(open(d+"result.json")); print(r["verdict"], x["label"], x["who"], len(x["left"]))' "$ATD/there" 2>&1)"
+if [ "$(cat "$ATD/there.stages")" = intake ] && [ "$(cat "$ATD/there.rc")" = 0 ] && [ "$ATV" = "ALREADY_SATISFIED ALREADY_SATISFIED nobody 0" ] && grep -Eq '^Outcome: +ALREADY_SATISFIED$' <<< "$ATO" \
+    && grep -Eq '^Done: +the code this run starts from does what was asked; its tests pass on this code: multiply\.test\.ts\. Evidence: calc\.ts:5 exports multiply, multiply\.test\.ts:4 tests it$' <<< "$ATO" && ! grep -Eqi 'task again|acceptance lines? not met|no tests ran|PARTIAL|FAILED' <<< "$ATO"
+then ok "AT1 an issue that is already there ends with no build session, its evidence, the test that ran, and nothing to do"; else bad "AT1 already there: rc $(cat "$ATD/there.rc"), '$ATV', sessions '$(cat "$ATD/there.stages")': $(tail -22 <<< "$ATO" | tr '\n' '|' | cut -c1-1500)"; fi
 at_run anyway "${ATCMD:-false}"; wait
 case " $(cat "$ATD/anyway.stages") " in *" implement "*) [ -n "$ATCMD" ] && ok "AT2 the command it prints builds it: $ATCMD" || bad "AT2 no command was printed" ;; *) bad "AT2 '$ATCMD' started no build session: $(tail -12 "$ATD/anyway.out" | tr '\n' '|' | cut -c1-900)" ;; esac
 ATP="$(cat "$ATD"/little.prompt.implement0 2>/dev/null)"
@@ -6302,8 +6303,8 @@ process.chdir(join(D, "repo")); const dw = await dp.deepWorker([ID]); process.ch
 res("went on: a new last check starts by taking the old one's file away", dw === 1 && !left, [dw, left]);
 writeFileSync(evs, wrote); writeFileSync(rcp, was);
 // the issue comment of a finished run goes through the call the run makes, with what kept the pull request from opening
-const tell = ro.issueStatusProjector({ pushSh: join(D, "push.sh"), env: process.env, repoDir: join(D, "repo"), runDir: prun, runId: ID, issueRef: ISSUE, eventsPath: evs }); writeFileSync(evs, run({ verdict: "VERIFIED" }).slice(0, -1).map((e) => JSON.stringify(e)).join("\n") + "\n");
-await tell({ prUrl: null, outcome: "VERIFIED", notProven: ["PR not opened: engine10-push.sh push-pr failed (exit 1): remote rejected"] }); const told = readFileSync(`${process.env.L4_BODY!}.issue`, "utf8"); writeFileSync(evs, wrote);
+const tell = ro.issueStatusProjector({ pushSh: join(D, "push.sh"), env: process.env, runDir: prun, issueRef: ISSUE });
+await tell(h.runResultOf({ runId: ID, events: run({ verdict: "VERIFIED", pr_url: null, not_proven: ["PR not opened: engine10-push.sh push-pr failed (exit 1): remote rejected"] }).filter((e) => e.type !== "pr.opened"), receipt: null })); const told = readFileSync(`${process.env.L4_BODY!}.issue`, "utf8");
 res("issue: when the pull request could not be opened, the comment says so and names no merge", told.includes("- **Left:** the pull request could not be opened: remote rejected") && told.includes(`loki start --resume ${ID}`) && !/git merge|Left:\*\* nothing/.test(told), told);
 // status: the newest run by what it last wrote, and a stored result only of the run's last end
 const runsDir = join(D, "runs"), put = (id: string, events: Ev[], at: number): string => { const d = join(runsDir, id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "events.jsonl"), events.map((e) => JSON.stringify({ ...e, run: id })).join("\n") + "\n"); utimesSync(join(d, "events.jsonl"), at, at); return d; };
