@@ -12,28 +12,27 @@ import { execFile, spawnSync } from "node:child_process";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { conflictReasonOf, fold, partialCost, readEvents, recordChangeEvent, type Folded } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
-import { renderProofCard } from "./receipt_surface.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
 import { eventsRelPath, readOriginUrl } from "./engine_origin.ts";
 import { runOwnerAlive } from "./run_pid.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
-import { formatPreModelLine, formatSummary, plainLine, publishableNote, type Outcome, type PreModelTiming, type SummaryInput } from "../engine10/output.ts";
+import { costText, endOfRun, formatPreModelLine, formatSummary, plainLine, publishableNote, type Outcome, type PreModelTiming, type SummaryInput } from "../engine10/output.ts";
+import { readAdvice, readMergeState, readReceiptJson, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
 import { applyArbitrations } from "./conflict_resume.ts";
-import { noteOf } from "./base_guard.ts";
+import { deepPid, noteOf } from "./base_guard.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { redactSecrets } from "./redact.ts"; import { assumedOf, assumedSection } from "./run_summary.ts";
 import { checkpointProblem, onlyWallPublish, resumeCheckpointTail, runStateProblem, verifyLogSeals } from "./seal_drift.ts";
-import { readIntentRevisions, type IntentRevision } from "./steer.ts";
+import type { IntentRevision } from "./steer.ts";
 import { REPO_ROOT } from "./paths.ts";
 import { actorOf } from "./run_identity.ts";
 import { getVersion } from "../version.ts";
 import { resolveClaudeModel } from "./claude_model.ts";
 import type { EventEnvelope, PushRefusal, Verdict } from "../engine10/types.ts";
-import { LOKI_LABELS, PR_URL_RE } from "../engine10/stages/pr.ts";
 
 /** Receipt field (A04): the operator intent revisions this run consumed. Omitted when none so other receipts stay byte-stable. */
 export function intentRevisionsBlock(revs: readonly IntentRevision[] | undefined): { intent_revisions?: { rev: number; source: string | null; actor: string | null; sha: string }[] } {
@@ -740,25 +739,14 @@ export function runIntent(repoDir: string, env: NodeJS.ProcessEnv = process.env)
   return { actor: actorOf(repoDir, policy, env).who, policy_revision: policy, ...(env.LOKI_E10_BUDGET_UNMETERED === "1" ? { budget: "unmetered" } : {}) }; // B3: only budget_cap.ts budgetStart sets it (LOKI_BUDGET_OFFLINE=1)
 }
 export const STATUS_MARKER = "<!-- loki-status -->";
-const plain = (t: string): string => t.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/[<>`@]/g, " ").slice(0, 500); // a reason can echo worker text: no markup, no mentions
-/** The single status comment an issue run keeps current (FV-gh-steer-3). Built only from harness-owned event fields and the PR url; the only worker-derived text is the
- *  blocked/failed reason, flattened by `plain`. `steerRevs` counts operator revisions consumed since this run started. */
 /** P12-19 (D06): the Control Plane page for one run, `<base>/#/runs/<sourceId>/<runId>`. null unless base is an http(s) url. */
 export function controlRunLink(base: string | null | undefined, repoDir: string, runId: string): string | null {
   if (!base || !/^https?:\/\//.test(base) || !runId) return null;
   return `${base.replace(/\/+$/, "")}/#/runs/${encodeURIComponent(sourceId(repoDir))}/${encodeURIComponent(runId)}`;
 }
-export function issueStatusBody(events: readonly EventEnvelope[], o: { runId: string; steerRevs: number; prUrl?: string | null; outcome?: string | null; reason?: string | null; controlUrl?: string | null; label?: boolean }): string {
-  const planned = events.some((e) => e.type === "stage.completed" && e.stage === "plan");
-  const lines = [STATUS_MARKER, `Loki run \`${o.runId.replace(/[^A-Za-z0-9._-]/g, "")}\``, "", `State: ${o.outcome ?? workItemState(events)}`, `Plan: ${planned ? "ready" : "pending"}`];
-  if (o.steerRevs > 0) lines.push(`Operator steers applied: ${o.steerRevs}`);
-  if (o.prUrl) lines.push(`Pull request: ${o.prUrl}`);
-  if (o.label && o.prUrl && o.outcome && PR_URL_RE.test(o.prUrl)) lines.push(`Label: ${(o.outcome === "VERIFIED" ? LOKI_LABELS.safe : LOKI_LABELS.needs).name}`); // the label the PR stage put on the pull request and on this issue (stages/pr.ts applyLokiLabel), stated where the issue's reader looks
-  if (o.controlUrl) lines.push(`Control Plane: ${o.controlUrl}`);
-  const last = events[events.length - 1]; // seq only: a relative age would change the body every call and defeat the unchanged-body skip
-  if (last) lines.push(`Last event: seq ${last.seq}`);
-  if (o.reason) lines.push("", `${o.outcome === "BLOCKED" ? "Question" : "Reason"}: ${plain(o.reason)}`);
-  return `${lines.join("\n")}\n`;
+/** The one comment Loki keeps on the issue (FV-gh-steer-3): that it is working, then the result, word for word as the pull request shows it. */
+export function issueStatusBody(r: RunResult | null, prUrl: string | null = r?.pr_url ?? null): string {
+  return `${[STATUS_MARKER, r ? resultBlock(r) : "Loki is working on this issue.", ...(prUrl && /^https:/.test(prUrl) ? ["", `Pull request: ${prUrl}`] : [])].join("\n")}\n`;
 }
 export type StatusExtra = { prUrl?: string | null; outcome?: string | null; reason?: string | null };
 /** Projector for the issue status comment: each call re-reads the run's events, renders the body and upserts it through `issue-comment --update`.
@@ -768,9 +756,9 @@ export function issueStatusProjector(o: { pushSh: string; env: NodeJS.ProcessEnv
   const env = o.origin ? { ...o.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: o.origin } : o.env; // engine10-push.sh refuses an unpinned origin
   const argvOf = (bodyFile: string): string[] => ["issue-comment", "--update", o.issueRef, bodyFile];
   const once = async (x: StatusExtra): Promise<{ argv: string[]; ok: boolean; skipped?: boolean } | null> => {
-    const events = readEvents(o.eventsPath), since = Date.parse(events[0]?.ts ?? "") || 0;
-    const revs = readIntentRevisions(o.repoDir, since).length;
-    const body = issueStatusBody(events, { runId: o.runId, steerRevs: revs, controlUrl: controlRunLink(o.env.LOKI_CONTROL_PLANE_URL || o.env.LOKI_CONTROL_URL, o.repoDir, o.runId), label: o.env.LOKI_PR_LABEL !== "0", ...x }), bodyFile = join(o.runDir, "status-comment.md"), argv = argvOf(bodyFile);
+    const events = readEvents(o.eventsPath), end = x.outcome ? { verdict: x.outcome === "BLOCKED" ? "SPEC_CONFLICT" : /^(VERIFIED|PARTIAL|ALREADY_SATISFIED)$/.test(x.outcome) ? x.outcome : "FAILED", ...(x.outcome === "CANCELLED" ? { cancelled: true } : {}), pr_url: x.prUrl ?? null } : null; // the run's own last event follows this comment
+    const r = end ? resultFrom(o.runDir, o.runId, [...events, { type: "run.completed", stage: null, ts: new Date().toISOString(), data: end } as unknown as EventEnvelope]) : null;
+    const body = issueStatusBody(r, x.prUrl ?? null), bodyFile = join(o.runDir, "status-comment.md"), argv = argvOf(bodyFile);
     if (body === last) return { argv, ok: true };
     mkdirSync(o.runDir, { recursive: true }); writeFileSync(bodyFile, body);
     const [ok, skipped] = await new Promise<[boolean, boolean]>((res) => { execFile("bash", [o.pushSh, ...argv], { env }, (err, out) => res([!err, /^skipped: /m.test(String(out))])); });
@@ -852,24 +840,30 @@ export function prWorkflowsSkipping(repoDir: string, base: string): string[] {
   return runs ? [] : skips;
 }
 
-/** The block main() writes to stdout once a run finishes; pure because main() re-spawns process.argv[1] as the worker, so tests cannot drive it. */
+/** The result of a run from what its folder holds now. last: the last check, "running" while its process lives. */
+function resultFrom(runDir: string, runId: string, events: readonly EventEnvelope[]): RunResult {
+  const add = readReceiptJson(join(runDir, "receipt-addendum-1.json")), last: LastCheck = add && add["run_id"] === runId ? add : deepPid(runDir) !== null ? "running" : null, advice = readAdvice(runDir);
+  const r = runResultOf({ runId, events, receipt: readReceiptJson(join(runDir, "receipt.json")), mergeState: readMergeState(runDir), last, ...(advice ? { facts: { advice } } : {}) });
+  return r.pr_url ? r : { ...r, pr_url: readPublished(runDir)?.url ?? null };
+}
+/** A run's result: the stored one when it is of the run's last end, else worked out from the folder. null: no such run. The one reader for a person's surface. */
+export function resultOfRun(runDir: string, runId: string): RunResult | null {
+  const events = readEvents(join(runDir, "events.jsonl")); if (!events.length) return null;
+  const kept = readRunResult(runDir, runId), end = events.findLast((e) => e.type === "run.completed" || e.type === "run.resumed");
+  return kept && end?.type === "run.completed" && kept.at === end.ts ? kept : resultFrom(runDir, runId, events);
+}
+/** Writes result.json when nothing can change the result any more, and returns the result. Called at the end of a run and at the end of its last check. */
+export function settleResult(runDir: string, runId: string): RunResult | null {
+  const events = readEvents(join(runDir, "events.jsonl")); if (!events.length) return null;
+  const r = resultFrom(runDir, runId, events); if (deepPid(runDir) === null || existsSync(join(runDir, "receipt-addendum-1.json"))) writeRunResult(runDir, r);
+  return r;
+}
+/** What main() writes to stdout once a run finishes: the end of the run, and with --verbose the run in full. */
 export function renderMainOutput(events: EventEnvelope[], summary: SummaryInput, verbose = true): string {
-  const c = alreadyDoneTextComment(events), un = unmergedLokiWorkNote(events);
-  const pm = (events.findLast((e) => e.type === "run.completed")?.data.pre_model ?? null) as PreModelTiming | null;
-  const verify = events.findLast((e) => e.type === "stage.completed" && e.stage === "verify");
-  const checks = Array.isArray(verify?.data.checks) ? verify.data.checks.length : 0;
-  const seal = events.findLast((e) => e.type === "stage.completed" && e.stage === "seal");
-  const mutation = typeof seal?.data.mutation_line === "string" ? seal.data.mutation_line : null;
-  const card = renderProofCard({
-    verdict: summary.outcome ?? summary.verdict,
-    usd: summary.cost.usd,
-    wallS: summary.wallS,
-    checks,
-    mutationProof: mutation,
-    sha: summary.receipt?.sha ?? null,
-    tampered: summary.receipt?.tampered === true,
-  });
-  return `${c ? `\n${c}\n` : ""}${un ? `\n${un}\n` : ""}${verbose ? formatPreModelLine(pm) : ""}${formatSummary(summary.assumed !== undefined ? summary : { ...summary, assumed: ((a) => assumedSection(a.assumptions, a.understand, "", { notProven: summary.notProven, terminal: 1 }))(assumedOf(events)) || null })}\n${verbose ? `\n${card}\n` : ""}`; // D48: the default stays within 8 lines; the card is --verbose only
+  const c = alreadyDoneTextComment(events), un = unmergedLokiWorkNote(events), sealed = events.findLast((e) => e.type === "receipt.sealed")?.data["path"], runId = events[0]?.run ?? "", dir = typeof sealed === "string" ? dirname(sealed) : "";
+  const r0 = dir ? resultFrom(dir, runId, events) : runResultOf({ runId, events, receipt: null }), r = { ...r0, pr_url: r0.pr_url ?? summary.pr?.url ?? null };
+  const pm = (events.findLast((e) => e.type === "run.completed")?.data.pre_model ?? null) as PreModelTiming | null, end = endOfRun(r, { cost: costText(summary.cost), more: ".loki/review/HANDOFF.md" }).join("\n");
+  return `${c ? `\n${c}\n` : ""}${un ? `\n${un}\n` : ""}${verbose ? formatPreModelLine(pm) : ""}${end}\n${verbose ? `\n${formatSummary(summary.assumed !== undefined ? summary : { ...summary, assumed: ((a) => assumedSection(a.assumptions, a.understand, "", { notProven: summary.notProven, terminal: 5 }))(assumedOf(events)) || null }, true)}\n` : ""}`;
 }
 // E-59: every token field the provider reported, cache included (E-50 found "1k shown for 372k used" when this summed only input+output). The sole place tokens are computed for the Cost line.
 export function summaryTokens(f: Folded, sawCost: boolean): number | null {

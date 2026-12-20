@@ -1,11 +1,17 @@
 // D51-A4: Slack notifications for the v10 engine (PR opened, BLOCKED, finished). One entry point.
 // Payload mirrors autonomy/notify.sh _notify_slack. The webhook URL comes from the env var named by LOKI_SLACK_WEBHOOK_ENV (default LOKI_SLACK_WEBHOOK_URL) and is never logged.
 import { createHmac } from "node:crypto";
+import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
 export type SlackEvent = "pr_opened" | "blocked" | "finished" | "budget" | "stuck";
-export interface SlackFields { /** #765: the display label and its reason ("READY FOR REVIEW (1 item to check)"), shown as the finished message's Outcome field in place of the raw outcome (set only for a PARTIAL run, so other runs send the outcome as before); display only, the verdict and receipt are unchanged. */ shown?: string; repo?: string; issue?: string; prUrl?: string; outcome?: string; question?: string; cost?: string; time?: string; summary?: string; receipt?: string; stage?: string; lastEventAt?: string; action?: string }
+export interface SlackFields { /** The run's result: with it the message is notifyText and nothing else, on every event that has one. */ result?: RunResult; /** #765: the display label and its reason ("READY FOR REVIEW (1 item to check)"), shown as the finished message's Outcome field in place of the raw outcome (set only for a PARTIAL run, so other runs send the outcome as before); display only, the verdict and receipt are unchanged. */ shown?: string; repo?: string; issue?: string; prUrl?: string; outcome?: string; question?: string; cost?: string; time?: string; summary?: string; receipt?: string; stage?: string; lastEventAt?: string; action?: string }
 const COLORS: Record<SlackEvent, string> = { finished: "#36a64f", budget: "#ff9800", pr_opened: "#2eb886", blocked: "#ff9800", stuck: "#ff9800" };
 
+/** A result as one message: what it was about, the label, the four lines and the pull request. */
+export function notifyText(r: RunResult, about = ""): string {
+  return [`Loki ${about ? `on ${about}` : `run ${r.run_id}`}: ${labelOf(r.label).words}`, ...fourLines(r).map(([name, text]) => `${name}: ${text}`), ...(r.pr_url ? [r.pr_url] : [])].join("\n");
+}
 export function slackPayload(event: SlackEvent, f: SlackFields): { text: string; attachments: unknown[] } {
+  if (f.result) { const text = notifyText(f.result, f.issue), state = labelOf(f.result.label).state; return { text, attachments: [{ color: state === "success" ? COLORS.finished : COLORS.blocked, text, footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] }; }
   const title = { pr_opened: "PR opened", blocked: "Run BLOCKED", finished: "Run finished", budget: "Budget", stuck: "Run silent" }[event];
   const fields: [string, string][] = [["Event", event]];
   if (event === "stuck") fields.push(["Stage", f.stage ?? "unknown"], ["Last event", f.lastEventAt ?? ""], ["Suggested action", f.action ?? ""]);
@@ -24,6 +30,7 @@ export const WEBHOOK_SCHEMA_VERSION = 1;
 export function webhookPayload(event: SlackEvent, f: SlackFields, nowMs = Date.now()): Record<string, unknown> {
   const b: Record<string, unknown> = { schema_version: WEBHOOK_SCHEMA_VERSION, source: "loki-mode", event, timestamp: new Date(nowMs).toISOString() };
   for (const [k, v] of [["repo", f.repo], ["issue", f.issue], ["pr_url", f.prUrl], ["outcome", f.outcome], ["cost", f.cost], ["time", f.time], ["receipt", f.receipt], ["stage", f.stage], ["last_event_at", f.lastEventAt]] as const) if (v) b[k] = v;
+  if (f.result) Object.assign(b, { run_id: f.result.run_id, outcome: f.result.label, ended: f.result.ended, left: f.result.left.length, next_command: f.result.next.command });
   return b;
 }
 /** Value for the X-Loki-Signature header: sha256=<hex HMAC-SHA256 of the exact body bytes>. */

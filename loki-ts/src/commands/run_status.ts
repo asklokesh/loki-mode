@@ -6,7 +6,8 @@ import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/
 import { fold, readEvents, runCostUsd } from "../engine10/events.ts";
 import { formatDuration } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
-import { STALE_S, STAGE_ORDER, controlRunLink, statusNextStep, workItemBlockers, workItemId, workItemState, type WorkItemState } from "../util/run_outputs.ts";
+import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
+import { STAGE_ORDER, controlRunLink, resultOfRun, statusNextStep, workItemBlockers, workItemId, workItemState, type WorkItemState } from "../util/run_outputs.ts";
 import { liveRun, liveRuns, readRunControl, stopRunNow, writeRunControl, type RunControlAction } from "../util/run_control.ts";
 import { readRunPid, runOwnerAlive } from "../util/run_pid.ts";
 import { isRunId } from "./undo.ts";
@@ -117,15 +118,16 @@ export function pickRun(root: string, _nowMs: number): { id: string; events: Eve
   return null;
 }
 
-export function render(s: ModernStatus): string {
+export function render(s: ModernStatus, r: RunResult | null = null): string {
   const cost = s.cost_usd === null ? "cost not measured" : `$${s.cost_usd.toFixed(2)}`;
   const lines = [
-    `Loki 10 run ${s.run_id}: ${s.state}${s.outcome !== null && s.outcome !== s.state && /^[A-Z_]+$/.test(s.outcome) ? ` (${s.outcome})` : ""}${s.stage ? `, ${s.stage}` : ""}`,
+    r ? `Loki run ${s.run_id}: ${labelOf(r.label).words}` : `Loki run ${s.run_id}: ${s.state}${s.outcome !== null && s.outcome !== s.state && /^[A-Z_]+$/.test(s.outcome) ? ` (${s.outcome})` : ""}${s.stage ? `, ${s.stage}` : ""}`,
+    ...(r ? fourLines(r).map(([name, text]) => `  ${name}: ${text}`) : []),
     `  ${s.ref ?? "text task"}, ${formatDuration(s.elapsed_s ?? 0)} elapsed, ${cost}`,
     `  PR: ${s.pr_url ?? "none"}, receipt: ${s.receipt_path ?? "not sealed yet"}`,
   ];
-  if (s.last_event_seq !== null && s.last_event_ago_s !== null) lines.push(`  last event ${s.last_event_ago_s}s ago (seq ${s.last_event_seq})`);
-  if (s.blockers.length) lines.push(`  Blockers: ${s.blockers.join("; ")}`);
+  if (!r && s.last_event_seq !== null && s.last_event_ago_s !== null) lines.push(`  last event ${s.last_event_ago_s}s ago (seq ${s.last_event_seq})`);
+  if (!r && s.blockers.length) lines.push(`  Blockers: ${s.blockers.join("; ")}`);
   if (s.control_plane_url) lines.push(`  Control Plane: ${s.control_plane_url}`);
   if (s.control_plane_run_url) lines.push(`  Control Plane run: ${s.control_plane_run_url}`);
   return lines.join("\n");
@@ -239,7 +241,8 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
     return 0;
   }
   const s: ModernStatus = { ...summarize(hit.id, hit.events, root, now), control_plane_url: cp, control_plane_run_url: controlRunLink(cp, repoDir, hit.id) };
-  const next = json ? null : statusNextStep(repoDir, root, hit.id, hit.events); // SB-12: says what the next `loki start` will do with an interrupted or cancelled run
+  const result = hit.events.some((e) => e.type === "run.completed") && !runOwnerAlive(join(root, hit.id)) ? resultOfRun(join(root, hit.id), hit.id) : null; // how it ended, as every surface says it
+  const next = json || result ? null : statusNextStep(repoDir, root, hit.id, hit.events); // SB-12: says what the next `loki start` will do with an interrupted or cancelled run
   // C2: the run's Change's deploys from .loki/delivery/events.jsonl, read only when the delivery settings file is present and valid
   const deploys = await (async () => {
     try {
@@ -251,7 +254,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
     } catch { return []; }
   })();
   const withDeploys = deploys.length === 0 ? null : json ? { ...s, deploys: deploys.map((l) => l.trim()) } : `\n  Deploys:\n${deploys.map((l) => `  ${l}`).join("\n")}`;
-  process.stdout.write(json ? `${JSON.stringify(withProg((withDeploys ?? s) as object))}\n` : `${progText}${render(s)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${await otherFolders(repoDir)}`);
+  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}) }))}\n` : `${progText}${render(s, result)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${await otherFolders(repoDir)}`);
   return 0;
 }
 

@@ -1,10 +1,9 @@
-// E-13: live stage lines, the 60s heartbeat line, and the 5-line final summary (ENGINE.md section 11). Pure formatting: callers feed in already-folded numbers (events.ts fold(), section 5), this module never reads events.jsonl itself. Null is never rendered as 0 (section 5, section 10): a missing cost reads "not measured", a partially-priced run reads "partial: $X for N of M sessions" (E-69), and a priced-but-zero-usage session is never shown as a real $0.00.
-import { type EventEnvelope, type Verdict, STAGE_BUDGETS } from "./types.ts";
+// E-13: live stage lines, the 60s heartbeat line, and the end of a run (endOfRun). Pure formatting: callers feed in already-folded numbers (events.ts fold(), section 5), this module never reads events.jsonl itself. Null is never rendered as 0 (section 5, section 10): a missing cost reads "not measured", a partially-priced run reads "partial: $X for N of M sessions" (E-69), and a priced-but-zero-usage session is never shown as a real $0.00.
+import type { EventEnvelope, Verdict } from "./types.ts";
 import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts";
 export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
-import { registryLoader } from "./registry.ts";
 import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
-import { conflictReasonOf, summaryCost } from "./events.ts"; import { holdsNothingLines, holdsNothingText, itemLine, type DisplayLabel } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason, reviewerFlagsSuffix, couldNotRunSuffix } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
+import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, holdsNothingLines, holdsNothingText, itemLine, leftLine, type DisplayLabel, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason, reviewerFlagsSuffix, couldNotRunSuffix } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
 const NAME_WIDTH = 12; // fits "implement" + padding to align the next column
 const STATUS_WIDTH = 8; // E-44: "skipped" plus one separating space (7 ran it into the duration)
 const LABEL_WIDTH = 12; // fits "NOT PROVEN:" + one space
@@ -18,17 +17,12 @@ export interface StageLine {
   durationS: number | null;
   detail: string; spend?: string | null; // run spend so far, from spendSoFar(); absent prints nothing extra
 }
-// Q18-07: eta.ts is optional (core never imports contrib); the first line kicks off the lazy load, so ETA and learning start from the second line.
-let etaMod: { estimate?: EtaEstimator; record?: (t: number | null, a: number) => void } | null = null;
-function etaOf(): NonNullable<typeof etaMod> { if (!etaMod) { etaMod = {}; registryLoader("./eta.ts").then((m) => { etaMod = m as typeof etaMod; }, () => {}); } return etaMod!; }
-const targetOf = (stage: string) => STAGE_BUDGETS[stage as keyof typeof STAGE_BUDGETS]?.targetS ?? null;
 /** `[00:11] intake      done   11s   repo map cached, runners: pytest, vitest` */
 export function formatStageLine(line: StageLine): string {
   const clock = formatClock(line.clockS);
   const name = line.name.padEnd(NAME_WIDTH);
   const status = line.status.padEnd(STATUS_WIDTH);
   const duration = line.durationS == null ? "not measured" : formatDuration(line.durationS);
-  if (line.status === "done" && line.durationS != null) etaOf().record?.(targetOf(line.name), line.durationS);
   return `[${clock}] ${name}${status}${duration}   ${line.detail}${line.spend ? ` ${line.spend}` : ""}`;
 }
 /** Run spend so far for a stage line, from the same summaryCost the final Cost line reads: "($0.04 so far)"; partially priced reads "(partial: $X so far)"; nothing priced reads "(spend not measured)", never $0.00. */
@@ -41,18 +35,20 @@ export interface HeartbeatLine {
   waitingOn: string;
   /** Time spent in this stage so far. */
   elapsedS: number;
-  etaS?: number | null;
+  /** Dollars so far (the spend.now event); null: not measured yet, never 0. Absent prints nothing. */
+  usd?: number | null;
   diff?: { files: number; insertions: number; deletions: number } | null;
   /** RM5: the tool the session is waiting on (heartbeat event's `running`); replaces the provider name in the line. */
   running?: { tool: string; elapsed_s: number; what?: string } | null;
 }
+/** "$0.42 so far", or that it is not measured yet: the one wording of money while a run works. */
+export const spentWords = (usd: number | null): string => usd === null ? "spend not measured yet" : `$${usd.toFixed(2)} so far`;
 /** RM5: "a command: npm test, 95 s" for a shell command, "the Task tool, 95 s" for any other tool. */
 export const runningWords = (r: { tool: string; elapsed_s: number; what?: string }): string => `${r.tool === "Bash" ? "a command" : `the ${r.tool} tool`}${r.what ? `: ${r.what}` : ""}, ${Math.round(r.elapsed_s)} s`;
-/** `[01:05] implement   waiting on claude session  1m00s  ETA 2m00s  (3 files, +41 -2)` */
+/** `[01:05] implement   waiting on claude session  1m00s  $0.42 so far  (3 files, +41 -2)` */
 export function formatHeartbeatLine(h: HeartbeatLine): string {
   const bits = [`waiting on ${h.running ? runningWords(h.running) : h.waitingOn}`, formatDuration(h.elapsedS)];
-  const eta = h.etaS !== undefined ? h.etaS : etaOf().estimate?.(targetOf(h.stage), h.elapsedS);
-  if (eta != null) bits.push(`ETA ${formatDuration(eta)}`);
+  if (h.usd !== undefined) bits.push(spentWords(h.usd));
   if (h.diff) bits.push(`(${h.diff.files} files, +${h.diff.insertions} -${h.diff.deletions})`);
   return `[${formatClock(h.clockS)}] ${h.stage.padEnd(NAME_WIDTH)}${bits.join("  ")}`;
 }
@@ -187,8 +183,20 @@ export function prFailureOf(notProven: readonly string[], runId: string): PrFail
   const why = l.slice(PR_NOT_OPENED.length).replace(/^engine10-push(?:-gitlab)?\.sh push-(?:pr|mr) failed \(exit \d+\): /, "").replace(/^engine10-push(?:-gitlab)?: /, "").replace(/[\x00-\x1f\x7f]+/g, " ").trim();
   return { branch: `loki/${runId}`, why: why || "the push script gave no reason", publish: publishableNote(l) ? `loki start --resume ${runId}` : null };
 }
-/** The final summary (Outcome first, A-130), section 11. Joined by "\n", no trailing newline. */
-export function formatSummary(input: SummaryInput): string {
+/** THE end of a run on the terminal: the label, the four lines (each open item on a line of its own), the pull request, what it cost and where the rest is.
+ *  The supervisor prints this and nothing else. cost: a caller's own cost words (a partly measured run). more: the file that holds the details. */
+export function endOfRun(r: RunResult, o: { cost?: string; more?: string | null; dashboard?: string | null } = {}): string[] {
+  const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH);
+  return [row("Outcome", r.label), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, HOLD_LINES).map((i) => `${pad}${plainLine(leftLine(i), 300)}`), ...(r.left.length > HOLD_LINES ? [`${pad}and ${r.left.length - HOLD_LINES} more`] : [])] : [])]),
+    ...(r.pr_url ? [row("PR", r.pr_url)] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.more ? [row("Details", o.more)] : [])];
+}
+/** What the run cost, in the words of the Cost row. */
+export function costText(c: SummaryInput["cost"]): string {
+  return c.usd != null ? `$${c.usd.toFixed(2)} (${c.provider}, ${c.tokens != null ? `${formatTokens(c.tokens)} tokens` : "tokens not measured"}${cacheText(c)}${c.note ? `; ${c.note}` : ""}${c.capUsd ? `; ${Math.round((c.usd / c.capUsd) * 100)}% of cap $${c.capUsd.toFixed(2)}` : ""})`
+    : c.measuredSessions ? `partial: $${(c.partialUsd ?? 0).toFixed(2)} for ${c.measuredSessions} of ${c.totalSessions ?? c.measuredSessions} sessions` : `not measured${c.note ? ` (${c.note})` : ""}`;
+}
+/** The run in full, for --verbose (details: without the rows endOfRun prints). Joined by "\n", no trailing newline. */
+export function formatSummary(input: SummaryInput, details = false): string {
   const pf = input.pr ? null : input.prFailed ?? null, pad1 = " ".repeat(LABEL_WIDTH);
   if (pf) input = { ...input, notProven: input.notProven.filter((n) => !n.startsWith(PR_NOT_OPENED) && !n.startsWith("not pushed: ")) }; // said once, on the PR line; never one of the items
   const prLine = input.pr
@@ -214,26 +222,7 @@ export function formatSummary(input: SummaryInput): string {
     ...((t) => (t ? [`${pad0}${t} hold nothing: see .loki/review/HANDOFF.md`] : []))(holdsNothingText(holdsNothingLines(dl, input.flaky)))] : []; // #765: the same list the Control Plane counts
   const npLines = dl ? [] : held.length > 0 ? [...held.map((l, i) => `${i === 0 ? labelCol("NOT PROVEN") : pad}${l}`), ...(alsoBody2 ? [`${pad}also: ${alsoBody2}`] : [])]
     : restBody2 ? [`${labelCol("NOT PROVEN")}${restBody2}`] : [];
-  const costLine =
-    input.cost.usd != null
-      ? `${labelCol("Cost")}$${input.cost.usd.toFixed(2)} (${input.cost.provider}, ${input.cost.tokens != null ? `${formatTokens(input.cost.tokens)} tokens` : "tokens not measured"}${cacheText(input.cost)}${input.cost.note ? `; ${input.cost.note}` : ""}${input.cost.capUsd ? `; ${Math.round((input.cost.usd / input.cost.capUsd) * 100)}% of cap $${input.cost.capUsd.toFixed(2)}` : ""})`
-      : input.cost.measuredSessions
-        ? `${labelCol("Cost")}partial: $${(input.cost.partialUsd ?? 0).toFixed(2)} for ${input.cost.measuredSessions} of ${input.cost.totalSessions ?? input.cost.measuredSessions} sessions`
-        : `${labelCol("Cost")}not measured${input.cost.note ? ` (${input.cost.note})` : ""}`;
   const stagesStr = input.stages.map((s) => `${s.label} ${formatDuration(s.seconds)}`).join(", ") + ((slow) => (slow ? `; slowest: ${slow.label} ${Math.min(100, Math.round((slow.seconds / input.wallS) * 100))}%` : ""))(input.wallS > 0 ? input.stages.filter((s) => s.seconds > 0).reduce<{ label: string; seconds: number } | null>((a, s) => (a && a.seconds >= s.seconds ? a : s), null) : null); // TEN-SPEED-03: slowest stage share of wall; needs real durations and wall
   const timeLine = `${labelCol("Time")}${formatDuration(input.wallS)} (${stagesStr})${input.firstSealed === true ? " - first sealed PR in this repo" : ""}`;
-  return [verdictLine, ...dlLines, ...(input.reason ? [`${labelCol("Reason")}${input.reason}`] : []), prLine, ...(input.merges ? [plainLine(input.merges, 120)] : []), ...receiptLine, ...npLines, ...(input.assumed ? input.assumed.split("\n") : []), costLine, ...(input.cost.stageShares ? [`${labelCol("Spend")}${input.cost.stageShares}`] : []), timeLine].join("\n");
-}
-/** Section 3: eta.ts is optional; when absent, ETAs are omitted. */
-export type EtaEstimator = (targetS: number | null, elapsedS: number) => number | null;
-/** modulePath is injectable for tests; production callers omit it and get "./eta.ts". */
-export async function estimateEtaS(targetS: number | null, elapsedS: number, modulePath = "./eta.ts"): Promise<number | null> {
-  let mod: { estimate?: EtaEstimator };
-  try {
-    mod = (await (modulePath === "./eta.ts" ? registryLoader(modulePath) : import(modulePath))) as { estimate?: EtaEstimator };
-  } catch (err) { // Only a missing module means "no ETA yet"; any other import error is a bug.
-    const e = err as { code?: string; message?: string }; if (e?.code === "ERR_MODULE_NOT_FOUND" || /Cannot find module|Module not found/i.test(String(e?.message ?? err))) return null; throw err;
-  }
-  if (typeof mod.estimate !== "function") return null;
-  try { return mod.estimate(targetS, elapsedS); } catch { return null; }
+  return [...(details ? [] : [verdictLine, ...dlLines]), ...(input.reason ? [`${labelCol("Reason")}${input.reason}`] : []), ...(details ? [] : [prLine]), ...(input.merges ? [plainLine(input.merges, 120)] : []), ...receiptLine, ...npLines, ...(input.assumed ? input.assumed.split("\n") : []), ...(details ? [] : [`${labelCol("Cost")}${costText(input.cost)}`]), ...(input.cost.stageShares ? [`${labelCol("Spend")}${input.cost.stageShares}`] : []), timeLine].join("\n");
 }

@@ -32,8 +32,8 @@ import { safeGit } from "../util/safe_git.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { formatDuration, type Outcome } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts"; import { withoutOwnLead } from "../engine10/closure.ts";
-import { holdsNothingLines, holdsNothingText, itemLine, flakyOf, type DisplayLabel } from "../engine10/hold_labels.ts";
-import { controlRunLink, firstIncompleteStage } from "./run_outputs.ts";
+import { holdsNothingLines, holdsNothingText, itemLine, flakyOf, quoteSafe, type DisplayLabel } from "../engine10/hold_labels.ts";
+import { controlRunLink, firstIncompleteStage, settleResult } from "./run_outputs.ts";
 import { colorDisabled } from "./colors.ts";
 import { clipWords, collapseNotProven } from "./term_width.ts";
 import { STANDARDS_REPORTED_ONLY, stdText } from "./knowledge.ts";
@@ -146,14 +146,9 @@ export function formatRunSummary(i: RunSummaryInput, opts: { json?: boolean; col
   return `${lines.join("\n")}\n`;
 }
 
-/** #765: the default output's tail, under the summary block. Each thing has a line of its own and nothing is folded into the Spend or Time line: the
- *  dashboard link (so a terminal's click target is the URL alone), the readiness line, the risk line, then one "Next:" line that carries the next
- *  command, the files changed, the uncovered requirements, the handoff pointer and the one-line proof card. Absent parts print nothing. */
-export function withNextBlock(out: string, i: RunSummaryInput, t: { review?: string; readiness?: string; risk?: string | null; proof?: string | null } = {}): string {
-  const files = i.filesChanged == null ? "files unknown" : `${i.filesChanged} file${i.filesChanged === 1 ? "" : "s"} changed${i.insertions != null && i.deletions != null ? ` (+${i.insertions} -${i.deletions})` : ""}`;
-  const lc = (x: string): string => `${x.charAt(0).toLowerCase()}${x.slice(1)}`, tail = [i.uncovered ? uncoveredNote(i.uncovered) : "", t.review ?? "", t.proof ? lc(t.proof) : ""].filter(Boolean);
-  const lines = [out.replace(/\n+$/, ""), ...(i.dashboardUrl ? [`Dashboard:  ${i.dashboardUrl}`] : []), ...(t.readiness ? [t.readiness] : []), ...(t.risk ? [t.risk] : [])];
-  return `${lines.join("\n")}\nNext:       ${i.next}  (${files})${tail.length ? `; ${tail.join("; ")}` : ""}\n`;
+/** The end of a run (output.ts endOfRun) with the link to its page in the dashboard, when one is running. */
+export function withNextBlock(out: string, i: Pick<RunSummaryInput, "dashboardUrl">, _t: object = {}): string {
+  return i.dashboardUrl ? `${out.replace(/\n+$/, "")}\nDashboard:  ${i.dashboardUrl}\n` : out;
 }
 
 /** The run's own head: its kept loki/<runId> branch (the checkout is back on the start branch), else HEAD. */
@@ -196,8 +191,7 @@ export function withRiskLine(out: string, line: string | null, maxLines = 7, ext
   return body.split("\n").length + 1 + extraLines > maxLines ? out : `${body}\n${line}\n`;
 }
 
-/** Quoted text put in a pull request body or HANDOFF.md: one line, closing keywords broken so the text cannot close an issue, and an @ before a name broken so it notifies nobody. */
-export const quoteSafe = (t: string): string => t.replace(/[\r\n]+/g, " ").trim().replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)(?=[\w./-]*#\d|https?:)/gi, "$1 -$2").replace(/@(?=[A-Za-z0-9])/g, "@\u200b");
+export { quoteSafe } from "../engine10/hold_labels.ts"; // one quoting rule for every text put on GitHub
 /** RELEASE A WHAT I ASSUMED: what the run assumed about the request, read from its events as machine.ts joined them (intake's own choice lines, then the
  *  understand call's decisions and assumptions), and the understand call's summary (outcome, failure) from the plan stage, completed or skipped. */
 export type Understood = { outcome?: unknown; failure?: unknown } | null | undefined;
@@ -417,6 +411,7 @@ export function composeHandoff(f: HandoffFacts): HandoffInput {
 }
 /** Atomic write of HANDOFF.md and handoff.json; returns the markdown, or null when nothing could be written. Never throws. */
 export function writeHandoff(f: HandoffFacts): string | null {
+  try { settleResult(join(f.repoDir, ".loki", "runs", f.runId), f.runId); } catch { /* the run's result is worked out again by whoever reads it */ }
   try {
     const h = composeHandoff(f), dir = join(f.repoDir, ".loki", "review"), md = renderHandoff(h);
     mkdirSync(dir, { recursive: true });
