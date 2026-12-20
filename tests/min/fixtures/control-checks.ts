@@ -161,6 +161,13 @@ await leg("K4 the detail splits what checkRunFor really writes, for every kind, 
   eq(tested.length, 1, "one block to copy"); ok(tested[0].text.startsWith("```loki-test path=tests/login.test.ts\nit('logs in twice'") && tested[0].text.includes("looks like a heading") && tested[0].text.trimEnd().endsWith("Check: `npx vitest run tests/login.test.ts`"), `the block is what goes into the issue: ${tested[0].text}`);
 });
 
+await leg("K4c the plain reason leaves out the command, which stays under What ran; a reason with no command, or a result with none, is whole; a test's name is drawn as code", () => {
+  const cmd = `cd 'backend' && PATH="$PWD/node_modules/.bin:$PATH" vitest run 'tests/unit/${"long-name-".repeat(40)}.test.ts'`, why = "the pull request's tests fail in Loki's container (exit 1), so Loki cannot tell whether the change or the container is the cause";
+  const run = vp.checkRunFor({ ...RES["NOT_PROVEN"]!, checks: [cmd], reasons: [`${why}: ${cmd}`], firstError: "boom", firstErrorTest: "tests/a.test.ts" }, "b".repeat(40)), t = ck.splitCheck(run.output.summary);
+  eq([ck.withoutCommand(`${why}: ${cmd}`, t), ck.withoutCommand("no test: none found", t), ck.withoutCommand(`${why}: ${cmd}`, { ...t, parts: [] })], [`${why}.`, "no test: none found", `${why}: ${cmd}`], "reasons");
+  const h = draw({ known: ["acme/web"], reads: { "acme/web": read(answer("acme/web", [pr("acme/web", 1, "t", { ...check("NOT_PROVEN", 5), summary: run.output.summary })])) }, query: { pr: "acme/web#1" } }), outside = words(h.slice(h.indexOf('<section class="detail"')).replace(/<details[\s\S]*?<\/details>/g, ""));
+  ok(!outside.includes("node_modules") && words(h).includes("node_modules"), `the command is only under Details: ${outside}`); ok(h.includes('<span class="cmd">tests/a.test.ts</span>') && !outside.includes("`tests"), "the test's name");
+});
 await leg("K4b the first error is shown as text above what to do next, in each form the check can write it; a pull request cannot draw markup or a link of its own", () => {
   for (const form of [(e: string) => `\n\n    ${e}`, (e: string) => ` \`${e}\``, (e: string) => `\n\n\`${e}\``, (e: string) => `\n\n\`\`\`text\n${e}\n\`\`\``]) {
     const t = ck.splitCheck((withError(form) as { summary: string }).summary); eq(t.firstError, ERR, "the error"); const why = t.parts.find((p: { name: string }) => p.name === "Why").lines.join("\n"); ok(why.includes("fail on the pull request and not on the base") && !why.includes("```"), `Why keeps its reason and no stray fence: ${why}`);

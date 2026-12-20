@@ -52,7 +52,7 @@ export function FilterBar({ specs, values, onChange, textKey = null, textLabel =
         </select></label>
       ))}
       {textKey ? <input type="search" className="lfind" style={{ margin: 0, width: 200, display: "inline-block", padding: "4px 12px" }} placeholder={textLabel} aria-label={textLabel} value={values[textKey] ?? ""} onChange={(e) => set(textKey, e.target.value)} /> : null}
-      {active.length ? <button className="iconbtn" onClick={() => onChange({})} aria-label="Clear every filter" title="Clear every filter"><Icon id="x" /></button> : null}
+      {active.length && specs.length + (textKey ? 1 : 0) > 1 ? <button className="iconbtn" onClick={() => onChange({})} aria-label="Clear every filter" title="Clear every filter"><Icon id="x" /></button> : null}
     </div>
   );
 }

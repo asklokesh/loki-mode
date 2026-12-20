@@ -108,6 +108,13 @@ export function splitCheck(summary: string): CheckText {
   return { lead: trimmed(top.filter((l) => l !== commits)), commits, firstError, errorSays, parts: rest.filter((p) => p.name !== NEXT), next: rest.find((p) => p.name === NEXT)?.lines ?? [] };
 }
 
+/** A reason without the command it ends with, which Details lists under What ran (there with ' for a backtick, and cut at a length of its own). */
+export function withoutCommand(reason: string, t: CheckText): string {
+  const ran = (t.parts.find((p) => p.name === "What ran")?.lines ?? []).map((l) => l.replace(/^- `?|`$/g, "").slice(0, 40)).filter((l) => l !== ""), plain = reason.replace(/`/g, "'");
+  const at = Math.min(...ran.map((c) => plain.indexOf(`: ${c}`)).filter((i) => i > 0));
+  return Number.isFinite(at) ? `${reason.slice(0, at)}.` : reason;
+}
+
 export type Block = { t: "p"; text: string } | { t: "list"; items: string[] } | { t: "code"; text: string; /** the text ended inside the fence: the server cuts a very long check */ cut?: boolean };
 /** The few Markdown shapes the check writes: paragraphs, one level of list, indented code, fenced code. */
 export function blocksOf(lines: readonly string[]): Block[] {
@@ -172,11 +179,11 @@ function Detail({ r, checked, now }: { r: CheckRow; checked: boolean; now: numbe
         <Chip state={state} />
         <p className="qsum" style={{ marginTop: 12, fontWeight: 600 }}>{sentenceOf(pr.check)}</p>
         {t.lead.map((l, i) => (l.trim() ? <p key={i} className="plain"><Text s={why.length ? l.replace(/ The reason is under Why\.$/, "") : l} /></p> : null))}
-        {why.length ? <p className="plain"><b>Why:</b> <Text s={why[0]!} />{why.length > 1 ? ` (${why.length - 1} more under Details)` : ""}</p> : null}
+        {why.length ? <p className="plain"><b>Why:</b> <Text s={withoutCommand(why[0]!, t)} />{why.length > 1 ? ` (${why.length - 1} more under Details)` : ""}</p> : null}
         {t.firstError ? (
           <div className="blk">
             <h3>The first error</h3>
-            <p className="plain">{t.errorSays[0]}</p>
+            <p className="plain"><Text s={t.errorSays[0] ?? ""} /></p>
             <CopyCommand cmd={t.firstError} label="Copy the error" />
             {t.errorSays[1] ? <p className="plain"><Text s={t.errorSays[1]} /></p> : null}
           </div>
