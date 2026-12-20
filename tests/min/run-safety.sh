@@ -392,7 +392,7 @@ PY
         has "usage limit ($name): run.completed is a resumable pause" "$(cat "$T/ul-$name.check")" "paused=usage_limit:True"
         [ "$(git -C "$R" branch --show-current)" = feature ] && ok "usage limit ($name): checkout is back on its start branch" || bad "usage limit ($name): checkout is on '$(git -C "$R" branch --show-current)'"
         OUT="$(cd "$R" && E2E_STUB_MODE="$mode" E2E_STUB_FIX=fixit E2E_STUB_LIMIT="$stage" E2E_STUB_LIMIT_MARK="$T/ul-$name.mark" LOKI_E10_CAP_S=1800 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"; RC=$?
-        grep -Eq "^loki: Going on with run $(basename "$(dirname "$ev")") after its [0-9]+ settled steps\." <<< "$OUT" && grep -Eq '^Outcome:[[:space:]]+VERIFIED$' <<< "$OUT" && ok "usage limit ($name): the next loki start of the same task goes on with the paused run, and it ends VERIFIED" || bad "usage limit ($name): the next start did not go on with the paused run: $(grep -E '^(loki: Going on|Outcome:)' <<< "$OUT" | tr '\n' '|')"
+        grep -Eq "^loki: Going on with run $(basename "$(dirname "$ev")") after its [0-9]+ settled steps?\." <<< "$OUT" && grep -Eq '^Outcome:[[:space:]]+VERIFIED$' <<< "$OUT" && ok "usage limit ($name): the next loki start of the same task goes on with the paused run, and it ends VERIFIED" || bad "usage limit ($name): the next start did not go on with the paused run: $(grep -E '^(loki: Going on|Outcome:)' <<< "$OUT" | tr '\n' '|')"
         python3 -I - "$ev" "$stage" <<'PY' > "$T/ul-$name.resume" 2>&1
 import json, sys
 ev = [json.loads(l) for l in open(sys.argv[1])]
