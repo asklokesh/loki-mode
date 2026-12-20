@@ -2,7 +2,7 @@
 // "Search or do anything", New work) and the theme switch. Under 980px the sidebar is a drawer behind the menu button. Children are the main pane.
 // Also the two states every page shares: EmptyState (nothing to show: one sentence, one next step) and Loading (grey bars with their words).
 // Renders with no browser globals, so it can be drawn to static markup.
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { WhoAmI } from "../api";
 import { href, HUB_TITLES, type HubPage } from "../lib/router";
 import { goalIdOf, SERVICE_DOWN, TITLES, type View } from "../lib/model";
@@ -11,6 +11,8 @@ import { Icon, Sprite, type IconId } from "./Icon";
 /** The palette key as this computer names it: Cmd K on a Mac, Ctrl K elsewhere (a lower-case k steps the list, so the hint never shows K alone). */
 const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "") ? "Cmd" : "Ctrl";
 
+/** Repositories listed in the sidebar before a find box takes over. */
+const REPO_LIST = 10;
 const NAV: [View, IconId][] = [["needs", "inbox"], ["running", "run"], ["delivered", "check"], ["all", "all"]];
 /** The sidebar's words where they differ from the page titles in model.ts. */
 const LABEL: Partial<Record<View, string>> = { spend: "Spend and results" };
@@ -58,6 +60,8 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
   /** open pull requests whose "Loki verify" check is red (lib/data.ts useRedChecks); null: not known, so no number is shown */ redChecks?: number | null;
   children: ReactNode;
 }) {
+  const [find, setFind] = useState("");
+  const listed = repos.length <= REPO_LIST ? repos : find.trim() ? repos.filter((r) => r.toLowerCase().includes(find.trim().toLowerCase())) : repos.slice(0, REPO_LIST); // past ten, ten are listed and a box finds the rest
   const cur = (v: View): "page" | undefined => (!hub && view === v ? "page" : undefined);
   const close = (): void => setNavOpen(false);
   // The drawer (under 980px): opening it moves the focus into it; Escape closes it and gives the focus back to the menu button.
@@ -87,7 +91,8 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
           {NAV.map(([v, i]) => link(v, i, v === "needs"))}
           {hubLink("checks", "change", redChecks)}
           <div className="sec">Repositories</div>
-          {repos.length === 0 ? <div className="repo none">{counts.all ? "No name recorded yet" : "None seen yet"}</div> : repos.map((r) => (
+          {repos.length > REPO_LIST ? <input className="lfind" type="search" placeholder="Find a repository" aria-label="Find a repository" value={find} onChange={(e) => setFind(e.target.value)} style={{ margin: "2px 8px 6px", width: "calc(100% - 16px)" }} /> : null}
+          {repos.length === 0 ? <div className="repo none">{counts.all ? "No name recorded yet" : "None seen yet"}</div> : listed.map((r) => (
             <a key={r} className={`repo${repo === r ? " filtered" : ""}`} href={href.repo(r)} aria-current={hub === "repo" && repoPage === r ? "page" : undefined} onClick={close}><i />{r}</a>
           ))}
           <div className="sec">More</div>

@@ -1,7 +1,7 @@
 // One repository's page (#repo/<name>): its pieces of work with attempts and spend (GET /v1/work?repo=), the totals they add up to, and what
 // Loki knows about it (GET /v1/repo/knowledge: the instructions files and notes as the route returns them). Read only. Hand in work opens New
-// work with this repository set when the shell passes onHandIn; without it the button is not drawn. Its open GitHub issues, with a start of several,
-// are the Open issues card (RepoIssues.tsx), drawn above the work list. The Loki verify card (VerifySetup.tsx) comes first: it needs no earlier run.
+// work with this repository set when the shell passes onHandIn; without it the button is not drawn. The totals and the work come first, a page of rows at a time;
+// then the Loki verify card (VerifySetup.tsx, it needs no earlier run) and its open GitHub issues, with a start of several (the Open issues card, RepoIssues.tsx).
 import { useEffect, useState, type ReactNode } from "react";
 import { getKnowledge, getRunners, getWork, HttpError, type RepoKnowledge, type Runner, type WorkItem } from "../api";
 import { href, withQuery } from "../lib/router";
@@ -11,6 +11,7 @@ import { Icon } from "./Icon";
 import { IssuesCard } from "./RepoIssues";
 import { VerifySetup } from "./VerifySetup";
 
+const ROWS = 25;
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 
 export interface RepoData { work: WorkItem[] | null; workErr: string | null; know: RepoKnowledge | null; knowErr: string | null; runners?: Runner[] | null } // runners: HUB FILTERS R2, the runners seen for this repository (null: not loaded or not served)
@@ -22,6 +23,8 @@ export const issuesCard = (name: string): ReactNode => (name ? <IssuesCard key={
 /** The repository page, pure in its props, so a test can draw it from fixed data. issues is the Open issues card (IssuesCard, or IssuesView in a test). */
 export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: string; d: RepoData; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode }) {
   const t = d.work ? workTotals(d.work) : null;
+  const [shown, setShown] = useState(ROWS);
+  useEffect(() => { setShown(ROWS); }, [name]);
   return (
     <section className="page">
       <div className="dwrap">
@@ -30,9 +33,6 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
           {onHandIn ? <button className="btn pri" onClick={() => onHandIn(name)}><Icon id="plus" />Hand in work</button> : null}
           <button className="btn" onClick={() => onShowWork(name)}>Show its runs in All work</button>
         </div>
-
-        {name ? <VerifySetup key={name} repo={name} /> : null}
-        {issues ?? null}
 
         {d.workErr ? <div className="err" role="status">{d.workErr}</div>
           : !t ? <div className="empty">Loading</div>
@@ -46,7 +46,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
               {d.work!.length === 0 ? <div className="card"><p className="plain">This Hub has no work from this repository yet.</p></div> : (
                 <div className="card flush"><div className="tw"><table>
                   <thead><tr><th>Work</th><th>Now</th><th className="num">Attempts</th><th className="num">Spent</th><th>Last attempt</th></tr></thead>
-                  <tbody>{d.work!.map((w) => (
+                  <tbody>{d.work!.slice(0, shown).map((w) => (
                     <tr key={w.id}>
                       <td><a className="lnk" href={workHref(w)} style={{ fontWeight: 500 }}>{w.title}</a>{w.issue_ref ? <div className="sub">{w.issue_ref}</div> : null}</td>
                       <td><span className={labelClass(w.label)}>{labelText(w.label)}</span></td>
@@ -57,8 +57,12 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
                   ))}</tbody>
                 </table></div></div>
               )}
+              {d.work!.length > shown ? <button className="more" onClick={() => setShown((n) => n + ROWS)}>Show {Math.min(ROWS, d.work!.length - shown)} more of {d.work!.length - shown}</button> : null}
             </>
           )}
+
+        {name ? <VerifySetup key={name} repo={name} /> : null}
+        {issues ?? null}
 
         {d.runners && d.runners.length ? (
           <div className="card">

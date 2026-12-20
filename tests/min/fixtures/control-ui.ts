@@ -1161,6 +1161,18 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
     const startBtnOff = (h: string, label: string) => new RegExp(`<button class="btn pri"[^>]*disabled=""[^>]*>${label}</button>`).test(h);
 
+    // Plants (each turned its leg red, then restored): the work table draws every row (R1); the setup card above the totals again (R1); the sidebar lists every repository (R2).
+    await leg("R1 the repository page leads with its totals and its work, a page of rows at a time; the setup and the issues come after", () => {
+      const w = (n: number) => ({ id: `w${n}`, change_id: `c${n}`, title: `Piece ${n}`, issue_ref: `acme/api#${n}`, label: "VERIFIED", attempts: 1, cost_usd_total: 1, latest: { source_id: "s", run_id: `r${n}`, started_at: "2026-12-09T00:00:00Z", cost_usd: 1, pr_url: null } });
+      const many = html(createElement(rp.RepoView, { name: "acme/api", d: { work: Array.from({ length: 60 }, (_, i) => w(i + 1)), workErr: null, know: null, knowErr: null }, onShowWork: noop, issues: createElement(ri.IssuesView, props()) }));
+      eq([(many.match(/>Piece \d+</g) ?? []).length, many.includes("Show 25 more of 35")], [25, true], "25 rows and the button");
+      ok(many.indexOf("Pieces of work") < many.indexOf("Piece 1<") && many.indexOf("Piece 25<") < many.indexOf("Loki verify on pull requests") && many.indexOf("Loki verify on pull requests") < many.indexOf(">Open issues</h2>"), "the order is totals, work, setup, issues");
+    });
+    await leg("R2 past ten repositories the sidebar lists ten and a box finds the rest", async () => {
+      const sh = await import(join(ui, "components/Shell.tsx")), rs = Array.from({ length: 13 }, (_, i) => `acme/r${String(i).padStart(2, "0")}`), h = html(createElement(sh.Shell, { view: "needs", counts: {}, repos: rs, repo: null, onRepo: () => {}, open: false, navOpen: false, setNavOpen: () => {}, onNew: () => {}, onToggleTheme: () => {}, theme: null, children: null }));
+      eq([(h.match(/class="repo"/g) ?? []).length, h.includes('aria-label="Find a repository"')], [10, true], "ten and a box");
+      ok(!html(createElement(sh.Shell, { view: "needs", counts: {}, repos: rs.slice(0, 10), repo: null, onRepo: () => {}, open: false, navOpen: false, setNavOpen: () => {}, onNew: () => {}, onToggleTheme: () => {}, theme: null, children: null })).includes("Find a repository"), "a box with ten or fewer");
+    });
     await leg("repo issues: the repository page lists open issues with a check box, labels and when each changed; covered and leased rows are disabled and say why", () => {
       const h = page(createElement(ri.IssuesView, props()));
       for (const t of [">Open issues</h2>", "#11 Login fails on Safari", "<span class=\"lbl\">bug</span>", "<span class=\"lbl\">p1</span>", ">3h ago</time>", ">2d ago</time>", "Loki has run on it before", "Another run is working on it now", "An open Loki pull request already covers it", ">Select all</button>", ">Clear</button>"])
