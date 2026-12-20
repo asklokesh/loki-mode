@@ -522,7 +522,7 @@ fi
 grep -qx 'already False' <<< "$F" && grep -q '"covering_open": \[30\]' <<< "$F" && grep -q '"stop": null' <<< "$F" \
     && ok "preflight: the issue.preflight event fired with the open covering pull request and no stop" || bad "preflight: event or already_satisfied wrong on the open run"
 grep -qx 'receipt_rows 30,31' <<< "$F" && ok "preflight: the receipt carries the prior art rows" || bad "preflight: the receipt lacks the prior art rows: $(grep '^receipt_rows' <<< "$F")"
-grep -q 'open pull request(s) #30 say they close acme/calc#7' "$T/pf-open.out" && ok "preflight: the terminal names the open pull request before the run" || bad "preflight: no terminal line about the open pull request"
+grep -q '^loki: another open pull request says it closes acme/calc#7: #30\. Not merged, so this run goes on' "$T/pf-open.out" && ok "preflight: the terminal names the open pull request before the run" || bad "preflight: no terminal line about the open pull request"
 
 pf_run merged PF_MODE=merged
 F="$(cat "$T/pf-merged.facts")"
@@ -532,9 +532,9 @@ grep -qx 'already True' <<< "$F" && grep -q '^evidence \["pull request #32 ' <<<
 grep -qx 'receipt_stop 32' <<< "$F" && ok "preflight: the receipt records the stop and its pull request" || bad "preflight: the receipt lacks the stop"
 grep -q 'already covered: merged pull request #32' "$T/pf-merged.out" && ok "preflight: the terminal says which pull request covers the issue" || bad "preflight: no terminal line about the covering pull request"
 # 12.0.0: the stop is a result of its own: Outcome ALREADY_SATISFIED, exit code 0, the Done line names the covering pull request and its evidence, nothing is left and nobody
-# is to act. The receipt still reads PARTIAL (no check ran). The one command offered is the start over with --fresh. A change to any of it is a decision, not a side effect.
+# is to act. The receipt reads the same word. The one command offered is the start over with --fresh. A change to any of it is a decision, not a side effect.
 # Plant: displayLabel ignores facts.preflightStop: the Outcome and Done lines no longer name the covering pull request and this cell goes red.
-[ "$(cat "$T/pf-merged.rc")" = "0" ] && grep -qx 'verdict PARTIAL' <<< "$F" && grep -Eq '^Outcome: +ALREADY_SATISFIED$' "$T/pf-merged.out" && grep -q '^Done: *merged pull request #32 covers it already\. Evidence: ' "$T/pf-merged.out" && grep -qx 'Left: *nothing' "$T/pf-merged.out" && grep -qx 'Who: *nobody' "$T/pf-merged.out" \
+[ "$(cat "$T/pf-merged.rc")" = "0" ] && grep -qx 'verdict ALREADY_SATISFIED' <<< "$F" && grep -Eq '^Outcome: +ALREADY_SATISFIED$' "$T/pf-merged.out" && grep -q '^Done: *merged pull request #32 covers it already\. Evidence: ' "$T/pf-merged.out" && grep -qx 'Left: *nothing' "$T/pf-merged.out" && grep -qx 'Who: *nobody' "$T/pf-merged.out" \
     && ok "preflight: the merged stop is ALREADY_SATISFIED with exit code 0 and the Done line names the covering pull request" || bad "preflight: the merged stop ended rc $(cat "$T/pf-merged.rc"), $(grep '^verdict' <<< "$F"), $(grep '^Outcome:' "$T/pf-merged.out")"
 HO="$T/pf-merged/.loki/review/HANDOFF.md"
 grep -qx 'Next: *Nothing to do\. If you want it built anyway, start over: loki start acme/calc#7 --fresh' "$T/pf-merged.out" && ! grep -qi 'no tests ran' "$T/pf-merged.out" \
