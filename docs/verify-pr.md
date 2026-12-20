@@ -118,7 +118,11 @@ person's issue or comment, and Loki does not look at who edited it.
 - Install scripts run only for packages the base commit already lets run them: the ones npm and Yarn 1 run, the ones pnpm's
   settings allow (`allowBuilds`, `onlyBuiltDependencies`), and bun's `trustedDependencies`. They download or compile the files
   of native modules such as bcrypt. They run in the install container of the base commit: it has a network, no token and no source. For
-  the pull request's own dependencies no script runs: Loki copies the built files of the packages that did not change.
+  the pull request's own dependencies no script runs: Loki copies the built files of the packages that both lockfiles describe
+  in the same words.
+- The pull request cannot change how that install works: its `.npmrc`, `.yarnrc` and `bunfig.toml` are not used there (the base
+  commit's are), and a new pnpm setting, a package manager named by an address or a new package from git comes out blocked,
+  with the reason.
   Browsers are not downloaded. Tests that need a browser, a database or a system library that is not in the image fail on
   both commits, and Loki says it cannot tell.
 - For Python, requirements files for tests in the folders above the tested one are installed too.
@@ -157,7 +161,8 @@ When no independent check holds, Loki uses the test files the pull request adds 
    passes this rule when every failing test (by name) already fails on the base commit; the result names them. The
    same rule applies to VERIFIED. When the suite says nothing on either commit (it runs out of time on both, or ends on both
    with the same error code and no test report), the result stays TESTED and its title says the full suite could not be judged:
-   other tests were not checked. VERIFIED is refused then.
+   other tests were not checked. The same holds when no test of the suite passes on either commit. VERIFIED is refused then.
+   Loki does not notice a test that passed on the base commit and no longer runs at all on the pull request.
 4. Changed test runner configuration, deleted test files, and changed files that the runner loads before any test starts do
    not stop TESTED, because the same author wrote the tests anyway. The result names them, so a reader can look there
    first. Changed runner configuration is laid over the base commit together with the tests.
