@@ -3,7 +3,7 @@
 // work with this repository set when the shell passes onHandIn; without it the button is not drawn. Its open GitHub issues, with a start of several,
 // are the Open issues card (RepoIssues.tsx), drawn above the work list. The Loki verify card (VerifySetup.tsx) comes first: it needs no earlier run.
 import { useEffect, useState, type ReactNode } from "react";
-import { getKnowledge, getRunners, getWork, HttpError, notServed, type RepoKnowledge, type Runner, type WorkItem } from "../api";
+import { getKnowledge, getRunners, getWork, HttpError, type RepoKnowledge, type Runner, type WorkItem } from "../api";
 import { href, withQuery } from "../lib/router";
 import { ago, workHref } from "../lib/model";
 import { labelClass, labelText, piecesCaption, spentCaption, usd, workMoney, workTotals } from "../lib/pages";
@@ -13,7 +13,7 @@ import { VerifySetup } from "./VerifySetup";
 
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 
-export interface RepoData { work: WorkItem[] | null; workErr: string | null; workMissing: boolean; know: RepoKnowledge | null; knowErr: string | null; runners?: Runner[] | null } // runners: HUB FILTERS R2, the runners seen for this repository (null: not loaded or not served)
+export interface RepoData { work: WorkItem[] | null; workErr: string | null; know: RepoKnowledge | null; knowErr: string | null; runners?: Runner[] | null } // runners: HUB FILTERS R2, the runners seen for this repository (null: not loaded or not served)
 
 /** The Open issues card of one repository, keyed by it: going to another repository's page mounts a new card (fresh list, selection and result),
  *  so a start still in flight on the old one can never fill the new page with the old repository's issues or answer. */
@@ -34,8 +34,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
         {name ? <VerifySetup key={name} repo={name} /> : null}
         {issues ?? null}
 
-        {d.workMissing ? <div className="card"><p className="plain">This control service does not list pieces of work yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</p></div>
-          : d.workErr ? <div className="err" role="status">{d.workErr}</div>
+        {d.workErr ? <div className="err" role="status">{d.workErr}</div>
           : !t ? <div className="empty">Loading</div>
           : (
             <>
@@ -92,14 +91,14 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
 
 /** Loads the repository's work (again when the runs change: tick) and its knowledge (once per repository). */
 export function Repo({ name, onShowWork, onHandIn, tick = 0 }: { name: string; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; tick?: number }) {
-  const [d, setD] = useState<RepoData>({ work: null, workErr: null, workMissing: false, know: null, knowErr: null });
-  useEffect(() => { setD({ work: null, workErr: null, workMissing: false, know: null, knowErr: null }); }, [name]);
+  const [d, setD] = useState<RepoData>({ work: null, workErr: null, know: null, knowErr: null });
+  useEffect(() => { setD({ work: null, workErr: null, know: null, knowErr: null }); }, [name]);
   useEffect(() => {
     if (!name) return;
     let alive = true;
     const put = (p: Partial<RepoData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
-    getWork({ bucket: "all", repo: name }).then((w) => put({ work: w.work, workErr: null, workMissing: false }))
-      .catch((e: unknown) => put({ work: null, workErr: (e as Error).message, workMissing: notServed(e) }));
+    getWork({ bucket: "all", repo: name }).then((w) => put({ work: w.work, workErr: null }))
+      .catch((e: unknown) => put({ work: null, workErr: (e as Error).message }));
     return () => { alive = false; };
   }, [name, tick]);
   useEffect(() => {

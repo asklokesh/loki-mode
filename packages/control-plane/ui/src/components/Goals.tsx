@@ -1,14 +1,14 @@
-// The Goals page (#goals, #goal/<id>): one goal handed over and worked on in parts. What waits for a person comes first, then what the goal promised and
+// The page of one goal (#goal/<id>), opened from its row in the work list: one goal handed over and worked on in parts. What waits for a person comes first, then what the goal promised and
 // what is proven, its parts, its pull request, and how to tell it something or stop it. New file: no component owns a program (WorkList and Changes own runs).
 // It reads GET /v1/programs and GET /v1/programs/:id, which read the program's own record through `loki status`; nothing is kept on either side.
-// GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads, and owns the focus.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+// GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
 import { authToken, failIfNotOk, getPrState, getRunDetail, HttpError, startRun, STEER_MAX, steerLength, type PrStates, type QuestionCard as Card } from "../api";
 import { useStartWatch } from "../lib/data";
-import { ago, duration } from "../lib/model";
+import { duration } from "../lib/model";
 import { hubGet, labelClass, labelText, usd } from "../lib/pages";
-import { href, useRoute, withQuery } from "../lib/router";
+import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
 import { Icon, type IconId } from "./Icon";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
@@ -36,7 +36,6 @@ export interface GoalsAnswer { read_at: string; programs: Goal[]; skipped: { rep
 /** One goal in one folder: the same goal text in two folders is two goals with one id. */
 const keyOf = (g: { program_id: string; repo: string }): string => `${g.program_id} ${g.repo}`;
 const twice = (g: Goal, all: readonly Goal[]): boolean => all.some((x) => x.program_id === g.program_id && x.repo !== g.repo);
-const addressOf = (g: Goal, all: readonly Goal[]): string => withQuery(href.goal(g.program_id), twice(g, all) ? { repo: g.repo } : {});
 const pick = (gs: readonly Goal[], id: string | null, repo: string | null): Goal | null => gs.find((g) => g.program_id === id && (!repo || g.repo === repo)) ?? null;
 /** One read. data stays while a newer read runs or fails, so nothing vanishes under the reader. */
 export interface Read<T> { data: T | null; error: string | null; status: number; loading: boolean; at: number }
@@ -124,9 +123,6 @@ export function chipOf(g: Goal): { word: string; cls: string; tone: Tone; icon: 
   if (g.state === "running") return { word: "Running", cls: labelClass("RUNNING"), tone: "run", icon: "run" };
   return g.state === "waiting" ? { word: "Waiting", cls: labelClass(""), tone: "idle", icon: "run" } : { word: "Not known", cls: labelClass(""), tone: "idle", icon: "why" };
 }
-const rank = (g: Goal): number => (waitsFor(g) ? 0 : isStopped(g) || stopping(g) ? 1 : { stopped: 1, running: 2, waiting: 2, unknown: 3, finished: 4 }[g.state]);
-/** The goals that wait for a person first, then the stopped, the working and the finished ones; as read among equals. */
-export const inOrder = (gs: readonly Goal[]): Goal[] => gs.map((g, i) => ({ g, i })).sort((a, b) => rank(a.g) - rank(b.g) || a.i - b.i).map((x) => x.g);
 /** What it cost so far. A run without a price is named, never counted as nothing. */
 export function costOf(g: Goal): string {
   if (!g.cost_runs) return "no part has run yet";
@@ -136,12 +132,10 @@ export function costOf(g: Goal): string {
 /** The registry's own word on long goals: code only until a real run is recorded (loki-ts/src/cli/registry.ts, `loki start --program`). */
 export const unprovenYet = (): boolean => { const f = REGISTRY.find((c) => c.name === "start")?.flags?.find((x) => x.name === "--program"); return !f || evidenceOf(f).cls === "code-only"; };
 export const NEW_LINE = "Long goals are new: no run on a real project has been recorded yet. Each finished part carries its own proof.";
-export const NONE = "No long goal on this machine. Start one from New work: tick \"Work on this as a long goal, in parts\".";
-const STARTING = "Starting your goal. It shows here as soon as Loki has opened it.";
 export const NOT_HERE = "Goals are read from the folders on the machine that serves the Hub, so open the Hub there.";
 
 // ---- one goal ----
-const FG2 = { color: "var(--fg2)" }, WRAP = { gridColumn: "2/-1", whiteSpace: "normal", overflowWrap: "anywhere", color: "var(--fg2)" } as const;
+const FG2 = { color: "var(--fg2)" };
 /** The part an id names: the one whose receipt is asked for, else the one that counts now (an id planned again in a later round is in the list twice). */
 const partOf = (g: Goal, id: string, receipt?: string): GoalPart | undefined => { const ps = g.parts.filter((p) => p.id === id); return ps.find((p) => receipt && p.receipt === receipt) ?? ps.find((p) => p.state !== "superseded") ?? ps.at(-1); };
 /** A part's name, linked to its run's page when the Hub has that run. */
@@ -367,7 +361,7 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
   );
 }
 
-function Detail({ g, prs, going, children, ...acts }: { g: Goal; prs: PrStates | null; going: boolean; children?: ReactNode } & Acts) {
+function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrStates | null; going: boolean; back: Back; children?: ReactNode } & Acts) {
   // What a stop does, in the route's words, for as long as it is true; the focus goes there, because the button that had it is gone. The same when a goal goes on.
   const [effect, setEffect] = useState<{ t: string; ending: boolean } | null>(null), now = useRef<HTMLParagraphElement>(null), ending = stopping(g), still = isStopped(g), did = useRef<"stop" | "go" | null>(null);
   useEffect(() => {
@@ -377,7 +371,7 @@ function Detail({ g, prs, going, children, ...acts }: { g: Goal; prs: PrStates |
   const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), more = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, kept = g.parts.filter((p) => p.receipt), wrote = g.parts.filter((p) => p.note);
   return (
     <div className="in">
-      <a className="back" href={href.hub("goals")}><Icon id="back" />Goals</a>
+      <div className="ihead"><a className="back" href={back.href}><Icon id="back" />{back.label}</a><button type="button" className="btn ghost" onClick={acts.onActed}>Refresh</button></div>
       {children}
       <div className="dh">
         <p className="meta" style={{ ...FG2, marginTop: 4 }}>{g.repo}</p>
@@ -417,63 +411,30 @@ function Detail({ g, prs, going, children, ...acts }: { g: Goal; prs: PrStates |
 }
 
 // ---- the page ----
+/** Where "back" goes: the list the goal was opened from. */
+export interface Back { href: string; label: string }
 export interface GoalsViewProps extends Acts {
-  list: Read<GoalsAnswer>; /** the goal in the address */ id?: string | null; /** its folder, when two hold the same goal */ repo?: string | null; /** that goal, read on its own: its parts then carry their runs */ one?: Read<Goal> | null;
-  /** the detail is not on screen until a row is opened (a narrow window) */ narrow?: boolean; now?: number; prs?: PrStates | null; codeOnly?: boolean;
-  /** a goal was started a moment ago and the machine does not list it yet */ starting?: boolean; /** the goal on screen was set going again a moment ago */ going?: boolean; onRefresh?: () => void;
+  list: Read<GoalsAnswer>; /** the goal in the address */ id: string; /** its folder, when two hold the same goal */ repo?: string | null; /** that goal, read on its own: its parts then carry their runs */ one?: Read<Goal> | null;
+  now?: number; prs?: PrStates | null; codeOnly?: boolean; /** the goal on screen was set going again a moment ago */ going?: boolean; back: Back;
 }
 const away = (r: Read<unknown> | null | undefined): boolean => r?.status === 403;
 
-export function GoalsView({ list, id = null, repo = null, one = null, narrow = false, now = Date.now(), prs = null, codeOnly = unprovenYet(), starting = false, going = false, onRefresh, ...acts }: GoalsViewProps) {
-  const goals = inOrder(list.data?.programs ?? []), skipped = list.data?.skipped ?? [], row = id ? pick(goals, id, repo) : narrow ? null : goals[0] ?? null;
+export function GoalsView({ list, id, repo = null, one = null, prs = null, codeOnly = unprovenYet(), going = false, back, ...acts }: GoalsViewProps) {
+  const row = pick(list.data?.programs ?? [], id, repo);
   const open = one?.data && (row ? keyOf(one.data) === keyOf(row) : one.data.program_id === id) ? one.data : row;
   const fresh = codeOnly ? <p className="note info" style={{ marginTop: 4 }}>{NEW_LINE}</p> : null;
-  const again = <button type="button" className="btn" onClick={onRefresh} disabled={list.loading}>{list.loading ? "Reading" : list.data ? "Refresh" : "Try again"}</button>;
-  const skips = skipped.map((k) => <div key={k.repo} className="note warn" role="status">Could not read {k.repo}. {k.why}</div>);
-
-  if ((away(list) && !list.data) || (id && away(one) && !open)) return <section className="page"><div className="dwrap"><EmptyState say={NOT_HERE} /></div></section>;
-  if (!open && !goals.length && !id) return (
-    <section className="page" aria-label="Goals"><div className="dwrap">
-      {list.data ? <>{skips}<div role="status"><EmptyState say={starting ? STARTING : NONE} next={again} /></div>{codeOnly ? <p className="note" style={{ ...FG2, textAlign: "center", margin: "0 auto" }}>{NEW_LINE}</p> : null}</>
-        : list.error ? <EmptyState say={list.error} next={again} /> : <Loading what="Reading the goals in this machine's folders" rows={5} />}
-    </div></section>
-  );
+  const gone = <a className="btn" href={back.href}>{back.label}</a>;
+  if ((away(list) && !list.data) || (away(one) && !open)) return <section className="page"><div className="dwrap"><EmptyState say={NOT_HERE} next={gone} /></div></section>;
   return (
-    <div className={`split${id ? " open" : ""}`} style={{ gridColumn: "1/-1" }}>
-      <section className="list" aria-label="Goals" aria-busy={list.loading}>
-        <div style={{ padding: "4px 8px 12px" }}>
-          {fresh}
-          <div className="ihead" style={{ marginTop: 8 }}>
-            <p className="plain" style={{ marginTop: 0 }}>Handed over once, done in parts, each with its own proof.{list.data ? <span aria-live="off"> Read {ago(list.data.read_at, now)}.</span> : null}</p>
-            <button type="button" className="btn ghost" onClick={onRefresh} disabled={list.loading}>{list.loading ? "Reading" : "Refresh"}</button>
+    <section className="detail" aria-label="The goal">
+      {open ? <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} {...acts}>{fresh}{one?.error ? <div className="note warn" role="status">Could not read this goal again. {one.error}</div> : null}</Detail>
+        : (
+          <div className="in"><a className="back" href={back.href}><Icon id="back" />{back.label}</a>
+            {!one || (one.loading && !one.error) ? <Loading what="Reading the goal" rows={5} />
+              : <EmptyState say={one.status === 404 ? "This goal is not shown on this machine now. Its folder may be gone, or a newer goal took its place." : one.error ?? "The goal could not be read."} next={<div className="btns" style={{ justifyContent: "center", marginTop: 0 }}>{gone}</div>} />}
           </div>
-        </div>
-        {starting ? <div className="note info" role="status">{STARTING}</div> : null}
-        {list.error ? <div className="note warn" role="status">{list.error}</div> : null}
-        {skips}
-        {!list.data && !list.error ? <div style={{ padding: "0 8px" }}><Loading what="Reading the goals in this machine's folders" /></div> : null}
-        {goals.map((x) => { const g = open && keyOf(open) === keyOf(x) ? open : x, c = chipOf(g); return ( // the open goal was read with its runs: its row says the same
-          <a key={keyOf(g)} className="row" href={addressOf(g, goals)} aria-current={open && keyOf(open) === keyOf(g) ? "true" : undefined} data-goal={keyOf(g)}>
-            <span className="ic"><span className={`st ${c.tone}`}>{c.tone === "run" ? null : <Icon id={c.icon} />}</span></span>
-            <span className="t">{firstSentence(g.goal, 110)}</span>
-            <span className="r" style={{ gridRow: "auto" }}><span className={c.cls}>{c.word}</span></span>
-            <span className="m" style={WRAP}>{g.repo}</span>
-            <span className="m" style={{ ...WRAP, fontSize: 13, marginTop: 4 }}>{sentenceOf(g)}</span>
-          </a>
-        ); })}
-        {list.data && !goals.length && !starting ? <p className="empty" style={FG2}>{NONE}</p> : null}
-        {goals.length ? <p className="note" style={{ ...FG2, padding: "8px 8px 0" }}>Each repository shows the goal it is working on, or the last one it stopped or finished.</p> : null}
-      </section>
-      <section className="detail" aria-label="The goal">
-        {open ? <Detail key={keyOf(open)} g={open} prs={prs} going={going} {...acts}>{narrow ? fresh : null}{one?.error ? <div className="note warn" role="status">Could not read this goal again. {one.error}</div> : null}</Detail>
-          : id ? (
-            <div className="in"><a className="back" href={href.hub("goals")}><Icon id="back" />Goals</a>
-              {!one || (one.loading && !one.error) ? <Loading what="Reading the goal" rows={5} />
-                : <EmptyState say={one.status === 404 ? "This goal is not shown on this machine now. Its folder may be gone, or a newer goal took its place." : one.error ?? "The goal could not be read."} next={<div className="btns" style={{ justifyContent: "center", marginTop: 0 }}><a className="btn" href={href.hub("goals")}>See the goals here</a>{one.status === 404 ? null : again}</div>} />}
-            </div>
-          ) : null}
-      </section>
-    </div>
+        )}
+    </section>
   );
 }
 
@@ -511,47 +472,22 @@ export function goalNotStarted(goal: string): void { if (due?.goal === goal.trim
 const isDue = (d: Due | null, g: Pick<Goal, "goal" | "repo">): boolean => !!d && d.goal === g.goal.trim() && (d.repo === null || d.repo === g.repo);
 const arrived = (d: Due, l: Read<GoalsAnswer>): boolean => l.at >= d.at && (l.data?.programs ?? []).some((g) => isDue(d, g) && !isStopped(g) && g.state !== "finished");
 
-export function Goals({ tick, id }: { tick: number; id: string | null }) {
+export function Goals({ tick, id, back }: { tick: number; id: string; back: Back }) {
   useSyncExternalStore(onChange, () => version);
-  const [now, setNow] = useState(Date.now), [narrow, setNarrow] = useState(false), [prs, setPrs] = useState<PrStates | null>(null);
-  const repo = useRoute().query?.["repo"] ?? null, raw = (reads[LIST] ?? NEVER) as Read<GoalsAnswer>, all = raw.data ? { ...raw, data: { ...raw.data, programs: raw.data.programs.map(withAnswers) } } : raw, goals = inOrder(all.data?.programs ?? []);
-  const row = id ? pick(goals, id, repo) : narrow ? null : goals[0] ?? null, gid = id ?? row?.program_id ?? null, shown = gid ? pathOf(gid, repo ?? (row && twice(row, goals) ? row.repo : null)) : null;
-  const got = shown ? ((reads[shown] ?? null) as Read<Goal> | null) : null, one = got?.data ? { ...got, data: withAnswers(got.data) } : got, coming = due && (!arrived(due, raw) || (one?.data && isDue(due, one.data) && isStopped(one.data))) ? due : null; // both reads have to say so, or the open goal would look stopped again for a moment
-  const look = useCallback((force = false): void => { read(LIST, LIST_MS, force); if (shown) read(shown, ONE_MS, force); }, [shown]);
+  const [, setNow] = useState(Date.now), [prs, setPrs] = useState<PrStates | null>(null);
+  const repo = useRoute().query?.["repo"] ?? null, raw = (reads[LIST] ?? NEVER) as Read<GoalsAnswer>, all = raw.data ? { ...raw, data: { ...raw.data, programs: raw.data.programs.map(withAnswers) } } : raw, goals = all.data?.programs ?? [];
+  const row = pick(goals, id, repo), shown = pathOf(id, repo ?? (row && twice(row, goals) ? row.repo : null));
+  const got = (reads[shown] ?? null) as Read<Goal> | null, one = got?.data ? { ...got, data: withAnswers(got.data) } : got, coming = due && (!arrived(due, raw) || (one?.data && isDue(due, one.data) && isStopped(one.data))) ? due : null; // both reads have to say so, or the open goal would look stopped again for a moment
+  const look = useCallback((force = false): void => { read(LIST, LIST_MS, force); read(shown, ONE_MS, force); }, [shown]);
   useEffect(() => { look(); }, [tick, look]); // a run's event may mean a part changed; the waits above keep that to a read now and then
   useEffect(() => { const t = setInterval(() => { setNow(Date.now()); if (!document.hidden) look(); }, 30_000); return () => clearInterval(t); }, [look]); // a planner at work sends no run event
   useEffect(() => { if (!coming) return; const t = setInterval(() => { if (due && Date.now() - due.at > DUE_FOR) { due = null; told(); } else look(true); }, DUE_EVERY); return () => clearInterval(t); }, [coming, look]);
   useEffect(() => { if (due && !coming) { due = null; look(true); } }, [coming, look]); // it is there: the goal's own read follows
-  useEffect(() => { setNow(Date.now()); }, [all.at]);
   const pr = one?.data?.pull_request?.url ?? null;
   useEffect(() => { if (!pr) return; let alive = true; getPrState().then((x) => { if (alive) setPrs(x); }).catch(() => undefined); return () => { alive = false; }; }, [pr, tick]);
   const acted = useCallback((): void => look(true), [look]);
   const onStopped = useCallback((g: Goal): void => { patchStopped(g); look(true); }, [look]);
   const onContinued = useCallback((g: Goal, going: boolean): void => { if (going) goalSetGoing(g.goal, g.repo); else goalNotStarted(g.goal); }, []);
   const onAnswered = useCallback((g: Goal, run: string, text: string): void => { answered = { ...answered, [answerKey(g, run)]: text }; told(); }, []);
-
-  // A narrow window shows the list or the goal, never both (styles.css), so no row may be marked as the one on screen while the goal is out of sight.
-  const some = goals.length > 0;
-  useLayoutEffect(() => {
-    const fit = (): void => setNarrow([".split > .list", ".split > .detail"].some((x) => document.querySelector<HTMLElement>(x)?.offsetParent === null));
-    fit(); addEventListener("resize", fit); return () => removeEventListener("resize", fit);
-  }, [id, some]);
-  // There the goal replaces the list, so the focus moves with it, and back to the same row.
-  const was = useRef(id), here = !!one?.data || all.data?.programs.some((g) => g.program_id === id) === true, moved = useRef(false);
-  useEffect(() => {
-    const before = was.current; was.current = id; if (id !== before) moved.current = true;
-    if (!moved.current || (id && !here)) return;
-    moved.current = false;
-    if (id && document.querySelector<HTMLElement>(".list")?.offsetParent === null) document.querySelector<HTMLElement>(".detail h2")?.focus();
-    else if (!id && before && (!document.activeElement || document.activeElement === document.body)) document.querySelector<HTMLElement>(`.list a.row[data-goal^="${CSS.escape(before)}"]`)?.focus();
-  }, [id, here]);
-  // j, k and the arrows step the rows (App.tsx); Escape goes back to the list.
-  useEffect(() => {
-    const on = (e: KeyboardEvent): void => {
-      if (e.key !== "Escape" || !location.hash.startsWith("#goal/") || e.defaultPrevented || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open], .app.nav-open")) return;
-      e.preventDefault(); location.hash = href.hub("goals");
-    };
-    addEventListener("keydown", on); return () => removeEventListener("keydown", on);
-  }, []);
-  return <GoalsView list={all} id={id} one={one} narrow={narrow} now={now} prs={prs} repo={repo} starting={!!coming && coming.repo === null} going={!!coming && coming.repo !== null && isDue(coming, one?.data ?? row ?? { goal: "", repo: "" })} onRefresh={acted} onStopped={onStopped} onContinued={onContinued} onAnswered={onAnswered} onActed={acted} />;
+  return <GoalsView list={all} id={id} one={one} prs={prs} repo={repo} back={back} going={!!coming && coming.repo !== null && isDue(coming, one?.data ?? row ?? { goal: "", repo: "" })} onStopped={onStopped} onContinued={onContinued} onAnswered={onAnswered} onActed={acted} />;
 }

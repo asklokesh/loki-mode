@@ -52,21 +52,20 @@ export function tone(r: RunRow): Tone {
 export const labelOf = (r: RunRow): string | null => { const v = verdictOf(r); return String(v ?? "").toUpperCase() === "PARTIAL" && r.display_label ? r.display_label : v; };
 export const chipText = (r: RunRow): string => (isRunning(r) ? (r.current_stage ?? "working") : String(labelOf(r) ?? "")).toUpperCase().replace(/_/g, " ");
 
-const NEEDS_VERDICT = /^(PARTIAL|FAILED|SPEC_CONFLICT|UNVERIFIED|TAMPERED)/;
 export const runKey = (r: Pick<RunRow, "source_id" | "run_id">): string => `${r.source_id}/${r.run_id}`;
 
 export type Bucket = "needs" | "running" | "delivered";
-/** blocked: runs known to hold a question for the person; seen: runs the person dismissed from Needs you. */
-export function bucket(r: RunRow, blocked: ReadonlySet<string>, seen: ReadonlySet<string>, pr: PrView | null = null): Bucket {
-  const k = runKey(r);
-  if (blocked.has(k)) return "needs";
-  if (isRunning(r)) return "running";
-  if (seen.has(k)) return "delivered";
-  const v = up(r);
-  if (NEEDS_VERDICT.test(v)) return "needs";
-  // A VERIFIED run waits on its PR while the PR is open, unknown or being checked; a PR known merged or closed unmerged has nothing left to review.
-  if (v === "VERIFIED" && r.pr_url) { const k = prKind(r, pr); return k === "merged" || k === "closed" ? "delivered" : "needs"; }
-  return "delivered";
+/** The one rule for where a piece of work is listed (the list, the sidebar counts and the tab title all ask it). Work waits on a person only when there
+ *  is something to do today: a question (SPEC_CONFLICT), a record that does not hold (TAMPERED), or a pull request nobody has finished (open, or not opened yet).
+ *  A failure with no pull request is handed back under Delivered, where its page offers Continue or Start again. A pull request known merged or closed
+ *  unmerged leaves Needs you by itself; there is nothing to dismiss. */
+export function shelfOf(i: Pick<WorkItem, "bucket" | "label" | "latest">, pr: PrView | null = null): Bucket {
+  if (i.bucket !== "needs") return i.bucket;
+  const l = String(i.label ?? "").toUpperCase().replace(/_/g, " "), k = prKind(i.latest, pr);
+  if (/^(SPEC CONFLICT|TAMPERED)/.test(l)) return "needs";
+  if (k === "merged" || k === "closed") return "delivered";
+  if (l === "PARTIAL" || l === "READY FOR REVIEW") return "needs"; // finished work whose pull request is open or not yet opened
+  return /^FAILED/.test(l) || k === "none" ? "delivered" : "needs";
 }
 
 export const money = (r: Pick<RunRow, "cost_usd" | "partial_usd">): string =>
@@ -210,8 +209,8 @@ export function restartsLine(rs: { at: string; exit: number | null; signal: stri
 }
 
 // ---- Run page sections and grouping (the run page shows the big picture first; each section has its own address) ----
-export type RunSection = "overview" | "promised" | "open" | "change" | "cost";
-export const SECTIONS: [RunSection, string][] = [["overview", "Overview"], ["promised", "Promised"], ["open", "Open items"], ["change", "Change"], ["cost", "Cost and time"]];
+export type RunSection = "overview" | "promised" | "open" | "change" | "proof" | "cost" | "history";
+export const SECTIONS: [RunSection, string][] = [["overview", "Overview"], ["promised", "Promised"], ["open", "Open items"], ["change", "Change"], ["proof", "Proof"], ["cost", "Cost and time"], ["history", "Attempts"]];
 export const isSection = (s: string | undefined): s is RunSection => SECTIONS.some(([k]) => k === s);
 
 export interface HoldItem { kind: string; plain: string; holds: "yes" | "no" | "unknown"; raw: string }
@@ -339,29 +338,6 @@ export const publishable = (label: string | null | undefined, files: number): bo
 
 /** "17 of 17 promises proven": promises are the acceptance lines only, never the information lines. */
 export const promisedText = (proven: number, total: number): string => (total === 0 ? "No promise list" : `${proven} of ${total} promise${total === 1 ? "" : "s"} proven`);
-
-// ---- Work list: one row per piece of work, with its earlier attempts folded under it ----
-export interface WorkGroup { key: string; latest: RunRow; earlier: RunRow[] }
-const workKey = (r: RunRow): string => `${repoName(r)}|${r.issue_ref ?? (r.title ? `t:${r.title}` : `r:${r.run_id}`)}`;
-/** Rows arrive newest first; the first row of a key is the latest attempt and the rest fold under it. A row with no issue and no title stands alone. */
-export function groupRuns(rows: readonly RunRow[]): WorkGroup[] {
-  const by = new Map<string, WorkGroup>();
-  for (const r of rows) {
-    const k = workKey(r), g = by.get(k);
-    if (g) g.earlier.push(r); else by.set(k, { key: k, latest: r, earlier: [] });
-  }
-  return [...by.values()];
-}
-export type ListFilter = "all" | "attention" | "verified" | "running";
-export const LIST_FILTERS: [ListFilter, string][] = [["all", "All"], ["attention", "Not verified"], ["verified", "Verified"], ["running", "Running"]];
-export function matchesFilter(r: RunRow, f: ListFilter, q: string): boolean {
-  const t = tone(r);
-  if (f === "attention" && !(t === "warn" || t === "bad")) return false;
-  if (f === "verified" && t !== "ok") return false;
-  if (f === "running" && t !== "run") return false;
-  const s = q.trim().toLowerCase();
-  return !s || `${runTitle(r)} ${repoName(r)} ${r.issue_ref ?? ""} ${r.run_id}`.toLowerCase().includes(s);
-}
 
 // ---- Changes (lane E2): a Change folds the runs and change events of one request. Pure, so each rule is tested without a browser. ----
 /** The label a Change shows. A tampered Change reads TAMPERED whatever its last run's verdict: the server's verdict is the last finished run's, its
@@ -502,15 +478,10 @@ export function workMatches(label: string | null | undefined, f: WorkFilter): bo
   if (f === "verified") return t === "ok";
   return true;
 }
-/** The list a piece of work is in once "Mark as seen" is applied: a Needs you item whose latest run the person marked seen is delivered, the rule
- *  bucket() applies to runs. A newer attempt has a new run key, so the work comes back. The seen set lives in this browser, so the server cannot apply it. */
-export function workBucketSeen(i: Pick<WorkItem, "bucket" | "latest">, seen: ReadonlySet<string>): Bucket {
-  return i.bucket === "needs" && seen.has(`${i.latest.source_id}/${i.latest.run_id}`) ? "delivered" : i.bucket;
-}
-/** The sidebar counts from the pieces of work GET /v1/work?bucket=all returned, with "Mark as seen" applied: the same units and rule as the list. */
-export function workCountsSeen(items: readonly Pick<WorkItem, "bucket" | "latest" | "change_id">[], seen: ReadonlySet<string>, goals?: readonly (GoalWaitFields & Pick<GoalRow, "program_id">)[] | null): WorkCounts {
+/** The sidebar counts from the pieces of work GET /v1/work?bucket=all returned: the same units and the same rule (shelfOf) as the list. */
+export function workCounts(items: readonly Pick<WorkItem, "bucket" | "label" | "latest" | "change_id">[], pr: PrView | null, goals?: readonly (GoalWaitFields & Pick<GoalRow, "program_id">)[] | null): WorkCounts {
   const c: WorkCounts = { needs: 0, running: 0, delivered: 0, all: items.length };
-  for (const i of items) { const b = workBucketSeen(i, seen); if (b === "needs" && heldByGoal(i.change_id, goals)) continue; c[b]++; } // a waiting goal's own part is the goal's row, not a second one
+  for (const i of items) { const b = shelfOf(i, pr); if (b === "needs" && heldByGoal(i.change_id, goals)) continue; c[b]++; } // a waiting goal's own part is the goal's row, not a second one
   return c;
 }
 /** A piece of work is in a repository given by its full name (owner/name) or its short name (a checkout folder) when its origin, the repository
@@ -532,10 +503,6 @@ export function workSub(items: number, runs: number, fallback: string, goals = 0
 /** The line for rows that are not work (a Loki command recorded as a run). */
 export const hiddenText = (count: number, shown: boolean): string =>
   shown ? `Showing ${count} row${count === 1 ? "" : "s"} that ${count === 1 ? "is" : "are"} not work.` : `Hidden: ${count} row${count === 1 ? "" : "s"} that ${count === 1 ? "is" : "are"} not work.`;
-/** A string that changes when any run on screen changes: refetch on it, never on a rows array (App makes a new one each render). */
-export const rowsSignature = (rows: readonly Pick<RunRow, "source_id" | "run_id" | "last_seq" | "status" | "verdict">[]): string =>
-  rows.map((r) => `${r.source_id}/${r.run_id}:${r.last_seq}:${r.status ?? ""}:${r.verdict ?? ""}`).join("|");
-
 // ---- The work page (#work/<change_id>): what a control can do, the three item groups, a start's state, a continued attempt ----
 export type WorkAction = "fix" | "continue" | "again" | "stop" | "publish" | "delete" | "start";
 const NO_ACT = "this Hub is not open on the machine that serves it with actions on, so it can only show work. Open it there, or run the command in a terminal";
@@ -658,24 +625,9 @@ function continuesFrom(cf: unknown): Continues | null {
 export const continuesLine = (c: Continues): string =>
   `Continues attempt ${c.run_id}: ${c.findings} finding${c.findings === 1 ? "" : "s"} to fix; ${c.lines_met} of ${c.lines_total} line${c.lines_total === 1 ? " was" : "s were"} met there and ${c.lines_total === 1 ? "is" : "are"} checked again at the end.`;
 
-/** The cost line of a piece of work: the total across attempts and the latest attempt's own. */
-export function workCostLine(w: Pick<WorkItem, "attempts" | "cost_usd_total" | "latest">): string {
-  const m = (v: number | null): string => (typeof v === "number" ? `$${v.toFixed(2)}` : "no dollar price");
-  const why = typeof w.cost_usd_total === "number" ? "" : " Not every attempt reported a dollar price (a run on a subscription, or on a provider that reports none, has no price), so no total is shown.";
-  return (w.attempts > 1 ? `${m(w.cost_usd_total)} across ${w.attempts} attempts; the latest attempt ${m(w.latest.cost_usd)}.` : `${m(w.cost_usd_total)}.`) + why;
-}
-/** The attempts of a piece of work other than the latest, newest first. */
-export const earlierAttempts = (w: Pick<WorkItem, "runs" | "latest">): WorkItem["runs"] => w.runs.filter((r) => !(r.source_id === w.latest.source_id && r.run_id === w.latest.run_id));
 /** The address of a piece of work: its work page when the server gave a change id, else its latest run's page. */
 export const workHref = (w: { change_id?: string; latest: { source_id: string; run_id: string } }): string =>
   w.change_id ? `#work/${encodeURIComponent(w.change_id)}` : `#run/${encodeURIComponent(w.latest.source_id)}/${encodeURIComponent(w.latest.run_id)}`;
-/** The older-server list: every run takes the bucket of its piece of work's latest attempt, so an earlier attempt never sits in another list. */
-export function bucketByLatest(rows: readonly RunRow[], b: (r: RunRow) => Bucket): Map<string, Bucket> {
-  const out = new Map<string, Bucket>();
-  for (const g of groupRuns(rows)) { const x = b(g.latest); out.set(runKey(g.latest), x); for (const r of g.earlier) out.set(runKey(r), x); }
-  return out;
-}
-
 // ---- Goals (a long goal run as a program): what the frame needs of one, read from GET /v1/programs (lib/data.ts readGoals). The Goals page draws the rest. ----
 /** One goal as GET /v1/programs sends it: `loki status --json`'s program object, plus the repository it was read in and its change id. Only what the frame reads is typed. */
 export interface GoalRow {
@@ -716,14 +668,20 @@ export function goalInRepo(g: Pick<GoalRow, "repo" | "origin">, repo: string): b
   if (g.origin) return g.origin === repo || g.origin.endsWith(`/${repo}`) || g.repo === repo;
   return !!g.repo && (g.repo === repo || g.repo.endsWith(`/${repo}`) || repo.endsWith(`/${g.repo}`));
 }
-/** The waiting goals a list shows as rows: those in the repository picked (none picked: all) whose words, folder or repository hold the search text. */
-export function goalRowsShown<T extends GoalWaitFields & Pick<GoalRow, "goal" | "repo" | "origin">>(goals: readonly T[] | null | undefined, q = "", repo: string | null = null): T[] {
+/** The list a goal is in, by the same names as a piece of work: Needs you while it waits on a person, Delivered once it is finished or stopped, else Running
+ *  (also while it waits on the provider's usage limit). */
+export const goalShelf = (g: GoalWaitFields): Bucket => (goalNeedsYou(g) ? "needs" : g.state === "finished" || g.state === "stopped" || g.wanted === "stopped" ? "delivered" : "running");
+/** The goals a list shows as rows: those on that list (All: every goal), in the repository picked (none picked: all), whose words, folder or repository hold the search text. */
+export function goalRowsShown<T extends GoalWaitFields & Pick<GoalRow, "goal" | "repo" | "origin">>(goals: readonly T[] | null | undefined, list: Bucket | "all", q = "", repo: string | null = null): T[] {
   const s = q.trim().toLowerCase();
-  return goalsNeedingYou(goals).filter((g) => (!repo || goalInRepo(g, repo)) && (!s || `${g.goal} ${g.repo ?? ""} ${g.origin ?? ""}`.toLowerCase().includes(s)));
+  return (goals ?? []).filter((g) => (list === "all" || goalShelf(g) === list) && (!repo || goalInRepo(g, repo)) && (!s || `${g.goal} ${g.repo ?? ""} ${g.origin ?? ""}`.toLowerCase().includes(s)));
 }
-/** The sidebar counts with the waiting goals added to Needs you: one for each goal. The goal's own part runs were left out of the work counts (workCountsSeen). */
-export const countsWithGoals = <C extends Record<string, number>>(counts: C, goals: readonly GoalWaitFields[] | null | undefined): C =>
-  ({ ...counts, needs: (counts["needs"] ?? 0) + goalsNeedingYou(goals).length });
+/** The sidebar counts with the goals added: each goal is one row on its list and in All. The goal's own part runs were left out of the work counts (workCounts). */
+export const countsWithGoals = <C extends Record<string, number>>(counts: C, goals: readonly GoalWaitFields[] | null | undefined): C => {
+  const c: Record<string, number> = { ...counts };
+  for (const g of goals ?? []) { const b = goalShelf(g); c[b] = (c[b] ?? 0) + 1; c["all"] = (c["all"] ?? 0) + 1; }
+  return c as C;
+};
 /** The first sentence of a goal, cut at a word when it is long: the row's title. */
 export function goalTitle(goal: string): string {
   const one = goal.replace(/\s+/g, " ").trim(), end = /[.!?](\s|$)/.exec(one), s = end ? one.slice(0, end.index + 1) : one;
@@ -735,4 +693,11 @@ export function goalWaitLine(g: Pick<GoalRow, "questions" | "waiting_for"> & Par
   if (n > 0) return `Waiting for you: ${n} question${n === 1 ? "" : "s"}.`;
   if (g.waiting_for?.reason === "login") return "Waiting for you: sign in to your provider again.";
   return g.wanted === "held" && g.waiting_for?.reason !== "an answer" ? "Waiting for you: it is on hold." : "Waiting for you: an answer.";
+}
+/** The one plain sentence under a goal's row, by the list it is on. The goal's own page says the rest. */
+export function goalLine(g: Pick<GoalRow, "questions" | "waiting_for" | "state"> & Partial<Pick<GoalRow, "wanted">>): string {
+  const b = goalShelf(g);
+  if (b === "needs") return goalWaitLine(g);
+  if (b === "delivered") return g.state === "finished" ? "Finished." : "Stopped.";
+  return g.waiting_for?.reason === "usage_limit" ? "Waiting for your provider's usage limit to reset." : "Working on it in parts.";
 }
