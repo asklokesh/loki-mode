@@ -2,7 +2,7 @@
 # R01 one-line goal: a bare `loki "<goal>"` (no flags) on the stub provider needs no flags and,
 # headless, asks nothing. Asserts, on throwaway repos:
 #   headless, no remote:   exit 0, VERIFIED, zero prompts, a local run branch holding the change, the
-#                          checkout back on main, and the exact next command (checkout + merge) printed.
+#                          checkout back on main, and the Next row naming that branch and the merge command printed.
 #   headless, GitHub remote but no gh login: exit 0 (was a refusal that said "pass --no-pr"), VERIFIED,
 #                          next command is `gh auth login && git push ... && gh pr create`.
 #   dirty tracked tree:    refused, the message names the one safe option, nothing was stashed.
@@ -94,7 +94,7 @@ case "$ar" in [1-9]*" "[1-9]*" 0") ok "no remote: the run recorded its acceptanc
 grep -Eq "$QUESTION_RE" <<< "$OUT" && bad "headless asked a question" || ok "headless: zero questions"
 br="$(git -C "$REPO" branch --list 'loki/*' | tr -d ' *')"
 [ -n "$br" ] && ok "no remote: the result is on a local branch ($br)" || bad "no remote: no local loki/ branch"
-has "no remote: next command is checkout + merge of that branch" "$OUT" "git checkout main && git merge --no-ff $br"
+has "no remote: the Next row names that branch and the one merge command" "$OUT" "Next:       Look at the change on $br, then merge it: git merge $br"
 git -C "$REPO" show "$br:calc.ts" 2>/dev/null | grep -q 'export function multiply' && ok "no remote: the change is on that branch" || bad "no remote: $br has no multiply() in calc.ts"
 [ "$(git -C "$REPO" branch --show-current)" = main ] && ok "no remote: the checkout is back on main" || bad "no remote: the checkout is on '$(git -C "$REPO" branch --show-current)', not main"
 
