@@ -9,7 +9,6 @@ import { FilterBar, filterValues, viewSpecs } from "./FilterBar";
 import { useFilterChoices } from "../lib/data";
 import { mergeWeekly, weekly, type MergeWeek, type PrView } from "../lib/model";
 import { labelClass, labelText, latestMoney, usd, workMoney } from "../lib/pages";
-import { spendCaption } from "./Changes";
 
 const pct = (x: number): string => `${Math.round(x * 100)}%`;
 /** The rate cell: a percentage only from PRs whose state is known; otherwise why there is none. */
@@ -21,6 +20,13 @@ function rateCell(m: MergeWeek | undefined): string {
 const PIECES = 50;
 
 export interface SpendData { stats: StatsReport | null; statsErr: string | null; cpv: CostPerVerified | null; cpvErr: string | null; work: WorkResponse | null; workErr: string | null }
+
+/** The measured spend tile's caption: how many runs were priced and which were left out of the sum. */
+export function spendCaption(s: { runs_total: number; cost: { measured_runs: number; partial_runs: number } }): string {
+  const priced = s.cost.measured_runs, partial = s.cost.partial_runs, none = Math.max(0, s.runs_total - priced - partial);
+  const left = [partial ? `${partial} not fully priced` : "", none ? `${none} with no price` : ""].filter(Boolean).join(", ");
+  return `${priced} of ${s.runs_total} run${s.runs_total === 1 ? "" : "s"} priced${left ? `; left out: ${left}` : ""}`;
+}
 
 /** The cost per verified change tile's caption. */
 export function cpvCaption(c: CostPerVerified | null): string {

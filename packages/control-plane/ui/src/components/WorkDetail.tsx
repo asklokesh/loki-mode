@@ -11,6 +11,7 @@ import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, mer
 import { Chip } from "./WorkList";
 import { PartOfGoal } from "./Shell";
 import { Icon } from "./Icon";
+import { Record } from "./Record";
 import { Timeline } from "./Timeline";
 import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
@@ -191,7 +192,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const rest = groupHolds(open.filter((h) => !itemRaws.has(h.raw) && !delivery(h) && (h.holds === "no" || (h.holds === "unknown" && (!bad || partial)))));
   const why: { k: string; t: string }[] = [...(d?.stop_reason ? [{ k: "STOP", t: d.stop_reason }] : []), ...(r.integrity_reasons ?? []).map((t) => ({ k: "INTEGRITY", t }))];
   const files = r.diff_stat?.files ?? [];
-  const has: Record<RunSection, boolean> = { overview: true, promised: acc.length > 0 || !!promise || !!d?.split_note, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0 };
+  const has: Record<RunSection, boolean> = { overview: true, promised: acc.length > 0 || !!promise || !!d?.split_note, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0, record: workPage && !!work };
   const shown: RunSection = has[section] ? section : "overview";
   const to = (s: RunSection): string => (base ? base(s) : href.run(r.source_id, r.run_id, s));
   const reason = reasonLine(r, d, acc.length, proven, holding, holdingLine(hg));
@@ -243,6 +244,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
     ...(has.proof ? [{ key: "proof", label: "Proof", href: to("proof") }] : []),
     { key: "cost", label: "Cost and time", href: to("cost") },
     ...(has.history && work ? [{ key: "history", label: "Attempts", count: work.attempts, href: to("history") }] : []),
+    ...(has.record ? [{ key: "record", label: "Signed record", href: to("record") }] : []),
   ];
   const eyebrow = [running ? "Running" : null, r.issue_ref ?? repoName(r), r.task_source, r.model].filter(Boolean).join(" · ");
   const prSafe = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
@@ -382,6 +384,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
         {shown === "cost" ? <Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={running} /> : null}
 
         {shown === "history" && work ? <Attempts work={work} current={r} /> : null}
+        {shown === "record" && work ? <div className="card"><h3>Decisions, approvals and deploys</h3><Record id={work.change_id ?? work.id} tick={r.last_seq} /></div> : null}
         {sw.view && shown !== "overview" && shown !== "open" ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.text}</p> : null}
       </div>
     </section>

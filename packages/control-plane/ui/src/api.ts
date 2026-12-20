@@ -323,7 +323,7 @@ export async function resumeRun(source: string, run: string): Promise<{ ok: bool
 }
 
 // ---- Changes (lane A1, GET /v1/changes and /v1/changes/:id; owner only when tenancy is on) and the overview's counts (GET /v1/stats) ----
-/** One Change as GET /v1/changes returns it. verdict is the effective verdict of its last finished run; tampered is true when ANY of its runs is tampered.
+/** One Change as GET /v1/changes/:id returns it. verdict is the effective verdict of its last finished run; tampered is true when ANY of its runs is tampered.
  *  cost_usd is null when any run is unpriced: show "unknown", never a sum. decision_count and approval_count count only events in a signed, untampered log. */
 export interface ChangeRow {
   change_id: string; request_ref: string | null; repo: string | null; status: string; pr_url: string | null;
@@ -331,20 +331,12 @@ export interface ChangeRow {
   run_count: number; tampered: boolean; cost_usd: number | null; partial_usd: number | null; measured_sessions: number; total_sessions: number;
   decision_count: number; approval_count: number; deploy: { status: string; environment: string | null; at: string | null } | null; first_seen: string | null; last_seen: string | null;
 }
-export interface ChangesResponse { changes: ChangeRow[]; total: number; next_cursor: string | null }
 /** A change event (policy.decided, approval.recorded, deploy.recorded, change.linked). in_signed_log true only inside a signed, untampered run log; signed true for an entry verified signed outside a run log (a deploy record). */
 export interface ChangeFact { ts: string; source_id: string; run_id: string; seq: number; from_stream: boolean; counted: boolean; in_signed_log?: boolean; signed?: boolean; data: Record<string, unknown> }
 export interface ChangeDetail extends ChangeRow {
   runs: RunRow[]; runs_truncated: boolean;
   unsigned_decision_count: number; unsigned_approval_count: number; unsigned_deploy_count: number; unsigned_link_count: number;
   policy_decisions: ChangeFact[]; approvals: ChangeFact[]; deploys: ChangeFact[]; links: ChangeFact[];
-}
-export interface ChangeQuery { status?: string; repo?: string; since?: string; until?: string; runner?: string; actor?: string; model?: string; limit?: number; cursor?: string | null } // HUB FILTERS R2: until, runner, actor, model
-export function listChanges(q: ChangeQuery = {}): Promise<ChangesResponse> {
-  const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
-  const s = p.toString();
-  return get<ChangesResponse>(`/v1/changes${s ? `?${s}` : ""}`);
 }
 export const getChange = (id: string): Promise<ChangeDetail> => get<ChangeDetail>(`/v1/changes/${encodeURIComponent(id)}`);
 /** GET /v1/stats?since=: run counts by outcome, priced spend and blocked_waiting (finished runs labelled SPEC_CONFLICT), all for runs started since. */

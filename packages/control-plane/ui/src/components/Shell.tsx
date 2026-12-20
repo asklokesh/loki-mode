@@ -13,7 +13,7 @@ const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator
 
 const NAV: [View, IconId][] = [["needs", "inbox"], ["running", "run"], ["delivered", "check"], ["all", "all"]];
 /** The sidebar's words where they differ from the page titles in model.ts. */
-const LABEL: Partial<Record<View, string>> = { overview: "Changes", spend: "Spend and results" };
+const LABEL: Partial<Record<View, string>> = { spend: "Spend and results" };
 const label = (v: View): string => LABEL[v] ?? TITLES[v];
 
 const prefersDark = (): boolean => { try { return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches; } catch { return false; } };
@@ -27,11 +27,9 @@ export function Loading({ what, rows = 3 }: { what: string; rows?: number }) {
   return <div className="load" role="status"><span>{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
 }
 /** A change whose id is program-<16 hex> is one part of a long goal: the words, and the link to that goal (a link only when asked for one: a row of a list is itself a link). */
-export function PartOfGoal({ changeId, link = true, whole = false }: { changeId: string | null | undefined; link?: boolean; whole?: boolean }) {
+export function PartOfGoal({ changeId, link = true }: { changeId: string | null | undefined; link?: boolean }) {
   const id = goalIdOf(changeId);
   if (!id) return null;
-  // whole: the page of the change that holds every part of the goal, so it is the goal's whole work and not a part of it
-  if (whole) return link ? <span className="partof">All the parts of a long goal. <a href={href.goal(id)}>Open the goal</a></span> : <span className="partof">All the parts of a long goal</span>;
   return link ? <a className="partof" href={href.goal(id)}>Part of a long goal</a> : <span className="partof">Part of a long goal</span>;
 }
 /** A sentence that names a command between backticks: the command is drawn as one. */
@@ -96,7 +94,6 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
           {hubLink("runners", "server")}
           {link("spend", "coin")}
           {link("causes", "why")}
-          <a href={href.view("overview")} aria-current={cur("overview") ?? cur("changes")} onClick={close}><Icon id="chart" />{label("changes")}</a>
           {link("setup", "gear")}
           {org ? <a href={href.org()} aria-current={view === "org" && !hub ? "page" : undefined} onClick={close}><Icon id="org" />{TITLES.org}</a> : null}
         </nav>

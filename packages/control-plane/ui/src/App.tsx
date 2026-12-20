@@ -7,7 +7,6 @@ import { NewWork } from "./components/NewWork";
 import { Spend } from "./components/Spend";
 import { Causes } from "./components/Causes";
 import { Settings } from "./components/Settings";
-import { ChangesArea, ChangesEmpty, Overview, type ListState } from "./components/Changes";
 import { Org } from "./components/Org";
 import { Palette, paletteActions } from "./components/Palette";
 import { Checks } from "./components/Checks";
@@ -69,7 +68,6 @@ export function App() {
     read(); const t = setInterval(read, 3_600_000);
     return () => { live = false; clearInterval(t); if (again) clearTimeout(again); };
   }, []);
-  const [chg, setChg] = useState<ListState>({ status: "", repo: "", q: "", cursors: [null] });
   const [navOpen, setNavOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [newRepo, setNewRepo] = useState<string | null>(null); // a repository page's "Hand in work" names its repository for the dialog
@@ -88,7 +86,7 @@ export function App() {
       if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open]")) return;
       if (e.key === "n") { e.preventDefault(); setNewOpen(true); return; }
       // j and k step through the rows of the list on screen (the arrows are left to scroll the page); a digit opens that section of the open run; Escape goes back to the list.
-      const at = parse(location.hash), cur = at.run ?? at.work ?? at.change ?? at.goal ?? (at.view === "org" ? at.org : null);
+      const at = parse(location.hash), cur = at.run ?? at.work ?? at.goal ?? (at.view === "org" ? at.org : null);
       if (e.key === "j" || e.key === "k") {
         const links = [...document.querySelectorAll<HTMLAnchorElement>(".list a.row")];
         if (links.length === 0) return;
@@ -107,7 +105,6 @@ export function App() {
         const tab = document.querySelectorAll<HTMLAnchorElement>(".tabs:not(.views) a")[Number(e.key) - 1];
         if (tab) { e.preventDefault(); location.hash = tab.getAttribute("href")!; }
       } else if (cur && e.key === "Escape" && at.goal) { e.preventDefault(); location.hash = href.view(lastRef.current); }
-      else if (cur && e.key === "Escape" && at.change) { e.preventDefault(); location.hash = href.view("changes"); }
       else if (cur && e.key === "Escape" && (at.run || at.work)) { e.preventDefault(); location.hash = href.view(lastRef.current); }
     };
     addEventListener("keydown", on);
@@ -133,10 +130,9 @@ export function App() {
   const listView: ListView = route.run || route.work || !isListView(view) ? last : view;
   const sel = route.run ? `${route.run.source}/${route.run.run}` : null;
   const selRow = sel ? d.runs.find((r) => runKey(r) === sel) ?? null : null;
-  const finished = useMemo(() => d.runs.filter((r) => !isRunning(r)).length, [d.runs]);
   const orgOn = tenancy.on && view === "org"; // tenancy off: #org is not a page, the list shows instead
   const hub = route.hub === "goals" ? null : route.hub ?? null; // a goal opens beside its list, as a piece of work does
-  const isPage = !!hub || view === "spend" || view === "setup" || view === "causes" || view === "overview" || orgOn;
+  const isPage = !!hub || view === "spend" || view === "setup" || view === "causes" || orgOn;
   const [title, sub] = VIEWS[listView];
   const page = hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : isPage ? TITLES[view] : TITLES[listView];
   useEffect(() => { document.title = tabTitle(counts["needs"], page); }, [counts["needs"], page]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -155,10 +151,7 @@ export function App() {
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} prs={prs} /></div>;
   else if (view === "causes") main = <div className="body"><Causes repo={repo} finished={d.runs.filter((r) => !isRunning(r)).length} /></div>;
   else if (view === "setup") main = <div className="body"><Settings repos={repos} tick={d.tick} /></div>;
-  else if ((view === "overview" || (view === "changes" && !route.change)) && fresh) main = <div className="body"><ChangesEmpty /></div>;
-  else if (view === "overview") main = <div className="body"><Overview finished={finished} /></div>;
   else if (orgOn) main = <div className="body"><Org tab={route.org ?? "members"} who={tenancy.who} /></div>;
-  else if (view === "changes") main = <ChangesArea st={chg} set={setChg} repos={repos.filter((r) => r.includes("/"))} change={route.change ?? null} finished={finished} />;
   else if (fresh && !route.run && !route.work && !route.goal) main = (
     <div className="body" style={{ overflow: "auto" }}><div style={{ gridColumn: "1/-1" }}>
       <section className="page"><div className="dwrap"><EmptyState say="No work here yet. Each piece of work shows up here as soon as Loki starts on it." /></div></section>
@@ -181,7 +174,7 @@ export function App() {
   );
 
   return (
-    <Shell view={isPage || view === "changes" ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} redChecks={red} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || !!route.work || !!route.goal || (view === "changes" && !!route.change)) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
+    <Shell view={isPage ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} redChecks={red} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || !!route.work || !!route.goal) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
       {main}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={paletteActions({ repos, org: tenancy.on, onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
       <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo ?? repo} onStarted={d.reload} />

@@ -1,7 +1,7 @@
 // Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and the weekly spend table. No fetches, no React.
-import { effectiveVerdict, type ChangeDetail, type ChangeFact, type ChangeRow, type RunRow, type WorkCaps, type WorkCounts, type WorkItem } from "../api";
+import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type WorkCaps, type WorkCounts, type WorkItem } from "../api";
 
-export type View = "needs" | "running" | "delivered" | "all" | "causes" | "spend" | "setup" | "overview" | "changes" | "org";
+export type View = "needs" | "running" | "delivered" | "all" | "causes" | "spend" | "setup" | "org";
 export const VIEWS: Record<"needs" | "running" | "delivered" | "all", [string, string]> = {
   needs: ["Needs you", "Decisions waiting on you"],
   running: ["Running", "Work in progress"],
@@ -10,7 +10,7 @@ export const VIEWS: Record<"needs" | "running" | "delivered" | "all", [string, s
 };
 /** The browser tab's title: how many pieces of work wait on a person, then the page, so a tab in the background says when it is needed. */
 export const tabTitle = (needs: number | null | undefined, page: string): string => `${needs ? `(${needs}) ` : ""}${page} - Loki Hub`;
-export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", all: "All work", causes: "Why runs fail", spend: "Spend", setup: "Settings", overview: "Overview", changes: "Changes", org: "Organisation" };
+export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", all: "All work", causes: "Why runs fail", spend: "Spend", setup: "Settings", org: "Organisation" };
 
 export const STAGES = ["Preflight", "Contract", "Build", "Verify", "Deliver"] as const;
 /** The one table that maps engine stage names onto the five shown stages. A name not listed folds into the stage before it. */
@@ -211,8 +211,8 @@ export function restartsLine(rs: { at: string; exit: number | null; signal: stri
 }
 
 // ---- Run page sections and grouping (the run page shows the big picture first; each section has its own address) ----
-export type RunSection = "overview" | "promised" | "open" | "change" | "proof" | "cost" | "history";
-export const SECTIONS: [RunSection, string][] = [["overview", "Overview"], ["promised", "Promised"], ["open", "Open items"], ["change", "Change"], ["proof", "Proof"], ["cost", "Cost and time"], ["history", "Attempts"]];
+export type RunSection = "overview" | "promised" | "open" | "change" | "proof" | "cost" | "history" | "record";
+export const SECTIONS: [RunSection, string][] = [["overview", "Overview"], ["promised", "Promised"], ["open", "Open items"], ["change", "Change"], ["proof", "Proof"], ["cost", "Cost and time"], ["history", "Attempts"], ["record", "Signed record"]];
 export const isSection = (s: string | undefined): s is RunSection => SECTIONS.some(([k]) => k === s);
 
 export interface HoldItem { kind: string; plain: string; holds: "yes" | "no" | "unknown"; raw: string }
@@ -341,36 +341,6 @@ export const publishable = (label: string | null | undefined, files: number): bo
 /** "17 of 17 promises proven": promises are the acceptance lines only, never the information lines. */
 export const promisedText = (proven: number, total: number): string => (total === 0 ? "No promise list" : `${proven} of ${total} promise${total === 1 ? "" : "s"} proven`);
 
-// ---- Changes (lane E2): a Change folds the runs and change events of one request. Pure, so each rule is tested without a browser. ----
-/** The label a Change shows. A tampered Change reads TAMPERED whatever its last run's verdict: the server's verdict is the last finished run's, its
- *  tampered flag covers every run. Null while no run has finished. */
-export const changeVerdict = (c: Pick<ChangeRow, "verdict" | "tampered">): string | null => (c.tampered ? "TAMPERED" : c.verdict);
-/** The colour of a Change's label: its verdict alone (TAMPERED first). A deploy's outcome is said in the status words, never by colouring the label:
- *  the server writes deploy_<status> for any status but "succeeded", and "started" is not a failure. */
-export function changeTone(c: Pick<ChangeRow, "verdict" | "tampered" | "status">): Tone {
-  const v = String(changeVerdict(c) ?? "").toUpperCase();
-  if (!v) return c.status === "running" ? "run" : "idle";
-  if (/^(FAILED|TAMPERED)/.test(v)) return "bad";
-  if (v === "VERIFIED") return "ok";
-  if (/^(PARTIAL|SPEC_CONFLICT|UNVERIFIED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
-  return "idle";
-}
-export const changeChip = (c: Pick<ChangeRow, "verdict" | "tampered" | "status">): string => String(changeVerdict(c) ?? (c.status === "running" ? "running" : "no label")).toUpperCase().replace(/_/g, " ");
-/** A Change's cost: the server's sum when every run was priced, else "unknown" (never $0, never a sum the server did not give). */
-export const changeCost = (c: Pick<ChangeRow, "cost_usd">): string => (typeof c.cost_usd === "number" ? `$${c.cost_usd.toFixed(2)}` : "unknown");
-const STATUS_WORDS: Record<string, string> = { running: "Running", pr_opened: "Pull request opened", completed: "Finished, no pull request", recorded: "Recorded, no run yet", deployed: "Deployed" };
-/** The status in words. pr_opened means a pull request was opened and no signed deploy is recorded (the pull request may since be merged or
- *  closed); deploy_<x> is the last signed deploy's status when it is not "succeeded". An unknown status is shown as the server sent it. */
-export const changeStatusText = (s: string): string => STATUS_WORDS[s] ?? (s.startsWith("deploy_") ? `Deploy ${s.slice(7).replace(/_/g, " ")}` : s.replace(/_/g, " "));
-export const CHANGE_STATUSES: [string, string][] = [["", "All"], ["running", "Running"], ["pr_opened", "Pull request opened"], ["deployed", "Deployed"], ["completed", "No pull request"]];
-export const changeTitle = (c: Pick<ChangeRow, "request_ref" | "change_id">): string => c.request_ref || c.change_id;
-/** Client search over the changes already on the page (the route has no text filter). */
-export const changeMatches = (c: ChangeRow, q: string): boolean => { const s = q.trim().toLowerCase(); return !s || `${c.request_ref ?? ""} ${c.repo ?? ""} ${c.change_id} ${c.status}`.toLowerCase().includes(s); };
-
-export type ChangeSection = "overview" | "runs" | "record";
-export const CHANGE_SECTIONS: [ChangeSection, string][] = [["overview", "Overview"], ["runs", "Runs"], ["record", "Decisions and deploys"]];
-export const isChangeSection = (s: string | undefined): s is ChangeSection => CHANGE_SECTIONS.some(([k]) => k === s);
-
 export type FactKind = "decision" | "approval" | "deploy" | "link";
 export interface KindFact { kind: FactKind; f: ChangeFact }
 /** Splits a Change's events into the signed record and everything else. An entry is signed only when the server counted it and it is in a signed
@@ -415,8 +385,6 @@ export function safePrHref(url: string | null | undefined): string | null {
 }
 
 /** The overview's period in days, and the ISO start a route takes as since. */
-export const PERIODS: [number, string][] = [[7, "7 days"], [30, "30 days"], [90, "90 days"]];
-export const sinceOf = (days: number, now = Date.now()): string => new Date(now - days * 86_400_000).toISOString();
 
 // ---- Organisation (lane E1): shown only when the server reports tenancy on. ----
 /** Whether tenancy is on, from GET /v1/whoami: 200 with a kind, or a 403 that the tenancy guard wrote (scope_missing or scope_undeclared). A 404 (the

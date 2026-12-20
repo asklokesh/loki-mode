@@ -405,7 +405,7 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
         {wrote.length ? <div className="blk"><h3>What Loki wrote about the parts</h3><ul className="plainlist">{wrote.map((p) => <li key={`${p.wave}-${p.id}`} className="clip">{p.title}: <span className="mono">{p.note}</span></li>)}</ul></div> : null}
       </details>
       {still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
-      {g.change_id && g.parts.some((p) => p.run) ? <p className="note"><a href={href.change(g.change_id)} style={{ ...FG2, textDecoration: "underline" }}>All of its runs, as one change</a></p> : null}
+      {g.change_id && g.parts.some((p) => p.run) ? <p className="note"><a href={href.work(g.change_id)} style={{ ...FG2, textDecoration: "underline" }}>All of its runs, as one piece of work</a></p> : null}
     </div>
   );
 }

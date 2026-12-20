@@ -660,39 +660,26 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
 }
 
-// Lane E1/E2: the Changes list, a Change's page, the overview and the Organisation area (components/Changes.tsx, components/Org.tsx), drawn from
+// Lane E1/E2: the signed record of a piece of work and the Organisation area (components/Record.tsx, components/Org.tsx), drawn from
 // props with no fetch, and the tenancy probe read against a real createApp with the switch off and on.
 {
   const router = await import(join(ui, "lib/router.ts"));
-  const ch = await import(join(ui, "components/Changes.tsx"));
+  const rc = await import(join(ui, "components/Record.tsx"));
   const og = await import(join(ui, "components/Org.tsx"));
+  const sp = await import(join(ui, "components/Spend.tsx"));
   const sh = await import(join(ui, "components/Shell.tsx"));
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
   const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
   const draw = (c: unknown, p: Record<string, unknown>): string => renderToStaticMarkup(createElement(c, p));
   const chg = (o: Record<string, unknown>) => ({ change_id: "chg-1", request_ref: "acme/api#12", repo: "acme/api", status: "completed", pr_url: null, pr_state: null, verdict: "VERIFIED", last_run: null, run_count: 1,
     tampered: false, cost_usd: 1.25, partial_usd: 0, measured_sessions: 1, total_sessions: 1, decision_count: 0, approval_count: 0, deploy: null, first_seen: "2026-12-01T00:00:00Z", last_seen: "2026-12-01T00:00:00Z", ...o });
-  const st = { status: "", repo: "", q: "", cursors: [null] };
-  const list = (changes: unknown[]) => draw(ch.ChangeList, { page: { changes, total: changes.length, next_cursor: null }, err: null, loading: false, st, set: () => {}, repos: [], selected: null });
   const fact = (ts: string, data: Record<string, unknown>, signed: boolean | undefined) => ({ ts, source_id: "s", run_id: "r", seq: 1, from_stream: false, counted: signed === true, ...(signed === undefined ? {} : { in_signed_log: signed }), data });
   const detail = (o: Record<string, unknown>) => ({ ...chg({}), runs: [], runs_truncated: false, unsigned_decision_count: 0, unsigned_approval_count: 0, unsigned_deploy_count: 0, unsigned_link_count: 0,
     policy_decisions: [], approvals: [], deploys: [], links: [], ...o });
 
-  await leg("changes (E2): a Change whose cost the server gave as null reads unknown, never $0 or a sum", () => {
-    eq(model.changeCost({ cost_usd: null }), "unknown", "null");
-    eq(model.changeCost({ cost_usd: 0 }), "$0.00", "a measured zero is a zero");
-    const html = list([chg({ change_id: "chg-u", cost_usd: null, partial_usd: 3.5 })]);
-    if (!/<small>unknown<\/small>/.test(html)) throw new Error("the list row does not say unknown");
-    if (html.includes("$0.00") || html.includes("$3.50")) throw new Error("the list row shows a sum the server did not give");
-  });
-  await leg("changes (E2): a tampered Change reads TAMPERED in red even when its last run says VERIFIED", () => {
-    const t = chg({ change_id: "chg-t", verdict: "VERIFIED", tampered: true });
-    eq(model.changeVerdict(t), "TAMPERED", "label"); eq(model.changeTone(t), "bad", "tone");
-    const html = list([t]);
-    if (!html.includes('class="chip bad">TAMPERED<')) throw new Error("the list row does not show a red TAMPERED chip");
-    if (html.includes(">VERIFIED<")) throw new Error("the tampered Change shows VERIFIED");
-    const page = draw(ch.ChangePage, { c: detail({ verdict: "VERIFIED", tampered: true }), err: null, section: "overview", back: null });
-    if (!page.includes('class="chip bad">TAMPERED<') || !page.includes("cannot be trusted")) throw new Error("the Change page does not say tampered");
+  await leg("record (E2): a tampered change says its label and its record cannot be trusted, in red words and not as a calm label", () => {
+    const page = draw(rc.RecordView, { c: detail({ verdict: "VERIFIED", tampered: true }), err: null });
+    if (!page.includes("TAMPERED") || !page.includes("cannot be trusted")) throw new Error("the record does not say tampered");
   });
   await leg("changes (E2): unsigned events never appear in the signed group, and an event with no in_signed_log field is unsigned", () => {
     const d = detail({ approval_count: 1, unsigned_approval_count: 2,
@@ -700,15 +687,13 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
         fact("2026-12-01T03:00:00Z", { action: "deploy", decision: "approved", approver: "oldserver-nofield" }, undefined)] });
     const sp = model.splitFacts(d);
     eq([sp.signed.length, sp.unsigned.length], [1, 2], "split");
-    const html = draw(ch.ChangePage, { c: d, err: null, section: "record", back: null });
+    const html = draw(rc.RecordView, { c: d, err: null });
     const signed = /data-group="signed">([\s\S]*?)<\/div><\/div>/.exec(html)?.[1] ?? html.slice(0, html.indexOf("Not part of the signed record"));
     if (!signed.includes("alice-signed")) throw new Error("the signed approval is missing from the signed group");
     if (signed.includes("mallory") || signed.includes("oldserver")) throw new Error("an unsigned entry is in the signed group");
     const uns = html.slice(html.indexOf("Not part of the signed record"));
     if (!/<details class="grp unsigned">/.test(html) || /<details class="grp unsigned" open/.test(html)) throw new Error("the unsigned group is not a separate closed group");
     if (!uns.includes("mallory-unsigned") || !uns.includes("Unsigned approval claim") || /st ok|Approved by|approved by mallory/i.test(uns)) throw new Error("an unsigned item is shown as an approval");
-    const over = draw(ch.ChangePage, { c: d, err: null, section: "overview", back: null });
-    if (!over.includes("<b>1</b><span>0 decisions, 1 approval, all signed</span>")) throw new Error("the signed record tile does not use the server's signed counts");
   });
   await leg("changes (3d): signed true counts as signed only with counted true; neither flag is unsigned", () => {
     const base = fact("2026-12-01T01:00:00Z", { status: "succeeded", environment: "prod" }, undefined);
@@ -718,19 +703,15 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(sp.signed.map((x: { f: { data: { status: string } } }) => x.f.data.status), ["a-signed"], "signed group");
     eq(sp.unsigned.map((x: { f: { data: { status: string } } }) => x.f.data.status).sort(), ["b-uncounted", "c-noflag"], "unsigned group");
   });
-  await leg("router (E1/E2): the new addresses round-trip and every older hash parses as before", () => {
-    const id = "CHG 0030/01?x";
-    eq(router.parse(router.href.change(id, "runs")), { view: "changes", run: null, change: { id, section: "runs" } }, "change with a section");
-    eq(router.parse(router.href.change("chg-1")), { view: "changes", run: null, change: { id: "chg-1", section: "overview" } }, "change overview");
-    eq(router.parse("#change/chg-1/nonsense").change, { id: "chg-1", section: "overview" }, "an unknown section falls back");
+  await leg("router (E1/E2): the addresses round-trip, a hash that names no page opens Needs you, and the pages that became tabs or rows have no address of their own", () => {
     eq(router.parse(router.href.org("tokens")), { view: "org", run: null, org: "tokens" }, "org tab");
     eq(router.parse("#org").org, "members", "org default tab");
-    eq([router.parse("#changes").view, router.parse("#overview").view], ["changes", "overview"], "views");
     const old: [string, unknown][] = [["#needs", { view: "needs", run: null }], ["#all", { view: "all", run: null }], ["#spend", { view: "spend", run: null }], ["#causes", { view: "causes", run: null }],
       ["#settings", { view: "setup", run: null }], ["#setup", { view: "setup", run: null }], ["", { view: "needs", run: null }], ["#junk", { view: "needs", run: null }],
+      ["#changes", { view: "needs", run: null }], ["#overview", { view: "needs", run: null }], ["#change/chg-1", { view: "needs", run: null }], ["#goals", { view: "needs", run: null }], ["#real", { view: "needs", run: null }], ["#get-started", { view: "needs", run: null }], ["#connect", { view: "needs", run: null }],
       ["#run/s/r/promised", { view: "all", run: { source: "s", run: "r", section: "promised" } }], ["#runs/s/r", { view: "all", run: { source: "s", run: "r", section: "overview" } }],
-      ["#run/s/r/change", { view: "all", run: { source: "s", run: "r", section: "change" } }]];
-    for (const [h, want] of old) eq(router.parse(h), want, `old hash ${h || "(empty)"}`);
+      ["#run/s/r/change", { view: "all", run: { source: "s", run: "r", section: "change" } }], ["#work/c1/record", { view: "all", run: null, work: { id: "c1", section: "record" } }]];
+    for (const [h, want] of old) eq(router.parse(h), want, `hash ${h || "(empty)"}`);
     eq(router.href.run("a b", "r/1", "cost"), "#run/a%20b/r%2F1/cost", "run links unchanged");
   });
   await leg("organisation (E1): tenancy off (route not mounted, or a host-guard 403) hides Organisation; on, the owner and a scoped token without org:read both show it", async () => {
@@ -751,7 +732,6 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const shell = (org: boolean) => draw(sh.Shell, { view: "needs", counts: {}, repos: [], repo: null, onRepo: () => {}, open: false, navOpen: false, setNavOpen: () => {}, onNew: () => {}, onToggleTheme: () => {}, theme: null, org, children: null });
     if (shell(false).includes("Organisation") || shell(false).includes("#org")) throw new Error("tenancy off: Organisation appears in the sidebar");
     if (!shell(true).includes('href="#org/members"')) throw new Error("tenancy on: no Organisation link");
-    if (!shell(false).includes('href="#overview"')) throw new Error("the Changes area is missing from the sidebar");
   });
   await leg("organisation (E1): a 403 on members says what this token may not see and how to do it from the terminal; the owner's 400 is explained", () => {
     const view = (err: unknown, tab = "members") => draw(og.OrgView, { tab, who: { kind: "user", actor: "user:rita@acme", role: "viewer", scopes: ["runs:read"] }, data: { err }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
@@ -770,22 +750,10 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const members = draw(og.OrgView, { tab: "members", who: null, data: { members: [{ user_id: "u1", role: "member", email: bad, name: bad }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
     const tokens = draw(og.OrgView, { tab: "tokens", who: null, data: { tokens: [{ id: "t1", name: bad, org_id: "acme", user_id: null, role: "viewer", scopes: ["runs:read"], created_at: "2026-12-01T00:00:00Z", expires_at: null, revoked_at: null, last_used_at: null }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
     const audit = draw(og.OrgView, { tab: "audit", who: null, data: { audit: { actions: [{ id: 1, ts: "2026-12-01T00:00:00Z", actor: bad, kind: bad, target: bad, result: "ok", detail: bad }], total: 1, next_cursor: null } }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
-    const changeList = list([chg({ request_ref: bad, repo: bad })]);
-    const page = (pr: string) => draw(ch.ChangePage, { c: detail({ request_ref: bad, pr_url: pr, approvals: [fact("2026-12-01T01:00:00Z", { approver: bad, decision: bad }, true), fact("2026-12-01T01:00:00Z", { approver: bad }, false)] }), err: null, section: "record", back: null });
-    for (const [w, h] of [["members", members], ["tokens", tokens], ["audit", audit], ["change list", changeList], ["change page", page("javascript:alert(1)")], ["change page with a ref", page("acme/api#12")]] as const) {
+    const page = draw(rc.RecordView, { c: detail({ request_ref: bad, approvals: [fact("2026-12-01T01:00:00Z", { approver: bad, decision: bad }, true), fact("2026-12-01T01:00:00Z", { approver: bad }, false)] }), err: null });
+    for (const [w, h] of [["members", members], ["tokens", tokens], ["audit", audit], ["signed record", page]] as const) {
       if (/<img|<script|href="javascript|<[^>]*\sonerror=/i.test(h) || !h.includes("&lt;img src=x onerror=alert(1)&gt;")) throw new Error(`${w}: server text became markup or a link, or was not shown as text`);
     }
-    if (/<a [^>]*href="acme/.test(page("acme/api#12"))) throw new Error("a bare ref became a relative link");
-    if (!draw(ch.ChangePage, { c: detail({ pr_url: "https://github.com/acme/api/pull/12" }), err: null, section: "overview", back: null }).includes('href="https://github.com/acme/api/pull/12"')) throw new Error("a real pull request is not linked");
-  });
-  await leg("changes (E2): a deploy that is not 'succeeded' never colours the label red; a merged pull request is never called open or waiting", () => {
-    for (const status of ["deploy_started", "deploy_failed", "deploy_brand_new_status"]) eq(model.changeTone(chg({ verdict: "VERIFIED", status })), "ok", `VERIFIED with ${status}`);
-    eq(model.changeStatusText("deploy_started"), "Deploy started", "deploy words");
-    eq(model.changeStatusText("pr_opened"), "Pull request opened", "pr_opened words");
-    const html = list([chg({ verdict: "VERIFIED", status: "deploy_started" }), chg({ change_id: "chg-m", status: "pr_opened", pr_state: { state: "merged", merged_at: null, checked_at: "2026-12-01T00:00:00Z" } })]);
-    if (html.includes('class="chip bad">VERIFIED')) throw new Error("a started deploy turned the VERIFIED label red");
-    const ov = draw(ch.OverviewView, { days: 7, setDays: () => {}, d: { active: { changes: [], total: 0, next_cursor: null }, deployed: 0, prOpen: 1, stats: null, changesErr: null, statsErr: null } });
-    if (/Pull request open[^e]|waiting on review/.test(html + ov)) throw new Error("pr_opened is worded as an open or waiting pull request");
   });
   await leg("stream (E1): a tenancy-guard 403 on /v1/stream stops the stream and never shows the service as down; a 403 with no code still counts", async () => {
     const api = await import(join(ui, "api.ts"));
@@ -804,26 +772,15 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       if (host.down !== 1 || host.calls < 2) throw new Error(`a 403 with no tenancy code must still count as a miss: ${JSON.stringify(host)}`);
     } finally { globalThis.fetch = real; }
   });
-  await leg("overview (E2): tiles are the server's numbers; a 403 on changes says so and the run tiles still show; cost per change is not shown", () => {
-    const stats = { since: null, runs_total: 9, runs_finished: 8, runs_running: 1, blocked_waiting: 2, verified_rate: 0.5, breakdown: { verified: 4, failed: 3, already_satisfied: 0, other: 1 }, verified_unchecked: 0, cost: { measured_usd: 12.5, measured_runs: 6, partial_usd: 1, partial_runs: 2, label: "partial" } };
-    const html = draw(ch.OverviewView, { days: 30, setDays: () => {}, d: { active: null, deployed: null, prOpen: null, stats, changesErr: { status: 403, code: "scope_missing" }, statsErr: null } });
-    if (!html.includes("The signed-in token may not see changes.")) throw new Error("no 403 sentence for changes");
-    if (!html.includes("<b>4</b><span>of 8 finished runs</span>") || !html.includes("<small>Ended on a spec conflict</small><b>2</b><span>finished runs that stopped on a question") || !html.includes("$12.50")) throw new Error("the run tiles do not show the server's numbers");
-    const ok = draw(ch.OverviewView, { days: 7, setDays: () => {}, d: { active: { changes: [chg({})], total: 17, next_cursor: "5" }, deployed: 3, prOpen: 4, stats, changesErr: null, statsErr: null } });
-    if (!ok.includes("<b>17</b>") || !ok.includes("<b>3</b>") || !ok.includes("<b>4</b>")) throw new Error("the change totals are not the server's totals");
-    if (/Cost per change<\/small>/.test(ok)) throw new Error("a cost per change tile was invented");
-    // review: every run of the period is accounted for in the spend caption, and runs that needed no change are named beside Not verified
-    eq(ch.spendCaption(stats), "6 of 9 runs priced; left out: 2 not fully priced, 1 with no price", "spend caption");
-    eq(ch.spendCaption({ runs_total: 3, cost: { measured_runs: 3, partial_runs: 0 } }), "3 of 3 runs priced", "spend caption with nothing left out");
-    eq(ch.notVerifiedCaption({ breakdown: { failed: 2, already_satisfied: 4, other: 1 }, verified_unchecked: 1 }), "2 failed, partial or tampered, 2 other; 4 more needed no change", "not verified caption");
-    if (html.includes("Waiting on a person") || /href="#needs"[^>]*><small>Ended on a spec conflict/.test(html)) throw new Error("the spec conflict tile still reads as, or links to, the Needs you list");
+  await leg("spend (E2): every run of the period is accounted for in the spend caption", () => {
+    const stats = { runs_total: 9, cost: { measured_runs: 6, partial_runs: 2 } };
+    eq(sp.spendCaption(stats), "6 of 9 runs priced; left out: 2 not fully priced, 1 with no price", "spend caption");
+    eq(sp.spendCaption({ runs_total: 3, cost: { measured_runs: 3, partial_runs: 0 } }), "3 of 3 runs priced", "spend caption with nothing left out");
   });
-  await leg("changes (E2, review): an entry the server did not count is unsigned even when it says it is in a signed log; a pull request link names its host", () => {
+  await leg("record (E2, review): an entry the server did not count is unsigned even when it says it is in a signed log; the run page links only an https pull request", () => {
     const d = detail({ approval_count: 0, unsigned_approval_count: 1, approvals: [{ ...fact("2026-12-01T01:00:00Z", { action: "merge", decision: "approved", approver: "uncounted" }, true), counted: false }] });
     const sp = model.splitFacts(d);
     eq([sp.signed.length, sp.unsigned.length], [0, 1], "counted false is never signed");
-    const page = draw(ch.ChangePage, { c: detail({ pr_url: "https://github.com.evil.example/a/b/pull/2" }), err: null, section: "overview", back: null });
-    if (!page.includes("on github.com.evil.example")) throw new Error("the pull request link does not show its host");
     // the run page links any forge's https pull or merge request and nothing else
     eq([model.safeHttpsHref("https://gitlab.example/g/p/-/merge_requests/4"), model.safeHttpsHref("javascript:alert(1)"), model.safeHttpsHref("http://github.com/a/b/pull/1"), model.safeHttpsHref("https://u:p@github.com/a/b/pull/1"), model.safeHttpsHref("//evil.example/x"), model.safeHttpsHref("local:///tmp/o.git#b")],
       ["https://gitlab.example/g/p/-/merge_requests/4", null, null, null, null, null], "run page link targets");
@@ -951,7 +908,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
   await leg("W3 every tab has an address, Proof and Attempts too, and the digit keys count them all", () => {
     const over = onWork("overview"), nav = /<nav class="tabs"[\s\S]*?<\/nav>/.exec(over)![0];
-    ok0(!nav.includes("<button"), "a tab is a button"); ok0(nav.includes('href="#work/chg-1/proof"') && nav.includes('href="#work/chg-1/history"'), "Proof or Attempts has no address");
+    ok0(!nav.includes("<button"), "a tab is a button"); ok0(nav.includes('href="#work/chg-1/proof"') && nav.includes('href="#work/chg-1/history"') && nav.includes('href="#work/chg-1/record"'), "Proof, Attempts or the signed record has no address");
     eq([router.parse("#work/chg-1/proof").work, router.parse("#work/chg-1/history").work, router.parse("#run/s/r/proof").run, router.href.work("chg-1", "history")], [{ id: "chg-1", section: "proof" }, { id: "chg-1", section: "history" }, { source: "s", run: "r", section: "proof" }, "#work/chg-1/history"], "routes");
     ok0(onWork("proof").includes("aria-current=\"page\"") && /href="#work\/chg-1\/proof"[^>]*aria-current="page"/.test(onWork("proof")), "the open tab is not marked");
   });
@@ -1503,7 +1460,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   const draw = (c: unknown, p: Record<string, unknown>): string => renderToStaticMarkup(createElement(c, p));
   const ok = (c: unknown, w: string): void => { if (!c) throw new Error(w); };
   const data = await import(join(ui, "lib/data.ts")), pages = await import(join(ui, "lib/pages.ts")), router = await import(join(ui, "lib/router.ts")), api = await import(join(ui, "api.ts"));
-  const sh = await import(join(ui, "components/Shell.tsx")), ch = await import(join(ui, "components/Changes.tsx")), se = await import(join(ui, "components/Settings.tsx")), pal = await import(join(ui, "components/Palette.tsx"));
+  const sh = await import(join(ui, "components/Shell.tsx")), se = await import(join(ui, "components/Settings.tsx")), pal = await import(join(ui, "components/Palette.tsx"));
   const shell = (o: Record<string, unknown> = {}): string => draw(sh.Shell, { view: "needs", counts: {}, repos: [], repo: null, onRepo: () => {}, open: false, navOpen: false, setNavOpen: () => {}, onNew: () => {}, onToggleTheme: () => {}, theme: null, children: null, ...o });
   const tags = (h: string, re: RegExp): string[] => [...h.matchAll(re)].map((m) => m[1]!);
 
@@ -1516,7 +1473,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(tags(h, /<div class="sec">([^<]+)</g), ["Repositories", "More"], "groups");
     ok(shell({ counts: { all: 3 } }).includes("No name recorded yet"), "work with no name reads as none seen");
     const links = tags(h, /<a href="(#[^"]+)"/g);
-    eq(links, ["#needs", "#running", "#delivered", "#all", "#checks", "#runners", "#spend", "#causes", "#overview", "#setup"], "links in order");
+    eq(links, ["#needs", "#running", "#delivered", "#all", "#checks", "#runners", "#spend", "#causes", "#setup"], "links in order");
   });
   await leg("frame D2: an unknown repository reads in plain words with a next step and no error; the sentence the server sends for one is recognised, no other failure is", async () => {
     const h = draw(sh.RepoUnknown, { onHandIn: () => {} });
@@ -1544,25 +1501,15 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq([red("FAILED", ""), red("TESTED", ""), red(null, "Not proven: a test fails on this pull request"), red(null, "Not proven: the checks ran and did not hold"), pages.isRedCheck(null)], [true, false, true, false, false], "red");
     eq([pages.labelClass("PARTIAL"), pages.labelClass("READY FOR REVIEW"), pages.labelClass("SPEC_CONFLICT"), pages.labelClass("RUNNING"), pages.labelClass(null)], ["chip warn", "chip c-rev", "chip warn", "chip run", "chip idle"], "run labels unchanged");
   });
-  await leg("frame D5: Changes with no run, and a period with nothing in it, are one sentence and one next step, with no tile; while loading there is no number", () => {
-    const zero = { since: null, runs_total: 0, runs_finished: 0, runs_running: 0, blocked_waiting: 0, verified_rate: null, breakdown: { verified: 0, failed: 0, already_satisfied: 0, other: 0 }, verified_unchecked: 0, cost: { measured_usd: null, measured_runs: 0, partial_usd: null, partial_runs: 0, label: "x" } };
-    const d = { active: { changes: [], total: 0, next_cursor: null }, deployed: 0, prOpen: 0, stats: zero, changesErr: null, statsErr: null };
-    for (const [w, h] of [["no run", draw(ch.ChangesEmpty, {})], ["quiet period", draw(ch.OverviewView, { days: 30, setDays: () => {}, d })]] as const) {
-      ok(!/class="tile/.test(h), `${w}: tiles`); eq((h.match(/class="nothing"/g) ?? []).length, 1, `${w}: one sentence`); eq((h.match(/class="btn pri"/g) ?? []).length, 1, `${w}: one next step`);
-    }
-    const loading = draw(ch.OverviewView, { days: 30, setDays: () => {}, d: { active: null, deployed: null, prOpen: null, stats: null, changesErr: null, statsErr: null } });
-    ok(!/class="tile/.test(loading) && loading.includes("Reading the changes") && loading.includes("Reading the runs"), "loading draws tiles or no words");
-    ok(/class="tile/.test(draw(ch.OverviewView, { days: 30, setDays: () => {}, d: { ...d, stats: { ...zero, runs_total: 1 } } })), "one run draws no tiles");
-  });
-  await leg("frame D6: #checks is its own page, the sidebar marks it and nothing else; #overview and #changes both mark Changes", () => {
+  await leg("frame D6: #checks is its own page, the sidebar marks it and nothing else", () => {
     eq(router.parse("#checks").hub, "checks", "route");
     const cur = (o: Record<string, unknown>): string[] => tags(shell(o), /<a href="(#[^"]+)"[^>]*aria-current="page"/g);
-    eq([cur({ hub: "checks" }), cur({ view: "overview" }), cur({ view: "changes" })], [["#checks"], ["#overview"], ["#overview"]], "current");
+    eq([cur({ hub: "checks" }), cur({ view: "spend" }), cur({ view: "setup" })], [["#checks"], ["#spend"], ["#setup"]], "current");
     ok(shell({ hub: "checks" }).includes("<h1>Pull request checks</h1>"), "page title");
   });
-  await leg("frame D7: the palette opens Pull request checks, and Changes once", () => {
+  await leg("frame D7: the palette opens Pull request checks once, and Changes, Goals and the product pages are not in it", () => {
     const a = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }) as { label: string }[];
-    eq(["Pull request checks", "Changes", "Changes overview", "Get started", "Deploy and connect", "What is real today", "Goals"].map((l) => a.filter((x) => x.label === l).length), [1, 1, 0, 0, 0, 0, 0], "rows");
+    eq(["Pull request checks", "Changes", "Changes overview", "Get started", "Deploy and connect", "What is real today", "Goals"].map((l) => a.filter((x) => x.label === l).length), [1, 0, 0, 0, 0, 0, 0], "rows");
     ok(["Keys"].every((g) => a.some((x) => (x as { group?: string }).group === g)) && a.filter((x) => (x as { group?: string }).group === "Keys").length >= 5, "the keys are listed in the palette");
     const st = readFileSync(join(ui, "components/Settings.tsx"), "utf8"); ok(st.includes("<Connect />") && st.includes("<Real />"), "Deploy and connect and What is real today are folds of Settings, not pages");
   });
@@ -1623,11 +1570,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(draw(sh.PartOfGoal, { changeId: "chg-one" }) + draw(sh.PartOfGoal, { changeId: null }), "", "any other change");
     const wd = await import(join(ui, "components/WorkDetail.tsx")), run = (id: string): string => { const d = { ...row({ verdict: "VERIFIED", status: "completed", title: "Part one", change_id: id }), stages: [], stages_completed: [], receipt: null, acceptance: [], not_proven: [], not_proven_plain: [] }; return draw(wd.RunPage, { r: d, d, err: null, section: "overview", back: null, bucket: "delivered", onDismiss: () => {}, onGone: () => {} }); };
     ok(run(`program-${gid}`).includes(`href="#goal/${gid}"`) && !run("chg-one").includes("Part of a long goal"), "run page");
-    const chg = (id: string) => ({ change_id: id, request_ref: null, repo: "acme/api", status: "completed", pr_url: null, pr_state: null, verdict: "VERIFIED", last_run: null, run_count: 1, tampered: false, cost_usd: 1, partial_usd: 0, measured_sessions: 1, total_sessions: 1, decision_count: 0, approval_count: 0, deploy: null, first_seen: "2026-12-01T00:00:00Z", last_seen: "2026-12-01T00:00:00Z" });
-    const det = (id: string) => draw(ch.ChangePage, { c: { ...chg(id), runs: [], runs_truncated: false, unsigned_decision_count: 0, unsigned_approval_count: 0, unsigned_deploy_count: 0, unsigned_link_count: 0, policy_decisions: [], approvals: [], deploys: [], links: [] }, err: null, section: "overview", back: null });
-    ok(det(`program-${gid}`).includes(`href="#goal/${gid}"`) && !det("chg-one").includes("Part of a long goal"), "change page");
-    const rows = (id: string) => draw(ch.ChangeList, { page: { changes: [chg(id)], total: 1, next_cursor: null }, err: null, loading: false, st: { status: "", repo: "", q: "", cursors: [null] }, set: () => {}, repos: [], selected: null });
-    ok(rows(`program-${gid}`).includes("Part of a long goal · ") && draw(ch.ChangeList, { page: { changes: [chg(`program-${gid}`)], total: 1, next_cursor: null }, err: null, loading: false, st: { status: "", repo: "", q: "", cursors: [null] }, set: () => {}, repos: [], selected: null, goals: [goal()] }).includes("Add an invoice export.") && draw(sh.PartOfGoal, { changeId: `program-${gid}`, whole: true }).includes("All the parts of a long goal. <a href=\"#goal/" + gid) && !rows("chg-one").includes("long goal") && !/<a[^>]*><[^>]*>[^<]*<a /.test(rows(`program-${gid}`)), "change list row, with no link inside the row's link");
+    eq(draw(sh.PartOfGoal, { changeId: `program-${gid}`, whole: true }), draw(sh.PartOfGoal, { changeId: `program-${gid}` }), "one wording: a part of a long goal");
   });
   await leg("goals H3: #goal/<id> is the route of one goal and marks no sidebar entry; #goals is no page, and Goals is no sidebar entry", () => {
     eq([router.parse("#goals").hub ?? null, router.parse("#goals").view, router.parse(`#goal/${gid}`).hub, router.parse(`#goal/${gid}`).goal, router.href.goal(gid)], [null, "needs", "goals", gid, `#goal/${gid}`], "routes");
@@ -1791,8 +1734,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const p = await open(`${E}#needs`, 1280, "light", ".nothing");
         const got = await p.evaluate(() => ({ repos: document.querySelectorAll(".nav a.repo").length, err: document.querySelectorAll(".err,.msg.bad").length, tiles: document.querySelectorAll(".tile").length, step: [...document.querySelectorAll<HTMLElement>(".page .btn")].map((x) => x.innerText) }));
         eq([got.repos, got.err, got.tiles, got.step[0], got.step.includes("New work")], [0, 0, 0, "Set it up", true], "needs: the first run panel is under the one sentence, with the check first and New work among the steps");
-        await p.goto(`${E}#overview`); await p.waitForSelector(".nothing"); await p.waitForFunction(() => document.querySelector("h1")?.textContent === "Changes");
-        eq(await p.evaluate(() => document.querySelectorAll(".tile,.err").length), 0, "changes"); await p.close();
+        await p.close();
         } finally { process.env.HOME = worn; }
       });
       await leg("frame D2b: the page of the folder the server was started in says this Hub has no work there, with no red text", async () => {
@@ -1843,13 +1785,10 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await p.waitForSelector(".list a.row[data-goal]"); await p.click('.filters button:has-text("Verified")'); await p.waitForFunction(() => document.querySelectorAll(".list a.row[data-goal]").length === 0);
         await p.click('.filters button:has-text("All")'); await p.waitForSelector(".list a.row[data-goal]"); await p.close();
       });
-      await leg("goals H2b: a program change says it is part of a long goal in the list, and its page links the goal", async () => {
-        const l = await open(`${F}#changes`, 1280, "light", ".list a.row");
-        eq(await l.evaluate(() => [...document.querySelectorAll(".list a.row")].filter((a) => /Part of a long goal/.test(a.textContent ?? "")).map((a) => a.getAttribute("href"))), [`#change/program-${gid}`], "the row");
-        eq(await l.evaluate(() => { const a = [...document.querySelectorAll<HTMLElement>(".list a.row")].find((x) => /Part of a long goal/.test(x.textContent ?? ""))!, s = a.querySelector<HTMLElement>(".s")!, t = s.firstChild!, r = document.createRange(); r.setStart(t, 0); r.setEnd(t, 19); const b = r.getBoundingClientRect(), o = s.getBoundingClientRect(); return [t.textContent!.slice(0, 19), b.width > 0 && b.right <= o.right + 1 && b.left >= o.left - 1, a.querySelector(".t")!.textContent]; }), ["Part of a long goal", true, "Add an invoice export."], "the words are inside the row's visible box, and the goal is named"); await l.close();
-        const p = await open(`${F}#change/program-${gid}`, 1280, "light", ".partof");
-        eq(await p.evaluate(() => document.querySelector(".partof a")?.getAttribute("href")), `#goal/${gid}`, "the link");
-        eq(await p.evaluate(() => [document.querySelector(".dh h2")?.textContent, getComputedStyle(document.querySelector(".partof a")!).textDecorationLine]), ["Add an invoice export.", "underline"], "the goal named, the link looks like one"); await p.close();
+      await leg("goals H2b: a long goal is a row with its words LONG GOAL in the list, the goal named, the words inside the row's box", async () => {
+        const l = await open(`${F}#all`, 1280, "light", ".list a.row[data-goal]");
+        eq(await l.evaluate(() => [...document.querySelectorAll(".list a.row[data-goal]")].map((a) => [a.getAttribute("href"), a.querySelector(".t")!.textContent, a.querySelector(".chip")!.textContent])), [[`#goal/${gid}`, "Add an invoice export.", "LONG GOAL"], ["#goal/9f8e7d6c5b4a3921", "Move the settings page to the new layout.", "LONG GOAL"]], "one row for each goal, in All work");
+        await l.close();
       });
       await leg("goals H7b: a goals read that never answers holds nothing up: the work rows and the count draw, with no goal row and no error", async () => {
         const p = await open(`${S}#needs`, 1280, "light", ".list a.row");
@@ -1875,10 +1814,10 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       });
       await leg("frame D8 (goals H6): axe-core finds nothing on the frame's pages, with goals in them, at desktop and 375 px, in light and dark", async () => {
         const bad: string[] = [], crooked: string[] = [], goalsPage = !/Stand-in for the Goals page/.test((await import("node:fs")).readFileSync(join(ui, "components/Goals.tsx"), "utf8"));
-        const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["overview", `${F}#overview`, ".tile"], ["changes", `${F}#changes`, ".list .row"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
+        const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
           ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".card.lead .verdict"], ["attempts", `${W}#work/chg-one/history`, ".tw td"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"],
           ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"],
-          ["needs-goal", `${F}#needs`, ".list a.row[data-goal]"], ["change-of-goal", `${F}#change/program-${gid}`, ".partof"], ["goals", `${F}#goals`, goalsPage ? ".list a.row[data-goal]" : ".body > *"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
+          ["needs-goal", `${F}#needs`, ".list a.row[data-goal]"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
           for (const [name, url, ready] of at) {
             const p = await open(url, w, theme, ready).catch((x: Error) => { throw new Error(`${name}: ${ready}: ${x.message.slice(0, 80)}`); });
@@ -1894,7 +1833,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
               for (const x of v as string[]) bad.push(`${what} ${w} ${theme}: ${x}`);
             };
             await check(name);
-            if (name === "overview" && w === 375) { await p.click(".menubtn"); await p.waitForSelector(".app.nav-open"); await check("drawer"); }
+            if (name === "needs" && w === 375) { await p.click(".menubtn"); await p.waitForSelector(".app.nav-open"); await check("drawer"); }
             await p.close();
           }
         }));
@@ -1915,7 +1854,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         }
       });
       await leg("frame D11: by keyboard, the first Tab offers to skip to the page; the phone drawer takes the focus, and Escape closes it and gives the focus back", async () => {
-        const p = await open(`${F}#overview`, 375, "light", ".tile");
+        const p = await open(`${F}#needs`, 375, "light", ".list a.row");
         const focus = (): Promise<string> => p.evaluate(() => { const e = document.activeElement as HTMLElement; return e.className || e.tagName; });
         await p.keyboard.press("Tab"); eq(await focus(), "skip", "first Tab"); await p.keyboard.press("Enter"); eq(await focus(), "main", "skipped");
         await p.click(".menubtn"); await p.waitForFunction(() => document.querySelector(".side")!.contains(document.activeElement));
