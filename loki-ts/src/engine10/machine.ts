@@ -16,6 +16,8 @@ import { PROVE_MIN_S, proveApplies, proveBudgetS, proveReserveOfS, proveNotRun, 
 
 /** WC-01b: optional split halves a wall stage may carry (see wall.ts `stage.split`). */
 interface WallSplit { author(ctx: RunContext, signal: AbortSignal): Promise<{ kind: string } & Record<string, unknown>>; install(ctx: RunContext, a: never, baseDir: string): StageResult; }
+/** The receipt line of a commit whose files no finished verify read: it holds the label, which would otherwise rest on the files before it. */
+const COMMIT_NOT_MEASURED = "the files changed around the commit (the repository's commit hook) and Loki did not finish checking them again";
 /** Run order. An array is a parallel group. fix is driven by the verify loop, deep is detached (supervisor). */
 export const FLOW: readonly (StageName | readonly StageName[])[] = [
   "intake", ["plan", "wall"], "implement", "verify", "commit", "seal", "pr",
@@ -415,6 +417,29 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     else if (r.status === "skipped") { if (Array.isArray(r.data.not_proven)) outputs.wall = r.data; ctx.emit("stage.skipped", "wall", { ...r.data, reason: r.reason ?? "skipped by stage" }); } // TEN-COST-09: a skip that disclosed what it left unproven reaches seal, as runStage does
     else ctx.emit("stage.failed", "wall", { ...r.data, duration_s: dur(), reason: r.reason ?? "failed" });
   };
+  /** verify, then the prover's scripts, on the files as they are now. False: verify did not run to its end, so no label may rest on this tree. */
+  const remeasure = async (): Promise<boolean> => {
+    if (fatal || capHit || (await runStage("verify", true))?.status !== "completed") return false;
+    await proveAgain(); return true;
+  };
+  const proveAgain = async (): Promise<void> => { if (outputs.prove) outputs.prove = await recheckProve(sctx, outputs.prove as unknown as ProveRecord, fatal || capHit ? 0 : unbounded ? proveBudgetS() : Math.floor(softCapS(ctx.capS) - elapsedS() - (STAGE_BUDGETS.commit.limitS + STAGE_BUDGETS.seal.limitS + STAGE_BUDGETS.pr.limitS)), capCtl.signal) as unknown as Obj; };
+  /** THE COMMIT, of the run's change and of a closure round's, from the first result of the commit stage. A hook that refuses is answered like any other check:
+   *  its words go to the session, the fix is verified and the commit is tried again, until noProgressRounds() rounds in a row brought no refusal the hook had
+   *  not given before (seal.ts refusalKey) or the session changed nothing. Files the hook itself rewrote are verified before anything reads the commit.
+   *  `measured`: how the last verify made here ended; null when none was needed. */
+  const commitChange = async (c: StageResult | null): Promise<{ c: StageResult | null; measured: boolean | null }> => {
+    const seen = new Set<string>(); let measured: boolean | null = null, still = 0;
+    for (let round = 1; c?.status === "failed" && typeof c.data.hook_refused === "string" && outputs.implement?.exit === "done" && !fatal && !capReached(); round++) {
+      const said = c.data.hook_refused, key = String(c.data.hook_key), tree = treeSnapshot(ctx.repoDir);
+      still = seen.has(key) ? still + 1 : 0; if (still >= noProgressRounds()) break; seen.add(key);
+      ctx.emit("loop.repeat", "fix", { reason: "the repository's commit hook refused the change", round, hook: said });
+      outputs.fix = { ...outputs.fix, closure_pending: { round, items: [{ kind: "commit hook refused", why: `${said}\nInstruction: change the code so the repository's own commit hook accepts it. Do not edit, skip or turn off the hook.` }] } }; await runStage("fix", true);
+      if (treeSnapshot(ctx.repoDir) === tree) break;
+      measured = await remeasure(); c = await runStage("commit", false);
+    }
+    if (c?.status === "completed" && outputs.commit?.hook_rewrote === true) measured = await remeasure();
+    return { c, measured };
+  };
   /** RW-03 closure rounds, and FIX IN RUN (on with the judges; LOKI_JUDGE=off turns it off): after commit and before seal, a run whose reading is FAILED or
    *  PARTIAL keeps working. A model (fix_in_run.ts, the "open-items" judge) reads each open item and its evidence and puts it in one outcome: fix now (with
    *  an instruction), not this change's fault, or cannot be done in this run. A round is one session on the fix-now items, a verify on the round's own scope
@@ -423,7 +448,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
    *  to the head before it, so the published head is the sealed one and the label can only improve. With the judge unavailable: --verified keeps its rule
    *  table (closure.ts closurePlan), the default seals its first reading as before. The kept reading is what the seal stage publishes (sealKept). */
   const closeOpenItems = async (): Promise<boolean> => { // true when a round was kept (the published reading is better than the first)
-    const { evaluateSeal } = await import("./stages/seal.ts"), fir = await import("./fix_in_run.ts"), { judge } = await import("../features/opus_consult.ts"), { ADJUDICATE_MIN_CONFIDENCE } = await import("./stages/xreview.ts");
+    const { evaluateSeal, refusedText } = await import("./stages/seal.ts"), fir = await import("./fix_in_run.ts"), { judge } = await import("../features/opus_consult.ts"), { ADJUDICATE_MIN_CONFIDENCE } = await import("./stages/xreview.ts");
     const bounds = verifiedBounds(), t0 = ctx.clock.now(), spent0 = ctx.cost.read(ctx.repoDir, [...startedIds]), useJudge = !judgeOff(), verified = verifiedOn();
     const tokensOf = (c: { inputTokens: number; outputTokens: number }): number => c.inputTokens + c.outputTokens;
     outputs.fix ??= {}; // the holder every reading's snapshot shares: lines added to it below reach whichever reading is published
@@ -466,14 +491,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       // D2: a round whose session changed nothing is not measured again: nothing to verify, it ends the loop
       const untouched = work.length > 0 && (() => { try { return safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim() === head0 && safeGit(ctx.repoDir, ["status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).loki"]).trim() === ""; } catch { return false; } })();
       let measured = false; // true only when this round's own complete verify ran to its end: the label is never read again from an older measurement
-      if (!untouched && !fatal && !capHit) {
+      if (!untouched) {
         const keptFix: Obj | undefined = outputs.fix; if (!work.length) delete outputs.fix; // a session's round: verify's quick path on what it changed (e10ext/select.ts quickScope); no session: complete
-        const v = await runStage("verify", true); measured = v?.status === "completed";
-        if (keptFix) outputs.fix = keptFix;
-        if (measured && outputs.prove) outputs.prove = await recheckProve(sctx, outputs.prove as unknown as ProveRecord, fatal || capHit ? 0 : unbounded ? proveBudgetS() : Math.floor(softCapS(ctx.capS) - elapsedS() - (STAGE_BUDGETS.commit.limitS + STAGE_BUDGETS.seal.limitS + STAGE_BUDGETS.pr.limitS)), capCtl.signal) as unknown as Obj;
+        measured = await remeasure(); if (keptFix) outputs.fix = keptFix;
       }
-      const c = untouched ? null : await runStage("commit", false), committed = c?.status === "completed" && outputs.commit?.committed === true; // whatever the session left is committed
-      const commitFail = c?.status === "failed" ? `closure round ${round}: its commit failed (${String((c.data as Obj | undefined)?.commit_error ?? c.reason ?? "git commit failed")}); its change is not in this commit` : null;
+      const done = untouched ? null : await commitChange(await runStage("commit", false)), c = done?.c ?? null, committed = c?.status === "completed" && outputs.commit?.committed === true; // whatever the session left is committed
+      measured = done?.measured ?? measured; const words = typeof c?.data.hook_refused === "string" ? c.data.hook_refused : null, refused = typeof c?.data.refused_sha === "string" ? c.data.refused_sha : null;
+      const commitFail = words !== null ? `closure round ${round}: the repository's commit hook refused its change, so it is not in this commit: ${refusedText(words, ctx.runId, true)}` : c?.status === "failed" ? `closure round ${round}: its commit failed (${String((c.data as Obj | undefined)?.commit_error ?? c.reason ?? "git commit failed")}); its change is not in this commit` : null;
       outputs.commit = committed ? { ...outputs.commit, scope_notes: [...new Set([...((saved.commit?.scope_notes as string[] | undefined) ?? []), ...((outputs.commit?.scope_notes as string[] | undefined) ?? [])])] } : saved.commit;
       const next = measured && !commitFail ? await evaluateSeal(sctx, capCtl.signal, ev.review) : null, /* CLOSURE-FOLLOW (#842): the review reads only what this round changed since the kept reading */ read = next !== null && !("failed" in next) ? next : null;
       const afterOpen = read ? (legacy ? closurePlan(read.reasons).items.length : fir.openItemsOf(read.reasons).length) : before.open, verdictAfter = read ? read.verdict : next === null ? "not measured" : "FAILED";
@@ -484,10 +508,11 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         // file the user had modified outside the change (the run may be in their own checkout) is never touched. A round that did not commit is left
         // as the old code left it (Loki changes no file). Any failure falls back to the old revert, and seal then reads the tree as it is.
         let undone = !committed, reverted = false;
-        if (committed) {
+        if (committed || refused !== null) { // a refused round is still staged: it is taken out of the folder the same way, since its ref keeps it
           try {
-            const head1 = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
+            const head1 = refused ?? safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
             if (head1 !== head0) {
+              if (refused !== null) try { safeGit(ctx.repoDir, ["update-index", "-q", "--refresh"]); } catch { /* git apply names what does not match */ } // the commit stage put the index back without file times
               // a file the person had modified before the round is kept as they left it; when the round also changed it, the two cannot be told apart
               const keep: string[] = [];
               for (const f of safeGit(ctx.repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", head0, head1]).split("\n").filter(Boolean)) {
@@ -503,7 +528,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
               if (keep.length) safeGit(ctx.repoDir, ["reset", "-q", head0, "--", ...keep]); // unstaged again, their content in the tree untouched
             }
             undone = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim() === head0;
-          } catch { undone = false; }
+          } catch { undone = !committed; }
           if (!undone) { // the old undo: one revert commit on top; the kept reading's head is then not the tip, so seal reads again
             try { const head1 = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(), [n = "loki", e = "loki@loki.invalid"] = safeGit(ctx.repoDir, ["log", "-1", "--format=%an%x00%ae", head1]).trim().split("\0"); if (head1 !== head0) safeGit(ctx.repoDir, ["-c", `user.name=${n}`, "-c", `user.email=${e}`, "revert", "--no-edit", head1]); undone = true; reverted = true; }
             catch { try { safeGit(ctx.repoDir, ["revert", "--abort"]); } catch { /* nothing in progress */ } }
@@ -513,13 +538,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         cleanUndo = undone && !reverted;
         if (undone) { outputs.verify = saved.verify; outputs.prove = saved.prove; outputs.fix = saved.fix ?? holder; outputs.commit = saved.commit ? { ...saved.commit, ...(committed ? { scope_notes: [...((saved.commit.scope_notes as string[] | undefined) ?? []), `closure round ${round} closed nothing and was undone`] } : {}) } : saved.commit; }
         else { sealKept = null; note(`closure round ${round} closed nothing and could not be undone: its change is in this commit`); } // the seal stage then reads the tree as it is
-        if (commitFail) note(commitFail);
+        if (commitFail) note(commitFail); if (words !== null) (outputs.fix ?? holder).hook_refused = [refusedText(words, ctx.runId, true)];
       } else roundsKept++;
       // NO-DEFAULT-BUDGET: a round that closed nothing and was undone cleanly is followed by another, up to noProgressRounds() in a row (progress = fewer open items
       // than the kept reading, which every undone round returns to); a round that changed no file, failed its commit, did not finish verify or could not be undone still ends it.
       flatRounds = moved ? 0 : flatRounds + 1;
       const flatGoOn = unbounded && !moved && read !== null && !untouched && !commitFail && measured && cleanUndo && flatRounds < noProgressRounds();
-      recordClosureRound({ round, open_before: kinds, session: work.length > 0, open_after: read ? fir.openItemsOf(read.reasons).map((i) => i.kind) : kinds, verdict_after: verdictAfter, kept: moved, seconds: Math.round((ctx.clock.now() - r0) / 1000), ...(moved || flatGoOn ? {} : { stop: untouched ? "the builder changed nothing" : commitFail ? "the round's commit failed" : measured ? "the round closed nothing" : "the round's verify did not finish" }) });
+      recordClosureRound({ round, open_before: kinds, session: work.length > 0, open_after: read ? fir.openItemsOf(read.reasons).map((i) => i.kind) : kinds, verdict_after: verdictAfter, kept: moved, seconds: Math.round((ctx.clock.now() - r0) / 1000), ...(moved || flatGoOn ? {} : { stop: untouched ? "the builder changed nothing" : words !== null ? "the commit hook refused the round's change" : commitFail ? "the round's commit failed" : measured ? "the round closed nothing" : "the round's verify did not finish" }) });
       if (flatGoOn) { outputs.fix ??= holder; continue; } // ev stays the kept reading
       if (!moved || !read) break;
       ev = read; outputs.fix ??= holder;
@@ -559,21 +584,12 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         return { outputs, capHit, stopped: "intake failed" };
       }
       if (todo.includes("commit")) {
-        let c = results[todo.indexOf("commit")] ?? null, said = "";
-        // A hook that refuses the change is answered like any other check: its words go to the session, the fix is verified, and the commit is tried again. It
-        // ends when the hook says the same thing twice or the session changed nothing.
-        for (let round = 1; c?.status === "failed" && typeof c.data.hook_refused === "string" && c.data.hook_refused !== said && outputs.implement?.exit === "done" && !fatal && !capReached(); round++) {
-          said = c.data.hook_refused; const tree = treeSnapshot(ctx.repoDir);
-          ctx.emit("loop.repeat", "fix", { reason: "the repository's commit hook refused the change", round, hook: said });
-          outputs.fix = { ...outputs.fix, closure_pending: { round, items: [{ kind: "commit hook refused", why: `${said}\nInstruction: change the code so the repository's own commit hook accepts it. Do not edit, skip or turn off the hook.` }] } }; await runStage("fix", true);
-          if (treeSnapshot(ctx.repoDir) === tree) break;
-          await runStage("verify", true); results[todo.indexOf("commit")] = c = await runStage("commit", false);
-        }
+        const { c, measured } = await commitChange(results[todo.indexOf("commit")] ?? null); results[todo.indexOf("commit")] = c;
+        if (measured === false && outputs.verify) outputs.verify = { ...outputs.verify, not_proven: [...((outputs.verify.not_proven as string[] | undefined) ?? []), COMMIT_NOT_MEASURED] };
         if (c?.status === "failed") { // a failed commit never advances to pr; seal writes the receipt with the hook's words or the git error
           outputs.commit = { ...c.data, failed: true }; await runStage("seal", false);
           return { outputs, capHit, stopped: "commit failed" };
         }
-        if (outputs.commit?.hook_rewrote === true && !capHit) await runStage("verify", true); // the hook formatted what it committed: the label rests on the committed tree
       }
       if (opts.resize && !resized && (todo.includes("plan") || todo.includes("wall"))) { resized = true; try { const sized = opts.resize(), add = Number(process.env["LOKI_E10_CAP_FIXED_S"]) > 0 ? 0 : proveReserveS(); applyResize(add > 0 ? Math.max(sized, Math.min(sized + add, capCeilingS(!(Number(parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"])) > 0)))) : sized); } catch { /* an unreadable plan scope keeps the current cap */ } } // Q1 PROVE: a sized cap grows by the stage budget, never past the cap ceiling; an explicit cap does not grow
       if (fatal) { stopped = fatal; jumped = true; continue; }
@@ -681,7 +697,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         }
         const wasConflict = outputs.implement?.exit === "spec_conflict";
         if (!fatal && !capHit && stopped === null && await deliverOverWallConflict(outputs, ctx.repoDir, () => runStage("verify", true), (path, why) => ctx.emit("wall.arbitrated", "wall", { path, discarded: why }), { runDir: ctx.runDir, restored: (v) => ctx.emit("stage.completed", "verify", { ...v, restored: true }) }) && wasConflict) ctx.emit("spec.conflict", "implement", { delivered: true, reason: outputs.implement?.spec_conflict_reason ?? null }); // a Wall defect never discards correct code (util/conflict_resume.ts)
-        if (outputs.prove) outputs.prove = await recheckProve(sctx, outputs.prove as unknown as ProveRecord, fatal || capHit ? 0 : unbounded ? proveBudgetS() : Math.floor(softCapS(ctx.capS) - elapsedS() - (STAGE_BUDGETS.commit.limitS + STAGE_BUDGETS.seal.limitS + STAGE_BUDGETS.pr.limitS)), capCtl.signal) as unknown as Obj; // Q1 PROVE: a fix round, a rule completion or another attempt changed the tree the scripts ran on: rerun them, or cap
+        await proveAgain(); // Q1 PROVE: a fix round, a rule completion or another attempt changed the tree the scripts ran on: rerun them, or cap
         if (fatal) { stopped = fatal; jumped = true; }
         if (capHit) jumped = true;
       }
