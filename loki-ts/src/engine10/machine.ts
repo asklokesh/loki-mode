@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts";
 import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, CASCADE_LEAD, cascadeIntroducedTail, cascadeWallTail, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
-import { safeGit, commitHookBypassOn, treeDiffStat, treeSnapshot } from "../util/safe_git.ts";
+import { safeGit, treeDiffStat, treeSnapshot } from "../util/safe_git.ts";
 import { assumptionOf, consultAvailable, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
 import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
 import { REGISTRY } from "./registry.ts"; import { environmentShaped } from "./failures.ts";
@@ -559,10 +559,22 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (todo[0] === "intake" && results[0]?.status === "failed" && !capHit) {
         return { outputs, capHit, stopped: "intake failed" };
       }
-      if (results[todo.indexOf("commit")]?.status === "failed") { // A-104b r2: a failed commit never advances to pr; COMMIT-HOOK-BYPASS: seal still writes the receipt (verdictOf reads commit.failed: FAILED, with the git error on NOT PROVEN)
-        outputs.commit = { ...(results[todo.indexOf("commit")]?.data ?? {}), failed: true };
-        if (commitHookBypassOn()) await runStage("seal", false);
-        return { outputs, capHit, stopped: "commit failed" };
+      if (todo.includes("commit")) {
+        let c = results[todo.indexOf("commit")] ?? null, said = "";
+        // A hook that refuses the change is answered like any other check: its words go to the session, the fix is verified, and the commit is tried again. It
+        // ends when the hook says the same thing twice or the session changed nothing.
+        for (let round = 1; c?.status === "failed" && typeof c.data.hook_refused === "string" && c.data.hook_refused !== said && outputs.implement?.exit === "done" && !fatal && !capReached(); round++) {
+          said = c.data.hook_refused; const tree = treeSnapshot(ctx.repoDir);
+          ctx.emit("loop.repeat", "fix", { reason: "the repository's commit hook refused the change", round, hook: said });
+          outputs.fix = { ...outputs.fix, closure_pending: { round, items: [{ kind: "commit hook refused", why: `${said}\nInstruction: change the code so the repository's own commit hook accepts it. Do not edit, skip or turn off the hook.` }] } }; await runStage("fix", true);
+          if (treeSnapshot(ctx.repoDir) === tree) break;
+          await runStage("verify", true); results[todo.indexOf("commit")] = c = await runStage("commit", false);
+        }
+        if (c?.status === "failed") { // a failed commit never advances to pr; seal writes the receipt with the hook's words or the git error
+          outputs.commit = { ...c.data, failed: true }; await runStage("seal", false);
+          return { outputs, capHit, stopped: "commit failed" };
+        }
+        if (outputs.commit?.hook_rewrote === true && !capHit) await runStage("verify", true); // the hook formatted what it committed: the label rests on the committed tree
       }
       if (opts.resize && !resized && (todo.includes("plan") || todo.includes("wall"))) { resized = true; try { const sized = opts.resize(), add = Number(process.env["LOKI_E10_CAP_FIXED_S"]) > 0 ? 0 : proveReserveS(); applyResize(add > 0 ? Math.max(sized, Math.min(sized + add, capCeilingS(!(Number(parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"])) > 0)))) : sized); } catch { /* an unreadable plan scope keeps the current cap */ } } // Q1 PROVE: a sized cap grows by the stage budget, never past the cap ceiling; an explicit cap does not grow
       if (fatal) { stopped = fatal; jumped = true; continue; }

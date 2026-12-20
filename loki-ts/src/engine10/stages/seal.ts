@@ -260,13 +260,12 @@ async function git(ctx: RunContext, args: string[], keep: SafeGitKeep = {}, time
   const r = await safeGitRun(ctx.repoDir, args, { timeoutMs, ...keep });
   return { out: r.stdout, code: r.exitCode, err: String(r.stderr ?? "") };
 }
-/** COMMIT-HOOK-BYPASS (LOKI_E10_COMMIT_HOOK_BYPASS, default on, =0 opts out): a repo's own commit hooks (commitlint on the message, lint-staged, a
- *  prepare-commit-msg prompt) are written for people, and one a run's build installed (msw: `pnpm run build` ran simple-git-hooks, then commitlint
- *  rejected "loki: ...") must never fail the delivery. When the commit with the user's hooks fails, the index and the staged files go back to the
- *  verified tree and the commit is retried once with hooks off (signing kept). A pass on that retry proves a hook was the cause, and the receipt says so. */
 /** The last few non-empty lines of a git error, for the receipt (bounded, one line). */
 export const gitErrorLine = (err: string): string => err.split("\n").map((l) => l.trim()).filter(Boolean).slice(-4).join(" | ").slice(0, 400) || "no error output";
-export const hookBypassNote = (err: string): string => `the repo's own commit hook rejected Loki's commit (${gitErrorLine(err)}); committed with hooks off, signing kept (LOKI_E10_COMMIT_HOOK_BYPASS)`;
+export const HOOK_REFUSED = "the repository's commit hook refused this change, so it is not committed";
+export const hookBypassNote = (err: string): string => `the repository's commit hook refused Loki's commit (${gitErrorLine(err)}); committed with hooks off because LOKI_E10_COMMIT_HOOK_BYPASS=1 is set, signing kept`;
+/** The second form of Loki's commit subject, for a repository whose commit rule asks for a typed one ("fix: ..."): the rule is followed, never turned off. */
+export const typedSubject = (title: string): string => `${/\b(?:fix(?:es|ed)?|bugs?|errors?|fails?|broken|crash(?:es)?|wrong)\b/i.test(title) ? "fix" : "feat"}: ${title.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()).replace(/\.$/, "")}`;
 
 /** MARK-1: the receipt path relative to the repo, for the Loki-Receipt trailer; falls back to the standard run location. */
 const receiptRel = (ctx: RunContext): string => { const r = relative(ctx.repoDir, join(ctx.runDir, "receipt.json")); return r.startsWith("..") || isAbsolute(r) ? `.loki/runs/${ctx.runId}/receipt.json` : r; };
@@ -323,18 +322,30 @@ export const commitStage: Stage = {
     const format = fmtRec.records.length ? { format: fmtRec.records } : {};
     if ((await git(ctx, ["diff", "--cached", "--quiet"])).code === 0) return { status: "completed", data: { committed: false, scope_notes: notes, ...late, ...format } };
     const title = (str(ctx.outputs().intake?.title) ?? `run ${ctx.runId}`).split("\n")[0]!.slice(0, 72);
-    const msg = ["-m", `loki: ${title}`, "-m", [`Loki-Run: ${ctx.runId}`, ...aiTrailers({ runId: ctx.runId, provider: ctx.provider, model: externalRun(ctx.outputs()) ? EXTERNAL_MODEL_LABEL : ctx.model, receiptRel: receiptRel(ctx) })].join("\n")];
-    const verified = (await git(ctx, ["write-tree"])).out.trim(), kept = staged.filter(({ f, st }) => !dropped.has(f) && st !== "D").map(({ f }) => f); // the tree verify judged, before any hook can restage it
-    const c = await git(ctx, ["commit", "-q", ...msg], { repoDrivers: true, userHooks: true }, 120000); // a repo pre-commit hook (lint-staged) can take longer than 20 s
-    let hookNote: string[] = [];
-    if (c.code !== 0 && commitHookBypassOn() && /^[0-9a-f]{40,64}$/.test(verified)) {
-      await git(ctx, ["read-tree", verified]); // a hook that ran a formatter and restaged leaves the index changed: put the verified tree back
-      for (let i = 0; i < kept.length; i += 200) await git(ctx, ["checkout-index", "-f", "--", ...kept.slice(i, i + 200)], { repoDrivers: true }); // and the run's own files in the tree, never a dropped (user) file
-      const c2 = await git(ctx, ["-c", "core.hooksPath=/dev/null", "commit", "-q", ...msg], { repoDrivers: true, userHooks: true });
-      if (c2.code !== 0) return { status: "failed", data: { commit_error: gitErrorLine(c2.err || c.err) }, reason: "git commit failed" };
-      hookNote = [hookBypassNote(c.err)];
-    } else if (c.code !== 0) return { status: "failed", data: { commit_error: gitErrorLine(c.err) }, reason: "git commit failed" };
-    return { status: "completed", data: { committed: true, head_sha: (await git(ctx, ["rev-parse", "HEAD"])).out.trim(), scope_notes: [...notes, ...hookNote], ...(hookNote.length ? { hooks_bypassed: true } : {}), ...late, ...format } };
+    const trailers = [`Loki-Run: ${ctx.runId}`, ...aiTrailers({ runId: ctx.runId, provider: ctx.provider, model: externalRun(ctx.outputs()) ? EXTERNAL_MODEL_LABEL : ctx.model, receiptRel: receiptRel(ctx) })].join("\n");
+    const verified = (await git(ctx, ["write-tree"])).out.trim(), kept = staged.filter(({ f, st }) => !dropped.has(f) && st !== "D").map(({ f }) => f), before = (await git(ctx, ["rev-parse", "HEAD"])).out.trim(); // the tree verify judged, before any hook can restage it
+    const commit = (subject: string, hooks = true) => git(ctx, [...(hooks ? [] : ["-c", "core.hooksPath=/dev/null"]), "commit", "-q", "-m", subject, "-m", trailers], { repoDrivers: true, userHooks: true }, 120000); // a repo pre-commit hook (lint-staged) can take longer than 20 s
+    const putBack = async (): Promise<void> => { // a hook that ran a formatter and restaged leaves the index changed: the verified tree and the run's own files, never a dropped (user) file
+      await git(ctx, ["read-tree", verified]);
+      for (let i = 0; i < kept.length; i += 200) await git(ctx, ["checkout-index", "-f", "--", ...kept.slice(i, i + 200)], { repoDrivers: true });
+    };
+    // THE REPOSITORY'S COMMIT HOOK decides: a refusal is obeyed. The same commit with hooks off, made and taken back, only shows that a hook was the cause (a
+    // signing or git fault is not one). Then the subject is tried once in the typed form many commit rules ask for; a hook that still refuses is handed
+    // back to the session in its own words (machine.ts), and holds the change when the session cannot satisfy it. Only an operator's own
+    // LOKI_E10_COMMIT_HOOK_BYPASS=1 commits past it.
+    let hookNote: string[] = [], c = await commit(`loki: ${title}`);
+    if (c.code !== 0) {
+      const error = gitErrorLine(c.err), failed = (data: Obj): StageResult => ({ status: "failed", data: { commit_error: error, ...data }, reason: data.hook_refused ? "the repository's commit hook refused the change" : "git commit failed" });
+      if (!/^[0-9a-f]{40,64}$/.test(verified)) return failed({});
+      await putBack(); if ((await commit(`loki: ${title}`, false)).code !== 0) return failed({});
+      if (commitHookBypassOn()) hookNote = [hookBypassNote(c.err)];
+      else {
+        await git(ctx, ["update-ref", "HEAD", before]); await putBack(); c = await commit(typedSubject(title));
+        if (c.code !== 0) { const words = gitErrorLine(c.err); await putBack(); return failed({ hook_refused: words }); }
+      }
+    }
+    const rewritten = !hookNote.length && (await git(ctx, ["rev-parse", "HEAD^{tree}"])).out.trim() !== verified; // a hook that formats and restages: what is delivered is not what verify read, so machine.ts verifies again
+    return { status: "completed", data: { committed: true, head_sha: (await git(ctx, ["rev-parse", "HEAD"])).out.trim(), scope_notes: [...notes, ...hookNote], ...(hookNote.length ? { hooks_bypassed: true } : {}), ...(rewritten ? { hook_rewrote: true } : {}), ...late, ...format } };
   },
 };
 
@@ -443,6 +454,7 @@ export function verdictOf(o: Partial<Record<StageName, Obj>>, checks: ReceiptChe
   // MEASURED-LABELS: a conflict claim labels the run only when Loki measured the conflict (the plan's stop before any work, out of repository or on a blocking
   // question, is unchanged: planStop). Otherwise every rule below reads the checks exactly as for the same outputs with no claim, so the claim never moves the label.
   if (exit === "spec_conflict" && (!measuredLabelsOn() || planStop(o) || measuredConflictOf(o) !== null)) return "SPEC_CONFLICT";
+  if (typeof o.commit?.hook_refused === "string") return checks.some((c) => c.result === "fail" && !unattributedRed(o, c)) ? "FAILED" : "PARTIAL"; // the change is whole and checked, the repository's own rule did not let it in: a hold, with the rule's words
   if (o.commit?.failed === true || strs(o.commit?.not_proven).length > 0) return "FAILED"; // r3: an unrestored user file is never a clean verdict; A-104b r2: a failed commit never seals VERIFIED
   // Section 2: an empty diff without the LOKI_ALREADY_DONE marker is FAILED, never VERIFIED.
   if (emptyDiff) return "FAILED";
@@ -754,6 +766,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const deepG = deepGaps(o.verify?.risk, vraw, Array.isArray(o.deep?.checks) ? (o.deep.checks as Obj[]) : [], modelReviewRan(xr)), notProven = new Set<string>([...(sealOnlyPass() ? [TIME_RAN_OUT_NOTE] : []), ...deepG.notProven, ...supply.notProven, ...grp.notProven, ...flagSplit.held, ...flagSplit.disclosed, ...reviewReceipt(ctx.provider, xr).notProven, ...openNotes]);
     for (const n of vLift) notProven.add(`${COULD_NOT_RUN_LEAD}${n}`); // UNRUNNABLE-CHECK: one line per check that stayed failed or not run and did not hold the label
     const reasons: CapReason[] = [], rz = (kind: string, xs: readonly string[]): void => { for (const d of xs) reasons.push({ kind, detail: d }); }; // RW-03: read-only, from the values the verdict above was computed from
+    if (typeof o.commit?.hook_refused === "string") rz("commit hook refused", [o.commit.hook_refused]);
     rz("check fails", live.filter((c) => c.result === "fail").map((c) => c.name)); rz("check not run", live.filter((c) => c.result === "not_run").map((c) => c.name)); rz("verify not proven", capVerify.filter((n) => !pinDropped.has(n))); rz("weakened test", weakTests); rz("runner config", capRc);
     if (!proof) rz("no agent-independent proof", [executed ? AGENT_ONLY_REASON : NO_TESTS_REASON]); if (ftpRes && !ftpRes.ok) { if (ftpHoldListed((await (ownMemo as Promise<OwnProof | null> | null))?.ok === true)) rz("no fail-then-pass test", [ftpRes.line]); else labelRules.push("LOKI_E10_FTP_LISTING: no fail-then-pass hold listed, the kept proof script fails without the change and passes with it"); } /* #717: the listing follows what decided `proof` (line 708 does the same): when the kept proof script fails without the change and passes with it, the hold is not raised */ if (wallGreenOnBase) rz("Wall green on base", [WALL_GREEN_ON_BASE_REASON]); if (fenceKept.length) rz("config in commit", fenceKept);
     rz("changed symbol not referenced", leanHold); rz("public function not exercised", pubGap); rz("spec site uncovered", specGap); rz("Wall copy or clause", [...wpAll.notes, ...wpAll.clauseGap]); rz(xr?.level === "block" ? "review block" : "review note", flagSplit.held); rz("open note", openNotes); rz("review open", revHolds);
@@ -834,7 +847,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     for (const n of rcNotes) notProven.add(disclosedSet.has(n) ? n + DECLARED_SUFFIX : n); for (const n of decl.extra ?? []) notProven.add(n);
     for (const n of fenceRec.notProven) notProven.add(n); { const hr = harnessRestoredPaths(ctx.runDir); if (hr.length) notProven.add(`Loki's own commands (the setup check, its run of the proof script) changed tracked files and Loki put them back: ${hr.join(", ")} (disclosed, does not cap)`); }
     for (const n of pinnedUpdateNotes(pinnedUpdatesOf(o.implement))) notProven.add(n); // Z2: a reported test update the harness could not check
-    for (const n of [...strs(o.commit?.not_proven), ...strs(o.commit?.scope_notes), ...(o.commit?.failed === true ? [`${LOKI_OWN_LEAD}git commit failed: ${str(o.commit?.commit_error) ?? "no error recorded"}`] : [])]) notProven.add(n); // D58: scope_notes = edits flagged outside stated scope (never reverted) or scope undetermined; separate key so they never force FAILED
+    for (const n of [...strs(o.commit?.not_proven), ...strs(o.commit?.scope_notes), ...(typeof o.commit?.hook_refused === "string" ? [`${HOOK_REFUSED}: ${o.commit.hook_refused}`] : o.commit?.failed === true ? [`${LOKI_OWN_LEAD}git commit failed: ${str(o.commit?.commit_error) ?? "no error recorded"}`] : [])]) notProven.add(n); // D58: scope_notes = edits flagged outside stated scope (never reverted) or scope undetermined; separate key so they never force FAILED
     for (const id of strs(o.verify?.pre_red)) notProven.add(`pre red: ${id}`); // A-112: listed, never downgrades (not via verifyNotProven)
     if (typeof o.verify?.baseline_line === "string" && strs(o.verify?.pre_red).length) notProven.add(o.verify.baseline_line); // REPOMEM: the one-line pre-existing vs introduced split; listed only when a baseline failure was excused, never downgrades
     if (wallObsLine) notProven.add(`${wallObsLine} (disclosed, does not cap)`); // VERIFY-PLAN V3

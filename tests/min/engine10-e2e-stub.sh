@@ -112,7 +112,7 @@
 #   25. verify.ts: skip the envCrash conversion (the base crash leg reads STALLED, no base-crash line).
 #   19. claude_model.ts DEFAULT_SESSION_MODEL changed to haiku without autonomy/route.sh (the newcomer-path acc-156 route leg reads ts haiku, route sonnet).
 #   20. claude_model.ts chooseSessionModel: drop the LOKI_ROUTER check (the router leg reads source default; auto-route.sh's small, hard, wall legs run on sonnet).
-#   21. seal.ts commitStage: drop the hooks-off retry (the commit hook leg reads FAILED, git commit failed).
+#   21. seal.ts commitStage and machine.ts: the plants are at the commit hook legs (C1 to C3).
 #   22. seal.ts commitStage: skip the read-tree/checkout-index restore (the delivered commit holds "hook was here").
 #   23. machine.ts: return before seal on a failed commit (the signing leg reads no-receipt).
 #   34. loki-ts/src/util/receipt_surface.ts proofCardOf: go green on verdict VERIFIED instead of mutation_outcome "yes" (the never-green and states proof card unit lines fail).
@@ -839,27 +839,49 @@ for leg in "default||" "flag|--session-model haiku|" "env||LOKI_MODEL_DEVELOPMEN
 done
 unset dm_name dm_flag dm_env DM
 
-# acc-160 COMMIT-HOOK-BYPASS: a repo's own commit hooks never fail Loki's delivery. msw: the session's `pnpm run build` installed simple-git-hooks,
-# whose commit-msg commitlint rejected "loki: ..." and ended the run "git commit failed" with no receipt. The prep installs a pre-commit hook that
-# rewrites and restages calc.ts (lint-staged style) and a commit-msg hook that rejects a "loki:" subject.
+# THE REPOSITORY'S COMMIT HOOK decides (seal.ts commitStage, machine.ts): a refusal is obeyed. Loki's subject is tried in the typed form many commit rules
+# ask for; a hook that still refuses is handed to the session in its own words; one the session cannot satisfy holds the change. Plants:
+#  C1. seal.ts commitStage: `if (true) hookNote = ...` in place of the operator's setting (H3 commits past the hook).
+#  C2. machine.ts: drop the hand-back loop (H2 reads PARTIAL).
+#  C3. machine.ts: drop the verify after hook_rewrote (H1 has one verify: the label rests on a tree the hook changed).
+HKD="$T/hook"; mkdir -p "$HKD/fix"; cp -R "$FIX/bin" "$FIX/repo" "$HKD/fix/"; mv "$HKD/fix/bin/claude" "$HKD/real-claude"
+cat > "$HKD/fix/bin/claude" <<'HKSTUB'
+#!/bin/bash
+p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
+if [ "${LOKI_E10_STAGE:-}" = fix ]; then case "$p" in *"commit hook accepts it"*)
+  echo handed >> "$HK_LOG"; [ "${HK_FIX:-1}" = 1 ] && printf '// licence: MIT\n' >> calc.ts
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"done\nLOKI_DONE","total_cost_usd":0.001}'; exit 0 ;; esac; fi
+exec "$HK_REAL" "$@"
+HKSTUB
+chmod +x "$HKD/fix/bin/claude"
 hook_prep() {
     printf '#!/bin/sh\nprintf "// hook was here\\n" >> calc.ts && git add calc.ts\n' > "$1/.git/hooks/pre-commit"
     printf '#!/bin/sh\nif head -1 "$1" | grep -q "^loki:"; then echo "commitlint: type must be one of [feat, fix]" >&2; exit 1; fi\n' > "$1/.git/hooks/commit-msg"
     chmod +x "$1/.git/hooks/pre-commit" "$1/.git/hooks/commit-msg"
 }
-sign_prep() { git -C "$1" config commit.gpgSign true; git -C "$1" config gpg.program false; } # a signing setup that cannot sign: not a hook, so no bypass
-hk_np() { python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("verdict"), "|", " ".join(n for n in r.get("not_proven", []) if "commit" in n)[:300])' "$RUNDIR/receipt.json" 2>/dev/null || echo "no-receipt"; }
-E2E_PREP=hook_prep run_engine done
-HK="$(hk_np)"
-case "$HK" in "VERIFIED | "*"the repo's own commit hook rejected Loki's commit (commitlint: type must be one of [feat, fix])"*) ok "commit hook: a hook that rejects the message is bypassed for Loki's commit, VERIFIED, and the receipt says so" ;; *) bad "commit hook: rejecting hook gave '$HK' (rc $RC)" ;; esac
-grep -q "hook was here" "$REPO/calc.ts" && bad "commit hook: the pre-commit hook's restaged edit reached the delivered commit" || ok "commit hook: the delivered commit holds the verified tree, not the hook's restaged edit"
-git -C "$REPO" log -1 --format=%s | grep -q "^loki: " && ok "commit hook: the delivered commit keeps Loki's own message" || bad "commit hook: delivered message '$(git -C "$REPO" log -1 --format=%s)'"
-E2E_PREP=hook_prep LOKI_E10_COMMIT_HOOK_BYPASS=0 run_engine done
-[ "$RC" -ne 0 ] && grep -q "git commit failed" <<< "$OUT" && [ ! -f "${RUNDIR:-/nonexistent}/receipt.json" ] && ok "commit hook: LOKI_E10_COMMIT_HOOK_BYPASS=0 keeps the old stop (git commit failed, no receipt)" || bad "commit hook: knob off gave rc $RC, receipt $( [ -f "${RUNDIR:-/x}/receipt.json" ] && echo yes || echo no)"
-E2E_PREP=sign_prep run_engine done
-HK="$(hk_np)"
-case "$HK" in "FAILED | Loki could not finish checking: git commit failed: "*) ok "commit hook: a failure no hook caused (signing) is not bypassed, and the run still writes a FAILED receipt naming the git error" ;; *) bad "commit hook: signing failure gave '$HK' (rc $RC)" ;; esac
-unset -f hook_prep sign_prep
+licence_prep() { printf '#!/bin/sh\ngrep -q "licence: MIT" calc.ts || { echo "licence line missing: calc.ts" >&2; exit 1; }\n' > "$1/.git/hooks/pre-commit"; chmod +x "$1/.git/hooks/pre-commit"; }
+sign_prep() { git -C "$1" config commit.gpgSign true; git -C "$1" config gpg.program false; } # a signing setup that cannot sign: not a hook
+hk_np() { python3 -I - "$RUNDIR/receipt.json" "$RUNDIR/events.jsonl" <<'PY' 2>/dev/null || echo "no-receipt"
+import json, sys
+r = json.load(open(sys.argv[1])); ev = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+h = [x for x in r.get("held_by") or [] if x["kind"] == "commit hook refused"]
+print(r["verdict"], "|", h[0]["detail"] if h else "-", "|", sum(e["type"] == "stage.completed" and e.get("stage") == "verify" for e in ev), "|", " ".join(n for n in r.get("not_proven", []) if "commit" in n)[:300])
+PY
+}
+FIX0="$FIX"; FIX="$HKD/fix"; export HK_LOG="$HKD/log" HK_REAL="$HKD/real-claude"
+E2E_PREP=hook_prep run_engine done; HK="$(hk_np)"
+case "$HK" in "VERIFIED | - | 2 | "*) ok "commit hook H1: a rule on the message is followed, not bypassed, and what the hook rewrote is verified again before the label" ;; *) bad "commit hook H1: got '$HK' (rc $RC)" ;; esac
+[ "$(git -C "$REPO" log -1 --format=%s)" = "feat: add a multiply(a, b) function to calc.ts" ] && [ "$(grep -c 'hook was here' "$REPO/calc.ts")" = 1 ] && ok "commit hook H1: the commit has the form the rule asks for and what the hook wrote" || bad "commit hook H1: '$(git -C "$REPO" log -1 --format=%s)', $(grep -c 'hook was here' "$REPO/calc.ts") line(s)"
+rm -f "$HK_LOG"; E2E_PREP=licence_prep run_engine done; HK="$(hk_np)"
+case "$HK" in "VERIFIED | - | 2 | "*) [ "$(grep -c handed "$HK_LOG")" = 1 ] && git -C "$REPO" show HEAD:calc.ts | grep -q "licence: MIT" && ok "commit hook H2: the hook's words go to the session, its fix is verified and the hook takes the commit" || bad "commit hook H2: handed $(cat "$HK_LOG" 2>/dev/null)" ;; *) bad "commit hook H2: got '$HK' (rc $RC)" ;; esac
+rm -f "$HK_LOG"; HK_FIX=0 E2E_PREP=licence_prep run_engine done; HK="$(hk_np)"
+case "$HK" in "PARTIAL | licence line missing: calc.ts | 1 | the repository's commit hook refused this change, so it is not committed: licence line missing: calc.ts"*) ok "commit hook H3: a hook the session cannot satisfy holds the change with the hook's own words" ;; *) bad "commit hook H3: got '$HK' (rc $RC)" ;; esac
+[ "$(git -C "$REPO" rev-list --count --all)" = 1 ] && grep -q multiply "$REPO/calc.ts" && ok "commit hook H3: nothing was committed past the hook, and the work is still in the folder" || bad "commit hook H3: $(git -C "$REPO" rev-list --count --all) commit(s); calc.ts: $(tail -2 "$REPO/calc.ts" | tr '\n' ' ')"
+E2E_PREP=licence_prep LOKI_E10_COMMIT_HOOK_BYPASS=1 run_engine done; HK="$(hk_np)"
+case "$HK" in "VERIFIED | - | 1 | "*"committed with hooks off because LOKI_E10_COMMIT_HOOK_BYPASS=1 is set"*) ok "commit hook H4: only the operator's own setting commits past a hook, and the receipt says so" ;; *) bad "commit hook H4: got '$HK' (rc $RC)" ;; esac
+FIX="$FIX0"; E2E_PREP=sign_prep run_engine done; HK="$(hk_np)"
+case "$HK" in "FAILED | - | "*"Loki could not finish checking: git commit failed: "*) ok "commit hook H5: a failure no hook caused (signing) is named as the git error, never as a hook's refusal" ;; *) bad "commit hook H5: got '$HK' (rc $RC)" ;; esac
+unset -f hook_prep licence_prep sign_prep; unset HK_LOG HK_REAL
 
 # acc-162 NTF: a low-tier change whose repo maps no test file (an npm package whose tests have no .test name) still runs the repo's own test command.
 ntf_prep() {
