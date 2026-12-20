@@ -1171,6 +1171,25 @@ await leg("LANE 7 tenancy: a scoped token's counts and facets stay inside its or
   t.close();
 });
 
+// Plant L7-6: runs.ts projectRun keys a run that recorded no change id by its run id again: five Changes for one issue, in the list and after the old rows are re-keyed.
+await leg("LANE 7 one change per issue: older rows keyed by run id become one Change, with one total, when the Hub starts", async () => {
+  const t = mk(), cg = await import(join(CP, "server/changes.ts")), rr = await import(join(CP, "server/runs.ts"));
+  for (const r of ["l7-c1", "l7-c2", "l7-c3"]) await put(t, "s1", r, { repo: "acme/api", issue: "acme/api#50", verdict: "FAILED" });
+  await put(t, "s1", "l7-c4", { repo: "acme/api", task: "tidy docs", verdict: "FAILED" });
+  const issueChanges = () => (t.db.$client.query("select change_id, run_count, request_ref from changes where request_ref = 'acme/api#50'").all() as { change_id: string; run_count: number }[]);
+  eq(issueChanges().map((c) => c.run_count), [3], "new rows: one Change for the issue");
+  // the rows an older Hub wrote: each run its own Change
+  t.db.$client.query("update runs set change_id = run_id where run_id like 'l7-c%'").run();
+  t.db.$client.query("delete from changes").run();
+  for (const r of ["l7-c1", "l7-c2", "l7-c3", "l7-c4"]) cg.rebuildChange(t.db, r);
+  eq(issueChanges().map((c) => c.run_count), [1, 1, 1], "the old store: three Changes for one issue");
+  cg.syncChanges(t.db, rr.fillRun);
+  eq(issueChanges().map((c) => c.run_count), [3], "after the start: one Change");
+  eq((t.db.$client.query("select count(*) n from changes").get() as { n: number }).n, 2, "the old per-run Changes are gone; the task with no issue keeps its own");
+  eq((await call(t, "/v1/changes?repo=acme/api")).json.changes.map((c: any) => c.run_count).sort(), [1, 3], "the list: one row for the issue, with its three attempts");
+  t.close();
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);

@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { readRunnerBaseId } from "../../../../loki-ts/src/e10ext/runner_report.ts";
-import { conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/engine10/events.ts";
+import { changeIdFor, conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/engine10/events.ts";
 import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, runs } from "../db/schema.ts";
@@ -56,7 +56,9 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
     wallS: typeof done.wall_s === "number" ? done.wall_s : null,
     lastSeq: f.lastSeq, lastEventAt: evs[evs.length - 1]?.ts ?? null, tampered: Number(tampered),
     attested: Number(integ.attested), sigChecked: Number(integ.sig_checked), integrityKeyFp: keys.fingerprint ?? "", integrityReasons: JSON.stringify(integ.reasons),
-    changeId: str(sd.change_id) ?? runId, // A1: a run that recorded no change_id (every run before it existed) is a Change of its own
+    // A run that recorded a change id of its own keeps it; one that recorded none, or only its own run id, takes its issue's id (engine10/events.ts changeIdFor,
+    // the id every newer run records), so every attempt at one issue is one Change whatever Loki wrote the older rows. A task with no issue is a Change of its own.
+    changeId: str(sd.change_id) && str(sd.change_id) !== runId ? str(sd.change_id)! : changeIdFor({ issueRef: str(sd.issue_ref), originRepo: str(sd.origin_repo), runId }),
     ...runnerColumns(sd), // RELEASE C: the runner and who started it, as run.started recorded them
   };
 }

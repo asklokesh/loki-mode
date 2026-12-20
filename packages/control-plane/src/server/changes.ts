@@ -12,6 +12,7 @@
 // ordered LIMIT 1 queries, so a fold never loads its member rows; its change events are found through the events_type_ts index. No query
 // grows with the number of runs in its expression tree.
 import { and, asc, desc, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
+import { canonicalIssueRef } from "../../../../loki-ts/src/engine10/events.ts";
 import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type Obj } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, runs } from "../db/schema.ts";
@@ -227,6 +228,14 @@ export function syncChanges(db: Db, fillRun: (db: Db, sourceId: string, runId: s
       }
     });
   }
+  // (1b) A row an older Hub wrote for an issue run keyed it by its own run id, so one issue was several Changes with several totals. Each such row is projected
+  // again once (runs.ts projectRun now keys it by its issue); both the old and the new Change are folded below, which removes the old one when it is empty.
+  const own = db.select({ s: runs.sourceId, r: runs.runId, i: runs.issueRef, o: runs.originRepo }).from(runs).where(sql`${runs.issueRef} is not null and ${runs.changeId} = ${runs.runId}`).all()
+    .filter((x) => x.i !== null && canonicalIssueRef(x.i, x.o) !== null);
+  for (let i = 0; i < own.length; i += 200) db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    for (const x of own.slice(i, i + 200)) { fillRun(t, x.s, x.r); touched.add(x.r); const c = t.select({ c: runs.changeId }).from(runs).where(and(eq(runs.sourceId, x.s), eq(runs.runId, x.r))).get()?.c; if (c) touched.add(c); }
+  });
   if (full) {
     for (const c of db.selectDistinct({ c: runs.changeId }).from(runs).all()) if (c.c) touched.add(c.c);
     for (const c of db.select({ c: sql<string | null>`json_extract(${events.data}, '$.change_id')` }).from(events).where(inArray(events.type, [...CHANGE_TYPES])).all()) if (typeof c.c === "string" && c.c !== "") touched.add(c.c);
