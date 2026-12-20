@@ -622,7 +622,10 @@ L5 findings=2 notrun=false disclosed=false head=true
 L6 issue=large fix=normal
 L7 reuse=e10-20261202T000000Z-aa02 copied=true tampered=null
 L8 null"
-[ "$CLU" = "$CLU_WANT" ] && ok "continue-latest: a continue reads the newest attempt on the draft (trailer, else chain and head), the body when that attempt ran elsewhere; a draft with every line met and only findings open is a fix run whose brief, size and proof follow the findings" \
+# 12.0.0: the continues record also names the folder of the attempt it continues (dir); it must be that attempt's own folder under .loki/runs, and is left out of the comparison below (a temp path)
+CLU_DIR_OK=no; grep -Eq '"dir":"[^"]*/\.loki/runs/e10-20261202T000000Z-aa02"' <<< "$CLU" && CLU_DIR_OK=yes
+CLU="$(printf '%s' "$CLU" | sed 's/,"dir":"[^"]*"//')"
+[ "$CLU_DIR_OK" = yes ] && [ "$CLU" = "$CLU_WANT" ] && ok "continue-latest: a continue reads the newest attempt on the draft (trailer, else chain and head), the body when that attempt ran elsewhere; a draft with every line met and only findings open is a fix run whose brief, size and proof follow the findings" \
     || bad "continue-latest gave: $(printf '%s' "$CLU" | tr '\n' '|')"
 
 # --- SEAL-FIX-CARRY (#816): the seal judge's "fixable" instruction reaches the next run's builder, as an implement-stage one does ----------------------------
