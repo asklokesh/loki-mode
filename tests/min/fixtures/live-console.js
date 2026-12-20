@@ -289,14 +289,11 @@ const legs = {
   },
   // #765: the end of a run carries `Dashboard: <url>` on a row of its own when a dashboard is running, with the link alone on it; with none running nothing changes.
   "summary-dashboard-line": async () => {
-    const s = await import(new URL("../util/run_summary.ts", `file://${process.argv[2]}`).pathname);
-    const U = "http://127.0.0.1:5999/#/runs/abcdef0123456789/e10-test-run", i = { result: "verified", filesChanged: 2, insertions: 5, deletions: 1, costUsd: 0.12, elapsedS: 61, receiptPath: "/r/receipt.json", next: "loki status" };
-    const plain = s.formatRunSummary(i), full = s.formatRunSummary({ ...i, dashboardUrl: U }).split("\n");
-    if (full.filter((l) => l === `Dashboard: ${U}`).length !== 1 || full.indexOf(`Dashboard: ${U}`) !== full.findIndex((l) => l.startsWith("next:")) - 1) return `the summary block: ${full.join(" | ")}`;
-    if (s.formatRunSummary({ ...i, dashboardUrl: null }) !== plain || plain.includes("Dashboard")) return "the summary block changed with no dashboard running";
-    if (s.summaryObject({ ...i, dashboardUrl: U }).dashboard !== U || "dashboard" in s.summaryObject(i)) return "the JSON summary: dashboard key wrong";
-    const end = "Outcome:    VERIFIED\nCost:       $0.12\n";
-    if (s.withNextBlock(end, { dashboardUrl: U }) !== `${end}Dashboard:  ${U}\n` || s.withNextBlock(end, { dashboardUrl: null }) !== end) return "the end of the run: the link is not one row of its own";
+    const s = await import(new URL("../util/run_summary.ts", `file://${process.argv[2]}`).pathname), o = await import(new URL("../engine10/output.ts", `file://${process.argv[2]}`).pathname), h = await import(new URL("../engine10/hold_labels.ts", `file://${process.argv[2]}`).pathname);
+    const U = "http://127.0.0.1:5999/#/runs/abcdef0123456789/e10-test-run", r = h.runResultOf({ runId: "e10-test-run", events: [], receipt: { verdict: "VERIFIED", run_id: "e10-test-run" } });
+    const plain = o.endOfRun(r, { cost: "$0.12", more: ".loki/review/HANDOFF.md" }), full = o.endOfRun(r, { cost: "$0.12", more: ".loki/review/HANDOFF.md", dashboard: U });
+    if (full.filter((l) => l === `Dashboard:  ${U}`).length !== 1 || full.indexOf(`Dashboard:  ${U}`) !== full.findIndex((l) => l.startsWith("Details:")) - 1 || full.indexOf(`Dashboard:  ${U}`) !== full.findIndex((l) => l.startsWith("Cost:")) + 1) return `the result rows: ${full.join(" | ")}`;
+    if (JSON.stringify(o.endOfRun(r, { cost: "$0.12", more: ".loki/review/HANDOFF.md", dashboard: null })) !== JSON.stringify(plain) || plain.some((l) => l.includes("Dashboard"))) return "the result rows changed with no dashboard running";
     const known = async (u) => new Response("{}", { status: String(u).includes("/v1/runs/") ? 200 : 404 }), unknown = async () => new Response("{}", { status: 404 });
     const base = "http://127.0.0.1:5999", env = { HOME: process.env.HOME, LOKI_CONTROL_URL: base };
     if ((await s.dashboardLink("/nonexistent-repo", "e10-test-run", { ...env, LOKI_CONTROL: "0" }, { fetchImpl: known })) !== null) return "LOKI_CONTROL=0 still gives a link";
