@@ -297,7 +297,7 @@ readers="$(grep -rln 'model-pricing' loki-ts/src | xargs grep -l 'readFileSync' 
 # THE QUOTE (runner/router/cost_preview.ts): a band from every run that finished in this repository, failed and stopped ones included; its size's own band once three
 # of that size finished; "no history here" with none, and why; a run that found the work already there is no build and is left out; never a number from anywhere else. Run folders are written as the engine writes them.
 # Planted defects, each turns its leg red: finishedRun skips a FAILED receipt or a run with no receipt (Q1, Q2); SIZE_RUNS 1 (Q3); a run with an unpriced
-# session counted by its partial sum, or a stopped run by its sessions without the child calls (Q4); an already-there run in the band (Q9); one reason for both empty histories (Q10); startText prints a figure with no history (Q5); sizeEstimate writes nothing (Q6).
+# session counted by its partial sum (Q4); a stopped run counted by its sessions without the child calls (Q1, Q3); an already-there run in the band (Q9); one reason for both empty histories (Q10); startText prints a figure with no history (Q5); sizeEstimate writes nothing (Q6).
 QT="$T/quote.ts"
 cat > "$QT" <<'TS'
 import { cpSync, mkdirSync, writeFileSync } from "node:fs";
