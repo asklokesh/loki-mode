@@ -17,35 +17,42 @@ const none = new Set<string>();
 const ok0 = (c: unknown, w: string): void => { if (!c) throw new Error(w); };
 const { readFileSync } = await import("node:fs");
 
-// Where a piece of work is listed (shelfOf): one rule for the list, the sidebar counts and the tab title. Plants (each turned its leg red, then restored):
-// shelfOf sends a FAILED piece of work with no pull request to needs (S2); drops the merged and closed rule (S3); lists a bare VERIFIED as needs (S2).
-const item = (o: Record<string, unknown> = {}, pr_url: string | null = null) => ({ id: "w", bucket: "needs", label: "PARTIAL", latest: { source_id: "s", run_id: "r", pr_url, pr_draft: null }, ...o });
-const prs = (state?: "merged" | "open" | "closed", checking = false) => ({ states: state ? { "https://github.com/o/r/pull/1": { state } } : {}, checking });
-const PR1 = "https://github.com/o/r/pull/1";
-await leg("S1: a running piece of work is Running and a delivered one is Delivered, whatever its pull request says", () => {
-  eq(model.shelfOf(item({ bucket: "running", label: "RUNNING" })), "running", "running");
-  eq(model.shelfOf(item({ bucket: "delivered", label: "VERIFIED" }, PR1), prs("open")), "delivered", "the server's delivered stays delivered");
+// Where a piece of work is listed is the server's answer (control-hub.ts, the LANE 7 and JOIN legs); these hold the browser to drawing it. Plants (each turned its leg red, then
+// restored): readWork stops after the first page (S1), or asks from the start again (S1); a rule that reads a label or a pull request to pick a list comes back in ui/src (S2);
+// Seen sends no run id, or says nothing about a newer attempt (S3); prWords calls an unread pull request open (S4); SignIn names no command (S5).
+await leg("S1: a list reads as many pieces as it shows, page by page through the server's cursor, and keeps the server's counts; a piece that moved pages is one row", async () => {
+  const data = await import(join(ui, "lib/data.ts")), all = Array.from({ length: 250 }, (_, i) => ({ id: `w${i}` })), asked: [number, string | undefined][] = [];
+  const get = async (q: { limit?: number; cursor?: string }) => { asked.push([q.limit!, q.cursor]); const at = Number(q.cursor ?? 0), n = at + q.limit!; return { work: at ? [all[at - 1], ...all.slice(at, n)] : all.slice(0, n), total: 250, counts: { all: 250 }, next_cursor: n < 250 ? String(n) : null }; };
+  const a = await data.readWork({ bucket: "needs" }, 100, get), b = await data.readWork({ bucket: "needs" }, 300, get);
+  eq([a.work.length, a.total, a.next_cursor, b.work.length, b.next_cursor, new Set(b.work.map((x: { id: string }) => x.id)).size], [100, 250, "100", 250, null, 250], "one page, then all of it");
+  eq(asked, [[100, undefined], [200, undefined], [100, "200"]], "what was asked");
 });
-await leg("S2: Needs you holds what a person can finish today: a question, a record that does not hold, an open or unopened pull request; a failure with no pull request is handed back under Delivered", () => {
-  const at = (label: string, pr_url: string | null = null, p = null as ReturnType<typeof prs> | null) => model.shelfOf(item({ label }, pr_url), p);
-  eq([at("PARTIAL"), at("READY FOR REVIEW"), at("SPEC_CONFLICT"), at("TAMPERED")], ["needs", "needs", "needs", "needs"], "waiting on a person");
-  eq([at("FAILED"), at("FAILED_NO_MODEL"), at("VERIFIED"), at("UNVERIFIED")], ["delivered", "delivered", "delivered", "delivered"], "nothing to finish without a pull request");
-  eq([at("VERIFIED", PR1, prs("open")), at("UNVERIFIED", PR1, prs("open")), at("VERIFIED", PR1, prs()), at("VERIFIED", PR1, prs(undefined, true)), at("VERIFIED", PR1, null)], ["needs", "needs", "needs", "needs", "needs"], "an open, unknown or checking pull request still waits");
-  eq([at("FAILED", PR1, prs("open")), at("FAILED", PR1, prs()), at("FAILED", PR1, prs("merged")), at("FAILED", PR1, prs("closed"))], ["needs", "needs", "delivered", "delivered"], "a failure with a pull request waits for it like the rest");
+await leg("S2: nothing in the pages decides a list, counts one or keeps what was seen: no such rule and no such store is in the source", () => {
+  const { readdirSync } = require("node:fs") as typeof import("node:fs");
+  const src = ["App.tsx", "api.ts", ...["lib", "components"].flatMap((d) => readdirSync(join(ui, d)).map((f) => `${d}/${f}`))].map((f) => [f, readFileSync(join(ui, f), "utf8")] as const);
+  for (const [f, t] of src) { ok0(!/shelfOf|workCounts|goalShelf|goalNeedsYou|partOfGoal|countsWithGoals|loki-control-seen/.test(t), `${f} decides a list`); if (/getPrState\(/.test(t)) ok0(["lib/data.ts", "components/Goals.tsx"].includes(f), `${f} asks the route only this machine may`); }
 });
-await leg("S3: a pull request known merged or closed unmerged takes the work out of Needs you by itself, a PARTIAL one too; nobody has to mark it seen", () => {
-  for (const label of ["VERIFIED", "PARTIAL", "READY FOR REVIEW", "UNVERIFIED"]) {
-    eq([model.shelfOf(item({ label }, PR1), prs("merged")), model.shelfOf(item({ label }, PR1), prs("closed"))], ["delivered", "delivered"], label);
-  }
-  eq(model.shelfOf(item({ label: "SPEC_CONFLICT" }, PR1), prs("merged")), "needs", "a question stays until it is answered");
+await leg("S3: Mark as seen names the attempt on screen; a newer attempt is said and opened, nothing is hidden; once marked, who and when with a way back; nothing is drawn for work that waits on nobody", async () => {
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js")), { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const { Seen } = await import(join(ui, "components/WorkDetail.tsx")), api = await import(join(ui, "api.ts")), draw = (o: Record<string, unknown>): string => renderToStaticMarkup(createElement(Seen, { work: { id: "issue:acme/api#1", bucket: "needs", waiting: { on: "review", why: "Its pull request is open." }, ack: null, latest: { run_id: "r2" }, ...o }, onChange: () => {} }));
+  const h = draw({}); ok0(h.includes("<b>Needs you.</b> Its pull request is open.") && h.includes(">Mark as seen</button>"), `the button: ${h}`);
+  const seen = draw({ bucket: "history", waiting: null, ack: { by: "ana", at: new Date().toISOString() } }); ok0(seen.includes("Marked as seen by ana just now") && seen.includes(">Put it back</button>") && !seen.includes(">Mark as seen<"), `who and when: ${seen}`);
+  eq(draw({ bucket: "delivered", waiting: null }), "", "nothing waits");
+  const was = globalThis.fetch, sent: unknown[] = []; let status = 200, body: unknown = { ok: true, by: "ana", at: "t" };
+  globalThis.fetch = (async (u: string, o: RequestInit) => { sent.push([o.method, u, o.body ?? null]); return Response.json(body, { status }); }) as never;
+  try {
+    await api.ackWork("issue:acme/api#1", "r2"); await api.unackWork("issue:acme/api#1");
+    eq(sent, [["POST", "/v1/work/issue%3Aacme%2Fapi%231/ack", '{"run_id":"r2"}'], ["DELETE", "/v1/work/issue%3Aacme%2Fapi%231/ack", null]], "what is sent");
+    status = 409; body = { error: "A newer attempt has arrived. Open it.", code: "newer_attempt", run_id: "r3" };
+    const e = await api.ackWork("issue:acme/api#1", "r2").catch((x: unknown) => x) as { status: number; code: string }; eq([e.status, e.code], [409, "newer_attempt"], "the refusal keeps its code");
+  } finally { globalThis.fetch = was; }
 });
-await leg("S4: the sidebar counts use the same rule as the list, a waiting goal's own parts are not counted twice, and nothing is stored in the browser to change them", () => {
-  const w = (id: string, label: string, pr_url: string | null = null, change_id?: string) => item({ id, label, change_id }, pr_url);
-  const items = [w("a", "PARTIAL"), w("b", "FAILED"), w("c", "VERIFIED", PR1), w("d", "VERIFIED", PR1), w("e", "PARTIAL", null, "program-1a2b3c4d5e6f7a8b"), item({ bucket: "running", label: "RUNNING" })];
-  eq(model.workCounts(items, prs("open"), null), { needs: 4, running: 1, delivered: 1, all: 6 }, "open pull requests");
-  eq(model.workCounts(items, { states: { [PR1]: { state: "merged" } }, checking: false }, null), { needs: 2, running: 1, delivered: 3, all: 6 }, "merged");
-  eq(model.workCounts(items, prs("open"), [{ program_id: "1a2b3c4d5e6f7a8b", state: "waiting", waiting_for: { reason: "an answer", resets_at: null }, questions: [] }]), { needs: 3, running: 1, delivered: 1, all: 5 }, "a goal's part");
-  ok0(!readFileSync(join(ui, "lib/data.ts"), "utf8").includes("loki-control-seen"), "a seen set is kept in the browser");
+await leg("S4: a row says what the server last read of its pull request, and never calls an unread one open; work whose run read no task has words for a title, not a run id", () => {
+  const pr = (state: string | null, draft: boolean | null = false) => model.prWords({ url: "u", state, draft, checked_at: null });
+  eq([pr("open"), pr("open", true), pr("merged"), pr("closed"), pr(null), model.prWords(null)], ["PR open", "draft PR open", "PR merged", "PR closed", "PR not read yet", ""], "words");
+  const t = (o: Record<string, unknown>, ended: string | null = "t") => model.workTitle({ title: "r1", issue_ref: null, latest: { run_id: "r1", ended_at: ended }, ...o });
+  eq([t({}), t({}, null), t({ title: "Fix it" }), t({ title: "", issue_ref: "a/b#1" })], ["Ended before its task was read", "Reading its task", "Fix it", "a/b#1"], "titles");
+  eq([model.workSub(3, 10, "x"), model.workSub(1, 1, "x"), model.workSub(0, 0, "x")], ["3 pieces of work, 10 attempts.", "1 piece of work.", "x"], "the line above the list");
 });
 await leg("an unattested VERIFIED is never plain VERIFIED (FC-08)", () => {
   const r = row({ verdict: "VERIFIED", status: "completed", attested: false });
@@ -267,7 +274,7 @@ await leg("pr-state: one gh pr list per repo, answers cached, an unanswered PR s
   eq(Object.fromEntries(Object.entries(done.states).map(([u, s]) => [u.split("/").pop(), s.state])), { "1": "merged", "2": "open", "3": "closed" }, "states from gh; PR 4 (gh gave nothing) and the run with no PR have none");
   const lists = gcalls.filter((a) => a[1] === "list");
   eq(lists.length, 1, "one pr list per repo");
-  eq(lists[0], ["pr", "list", "--repo", "o/r", "--state", "all", "--limit", "200", "--json", "number,state,mergedAt"], "fixed argv");
+  eq(lists[0], ["pr", "list", "--repo", "o/r", "--state", "all", "--limit", "200", "--json", "number,state,mergedAt,isDraft"], "fixed argv");
   eq(gcalls.filter((a) => a[1] === "view").map((a) => a[2]), ["4"], "a PR missing from the list is read singly");
   eq(t.db.select().from(prT).all().length, 3, "an unanswered PR is not stored as anything");
   const n = gcalls.length;
@@ -779,10 +786,11 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       if (host.down !== 1 || host.calls < 2) throw new Error(`a 403 with no tenancy code must still count as a miss: ${JSON.stringify(host)}`);
     } finally { globalThis.fetch = real; }
   });
-  await leg("spend (E2): every run of the period is accounted for in the spend caption", () => {
-    const stats = { runs_total: 9, cost: { measured_runs: 6, partial_runs: 2 } };
-    eq(sp.spendCaption(stats), "6 of 9 runs priced; left out: 2 not fully priced, 1 with no price", "spend caption");
-    eq(sp.spendCaption({ runs_total: 3, cost: { measured_runs: 3, partial_runs: 0 } }), "3 of 3 runs priced", "spend caption with nothing left out");
+  await leg("spend: the three numbers are the server's one count of pieces of work; unpriced work is said, and a signature nobody checked is never counted as verified", () => {
+    const res = (o: Record<string, unknown>) => ({ since: null, pieces: 9, ended: 8, running: 1, verified: 2, unchecked: 0, spend_usd: 12.5, unpriced: 3, cost_per_verified_usd: 3.25, cost_per_verified_n: 2, ...o });
+    const page = (o: Record<string, unknown>): string => draw(sp.SpendView, { work: { work: [], total: 0, next_cursor: null, counts: {}, hidden: { count: 0, examples: [] }, results: res(o) }, err: null, runs: [], prs: null }).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+    const a = page({}); for (const t of ["Spent $12.50 6 of 9 pieces of work priced, the rest left out", "Verified 2 of 8 finished pieces of work", "Cost of a verified piece $3.25 over 2 verified pieces of work, every attempt counted"]) if (!a.includes(t)) throw new Error(`lacks "${t}": ${a.slice(0, 500)}`);
+    const b = page({ verified: 0, unchecked: 3, cost_per_verified_usd: null, cost_per_verified_n: 0, unpriced: 9, spend_usd: 0 }); for (const t of ["Spent not measured", "3 more say verified, but nobody checked their signature", "Cost of a verified piece not measured nothing verified yet"]) if (!b.includes(t)) throw new Error(`lacks "${t}": ${b.slice(0, 500)}`);
   });
   await leg("record (E2, review): an entry the server did not count is unsigned even when it says it is in a signed log; the run page links only an https pull request", () => {
     const d = detail({ approval_count: 0, unsigned_approval_count: 1, approvals: [{ ...fact("2026-12-01T01:00:00Z", { action: "merge", decision: "approved", approver: "uncounted" }, true), counted: false }] });
@@ -807,10 +815,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   await leg("F2: a check failing on the change stays PARTIAL", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "verify" && e.type === "stage.completed") (e.data.checks as unknown[]).push({ name: "vitest:new.test.ts", result: "fail" }); })), { display_label: "PARTIAL", display_reason: "1 check fails on the change" }, "failing"));
   await leg("F2: more than five items to check stays PARTIAL", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "seal" && e.type === "stage.completed") (e.data.not_proven as string[]).push(...[1, 2, 3, 4, 5].map((i) => `weakened test: t${i}.test.ts`)); })), { display_label: "PARTIAL", display_reason: "6 items to check, more than 5" }, "six"));
   await leg("F2: a VERIFIED run keeps its verdict as the label", () => eq(at("VERIFIED"), { display_label: "VERIFIED", display_reason: null }, "verified"));
-  await leg("F2: chip and tone show READY FOR REVIEW in amber; the filters tell it from work that needs work", () => {
+  await leg("F2: chip and tone show READY FOR REVIEW in amber", () => {
     const r = row({ verdict: "PARTIAL", effective_verdict: "PARTIAL", status: "completed", display_label: "READY FOR REVIEW", display_reason: "1 item to check" });
     eq(model.chipText(r), "READY FOR REVIEW", "chip"); eq(model.tone(r), "warn", "tone (amber, never bad)");
-    eq(model.workMatches("READY FOR REVIEW", "work"), false, "Needs work filter"); eq(model.workMatches("READY FOR REVIEW", "review"), true, "Ready for review filter");
     eq(model.chipText(row({ verdict: "VERIFIED", effective_verdict: "VERIFIED", status: "completed", display_label: "READY FOR REVIEW" })), "VERIFIED", "a display label never relabels a non-PARTIAL run");
     eq(model.chipText(row({ verdict: "PARTIAL", effective_verdict: "PARTIAL", status: "completed" })), "PARTIAL", "no display label: the verdict");
   });
@@ -1130,9 +1137,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
   // RELEASE C (written 2026-12-10, not run). Planted defects, each turning this leg red: router.ts parse ignores "?" (the query reads undefined);
   // Runners.tsx groupRunners keys a runner by its first repository only (c/d lacks the runner); RunnersView drops the "Show gone" toggle (the page
-  // lacks "Show gone (2)"); WorkDetail.tsx ranOn ignores started_by (by reads "not recorded"); WorkList.tsx workSpecs drops the runner filter.
+  // lacks "Show gone (2)"); WorkDetail.tsx ranOn ignores started_by (by reads "not recorded").
   await leg("hub wiring: list filters live in the hash query, the Runners page groups by pool and repository with a Show gone count and the remote-name note, and a run shows where it ran and who started it", async () => {
-    const router = await import(join(ui, "lib/router.ts")), wd = await import(join(ui, "components/WorkDetail.tsx")), wl = await import(join(ui, "components/WorkList.tsx"));
+    const router = await import(join(ui, "lib/router.ts")), wd = await import(join(ui, "components/WorkDetail.tsx"));
     eq([router.parse("#all?repo=a%2Fb&runner=rn_x").query, router.parse("#all").query, router.withQuery("#runners?x=1", { q: "rn_y", z: "" }), router.parse("#run/s/r/promised?x=1").run?.section], [{ repo: "a/b", runner: "rn_x" }, undefined, "#runners?q=rn_y", "promised"], "hash query");
     const rn = (o: Record<string, unknown>) => ({ id: "rn_abcdefghijklmnop", name: "laptop", kind: "cli", version: "11.218.0", running: 0, capacity: null, holding: null, last_heard_at: "2026-12-10T10:00:00Z", state: "live", version_behind: false, identity: "reported", source: null, where: "machine", pool: null, repos: [], runs_total: 0, last_run_at: null, ...o });
     const rows = [rn({ id: "rn_pppppppppppppppp", name: "pod-0", where: "pod", pool: "workers", repos: ["a/b", "c/d"] }), rn({ id: "rn_qqqqqqqqqqqqqqqq", name: "pod-1", where: "pod", pool: "workers", repos: ["a/b"] })];
@@ -1141,15 +1148,15 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     for (const t of ["workers", "2 live, 0 quiet", "Show gone (2)", "pod-0", "a/b, c/d", "A remote Hub never gets a user or host name by default"]) if (!page.includes(t)) throw new Error(`the runners page lacks: ${t}`);
     eq(wd.ranOn({ runner: { id: "rn_pppppppppppppppp", name: "pod-0", where: "pod", pool: "workers", version: "11.218.0" }, actor: "ana", started_by: "hub:local" }), { name: "pod-0", detail: "pod, pool workers, Loki 11.218.0", by: "the Hub (local), ana", href: "#runners?q=rn_pppppppppppppppp" }, "ran on");
     eq(wd.ranOn({ runner: null, actor: null, started_by: null }), null, "nothing recorded: no tile");
-    eq(wl.workSpecs([{ origin_repo: "a/b", runner: { id: "rn_pppppppppppppppp", name: "pod-0" }, actor: "ana", model: "sonnet" }] as never, 0).map((f: { key: string; options: unknown[] }) => [f.key, f.options.length]), [["repo", 1], ["runner", 1], ["actor", 1], ["model", 1], ["since", 3]], "work filters");
   });
   // HUB FILTERS R2 (written, not run). Defects: FilterBar.tsx choicesOf drops runners (the runner count reads 0); Spend.tsx runMatches ignores runner (match
   // row reads 2); Org.tsx auditSpecs drops the kind groups (kinds read 2); api.ts listAudit drops kind (the path lacks kind=run.).
   await leg("hub wiring: Changes, Spend, Why runs fail and the audit log share the filter choices, filter runs the server's way, and send their filters", async () => {
     const fb = await import(join(ui, "components/FilterBar.tsx")), sp = await import(join(ui, "components/Spend.tsx")), org = await import(join(ui, "components/Org.tsx"));
     const rows = [{ origin_repo: "a/b", runner: { id: "rn_x", name: "pod-1" }, actor: "ana", model: "sonnet", started_at: "2026-12-09T00:00:00Z" }, { origin_repo: "c/d", runner: null, actor: "bo", model: "haiku", started_at: "2026-11-01T00:00:00Z" }];
-    const c = fb.choicesOf(rows);
-    eq([c.repos.length, c.runners.length, c.actors.length, c.models.length, fb.viewSpecs(c, ["runner", "since"], 0).map((x: { key: string }) => x.key).join(",")], [2, 1, 2, 2, "runner,since"], "choices");
+    const f = (...v: string[]) => ({ values: v.map((value) => ({ value, n: 1 })), more: false }), c = fb.choicesOf({ repos: f("c/d", "a/b"), actors: f("bo", "ana"), models: f("sonnet", "haiku"), runners: { values: [{ value: "rn_x", name: "pod-1", n: 3 }, { value: "rn_y", name: null, n: 1 }], more: false } });
+    eq([c, fb.choicesOf(undefined).repos], [{ repos: ["a/b", "c/d"], runners: [["rn_x", "pod-1"], ["rn_y", "rn_y"]], actors: ["ana", "bo"], models: ["haiku", "sonnet"] }, []], "the server's facets, each by name");
+    eq([c.repos.length, c.runners.length, c.actors.length, c.models.length, fb.viewSpecs(c, ["runner", "since"], 0).map((x: { key: string }) => x.key).join(",")], [2, 2, 2, 2, "runner,since"], "choices");
     eq([rows.filter((r) => sp.runMatches(r, { runner: "rn_x" })).length, rows.filter((r) => sp.runMatches(r, { repo: "C/D" })).length, rows.filter((r) => sp.runMatches(r, { since: "2026-12-01" })).length], [1, 1, 1], "client match");
     eq(org.auditSpecs([{ actor: "owner", kind: "run.start" }, { actor: "owner", kind: "runner.seen" }], 0)[1].options.length, 4, "kinds and groups");
     sent = []; answer = () => json({ actions: [], total: 0, next_cursor: null });
@@ -1187,14 +1194,14 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const noop = () => {};
     const props = (o: Record<string, unknown> = {}) => ({ repo: "acme/api", st: { data, err: null, loading: false }, form: form(), busy: false, outcome: null, now: NOW, onToggle: noop, onAll: noop, onClear: noop, onForm: noop, onStart: noop, onRefresh: noop, ...o });
     const view = (o: Record<string, unknown> = {}) => html(createElement(ri.IssuesView, props(o)));
-    const page = (issues: unknown) => html(createElement(rp.RepoView, { name: "acme/api", d: { work: [], workErr: null, workMissing: false, know: null, knowErr: null }, onShowWork: noop, issues }));
+    const page = (issues: unknown) => html(createElement(rp.RepoView, { name: "acme/api", d: { work: { work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } }, workErr: null, know: null, knowErr: null }, onShowWork: noop, issues }));
     const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
     const startBtnOff = (h: string, label: string) => new RegExp(`<button class="btn pri"[^>]*disabled=""[^>]*>${label}</button>`).test(h);
 
-    // Plants (each turned its leg red, then restored): the work table draws every row (R1); the setup card above the totals again (R1); the sidebar lists every repository (R2).
+    // Plants (each turned its leg red, then restored): the button for the next rows is gone (R1); the setup card above the totals again (R1); the sidebar lists every repository (R2).
     await leg("R1 the repository page leads with its totals and its work, a page of rows at a time; the setup and the issues come after", () => {
       const w = (n: number) => ({ id: `w${n}`, change_id: `c${n}`, title: `Piece ${n}`, issue_ref: `acme/api#${n}`, label: "VERIFIED", attempts: 1, cost_usd_total: 1, latest: { source_id: "s", run_id: `r${n}`, started_at: "2026-12-09T00:00:00Z", cost_usd: 1, pr_url: null } });
-      const many = html(createElement(rp.RepoView, { name: "acme/api", d: { work: Array.from({ length: 60 }, (_, i) => w(i + 1)), workErr: null, know: null, knowErr: null }, onShowWork: noop, issues: createElement(ri.IssuesView, props()) }));
+      const many = html(createElement(rp.RepoView, { name: "acme/api", d: { work: { work: Array.from({ length: 25 }, (_, i) => w(i + 1)), counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 60, next_cursor: null, hidden: { count: 0, examples: [] } }, workErr: null, know: null, knowErr: null }, onMore: noop, onShowWork: noop, issues: createElement(ri.IssuesView, props()) }));
       eq([(many.match(/>Piece \d+</g) ?? []).length, many.includes("Show 25 more of 35")], [25, true], "25 rows and the button");
       ok(many.indexOf("Pieces of work") < many.indexOf("Piece 1<") && many.indexOf("Piece 25<") < many.indexOf("Loki verify on pull requests") && many.indexOf("Loki verify on pull requests") < many.indexOf(">Open issues</h2>"), "the order is totals, work, setup, issues");
     });
@@ -1529,7 +1536,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(tags(h, /<div class="sec">([^<]+)</g), ["Repositories", "More"], "groups");
     ok(shell({ counts: { all: 3 } }).includes("No name recorded yet"), "work with no name reads as none seen");
     const links = tags(h, /<a href="(#[^"]+)"/g);
-    eq(links, ["#needs", "#running", "#delivered", "#all", "#checks", "#runners", "#spend", "#causes", "#setup"], "links in order");
+    eq(links, ["#needs", "#running", "#delivered", "#history", "#all", "#checks", "#runners", "#spend", "#causes", "#setup"], "links in order");
   });
   await leg("frame D2: an unknown repository reads in plain words with a next step and no error; the sentence the server sends for one is recognised, no other failure is", async () => {
     const h = draw(sh.RepoUnknown, { onHandIn: () => {} });
@@ -1589,47 +1596,30 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     ok(!shell({}).includes("with a failing test") && shell({ redChecks: 2 }).includes('2<span class="sr"> with a failing test</span>'), "shown only when known");
   });
 
-  // ---- Release 11.252.0, lane E: goals in the frame (H1 to H7). Plants run 2026-12-19, each turned its leg red and was restored: goalNeedsYou counts a finished goal (H1);
+  // ---- Release 11.252.0, lane E: goals in the frame (H1 to H7). Plants run 2026-12-19, each turned its leg red and was restored: programs.ts goalBucket lists a finished goal under Needs you (H1);
   // goalIdOf links every change (H2); readGoals drops its one-minute wait (H7). ----
   const gid = "1a2b3c4d5e6f7a8b", goal = (o: Record<string, unknown> = {}) => ({ program_id: gid, goal: "Add an invoice export. It should write a CSV and a PDF.", state: "waiting", waiting_for: { reason: "an answer", resets_at: null },
     questions: [{ part: "p1", run_id: "e10-1", question: "Which columns?", answer_with: 'loki answer e10-1 --text "<your answer>"' }], repo: "acme/api", change_id: `program-${gid}`,
     record: ".loki/milestones/x.json", wave: 1, parts: [{ id: "p1", wave: 1, title: "Write the CSV", state: "held", run_id: "e10-1", receipt: null, note: null }], acceptance: { proven: 0, total: 1, open: 1, dropped: [], lines: [{ id: "L1", text: "The export writes a CSV", state: "open", proven_by: null, reason: null }] },
     answers: 0, usd_so_far: null, cost_measured: 0, cost_runs: 1, elapsed_s: 60, opened_by: { host: "h", pid: 1, this_host: true, alive: true }, next: "Answer the open question.", pull_request: null, ...o });
-  await leg("goals H1: each goal is one row on its list (Needs you while it waits on a person, Running, Delivered) and is counted there and in All; its row opens its page", async () => {
-    const fin = goal({ program_id: "f".repeat(16), state: "finished", waiting_for: null, questions: [] }), stop = goal({ program_id: "e".repeat(16), state: "stopped", waiting_for: null, wanted: "stopped", stop_reason: "stopped by you in the Loki Hub" }), lim = goal({ program_id: "d".repeat(16), questions: [], waiting_for: { reason: "usage_limit", resets_at: null } });
+  // The lists below are the server's own (routes/work.ts listWork, programs.ts goalBucket): the browser draws what they answer. How a goal stands for its parts is in control-hub.ts (JOIN goals).
+  const { goalBucket } = await import(join(ROOT, "packages/control-plane/src/server/routes/programs.ts")), placed = (g: Record<string, unknown>) => ({ origin: null, ...g, bucket: goalBucket(g) });
+  await leg("goals H1: each goal is one row on its list (Needs you while it waits on a person, Running, Delivered once finished, History once stopped); its row opens its page", async () => {
+    const fin = goal({ program_id: "f".repeat(16), state: "finished", waiting_for: null, questions: [] }), stop = goal({ program_id: "e".repeat(16), state: "stopped", waiting_for: null, wanted: "stopped", stop_reason: "stopped by you in the Loki Hub", questions: [] }), lim = goal({ program_id: "d".repeat(16), questions: [], waiting_for: { reason: "usage_limit", resets_at: null } });
     const login = goal({ program_id: "c".repeat(16), questions: [], waiting_for: { reason: "login", resets_at: null } });
-    eq(model.countsWithGoals({ needs: 2, running: 1, delivered: 0, all: 5 }, [goal(), fin, stop, lim, login]), { needs: 4, running: 2, delivered: 2, all: 10 }, "counts");
-    eq([model.countsWithGoals({ needs: 2 }, null), model.countsWithGoals({ needs: 2 }, [fin])], [{ needs: 2 }, { needs: 2, delivered: 1, all: 1 }], "no goal, one finished goal");
-    const wl = await import(join(ui, "components/WorkList.tsx")), h = draw(wl.GoalRows, { goals: [fin, goal(), stop, login], list: "needs" });
-    eq([...h.matchAll(/<a class="row" href="([^"]+)"/g)].map((m) => m[1]), [`#goal/${gid}`, `#goal/${"c".repeat(16)}`], "Needs you: the waiting goals, in the order read");
+    eq([goal(), fin, stop, lim, login].map(goalBucket), ["needs", "delivered", "history", "running", "needs"], "the lists");
+    const wl = await import(join(ui, "components/WorkList.tsx")), h = draw(wl.GoalRows, { goals: [goal(), login].map(placed) });
+    eq([...h.matchAll(/<a class="row" href="([^"]+)"/g)].map((m) => m[1]), [`#goal/${gid}`, `#goal/${"c".repeat(16)}`], "the goals the server sent, in its order");
     ok(h.includes("Add an invoice export.") && !h.includes("It should write") && h.includes("Waiting for you: 1 question.") && h.includes("Waiting for you: sign in to your provider again."), "words");
-    eq([...draw(wl.GoalRows, { goals: [fin, stop, lim, goal()], list: "delivered" }).matchAll(/<a class="row" href="([^"]+)"/g)].length + [...draw(wl.GoalRows, { goals: [fin, stop, lim], list: "running" }).matchAll(/<a class="row"/g)].length, 3, "Delivered: the finished and the stopped; Running: the one that waits on the provider");
-    eq(draw(wl.GoalRows, { goals: [fin, stop, lim], list: "needs" }) + draw(wl.GoalRows, { goals: undefined, list: "all" }), "", "nothing waiting draws nothing");
-    ok(!/%|sample/i.test(h), "a percent or sample word");
+    const rest = draw(wl.GoalRows, { goals: [fin, stop, lim].map(placed) }); ok(rest.includes("Finished.") && rest.includes("Stopped.") && rest.includes("Waiting for your provider&#x27;s usage limit to reset."), `the other lists' words: ${rest}`);
+    eq(draw(wl.GoalRows, { goals: [] }) + draw(wl.GoalRows, { goals: undefined }), "", "none draws nothing"); ok(!/%|sample/i.test(h), "a percent or sample word");
   });
-  await leg("goals H1c: a goal waits on a person whether or not its process is alive (wanted and the open question decide, not state); its own part runs are not counted a second time", () => {
-    const dead = (o: Record<string, unknown>) => goal({ state: "stopped", waiting_for: null, ...o });
-    const wait = (g: unknown): boolean => model.goalNeedsYou(g as never);
-    eq([wait(dead({ wanted: "held", questions: [] })), wait(dead({ wanted: "running" })), wait(dead({ wanted: "stopped" })), wait(goal({ state: "finished", wanted: "stopped", waiting_for: null })), wait(dead({ wanted: "held", stop_reason: "usage cap", questions: [] }))], [true, true, false, false, true], "held and dead, a question and dead, stopped, finished, the spending cap");
-    eq([wait(goal({ questions: [], waiting_for: { reason: "usage_limit", resets_at: null }, wanted: "running" })), wait(goal({ state: "running", waiting_for: null, questions: [], wanted: "running" }))], [false, false], "the provider's wait and a goal that works");
+  await leg("goals H1c: a goal waits on a person whether or not its process is alive: wanted and the open question decide, not state", () => {
+    const dead = (o: Record<string, unknown>) => goal({ state: "stopped", waiting_for: null, ...o }), on = (...g: Record<string, unknown>[]): string[] => g.map((x) => goalBucket(x));
+    eq(on(dead({ wanted: "held", questions: [] }), dead({ wanted: "running" }), dead({ wanted: "stopped" }), goal({ state: "finished", wanted: "stopped", waiting_for: null }), dead({ wanted: "held", stop_reason: "usage cap", questions: [] }), dead({ wanted: "running", questions: [] })), ["needs", "needs", "history", "delivered", "needs", "history"], "held and dead, a question and dead, stopped, finished, the spending cap, dead with nothing asked");
+    eq(on(goal({ questions: [], waiting_for: { reason: "usage_limit", resets_at: null }, wanted: "running" }), goal({ state: "running", waiting_for: null, questions: [], wanted: "running" })), ["running", "running"], "the provider's wait and a goal that works");
     eq(model.goalWaitLine(dead({ wanted: "held", questions: [] }) as never), "Waiting for you: it is on hold.", "a hold in words");
-    const part = { bucket: "needs", label: "PARTIAL", change_id: `program-${gid}`, latest: { source_id: "s", run_id: "e10-1", pr_url: null } }, other = { bucket: "needs", label: "PARTIAL", change_id: "chg-x", latest: { source_id: "s", run_id: "r9", pr_url: null } }, g = [goal()];
-    eq([model.workCounts([part, other] as never, null, g as never).needs, model.workCounts([part, other] as never, null, [] as never).needs, model.workCounts([part, other] as never, null).needs], [1, 2, 2], "a waiting goal's part is the goal's row");
-    eq(model.countsWithGoals(model.workCounts([part, other] as never, null, g as never) as never, g as never).needs, 2, "one goal row and one other piece of work: two, never three");
-    ok(model.partOfGoal(`program-${gid}`, g as never) && model.partOfGoal(`program-${gid}`, [goal({ state: "finished", waiting_for: null, questions: [] })] as never) && !model.partOfGoal("chg-x", g as never) && !model.partOfGoal(`program-${gid}`, []), "a goal read stands for its parts, whatever its state");
-    ok(model.goalInRepo({ repo: "api-work", origin: "acme/api" } as never, "acme/api") && model.goalInRepo({ repo: "api-work", origin: "acme/api" } as never, "api-work") && !model.goalInRepo({ repo: "api", origin: "other/api" } as never, "acme/api") && model.goalInRepo({ repo: "api" } as never, "acme/api"), "a repository is matched by its origin first");
-    eq([model.goalRowsShown(g as never, "needs", "INVOICE").length, model.goalRowsShown(g as never, "needs", "zebra").length, model.goalRowsShown(g as never, "all", "", "acme/web").length, model.workSub(2, 2, "x", 1), model.workSub(0, 0, "x", 1), model.workSub(0, 0, "x")], [1, 0, 0, "1 long goal and 2 pieces of work.", "1 long goal.", "x"], "search, repository and the line above the list");
-  });
-  await leg("goals H8: a goal and its parts are one row and one count on every list, whatever the goal's state, and a part of a goal that was not read is its own work", async () => {
-    const part = (label: string, bucket: string, over: Record<string, unknown> = {}) => ({ bucket, label, change_id: `program-${gid}`, latest: { source_id: "s", run_id: "p1", pr_url: null }, ...over });
-    const run = goal({ state: "running", waiting_for: null, questions: [], wanted: "running" }), fin = goal({ state: "finished", waiting_for: null, questions: [] });
-    const total = (items: unknown[], goals: unknown[]) => model.countsWithGoals(model.workCounts(items as never, null, goals as never) as never, goals as never);
-    eq(total([part("RUNNING", "running")], [run]), { needs: 0, running: 1, delivered: 0, all: 1 }, "a running goal with a running part: one");
-    eq(total([part("VERIFIED", "delivered")], [fin]), { needs: 0, running: 0, delivered: 1, all: 1 }, "a finished goal with a verified part: one");
-    eq(total([part("PARTIAL", "needs")], [fin]), { needs: 0, running: 0, delivered: 1, all: 1 }, "a finished goal with a PARTIAL part and no pull request: finished, nothing waits");
-    eq(total([part("PARTIAL", "needs")], []), { needs: 1, running: 0, delivered: 0, all: 1 }, "no goal read: the part is its own work");
-    const rows = [part("RUNNING", "running"), part("PARTIAL", "needs"), part("PARTIAL", "needs", { change_id: "chg-x" })];
-    eq([model.listedWork(rows as never, "all", null, [run] as never).length, model.listedWork(rows as never, "running", null, [run] as never).length, model.listedWork(rows as never, "needs", null, [fin] as never).length, model.listedWork(rows as never, "all", null, []).length], [1, 0, 1, 3], "every list leaves a goal's parts to its row");
+    eq([model.workSub(2, 2, "x", 1), model.workSub(0, 0, "x", 1)], ["1 long goal and 2 pieces of work.", "1 long goal."], "the line above the list");
   });
   await leg("goals H9: goals that cannot be read are said above the rows: a failed read with Try again, each folder that was skipped, another machine; nothing when all was read", async () => {
     const wl = await import(join(ui, "components/WorkList.tsx")), st = (o: Record<string, unknown>) => ({ data: null, error: null, loading: false, served: true, here: true, ...o });
@@ -1703,6 +1693,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   writeFileSync(join(rec, "record.json"), JSON.stringify({ v: 1, id: "github.com/acme/recorded", remote: null, display: "Acme/Recorded", node_id: null, upstream: null, aliases: [], created_at: "2026-12-01T00:00:00Z", legacy: {} }));
   const worked = createApp({ dbPath: ":memory:", uiDir: existsSync(join(process.env.LOKI_UI_DIST ?? "", "index.html")) ? process.env.LOKI_UI_DIST : undefined, repoDir: plain, loopbackOnly: true, ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
   const ask = async (path: string): Promise<any> => (await worked.app.request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1" } }, peer)).json();
+  const { changeIdFor } = await import(join(ROOT, "loki-ts/src/engine10/events.ts")), issueChange = (issueRef: string): string => changeIdFor({ env: {}, issueRef, runId: "x" });
   const folderSource = sourceId(plain);
   const work = async (source: string, run: string, hoursAgo: number, start: Record<string, unknown>, title: string, verdict: string): Promise<void> => {
     const at = new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), line = "The total is rounded to two decimals";
@@ -1753,8 +1744,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       "/v1/changes": changes, [`/v1/changes/program-${pid}`]: { ...pchg, runs: [], runs_truncated: false, unsigned_decision_count: 0, unsigned_approval_count: 0, unsigned_deploy_count: 0, unsigned_link_count: 0, policy_decisions: [], approvals: [], deploys: [], links: [] },
       "/v1/programs": programs, "/v1/stats": { since: null, runs_total: 3, runs_finished: 3, runs_running: 0, blocked_waiting: 0, verified_rate: 0.67, breakdown: { verified: 2, failed: 1, already_satisfied: 0, other: 0 }, verified_unchecked: 0, cost: { measured_usd: 3.75, measured_runs: 2, partial_usd: 0, partial_runs: 0, label: "partial" } },
       "/v1/stats/outcomes": { cost_per_verified_usd: { value: 1.25, n: 1, label: "x", spend_usd: 1.25, priced_runs: 1, unpriced_runs: 0, verified_runs: 1 } },
-      "/v1/work": { counts: { needs: 1, running: 0, delivered: 1, all: 2 }, hidden: { count: 0, examples: [] }, work: [["r1", "acme/api#12", "Round invoice totals to two decimals", "VERIFIED (signature not checked)", "delivered"], ["r2", "acme/web#7", "Keep the search text after a reload", "PARTIAL", "needs"]].map(([id, ref, title, label, bucket]) => ({ id: `issue:${ref}`, change_id: `chg-${id}`, issue_ref: ref, title, origin_repo: ref!.split("#")[0], label, reason: null, holds: null, bucket, attempts: 1, cost_usd_total: 1.25,
-        latest: { source_id: "s", run_id: id, status: "completed", current_stage: null, started_at: ago(3), ended_at: ago(2), cost_usd: 1.25, elapsed_s: 600, pr_url: null, pr_draft: null }, runs: [] })) },
+      "/v1/work": { work: [["r1", "acme/api#12", "Round invoice totals to two decimals", "VERIFIED (signature not checked)", "delivered"], ["r2", "acme/web#7", "Keep the search text after a reload", "PARTIAL", "needs"]].map(([id, ref, title, label, bucket]) => ({ id: `issue:${ref}`, change_id: `chg-${id}`, issue_ref: ref, title, origin_repo: ref!.split("#")[0], label, reason: null, holds: null, bucket, attempts: 1, cost_usd_total: 1.25,
+        latest: { source_id: "s", run_id: id, status: "completed", current_stage: null, started_at: ago(3), ended_at: ago(2), cost_usd: 1.25, elapsed_s: 600, pr_url: null }, runs: [] })) },
       "/v1/improve/causes": { schema: "x", window: { runs_read: 3, ok: 2, blamed: 1, skipped: {} }, groups: [{ key: "model|check", layer: "model", cause: "check", plain: "A check failed on the finished change.", count: 1, tasks: 1, cost: { usd: 2.5, priced: 1 }, wall_s: { total: 60, measured: 1 }, last_at: ago(30), runs: ["r2"], rules: ["B07"], confidence: { recorded: 1, mapped: 0, wording: 0 },
         subjects: [{ subject: "vitest:packages/storefront/src/checkout/summary/__tests__/InvoiceTotalsRoundingAndCurrencyFormatting.integration.test.tsx", count: 1, tasks: 1 }], note: null, fix: "x", fix_plain: "in the repository", next_step: "Read the failing check." }] },
       "/v1/repos/issues": { repo: "acme/api", key: "github.com/acme/api", issues: [], prs_checked: true, truncated: false, can_start: true, cannot_start_why: null, checkouts: [] },
@@ -1768,6 +1759,15 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       pull(3, "Round invoice totals", 2, "FAILED", "failure", "Not proven: a test fails on this pull request", "**NOT PROVEN**\n\n**Why**\n\n- 1 test(s) fail on the pull request and not on the base commit\n\nThe first error the test runner printed (text from the pull request's own run):\n\n`expected 2.35 to be 2.4`\n\n**What ran**\n\n- `npm test --silent`"),
       pull(4, "Add a search filter", 6, "NOT_PROVEN", "neutral", "Not proven: the tests that ran do not show that the change works", "**NOT PROVEN**\n\n**Why**\n\n- the pull request's tests also pass on the base commit\n\n**How to make it provable**\n\nAdd this line to issue #2:\n\n```\nCheck: `npx vitest run tests/search.test.ts`\n```"),
       pull(6, "Update the readme", 9, null, "", "", "")];
+    // GET /v1/work of the stand-in: its two pieces of work with what the server's own listWork answers for the goals, narrowed by list, label and search as that route does.
+    const { listWork } = await import(join(ROOT, "packages/control-plane/src/server/routes/work.ts")), noRuns = (await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"))).openDb(":memory:").db;
+    const workAs = (u: URL, goals = programs.programs): unknown => {
+      const q = Object.fromEntries(u.searchParams), g = listWork(noRuns, { ...q, goals: goals.map(placed) } as never) as any, all = (answers["/v1/work"] as { work: Record<string, any>[] }).work;
+      const work = all.filter((i) => (!q.bucket || q.bucket === "all" || i.bucket === q.bucket) && (!q.label || (q.label === "work" && i.label === "PARTIAL")) && (!q.q || `${i.title} ${i.issue_ref}`.toLowerCase().includes(q.q)));
+      for (const i of all) { g.counts[i.bucket]++; g.counts.all++; }
+      return { ...g, work, total: work.length, runs: work.length, results: { ...g.results, pieces: 2, ended: 2, verified: 0, unchecked: 1, spend_usd: 2.5, unpriced: 0 }, facets: { actors: one(), models: one("a-model"), runners: one(), repos: one("acme/api", "acme/web") } };
+    };
+    const one = (...v: string[]) => ({ values: v.map((value) => ({ value, n: 1 })), more: false });
     const file = (p: string): Response => new Response(Bun.file(join(dist, p === "/" ? "index.html" : p)));
     const json = (x: unknown, status = 200): Response => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
     const fixed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (q) => {
@@ -1775,6 +1775,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       if (u.pathname === "/v1/verify-pr/checks") return json({ repo: u.searchParams.get("repo"), read_at: ago(0), truncated: false, prs: u.searchParams.get("repo") === "acme/web" ? checked : [] });
       if (u.pathname === "/v1/verify-pr/setup") return json({ repo: u.searchParams.get("repo"), default_branch: "main", installed: u.searchParams.get("repo") === "acme/web" ? { version: "11.249.0", no_action: false, runs_on: null, require_verified: false } : null, version: "11.250.0", file: vp.initWorkflow("11.250.0"), file_no_action: vp.initWorkflow("11.250.0", { runsOn: "ubuntu-latest" }), link: vp.newFileLink("github.com", "acme/api", "main", vp.initWorkflow("11.250.0")), fit: null });
       if (u.pathname === "/v1/stream") return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(": open\n\n")) }), { headers: { "content-type": "text/event-stream" } });
+      if (u.pathname === "/v1/work") return json(workAs(u));
       return u.pathname in answers ? json(answers[u.pathname]) : u.pathname.startsWith("/v1/") ? json({ error: "not found" }, 404) : file(u.pathname);
     } });
     // The empty Hub is the real server on an empty store, started in this checkout's own folder: the state a new person opens.
@@ -1782,11 +1783,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const real = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: empty.app.fetch });
     const busy = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: worked.app.fetch });
     // The same fixed answers, except that the goals read never answers: the rest of the Hub must draw without it.
-    const slow = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: (q) => (new URL(q.url).pathname === "/v1/programs" ? new Promise<Response>(() => {}) : fixed.fetch(q)) });
-    // The same answers with the goal's own part run in Needs you (a SPEC_CONFLICT part, as GET /v1/work buckets it): the goal's question is the part's question.
-    const withPart = answers["/v1/work"] as { work: Record<string, any>[] };
-    const partRun = { ...withPart.work[1], id: `change:program-${gid}`, change_id: `program-${gid}`, issue_ref: null, title: "Write the CSV", origin_repo: "acme/api", label: "SPEC_CONFLICT", bucket: "needs", latest: { ...withPart.work[1]!.latest, run_id: "e10-1" } };
-    const parted = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: (q) => (new URL(q.url).pathname === "/v1/work" ? json({ ...withPart, counts: { needs: 2, running: 0, delivered: 1, all: 3 }, work: [...withPart.work, partRun] }) : fixed.fetch(q)) });
+    const slow = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: (q) => { const u = new URL(q.url); return u.pathname === "/v1/programs" ? new Promise<Response>(() => {}) : u.pathname === "/v1/work" ? json(workAs(u, [])) : fixed.fetch(q); } });
     // Layout faults on the page as drawn, with every fold open: text over text, text outside its chip, card or button, text cut with no way to read it, sideways scroll.
     // The owner saw it first on real data (a chip squeezed into a 22 px icon column over the text beside it), so the pages below hold real-length words.
     const look = (): { kind: string; sig: string; text: string }[] => {
@@ -1811,7 +1808,6 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       return out.filter((x) => x.kind);
     };
     const b = await chromium.launch({ executablePath: browser });
-    const P = `http://127.0.0.1:${parted.port}/`;
     const F = `http://127.0.0.1:${fixed.port}/`, E = `http://127.0.0.1:${real.port}/`, W = `http://127.0.0.1:${busy.port}/`, S = `http://127.0.0.1:${slow.port}/`;
     const open = async (url: string, width: number, colorScheme: "light" | "dark", ready: string) => {
       const p = await b.newPage({ viewport: { width, height: width < 620 ? 812 : 900 }, colorScheme, reducedMotion: "reduce" });
@@ -1848,9 +1844,10 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const at = (): Promise<string> => p.evaluate(() => decodeURIComponent(location.hash));
         const step = async (key: string): Promise<void> => { await p.keyboard.press(key); const h = await at(); await p.waitForFunction((x: string) => [...document.querySelectorAll(".list a.row[aria-current=true]")].some((a) => decodeURIComponent(a.getAttribute("href")!) === x), h); seen.push(h); };
         for (let i = 0; i < 6; i++) await step("j");
-        eq(seen, ["#work/r-plain", "#work/chg-one", "#work/r-b", "#work/chg-one", "#work/r-c", "#work/r-c"], "down"); seen.length = 0;
+        const b3 = `#work/${issueChange("acme/api#3")}`, c5 = `#work/${issueChange("acme/api#5")}`; // a run that recorded no change id has its issue's, so every attempt at one issue is one address
+        eq(seen, ["#work/r-plain", "#work/chg-one", b3, "#work/chg-one", c5, c5], "down"); seen.length = 0;
         for (let i = 0; i < 4; i++) await step("k");
-        eq(seen, ["#work/chg-one", "#work/r-b", "#work/chg-one", "#work/r-plain"], "up"); await p.close();
+        eq(seen, ["#work/chg-one", b3, "#work/chg-one", "#work/r-plain"], "up"); await p.close();
       });
       await leg("goals H1b: with one goal waiting and one piece of work waiting, Needs you counts both, lists the goal first, and each row opens its own page", async () => {
         const p = await open(`${F}#needs`, 1280, "light", ".list a.row[data-goal]");
@@ -1858,8 +1855,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await snap(p, "needs-goal-1280-light"); await p.click(".list a.row[data-goal]"); eq(await p.evaluate(() => location.hash), `#goal/${gid}`, "the goal row"); await p.goBack();
         await p.waitForSelector(".list a.row[data-goal]"); await p.click('.list a.row[href="#work/chg-r2"]'); eq(await p.evaluate(() => location.hash), "#work/chg-r2", "the work row"); await p.close();
       });
-      await leg("goals H1d: a waiting goal and its own SPEC_CONFLICT part run are one thing in Needs you: the number, the line above the list and the rows count the goal once, and j and k keep the list on screen", async () => {
-        const p = await open(`${P}#needs`, 1280, "light", ".list a.row[data-goal]");
+      await leg("goals H1d: the number, the line above the list and the rows agree on one goal and one piece of work, and j and k keep the list on screen", async () => {
+        const p = await open(`${F}#needs`, 1280, "light", ".list a.row[data-goal]");
         await p.waitForFunction(() => document.querySelectorAll(".list a.row").length >= 2);
         eq(await p.evaluate(() => ({ n: document.querySelector('.nav a[href="#needs"] .n')?.textContent, rows: [...document.querySelectorAll(".list a.row")].map((a) => a.getAttribute("href")), line: document.querySelector(".lh p")?.textContent, where: document.querySelector(".list a.row[data-goal] .m")?.textContent })),
           { n: "2", rows: [`#goal/${gid}`, "#work/chg-r2"], line: "1 long goal and 1 piece of work.", where: "acme/api \u00b7 Waiting for you: 1 question." }, "one goal row, one piece of work, a number that agrees");
@@ -1931,6 +1928,36 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await leg("frame D14: on the same pages at both widths no text runs over other text, leaves its box or is cut with no way to read it, and nothing scrolls sideways", () => { if (crooked.length) throw new Error(`${crooked.length} faults: ${[...new Set(crooked)].slice(0, 12).join(" ;; ")}`); });
         if (bad.length) throw new Error(`${bad.length} findings: ${bad.slice(0, 12).join(" ;; ")}`);
       });
+      // Plants (each turned its leg red, then restored): App.tsx draws the lists in a tab with no sign-in (J1); the page forgets the token on its calls, or openRoute keeps it under another name (J1);
+      // Seen swallows newer_attempt (J2); the sidebar count is not read again after a mark (J2).
+      await leg("join J1: a Hub with a token: a tab opened from a plain link says one sentence and the one command that signs in, at both widths; the link that command opens signs a tab in, and every part of the page then calls with the token", async () => {
+        const auth = await import(join(ROOT, "packages/control-plane/src/server/auth.ts")), kept = createApp({ dbPath: ":memory:", uiDir: dist, repoDir: plain, loopbackOnly: true, token: "t".repeat(40), owner: "ana", ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
+        const no: string[] = [], srv = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: async (q, s) => { const a = await kept.app.fetch(q, { requestIP: s.requestIP.bind(s) }); if (a.status === 401) no.push(new URL(q.url).pathname); return a; } }), base = `http://127.0.0.1:${srv.port}`;
+        try {
+          for (const [w, theme] of [[1280, "light"], [375, "dark"]] as const) {
+            const p = await open(`${base}/#run/src-api/r-b`, w, theme, ".signin h1"); await snap(p, `sign-in-${w}-${theme}`);
+            eq(await p.evaluate(() => [document.title, document.body.innerText.replace(/\s+/g, " ").trim(), document.querySelectorAll(".cmd").length, document.querySelectorAll(".nav,.err").length, document.documentElement.scrollWidth - innerWidth]),
+              ["Sign in - Loki Hub", "L This tab is not signed in to your Loki Hub. Run loki dashboard in a terminal. It opens the Hub in a new tab, signed in.", 1, 0, 0], "a tab with no sign-in");
+            await p.evaluate(axe); eq(await p.evaluate(async () => (await (globalThis as any).axe.run(document)).violations.map((x: any) => x.id)), [], "axe"); await p.close();
+          }
+          no.length = 0; const p = await open(auth.openLink(base, "t".repeat(40), "#all"), 1280, "light", ".nothing"); await p.waitForFunction(() => location.hash === "#all");
+          for (const h of ["#needs", "#history", "#spend", "#causes", "#runners", "#checks", "#setup"]) { await p.evaluate((x: string) => { location.hash = x; }, h); await p.waitForLoadState("networkidle").catch(() => undefined); await p.waitForTimeout(150); }
+          eq([...new Set(no)], [], "calls the Hub refused for want of the token"); await p.close();
+        } finally { srv.stop(true); kept.close(); }
+      });
+      await leg("join J2: Mark as seen on the real server takes the work out of Needs you, with who and when, and Put it back returns it; pressed on an attempt that is no longer the newest it hides nothing and opens the newer one", async () => {
+        const p = await open(`${W}#work/r-plain`, 1280, "light", ".seen .btn"), n = (): Promise<number> => p.evaluate(() => Number(document.querySelector('.nav a[href="#needs"] .n')?.textContent ?? 0)), before = await n();
+        await p.click('.seen button:text-is("Mark as seen")'); await p.waitForSelector('.seen:has-text("Marked as seen by owner just now")');
+        const at = async (): Promise<string> => (await ask("/v1/work/r-plain")).work.bucket; eq(await at(), "history", "the server keeps it");
+        await p.reload(); await p.waitForFunction((x: number) => Number(document.querySelector('.nav a[href="#needs"] .n')?.textContent) === x, before - 1); await p.waitForSelector('.seen button:text-is("Put it back")'); await p.click('.seen button:text-is("Put it back")'); await p.waitForSelector('.seen button:text-is("Mark as seen")'); eq(await at(), "needs", "back");
+        await p.close();
+        // the page does not hear of the new attempt (its event stream is cut), so the person presses on the old one
+        const q = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }); q.setDefaultTimeout(10_000); await q.route("**/v1/stream", (x: { abort: () => unknown }) => x.abort());
+        await q.goto(`${W}#work/${issueChange("acme/api#8")}`); await q.waitForSelector(".detail .err, .detail .empty"); await work("src-api", "r-n1", 0.2, { origin_repo: "acme/api", issue_ref: "acme/api#8" }, "Show the tax line", "PARTIAL");
+        await q.reload(); await q.waitForSelector(".seen .btn"); await work("src-api", "r-n2", 0.1, { origin_repo: "acme/api", issue_ref: "acme/api#8" }, "Show the tax line, second try", "PARTIAL");
+        await q.click('.seen button:text-is("Mark as seen")'); await q.waitForSelector('.seen:has-text("A newer attempt arrived while you were reading, so nothing was marked. It is the one shown now.")'); await q.waitForSelector('.detail h2:has-text("second try")');
+        eq((await ask(`/v1/work/${issueChange("acme/api#8")}`)).work.bucket, "needs", "still in Needs you"); await q.close();
+      });
       // Plants (turned the leg red, then restored): App.tsx never sets document.title (T1); the count is left out of the title (T1); index.html is Loki Mode again (T1).
       await leg("T1 the tab title carries the Needs you count and the page, so a background tab says when it is needed; the same number as the sidebar", async () => {
         eq(model.tabTitle(3, "Needs you"), "(3) Needs you - Loki Hub", "with a count"); eq([model.tabTitle(0, "All work"), model.tabTitle(null, "Settings")], ["All work - Loki Hub", "Settings - Loki Hub"], "none waiting");
@@ -1952,7 +1979,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await p.keyboard.press("Escape"); eq([await focus(), await p.evaluate(() => document.querySelectorAll(".app.nav-open").length)], ["iconbtn menubtn", 0], "closed");
         eq(await p.evaluate(() => document.querySelector('.nav a[href="#checks"] .n')?.textContent), "1 with a failing test", "the red count read from the checks route"); await p.close();
       });
-    } finally { await b.close(); fixed.stop(true); real.stop(true); busy.stop(true); slow.stop(true); parted.stop(true); }
+    } finally { await b.close(); fixed.stop(true); real.stop(true); busy.stop(true); slow.stop(true); }
   }
   worked.close?.(); process.env.HOME = was.home; if (was.tmp === undefined) delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; else process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = was.tmp; rmSync(box, { recursive: true, force: true });
 }

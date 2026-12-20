@@ -1,9 +1,9 @@
 // The work detail: one run of a piece of work, the result first (Overview: what happened, the one next step, what holds it, the pull request), then one
 // tab at a time: To check, Promised, Change, Proof, Cost and time, Attempts. Every tab has an address (#work/<id>/<section>). A running run shows its timeline with
 // the current stage lit, what it is doing now from the live event stream, promised and spend so far, and Stop. Everything drawn comes from the run
-// detail, its events and stream, its checks, the pr-state route and the work list; a route an older server does not serve leaves its part out.
-import { useEffect, useMemo, useState } from "react";
-import { continueRun, deleteRun, getDecisions, getPrState, getRunChecks, getRunDetail, getWorkItem, publishRun, stopRun, type CheckItem, type WorkCaps, type PrStateEntry, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+// detail, its events and stream, its checks and the piece of work; a route an older server does not serve leaves its part out.
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ackWork, continueRun, deleteRun, getDecisions, getRunChecks, getRunDetail, getWorkItem, HttpError, publishRun, stopRun, unackWork, type CheckItem, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, statusSentence, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
@@ -35,11 +35,13 @@ const lineWord = (s: keyof typeof LINE_WORD, running: boolean): string => (s ===
 const GROUP_PAGE = 25, FILE_ROWS = 200;
 const num = (n: number | null | undefined): string => (typeof n === "number" ? n.toLocaleString("en-US") : "not recorded");
 
+/** GET /v1/work/:id as the work page holds it; checking: the Hub is reading pull requests from GitHub, so the page reads it again. */
+interface WorkView { work: WorkItem; caps: WorkCaps | null; checking: boolean; /** a newer attempt was found when the person marked the older one as seen */ newer?: boolean; /** the work changed on the server: read it again */ onSeen?: (newer: boolean) => void }
 /** workView: the work page (#work/<change_id>) passes the piece of work it read (GET /v1/work/:id) and its caps; source and run are its latest
  *  attempt, tab links stay on the work page, and onStartedRun reads the work again once a new attempt began. Without it this is the pinned run page. */
 export function WorkDetail({ row, source, run, section, tick, onGone, onBack, backLabel, backHref, workView = null, onStartedRun }: {
   row: RunRow | null; source: string; run: string; section: RunSection; tick: number; onGone: () => void; onBack: () => void; backLabel: string; backHref: string;
-  workView?: { work: WorkItem; caps: WorkCaps | null } | null; onStartedRun?: () => void;
+  workView?: WorkView | null; onStartedRun?: () => void;
 }) {
   const [d, setD] = useState<RunDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -47,19 +49,18 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
   const [eventsCut, setEventsCut] = useState(false);
   const [checks, setChecks] = useState<RunChecks | null>(null);
   const [work, setWork] = useState<WorkItem | null>(null);
-  const [pr, setPr] = useState<{ state: PrStateEntry | null; checking: boolean } | null>(null);
   const [dec, setDec] = useState<RunDecisions | null>(null);
   const [caps, setCaps] = useState<WorkCaps | null>(null);
-  useEffect(() => { setD(null); setErr(null); setEvents(null); setChecks(null); setWork(null); setPr(null); setDec(null); }, [source, run]);
+  useEffect(() => { setD(null); setErr(null); setEvents(null); setChecks(null); setWork(null); setDec(null); }, [source, run]);
   useEffect(() => {
     let live = true;
     getRunDetail(source, run).then((x) => { if (live) { setD(x); setErr(null); } }).catch((e: Error) => { if (live) setErr(e.message); });
     return () => { live = false; };
-  }, [source, run, tick]);
+  }, [source, run, tick, workView?.checking]); // and once the Hub has read the pull request from GitHub
 
   const r: RunDetail | RunRow | null = d ?? row;
   const running = r ? isRunning(r) : false;
-  const verdict = r?.verdict ?? null, prUrl = r?.pr_url ?? null, known = d !== null;
+  const verdict = r?.verdict ?? null, known = d !== null;
 
   // Events: every page once, then, while the run is running, the live stream from the last seq read. A finished run reads its events once.
   useEffect(() => {
@@ -101,18 +102,11 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
     return () => { live = false; };
   }, [source, run, known, changeId, workView, tick]);
 
-  useEffect(() => {
-    if (!prUrl) { setPr(null); return; }
-    let live = true;
-    getPrState().then((s) => { if (live) setPr({ state: s.states[prUrl] ?? null, checking: s.checking }); }).catch(() => { if (live) setPr(null); });
-    return () => { live = false; };
-  }, [prUrl, tick]);
-
   const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
   if (!r) return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
   const base = workView ? (s: RunSection): string => href.work(workView.work.change_id ?? workView.work.id, s) : undefined;
-  return <RunPage r={r} d={d} err={err} section={section} back={back} onGone={onGone} events={events} eventsCut={eventsCut} checks={checks} work={work} pr={pr} decisions={dec}
-    caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} />;
+  return <RunPage r={r} d={d} err={err} section={section} back={back} onGone={onGone} events={events} eventsCut={eventsCut} checks={checks} work={work} checking={workView?.checking ?? false} decisions={dec}
+    caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
 }
 
 /** The work page (#work/<change_id>): reads the piece of work (GET /v1/work/:id) on every tick and draws its latest attempt in full with WorkDetail,
@@ -120,14 +114,19 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
 export function WorkPage({ id, section, tick, rows, onGone, onBack, backLabel, backHref }: {
   id: string; section: RunSection; tick: number; rows: readonly RunRow[]; onGone: () => void; onBack: () => void; backLabel: string; backHref: string;
 }) {
-  const [w, setW] = useState<{ work: WorkItem; caps: WorkCaps | null } | null>(null);
+  const [w, setW] = useState<WorkView | null>(null), [newer, setNewer] = useState(false), asked = useRef(0);
   const [err, setErr] = useState<string | null>(null);
   const [again, setAgain] = useState(0);
-  useEffect(() => { setW(null); setErr(null); }, [id]);
+  useEffect(() => { setW(null); setErr(null); setNewer(false); asked.current = 0; }, [id]);
   useEffect(() => {
     let live = true;
-    getWorkItem(id).then((x) => { if (live) { setW({ work: x.work, caps: x.caps ?? null }); setErr(null); } }).catch((e: Error) => { if (live) setErr(e.message); });
-    return () => { live = false; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    getWorkItem(id).then((x) => {
+      if (!live) return;
+      setW({ work: x.work, caps: x.caps ?? null, checking: !!x.checking }); setErr(null);
+      if (x.checking && asked.current++ < 10) timer = setTimeout(() => setAgain((n) => n + 1), 3000);
+    }).catch((e: Error) => { if (live) setErr(e.message); });
+    return () => { live = false; if (timer) clearTimeout(timer); };
   }, [id, tick, again]);
   // A start that began a run: read the work again now and twice more while the new run reaches this Hub (the event stream's tick also does).
   const onStartedRun = (): void => { setAgain((n) => n + 1); for (const ms of [2000, 5000]) setTimeout(() => setAgain((n) => n + 1), ms); };
@@ -137,7 +136,7 @@ export function WorkPage({ id, section, tick, rows, onGone, onBack, backLabel, b
   }
   const l = w.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
   return <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} onGone={onGone} onBack={onBack} backLabel={backLabel} backHref={backHref}
-    workView={w} onStartedRun={onStartedRun} />;
+    workView={{ ...w, newer, onSeen: (n) => { setNewer(n); setAgain((k) => k + 1); } }} onStartedRun={onStartedRun} />;
 }
 
 /** A named file in a holding line ("weakened test: backend/x.test.ts"), when the plain sentence does not already name it. */
@@ -151,10 +150,10 @@ function fileOfRaw(raw: string, plain: string): string | null {
 /** caps: what this Hub can do (canDo draws a control that cannot succeed as disabled, with the reason). base: tab addresses (the work page keeps
  *  them on #work/<id>). workPage: this is the latest attempt of the work page, so the newer-attempt banner is never drawn and the earlier attempts
  *  and total cost are. onStarted: a start from this page began a run (the work page reads the work again and shows the new attempt in place). */
-export function RunPage({ r, d, err, section, back, onGone, events = null, eventsCut = false, checks = null, work = null, pr = null, decisions = null, caps = null, base, workPage = false, onStarted }: {
+export function RunPage({ r, d, err, section, back, onGone, events = null, eventsCut = false, checks = null, work = null, checking = false, decisions = null, caps = null, base, workPage = false, onStarted, newer: arrived = false, onSeen }: {
   r: RunDetail | RunRow; d: RunDetail | null; err: string | null; section: RunSection; back: React.ReactNode; onGone: () => void;
-  events?: RunEvent[] | null; eventsCut?: boolean; checks?: RunChecks | null; work?: WorkItem | null; pr?: { state: PrStateEntry | null; checking: boolean } | null; decisions?: RunDecisions | null;
-  caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void;
+  events?: RunEvent[] | null; eventsCut?: boolean; checks?: RunChecks | null; work?: WorkItem | null; checking?: boolean; decisions?: RunDecisions | null;
+  caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void; newer?: boolean; onSeen?: WorkView["onSeen"];
 }) {
   const [decAbsent, setDecAbsent] = useState(false);
   const [askedOpen, setAskedOpen] = useState(false); // CLEAN-TITLE: "What was asked" past its first lines
@@ -221,7 +220,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const fc = canDo("fix", caps, { running, issue: !!r.issue_ref });
   const fix: FixAction = {
     can: fc.ok, whyNot: fc.why, busy: sw.busy, onFix: retry,
-    note: fixNote({ can: fc.ok, whyNot: fc.why, prUrl: prNow, prDraft: r.pr_draft ?? null, prState: pr?.state?.state ?? null, issue: !!r.issue_ref, n: fixItems }),
+    note: fixNote({ can: fc.ok, whyNot: fc.why, prUrl: prNow, prDraft: r.pr_draft ?? null, prState: r.pr_state?.state ?? null, issue: !!r.issue_ref, n: fixItems }),
   };
   const canReady = !!decisions && decisions.decidable && decisions.all_fair && decisions.ready === null;
   const next: NextAction = running ? null : nextAction({ canPublish: publish.can, canFix: fix.can, findings: fixItems, holding, canReady });
@@ -233,7 +232,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const contLine = cont && proven === 0 && (running || acc.every((a) => a.status === "waiting")) ? continuesLine(cont) : null;
   // The one calm status sentence on the header, from the item groups (never a count that mixes notes in). "Ready to merge" needs an open pull
   // request whose branch is not known to conflict.
-  const prOpen = !!prNow && pr?.state?.state !== "merged" && pr?.state?.state !== "closed";
+  const prOpen = !!prNow && r.pr_state?.state !== "merged" && r.pr_state?.state !== "closed";
   const pinned = !workPage && !!work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id);
   const status = statusSentence({ items, running, loaded: d !== null, label, cut, allFair: !!decisions?.all_fair, mergeable: prOpen && d?.merge?.state !== false, pinned });
   const tabs: RunTab[] = [
@@ -267,6 +266,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
             {workPage && work ? <a href={to("history")}>{attemptsText(work.attempts)}, {workMoney(work.cost_usd_total)}</a> : null}
           </div>
           {status ? <p className="plain" role="status">{status}.</p> : null}
+          {workPage && work && onSeen ? <Seen work={work} newer={arrived} onChange={onSeen} /> : null}
           {goalIdOf(r.change_id ?? d?.change_id) ? <p className="plain"><PartOfGoal changeId={r.change_id ?? d?.change_id} /></p> : null}
           {d?.asked ? (() => { const a = d.asked, lines = a.split("\n"), long = lines.length > 4 || a.length > 360, head = long && !askedOpen ? `${lines.slice(0, 4).join("\n").slice(0, 360).replace(/\s+\S*$/, "")}...` : a; // CLEAN-TITLE: the whole request, under its short title
             return <div className="card"><div className="eyebrow">What was asked</div><p className="plain" style={{ whiteSpace: "pre-wrap" }}>{head}</p>{long ? <button className="more" onClick={() => setAskedOpen((o) => !o)}>{askedOpen ? "Show less" : "Show more"}</button> : null}</div>; })() : null}
@@ -302,7 +302,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
         {shown === "overview" && !running ? (
           <>
             <Actions r={r} d={d} running={false} reason={reason} items={items} holding={holding} why={why} onGone={onGone} openHref={to("open")} next={next} fix={fixItems > 0 ? fix : null} caps={caps} sw={sw} onRetry={retry} briefPr={prOpen && !(r.issue_ref ?? "").trim() ? safeHttpsHref(prNow) : null} />
-            {d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={pr?.state ?? null} checking={pr?.checking ?? false} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={next === "publish"} /> : null}
+            {d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={next === "publish"} /> : null}
             <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} />
             {tl}
             <Disclosed rest={rest} openHref={to("open")} />
@@ -618,6 +618,25 @@ function Attempts({ work, current }: { work: WorkItem; current: RunRow }) {
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+/** Why this work is in Needs you, and the button that takes it out for everyone: it marks the attempt on screen, so one that arrived in the meantime is never hidden unseen
+ *  (the server answers newer_attempt, and the page opens that one). Once marked, who and when, with a way back. Nothing when the work waits on nobody. */
+export function Seen({ work, newer = false, onChange }: { work: WorkItem; /** the last press found a newer attempt, the one now on screen */ newer?: boolean; onChange: (newer: boolean) => void }) {
+  const [busy, setBusy] = useState(false), [bad, setBad] = useState<string | null>(null);
+  const act = async (f: () => Promise<unknown>): Promise<void> => {
+    setBusy(true); setBad(null);
+    try { await f(); onChange(false); } catch (e) { if (e instanceof HttpError && e.code === "newer_attempt") onChange(true); else setBad((e as Error).message); } finally { setBusy(false); }
+  };
+  if (!newer && !work.ack && work.bucket !== "needs") return null;
+  return (
+    <div className="seen">
+      {newer ? <p role="status">A newer attempt arrived while you were reading, so nothing was marked. It is the one shown now.</p> : null}
+      {work.ack ? <p>Marked as seen by {work.ack.by} {ago(work.ack.at)}. A new attempt brings it back to Needs you. <button className="linkish" disabled={busy} onClick={() => void act(() => unackWork(work.id))}>Put it back</button></p>
+        : work.bucket !== "needs" ? null : <><p><b>Needs you.</b> {work.waiting?.why}</p><button className="btn" disabled={busy} title="Takes it out of Needs you for everyone, until a new attempt arrives" onClick={() => void act(() => ackWork(work.id, work.latest.run_id))}>Mark as seen</button></>}
+      {bad ? <p className="msg bad" role="alert">{bad}</p> : null}
     </div>
   );
 }

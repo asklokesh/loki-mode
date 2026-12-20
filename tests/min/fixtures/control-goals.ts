@@ -14,7 +14,7 @@
 //   P18 an answered question keeps its buttons: G13. P19 the question on screen is not held there: G13. P20 a stop is over at once: G1, G14. P21 the focus is
 //   lost after a stop: G14. P22 a goal just started is not looked for: G16. P23 no Refresh on the empty page: G7. P24 the route sends no lines: G17. P25
 //   `loki status` does not name a stopped goal: G17.
-// Goals as rows (lane 8, 12.0.0; each turned its leg red and was restored): goalShelf lists a stopped goal under Running (G2); a goal has no row in All (G2);
+// Goals as rows (lane 8, 12.0.0; each turned its leg red and was restored): programs.ts goalBucket lists a stopped goal under Running (G2); a goal has no row in All (G2);
 //   the goal page has no way back to the list it came from (G7); Escape on a goal page stays there (G11).
 // Usage: bun control-goals.ts <repo root>   (LOKI_GOALS_SHOTS=<dir> also writes screenshots, desktop and 375 px, light and dark)
 import { execFileSync } from "node:child_process";
@@ -66,8 +66,12 @@ const answer = (programs: O[], skipped: O[] = []): O => ({ read_at: at(0), progr
 const read = (data: unknown, o: O = {}): O => ({ data, error: null, status: data ? 200 : 0, loading: false, at: NOW, ...o });
 const idOf0 = (g: O): string => g["program_id"] as string;
 const draw = (p: O): string => renderToStaticMarkup(createElement(gp.GoalsView, { now: NOW, codeOnly: false, back: { href: "#needs", label: "Needs you" }, ...p }));
-const wl = await import(join(UI, "src/components/WorkList.tsx")), md = await import(join(UI, "src/lib/model.ts"));
-const rows = (goals: O[], list: string, q = "", repo: string | null = null): string => renderToStaticMarkup(createElement(wl.GoalRows, { goals, list, q, repo }));
+const wl = await import(join(UI, "src/components/WorkList.tsx"));
+// The lists are the server's own answer (routes/work.ts listWork over a store with no runs), with each goal's list by the server's rule, so no leg here repeats either.
+const { listWork } = await import(join(CP, "src/server/routes/work.ts")), { goalBucket } = await import(join(CP, "src/server/routes/programs.ts")), noRuns = (await import(join(CP, "src/db/migrate.ts"))).openDb(":memory:").db;
+const placed = (g: O): O => ({ origin: null, ...g, bucket: goalBucket(g) });
+const listed = (goals: O[], q: O = {}): O => listWork(noRuns, { ...q, goals: goals.map(placed) } as never) as O;
+const rows = (goals: O[], list: string, q = "", repo?: string): string => renderToStaticMarkup(createElement(wl.GoalRows, { goals: listed(goals, { bucket: list, q, repo })["goals"] }));
 const words = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 const rowsOf = (html: string): { id: string; chip: string; text: string }[] => [...html.matchAll(/<a class="row"[\s\S]*?<\/a>/g)].map((m) => ({ id: /data-goal="([^" ]+)/.exec(m[0])![1]!.replace(/0+$/, ""), chip: /<span class="(chip[^"]*)"/.exec(m[0])![1]!, text: words(m[0]) }));
 const one = (g: O, o: O = {}): string => { const h = draw({ list: read(answer([g])), id: g["program_id"], one: read(g), ...o }); return h.slice(h.indexOf('<section class="detail"')); };
@@ -97,14 +101,14 @@ await leg("G1 one row per goal: its first sentence, its repository, a chip in wo
   for (const raw of ["landed on", "refs/heads", "merged tree", "which did not land"]) hasNot(words(p), raw); has(words(one(G.working)), `What Loki wrote about the parts Store each team's own settings: ${LANDED}`); has(words(li(block(one(G.asking), "Parts"), "Let an owner remove a person")), "It needs your answer."); has(words(block(one(goal("f9", { state: "finished" })), "Parts")), "Left out of the result"); has(words(block(one(G.stopped), "Parts")), "Stopped midway Show who joined and when It stopped with the goal, and goes on when you continue it."); hasNot(p, "An earlier try"); has(words(p), "1 earlier part was planned again and is not listed.");
 });
 
-await leg("G2 each goal is a row on one list by the same names as a piece of work: Needs you while it waits on a person (a usage limit is the provider's wait), Delivered once finished or stopped, else Running; All holds every one", () => {
+await leg("G2 each goal is a row on one list by the same names as a piece of work: Needs you while it waits on a person (a usage limit is the provider's wait), Delivered once finished, History once stopped, else Running; All holds every one", () => {
   const list = [G.finished, G.limit, G.working, G.stopped, G.askStopped, G.asking, G.login, G.stopping];
   const on = (l: string): string[] => rowsOf(rows(list, l)).map((r) => r.id);
-  eq(on("needs"), ["b3", "b2", "c4"], "Needs you"); eq(on("running"), ["c3", "a1"], "Running"); eq(on("delivered"), ["f6", "d4", "d7"], "Delivered"); eq(on("all").length, 8, "All");
+  eq(on("needs"), ["b3", "b2", "c4"], "Needs you"); eq(on("running"), ["c3", "a1"], "Running"); eq(on("delivered"), ["f6"], "Delivered"); eq(on("history"), ["d4", "d7"], "History"); eq(on("all").length, 8, "All");
   eq([G.limit, G.login, G.finished, G.asking].map((g) => gp.waitsFor(g) !== null), [false, true, false, true], "who waits on a person");
   eq(gp.waitsFor(goal("x", { state: "stopped", wanted: "held", stop_reason: "waiting for login: the provider login failed or expired" })).say, "sign in to your AI provider again", "a goal held for a sign-in"); has(gp.nextOf(G.login), "run claude auth login");
   eq([rows(list, "needs", "BILLING").includes("Move the billing"), rows(list, "needs", "zebra"), rowsOf(rows(list, "all", "", "api")).map((r) => r.id)], [true, "", ["b2"]], "the search words and the repository pick leave goals out");
-  eq(md.countsWithGoals({ needs: 1, running: 0, delivered: 0, all: 1 }, list as never), { needs: 4, running: 2, delivered: 3, all: 9 }, "counts: one for each goal on its list, and in All");
+  eq(listed(list)["counts"], { needs: 3, running: 2, delivered: 1, history: 2, all: 8 }, "counts: one for each goal on its list, and in All");
   has(rows([G.asking], "needs"), `href="#goal/${idOf0(G.asking)}"`);
 });
 
@@ -215,7 +219,7 @@ try {
       if (p === "/v1/runs/0123456789abcdef/e10-p4") return json({ question: CARD });
       if (p === "/v1/providers") return json({ providers: [{ id: "claude", installed: true }, { id: "opencode", installed: true }] });
       if (p === "/v1/repos") return json({ repos: ["web", "api"], default_repo: "web" });
-      if (p === "/v1/work") return json({ work: [], caps: { act: true, queue: false, repo_local: null } });
+      if (p === "/v1/work") { const q = Object.fromEntries(u.searchParams); return json({ ...listed(programs, { bucket: q["bucket"], q: q["q"], label: q["label"], repo: q["repo"] }), caps: { act: true, queue: false, repo_local: null } }); }
       if (p === "/v1/pr-state") return json({ states: {}, checking: false });
       if (p === "/v1/stream") return new Response(new ReadableStream({ start() { /* held open: no run changes */ } }), { headers: { "content-type": "text/event-stream" } });
       if (p === "/v1/runs") return json({ runs: [], next_cursor: null });

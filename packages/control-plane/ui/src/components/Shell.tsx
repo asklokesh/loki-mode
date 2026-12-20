@@ -13,7 +13,7 @@ const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator
 
 /** Repositories listed in the sidebar before a find box takes over. */
 const REPO_LIST = 10;
-const NAV: [View, IconId][] = [["needs", "inbox"], ["running", "run"], ["delivered", "check"], ["all", "all"]];
+const NAV: [View, IconId][] = [["needs", "inbox"], ["running", "run"], ["delivered", "check"], ["history", "list"], ["all", "all"]];
 /** The sidebar's words where they differ from the page titles in model.ts. */
 const LABEL: Partial<Record<View, string>> = { spend: "Spend and results" };
 const label = (v: View): string => LABEL[v] ?? TITLES[v];
@@ -36,6 +36,12 @@ export function PartOfGoal({ changeId, link = true }: { changeId: string | null 
 }
 /** A sentence that names a command between backticks: the command is drawn as one. */
 export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i) => (i % 2 ? <span key={i} className="cmd">{s}</span> : s))}</>;
+/** A tab the Hub does not know: a link opened from a terminal or another program, or a sign-in that is no longer good. One sentence and the one command that signs in (it opens
+ *  a tab of its own). here: the Hub is on this computer; elsewhere the person who runs it has the link. */
+export function SignIn({ here }: { here: boolean }) {
+  return <main className="signin"><span className="mark" aria-hidden="true">L</span><h1>This tab is not signed in to your Loki Hub.</h1>
+    <p>{here ? <Say text="Run `loki dashboard` in a terminal. It opens the Hub in a new tab, signed in." /> : "Ask the person who runs this Hub for its sign-in link, and open that."}</p></main>;
+}
 /** The page of a name this Hub cannot match to a repository: plain words and the way to start, not an error. It never says Loki did not work there: work
  *  from a folder that is gone, or from before the Hub's database, can be missing here. children: what still works for it. */
 export function RepoUnknown({ onHandIn, children = null }: { onHandIn: () => void; children?: ReactNode }) {

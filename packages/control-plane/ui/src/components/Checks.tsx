@@ -382,10 +382,10 @@ export function Checks({ tick }: { tick: number }) {
   const query = useRoute().query ?? {}, all = useSyncExternalStore(onReads, () => reads);
   const [worked, setWorked] = useState<string[] | null>(null), [knownError, setKnownError] = useState<string | null>(null);
   const [added, setAdded] = useState<string[]>(savedRepos), [now, setNow] = useState(Date.now), [again, setAgain] = useState(0);
-  // The repositories added here, the last one first, then the ones Loki has worked in, the latest work first: only the first ten are read.
+  // The repositories added here, the last one first, then the ones Loki has worked in, the most runs first: only the first ten are read.
   useEffect(() => {
     let alive = true;
-    getWork({ bucket: "all" }).then((w) => { if (alive) { setWorked([...new Set(w.work.map((i) => i.origin_repo ?? "").filter((r) => OWNER_NAME.test(r)))]); setKnownError(null); } })
+    getWork({ limit: 1 }).then((w) => { if (alive) { setWorked((w.facets?.repos.values ?? []).map((r) => r.value).filter((r) => OWNER_NAME.test(r))); setKnownError(null); } })
       .catch((e: unknown) => { if (alive) setKnownError((e as Error).message || "Could not load the repositories."); });
     return () => { alive = false; };
   }, [tick, again]);
