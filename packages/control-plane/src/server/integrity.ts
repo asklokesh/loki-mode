@@ -75,8 +75,9 @@ export function verifyRunIntegrity(evs: readonly EventEnvelope[], opts: { pubkey
   }
   const kid = seals.length ? evs[seals[0]!]!.data["kid"] : undefined, pub = typeof kid === "string" ? opts.pubkeyFor?.(kid) : undefined;
   if (seals.some((i) => evs[i]!.data["kid"] !== kid) || receipts.some((i) => seals.length && typeof evs[i]!.data["kid"] === "string" && evs[i]!.data["kid"] !== kid)) bad.push("the log's seals and its receipt name different keys");
-  else if (pub) { const why = verifyLogSeals(`${lines.join("\n")}\n`, evs, { kid, given: pub, expectSeal: true }); if (why) bad.push(why); }
+  else if (pub) { const why = verifyLogSeals(`${lines.join("\n")}\n`, evs, { kid, given: pub, expectSeal: true, sealLast: true }); if (why) bad.push(why); }
   else if (seals.length && opts.pubkeyFor?.strict) bad.push(`log.sealed kid ${String(kid)} has no configured public key`);
+  else if (seals.length && evs.some((e, i) => e.type === "run.completed" && evs[i + 1]?.type !== "log.sealed")) bad.push("a run.completed line is not followed by its log.sealed line: the seal was removed, or the end was added later");
   else for (const i of seals) { // a key this server does not hold: each seal must still hash every line before it
     const d = evs[i]!.data;
     if (d["tampered"] !== false || typeof d["sig"] !== "string" || Buffer.from(d["sig"], "base64url").length !== 64 || d["events_sha256"] !== sha(`${lines.slice(0, i).join("\n")}\n`)) bad.push(`the log.sealed line at seq ${evs[i]!.seq} records a tamper or does not match the lines before it`);
