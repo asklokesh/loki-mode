@@ -5930,7 +5930,7 @@ else bad "RELEASE A What I assumed without a PR gave: $(sed -n '/^Outcome:/,$p' 
 # Planted defects (each turned its leg red, then reverted): output.ts endOfRun words the Left row itself (same); HOLD_LABELS "base not measured" says "the seal"
 # (plain); pr.ts writes the body without noLocalPaths (paths); pr.ts publishResult writes a second comment, or replaces the whole body (late); pr.ts
 # acceptanceHead prints the evidence whole (short); receipt_surface.ts passportLines says "not signed" for a comment with no copy (signed); run_outputs.ts
-# resultOfRun trusts a stored result of an earlier end (status); run_status.ts pickRun takes the last folder name (status).
+# resultOfRun trusts a stored result of an earlier end (status); deep.ts deepPost trusts any addendum it finds (end of the last check); run_status.ts pickRun takes the last folder name (status).
 mkdir -p "$T/l4/bin" "$T/l4/repo"
 cat > "$T/l4/bin/gh" <<'SH'
 #!/bin/sh
@@ -6022,6 +6022,18 @@ const own = await settle("Ann rewrote all of this."), closed = await settle(firs
 res("late: a body a person rewrote and a merged pull request are left as they are, and the status still tells the truth", own.body === "" && closed.body === "" && own.miss.length === 1 && closed.miss.length === 1 && own.log.includes("failure PARTIAL") && closed.log.includes("failure PARTIAL"), [own, closed]);
 const good = await settle(first, "OPEN", of(run({ verdict: "VERIFIED" }), { verdict: "VERIFIED", issue_acceptance: acc(2, 2) }, { checks: [{ name: "full suite: api", result: "pass" }] }));
 res("late: a clean last check turns the same pull request green", good.body.includes("- **Next:** Review and merge the pull request") && good.log.includes("success VERIFIED: all 2 things asked for are proven") && good.log.includes("--title Add multiply (#7)") && good.log.includes("--add-label loki: safe to merge"), good);
+// the end of the last check (deep.ts deepPost): it waits for the worker, trusts only this run's own addendum, and settles the result whatever happened
+const dp = await import(`${src}engine10/stages/deep.ts`), cp = await import("node:child_process"), prun = join(D, "repo/.loki/runs", ID), cwd0 = process.cwd();
+rmSync(join(D, "repo/.loki"), { recursive: true, force: true }); mkdirSync(prun, { recursive: true }); writeFileSync(join(prun, "events.jsonl"), run({ verdict: "VERIFIED" }).map((e) => JSON.stringify(e)).join("\n") + "\n");
+writeFileSync(join(prun, "receipt.json"), JSON.stringify({ run_id: ID, verdict: "VERIFIED", head_sha: "d".repeat(40), issue_acceptance: acc(2, 2) })); writeFileSync(process.env.L4_PR!, JSON.stringify({ title: "Add multiply", body: first, headRefName: "x", state: "OPEN" }));
+const add = join(prun, "receipt-addendum-1.json"), okAdd = { run_id: ID, status_state: "success", checks: [{ name: "full suite: api", result: "pass" }], not_proven: [] }, sleeper = (s: number) => cp.spawn("sleep", [String(s)], { stdio: "ignore" });
+const post = async (pid: number, o: Ev = {}): Promise<{ rc: number; log: string; r: ReturnType<typeof of>; s: number }> => { writeFileSync(log, ""); rmSync(join(prun, "result.json"), { force: true }); const t0 = Date.now(); process.chdir(join(D, "repo")); try { const rc = await dp.deepPost([ID, String(pid), "https://github.com/acme/calc.git"], { pushScriptPath: join(D, "push.sh"), pollMs: 50, ...o }); return { rc, log: readFileSync(log, "utf8"), r: h.readRunResult(prun, ID), s: Date.now() - t0 }; } finally { process.chdir(cwd0); } };
+const w = sleeper(1); setTimeout(() => writeFileSync(add, JSON.stringify(okAdd)), 200); const p1 = await post(w.pid!);
+res("end of the last check: it waits for the worker, then settles the result and the status on the commit the run recorded", p1.rc === 0 && p1.s >= 800 && p1.r?.label === "VERIFIED" && p1.r.who === "you" && p1.log.includes(`push status ${"d".repeat(40)} success VERIFIED`), p1);
+const gone = sleeper(0); await new Promise((r) => gone.on("exit", r)); rmSync(add); const p2 = await post(gone.pid!); writeFileSync(add, JSON.stringify({ ...okAdd, run_id: "e10-other", checks: [{ name: "x", result: "fail", attributed: true }] })); const p3 = await post(gone.pid!);
+res("end of the last check: a worker that left no result, or one of another run, never leaves the pull request waiting and never blames the change", [p2, p3].every((x) => x.rc === 0 && x.r?.label === "VERIFIED" && x.r.next.say === "Review and merge the pull request" && x.log.includes("success VERIFIED")) && readFileSync(process.env.L4_BODY!, "utf8").includes("Loki's last check (the whole test suite and the app start) did not finish"), [p2, p3]);
+writeFileSync(add, JSON.stringify(okAdd)); const long = sleeper(60), p4 = await post(long.pid!, { waitCapMs: Infinity, addendumGraceMs: 200 }); long.kill();
+res("end of the last check: a process that took over the worker's number does not hold the result back, and bad arguments settle nothing", p4.s < 10_000 && p4.r?.label === "VERIFIED" && (await dp.deepPost(["../x", "1", ""], {})) === 2, p4);
 // status: the newest run by what it last wrote, and a stored result only of the run's last end
 const runsDir = join(D, "runs"), put = (id: string, events: Ev[], at: number): string => { const d = join(runsDir, id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "events.jsonl"), events.map((e) => JSON.stringify({ ...e, run: id })).join("\n") + "\n"); utimesSync(join(d, "events.jsonl"), at, at); return d; };
 put("e10-20261220T090000Z-zzzz", run({ verdict: "VERIFIED" }), 1_000); const older = put("e10-20261219T000000Z-aaaa", run({ verdict: "FAILED", cancelled: true, outcome: "CANCELLED", pr_url: null }), 2_000);
@@ -6037,7 +6049,7 @@ TS
 L4U="$(cd "$ROOT/loki-ts" && L4_LOG="$T/l4/log" L4_PR="$T/l4/pr.json" L4_BODY="$T/l4/body.md" PATH="$T/l4/bin:$PATH" bun "$T/l4/unit.ts" "$ROOT" "$T/l4" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$L4U" || { bad "one result: the unit script crashed"; tail -6 <<< "$L4U" | sed 's/^/    | /'; }
 while IFS= read -r line; do case "$line" in "OK "*) ok "one result, ${line#OK }" ;; "NO "*) bad "one result, ${line#NO }" ;; esac; done <<< "$L4U"
-[ "$(grep -c '^OK ' <<< "$L4U")" = 17 ] || bad "one result: $(grep -c '^OK ' <<< "$L4U") of 17 legs passed"
+[ "$(grep -c '^OK ' <<< "$L4U")" = 20 ] || bad "one result: $(grep -c '^OK ' <<< "$L4U") of 20 legs passed"
 # End to end on a local origin: the run ends saying Loki is still checking, then the last check's end writes the final result beside the receipt.
 L4D="$T/l4-e2e"; mkdir -p "$L4D"; git init -q --bare -b main "$L4D/origin.git"; cp -R "$FIX/repo" "$L4D/repo"
 git -C "$L4D/repo" init -q -b main; git -C "$L4D/repo" config user.name e2e; git -C "$L4D/repo" config user.email e2e@example.invalid

@@ -485,7 +485,8 @@ export async function deepPost(args: string[], deps: { pushScriptPath?: string; 
   for (const t0 = Date.now(); waiting() && Date.now() - t0 < capMs; ) await sleep();
   const { readEvents } = await import("../events.ts"), { runOwnerAlive } = await import("../../util/run_pid.ts"), ended = (): boolean => readEvents(join(runDir, "events.jsonl")).some((e) => e.type === "run.completed");
   while (!ended() && runOwnerAlive(runDir)) await sleep(); // a short check can end before the run that started it has written its last event
-  if (!existsSync(addPath)) writeFileSync(addPath, `${JSON.stringify({ schema: "loki.v10.receipt-addendum/1", run_id: runId, checks: [], not_proven: ["the last check ended without a result"], status_state: "error" }, null, 2)}\n`);
+  const mine = ((): boolean => { try { return (JSON.parse(readFileSync(addPath, "utf8")) as { run_id?: unknown }).run_id === runId; } catch { return false; } })(); // none, torn or another run's: this check ended without a result
+  if (!mine) writeFileSync(addPath, `${JSON.stringify({ schema: "loki.v10.receipt-addendum/1", run_id: runId, checks: [], not_proven: ["the last check ended without a result"], status_state: "error" }, null, 2)}\n`);
   const r = (await import("../../util/run_outputs.ts")).settleResult(runDir, runId); if (!r) { process.stderr.write(`engine10 deep-post: run ${runId} has no events\n`); return 1; }
   const head = ((): string => { try { return String((JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")) as { head_sha?: unknown }).head_sha ?? ""); } catch { return ""; } })();
   const claim = (await import("../../commands/issues_run.ts").catch(() => null))?.heldClaim(runDir); // CLAIM-FENCE (ADR-0007 item 2): the pull request is changed only while the claim is still this run's
