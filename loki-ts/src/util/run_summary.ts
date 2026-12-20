@@ -1,12 +1,7 @@
-// REVIEW HANDOFF contract (renderHandoff, composeHandoff, writeHandoff, handoffSection).
-// Goal: a reviewer decides accept or reject in under 2 minutes without reading agent logs.
-// Outputs: .loki/review/HANDOFF.md (about 30 lines) and .loki/review/handoff.json (same data,
-// version 1, plus spend and decide). Written atomically at the end of every engine10 `loki start`
-// run (verified, failed, partial, budget stop, stalled, blocked); not under --json or when
-// preflight refuses before any run state. supervisor.ts calls it once after the run and passes
-// the markdown to the PR stage as ctx.handoffMd, appended below the reviewer body. `loki chat`
-// /run prints HANDOFF.md only if written during that run. The default final summary carries
-// "review: .loki/review/HANDOFF.md" on its "Next:" line (withNextBlock).
+// REVIEW HANDOFF contract (renderHandoff, composeHandoff, writeHandoff): the details of a run for a person who wants more than its result.
+// Outputs: .loki/review/HANDOFF.md (about 30 lines) and .loki/review/handoff.json (same data, version 1, plus spend and decide). Written atomically at the
+// end of every engine10 `loki start` run; not under --json or when preflight refuses before any run state. The end of a run names the file on its Details
+// row (engine10/output.ts endOfRun), and `loki chat` /run prints it when it was written during that run. The pull request does not carry it.
 // Sections: header (outcome verbatim, draft flag), task, reason, run id, risk tier, elapsed,
 // spend, interventions; Change (diff stat, up to 5 largest hunks); Demonstrated (verify checks
 // with result pass); Failures; Not checked (not_run, skipped, flaky, receipt not_proven,
@@ -30,39 +25,21 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync
 import { basename, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { redactSecrets } from "../util/redact.ts";
-import { formatDuration, type Outcome } from "../engine10/output.ts";
-import type { EventEnvelope } from "../engine10/types.ts"; import { withoutOwnLead } from "../engine10/closure.ts";
-import { holdsNothingLines, holdsNothingText, itemLine, flakyOf, type DisplayLabel } from "../engine10/hold_labels.ts";
-import { controlRunLink, firstIncompleteStage } from "./run_outputs.ts";
-import { colorDisabled } from "./colors.ts";
+import { formatDuration } from "../engine10/output.ts";
+import type { EventEnvelope } from "../engine10/types.ts"; 
+import { fourLines, labelOf, leftLine, quoteSafe, type RunResult as RunEndResult } from "../engine10/hold_labels.ts";
+import { controlRunLink } from "./run_outputs.ts";
+import { hubHeaders } from "./credential_env.ts";
 import { clipWords, collapseNotProven } from "./term_width.ts";
 import { STANDARDS_REPORTED_ONLY, stdText } from "./knowledge.ts";
 import { understoodAssumptions } from "./intent_card.ts"; import { runPickedChoice } from "../engine10/stages/seal.ts";
 
-export type RunResult = "verified" | "done-unverified" | "failed" | "stopped";
-
-export interface RunSummaryInput {
-  result: RunResult;
-  filesChanged: number | null;
-  insertions?: number | null;
-  deletions?: number | null;
-  costUsd: number | null;
-  costEstimated?: boolean;
-  elapsedS: number;
-  receiptPath?: string | null;
-  next: string;
-  /** REQTRACE: requirements with no passing check, from .loki/state/requirements-map.json; absent or 0 prints nothing. */
-  uncovered?: number;
-  /** This run's page in the dashboard (the Control Plane), or its home page; set only when one is running (dashboardLink). */
-  dashboardUrl?: string | null;
-}
-
 /** Where the dashboard should take a person for one run: the run's own page when the Control Plane already holds the run, else the repository's page
  *  when it knows the repository, else the home page, so the link is never a broken one. `waitMs` keeps asking for the run for that long (a Control Plane
  *  started a moment ago is still reading the run in). Never throws; every request has a short timeout. */
-export async function dashboardTarget(base: string, repoDir: string, runId: string | null, o: { fetchImpl?: typeof fetch; waitMs?: number } = {}): Promise<{ url: string; what: "run" | "repository" | "home" }> {
-  const f = o.fetchImpl ?? fetch, b = base.replace(/\/+$/, ""), run = runId ? controlRunLink(b, repoDir, runId) : null;
-  const ok = async (u: string): Promise<Response | null> => { try { const r = await f(u, { signal: AbortSignal.timeout(400) }); return r.ok ? r : null; } catch { return null; } };
+export async function dashboardTarget(base: string, repoDir: string, runId: string | null, o: { fetchImpl?: typeof fetch; waitMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<{ url: string; what: "run" | "repository" | "home" }> {
+  const f = o.fetchImpl ?? fetch, b = base.replace(/\/+$/, ""), headers = hubHeaders(o.env ?? process.env, b), run = runId ? controlRunLink(b, repoDir, runId) : null;
+  const ok = async (u: string): Promise<Response | null> => { try { const r = await f(u, { headers, signal: AbortSignal.timeout(400) }); return r.ok ? r : null; } catch { return null; } };
   if (run) {
     const api = `${b}/v1/runs/${run.slice(run.indexOf("/#/runs/") + 8)}`, until = Date.now() + (o.waitMs ?? 0);
     for (;;) {
@@ -86,74 +63,9 @@ export async function dashboardLink(repoDir: string, runId: string, env: NodeJS.
     const { discoverControlUrl } = await import("../../../packages/control-plane/src/shipper/discover.ts");
     const base = await discoverControlUrl(env, { fetchImpl: o.fetchImpl });
     if (!base || !/^https?:\/\//.test(base)) return null;
-    const t = await dashboardTarget(base, repoDir, runId, o);
+    const t = await dashboardTarget(base, repoDir, runId, { ...o, env });
     return t.what === "run" ? t.url : `${base.replace(/\/+$/, "")}/`;
   } catch { return null; }
-}
-
-/** Map engine10's Outcome to the four user-facing results. */
-export function resultOf(outcome: Outcome): RunResult {
-  if (outcome === "VERIFIED" || outcome === "ALREADY_SATISFIED") return "verified";
-  if (outcome === "PARTIAL") return "done-unverified";
-  if (outcome === "BUDGET_STOP" || outcome === "BLOCKED" || outcome === "STALLED" || outcome === "CANCELLED") return "stopped";
-  return "failed";
-}
-
-/** The one "next:" suggestion; a failed or stopped run's reason (output.ts reasonOf) picks the exact fix. */
-export function nextOf(result: RunResult, filesChanged: number | null, reason?: string, provider = "claude", runId?: string, landNext = ""): string {
-  if (result === "verified") return filesChanged && landNext ? landNext : "loki status"; // the checkout is back on the start branch, so `loki diff` would show the user's own HEAD; the run-end line names the branch and how to see it
-  if (result === "done-unverified") return "loki verify";
-  const r = withoutOwnLead(reason ?? ""), undo = filesChanged ? "; loki undo to revert" : ""; // RW-03: the lead names whose fault it is; the next step is picked from the cause
-  if (result === "stopped" && r === "cost/time cap reached") return `if the cost cap was hit, loki start --max-cost <higher>${runId ? ` (stopped run ${runId})` : ""}, then rerun the same task; if the time cap, rerun with more time`;
-  if (result === "stopped") return r.startsWith("spec conflict") ? `loki answer${runId ? ` ${runId}` : ""} --choice <n>, --decide (Loki picks), or --text "<your decision>"` : r.startsWith("stalled") ? "loki chat --attach" : "loki status";
-  if (r === "provider authentication failed" || r.startsWith("provider authentication failed: ")) {
-    if (provider !== "claude") return `re-authenticate ${provider}, then loki doctor`;
-    return /api key/i.test(r) ? "replace or unset ANTHROPIC_API_KEY, or run claude auth login" : "claude auth login"; // an env key outranks the login, so claude auth login alone would not clear a rejected key
-  }
-  if (r.startsWith("provider credit exhausted")) return "check provider billing, or loki start --provider <other>";
-  if (r.startsWith("dirty tracked tree")) return "commit your edits or stash them yourself, then rerun the same command";
-  if (r === "engine ended before sealing a receipt") return "loki doctor";
-  if (/^[^:]+ failed(: |$)/.test(r)) return `loki chat --attach (ask why)${undo}`;
-  return filesChanged ? "loki undo" : "loki doctor";
-}
-
-export function useColor(env: NodeJS.ProcessEnv = process.env, isTty: boolean = !!process.stdout.isTTY): boolean {
-  return isTty && !colorDisabled(env);
-}
-
-export function summaryObject(i: RunSummaryInput): Record<string, unknown> {
-  return { result: i.result, files_changed: i.filesChanged, insertions: i.insertions ?? null, deletions: i.deletions ?? null, cost_usd: i.costUsd, cost_estimated: !!i.costEstimated, elapsed_s: Math.round(i.elapsedS), receipt: i.receiptPath ?? null, ...(i.dashboardUrl ? { dashboard: i.dashboardUrl } : {}), next: i.next, ...(i.uncovered ? { requirements_uncovered: i.uncovered } : {}) };
-}
-
-/** The next-step suffix naming uncovered requirements; empty when there are none. */
-export function uncoveredNote(n: number | undefined): string { return n ? `${n} requirement${n === 1 ? "" : "s"} uncovered, see: loki plan --requirements` : ""; }
-
-export function formatRunSummary(i: RunSummaryInput, opts: { json?: boolean; color?: boolean } = {}): string {
-  if (opts.json) return `${JSON.stringify(summaryObject(i))}\n`;
-  const paint = (code: number, t: string): string => (opts.color ? `\u001b[${code}m${t}\u001b[0m` : t);
-  const tone = i.result === "verified" ? 32 : i.result === "done-unverified" ? 33 : 31;
-  const files = i.filesChanged == null ? "unknown" : `${i.filesChanged} changed${i.insertions != null && i.deletions != null ? ` (+${i.insertions} -${i.deletions})` : ""}`;
-  const cost = i.costUsd == null ? "not measured" : `$${i.costUsd.toFixed(2)}${i.costEstimated ? " (estimated)" : ""}`;
-  const lines = [
-    `Result:   ${paint(tone, i.result)}`,
-    `Files:    ${files}`,
-    `Cost:     ${cost}`,
-    `Elapsed:  ${formatDuration(i.elapsedS)}`,
-    ...(i.receiptPath ? [`Receipt:  ${i.receiptPath}`] : []),
-    ...(i.dashboardUrl ? [`Dashboard: ${i.dashboardUrl}`] : []),
-    `next:     ${i.next}  (or: loki chat --attach)${i.uncovered ? `; ${uncoveredNote(i.uncovered)}` : ""}`,
-  ];
-  return `${lines.join("\n")}\n`;
-}
-
-/** #765: the default output's tail, under the summary block. Each thing has a line of its own and nothing is folded into the Spend or Time line: the
- *  dashboard link (so a terminal's click target is the URL alone), the readiness line, the risk line, then one "Next:" line that carries the next
- *  command, the files changed, the uncovered requirements, the handoff pointer and the one-line proof card. Absent parts print nothing. */
-export function withNextBlock(out: string, i: RunSummaryInput, t: { review?: string; readiness?: string; risk?: string | null; proof?: string | null } = {}): string {
-  const files = i.filesChanged == null ? "files unknown" : `${i.filesChanged} file${i.filesChanged === 1 ? "" : "s"} changed${i.insertions != null && i.deletions != null ? ` (+${i.insertions} -${i.deletions})` : ""}`;
-  const lc = (x: string): string => `${x.charAt(0).toLowerCase()}${x.slice(1)}`, tail = [i.uncovered ? uncoveredNote(i.uncovered) : "", t.review ?? "", t.proof ? lc(t.proof) : ""].filter(Boolean);
-  const lines = [out.replace(/\n+$/, ""), ...(i.dashboardUrl ? [`Dashboard:  ${i.dashboardUrl}`] : []), ...(t.readiness ? [t.readiness] : []), ...(t.risk ? [t.risk] : [])];
-  return `${lines.join("\n")}\nNext:       ${i.next}  (${files})${tail.length ? `; ${tail.join("; ")}` : ""}\n`;
 }
 
 /** The run's own head: its kept loki/<runId> branch (the checkout is back on the start branch), else HEAD. */
@@ -183,21 +95,7 @@ export function readRiskRecord(repoDir: string, sinceMs = 0): { tier?: unknown; 
     return r && typeof r === "object" ? r : null;
   } catch { return null; }
 }
-/** The recorded summary line for a run that started at sinceMs; null when absent, stale or unreadable. */
-export function readRiskSummary(repoDir: string, sinceMs = 0): string | null {
-  const s = readRiskRecord(repoDir, sinceMs)?.summary;
-  return typeof s === "string" && s ? s : null;
-}
-
-/** Appends the risk line to rendered output only while the default 8-line cap (D48, start line printed separately) still holds. */
-export function withRiskLine(out: string, line: string | null, maxLines = 7, extraLines = 0): string {
-  if (!line) return out;
-  const body = out.replace(/\n+$/, "");
-  return body.split("\n").length + 1 + extraLines > maxLines ? out : `${body}\n${line}\n`;
-}
-
-/** Quoted text put in a pull request body or HANDOFF.md: one line, closing keywords broken so the text cannot close an issue, and an @ before a name broken so it notifies nobody. */
-export const quoteSafe = (t: string): string => t.replace(/[\r\n]+/g, " ").trim().replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)(?=[\w./-]*#\d|https?:)/gi, "$1 -$2").replace(/@(?=[A-Za-z0-9])/g, "@\u200b");
+export { quoteSafe } from "../engine10/hold_labels.ts"; // one quoting rule for every text put on GitHub
 /** RELEASE A WHAT I ASSUMED: what the run assumed about the request, read from its events as machine.ts joined them (intake's own choice lines, then the
  *  understand call's decisions and assumptions), and the understand call's summary (outcome, failure) from the plan stage, completed or skipped. */
 export type Understood = { outcome?: unknown; failure?: unknown } | null | undefined;
@@ -253,13 +151,10 @@ export interface HandoffInput {
   interventionDetail?: { by_type: Record<string, number>; waited_s: number | null } | null;
   /** Merge state recorded in .loki/state/pr.json: "merged", "waiting" or "blocked:<gate>". Absent means not recorded. */
   merge?: { outcome: string; gate?: string | null; checks?: string | null } | null;
-  /** First engine10 stage that never settled; set only for a run that stopped early (D07, P12-07). */
-  resumeFrom?: string | null;
   /** D1 STANDARDS PACKS: the after-build checks, from the standards.check and standards.checked events; absent when no pack was configured. Reported only. */
   standards?: HandoffStandards;
-  /** #765: the display label a person reads (engine10/hold_labels.ts displayLabel), its reason, the items to check and the count line of what holds
-   *  nothing, as the terminal and the pull request show them. Set only for a receipt verdict of PARTIAL; absent, the handoff is as before. Display only. */
-  shown?: { label: string; reason: string | null; items: string[]; holdsNothing: string };
+  /** The run's one result: the file opens with its label and four lines, as every other surface does. */
+  result?: RunEndResult;
   /** RELEASE A: what the run assumed (assumedOf) and the command that runs it again; absent when it assumed nothing and the understand call did not fail. */
   assumed?: { assumptions: string[]; understand: Understood; rerun: string };
 }
@@ -324,12 +219,13 @@ export function renderHandoff(i: HandoffInput): string {
   const skipped = i.checks.filter((c) => c.result !== "pass" && c.result !== "fail");
   const unc = (i.requirements ?? []).filter((r) => r.status !== "covered").map((r) => clip(r.text ?? r.id ?? "requirement", 80));
   const d = decisionCommands(i), L: string[] = [];
-  if (i.shown) L.push(`# Review handoff: ${i.shown.label}${i.shown.reason ? ` (${clip(i.shown.reason, 80)})` : ""}${i.draft ? " (draft)" : ""}`, `Receipt verdict: ${i.outcome} (the signed label; ${i.shown.label} is how it is shown)`, ...i.shown.items.map((t) => `- ${clip(t, 400)}`), ...(i.shown.holdsNothing ? [`${i.shown.holdsNothing} hold nothing: listed under Not checked`] : []), `Task: ${clip(i.task || "not recorded")}`);
+  const left = i.result ? i.result.left.map((x) => leftLine(x, 400)) : [];
+  if (i.result) L.push(`# Review handoff: ${labelOf(i.result.label).words}${i.draft ? " (draft)" : ""}`, ...fourLines(i.result).map(([name, text]) => `- ${name}: ${clip(text, 400)}`), ...(left.length > 1 ? left.map((t) => `  - ${clip(t, 400)}`) : []), ...(i.outcome !== i.result.label ? [`The signed record of this run says ${i.outcome}.`] : []), `Task: ${clip(i.task || "not recorded")}`);
   else L.push(`# Review handoff: ${i.outcome}${i.draft ? " (draft)" : ""}`, `Task: ${clip(i.task || "not recorded")}`);
   if (i.reason) L.push(`Reason: ${clip(i.reason)}`);
   L.push(`Run ${i.runId}; risk tier: ${i.riskTier ? clip(i.riskTier, 30) : "not recorded"}; elapsed ${i.elapsedS == null ? "not measured" : formatDuration(i.elapsedS)}; spend ${spendText(i)}; interventions ${interventionsText(i)}`);
-  const shownItems = i.shown?.items ?? [], asm = i.assumed ? assumedSection(i.assumed.assumptions, i.assumed.understand, i.assumed.rerun, { notProven: shownItems }) : ""; // RELEASE A: on every ending, with or without a pull request; deduped against what this file prints whole (the shown items), and the clipped NOT PROVEN line of a choice listed here is dropped below
-  const saidHere = (i.assumed?.assumptions ?? []).filter((a) => !listedIn(a, shownItems));
+  const asm = i.assumed ? assumedSection(i.assumed.assumptions, i.assumed.understand, i.assumed.rerun, { notProven: i.result?.left.map((x) => x.raw) ?? [] }) : ""; // RELEASE A: on every ending, with or without a pull request; deduped against what this file prints whole (the shown items), and the clipped NOT PROVEN line of a choice listed here is dropped below
+  const saidHere = (i.assumed?.assumptions ?? []).filter((a) => !listedIn(a, i.result?.left.map((x) => x.raw) ?? []));
   if (asm) L.push("", ...asm.replace(/\n+$/, "").split("\n"));
   L.push("", `## Change: ${i.filesChanged == null ? "diff unavailable" : `${i.filesChanged} files (+${i.insertions ?? 0} -${i.deletions ?? 0})`}`);
   for (const h of i.hunks.slice(0, 5)) L.push(`- ${h.file}:${h.line} +${h.added} -${h.removed} ${clip(h.summary, 60)}`);
@@ -346,11 +242,6 @@ export function renderHandoff(i: HandoffInput): string {
   if (notChecked.length === 0) L.push(i.checks.length === 0 ? "- no checks were recorded, so nothing is verified" : "- nothing recorded as skipped or uncovered");
   if (notChecked.length > 8) L.push(`- +${notChecked.length - 8} more`);
   if (i.standards) L.push(...standardsLines(i.standards)); // D1: its own section, after Not checked; nothing in it is a check of the label
-  if (i.resumeFrom) {
-    L.push("", `Stopped before stage ${clip(i.resumeFrom, 20)} completed (run ${i.runId}).`);
-    L.push(`No stage is re-entered, so stage ${clip(i.resumeFrom, 20)} and every later stage rerun only in a new run: loki start.`);
-    L.push("Only a run stopped after its receipt was sealed (publish phase) resumes, with loki resume or loki start --resume: it reuses that receipt and reruns only the PR step.");
-  }
   if (i.filesChanged === 0 && !i.prUrl) L.push("", "## Decide", "Nothing to accept: the run committed no change.", ...(i.branch ? [`Cleanup: git branch -D ${i.branch}`] : [])); // FC-EMPTY-RUN-BRANCH-LEFT-CHECKED-OUT: the branch line shows only while the empty branch still exists
   else L.push("", "## Decide", `Accept: ${d.accept}`, `Reject: ${d.reject}`, ...(d.follow ? [`Follow up (fixes red checks, review comments and conflicts until merged): ${d.follow}`] : []));
   if (i.prUrl) L.push(`Merge: ${mergeText(i.merge)}`);
@@ -368,7 +259,7 @@ const hunkSummary = (diff: string): HandoffHunk[] => {
 };
 const branchExists = (repoDir: string, b: string): boolean => { try { safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${b}`], { stdio: "ignore" }); return true; } catch { return false; } };
 const readJson = (p: string): unknown => { try { return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null; } catch { return null; } };
-export interface HandoffFacts { display?: DisplayLabel | null; requirements?: HandoffInput["requirements"]; sinceMs?: number; repoDir: string; runId: string; events: EventEnvelope[]; outcome: string; reason?: string | null; prUrl?: string | null; draft?: boolean; usd: number | null; partialUsd?: number; retryUsd?: number | null; measuredSessions?: number; totalSessions?: number; elapsedS: number | null; notProven: string[]; task?: string; baseSha?: string | null; stats?: { files: number; ins: number; del: number } | null }
+export interface HandoffFacts { result?: RunEndResult; requirements?: HandoffInput["requirements"]; sinceMs?: number; repoDir: string; runId: string; events: EventEnvelope[]; outcome: string; reason?: string | null; prUrl?: string | null; draft?: boolean; usd: number | null; partialUsd?: number; retryUsd?: number | null; measuredSessions?: number; totalSessions?: number; elapsedS: number | null; notProven: string[]; task?: string; baseSha?: string | null; stats?: { files: number; ins: number; del: number } | null }
 /** Compose from recorded state; every missing source degrades to "not recorded", never to a fabricated value. */
 export function composeHandoff(f: HandoffFacts): HandoffInput {
   const done = (s: string): Record<string, unknown> => (f.events.findLast((e) => e.type === "stage.completed" && e.stage === s)?.data ?? {}) as Record<string, unknown>;
@@ -409,10 +300,9 @@ export function composeHandoff(f: HandoffFacts): HandoffInput {
     prUrl: f.prUrl, draft: f.draft, checks, notProven: f.notProven, failures: failed, requirements: Array.isArray(rm?.requirements) ? rm.requirements : null,
     filesChanged: f.stats?.files ?? null, insertions: f.stats?.ins ?? null, deletions: f.stats?.del ?? null, hunks, riskTier: risk ?? null, deferred,
     usd: f.usd, partialUsd: f.partialUsd, retryUsd: f.retryUsd, measuredSessions: f.measuredSessions, totalSessions: f.totalSessions, elapsedS: f.elapsedS, interventions: count, interventionDetail: detail, merge, baseSha: f.baseSha,
-    resumeFrom: ["BUDGET_STOP", "CANCELLED", "STALLED", "FAILED"].includes(f.outcome) ? firstIncompleteStage(f.events, true) : null,
     ...(standardsOf(f.events) ? { standards: standardsOf(f.events) } : {}),
     ...((a) => (a.assumptions.length || a.understand?.outcome === "failed" ? { assumed: { ...a, rerun: rerunCommand(join(f.repoDir, ".loki", "runs", f.runId)) } } : {}))(assumedOf(f.events)),
-    ...(f.display && f.outcome !== "VERIFIED" ? { shown: { label: f.display.label, reason: f.display.reason, items: f.display.items.map(itemLine), holdsNothing: holdsNothingText(holdsNothingLines(f.display, flakyOf(f.events))) } } : {}),
+    ...(f.result ? { result: f.result } : {}),
   };
 }
 /** Atomic write of HANDOFF.md and handoff.json; returns the markdown, or null when nothing could be written. Never throws. */
@@ -420,9 +310,7 @@ export function writeHandoff(f: HandoffFacts): string | null {
   try {
     const h = composeHandoff(f), dir = join(f.repoDir, ".loki", "review"), md = renderHandoff(h);
     mkdirSync(dir, { recursive: true });
-    for (const [n, body] of [["HANDOFF.md", md], ["handoff.json", `${JSON.stringify({ version: 1, ...h, spend: spendText(h), decide: decisionCommands(h), ...(h.shown ? { display_label: h.shown.label, display_reason: h.shown.reason } : {}) }, null, 2)}\n`]] as const) { const t = join(dir, `${n}.tmp`); writeFileSync(t, body, "utf8"); renameSync(t, join(dir, n)); }
+    for (const [n, body] of [["HANDOFF.md", md], ["handoff.json", `${JSON.stringify({ version: 1, ...h, spend: spendText(h), decide: decisionCommands(h) }, null, 2)}\n`]] as const) { const t = join(dir, `${n}.tmp`); writeFileSync(t, body, "utf8"); renameSync(t, join(dir, n)); }
     return md;
   } catch { return null; }
 }
-/** For the PR body: the same markdown, appended below the reviewer body. */
-export const handoffSection = (f: HandoffFacts): string => { try { return `\n${renderHandoff({ ...composeHandoff(f), assumed: undefined }).replace(/^# /, "## ")}`; } catch { return ""; } }; // the pull request says What I assumed once, at its top (stages/pr.ts)

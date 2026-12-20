@@ -14,27 +14,28 @@
 #   issues    G1; leases H1-H7 (exclusive, live holder refused, dead or reused pid taken, other host by expiry, holder-only release and beat,
 #             corrupt lease, two racing takers: exactly one wins, three rounds); I1-I6 limits, mirror lock, batch, no directory deletion,
 #             read-only doctorLines, otherLiveRuns
-#   claims    K1-K9 (ADR-0007 items 1 and 2, issues_run.ts CLAIM-FENCE, engine10-push.sh against a local bare origin): K1 two processes race to
-#             claim one issue, exactly one wins (three rounds); K2a a claimed run pushes loki/issue-<n> as a fast-forward and records its tip;
-#             K2b loki claim --takeover, then the paused holder's push is refused and makes no further side effect; K2c a takeover between the
-#             push and the side effects stops every side effect; K3 no rewrite (non fast-forward refused, no rebase, amend or force in the claim
-#             code); K4 continuing a draft is a leased takeover; K5 old loki/e10-* drafts and no-claim runs read as before; K6 rung L0 and runs
-#             with no claim; K7 stale claims released only when safe; K8 release at a run end with no pull request; K9 merges pass the head sha
-#   outcomes  O1-O8 (#772, util/receipt_record.ts and repo_record.ts outcomes.jsonl; gh is a fixture function, every call checked to be a GET to the
+#   claims    K1-K13 (ADR-0007 items 1 and 2, issues_run.ts THE CLAIM, engine10-push.sh against a local bare origin): K1 two processes race to
+#             claim one issue, exactly one wins (three rounds), and the claim is in no branch; K2 the pull request holds no commit of Loki's; K4 going
+#             on with a pull request is leased on its head and never written over; K5 any pull request names its run; K6 a claim that cannot be
+#             taken stops the start, a user with no write access goes on towards a fork; K7 a claim lives by its heartbeat; K8 it goes away with
+#             its run; K11 loki claim list and --takeover: the run opens no pull request, and the issue is free only once it is gone; K13 a fresh start closes the pull
+#             request it replaces; K14 the heartbeat runs beside the run; K9 merges pass the head sha
+#   outcomes  O1-O11 (#772, util/receipt_record.ts and repo_record.ts outcomes.jsonl; gh is a fixture function, every call checked to be a GET to the
 #             record's host): O1 merged as delivered with check counts; O2 edited after delivery (files and line counts, base merges apart); O3 revert
-#             found by the merge sha or "Reverts owner/repo#N", an unrelated one not; O4 gh not signed in: only auth status, nothing stored; O5 delivered
+#             found by the merge sha or "Reverts owner/repo#N", an unrelated one not; O4 gh cannot answer: the reading names the pull request it stopped at, nothing stored; O5 delivered
 #             commit from the record's run copy, one row per pull request, another repository or host never read, outcomes.jsonl 0600; O6 final
-#             outcomes not re-read; O7 loki runs --outcomes table, --json, --no-refresh makes no call; O8 the implement brief block from the judge,
+#             outcomes not re-read; O7 loki runs --outcomes table, --json, --no-refresh makes no call; O8 the implement brief block from the stored outcomes and the judge,
 #             none when not relevant, failed or LOKI_OUTCOMES=off; O9 a rewritten branch reads unknown, a full page of base commits with no
-#             revert reads not read, hidden Unicode stripped from file names; O10 the in-run refresh stops at its 10 s deadline: no gh call
-#             after it, a pull request cut mid-read not stored, the rest counted as skipped for time in outcomes-brief.json
+#             revert reads not read, hidden Unicode stripped from file names; O10 an unreadable pull request stops the reading there, the ones before it
+#             kept and the ones after it not tried; O11 per label, pull requests counted not runs (merged, closed, open, reverted, unread apart)
 #   earned    ES1 (trust.ts computePathSeals): a VERIFIED receipt counts for earned merge only when its run's pull request is merged in outcomes.jsonl; open, closed, unread and no-pull-request runs are left out and the refusal says how many
 #   compare   CM1-CM4 (#773/#772, metrics/compare_arms.ts over run copies written through EventLog): CM1 too few runs said plainly with the minimum
 #             and why (an older run's knowledge.pack with kept facts counts as with); CM2 finish rate, median cost with unpriced apart, median time,
 #             mean fix rounds, without = off + nothing to read, unknown and no-copy counted apart; CM3 LOKI_COMPARE_ID pairs; CM4 the outcomes arm
 #             from outcomes-brief.json with merged as delivered from outcomes.jsonl, loki runs --compare table, a bad name exits 1
-#   contracts W1-W8 (util/work_record.ts): one key per change, a stopped, crashed, older or behind-a-refusal run continued, an open pull request continued
-#             ready or draft, merged with items, closed, --fresh, a person's items, a live and a dead claim, stored 0600 and rebuilt; TR1 (safe_git.ts
+#   contracts W1-W12 (util/work_record.ts): one key per change, a stopped, crashed, older or behind-a-refusal run continued, an open pull request continued
+#             ready or draft, merged with items, closed, --fresh, a person's items, a live and a dead claim, stored 0600 and rebuilt; W9 W10 a crash
+#             after it was stored is seen, the same request reads as the same text; TR1 (safe_git.ts
 #             resultTree) one tree id before and after the commit; CK1 (check_result.ts findCheck) a result by tree and command, no value stored; RR1
 #             (hold_labels.ts runResultOf) how a run ended and the cause of each item; RP1 loki-ts/scripts/replay.ts (no network, key or write)
 #
@@ -49,21 +50,33 @@
 #   P8 storeDir: always the legacy dir                             -> J2, J3 red
 #   P9 storeDir: the record dir even when no record exists        -> J1, J2 red
 # Claims (2026-12-10, each planted alone, run, restored with git checkout from the commit, rerun green):
-#   P10 takeClaim: a lost create read as rung L0                   -> K1, K7 red
-#   P11 engine10-push.sh _e10_local_push: no fast-forward check    -> K3 red
-#   P12 stages/pr.ts stillHeld: always true                        -> K2c red
-#   P13 stages/pr.ts: the claimed push carries no --lease          -> K2a, K2b, K2c red
-#   P14 continueClaim: a moved draft branch not checked            -> K4 red
+#   P10 takeClaim: a lost create read as taken                     -> K1, K7 red
+#   P11 engine10-push.sh _e10_local_push: no fast-forward check    -> K4 red
+#   P12 takeClaim: the heartbeat's age not read (never expires)    -> K7 red
+#   P13 takeClaim: an error goes on as if there were no claim      -> K6 red
+#   P14 continueClaim: a moved branch not checked                  -> K4 red
 #   P15 bodyRunId: the AI marker line not read                     -> K5 red
-#   P16 takeClaim: no push access (exit 5) read as held            -> K6 red
-#   P17 staleClaim: the machine-local lease not required           -> K1, K7 red
-#   P18 releaseClaim: a lost claim still counted as held           -> K8 red
+#   P16 claimKeeper held: always true                              -> K11 red
+#   P17 dropClaim: the claim that a late heartbeat wrote is left   -> K8 red
+#   P18 engine10-push.sh pr-close --ready: drafts only             -> K13 red
+#   P20 loadWorkRecord: a stored record is never built again       -> W9 red
+#   P21 nextStep: an edited issue still waits for the answer       -> W6 red
+#   P22 workOf: the request compared by the issue file's bytes     -> W10 red
+#   P35 readOpenPr: only the issue's number is looked for          -> CA8 red
+#   P37 claimKeeper beat: a claim that is another run's is not said  -> K14 red
+#   P38 otherLiveRuns: a run with an end line is never live        -> I6 red
+#   P39 withOpenPr: what a reviewer asked is dropped               -> CA6 red
+#   P36 listRuns: the first end line of a run is kept              -> E1 red
 #   P19 autonomy/loki: the merge call without --match-head-commit  -> K9 red
-#   P20 pushedBranchOf: always the run branch                      -> K2a red
-#   P21 staleClaim: no age limit for another machine's bare claim  -> K11 red (written 2026-12-10, not yet run)
-#   P22 releaseClaim: claim_sha not compared with the tip          -> K12 red (written 2026-12-10, not yet run)
 # Contracts (2026-12-20, each planted alone in a copy of the tree; the copy with no plant is green):
-#   P23 nextStep: an edited issue text ends the match             -> W2 red
+#   P23 nextStep: an edited issue still goes on with its stopped run -> W2 red
+#   P40 nextStep: movedOn always false                             -> W11 red
+#   P41 nextStep: the question asked before the stopped run        -> W12 red
+#   P42 loadWorkRecord: events.jsonl not among the files looked at -> W9, W12 red
+#   P43 runClaim: free said without asking for the lease           -> K11 red
+#   P44 readOpenPr: statedVerdict not read                         -> CA9 red
+#   P45 draftHolds: every line under Not proven is a hold          -> CA4 red
+#   P46 withOpenPr: no item for an unread result                   -> CA6 red
 #   P24 unfinishedAttempt: only the newest attempt is read         -> W2 red
 #   P25 nextStep: a claim never expires                            -> W7 red
 #   P26 nextStep: a ready pull request is not continued            -> W4 red
@@ -76,7 +89,6 @@
 #   P33 replay.ts: the function gets the real run folder           -> RP1 red
 #   P34 replay.ts: the network is left open                        -> RP1 red
 # Outcomes (2026-12-10, written, not yet run in this suite; each planted alone in receipt_record.ts against the O legs run directly, restored, cmp):
-#   Q1 ghSignedIn: always true                                     -> O4 red
 #   Q2 outcomeRows: no own-repository and own-host check           -> O5 red
 #   Q3 refreshOutcomes: final outcomes read again                  -> O6 red
 #   Q4 readPrOutcome: delivered == head not taken as as-delivered  -> O1, O5 red
@@ -85,8 +97,15 @@
 #   Q7 readPrOutcome: a diverged or behind head measured as edits   -> O9 red
 #   Q8 readPrOutcome: a full page with no revert read as "no"      -> O9 red
 #   Q9 readPrOutcome: file names kept with hidden Unicode          -> O9 red
-#   Q10 refreshOutcomes: a pull request cut mid-read still stored  -> O10 red
-#   Q11 outcomesBrief: the refresh without the 10 s deadline       -> O10 red
+# After the pull request (2026-12-20, each planted alone and the legs run, restored):
+#   Q10 refreshOutcomes: stops at the first unreadable pull request  -> O10 red
+#   Q11 refreshPr: an unfinished look read as complete               -> O16 red
+#   Q12 refreshPr: held and stopped items left out                   -> O17 red
+#   Q13 followPr: the look applied over a newer pull request         -> O19 red
+#   Q14 baseMoved: equal with fetching off read as false             -> O15 red
+#   Q15 refreshPr: a reverted merge not an item                      -> O12 red
+#   Q16 noteEnded: no look at a number that left the open list       -> O20 red
+#   Q17 outcomesBrief: the note without how many were unread         -> O18 red
 # Compare (2026-12-11, written, not yet run in this suite; each planted alone in compare_arms.ts against the legs run directly, restored, cmp):
 #   C1 MIN_PER_ARM and MIN_PAIRS 1                                 -> CM1, CM4 red
 #   C2 a pair's better side inverted                               -> CM3 red

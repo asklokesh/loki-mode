@@ -49,11 +49,6 @@ export function goalRef(task: string, origin: string | null, isRef: (s: string) 
   if (!ref || ref === t) return null;
   return { ref, note: `goal: read "${t.slice(0, 80)}" as issue ${ref} (LOKI_GOAL_REF=0 keeps it as text)` };
 }
-/** The exact command that lands (or publishes) a local result; "" when a PR was opened or nothing changed. */
-export function landNext(reason: LocalReason | null, branch: string | null, orig: string | null): string {
-  if (!reason || !branch) return "";
-  return reason === "gh_unauthenticated" ? `gh auth login && git push -u origin ${branch} && gh pr create --fill` : `git checkout ${orig ?? "main"} && git merge --no-ff ${branch}`;
-}
 /** ANYWHERE: the one GitHub repository a start names (owner/repo#N, a github.com issue URL, several refs of one repository, or owner/repo with --label), else null. Tracker refs, other hosts and plain text are null. */
 export function startSlug(task: string, label: string | null): string | null {
   const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, words = task.trim().split(/\s+/).filter(Boolean);

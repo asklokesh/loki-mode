@@ -150,7 +150,7 @@ export const START_USAGE =
   "  --workspace NAME  run the loki.yaml workspace NAME for the brief; --deploy deploys after the run through the gated loki deploy --execute\n" +
   "  --cost lean|off   opt-in cost profile (also LOKI_COST_PROFILE=lean): sets LOKI_ROUTER=auto, LOKI_E10_TRIM=1, LOKI_E10_SMALL_NO_RUNNER=1 and LOKI_E10_SMALL_MAX_CHARS=1200 unless already set; recorded in .loki/cost-profile.json\n" +
   "  --haiku          opt in to Haiku for implement and fix (LOKI_ROUTER=auto, the lean levers, plus LOKI_COST_FIRST=1). A failed check climbs to Sonnet. Without it the model is the provider default, same as a raw session\n" +
-  "  Proof            loki start sets LOKI_MUTATION_STRICT=1 and LOKI_E10_TRIM=1 unless you set them. A change to code is not VERIFIED when its own tests also pass on the old code. Tool logs are trimmed before the next turn. Opt out with either var set to 0\n" +
+  "  Proof            A change to code is not VERIFIED when its own tests also pass on the old code. Tool logs are trimmed before the next turn; LOKI_E10_TRIM=0 turns that off\n" +
   "  --plan-model M ... --models plan=M,dev=M,test=M,review=M,advisor=M,helper=M,escalate=M\n" +
   "                pick the model per role (M = haiku|sonnet|opus|fable or a model id; an opencode id on opencode). Roles: plan (the plan session),\n" +
   "                dev (implement, fix, extra attempts), test (Wall tests, exec spec, prove), review (cross-review, acceptance check, attempt pick,\n" +
@@ -665,24 +665,6 @@ export async function dryRunStart(o: ParsedStartOpts, repoDir: string, env: Node
   return 0;
 }
 
-/** SB-12: test seam for the offer's tty and reader (production leaves it empty). */
-export const startRecoveryHooks: { deps?: import("../util/run_outputs.ts").ResumeDeps; afterOffer?: () => number; verifyPr?: (args: readonly string[]) => Promise<number> } = {};
-
-/** SB-12: the one resume offer for `loki start <spec>`, made here while the parent owns the terminal (the engine child gets stdin "ignore").
- *  Returns an exit code when the user resumed, else null; on null it sets LOKI_NO_RESUME=1 so no engine child (or attempt) offers a second time.
- *  --attempts never offers Resume (noPr), since N fresh runs are being asked for. */
-export async function offerInterruptedRun(o: ParsedStartOpts, cwd: string): Promise<number | null> {
-  if (process.env["LOKI_NO_RESUME"] === "1") return null;
-  try {
-    const { existsSync, readFileSync, realpathSync, statSync } = await import("node:fs"), { safeGit } = await import("../util/safe_git.ts"), { startRecovery } = await import("../util/run_outputs.ts");
-    const spec = o.prdPath, task = !o.brief && spec !== "" && existsSync(spec) && statSync(spec).isFile() ? specTaskText(realpathSync(spec), readFileSync(spec, "utf8")) : spec; // the same task text the engine gets
-    const rec = await startRecovery(safeGit(cwd, ["rev-parse", "--show-toplevel"]).trim(), task, o.noPr === true || o.attempts !== undefined, startRecoveryHooks.deps ?? {});
-    if (rec !== null) return rec;
-  } catch { /* not a repo: nothing to offer */ }
-  process.env["LOKI_NO_RESUME"] = "1";
-  return null;
-}
-
 /** A github.com pull request URL (host case-insensitive, optional www., http or https) as the canonical https URL, else null. */
 export function canonicalPrUrl(a: string): string | null {
   const m = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*)\/pull\/(\d+)(?:[/?#].*)?$/i.exec(a);
@@ -730,7 +712,7 @@ export async function runStart(args: readonly string[]): Promise<number> {
     if (pr !== null) {
       if ("error" in pr) { process.stderr.write(`${pr.error}\n`); return 2; }
       if (pr.explain !== null) { process.stdout.write(pr.explain); return 0; }
-      return (startRecoveryHooks.verifyPr ?? runVerifyPr)(pr.argv);
+      return runVerifyPr(pr.argv);
     }
   }
   if (isBashOnlyStart(args)) {
@@ -752,13 +734,11 @@ export async function runStart(args: readonly string[]): Promise<number> {
       child.on("close", (code) => resolveExit(code ?? 1));
     });
   }
-  { // SB-12: a bare `loki start` (no spec) offers or resumes an interrupted run before it asks for a spec
+  { // a bare `loki start` (no spec) goes on with the newest stopped run before it asks for a spec
     const errs: string[] = [], probe = parseStartArgs(args, (e) => { errs.push(e); }, () => {}, () => {});
     if (probe === 2 && errs.some((e) => e.startsWith("start: a spec source")) && process.env["LOKI_NO_RESUME"] !== "1" && !args.includes("--fresh")) {
-      try {
-        const { startRecovery } = await import("../util/run_outputs.ts"), { safeGit } = await import("../util/safe_git.ts"), rec = await startRecovery(safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(), "", args.includes("--no-pr"));
-        if (rec !== null) return rec;
-      } catch { /* not a repo: the missing-spec message below */ }
+      let repoDir = ""; try { repoDir = (await import("../util/safe_git.ts")).safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { /* not a repo: the missing-spec message below */ }
+      const rc = repoDir ? await (await import("./issues_run.ts")).goOnWithNewest(repoDir, args.includes("--no-pr")) : null; if (typeof rc === "number") return rc; if (rc !== null) args = [...args, rc]; // an issue: started as if it was named
     }
   }
   const parsed = parseStartArgs(args);
@@ -775,8 +755,6 @@ export async function runStart(args: readonly string[]): Promise<number> {
     if (t) parsed[k] = t.path;
   }
   if (parsed.dryRun) return parsed.json ? (await import("./dry_run_contract.ts")).dryRunContract(parsed, process.cwd(), process.env) : dryRunStart(parsed, process.cwd(), process.env);
-  { const rec = await offerInterruptedRun(parsed, process.cwd()); if (rec !== null) return rec; }
-  if (startRecoveryHooks.afterOffer) return startRecoveryHooks.afterOffer(); // test seam: stop before any engine dispatch
   if (startEngine(parsed) === "spec") return runEngine10(process.cwd(), parsed, process.env, false);
   const { attempts, ...runnerOpts } = parsed;
   const { runAttempts, productionDeps } = await import("../runner/attempts.ts");
@@ -795,7 +773,7 @@ export async function runStart(args: readonly string[]): Promise<number> {
       // Each attempt is one engine10 run in its own worktree: only engine10 seals the receipt the scorer reads.
       // Attempts never open PRs themselves; the winner alone is pushed and opened as a draft PR (see productionDeps.openPr).
       // Token-free: attempts never push (forced --no-pr; only push-pr after all attempts has credentials), so no attempt process needs GH_TOKEN or SSH_AUTH_SOCK.
-      const env = tokenFreeEnv({ ...process.env, LOKI_DIR: `${wt}/.loki`, LOKI_KEEP_RUN_BRANCH: "1" }); // the attempts runner removes each attempt's worktree and branch itself
+      const env = tokenFreeEnv({ ...process.env, LOKI_DIR: `${wt}/.loki`, LOKI_KEEP_RUN_BRANCH: "1", LOKI_NO_RESUME: "1" }); // each attempt is a new run; the attempts runner removes each attempt's worktree and branch itself
       delete env["LOKI_RUN_TMP"];
       return runEngine10(wt, attemptOpts, env, true);
     },

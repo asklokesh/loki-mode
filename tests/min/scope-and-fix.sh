@@ -1986,7 +1986,7 @@ scopes="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.com
 suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail"))')"
 [ "$scopes" = "['complete', 'quick', 'complete']" ] && ok "quick verify: round 1 is re-verified quick, the last round complete" || { bad "quick verify: verify scopes $scopes"; dump; }
 [ "$suites" = "2" ] && ok "quick verify: the full suite ran 2 times in a 2-round run (was 3)" || bad "quick verify: the full suite ran $suites times (want 2)"
-# R2-5 (9186920aa): `loki "<task>"` sets LOKI_MUTATION_STRICT=1 (bin/loki), and with the Wall off a code change whose own fail-then-pass trial said no is not VERIFIED.
+# R2-5 (9186920aa): with the Wall off a code change whose own fail-then-pass trial said no is not VERIFIED.
 # Here the only test the run wrote (extra.test.ts, add) passes on the base and calc.test.ts passes there too, so the 2-round run is PARTIAL on that hold alone.
 qv_held="$(python3 -I -c 'import json,sys; print(";".join(h.get("kind","") for h in (json.load(open(sys.argv[1])).get("held_by") or [])))' "$RUNDIR/receipt.json" 2>/dev/null)"
 [ "$(outcome)" = "PARTIAL" ] && [ "$qv_held" = "no fail-then-pass test" ] && ok "quick verify: the 2-round run is PARTIAL held only by 'no fail-then-pass test' (its new test passes on the base)" || { bad "quick verify: outcome is '$(outcome)', held by '$qv_held' (want PARTIAL, held only by no fail-then-pass test)"; dump; }
@@ -3372,7 +3372,7 @@ const o = { implement: { exit: "done" }, commit: {} }; r.push(sl.verdictOf(o, [p
 r.push(v.lintFallbacks(d + "/repo", "ruff", { PATH: d + "/bin" }).map(([c, a]) => (c.endsWith("/python") ? "venv-python" : c) + " " + a.join(" ")).join("|"));
 r.push(v.lintFallbacks(d + "/repo", "ruff", { PATH: d + "/bin", LOKI_E10_LINT_MISSING_DISCLOSE: "0" }).length);
 console.log(r.join(","));' 2>&1)"
-grep -q 'const live = checks.filter(.*c.repo_skipped !== true && !lintGone.includes(c.name) && ' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'lintGone.includes(c.name) ? `${LINT_MISSING_NOTE}: ${c.name}`' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && ok "lint-missing-disclose wiring: seal drops a disclosed linter from the verdict inputs and writes the disclosure line instead of not run" || bad "lint-missing-disclose wiring: seal no longer excludes lintGone from live or no longer writes the disclosure"
+grep -q 'const live = checks.filter(.*c.repo_skipped !== true && !lintGone.includes(c.name))' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'lintGone.includes(c.name) ? `${LINT_MISSING_NOTE}: ${c.name}`' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && ok "lint-missing-disclose wiring: seal drops a disclosed linter from the verdict inputs and writes the disclosure line instead of not run" || bad "lint-missing-disclose wiring: seal no longer excludes lintGone from live or no longer writes the disclosure"
 [ "$LMO" = "lint:ruff,-,-,-,FAILED,uvx ruff|venv-python -m ruff,0" ] && ok "lint-missing-disclose: a linter that could not be started is disclosed (not a cap) after trying uvx and the venv's python -m; a linter that reports violations still makes the run FAILED, a missing test runner is not disclosed, =0 restores the cap" || bad "lint-missing-disclose gave: $LMO"
 # SPAWN-NOT-RUN (verify-dev 2026-11-13, marshmallow and Python-Markdown: `uv run -- ruff check` printed "error: Failed to spawn: `ruff`" and read as a lint
 # failure that fix rounds chased): a check whose tool could not start is not_run with the tool named, through the real runOnce. A shell exit 127, uv's spawn
@@ -4742,7 +4742,7 @@ const fold = cr.coverageFoldLines({}), fold0 = cr.coverageFoldLines({ LOKI_E10_N
 out.push(`${fold.length},${fold[1] === cr.NAMED_SITE_LINE},${fold0.length === 1 && fold0[0] === cr.COVERAGE_FOLD},${cr.coverageFoldLines({ LOKI_E10_COVERAGE_RESUME: "0" }).length}`);
 console.log(out.join(" | "));' 2>&1)"
 [ "$R2R" = "Router@svc/router.py:1,Mirror@svc/mirror.py:1 | Mirror:open | 0,svc/mirror.py | it-ns:true:true|true|svc/mirror.py|true | Mirror:why;Mirror:open;Mirror:open;Mirror:why;none | named site unchanged without a reason: Mirror (svc/mirror.py:1) | 2,true,true,0" ] && ok "R2 named sites: both named classes resolve; the hedged one the diff left alone is open, a reason restating the hedge does not close it and a reason about the code does; one -ns resume names it and records the reason; =0 runs nothing; seal reads the final diff (open without a reason, and for a winning extra attempt with no reason of its own); the fold carries the named-site line only while on" || bad "R2 named sites gave: $R2R"
-grep -q 'const r = await resumeForNamedSites(ctx, { ...unchained(), iterationId: ids\[ids.length - 1\]! }, session, task);' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q 'named_sites: namedRec' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q '\.\.\.namedOpen.filter((s) => s.why === null).map(namedUnchangedNote)\], verdict3: Verdict = openNotes.length > 0' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'named_unchanged: namedOpen.map' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'winner_site_lines: (r.sessions\[r.winner\]?.summary' "$ROOT/loki-ts/src/features/attempts.ts" && ok "R2 wiring: implement resumes for named sites and records them, seal caps VERIFIED on an unaccounted one and writes named_unchanged, a winning extra attempt carries its own reasons" || bad "R2 wiring missing in implement.ts, seal.ts or attempts.ts"
+grep -q 'const r = await resumeForNamedSites(ctx, { ...unchained(), iterationId: ids\[ids.length - 1\]! }, session, task);' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q 'named_sites: namedRec' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q 'because("change", namedOpen.filter((s) => s.why === null).map(namedUnchangedNote))\];' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'named_unchanged: namedOpen.map' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'winner_site_lines: (r.sessions\[r.winner\]?.summary' "$ROOT/loki-ts/src/features/attempts.ts" && ok "R2 wiring: implement resumes for named sites and records them, seal caps VERIFIED on an unaccounted one and writes named_unchanged, a winning extra attempt carries its own reasons" || bad "R2 wiring missing in implement.ts, seal.ts or attempts.ts"
 
 # acc-145 R3 intake guard. (a) LOKI_E10_PLAN_SCOPE_ANCHOR (default on, =0 opts out): a plan-scope list holding none of the files or symbols the task names is discarded, so
 # the fix file named only by its class is never "outside stated scope". Synthetic repo: a VERSION file the prose word "version" matches, and the class in pkg/fetch.py.
@@ -6549,36 +6549,9 @@ console.log("W5", n(() => ({ wall: { observe: true } }), false), n(() => ({ wall
 ' "$W5D" 2>&1)"
 has "V3 W5: staleAtSeal: an observed Wall stales nothing, an enforce Wall record does, and wallSealed still does" "$W5" "W5 0 1 1"
 
-# ---------------------------------------------------------------- VERIFY-PLAN V4 E2E-BOOT (LOKI_E10_E2E_BOOT, off by default): verify boots the app on the change and on the base tree
-# before the seal with the post-seal app runner. E1 to E5 are pure cells on bootOutcome; E6 reads seal.ts: the outcome's observe entry goes only to the observe
-# list and its disclosure only to NOT PROVEN, never a label input. Plants (each reverted): compare head only (E5 holds); enforce without the base-pass test
-# (E5 check set); observe sets the check (E2 check set); seal pushes the disclosure into the label path (E6).
-EB="$(cd "$ROOT/loki-ts" && bun -e '
-import { bootOutcome } from "./src/engine10/stages/verify.ts";
-const s = (boot: string, http = "pass", reason: string | null = null) => ({ boot, http, reason });
-const f = (o: ReturnType<typeof bootOutcome>) => [o.hold, o.check ? o.check.name : "nocheck", o.observe ? o.observe.would_label : "noentry", o.disclosure ?? "nodisc"].join("|");
-console.log("E1", f(bootOutcome(s("fail"), s("pass"), "off")));
-console.log("E2", f(bootOutcome(s("fail"), s("pass"), "observe")));
-console.log("E3", f(bootOutcome(s("fail"), s("pass"), "enforce")));
-console.log("E4", f(bootOutcome(s("n/a", "n/a", "no app detected"), null, "enforce")));
-console.log("E5", f(bootOutcome(s("pass"), s("fail"), "enforce")), "/", f(bootOutcome(s("pass"), s("pass"), "observe")));
-' 2>&1)"
-has "V4 E1: mode off gives nothing" "$EB" "E1 false|nocheck|noentry|nodisc"
-has "V4 E2: observe, the app boots on base and not with the change: an observe entry FAILED and no check" "$EB" "E2 true|nocheck|FAILED|ran end to end: head boot fail, base boot pass (disclosed, does not cap)"
-has "V4 E3: enforce, the same: a failing app boot check and no entry" "$EB" "E3 true|app boot|noentry|ran end to end: head boot fail, base boot pass (disclosed, does not cap)"
-has "V4 E4: no app: the not run end to end disclosure, no entry, no check" "$EB" "E4 false|nocheck|noentry|not run end to end: no app detected (disclosed, does not cap)"
-has "V4 E5: a change that fixed the boot holds nothing; both booting reads ran end to end" "$EB" "E5 false|nocheck|noentry|ran end to end: head boot pass, base boot fail (disclosed, does not cap) / false|nocheck|noentry|ran end to end: the app booted and answered (head and base) (disclosed, does not cap)"
-python3 -I - "$ROOT/loki-ts/src/engine10/stages/seal.ts" <<'PY' && ok "V4 E6: seal puts the boot outcome's observe entry only in the observe list and its disclosure only in NOT PROVEN (never a label input)" || bad "V4 E6: seal reads the boot outcome beyond its observe entry and disclosure"
-import re, sys
-s = re.sub(r"//[^\n]*", "", open(sys.argv[1]).read())
-uses = re.findall(r"\be2e\b[^;\n]{0,40}", s)
-want = ["e2e = ((o.verify?.end_to_end ?? {}) as { ou", "e2e?.observe) observed.push(e2e.observe)", "e2e?.disclosure) notProven.add(e2e.disclosu"]
-sys.exit(0 if sorted(uses) == sorted(want) else 1)
-PY
-
 # ---------------------------------------------------------------- LABEL-TRUST (#717; xreview.ts splitFlags, seal.ts ftpHoldListed): a hold whose own text says the proof exists, or that states no defect, is not listed.
 # Fields: held and disclosed of a FLAG review with kinds UNMET, DEFECT, LIMIT, INFO and an untagged reason (3 held: UNMET, DEFECT, the untagged one; 2 disclosed, each ending in its kind),
-# the same review as a BLOCK (5 held), with LOKI_E10_REVIEW_KINDS=0 (5 held), a failing-test flag about an untouched pre-red page (disclosed 1), the same flag when the diff touches that page (held 1, planted
+# the same review as a BLOCK (its UNMET and DEFECT hold, 3 recorded: the block itself holds the label), with LOKI_E10_REVIEW_KINDS=0 (5 held), a failing-test flag about an untouched pre-red page (disclosed 1), the same flag when the diff touches that page (held 1, planted
 # defect: stays a hold), an untagged real defect (held 1, fail-safe), a BOGUS kind (held 1), an untagged real defect under a pre-red tests/ folder (held 1/0), prose that only looks like a kind, 'Info -' and 'limit.' (held 2), then ftpHoldListed: own proof ok (false), no own proof (true: a change whose tests pass on base too stays held), opt-out (true).
 # Plants: splitFlags treats an unknown or missing kind as soft (the untagged count reads 0); ftpHoldListed returns false without an own proof (the 11th field reads false); the touched check dropped (the planted field reads 0).
 LT="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
@@ -6589,7 +6562,7 @@ const s = x.splitFlags(r, c), b = x.splitFlags({ ...r, level: "block" }, c), off
 const pr = (t: string, touched = c.touched) => { const q = x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- " + t })); return x.splitFlags(q, { touched, preRedFiles: c.preRedFiles }); };
 const a = pr("INFO: The frontend vitest failures in pages this backend-only diff does not touch were not investigated"), n = pr("register page.test.tsx fails after the change", ["frontend/src/app/(auth)/register/__tests__/page.test.tsx"]), nk = x.splitFlags(x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- a real bug in the code" })), c), bg = pr("BOGUS: unknown kind"), ut = x.splitFlags(x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- The new parser fails on empty input and the tests were not changed to cover it" })), { touched: ["src/parser.py"], preRedFiles: ["tests/test_legacy.py"] }), lc = x.splitFlags(x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- Info - y\n- limit. z" })), c);
 console.log([s.held.length, s.disclosed.length, s.disclosed.every((d) => d.endsWith("does not cap: LIMIT)") || d.endsWith("does not cap: INFO)")), b.held.length, b.disclosed.length, off.held.length, a.disclosed.length, n.held.length, nk.held.length, bg.held.length, ut.held.length + "/" + ut.disclosed.length, lc.held.length, ftpHoldListed(true), ftpHoldListed(false), ftpHoldListed(true, { LOKI_E10_FTP_LISTING: "0" })].join(" ## "));' 2>&1)"
-[ "$LT" = '3 ## 2 ## true ## 5 ## 0 ## 5 ## 1 ## 1 ## 1 ## 1 ## 1/0 ## 2 ## false ## true ## true' ] && ok "LABEL-TRUST: LIMIT and INFO notes and a listed-but-proved fail-then-pass hold do not hold; DEFECT, UNMET, untagged, touched and no-own-proof still hold" || bad "LABEL-TRUST gave: $LT"
+[ "$LT" = '3 ## 2 ## true ## 2 ## 3 ## 5 ## 1 ## 1 ## 1 ## 1 ## 1/0 ## 2 ## false ## true ## true' ] && ok "LABEL-TRUST: LIMIT and INFO notes and a listed-but-proved fail-then-pass hold do not hold; DEFECT, UNMET, untagged, touched and no-own-proof still hold" || bad "LABEL-TRUST gave: $LT"
 
 # ---------------------------------------------------------------- E10 contract-first (loki-mode R188 P2)
 # Contract: the issue's acceptance lines are numbered in the first implement brief (thin and full) and nothing changes without lines or with LOKI_E10_CONTRACT=0.

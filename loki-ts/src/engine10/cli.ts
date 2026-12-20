@@ -11,7 +11,7 @@ export const TABLE: Record<string, { module: string; fn: string }> = { // export
   "export-sarif": { module: "../commands/export_sarif.ts", fn: "main" },
   modernize: { module: "modernize/cli.ts", fn: "main" },
   plan: { module: "plan_cmd.ts", fn: "main" },
-  resume: { module: "../util/run_outputs.ts", fn: "resumeMain" },
+  resume: { module: "supervisor.ts", fn: "resumeMain" },
   // Hidden subcommands spawned by the supervisor.
   worker: { module: "worker.ts", fn: "main" },
   session: { module: "session.ts", fn: "main" },
@@ -62,7 +62,6 @@ export async function runEngine10(args: string[], load: Loader = defaultLoader):
     (help ? process.stdout : process.stderr).write(USAGE);
     return help ? 0 : 2;
   }
-  if (r.module === "supervisor.ts") await (await import("../features/warm_client.ts")).tryWarmSafe(process.cwd());
   if (r.module === "supervisor.ts" && process.stderr.isTTY && !asksHelp(r.args)) {
     const { registryLoader } = await import("./registry.ts");
     const fc = (await registryLoader("./forecast.ts").catch(() => null)) as { printForecast: (d: string, r: unknown, w: (s: string) => void) => Promise<void> } | null;

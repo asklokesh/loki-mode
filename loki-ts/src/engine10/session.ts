@@ -1,5 +1,5 @@
 // E-07: SessionRunner. Runs one provider session in its own OS process group so the whole tree can be killed together at limitS (ENGINE.md 10). E-32: the child re-enters via cli.ts's `engine10 session` route.
-import { readRunning, RUNNING_STALE_S, runningNow } from "../runner/sdk_stream_parser.ts";
+import { readRunning, RUNNING_STALE_S, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
 import { classifyExitCause, SAFE_BUN_FLAGS } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
 import { limitMarkerTail, neutralizeEngineMarkers, sdkAuthCause } from "../runner/retry_class.ts";
@@ -12,18 +12,18 @@ import { archivePriorCosts, writeProviderCost, stageMedianGapMs } from "../provi
 import { MODEL_ROUTES, modelRouteModel, routeSpecFromEnv } from "../providers/model_routes.ts";
 import { providerAuthName, withholdSessionSecrets, sessionSecretsOf, takeKeepHint, userKeepsName, secretShapedName } from "../util/credential_env.ts";
 import { claudeEffortLevels, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel, stageRole } from "../util/claude_model.ts";
-import { recordSessionCost, resultCostPath, tokensUnmeasured, UNMETERED } from "./cost.ts";
+import { passedTwice, recordSessionCost, resultCostPath, spendNow, tokensUnmeasured, UNMETERED } from "./cost.ts"; import { readEvents } from "./events.ts"; import { runIsolation } from "../providers/claude_flags.ts"; import { quotedUsd } from "../runner/router/cost_preview.ts";
 import { hooks } from "./hooks.ts";
 import { readSessionId } from "../runner/session_resume.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers, routerSessionPin } from "../runner/router/session_route.ts";
-import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions } from "./types.ts";
-import { ARGV_PROMPT_MAX, armTimer, noProgressRounds, SESSION_MODE_ENV } from "./types.ts";
-import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerAsked, engine10StaticPrefix, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOff, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
+import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions, SpendNowData } from "./types.ts";
+import { ARGV_PROMPT_MAX, armTimer, SESSION_MODE_ENV } from "./types.ts";
+import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerAsked, engine10StaticPrefix, sandboxHardeningFlags, sandboxImage, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
-import { calculateCostFromRecords, partialUsagePath, readEfficiencyDir, recordPartialStreamCost } from "../runner/budget.ts"; import { childBudgetLimit, parseCapUsd } from "../e10ext/budget_cap.ts";
+import { calculateCostFromRecords, partialStreamCost, partialUsagePath, readEfficiencyDir, recordPartialStreamCost } from "../runner/budget.ts"; import { childBudgetLimit, parseCapUsd } from "../e10ext/budget_cap.ts";
 const STDERR_TAIL_BYTES = 64 * 1024; // E-61: kept for stage.failed diagnostics, tail only
 /** The harness stop a stage session reported on its output tail ("[sdk-loop stop: <rule> limit N at turn T, K new tokens]", written by providers.ts), or null. */
 export function capStopOf(summary: string | undefined): string | null { const m = /\[sdk-loop stop: ([^\]\n]{1,160})\]/.exec(summary ?? ""); return m ? m[1]! : null; }
@@ -73,22 +73,18 @@ export function startedModelOf(opts: SessionRunOptions, provider: string, e: Nod
   if (forced) return forced;
   return e[`LOKI_CLAUDE_MODEL_${T}`] || e[`LOKI_MODEL_${T}`] || (opts.tier === "fast" ? (e["LOKI_ALLOW_HAIKU"] === "true" ? "haiku" : "sonnet") : resolveModel(provider));
 }
-/** ULTRACODE: whether this session runs with Claude Code's ultracode (runner/providers.ts ultracodeCall), decided once here. null: not asked for (the session is
- *  unchanged). Asked for: LOKI_E10_ULTRACODE=1 on any stage, or with the switch unset the implement stage of a task the run judged large (implement.ts puts
- *  ULTRACODE_SESSION_ENV in its sessionEnv); LOKI_E10_ULTRACODE=0 never. An ask the model or the Claude Code version cannot serve runs as before, with a note. */
+/** Multi-agent sessions (Claude Code's ultracode, runner/providers.ts ultracodeCall), decided once here: only when the person named them with LOKI_E10_ULTRACODE=1,
+ *  never by the size of the work. null: not asked for (the session is unchanged). An ask the model or the Claude Code version cannot serve runs plain, with a note. */
 export function ultracodeDecision(opts: Pick<SessionRunOptions, "stage" | "sessionEnv" | "model" | "tier">, cfg: Pick<SessionRunnerConfig, "provider">, env: NodeJS.ProcessEnv = process.env): { on: true } | { on: false; note: string } | null {
-  if (cfg.provider !== "claude" || ultracodeOff(env)) return null;
-  if (!ultracodeOn(env) && !(opts.stage === "implement" && opts.sessionEnv?.[ULTRACODE_SESSION_ENV] === "1")) return null;
+  if (cfg.provider !== "claude" || !ultracodeOn(env)) return null;
   const model = startedModelOf(opts as SessionRunOptions, cfg.provider, env);
   if (!(claudeEffortLevels(model) ?? []).includes("xhigh")) return { on: false, note: `ultracode not used: the model ${model} does not support it (no xhigh effort in its catalog entry)` };
   const v = sessionBinaryVersion(env);
   if (v && cmpVersion(v, ULTRACODE_MIN_CLAUDE_CODE) < 0) return { on: false, note: `ultracode not used: Claude Code ${v} is older than ${ULTRACODE_MIN_CLAUDE_CODE}` };
   return { on: true };
 }
-/** ULTRACODE loop clock, pure. A nested agent or workflow task that completed within the last loop window is progress, so a workflow that keeps finishing
- *  agents is not ended as looping while it changes no file. That credit lasts noProgressRounds() extra windows with no tree change at most: past
- *  loopKill * (1 + noProgressRounds()) the session is ended as looping as today, and the continue rule (conflict_resume.ts, measured progress only) decides
- *  what follows. The watchdog sees no measure; a measure that improves only counts after the kill. With no completed nested task it is today's rule. */
+/** What the start line and the receipt say of it; null when it is off. */
+export const multiAgentLine = (env: NodeJS.ProcessEnv = process.env): string | null => (ultracodeOn(env) ? "Multi-agent sessions: on (LOKI_E10_ULTRACODE=1); a session may start its own agents, and their cost is the run's" : null);
 /** ULTRACODE record on session.ended: "used" only when the session's own stream showed a nested agent or workflow task (a session whose Workflows are off
  *  stays "requested"); nested_tasks as counted; cost_note when nested tasks ran but Claude Code reported no total for the session (a kill, a crash): the
  *  dollars are then priced from the streamed usage of the main agent only, so they may exclude nested agents. With a reported total the dollars include
@@ -98,9 +94,31 @@ export function ultracodeEnded(nested: { started: number; done: number } | undef
   const used = !!nested && nested.started + nested.done > 0;
   return { ultracode: used ? "used" : "requested", ...(nested ? { nested_tasks: { started: nested.started, done: nested.done } } : {}), ...(used && !reportedTotal ? { cost_note: ULTRACODE_COST_NOTE } : {}) };
 }
-export function ultracodeLoopDue(diffIdleS: number, loopKill: number, sinceDoneS: number | null, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!(loopKill > 0) || diffIdleS < loopKill) return false;
-  return !(sinceDoneS !== null && sinceDoneS < loopKill && diffIdleS < loopKill * (1 + noProgressRounds(env)));
+/** The longest commands a session waited on, one row per call, from what each heartbeat saw running. A call is told apart by when it began: the same command
+ *  seen at 30 s and again at 60 s is one call with 60 s, and the same command run twice is two. `recorded` is the stream parser's list, which holds a row per
+ *  progress frame: it only lengthens a call's time to the one the session reported, and adds a command too short for a heartbeat to see, once. Pure. */
+export function longestCommands(seen: readonly { at: number; tool: string; elapsed_s: number; what?: string }[], recorded: readonly RunningCommand[] = [], n = 5): RunningCommand[] {
+  const calls: (RunningCommand & { began: number })[] = [];
+  for (const s of seen) {
+    const began = s.at - s.elapsed_s * 1000, call = calls.findLast((c) => c.tool === s.tool && (c.what === s.what || !c.what || !s.what) && Math.abs(c.began - began) < 10_000); // any call, not the last one: two can run side by side
+    if (call) { call.seconds = Math.max(call.seconds, s.elapsed_s); call.began = began; if (s.what) call.what = s.what; }
+    else calls.push({ tool: s.tool, seconds: s.elapsed_s, ...(s.what ? { what: s.what } : {}), began });
+  }
+  calls.sort((a, b) => b.seconds - a.seconds);
+  for (const c of recorded) { const call = calls.find((x) => x.tool === c.tool && x.what === c.what); if (call) call.seconds = Math.max(call.seconds, c.seconds); else calls.push({ ...c, began: 0 }); }
+  return calls.sort((a, b) => b.seconds - a.seconds).slice(0, n).map(({ began: _b, ...c }) => c);
+}
+/** Sessions running now in this process, by id, with the .loki folder each streams its usage to: their dollars so far join the run's total. */
+const liveUsage = new Map<string, string>();
+/** spend.now, with every heartbeat: the run's dollars so far, the running sessions' included, against the top of the quote. Passing twice the quote is said once,
+ *  on stderr, and stops nothing: only a limit the person set does. */
+function emitSpend(cfg: SessionRunnerConfig, stage: string): void {
+  const runId = process.env["LOKI_E10_RUN_ID"]; if (!cfg.lokiRoot || !runId || !cfg.emit) return;
+  try {
+    const before = readEvents(join(cfg.lokiRoot, "runs", runId, "events.jsonl")), quoted = quotedUsd(process.env), now = spendNow(before, quoted, { lokiRoot: cfg.lokiRoot, live: [...liveUsage].map(([id, root]) => partialStreamCost(root, id).usd) });
+    if (passedTwice(now) && !before.some((e) => e.type === "spend.now" && passedTwice(e.data as unknown as SpendNowData))) process.stderr.write(`loki: this run has cost $${now.usd!.toFixed(2)} so far, more than twice the most it was quoted ($${quoted!.toFixed(2)}). It goes on; loki stop ends it and keeps the work.\n`);
+    cfg.emit("spend.now", stage, { ...now });
+  } catch { /* a report of the spend never stops a session */ }
 }
 // ER-05 / g09-47: effort is part of the cached prefix key, so a resumed session keeps the effort it was created with unless the stage
 // escalates. Per-message effort (mid-conversation output_config) is not exposed by the SDK; revisit when it is, instead of adding a new path.
@@ -401,22 +419,24 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
         killCause = cause;
         killGroupWithGrace(pgid);
       };
-      const uc = ultracodeDecision(opts, cfg), ultra = uc?.on === true; let lastDone = 0, lastDoneMs: number | null = null; // ULTRACODE: the decision childEnv made; the watchdog credit below
+      const uc = ultracodeDecision(opts, cfg), ultra = uc?.on === true; const ranNow: Parameters<typeof longestCommands>[0][number][] = []; // ULTRACODE: the decision childEnv made
       const startedRole = opts.role ?? stageRole(opts.stage); noteRoleModel(startedRole, startedModelOf(opts, cfg.provider)); // ROLE-MODELS: the receipt's models_by_role
-      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), secrets_kept_by_user: sessionSecretsOf(env)?.keptByUser ?? 0, ...(sessionSecretsOf(env)?.keptByUserNames.length ? { secrets_kept_by_user_names: sessionSecretsOf(env)!.keptByUserNames } : {}), ...((h) => (h ? { secrets_hint: h } : {}))(takeKeepHint(env)), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
+      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, ...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), secrets_kept_by_user: sessionSecretsOf(env)?.keptByUser ?? 0, ...(sessionSecretsOf(env)?.keptByUserNames.length ? { secrets_kept_by_user_names: sessionSecretsOf(env)!.keptByUserNames } : {}), ...((h) => (h ? { secrets_hint: h } : {}))(takeKeepHint(env)), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
       const onAbort = () => kill("aborted");
       const limitTimer = armTimer(() => kill("limit"), opts.limitS * 1000); // NO-DEFAULT-BUDGET: limitS Infinity (no time limit) arms nothing
       const capUsd = parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"]), effDir = cfg.lokiRoot ? join(cfg.lokiRoot, "metrics", "efficiency") : null, effBase = effDir !== null && capUsd !== null ? calculateCostFromRecords(readEfficiencyDir(effDir)) : 0; const stopBudgetWatch = isGuarded(cfg.provider) && capUsd !== null ? watchBudget(() => (cfg.remaining?.() ?? 1) <= 0 || (effDir !== null && calculateCostFromRecords(readEfficiencyDir(effDir)) - effBase >= capUsd), () => { cfg.emit?.("guard.budget_stop", opts.stage, { provider: cfg.provider }); kill("limit"); }) : () => {}; // PARITY-ENFORCE: live kill on the run cap (LOKI_E10_MAX_COST_USD), not the unset BUDGET_LIMIT
       const watchdog = createWatchdog(Date.now), { stallS: stallKill, loopS: loopKill0 } = sessionKillsS(opts.limitS), bare = bareSession(opts, cfg); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
       const loopKill = loopKillFor(loopKill0, bare, opts.limitS); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
+      liveUsage.set(sessionId, join(opts.cwd ?? process.cwd(), ".loki"));
       const heartbeatTimer = setInterval(() => {
         const rs = readRunning(opts.cwd ?? process.cwd(), opts.iterationId), running = rs ? runningNow(rs, Date.now()) : null; // RM5: the tool the session is waiting on; progress keeps its value so every reader is unchanged
-        const nest = ultra ? rs?.nested : undefined; if (nest && nest.done > lastDone) { lastDone = nest.done; lastDoneMs = Date.now(); } // ULTRACODE: a nested agent or workflow task that completed (sdk_stream_parser.ts NESTED)
-        const nestFresh = !!nest && Date.now() - nest.at <= RUNNING_STALE_S * 1000;
+        if (running) ranNow.push({ at: Date.now(), ...running });
+        const nest = ultra ? rs?.nested : undefined, nestFresh = !!nest && Date.now() - nest.at <= RUNNING_STALE_S * 1000;
         const un = untrackedList(opts.cwd), diff = diffShortstat(opts.cwd, un), w = watchdog.tick(stdout.length + errBytes, diffSignature(opts.cwd, diff, un), (bare || ultra) && (running !== null || nestFresh)); // one ls-files per tick, shared (TEN-SPEED-21); BARE-SESSION C3: a bare session waiting on a tool with fresh frames is alive (a dead one sends none); ULTRACODE: so is one whose nested agents send fresh task frames (silence clock only)
         const live = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId); // mirrors the provider session id into the append-only log so a SIGKILL cannot lose it; key absent until known
         cfg.emit?.("heartbeat", opts.stage, { waiting_on: opts.stage, elapsed_s: (Date.now() - start) / 1000, diff, progress: w.cls, ...(live ? { provider_session_id: live } : {}), ...(running ? { running } : {}) });
-        if (w.stalledNow) cfg.emit?.("session.stalled", opts.stage, { session_id: sessionId, idle_s: w.idleS, threshold_s: stallThresholdS() }); if (stallKill > 0 && w.idleS >= stallKill) { if (!killed) dogCause = "stalled"; kill("stalled"); } else if (ultra ? ultracodeLoopDue(w.diffIdleS, loopKill, lastDoneMs === null ? null : (Date.now() - lastDoneMs) / 1000) : loopKill > 0 && w.diffIdleS >= loopKill) { cfg.emit?.("session.looping", opts.stage, { session_id: sessionId, no_tree_change_s: Math.round(w.diffIdleS), threshold_s: loopKill }); if (!killed) dogCause = "looping"; kill("stalled"); }
+        emitSpend(cfg, opts.stage);
+        if (w.stalledNow) cfg.emit?.("session.stalled", opts.stage, { session_id: sessionId, idle_s: w.idleS, threshold_s: stallThresholdS() }); if (stallKill > 0 && w.idleS >= stallKill) { if (!killed) dogCause = "stalled"; kill("stalled"); } else if (loopKill > 0 && w.diffIdleS >= loopKill) { cfg.emit?.("session.looping", opts.stage, { session_id: sessionId, no_tree_change_s: Math.round(w.diffIdleS), threshold_s: loopKill }); if (!killed) dogCause = "looping"; kill("stalled"); }
       }, cfg.heartbeatMs ?? HEARTBEAT_MS_DEFAULT);
       opts.signal.addEventListener("abort", onAbort, { once: true });
       const untrack = trackSession(() => kill("aborted"));
@@ -426,7 +446,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
         // "close", not "exit": stdout may still be draining, and the marker is usually last.
         child.on("close", (code) => {
           limitTimer.clear();
-          clearInterval(heartbeatTimer);
+          clearInterval(heartbeatTimer); liveUsage.delete(sessionId);
           stopBudgetWatch();
           if (workRun) { liveInRepo.set(workRun.runDir, Math.max(0, (liveInRepo.get(workRun.runDir) ?? 1) - 1)); recoverSessionWork(cfg, workRun, opts.stage, sessionId, "end"); } // WORK-RECOVERY: every way a session ends (its own exit, a stop rule, the stage limit, the run cap, the watchdog, a cancel) passes here; before the guard and the fence judge the tree
           const guard = finishGuard(guardSnap); // PARITY-ENFORCE: revert destructive changes, fail the iteration
@@ -454,8 +474,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
           cfg.emit?.("session.ended", opts.stage, {
             session_id: sessionId, exit: exitKind(guard.ok ? code : 1, killed, markers), cause: classifyExitCause(code, killed, killCause ?? undefined), ...(authCause !== null ? { provider_error: authCause } : {}), duration_s: durationS, ...(killCause === "stalled" ? { reason: "stalled" } : {}), ...(ultra ? ultracodeEnded(readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.nested, existsSync(resultCostPath(join(opts.cwd ?? process.cwd(), ".loki"), opts.iterationId))) : {}),
           });
-          const longest = readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands ?? []; // RM5: the five longest commands this session waited on
-          if (longest.length > 0) cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest.slice(0, 5) });
+          const longest = longestCommands(ranNow, readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands); if (longest.length > 0) cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest });
           const psid = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId), ran = sessionEffortFor(opts).effort; if (psid && ran) rememberSessionEffort(psid, ran); // ER-05: what the next resume of this session must keep
           recordCost(cfg, opts, killed ? "killed" : code === 0 ? "completed" : "failed", durationS, stdout + logText);
           untrack();

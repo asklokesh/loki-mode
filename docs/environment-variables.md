@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 37 are the settings Loki supports. The code reads 1241 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 36 are the settings Loki supports. The code reads 1227 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -10,7 +10,7 @@ These 37 are the settings Loki supports. The code reads 1241 `LOKI_` names in al
 | --- | --- | --- | --- |
 | `LOKI_PROVIDER` | `--provider` | the provider saved with loki provider set, else claude | Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement. One of: claude, opencode. |
 | `LOKI_PRD_FILE` | - | no file | Path to a spec file, in place of the argument to loki start. |
-| `LOKI_NO_RESUME` | `--fresh` | an interrupted run is offered for continuing | Set to 1 to skip that offer and start over. |
+| `LOKI_NO_RESUME` | `--fresh` | a stopped run goes on from where it stopped | Set to 1 to start a new run instead. |
 | `LOKI_E10_FIX_RESUME` | - | on: the plan session continues into implement | Set to 0 to start a fresh session for each step instead. |
 | `LOKI_PR_FORK` | - | on: a repo you cannot push to gets your fork | Set to 0 to stop Loki pushing to your fork when you cannot push to the repo. |
 
@@ -30,7 +30,6 @@ These 37 are the settings Loki supports. The code reads 1241 `LOKI_` names in al
 | `LOKI_ADDRESS_RULE_FILES` | - | on: a fix that changes a rule file or a secret-named file is held | Set to 0 to let a review fix change those files (docs/git-workflow.md). |
 | `LOKI_AUDIT_EXPECT_KID` | - | none: an archive check proves only that the archive is consistent | The key id you got from the signer, which verify.sh in an --audit archive requires (docs/audit-logging.md). --expect-kid does the same. |
 | `LOKI_AUDIT_VERIFIER` | - | an installed loki | The program verify.sh in an --audit archive runs to check it. |
-| `LOKI_MUTATION_STRICT` | - | on: a declared behavior change needs a test that fails before and passes after | Set to 0 to allow a run to reach VERIFIED without it. |
 | `LOKI_PROJECT_SETTINGS` | - | off: the repo's own Claude settings are not loaded; its instruction files are put in the prompt | Set to 1 to load the repo's Claude settings too. |
 | `LOKI_ALLOW_AGENT_GITHUB_TOKEN` | - | off: the GitHub tokens in your environment are withheld from the agent | Set to 1 to give the agent those tokens. |
 | `LOKI_ENTERPRISE` | - | off | Set to true for a company install: usage reports turn off (docs/PRIVACY.md). |

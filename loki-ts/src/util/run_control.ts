@@ -1,7 +1,7 @@
 // P12-10: pause / resume / cancel requests for a Loki 10 run. `loki pause|resume|cancel` write one small request file in the
 // run dir; the engine reads it at stage boundaries only (never mid-stage). A cancel records cancel_requested then
 // cancel_effective. An unknown or malformed request is ignored. No existing module owns run-control requests (grepped src/).
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defaultBudgetsOn, hangSilenceS } from "../engine10/types.ts";
 import { runOwnerAlive, verifyRunPid } from "./run_pid.ts";
@@ -16,6 +16,9 @@ export function writeRunControl(runDir: string, action: RunControlAction, ts: nu
   writeFileSync(tmp, JSON.stringify({ action, ts }));
   renameSync(tmp, p);
 }
+
+/** A stopped run that goes on is not stopped again by the request that stopped it. */
+export const clearRunControl = (runDir: string): void => rmSync(join(runDir, RUN_CONTROL_FILE), { force: true });
 
 /** The newest run under a runs root (<repo>/.loki/runs) whose supervisor is alive (its run.pid names a live process with the recorded start time), or
  *  null. `loki stop`, `loki pause|resume|cancel` and the Hub's control routes act on this run. */

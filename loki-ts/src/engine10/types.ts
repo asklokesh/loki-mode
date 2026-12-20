@@ -110,10 +110,10 @@ export const VERIFY_STOPPED_NOTE = { limit: "verify stopped at its time limit be
 export const EVENT_TYPES = [
   "run.started", "run.resumed", "stage.started", "stage.completed", "stage.failed", "stage.skipped",
   "heartbeat", "session.started", "session.ended", "session.stalled", "session.looping", "session.waiting", "person.waited", "cost", "budget", "wall.sealed", "wall.reauthor", "wall.arbitrated",
-  "tests.restored", "test.result", "test.scoped_out", "test.skipped_on_base", "fix.round", "already.satisfied", "already.vetoed", "spec.conflict",
+  "tests.restored", "test.result", "test.scoped_out", "test.skipped_on_base", "fix.round", "already.vetoed", "spec.conflict",
   "session.group_reaped",
   "escalated", "cap.hit", "cap.sized", "tamper.detected", "receipt.sealed", "pr.opened",
-  "proof.rerun", "proof.base", "proof.relevance", "acceptance.round", "review.early", "judge", "repo.card", "knowledge.pack", "rungs", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "steer.discarded", "already.attested", "cancel_requested", "cancel_effective", "loop.repeat", "deps.install", "scaffold.applied", "watchdog.silent", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "test.weakening", "drift.report", "issue.preflight",
+  "proof.rerun", "proof.base", "proof.relevance", "acceptance.round", "review.early", "judge", "repo.card", "knowledge.pack", "rungs", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "steer.discarded", "cancel_requested", "cancel_effective", "loop.repeat", "deps.install", "scaffold.applied", "watchdog.silent", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "test.weakening", "drift.report", "issue.preflight",
   "policy.decided", "approval.recorded", "deploy.recorded", "change.linked",
   "standards.brief", "standards.check", "standards.checked", // D1 standards packs: reported only (STANDARDS_EVENT_REQUIRED below)
   "receipt.unsigned", // pr stage: the receipt comment carries no signed envelope; data.reason says why
@@ -311,7 +311,7 @@ export interface ReceiptCheck {
   cmd: string;
   result: "pass" | "fail" | "not_run";
   owner?: "harness"; // additive: a non-pass check the harness (not the code) owns
-  duration_s: number; provenance?: import("../util/check_result.ts").CheckProvenance; n?: number; count?: string /* FC-FULL-SUITE-EXIT-CODED-SCRIPT */; pre_red?: true; repo_skipped?: true; /* FC-REPO-SKIPPED-TEST-DOWNGRADES: not_run, zero tests on base and head, file untouched; additive */ // FC-PR-BODY-PUBLIC-HYGIENE pre_red: a fail that also fails on base, additive; TEN-GATES-02 provenance, TEN-GATES-03-F1 n (executed test count): additive; absent on older receipts, which still verify byte-stable
+  duration_s?: number /* measured for this check; absent when it was not */; provenance?: import("../util/check_result.ts").CheckProvenance; n?: number; count?: string /* FC-FULL-SUITE-EXIT-CODED-SCRIPT */; pre_red?: true; repo_skipped?: true; /* FC-REPO-SKIPPED-TEST-DOWNGRADES: not_run, zero tests on base and head, file untouched; additive */ // FC-PR-BODY-PUBLIC-HYGIENE pre_red: a fail that also fails on base, additive; TEN-GATES-02 provenance, TEN-GATES-03-F1 n (executed test count): additive; absent on older receipts, which still verify byte-stable
   /** SCAN-WHY: a failed security scan's secret hits ("<file>:<line>", never the matched text; [] when only a secure-scan HIGH finding failed it) and its reason. */
   secret_matches?: string[];
   reason?: string;
@@ -322,6 +322,7 @@ export interface PushRefusal { check: string; matches: string[]; command: string
 export interface Receipt {
   schema: "loki.v10.receipt/1";
   run_id: string;
+  ran_under?: import("../util/run_outputs.ts").RanUnder; // who the run acted for, the policy it was under and what confined its sessions; absent on a receipt of a run that was refused
   task: { source: "text" | "issue"; sha256: string };
   repo: string;
   base_sha: string;
@@ -335,9 +336,8 @@ export interface Receipt {
   models_by_role?: Partial<Record<import("../util/claude_model.ts").Role, string[]>>; tool_calls_skipped?: { call: string; reason: string }[]; fable_raw_api?: string; // ROLE-MODELS: present only when a role is set: the model each role started, in call order
   implement?: { exit: "external"; patch_sha256: string }; // CW-12 B3: present only when no Loki session wrote the code; the receipt names no implementing model
   push_refused?: PushRefusal; // SECRET-PUSH: the security scan matched a secret in an added line, so the run's work must not leave the machine unreviewed
-  not_proven: string[]; not_applicable?: string[]; held_by?: { kind: string; detail: string }[]; // F0: seal's reasons, present only below VERIFIED; // FC-SEAL-NA-AS-UNPROVEN: informational notes (package without tests, no app to boot, not selected by risk tier); never part of any verdict
+  not_proven: string[]; not_applicable?: string[]; held_by?: { kind: string; detail: string; cause: import("./hold_labels.ts").Cause }[]; // F0: seal's reasons, present only below VERIFIED; // FC-SEAL-NA-AS-UNPROVEN: informational notes (package without tests, no app to boot, not selected by risk tier); never part of any verdict
   verified_by?: import("./closure.ts").VerificationStamp; // VERIFY-PLAN V7: always written by seal; optional so older receipts still type
-  observe?: import("./closure.ts").ObservedRule[]; // VERIFY-PLAN V7: observe-mode rules that would have changed the label; absent when none
   failure_classes?: { introduced: string[]; pre_existing: string[]; unknown: { name: string; why: string }[] }; // VERIFY-PLAN V2: absent with LOKI_E10_INTRODUCED=0 or no failing check
   unit_spec?: { sha256: string }; // #317b: present only for a unit run; the sha256 of its canonical spec (id, items, acceptance, writeSet, base)
   spec?: { path: string; sha256: string }; triage?: { class: "implement" | "spec" | "human"; reason: string }; intent_revisions?: { rev: number; source: string | null; actor: string | null; sha: string }[]; // P12-02 (omitted when none); SPEC-FIRST-INTENT: present only when a user spec file drove the run
@@ -358,7 +358,7 @@ export interface Receipt {
   cost_preview?: Record<string, unknown>; // 11.3.0 T1: absent under LOKI_COST_PREVIEW=0
   verdict: Verdict;
   toolchain?: import("../util/receipt_signer.ts").Toolchain; loki_version?: string; // TEN-GATES-22: absent on receipts sealed before it existed, which still verify; loki_version (VERSION at seal) likewise
-  /** T2: "test fails without the fix: yes | no | inconclusive (reason)"; omitted when LOKI_MUTATION_PROOF=0 or the verdict was not VERIFIED. */
+  /** T2: "test fails without the fix: yes | no | inconclusive (reason)"; omitted when the verdict was not VERIFIED. */
   mutation_proof?: string;
   exec_spec?: { status: string; seconds: number; binding: number; usd: number | null }; // present only when the exec spec stage ran: its wall seconds and the generator session's dollars (null when unmetered or no session ran)
   /** XV-1: cross-review judge and whether it is a different vendor than the builder (LOKI_XVENDOR_DEFAULT=1 only). */
@@ -418,15 +418,13 @@ export interface Receipt {
 /** argv/env for autonomy/lib/engine10-push.sh (P4). Values come from supervisor memory only. */
 export type PushArgs =
   | { cmd: "push-pr"; repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean }
-  | { cmd: "comment"; runId: string; prUrl: string; file: string }
-  | { cmd: "status"; sha: string; state: "pending" | "success" | "failure" | "error"; description: string; context?: "loki/deep-verify" | "loki/receipt" }
+  | { cmd: "status"; sha: string; state: "pending" | "success" | "failure" | "error"; description: string; context: "loki/receipt" }
   | { cmd: "issue-comment"; issueRef: string; bodyFile: string; update?: boolean };
 export interface PushEnv { _LOKI_ORIGIN_PINNED: "1"; _LOKI_PINNED_ORIGIN: string; }
 export function pushArgv(a: PushArgs): string[] {
   switch (a.cmd) {
     case "push-pr": return ["push-pr", a.repoDir, a.branch, a.title, a.bodyFile, a.draft ? "1" : "0"];
-    case "comment": return ["comment", a.runId, a.prUrl, a.file];
-    case "status": return a.context ? ["status", a.sha, a.state, a.description, a.context] : ["status", a.sha, a.state, a.description];
+    case "status": return ["status", a.sha, a.state, a.description, a.context];
     case "issue-comment": return a.update ? ["issue-comment", "--update", a.issueRef, a.bodyFile] : ["issue-comment", a.issueRef, a.bodyFile];
   }
 }

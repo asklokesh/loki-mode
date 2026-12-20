@@ -1,10 +1,11 @@
 // E-16: Plan (ENGINE.md 4). A fast-tier session sees up to 8 relevant files (keyword overlap with the repo map) and writes its plan to <runDir>/plan-output.txt; the engine reads it
 // (missing/unreadable is an empty plan, never a crash). NO-LIMITS (#827): every plan line reaches the implementer (planForBrief); 10 lines only with LOKI_E10_DEFAULT_BUDGETS=1.
+import { readEvents } from "../events.ts";
 import { fullSpecText } from "../../util/spec_file.ts"; import { safeGit } from "../../util/safe_git.ts";
 import { preflightBriefBlock } from "../../features/issue_preflight.ts";
 import { stderrIsTty } from "../../util/term_width.ts";
 import { wallOnLeanOn } from "../../util/wall_knobs.ts";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { RepoMap } from "../repomap.ts"; import { buildRepoMap } from "../repomap.ts"; import { cachedRepoMap, cachedTestMap, repoCacheDir, repoKey } from "../cache.ts"; import { buildTestMap } from "../testmap.ts";
 import { selectRelevantFiles } from "../relevant_files.ts";
@@ -14,13 +15,13 @@ import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, d
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 import { assumptionsBlock, CHOICE_PREFIX } from "../../features/spec_ambiguity.ts";
-import { loadTaskText } from "./wall.ts";
+import { loadTaskText } from "./wall.ts"; import { sizeEstimate } from "../../runner/router/cost_preview.ts"; import { ALREADY_ASK, alreadyChecks, alreadyEvidence, alreadyRefuted, alreadyStop, alreadyThere, type AlreadyDoneResult, type AlreadyThere } from "../already_done.ts"; import { settleAlreadyCheck } from "../../features/speed/already_done_async.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { planFallbackModel, planRoute, PRESET_PLAN_INSTRUCTION, ROUTER_UNITS_INSTRUCTION } from "../../runner/router/plan_route.ts";
-import { applyIntent, assumptionLines, understoodAssumptions, attended, CONSOLE_ACCEPTANCE_ENV, confirmedBasis, confirmRequested, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm } from "../../util/intent_card.ts";
+import { applyIntent, assumptionLines, understoodAssumptions, attended, confirmedBasis, confirmRequested, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm, printedCard } from "../../util/intent_card.ts";
 import { createHash } from "node:crypto"; import { ISSUE_CONTEXT_HEAD } from "../fetch_issue.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { listRepoFiles } from "../repomap.ts"; import { contentSearch, rankRelevant } from "../../util/relevance.ts"; import { isTestSidePath } from "../../util/test_file_text.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
-import { behaviorChangeInstruction, mutationStrict, readBehaviorChange } from "../../util/mutation_proof.ts";
+import { behaviorChangeInstruction, readBehaviorChange } from "../../util/mutation_proof.ts";
 
 const MAX_PLAN_LINES = 10;
 /** A plan longer than this many characters reaches the brief as its head and the path of the plan file (the specTaskText pattern, util/spec_file.ts). */
@@ -64,7 +65,7 @@ export function buildPlanBrief(task: string, relevantFiles: string[], outputPath
     `Also write a JSON object {"files":["<repo-relative path>", ...]} naming every file your plan changes or creates, to this exact file path: ${scopePath}`,
     ...(router ? [ROUTER_UNITS_INSTRUCTION.replace("<scope>", scopePath)] : []),
     ...(intentCard ? [intentCardInstruction(hasIssueLines)] : []),
-    ...(behaviorChange ? [behaviorChangeInstruction(scopePath)] : []), // T2: strict only
+    ...(behaviorChange ? [behaviorChangeInstruction(scopePath)] : []),
     ...(riskDecl ? [`In the same JSON object (${scopePath}) also add "risky_hunks": up to 3 objects {"path":"<repo-relative path>","risk":<1 to 3, 3 highest>,"why":"<one short sentence>"} naming where a reviewer should look first.`] : []), // REVIEWER-BRIEF-V2
     outOfRepoInstruction(scopePath), "Do not edit any other file. Do not run tests. Do not commit.",
   ].join("\n\n"));
@@ -77,9 +78,13 @@ export function buildPlanBrief(task: string, relevantFiles: string[], outputPath
  *  closes the issue). Stored in <runDir>/understand.json keyed by sha256 of the task this stage reads, so an answer given through `loki answer` (which joins
  *  the task) asks again. Never throws. */
 export const UNDERSTAND_FILE = "understand.json";
+/** The understand answer, with its "already there" part when that was asked (already_done.ts ALREADY_ASK). */
+type Answer = Understanding & { already?: AlreadyThere };
+const answerOf = (v: unknown, readerMissing?: string[]): Answer | null => { const u = understandOf(v); return u && (v as { already?: unknown }).already ? { ...u, already: alreadyThere(v, readerMissing) } : u; };
 export interface UnderstandRecord {
-  v: 1; task_sha256: string; outcome: "answered" | "failed" | "off"; tries: number; failure?: string; answer: Understanding | null;
+  v: 1; task_sha256: string; outcome: "answered" | "failed" | "off"; tries: number; failure?: string; answer: Answer | null;
   files: string[]; // the paths the files evidence showed, best first (for cap sizing and the brief)
+  reader?: { evidence: string[]; missing: string[] }; // what the already-there reader found when no answer settled it: the build session checks it first
   asked?: { attended: boolean; answers: { question: string; choice: number | null; by: "person" | "default" | "none"; basis: DecisionBasis; evidence: string }[] };
 }
 export const UNDERSTAND_TASK_MAX = 200_000; const RULES_CHARS = 3000, FILES_SHOWN = 40;
@@ -91,7 +96,7 @@ export function splitComments(task: string): { text: string; comments: string } 
   return { text: `${task.slice(0, at).trimEnd()}${task.slice(end)}`, comments: task.slice(at, end).trim() };
 }
 export function readUnderstand(runDir: string): UnderstandRecord | null {
-  try { const o = JSON.parse(readFileSync(join(runDir, UNDERSTAND_FILE), "utf8")) as UnderstandRecord; return o?.v === 1 && typeof o.task_sha256 === "string" ? { ...o, answer: understandOf(o.answer) } : null; } catch { return null; }
+  try { const o = JSON.parse(readFileSync(join(runDir, UNDERSTAND_FILE), "utf8")) as UnderstandRecord; return o?.v === 1 && typeof o.task_sha256 === "string" ? { ...o, answer: answerOf(o.answer) } : null; } catch { return null; }
 }
 const writeUnderstand = (runDir: string, r: UnderstandRecord): void => { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, UNDERSTAND_FILE), JSON.stringify(r), "utf8"); } catch { /* the stage event still carries the outcome */ } };
 /** The evidence blocks, in the tested order, then the linked items. */
@@ -126,13 +131,13 @@ export function understandMaps(repoDir: string): { map: RepoMap | null; tests: T
 }
 /** The understand answer for `task`: the recorded one when its task_sha256 matches, else one call (LOKI_E10_DEFAULT_BUDGETS=1: one try at 45 s; otherwise
  *  60 s and one retry). A null or invalid reply twice is recorded as failed, with the reason, and the run goes on on the request's own words (no lines invented). */
-export async function understandAnswer(o: { runDir: string; repoDir: string; baseSha?: string; emit?: JudgeCtx["emit"] }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null): Promise<UnderstandRecord> {
+export async function understandAnswer(o: { runDir: string; repoDir: string; baseSha?: string; emit?: JudgeCtx["emit"] }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null, found: AlreadyDoneResult | null = null): Promise<UnderstandRecord> {
   const sha = taskSha(task), cached = readUnderstand(o.runDir);
   if (cached && cached.task_sha256 === sha) return cached;
   if (judgeOff() || !judgeModel()) { const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: "off", tries: 0, answer: null, files: [] }; writeUnderstand(o.runDir, r); return r; }
   const ev = understandEvidence(o, task, intake, map, tests), budgets = defaultBudgetsOn(), tries = budgets ? 1 : 2;
-  let answer: Understanding | null = null, n = 0;
-  for (; n < tries && !answer; ) { n++; answer = await judge({ runDir: o.runDir, repoDir: o.repoDir, stage: "plan", ...(o.emit ? { emit: o.emit } : {}) }, { key: UNDERSTAND_KEY, schema: understandOf, question: UNDERSTAND_QUESTION, evidence: ev.blocks, timeoutMs: budgets ? 45_000 : 60_000, maxTokens: 6000, eventData: (u) => ({ size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, lines: u.acceptance.length, questions: u.questions.length, blocking: u.questions.filter((q) => q.blocks).length, not_here: u.not_here !== null, ...(issueAcceptanceOf(intake).length ? {} : { promise: u.acceptance.filter((a) => a.source === "stated").map((a) => ({ line: promiseLineOf(a.line).line, check: "unclassified" })).filter((l) => l.line) }) }) }); } // RELEASE A: the stated lines ride on the judge event, so the Hub shows the promise of a run cut before the plan stage ended (control-plane runs.ts promiseView)
+  let answer: Answer | null = null, n = 0;
+  for (; n < tries && !answer; ) { n++; answer = await judge({ runDir: o.runDir, repoDir: o.repoDir, stage: "plan", ...(o.emit ? { emit: o.emit } : {}) }, { key: UNDERSTAND_KEY, schema: (v) => answerOf(v, found?.missing), question: found ? `${UNDERSTAND_QUESTION}\n\n${ALREADY_ASK}` : UNDERSTAND_QUESTION, evidence: found ? [...ev.blocks, alreadyEvidence(found, intake?.["issue_preflight"])] : ev.blocks, timeoutMs: budgets ? 45_000 : 60_000, maxTokens: 6000, eventData: (u) => ({ size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, lines: u.acceptance.length, questions: u.questions.length, blocking: u.questions.filter((q) => q.blocks).length, not_here: u.not_here !== null, ...(u.already ? { already: u.already.missing, left: u.already.left.length } : {}), ...(issueAcceptanceOf(intake).length ? {} : { promise: u.acceptance.filter((a) => a.source === "stated").map((a) => ({ line: promiseLineOf(a.line).line, check: "unclassified" })).filter((l) => l.line) }) }) }); } // RELEASE A: the stated lines ride on the judge event, so the Hub shows the promise of a run cut before the plan stage ended (control-plane runs.ts promiseView)
   const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: answer ? "answered" : "failed", tries: n, answer, files: ev.files, ...(answer ? {} : { failure: `the understand call gave no usable answer in ${n} ${n === 1 ? "try" : "tries"}; the run goes on on the request's own words, with no acceptance lines added` }) };
   writeUnderstand(o.runDir, r); return r;
 }
@@ -146,12 +151,13 @@ function evidenceSources(runDir: string, repoDir: string, task: string, baseSha:
 /** What the plan stage does with the answer: the promise (stated lines only decide the label; implied and added lines are kept beside them for the brief and
  *  the pull request), the size, the printed card, the questions (asked when a person is present, else their defaults taken and recorded), consent, and the
  *  two stops (not in this repository, a question no default can settle). Returns the stage data and whether the run stops here. Never throws. */
-export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit" | "holdClock">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, signal?: AbortSignal): Promise<{ data: Record<string, unknown>; judged: JudgedSize | null; stop: boolean }> {
+export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit" | "holdClock">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, signal?: AbortSignal, found: AlreadyDoneResult | null = null, refuted: (there: AlreadyThere) => Promise<string | null> = async () => null): Promise<{ data: Record<string, unknown>; judged: JudgedSize | null; stop: boolean; already?: AlreadyThere }> {
   try {
-    const rec = await understandAnswer({ runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: ctx.baseSha, emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, task, intake, map, tests), u = rec.answer, own = issueAcceptanceOf(intake);
-    const summary = { outcome: rec.outcome, tries: rec.tries, ...(rec.failure ? { failure: rec.failure } : {}), ...(u ? { size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, implied: u.acceptance.filter((a) => a.source === "implied").length, added: u.acceptance.filter((a) => a.source === "added").length, assumptions: u.assumptions.length, contradictions: u.contradictions, questions: u.questions.length, not_here: u.not_here } : {}) };
+    const rec = await understandAnswer({ runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: ctx.baseSha, emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, task, intake, map, tests, found), u = rec.answer, own = issueAcceptanceOf(intake);
+    const summary = { outcome: rec.outcome, tries: rec.tries, ...(rec.failure ? { failure: rec.failure } : {}), ...(u ? { size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, implied: u.acceptance.filter((a) => a.source === "implied").length, added: u.acceptance.filter((a) => a.source === "added").length, assumptions: u.assumptions.length, contradictions: u.contradictions, questions: u.questions.length, not_here: u.not_here, ...(u.already ? { already: u.already } : {}) } : {}) };
     for (const f of [PROMISE_FILE, JUDGED_SIZE_FILE]) { try { rmSync(join(ctx.runDir, f), { force: true }); } catch { /* rewritten below or absent */ } } // a file from an earlier task text never outlives it
     if (rec.outcome === "failed") process.stderr.write(`loki: ${rec.failure}\n`);
+    const unsettled = (missing: string[]): void => { rec.reader = { evidence: found!.evidence, missing }; writeUnderstand(ctx.runDir, rec); }; if (found && !u?.already) unsettled(found.missing);
     if (!u) return { data: { understand: summary, ...(rec.outcome === "off" ? { promise_none: "LOKI_JUDGE is off, so no model wrote the list" } : own.length ? {} : { promise_none: rec.failure ?? "no answer" }) }, judged: null, stop: false };
     const stated = own.length ? [] : u.acceptance.filter((a) => a.source === "stated"), shown = u.acceptance.filter((a) => (own.length ? !own.some((l) => l.toLowerCase() === a.line.toLowerCase()) : a.source !== "stated"));
     const unread = own.length ? 0 : Math.max(0, fullSpecText(task).length - UNDERSTAND_TASK_MAX); // NO-LIMITS (#827): a task longer than the call reads gets a line no check can meet, so the run cannot read VERIFIED over text the call never saw
@@ -159,9 +165,13 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     const promise: PromiseList | null = plines.length ? { source: "judge", lines: plines } : null;
     const judged = judgedSizeOf({ size: u.size, plan_or_skip: u.size === "large" ? "plan" : "skip", reason: `the understand call read the request as ${u.size}`, title: u.title })!; // CLEAN-TITLE: judgedSizeOf keeps a short plain title and drops anything else
     try { mkdirSync(ctx.runDir, { recursive: true }); if (promise) writeFileSync(join(ctx.runDir, PROMISE_FILE), JSON.stringify({ ...promise, also: shown, task_sha256: rec.task_sha256 }), "utf8"); writeFileSync(join(ctx.runDir, JUDGED_SIZE_FILE), JSON.stringify({ ...judged, task_sha256: rec.task_sha256 }), "utf8"); } catch { /* the stage event still carries both */ }
-    const cardOn = intentCardEnabled(process.env), card = understandCard(u, own), consoleOwns = process.env[CONSOLE_ACCEPTANCE_ENV] === "1";
-    if (cardOn) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${(consoleOwns ? card.filter((l) => !own.some((x) => l === `Acceptance: ${x}`)) : card).join("\n")}\n`);
+    const cardOn = intentCardEnabled(process.env), card = understandCard(u, own);
+    if (cardOn) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${(printedCard(card, own) ?? []).join("\n")}\n`);
     const base = { understand: summary, ...(promise ? { promise } : own.length ? {} : { promise_none: "the understand answer has no line the request states" }), ...(shown.length ? { understand_shown: shown } : {}), ...(cardOn ? { intent_enabled: true, intent_card: card } : {}), understand_assumptions: assumptionLines(u) };
+    if (found && u.already?.missing === "nothing") { // the code is there: no question about how to build it is worth asking, unless one of its tests says otherwise
+      const why = await refuted(u.already); if (why === null) return { data: base, judged, stop: true, already: u.already };
+      unsettled([why]); process.stderr.write(`loki: this reads as already there, but ${why}, so the whole request is built.\n`);
+    }
     if (u.not_here) return { data: { ...base, out_of_repo: true, spec_conflict_reason: `out-of-repo: ${u.not_here.reason}${u.not_here.evidence ? ` (evidence: ${u.not_here.evidence})` : ""}` }, judged, stop: true }; // FC-OUT-OF-REPO: the same BLOCKED path the plan session's scope file used
     // ASK ONCE: with a person present every question is asked (numbered choices, Enter takes the default, no timeout); without one each default is taken and recorded,
     // and the run stops only on a question that blocks (no default can be defended) unless LOKI_E10_ASSUME=1 (the resume choice that proceeds on defaults).
@@ -203,10 +213,20 @@ export const planStage: Stage = {
     const repoMap: RepoMap = loaded ?? { files: [], entries: [], truncated: false };
     const testMap = (prior.intake?.testmap as TestMap | undefined) ?? null;
 
+    const cw = await import("../../commands/issues_run.ts").then((m) => m.continuedWork(ctx.runDir)).catch(() => null);
+    if (cw) { // the request was read and sized by the attempt this run goes on from: its record stands, and the size is that of what is open
+      const size = cw.holds.length > 2 ? "normal" : "small", before = readEvents(join(cw.dir, "events.jsonl")).findLast((e) => e.stage === "plan" && (e.type === "stage.completed" || e.type === "stage.skipped"))?.data ?? {}, { reason: _r, duration_s: _d, iteration_ids: _i, plan: _p, ...kept } = before;
+      for (const f of [PROMISE_FILE, UNDERSTAND_FILE]) if (existsSync(join(cw.dir, f))) copyFileSync(join(cw.dir, f), join(ctx.runDir, f));
+      sizeEstimate(process.env, size); ctx.emit("variant", null, { size, size_by: "open items", reasons: [`${cw.holds.length} open item${cw.holds.length === 1 ? "" : "s"} on the pull request`], ...(cw.checks_only ? { checks_only: true } : {}) });
+      (await planRoute(ctx.runDir, ctx.provider, process.env, ctx.repoDir)).record({ planModel: "none", skipReason: "goes on with a pull request: its open items are the work" });
+      seedPlanScope(ctx.runDir, namedFiles(fullTask, loaded));
+      return { status: "skipped", data: { ...kept, size }, reason: "goes on with a pull request: its open items are the work" };
+    }
     const rule = sizeTask(task, loaded, testMap); // E-45: a small task skips this session and the implementer plans
-    // RELEASE A UNDERSTAND: one call reads the request before any session (understandFor); its size is used when larger than the rule's (sizing.ts effectiveSize)
-    const und = await understandFor(ctx, prior.intake, task, loaded, testMap, signal), judged = und.judged;
-    const sz = effectiveSize(rule, judged, task);
+    // RELEASE A UNDERSTAND: one call reads the request before any session (understandFor), and its size is the run's size (sizing.ts effectiveSize)
+    const hit = await settleAlreadyCheck(ctx.runDir); let ran: Awaited<ReturnType<typeof alreadyChecks>> = [];
+    const und = await understandFor(ctx, prior.intake, task, loaded, testMap, signal, hit, async (there) => alreadyRefuted(ran = await alreadyChecks(ctx, [...hit!.evidence.slice(0, 1), ...there.evidence], testMap, signal))), judged = und.judged;
+    const sz = effectiveSize(rule, judged);
     const mode = planMode();
     const pr = await planRoute(ctx.runDir, ctx.provider, process.env, ctx.repoDir); // R1-10 (runner/router/plan_route.ts): flag off adds nothing
     // FC-35: with the router on a task still plans (Opus must route it); only an explicit LOKI_E10_PLAN=0 skips, and records why. A large task keeps the plan session; small and normal fold the plan into the implement brief.
@@ -215,14 +235,18 @@ export const planStage: Stage = {
     // E-64: wall.ts makes this same check to skip itself; a forced plan (LOKI_E10_PLAN=always) also forces "wall", since it still gets its own Wall.
     const path = mode === "always" || (wallEnabled() && wallOnLeanOn()) ? "wall" : smallTaskPath(sz.size, hasRelevantTests(task, loaded, testMap, ctx.tests.impacted));
     // RELEASE A: consent, the card and the out-of-repository stop now come from the understand call, so small and normal tasks never keep a plan session for them.
-    // One exception (lead ruling 2026-12-17): with LOKI_MUTATION_STRICT=1 and a Wall that will run for a normal task, the session stays, because seal.ts mutCap
+    // One exception (lead ruling 2026-12-17): with a Wall that will run for a normal task, the session stays, because seal.ts mutCap
     // reads behavior_change only when Wall files exist and only this session writes it. The Wall is off by default, so a default run is unchanged.
-    const strictWallPlan = mutationStrict() && wallEnabled() && sz.size === "normal" && path === "wall";
+    const strictWallPlan = wallEnabled() && sz.size === "normal" && path === "wall";
     const skip = und.stop || bare || mode === "never" || ownList || (mode === "auto" && sz.size !== "large" && !routedPlan && !strictWallPlan);
-    ctx.emit("variant", null, { size: sz.size, reasons: sz.reasons, ...(judged ? { judged: { ...judged, used: sz.size === judged.size && rule.size !== judged.size } } : {}), plan_mode: mode, plan_skipped: skip, wall_model: wallEnabled() ? wallFirstModel(sz.size) : null, wall_model_reauthor: wallEnabled() ? wallModel() : null, small_task_path: path, cascade: cascadeEnabled() });
+    sizeEstimate(process.env, sz.size); ctx.emit("variant", null, { size: sz.size, size_by: judged ? "model" : "rule", reasons: sz.reasons, ...(judged ? { judged: { ...judged, used: true } } : {}), plan_mode: mode, plan_skipped: skip, wall_model: wallEnabled() ? wallFirstModel(sz.size) : null, wall_model_reauthor: wallEnabled() ? wallModel() : null, small_task_path: path, cascade: cascadeEnabled() });
     const split = prior.intake?.source !== "issue" && judged?.size === "large" && !textSplitOn(process.env) && !process.env[SPLIT_PART_ENV] ? splitSuggestion(judged) : null; // #815: the split sentence for a text goal read as several pieces (the Hub's Promised card reads it)
     if (split) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${split}\n`); // the worker's stdout is the event stream: a person reads stderr
     const pm = { ...und.data, size: sz.size, ...(split ? { split_note: split } : splitNoteData(ctx.runDir)) };
+    if (hit && und.already) { // ALREADY THERE: the run ends here with its evidence (machine.ts foundThere): the tests that ran are its checks, the stop is its result
+      pr.record({ planModel: "none", skipReason: "already there: no session was started" });
+      return { status: "completed", data: { plan: "", relevant_files: [], iteration_ids: [`${ctx.runId}-already-done`], ...pm, already_satisfied: true, already: und.already, stop: alreadyStop(und.already, hit.evidence.slice(0, 1), prior.intake?.issue_preflight, ran), checks: ran } };
+    }
     if (und.stop) { pr.record({ planModel: "none", skipReason: "the understand call stopped the run before any session" }); return { status: "completed", data: { plan: "", relevant_files: [], iteration_ids: [], ...pm } }; } // a stop must reach outputs.plan (machine.ts reads out_of_repo, question_blocked and intent_declined there)
     if (skip) pr.record({ planModel: "none", skipReason: bare ? BARE_PLAN_REASON : ownList ? OWN_LIST_REASON : mode === "never" || !pr.preset ? "plan stage skipped (LOKI_E10_PLAN=0)" : `no plan session: task sized ${sz.size} and not hard` });
     if (skip && mode === "auto") seedPlanScope(ctx.runDir, namedFiles(fullTask, loaded)); // the scope guard reads plan-scope.json
@@ -237,7 +261,7 @@ export const planStage: Stage = {
     { const known = [...new Set([...relevantFiles, ...(readUnderstand(ctx.runDir)?.files ?? [])])].slice(0, 200); if (known.length) process.env[GUIDANCE_PATHS_ENV] = JSON.stringify(known); } // RELEASE A: the plan session reads CLAUDE.md and AGENTS.md on the path to the files it is given and the understand call named (runner/providers.ts projectGuidanceRead)
     const runPlan = (onSonnet: boolean) => ctx.sessions.run({
       stage: "plan",
-      brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), pr.routed && !pr.preset, cardOn, mutationStrict(), true, understoodAssumptions(prior.intake, und.data) ?? prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + preflightBriefBlock(prior.intake).map((b) => `\n\n${b}`).join("") + (pr.preset ? `\n\n${PRESET_PLAN_INSTRUCTION}` : ""),
+      brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), pr.routed && !pr.preset, cardOn, true, true, understoodAssumptions(prior.intake, und.data) ?? prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + preflightBriefBlock(prior.intake).map((b) => `\n\n${b}`).join("") + (pr.preset ? `\n\n${PRESET_PLAN_INSTRUCTION}` : ""),
       tier: "fast",
       iterationId,
       limitS: planStage.limitS,
@@ -279,7 +303,7 @@ export const planStage: Stage = {
         ...ic.data,
         ...pr.units(), ...(oor ? { out_of_repo: true, spec_conflict_reason: `out-of-repo: ${oor.reason}` } : {}),
         ...(route_record ? { route_record } : {}),
-        ...readBehaviorChange(ctx.runDir), // T2: model-declared, strict only
+        ...readBehaviorChange(ctx.runDir), // T2: model-declared
       },
     };
   },

@@ -613,11 +613,6 @@ export function openProgramFor(repoDir: string, goal?: string): Program | null {
   }
   return best ? { path: best.path, rec: best.rec } : null;
 }
-/** One plain line for a found open program (the bare `loki start` note). */
-export function programLine(repoDir: string, p: Program): string {
-  const parts = p.rec.waves.flatMap((w) => Object.values(w.parts)), open = p.rec.acceptance.filter((l) => l.state === "open").length;
-  return `loki: program ${p.rec.spec_sha256.slice(0, 16)} is open in this folder (goal: ${p.rec.goal.replace(/\s+/g, " ").slice(0, 80)}; wave ${p.rec.waves.length}, ${parts.filter((x) => x.state === "done").length} of ${parts.length} parts done, ${open} of ${p.rec.acceptance.length} acceptance lines open; record ${relative(repoDir, p.path)}). A bare loki start continues it.`;
-}
 /** The run ids of every part, so a caller does not offer a program's part as a standalone resume. */
 export const programRunIds = (rec: ProgramRecord): Set<string> => new Set(rec.waves.flatMap((w) => Object.values(w.parts).map((x) => x.run_id ?? "")).filter(Boolean));
 /** The newest planned entry for a part id (a lost or held part may be planned again in a later wave under the same id). */

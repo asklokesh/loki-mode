@@ -5,10 +5,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { RepoMap } from "../engine10/repomap.ts";
 import { linkedHits } from "../e10ext/compound_match.ts";
-import { pushArgv, taskBlock } from "../engine10/types.ts";
-import type { TestMap } from "../engine10/types.ts";
 import { escapeRegex } from "./regex_escape.ts";
-import { maskOutbound } from "./redact.ts";
+import type { TestMap } from "../engine10/types.ts";
 
 export interface EvidenceHit {
   source: "code" | "test" | "changelog";
@@ -129,18 +127,6 @@ export function evidenceLines(hits: EvidenceHit[]): string[] {
   return hits.map((h) => `${h.path}: ${h.line}`);
 }
 
-export function buildConfirmBrief(task: string, hits: EvidenceHit[]): string {
-  return [
-    "You are the Loki 10 already-done confirmation check.",
-    ...taskBlock(task),
-    "A deterministic search found this candidate evidence that the task may already be done:",
-    evidenceLines(hits).map((l) => `- ${l}`).join("\n"),
-    "Open only the files named above and decide: is the requested behavior already fully implemented, tested and documented?",
-    "If yes, finish with exactly one line citing the files that prove it: LOKI_ALREADY_DONE: <file:line evidence>",
-    "If no, or you are unsure, finish with exactly one line: LOKI_DONE",
-    "Do not edit any file. Do not run tests. Do not commit.",
-  ].join("\n\n");
-}
 
 /** Whole-word substring: unlike `String.includes`, "search.ts" does not match inside
  *  "research.ts" (there is no word boundary between the "e" and the "s" that starts the citation). */
@@ -157,16 +143,4 @@ export function citesRealHit(text: string, hit: EvidenceHit, repoDir: string): b
   return (citesToken(text, hit.path) || citesToken(text, basename(hit.path))) && existsSync(join(repoDir, hit.path));
 }
 
-/** OUTBOUND-EVIDENCE-MASK (#682): the comment is posted on the issue, so each evidence line goes through maskOutbound. */
-export function renderAlreadyDoneComment(evidence: string[]): string {
-  return ["Loki 10: no change needed. This already appears to be implemented.", "", "Evidence:", ...evidence.map((e) => `- ${maskOutbound(e)}`), ""].join("\n");
-}
 
-/** Issue-comment argv, built but not yet wired to a spawn: engine10-push.sh's "comment" subcommand
- *  is `gh pr comment <pr-number>` (autonomy/lib/engine10-push.sh), and this run has no PR (that is
- *  the point of already-done). Reuses pushArgv's existing "comment" shape (runId, ref, file) rather
- *  than inventing a new one; posting it needs the push script to grow an issue-comment subcommand,
- *  which is a follow-up slice, not this one. */
-export function buildAlreadyDoneCommentArgv(runId: string, issueRef: string, bodyFile: string): string[] {
-  return pushArgv({ cmd: "comment", runId, prUrl: issueRef, file: bodyFile });
-}

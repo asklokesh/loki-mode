@@ -74,7 +74,6 @@ import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; impor
 export const ULTRACODE_SESSION_ENV = "LOKI_E10_ULTRACODE_SESSION"; // internal: set and cleared by engine10/session.ts childEnv only, never inherited
 export const ULTRACODE_MIN_CLAUDE_CODE = "2.1.203";
 export function ultracodeOn(env: NodeJS.ProcessEnv = process.env): boolean { return /^(1|on|true|yes)$/i.test((env["LOKI_E10_ULTRACODE"] ?? "").trim()); }
-export function ultracodeOff(env: NodeJS.ProcessEnv = process.env): boolean { return /^(0|off|false|no)$/i.test((env["LOKI_E10_ULTRACODE"] ?? "").trim()); }
 /** True when this main-loop call runs with ultracode (see above). */
 export function ultracodeCall(mainLoop: boolean, model: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!mainLoop || !(env["LOKI_E10_STAGE"] ? env[ULTRACODE_SESSION_ENV] === "1" : ultracodeOn(env))) return false;

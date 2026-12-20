@@ -165,7 +165,7 @@ export const fixStage: Stage = {
     if (downgrade && pinnedModel === downgrade.to) process.stderr.write(`${downgrade.note}\n`);
     if (climbed) ctx.emit("route.escalated", "fix", { ...climbed });
     const prevDiag = (prior.fix?.diagnosis as string | undefined) ?? null; const chain = fixChain(prior, replan || !!closure, actualModel, ctx.model); const carried = (prior.fix?.diagnoses as string[] | undefined) ?? []; // VERIFY-PLAN V6
-    const effort = hooks.effort?.fix(round, testFailures.length > 0, { model: actualModel, envOnly: environmentShaped(groups.filter((g) => !g.carried)) });
+    const effort = hooks.effort?.fix({ model: actualModel, envOnly: environmentShaped(groups.filter((g) => !g.carried)) }); // the first round's effort in every round: a later round that thinks harder closed nothing more in the stored runs
     const sessionBase = { stage: "fix" as const, tier: "development" as const, limitS: fixStage.limitS, signal, cwd: ctx.repoDir, ...suiteCmdsOpt(ctx.repoDir, prior.intake?.testmap), ...(effort ? { effort } : {}), ...(pinnedModel ? { model: pinnedModel } : {}), ...(routedPin ? { model: routedPin } : {}), ...(escPin ? { role: "escalate" as const } : {}) };
     const hints = siteHints(ctx); // edit-shape sites, advisory
     // LOKI_E10_OPUS_CONSULT: a round after a never-stop fix conflict (machine.ts kept going instead of BLOCKED) gets the never-stop brief; a red verify after the first round gets the one consult (trigger stop or red-verify)

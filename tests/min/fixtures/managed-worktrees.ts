@@ -276,7 +276,7 @@ if (SET === "mirror") {
   const l5 = seen.splice(0);
   check(holder.ok && l5.length === 1 && l5[0]!.ref.endsWith("#52") && readdirSync(join(rec, "worktrees")).length === nWt + 1 && rr.readLease(rec, 51)?.lease.run_id === "e10-20991231T000000Z-aaaa",
     "MW lease: an issue whose lease a live run holds is not started (no worktree, its holder's lease untouched); the other issue runs", JSON.stringify(l5.map((x) => x.ref)));
-  check((ir.leaseHolderLine(rec, 51) ?? "").startsWith("issue #51 is already being worked on by run e10-20991231T000000Z-aaaa (pid ") && (ir.leaseHolderLine(rec, 51) ?? "").includes("nothing was run"), "MW lease: the refusal names the holder's run and pid in plain words", ir.leaseHolderLine(rec, 51) ?? "");
+  check(/^Run e10-20991231T000000Z-aaaa is working on this now \(\S+, last seen 20\S+\), so nothing was started$/.test(ir.leaseHolderLine(rec, 51) ?? ""), "MW lease: the refusal names the holder's run and folder in plain words", ir.leaseHolderLine(rec, 51) ?? "");
   rr.releaseLease(rec, 51, "e10-20991231T000000Z-aaaa");
   // lead ruling 1: a later plain run's branch sweep in the user checkout never deletes a run branch the record still needs (started with no end line,
   // or ended with its worktree kept); a pushed and removed run's branch is swept as before

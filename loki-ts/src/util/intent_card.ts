@@ -53,12 +53,6 @@ export function parseIntentCard(raw: string): ParsedPlan {
 
 export function renderIntent(card: string[] | null): string { return card ? card.join("\n") : NOT_STATED_LINE; }
 
-/** PR body section; present whenever the card is on, so a missing card is visible rather than silent. */
-export function intentSection(plan: Record<string, unknown> | undefined): string {
-  if (!plan || plan.intent_enabled !== true) return "";
-  const card = Array.isArray(plan.intent_card) ? (plan.intent_card as unknown[]).map(String) : null;
-  return `\n\n## Intent\n\n${renderIntent(card)}\n`;
-}
 
 /** RELEASE A ASK ONCE: the one question channel. The worker has no terminal, so it emits the questions (variant intent_question) and waits for the supervisor,
  *  which owns the terminal, to write the answers here as {"ask_id":"<id>","answers":[<0-based choice, or null for no answer>, ...]}. Attended only: the supervisor sets LOKI_INTENT_TTY=1 when its
@@ -136,15 +130,16 @@ export async function workerConfirm(runDir: string, env: NodeJS.ProcessEnv, emit
 /** #765: set by the supervisor on the worker only while the live console owns the terminal (e10ext/console.ts): the console's panel lists the issue's
  *  acceptance lines with their state from intake on, so the printed card leaves them out instead of showing the same list twice. */
 export const CONSOLE_ACCEPTANCE_ENV = "LOKI_E10_CONSOLE_ACCEPTANCE";
-/** The card as printed: without the issue's own "Acceptance:" lines when the console already lists them (CONSOLE_ACCEPTANCE_ENV), else unchanged. */
+/** The card as printed. An issue with its own list says how many things there are to prove, once; the lines themselves are in `loki status` (and in the live
+ *  console's panel, CONSOLE_ACCEPTANCE_ENV). Only a request without a list shows the lines Loki wrote for it. */
 export const printedCard = (shown: string[] | null, issueLines: readonly string[], env: NodeJS.ProcessEnv = process.env): string[] | null => {
-  if (env[CONSOLE_ACCEPTANCE_ENV] !== "1" || !shown || issueLines.length === 0) return shown;
-  const own = new Set(issueLines.map((l) => `Acceptance: ${l}`));
-  return shown.filter((l) => !own.has(l));
+  if (!shown || issueLines.length === 0) return shown;
+  const head = shown.filter((l) => l.startsWith(INTENT_HEADER)), rest = shown.filter((l) => !l.startsWith(INTENT_HEADER) && !/^\s*(Acceptance:|Also \()/.test(l)), n = issueLines.length;
+  return [...head, ...(env[CONSOLE_ACCEPTANCE_ENV] === "1" ? [] : [`${n} thing${n === 1 ? "" : "s"} to prove, from the issue (list: loki status)`]), ...rest];
 };
 /** Plan-session hook: parse and print the plan's card (stderr, before implement). card off or an empty plan is silent and changes nothing. */
 export async function applyIntent(raw: string, on: boolean, runDir: string, emit: (data: Record<string, unknown>) => void, issueLines: string[] = []): Promise<{ rest: string; data: Record<string, unknown> }> {
-  if (on && raw.trim() === "" && issueLines.length) { if (process.env[CONSOLE_ACCEPTANCE_ENV] !== "1") process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${renderIntent(issueLines.map((l) => `Acceptance: ${l}`))}\n`); return { rest: raw, data: {} }; } // Q1 ISSUE-ACCEPTANCE: no card, but the issue's own lines are still shown
+  if (on && raw.trim() === "" && issueLines.length) { if (process.env[CONSOLE_ACCEPTANCE_ENV] !== "1") process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${renderIntent(printedCard([], issueLines))}\n`); return { rest: raw, data: {} }; } // Q1 ISSUE-ACCEPTANCE: no card, but the issue's own lines are still shown
   if (!on || raw.trim() === "") return { rest: raw, data: {} };
   const parsed = parseIntentCard(raw), rest = parsed.rest;
   // An issue with its own acceptance lines has no room for a plan-written "Out of scope:" line: dropped from the printed and stored card, kept as scope_narrowed.
@@ -370,7 +365,6 @@ export function cardWithIssueLines(card: string[] | null, issueLines: string[]):
   return [...head, ...issueLines.map((l) => `Acceptance: ${l}`), ...acc, ...rest];
 }
 
-export const intentLine = (card: unknown): string | null => { for (const l of Array.isArray(card) ? card : []) { const m = /^\s*what i think you want\s*:\s*(\S.*)$/i.exec(String(l)); if (m) return m[1]!.trim(); } return null; };
 
 // E10 DRIFT (LOKI_E10_DRIFT, default on; 0/off/false/no opts out): report only, never changes the label. Three lists built with no model call from what the run already holds: the first
 // session's closing table (line number, evidence, status; contractBlock in e10ext/context.ts asks for it), the acceptance check's own rows, and the outside-scope notes.

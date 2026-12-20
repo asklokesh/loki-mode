@@ -3,9 +3,10 @@
 // which meant the per-run dollar cap (e10ext/budget_cap.ts) never applied. This module writes the SAME result-cost file
 // shape (see cost.ts header) so the existing cost event, efficiency record and cap path work unchanged:
 // opencode prints no usage line, so its sessions are priced from prompt/response sizes and the table: estimated=true.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CostResult } from "../engine10/cost.ts";
+import { partialUsagePath } from "../runner/budget.ts";
 import { median } from "../util/cost_breakdown.ts";
 import { estimateTokens, priceFor, usdFor } from "../providers/price_table.ts";
 
@@ -138,9 +139,10 @@ export function archivePriorCost(lokiRoot: string, id: string): void {
   let k = 1; while (existsSync(costFile(lokiRoot, `${id}-q${k}`))) k++;
   renameSync(costFile(lokiRoot, id), costFile(lokiRoot, `${id}-q${k}`));
 }
-/** Archives the earlier attempt's cost in the session's own .loki and in lokiRoot (they differ for a wall temp dir). */
+/** Archives the earlier attempt's cost in the session's own .loki and in lokiRoot (they differ for a wall temp dir), and drops its streamed usage: that attempt's
+ *  cost event already holds it, and the new attempt would be priced from it until its own first message. */
 export function archivePriorCosts(lokiRoot: string | undefined, cwd: string | undefined, id: string): void {
-  if (lokiRoot) for (const root of new Set([join(cwd ?? process.cwd(), ".loki"), lokiRoot])) archivePriorCost(root, id);
+  if (lokiRoot) for (const root of new Set([join(cwd ?? process.cwd(), ".loki"), lokiRoot])) { archivePriorCost(root, id); rmSync(partialUsagePath(root, id), { force: true }); }
 }
 /** ids plus every archived earlier attempt of them, so a sum counts each attempt once. */
 export function withArchivedCosts(lokiRoot: string, ids: string[], keep: (archivedId: string) => boolean = () => true): string[] {

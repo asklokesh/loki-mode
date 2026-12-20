@@ -1,14 +1,11 @@
-// GitHub receipt comment. The PR body already carries the same facts (e10ext/reviewer_body.ts).
-// This is the short comment a reviewer sees without opening the body. No new receipt format.
+// The receipt comment: the signed record of a run on its pull request. The result itself is in the pull request body (engine10/pr_body.ts) and is not said again here.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pushArgv } from "../engine10/types.ts";
-import { run } from "./shell.ts";
-import type { Passport } from "./receipt_bundle.ts";
+import type { Passport } from "./receipt_bundle.ts"; import { quoteSafe } from "../engine10/hold_labels.ts"; import { signedLine } from "../engine10/pr_body.ts";
 
 export interface ReceiptCommentInput {
-  /** #760 F2: the display label and reason of a PARTIAL receipt ("READY FOR REVIEW (1 item to check)"); absent for every other verdict. */
+  /** The label a person sees where it differs from the signed outcome ("READY FOR REVIEW"); absent when they are the same. */
   display?: string | null;
   verdict: string;
   draft: boolean;
@@ -18,7 +15,9 @@ export interface ReceiptCommentInput {
   runId: string;
   /** Wall-on-the-old-tree line from seal, when mutation proof ran. Absent on older callers. */
   mutationProof?: string | null;
-  /** Proof passport (DSSE envelope + public JWK) for a VERIFIED run; a `missing` reason is printed as a plain "not signed" line. Absent: nothing is added. */
+  /** Whether the run's receipt carries a signature (the seal's own word). */
+  signed?: boolean | null;
+  /** A copy of the signed record (DSSE envelope + public JWK); `missing` says why this comment carries none, which never means the record is not signed. */
   passport?: Passport | null;
   /** ADR-0007 section 2: the run's cost in USD, printed only when publicRepo is false (a private repository); null or absent prints nothing. */
   costUsd?: number | null;
@@ -74,47 +73,19 @@ export function proofCardOf(receipt: Record<string, unknown> | null | undefined)
   if (outcome === "no") return { green: false, state: "not shown", why: "the new tests also pass on your old code, so they do not show the fix", before: [], notProven, notProvenMore };
   return { green: false, state: "not run", why: receipt == null ? "no trusted receipt was sealed" : outcome === "inconclusive" ? `inconclusive${reason ? `: ${reason}` : ""}` : "the fail-then-pass proof runs only on a VERIFIED run", before: [], notProven, notProvenMore };
 }
-/** receipt.json at a sealed path, or null when absent or unreadable (the card then reads "not run"). */
-export function readReceiptAt(path: unknown): Record<string, unknown> | null {
-  if (typeof path !== "string" || !path) return null;
-  try { const r: unknown = JSON.parse(readFileSync(path, "utf8")); return typeof r === "object" && r !== null && !Array.isArray(r) ? (r as Record<string, unknown>) : null; } catch { return null; }
-}
-/** One Before line: a proof-script step that fails in a copy without the change, or a test file that fails on the base code. */
-export const proofRowLead = (b: { file: string; lines: string[]; step?: true }, base: string): string => (b.step ? `proof step ${b.file} fails in a copy of the checkout without the change` : `${b.file} fails on ${base}`) + (b.lines.length ? (b.step ? ", with:" : " with:") : " (output line not recorded)");
-/** D48 default output: the proof card as one line (yes/no plus the proving test files); the full card prints under --verbose. */
-export function renderAweProofLine(c: ProofCard): string {
-  const files = c.before.map((b) => b.file), named = files.slice(0, 2).join(", ") + (files.length > 2 ? ` +${files.length - 2} more` : "");
-  if (c.green && c.before.every((b) => b.step)) return `Proof: yes, proof step ${named} fails without the change and passes with it`;
-  return c.green ? `Proof: yes, ${named} fails on your code and passes after the change` : c.state === "not shown" ? `Proof: no (${c.why})` : `Proof: not run (${c.why})`;
-}
-/** Terminal proof card, printed after the summary. Green (when color is on) only for a shown proof. */
-export function renderAweProofCard(c: ProofCard, color = false): string {
-  const g = (s: string): string => (color && c.green ? `\x1b[32m${s}\x1b[0m` : s);
-  const L = [c.green ? `Proof: ${g("fail-then-pass shown")}` : `Proof: ${c.state} (${c.why})`];
-  for (const b of c.before) { L.push(`  Before: ${proofRowLead(b, "your code")}`, ...b.lines.map((l) => `    ${l}`), b.step ? "  After: passes on the change" : "  After: passes"); }
-  L.push(c.notProven.length ? "Not proven:" : "Not proven: none listed on the receipt", ...c.notProven.map((n) => `  - ${n}`), ...(c.notProvenMore ? [`  - (+${c.notProvenMore} more in receipt.json)`] : []));
-  return L.join("\n");
-}
 
-/** Structured PR comment: outcome, receipt hash, verify command, PROVEN vs NOT PROVEN. */
+/** The receipt comment. Its "- Outcome:" line is the signed one, read by a later start (commands/issues_run.ts); what a person does next is in the body. */
 export function renderReceiptComment(i: ReceiptCommentInput): string {
-  const proven = i.verdict === "VERIFIED" && !i.draft
-    ? "PROVEN: sealed verdict VERIFIED"
-    : `PROVEN: no verified claim (verdict ${i.verdict})`;
-  const items = i.notProven.length > 0 ? i.notProven.map((p) => `- ${p}`) : ["- none"];
   const mark = runMarkLine(i.runId), cost = i.publicRepo === false && typeof i.costUsd === "number" && Number.isFinite(i.costUsd) ? `- Cost: $${i.costUsd.toFixed(2)}` : null;
   return [
     "<!-- loki-receipt -->", // first line: engine10-push.sh issue-comment exempts only a body that starts with it
     ...(mark ? [mark] : []),
-    "## Loki receipt",
-    `- Outcome: ${i.verdict}${i.draft ? ` (DRAFT${i.draftReason ? `: ${i.draftReason}` : ""})` : ""}${i.display ? `; shown as ${i.display}` : ""}`, // #760 F2: the display label beside the signed verdict, never in place of it
-    `- Receipt: ${i.receiptSha256 ? `sha256:${i.receiptSha256}` : "not sealed"}`,
-    `- Verify: \`loki verify ${i.runId}\``,
+    "## The record of this Loki run",
+    `The result is at the top of this pull request. ${signedLine(i.runId, i.receiptSha256, i.signed ?? (i.passport && !("missing" in i.passport) ? true : null))}`,
+    "",
+    `- Outcome: ${i.verdict}${i.display ? `, shown as ${i.display}` : ""}${i.draft ? ` (draft${i.draftReason && !i.draftReason.startsWith("verdict ") ? `: ${i.draftReason}` : ""})` : ""}`,
     ...(cost ? [cost] : []),
-    `- ${proven}`,
-    ...(i.mutationProof ? [`- Proof: ${i.mutationProof}`] : []),
-    "## NOT PROVEN",
-    ...items,
+    ...(i.notProven.length ? ["", `<details><summary>Recorded as not shown by this run (${i.notProven.length})</summary>`, "", ...i.notProven.slice(0, 20).map((p) => `- ${quoteSafe(p)}`), ...(i.notProven.length > 20 ? [`- and ${i.notProven.length - 20} more in the record`] : []), "", "</details>", ""] : []),
     ...passportLines(i.passport),
     ...(i.publicRepo === true && i.passport && !("missing" in i.passport) ? ["- Note: the signed envelope above is the whole receipt, so it includes this run's cost figures (the summary above leaves them out). To keep them off this public repository, set `receipts.pr_comment: false` in loki.yaml on the default branch."] : []), // ADR-0007 section 2: the summary omits cost on a public repository; the signed payload is never changed
     "",
@@ -125,17 +96,17 @@ const DSSE_MARK = "<!-- loki-passport:dsse -->", JWK_MARK = "<!-- loki-passport:
 function passportBlock(mark: string, file: string, body: string): string[] {
   return [mark, `<details><summary>${file}</summary>`, "", "```json", body, "```", "", "</details>"];
 }
-/** The one not-proven line (and receipt.unsigned reason) of a receipt comment that carries no signed envelope; null when it carries one. */
+/** The one not-proven line (and receipt.unsigned reason) of a receipt comment that carries no copy of the signed record; null when it carries one. */
 export function unsignedReceiptNote(p: Passport): string | null {
-  return "missing" in p ? `receipt comment not signed: ${p.missing}` : null;
+  return "missing" in p ? `the receipt comment carries no copy of the signed record: ${p.missing}` : null;
 }
 function passportLines(p: Passport | null | undefined): string[] {
   if (!p) return [];
-  if ("missing" in p) return ["## Not signed", `- This receipt is not signed, so anyone checking it reads it as unverified. Why: ${p.missing}`];
+  if ("missing" in p) return [`This comment carries no copy of the record: ${p.missing.startsWith("receipt holds local paths") ? "it names folders of the machine the run worked on, and those stay there" : p.missing}.`];
   const record = p.verdict !== undefined && p.verdict !== "VERIFIED" && p.verdict !== "ALREADY_SATISFIED";
   return [
-    record ? "## Signed run record" : "## Proof passport",
-    ...(record ? [`This is the signed record of a ${p.verdict} run. It shows what the run reported, not that the change works.`] : []),
+    "### A copy to check on another machine",
+    ...(record ? ["It shows what the run reported, not that the change works."] : []),
     "Save the two blocks below as receipt.dsse.json and pubkey.jwk, then run `loki verify --pubkey pubkey.jwk receipt.dsse.json`. Check that the key id is one you trust and the commit is this PR's head.",
     `- Key id: ${p.kid}`,
     `- Commit: ${p.head}`,
@@ -202,121 +173,5 @@ export function postReceiptComment(a: {
   }
 }
 
-/** PR number at the end of a push-pr URL (any host). Looser than prNumberFromUrl on purpose: the deep-verify comment accepts a non-github URL. */
-const PR_NUMBER_RE = /\/pull\/(\d+)$/;
-type CommentCheck = { name: string; cmd?: string; result: string; reason?: string; base_red?: boolean; base_matches?: string[]; secret_matches?: string[]; load_note?: string; attributed?: boolean; base_compare?: "not_measured" | "differs"; names_changed?: boolean };
-/** DEEP-BLAME: a fail is the change's only when deep verify measured it so (attributed); a fail with no measured cause is listed for a person to look at, never as a failure of the change. */
-const blamed = (c: CommentCheck): boolean => c.result === "fail" && c.base_red !== true && c.attributed === true, preExisting = (c: CommentCheck): boolean => c.result === "fail" && (c.base_red === true || (c.attributed !== true && c.base_compare === "differs"));
-/** DEEP-BASE: a fail whose base could not be measured (deep verify tried: the run timed out, setup failed, or its dependencies could not be given to the base). */
-const unknownCause = (c: CommentCheck): boolean => c.result === "fail" && !blamed(c) && !preExisting(c);
-
-/** What a red app check means, in words. */
-const APP_WORDS: Readonly<Record<string, string>> = { "app boot": "The app does not start", "http probe": "The app does not answer its health check" };
-/** The first line and the marker of the deep verify comment. The marker lets Loki's own comment (posted under the user's login) never be read as a request (pr_lessons.ts also leaves out comments earlier releases posted without it, by DEEP_COMMENT_LEAD). */
-export const DEEP_COMMENT_LEAD = "## Loki deep verify: ", DEEP_COMMENT_MARK = "<!-- loki-deep-verify -->";
-/** What the deep comment may say beyond its checks. base: how the base reads to a person ("main (d00e244)"), null when unknown. label: the display
- *  label the pull request body shows (pr-body.md), null when unknown; it is named only to say a new failure came after it, never to set the state. */
-export interface DeepCommentFacts { base?: string | null; label?: string | null; verdict?: string | null } // verdict: the sealed receipt verdict (receipt.json)
-/** Text from checks and the repository goes into the comment as one quoted line: no HTML (a comment marker inside it could be found by the
- *  marker lookups), no mentions, no closing keywords, at most 300 characters. */
-const deepSafe = (t: string): string => {
-  const one = t.replace(/[\r\n]+/g, " ").trim().replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)(?=[\w./-]*#\d|https?:)/gi, "$1 -$2");
-  return one.length > 300 ? `${one.slice(0, 297)}...` : one;
-};
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
-const listOf = (xs: readonly string[], max = 5): string => (xs.length <= max ? xs.join(", ") : `${xs.slice(0, max).join(", ")} and ${xs.length - max} more`);
-/** A NOT PROVEN line that only repeats a not_run check (its "not run: <name>" line or its harness load note) is that check, printed once. */
-export function deepNotProvenOnce(checks: readonly CommentCheck[], notProven: readonly string[]): string[] {
-  const notRun = checks.filter((c) => c.result === "not_run");
-  const dup = (l: string): boolean => notRun.some((c) => l === `not run: ${c.name}` || l.startsWith(`not run: ${c.name} (`) || (c.load_note !== undefined && l === c.load_note));
-  return [...new Set(notProven)].filter((l) => !dup(l));
-}
-/** The deep verify comment (#765): one plain sentence on what deep verify found for this change, then the items with what to do, then the raw
- *  check lines inside a collapsed Details section. A check whose every failing test already failed on the base (base_red) and a secret-like line
- *  that was already on the base (base_matches) are listed as already failing on the base, never as a failure of the change. A not-run check is
- *  printed once (its item carries the reason; Details leaves it out). The first line stays DEEP_COMMENT_LEAD plus the commit status state, and the marker is the last line (the push script keys on it). */
-export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[], statusState: "success" | "failure" | "error", facts: DeepCommentFacts = {}): string {
-  const base = facts.base && facts.base.trim() ? deepSafe(facts.base) : "the base";
-  const newFail = checks.filter(blamed), unknown = checks.filter(unknownCause), preRed = checks.filter(preExisting);
-  const firstLine = unknown.length ? `Loki could not check whether this also fails without your change; ${unknown.every((c) => APP_WORDS[c.name]) ? "start the app" : `run ${listOf(unknown.filter((c) => !APP_WORDS[c.name]).map((c) => `\`${deepSafe(c.cmd ?? c.name)}\``))}`} on your default branch before you merge.` : null;
-  const notRun = checks.filter((c) => c.result === "not_run"), onBase = checks.filter((c) => Array.isArray(c.base_matches) && c.base_matches.length > 0);
-  const npOnce = deepNotProvenOnce(checks, notProven), unchecked = notRun.length + npOnce.length, already = preRed.length + onBase.length;
-  const sentence = statusState === "error" && !unknown.length ? "Deep verify did not record a result for this change."
-    : newFail.length ? `Deep verify found ${plural(newFail.length, "check that fails", "checks that fail")} because of this change${facts.label ? `; it ran after the pull request was labelled ${deepSafe(facts.label)}, so that label does not include ${newFail.length === 1 ? "it" : "them"}` : ""}.`
-    : unknown.length ? `${plural(unknown.length, "check fails", "checks fail")} here (${deepSafe(listOf(unknown.map((c) => c.name)))}); deep verify found no failure shown to be caused by this change${unchecked ? `, and ${plural(unchecked, "thing", "things")} could not be checked` : ""}.`
-    : `Deep verify found no new failure from this change${unchecked ? `, and ${plural(unchecked, "thing", "things")} could not be checked` : ""}.`;
-  const baseLines = onBase.reduce((n, c) => n + c.base_matches!.length, 0);
-  const pre = [preRed.length ? `${plural(preRed.length, "check was", "checks were")} already failing on ${base} before this change` : "", baseLines ? `${plural(baseLines, "secret-like line was", "secret-like lines were")} already on ${base}` : ""].filter(Boolean);
-  const alsoLine = pre.length ? ` ${pre.join(", and ")[0]!.toUpperCase()}${pre.join(", and ").slice(1)}; these are listed below and are not caused by this change.` : "";
-  const lines = [`${DEEP_COMMENT_LEAD}${statusState}`, "", ...(firstLine ? [firstLine, ""] : []), sentence + alsoLine];
-  if (newFail.length) {
-    lines.push("", "### Fails on this change");
-    for (const c of newFail) {
-      if (c.name === "security scan") lines.push(`- A possible secret was added${c.secret_matches?.length ? ` at ${deepSafe(listOf(c.secret_matches))}` : ` (${deepSafe(c.reason ?? "no location recorded")})`}. Remove it, or confirm it is not a secret, before you merge.`);
-      else if (APP_WORDS[c.name]) lines.push(`- ${APP_WORDS[c.name]} with this change, and does on ${base} without it. Start the app on this branch and read its log.`);
-      else lines.push(`- ${deepSafe(c.name)} fails on this change. Fix the failing tests listed under Details, or run loki start on this task again.`);
-    }
-  }
-  if (unknown.length) {
-    lines.push("", "### Fails here, not compared with the base");
-    for (const c of unknown) lines.push(APP_WORDS[c.name] ? `- ${APP_WORDS[c.name]} here; Loki could not check whether it does on ${base}. Start the app on your default branch before you merge.` : `- ${deepSafe(c.name)} fails here; Loki could not check whether it also fails without this change (its run on ${base} did not complete).${c.names_changed === true ? " Its failure output names a file this change edits." : ""} Run \`${deepSafe(c.cmd ?? c.name)}\` on your default branch before you merge.`);
-  }
-  if (unchecked) {
-    lines.push("", "### Not checked");
-    for (const c of notRun) lines.push(`- ${deepSafe(c.name)} could not run${c.reason ? ` (${deepSafe(c.reason)})` : ""}. Run it yourself before you merge.`);
-    for (const l of npOnce) lines.push(`- ${deepSafe(l).replace(/\.$/, "")}. Check it yourself before you merge.`);
-  }
-  if (already) {
-    lines.push("", `### Already failing on ${base}`, "Not caused by this change; nothing to do for this pull request.");
-    for (const c of preRed) lines.push(`- ${deepSafe(c.name)}: already failing before this change (not caused by it); every failing test also failed on ${base}${c.base_red === true ? "" : ", some with other errors here"}.`);
-    for (const c of onBase) lines.push(`- security scan: secret-like lines that were already on ${base} and that this change did not add: ${deepSafe(listOf(c.base_matches!))}.`);
-  }
-  // A not-run check is printed once, as its item under Not checked.
-  const raw = checks.filter((c) => c.result !== "not_run").map((c) => `- ${preExisting(c) ? "already failing on base" : unknownCause(c) ? "fail, not compared with the base" : deepSafe(c.result)}: ${deepSafe(c.name)}${c.reason ? ` (${deepSafe(c.reason)})` : ""}`);
-  lines.push("", "<details><summary>Details</summary>", "", "Checks:", ...(raw.length ? raw : ["- none"]), "", "Not proven:", ...(npOnce.length ? npOnce.map((n) => `- ${deepSafe(n)}`) : ["- none"]), "", "</details>");
-  return `${lines.join("\n")}\n${DEEP_COMMENT_MARK}\n`;
-}
-
-/** The loki/deep-verify status description in plain words (GitHub keeps 140 characters). Checks already failing on the base are named as such, never as failures.
- *  #683: a sealed receipt that is not VERIFIED (or ALREADY_SATISFIED) leads the description, so a green deep verify never sits beside a PARTIAL receipt without saying so. */
-export function deepStatusDescription(checks: readonly CommentCheck[], statusState: "success" | "failure" | "error", receiptVerdict?: string | null): string {
-  const lead = receiptVerdict && receiptVerdict !== "VERIFIED" && receiptVerdict !== "ALREADY_SATISFIED" ? `Receipt ${receiptVerdict}. ` : "";
-  const nf = checks.filter(blamed).length, unk = checks.filter(unknownCause).length, pre = checks.filter(preExisting).length;
-  const d = nf ? `Loki deep verify: ${plural(nf, "check fails", "checks fail")} on this change` : unk ? `${plural(unk, "check", "checks")} not compared with the base; run ${unk === 1 ? "it" : "them"} on your default branch before you merge (Loki deep verify)`
-    : statusState === "error" ? "Loki deep verify: no result recorded"
-    : `Loki deep verify: no new failure from this change${pre ? ` (${pre} already failing on the base)` : ""}`;
-  return `${lead}${d}`.slice(0, 140);
-}
-
-/** Post the deep-verify comment and commit status through engine10-push.sh. headSha is "" when HEAD did not resolve to a full sha. Returns NOT PROVEN lines for each failed post. */
-export async function postDeepResults(a: {
-  scriptPath: string; extraEnv?: Record<string, string>; pinnedOrigin?: string; prUrl?: string; headSha: string;
-  repoDir: string; runDir: string; checks: CommentCheck[]; notProven: string[]; statusState: "success" | "failure" | "error"; facts?: DeepCommentFacts;
-}): Promise<string[]> {
-  const out: string[] = [];
-  if (!a.pinnedOrigin) {
-    out.push("push refused: no pinned origin (Rule of Two)");
-    return out;
-  }
-  const env = { ...process.env, ...a.extraEnv, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: a.pinnedOrigin } as Record<string, string>;
-  { const c = (await import("../commands/issues_run.ts").catch(() => null))?.heldClaim(a.runDir); if (c) env._LOKI_CLAIM_FENCE = `${c.branch} ${c.tip}`; } // CLAIM-FENCE (ADR-0007 item 2): the deep comment and status are made only while the claim is still this run's
-  const prNumber = a.prUrl ? PR_NUMBER_RE.exec(a.prUrl)?.[1] : undefined;
-  if (prNumber) {
-    mkdirSync(a.runDir, { recursive: true });
-    const bodyFile = join(a.runDir, "deep-comment.md");
-    writeFileSync(bodyFile, buildDeepCommentBody(a.checks, a.notProven, a.statusState, a.facts), "utf8");
-    // engine10-push.sh takes `comment [--update] <pr-number> <body-file>`; pushArgv "comment" does not match that contract. #765: --update edits the
-    // one comment carrying DEEP_COMMENT_MARK in place (created when absent), so a second deep verify on the same pull request never posts again.
-    const commentResult = await run(["bash", a.scriptPath, "comment", "--update", prNumber, bodyFile], { cwd: a.repoDir, env, timeoutMs: 30_000 });
-    if (commentResult.exitCode !== 0) out.push(`deep comment not posted (engine10-push.sh exit ${commentResult.exitCode})`);
-  } else {
-    out.push("deep comment not posted (no PR number)");
-  }
-  if (a.headSha) {
-    const statusResult = await run(["bash", a.scriptPath, ...pushArgv({ cmd: "status", sha: a.headSha, state: a.statusState, description: deepStatusDescription(a.checks, a.statusState, a.facts?.verdict) })], { cwd: a.repoDir, env, timeoutMs: 30_000 });
-    if (statusResult.exitCode !== 0) out.push(`loki/deep-verify status not set (engine10-push.sh exit ${statusResult.exitCode})`);
-  } else {
-    out.push("loki/deep-verify status not set (HEAD sha not resolvable)");
-  }
-  return out;
-}
+/** The first line of the comment releases before 12 posted for their last check; pr_lessons.ts reads such a comment as Loki's own, never as a request. */
+export const DEEP_COMMENT_LEAD = "## Loki deep verify: ";

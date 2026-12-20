@@ -1,4 +1,4 @@
-// loki-ts/src/engine10/stages/deep.ts -- E-23 Deep verify (ENGINE.md section 4). Runs after Seal + PR: full suite, app-boot probe, secret scan; reports via engine10-push.sh (comment + addendum + status). A refused or unavailable check is NOT PROVEN, never red; only a failing full suite measured against a base run of the same suite (DEEP-BLAME suiteBlame; already red on base or never measured on base is never red) or a secret match on a line the change added or modified is failure (#765). Rule of Two: assertWorkerEnv asserts no real GitHub token, since the deep worker runs repo code. L003: no model session here; the run's one review is seal's pre-seal xreview, whose verdict and cost reach the receipt.
+// loki-ts/src/engine10/stages/deep.ts -- E-23 Deep verify (ENGINE.md section 4). Runs after Seal + PR: full suite, app-boot probe, secret scan; writes a signed addendum; its end settles the run's one result (deepPost, stages/pr.ts publishResult). A refused or unavailable check is NOT PROVEN, never red; only a failing full suite measured against a base run of the same suite (DEEP-BLAME suiteBlame; already red on base or never measured on base is never red) or a secret match on a line the change added or modified is failure (#765). Rule of Two: assertWorkerEnv asserts no real GitHub token, since the deep worker runs repo code. L003: no model session here; the run's one review is seal's pre-seal xreview, whose verdict and cost reach the receipt.
 import { installOwned } from "../../project_model/install.ts";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -7,8 +7,6 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { appProbe, type AppProbeResult } from "../../util/app_probe.ts";
 import { secureScanChanged } from "../../util/secure_scan.ts";
-import { postDeepResults, type DeepCommentFacts } from "../../util/receipt_surface.ts";
-import { branchMergesOf, readMergeState, readReceiptJson } from "../hold_labels.ts";
 import { run } from "../../util/shell.ts";
 import { harnessLoad } from "../../runner/load_owner.ts";
 import { assertWorkerEnv } from "../worker.ts";
@@ -18,16 +16,16 @@ import { type DependentPlan, type DependentSuite, fullSuiteSpecs, NA_PREFIX, naN
 import { dependentTests } from "../../features/dependents.ts"; import { loadProjectApi } from "../../project_model/resolve.ts";
 import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, type StartFacts, firstError, fullSuiteCmd, goRunner, NO_TESTS_REASON, stripAnsi } from "../../util/check_result.ts"; import { errorsById, failIds, unhandledBlock, lineNamesChange, changeLines, failedCount, unstartedSignature } from "../failures.ts"; import { asyncShellRunner, attributeFullSuite, baselineSuiteOnDemand, baseRedIds, BASELINE_CMD_TIMEOUT_S, changedForLines, suiteEmptyOnBase, type AsyncBaselineRunner } from "../../runner/repo_profile.ts";
 import { baseDepsLinker, baseDepsView, manifestBlocksBaseLink, zeroGate } from "../../util/base_guard.ts"; import { safeGit } from "../../util/safe_git.ts"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts";
-import { defaultBudgetsOn, cmdSilenceS, deepCapS, type ReceiptCheck, type RunContext, type RunnerName, type SessionRunner, type Stage, type StageResult, STAGE_BUDGETS } from "../types.ts";
+import { defaultBudgetsOn, cmdSilenceS, deepCapS, type ReceiptCheck, type RunContext, type SessionRunner, type Stage, type StageResult, STAGE_BUDGETS } from "../types.ts";
 import { safeGitRun } from "../../util/safe_git.ts"; import { REPO_ROOT } from "../../util/paths.ts";
 import { addedLineNumbers } from "../../features/self_review.ts";
-import { DEFAULT_PUSH_SH, SHA_RE } from "./pr.ts";
+import { publishResult, SHA_RE } from "./pr.ts"; import { LAST_CHECK_FILE, lastCheckNotes, readReceiptJson, runEndedOf } from "../hold_labels.ts";
 /** RunContext plus the value this stage needs that E-03 will eventually  inject (same local-extension pattern pr.ts's PrContext already uses). */
 export type DeepContext = RunContext & {
   pinnedOrigin?: string;
 };
 /** ReceiptCheck (types.ts) plus a `reason` field the contract does not carry,  the same disclosed-extra-field pattern testmap.ts's EngineTestMap and  verify.ts's VerifyCheck already use. */
-export interface DeepCheck extends ReceiptCheck {
+export interface DeepCheck extends ReceiptCheck { duration_s: number;
   base_matches?: string[]; // #765 (deep only, attributeBase): "<file>:<head line>" of secret-like lines already on the base that the change did not add; a disclosure, never a failure
   secret_matches?: string[]; // SECRET-PUSH: set on every security scan fail: "<file>:<head line>" per secret hit ([] when only a secure-scan HIGH finding failed it); never the matched text
   secret_names?: string[]; // PUSH-SCAN (pushScan): new files whose name alone looks like a secret file, with no secret found in them
@@ -41,7 +39,6 @@ export interface DeepCheck extends ReceiptCheck {
   reason?: string; exit?: number | null; shape?: string; executed?: number; load_errors?: string[]; start?: StartFacts; names_changed?: boolean; change_lines?: string[] | null; failed?: number | null; ids?: string[]; errors?: Record<string, string[]>; unhandled?: string[]; first_error?: string; excerpt?: string; unstarted?: string; base_red?: boolean; // first_error: the suite's first failing line (L005 stall signature); base_red: a full-suite fail whose every failing id already failed on base (repo-profile suites), never a red status; excerpt: redacted failure text for the fix brief; ids: failing test ids of the real run (failIds), read by verify's baseline attribution
 }
 export interface DeepOptions {
-  pushScriptPath?: string;
   secretScanShPath?: string;
   appProbe?: (repoDir: string, lokiDir: string) => Promise<AppProbeResult>; // TEN-GATES-06: defaults to util/app_probe.ts appProbe (boots via app-runner.sh, always stops)
   secureScanPath?: string; // secure-scan.py override, tests only
@@ -55,8 +52,6 @@ export interface DeepOptions {
   scope?: boolean; suiteTimeoutMs?: () => number; ensureBase?: (spec: { name: string; cmd: string; cwd: string; run: string }) => Promise<void>; // RW-01 (verify only, package suites): scopedSuites, the per-suite timeout from the stage time left, and the on-demand base run (package_suite.ts runPackageSuites)
   path?: string; // PATH override, tests only, so "missing tool" never depends on the host
   env?: NodeJS.ProcessEnv; // for assertWorkerEnv; defaults to process.env
-  pushExtraEnv?: Record<string, string>; // merged into the push child's env, tests only (e.g. a stub's own log path)
-  post?: boolean; // DEEP-POST: false when the detached deep-post poster (deepPost) posts the comment and status; the worker holds withheld credentials and could not
   reuse?: (s: { name: string; cmd: string; cwd: string }) => DeepCheck | null; // FULL-SUITE-REUSE (verify only: every risk tier on a machine run, the low tier only outside one; verify.ts reuseOn): asked before each suite runs; a check it returns is pushed as the suite's result (marked reused on the check, never in notProven) and the suite is not run
 }
 export const DEFAULT_SECRET_SCAN_SH = join(REPO_ROOT, "autonomy/lib/secret-scan.sh"); // HONEST-VERIFIED: a fixed depth from import.meta.url pointed outside the package in the dist bundle, so the security scan never ran there (NOT PROVEN on every high-risk run)
@@ -279,17 +274,6 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
   checks.push({ name, cmd, result, duration_s: (Date.now() - started) / 1000, ...(result === "pass" ? {} : { reason: (result === "fail" ? reasons : gaps).join("; ") }), ...(result === "fail" ? { secret_matches: matches } : {}), ...(baseMatches.length ? { base_matches: baseMatches } : {}), ...(names.length ? { secret_names: names } : {}), ...(possible.length ? { possible_secrets: possible } : {}) });
   if (result === "not_run") notProven.add(`not run: ${name} (${gaps.join("; ")})`);
 }
-/** #765, display only: how the base reads in the deep comment ("main (d00e244)", from the merge fact's or the receipt's target and the base sha) and
- *  the label the pull request body shows (its "## Loki: <label>" line in pr-body.md). Either is null when the run directory does not hold it. */
-export function deepCommentFacts(runDir: string, baseSha: string | null): DeepCommentFacts {
-  const receipt = readReceiptJson(join(runDir, "receipt.json")), tgt0 = branchMergesOf(readMergeState(runDir), receipt).target ?? (receipt?.["pr_base"] as { target?: unknown } | undefined)?.target;
-  const target = typeof tgt0 === "string" && /^[\w./-]{1,80}$/.test(tgt0) ? tgt0.replace(/^origin\//, "") : null;
-  const sha0 = baseSha ?? receipt?.["base_sha"], sha = typeof sha0 === "string" && /^[0-9a-f]{7,40}$/.test(sha0) ? sha0.slice(0, 7) : null;
-  let label: string | null = null;
-  try { label = /^## Loki: ([A-Z][A-Z _]{2,30})$/m.exec(readFileSync(join(runDir, "pr-body.md"), "utf8").slice(0, 4000))?.[1] ?? null; } catch { /* no body: the label is not named */ }
-  const v = receipt?.["verdict"], verdict = typeof v === "string" && /^[A-Z_]{3,30}$/.test(v) ? v : null; // #683: the sealed verdict rides into the deep status description
-  return { base: target && sha ? `${target} (${sha})` : target ?? (sha ? `base ${sha}` : null), label, verdict };
-}
 /** DEEP-BASE (lead review of DEEP-BLAME): a red full suite whose base was never measured (verify scoped it out, so baseline.json kept it "deferred") is
  *  measured now: the same command once (plus the flaky probe baselineSuiteOnDemand runs) in a detached worktree of the run's base commit, with the head's
  *  dependency dirs linked under the same guards verify's base tree uses (baseDepsLinker, baseDepsView, BASE-LINK-SCOPE), bounded by the head run's own
@@ -442,16 +426,9 @@ export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepO
   const sig = signReceipt(`${ctx.runId}-deep`, addendumSha256);
   const addendum = { ...addendumBody, addendum_sha256: addendumSha256, verification: { jwt: sig.jwt, kid: sig.kid } };
   mkdirSync(ctx.runDir, { recursive: true });
-  writeFileSync(join(ctx.runDir, "receipt-addendum-1.json"), JSON.stringify(addendum, null, 2) + "\n");
-  if (opts.post === false) { ctx.emit("deep.completed", "deep", { checks, status_state: statusState, addendum_sha256: addendumSha256 }); return { status: "completed", data: { checks, addendum_sha256: addendumSha256, status_state: statusState, not_proven: notProvenList, ...(notApplicable.length ? { not_applicable: notApplicable } : {}) } }; }
-  const headSha = (await safeGitRun(ctx.repoDir, ["rev-parse", "HEAD"], { timeoutMs: 10_000 })).stdout.trim();
-  const pushNotProven = await postDeepResults({
-    scriptPath: opts.pushScriptPath ?? DEFAULT_PUSH_SH, extraEnv: opts.pushExtraEnv, pinnedOrigin: ctx.pinnedOrigin, prUrl: (ctx.outputs().pr as { pr_url?: string } | undefined)?.pr_url,
-    headSha: SHA_RE.test(headSha) ? headSha : "", repoDir: ctx.repoDir, runDir: ctx.runDir, checks, notProven: notProvenList, statusState, facts: deepCommentFacts(ctx.runDir, ctx.baseSha),
-  });
-  const allNotProven = [...notProvenList, ...pushNotProven];
+  writeFileSync(join(ctx.runDir, LAST_CHECK_FILE), JSON.stringify(addendum, null, 2) + "\n");
   ctx.emit("deep.completed", "deep", { checks, status_state: statusState, addendum_sha256: addendumSha256 });
-  return { status: "completed", data: { checks, addendum_sha256: addendumSha256, status_state: statusState, not_proven: allNotProven, ...(notApplicable.length ? { not_applicable: notApplicable } : {}) } };
+  return { status: "completed", data: { checks, addendum_sha256: addendumSha256, status_state: statusState, not_proven: notProvenList, ...(notApplicable.length ? { not_applicable: notApplicable } : {}) } };
 }
 export const deepStage: Stage = {
   name: "deep",
@@ -459,11 +436,12 @@ export const deepStage: Stage = {
   run: (ctx, signal) => runDeep(ctx as DeepContext, signal),
 };
 export const stage = deepStage;
-/** `engine10 deep-worker <run-id> <provider> <model> <origin>`: the detached post-PR deep verify the supervisor spawns (origin is appended at spawn time). Stage outputs and base sha come from the run's event log; events go nowhere (the child's stdio is ignored and only the supervisor writes events.jsonl), results are posted by runDeep. Exit 0 once a verdict was posted or recorded, 1 when deep verify failed to run, 2 on bad args. */
+/** `engine10 deep-worker <run-id> <provider> <model> <origin>`: the detached post-PR deep verify the supervisor spawns (origin is appended at spawn time). Stage outputs and base sha come from the run's event log; events go nowhere (the child's stdio is ignored and only the supervisor writes events.jsonl), runDeep writes the addendum. Exit 0 once it is written, 1 when deep verify failed to run, 2 on bad args. */
 export async function deepWorker(args: string[], deps: { opts?: DeepOptions } = {}): Promise<number> {
   const [runId, provider = "claude", model = "", origin = ""] = args;
   if (!runId) { process.stderr.write("engine10 deep-worker: missing run id\n"); return 2; }
   const repoDir = process.cwd(), lokiRoot = join(repoDir, ".loki"), runDir = join(lokiRoot, "runs", runId);
+  rmSync(join(runDir, LAST_CHECK_FILE), { force: true }); // an earlier attempt's last check is not this one's
   const { readEvents } = await import("../events.ts"), { eventsRelPath } = await import("../../util/engine_origin.ts"), { outputsFromEvents } = await import("../../util/run_outputs.ts");
   let outputs: ReturnType<typeof outputsFromEvents>;
   try { outputs = outputsFromEvents(readEvents(join(repoDir, eventsRelPath(runId)))); } catch (err) { process.stderr.write(`engine10 deep-worker: cannot read run events: ${(err as Error).message}\n`); return 1; }
@@ -484,37 +462,47 @@ export async function deepWorker(args: string[], deps: { opts?: DeepOptions } = 
   };
   const ac = new AbortController();
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => ac.abort());
-  const r = await runDeep(ctx, ac.signal, { ...(process.env.LOKI_E10_DEEP_POSTER === "1" ? { post: false } : {}), ...deps.opts }); process.stderr.write((await import("../../util/base_guard.ts")).finishDeferredRun(repoDir, runId)); // the run-end cleanup the supervisor deferred while this ran
+  const r = await runDeep(ctx, ac.signal, deps.opts); process.stderr.write((await import("../../util/base_guard.ts")).finishDeferredRun(repoDir, runId)); // the run-end cleanup the supervisor deferred while this ran
   if (r.status !== "completed") { process.stderr.write(`engine10 deep-worker: ${r.reason ?? r.status}\n`); return 1; }
   return 0;
 }
 
-/** DEEP-POST (FireLater#24, PRs #40 to #43: loki/deep-verify sat at "pending" for hours on every PR). The deep worker runs the repo's own suites, so it holds the
- *  withheld GitHub credentials (a sentinel token and an empty GH_CONFIG_DIR, assertWorkerEnv): its own status and comment posts could never authenticate, and
- *  its outputs come from stage.completed events, which carry no PR url, so the comment never found a PR number. The supervisor therefore spawns this poster
- *  beside it with the push env. It runs no repository code: it waits for the deep worker's pid, reads the signed addendum the worker wrote, and posts the comment
- *  and the final status. When the worker died without an addendum it posts "error", so the status never stays pending.
- *  `engine10 deep-post <run-id> <deep-pid> <origin>`; the PR url comes from the run's pr.opened event and the head sha from the sealed receipt. */
+/** Notes that the last check of a run gave no result (it could not start, or it died), so the result stops waiting for one. */
+export const noLastCheck = (runDir: string, runId: string, why: string): void => writeFileSync(join(runDir, LAST_CHECK_FILE), `${JSON.stringify({ schema: "loki.v10.receipt-addendum/1", run_id: runId, base_receipt_sha256: readReceiptJson(join(runDir, "receipt.json"))?.["receipt_sha256"] ?? null, checks: [], not_proven: [why], status_state: "error" }, null, 2)}\n`);
+/** The end of a run that opened a pull request, once nothing can change its result any more: the one result is written (result.json) and put where the pull
+ *  request, the issue, Slack and the webhook show it. Returns what could not be done; null when the run has no events. */
+export async function endLastCheck(a: { repoDir: string; runDir: string; runId: string; origin: string; env: NodeJS.ProcessEnv; scriptPath?: string }): Promise<string[] | null> {
+  const ro = await import("../../util/run_outputs.ts"), r = ro.settleResult(a.runDir, a.runId); if (!r) return null;
+  const head = String(readReceiptJson(join(a.runDir, "receipt.json"))?.["head_sha"] ?? "");
+  const claim = (await import("../../commands/issues_run.ts").catch(() => null))?.heldClaim(a.runDir); // the pull request is changed only while its branch is still where this run left it
+  const env = { ...a.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: a.origin, ...(claim ? { _LOKI_CLAIM_FENCE: `${claim.branch} ${claim.tip}` } : {}) };
+  const last = ro.lastCheckOf(a.runDir, a.runId), add = last === "running" ? null : last;
+  const out = a.origin ? await publishResult({ r, notes: lastCheckNotes(add), repoDir: a.repoDir, runDir: a.runDir, headSha: SHA_RE.test(head) ? head : "", pinnedOrigin: a.origin, env, ...(a.scriptPath ? { scriptPath: a.scriptPath } : {}) }) : ["no pinned origin: nothing was posted"];
+  await (await import("../../util/slack_events.ts")).notifyEvent(a.env, "finished", ro.noticeOf(a.repoDir, a.runDir, r));
+  return out;
+}
+
+/** `engine10 deep-post <run-id> <deep-pid> <origin>`: the end of the last check. The deep worker runs the repository's own suites, so it holds no GitHub
+ *  credential; this process runs no repository code. It waits for the worker's pid and for the run's own last event, reads the addendum, writes the run's one
+ *  result (result.json) and puts it where the pull request and the issue show it. A worker that died without an addendum settles the result all the same, so
+ *  nothing stays pending. Only an addendum of the receipt on disk counts; when the run went on and sealed another one, this check changes nothing. Exit 1 when the pull request kept an earlier state. */
 export async function deepPost(args: string[], deps: { pushScriptPath?: string; pushExtraEnv?: Record<string, string>; pollMs?: number; waitCapMs?: number; addendumGraceMs?: number } = {}): Promise<number> {
   const [runId, pidArg = "", origin = ""] = args, pid = Number(pidArg);
   if (!runId || !/^e10-[A-Za-z0-9-]+$/.test(runId) || !Number.isInteger(pid) || pid <= 1) { process.stderr.write("engine10 deep-post: usage: deep-post <run-id> <deep-pid> <origin>\n"); return 2; }
   const repoDir = process.cwd(), runDir = join(repoDir, ".loki", "runs", runId), pollMs = deps.pollMs ?? 2000, capMs = deps.waitCapMs ?? (deepCapS() + 300) * 1000; // NO-DEFAULT-BUDGET: Infinity waits while the deep worker lives (its own guards end it)
-  const alive = (): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
+  const alive = (): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } }, sleep = (): Promise<void> => new Promise((r) => setTimeout(r, pollMs));
   // NO-DEFAULT-BUDGET (fable-planner review): with no cap the wait must still end. It ends when the pid's start time changes (the worker exited and the pid
   // was reused, even by another user, where kill(0) reads EPERM), or once the worker's addendum has existed for addendumGraceMs (the worker writes it last).
   const startOf = (): string => { try { const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000 }); return r.status === 0 ? r.stdout.trim() : ""; } catch { return ""; } };
-  const born = startOf(), addPath = join(runDir, "receipt-addendum-1.json"), graceMs = deps.addendumGraceMs ?? 60_000; let sawAdd: number | null = null;
-  const waiting = (): boolean => { if (!alive() || (born !== "" && startOf() !== born)) return false; if (existsSync(addPath)) { sawAdd ??= Date.now(); if (Date.now() - sawAdd >= graceMs) return false; } return true; };
-  for (const t0 = Date.now(); waiting() && Date.now() - t0 < capMs; ) await new Promise((r) => setTimeout(r, pollMs));
-  const read = (f: string): Record<string, unknown> | null => { try { return JSON.parse(readFileSync(join(runDir, f), "utf8")) as Record<string, unknown>; } catch { return null; } };
-  const receipt = read("receipt.json"), headSha = typeof receipt?.head_sha === "string" && SHA_RE.test(receipt.head_sha) ? receipt.head_sha : "";
-  let prUrl: string | undefined;
-  try { for (const l of readFileSync(join(runDir, "events.jsonl"), "utf8").split("\n")) { if (!l.includes('"pr.opened"')) continue; const u = (JSON.parse(l) as { data?: { url?: unknown } }).data?.url; if (typeof u === "string") prUrl = u; } } catch { /* no events: no comment */ }
-  const add = read("receipt-addendum-1.json"), ok = add !== null && add.run_id === runId && (add.status_state === "success" || add.status_state === "failure" || add.status_state === "error");
-  const still = alive(), state: "success" | "failure" | "error" = ok ? (add!.status_state as "success" | "failure" | "error") : "error";
-  const checks = ok && Array.isArray(add!.checks) ? (add!.checks as { name: string; result: string; reason?: string; base_red?: boolean; base_matches?: string[]; secret_matches?: string[]; load_note?: string; attributed?: boolean; base_compare?: "not_measured" | "differs"; names_changed?: boolean; cmd?: string }[]) : [];
-  const notProven = ok && Array.isArray(add!.not_proven) ? (add!.not_proven as unknown[]).map(String) : [still ? "deep verify still running after its time limit; no result recorded" : "deep verify ended without writing its addendum; no result recorded"];
-  const out = await postDeepResults({ scriptPath: deps.pushScriptPath ?? DEFAULT_PUSH_SH, extraEnv: deps.pushExtraEnv, pinnedOrigin: origin || undefined, prUrl, headSha, repoDir, runDir, checks, notProven, statusState: state, facts: deepCommentFacts(runDir, null) });
+  const { lastCheckOf } = await import("../../util/run_outputs.ts"), checked = (): boolean => { const l = lastCheckOf(runDir, runId); return l !== null && l !== "running"; }, sealed = (): unknown => readReceiptJson(join(runDir, "receipt.json"))?.["receipt_sha256"] ?? null, mine = sealed();
+  const born = startOf(), graceMs = deps.addendumGraceMs ?? 60_000; let sawAdd: number | null = null;
+  const waiting = (): boolean => { if (!alive() || (born !== "" && startOf() !== born)) return false; if (checked()) { sawAdd ??= Date.now(); if (Date.now() - sawAdd >= graceMs) return false; } return true; };
+  for (const t0 = Date.now(); waiting() && Date.now() - t0 < capMs; ) await sleep();
+  const { readEvents } = await import("../events.ts"), { runOwnerAlive } = await import("../../util/run_pid.ts"), ended = (): boolean => runEndedOf(readEvents(join(runDir, "events.jsonl"))) !== "unfinished";
+  while (!ended() && runOwnerAlive(runDir)) await sleep(); // a short check can end before the run that started it has written its last event
+  if (sealed() !== mine) { process.stderr.write(`engine10 deep-post: run ${runId} went on and has a newer result, so this one changes nothing\n`); return 0; }
+  if (!checked()) noLastCheck(runDir, runId, "the last check ended without a result"); // none, torn, or of another run or receipt
+  const out = await endLastCheck({ repoDir, runDir, runId, origin, env: { ...process.env, ...deps.pushExtraEnv }, ...(deps.pushScriptPath ? { scriptPath: deps.pushScriptPath } : {}) }); if (!out) { process.stderr.write(`engine10 deep-post: run ${runId} has no events\n`); return 1; }
   for (const n of out) process.stderr.write(`engine10 deep-post: ${n}\n`);
-  return out.some((n) => n.startsWith("loki/deep-verify status not set") || n.startsWith("push refused")) ? 1 : 0;
+  return out.some((n) => n.startsWith("commit status") || n.startsWith("no pinned origin")) ? 1 : 0;
 }

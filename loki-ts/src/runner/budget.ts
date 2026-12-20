@@ -255,8 +255,8 @@ export function partialUsagePath(lokiRoot: string, iteration: string): string {
 
 const PRICING_FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
 
-// E-98e: prices a killed session's streamed usage, same table a normal record uses; an unmatched model id leaves usd null, never a guess.
-export function recordPartialStreamCost(lokiRoot: string, iterationId: string, info: EfficiencySessionInfo): CostResult {
+// E-98e: prices a running or killed session's streamed usage, same table a normal record uses; an unmatched model id leaves usd null, never a guess.
+export function partialStreamCost(lokiRoot: string, iterationId: string): CostResult {
   const out: CostResult = { usd: null, partialUsd: 0, measuredCount: 0, totalCount: 1, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, model: null, source: "", missing: [iterationId] };
   try {
     const p = partialUsagePath(lokiRoot, iterationId);
@@ -273,9 +273,9 @@ export function recordPartialStreamCost(lokiRoot: string, iterationId: string, i
     }
   } catch { /* no partial file, or unreadable: usd stays null (E-69 semantics) */ }
   if (out.missing.length > 0) out.tokens_measured = { k: 0, n: 1 }; // no usage was read: the record and cost event carry no token keys, never a measured zero (FC-44)
-  writeEfficiencyRecord(lokiRoot, info, out, "partial-stream");
   return out;
 }
+export function recordPartialStreamCost(lokiRoot: string, iterationId: string, info: EfficiencySessionInfo): CostResult { const out = partialStreamCost(lokiRoot, iterationId); writeEfficiencyRecord(lokiRoot, info, out, "partial-stream"); return out; }
 
 /** P12-22r: shared ledger. One JSON line per priced cost, written with a single O_APPEND write (atomic for small lines). Sum = spend of every unit. */
 export function ledgerSum(path: string): number | null {

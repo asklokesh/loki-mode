@@ -1,6 +1,6 @@
 // E-06: harvest result-cost side files (`<lokiRoot>/metrics/result-cost-<iter>.json`, the exact shape writeResultCost in src/runner/sdk_stream_parser.ts writes: {total_cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, model}) into cost-event data. Absent/unreadable/no-total_cost_usd, or a dollar figure with all-zero usage (E-69, the EV-8 failure mode), all mean UNKNOWN: usd null, never 0. E-06b: also writes `<lokiRoot>/metrics/efficiency/iteration-<N>.json`, the shape ENGINE.md section 10 and autonomy/lib/cost-summary.py read (not ours to change). Unlike the removed legacy bash writer (autonomy/run.sh), which always wrote cost_usd (defaulting to 0 when unknown), this omits cost_usd when there is no dollar figure.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"; import type { CostRecords, CostTotals } from "./types.ts"; import { hooks } from "./hooks.ts"; import { type CostBreakdown, costBreakdown } from "../util/cost_breakdown.ts";
-import { join } from "node:path"; import { type ChildBucket, sumChildLedger, withChildren } from "../util/child_ledger.ts"; export { sumChildLedger }; import { sessionPlanEnabled } from "../runner/router/flag.ts";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"; import type { CostRecords, CostTotals, EventEnvelope, SpendNowData } from "./types.ts"; import { hooks } from "./hooks.ts"; import { type CostBreakdown, costBreakdown } from "../util/cost_breakdown.ts";
+import { join } from "node:path"; import { type ChildBucket, runCost, sumChildLedger, withChildren } from "../util/child_ledger.ts"; export { sumChildLedger }; import { sessionPlanEnabled } from "../runner/router/flag.ts";
 
 import { UNMETERED } from "../providers/provider_cost.ts"; export { UNMETERED }; // D48 marker, defined beside neverRan
 
@@ -167,3 +167,14 @@ export const sumRunCosts = (lokiRoot: string, iterations: string[], context: str
 export function costTotalsOf(c: CostResult): CostTotals {
   return { usd: c.usd, ...(c.tokens_measured ? { tokensMeasured: c.tokens_measured } : {}), inputTokens: c.input_tokens, outputTokens: c.output_tokens, cacheReadTokens: c.cache_read_tokens, cacheCreationTokens: c.cache_creation_tokens, cacheReadSeen: c.cache_read_seen === true, cacheCreationSeen: c.cache_creation_seen === true, ...(c.duration_ms !== undefined ? { durationMs: c.duration_ms } : {}), ...(c.records ? { records: c.records } : {}), measuredCount: c.measuredCount, totalCount: c.totalCount, partialUsd: c.partialUsd, unmetered: c.unmetered, ...(c.children ? { children: c.children } : {}) };
 }
+
+/** What the run has cost so far: the sessions and judge calls that ended, plus `live` (the priced usage of those still running, null for one that cannot be priced).
+ *  A reader with only the log passes no `live` and gets the last heartbeat's figure until a session ended after it. null: nothing measured yet, never 0. Pure but for the ledger. */
+export function spendNow(events: readonly EventEnvelope[], quotedUsd: number | null, o: { lokiRoot?: string; live?: readonly (number | null)[] } = {}): SpendNowData {
+  const last = o.live ? undefined : events.findLast((e) => e.type === "spend.now" || e.type === "cost");
+  if (last?.type === "spend.now") return { ...(last.data as unknown as SpendNowData), quoted_usd: quotedUsd };
+  const c = runCost([...events], o.lokiRoot), live = o.live ?? [], usd = c.partialUsd + live.reduce<number>((t, x) => t + (x ?? 0), 0);
+  return { usd: usd > 0 ? usd : null, quoted_usd: quotedUsd, sessions: c.totalCount + live.length };
+}
+/** The one line and the Needs you item are due: the run has cost more than twice the top of its quote. Nothing stops for it. */
+export const passedTwice = (s: SpendNowData): boolean => s.usd !== null && s.quoted_usd !== null && s.usd > 2 * s.quoted_usd;

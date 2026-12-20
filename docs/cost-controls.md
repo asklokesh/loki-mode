@@ -173,7 +173,7 @@ SIGINT or SIGTERM during an engine10 run:
    run started on, and appends `run.completed` with `cancelled: true`,
    `outcome: "CANCELLED"` and the cost folded from the events. `loki status` shows the
    run as `cancelled`, distinct from `FAILED`.
-6. The run summary is printed with `Outcome: CANCELLED` and the process exits **130**.
+6. The run summary is printed with `Outcome: Stopped` and the process exits **130**.
 
 This is driven with a stub
 provider that sleeps.
@@ -191,55 +191,43 @@ See [exit codes](./exit-codes.md) for the full contract.
 
 ## Preview the cost before spending anything
 
-Every `loki "<task>"` start line carries one quote, printed before any session starts:
+A run says what runs in this repository have really cost before it builds anything: one line, once it knows the size of the work (example figures):
 
 ```
-... cap $5.00 (--max-cost); estimate: about $0.19 (range $0.12-$0.39), about 1 min (range 1-5 min), first run in this repo (benchmark prior, loki-default)
+estimate: large runs here cost $1.00 to $12.00, typically $2.00, in 5 to 60 min, typically 10 (3 finished runs, failed and stopped ones included)
 ```
 
-`loki estimate` prints the same quote without starting a run (`--model M`, `--provider P`
-and `--json` are accepted). Where the numbers come from:
+`loki estimate` prints the same without starting a run (`--provider P` and `--json` are accepted).
 
-- **First run in a repo, or fewer than 3 verified runs of the project shape.** The quote
-  is a benchmark prior: the p10 to p90 range and the median of the measured cost and wall
-  time of Loki runs in the committed citable head-to-head results
-  (`benchmarks/h2h/results`, the file list is `PRIOR_SOURCES` in
-  `loki-ts/src/runner/router/cost_preview.ts`, and `tests/min/outcome-metrics.sh`
-  recomputes every number from those files). A plain `loki start` quotes the
-  `loki-default` band (24 runs): about $0.19, range $0.12-$0.39, about 1 min, range 1-5 min.
-  `loki start --haiku` and `LOKI_ROUTER=auto` quote the `loki-haiku-flag` band (96 runs).
-  A pinned model quotes its own family band.
-- **After 3 verified runs of the same project shape in this repo.** The quote is the
-  median and range of those runs' own cost and time, labelled "from K prior runs of shape S".
-- **Large issues are quoted as large.** For an issue, the run's own sizing rule (no model
-  call) reads the issue's structure and labels before any spend. An issue it calls large
-  (several solution parts, several acceptance criteria, backend and frontend, or an epic
-  label) is quoted "for a large issue": from 3 finished large runs in this repo when they
-  exist, otherwise at 4.5x to 7.5x the usual quote, with the usual quote shown after it and
-  no minutes. The multiplier comes from one large issue measured twice (4.9x and 7.3x its
-  unsized quote). `loki issues run` and the Hub's start card quote each issue at its own size.
-- **Otherwise never from task text.** A model with no benchmark row (an opencode model) prints
-  `NOT AVAILABLE (reason)`, never a guess.
-- **Subscription runs.** The dollars are what the same usage would cost at API prices,
-  not an amount billed to you.
+- **The runs counted** are the newest 50 that finished in this repository with a measured cost, those that failed and those you
+  stopped included, because they cost money too. Runs in managed worktrees count as well. A run with a session nobody priced is left
+  out rather than counted low, and so is a run that found the work already there, because it built nothing.
+- **The size.** The run quotes runs of its own size when 3 of that size have finished, else every run here. A run that goes on with a
+  pull request has the size of what is open there. When only a check is open, no session builds, so there is nothing to quote.
+- **No history.** With no finished run, or none with a measured cost, the line says which: `estimate: no history here: ...`. Loki shows
+  no number it did not measure.
+- **Subscription runs.** The dollars are what the same usage would cost at API prices, not an amount billed to you.
 
-Switches: `LOKI_COST_PREVIEW=0` turns every quote surface off, `LOKI_COST_PRIOR=0` drops the
-first-run prior (the line then reads NOT AVAILABLE until history exists), and
-`LOKI_COST_CONFIRM=1` asks y/N before a run starts.
+The quote is not a cap. `--max-cost` sets one, and the line warns when the highest run here cost more than it.
+`LOKI_COST_PREVIEW=0` turns the quote off, and `LOKI_COST_CONFIRM=1` asks y/N before a run starts.
 
-How accurate the quote was: `loki stats --outcomes` prints a `Quote accuracy` row, how many
-of the last 50 sealed runs landed inside the quoted dollar range and the median error against
-the quoted middle (`quote_accuracy` in `--json`).
+`loki stats --outcomes` prints how often the quote held: how many of the last 50 sealed runs cost what was quoted, and the median
+error against the quoted middle (`quote_accuracy` in `--json`).
 
-What the quote is not:
+## What the run is spending now
 
-- The prior comes from small benchmark tasks, so it under-quotes large real work until the
-  repo has its own history. The range is shown for that reason.
-- The default band was measured on one account whose Claude Code default model is not
-  recorded (its cost tracks the Opus band, so a Sonnet-default or Pro user is over-quoted).
-- Quote accuracy counts sealed runs only. A run that ended without a receipt has no
-  actual cost on a receipt and is not in the row, so the figure reads optimistic.
-- It is not a cap. The cap is the separate `cap $X` clause on the same line.
+Every 30 seconds a running session records the run's dollars so far, its own included (event `spend.now`). When they pass twice the
+highest amount quoted, Loki says so once and goes on. Only a cap you set stops a run; `loki stop` ends it and keeps the work.
+
+## What decides how much a run may spend
+
+- **What is left to do.** Before it builds, Loki reads the request and the code. On an issue that looks done it opens the files,
+  asks what is missing and runs the tests of what it found. Nothing missing ends the run there, with the evidence and the command
+  that builds it anyway. A little missing means only that is built. A failing test means the whole request is built. With the
+  judges off (`LOKI_JUDGE=off`) nothing is looked for first and the whole request is built.
+- **One size.** The same reading gives the run its size. The size no longer comes from words in the request.
+- **Plain sessions.** A run uses one session at a time for the build, whatever its size. `LOKI_E10_ULTRACODE=1` lets a session start
+  its own agents; their cost is part of the run's.
 
 For the older loop, `loki plan ./prd.md --json` reports complexity, estimated iterations,
 token usage and cost without executing. No provider call, no spend.

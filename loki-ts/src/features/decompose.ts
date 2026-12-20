@@ -1,7 +1,6 @@
 // D61 slice 8: deterministic decomposer. Splits a spec into requirement items, maps each to a write set,
 // unions units whose write sets overlap, and serializes shared files. Pure: no I/O, no model calls, same input gives a byte-identical DAG. Called by features/speed/route.ts (free-text and spec tasks); deliverables() is the one large rule for sizing, startIssueEpic and triage.
 import type { RepoMap } from "../engine10/repomap.ts";
-import { haikuRun } from "../util/claude_model.ts";
 
 export interface DecomposeOpts {
   /** Keyword selection over the repo map (context.ts selectRelevantFiles shape). */
@@ -46,19 +45,15 @@ export function parseItems(spec: string): string[] {
  *  Implementation, Deliverables, Scope, Requirements, Tasks, Features, Changes, Goals, Plan, TODO) is a part; under an acceptance-like one (Acceptance,
  *  Criteria, Definition of done) it is a criterion, as is a task-list checkbox anywhere else; a list with no heading or label above it counts as parts;
  *  items under any other markdown heading, or under a label naming context (Problem, Steps to reproduce, Expected, Environment), count as nothing.
- *  Only top-level items (indent under 2) count. `stack` is a backend word and a frontend word both present. Large = at least two of: parts >= 4,
- *  criteria >= 4, stack. A declared epic (a label epic, umbrella, tracking or meta) is large on its own. This is the one definition of large:
- *  engine10/sizing.ts sizeTask, commands/issues_run.ts startIssueEpic and the `loki backlog` triage router (features/triage.ts) all call it.
- *  Deterministic and pure: the E-45 sizing path makes no model call, so this only decides whether a split is asked for; the
- *  split itself stays the model's (MASS-2, Engine Law L0). */
-export interface Deliverables { parts: number; criteria: number; stack: boolean; large: boolean; reason: string }
+ *  Only top-level items (indent under 2) count. Large = at least 4 parts and at least 4 criteria. A declared epic (a label epic, umbrella, tracking or meta)
+ *  is large on its own. This is the one rule for large where no model has read the request: engine10/sizing.ts sizeTask (the fallback), commands/issues_run.ts
+ *  startIssueEpic and the `loki backlog` triage router (features/triage.ts). A run's own size is the understand call's. */
+export interface Deliverables { parts: number; criteria: number; large: boolean; reason: string }
 const SOLUTION_WORD = /\b(solution|proposal|proposed|implementation|deliverables?|scope|requirements?|tasks?|features?|changes|goals?|plan|todo|work items?)\b/i;
 const ACCEPT_WORD = /\b(acceptance|criteria|definition of done|done when)\b/i;
 const CONTEXT_WORD = /\b(problem|background|context|motivation|reproduce|steps|expected|actual|observed|environment|notes?|logs?|errors?|trace|screenshots?|current)\b/i;
 const LABEL_RE = /^\s{0,3}(?:\*\*|__)?([A-Za-z][\w /&-]{0,60}?)(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*$/;
 const kindOf = (t: string): "solution" | "accept" | undefined => (ACCEPT_WORD.test(t) ? "accept" : SOLUTION_WORD.test(t) ? "solution" : undefined);
-const BACKEND_WORD = /\b(backend|back-end|server|api|endpoints?|routes?|database|sql|postgres(?:ql)?|mysql|sqlite|migrations?|fastify|express|django|flask|rails|graphql)\b/i;
-const FRONTEND_WORD = /\b(frontend|front-end|ui|react|vue|svelte|angular|components?|pages?|css|tailwind|dashboard|autocomplete)\b/i;
 export const LARGE_PARTS = 4, LARGE_CRITERIA = 4;
 export const EPIC_LABEL_RE = /^(?:epic|umbrella|tracking|meta)$/i;
 /** The labels of the issue this engine run works on: the supervisor puts issue.json's labels in LOKI_E10_ISSUE_LABELS (a JSON string array)
@@ -94,11 +89,9 @@ export function deliverables(task: string, labels: readonly string[] = issueLabe
     const label = /[:*_]\s*$/.test(l) || /^\s*(?:\*\*|__)/.test(l) ? LABEL_RE.exec(l)?.[1] : undefined;
     if (label !== undefined) section = kindOf(label) ?? (CONTEXT_WORD.test(label) ? "other" : section);
   }
-  const stack = BACKEND_WORD.test(task) && FRONTEND_WORD.test(task);
-  const hits = [parts >= LARGE_PARTS, criteria >= LARGE_CRITERIA, stack].filter(Boolean).length;
   const epic = labels.map((l) => l.trim().toLowerCase()).find((l) => EPIC_LABEL_RE.test(l));
-  const structure = `structure: ${parts} solution part(s), ${criteria} acceptance criteria, ${stack ? "backend and frontend" : "one side of the stack"}`;
-  return { parts, criteria, stack, large: Boolean(epic) || hits >= 2, reason: epic ? `label ${epic}` : structure };
+  const structure = `structure: ${parts} solution part(s), ${criteria} acceptance criteria`;
+  return { parts, criteria, large: Boolean(epic) || (parts >= LARGE_PARTS && criteria >= LARGE_CRITERIA), reason: epic ? `label ${epic}` : structure };
 }
 const MS_HEAD_RE = /^\s{0,3}#{1,6}\s+Milestone\s+(\d+)\s*(?:[:.-]\s*(.*?))?\s*#*\s*$/i;
 const MS_KEY_RE = /^milestones:\s*$/i;

@@ -1,7 +1,7 @@
 // D82-LIVELINE: quiet-mode live status line. Presentation only, kept in e10ext so the D29 core budget holds.
 // AWE-1 (LOKI_AWE_DIFF_EARLY): the candidate diff the moment implement ends, labelled "candidate, not yet checked" until a verify stage completes, with each check ticking in under it.
 // AWE-3 (LOKI_AWE_LIVE_COST): the status line carries the run's elapsed time and its spend so far from cost events. Both read events only: no model call, no stage order change.
-import { formatDuration, spendSoFar } from "../engine10/output.ts";
+import { formatDuration, spendSoFar, spentWords } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { terminalWidth } from "../util/term_width.ts";
 import { controlRunLink, runBaseOverride } from "../util/run_outputs.ts";
@@ -76,7 +76,7 @@ export class LiveLine {
     if (this.closed) return;
     if (typeof e.run === "string" && e.run) this.runId = e.run;
     const cp = e.data?.control_plane_url; if (typeof cp === "string" && cp) this.url = cp;
-    if (aweOn("LOKI_AWE_LIVE_COST", this.env)) { this.seen.push(e as EventEnvelope); if (e.type === "cost") { try { this.spent = (this.o.spend ?? ((ev) => spendSoFar(ev, this.o.repoDir ? `${this.o.repoDir}/.loki` : undefined)))(this.seen).replace(/^\((.*)\)$/, "$1"); } catch { /* display only */ } } }
+    if (aweOn("LOKI_AWE_LIVE_COST", this.env)) { this.seen.push(e as EventEnvelope); if (e.type === "spend.now") this.spent = spentWords(typeof e.data["usd"] === "number" ? e.data["usd"] : null); if (e.type === "cost") { try { this.spent = (this.o.spend ?? ((ev) => spendSoFar(ev, this.o.repoDir ? `${this.o.repoDir}/.loki` : undefined)))(this.seen).replace(/^\((.*)\)$/, "$1"); } catch { /* display only */ } } }
     if (e.type === "stage.started" && e.stage) this.cur = { stage: e.stage, at: this.now(), announced: false, turns: 0 };
     else if (/^stage\.(completed|failed|skipped)$/.test(e.type) && e.stage) {
       if (e.type === "stage.completed" && typeof e.data.duration_s === "number") this.done = { stage: e.stage, s: e.data.duration_s };

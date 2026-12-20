@@ -27,9 +27,9 @@ if (a1 === "--child-lease") {
 if (a1 === "--child-claim") { // --child-claim <clone> <run dir> <run id> <go file>: one racer of K1, through the real engine10-push.sh against the clone's local bare origin
   const ir = await import(join(ROOT, "loki-ts/src/commands/issues_run.ts"));
   await waitFor(a5!);
-  const head = spawnSync("git", ["-C", a2!, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), origin = spawnSync("git", ["-C", a2!, "config", "--get", "remote.origin.url"], { encoding: "utf8" }).stdout.trim();
-  const r = ir.takeClaim({ repoDir: a2!, runDir: a3!, runId: a4!, issue: 7, parent: head, slug: null, sh: ir.claimSh(a2!, origin), leaseHeld: false });
-  process.stdout.write(`${r.kind.toUpperCase()} ${a4} ${r.line}\n`);
+  const origin = spawnSync("git", ["-C", a2!, "config", "--get", "remote.origin.url"], { encoding: "utf8" }).stdout.trim();
+  const r = ir.takeClaim({ issue: 7, runId: a4!, who: "t", sh: ir.claimSh(a2!, origin), leaseHeld: false });
+  process.stdout.write(`${r.kind.toUpperCase()} ${a4} ${r.claim?.run_id ?? ""}\n`);
   process.exit(0);
 }
 if (a1 === "--child-append") {
@@ -195,6 +195,8 @@ await leg("E1 listRuns pairs start and end lines; a corrupt line is skipped", ()
   rr.appendRun(d, { ev: "end", run_id: "r9", host_id: "h1", ended_at: "x", verdict: null, pr_url: null, pushed: null, worktree: "none", kept_reason: null, copy: null });
   const l = rr.listRuns(d);
   eq(l.map((p: any) => [p.start.run_id, p.end?.verdict ?? null]), [["r1", "VERIFIED"], ["r2", null]], "pairs");
+  for (const verdict of ["FAILED", "PARTIAL"]) rr.appendRun(d, { ev: "end", run_id: "r2", host_id: "h1", ended_at: "2026-12-09T03:00:00Z", verdict, pr_url: null, pushed: null, worktree: "none", kept_reason: null, copy: null });
+  eq(rr.listRuns(d)[1]!.end?.verdict, "PARTIAL", "a stopped run that went on: its newest end line");
   eq(mode(join(d, "runs.jsonl")), "600", "runs.jsonl mode");
   throws(() => rr.appendRun(d, { ev: "start", run_id: 5 } as any), "malformed line");
 });
@@ -321,16 +323,17 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   mkdirSync(join(clone2, ".loki"), { recursive: true });
   writeFileSync(join(clone2, ".loki", "run.lock"), JSON.stringify({ pid: c.pid, start: processStartTime(c.pid!), argv: [], run_id: "live1" }));
   const s = (id: string, issue: number | null) => ({ ev: "start" as const, run_id: id, host_id: rawHostId(), source_id: sourceId(clone2), path: clone2, kind: "user" as const, issue, branch: "b", started_at: "t" });
-  rr.appendRun(d, s("live1", null)); rr.appendRun(d, s("dead1", null));
+  rr.appendRun(d, s("live1", null)); rr.appendRun(d, s("dead1", null)); rr.appendRun(d, { ev: "end", run_id: "live1", host_id: rawHostId(), ended_at: "t", verdict: "FAILED", pr_url: null, pushed: null, worktree: "none", kept_reason: null, copy: null }); // stopped once, running again
   const got = rr.otherLiveRuns(base).map((r: any) => r.run_id), fromClone = rr.otherLiveRuns(clone2).map((r: any) => r.run_id);
   c.kill();
   eq(got, ["live1"], "from base"); eq(fromClone, [], "the folder itself is not 'other'");
 });
 
-// ---- claims (ADR-0007 items 1 and 2: loki-ts/src/commands/issues_run.ts CLAIM-FENCE, autonomy/lib/engine10-push.sh claim/lease-push/release/ref-tip,
-// push-pr --lease, stages/pr.ts). Every leg runs the real engine10-push.sh against a local bare origin (plain git, rung L1), so no network is touched.
+// ---- claims (ADR-0007 items 1 and 2: loki-ts/src/commands/issues_run.ts "THE CLAIM", autonomy/lib/engine10-push.sh claim, claim-read, claim-drop, push-pr
+// --lease, pr-close, stages/pr.ts). The real engine10-push.sh against a local bare origin (plain git), so no network is touched.
 {
   const ir = await import(join(ROOT, "loki-ts/src/commands/issues_run.ts"));
+  const rr2 = await import(join(ROOT, "loki-ts/src/util/receipt_record.ts"));
   const PUSH = join(ROOT, "autonomy/lib/engine10-push.sh");
   const mkOrigin = (name: string) => { const o = join(T, `${name}.git`); g(T, "init", "-q", "--bare", "-b", "main", o); const seed = mkRepo(`${name}-seed`); g(seed, "branch", "-M", "main"); g(seed, "remote", "add", "origin", o); g(seed, "push", "-q", "origin", "main"); return o; };
   const cloneOf = (o: string, name: string) => { const d = join(T, name); g(T, "clone", "-q", o, d); return realpathSync(d); };
@@ -339,201 +342,89 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   const commit = (d: string, f: string, txt: string) => { writeFileSync(join(d, f), txt); g(d, "add", f); g(d, "commit", "-qm", f); return g(d, "rev-parse", "HEAD"); };
   const runDirOf = (d: string, id: string) => { const r = join(d, ".loki", "runs", id); mkdirSync(r, { recursive: true }); return r; };
 
-  await leg("K1 two processes race to claim one issue: exactly one wins, the other stops with the holder's run named (three rounds)", async () => {
+  const REF = (n: number) => `refs/loki/claims/issue-${n}`, refOn = (o: string, r: string) => spawnSync("git", ["--git-dir", o, "rev-parse", "-q", "--verify", r], { encoding: "utf8" }).stdout.trim();
+  const take = (d: string, o: string, issue: number, runId: string, x: Record<string, unknown> = {}) => ir.takeClaim({ issue, runId, who: "Ana Ruiz", sh: ir.claimSh(d, o), leaseHeld: false, ...x });
+
+  await leg("K1 two processes race to claim one issue: exactly one wins, the other stops with the holder's run and person named (three rounds); the claim is in no branch, and nothing of it is in the winner's repository", async () => {
     for (let round = 0; round < 3; round++) {
       const o = mkOrigin(`k1o${round}`), a = cloneOf(o, `k1a${round}`), b = cloneOf(o, `k1b${round}`), go = join(T, `k1go${round}`);
       const kids = [[a, "e10-20261210T000000Z-aaa" + round], [b, "e10-20261210T000000Z-bbb" + round]].map(([d, id]) => { const c = spawn(process.execPath, [self!, "--child-claim", d!, runDirOf(d!, id!), id!, go], { stdio: ["ignore", "pipe", "pipe"], env: { ...gitEnv } }); let t = ""; c.stdout!.on("data", (x) => { t += String(x); }); return new Promise<string>((res) => c.on("close", () => res(t.trim()))); });
       await sleep(300); writeFileSync(go, "go");
-      const got = await Promise.all(kids), won = got.filter((x) => x.startsWith("CLAIMED ")), held = got.filter((x) => x.startsWith("HELD "));
-      eq([won.length, held.length], [1, 1], `round ${round}: ${JSON.stringify(got)}`);
-      const winner = won[0]!.includes("aaa") ? a : b, tip = tipOn(o, "loki/issue-7"), rec = ir.readClaim(join(winner, ".loki", "runs", won[0]!.includes("aaa") ? "e10-20261210T000000Z-aaa" + round : "e10-20261210T000000Z-bbb" + round));
-      eq(rec?.tip, tip, "the winner's claim record is the branch tip"); yes(held[0]!.includes(`held by run ${rec!.run_id}`) && held[0]!.includes("loki claim --takeover 7"), `holder line: ${held[0]}`);
-      const msg = g(winner, "log", "-1", "--format=%B", tip), tr = ir.parseClaimTrailers(msg);
-      eq([tr.run, tr.machine, tr.issue, g(winner, "rev-parse", `${tip}^`) === tr.base], [rec!.run_id, ir.machineId(), 7, true], "claim trailers: run id, host-free machine id, base");
-      yes(!msg.includes((await import("node:os")).hostname()), "the claim commit names no host");
+      const got = (await Promise.all(kids)).map((x) => x.split(" ")), won = got.filter((x) => x[0] === "CLAIMED"), held = got.filter((x) => x[0] === "HELD");
+      eq([won.length, held.length], [1, 1], `round ${round}: ${JSON.stringify(got)}`); eq(held[0]![2], won[0]![1], "the loser is told the winner's run");
+      const tip = refOn(o, REF(7)), winner = won[0]![1]!.includes("aaa") ? a : b, c = ir.readClaimRef(7, ir.claimSh(winner, o));
+      eq([c.tip, c.run, c.machine], [tip, won[0]![1], ir.machineId()], "claim"); eq([spawnSync("git", ["--git-dir", o, "for-each-ref", "--format=%(refname)", "refs/heads"], { encoding: "utf8" }).stdout.trim(), spawnSync("git", ["--git-dir", o, "log", "-1", "--format=%P|%T", tip], { encoding: "utf8" }).stdout.trim()], ["refs/heads/main", "|4b825dc642cb6eb9a060e54bf8d69288fbee4904"], "no branch, no parent, no file");
+      yes(spawnSync("git", ["-C", winner, "cat-file", "-e", tip]).status !== 0, "the claim is not in the winner's repository"); yes(!spawnSync("git", ["--git-dir", o, "log", "-1", "--format=%B", tip], { encoding: "utf8" }).stdout.includes((await import("node:os")).hostname()), "the claim names no host");
     }
   });
-
-  // K2..K4 share one claimed run: A claims #8, builds on its claim commit, pushes once through runPr.
-  const o2 = mkOrigin("k2o"), A = cloneOf(o2, "k2a"), B = cloneOf(o2, "k2b"), idA = "e10-20261210T000001Z-aaaa", rdA = runDirOf(A, idA);
-  writeFileSync(join(rdA, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 8, title: "t", body: "b" }));
-  const baseA = g(A, "rev-parse", "HEAD"), c2 = ir.takeClaim({ repoDir: A, runDir: rdA, runId: idA, issue: 8, parent: baseA, slug: null, sh: ir.claimSh(A, o2), leaseHeld: false });
-  g(A, "checkout", "-q", "-b", `loki/${idA}`); g(A, "merge", "--ff-only", "-q", (c2 as any).rec?.tip ?? "HEAD"); const workA = commit(A, "w.txt", "work\n");
-  // a wrapper push script that logs every mode it is asked for, then runs the real one; MOVE_AFTER_PUSH moves the branch right after push-pr (a takeover between the push and the side effects)
-  const wrap = join(T, "k-wrap.sh"), wlog = join(T, "k-wrap.log");
-  writeFileSync(wrap, `#!/usr/bin/env bash\nprintf '%s\\n' "$1" >> "${wlog}"\nbash "${PUSH}" "$@"; rc=$?\nif [ "$1" = push-pr ] && [ -n "\${MOVE_AFTER_PUSH:-}" ] && [ "$rc" = 0 ]; then git --git-dir "${o2}" update-ref refs/heads/"$3" "\${MOVE_AFTER_PUSH}"; fi\nexit $rc\n`); chmodSync(wrap, 0o755);
-  const { runPr } = await import(join(ROOT, "loki-ts/src/engine10/stages/pr.ts"));
-  const prRun = async (repo: string, runId: string, runDir: string, branch: string, base: string) => { writeFileSync(wlog, ""); return await runPr({ runId, repoDir: repo, runDir, baseSha: base, branch, provider: "claude", model: "sonnet", deep: false, capS: 0, pinnedOrigin: o2, emit: () => {}, noDeep: true, outputs: () => ({ seal: { verdict: "PARTIAL", not_proven: [], receipt_path: null, receipt_sha256: null }, intake: { task: "t", base_sha: base }, verify: { changed_files: [] } }) } as never, new AbortController().signal, { pushScriptPath: wrap }) as { status: string; reason?: string; data: Record<string, unknown> }; };
-
-  await leg("K2a a claimed run pushes its work to loki/issue-<n> as a fast-forward of its claim, keeps its local branch name, and records the pushed tip as its next lease", async () => {
-    eq(c2.kind, "claimed", `claim: ${c2.line}`);
-    const r = await prRun(A, idA, rdA, `loki/${idA}`, baseA);
-    eq([r.status, tipOn(o2, "loki/issue-8"), tipOn(o2, `loki/${idA}`)], ["completed", workA, ""], `pr stage: ${r.reason ?? ""}`);
-    eq(ir.readClaim(rdA)?.tip, workA, "claim.json tip after the push"); eq(ir.pushedBranchOf(rdA, idA), "loki/issue-8", "pushedBranchOf");
+  await leg("K2 a claimed run's pull request holds the run's own commits and no commit of Loki's; its branch is loki/<run id>", async () => {
+    const o = mkOrigin("k2o"), d = cloneOf(o, "k2a"), id = "e10-20261210T000001Z-aaaa", rd = runDirOf(d, id), b0 = g(d, "rev-parse", "HEAD"); eq(take(d, o, 8, id).kind, "claimed", "claim");
+    writeFileSync(join(rd, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 8, title: "t", body: "b" })); g(d, "checkout", "-q", "-b", `loki/${id}`); const work = commit(d, "w.txt", "work\n");
+    const { runPr } = await import(join(ROOT, "loki-ts/src/engine10/stages/pr.ts"));
+    const r = await runPr({ runId: id, repoDir: d, runDir: rd, baseSha: b0, branch: `loki/${id}`, provider: "claude", model: "sonnet", deep: false, capS: 0, pinnedOrigin: o, emit: () => {}, noDeep: true, outputs: () => ({ seal: { verdict: "PARTIAL", not_proven: [], receipt_path: null, receipt_sha256: null }, intake: { task: "t", base_sha: b0 }, verify: { changed_files: [] } }) } as never, new AbortController().signal, {}) as { status: string; reason?: string };
+    eq([r.status, spawnSync("git", ["--git-dir", o, "rev-list", `main..loki/${id}`], { encoding: "utf8" }).stdout.trim(), ir.pushedBranchOf(rd, id), refOn(o, "refs/heads/loki/issue-8")], ["completed", work, `loki/${id}`, ""], `pr stage: ${r.reason ?? ""}`);
   });
-  await leg("K2b loki claim --takeover pushes one empty fast-forward commit leased on the tip it showed; the paused holder's next push is then refused (exit 6) and it makes no further side effect", async () => {
-    const idP = "e10-20261210T000001Z-pppp", rdP = runDirOf(A, idP); g(A, "checkout", "-q", "main");
-    writeFileSync(join(rdP, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 10, title: "t", body: "b" }));
-    const cp = ir.takeClaim({ repoDir: A, runDir: rdP, runId: idP, issue: 10, parent: baseA, slug: null, sh: ir.claimSh(A, o2), leaseHeld: false });
-    g(A, "checkout", "-q", "-b", `loki/${idP}`, (cp as any).rec.tip); const paused = commit(A, "p.txt", "paused work\n"), claimTip = (cp as any).rec.tip as string;
-    const said: string[] = [], rc = await ir.runClaim(["--takeover", "10", "--yes"], { repoDir: B, out: (x: string) => { said.push(x); } });
-    const tip = tipOn(o2, "loki/issue-10");
-    eq([rc, g(B, "rev-parse", `${tip}^`), g(B, "rev-parse", `${tip}^{tree}`) === g(B, "rev-parse", `${claimTip}^{tree}`)], [0, claimTip, true], `takeover: ${said.join("")}`);
-    yes(said.join("").includes(`is at ${claimTip.slice(0, 12)}, committed `) && said.join("").includes(`by run ${idP} (this machine)`), `takeover shows the tip, its time and holder: ${said.join("")}`);
-    const r = await prRun(A, idP, rdP, `loki/${idP}`, baseA), modes = readFileSync(wlog, "utf8").split("\n").filter(Boolean);
-    eq([r.status, tipOn(o2, "loki/issue-10"), modes], ["failed", tip, ["push-pr"]], `paused holder: ${r.reason}`);
-    yes(/^claim lost: /.test(r.reason ?? "") && (r.reason ?? "").includes("loki claim --takeover 10") && (r.reason ?? "").includes(`kept on loki/${idP}`), `reason: ${r.reason}`);
-    yes(/ The holder(?:'s pull request: | is run (?:e10|takeover)-)/.test(r.reason ?? ""), `the stop names the holder (its pull request, else its run): ${r.reason}`);
-    eq([ir.heldClaim(rdP), g(A, "rev-parse", `loki/${idP}`)], [null, paused], "the lost claim is no longer held; the local work is kept");
-  });
-  await leg("K2c a takeover between the push and the side effects: the branch is read again before each one, and none is made once it moved", async () => {
-    const o3 = mkOrigin("k2co"), C = cloneOf(o3, "k2c"), id = "e10-20261210T000002Z-cccc", rd = runDirOf(C, id), b0 = g(C, "rev-parse", "HEAD");
-    writeFileSync(join(rd, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 9, title: "t", body: "b" }));
-    const cl = ir.takeClaim({ repoDir: C, runDir: rd, runId: id, issue: 9, parent: b0, slug: null, sh: ir.claimSh(C, o3), leaseHeld: false });
-    g(C, "checkout", "-q", "-b", `loki/${id}`); g(C, "merge", "--ff-only", "-q", (cl as any).rec.tip); commit(C, "x.txt", "x\n");
-    const w3 = join(T, "k-wrap3.sh"); writeFileSync(w3, readFileSync(wrap, "utf8").replaceAll(o2, o3)); chmodSync(w3, 0o755);
-    writeFileSync(wlog, ""); process.env["MOVE_AFTER_PUSH"] = (cl as any).rec.tip;
-    const r = await runPr({ runId: id, repoDir: C, runDir: rd, baseSha: b0, branch: `loki/${id}`, provider: "claude", model: "sonnet", deep: false, capS: 0, pinnedOrigin: o3, emit: () => {}, noDeep: true, outputs: () => ({ seal: { verdict: "PARTIAL", not_proven: [], receipt_path: null, receipt_sha256: null }, intake: { task: "t", base_sha: b0 }, verify: { changed_files: [] } }) } as never, new AbortController().signal, { pushScriptPath: w3 }) as { status: string; data: { not_proven?: string[] } };
-    delete process.env["MOVE_AFTER_PUSH"];
-    const modes = readFileSync(wlog, "utf8").split("\n").filter(Boolean);
-    yes(r.status === "completed" && (r.data.not_proven ?? []).some((n) => n.startsWith("claim taken over after this run's push")), `not proven: ${JSON.stringify(r.data.not_proven)}`);
-    eq(modes.filter((m) => m !== "push-pr" && m !== "ref-tip"), [], `side effects after the takeover: ${JSON.stringify(modes)}`);
-  });
-  await leg("K3 no rewrite of a claimed branch: a leased push that is not a fast-forward is refused (exit 7) even when the lease matches, and the claim code never rebases, amends or force-pushes", () => {
-    const tip = tipOn(o2, "loki/issue-8"); g(B, "fetch", "-q", "origin", "loki/issue-8"); g(B, "checkout", "-q", "-b", "side", "origin/main"); commit(B, "s.txt", "s\n");
-    const r = pushSh(B, o2, ["lease-push", B, "loki/issue-8", tip, "refs/heads/side"]);
-    eq([r.status, tipOn(o2, "loki/issue-8")], [7, tip], `lease-push: ${r.stderr}`);
-    const r2 = pushSh(B, o2, ["push-pr", B, "loki/issue-8", "t", wlog, "--lease", tip, "--src", "refs/heads/side"]);
-    eq([r2.status, tipOn(o2, "loki/issue-8")], [7, tip], `push-pr --lease: ${r2.stderr}`);
-    const src = readFileSync(join(ROOT, "loki-ts/src/commands/issues_run.ts"), "utf8"), part = src.slice(src.indexOf("// ---- CLAIM-FENCE"), src.indexOf("function originSlug(")), sh = readFileSync(PUSH, "utf8");
-    for (const w of ['"rebase"', '"--amend"', '"--force"', '"-f"', "reset --hard"]) yes(!part.includes(w), `issues_run.ts claim code holds ${w}`);
-    yes(!/push -q "\$origin" "\+|push[^\n]*--force[ "]/.test(sh), "engine10-push.sh holds a plain force push");
-  });
-  await leg("K4 continuing a draft is a takeover of its branch leased on the head it read: it is said in the output, a moved branch stops the run before any spend, and the push is leased (a commit on the remote tip lands on the retried lease, one beside it is refused)", async () => {
-    const o4 = mkOrigin("k4o"), D = cloneOf(o4, "k4d"), id = "e10-20261210T000003Z-dddd", rd = runDirOf(D, id), b0 = g(D, "rev-parse", "HEAD");
+  await leg("K4 going on with a pull request: its branch must still be where it was read, the push is leased on that head (a commit on the remote tip lands on the retried lease, one beside it is refused), and no branch is ever written over", async () => {
+    const o4 = mkOrigin("k4o"), D = cloneOf(o4, "k4d"), id = "e10-20261210T000003Z-dddd", rd = runDirOf(D, id), b0 = g(D, "rev-parse", "HEAD"), body = join(T, "k4-body"); writeFileSync(body, "b");
     g(D, "checkout", "-q", "-b", "loki/e10-20261201T000000Z-abcd"); const h = commit(D, "d.txt", "draft\n"); g(D, "push", "-q", "origin", "loki/e10-20261201T000000Z-abcd");
     const cont = { pr_url: "https://github.com/acme/fixture/pull/3", branch: "loki/e10-20261201T000000Z-abcd", head_sha: h, base_sha: b0, holds: ["x"], holds_from: "the pull request body" };
-    const ok = ir.continueClaim({ runDir: rd, runId: id, issue: 3, cont, sh: ir.claimSh(D, o4) });
-    yes(ok.kind === "claimed" && ok.line.includes("continuing is a takeover of loki/e10-20261201T000000Z-abcd, leased on its head"), `line: ${ok.line}`);
-    eq([ir.readClaim(rd)?.mode, ir.readClaim(rd)?.tip], ["continue", h], "claim record");
-    const next = commit(D, "d2.txt", "more\n"), r = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h]);
-    eq([r.status, tipOn(o4, cont.branch)], [0, next], `leased continue push: ${r.stderr}`);
-    const stale = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h]);
-    // 5dd9687e2: a lease on this run's own older push (h) is retried once on the remote tip when h is under that tip and the tip under the new
-    // commit (the process died before it recorded the tip), so it lands; a commit that does not hold the remote tip (built on h beside it) is refused.
-    const again = commit(D, "d3.txt", "again\n"), stale2 = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h]);
-    g(D, "checkout", "-q", "-b", "k4-side", h); commit(D, "side.txt", "side\n"); const side = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h, "--src", "refs/heads/k4-side"]);
-    eq([stale.status, stale2.status, side.status, tipOn(o4, cont.branch)], [0, 0, 6, again], "same tip again is a no-op; a newer commit on the remote tip lands on the retried lease; a commit beside the remote tip leased on the old head is refused");
-    g(D, "checkout", "-q", cont.branch);
-    const moved = ir.continueClaim({ runDir: runDirOf(D, id + "x"), runId: id + "x", issue: 3, cont, sh: ir.claimSh(D, o4) });
-    yes(moved.kind === "held" && moved.line.includes("moved to") && moved.line.includes("Nothing was run"), `moved: ${moved.line}`);
+    eq(ir.continueClaim({ runDir: rd, runId: id, issue: 3, cont, sh: ir.claimSh(D, o4) }), { ok: true }, "go on"); eq([ir.heldClaim(rd)?.mode, ir.heldClaim(rd)?.tip], ["continue", h], "lease");
+    const next = commit(D, "d2.txt", "more\n"), r = pushSh(D, o4, ["push-pr", D, cont.branch, "t", body, "--lease", h]); eq([r.status, tipOn(o4, cont.branch)], [0, next], `leased push: ${r.stderr}`);
+    const again = commit(D, "d3.txt", "again\n"), late = pushSh(D, o4, ["push-pr", D, cont.branch, "t", body, "--lease", h]);
+    g(D, "checkout", "-q", "-b", "k4-side", h); commit(D, "side.txt", "side\n"); const side = pushSh(D, o4, ["push-pr", D, cont.branch, "t", body, "--lease", h, "--src", "refs/heads/k4-side"]), back = pushSh(D, o4, ["push-pr", D, cont.branch, "t", body, "--lease", again, "--src", "refs/heads/k4-side"]);
+    eq([late.status, side.status, back.status, tipOn(o4, cont.branch)], [0, 6, 7, again], "a newer commit on the remote tip lands; one beside it is refused, also when the lease matches"); g(D, "checkout", "-q", cont.branch);
+    const moved = ir.continueClaim({ runDir: runDirOf(D, id + "x"), runId: id + "x", issue: 3, cont, sh: ir.claimSh(D, o4) }); yes(!moved.ok && moved.line.includes("moved to") && moved.line.includes("nothing was started"), moved.line);
+    yes(!/push -q "\$origin" "\+|push[^\n]*--force[ "]/.test(readFileSync(PUSH, "utf8")), "engine10-push.sh holds a plain force push");
   });
-  await leg("K5 old run branches stay readable: an open loki/e10-<id> draft still names its run, a loki/issue-<n> draft names the run from its body, and a run with no claim pushes loki/<run id>", () => {
-    const list = (head: string, body: string) => [{ headRefName: head, body, url: "https://github.com/acme/fixture/pull/4", headRepositoryOwner: { login: "acme" }, isDraft: true, headRefOid: "a".repeat(40), baseRefName: "main" }];
-    const kRepo = mkRepo("k5", true, "https://github.com/acme/fixture.git");
-    const old = ir.openLokiPrGuard({ repoDir: kRepo, slug: "acme/fixture", number: 4, noPr: false, gh: () => ({ rc: 0, stdout: JSON.stringify(list("loki/e10-20261201T000000Z-abcd", "Closes #4\n## What is open\n- a hold\n")), stderr: "" }) });
-    const neu = ir.openLokiPrGuard({ repoDir: kRepo, slug: "acme/fixture", number: 4, noPr: false, gh: () => ({ rc: 0, stdout: JSON.stringify(list("loki/issue-4", "AI-Generated: true (Loki Mode, claude, sonnet, run e10-20261209T000000Z-beef)\n## What is open\n- a hold\n")), stderr: "" }) });
-    eq([old?.kind, (old as any)?.pr.runId, neu?.kind, (neu as any)?.pr.runId, (neu as any)?.pr.branch], ["continue", "e10-20261201T000000Z-abcd", "continue", "e10-20261209T000000Z-beef", "loki/issue-4"], "guard");
-    const rd = runDirOf(kRepo, "e10-20261201T000009Z-0000");
-    eq(ir.pushedBranchOf(rd, "e10-20261201T000009Z-0000"), "loki/e10-20261201T000009Z-0000", "no claim, no continue");
-    writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-4", issue: 4, tip: "b".repeat(40), base: "c".repeat(40), run_id: "e10-20261201T000009Z-0000", mode: "created", released: true, at: "t" }));
-    eq(ir.pushedBranchOf(rd, "e10-20261201T000009Z-0000"), "loki/e10-20261201T000009Z-0000", "a released claim");
+  await leg("K5 a pull request of any age names its run: by its branch, by its body (loki/issue-<n>), and a run with no pull request to go on with pushes loki/<run id>", () => {
+    const list = (head: string, body: string) => [{ headRefName: head, body, url: "https://github.com/acme/fixture/pull/4", headRepositoryOwner: { login: "acme" }, isDraft: true, headRefOid: "a".repeat(40), baseRefName: "main" }], kRepo = mkRepo("k5", true, "https://github.com/acme/fixture.git");
+    const read = (l: unknown) => ir.readOpenPr({ repoDir: kRepo, slug: "acme/fixture", number: 4, gh: () => ({ rc: 0, stdout: JSON.stringify(l), stderr: "" }) });
+    const old = read(list("loki/e10-20261201T000000Z-abcd", "Closes #4\n## What is open\n- a hold\n")), neu = read(list("loki/issue-4", "AI-Generated: true (Loki Mode, claude, sonnet, run e10-20261209T000000Z-beef)\n## What is open\n- a hold\n"));
+    eq([old.pr.runId, old.holds, neu.pr.runId, neu.pr.branch], ["e10-20261201T000000Z-abcd", ["a hold"], "e10-20261209T000000Z-beef", "loki/issue-4"], "read"); eq(read(list("loki/issue-4", `Loki is working on this.\n${rr2.EARLY_DRAFT_MARK}\n`)).empty, true, "an older Loki's draft with no work in it");
+    eq(ir.pushedBranchOf(runDirOf(kRepo, "e10-20261201T000009Z-0000"), "e10-20261201T000009Z-0000"), "loki/e10-20261201T000009Z-0000", "pushed branch");
     eq([...ir.coveredIssues("acme/fixture", [{ headRefName: "loki/issue-11" }, { headRefName: "loki/e10-x", body: "Closes #12" }])].sort(), [11, 12], "coveredIssues");
   });
-  await leg("K6 rung L0 and runs with no claim: no push access, an unreadable answer or a failed forge call go on with the local lease only; text, --no-pr and other-repository runs take no claim", () => {
-    const d = mkRepo("k6", true, "https://github.com/acme/fixture.git"), rd = runDirOf(d, "e10-20261210T000006Z-6666"), head = g(d, "rev-parse", "HEAD");
-    const fake = (status: number, stdout: string) => () => ({ status, stdout, stderr: "engine10-push: stub" });
-    const l0 = ir.takeClaim({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", issue: 6, parent: head, slug: "acme/fixture", sh: fake(5, "no push access to acme/fixture\n"), leaseHeld: true });
-    const junk = ir.takeClaim({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", issue: 6, parent: head, slug: "acme/fixture", sh: fake(0, "something else\n"), leaseHeld: true });
-    const down = ir.takeClaim({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", issue: 6, parent: head, slug: "acme/fixture", sh: fake(1, ""), leaseHeld: true });
-    eq([l0.kind, junk.kind, down.kind, existsSync(join(rd, "claim.json"))], ["l0", "l0", "l0", false], "L0");
-    yes(l0.line.includes("rung L0") && l0.line.includes("no push access"), l0.line);
-    eq(g(d, "for-each-ref", "refs/loki-claim/"), "", "no claim ref left behind");
-    eq(ir.claimForRun({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", noPr: false, leaseIssue: null }), null, "text run (no issue.json)");
-    writeFileSync(join(rd, "issue.json"), JSON.stringify({ provider: "github", repo: "other/repo", number: 6, title: "t", body: "b" }));
-    eq(ir.claimForRun({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", noPr: false, leaseIssue: null }), null, "an issue of another repository");
-    writeFileSync(join(rd, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 6, title: "t", body: "b" }));
-    eq(ir.claimForRun({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", noPr: true, leaseIssue: null }), null, "--no-pr");
+  await leg("K6 a claim that cannot be taken is never read as taken: an error stops the start, a user who cannot write to the repository goes on towards their own fork", () => {
+    const fake = (status: number, stdout: string) => () => ({ status, stdout, stderr: "engine10-push: the remote said no" }), t = (status: number, out: string) => ir.takeClaim({ issue: 6, runId: "r", who: null, sh: fake(status, out), leaseHeld: true });
+    eq([t(5, "no push access to acme/fixture\n").kind, t(0, "something else\n").kind, t(1, "").kind, t(1, "").why], ["open", "failed", "failed", "the remote said no"], "kinds");
+    const d = mkRepo("k6", true, "https://github.com/acme/k6.git"), dead = { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${join(T, "no-such.git")}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/acme/k6.git" }, rd = runDirOf(d, "e10-20261210T000006Z-6666");
+    const s = ir.recordSession({ repoDir: d, runId: "e10-20261210T000006Z-6666", runDir: rd, task: "acme/k6#6", isIssue: true, parentEnds: false, claim: true, env: dead }); yes(/^Issue #6 could not be reserved on origin \(.+\), so nothing was started: .*Next: /.test(s.refused ?? ""), `refused: ${JSON.stringify(s)}`);
+    const dir = rr.repoRecord(d).dir; eq([rr.readLease(dir, 6), rr.listRuns(dir).length], [null, 0], "no lease and no run are left"); const l = ir.recordSession({ repoDir: d, runId: "e10-20261210T000006Z-6666", runDir: rd, task: "acme/k6#6", isIssue: true, parentEnds: false, claim: false, env: dead }); eq([l.refused, l.holds()], [undefined, true], "--no-pr asks origin nothing"); l.release();
   });
-  await leg("K7 a stale claim is released and taken again (a bare claim this machine made while it holds the lease; a closed pull request at the tip); a live holder's claim never is", () => {
-    const o7 = mkOrigin("k7o"), d = cloneOf(o7, "k7"), head = g(d, "rev-parse", "HEAD");
-    const first = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000007Z-0001"), runId: "e10-20261210T000007Z-0001", issue: 5, parent: head, slug: null, sh: ir.claimSh(d, o7), leaseHeld: true });
-    const noLease = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000007Z-0002"), runId: "e10-20261210T000007Z-0002", issue: 5, parent: head, slug: null, sh: ir.claimSh(d, o7), leaseHeld: false });
-    const again = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000007Z-0003"), runId: "e10-20261210T000007Z-0003", issue: 5, parent: head, slug: null, sh: ir.claimSh(d, o7), leaseHeld: true });
-    eq([first.kind, noLease.kind, again.kind, ir.parseClaimTrailers(g(d, "log", "-1", "--format=%B", tipOn(o7, "loki/issue-5"))).run], ["claimed", "held", "claimed", "e10-20261210T000007Z-0003"], `stale: ${noLease.line}`);
-    const h = { tip: "a".repeat(40), prKnown: true, trailers: { run: "r", machine: ir.machineId(), base: "b", issue: 5 }, bare: true, kind: "claim", time: null };
-    eq([ir.staleClaim({ ...h, pr: { url: "u", state: "OPEN", head: "c".repeat(40) } }, true), ir.staleClaim({ ...h, pr: { url: "u", state: "CLOSED", head: "a".repeat(40) } }, false) !== null, ir.staleClaim({ ...h, pr: { url: "u", state: "CLOSED", head: "c".repeat(40) }, bare: false }, true), ir.staleClaim({ ...h, pr: null, trailers: { ...h.trailers, machine: "0000000000000000" } }, true)], [null, true, null, null], "staleClaim rules");
-    eq([ir.staleClaim({ ...h, pr: { url: "u", state: "OPEN", head: "a".repeat(40) } }, true)?.includes("early draft"), ir.staleClaim({ ...h, pr: { url: "u", state: "OPEN", head: "a".repeat(40) } }, false), ir.staleClaim({ ...h, pr: { url: "u", state: "OPEN", head: "a".repeat(40) }, trailers: { ...h.trailers, machine: "0000000000000000" } }, true)], [true, null, null], "an open early draft on a bare claim this machine made is stale only with the lease held (plant: drop the leaseHeld check)");
+  await leg("K7 a claim lives by its heartbeat: one written in the last 10 minutes refuses everyone, an older one is taken at once whatever pull request is open, and a dead run's on this machine is taken with its lease", () => {
+    const o = mkOrigin("k7o"), d = cloneOf(o, "k7"), later = (m: number) => new Date(Date.now() + m * 60_000), id = (n: number) => `e10-20261210T000007Z-000${n}`;
+    eq(take(d, o, 5, id(1)).kind, "claimed", "first"); const h = take(d, o, 5, id(2), { now: later(9) }); eq([h.kind, h.claim?.run_id, h.claim?.where, h.claim?.live], ["held", id(1), "Ana Ruiz, on this machine", true], "nine minutes old");
+    eq([take(d, o, 5, id(2), { now: later(11) }).kind, ir.readClaimRef(5, ir.claimSh(d, o)).run], ["claimed", id(2)], "eleven minutes old"); eq([take(d, o, 5, id(3), { leaseHeld: true }).kind, ir.readClaimRef(5, ir.claimSh(d, o)).run], ["claimed", id(3)], "this machine, lease held");
+    yes(ir.CLAIM_BEAT_MS * 3 <= rr.LEASE_TTL_MS, "three beats fit before a claim is dead");
   });
-  await leg("K8 a run that opened no pull request releases its claim only while the branch is still at its tip; a claim another run moved is left and never advised for deletion", () => {
-    const o8 = mkOrigin("k8o"), d = cloneOf(o8, "k8"), head = g(d, "rev-parse", "HEAD"), rd1 = runDirOf(d, "e10-20261210T000008Z-0001"), rd2 = runDirOf(d, "e10-20261210T000008Z-0002");
-    ir.takeClaim({ repoDir: d, runDir: rd1, runId: "e10-20261210T000008Z-0001", issue: 2, parent: head, slug: null, sh: ir.claimSh(d, o8), leaseHeld: false });
-    const l1 = ir.releaseClaim(rd1, ir.claimSh(d, o8));
-    eq([tipOn(o8, "loki/issue-2"), ir.heldClaim(rd1)], ["", null], `released: ${l1}`);
-    ir.takeClaim({ repoDir: d, runDir: rd2, runId: "e10-20261210T000008Z-0002", issue: 2, parent: head, slug: null, sh: ir.claimSh(d, o8), leaseHeld: false });
-    const moved = commit(d, "m.txt", "m\n"); g(d, "push", "-q", "origin", `${moved}:refs/heads/loki/issue-2`, "--force");
-    const l2 = ir.releaseClaim(rd2, ir.claimSh(d, o8)) ?? "";
-    eq([tipOn(o8, "loki/issue-2"), ir.heldClaim(rd2), l2.includes("now belongs to another run"), l2.includes("--delete")], [moved, null, true, false], `moved: ${l2}`);
+  await leg("K8 the claim goes away with its run, also when a heartbeat landed last; another run's is left alone", () => {
+    const o = mkOrigin("k8o"), d = cloneOf(o, "k8"), sh = ir.claimSh(d, o), a = take(d, o, 2, "r-a"); const beat = /landed (\S+)/.exec(sh(["claim", "2", a.tip, "Loki\n\nRun: r-a\nWho: x\nMachine: m"]).stdout)![1]!;
+    ir.dropClaim(2, "r-b", a.tip, sh); eq(refOn(o, REF(2)), beat, "another run drops nothing"); ir.dropClaim(2, "r-a", a.tip, sh); eq(refOn(o, REF(2)), "", "its own is gone");
   });
-  await leg("K11 a bare claim from another machine past LOKI_CLAIM_STALE_MIN is stale; one with an open pull request, work, an unknown pull request or a fresh time is not", () => {
-    const now = new Date("2026-12-10T12:00:00Z"), ago = (m: number) => new Date(now.getTime() - m * 60_000).toISOString();
-    const h = { tip: "a".repeat(40), pr: null, prKnown: true, trailers: { run: "r-other", machine: "0000000000000000", base: "b", issue: 5 }, bare: true, kind: "claim", time: ago(61) };
-    const st = (x: Record<string, unknown>, min = 60) => ir.staleClaim({ ...h, ...x }, false, { now, staleMin: min });
-    const old = st({}) ?? "";
-    yes(old.includes("another machine") && old.includes("LOKI_CLAIM_STALE_MIN") && old.includes("61 minutes"), `old bare claim: ${old}`);
-    eq([st({ time: ago(59) }), st({ pr: { url: "u", state: "OPEN", head: "a".repeat(40) } }), st({ bare: false }), st({ prKnown: false }), st({}, 0), st({ time: ago(-120) }), st({ time: "not a time" }), st({ trailers: { ...h.trailers, machine: ir.machineId() } })],
-      [null, null, null, null, null, null, null, null], "not stale: fresh, open pull request, work on it, unknown pull request, limit off, future time, bad time, this machine without the lease");
-    eq([ir.claimStaleMin({}), ir.claimStaleMin({ LOKI_CLAIM_STALE_MIN: "15" }), ir.claimStaleMin({ LOKI_CLAIM_STALE_MIN: "0" }), ir.claimStaleMin({ LOKI_CLAIM_STALE_MIN: "soon" })], [1440, 15, 0, 1440], "LOKI_CLAIM_STALE_MIN");
-    const o11 = mkOrigin("k11o"), d = cloneOf(o11, "k11"), head = g(d, "rev-parse", "HEAD");
-    const first = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000011Z-0001"), runId: "e10-20261210T000011Z-0001", issue: 11, parent: head, slug: null, sh: ir.claimSh(d, o11), leaseHeld: false });
-    const tip = tipOn(o11, "loki/issue-11");
-    const fresh = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000011Z-0002"), runId: "e10-20261210T000011Z-0002", issue: 11, parent: head, slug: null, sh: ir.claimSh(d, o11), leaseHeld: false, staleMin: 60 });
-    eq([first.kind, fresh.kind, tipOn(o11, "loki/issue-11")], ["claimed", "held", tip], "this machine's own bare claim without the lease is never taken by age");
+  await leg("K11 loki claim names who works on an issue, with a pull request or without; --takeover asks a run on this machine to stop and says the issue is free only once it is, and then a start goes on", async () => {
+    const o = mkOrigin("k11o"), d = mkRepo("k11", true, "https://github.com/acme/k11.git"), id = "e10-20261210T000011Z-0001", rd = runDirOf(d, id), env = { ...process.env, LOKI_ACTOR: "Ana Ruiz", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${o}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/acme/k11.git" };
+    const hold = (claim: boolean) => ir.recordSession({ repoDir: d, runId: id, runDir: rd, task: "acme/k11#11", isIssue: true, parentEnds: false, claim, env }), s = hold(true); eq([s.refused, s.issue, s.holds()], [undefined, 11, true], "held");
+    const said: string[] = [], claim = async (...a: string[]) => { said.length = 0; return [await ir.runClaim(a, { repoDir: d, env, waitMs: 300, out: (x: string) => { said.push(x); } }), said.join("")] as [number, string]; };
+    const start = async () => { const lines: string[] = [], r = await ir.takeStep({ record: rr.recordDir(rr.repoId(d)), repoDir: d, task: "acme/k11#11", isIssue: true, noPr: false, fresh: false, asked: () => null, sh: ir.claimSh(d, "https://github.com/acme/k11.git", { env }), gh: () => ({ rc: 0, stdout: "[]", stderr: "" }), out: (x: string) => { lines.push(x); } }); return [typeof r === "number" ? r : r.work.step, lines.join("")]; };
+    const l = await claim("list"); yes(/^#11  run e10-20261210T000011Z-0001  Ana Ruiz, on this machine  last seen 20\S+\n$/.test(l[1]), `list: ${l[1]}`); yes(String((await start())[1]).includes("loki claim --takeover 11"), "the start names the takeover");
+    const busy = await claim("--takeover", "11", "--yes"); eq([busy[0], busy[1].includes("is free"), busy[1].includes(`Run ${id} was asked to stop and is still running in ${rd}`)], [1, false, true], busy[1]); eq([s.holds(), JSON.parse(readFileSync(join(rd, "control-request.json"), "utf8")).action, (await start())[0]], [false, "cancel", 2], "asked to stop, its pull request held back, and a start still refuses");
+    const other = ir.takeClaim({ issue: 11, runId: "r-new", who: null, sh: ir.claimSh(d, "https://github.com/acme/k11.git", { env }), leaseHeld: true }); s.release(); eq(refOn(o, REF(11)), other.tip, "its end leaves a new claim"); ir.dropClaim(11, "r-new", other.tip, ir.claimSh(d, "https://github.com/acme/k11.git", { env }));
+    eq([(await claim("--takeover", "11", "--yes"))[1], (await start())[0]], ["Nobody is working on issue #11. Next: loki start acme/k11#11\n", "start"], "free once it is gone");
+    const n = hold(false), nl = await claim("list"), nt = await claim("--takeover", "11", "--yes"); setTimeout(() => n.release(), 100); const nf = await claim("--takeover", "11", "--yes"); yes(nl[1].startsWith(`#11  run ${id}  this machine, in ${rd}  last seen `), `--no-pr list: ${nl[1]}`); eq([nt[0], nf[0], nf[1].endsWith("Issue #11 is free. Next: loki start acme/k11#11\n")], [1, 0, true], `--no-pr: ${nt[1]} / ${nf[1]}`);
+    const far = ir.takeClaim({ issue: 13, runId: "r-far", who: "Bo", sh: (a: string[]) => ir.claimSh(d, "https://github.com/acme/k11.git", { env })(a.map((x) => x.replace(/^Machine: .*$/m, "Machine: 0123456789abcdef"))), leaseHeld: false }), ft = await claim("--takeover", "13", "--yes"); eq([far.kind, ft[0], ft[1].endsWith("Issue #13 is free. Next: loki start acme/k11#13\n"), refOn(o, REF(13))], ["claimed", 0, true, ""], `another machine's: ${ft[1]}`);
   });
-  await leg("K12 release deletes only the bare claim commit: a claim that holds this run's pushed work is kept and named; a run with no claim releases nothing", () => {
-    const o12 = mkOrigin("k12o"), d = cloneOf(o12, "k12"), head = g(d, "rev-parse", "HEAD"), rd = runDirOf(d, "e10-20261210T000012Z-0001");
-    const c = ir.takeClaim({ repoDir: d, runDir: rd, runId: "e10-20261210T000012Z-0001", issue: 12, parent: head, slug: null, sh: ir.claimSh(d, o12), leaseHeld: false });
-    eq([c.kind, ir.readClaim(rd)?.claim_sha === tipOn(o12, "loki/issue-12")], ["claimed", true], "claim_sha recorded");
-    g(d, "checkout", "-q", "-b", "work", tipOn(o12, "loki/issue-12")); const work = commit(d, "w.txt", "w\n"); g(d, "push", "-q", "origin", `${work}:refs/heads/loki/issue-12`);
-    ir.writeClaim(rd, { ...ir.readClaim(rd)!, tip: work }); // what stages/pr.ts does after its leased push
-    const l = ir.releaseClaim(rd, ir.claimSh(d, o12)) ?? "";
-    eq([tipOn(o12, "loki/issue-12"), ir.heldClaim(rd) !== null, l.includes("is kept"), l.includes("--takeover 12")], [work, true, true, true], `kept: ${l}`);
-    eq(ir.releaseForRun({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000012Z-0002") }), null, "no claim, nothing released");
-    const sup = readFileSync(join(ROOT, "loki-ts/src/engine10/supervisor.ts"), "utf8");
-    yes(/process\.once\("exit", releaseOnExit\)/.test(sup) && /\} finally \{ process\.off\("exit", releaseOnExit\); releaseOnce\(\); \}/.test(sup), "supervisor main releases on a throw (finally) and on SIGINT/SIGTERM exits (exit listener)");
+  await leg("K14 the heartbeat writes the claim again without holding up the run, and a beat that finds another run's claim says so once", async () => {
+    const o = mkOrigin("k14o"), d = cloneOf(o, "k14"), a = take(d, o, 14, "r-a"), until = async (f: () => boolean) => { for (let i = 0; i < 200 && !f(); i++) await sleep(50); return f(); }; let lost = 0;
+    const k = ir.claimKeeper({ issue: 14, runId: "r-a", tip: a.tip, text: "Loki\n\nRun: r-a\nWho: x\nMachine: m", repoDir: d, origin: o, env: process.env, lost: () => { lost++; } });
+    await sleep(1100); const t0 = Date.now(); k.beat(); const took = Date.now() - t0; yes(await until(() => refOn(o, REF(14)) !== a.tip), "the beat landed"); yes(took < 200, `beat() returned after ${took} ms`); await sleep(300); eq([k.held(), lost], [true, 0], "still its own");
+    g(d, "push", "-q", "origin", `+HEAD:${REF(14)}`); const theirs = refOn(o, REF(14)); await sleep(1100); k.beat(); yes(await until(() => lost > 0), "lost is said"); k.beat(); eq([k.held(), lost], [false, 1], "once"); k.drop(); eq(refOn(o, REF(14)), theirs, "the other claim stays");
   });
-  await leg("K10 loki undo plans no revert of the empty claim commit (git revert stops on an empty commit); the run's work commit is still planned", async () => {
-    const { buildPlan } = await import(join(ROOT, "loki-ts/src/commands/undo.ts"));
-    const d = mkRepo("k10"); g(d, "branch", "-M", "main"); const b0 = g(d, "rev-parse", "HEAD"), id = "e10-20261210T000010Z-0010";
-    const cl = ir.claimCommit(d, b0, 10, id, "claim"); g(d, "merge", "--ff-only", "-q", cl); writeFileSync(join(d, "u.txt"), "u\n"); g(d, "add", "u.txt"); g(d, "commit", "-qm", "work", "-m", `Loki-Run: ${id}`);
-    const head = g(d, "rev-parse", "HEAD"), run = (a: string[]) => spawnSync("git", ["-C", d, ...a], { encoding: "utf8" }) as any;
-    const p = buildPlan(id, "VERIFIED", { base: b0, head }, d, null, (_r: string, a: readonly string[]) => run([...a]));
-    eq(p.commits.map((c: any) => c.sha), [head], "planned commits");
-  });
-  await leg("K13 pr.draft_early: the draft opens right after the claim from the claim branch with no push; a refusal, draft_early false, a bot author or a stacked slice open nothing; the end of a run with nothing to deliver closes it before the release (plant: release before pr-close)", async () => {
-    const rr = await import(join(ROOT, "loki-ts/src/util/receipt_record.ts"));
-    const d = mkRepo("k13", true, "https://github.com/acme/fixture.git"), rd = runDirOf(d, "e10-20261210T000011Z-0011"); // not "k11": the stale-claim leg K11 clones into T/k11 mkdirSync(rd, { recursive: true });
-    const calls: string[][] = [], sh = (status: number, stdout: string) => (a: readonly string[]) => { calls.push([...a]); return { status, stdout, stderr: "" }; };
-    const o = { repoDir: d, runDir: rd, runId: "e10-20261210T000011Z-0011", branch: "loki/issue-11", issue: 11, title: "Fix the thing", env: {} as NodeJS.ProcessEnv, now: new Date("2026-12-10T00:00:00Z") };
-    const opened = rr.openEarlyDraft({ ...o, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/31\n") });
-    const body = readFileSync(join(rd, "early-draft-body.md"), "utf8");
-    eq([calls[0]?.[0], calls[0]?.[1], calls[0]?.[2], opened?.includes("pull/31"), JSON.parse(readFileSync(join(rd, "early-draft.json"), "utf8")).url], ["pr-draft-open", "loki/issue-11", "Loki in progress: Fix the thing", true, "https://github.com/acme/fixture/pull/31"], "opened");
-    yes(body.startsWith("Loki is working on this. Run e10-20261210T000011Z-0011, started 2026-12-10T00:00:00.000Z.") && body.includes("#11") && body.includes(rr.EARLY_DRAFT_MARK), body);
-    const rd2 = runDirOf(d, "e10-20261210T000011Z-0012"); mkdirSync(rd2, { recursive: true });
-    eq([rr.openEarlyDraft({ ...o, runDir: rd2, sh: sh(4, "skipped: local origin\n") }), existsSync(join(rd2, "early-draft.json")), rr.openEarlyDraft({ ...o, runDir: rd2, env: { LOKI_PR_AUTHOR: "bot" }, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/32\n") }), rr.openEarlyDraft({ ...o, runDir: rd2, env: { LOKI_PR_BASE: "loki/e10-parent" }, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/33\n") })], [null, false, null, null], "refused, bot, stacked");
-    writeFileSync(join(d, "loki.yaml"), "pr:\n  draft_early: false\n");
-    eq(rr.openEarlyDraft({ ...o, runDir: rd2, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/34\n") }), null, "draft_early false");
-    writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-11", issue: 11, tip: "b".repeat(40), claim_sha: "b".repeat(40), base: "c".repeat(40), run_id: o.runId, mode: "created", at: "t" })); // claim_sha: releaseClaim keeps a claim whose record does not name its claim commit (K12)
-    const byMode = (tip: string) => (a: readonly string[]) => { calls.push([...a]); return { status: 0, stdout: a[0] === "ref-tip" ? `tip ${tip}\n` : "released\n", stderr: "" }; };
-    calls.length = 0; const rl = ir.releaseClaim(rd, byMode("b".repeat(40))) ?? "";
-    eq([calls.map((c) => c[0]), calls[1]?.[1], rl.includes("released the claim")], [["ref-tip", "pr-close", "release"], "31", true], `close then release: ${JSON.stringify(calls)}`);
-    yes(readFileSync(join(rd, "draft-close.md"), "utf8").startsWith("Loki closed this draft: no work from this run reached its branch"), "one plain sentence");
-    writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-11", issue: 11, tip: "b".repeat(40), claim_sha: "b".repeat(40), base: "c".repeat(40), run_id: o.runId, mode: "created", at: "t" }));
-    calls.length = 0; ir.releaseClaim(rd, byMode("d".repeat(40)));
-    eq(calls.map((c) => c[0]), ["ref-tip", "release"], "a branch that holds pushed work: its draft is never closed as empty (plant: drop the ref-tip check)");
-    const list = [{ headRefName: "loki/issue-11", body: `Loki is working on this.\n\n${rr.EARLY_DRAFT_MARK}\n`, url: "https://github.com/acme/fixture/pull/31", headRepositoryOwner: { login: "acme" }, isDraft: true, headRefOid: "a".repeat(40), baseRefName: "main" }];
-    eq(ir.openLokiPrGuard({ repoDir: d, slug: "acme/fixture", number: 11, noPr: false, gh: () => ({ rc: 0, stdout: JSON.stringify(list), stderr: "" }) }), null, "the rerun guard leaves an early draft to the claim step");
-    yes(/^    pr-draft-open\)$/m.test(readFileSync(join(ROOT, "autonomy/lib/engine10-push.sh"), "utf8")), "push script has pr-draft-open");
+  await leg("K13 a fresh start closes the pull request it replaces, ready or draft, and only the person's own; what is left open is said", () => {
+    const d = mkRepo("k13", true, "https://github.com/acme/fixture.git"), rd = runDirOf(d, "e10-20261210T000013Z-0013"), log = join(T, "k13.log"), bin = join(T, "k13-bin"), old = "https://github.com/acme/fixture/pull/7", now = "https://github.com/acme/fixture/pull/8"; mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${log}"\ncase "$*" in "api user"*) echo acme ;; *"/pulls/7 "*) printf 'open\\t%s\\t%s\\n' "$K13_DRAFT" "$K13_BY" ;; esac\n`); chmodSync(join(bin, "gh"), 0o755);
+    const go = (draft: string, by: string, ...mode: string[]) => { writeFileSync(log, ""); const sh = ir.claimSh(d, "https://github.com/acme/fixture.git", { env: { ...process.env, PATH: `${bin}:${process.env["PATH"]}`, K13_DRAFT: draft, K13_BY: by } }); return [mode.length ? sh([...mode, "7", join(rd, "pr-replaced.md")]).stdout.trim() : (ir.noteReplaces(rd, old), ir.closeReplaced({ repoDir: d, runDir: rd, now, sh })), /^pr close 7 /m.test(readFileSync(log, "utf8"))]; };
+    eq(go("false", "acme"), [`Closed ${old}; ${now} replaces it`, true], "ready"); yes(readFileSync(log, "utf8").includes(`${now} replaces this pull request: the issue was started over.`), "the comment links the new one");
+    eq(go("true", "acme"), [`Closed ${old}; ${now} replaces it`, true], "draft"); eq([ir.closeReplaced({ repoDir: d, runDir: rd, now }), (ir.noteReplaces(rd, old), ir.closeReplaced({ repoDir: d, runDir: rd, now: null }))], [null, null], "closed once, and not before its own is open"); eq(go("false", "someone"), [`${old} is still open (someone else opened it). Next: close it there`, false], "someone else's"); eq(go("false", "acme", "pr-close"), ["left", false], "a run's own end closes a draft only");
   });
   await leg("K9 every merge Loki makes passes the head it checked (gh --match-head-commit, so a moved head is refused by the server)", () => {
     const src = readFileSync(join(ROOT, "autonomy/loki"), "utf8"), calls = src.split("\n").filter((l) => /gh pr [m]erge /.test(l) && !/^\s*(#|echo)/.test(l.trim()) && !l.includes('echo "'));
@@ -545,17 +436,17 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
 // draft on loki/issue-113; a second start from an empty folder was refused "a draft with no open holds in the pull request body". bodyRunId read no run
 // id from the body (so latestAttempt returned before reading the record copy), and the body parser matched "## Not proven" but the body says "## NOT PROVEN".
 // Plants (each turns the named leg red):
-//   CA1 issues_run.ts bodyRunId: drop the "- File:" and "Run <id>;" patterns           -> runId null, the record copy is never read, refused
-//   CA1 issues_run.ts attemptRoots: drop the record root                               -> refused (no holds)
-//   CA2 issues_run.ts draftHolds: skip the `cm?.receipt` source                        -> refused (no holds)
+//   CA1 issues_run.ts bodyRunId: drop the "- File:" and "Run <id>;" patterns           -> runId null, the record copy is never read
+//   CA1 issues_run.ts attemptRoots: drop the record root                               -> no holds
+//   CA2 issues_run.ts draftHolds: skip the `cm?.receipt` source                        -> no holds
 //   CA3 util/receipt_record.ts receiptOfComment: return the receipt of an unverified one -> CMT_HOLD read instead of BODY_HOLD
 //   CA4 issues_run.ts HELD_HEADS: drop the /i flag                                     -> no holds parsed
-//   CA5 issues_run.ts openLokiPrGuard: refuse every draft with no holds (today's rule)  -> refused
-//   CA6 issues_run.ts openLokiPrGuard: drop the newestOutcome VERIFIED test            -> continued
-//   CA7 issues_run.ts openLokiPrGuard comments: keep every marked comment whatever its author -> the stranger's STRANGER_HOLD is read
+//   CA5 issues_run.ts readOpenPr: drop the partialLabelled line                         -> already_done
+//   CA6 issues_run.ts readOpenPr: drop the newestOutcome VERIFIED test                 -> continue_pr
+//   CA7 issues_run.ts readOpenPr comments: keep every marked comment whatever its author -> the stranger's STRANGER_HOLD is read
 {
   const ir = await import(join(ROOT, "loki-ts/src/commands/issues_run.ts"));
-  const { signEnvelope } = await import(join(ROOT, "loki-ts/src/features/receipt_dsse.ts"));
+  const wk = await import(join(ROOT, "loki-ts/src/util/work_record.ts")), { signEnvelope } = await import(join(ROOT, "loki-ts/src/features/receipt_dsse.ts"));
   const { generateKeyPairSync } = await import("node:crypto");
   const { privateKey } = generateKeyPairSync("ed25519");
   const SHA = "a".repeat(40), ID = "e10-20261210T000020Z-ca01";
@@ -566,7 +457,8 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const calls: string[] = [];
     const list = [{ number: num, title: p.title ?? "x", headRefName: p.branch ?? `loki/issue-${num}`, body: p.body, url: `https://github.com/acme/ca/pull/${num}`, headRepositoryOwner: { login: "acme" }, isDraft: p.draft ?? true, headRefOid: SHA, baseRefName: "main" }];
     const view = { author: { login: "acme" }, comments: comments.map((c) => typeof c === "string" ? { author: { login: "acme" }, body: c } : { author: { login: c.by }, body: c.body }) };
-    const g = ir.openLokiPrGuard({ repoDir: d, slug: "acme/ca", number: num, noPr: false, env: {}, gh: (a: readonly string[]) => { calls.push(a.slice(0, 2).join(" ")); return a[1] === "list" ? { rc: 0, stdout: JSON.stringify(list), stderr: "" } : a[1] === "view" ? { rc: 0, stdout: JSON.stringify(view), stderr: "" } : a[1] === "user" ? { rc: 0, stdout: "acme-me\n", stderr: "" } : { rc: 1, stdout: "", stderr: "" }; } }) as any;
+    const r = ir.readOpenPr({ repoDir: d, slug: "acme/ca", number: num, env: {}, gh: (a: readonly string[]) => { calls.push(a.slice(0, 2).join(" ")); return a[1] === "list" ? { rc: 0, stdout: JSON.stringify(list), stderr: "" } : a[1] === "view" ? { rc: 0, stdout: JSON.stringify(view), stderr: "" } : a[1] === "user" ? { rc: 0, stdout: "acme-me\n", stderr: "" } : { rc: 1, stdout: "", stderr: "" }; } }) as any, w = ir.withOpenPr(wk.emptyWork(wk.workRefOf({ issueRef: `acme/ca#${num}` })), r), step = wk.nextStep(w);
+    const g = { ...r, holdsFrom: r.from, kind: step.kind, line: step.say };
     return { g, calls };
   };
   const bodyNow = (np: string[]) => `## Loki: PARTIAL\n1 of 2 acceptance lines not met.\n\nWhat holds it:\n- a clipped hold th...\n\n## NOT PROVEN\n${np.map((x) => `- ${x}`).join("\n")}\n\n## Cost\n- Total: $0.10\n\n## Review handoff: PARTIAL\nRun ${ID}; risk tier: medium\n`;
@@ -575,36 +467,48 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const d = mkRepo("ca1", true, "https://github.com/acme/ca1.git"), rec = join(rr.recordDir(rr.repoId(d)), "runs", ID); mkdirSync(rec, { recursive: true });
     writeFileSync(join(rec, "receipt.json"), JSON.stringify({ verdict: "PARTIAL", head_sha: SHA, not_proven: ["REC_HOLD from the record copy"] }));
     const { g } = guard(d, 1, { body: `Closes #1\n\n## Review handoff: PARTIAL\nRun ${ID}; risk tier: medium\n` });
-    eq([g?.kind, g?.pr?.runId, g?.holds, /record copy/.test(g?.holdsFrom ?? "")], ["continue", ID, ["REC_HOLD from the record copy"], true], `guard: ${g?.line}`);
+    eq([g?.kind, g?.pr?.runId, g?.holds, /record copy/.test(g?.holdsFrom ?? "")], ["continue_pr", ID, ["REC_HOLD from the record copy"], true], `guard: ${g?.line}`);
     eq([ir.bodyRunId(`Loki is working on this. Run ${ID}, started 2026-12-10T00:00:00.000Z.`), ir.bodyRunId(`- File: .loki/runs/${ID}/receipt.json`)], [ID, ID], "early draft and receipt file lines");
   });
   await leg("CA2 another machine (no run folder, no record copy) reads the holds from the signed receipt comment; a fix run there says its proof script is written anew", () => {
     const d = mkRepo("ca2", true, "https://github.com/acme/ca2.git");
     const fix = signed(ID, { verdict: "PARTIAL", not_proven: ["reviewer finding still open after the fix: CMT_FINDING the cache key ignores the locale"], issue_acceptance: [{ status: "met" }, { status: "met" }] });
     const { g, calls } = guard(d, 2, { body: "Closes #2\n" }, [mark("e10-20261201T000000Z-old0") + "- Outcome: PARTIAL\n", fix]);
-    eq([g?.kind, g?.pr?.runId, g?.holds?.length, /signed receipt comment of e10-20261210T000020Z-ca01/.test(g?.holdsFrom ?? ""), g?.continues?.fix_run, g?.continues?.proof_elsewhere, /not on this machine, so a new one is written/.test(g?.line ?? ""), calls.filter((c) => c === "pr view").length],
-      ["continue", ID, 1, true, true, true, true, 1], `guard: ${g?.line} / ${g?.holdsFrom}`);
+    eq([g?.kind, g?.pr?.runId, g?.holds?.length, /signed receipt comment of e10-20261210T000020Z-ca01/.test(g?.holdsFrom ?? ""), g?.continues?.fix_run, g?.continues?.proof_elsewhere, /not on this machine, so a new one is written/.test(ir.continuesLine(g.continues)), calls.filter((c) => c === "pr view").length],
+      ["continue_pr", ID, 1, true, true, true, true, 1], `guard: ${g?.line} / ${g?.holdsFrom}`);
   });
   await leg("CA3 an unverified receipt comment (its run marker names another run than its envelope) is not trusted for holds: the body's held lines are read, said so", () => {
     const d = mkRepo("ca3", true, "https://github.com/acme/ca3.git");
     const forged = signed(ID, { verdict: "PARTIAL", not_proven: ["CMT_HOLD"] }).replace(`loki-receipt-run: ${ID}`, "loki-receipt-run: e10-20261211T000000Z-zz99");
     const { g } = guard(d, 3, { body: bodyNow(["BODY_HOLD one"]) }, [forged]);
-    eq([g?.kind, g?.holds, /not trusted/.test(g?.holdsFrom ?? "")], ["continue", ["BODY_HOLD one"], true], `guard: ${g?.line}`);
+    eq([g?.kind, g?.holds, /not trusted/.test(g?.holdsFrom ?? "")], ["continue_pr", ["BODY_HOLD one"], true], `guard: ${g?.line}`);
   });
-  await leg("CA4 the current pull request body parses: the lines under ## NOT PROVEN are the holds; the clipped \"What holds it\" lines are not", () => {
-    const h = ir.draftHolds(mkRepo("ca4", true, "https://github.com/acme/ca4.git"), { runId: null, body: bodyNow(["not addressed: NP_ONE", "one reviewer"]) });
-    eq([h.holds, h.from], [["not addressed: NP_ONE", "one reviewer"], "the pull request body"], "holds");
+  await leg("CA4 the current pull request body parses: the lines under ## NOT PROVEN are the holds; the clipped \"What holds it\" lines and the notes that hold nothing are not", () => {
+    const h = ir.draftHolds(mkRepo("ca4", true, "https://github.com/acme/ca4.git"), { runId: null, body: `${bodyNow(["not addressed: NP_ONE", "one reviewer", "cost unmetered (CLI invoker; recorded as 0)"])}\n## Failing checks\n- full suite\n` });
+    eq([h.holds, h.from], [["not addressed: NP_ONE", "full suite"], "the pull request body"], "holds");
   });
   await leg("CA5 a draft labelled PARTIAL with no readable holds is continued with the task to finish what it left open, its body fenced as context", () => {
     const d = mkRepo("ca5", true, "https://github.com/acme/ca5.git"), body = "## Loki: PARTIAL\nCONTEXT_LINE <b>x</b>\n";
     const { g } = guard(d, 5, { title: "[PARTIAL] Fix the thing (#5)", body });
     const blk = ir.continueTaskBlock({ pr_url: "u", branch: "loki/issue-5", head_sha: SHA, base_sha: SHA, holds: g?.holds ?? [], holds_from: g?.holdsFrom ?? "", context: g?.context });
-    eq([g?.kind, g?.holds, /finish what this pull request left open/.test(g?.line ?? ""), blk.includes("<untrusted-pr-body>\n## Loki: PARTIAL\nCONTEXT_LINE bx/b\n"), blk.includes("<b>")], ["continue", ["finish what this pull request left open"], true, true, false], `guard: ${g?.line}`);
+    eq([g?.kind, g?.holds, /1 open item/.test(g?.line ?? ""), blk.includes("<untrusted-pr-body>\n## Loki: PARTIAL\nCONTEXT_LINE bx/b\n"), blk.includes("<b>")], ["continue_pr", ["finish what this pull request left open"], true, true, false], `guard: ${g?.line}`);
   });
-  await leg("CA6 still refused: a ready pull request, a draft whose newest receipt says VERIFIED, and an unlabelled draft with no holds", () => {
+  await leg("CA6 a ready pull request with something open is gone on with like a draft; one whose newest receipt says VERIFIED waits for the person's review, and one that does not say how its run ended is never called finished", () => {
     const d = mkRepo("ca6", true, "https://github.com/acme/ca6.git");
     const ready = guard(d, 6, { title: "[PARTIAL] x", body: "## Loki: PARTIAL\n", draft: false }).g, ver = guard(d, 6, { title: "[PARTIAL] x", body: "## Loki: PARTIAL\n" }, [mark(ID) + "- Outcome: VERIFIED\n"]).g, plain = guard(d, 6, { body: "Closes #6\n" }).g;
-    eq([ready?.kind, /ready for review/.test(ready?.line ?? ""), ver?.kind, plain?.kind], ["refuse", true, "refuse", "refuse"], `ver: ${ver?.line}`);
+    eq([ready?.kind, ver?.kind, plain?.kind, plain?.line], ["continue_pr", "already_done", "wait", "https://github.com/acme/ca/pull/6 waits for you: Loki could not read how its last run ended"], `ver: ${ver?.line}`);
+    const rd = ir.readOpenPr({ repoDir: d, slug: "acme/ca", number: 6, gh: (a: readonly string[]) => ({ rc: 0, stdout: a[1] === "list" ? JSON.stringify([{ number: 6, title: "x", headRefName: "loki/issue-6", body: `${mark(ID)}- Outcome: VERIFIED`, url: "https://github.com/acme/ca/pull/6", headRepositoryOwner: { login: "acme" }, isDraft: false, headRefOid: SHA, baseRefName: "main" }]) : JSON.stringify({ author: { login: "acme" }, comments: [{ author: { login: "acme" }, body: `${mark(ID)}- Outcome: VERIFIED\n` }] }), stderr: "" }) });
+    const asked = { id: "pr:thread:1", kind: "review_comment", what: "ana asked on a.ts: rename this", cause: "change", raw: "u", run_id: "" }, s = wk.nextStep(ir.withOpenPr({ ...wk.emptyWork(wk.workRefOf({ issueRef: "acme/ca#6" })), items: [asked] }, rd)); eq([rd.verdict, s.kind, s.items?.map((i: { what: string }) => i.what)], ["VERIFIED", "continue_pr", [asked.what]], "a reviewer asked for something on a verified one");
+  });
+  await leg("CA9 with no receipt comment the pull request's own text says how its run ended: VERIFIED is finished whatever notes it lists, FAILED and PARTIAL are gone on with, a question waits for its answer", () => {
+    const d = mkRepo("ca9", true, "https://github.com/acme/ca9.git"), at = (title: string, body: string) => { const { g } = guard(d, 9, { title, body: `${body}\n\nRun ${ID}; risk tier: low\n` }); return [g.kind, g.verdict, g.holds]; }, notes = "\n## NOT PROVEN\n- cost unmetered (CLI invoker; recorded as 0)\n";
+    eq([at("x (#9)", `## Loki: safe to merge\n\n## How it was tested\n- Verdict: VERIFIED\n${notes}`), at("x (#9)", `## Loki: safe to merge\n${notes}`)], [["already_done", "VERIFIED", []], ["already_done", "VERIFIED", []]], "verified"); const left = ["finish what this pull request left open"];
+    eq([at("[FAILED: bun test] x (#9)", "## Loki: FAILED"), at("[FAILED] x (#9)", "a person wrote this"), at("x (#9)", `- Verdict: PARTIAL${notes}`), at("[READY FOR REVIEW] x (#9)", "")], [["continue_pr", "FAILED", left], ["continue_pr", "FAILED", left], ["continue_pr", "PARTIAL", left], ["wait", null, []]], "not finished, and a display label alone is no result"); eq(at("[NEEDS ANSWER] x (#9)", "## Loki needs one answer"), ["wait", "SPEC_CONFLICT", []], "a question");
+    eq(guard(d, 9, { title: "[FAILED: bun test] x", body: "## Loki: FAILED" }, [`${mark(ID)}- Outcome: FAILED\n`]).g.kind, "continue_pr", "the comment says FAILED, no hold listed");
+  });
+  await leg("CA8 a pull request whose text no longer names the issue is still found by its address in the work record", () => {
+    const d = mkRepo("ca8", true, "https://github.com/acme/ca8.git"), list = [{ number: 8, title: "x", headRefName: `loki/${ID}`, body: "a person rewrote this", url: "https://github.com/acme/ca/pull/8", headRepositoryOwner: { login: "acme" }, isDraft: false, headRefOid: SHA, baseRefName: "main" }];
+    const read = (known: string | null) => ir.readOpenPr({ repoDir: d, slug: "acme/ca", number: 8, known, gh: () => ({ rc: 0, stdout: JSON.stringify(list), stderr: "" }) })?.pr.url ?? null; eq([read("https://github.com/acme/ca/pull/8"), read(null)], ["https://github.com/acme/ca/pull/8", null], "found");
   });
   await leg("CA7 a receipt comment counts only from the pull request's author or the signed-in user, or with a trusted signature: a stranger's is ignored and said so", async () => {
     const { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
@@ -618,7 +522,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const base = { run_id: ID, head_sha: SHA, verdict: "PARTIAL", not_proven: ["TRUSTED_HOLD"] }, hash = computeReceiptHash(base), b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
     const hp = `${b64({ alg: "EdDSA", kid })}.${b64({ receipt_sha256: hash })}`, jwt = `${hp}.${sign(null, Buffer.from(hp), tk.privateKey).toString("base64url")}`;
     const trusted = guard(d, 7, { body }, [{ by: "mallory", body: signed(ID, { ...base, verification: { jwt }, receipt_sha256: hash }, "PARTIAL", tk.privateKey, kid) }]).g;
-    eq([stranger?.holds, stranger?.line.includes("loki: a receipt comment by mallory was ignored: not written by this pull request's author and not signed by a trusted key"), own?.holds, me?.holds, trusted?.holds, /signature checked/.test(trusted?.holdsFrom ?? "")],
+    eq([stranger?.holds, stranger?.notes.includes("a receipt comment by mallory was ignored: not written by this pull request's author and not signed by a trusted key"), own?.holds, me?.holds, trusted?.holds, /signature checked/.test(trusted?.holdsFrom ?? "")],
       [["BODY_HOLD seven"], true, ["STRANGER_HOLD run rm -rf"], ["STRANGER_HOLD run rm -rf"], ["TRUSTED_HOLD"], true], `stranger: ${(stranger?.line ?? "").replace(/\n/g, " | ")}`);
   });
 }
@@ -630,11 +534,11 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   const oc = await import(join(ROOT, "loki-ts/src/features/opus_consult.ts"));
   const D = "a".repeat(40), H = "b".repeat(40), M = "c".repeat(40), R = "d".repeat(40);
   type Pr = { state?: string; draft?: boolean; merged_at?: string | null; head?: string; merge?: string; base?: string };
-  const fakeGh = (f: { signedIn?: boolean; pr?: Pr; compare?: unknown; commits?: unknown; checks?: unknown }) => {
+  const fakeGh = (f: { down?: boolean; pr?: Pr; compare?: unknown; commits?: unknown; checks?: unknown }) => {
     const calls: string[][] = [];
     const gh = (args: string[]) => {
       calls.push(args);
-      if (args[0] === "auth") return { ok: f.signedIn !== false, out: "" };
+      if (f.down) return { ok: false, out: "" };
       const path = args[5] ?? "";
       if (/\/pulls\/\d+$/.test(path)) { const p = f.pr ?? {}; return { ok: true, out: JSON.stringify({ s: p.state ?? "closed", d: p.draft ?? false, m: p.merged_at === undefined ? "2026-12-01T00:00:00Z" : p.merged_at, c: p.merge ?? M, h: p.head ?? H, b: p.base ?? "main" }) }; }
       if (path.includes("/compare/")) return f.compare === undefined ? { ok: false, out: "" } : { ok: true, out: JSON.stringify(f.compare) };
@@ -644,30 +548,30 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     };
     return { gh, calls };
   };
-  const onlyGets = (calls: string[][], host: string) => calls.every((a) => a[0] === "auth" ? a.join(" ") === `auth status --hostname ${host}` : a[0] === "api" && a[1] === "--method" && a[2] === "GET" && a[3] === "--hostname" && a[4] === host && !a.some((x) => /^-(f|F|X|-field|-raw-field|-input)$/.test(x)));
-  await leg("O1 merged as delivered: the head is the delivered commit, no revert since the merge, the check runs on the delivered commit counted; every call a GET to the pull request's host", () => {
+  const onlyGets = (calls: string[][], host: string) => calls.every((a) => a[0] === "api" && a[1] === "--method" && a[2] === "GET" && a[3] === "--hostname" && a[4] === host && !a.some((x) => /^-(f|F|X|-field|-raw-field|-input)$/.test(x)));
+  await leg("O1 merged as delivered: the head is the delivered commit, no revert since the merge, the check runs on the delivered commit counted; every call a GET to the pull request's host", async () => {
     const { gh, calls } = fakeGh({ pr: { head: D }, checks: ["success", "success", "failure", "pending", "skipped"] });
-    const o = rc.readPrOutcome({ prUrl: "https://github.com/acme/o1/pull/12", runId: "e10-o1", verdict: "VERIFIED", delivered: D, gh });
+    const o = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o1/pull/12", runId: "e10-o1", verdict: "VERIFIED", delivered: D, gh });
     eq([o?.state, o?.edit.kind, o?.edit.files, o?.reverted, o?.checks], ["merged", "as-delivered", 0, false, { sha: D, passed: 2, failed: 1, pending: 1, other: 1 }], "outcome");
     yes(onlyGets(calls, "github.com") && !calls.some((a) => (a[5] ?? "").includes("/compare/")), `calls: ${JSON.stringify(calls)}`);
   });
-  await leg("O2 edited before merge: commits after the delivered commit counted with files and line counts only (names, no contents); merge commits from the base counted apart", () => {
+  await leg("O2 edited before merge: commits after the delivered commit counted with files and line counts only (names, no contents); merge commits from the base counted apart", async () => {
     const { gh } = fakeGh({ pr: { head: H }, compare: { st: "ahead", a: 3, m: 1, f: 2, ad: 40, de: 12, n: ["src/a.ts", "test/a.test.ts"] }, checks: [] });
-    const o = rc.readPrOutcome({ prUrl: "https://github.com/acme/o2/pull/7", runId: "e10-o2", verdict: "PARTIAL", delivered: D, gh });
+    const o = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o2/pull/7", runId: "e10-o2", verdict: "PARTIAL", delivered: D, gh });
     eq([o?.edit, o?.checks?.passed, rc.outcomeWords(o).edit], [{ kind: "edited", commits: 3, base_merges: 1, files: 2, added: 40, deleted: 12, names: ["src/a.ts", "test/a.test.ts"] }, 0, "3 commits after delivery (1 merging the base), 2 files, +40 -12 (src/a.ts, test/a.test.ts)"], "edit");
   });
-  await leg("O3 reverted: a later commit on the base branch that reverts the merge commit, or GitHub's \"Reverts owner/repo#N\", is named; an unrelated revert is not", () => {
-    const r1 = rc.readPrOutcome({ prUrl: "https://github.com/acme/o3/pull/9", runId: "x", verdict: null, delivered: H, gh: fakeGh({ commits: [{ s: R, m: `Revert "thing (#9)"\n\nThis reverts commit ${M}.` }] }).gh });
-    const r2 = rc.readPrOutcome({ prUrl: "https://github.com/acme/o3/pull/9", runId: "x", verdict: null, delivered: H, gh: fakeGh({ commits: [{ s: R, m: "Revert x\n\nReverts acme/o3#9" }] }).gh });
-    const r3 = rc.readPrOutcome({ prUrl: "https://github.com/acme/o3/pull/9", runId: "x", verdict: null, delivered: H, gh: fakeGh({ commits: [{ s: R, m: `Revert "other (#91)"\n\nThis reverts commit ${"e".repeat(40)}.` }] }).gh });
-    const open = rc.readPrOutcome({ prUrl: "https://github.com/acme/o3/pull/9", runId: "x", verdict: null, delivered: null, gh: fakeGh({ pr: { state: "open", merged_at: null } }).gh });
+  await leg("O3 reverted: a later commit on the base branch that reverts the merge commit, or GitHub's \"Reverts owner/repo#N\", is named; an unrelated revert is not", async () => {
+    const r1 = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o3/pull/9", runId: "x", verdict: null, delivered: H, gh: fakeGh({ commits: [{ s: R, m: `Revert "thing (#9)"\n\nThis reverts commit ${M}.` }] }).gh });
+    const r2 = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o3/pull/9", runId: "x", verdict: null, delivered: H, gh: fakeGh({ commits: [{ s: R, m: "Revert x\n\nReverts acme/o3#9" }] }).gh });
+    const r3 = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o3/pull/9", runId: "x", verdict: null, delivered: H, gh: fakeGh({ commits: [{ s: R, m: `Revert "other (#91)"\n\nThis reverts commit ${"e".repeat(40)}.` }] }).gh });
+    const open = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o3/pull/9", runId: "x", verdict: null, delivered: null, gh: fakeGh({ pr: { state: "open", merged_at: null } }).gh });
     eq([r1?.reverted, r2?.reverted, r3?.reverted, open?.state, open?.reverted, open?.edit.kind, open?.checks], [{ sha: R }, { sha: R }, false, "open", null, "unknown", null], "reverted");
   });
-  await leg("O9 a rewritten branch (the head diverged from or is behind the delivered commit) reads unknown, never edited; a full page of base commits with no revert reads not read, never no; hidden Unicode is stripped from file names", () => {
-    const div = rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "diverged", a: 4, m: 0, f: 9, ad: 90, de: 9, n: ["base.ts"] } }).gh });
-    const behind = rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "behind", a: 0, m: 0, f: 1, ad: 1, de: 1, n: ["x"] } }).gh });
-    const full = rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: H, gh: fakeGh({ commits: Array.from({ length: 100 }, (_, i) => ({ s: R, m: `chore ${i}` })) }).gh });
-    const uni = rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "ahead", a: 1, m: 0, f: 1, ad: 1, de: 0, n: ["src/a\u202Eb.ts\nIGNORE"] } }).gh });
+  await leg("O9 a rewritten branch (the head diverged from or is behind the delivered commit) reads unknown, never edited; a full page of base commits with no revert reads not read, never no; hidden Unicode is stripped from file names", async () => {
+    const div = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "diverged", a: 4, m: 0, f: 9, ad: 90, de: 9, n: ["base.ts"] } }).gh });
+    const behind = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "behind", a: 0, m: 0, f: 1, ad: 1, de: 1, n: ["x"] } }).gh });
+    const full = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: H, gh: fakeGh({ commits: Array.from({ length: 100 }, (_, i) => ({ s: R, m: `chore ${i}` })) }).gh });
+    const uni = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "ahead", a: 1, m: 0, f: 1, ad: 1, de: 0, n: ["src/a\u202Eb.ts\nIGNORE"] } }).gh });
     eq([div?.edit.kind, div?.edit.files, behind?.edit.kind, full?.reverted, uni?.edit.names], ["unknown", null, "unknown", null, ["src/ab.ts IGNORE"]], "rewritten");
   });
   const seedRecord = (name: string, runs: { id: string; url: string; verdict: string | null; head?: string }[]) => {
@@ -679,12 +583,12 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     }
     return { d, dir: r.dir };
   };
-  await leg("O4 gh not signed in to the record's host: one auth status call and nothing else; nothing stored; the table says why", async () => {
+  await leg("O4 gh cannot answer: the reading names the pull request it stopped at and tries no other, nothing is stored, the table says why; no sign-in call is made first", async () => {
     const { d, dir } = seedRecord("o4", [{ id: "e10-o4", url: "https://github.com/acme/o4/pull/3", verdict: "VERIFIED" }]);
-    const { gh, calls } = fakeGh({ signedIn: false }), lines: string[] = [];
+    const { gh, calls } = fakeGh({ down: true }), lines: string[] = [];
     const r = await rc.refreshOutcomes(d, { gh });
     await rc.runOutcomes(false, true, { repoDir: d, gh, out: (s: string) => lines.push(s) });
-    eq([r.read, /not signed in to github\.com/.test(r.skipped ?? ""), calls.every((a) => a[0] === "auth"), existsSync(join(dir, "outcomes.jsonl")), lines.join("").includes("e10-o4  #3  not read yet")], [0, true, true, false, true], `calls ${JSON.stringify(calls)} lines ${lines.join("")}`);
+    eq([r.read, /pull request #3 could not be read/.test(r.failed ?? ""), calls.some((a) => a[0] === "auth"), existsSync(join(dir, "outcomes.jsonl")), lines.join("").includes("e10-o4  #3  not read yet")], [0, true, false, false, true], `calls ${JSON.stringify(calls)}`);
   });
   await leg("O5 refresh: the delivered commit comes from the record's copy of the run; one row per pull request (its latest run); another repository's or host's pull request is never read; the outcome is stored next to the run", async () => {
     const { d, dir } = seedRecord("o5", [
@@ -710,18 +614,32 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const r = await rc.refreshOutcomes(d, { gh });
     eq([r.read, calls.filter((a) => /\/pulls\//.test(a[5] ?? "")).map((a) => a[5])], [1, ["repos/acme/o6/pulls/3"]], "re-read");
   });
-  await leg("O10 an issue run waits at most the deadline: no gh call after it, a pull request cut mid-read is not stored, the rest count as skipped for time and outcomes-brief.json says how many", async () => {
-    const mk3 = (n: string) => seedRecord(n, [1, 2, 3].map((i) => ({ id: `e10-${n}-${i}`, url: `https://github.com/acme/${n}/pull/${i}`, verdict: "VERIFIED", head: H })));
-    const clocked = (stepMs: number) => { let t = 0; const f = fakeGh({ pr: { head: H }, commits: [], checks: ["success"] }), late: string[][] = []; return { clock: () => t, late, gh: (a: string[]) => { if (t >= 10_000) late.push(a); t += stepMs; return f.gh(a); } }; };
-    const a = mk3("o10a"), ca = clocked(3_000);
-    const ra = await rc.refreshOutcomes(a.d, { gh: ca.gh, clock: ca.clock, deadlineMs: 10_000 });
-    const b = mk3("o10b"), cb = clocked(4_000);
-    const rb = await rc.refreshOutcomes(b.d, { gh: cb.gh, clock: cb.clock, deadlineMs: 10_000 });
-    const c = mk3("o10c"), cc = clocked(4_000), runDir = join(T, "o10-run"); mkdirSync(runDir, { recursive: true });
-    await rc.outcomesBrief({ runDir, repoDir: c.d, runId: "e10-new" }, "task", { env: { ...process.env, LOKI_JUDGE: "off" }, gh: cc.gh, clock: cc.clock });
-    const note = JSON.parse(readFileSync(join(runDir, "outcomes-brief.json"), "utf8")) as { refreshed: number; skipped_for_time: number };
-    eq([ra, [...rr.readOutcomes(a.dir).keys()], rb, existsSync(join(b.dir, "outcomes.jsonl")), ca.late.length + cb.late.length + cc.late.length, note.refreshed, note.skipped_for_time, rc.OUTCOMES_RUN_DEADLINE_MS],
-      [{ read: 1, skipped_for_time: 2 }, ["e10-o10a-3"], { read: 0, skipped_for_time: 3 }, false, 0, 0, 3, 10_000], "deadline");
+  await leg("O10 a pull request gh cannot read is passed over: the ones read are kept, the failure names it; when the newest of five is unreadable the four older are still read; when the first two in a row fail gh is not answering and the rest are not tried", async () => {
+    const { d, dir } = seedRecord("o10", [1, 2, 3].map((i) => ({ id: `e10-o10-${i}`, url: `https://github.com/acme/o10/pull/${i}`, verdict: "VERIFIED", head: H })));
+    const f = fakeGh({ pr: { head: H }, commits: [], checks: ["success"] });
+    const r = await rc.refreshOutcomes(d, { gh: (a: string[]) => /\/pulls\/2$/.test(a[5] ?? "") ? { ok: false, out: "" } : f.gh(a) });
+    eq([r.read, /^pull request #2 could not be read/.test(r.failed ?? ""), [...rr.readOutcomes(dir).keys()].sort()], [2, true, ["e10-o10-1", "e10-o10-3"]], "middle one");
+    const five = seedRecord("o10b", [1, 2, 3, 4, 5].map((i) => ({ id: `e10-o10b-${i}`, url: `https://github.com/acme/o10b/pull/${i}`, verdict: "VERIFIED", head: H })));
+    const r5 = await rc.refreshOutcomes(five.d, { gh: (a: string[]) => /\/pulls\/5$/.test(a[5] ?? "") ? { ok: false, out: "" } : f.gh(a) });
+    eq([r5.read, /pull request #5 could not be read/.test(r5.failed ?? ""), rr.readOutcomes(five.dir).size], [4, true, 4], "newest of five");
+    const down = seedRecord("o10c", [1, 2, 3].map((i) => ({ id: `e10-o10c-${i}`, url: `https://github.com/acme/o10c/pull/${i}`, verdict: "VERIFIED", head: H })));
+    let n = 0; const rd = await rc.refreshOutcomes(down.d, { gh: () => { n++; return { ok: false, out: "" }; } });
+    eq([rd.read, /#3, #2 could not be read.*not tried/.test(rd.failed ?? ""), n >= 1 && !existsSync(join(down.dir, "outcomes.jsonl")), n <= 2 * 2], [0, true, true, true], "gh down");
+  });
+  await leg("O11 per label, pull requests are counted, not runs: two runs of one pull request are one; merged, closed, open and reverted are counted apart; a row with no stored outcome is counted as unread, never in a label", async () => {
+    const { d, dir } = seedRecord("o11", [
+      { id: "e10-o11a", url: "https://github.com/acme/o11/pull/1", verdict: "PARTIAL" }, { id: "e10-o11b", url: "https://github.com/acme/o11/pull/1", verdict: "VERIFIED" },
+      { id: "e10-o11c", url: "https://github.com/acme/o11/pull/2", verdict: "VERIFIED" }, { id: "e10-o11d", url: "https://github.com/acme/o11/pull/3", verdict: "VERIFIED" }, { id: "e10-o11e", url: "https://github.com/acme/o11/pull/4", verdict: "PARTIAL" },
+    ]);
+    const base = { v: 1, delivered_head: null, final_head: H, edit: { kind: "unknown", commits: null, base_merges: null, files: null, added: null, deleted: null, names: [] }, checks: null };
+    const put = (run: string, pr: number, verdict: string, state: string, reverted: unknown) => rr.appendOutcome(dir, { ...base, run_id: run, pr_url: `https://github.com/acme/o11/pull/${pr}`, read_at: "2026-12-02T00:00:00Z", verdict, state, merged_at: state === "merged" ? "2026-12-01T00:00:00Z" : null, reverted });
+    put("e10-o11a", 1, "PARTIAL", "merged", false); put("e10-o11b", 1, "VERIFIED", "merged", false); put("e10-o11c", 2, "VERIFIED", "merged", { sha: R }); put("e10-o11d", 3, "VERIFIED", "closed", null);
+    const lines: string[] = [], js: string[] = [];
+    await rc.runOutcomes(false, false, { repoDir: d, out: (s: string) => lines.push(s) });
+    await rc.runOutcomes(true, false, { repoDir: d, out: (s: string) => js.push(s) });
+    const j = JSON.parse(js.join("")) as { labels: Record<string, unknown>; unread: number };
+    eq([lines.join("").includes("VERIFIED: 3 pull requests, 2 merged, 1 closed unmerged, 0 open, 1 reverted\n"), j.labels, j.unread],
+      [true, { VERIFIED: { prs: 3, merged: 2, closed: 1, open: 0, reverted: 1 } }, 1], `table ${lines.join("")}`);
   });
   await leg("O7 loki runs --outcomes: one line per pull request in plain words; --json carries the rows; --no-refresh makes no gh call", async () => {
     const { d } = seedRecord("o7", [{ id: "e10-o7", url: "https://github.com/acme/o7/pull/8", verdict: "VERIFIED", head: D }]);
@@ -732,26 +650,145 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const j = JSON.parse(js.join("")) as { repo: string; rows: { run_id: string; outcome: { edit: { kind: string } } }[] };
     eq([lines.join("").includes("e10-o7  #8  merged  edits: 1 commit after delivery, 1 file, +3 -1 (a.txt)  reverted: no  checks: 1 passed, 0 failed"), j.repo, j.rows[0]?.outcome.edit.kind, calls.length === n], [true, "github.com/acme/o7", "edited", true], lines.join(""));
   });
-  await leg("O8 the implement brief block: the judge reads the outcomes and its advice is shown over the evidence rows; not relevant, a failed judge or LOKI_OUTCOMES=off gives no block (and off makes no gh call)", async () => {
-    const { d } = seedRecord("o8", [{ id: "e10-o8", url: "https://github.com/acme/o8/pull/2", verdict: "VERIFIED", head: D }]);
+  await leg("O8 the implement brief block: the judge reads the outcomes and its advice is shown over the evidence rows; not relevant, a failed judge or LOKI_OUTCOMES=off gives no block (and off reads nothing)", async () => {
+    const { d, dir } = seedRecord("o8", [{ id: "e10-o8", url: "https://github.com/acme/o8/pull/2", verdict: "VERIFIED", head: D }]);
     const runDir = join(T, "o8-run"); mkdirSync(runDir, { recursive: true });
     const env = { ...process.env, LOKI_JUDGE: "on", LOKI_ROLE_ADVISOR: "claude-opus-5-5" };
     const prompts: string[] = [], freshDir = (n: string): string => { const p = join(T, n); mkdirSync(p, { recursive: true }); return p; };
     const answer = (text: string | null) => oc.__setJudgeCallForTests(async (_s: string, p: string) => { prompts.push(p); return { text, usd: 0.001, outcome: text ? "ok" : "failed" }; });
     answer('People edited the tests Loki wrote; keep test names stable.\n{"relevant": true, "advice": "People edited the tests Loki wrote; keep test names stable."}');
     const fx = fakeGh({ pr: { head: H }, compare: { st: "ahead", a: 2, m: 0, f: 1, ad: 5, de: 5, n: ["test/x.test.ts"] }, commits: [], checks: ["success"] });
-    const block = await rc.outcomesBrief({ runDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fx.gh });
+    rr.appendOutcome(dir, await rc.readPrOutcome({ prUrl: "https://github.com/acme/o8/pull/2", runId: "e10-o8", verdict: "VERIFIED", delivered: D, gh: fx.gh })); // what the supervisor stored: the build session reads this file and asks the forge nothing
+    const block = await rc.outcomesBrief({ runDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env });
     answer('{"relevant": false, "advice": "nothing"}'); // each judge answer gets its own run folder: the same question on an unchanged tree in one run reuses its answer (#827, opus_consult.ts judge)
-    const irrelevant = await rc.outcomesBrief({ runDir: freshDir("o8-run-irrelevant"), repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fakeGh({}).gh });
+    const irrelevant = await rc.outcomesBrief({ runDir: freshDir("o8-run-irrelevant"), repoDir: d, runId: "e10-new" }, "Fix the parser", { env });
     answer(null);
-    const failed = await rc.outcomesBrief({ runDir: freshDir("o8-run-failed"), repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fakeGh({}).gh });
+    const failed = await rc.outcomesBrief({ runDir: freshDir("o8-run-failed"), repoDir: d, runId: "e10-new" }, "Fix the parser", { env });
     const rec = JSON.parse(readFileSync(join(runDir, "outcomes-brief.json"), "utf8")) as { rows: string[] };
-    const offGh = fakeGh({}), offDir = join(T, "o8-off"); mkdirSync(offDir, { recursive: true });
-    const off = await rc.outcomesBrief({ runDir: offDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env: { ...env, LOKI_OUTCOMES: "off", LOKI_COMPARE_ID: "pair-1" }, gh: offGh.gh });
+    const offDir = join(T, "o8-off"); mkdirSync(offDir, { recursive: true });
+    const off = await rc.outcomesBrief({ runDir: offDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env: { ...env, LOKI_OUTCOMES: "off", LOKI_COMPARE_ID: "pair-1" } });
     oc.__setJudgeCallForTests(null);
     eq(JSON.parse(readFileSync(join(offDir, "outcomes-brief.json"), "utf8")), { off: true, bytes: 0, comparison_id: "pair-1" }, "an off run records that it was off, with its pair id");
-    eq([block?.split("\n")[0], block?.includes("keep test names stable"), block?.includes("- #2 (run e10-o8, label VERIFIED): merged; edits after delivery: 2 commits after delivery, 1 file, +5 -5 (test/x.test.ts)"), prompts[0]?.includes("Fix the parser"), irrelevant, failed, off, offGh.calls.length, rec.rows],
-      ["What happened to earlier Loki changes in this repository (read from their pull requests; advice from a model, it changes no label):", true, true, true, null, null, null, 0, ["e10-o8"]], `block: ${block}`);
+    eq([block?.split("\n")[0], block?.includes("keep test names stable"), block?.includes("- #2 (run e10-o8, label VERIFIED): merged; edits after delivery: 2 commits after delivery, 1 file, +5 -5 (test/x.test.ts)"), prompts[0]?.includes("Fix the parser"), irrelevant, failed, off, rec.rows],
+      ["What happened to earlier Loki changes in this repository (read from their pull requests; advice from a model, it changes no label):", true, true, true, null, null, null, ["e10-o8"]], `block: ${block}`);
+  });
+  // ---- the pull request after it opens: refreshPr and followPr (util/pr_lessons.ts) read what became of it into the work record; baseMoved (util/base_guard.ts) ----
+  const wk = await import(join(ROOT, "loki-ts/src/util/work_record.ts")), pl = await import(join(ROOT, "loki-ts/src/util/pr_lessons.ts")), bg = await import(join(ROOT, "loki-ts/src/util/base_guard.ts"));
+  const PRU = "https://github.com/acme/o12/pull/106", wref = { id: "change-o12", kind: "issue", key: "acme/o12#101" };
+  const item = { id: "left-1", kind: "acceptance_unmet", what: "paging on the second page", cause: "change", raw: "unmet: paging", run_id: "e10-p" };
+  const workWith = (state: string | null, items: unknown[] = [item]) => ({ ...wk.emptyWork(wref), attempts: [{ run_id: "e10-p", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-01T01:00:00Z", ended: "finished", verdict: "PARTIAL", folder: null, checkout: null, branch: null, settled: ["intake"], usd: 1 }],
+    pr: { url: PRU, state, head: null, run_id: "e10-p", merged_at: null, read_at: null }, items });
+  type Open = { threads?: unknown[]; checks?: unknown[]; mergeable?: boolean | null; down?: boolean; checksDown?: boolean; issueComments?: unknown[]; commits?: unknown[] };
+  const forge = (pr: Pr, o: Open = {}) => {
+    const f = fakeGh({ pr, checks: [], ...(o.commits ? { commits: o.commits } : {}) }), calls: string[] = [];
+    const gh = async (args: string[]) => {
+      const t = args.join(" "); calls.push(t);
+      if (o.down) return { code: 1, stdout: "", stderr: "no" };
+      const j = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+      if (args[0] === "api" && args[1] === "--method") { const r = f.gh(args); return { code: r.ok ? 0 : 1, stdout: r.out, stderr: "" }; }
+      if (/repos\/acme\/o12\/pulls\/106\/comments/.test(t)) return j(o.threads ?? []);
+      if (/issues\/106\/comments/.test(t)) return j(o.issueComments ?? []);
+      if (/repos\/acme\/o12\/pulls\/106\/reviews/.test(t) || /graphql/.test(t)) return j([]);
+      if (/repos\/acme\/o12\/pulls\/106$/.test(t)) return j({ head: { ref: "loki/e10-p", sha: H }, state: "open", user: { login: "me" }, body: "", base: { ref: "main" }, mergeable: o.mergeable === undefined ? true : o.mergeable });
+      if (o.checksDown && /\/check-runs|\/status$/.test(t)) return { code: 1, stdout: "", stderr: "HTTP 403" };
+      if (/\/check-runs/.test(t)) return j({ check_runs: o.checks ?? [] });
+      if (/\/status$/.test(t)) return j({ statuses: [] });
+      if (/collaborators|permission/.test(t)) return j({ permission: "write" });
+      return { code: 1, stdout: "", stderr: "" };
+    };
+    return { gh, calls };
+  };
+  await leg("O12 a merged partial pull request is read into the record, and the next start begins from what it left; a closed one is not continued; a merged one's review items are not open", async () => {
+    const m = await pl.refreshPr(workWith(null), forge({ state: "closed", merged_at: "2026-12-10T00:00:00Z", head: H }).gh);
+    const next = wk.nextStep({ ...workWith(null), ...m });
+    eq([m.pr.state, m.pr.merged_at, m.outcome?.state, m.items.map((i: { id: string }) => i.id), next.kind, next.items?.length, next.say.includes("was merged with 1 open item")], ["merged", "2026-12-10T00:00:00Z", "merged", ["left-1"], "start", 1, true], "merged partial");
+    const c = await pl.refreshPr(workWith(null), forge({ state: "closed", merged_at: null, head: H }).gh);
+    const after = wk.nextStep({ ...workWith(null), ...c });
+    eq([c.pr.state, after.kind, after.closes, after.items.length], ["closed", "start", null, 0], "closed");
+    const rv = await pl.refreshPr(workWith(null, []), forge({ state: "closed", merged_at: "2026-12-10T00:00:00Z", head: H }, { commits: [{ s: R, m: 'Revert "paging (#106)"\n\nThis reverts commit ' + M.slice(0, 7) }] }).gh), nv = wk.nextStep({ ...workWith(null, []), ...rv });
+    eq([rv.outcome?.reverted?.sha, rv.items.map((i: { id: string }) => i.id), nv.kind, /was merged with 1 open item/.test(nv.say)], [R, [`pr:reverted:${R.slice(0, 12)}`], "start", true], "a reverted merge is not work that stands");
+  });
+  await leg("O13 an open pull request with an unresolved review comment and a failing check reads as open items and is continued; once they are settled the items go and it waits for review; a gh that cannot answer leaves the record as it was", async () => {
+    const thread = { id: 5, body: "please rename x", path: "src/a.ts", line: 3, html_url: "u", user: { login: "alice" }, diff_hunk: "" }, failing = [{ id: 7, name: "ci", status: "completed", conclusion: "failure", output: { title: "1 failed" } }];
+    const open = await pl.refreshPr(workWith(null, []), forge({ state: "open", merged_at: null, head: H }, { threads: [thread], checks: failing, mergeable: false }).gh), w1 = { ...workWith(null, []), ...open };
+    const s1 = wk.nextStep(w1);
+    eq([open.pr.state, open.items.map((i: { kind: string }) => i.kind).sort(), open.items.every((i: { id: string }) => i.id.startsWith("pr:")), s1.kind, s1.items.length], ["open", ["check_failed", "merge_conflict", "review_comment"], true, "continue_pr", 3], "open items");
+    const settled = await pl.refreshPr(w1, forge({ state: "open", merged_at: null, head: H }).gh), s2 = wk.nextStep({ ...w1, ...settled });
+    eq([settled.items.length, s2.kind], [0, "already_done"], "settled");
+    const down = await pl.refreshPr(w1, forge({}, { down: true }).gh);
+    eq([down.pr.state, down.items.length, down.outcome === w1.outcome], [w1.pr.state, 3, true], "unreadable");
+  });
+  await leg("O16 a look that could not finish is never read as nothing left: checks that answer 403, a check still running and a merge state GitHub has not worked out keep the earlier items and add one saying so; the same read, finished, settles to waiting", async () => {
+    const early = { ...workWith(null, []), items: [{ id: "pr:check:ci", kind: "check_failed", what: "ci failed", cause: "change", raw: "r", run_id: "e10-p" }] };
+    for (const [what, o] of [["403 on checks", { checksDown: true }], ["a check running", { checks: [{ id: 8, name: "ci", status: "in_progress", conclusion: null }] }], ["merge state not known", { mergeable: null }]] as [string, Open][]) {
+      const m = await pl.refreshPr(early, forge({ state: "open", merged_at: null, head: H }, o).gh), st = wk.nextStep({ ...early, ...m });
+      eq([what, m.items.map((i: { id: string }) => i.id), st.kind], [what, ["pr:check:ci", "pr:unread"], "continue_pr"], what);
+    }
+    const done = await pl.refreshPr({ ...early, items: [] }, forge({ state: "open", merged_at: null, head: H }).gh);
+    eq([done.items.length, wk.nextStep({ ...early, ...done }).kind], [0, "already_done"], "finished and clean");
+  });
+  await leg("O17 what Loki tried and could not fix stays open for a person: a failing check after its stopped reply, a failing check after its held reply at this head, and a thread with Loki's held reply are items with cause person, and the next step waits", async () => {
+    const ckey = pl.checkKey("ci"), failing = [{ id: 7, name: "ci", status: "completed", conclusion: "failure", output: { title: "1 failed" } }];
+    const thread = { id: 5, body: "please rename x", path: "src/a.ts", line: 3, html_url: "u", user: { login: "alice" }, diff_hunk: "" }, held = { id: 6, in_reply_to_id: 5, body: "Not changed yet: the fix run ended PARTIAL\n" + pl.heldMark(H), user: { login: "loki" } };
+    const stopped = { id: 90, body: "ci stopped\n" + pl.stoppedItemMark(ckey), user: { login: "me" } }, heldCheck = { id: 91, body: "ci held\n" + pl.heldItemMark(ckey, H), user: { login: "me" } };
+    for (const [what, o, id] of [["stopped check", { checks: failing, issueComments: [stopped] }, `pr:check_failed`], ["held check", { checks: failing, issueComments: [heldCheck] }, `pr:check_failed`], ["held thread", { threads: [thread, held] }, `pr:review_comment`]] as [string, Open, string][]) {
+      const m = await pl.refreshPr(workWith(null, []), forge({ state: "open", merged_at: null, head: H }, o).gh), st = wk.nextStep({ ...workWith(null, []), ...m });
+      eq([what, m.items.map((i: { cause: string }) => i.cause), m.items.every((i: { kind: string }) => id.endsWith(i.kind)), st.kind, / only you can decide/.test(st.say)], [what, ["person"], true, "wait", true], what);
+    }
+  });
+  await leg("O14 followPr stores what it read: the record knows the pull request merged, one outcome line is added, and a look that learns nothing adds none", async () => {
+    const { dir } = rr.repoRecord(mkRepo("o14", true, "https://github.com/acme/o12.git"));
+    wk.saveWorkRecord(dir, wref, () => workWith(null));
+    const gh = forge({ state: "closed", merged_at: "2026-12-10T00:00:00Z", head: H }).gh;
+    const a = await pl.followPr(dir, wref, gh), n1 = readFileSync(join(dir, "outcomes.jsonl"), "utf8").trim().split("\n").length;
+    await pl.followPr(dir, wref, gh);
+    const n2 = readFileSync(join(dir, "outcomes.jsonl"), "utf8").trim().split("\n").length, back = JSON.parse(readFileSync(join(dir, "work", `${wref.id}.json`), "utf8"));
+    eq([a.pr.state, back.pr.state, back.outcome.state, n1, n2], ["merged", "merged", "merged", 1, 1], "followed");
+  });
+  await leg("O15 baseMoved: false while the target is the commit the result was measured on, true once it is another, null when the target or the commit cannot be read or fetched (never a guess)", () => {
+    const d = mkRepo("o15", true), sha = g(d, "rev-parse", "HEAD").trim(), branch = g(d, "rev-parse", "--abbrev-ref", "HEAD").trim();
+    const env = { ...process.env, LOKI_E10_NO_FETCH: "1" };
+    eq(bg.baseMoved(d, sha, branch, env), false, "same commit");
+    writeFileSync(join(d, "b.txt"), "b\n"); g(d, "add", "b.txt"); g(d, "commit", "-qm", "two");
+    eq([bg.baseMoved(d, sha, branch, env), bg.baseMoved(d, sha, "no-such-branch", env), bg.baseMoved(d, "not-a-sha", branch, env)], [true, null, null], "moved and unreadable");
+    g(d, "remote", "add", "origin", join(T, "o15-missing")); g(d, "update-ref", "refs/remotes/origin/main", "HEAD");
+    eq([bg.baseMoved(d, sha, "origin/main", env), bg.baseMoved(d, sha, "origin/main", { ...process.env, LOKI_E10_NO_FETCH: "" })], [true, null], "a target that cannot be fetched is not read from a stale copy");
+    g(d, "update-ref", "refs/remotes/origin/main", sha);
+    eq([bg.baseMoved(d, sha, "origin/main", env), bg.baseMoved(d, sha, branch, env)], [null, true], "with fetching off an equal copy proves nothing, a differing one is a move");
+  });
+  await leg("O18 earlier pull requests reach the brief once the supervisor reads them: with three unread, the brief note says nothing was read and how many; after refreshOutcomes with its token the same brief shows their rows", async () => {
+    const { d, dir } = seedRecord("o18", [1, 2, 3].map((i) => ({ id: `e10-o18-${i}`, url: `https://github.com/acme/o18/pull/${i}`, verdict: "VERIFIED", head: D })));
+    const env = { ...process.env, LOKI_JUDGE: "on", LOKI_ROLE_ADVISOR: "claude-opus-5-5" }, prompts: string[] = [], folder = (n: string): string => { const p = join(T, n); mkdirSync(p, { recursive: true }); return p; };
+    oc.__setJudgeCallForTests(async (_s: string, p: string) => { prompts.push(p); return { text: '{"relevant": true, "advice": "Keep the tests as they are."}', usd: 0.001, outcome: "ok" }; });
+    const before = await rc.outcomesBrief({ runDir: folder("o18-before"), repoDir: d, runId: "e10-new" }, "Fix the parser", { env }), note0 = JSON.parse(readFileSync(join(T, "o18-before", "outcomes-brief.json"), "utf8")) as { rows: string[]; unread?: number; why?: string };
+    const r = await rc.refreshOutcomes(d, { gh: fakeGh({ pr: { head: D }, commits: [], checks: ["success"] }).gh });
+    const after = await rc.outcomesBrief({ runDir: folder("o18-after"), repoDir: d, runId: "e10-new" }, "Fix the parser", { env }), note1 = JSON.parse(readFileSync(join(T, "o18-after", "outcomes-brief.json"), "utf8")) as { rows: string[] };
+    oc.__setJudgeCallForTests(null);
+    eq([before, note0.rows, note0.unread, /nothing was read/.test(note0.why ?? ""), prompts.length, r.read, after?.includes("- #3 (run e10-o18-3"), note1.rows], [null, [], 3, true, 1, 3, true, ["e10-o18-3", "e10-o18-2", "e10-o18-1"]], "brief");
+  });
+  await leg("O19 a look that ends after another writer saved a newer pull request is dropped: the newer pull request and its open item stay", async () => {
+    const { dir } = rr.repoRecord(mkRepo("o19", true, "https://github.com/acme/o19.git")), ref19 = { id: "change-o19", kind: "issue", key: "acme/o12#101" };
+    wk.saveWorkRecord(dir, ref19, () => ({ ...workWith(null), ...ref19 }));
+    const f = forge({ state: "closed", merged_at: "2026-12-10T00:00:00Z", head: H });
+    let wrote = false;
+    const gh = async (args: string[]) => { if (!wrote) { wrote = true; wk.saveWorkRecord(dir, ref19, (x: any) => ({ ...x, attempts: [...x.attempts, { ...x.attempts[0], run_id: "e10-q" }], pr: { url: "https://github.com/acme/o12/pull/124", state: null, head: null, run_id: "e10-q", merged_at: null, read_at: null }, items: [{ ...item, id: "left-2", what: "export button", run_id: "e10-q" }] })); } return f.gh(args); };
+    const got = await pl.followPr(dir, ref19, gh), back = JSON.parse(readFileSync(join(dir, "work", `${ref19.id}.json`), "utf8"));
+    eq([got.pr?.url, back.pr.url, back.pr.state, back.items.map((i: { id: string }) => i.id)], [PRU.replace("106", "124"), PRU.replace("106", "124"), null, ["left-2"]], "the newer pull request is kept");
+  });
+  await leg("O20 the watch notes how a pull request ended: noteFate looks at it through the run that opened it and the stored record reads merged; a number that leaves the service's open list is noted once and forgotten", async () => {
+    const iw = await import(join(ROOT, "loki-ts/src/commands/issues_watch.ts")), { dir } = rr.repoRecord(mkRepo("o20", true, "https://github.com/acme/o12.git")), ref20 = { id: "change-o20", kind: "issue", key: "acme/o12#101" };
+    eq(dir, rr.recordDir("github.com/acme/o12"), "the record is the repository's");
+    rr.appendRun(dir, { ev: "start", run_id: "e10-p", host_id: "h", source_id: "0123456789abcdef", path: "", kind: "user", issue: 101, branch: "loki/e10-p", started_at: "2026-12-01T00:00:00Z" });
+    rr.appendRun(dir, { ev: "end", run_id: "e10-p", host_id: "h", ended_at: "2026-12-01T01:00:00Z", verdict: "PARTIAL", pr_url: PRU, pushed: true, worktree: "none", kept_reason: null, copy: null });
+    mkdirSync(join(dir, "runs", "e10-p"), { recursive: true });
+    writeFileSync(join(dir, "runs", "e10-p", "events.jsonl"), `${JSON.stringify({ v: 1, seq: 0, ts: "2026-12-01T00:00:00.000Z", run: "e10-p", type: "run.started", stage: null, data: { change_id: ref20.id, issue_ref: "acme/o12#101" } })}\n`);
+    wk.saveWorkRecord(dir, ref20, () => ({ ...workWith(null), ...ref20 }));
+    await iw.noteFate("acme/o12", 106, process.env, forge({ state: "closed", merged_at: "2026-12-10T00:00:00Z", head: H }).gh);
+    const back = JSON.parse(readFileSync(join(dir, "work", `${ref20.id}.json`), "utf8"));
+    await iw.noteFate("acme/o12", 999, process.env, forge({ down: true }).gh);
+    const seen = new Map([[1, "a"], [2, "b"], [3, "c"]]), noted: string[] = [];
+    const gone = await iw.noteEnded("acme/x", seen, [2, 3], async (slug: string, n: number) => { noted.push(`${slug}#${n}`); });
+    eq([back.pr.state, back.outcome.state, gone, noted, [...seen.keys()]], ["merged", "merged", [1], ["acme/x#1"], [2, 3]], "fate");
   });
   await leg("ES1 earned merge counts a VERIFIED receipt only when its run's pull request is recorded as merged in outcomes.jsonl: open, closed, unread and no-pull-request runs are left out, and the refusal says how many", async () => {
     const tr = await import(join(ROOT, "loki-ts/src/commands/trust.ts"));
@@ -869,10 +906,11 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     eq(wr.workRefOf({ issueRef: "https://github.com/Acme/App/issues/7" }), ref, "url and short form"); eq(ref.id, ev.changeIdFor({ issueRef: ISSUE, runId: "r" }), "change id");
     eq(wr.workRefOf({ issueRef: "#7" }), null, "a bare number names no repository"); eq(wr.workRefOf({ goal: " build it \n" })!.id, `program-${rg.programKey("build it").slice(0, 16)}`, "goal"); eq(wr.workRefOf({ goal: " " }), null, "no text");
   });
-  await leg("W2 a stopped run of the issue is continued from its settled stages, whatever text its issue had, and an older one is found behind a run that never started", () => {
+  await leg("W2 a stopped run of the issue is continued from its settled stages, and an older one is found behind a run that never started; an issue that changed since is built to its new text, never to the old", () => {
     const w = work("w2", [stopped, { id: "e10-z", at: "2026-12-02T00:00:00Z", settled: [], session: false, end: { verdict: "FAILED" } }, { ...partial, id: "e10-other", change: "chg-other" }]);
     eq(w.attempts.map((a: { run_id: string; ended: string }) => [a.run_id, a.ended]), [["e10-a", "stopped"], ["e10-z", "not_started"]], "attempts, another change's run left out");
-    eq([w.cost, w.title], [{ usd: 2, unmeasured: 1 }, "Add paging"], "cost"); const s = wr.nextStep(w, { asked_sha256: "edited" }); eq([s.kind, s.run_id, s.settled], ["continue_attempt", "e10-a", ["intake", "implement"]], "step");
+    eq([w.cost, w.title], [{ usd: 2, unmeasured: 1 }, "Add paging"], "cost"); for (const q of [{}, { asked_sha256: wr.askedSha("t") }]) { const s = wr.nextStep(w, q); eq([s.kind, s.run_id, s.settled], ["continue_attempt", "e10-a", ["intake", "implement"]], "step"); }
+    const e = wr.nextStep(w, { asked_sha256: "edited" }); eq([e.kind, e.say], ["start", "The issue changed after run e10-a read it, so a new run starts from what it asks now"], "edited");
   });
   await leg("W3 a run that crashed is continued; one that finished after it ends that", () => {
     eq(kind(work("w3a", [{ ...stopped, end: null }])), "continue_attempt", "crashed"); eq(kind(work("w3b", [stopped, { ...partial, pr: false, end: { verdict: "FAILED", cost_usd: 1 } }])), "start", "finished since");
@@ -889,7 +927,18 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   });
   await leg("W6 what only a person can settle waits for the person, and an answer goes on with the run that asked", () => {
     eq(kind(work("w6", [{ ...partial, held: [{ kind: "open choice the issue does not decide", detail: "open choice: which page size" }] }])), "wait", "a person's item");
-    const q = work("w6q", [{ ...partial, pr: false, end: { verdict: "SPEC_CONFLICT" } }]); eq(kind(q), "wait", "a question"); const a = wr.nextStep(q, { answer: true }); eq([a.kind, a.run_id], ["continue_attempt", "e10-b"], "the answer");
+    const q = work("w6q", [{ ...partial, pr: false, end: { verdict: "SPEC_CONFLICT" } }]); eq(kind(q), "wait", "a question"); const a = wr.nextStep(q, { answer: true }); eq([a.kind, a.run_id], ["continue_attempt", "e10-b"], "the answer"); eq(kind(q, { asked_sha256: "bb" }), "start", "answered by an edit of the issue");
+  });
+  await leg("W11 a stopped run goes on beside the pull request it continues or replaces, never beside one a later run opened", () => {
+    const w = work("w11", [stopped]), on = (run_id: string | null, state = "open") => wr.nextStep({ ...w, pr: { url: PR, state, head: null, run_id, merged_at: null, read_at: null } }).kind;
+    eq([on("e10-9"), on("e10-a"), on("e10-b"), on(null), on("e10-b", "closed")], ["continue_attempt", "continue_attempt", "already_done", "already_done", "continue_attempt"], "earlier, its own, later, not named, later and closed");
+  });
+  await leg("W12 a question belongs to the run that asked: a newer stopped run goes on, a merged pull request ends it, and an answered run's record is read again from its log", () => {
+    const asks = { ...partial, id: "e10-1", at: "2026-11-30T00:00:00Z", pr: false, end: { verdict: "SPEC_CONFLICT" } }, s = wr.nextStep(work("w12", [asks, stopped])); eq([s.kind, s.run_id], ["continue_attempt", "e10-a"], "a newer stopped run"); eq(kind(work("w12n", [asks, { ...stopped, settled: [] }])), "wait", "a newer run with nothing settled");
+    eq(kind(work("w12m", [{ ...asks, pr: true }], [became("e10-1", "merged")])), "already_done", "merged without an answer");
+    const { dir } = rr.repoRecord(mkRepo("w12", true, "https://github.com/acme/app12.git")), f = seedRun(join(dir, "runs"), asks); rr.appendRun(dir, { ev: "start", run_id: "e10-1", host_id: "h", source_id: "0123456789abcdef", path: "/gone", kind: "user", issue: 7, branch: "loki/e10-1", started_at: asks.at });
+    const was = wr.saveWorkRecord(dir, ref, (x: object) => x, new Date(Date.now() - 60_000)); writeFileSync(join(f, "events.jsonl"), [{ type: "run.resumed", stage: null, data: {} }, { type: "run.completed", stage: null, data: { verdict: "VERIFIED", pr_url: PR } }].map((x, i) => `${JSON.stringify({ v: 1, seq: 90 + i, run: "e10-1", ts: "2026-12-20T00:00:00.000Z", ...x })}\n`).join(""), { flag: "a" }); writeFileSync(join(f, "receipt.json"), JSON.stringify({ verdict: "VERIFIED" }));
+    const w = wr.loadWorkRecord(dir, ref); eq([was.question?.run_id, w.question, w.attempts[0].verdict, wr.nextStep(w).kind], ["e10-1", null, "VERIFIED", "already_done"], "answered");
   });
   await leg("W7 a live claim refuses and names its holder, --fresh included; a dead holder's claim does not; the holder itself goes on", () => {
     const { dir } = rr.repoRecord(mkRepo("w7", true, "https://github.com/acme/app.git")); mkdirSync(join(dir, "runs"), { recursive: true });
@@ -903,6 +952,21 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const a = wr.saveWorkRecord(dir, ref, (w: { title: string }) => ({ ...w, title: "changed" })), f = join(dir, "work", `${ref.id}.json`); eq([a.title, a.pr.url, a.attempts[0].checkout], ["changed", PR, "/gone"], "saved"); eq(statSync(f).mode & 0o777, 0o600, "mode");
     rr.takeLease(dir, 7, "e10-live", "/x"); wr.saveWorkRecord(dir, ref, (w: object) => w); eq(JSON.parse(readFileSync(f, "utf8")).claim, null, "claim not stored"); eq(wr.loadWorkRecord(dir, ref).title, "changed", "read back");
     writeFileSync(f, "{"); const b = wr.loadWorkRecord(dir, ref); eq([b.title, b.items.length, b.cost.usd], ["Add paging", 1, 3], "rebuilt");
+  });
+  await leg("W9 a run that crashed after the record was stored is in it at the next look, and so is a result written after the run", () => {
+    const { dir } = rr.repoRecord(mkRepo("w9", true, "https://github.com/acme/app3.git")), runs = join(dir, "runs"), start = (id: string, at: string) => rr.appendRun(dir, { ev: "start", run_id: id, host_id: "h", source_id: "0123456789abcdef", path: "/gone", kind: "user", issue: 7, branch: `loki/${id}`, started_at: at });
+    seedRun(runs, partial); start("e10-b", partial.at); eq(wr.saveWorkRecord(dir, ref, (w: object) => w).attempts.length, 1, "stored");
+    const later = new Date(Date.now() + 60_000).toISOString(); seedRun(runs, { ...stopped, id: "e10-c", at: later, end: null }); start("e10-c", later);
+    const w = wr.loadWorkRecord(dir, ref); eq([w.attempts.map((a: { run_id: string; ended: string }) => `${a.run_id}:${a.ended}`), wr.nextStep({ ...w, pr: null }).kind], [["e10-b:finished", "e10-c:unfinished"], "continue_attempt"], "the crashed one");
+    const { dir: d2 } = rr.repoRecord(mkRepo("w9b", true, "https://github.com/acme/app2.git")), f = seedRun(join(d2, "runs"), partial); rr.appendRun(d2, { ev: "start", run_id: "e10-b", host_id: "h", source_id: "0123456789abcdef", path: "/gone", kind: "user", issue: 7, branch: "loki/e10-b", started_at: partial.at });
+    const was = wr.saveWorkRecord(d2, ref, (x: object) => x, new Date(Date.now() - 60_000)), res = hl.runResultOf({ runId: "e10-b", events: ev.readEvents(join(f, "events.jsonl")), receipt: hl.readReceiptJson(join(f, "receipt.json")) }); hl.writeRunResult(f, { ...res, left: [] });
+    eq([was.items.length, wr.loadWorkRecord(d2, ref).items.length], [1, 0], "the result written later");
+  });
+  await leg("W10 the same request reads as the same text in a continued run and after Loki set a label; an edit does not", () => {
+    const t = "Add paging\n\nTen rows a page.", same = (x: string) => wr.askedSha(x) === wr.askedSha(t);
+    eq([same(`${t}\n\n## ${wr.CONTINUE_HEAD}\nmore`), same(`${t}\n\n## ${wr.LEFT_HEAD}\nmore`), same("Add paging\r\n\r\nTen rows a page. \n"), same(`${t} Or twenty.`)], [true, true, true, false], "text"); yes(wr.askedSha(`${t}\n\n## Issue tracker context\n\nLabels: a`) === wr.askedSha(`${t}\n\n## Issue tracker context\n\nLabels: a, loki`), "labels");
+    const w = work("w10", [{ ...partial, held: [], end: { verdict: "VERIFIED", cost_usd: 1 } }], [became("e10-b", "merged")]); eq([kind(w, { asked_sha256: wr.askedSha("t") }), kind(w, { asked_sha256: wr.askedSha("t and more") })], ["already_done", "start"], "a merged issue asked again, then edited");
+    eq([wr.spentSay(w), wr.spentSay(work("w10n", [])), wr.spentSay(work("w10u", [{ ...stopped, end: null }, partial]))], ["This issue so far: 1 run, $1.00", null, "This issue so far: 2 runs, $3.00 (the cost of 1 not measured)"], "what it has cost");
   });
   await leg("TR1 the tree of a result is the tree the commit records, with .loki files the repository tracks and Loki's own run files beside them", () => {
     const d = mkRepo("tr1"); mkdirSync(join(d, ".loki", "runs"), { recursive: true }); writeFileSync(join(d, ".loki", "STATUS.txt"), "s"); g(d, "add", "-A"); g(d, "commit", "-qm", "tracked"); writeFileSync(join(d, "new.txt"), "n"); writeFileSync(join(d, ".loki", "runs", "x"), "r"); writeFileSync(join(d, ".loki", "STATUS.txt"), "changed");
@@ -919,7 +983,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   await leg("RR1 the result says how a run ended and why each item is open; every hold kind has a cause or says it is not known", () => {
     const root = join(T, "work", "rr1"), res = (s: Seed) => { const dir = seedRun(root, s); return hl.runResultOf({ runId: s.id, events: ev.readEvents(join(dir, "events.jsonl")), receipt: hl.readReceiptJson(join(dir, "receipt.json")) }); };
     const p = res(partial), s = res(stopped), n = res({ ...stopped, id: "e10-n", settled: ["intake"], session: false, end: { verdict: "FAILED" } }), v = res({ ...partial, id: "e10-v", end: { verdict: "VERIFIED" } });
-    eq([p.label, p.ended, p.cause, p.done, p.left.length, p.who, p.pr_url], ["READY FOR REVIEW", "finished", "environment", "1 of 1 things asked for are proven", 1, "you", PR], "partial"); eq([s.ended, s.cause, s.next.command], ["stopped", "person", `loki start ${ISSUE}`], "a stop is a stop"); eq(n.ended, "not_started", "no model session"); eq([v.left, v.verdict], [[], "VERIFIED"], "a given label holds nothing");
+    eq([p.label, p.ended, p.cause, p.done, p.left.length, p.who, p.pr_url], ["READY FOR REVIEW", "finished", "environment", "the one thing asked for is proven", 1, "you", PR], "partial"); eq([s.ended, s.cause, s.next.command], ["stopped", "person", `loki start ${ISSUE}`], "a stop is a stop"); eq(n.ended, "not_started", "no model session"); eq([v.left, v.verdict], [[], "VERIFIED"], "a given label holds nothing");
     for (const r of hl.HOLD_LABELS) for (const k of r.kinds) yes([null, "change", "environment", "loki", "person"].includes(hl.causeOfKind(k)), k); eq([hl.causeOfKind("check fails"), hl.causeOfKind("review did not run"), hl.causeOfKind("spec conflict"), hl.causeOfKind("never heard of")], ["change", "loki", "person", null], "causes");
     const dir = join(root, "e10-b"); eq(hl.readRunResult(dir, "e10-b"), null, "none yet"); hl.writeRunResult(dir, p); eq(hl.readRunResult(dir, "e10-b"), p, "read back"); eq(hl.readRunResult(dir, "e10-v"), null, "another run's is not read");
   });

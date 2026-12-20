@@ -51,13 +51,10 @@ export function sizeTask(task: string, map: RepoMap | null, tests: TestMap | nul
   return why.length ? { size: "normal", reasons: why } : { size: "small", reasons: [`task ${task.length} chars, names ${named} files`] };
 }
 
-/** RELEASE A UNDERSTAND (stages/plan.ts understandFor): the understand call's size (plan_or_skip is "plan" only for large), recorded on the variant event as judged and in
- *  <runDir>/judged-size.json (with the task_sha256 it was read from) so plan, wall and implement read one size. It replaces the rule's size when it is LARGER (a short brief that asks for two broad
- *  deliverables is not small work), and in either direction on a fix run or when every reason the rule gave is the named-file count (the counts a judge reads
- *  better: one page that names 54 files is not large work). A smaller judgment is advice only otherwise, so a judge never talks a run out of a plan the rule kept. */
+/** The understand call's size (stages/plan.ts understandFor; plan_or_skip is "plan" only for large), in <runDir>/judged-size.json with the task_sha256 it was read from, so
+ *  plan, wall and implement read one size. It is the run's size whenever there is one; sizeTask is only the fallback for a call that was off or gave no answer. */
 export interface JudgedSize { size: TaskSize; plan_or_skip: "plan" | "skip"; reason: string; pieces?: number /* #815: how many independent deliverables a large task holds, when the judge counted them */; program?: true /* #827: a large task that needs discovery before its parts can be named, or more ordered runs than one run holds (asked only when the answer is already large) */; title?: string /* CLEAN-TITLE: a short plain title for a free-text task (util/term_width.ts taskTitle) */ }
 export const JUDGED_SIZE_FILE = "judged-size.json";
-const FILE_COUNT_REASON = /^task names \d+ (distinct )?files > \d+/, SIZE_ORDER: readonly TaskSize[] = ["small", "normal", "large"];
 export function judgedSizeOf(v: unknown): JudgedSize | null {
   const o = v as Record<string, unknown> | null, size = o?.["size"], pos = o?.["plan_or_skip"], reason = o?.["reason"];
   if ((size !== "small" && size !== "normal" && size !== "large") || (pos !== "plan" && pos !== "skip") || typeof reason !== "string" || !reason.trim()) return null;
@@ -81,18 +78,14 @@ export function splitNoteData(runDir: string | undefined): { split_note?: string
   if (!runDir) return {};
   try { const n = (JSON.parse(readFileSync(join(runDir, SPLIT_NOTE_FILE), "utf8")) as { note?: unknown }).note; return typeof n === "string" && n.trim() ? { split_note: n.slice(0, 300) } : {}; } catch { return {}; }
 }
-/** The size a run uses: the judge's when it is larger than the rule's, or when it differs on a fix run or on a size the rule set by the file count alone; else the rule's. Pure. */
-export function effectiveSize(rule: { size: TaskSize; reasons: string[] }, judged: JudgedSize | null, task: string): { size: TaskSize; reasons: string[] } {
-  if (!judged || judged.size === rule.size) return rule;
-  const fixRun = fixRunScope(task) !== task, byCount = rule.reasons.length > 0 && rule.reasons.every((r) => FILE_COUNT_REASON.test(r)), larger = SIZE_ORDER.indexOf(judged.size) > SIZE_ORDER.indexOf(rule.size);
-  return fixRun || byCount || larger ? { size: judged.size, reasons: [...rule.reasons, `judged ${judged.size} instead: ${judged.reason}`] } : rule;
-}
+/** The size a run uses: the model's, read from the request and the code; the rule's when there is none. Pure. */
+export const effectiveSize = (rule: { size: TaskSize; reasons: string[] }, judged: JudgedSize | null): { size: TaskSize; reasons: string[] } => (judged ? { size: judged.size, reasons: [judged.reason] } : rule);
 export function readJudgedSize(runDir: string | undefined): JudgedSize | null {
   if (!runDir) return null;
   try { return judgedSizeOf(JSON.parse(readFileSync(join(runDir, JUDGED_SIZE_FILE), "utf8"))); } catch { return null; }
 }
 /** sizeTask with the run's recorded judgment applied (effectiveSize): plan, wall and implement call this so the run has one size. */
-export const sizeFor = (runDir: string | undefined, task: string, map: RepoMap | null, tests: TestMap | null): { size: TaskSize; reasons: string[] } => effectiveSize(sizeTask(task, map, tests), readJudgedSize(runDir), task);
+export const sizeFor = (runDir: string | undefined, task: string, map: RepoMap | null, tests: TestMap | null): { size: TaskSize; reasons: string[] } => effectiveSize(sizeTask(task, map, tests), readJudgedSize(runDir));
 
 /** A task that names more distinct non-test files than this is hard (between the "normal" bar of 2 and the "large" bar of LARGE_NAMED_FILES). */
 export const HARD_NAMED_FILES = 4;
@@ -143,12 +136,7 @@ const knob = (v: string | undefined, words: string[]): boolean => words.includes
 export const planMode = (env = process.env): "auto" | "always" | "never" =>
   knob(env.LOKI_E10_PLAN, ["0", "off", "never", "false"]) ? "never" : knob(env.LOKI_E10_PLAN, ["1", "on", "always", "true"]) ? "always" : "auto";
 /** EVAL-2026-11-05-3: the single-attempt Wall session lost to no Wall (merge-ready 9/20 vs 11/20, 1 false VERIFIED vs 0, higher cost per merge-ready), so it is OFF unless LOKI_E10_WALL=1/on/true opts in. The code stays reachable for a parallel-attempt selector. */
-/** VERIFY-PLAN V3: the Wall's mode. enforce: LOKI_E10_WALL=1/on/true (or cascade v0 on and the Wall not turned off), today's Wall. observe: the Wall author
- *  writes and seals its tests as usual, but the tests leave the checkout at once and run only at the end of a complete verify, where their results
- *  are recorded and never read by the label, the fix rounds or the cascade. off: no Wall. */
-export const wallMode = (env = process.env): "off" | "observe" | "enforce" => (env.LOKI_E10_WALL ?? "").trim().toLowerCase() === "observe" ? "observe" : wallEnabledEnforce(env) ? "enforce" : "off";
-const wallEnabledEnforce = (env = process.env): boolean => knob(env.LOKI_E10_WALL, ["1", "on", "true"]) || (cascadeV0On(env) && !knob(env.LOKI_E10_WALL, ["0", "off", "false"])); // CASCADE-V0: the oracle needs the Wall
-export const wallEnabled = (env = process.env): boolean => wallMode(env) !== "off";
+export const wallEnabled = (env = process.env): boolean => knob(env.LOKI_E10_WALL, ["1", "on", "true"]) || (cascadeV0On(env) && !knob(env.LOKI_E10_WALL, ["0", "off", "false"])); // CASCADE-V0: the oracle needs the Wall
 /** W1-S3: Wall session cap, 90s small / 180s normal; LOKI_E10_WALL_LIMIT_S overrides at any size (garbage, zero or negative falls back). */
 export const wallLimitS = (size: TaskSize, env = process.env): number => {
   const raw = env.LOKI_E10_WALL_LIMIT_S, n = Number(raw), dflt = size === "small" ? 90 : 180;

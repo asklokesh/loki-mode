@@ -13,8 +13,10 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { isLokiPrBranch } from "../util/pr_lessons.ts";
-import { withMirrorLock } from "../util/repo_record.ts";
+import { followPr, isLokiPrBranch, type GhClient } from "../util/pr_lessons.ts";
+import { listRuns, recordDir, withMirrorLock } from "../util/repo_record.ts";
+import { readEvents } from "../engine10/events.ts";
+import { workRefOfRun } from "../util/work_record.ts";
 
 const USAGE = "usage: loki issues watch owner/repo [--label L] [--interval SECONDS] [--parallel K] [--limit N] [--dir DIR] [--draft] [--no-follow-up] [--once]\n";
 const SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, MARK = ".loki-watch-owned";
@@ -176,6 +178,27 @@ export function keepAddressRecord(clone: string, startOid: string, side: string)
   return ok;
 }
 
+/** Whenever the watch looks at a pull request, what became of it goes into the work record of the issue it answers (state, head, outcome, what is open on
+ *  it), so a merged or closed pull request is known to the next start and the record never stays at "opened". Only for a pull request a run on this
+ *  machine opened; anything else is left alone. Never throws. */
+export async function noteFate(slug: string, number: number, env: NodeJS.ProcessEnv = process.env, gh?: GhClient): Promise<void> {
+  try {
+    const dir = recordDir(`github.com/${slug.toLowerCase()}`, env), url = `https://github.com/${slug}/pull/${number}`.toLowerCase();
+    const run = existsSync(join(dir, "record.json")) ? listRuns(dir).findLast((p) => p.end?.pr_url?.toLowerCase() === url) : undefined;
+    const id = run?.start.run_id, folder = id ? [join(dir, "runs", id), join(run!.start.path, ".loki", "runs", id)].find((d) => existsSync(join(d, "events.jsonl"))) : undefined;
+    const ref = folder ? workRefOfRun(readEvents(join(folder, "events.jsonl"))) : null;
+    if (ref) await followPr(dir, ref, gh);
+  } catch { /* the watch goes on without it */ }
+}
+
+/** The service lists open pull requests only, so one that merged or closed simply leaves the list. Each number the service had answered that is no longer
+ *  open is looked at once more and forgotten, so the work record learns how it ended. Returns those numbers. */
+export async function noteEnded(slug: string, answered: Map<number, string>, open: readonly number[], note: typeof noteFate = noteFate): Promise<number[]> {
+  const gone = [...answered.keys()].filter((n) => !open.includes(n));
+  for (const n of gone) { await note(slug, n); answered.delete(n); }
+  return gone;
+}
+
 /** FOLLOW-UP pass: one `loki address` per pull request in `work` whose state changed since it was last answered, each in a fresh clone at the
  *  pull request head (never the user's checkout). Shared by the repository service (`loki issues watch`, posting) and the one-PR watch
  *  (`loki address <ref> --watch`, posting only with --post). `lastPrint` and `tries` live with the caller, so a print is answered once. */
@@ -186,6 +209,7 @@ export async function followUpPass(a: Pick<WatchArgs, "slug" | "dir">, work: rea
   for (const p of work) {
     if (ctl.stopping) break;
     if (lastPrint.get(p.number) === p.print) continue; // nothing changed since Loki last looked
+    await noteFate(a.slug, p.number);
     mkdirSync(root, { recursive: true, mode: 0o700 });
     for (const d of readdirSync(root)) if (new RegExp(`^pr-${p.number}-[0-9a-f]{8}$`).test(d)) rmSync(join(root, d), { recursive: true, force: true }); // at most one clone per pull request: an earlier kept one goes (its record is under kept/) before a new one is made
     const clone = join(root, `pr-${p.number}-${randomBytes(4).toString("hex")}`);
@@ -243,6 +267,7 @@ export async function runIssuesWatch(args: readonly string[]): Promise<number> {
       if (t === null) say("follow-up skipped: gh could not list the open pull requests");
       else {
         if (t.steward.length) say(`follow-up: ${t.steward.map((n) => `#${n}`).join(", ")} carry the label ${STEWARD_LABEL}; PR Steward owns the fixes there, Loki steps aside`);
+        for (const n of await noteEnded(a.slug, lastPrint, [...t.work.map((p) => p.number), ...t.steward])) tries.delete(n);
         await followUpPass(a, t.work, { lastPrint, tries, say, ctl }, true);
       }
     }
@@ -293,7 +318,7 @@ export function prWatchView(a: Pick<PrWatchArgs, "slug" | "number">, run: Sh = s
   return pr ? { kind: "work", pr } : { kind: "refused", why: `${a.slug}#${a.number} is not a pull request Loki opened from this repository (head branch loki/<run id>, not a fork); loki address answers only those` };
 }
 /** What the one-PR watch loop touches, injected in tests: the pull request read, the follow-up pass, the wait, the clock. */
-export interface PrWatchDeps { view: typeof prWatchView; pass: typeof followUpPass; sleep: (ms: number, ctl: FollowState["ctl"]) => Promise<void>; now: () => number; say: (s: string) => void; err: (s: string) => void }
+export interface PrWatchDeps { view: typeof prWatchView; pass: typeof followUpPass; sleep: (ms: number, ctl: FollowState["ctl"]) => Promise<void>; note: typeof noteFate; now: () => number; say: (s: string) => void; err: (s: string) => void }
 /** The one-PR watch's own clone root, apart from the service's (`<slug>.address`), so neither ever deletes a clone the other is running in. */
 export const prWatchRoot = (a: Pick<PrWatchArgs, "slug" | "dir">): string => join(a.dir, `${a.slug.replace("/", "__")}.address-watch`);
 /** One watch per pull request: a pid file in the watch root. Returns a release function, or the pid of a live watch that holds it. */
@@ -313,7 +338,7 @@ export async function runPrWatch(args: readonly string[], inject: Partial<PrWatc
   const errOut = inject.err ?? ((s: string) => void process.stderr.write(s));
   if (typeof a === "string") { errOut(`loki address --watch: ${a}\n`); return 2; }
   const ref = `${a.slug}#${a.number}`;
-  const d: PrWatchDeps = { view: prWatchView, pass: followUpPass, now: Date.now, err: errOut,
+  const d: PrWatchDeps = { view: prWatchView, pass: followUpPass, note: noteFate, now: Date.now, err: errOut,
     say: (s) => void process.stdout.write(`loki address ${new Date().toISOString().slice(0, 19)}Z ${ref}: ${s}\n`),
     sleep: (ms, c) => new Promise<void>((res) => { const t = setTimeout(res, ms); c.wake = () => { clearTimeout(t); res(); }; }), ...inject };
   const ctl: FollowState["ctl"] = { stopping: false, child: null }, root = prWatchRoot(a);
@@ -328,7 +353,7 @@ export async function runPrWatch(args: readonly string[], inject: Partial<PrWatc
   try {
     for (let pass = 1; !ctl.stopping; pass++) {
       const v = d.view(a);
-      if (v.kind === "ended") { d.say(`the pull request is ${v.state}; the watch ends`); break; }
+      if (v.kind === "ended") { await d.note(a.slug, a.number); d.say(`the pull request is ${v.state}; the watch ends`); break; }
       if (v.kind === "refused") { d.err(`loki address --watch: ${v.why}\n`); code = 2; break; }
       if (v.kind === "unreadable") {
         if (!readOnce) { d.err(`loki address --watch: could not read ${ref}: ${v.why}\n`); code = 1; break; }

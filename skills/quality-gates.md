@@ -61,9 +61,8 @@ around that order:
   spawnDeep).
 
 The **Wall** (`stages/wall.ts`) is a session that never sees the code (it
-gets the task and the repo map) and writes tests from them. It is off unless `LOKI_E10_WALL=1`
-(enforce) or `LOKI_E10_WALL=observe` (run and recorded, never changes the
-label); `LOKI_E10_CASCADE_V0=1` also turns it on (`sizing.ts` wallMode).
+gets the task and the repo map) and writes tests from them. It is off unless `LOKI_E10_WALL=1`;
+`LOKI_E10_CASCADE_V0=1` also turns it on.
 
 ## Verify checks
 
@@ -79,11 +78,11 @@ label); `LOKI_E10_CASCADE_V0=1` also turns it on (`sizing.ts` wallMode).
   `LOKI_E10_LOW_TIER_FULL_SUITE=0` narrows it on the low tier.
 - **Security scan**: a secret scan of the lines the change added, on the high
   risk tier only.
-- **Checklist** (`LOKI_E10_CHECKLIST`): items of the base commit's
-  `.loki-checklist.json` that the diff fires. Observe by default (disclosed);
-  `enforce` adds a failing `checklist` check.
-- **App boot** (`LOKI_E10_E2E_BOOT`, off by default): boots the app on the
-  base commit and on the change.
+- **Checklist**: items of the base commit's `.loki-checklist.json` that the
+  diff fires; a failing item is a failing `checklist` check.
+- **A test that needs a service**: a test file that ran no test because nobody
+  gave it a database or Redis takes the result Loki's own run of the proof has
+  for it on the same files; with none, Loki starts the service and runs it once.
 
 Verify also records the risk tier of the diff (low, medium, high), which
 decides the security scan and the default cross-review. A failure that is also
@@ -100,10 +99,10 @@ round.
   change, or, failing that, the kept proof script passes on the change and
   fails with the non-test files put back to the base commit
   (`LOKI_E10_OWN_PROOF`, on by default). `LOKI_EXOGENOUS_PROOF=0` accepts any
-  executed pass; `LOKI_MUTATION_PROOF=0` turns the base-commit runs off.
+  executed pass, and the receipt says so.
 - **Mutation proof**: after a VERIFIED with Wall tests, Loki checks they fail
-  without the fix. A "no" is only recorded, unless `LOKI_MUTATION_STRICT=1` and
-  the plan declared a behavior change, then the label is PARTIAL.
+  without the fix. With a "no" and a plan that declared a behavior change the
+  label is PARTIAL.
 - **Proof re-run** (`engine10/proof_rerun.ts`, `LOKI_E10_PROOF_RERUN`, on by
   default): the implement session leaves one proof script; Loki runs it itself
   after the session and after every fix round. On a run with acceptance lines
@@ -158,8 +157,7 @@ Ed25519 key; `loki verify` re-checks it.
   commit (it discriminates nothing); implement was stopped by its time limit
   (unless every check passed with a Wall or task-named test); a test was
   weakened or a runner config changed; no independent passing check
-  references a changed symbol (`LOKI_E10_LEAN_SYMBOL_HOLD`, enforce by
-  default; an added public function no such test names holds too only with
+  references a changed symbol (an added public function no such test names holds too only with
   `LOKI_E10_PUBLIC_GAP=1`); a Wall file's sealed copy is
   missing or a spec clause has no Wall test; a review BLOCK; an open note (an
   acceptance line not met, the proof script failing, a prove ask not proved, a
@@ -173,9 +171,8 @@ Ed25519 key; `loki verify` re-checks it.
   shows it. **SPEC_CONFLICT**: implement reported a conflict with the spec and
   Loki measured it.
 
-Rules in observe mode (`LOKI_E10_WALL=observe`, the default
-`LOKI_E10_CHECKLIST`, `LOKI_E10_E2E_BOOT=observe`) record the label they would
-have given and never change it.
+Each entry of `held_by` names its cause: the change, the environment (this
+machine or a service it lacks), Loki itself, or a choice only a person can make.
 
 ## Deep verify
 
@@ -183,10 +180,11 @@ have given and never change it.
 the sealed label is VERIFIED or PARTIAL (never with `--no-pr`). Detached, no
 model session. It runs the full suite (a failure counts only when the same
 suite measured on the base commit did not fail it), an app-boot probe, and a secret scan of the lines the
-change added or modified. It writes a signed `receipt-addendum-1.json` and
-posts a pull request comment and the `loki/deep-verify` commit status
-(`LOKI_E10_DEEP_POST=0` makes the worker post it itself). It never changes the
-sealed label. At seal, a deep item (full suite, app boot, security scan) that the risk
+change added or modified. It writes a signed `receipt-addendum-1.json`. When it
+ends, the run's one result is written (`result.json`) and replaces the earlier
+one on the pull request: body, title, label, the `loki/receipt` commit status and
+the issue comment. No second comment or status is posted, and the signed receipt
+never changes. At seal, a deep item (full suite, app boot, security scan) that the risk
 tier selected and verify did not already run is listed NOT PROVEN on the
 receipt. Not the same as `loki "<task>" --deep`, which runs the worker
 in deep mode with a longer implement limit.

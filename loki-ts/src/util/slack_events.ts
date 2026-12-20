@@ -1,30 +1,29 @@
 // D51-A4: Slack notifications for the v10 engine (PR opened, BLOCKED, finished). One entry point.
 // Payload mirrors autonomy/notify.sh _notify_slack. The webhook URL comes from the env var named by LOKI_SLACK_WEBHOOK_ENV (default LOKI_SLACK_WEBHOOK_URL) and is never logged.
 import { createHmac } from "node:crypto";
+import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
 export type SlackEvent = "pr_opened" | "blocked" | "finished" | "budget" | "stuck";
-export interface SlackFields { /** #765: the display label and its reason ("READY FOR REVIEW (1 item to check)"), shown as the finished message's Outcome field in place of the raw outcome (set only for a PARTIAL run, so other runs send the outcome as before); display only, the verdict and receipt are unchanged. */ shown?: string; repo?: string; issue?: string; prUrl?: string; outcome?: string; question?: string; cost?: string; time?: string; summary?: string; receipt?: string; stage?: string; lastEventAt?: string; action?: string }
+/** result: the run's result, on pr_opened, blocked and finished; the message is then notifyText and nothing else. The other fields belong to the two alarms. */
+export interface SlackFields { result?: RunResult; repo?: string; issue?: string; cost?: string; cap?: string; summary?: string; stage?: string; lastEventAt?: string; action?: string }
 const COLORS: Record<SlackEvent, string> = { finished: "#36a64f", budget: "#ff9800", pr_opened: "#2eb886", blocked: "#ff9800", stuck: "#ff9800" };
 
+/** A result as one message: what it was about, the label, the four lines and the pull request. */
+export function notifyText(r: RunResult, about = ""): string {
+  return [`Loki ${about ? `on ${about}` : `run ${r.run_id}`}: ${labelOf(r.label).words}`, ...fourLines(r).map(([name, text]) => `${name}: ${text}`), ...(r.pr_url ? [r.pr_url] : [])].join("\n");
+}
 export function slackPayload(event: SlackEvent, f: SlackFields): { text: string; attachments: unknown[] } {
-  const title = { pr_opened: "PR opened", blocked: "Run BLOCKED", finished: "Run finished", budget: "Budget", stuck: "Run silent" }[event];
-  const fields: [string, string][] = [["Event", event]];
-  if (event === "stuck") fields.push(["Stage", f.stage ?? "unknown"], ["Last event", f.lastEventAt ?? ""], ["Suggested action", f.action ?? ""]);
-  if (event !== "finished" && event !== "stuck") fields.push(["Repo", f.repo || "unknown"], ["Issue", f.issue || "none"]);
-  if (event === "pr_opened") fields.push(["PR", f.prUrl ?? "none"], ["Outcome", f.outcome ?? ""]);
-  if (event === "blocked") fields.push(["Question", f.question ?? ""]);
-  if (event === "budget") fields.push(["Spent", f.cost ?? "not measured"], ["Cap", f.question ?? ""]);
-  if (event === "finished") fields.push(["Outcome", f.shown || (f.outcome ?? "")], ["Cost", f.cost ?? "not measured"], ["Time", f.time ?? ""], ["Receipt", f.receipt || "(unattested)"]);
-  const rcpt = event === "finished" ? `\nreceipt ${f.receipt || "(unattested)"}` : "";
-  const text = (f.summary ?? (event === "budget" ? `${title}: ${f.cost}` : event === "stuck" ? `${title}: no event since ${f.lastEventAt} (last stage ${f.stage}). ${f.action}` : event === "pr_opened" ? `${title}: ${f.prUrl} (${f.outcome})` : `${title}: ${f.question}`)) + rcpt;
+  if (f.result) { const text = notifyText(f.result, f.issue), state = labelOf(f.result.label).state; return { text, attachments: [{ color: state === "success" ? COLORS.finished : COLORS.blocked, text, footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] }; }
+  const title = event === "budget" ? "Budget" : "Run silent", fields: [string, string][] = [["Event", event], ...(event === "budget" ? [["Spent", f.cost ?? "not measured"], ["Cap", f.cap ?? ""]] as [string, string][] : [["Stage", f.stage ?? "unknown"], ["Last event", f.lastEventAt ?? ""], ["Suggested action", f.action ?? ""]] as [string, string][])];
+  const text = f.summary ?? `${title}: no event since ${f.lastEventAt} (last stage ${f.stage}). ${f.action}`;
   return { text, attachments: [{ color: COLORS[event], title: `Loki Mode: ${title}`, text, fields: fields.map(([title, value]) => ({ title, value, short: true })), footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] };
 }
 
 export const WEBHOOK_SCHEMA_VERSION = 1;
-/** Lifecycle webhook body: outcomes and ids only. No summary, question or action text (may echo prompt content) and no paths. */
+/** Lifecycle webhook body: the result in ids, names and numbers. No text of the request or of an item (it may echo prompt content) and no paths. */
 export function webhookPayload(event: SlackEvent, f: SlackFields, nowMs = Date.now()): Record<string, unknown> {
-  const b: Record<string, unknown> = { schema_version: WEBHOOK_SCHEMA_VERSION, source: "loki-mode", event, timestamp: new Date(nowMs).toISOString() };
-  for (const [k, v] of [["repo", f.repo], ["issue", f.issue], ["pr_url", f.prUrl], ["outcome", f.outcome], ["cost", f.cost], ["time", f.time], ["receipt", f.receipt], ["stage", f.stage], ["last_event_at", f.lastEventAt]] as const) if (v) b[k] = v;
-  return b;
+  const b: Record<string, unknown> = { schema_version: WEBHOOK_SCHEMA_VERSION, source: "loki-mode", event, timestamp: new Date(nowMs).toISOString() }, r = f.result;
+  for (const [k, v] of [["repo", f.repo], ["issue", f.issue], ["pr_url", r?.pr_url], ["cost", r ? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`) : f.cost], ["stage", f.stage], ["last_event_at", f.lastEventAt]] as const) if (v) b[k] = v;
+  return r ? { ...b, run_id: r.run_id, outcome: r.label, ended: r.ended, left: r.left.length, next_command: r.next.command } : b;
 }
 /** Value for the X-Loki-Signature header: sha256=<hex HMAC-SHA256 of the exact body bytes>. */
 export function signWebhookBody(secret: string, body: string): string {
