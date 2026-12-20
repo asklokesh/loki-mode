@@ -435,8 +435,10 @@ export function ensureImage(image: string, pinned: boolean, env: NodeJS.ProcessE
   if (have.error) return { blocked: `docker not found (${docker})` };
   if (have.status === 0) return { ok: true };
   if (!pinned) return { blocked: `image not present locally: ${image} (Loki pulls only its own pinned images; pull it or unset LOKI_VPR_IMAGE)` };
-  const pull = spawnSync(docker, ["pull", "--quiet", image], { env: e, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 900_000, killSignal: "SIGKILL" });
-  return pull.status === 0 ? { ok: true } : { blocked: `could not pull ${image}: ${(pull.stderr ?? "").trim().split("\n").pop()?.slice(0, 160) || `docker pull exited ${pull.status}`}` };
+  // Twice: a registry that drops one download of a large image is common, and nothing about the pull request.
+  const once = (): ReturnType<typeof spawnSync> => spawnSync(docker, ["pull", "--quiet", image], { env: e, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 900_000, killSignal: "SIGKILL" });
+  let pull = once(); if (pull.status !== 0) pull = once();
+  return pull.status === 0 ? { ok: true } : { blocked: `could not pull ${image}: ${String(pull.stderr ?? "").trim().split("\n").pop()?.slice(0, 160) || `docker pull exited ${pull.status}`}` };
 }
 
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
