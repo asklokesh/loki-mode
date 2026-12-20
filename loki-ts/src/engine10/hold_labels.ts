@@ -10,6 +10,7 @@ import { currentAttempt, outcomeOf, prFailureOf, reasonOf, usageLimitOfRun, type
 import type { EventEnvelope, Verdict } from "./types.ts";
 import type { BlameLayer } from "../metrics/blame.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
+import { maskOutbound } from "../util/redact.ts";
 import { clipWords, collapseNotProven, firstSentence } from "../util/term_width.ts";
 
 /** Each row: the kind names that mean it (the closure.ts RULES name, its seal.ts held_by name, a deep check item), and the plain sentence. */
@@ -446,7 +447,7 @@ function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; started
 }
 const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = currentAttempt(events).findLast((e) => e.type === "escalated")?.data["stop"]; return typeof x === "string" ? x : null; };
 /** Whose turn it is and the one step they take. Exactly one command, or none when the step is a person's reading. */
-function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; say?: string }): Pick<RunResult, "who" | "next"> {
+function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; say?: string }): Pick<RunResult, "who" | "next"> {
   const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
   const start = o.ref ? `loki start ${o.ref}` : null, same = start ? "" : " with the same words";
   if (o.say) return { who: "nobody", next: { say: o.say, command: o.ref ? `loki start ${o.ref} --fresh` : null } };
@@ -465,6 +466,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.unopened?.kind === "policy check") return you(`Put that right, then start it again${same}; the work is safe on ${o.unopened.branch}`, start);
   if (o.unopened?.kind === "secret") return you(`Take the secret out of the change on ${o.unopened.branch} before you push it; nothing has left this machine`);
   if (o.unopened) return o.unopened.publish ? you(`The work is safe on ${o.unopened.branch}; open its pull request`, o.unopened.publish) : you(`The work is safe on ${o.unopened.branch}; read why, then push it yourself`, `git push -u origin ${o.unopened.branch}`);
+  if (o.signIn && !o.pr && o.branch && (o.label === "VERIFIED" || o.label === DISPLAY_READY)) return you("Sign in to GitHub, push the work and open its pull request", `gh auth login && git push -u origin ${o.branch} && gh pr create --fill`);
   if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
   const work = o.items.find((i) => i.class === "work");
@@ -476,7 +478,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
 const UNOPENED: Readonly<Record<PrFailure["kind"], Pick<DisplayItem, "kind" | "class" | "what"> & { cause: Cause | null }>> = {
   policy: { kind: "policy", class: "decision", what: "this repository's policy does not allow the pull request", cause: "person" },
   "policy check": { kind: "policy", class: "decision", what: "the policy check could not run, so no pull request was opened", cause: "environment" },
-  secret: { kind: "secret match", class: "work", what: "nothing was pushed, because a line of this change looks like a secret", cause: "change" },
+  secret: { kind: "secret match", class: "work", what: "nothing was pushed, because the change seems to hold a secret at this line", cause: "change" /* never "... secret: <place>": the mask at the exit would take the place for the secret itself */ },
   moved: { kind: "pull request not opened", class: "decision", what: "the pull request could not be updated", cause: null },
   failed: { kind: "pull request not opened", class: "decision", what: "the pull request could not be opened", cause: "environment" },
 };
@@ -505,12 +507,12 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const pr = s(end["pr_url"]) ?? s(o.events.findLast((e) => e.type === "pr.opened")?.data["url"]), clean = (t: string): string => noLocalPaths(t, o.repoDir);
   const unopened = pr || facts.prExists ? null : prFailureOf(np, o.runId), notOpen: DisplayItem[] = unopened ? [{ ...UNOPENED[unopened.kind], file: unopenedAt(unopened), todo: "", raw: unopened.why }] : [];
   const items = [...notOpen, ...(given || tampered ? [] : [...failing, ...dl.items].filter((i) => unopened?.kind !== "secret" || (i.kind !== "secret match" && i.file !== "security scan")))], all = why ? [why, ...items] : items; // the failed scan and the seal's hold are the same match: one item
-  const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: i.raw }));
+  const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: clean(i.raw) }));
   const label = !tampered && !short && (dl.label === DISPLAY_READY || dl.label === "PARTIAL" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
-  const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ...(say ? { say } : {}) });
+  const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), signIn: started["no_pr"] === "gh_unauthenticated", waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ...(say ? { say } : {}) });
   return {
     v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
-    done: say ? clean(dl.reason ?? "") || null : tampered ? null : doneOf(facts.acceptance ?? []), left, who: step.who, next: { ...step.next, say: clean(step.next.say) },
+    done: say ? clean(dl.reason ?? "") || null : tampered ? null : doneOf(facts.acceptance ?? []), left, who: step.who, next: { command: step.next.command === null ? null : clean(step.next.command), say: clean(step.next.say) },
     pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" ? end["cost_usd"] : null,
   };
 }
@@ -549,10 +551,12 @@ export const quoteSafe = (t: string): string => noLocalPaths(t).replace(/[\r\n]+
 /** One folder where a path starts and that folder's name ends: "/app" is in "see /app/a.ts", never in "acme/app#12", "@/app/x" or "/app-two". */
 const folderIn = (dir: string, start: string): RegExp => new RegExp(`(?:${start}|(?<=file://|(?:^|\\s)-[A-Za-z]))(?:/private)?${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w@%-]|\\.\\w)`, "g");
 const HOMES: readonly RegExp[] = [...new Set([homedir(), ((): string => { try { return userInfo().homedir; } catch { return ""; } })()])].filter((h) => h.length > 1).map((h) => folderIn(h, "(?<![\\w./~-])"));
-/** No path of the machine a run worked on leaves it: the checkout becomes ".", and the person's home becomes "~" and the system's temp folder "$TMPDIR". */
+/** THE EXIT of every text Loki prints or publishes about a run: the terminal, --json, result.json, the pull request, the status, the issue, Slack and the webhook all
+ *  get a result whose texts went through here (runResultOf), and the body as a whole does too. No secret leaves (util/redact.ts maskOutbound), and no path of the
+ *  machine: the checkout becomes ".", the person's home "~" and the system's temp folder "$TMPDIR". */
 export function noLocalPaths(t: string, repoDir?: string): string {
   const own = repoDir && repoDir.length > 1 ? t.replace(folderIn(repoDir, "(?<=^|[\\s'\"`(\\[=:,;|&]|(?<![\\w/])\\*\\*)"), ".") : t;
-  return HOMES.reduce((x, h) => x.replace(h, "~"), own.replace(/(?:\/private)?\/var\/folders\/[^\s/'"`]+\/[^\s/'"`]+\/[A-Z]\b/g, "$$TMPDIR"));
+  return maskOutbound(HOMES.reduce((x, h) => x.replace(h, "~"), own.replace(/(?:\/private)?\/var\/folders\/[^\s/'"`]+\/[^\s/'"`]+\/[A-Z]\b/g, "$$TMPDIR")));
 }
 export const labelOf = (label: string): (typeof LABELS)[string] => LABELS[label] ?? { words: label, github: "needs", state: "failure" };
 /** Beside receipt.json, unsigned: written once, after the last step that can change how the run ended (the deep verify). No gate reads it. */
