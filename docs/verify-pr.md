@@ -23,10 +23,13 @@ loki verify-pr init                      # or write that file into this reposito
 The result is written to `.loki/verify-pr/verify-pr-result.json` (or `--out DIR`); `--json` prints it.
 
 When the pull request's own tests, a package suite or the issue's check fail on the pull request, the result also gives the
-first error (`firstError`): the first line of the first failing test in the runner's report, or the end of the output when
-there is no report. It is text from the pull request's own run, so it is cleaned, cut at 200 characters, shown as code with
-that label, and never changes the result. When it says that a package or a command is missing, the result adds that it was
-not installed in the container.
+error that run gave (`firstError`), and the test it belongs to (`firstErrorTest`): from the runner's report, the line of the
+test that made the result red, else of the first failing test, with the expected and the received value. When no report says
+which error came first, the check says so and shows the last error in the output, or its last line; a run that printed more
+than 1 MB without a report gives none, because Loki keeps only the start of the output. The error and the names of failing
+tests are text from the pull request's own run, so they are cleaned, cut at 200 characters, shown as code, and never change
+the result. When the error says that a package or a command is missing, the result adds that it was not installed in the
+container, or that the pull request removes a file or folder of that name.
 
 ## Make a pull request VERIFIED
 
@@ -129,7 +132,7 @@ Limits per container, each with one override: memory 2g (`LOKI_VPR_MEMORY`), 2 C
 - The pull request's code runs in containers with no network and no token.
 - It writes one check on the pull request, through GitHub.
 - It calls no model. It sends nothing to Loki's makers.
-- This Hub reads the checks from GitHub with the login of the machine it runs on, and stores none of them.
+- If you run the Loki Hub, it reads the checks from GitHub with the login of the machine it runs on, and stores none of them.
 
 The check's text can hold the first error of a run and a test the pull request adds. GitHub also keeps the result with the
 workflow run (the short file stores it as an artifact for 7 days).
@@ -200,7 +203,9 @@ other branch, for TESTED, no proof, blocked and NOT PROVEN; failure only when a 
 against head, why, and what to add to the issue to make the pull request provable. A VERIFIED or TESTED result also says what it does not show: only the listed tests ran, in a container with no network, so it does not show that the change is complete or safe to deploy. The exit code does not depend on the colour.
 
 Programs can read the kind of a result from the check run's `external_id`: `loki-verify/1 ` and one of `VERIFIED`, `TESTED`,
-`FAILED` (a red result), `NOT_PROVEN`, `NO_PROOF`, `BLOCKED`, `QUEUE` (the answer to a merge queue) or `OTHER_COMMIT`.
+`FAILED` (a test that passed before fails here, or the test script was removed), `NOT_PROVEN`, `NO_PROOF`, `BLOCKED`, `QUEUE`
+(the answer to a merge queue) or `OTHER_COMMIT`. The kind is not the colour: where VERIFIED is required, the check can be red
+for other kinds too, so read the colour from the check run's `conclusion`.
 
 The file has to reach the default branch: GitHub runs the check only on pull requests that have it. `init` warns when the
 clone already knows (from `origin/HEAD`, without a network call) that the default branch does not have the file.

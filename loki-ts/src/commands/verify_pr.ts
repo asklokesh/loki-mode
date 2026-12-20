@@ -17,7 +17,7 @@ import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_is
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
-import { addedByPr, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, suiteAlreadyFailing, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
+import { addedByPr, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
@@ -148,28 +148,38 @@ export interface VerifyPrResult {
   suggestedTest?: { path: string; content: string };
   /** The first error of the run that failed on the pull request: text from the pull request's own run, cleaned (cleanLine). Shown as text only; no verdict, kind or colour reads it. The last reason ends with it. */
   firstError?: string;
-  /** The package or command that error says is missing, when the pull request's files have nothing of that name. */
+  /** The test that error belongs to, from the runner's report. Absent when no report says which error came first: then the line is from the end of the output. */
+  firstErrorTest?: string;
+  /** The package or command that error says is missing, when neither commit has a file or folder of that name. */
   notInstalled?: string;
+  /** The same name when the pull request itself removes the file or folder called that. */
+  removedName?: string;
   image?: string;
   /** Seconds per step: checkout, image, install, base, head, suites, total. */
   durations?: Record<string, number>;
 }
 
-/** The line above the first error in the check, so nobody takes the pull request's own text for Loki's. */
-export const FIRST_ERROR_TEXT = "The first error the test runner printed (text from the pull request's own run):";
+type Shown = Pick<VerifyPrResult, "firstError" | "firstErrorTest" | "notInstalled" | "removedName">;
+/** The line above the first error in the check: whose text it is, and which test printed it or that this is not known. */
+export const firstErrorText = (r: Shown): string => `The first error the test runner printed ${r.firstErrorTest ? `for \`${r.firstErrorTest}\`` : "is not known, so this line is from the end of its output"} (text from the pull request's own run):`;
+/** What is said of the name that error calls missing. `q` quotes the name. */
+const missingText = (r: Shown, q = ""): string => (r.notInstalled ? `${q}${r.notInstalled}${q} was not installed in the container.` : r.removedName ? `The pull request removes a file or folder named ${q}${r.removedName}${q}.` : "");
 /** What withFirstError adds to a reason; the check shows the error on its own line instead, as code. */
-const errorTail = (r: Pick<VerifyPrResult, "firstError" | "notInstalled">): string => (r.firstError ? `${r.notInstalled ? ` ${r.notInstalled} was not installed in the container.` : ""} First error: ${r.firstError}` : "");
-/** A result whose last reason is about `run`, with that run's first error. Nothing else of the result changes. */
-function withFirstError(res: VerifyPrResult, run: SandboxResult, headDir: string, known?: ReadonlySet<string>): VerifyPrResult {
-  const firstError = res.blocked ? null : firstErrorOf(run, known);
-  if (!firstError) return res;
-  const name = missingName(firstError, run.exit_code), found = { firstError, ...(name !== null && !treeHas(headDir, name) ? { notInstalled: name } : {}) }, last = res.reasons.at(-1) ?? "";
+const errorTail = (r: Shown): string => (r.firstError ? `${missingText(r) ? ` ${missingText(r)}` : ""} ${r.firstErrorTest ? "First error" : "From the end of the output"}: ${r.firstError}` : "");
+/** A result whose last reason is about `run`, with that run's first error (the one of the failure `cause`, when given). Nothing else of the result changes. `mine`: the files the pull request itself changes. */
+function withFirstError(res: VerifyPrResult, run: SandboxResult, co: Checkout, mine: readonly string[], cause?: string): VerifyPrResult {
+  const e = res.blocked ? null : firstErrorOf(run, cause);
+  if (!e) return res;
+  const name = missingName(e.line, run.exit_code), here = name !== null && !treeHas(co.headDir, name), gone = here && mine.some((f) => f.split("/").some((p) => isNamed(p, name)));
+  // A name only the base commit has, and that the pull request did not remove, is missing because the branch is behind: neither sentence is true then.
+  const found: Shown = { firstError: e.line, ...(e.test ? { firstErrorTest: e.test } : {}), ...(gone ? { removedName: basename(name) } : here && !treeHas(co.baseDir, name) ? { notInstalled: name } : {}) }, last = res.reasons.at(-1) ?? "";
   return { ...res, reasons: [...res.reasons.slice(0, -1), `${last}${last.endsWith(".") ? "" : "."}${errorTail(found)}`], ...found };
 }
-/** True when the tree has a folder or a source file of that name: then a missing module can be the repository's own, not a package. True as well when the tree cannot be read. */
+/** True when a file or folder called `entry` is what an import of `name` can mean: then a missing module can be the repository's own, not a package. */
+const isNamed = (entry: string, name: string): boolean => entry === basename(name) || entry.replace(/\.(?:pyi?|[cm]?[jt]sx?|vue|svelte)$/, "") === basename(name);
+/** True when the tree has something of that name. True as well when the tree cannot be read. */
 function treeHas(root: string, name: string): boolean {
-  const want = basename(name);
-  try { return readdirSync(root, { recursive: true, encoding: "utf8" }).some((f) => { const b = basename(f); return b === want || b.replace(/\.(?:pyi?|[cm]?[jt]sx?|vue|svelte)$/, "") === want; }); } catch { return true; }
+  try { return readdirSync(root, { recursive: true, encoding: "utf8" }).some((f) => isNamed(basename(f), name)); } catch { return true; }
 }
 
 /** One block of what a VERIFIED or TESTED result does not show. */
@@ -334,15 +344,15 @@ export function defaultSandbox(dir: string, cmd: string, env: NodeJS.ProcessEnv 
   const reporting = cmd.includes(REPORT_TOKEN), hitting = cmd.includes(HITS_TOKEN);
   const reportPath = `/work/.loki-vpr-${randomBytes(16).toString("hex")}`;
   try {
-    const r = spawnSync("bash", [join(REPO_ROOT, "scripts/verify-pr-sandbox.sh"), "--repo", dir, "--out", out, "--cmd", (reporting ? cmd.split(REPORT_TOKEN).join(reportPath) : cmd).split(HITS_TOKEN).join(""), "--image", image, "--timeout", String(opts.timeout ?? vprTimeout(env)),
+    const r = spawnSync("bash", [join(REPO_ROOT, "scripts/verify-pr-sandbox.sh"), "--repo", dir, "--out", out, "--cmd", (reporting ? cmd.split(REPORT_TOKEN).join(reportPath) : cmd).split(HITS_TOKEN).join(""), "--image", image, "--timeout", String(opts.timeout ?? vprTimeout(env)), "--max-output", "1048576", // the most the script allows; it keeps the start, and the first error needs the end
       ...(reporting ? ["--report", reportPath] : []), ...(hitting ? ["--hits"] : []), ...(opts.deps ? ["--deps", opts.deps] : []), ...(opts.install ? ["--install"] : [])], { env: tokenFreeEnv(env), encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
     const res = join(out, "result.json");
     if (!existsSync(res)) return { status: r.status === 3 ? "BLOCKED" : "ERROR", exit_code: null, detail: (r.stderr ?? "").trim().slice(0, 200) || `runner rc ${r.status}` };
-    const j = JSON.parse(readFileSync(res, "utf8")) as { status?: string; exit_code?: number | null; detail?: string };
+    const j = JSON.parse(readFileSync(res, "utf8")) as { status?: string; exit_code?: number | null; detail?: string; output_truncated?: boolean };
     const st = j.status === "COMPLETED" || j.status === "TIMEOUT" || j.status === "BLOCKED" ? j.status : "ERROR";
     const outFile = join(out, "output.txt");
     const repFile = join(out, "report.txt"), hitFile = join(out, "hits.txt");
-    return { status: st, exit_code: typeof j.exit_code === "number" ? j.exit_code : null, detail: j.detail, output: existsSync(outFile) ? readFileSync(outFile, "utf8") : "", report: existsSync(repFile) ? readFileSync(repFile, "utf8") : undefined, hits: existsSync(hitFile) ? readFileSync(hitFile, "utf8") : undefined };
+    return { status: st, exit_code: typeof j.exit_code === "number" ? j.exit_code : null, detail: j.detail, output: existsSync(outFile) ? readFileSync(outFile, "utf8") : "", truncated: j.output_truncated === true, report: existsSync(repFile) ? readFileSync(repFile, "utf8") : undefined, hits: existsSync(hitFile) ? readFileSync(hitFile, "utf8") : undefined };
   } catch (e) {
     return { status: "ERROR", exit_code: null, detail: String(e).slice(0, 200) };
   } finally {
@@ -793,6 +803,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   // `behind`: the other files that differ, because the base branch moved on after the pull request was opened. A name the list cannot carry unchanged counts as the pull request's.
   const listed = meta.files ? new Set(meta.files) : null, diff = co.changed.filter((f) => !fenced.has(f));
   const mine = diff.filter((f) => !listed || listed.has(f) || /[\x00-\x1f\x7f\ufffd]/.test(f)), behind = diff.filter((f) => !mine.includes(f));
+  const withError = (r: VerifyPrResult, of: SandboxResult, cause?: string): VerifyPrResult => withFirstError(r, of, co, mine, cause);
   // Image and dependencies, once per tree, after the cheap refusals; a failure here is BLOCKED, never a verdict about the code.
   type Prep = { image: string; kind: VprKind | null; base?: string; head?: string };
   let prepped: Prep | VerifyPrResult | null = null;
@@ -841,14 +852,15 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       if (r.status === "BLOCKED") return { ...np(`sandbox blocked on package suite: ${s}`), blocked: true };
       if (r.status === "COMPLETED" && r.exit_code === 0) { res.notes.push(`package suite passed on the pull request: ${s}`); continue; }
       if (r.status !== "COMPLETED") return np(`package suite did not pass (${r.status} ${r.exit_code}): ${s}`);
-      if (!rep) return withFirstError(np(`the package suite fails on the pull request (exit ${r.exit_code}) and its test script is not one vitest or jest call, so Loki cannot tell whether the change caused it: ${s}`), r, co.headDir);
+      if (!rep) return withError(np(`the package suite fails on the pull request (exit ${r.exit_code}) and its test script is not one vitest or jest call, so Loki cannot tell whether the change caused it: ${s}`), r);
       const b = timed("suites_s", () => deps.sandbox(co.baseDir, rep, { image: prep.image, deps: prep.base }));
       if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
       const sub = suiteAlreadyFailing(r, b);
+      const plain = s.replace(/`/g, "'"); // a folder name with a backtick would pair with the ones around the test names
       const unsure = !meta.files || behind.length > 0, otherDeps = prep.base !== prep.head;
-      if (!sub.ok) return withFirstError({ ...np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${s}; ${sub.reason}${sub.failed && behind.length > 0 ? `. The branch is behind its base commit (${few(behind)} differ), so a test the base moved on can be the cause: update the branch, then Loki can tell` : ""}`), ...(sub.failed && !unsure && !(otherDeps && sub.load) ? { failed: true as const } : {}) }, r, co.headDir, new Set(parseReport(b.report)?.failures.map((f) => f.id)));
-      const failing = sub.already.filter((f) => !f.load).map((f) => f.id), unloadable = [...new Set(sub.already.filter((f) => f.load).map((f) => f.id.split(" > ")[0]!))], first = failureLine(sub.already[0]?.message ?? "");
-      res.notes.push(`package suite ${s}: ${sub.already.length} failure(s) on the pull request already fail on the base commit (the same tests by name), so the pull request did not cause them${failing.length ? `; tests: ${few(failing)}` : ""}${unloadable.length ? `; files that could not load on either commit: ${few(unloadable, 10)}` : ""}${first ? ` (first failure: \`${first}\`)` : ""}`);
+      if (!sub.ok) return withError({ ...np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${plain}; ${sub.reason}${sub.failed && behind.length > 0 ? `. The branch is behind its base commit (${few(behind)} differ), so a test the base moved on can be the cause: update the branch, then Loki can tell` : ""}`), ...(sub.failed && !unsure && !(otherDeps && sub.load) ? { failed: true as const } : {}) }, r, sub.cause);
+      const failing = sub.already.filter((f) => !f.load).map((f) => testCode(f.id)), unloadable = [...new Set(sub.already.filter((f) => f.load).map((f) => testCode(f.id.split(" > ")[0]!)))], first = failureLine(sub.already[0]?.message ?? "");
+      res.notes.push(`package suite ${plain}: ${sub.already.length} failure(s) on the pull request already fail on the base commit (the same tests by name), so the pull request did not cause them${failing.length ? `; tests: ${few(failing)}` : ""}${unloadable.length ? `; files that could not load on either commit: ${few(unloadable, 10)}` : ""}${first ? ` (first failure: \`${first}\`)` : ""}`);
     }
     return null;
   };
@@ -883,7 +895,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       const lh = loadHit(!!rc.boot, head, mine);
       for (const f of lh.hit ?? []) bootHit.add(f);
       const o = judgeOwnTests(g.cmd, base, head, added);
-      if (!o.ok) return withFirstError({ ...np(o.reason), blocked: o.blocked }, head, co.headDir);
+      if (!o.ok) return withError({ ...np(o.reason), blocked: o.blocked }, head);
       if (lh.rec?.reason) also.push(`Loki could not record everything the test runner loaded (${lh.rec.reason})`);
       res.notes.push(`${o.counted.length} test(s) in ${g.files.join(", ")} fail on the base commit and pass on the pull request`);
       const telling = g === own.groups[0] ? g.files.find((f) => o.counted.some((id) => id.startsWith(`${f} > `))) : undefined;
@@ -936,9 +948,9 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       // Does it pass with the pull request's own files and dependencies? Then it is the pull request's proof; if not, the trusted check failed.
       const whole = timed("head_s", () => deps.sandbox(co.headDir, cmd, { image: prep.image, deps: prep.head })), w = judgeF2p(c, base, whole);
       if (w.ok || (whole.status === "COMPLETED" && whole.exit_code === 0 && reportShowsPass(whole.report))) return ownTestsPath(`no independent check: the linked issue's check passes only with ${[...(tests.length ? [`test-side files the pull request adds or changes (${few(tests)})`] : []), ...(depFiles.length ? [`package manifests or dependencies it changes (${few(depFiles)})`] : []), ...(old.length ? [`the older files of a branch that is behind its base commit (${few(old)}; update the branch)`] : [])].join(" and ")}, so ${tests.length + depFiles.length > 0 ? "it is the pull request's own proof" : "it does not hold with the base commit's files"}: ${c}`, true);
-      return withFirstError({ ...np(w.reason), blocked: w.blocked }, whole, co.headDir);
+      return withError({ ...np(w.reason), blocked: w.blocked }, whole);
     }
-    if (!o.ok) return withFirstError({ ...np(o.reason), blocked: o.blocked }, head, co.headDir);
+    if (!o.ok) return withError({ ...np(o.reason), blocked: o.blocked }, head);
     if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing check is not proof: ${c}`);
     const names = reportedFiles(head.report), ran = kept.filter((f) => reportNamesFile(names, f));
     if (ran.length > 0) return ownTestsPath(`no independent check: the linked issue's check ran tests in files the pull request adds or changes (${few(ran)}): ${c}`, true);
@@ -960,7 +972,7 @@ export function explainLines(res: VerifyPrResult): string[] {
   const all = [`pr: ${prName(res.pr)}`, `verdict: ${res.verdict}`, `base: ${res.base ?? "-"}  head: ${res.head ?? "-"}`, `criteria in linked issues: ${res.criteria}`, `checks: ${res.checks.length}${res.source === "pr-tests" ? " (the pull request's own tests)" : ""}`,
     ...res.checks.map((c, i) => `  ${i + 1}. ${c.replace(/\s+/g, " ").slice(0, 160)}`),
     ...(res.reasons.length ? ["reasons:", ...res.reasons.map((r) => `  - ${r.replace(/\s+/g, " ").slice(0, 200)}`)] : []),
-    ...(res.firstError ? [`first error: ${res.firstError}`] : []),
+    ...(res.firstError ? [`${res.firstErrorTest ? `first error, in ${res.firstErrorTest}` : "from the end of the output"}: ${res.firstError}`] : []),
     ...(res.notes.length ? ["notes:", ...res.notes.map((n) => `  - ${n.replace(/\s+/g, " ").slice(0, 200)}`)] : []),
     ...(res.issues.length ? ["linked issues:", ...res.issues.map((i) => `  ${i.ref}: ${i.trusted ? "trusted" : "NOT trusted"} (${i.association ?? "unknown association"})`)] : [])];
   if (all.length <= EXPLAIN_MAX_LINES) return all;
@@ -997,7 +1009,7 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
     "NO PROOF": "No proof: there was nothing Loki could run",
     "NOT PROVEN": res.failed === true ? "Not proven: a test fails on this pull request" : issueFails ? "Not proven: the linked issue's check still fails on this pull request" : "Not proven: the tests that ran do not show that the change works",
   }[kind];
-  const line = (s: string, max = 400): string => s.replace(/\s+/g, " ").slice(0, max);
+  const line = (s: string, max = 400): string => { const t = s.replace(/\s+/g, " ").slice(0, max); return t.split("`").length % 2 ? t : `${t}\``; }; // a cut inside a test's name must not leave its text outside the code
   const issue = res.issues.find((i) => i.trusted) ?? res.issues[0];
   const what = res.suggestedTest ? "this" : "this line", where = issue ? `Add ${what} to issue ${issue.ref.replace(/^.*#/, "#")}${issue.trusted ? " (in its text, or in a comment by someone other than the pull request's author)" : " (or to an issue opened by an owner, member or collaborator of this repository, linked with Fixes #N)"}:` : `Link the pull request to an issue opened by an owner, member or collaborator (write \`Fixes #N\` in its description), and add ${what} to that issue:`;
   const check = res.suggestedCheck ?? "<the test command that fails before this change and passes after it>", paste = res.suggestedTest ? pasteLines(res.suggestedTest, check) : [], outer = "`".repeat((/^`+/.exec(paste[0] ?? "")?.[0].length ?? 3) + 1);
@@ -1008,9 +1020,9 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
     ...(kind === "TESTED" ? [TESTED_TEXT, ""] : []),
     ...(kind === "NOT PROVEN" ? [res.failed === true ? "A test fails on this pull request and not on the base commit, or the pull request removed the tests. The reason is under Why." : issueFails ? "The linked issue's check fails on the base commit and on this pull request, so nothing cancels out what Loki's container lacks and Loki cannot tell whether the change is wrong. The reason is under Why." : newFails ? "A test fails on this pull request and not on the base commit, but Loki cannot tell whether the change caused it. The reason is under Why." : "Nothing here says the change is wrong. Loki could not show that it works. The reason is under Why.", ""] : []),
     `Base \`${short(res.base)}\` against head \`${short(res.head)}\`${res.image ? `, in ${res.image.split("@")[0]} with no network and no token` : ""}${res.durations?.["total_s"] !== undefined ? `, ${res.durations["total_s"]}s` : ""}.`,
-    ...(res.checks.length ? ["", `**What ran** (from ${res.source === "pr-tests" ? "the pull request's own tests" : "the linked issue"})`, "", ...res.checks.slice(0, 10).map((c) => `- \`${line(c).replace(/`/g, "'")}\``)] : []),
+    ...(res.checks.length ? ["", `**What ran** (from ${res.source === "pr-tests" ? "the pull request's own tests" : "the linked issue"})`, "", ...res.checks.slice(0, 10).map((c) => `- \`${line(c.replace(/`/g, "'"))}\``)] : []),
     ...(reasons.some((r) => r !== TESTED_TEXT) ? ["", "**Why**", "", ...reasons.filter((r) => r !== TESTED_TEXT).map((r) => `- ${line(r)}`)] : []),
-    ...(kind === "NOT PROVEN" && res.firstError ? ["", FIRST_ERROR_TEXT, "", `\`${res.firstError}\``, ...(res.notInstalled ? ["", `\`${res.notInstalled}\` was not installed in the container.`] : [])] : []),
+    ...(kind === "NOT PROVEN" && res.firstError ? ["", firstErrorText(res), "", `\`${res.firstError}\``, ...(missingText(res) ? ["", missingText(res, "`")] : [])] : []),
     ...(kind === "VERIFIED" || kind === "TESTED" ? ["", "**What this does not show**", "", NOT_SHOWN_TEXT] : []),
     ...(res.notes.length ? ["", "**Notes**", "", ...res.notes.slice(0, 12).map((n) => `- ${line(n, 1500)}`)] : []),
     ...how].join("\n");
@@ -1028,9 +1040,10 @@ export function readResultFile(text: string): VerifyPrResult | null {
   if (pr.host !== undefined && (typeof pr.host !== "string" || cleanHost(pr.host) !== pr.host)) return null;
   const issues = (Array.isArray(j["issues"]) ? j["issues"] : []).filter((i): i is Record<string, unknown> => !!i && typeof i === "object").slice(0, 10).map((i) => ({ ref: String(i["ref"] ?? ""), author: typeof i["author"] === "string" ? i["author"] : null, association: typeof i["association"] === "string" ? i["association"] : null, updatedAt: null, trusted: i["trusted"] === true }));
   const durations = j["durations"] && typeof j["durations"] === "object" ? Object.fromEntries(Object.entries(j["durations"] as object).filter(([, v]) => typeof v === "number")) : undefined;
-  const firstError = typeof j["firstError"] === "string" ? cleanLine(j["firstError"]) : "", notInstalled = firstError && typeof j["notInstalled"] === "string" && /^[\w@./+-]{1,200}$/.test(j["notInstalled"]) ? j["notInstalled"] : "";
+  const firstError = typeof j["firstError"] === "string" ? cleanLine(j["firstError"]) : "", firstErrorTest = firstError && typeof j["firstErrorTest"] === "string" ? testName(j["firstErrorTest"]) : "";
+  const nameOr = (v: unknown): string => (firstError && typeof v === "string" && /^[\w@./+-]{1,200}$/.test(v) ? v : ""), notInstalled = nameOr(j["notInstalled"]), removedName = nameOr(j["removedName"]);
   return { verdict: j["verdict"] as VerifyPrResult["verdict"], reasons: strs(j["reasons"]), pr: { repo: pr.repo, number: pr.number as number, ...(pr.host === undefined || pr.host === GITHUB ? {} : { host: pr.host as string }) }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
-    blocked: j["blocked"] === true, noProof: j["noProof"] === true, ...(j["failed"] === true ? { failed: true as const } : {}), ...(firstError ? { firstError } : {}), ...(notInstalled ? { notInstalled } : {}), issues, notes: strs(j["notes"]), limit: j["limit"] === undefined ? undefined : String(j["limit"]).slice(0, 300), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
+    blocked: j["blocked"] === true, noProof: j["noProof"] === true, ...(j["failed"] === true ? { failed: true as const } : {}), ...(firstError ? { firstError } : {}), ...(firstErrorTest ? { firstErrorTest } : {}), ...(notInstalled ? { notInstalled } : {}), ...(removedName ? { removedName } : {}), issues, notes: strs(j["notes"]), limit: j["limit"] === undefined ? undefined : String(j["limit"]).slice(0, 300), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
     suggestedCheck: typeof j["suggestedCheck"] === "string" ? j["suggestedCheck"].slice(0, 500) : undefined,
     suggestedTest: (() => { const t = j["suggestedTest"] as { path?: unknown; content?: unknown } | undefined; return t && typeof t.path === "string" && typeof t.content === "string" && PASTE_PATH.test(t.path) && Buffer.byteLength(t.content) <= FENCE_FILE_BYTES ? { path: t.path, content: t.content } : undefined; })(), image: typeof j["image"] === "string" ? j["image"].slice(0, 200) : undefined, durations };
 }

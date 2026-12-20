@@ -22,7 +22,7 @@
 #             for a private server: a planted token is in the fetch's header and nowhere else, refusals in plain words, GH_HOST; N1-N3 the server
 #             workflow (self-contained, two jobs and the queue job, the hand-over without artifacts); N4-N6 init --runs-on on github.com;
 #             I1-I4 init --link
-#   first error E1-E8 the first error of a run that failed on the pull request (whose, cleaned, labelled, never a verdict) and external_id; NET1-NET4 what
+#   first error E1-E8 (E1b-E1e, E2b, E2c, E4b, E7b, E7c: 2026-12-19 review) the first error of a run that failed on the pull request (whose, cleaned, labelled, never a verdict) and external_id; NET1-NET4 what
 #             the check sends to Loki's makers: nothing (plan 11.250.0 item 4, its N2 and N3; N1-N6 here are the server files)
 #   github    W1-W5 the reusable workflow: workflow_call only, no pull_request_target, read-only verify job, report job with checks: write
 #             only and no checkout, no expression inside a run script; Q1-Q5 the merge queue job; D1 the docs file; release.sh bumps both new files
@@ -124,7 +124,7 @@ case "$1" in
   info) exit 0 ;;
   image) [ "${STUB_NO_IMAGE:-}" = 1 ] && ! grep -qxF "$3" "$STUB_LOG.pulled" 2>/dev/null && exit 1; exit 0 ;;
   pull) printf '%s\n' "$3" >> "$STUB_LOG.pulled"; exit 0 ;;
-  run) read -r n; if [ "${STUB_SETUP_FAIL:-}" = 1 ]; then echo "LOKI_VPR_SETUP $n copy the tree to /work"; exit 125; fi; echo out; echo "LOKI_VPR_END $n 0"; exit 0 ;;
+  run) read -r n; if [ "${STUB_SETUP_FAIL:-}" = 1 ]; then echo "LOKI_VPR_SETUP $n copy the tree to /work"; exit 125; fi; [ -z "${STUB_BYTES:-}" ] || { head -c "$STUB_BYTES" /dev/zero | tr '\0' x; echo; }; echo out; echo "LOKI_VPR_END $n 0"; exit 0 ;;
 esac
 exit 0
 SH
@@ -134,6 +134,7 @@ cat > "$T/sb.ts" <<'TS'
 const vp = await import(`${process.env.ROOT}/loki-ts/src/commands/verify_pr.ts`);
 const mode = process.argv[2], env = { ...process.env, GH_TOKEN: "ghp_SECRETvalue123", GITHUB_TOKEN: "ghs_SECRETvalue456" };
 if (mode === "run") console.log(JSON.stringify(vp.defaultSandbox(process.env.REPO_DIR, "true", env, { image: "img:1" })));
+if (mode === "long") { const r = vp.defaultSandbox(process.env.REPO_DIR, "true", env, { image: "img:1" }); console.log(JSON.stringify([r.status, r.output.length, r.output.endsWith("out\n"), r.truncated])); }
 if (mode === "pin") console.log(JSON.stringify([vp.ensureImage("node:22@sha256:x", true, env), vp.ensureImage("mine:1", false, env)]));
 TS
 sb() { env ROOT="$ROOT" REPO_DIR="$T/repo" LOKI_VPR_DOCKER="$T/bin/docker" "$@"; }
@@ -141,6 +142,8 @@ r1="$(sb bun --no-env-file --config=/dev/null "$T/sb.ts" run)"
 if grep -q '"status":"COMPLETED","exit_code":0' <<< "$r1" && ! grep -qE 'SECRETvalue' "$STUB_ENV" "$STUB_LOG"; then ok "S4 a sandbox run completes and the docker client never sees GH_TOKEN or GITHUB_TOKEN (env or argv)"; else bad "S4 run: $r1 / $(grep -c SECRET "$STUB_ENV" "$STUB_LOG")"; fi
 r2="$(sb env STUB_SETUP_FAIL=1 bun --no-env-file --config=/dev/null "$T/sb.ts" run)"
 case "$r2" in *'"status":"ERROR"'*"sandbox setup failed: copy the tree to /work"*) ok "S5 a failed setup step (copy into /work) is ERROR, never the check's own exit code" ;; *) bad "S5 setup failure: $r2" ;; esac
+l1="$(sb env STUB_BYTES=300000 bun --no-env-file --config=/dev/null "$T/sb.ts" long)"; l2="$(sb env STUB_BYTES=1200000 bun --no-env-file --config=/dev/null "$T/sb.ts" long)"
+[ "$l1" = '["COMPLETED",300005,true,false]' ] && [[ "$l2" == '["COMPLETED",'*',true]' ]] && ok "S5b the output of a run is kept up to 1 MiB, and a longer one is marked as cut (E2c)" || bad "S5b long output: $l1 $l2"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.pulled"
 r3="$(sb env STUB_NO_IMAGE=1 bun --no-env-file --config=/dev/null "$T/sb.ts" pin)"
 pulls="$(grep -c '^pull ' "$STUB_LOG")"
@@ -546,6 +549,7 @@ print(" ".join("ok" if re.search(r"^env:\n(?:  .*\n)*?  LOKI_TELEMETRY_DISABLED:
 PYE
 )"
 [ "$envres" = "ok ok" ] && [ "$n4" = 0 ] && [ ! -s "$T/net-homeon" ] && ok "NET3 both workflow files set LOKI_TELEMETRY_DISABLED for every job, which wins over a runner that has reports turned on" || bad "NET3 files: $envres, run $n4: $(head -c 200 "$T/net-homeon")"
+kinds="$(grep -F '`FAILED` (' "$doc")"; [[ "$kinds" != *"(a red result)"* ]] && ! grep -q 'This Hub' "$doc" && grep -qF "read the colour from the check run's \`conclusion\`" <<< "$(tr '\n' ' ' < "$doc")" || bad "NET4 the docs call FAILED the colour red, or name a Hub the reader does not have"
 doc_sends="$(sed -n '/^## What the Loki verify check sends, and where$/,/^## /p' "$doc")"
 [ "$(grep -c '^- ' <<< "$doc_sends")" = 6 ] && grep -qx -- "- It calls no model. It sends nothing to Loki's makers." <<< "$doc_sends" && ok "NET4 the docs have the six lines on what the check sends" || bad "NET4 $doc_sends"
 # B1: the bash route (no Bun) names the Bun requirement instead of "Unknown command".
