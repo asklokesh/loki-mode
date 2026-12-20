@@ -679,62 +679,75 @@ EXTRA_ARGS=(--dev-model sonet); run_engine "$TASK" E2E_STUB_MODE=done LOKI_ROUTE
 has "roles typo on a real run: --dev-model sonet exits before any session, naming the nearest id" "$OUT" "engine10: role dev: unknown model 'sonet' on the claude provider; use haiku, sonnet, opus or fable, or a model id from the catalog (nearest: sonnet)"
 [ ! -s "$ROUTES" ] && ok "roles typo on a real run: no session started" || { bad "roles typo on a real run: sessions ran"; dump; }
 
-# PLAN-VETO (FireLater#24 on 11.175.0): a deferred already-done hit stopped implement after 1s while the plan had scoped
-# six files of remaining work. planFoundWork: plan-scope.json with behavior_change true and a file vetoes the hit; a lean
-# seeded scope ({files} only), an empty list, a missing file and bad JSON leave the hit in force.
-# Plant: make planFoundWork return false always; the "work" value reads false.
-mkdir -p "$T/pv"
-pv="$(cd "$ROOT/loki-ts" && PV="$T/pv" bun -e '
-const { planFoundWork } = await import("./src/features/speed/already_done_async.ts");
-const { writeFileSync, rmSync } = await import("node:fs");
-const d = process.env.PV, f = d + "/plan-scope.json", out = [];
-const w = (t) => { if (t === null) rmSync(f, { force: true }); else writeFileSync(f, t); };
-for (const [k, t] of [["work", JSON.stringify({ files: ["a.ts"], behavior_change: true })], ["seeded", JSON.stringify({ files: ["a.ts"] })],
-  ["nochange", JSON.stringify({ files: ["a.ts"], behavior_change: false })], ["empty", JSON.stringify({ files: [], behavior_change: true })],
-  ["bad", "{"], ["missing", null]]) { w(t); out.push(k + "=" + planFoundWork(d)); }
-console.log(out.join(" "));' 2>&1)"
-[ "$pv" = "work=true seeded=false nochange=false empty=false bad=false missing=false" ] \
-  && ok "plan veto: a plan that scoped changes keeps implement running past a deferred already-done hit; every other scope leaves the hit" \
-  || bad "plan veto: got '$pv'"
-grep -q 'if (planFoundWork(ctx.runDir))' "$ROOT/loki-ts/src/features/speed/already_done_async.ts" \
-  && ok "plan veto: the deferred check's fire() consults the plan before stopping implement" || bad "plan veto: fire() does not call planFoundWork"
-# BUILDER-VETO (lead ruling 2026-12-17): with no plan session that wrote behavior_change, a deferred hit on a task sized normal or larger waits for the
-# implement session: a change drops it (already.vetoed), a clean end with no change applies it as before, a killed or failed session never applies it. A
-# small task, and a task whose plan session wrote behavior_change, apply it at once as before. Real git repo, fake sessions, no model call.
-# Plants: holdHitForBuilder returning false (normal-change reads applied); the end-of-session settle applying a hit after a killed session (normal-killed
-# reads applied); the change check dropped (normal-change reads applied).
-mkdir -p "$T/bv"
-bv="$(cd "$ROOT/loki-ts" && BV="$T/bv" bun -e '
-const { deferAlreadyDone } = await import("./src/features/speed/already_done_async.ts");
-const { execFileSync } = await import("node:child_process"); const { mkdirSync, writeFileSync } = await import("node:fs"); const { join } = await import("node:path");
-const W = process.env.BV, repoMap = { files: ["src/f.ts", "tests/frobnicate.test.ts"], entries: [{ path: "src/f.ts", symbols: ["frobnicate"] }], truncated: false }, testMap = { runners: ["bun"], tests: [{ runner: "bun", path: "tests/frobnicate.test.ts" }] };
+# ALREADY THERE: before anything is built a reader opens the files of an issue that look done, and the understand call says what is missing. Nothing missing ends
+# the run before implement; little missing is all the build session is asked for; no evidence, "little" that names nothing, a judge that does not answer and a
+# reader that finds nothing all build the whole request. Real git repo, real planStage, startAlreadyCheck and runMachine; fake sessions and judge, no model call.
+# Planted defects, each turns its leg red: plan.ts drops the `if (check && und.already)` stop (A1, A5: implement starts); alreadyThere ignores readerMissing (A6); alreadyThere returns "nothing" without
+# evidence (A3); alreadyBlock returns "", or implement.ts leaves it out of the brief (A2, A7); readerAnswer reads the marker line only (A6); alreadyDoneCheckOn ignores
+# the judge (A7); plan.ts passes no alreadyRefuted, or alreadyChecks runs nothing (A8); plan.ts asks ALREADY_ASK on every run (A4); settleAlreadyCheck never waits for the reader (A1).
+cat > "$T/there.ts" <<'TS'
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [R, W] = process.argv.slice(2) as [string, string];
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+process.env.LOKI_INTENT_CARD = "0";
+const I = (m: string) => import(`${R}/loki-ts/src/${m}`);
+const as = await I("features/speed/already_done_async.ts"), ad = await I("engine10/already_done.ts"), pl = await I("engine10/stages/plan.ts"), oc = await I("features/opus_consult.ts"), ic = await I("util/intent_card.ts"), mc = await I("engine10/machine.ts"), im = await I("engine10/stages/implement.ts"), ik = await I("engine10/stages/intake.ts"), tm = await I("engine10/testmap.ts");
+const leg = (n: string, c: boolean, d: unknown) => console.log(`${c ? "PASS" : "FAIL"} ${n}${c ? "" : `: ${JSON.stringify(d)?.slice(0, 900)}`}`);
+let asked = "", reply: Record<string, unknown> | null = null;
+oc.__setJudgeCallForTests(async (...a: unknown[]) => { asked = JSON.stringify(a); return { text: reply ? JSON.stringify(reply) : "no idea", usd: 0, outcome: "ok" }; });
+const answer = (already?: unknown) => ({ size: "small", title: "Frobnicate", acceptance: [{ line: "frobnicate() returns 1", source: "stated" }], assumptions: [], contradictions: [], questions: [], not_here: null, ...(already ? { already } : {}) });
 const genv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
-const scen = async (n, o) => {
-  const d = join(W, n), runDir = join(d, ".loki", "runs", "r"); mkdirSync(join(d, "src"), { recursive: true }); mkdirSync(join(d, "tests"), { recursive: true }); mkdirSync(runDir, { recursive: true });
-  writeFileSync(join(d, "src/f.ts"), "export function frobnicate() { return 1; }\n"); writeFileSync(join(d, "tests/frobnicate.test.ts"), "import { frobnicate } from \"../src/f\";\n");
-  const g = (...a) => execFileSync("git", ["-C", d, ...a], { stdio: ["ignore", "pipe", "ignore"], env: genv }).toString().trim();
-  writeFileSync(join(d, ".gitignore"), ".loki/\n"); g("init", "-q"); g("add", "-A"); g("commit", "-qm", "base"); const sha = g("rev-parse", "HEAD");
-  if (o.size) writeFileSync(join(runDir, "judged-size.json"), JSON.stringify({ size: o.size, plan_or_skip: "skip", reason: "judged", title: "t" }));
-  if (o.scope) writeFileSync(join(runDir, "plan-scope.json"), JSON.stringify(o.scope));
-  const evs = []; let applied = false;
-  const inner = { run: async (x) => {
-    if (x.stage === "intake") return { exit: 0, killed: false, durationS: 0, markers: { done: false, alreadyDone: "src/f.ts already exports frobnicate", specConflict: null } };
-    const aborted = await new Promise((res) => { const t = setTimeout(() => res(false), 1500); x.signal.addEventListener("abort", () => { clearTimeout(t); res(true); }, { once: true }); });
-    if (o.change && !aborted) writeFileSync(join(d, "src", "g.ts"), "export const g = 2;\n");
-    return { exit: aborted || o.killed ? null : (o.exit ?? 0), killed: aborted || !!o.killed, durationS: 1, markers: { done: true, alreadyDone: null, specConflict: null } };
-  } };
-  const ctx = { runId: "r", repoDir: d, runDir, baseSha: sha, model: "sonnet", sessions: inner, emit: (t) => { evs.push(t); }, outputs: () => ({ intake: {} }) };
-  deferAlreadyDone(ctx, new AbortController().signal, "add frobnicate", repoMap, testMap, () => { applied = true; });
-  const res = await ctx.sessions.run({ stage: "implement", signal: new AbortController().signal });
-  return n + "=" + (applied ? "applied" : "not") + "/" + (res.markers.alreadyDone ? "marker" : "none") + "/" + (evs.join("+") || "noevent");
+const preflight = { issue: "acme/search#24", prior_art: [{ kind: "pr", number: 7, state: "MERGED", merged_at: "2026-01-02T00:00:00Z", closes: "says not", title: "Add frobnicate" }, { kind: "pr", number: 9, state: "OPEN", closes: "yes", title: "" }] };
+const repoMap = { files: ["src/f.ts", "tests/frobnicate.test.ts"], entries: [{ path: "src/f.ts", symbols: ["frobnicate"] }], truncated: false }, testMap = { runners: ["bun"], tests: [{ runner: "bun", path: "tests/frobnicate.test.ts" }] };
+const run = async (n: string, o: { judge?: Record<string, unknown> | null; reader?: string | null; usable?: boolean; summary?: string; test?: string } = {}) => {
+  const d = join(W, n), runDir = join(d, ".loki", "runs", "r"); for (const p of ["src", "tests", ".loki/runs/r"]) mkdirSync(join(d, p), { recursive: true });
+  writeFileSync(join(d, "src/f.ts"), "export function frobnicate() { return 1; }\n"); writeFileSync(join(d, "tests/frobnicate.test.ts"), `import { frobnicate } from "../src/f";\n${o.test ?? ""}`); writeFileSync(join(d, ".gitignore"), ".loki/\n");
+  const g = (...a: string[]) => execFileSync("git", ["-C", d, ...a], { stdio: ["ignore", "pipe", "ignore"], env: genv }).toString().trim(); g("init", "-q"); g("add", "-A"); g("commit", "-qm", "base");
+  writeFileSync(join(d, "repomap.json"), JSON.stringify(repoMap)); process.env.LOKI_JUDGE = "on"; reply = o.judge === undefined ? answer({ missing: "nothing", evidence: ["src/f.ts:1 exports frobnicate"], left: [] }) : o.judge; asked = "";
+  const evs: string[] = [], stages: string[] = [], briefs: string[] = [], out: Record<string, unknown> = {}, intake: Record<string, unknown> = { source: "issue", task: "add frobnicate", repomap_ref: join(d, "repomap.json"), testmap: testMap, issue_preflight: preflight };
+  const sessions = { run: async (x: { stage: string; brief: string }) => { stages.push(x.stage); if (x.stage === "implement") { briefs.push(x.brief); throw new Error("the brief is read"); } await new Promise((r) => setTimeout(r, 60)); return { exit: 0, killed: false, durationS: 0, ...(o.summary ? { summary: o.summary } : {}), markers: { done: false, alreadyDone: x.stage === "intake" ? (o.reader === undefined ? "src/f.ts:1 already exports frobnicate" : o.reader) : null, specConflict: null } }; } };
+  const ctx = { provider: "claude", model: "sonnet", runId: "r", repoDir: d, runDir, baseSha: g("rev-parse", "HEAD"), sessions, emit: (t: string) => { evs.push(t); }, outputs: () => ({ intake, ...out }), tests: { impacted: tm.impactedRefs }, capS: Infinity, deep: false, clock: { now: () => Date.now() }, cost: { read: () => ({ usd: null, inputTokens: 0, outputTokens: 0 }) } };
+  const start = () => as.startAlreadyCheck(ctx, new AbortController().signal, "add frobnicate", repoMap, testMap, () => o.usable !== false, (e: string[], why: string) => Object.assign(intake, { already_satisfied: true, evidence: e, why }), "acme/calc#7");
+  const build = async () => { const p = await pl.planStage.run(ctx, new AbortController().signal); out["plan"] = p.data; await im.implementStage.run(ctx, new AbortController().signal).catch(() => {}); return { p, brief: briefs[0] ?? "" }; }; // the brief the build session is really sent
+  return { ctx, intake, evs, stages, start, runDir, build: async () => { start(); return build(); }, plan: async () => { start(); return pl.planStage.run(ctx, new AbortController().signal) as Promise<{ status: string; data: Record<string, unknown> }>; } };
 };
-const out = [await scen("small-change", { change: true }), await scen("normal-change", { size: "normal", change: true }), await scen("normal-done", { size: "normal" }),
-  await scen("normal-killed", { size: "normal", killed: true }), await scen("normal-failed", { size: "normal", exit: 1 }), await scen("large-done", { size: "large" }),
-  await scen("normal-planned", { size: "normal", scope: { files: ["src/f.ts"], behavior_change: false } })];
-console.log(out.join(" "));' 2>&1)"
-[ "$bv" = "small-change=applied/marker/already.satisfied normal-change=not/none/already.vetoed normal-done=applied/marker/already.satisfied normal-killed=not/none/noevent normal-failed=not/none/noevent large-done=applied/marker/already.satisfied normal-planned=applied/marker/already.satisfied" ] \
-  && ok "builder veto: a deferred hit on a normal or larger task with no plan answer waits for the builder (a change drops it, no change applies it, a killed or failed session never applies it); small and planned tasks unchanged" \
-  || bad "builder veto: got '$bv'"
+let said = ""; const w0 = process.stderr.write.bind(process.stderr); process.stderr.write = ((x: string) => { said += x; return true; }) as never;
+const a1 = await run("nothing"), r1 = await a1.plan();
+leg("A1 nothing missing: the plan stage ends the run with the evidence, waits for the reader to get it, and names the pull request, says no test ran and how to build anyway", r1.status === "completed" && r1.data["already_satisfied"] === true && a1.intake["already_satisfied"] === true && (a1.intake["evidence"] as string[]).length === 2 && a1.evs.includes("already.satisfied") && a1.stages.join() === "intake"
+  && a1.intake["why"] === "the code this run starts from does what was asked (pull request #7 was merged for it on 2026-01-02)"
+  && said.includes("Already there: the code this run starts from does what was asked (pull request #7 was merged for it on 2026-01-02). Missing: nothing found.\n  src/f.ts:1 exports frobnicate\nNo test of it ran here, so this rests on reading the code.\nTo build it anyway: LOKI_E10_ALREADY_DONE_CHECK=0 loki start acme/calc#7 --fresh\n"), { r1, said });
+const a2 = await run("little", { judge: answer({ missing: "little", evidence: ["src/f.ts:1 exports frobnicate"], left: ["frobnicate() is not in the README"] }) }), { p: r2, brief: b2 } = await a2.build();
+leg("A2 little missing: the run goes on and the build session is asked for what is left only", r2.status === "skipped" && a2.intake["already_satisfied"] === undefined && b2.includes("Build only what is missing") && b2.includes("Missing:\n- frobnicate() is not in the README"), { r2, b2: b2.slice(-900) });
+const stops = async (n: string, o: Parameters<typeof run>[1]) => { const x = await run(n, o), r = await x.plan(); return x.intake["already_satisfied"] === true || r.data["already_satisfied"] === true || ad.alreadyBlock(ad.alreadyThere(pl.readUnderstand(x.runDir)?.answer)) !== ""; };
+const safe = [await stops("noev", { judge: answer({ missing: "nothing", evidence: [], left: [] }) }), await stops("unnamed", { judge: answer({ missing: "little", evidence: ["x"], left: [] }) }), await stops("much", { judge: answer({ missing: "much", evidence: ["x"], left: ["y"] }) }), await stops("silent", { judge: null })];
+leg("A3 fails safe: no evidence, little without naming it, much and no usable answer all build the whole request", safe.every((x) => x === false) && ad.alreadyThere({ already: { missing: "nothing", evidence: ["x"], left: ["y"] } }).missing === "little", safe);
+const a6 = await run("reader-missing", { reader: "src/f.ts:1 exports frobnicate. MISSING: the README section MISSING: a test of the empty input" }), r6 = await a6.plan(), u6 = pl.readUnderstand(a6.runDir).answer;
+leg("A6 what the reader itself found missing is asked about and never answered away: the run goes on and builds those things", r6.data["already_satisfied"] === undefined && JSON.stringify(u6.already) === JSON.stringify({ missing: "little", evidence: ["src/f.ts:1 exports frobnicate"], left: ["the README section", "a test of the empty input"] }) && asked.includes("Missing, by that reader:"), { u6, r6 });
+const cite = "LOKI_ALREADY_DONE: src/f.ts:1 exports frobnicate", two = ["the README section", "a test of the empty input"], read = (s: string) => ad.readerAnswer(s, "src/f.ts:1 exports frobnicate");
+const a6b = await run("reader-lines", { summary: `I opened the files.\n${cite}\nMISSING: the README section\n- **MISSING:** a test of the empty input` }), r6b = await a6b.plan(), u6b = pl.readUnderstand(a6b.runDir).answer, unread = await run("reader-unread", { summary: `${cite}\nMISSING:\n- the README section` }), r6c = await unread.plan();
+leg("A6b missing things on lines of their own are read like those on the marker line, and a reply that speaks of something missing in a form that cannot be read ends nothing", r6b.data["already_satisfied"] === undefined && JSON.stringify(u6b.already.left) === JSON.stringify(two) && r6c.data["already_satisfied"] === undefined && JSON.stringify(read(`${cite}. MISSING: the README section MISSING: a test of the empty input`)) === JSON.stringify({ cited: "src/f.ts:1 exports frobnicate", missing: two })
+  && read(`${cite}\nThe README is MISSING`) === null && read(`${cite}\nMISSING: nothing`)?.missing.length === 0 && read("a reply cut before its marker")?.cited === "src/f.ts:1 exports frobnicate", { u6b, r6c, r: read(`${cite}\nMISSING: nothing`) });
+const a7 = await run("unanswered", { judge: null, reader: "src/f.ts:1 exports frobnicate MISSING: the README section" }), b7 = (await a7.build()).brief, b7b = (await (await run("plain-brief", { judge: null, reader: null })).build()).brief;
+leg("A7 a reader's answer is bought only when a model can judge it, and one that no answer settled goes to the build session to check first", b7.includes("Check it first.") && b7.includes("- src/f.ts:1 exports frobnicate\n") && b7.includes("Missing, by that report:\n- the README section") && b7b.length > 0 && !b7b.includes("Check it first.")
+  && ik.alreadyDoneCheckOn("issue", {}) && !ik.alreadyDoneCheckOn("issue", { LOKI_JUDGE: "off" }) && !ik.alreadyDoneCheckOn("issue", { LOKI_E10_ALREADY_DONE_CHECK: "0" }), { b7: b7.slice(-900) });
+const testOf = (n: number) => `import { expect, test } from "bun:test";\ntest("one", () => { expect(frobnicate()).toBe(${n}); });\n`, testMapHere = testMap as { sourceRefs?: unknown }; testMapHere.sourceRefs = { f: ["tests/frobnicate.test.ts"] }; said = "";
+const a8 = await run("green", { test: testOf(1) }), r8 = await a8.plan(), said8 = said, a8b = await run("red", { test: testOf(2) }), { p: r8b, brief: b8b } = await a8b.build(); delete testMapHere.sourceRefs;
+leg("A8 the tests that use the files the evidence names are run first: green is said and kept with the finding, red means the whole request is built and the build session is told why", r8.data["already_satisfied"] === true && (r8.data["checks"] as { result: string; n: number }[]).map((c) => `${c.result} ${c.n}`).join() === "pass 1" && said8.includes("\nIts tests pass on this code: tests/frobnicate.test.ts.\n")
+  && r8b.data["already_satisfied"] === undefined && a8b.intake["already_satisfied"] === undefined && said.includes("loki: this reads as already there, but tests/frobnicate.test.ts fails on the code this run starts from, so the whole request is built.") && b8b.includes("Missing, by that report:\n- tests/frobnicate.test.ts fails on the code this run starts from"), { r8: r8.data["checks"], said: said.slice(-700), b8b: b8b.slice(-500) });
+const a4 = await run("nohit", { reader: null }); await a4.plan(); const plainAsk = asked; const a4b = await run("target", { usable: false }); const r4b = await a4b.plan(); const offTarget = asked; const a4c = await run("hit"); await a4c.plan();
+leg("A4 the question is added only when a reader found the work on the pull request's target; every other run is asked the measured question unchanged", !plainAsk.includes('\\"already\\"') && plainAsk.includes(JSON.stringify(ic.UNDERSTAND_QUESTION).slice(1, 400)) && !offTarget.includes("What a reader found") && r4b.data["already_satisfied"] === undefined && asked.includes("What a reader found") && asked.includes("#7, merged 2026-01-02, and it says it does not close this request") && !asked.includes("#9"), { plain: plainAsk.slice(-300) });
+const through = async (n: string, judge?: Record<string, unknown>) => { const x = await run(n, judge ? { judge } : {}), ran: string[] = [], st = (name: string, f: () => Promise<unknown>) => ({ name, targetS: 1, limitS: 60, run: f });
+  await mc.runMachine(x.ctx, { flow: ["intake", "plan", "implement", "verify", "commit", "seal"], load: async (name: string) => name === "plan" ? pl.planStage : st(name, async () => { ran.push(name); if (name === "intake") { x.start(); return { status: "completed", data: x.intake }; } return { status: "completed", data: name === "implement" ? { exit: "spec_conflict", spec_conflict_reason: "stop here" } : {} }; }) });
+  return ran.join(); };
+const t1 = await through("m-there"), t2 = await through("m-build", answer({ missing: "much", evidence: [], left: [] }));
+leg("A5 through the real machine: an issue that is already there never starts an implement session; one that is not does", !t1.includes("implement") && t1.endsWith("commit,seal") && t2.includes("implement"), { t1, t2 });
+process.stderr.write = w0 as never; process.exit(0);
+TS
+res="$(mkdir -p "$T/there" && cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/there.ts" "$ROOT" "$T/there" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "already there ${l#PASS }" ;; *) bad "already there ${l#FAIL }" ;; esac; done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 9 ] || bad "already there driver: expected 9 legs, got $(grep -c '^PASS ' <<< "$res")"
 
 # RM7 begin
 # #668: no claude session Loki starts inside a repository loads the repository's own Claude Code settings (permissions, hooks, tools); each loads the user

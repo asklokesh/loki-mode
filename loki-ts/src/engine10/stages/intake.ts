@@ -6,9 +6,9 @@ import { STAGE_BUDGETS, workRoadOn, type RunContext, type RunnerName, type Stage
 import { buildRepoMap } from "../repomap.ts";
 import { cachedRepoMap, readTestMapCache, repoCacheDir, repoKey, writeTestMapCache } from "../cache.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../supervisor.ts";
-import { type AlreadyDoneResult, buildAlreadyDoneCommentArgv, checkAlreadyDone, renderAlreadyDoneComment } from "../already_done.ts";
-import { deferAlreadyDone, speedEnabled } from "../../features/speed/already_done_async.ts";
-import { hooks } from "../hooks.ts";
+import { buildAlreadyDoneCommentArgv, renderAlreadyDoneComment } from "../already_done.ts";
+import { startAlreadyCheck } from "../../features/speed/already_done_async.ts";
+import { hooks } from "../hooks.ts"; import { judgeModel, judgeOff } from "../../features/opus_consult.ts";
 import { snapshotContract } from "../../features/contract.ts";
 import { intakeBaseMerge, intakePrBase, lazyZeroBaseline, stackedOnLokiRun, startFromRefusal, unmergedEvidence, unmergedEvidenceNote } from "../../util/base_guard.ts";
 import { ignoreSnapshot } from "../../util/check_result.ts"; import { intakeProjectModel } from "../../project_model/discover.ts"; import { INSTALL_CAP_MS, intakeDeps, type DepsTiming, type IntakeTiming, type PhaseTiming } from "../../project_model/install.ts"; import { sha256 } from "./seal.ts"; import { splitDirty, untrackedAtIntake, snapshotUntracked } from "../../e10ext/preexisting_dirty.ts";
@@ -44,8 +44,8 @@ function loadIssue(path: string): IssueFields {
   const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   return { state: typeof raw.state === "string" ? raw.state.toLowerCase() : null };
 }
-/** The separate already-done confirmation session runs for issue tasks (an issue can be stale) and when LOKI_E10_ALREADY_DONE_CHECK=1. A direct task skips it: the implement session already answers LOKI_ALREADY_DONE with file:line evidence, so the outcome stays reachable without a second session (h2h 2026-11-01: 20 of 48 runs paid for it, none was already done). */
-export const alreadyDoneCheckOn = (source: "text" | "issue", env: NodeJS.ProcessEnv = process.env): boolean => (source === "issue" && !env[SPLIT_PART_ENV]) || env.LOKI_E10_ALREADY_DONE_CHECK === "1"; // #827: a part of a split or a program (its issue file is the driver's, never a stale issue) asks no separate already-done session; its implement session still answers LOKI_ALREADY_DONE
+/** The already-there reader runs for issue tasks (an issue can be stale) and when LOKI_E10_ALREADY_DONE_CHECK=1; =0 never (a person who asked to build it anyway), nor with no model to judge what it finds. A direct task skips it: the implement session already answers LOKI_ALREADY_DONE with file:line evidence, so the outcome stays reachable without a second session (h2h 2026-11-01: 20 of 48 runs paid for it, none was already done). */
+export const alreadyDoneCheckOn = (source: "text" | "issue", env: NodeJS.ProcessEnv = process.env): boolean => env.LOKI_E10_ALREADY_DONE_CHECK !== "0" && !judgeOff(env) && judgeModel(env) !== null && ((source === "issue" && !env[SPLIT_PART_ENV]) || env.LOKI_E10_ALREADY_DONE_CHECK === "1"); // #827: a part of a split or a program (its issue file is the driver's, never a stale issue) asks no separate already-done session; its implement session still answers LOKI_ALREADY_DONE
 /** True only on a deterministic, positive signal: a false negative (state unknown) must never claim already-done. */
 function isAlreadyDone(issue: IssueFields): boolean { return issue.state === "closed"; } // gh 2.105.0 reports no merged flag on closedByPullRequestsReferences, so the issue state is the only signal here (loki-mode#723); the preflight stop checks the merged pull request itself
 /** SPEED-EXEC-SPEC-PREFETCH: start the exec-spec generator call the Wall stage will make on the lean path (wall.ts wallRoute decides, for both), so the model writes while intake runs the
@@ -140,23 +140,18 @@ async function runIntakeBody(ctx: RunContext, signal: AbortSignal, opts: IntakeO
   else if (readiness) process.stderr.write(`${readiness}\n`); // FV-readiness-env-3; D48 default mode: the supervisor folds it into the last line instead
   const untestable = untestableReason(testmap.runners, repoMap.files, process.env, ctx.repoDir); // FR05: said before any session, on every run, never folded
   if (untestable) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}loki: cannot run this repo's tests on this machine: ${untestable}. The run continues, but it cannot end VERIFIED.\n`);
-  // E-66: "already implemented" as a first-class outcome. A deterministic evidence search over repoMap/testmap/CHANGELOG, confirmed by one short cheap-model session that must cite files; no candidate evidence means no session call (checkAlreadyDone's own gate).
-  const adOn = alreadyDoneCheckOn(source), adAt = at(), adEnd = lap(), already = speedEnabled() || !adOn ? null : await checkAlreadyDone(ctx, signal, task, repoMap, testmap); tm.already_done = !adOn ? { skipped: "direct task: the implement session reports LOKI_ALREADY_DONE itself" } : speedEnabled() ? { skipped: "deferred past intake (LOKI_SPEED)" } : { ms: adEnd(), at: adAt }; // D61-04: LOKI_SPEED=1 defers it past intake
-  const alreadyData = (already: AlreadyDoneResult): Record<string, unknown> => {
+  const adOn = !cont && alreadyDoneCheckOn(source); tm.already_done = { skipped: adOn ? "read beside the plan stage, which waits for it before anything is built" : cont ? "a continued draft has work left" : source === "issue" ? "no reader: the check, or the model that judges what it finds, is off" : "direct task: the implement session reports LOKI_ALREADY_DONE itself" };
+  const alreadyData = (evidence: string[]): Record<string, unknown> => {
     // The comment always exists (there is always something to tell the operator once evidence confirms no change is needed); only an issue run has somewhere to post it, so only that case gets an
     // argv. A text run gets the same body, but printed by the CLI (main(), below) instead -- posting an issue comment for a run with no issue would be meaningless.
-    const comment = renderAlreadyDoneComment(already.evidence);
+    const comment = renderAlreadyDoneComment(evidence);
     const bodyFile = join(ctx.runDir, "already-done-comment.md");
     writeFileSync(bodyFile, comment, "utf8");
     const commentArgv = source === "issue" && issueRef ? buildAlreadyDoneCommentArgv(ctx.runId, issueRef, bodyFile) : undefined;
-    return { already_satisfied: true, evidence: already.evidence, iteration_ids: [`${ctx.runId}-already-done`], comment, ...(commentArgv ? { comment_argv: commentArgv } : {}) };
+    return { already_satisfied: true, evidence, iteration_ids: [`${ctx.runId}-already-done`], comment, ...(commentArgv ? { comment_argv: commentArgv } : {}) };
   };
   const remedy = rankedRemedyEnabled() ? rankedRemedy(task) : null; // F1 LOKI_E10_RANKED_REMEDY: the issue's first-ranked remedy (deterministic), read by implement
   const base = { ...common, ...ambiguity, ...(remedy ? { ranked_remedy: remedy.first } : {}), task_sha256: taskSha256, source, base_sha: baseSha, tree, branch: ctx.branch, ...(readiness ? { readiness } : {}), ...(untestable ? { untestable } : {}), ...(guides.tests.length || guides.setup.length || guides.bans.length || guides.ignored.length ? { repo_guides: guides } : {}) };
-  // FC-15: the claim rests on the PR target. Evidence only in target..HEAD means no claim; Loki's own work there is reported, never refused.
-  const stale = already ? unmergedEvidence(ctx.repoDir, already.paths, startBranch) : null;
-  if (already && !stale) return { status: "completed", data: { ...base, ignore_snapshot: ignoreSnapshot(ctx.repoDir), ...alreadyData(already) } };
-  if (stale) process.stderr.write(`engine10: ${stale.lokiOwn ? unmergedEvidenceNote(stale) : `evidence for the task is on ${stale.branch ?? "HEAD"} but not on ${stale.target}; implementing`}\n`); // L5/L6: the operator sees it when the run goes on to implement
   const pmAt = at(), pmEnd = lap(), pm = await intakeProjectModel(ctx, signal, t0, testmap); tm.project_model = Object.keys(pm).length ? { ms: pmEnd(), at: pmAt, cached: (pm["project_model"] as { cached?: boolean }).cached === true } : { skipped: "project model disabled or unavailable" }; const dt: DepsTiming = {}, depsAt = at(), depsData = await intakeDeps(icap === null ? ctx : { ...ctx, baselineLeftS: Math.max(0, icap - Math.ceil(baselineMs / 1000)) }, signal, testmap.runners, dt); if (baselineOn) writeBaselineRecord(ctx.repoDir, ctx.runDir);
   tm.deps_install = dt.install && "ms" in dt.install ? { ...dt.install, at: depsAt } : dt.install ?? { skipped: "install step did not run" }; tm.suite_baseline = baselineOn ? { ms: baselineMs + (dt.baseline_ms ?? 0), at: baselineAt, cached: built?.reused ?? false } : { skipped: "LOKI_REPO_BASELINE=0" };
   const zbAt = at(), zbEnd = lap(), zero_baseline = lazyZeroBaseline(ctx.repoDir); tm.zero_baseline = { ms: zbEnd(), at: zbAt }; tm.zero_probe = { skipped: "lazy: verify measures only its zero-run candidates on base (util/base_guard.ts lazyZeroBaseline)" }; // recorded last, after Loki's own install and baseline: since_ms is when an agent could first touch the environment
@@ -168,8 +163,14 @@ async function runIntakeBody(ctx: RunContext, signal: AbortSignal, opts: IntakeO
     if (cl && cl.mode === "created" && cl.base === baseSha && par === baseSha) { try { safeGit(ctx.repoDir, ["merge", "--ff-only", "--quiet", cl.tip], { repoDrivers: true }); } catch { process.stderr.write(`loki: the run branch could not take its claim commit ${cl.tip.slice(0, 12)}; it publishes on ${ctx.branch} instead\n`); } }
     else if (cl && cl.mode === "created") process.stderr.write(`loki: the claim commit ${cl.tip.slice(0, 12)} is not on this run's base ${baseSha.slice(0, 12)}; the run publishes on ${ctx.branch} instead\n`);
   }
-  const data = { ...base, ...(baseSync ? { base_sync: baseSync, base_sha: baseSha } : {}), ...(stale?.lokiOwn ? { unmerged_loki_work: { branch: stale.branch, target: stale.target, commits: stale.commits, message: unmergedEvidenceNote(stale) } } : {}), ...pm, ...depsData, zero_baseline, hidden_cfg: (() => { try { return hiddenRunnerConfigs(ctx.repoDir); } catch { return null; } })(), ignore_snapshot: ignoreSnapshot(ctx.repoDir), intake_timing: tm, repomap_ref: repomapRef, testmap, already_satisfied: false };
-  if (speedEnabled() && adOn) deferAlreadyDone(ctx, signal, task, repoMap, testmap, (a) => { if (unmergedEvidence(ctx.repoDir, a.paths, startBranch)) throw new Error("evidence not on the PR target"); Object.assign(data, alreadyData(a)); });
+  const data = { ...base, ...(baseSync ? { base_sync: baseSync, base_sha: baseSha } : {}), ...pm, ...depsData, zero_baseline, hidden_cfg: (() => { try { return hiddenRunnerConfigs(ctx.repoDir); } catch { return null; } })(), ignore_snapshot: ignoreSnapshot(ctx.repoDir), intake_timing: tm, repomap_ref: repomapRef, testmap, already_satisfied: false };
+  // FC-15: the claim rests on the PR target. Evidence that is only in target..HEAD is no claim; Loki's own work there is reported, never refused.
+  if (adOn) startAlreadyCheck(ctx, signal, task, repoMap, testmap, (a) => {
+    const stale = unmergedEvidence(ctx.repoDir, a.paths, startBranch); if (!stale) return true;
+    process.stderr.write(`engine10: ${stale.lokiOwn ? unmergedEvidenceNote(stale) : `evidence for the task is on ${stale.branch ?? "HEAD"} but not on ${stale.target}; implementing`}\n`);
+    if (stale.lokiOwn) Object.assign(data, { unmerged_loki_work: { branch: stale.branch, target: stale.target, commits: stale.commits, message: unmergedEvidenceNote(stale) } });
+    return false;
+  }, (evidence, reason) => { Object.assign(data, alreadyData(evidence), { issue_preflight: { ...preflight, stop: { kind: "already_there", reason, evidence } } }); }, issueRef); // the stop gives the end of the run its words: nothing to do, and no "run it again"
   return { status: "completed", data };
 }
 export const stage: Stage = {

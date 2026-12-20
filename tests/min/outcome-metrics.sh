@@ -294,58 +294,46 @@ console.log([same, cur, old, loadDefaultMaxCostUsd() === j.default_max_cost_usd,
 readers="$(grep -rln 'model-pricing' loki-ts/src | xargs grep -l 'readFileSync' | xargs grep -n 'model-pricing.json"' | grep -v '^[^:]*:[0-9]*:import ' || true)"
 [ -z "$readers" ] && ok "no loki-ts/src file reads model-pricing.json at run time" || bad "runtime readers of model-pricing.json: $readers"
 
-# FR09 start-line quote. (a) The first-run prior table equals a recomputation from exactly the committed citable
-# benchmark files it names (nearest rank p10/p50/p90, every outcome counted, cost_usd and seconds > 0). (b) The default
-# path (the provider-default model sentinel) gets a quote with a time band, never NOT AVAILABLE. (c) The router preset,
-# LOKI_COST_PRIOR=0 and LOKI_COST_PREVIEW=0 behave as documented. (d) quoteAccuracy over fixture receipts.
-# Planted defects: (a) PRIOR["loki-haiku"].usd_mid 0.007 -> 0.07; (b) quoteConfig returns null for the sentinel, and
-# separately startBase drops the time clause; (c) quoteConfig ignores routerPreset; (d) usd_high compared with < instead
-# of <=, and separately a NOT RECORDED actual counted as 0.
-(cd "$ROOT/loki-ts" && bun -e '
-const m = await import("./src/runner/router/cost_preview.ts");
-console.log(JSON.stringify({ sources: m.PRIOR_SOURCES, prior: m.PRIOR }));' > "$T/prior.json" 2>"$T/prior.err") || bad "could not load PRIOR from cost_preview.ts: $(tail -3 "$T/prior.err")"
-python3 -I - "$T/prior.json" "$ROOT/benchmarks/h2h/results" > "$T/prior.out" 2>&1 <<'PY'
-import json, os, sys
-d = json.load(open(sys.argv[1])); root = sys.argv[2]; bad = []
-rk = lambda a, p: a[round(p * (len(a) - 1))]
-for cfg, files in d["sources"].items():
-    c, s = [], []
-    for f in files:
-        j = json.load(open(os.path.join(root, f)))
-        if j.get("citable") is not True: bad.append(f"{cfg}: {f} is not citable"); continue
-        for r in j["runs"]:
-            if r.get("config") != cfg: continue
-            cu, sec = r.get("cost_usd"), r.get("seconds")
-            if all(isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 for x in (cu, sec)): c.append(cu); s.append(sec)
-    c.sort(); s.sort(); p = d["prior"][cfg]
-    want = {"usd": [round(rk(c, .1), 3), round(rk(c, .9), 3)], "usd_mid": round(rk(c, .5), 3), "wall_s": [round(rk(s, .1)), round(rk(s, .9))], "wall_mid_s": round(rk(s, .5)), "n": len(c)}
-    got = {k: p[k] for k in want}
-    if want != got: bad.append(f"{cfg}: table {got} != recomputed {want}")
-if set(d["sources"]) != set(d["prior"]): bad.append("PRIOR and PRIOR_SOURCES keys differ")
-print("; ".join(bad) if bad else "OK " + ",".join(sorted(d["prior"])))
-sys.exit(1 if bad else 0)
-PY
-[ $? -eq 0 ] && ok "PRIOR equals p10/p50/p90 recomputed from its committed citable benchmark files ($(cat "$T/prior.out"))" || bad "PRIOR provenance: $(head -c 400 "$T/prior.out")"
-
-QDIR="$T/quote"; mkdir -p "$QDIR/cache"
-qout="$(cd "$ROOT/loki-ts" && bun -e '
-const m = await import("./src/runner/router/cost_preview.ts");
-const { PROVIDER_DEFAULT_MODEL } = await import("./src/util/claude_model.ts");
-const cache = process.argv[1]!;
-const def = m.priorFor(PROVIDER_DEFAULT_MODEL, {});
-const first = m.startText(m.estimateFromHistory(null, "k", cache, { model: PROVIDER_DEFAULT_MODEL, env: {} }));
-const auto = m.priorFor(PROVIDER_DEFAULT_MODEL, { LOKI_ROUTER: "auto" })?.tier;
-const autoNoHaiku = m.priorFor(PROVIDER_DEFAULT_MODEL, { LOKI_ROUTER: "auto", LOKI_ALLOW_HAIKU: "false" })?.tier;
-const off = m.startText(m.estimateFromHistory(null, "k", cache, { model: PROVIDER_DEFAULT_MODEL, env: { LOKI_COST_PRIOR: "0" } }));
-const opencode = m.priorFor("openrouter/some-vendor/model", {});
-console.log(JSON.stringify({ tier: def?.tier, first, auto, autoNoHaiku, off, opencode }));' "$QDIR/cache" 2>&1)"
-tier="$(printf '%s' "$qout" | jq -r .tier 2>/dev/null)"; first="$(printf '%s' "$qout" | jq -r .first 2>/dev/null)"
-[ "$tier" = "loki-default" ] && ok "default-path model has a prior (loki-default)" || bad "default-path prior: $qout"
-[ "$first" = "estimate: about \$0.19 (range \$0.12-\$0.39), about 1 min (range 1-5 min), prior (loki-default): no project shape here" ] && ok "prior quote carries dollars and a time band, says it is a prior and why, never 'first run in this repo': $first" || bad "prior quote text: $first"
-[ "$(printf '%s' "$qout" | jq -r .auto 2>/dev/null)" = "loki-haiku-flag" ] && ok "LOKI_ROUTER=auto quotes the haiku-flag band" || bad "router auto tier: $qout"
-[ "$(printf '%s' "$qout" | jq -r .autoNoHaiku 2>/dev/null)" = "loki-default" ] && ok "LOKI_ROUTER=auto with LOKI_ALLOW_HAIKU=false keeps the provider-default quote" || bad "router auto, no haiku tier: $qout"
-grep -q '^estimate: NOT AVAILABLE' <<< "$(printf '%s' "$qout" | jq -r .off 2>/dev/null)" && ok "LOKI_COST_PRIOR=0 drops the first-run prior" || bad "LOKI_COST_PRIOR=0: $qout"
-[ "$(printf '%s' "$qout" | jq -r .opencode 2>/dev/null)" = "null" ] && ok "a model with no benchmark row (opencode) gets no prior, not a wrong one" || bad "opencode prior: $qout"
+# THE QUOTE (runner/router/cost_preview.ts): a band from every run that finished in this repository, failed and stopped ones included; its size's own band once three
+# of that size finished; "no history here" with none, and why; a run that found the work already there is no build and is left out; never a number from anywhere else. Run folders are written as the engine writes them.
+# Planted defects, each turns its leg red: finishedRun skips a FAILED receipt or a run with no receipt (Q1, Q2); SIZE_RUNS 1 (Q3); a run with an unpriced
+# session counted by its partial sum (Q4); a stopped run counted by its sessions without the child calls (Q1, Q3); an already-there run in the band (Q9); one reason for both empty histories (Q10); startText prints a figure with no history (Q5); sizeEstimate writes nothing (Q6).
+QT="$T/quote.ts"
+cat > "$QT" <<'TS'
+import { cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const SRC = process.argv[2]!, repo = process.argv[3]!;
+const cp = await import(`${SRC}/runner/router/cost_preview.ts`);
+const runs = join(repo, ".loki", "runs"), leg = (n: string, c: boolean, d: unknown) => console.log(`${c ? "PASS" : "FAIL"} ${n}${c ? "" : `: ${JSON.stringify(d)}`}`);
+const mk = (i: number, size: string, verdict: string, usd: (number | null)[], s: number, o: { receipt?: boolean; end?: boolean; child?: number; there?: boolean } = {}) => {
+  const id = `e10-20260101T00000${i}Z-000${i}`, d = join(runs, id), ts = (k: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, k)).toISOString(); mkdirSync(d, { recursive: true });
+  const ev = (seq: number, type: string, stage: string | null, data: Record<string, unknown>, at = seq) => JSON.stringify({ v: 1, seq, ts: ts(at), run: id, type, stage, data });
+  writeFileSync(join(d, "events.jsonl"), [ev(0, "run.started", null, {}), ev(1, "variant", null, { size }), ...(o.there ? [ev(8, "stage.completed", "plan", { already_satisfied: true })] : []), ...usd.map((u, k) => ev(2 + k, "cost", "implement", { session_id: `${id}-${k}`, usd: u })), ...(o.end === false ? [] : [ev(9, "run.completed", null, { verdict, cost_usd: usd.includes(null) ? null : usd.reduce<number>((a, u) => a + u!, o.child ?? 0) }, s)])].join("\n") + "\n");
+  if (o.receipt !== false) writeFileSync(join(d, "receipt.json"), JSON.stringify({ verdict, cost: { usd: usd.includes(null) ? null : usd.reduce<number>((a, u) => a + u!, 0) }, time: { total_s: s } }));
+};
+const none = cp.estimateFor(repo);
+leg("Q5 no finished run: the line says there is no history here, names the flag that sets a limit, and quotes no dollars", cp.startText(none) === "estimate: no history here: no run has finished a build in this repository yet, so the cost is not known; --max-cost <usd> sets a limit" && !cp.startText(none, 5).includes("--max-cost") && cp.quoteAfterSizing({}, runs) === false, cp.startText(none));
+mk(1, "large", "VERIFIED", [2], 600); mk(2, "large", "FAILED", [40, 16], 7200); mk(3, "large", "FAILED", [0.6], 120, { receipt: false, child: 0.4 }); mk(4, "small", "PARTIAL", [0.5], 60);
+const est = cp.estimateFor(repo), text = (size?: string, cap = 0) => cp.startText({ ...est, ...(size ? { size } : {}) }, cap);
+leg("Q1 a failed run is in the band, so the quote shows the worst case", text("large") === "estimate: large runs here cost $1.00 to $56.00, typically $2.00, in 2 to 120 min, typically 10 (3 finished runs, failed and stopped ones included)", text("large"));
+leg("Q2 a stopped run with no receipt counts by the cost its last event carries, the child calls in it, and its clock", est.ok && est.est.runs === 4 && est.est.usd[0] === 0.5 && est.by_size.large.runs === 3, est);
+leg("Q3 fewer than three runs of the size: every run is quoted and the line says how many are like this one", text("small") === "estimate: runs here cost $0.50 to $56.00, typically $1.50, in 1 to 120 min, typically 6 (4 finished runs, failed and stopped ones included; 1 of them small, like this one)", text("small"));
+mk(5, "large", "FAILED", [3, null], 50, { receipt: false }); mk(6, "large", "PARTIAL", [9], 50, { receipt: false, end: false }); mkdirSync(join(runs, "e10-broken"), { recursive: true }); writeFileSync(join(runs, "e10-broken", "events.jsonl"), "{not json\n");
+leg("Q4 a run with a session nobody priced, a run still going and a broken folder are left out, never counted low", cp.estimateFor(repo).est.runs === 4 && JSON.stringify(cp.estimateFor(repo)) === JSON.stringify(est), cp.finishedRuns(repo));
+mk(7, "small", "PARTIAL", [0.03], 60, { there: true });
+leg("Q9 a run that found the work already there built nothing, so it is in no band", JSON.stringify(cp.estimateFor(repo)) === JSON.stringify(est), cp.estimateFor(repo));
+const bare = join(repo, "unpriced"); mkdirSync(join(bare, ".loki", "runs"), { recursive: true }); cpSync(join(runs, "e10-20260101T000005Z-0005"), join(bare, ".loki", "runs", "e10-20260101T000005Z-0005"), { recursive: true });
+leg("Q10 runs finished and none has a measured cost: the line says that, not that no run finished", cp.startText(cp.estimateFor(bare)) === "estimate: no history here: no finished run here has a measured cost yet, so the cost is not known; --max-cost <usd> sets a limit" && !cp.quoteAfterSizing({}, join(bare, ".loki", "runs")), cp.startText(cp.estimateFor(bare)));
+const env: Record<string, string> = { LOKI_E10_COST_ESTIMATE: cp.encodeEstimate({}, repo)! }, before = cp.quotedUsd(env); cp.sizeEstimate(env, "small"); const small = cp.quotedUsd(env); cp.sizeEstimate(env, "large");
+const rb = cp.receiptBlock(env, 2, false, 600).cost_preview as { estimate: Record<string, unknown>; actual: Record<string, unknown> };
+leg("Q6 the plan stage's size goes onto the carried estimate, and the receipt holds the quote that was shown with what it cost", before === 56 && small === 56 && rb.estimate["size"] === "large" && rb.estimate["usd_high"] === 56 && rb.estimate["runs"] === 3 && rb.actual["usd"] === 2 && (cp.receiptBlock({}, null, false, null).cost_preview as { estimate: string }).estimate.startsWith("NOT AVAILABLE (") && cp.quotedUsd({}) === null, rb);
+const sized = (o: { env?: Record<string, string>; json?: boolean; said?: boolean; type?: string; size?: unknown } = {}) => cp.sizedQuoteLine(o.env ?? {}, o.json ?? false, o.said ?? false, o.type ?? "variant", "size" in o ? o.size : "large", runs, JSON.stringify(est));
+leg("Q7 one quote per run: with history the start line waits for the size; nothing with the preview off, under --json, a second time, on another event or with no size", sized() === text("large") && cp.quoteAfterSizing({}, runs) && !cp.quoteAfterSizing({ LOKI_COST_CONFIRM: "1" }, runs) && !cp.quoteAfterSizing({ LOKI_COST_PREVIEW: "0" }, runs) && [sized({ env: { LOKI_COST_PREVIEW: "0" } }), sized({ json: true }), sized({ said: true }), sized({ type: "stage.started" }), sized({ size: undefined })].every((x) => x === ""), sized());
+leg("Q8 the highest above the person's cap is said; a run that never sized prints the carried quote", text("large", 5).endsWith("; WARNING the highest is above your cap of $5.00") && cp.carriedQuoteLine({}, false, JSON.stringify(est)) === text() && cp.carriedQuoteLine({}, true, JSON.stringify(est)) === "" && cp.carriedQuoteLine({}, false, "{bad") === "", text("large", 5));
+TS
+res="$(mkdir -p "$T/quote-repo" && bun "$QT" "$ROOT/loki-ts/src" "$T/quote-repo" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "quote ${l#PASS }" ;; *) bad "quote ${l#FAIL }" ;; esac; done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 10 ] || bad "quote driver: expected 10 legs, got $(grep -c '^PASS ' <<< "$res")"
 eo="$(cd "$ROOT/loki-ts" && LOKI_COST_PREVIEW=0 bun src/cli.ts estimate 2>&1)"
 [ "$eo" = "estimate: OFF (LOKI_COST_PREVIEW=0)" ] && ok "LOKI_COST_PREVIEW=0 makes loki estimate print OFF" || bad "LOKI_COST_PREVIEW=0 estimate: $eo"
 
@@ -366,7 +354,7 @@ mkdir -p "$QA/.loki/runs/q9"; echo '{not json' > "$QA/.loki/runs/q9/receipt.json
 # sorted 0, .3333, .3333, .35, .48, .6667 -> median (0.3333+0.35)/2 = 0.34167
 QAJS='const m = await import("./src/runner/router/cost_preview.ts"); console.log(JSON.stringify(m.quoteAccuracy(process.argv[1]!)));'
 qa="$(cd "$ROOT/loki-ts" && bun -e "$QAJS" "$QA/.loki/runs" 2>&1)"
-[ "$(printf '%s' "$qa" | jq -c '[.n,.within_range,.by_source.rough_prior]' 2>/dev/null)" = "[6,5,6]" ] && ok "quoteAccuracy: n=6, 5 in range (usd_high inclusive); NOT RECORDED, NOT AVAILABLE, unreadable and missing receipts skipped" || bad "quoteAccuracy counts: $qa"
+[ "$(printf '%s' "$qa" | jq -c '[.n,.within_range]' 2>/dev/null)" = "[6,5]" ] && ok "quoteAccuracy: n=6, 5 in range (usd_high inclusive); NOT RECORDED, NOT AVAILABLE, unreadable and missing receipts skipped" || bad "quoteAccuracy counts: $qa"
 [ "$(printf '%s' "$qa" | jq -r '(.median_abs_pct_error*10000|round)' 2>/dev/null)" = "3417" ] && ok "quoteAccuracy: median error 34.17% (hand-computed)" || bad "quoteAccuracy median: $qa"
 [ "$(cd "$ROOT/loki-ts" && bun -e "$QAJS" "$T/none" 2>&1 | jq -c '[.n,.median_abs_pct_error]')" = "[0,null]" ] && ok "quoteAccuracy: no runs dir reads n=0, median null" || bad "quoteAccuracy on a missing dir"
 (cd "$QA" && LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js" bash "$ROOT/bin/loki" stats --outcomes --json) >"$T/qa-cli.json" 2>"$T/qa-cli.err"
@@ -374,12 +362,11 @@ qa="$(cd "$ROOT/loki-ts" && bun -e "$QAJS" "$QA/.loki/runs" 2>&1)"
 (cd "$QA" && LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js" bash "$ROOT/bin/loki" stats --outcomes) >"$T/qa-cli.txt" 2>&1
 grep -q 'Quote accuracy  *5 of 6 in range, median error 34%' "$T/qa-cli.txt" && ok "loki stats --outcomes prints the Quote accuracy row" || bad "stats --outcomes text row: $(grep -i quote "$T/qa-cli.txt" | head -2)"
 
-# 11.182.0 run-says (#686). (a) The start quote reads every finished run of the shape (verified and not_proven), not only the
-# ones that went well. (b) outcomeFor writes a not_proven row for PARTIAL and none for SPEC_CONFLICT. (c) not_proven rows leave the
+# 11.182.0 run-says (#686). (b) outcomeFor writes a not_proven row for PARTIAL and none for SPEC_CONFLICT. (c) not_proven rows leave the
 # router unchanged (isCodeLoss, routeScore, haikuFloorExecutor). (d) A piped LiveLine prints a line per turn, proof run, acceptance
 # round and review, and repeats the status every 60 s; a terminal gets none of it. The LiveLine cell lives here, not in
 # engine10-e2e-stub.sh, because that file is owned by another lane this round.
-# Planted defects: (a) estimateFromHistory reads only verdict "pass"; (b) outcomeFor returns null for PARTIAL; (c) haikuFloorExecutor
+# Planted defects: (b) outcomeFor returns null for PARTIAL; (c) haikuFloorExecutor
 # stops skipping not_proven rows; (d) LiveLine.tick never repeats, and separately pipedEvent also runs on a terminal.
 RSJS="$T/run-says.ts"
 cat > "$RSJS" <<'TS'
@@ -390,13 +377,6 @@ const { LiveLine } = await import(`${SRC}/e10ext/liveline.ts`);
 const out: Record<string, unknown> = {};
 const shape = "ts-lib", W = cp.WALL_KIND;
 const row = (verdict: string, usd: number, executor = "sonnet", owner: string | null = null) => ({ shape, executor, verdict, owner, escalated: false, usd, wallS: 100, wallKind: W, pipeline: "P" });
-const pass = [0.16, 0.25, 0.31, 0.40, 0.47, 0.55, 0.62, 0.70, 0.78, 0.86].map((u) => row("pass", u));
-const np = [row("not_proven", 4.65), row("not_proven", 5.42)];
-for (const r of pass) hi.appendRunOutcome("k-pass", r, cache);
-for (const r of [...pass, ...np]) hi.appendRunOutcome("k-all", r, cache);
-out.pass_only = cp.startText(cp.estimateFromHistory(shape, "k-pass", cache, { env: {}, pipeline: "P" }));
-out.all = cp.startText(cp.estimateFromHistory(shape, "k-all", cache, { env: {}, pipeline: "P" }));
-out.need = cp.startText(cp.estimateFromHistory(shape, "k-none", cache, { env: { LOKI_COST_PRIOR: "0" } }));
 const partial = cp.outcomeFor(shape, "claude-sonnet-4", "PARTIAL", 5.42, 1972);
 out.partial = partial === null ? null : { verdict: partial.verdict, owner: partial.owner, escalated: partial.escalated, usd: partial.usd, wallS: partial.wallS, wallKind: partial.wallKind };
 out.spec_conflict = cp.outcomeFor(shape, "sonnet", "SPEC_CONFLICT", 1, 10);
@@ -430,170 +410,11 @@ console.log(JSON.stringify(out));
 TS
 rs="$(cd "$ROOT/loki-ts" && bun "$RSJS" "$ROOT/loki-ts/src" "$T/rs-cache" 2>&1)"
 rsj() { printf '%s' "$rs" | jq -r "$1" 2>/dev/null; }
-rsj .pass_only | grep -qF 'estimate: about $0.51 (range $0.16-$0.86), ' && rsj .pass_only | grep -qF ', from 10 finished runs of this pipeline (P) and shape ts-lib'  && ok "quote with ten verified runs: numbers unchanged, now worded 'finished runs'" || bad "pass-only quote: $rs"
-rsj .all | grep -q 'from 12 finished runs of this pipeline (P) and shape ts-lib' && [ "$(rsj .all | grep -c 'range \$0.16-\$5.42)')" = "1" ] && ok "two not_proven runs (\$4.65, \$5.42) are counted: 12 finished runs, upper bound \$5.42" || bad "quote with not_proven rows: $rs"
-rsj .need | grep -q '0 finished runs for shape ts-lib, need 3' && ok "too-few-runs reason says finished runs" || bad "need wording: $rs"
 [ "$(rsj '.partial|[.verdict,.owner,.escalated,.usd,.wallS,.wallKind]|@json')" = '["not_proven",null,false,5.42,1972,"total-v1"]' ] && [ "$(rsj .spec_conflict)" = "null" ] && [ "$(rsj .already)" = "null" ] && ok "outcomeFor: PARTIAL is a not_proven row; SPEC_CONFLICT and ALREADY_SATISFIED write none" || bad "outcomeFor: $rs"
 [ "$(rsj .router_same)" = "true" ] && [ "$(rsj .loss_same)" = "true" ] && [ "$(rsj .floor)" = "sonnet,sonnet" ] && ok "not_proven rows leave routeScore, isCodeLoss and haikuFloorExecutor unchanged" || bad "router with not_proven rows: $rs"
 [ "$(rsj '.pipe|length')" = "7" ] && [ "$(rsj '.pipe[0]')" = "[implement] implementing  0s  run 0s  spend not measured yet" ] && [ "$(rsj '.pipe[1]|startswith("[implement] turn 2 started  run 2s  spend not measured yet")')" = "true" ] && [ "$(rsj '.pipe[2]')" = "[implement] Loki ran the proof: 30 passed, 0 failed" ] && [ "$(rsj '.pipe[3]')" = "[implement] acceptance check, round 1: 6 of 8 lines met" ] && [ "$(rsj '.pipe[4]')" = "[implement] independent review: block, 12 findings" ] && [ "$(rsj '[.pipe[5],.pipe[6]]|map(startswith("[implement] implementing"))|all')" = "true" ] && ok "piped LiveLine: one stage line, a line per turn, proof, acceptance round and review, two repeats in 130 s of silence" || bad "piped LiveLine: $rs"
 [ "$(rsj '.tty_events|length')" = "0" ] && [ "$(rsj .tty_newline)" = "false" ] && ok "terminal LiveLine: the same events add no line" || bad "terminal LiveLine: $rs"
 
-# #694 quote-size. A quote is drawn from finished runs of the same size, says so when it has none, and is restated once the run has
-# sized the task. (1) three PARTIAL large runs give the median/range line; (2) another size has none and says so with the largest
-# finished run; (3) FAILED, no-receipt, NOT RECORDED and zero-time directories are skipped without a throw; (4) the released start
-# line is byte-identical on ten pass rows; (5) the supervisor's decision prints nothing with the preview off, under --json, with no
-# size, after the first print or on another event. Planted defects: mean in place of the median (cell 1); FAILED receipts counted (cell 3).
-QSJS="$T/quote-size.ts"
-cat > "$QSJS" <<'TS'
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-const SRC = process.argv[2]!, base = process.argv[3]!;
-const cp = await import(`${SRC}/runner/router/cost_preview.ts`);
-const hist = await import(`${SRC}/runner/router/history.ts`);
-const out: Record<string, unknown> = {};
-const mk = (dir: string, id: string, receipt: unknown, size: string | null) => {
-  const d = join(dir, id); mkdirSync(d, { recursive: true });
-  if (receipt !== null) writeFileSync(join(d, "receipt.json"), JSON.stringify(receipt));
-  if (size !== null) writeFileSync(join(d, "events.jsonl"), `{"type":"run.started","data":{}}\n{"type":"variant","data":{"size":"${size}"}}\n`);
-};
-const rc = (verdict: string, usd: unknown, total_s: number) => ({ verdict, cost: { usd }, time: { total_s } });
-const runs = join(base, "runs"); mkdirSync(runs, { recursive: true });
-mk(runs, "r1", rc("PARTIAL", 4.65, 1270), "large"); mk(runs, "r2", rc("PARTIAL", 5.42, 1972), "large"); mk(runs, "r3", rc("PARTIAL", 7.22, 2511), "large");
-const rows = cp.rowsFromReceipts(runs);
-out.large = cp.sizedText(rows, "large");
-out.small = cp.sizedText(rows, "small");
-out.none = cp.sizedText([], "large");
-// #694: fewer than 3 finished runs of the size: the carried start quote (here the benchmark prior), then the count
-const prior = { ok: false, reason: "0 finished runs for shape ts-lib, need 3", prior: cp.priorFor("claude-opus-4-1", {}) };
-out.small_prior = cp.sizedText(rows, "small", prior);
-out.large_cap = cp.sizedText(rows, "large", undefined, 5);
-out.after = [cp.quoteAfterSizing({}, runs), cp.quoteAfterSizing({ LOKI_COST_CONFIRM: "1" }, runs), cp.quoteAfterSizing({ LOKI_COST_PREVIEW: "0" }, runs), cp.quoteAfterSizing({}, join(base, "nope"))];
-const skipDir = join(base, "skip"); mkdirSync(skipDir, { recursive: true });
-mk(skipDir, "b1", rc("FAILED", 3, 100), "large"); mk(skipDir, "b2", null, "large"); mk(skipDir, "b3", rc("VERIFIED", "NOT RECORDED", 100), "large"); mk(skipDir, "b4", rc("PARTIAL", 2, 0), "large");
-let threw = false, skipRows: unknown[] = [];
-try { skipRows = cp.rowsFromReceipts(skipDir); } catch { threw = true; }
-out.skip_rows = skipRows.length; out.skip_threw = threw; out.missing_dir = cp.rowsFromReceipts(join(base, "nope")).length;
-const cache = join(base, "cache");
-for (const u of [0.16, 0.25, 0.31, 0.40, 0.47, 0.55, 0.62, 0.70, 0.78, 0.86]) hist.appendRunOutcome("k-ten", { shape: "ts-lib", executor: "sonnet", verdict: "pass", owner: null, escalated: false, usd: u, wallS: 100, wallKind: hist.WALL_KIND, pipeline: "P" }, cache);
-out.start = cp.startText(cp.estimateFromHistory("ts-lib", "k-ten", cache, { env: {}, pipeline: "P" }));
-const line = (env: Record<string, string>, json: boolean, printed: boolean, type: unknown, size: unknown) => cp.sizedQuoteLine(env, json, printed, type, size, runs);
-out.off = line({ LOKI_COST_PREVIEW: "0" }, false, false, "variant", "large");
-out.nosize = line({}, false, false, "variant", undefined);
-out.json = line({}, true, false, "variant", "large");
-out.again = line({}, false, true, "variant", "large");
-out.other = line({}, false, false, "stage.started", "large");
-out.on = line({}, false, false, "variant", "large");
-out.on_small = cp.sizedQuoteLine({}, false, false, "variant", "small", runs, JSON.stringify({ ...prior, road: "issue" }));
-console.log(JSON.stringify(out));
-TS
-QS="$(cd "$ROOT/loki-ts" && bun "$QSJS" "$ROOT/loki-ts/src" "$T/qs" 2>&1)"
-qsj() { printf '%s' "$QS" | jq -r "$1" 2>/dev/null; }
-[ "$(qsj .large)" = 'estimate: about $5.42 (range $4.65-$7.22), about 33 min (range 21-42 min), from 3 finished large runs in this repository' ] && ok "sizedText: three finished large runs give the one estimate: median, range and minutes" || bad "sizedText large: $QS"
-[ "$(qsj .small)" = 'estimate: NOT AVAILABLE (no estimate carried from the run start); 0 finished small runs in this repository, 3 needed for a small estimate' ] && ok "sizedText: a size with too few finished runs and no carried quote says NOT AVAILABLE and the count" || bad "sizedText small: $QS"
-[ "$(qsj .small_prior)" = "estimate: about \$0.21 (range \$0.13-\$0.41), about 1 min (range 1-6 min), prior (loki-opus): 0 of 3 runs of this shape here; 0 finished small runs in this repository, 3 needed for a small estimate" ] && [ "$(qsj .on_small)" = "$(qsj .small_prior)" ] && ok "sizedText: too few finished runs of the size quote the carried prior, say it is a prior, and give the count (FireLater#101 printed a prior and a 5-run quote)" || bad "sizedText small prior: $QS"
-[ "$(qsj .large_cap)" = "$(qsj .large); WARNING estimate high \$7.22 exceeds cap \$5.00" ] && ok "sizedText: the size quote carries the cap warning the start line had" || bad "sizedText cap: $QS"
-[ "$(qsj '.after|@json')" = '[true,false,false,false]' ] && ok "quoteAfterSizing: finished runs on record hold the quote for the sized line; LOKI_COST_CONFIRM=1, the preview off or no finished run keep it on the start line" || bad "quoteAfterSizing: $QS"
-[ "$(qsj .none)" = "" ] && ok "sizedText: no finished run on record prints nothing" || bad "sizedText none: $QS"
-[ "$(qsj '[.skip_rows,.skip_threw,.missing_dir]|@json')" = "[0,false,0]" ] && ok "rowsFromReceipts: FAILED, no receipt, NOT RECORDED cost and zero time are skipped; a missing dir reads empty; no throw" || bad "rowsFromReceipts skips: $QS"
-[ "$(qsj .start)" = 'estimate: about $0.51 (range $0.16-$0.86), about 2 min (range 2-2 min), from 10 finished runs of this pipeline (P) and shape ts-lib' ] && ok "start line on ten pass rows: the released numbers, now naming the pipeline" || bad "start line: $QS"
-[ "$(qsj '[.off,.nosize,.json,.again,.other]|@json')" = '["","","","",""]' ] && [ "$(qsj .on)" = "$(qsj .large)" ] && ok "sizedQuoteLine: nothing with the preview off, no size, --json, a repeat or another event; the sized line otherwise" || bad "sizedQuoteLine: $QS"
-
-# RM9 begin
-# The start estimate quotes a median only from finished runs that ran the same steps (the pipeline), so a run that ran fewer steps
-# cannot set the quote for one that runs more (FireLater#101: about $0.82, 6 min quoted, $10.41 and 60 min spent). Cells: (1) six rows
-# without the field plus a new run print the NOT AVAILABLE line with the range and never the prior; (2) one and two matching rows print
-# "no median yet" with the range of the matching rows only; (3) three print the median from matching rows only (a cheap row of another
-# pipeline does not move it); (4) the receipt block carries history_thin and history_other_pipeline, with no usd_mid; (5) quoteAccuracy
-# counts them for within-range and leaves them out of the median error; (6) pipelineKey equals the implement gate per switch combination
-# and the gate text in implement.ts is unchanged; (7) observedPipeline and stampRun read the run's own session.started events, and a row
-# that cannot be read gets no key; (8) LOKI_COST_PIPELINE_KEY=0 prints today's shape-only line; (9) a row with a bad pipeline is dropped.
-# Planted defects: (a) estimateFromHistory drops the pipeline filter; (b) the under-three case falls to the prior.
-RM9JS="$T/rm9.ts"
-cat > "$RM9JS" <<'TS'
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-const SRC = process.argv[2]!, base = process.argv[3]!;
-const cp = await import(`${SRC}/runner/router/cost_preview.ts`);
-const hi = await import(`${SRC}/runner/router/history.ts`);
-const { PROVIDER_DEFAULT_MODEL } = await import(`${SRC}/util/claude_model.ts`);
-const out: Record<string, unknown> = {}, cache = join(base, "cache"), W = hi.WALL_KIND, shape = "multi-root:vitest";
-const K = "issue: author + proof writer", OTHER = "issue: author";
-const row = (usd: number, wallS: number, pipeline?: string, verdict = "pass") => ({ shape, executor: "sonnet", verdict, owner: null, escalated: false, usd, wallS, wallKind: W, ...(pipeline ? { pipeline, run: "r" } : {}) });
-const put = (k: string, rows: unknown[]) => { for (const r of rows) hi.appendRunOutcome(k, r, cache); };
-const opts = { model: PROVIDER_DEFAULT_MODEL, env: {}, pipeline: K };
-const old6 = [0.24, 0.5, 0.82, 0.9, 1.2, 2.56].map((u, i) => row(u, i === 0 ? 180 : i === 5 ? 59940 : 400));
-put("k1", old6);
-out.na = cp.startText(cp.estimateFromHistory(shape, "k1", cache, opts));
-out.na_cap = cp.startText(cp.estimateFromHistory(shape, "k1", cache, opts), 1);
-put("k2", [...old6, row(10.41, 3584, K)]);
-out.one = cp.startText(cp.estimateFromHistory(shape, "k2", cache, opts));
-out.one_cap = cp.startText(cp.estimateFromHistory(shape, "k2", cache, opts), 5);
-put("k3", [...old6, row(10.41, 3584, K), row(8, 3000, K)]);
-out.two = cp.startText(cp.estimateFromHistory(shape, "k3", cache, opts));
-const three = [row(10.41, 3584, K), row(8, 3000, K), row(9, 3300, K)];
-put("k4", [...old6, ...three]); put("k5", [...old6, row(0.1, 30, OTHER), ...three]);
-out.three = cp.startText(cp.estimateFromHistory(shape, "k4", cache, opts));
-out.three_cheap_other = cp.startText(cp.estimateFromHistory(shape, "k5", cache, opts));
-put("k6", []);
-out.none = cp.startText(cp.estimateFromHistory(shape, "k6", cache, opts));
-out.knob_off = cp.startText(cp.estimateFromHistory(shape, "k1", cache, { ...opts, env: { LOKI_COST_PIPELINE_KEY: "0" } }));
-out.knob_off_ok = JSON.stringify(cp.estimateFromHistory(shape, "k1", cache, { ...opts, env: { LOKI_COST_PIPELINE_KEY: "0" } }).est?.runs);
-// receipt block
-const carried = (key: string) => JSON.stringify(cp.estimateFromHistory(shape, key, cache, opts));
-const blk = (key: string) => cp.receiptBlock({ LOKI_E10_COST_ESTIMATE: carried(key) }, 10.41, false, 3584).cost_preview;
-const b1 = blk("k1"), b2 = blk("k2"), b4 = blk("k4");
-out.rb = { other: [b1.estimate_source, b1.estimate.pipeline, b1.estimate.matched_runs, b1.estimate.usd_low, b1.estimate.usd_high, "usd_mid" in b1.estimate], thin: [b2.estimate_source, b2.estimate.pipeline, b2.estimate.matched_runs, b2.estimate.usd_low, b2.estimate.usd_high, "usd_mid" in b2.estimate], hist: [b4.estimate_source, b4.estimate.pipeline, b4.estimate.prior_runs, "usd_mid" in b4.estimate] };
-// quoteAccuracy
-const runs = join(base, "runs"); mkdirSync(runs, { recursive: true });
-const mk = (id: string, source: string, est: Record<string, unknown>, usd: number) => { const d = join(runs, id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "receipt.json"), JSON.stringify({ cost_preview: { estimate_source: source, estimate: est, actual: { usd, wall_s: 10 } } })); };
-mk("q1", "history_thin", { usd_low: 8, usd_high: 11, matched_runs: 1 }, 10);
-mk("q2", "history_other_pipeline", { usd_low: 0.24, usd_high: 2.56, matched_runs: 0 }, 10);
-mk("q3", "history", { usd_low: 1, usd_high: 3, usd_mid: 2 }, 4);
-const qa = cp.quoteAccuracy(runs);
-out.qa = [qa.n, qa.within_range, Math.round((qa.median_abs_pct_error ?? -1) * 1000), qa.by_source.history, qa.by_source.history_thin, qa.by_source.history_other_pipeline];
-// key function per switch combination (the implement gate: thinRoute && !routed && !patchOn && proofRerunOn; the router is not active in an empty env)
-const keyOf = (road: string, provider: string, model: string | undefined, env: Record<string, string>) => cp.pipelineKey(road, provider, model, env);
-const combos: [string, string, string | undefined, Record<string, string>][] = [
-  ["issue", "claude", "sonnet", {}], ["issue", "claude", "claude-opus-4", {}], ["issue", "claude", "haiku", {}], ["issue", "opencode", "x/y", {}], ["text", "claude", "sonnet", {}], ["work", "claude", "sonnet", {}],
-  ["issue", "claude", "sonnet", { LOKI_E10_THIN_WRAP: "0" }], ["issue", "claude", "sonnet", { LOKI_E10_PROOF_RERUN: "0" }], ["issue", "claude", "sonnet", { LOKI_E10_PATCH: "1" }], ["issue", "claude", "sonnet", { LOKI_ROUTER: "auto" }], ["issue", "claude", "sonnet", { LOKI_E10_PROVE_BY_RUNNING: "0" }],
-];
-out.keys = combos.map(([r, p, m, e]) => keyOf(r, p, m, e));
-// observed from events + stampRun
-const ev = (stages: string[]) => stages.map((s) => JSON.stringify({ v: 1, seq: 0, type: "session.started", stage: s, data: { session_id: `x-${s}` } })).join("\n") + "\n";
-const mkRun = (name: string, text: string | null) => { const d = join(base, name); mkdirSync(d, { recursive: true }); if (text !== null) writeFileSync(join(d, "events.jsonl"), text); return d; };
-const dFull = mkRun("full", ev(["intake", "implement", "prove", "implement"])), dAuth = mkRun("auth", ev(["implement", "implement"])), dNone = mkRun("none", null), dNoAuthor = mkRun("noauth", ev(["prove"]));
-const stamp = (dir: string, road: unknown) => cp.stampRun(row(1, 10), road === undefined ? {} : { LOKI_E10_COST_ESTIMATE: JSON.stringify({ ok: false, reason: "x", road }) }, { runDir: dir, runId: "run-9" });
-const sFull = stamp(dFull, "issue"), sAuth = stamp(dAuth, "issue"), sNone = stamp(dNone, "issue"), sNoRoad = stamp(dFull, undefined), sNoAuthor = stamp(dNoAuthor, "issue");
-out.stamp = [sFull.pipeline, sFull.run, sAuth.pipeline, sNone.pipeline ?? null, sNone.run, sNoRoad.pipeline ?? null, sNoAuthor.pipeline ?? null];
-// round trip: the field survives the store, a non-string pipeline drops the row
-hi.appendRunOutcome("k7", sFull, cache);
-hi.appendRunOutcome("k7", { ...row(1, 10), pipeline: 7 }, cache);
-const back = hi.readRunHistory("k7", cache);
-out.store = [back.length, back[0]?.pipeline, back[0]?.run];
-console.log(JSON.stringify(out));
-TS
-RM9="$(cd "$ROOT/loki-ts" && bun "$RM9JS" "$ROOT/loki-ts/src" "$T/rm9" 2>&1)"
-rm9j() { printf '%s' "$RM9" | jq -r "$1" 2>/dev/null; }
-KEY='issue: author + proof writer'
-[ "$(rm9j .na)" = "estimate: NOT AVAILABLE for this pipeline ($KEY): 0 of 3 finished runs; 6 earlier runs of shape multi-root:vitest ran other steps and cost \$0.24-\$2.56, minutes range too wide to quote" ] && ok "RM9: six old rows and a new run print NOT AVAILABLE for this pipeline with the range, not the benchmark prior" || bad "RM9 NOT AVAILABLE line: $RM9"
-rm9j .na | grep -q 'benchmark prior\|about \$' && bad "RM9: the NOT AVAILABLE line fell to a number or the prior: $RM9" || ok "RM9: the NOT AVAILABLE line carries no 'about \$' and no benchmark prior"
-[ "$(rm9j .na_cap | grep -c WARNING)" = "0" ] && ok "RM9: no cap warning from rows that ran other steps" || bad "RM9 cap on other rows: $RM9"
-[ "$(rm9j .one)" = "estimate: no median yet, 1 of 3 finished runs of this pipeline ($KEY): \$10.41-\$10.41, 60-60 min" ] && ok "RM9: one matching run prints 'no median yet, 1 of 3' with its own range" || bad "RM9 one matching: $RM9"
-[ "$(rm9j .two)" = "estimate: no median yet, 2 of 3 finished runs of this pipeline ($KEY): \$8.00-\$10.41, 50-60 min" ] && ok "RM9: two matching runs print 'no median yet, 2 of 3' from the matching rows only" || bad "RM9 two matching: $RM9"
-rm9j .one_cap | grep -q 'WARNING estimate high \$10.41 exceeds cap \$5.00' && ok "RM9: the cap warning uses the range of matching rows" || bad "RM9 cap on thin: $RM9"
-[ "$(rm9j .three)" = "estimate: about \$9.00 (range \$8.00-\$10.41), about 55 min (range 50-60 min), from 3 finished runs of this pipeline ($KEY) and shape multi-root:vitest" ] && ok "RM9: three matching runs print the median from matching rows, naming the pipeline" || bad "RM9 three matching: $RM9"
-[ "$(rm9j .three_cheap_other)" = "$(rm9j .three)" ] && ok "RM9: a cheap row of another pipeline does not move the median" || bad "RM9 cheap other row moved the quote: $RM9"
-rm9j .none | grep -q "prior (loki-default): 0 of 3 runs of this shape here\$" && ok "RM9: no rows at all keeps the benchmark prior line, named as a prior with the count it found" || bad "RM9 no rows: $RM9"
-rm9j .knob_off | grep -q '^estimate: about \$0.86 (range \$0.24-\$2.56), .*, from 6 finished runs of shape multi-root:vitest$' && ok "RM9: LOKI_COST_PIPELINE_KEY=0 prints today's shape-only line" || bad "RM9 knob off: $RM9"
-[ "$(rm9j '.rb.other|@json')" = '["history_other_pipeline","issue: author + proof writer",0,0.24,2.56,false]' ] && [ "$(rm9j '.rb.thin|@json')" = '["history_thin","issue: author + proof writer",1,10.41,10.41,false]' ] && [ "$(rm9j '.rb.hist|@json')" = '["history","issue: author + proof writer",3,true]' ] && ok "RM9: the receipt block carries history_thin and history_other_pipeline with pipeline, matched_runs, the range and no usd_mid" || bad "RM9 receipt block: $RM9"
-[ "$(rm9j '.qa|@json')" = '[3,1,500,1,1,1]' ] && ok "RM9: quoteAccuracy counts thin and other-pipeline quotes for within-range and keeps them out of the median error" || bad "RM9 quoteAccuracy: $RM9"
-EXPECT_KEYS='["issue: author + proof writer","issue: author + proof writer","issue: author","issue: author","text: author","work: author + proof writer","issue: author","issue: author","issue: author","issue: author","issue: author"]' # RELEASE A: a text task on the work road takes the thin route, so its prover is counted
-[ "$(rm9j '.keys|@json')" = "$EXPECT_KEYS" ] && ok "RM9: pipelineKey adds the proof writer exactly when the implement gate starts it (11 switch combinations)" || bad "RM9 pipelineKey per combination: $RM9"
-IMPL="$ROOT/loki-ts/src/engine10/stages/implement.ts"
-grep -qF 'const thin = thinRoute(ctx.provider, prior.intake?.source, statedLineCount(prior.intake, prior.plan), plan, implModel ?? ctx.model) && !routed && !patchOn && scratch !== null && proofRerunOn();' "$IMPL" && grep -qF 'const routed = routerActive() && !devPin;' "$IMPL" && grep -qF 'const patchOn = patchEnabled() && !plan && !routed && !resumeId && ctx.provider === "claude"' "$IMPL" && ok "RM9: implement.ts still gates the proof writer on thinRoute, no router, no patch call and the proof re-run (what pipelineKey mirrors)" || bad "RM9: the implement.ts thin gate changed; update pipelineKey"
-[ "$(rm9j '.stamp|@json')" = '["issue: author + proof writer","run-9","issue: author",null,"run-9",null,null]' ] && ok "RM9: stampRun records the key seen in the run's own events and the run id; unreadable events, no road or no author session give no key" || bad "RM9 stampRun: $RM9"
-[ "$(rm9j '.store|@json')" = '[1,"issue: author + proof writer","run-9"]' ] && ok "RM9: pipeline and run survive the history store; a non-string pipeline drops the row" || bad "RM9 store round trip: $RM9"
-# RM9 end
 
 # loki improve TRIAGE: the causes view. The driver (tests/min/fixtures/improve/causes.ts) writes 21 run folders worked out by hand (8 cause
 # groups, 6 skipped runs, one corrupt events file, one corrupt receipt) and holds B1 to B8: groups, counts, distinct tasks, cost with its priced
@@ -733,67 +554,21 @@ while IFS= read -r l; do
 done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" = 11 ] || bad "metering driver: expected 11 legs, got $(grep -c '^PASS ' <<< "$res"): $(grep -v '^PASS ' <<< "$res" | head -3 | tr '\n' ' ')"
 
-# #760 (c), (a), (e), (d) on the FireLater#101 run (fixtures/display-label-run.json). Planted defects, each turned its leg red on the final F2 commit:
-# hostStage returns null (the "inside implement" leg); the other-sessions part dropped (the run-total leg); WIDE_RANGE check removed (the 1-999 leg);
-# carriedQuoteLine returns "" (the carried-estimate leg); improve.ts cost_usd back to runCostUsd only (the improve total leg).
+# #760 (c), (d) on the FireLater#101 run (fixtures/display-label-run.json). Planted defects, each turned its leg red on the final F2 commit:
+# hostStage returns null (the "inside implement" leg); the other-sessions part dropped (the run-total leg);
+# improve.ts cost_usd back to runCostUsd only (the improve total leg).
 F2M="$(cd "$ROOT/loki-ts" && FX="$ROOT/tests/min/fixtures/display-label-run.json" bun -e '
-const cb = await import("./src/util/cost_breakdown.ts"), cp = await import("./src/runner/router/cost_preview.ts"), im = await import("./src/metrics/improve.ts");
+const cb = await import("./src/util/cost_breakdown.ts"), im = await import("./src/metrics/improve.ts");
 const fx = JSON.parse(require("node:fs").readFileSync(process.env.FX, "utf8"));
 console.log("spend=" + cb.stageShareText(fx.events, fx.run_usd).split(";").slice(0, 2).join(";"));
 console.log("stageonly=" + cb.stageShareText(fx.events.filter((e) => e.stage !== "prove" || e.type !== "cost")).split(";")[0]);
-const wide = { ok: true, est: { shape: "ts", runs: 5, usd: [0.1, 9], usd_mid: 0.88, wall_s: [30, 59940], wall_mid_s: 1140 } };
-console.log("wide=" + cp.startText(wide));
-console.log("carried=" + cp.carriedQuoteLine({}, false, JSON.stringify(wide)) + " | off=" + JSON.stringify(cp.carriedQuoteLine({ LOKI_COST_PREVIEW: "0" }, false, JSON.stringify(wide))) + " json=" + JSON.stringify(cp.carriedQuoteLine({}, true, JSON.stringify(wide))));
 const ev = (type, data, stage = null) => ({ v: 1, seq: 0, ts: "2026-12-09T15:51:06Z", run: "e10-x", type, stage, data });
 const rec = im.recordOf({ run_id: "e10-x", events: [ev("run.started", {}), ev("cost", { usd: 1.6 }, "implement"), ev("run.completed", { verdict: "PARTIAL", cost_usd: 2.05 })], receipt: null, applied: [], alive: false, discarded: false });
 console.log("improve=" + rec.cost_usd);
 ' 2>&1)"
 has "#760 (c): Spend names the proof session as inside implement and counts child sessions in the run total" "$F2M" "spend=intake 2%, implement 9%, prove 67% (inside implement), other sessions 22%; top: prove"
 has "#760 (c): with no run total and no nested session the Spend line is as before" "$F2M" "stageonly=intake 13%, implement 87%"
-has "#760 (a): a minutes range wider than 10x (1-999 min) is dropped, the median kept; the dollar range stays" "$F2M" "wide=estimate: about \$0.88 (range \$0.10-\$9.00), about 19 min (range too wide to quote), from 5 finished runs of shape ts"
-has "#760 (e): a run that never sizes prints the carried estimate once; nothing with the preview off or under --json" "$F2M" 'carried=estimate: about $0.88 (range $0.10-$9.00), about 19 min (range too wide to quote), from 5 finished runs of shape ts; the run did not size its task | off="" json=""'
 has "#760 (d): loki improve reads a finished run's recorded total, not the stage events alone" "$F2M" "improve=2.05"
-
-
-# COST-SIZE: the quote before a run is sized by the issue (cost_preview.ts sizeForIssue, applySize, issueEstimate, issuesEstimate; issues_run.ts passes the issues).
-# Measured case: a large issue quoted about $2.03 unsized cost $9.95. Planted defects, each turns a leg red: applySize returns r as is (hist, prior, run);
-# sizedText scales nothing (late); sizeForIssue ignores labels (size epic); issuesEstimate returns the unsized quote (run total).
-CSZ="$(cd "$ROOT/loki-ts" && bun -e 'const cp = await import("./src/runner/router/cost_preview.ts"), ir = await import("./src/commands/issues_run.ts");
-const big = { title: "SLA timers", body: "## Acceptance criteria\n- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n\nAdd an API endpoint and a dashboard page.", labels: [] };
-const small = { title: "fix typo", body: "The README says teh.", labels: [] };
-console.log("size=" + JSON.stringify(cp.sizeForIssue(big.title, big.body, big.labels)) + " small=" + JSON.stringify(cp.sizeForIssue(small.title, small.body, small.labels)) + " epic=" + JSON.stringify(cp.sizeForIssue("x", "", ["Epic"])));
-const hist = { ok: true, est: { shape: "ts", runs: 5, pipeline: "issue: author + proof writer", usd: [1.2, 3.1], usd_mid: 2.03, wall_s: [600, 1500], wall_mid_s: 900 } };
-const sz = cp.sizeForIssue(big.title, big.body, big.labels);
-console.log("hist=" + cp.startText(cp.applySize(hist, sz, [])));
-const prior = cp.estimateFromHistory(null, "k", "/nonexistent-cost-size", { model: "claude-sonnet-5-5", env: {} });
-console.log("prior=" + cp.startText(cp.applySize(prior, sz, [])));
-const rows = [{ usd: 9.95, wallS: 2400, size: "large" }, { usd: 14.79, wallS: 3000, size: "large" }, { usd: 8, wallS: 2000, size: "large" }, { usd: 1, wallS: 300, size: "normal" }];
-console.log("sizedhist=" + cp.startText(cp.applySize(hist, sz, rows)));
-console.log("unsized=" + (cp.applySize(hist, null, rows) === hist));
-console.log("na=" + cp.startText(cp.applySize({ ok: false, reason: "no model" }, sz, [])));
-console.log("late=" + cp.sizedText([{ usd: 1, wallS: 60, size: "normal" }], "large", hist));
-console.log("latenormal=" + cp.sizedText([{ usd: 1, wallS: 60, size: "normal" }], "normal", hist));
-console.log("enc=" + JSON.parse(cp.encodeEstimate({ LOKI_COST_PREVIEW: "1" }, "/nonexistent-cost-size", "/nonexistent-cost-size", "claude-sonnet-5-5", undefined, big)).sized?.basis);
-let out = "";
-const gh = (a) => ({ rc: 0, stdout: JSON.stringify(a[2] === "1" ? { number: 1, title: big.title, body: big.body, labels: [] } : { number: 2, title: small.title, body: small.body, labels: [] }), stderr: "" });
-const d = { repoDir: "/nonexistent-cost-size", lokiDir: "/nonexistent-cost-size/.loki", gh, triage: async () => ({ decision: "actionable", reason: "" }), decompose: async () => "", runner: async () => ({ rc: 0, output: "" }), estimate: (is) => cp.issuesEstimate(hist, "/nonexistent-cost-size", is), confirm: async () => false, isTTY: false, worktree: { create: () => "", remove: () => {} }, sleep: async () => {}, now: () => new Date(0), out: (s) => { out += s; }, err: (s) => { out += s; } };
-await ir.issuesRun({ slug: "o/r", label: null, milestone: null, limit: 10, parallel: 1, draft: false, dryRun: true, yes: false, comment: false, split: false, triage: false, json: false, fromStart: false, noPr: true, numbers: [1, 2] }, d);
-console.log("run=" + out.split("\n").filter((l) => l.includes("estimate")).join(" || "));
-console.log("one=" + cp.startText(cp.issuesEstimate(hist, "/nonexistent-cost-size", [big])) + " | none=" + (cp.issuesEstimate(hist, "/nonexistent-cost-size", [small, small]) === hist));
-' 2>&1)"
-has "COST-SIZE: an issue that deliverables() sizes large is large (structure or an epic label); a small one is not" "$CSZ" 'size={"size":"large","why":"structure: 0 solution part(s), 4 acceptance criteria, backend and frontend"} small=null epic={"size":"large","why":"label epic"}'
-has "COST-SIZE: a large issue with no large runs here is quoted 4.5x-7.5x the usual quote (\$2.03 becomes \$9.13-\$15.22), says large issue and keeps the usual line" "$CSZ" 'hist=estimate for a large issue: about $12.18 (range $9.13-$15.22), 4.5x-7.5x the quote for a usual run here, time not estimated; usual run: about $2.03 (range $1.20-$3.10)'
-has "COST-SIZE: the benchmark prior is multiplied the same way and names itself" "$CSZ" 'prior=estimate for a large issue: about $0.89 (range $0.67-$1.12), 4.5x-7.5x the quote for a usual run here, time not estimated; usual run: about $0.15 (range $0.07-$0.22), about 1 min (range 1-5 min), prior (loki-sonnet)'
-has "COST-SIZE: three finished large runs here replace the multiplier with their own median and range" "$CSZ" 'sizedhist=estimate for a large issue: about $9.95 (range $8.00-$14.79), about 40 min (range 33-50 min), from 3 finished large runs in this repository'
-has "COST-SIZE: an unsized task keeps its quote object as is; NOT AVAILABLE still names the size" "$CSZ" 'unsized=true'
-has "COST-SIZE: NOT AVAILABLE for a large issue says so" "$CSZ" 'na=estimate for a large issue: NOT AVAILABLE (no model)'
-has "COST-SIZE: a run the engine sizes large after an unsized start quote is quoted large on its sized line; a normal one is unchanged" "$CSZ" 'late=estimate for a large issue: about $12.18 (range $9.13-$15.22)'
-has "COST-SIZE: the sized line of a normal run is byte for byte as before" "$CSZ" 'latenormal=estimate: about $2.03 (range $1.20-$3.10), about 15 min (range 10-25 min), from 5 finished runs of this pipeline (issue: author + proof writer) and shape ts; 1 finished normal run in this repository, 3 needed for a normal estimate'
-has "COST-SIZE: the supervisor's carried estimate (encodeEstimate) is sized by the fetched issue" "$CSZ" 'enc=factor'
-has "COST-SIZE: loki issues run quotes the batch as the sum of each issue's own quote (one large, one usual: \$10.33-\$18.32)" "$CSZ" 'run=estimated total: $10.33-$18.32 for 2 issues ('
-has "COST-SIZE: the batch line names how many issues are large and how each large one was quoted" "$CSZ" 'per issue, 1 of 2 issues large (each large one quoted at 4.5x-7.5x the usual quote): about $7.10 (range $5.17-$9.16), time not estimated; usual run: about $2.03'
-has "COST-SIZE: a batch of one large issue is that issue's own quote" "$CSZ" 'one=estimate for a large issue: about $12.18 (range $9.13-$15.22)'
-has "COST-SIZE: a batch with no large issue keeps its quote object" "$CSZ" '| none=true'
 
 
 # IMPLEMENT-COST (written 2026-12-10, not run: suites deferred to the final pass): the implement stage's cost split by why each session ran. Iteration ids map

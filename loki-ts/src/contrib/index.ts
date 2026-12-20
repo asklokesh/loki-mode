@@ -39,6 +39,5 @@ export function registerContrib(): void {
   hooks.standards = (p) => standardsHook(p); // D1: organisation standards packs, observed after the build and reported only
   registerModule("./status.ts", () => import("./status.ts"));
   registerModule("./plan_cmd.ts", () => import("./plan_cmd.ts"));
-  registerModule("./eta.ts", () => import("./eta.ts"));
   registerModule("./forecast.ts", () => import("./forecast.ts"));
 }
