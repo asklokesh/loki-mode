@@ -932,6 +932,32 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const failed = page("overview", { verdict: "FAILED", effective_verdict: "FAILED", display_label: "FAILED" });
     if (!/<button class="btn" disabled="" title="Loki opens a pull request only for work labelled[^"]*">Open the pull request<\/button>/.test(failed)) throw new Error("a FAILED run's Open the pull request is not off with its reason");
   });
+  // The work page (lane 8, 12.0.0). Plants (each turned its leg red, then restored): the overview draws the tiles again (W1); WorkSummary's cost card back above the verdict (W1);
+  // `again` asks for an issue ref (W2); a tab is a button again (W3); App.tsx steps on ArrowDown (W4).
+  const router = await import(join(ui, "lib/router.ts")), wk = work.work[0], onWork = (section: string, over: Record<string, unknown> = {}): string => renderToStaticMarkup(createElement(wd.RunPage, { r: { ...d, ...over }, d: { ...d, ...over }, err: null, section, back: null, onGone: () => {}, checks, decisions, events: [], work: wk, workPage: true, base: (x: string) => `#work/chg-1${x === "overview" ? "" : `/${x}`}` }));
+  await leg("W1 the work page opens on the result and the next step; attempts and cost are one link in the header and live in their tabs; no tile repeats a tab", () => {
+    const over = onWork("overview"), v = over.indexOf('class="verdict"');
+    ok0(v > 0, "no result sentence"); ok0(!/class="tiles"|class="card fact"/.test(over), "tiles repeat the tabs"); ok0(!text(over).includes("Cost:"), "the cost card is back on the overview");
+    ok0(/<a href="#work\/chg-1\/history">\d+ attempts?, [^<]+<\/a>/.test(over), "no attempts line in the header");
+    const buttons = [...over.matchAll(/<(?:button|a)[^>]*class="btn[^"]*"[^>]*>([^<]+)</g)].map((m) => m[1]);
+    ok0(buttons.length > 0 && over.indexOf("btn") > v, "no next step after the result");
+    ok0(over.indexOf("No pull request was opened.") > v, "the pull request is above the result");
+  });
+  await leg("W2 a failed run from a brief has a next step: Start again, from the recorded task", () => {
+    const bare = { issue_ref: null, pr_url: null, pr_draft: null, verdict: "FAILED", effective_verdict: "FAILED", display_label: "FAILED", task_source: "text", asked: "Redesign the settings page", title: "Redesign the settings page", not_proven: [], not_proven_plain: [], holds: null };
+    const brief = renderToStaticMarkup(createElement(wd.RunPage, { r: { ...d, ...bare }, d: { ...d, ...bare }, err: null, section: "overview", back: null, onGone: () => {}, checks: { items: [], disclosed: { count: 0, groups: [] } }, decisions: null, events: [], work: wk, workPage: true }));
+    ok0(/<button class="btn[^"]*"[^>]*>Start again<\/button>/.test(brief), "no Start again on a brief"); ok0(!brief.includes("Mark as seen"), "a seen button");
+    ok0(!/<button class="btn[^"]*" disabled=""[^>]*>Start again/.test(brief), "Start again is off");
+  });
+  await leg("W3 every tab has an address, Proof and Attempts too, and the digit keys count them all", () => {
+    const over = onWork("overview"), nav = /<nav class="tabs"[\s\S]*?<\/nav>/.exec(over)![0];
+    ok0(!nav.includes("<button"), "a tab is a button"); ok0(nav.includes('href="#work/chg-1/proof"') && nav.includes('href="#work/chg-1/history"'), "Proof or Attempts has no address");
+    eq([router.parse("#work/chg-1/proof").work, router.parse("#work/chg-1/history").work, router.parse("#run/s/r/proof").run, router.href.work("chg-1", "history")], [{ id: "chg-1", section: "proof" }, { id: "chg-1", section: "history" }, { source: "s", run: "r", section: "proof" }, "#work/chg-1/history"], "routes");
+    ok0(onWork("proof").includes("aria-current=\"page\"") && /href="#work\/chg-1\/proof"[^>]*aria-current="page"/.test(onWork("proof")), "the open tab is not marked");
+  });
+  await leg("W4 the arrow keys scroll: j and k step the lists, no page answers an arrow to change the open work", () => {
+    for (const f of ["App.tsx", "components/Checks.tsx", "components/Goals.tsx", "components/WorkList.tsx"]) ok0(!/Arrow(Up|Down)/.test(readFileSync(join(ui, f), "utf8")), `${f} answers an arrow`);
+  });
   t.close(); rmSync(dir, { recursive: true, force: true });
   if (prevAllow === undefined) delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; else process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = prevAllow;
 }
