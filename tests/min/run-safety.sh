@@ -2220,7 +2220,7 @@ PY
     [ "$(git -C "$R" stash list --format=%H | tr '\n' ' ')" = "$USER_STASH " ] && ok "e2e stash: the stash the user made before the run is the only entry left, same SHA" || bad "e2e stash: stash list is [$(git -C "$R" stash list --format='%H %gs' | tr '\n' ';')], want only $USER_STASH"
     git -C "$R" show "loki/$(basename "$run"):calc.ts" | grep -q 'my own unfinished note' && bad "e2e stash: the user's own stash was applied to the run" || ok "e2e stash: the user's own stash was never applied"
     [ "$(git -C "$R" branch --show-current)" = feature ] && ok "e2e stash: the checkout is back on its start branch" || bad "e2e stash: checkout is on '$(git -C "$R" branch --show-current)'"
-    grep '^implement' "$T/wr-stash.argv" | grep -qF 'Bash(git stash:*)' && ! grep '^plan' "$T/wr-stash.argv" | grep -qF 'Bash(git stash:*)' \
+    grep -q '^implement.*Bash(git stash:\*)' "$T/wr-stash.argv" && ! grep -q '^plan.*Bash(git stash:\*)' "$T/wr-stash.argv" \
         && ok "e2e stash: writer sessions carry the Bash(git stash:*) deny rule, the plan session does not" || bad "e2e stash: deny rule: implement $(grep '^implement' "$T/wr-stash.argv" | grep -cF 'Bash(git stash:*)'), plan $(grep '^plan' "$T/wr-stash.argv" | grep -cF 'Bash(git stash:*)')"
 
     wr_run edit E2E_STUB_STASH_THEN=edit
