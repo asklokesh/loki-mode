@@ -404,8 +404,8 @@ parse_github_issue() {
 
     # Fetch issue data
     local issue_data
-    if ! issue_data=$(gh issue view "$number" --repo "$owner/$repo" --json number,title,body,labels,assignees,milestone,state,url,createdAt,author 2>&1); then
-        log_error "Failed to fetch issue: $issue_data"
+    if ! issue_data=$(gh issue view "$number" --repo "$owner/$repo" --json number,title,body,labels,assignees,milestone,state,url,createdAt,author); then # only stdout is the issue; gh says on stderr why it failed
+        log_error "Failed to fetch issue (gh says why above)"
         return 1
     fi
 
