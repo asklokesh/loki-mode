@@ -3,7 +3,7 @@
 // makes no progress. A cost limit the user sets (--max-cost, LOKI_BUDGET_LIMIT, loki.yaml budgets.per_run) is enforced exactly as before, and an unusable one fails closed.
 // Enforced in the worker (worker.ts -> machine.ts overCap): once priced cost reaches the cap no further stage starts and the
 // run ends BUDGET_STOP (exit 3). Unpriced sessions (usd null) never count, so an unmetered run is not stopped by a guess.
-import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts"; import { ledgerSum, loadDefaultMaxCostUsd } from "../runner/budget.ts"; export { ledgerSum };
+import { hubHeaders, hubUrl } from "../util/credential_env.ts"; import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts"; import { ledgerSum, loadDefaultMaxCostUsd } from "../runner/budget.ts"; export { ledgerSum };
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"; import { join, resolve } from "node:path"; import { capability } from "../providers/provider_guard.ts";
 export const DEFAULT_MAX_COST_USD = loadDefaultMaxCostUsd(); // LM-002: default per-run cap lives in loki-ts/data/model-pricing.json, read by runner/budget.ts
 export const SUBSCRIPTION_NOTE = "subscription: no dollar cap; usage counts against your plan limits";
@@ -153,7 +153,7 @@ export async function budgetGate(repoDir: string, runId: string, env: NodeJS.Pro
   if (plan.declares !== true || budgets.length === 0) return null;
   const offline = env.LOKI_BUDGET_OFFLINE === "1", runRepo = typeof plan.run_repo === "string" ? plan.run_repo : null, usage: Record<string, Usage> = {};
   if (!offline) {
-    let url: string | null = env.LOKI_CONTROL_URL || null;
+    let url: string | null = env.LOKI_CONTROL_URL ? hubUrl(env, env.LOKI_CONTROL_URL) : null;
     if (!url) { try { url = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env); } catch { url = null; } }
     const f = o.fetchImpl ?? fetch;
     for (const b of budgets) {
@@ -161,7 +161,7 @@ export async function budgetGate(repoDir: string, runId: string, env: NodeJS.Pro
       if (!url) { usage[b.name] = { error: "no Control Plane is reachable (LOKI_CONTROL_URL is unset and no local one is running)" }; continue; }
       const q = new URLSearchParams({ ...b.scope, since: b.since, until: b.until, ...(runRepo ? { run_repo: runRepo } : {}) });
       try {
-        const r = await f(`${url.replace(/\/+$/, "")}/v1/cost/usage?${q}`, { headers: env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}, signal: AbortSignal.timeout(5000) });
+        const r = await f(`${url.replace(/\/+$/, "")}/v1/cost/usage?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(5000) });
         const j = (await r.json().catch(() => null)) as Usage | null;
         usage[b.name] = r.ok && j ? { usd_micros: j.measured_usd_micros, tokens: j.tokens, runs: j.runs, unpriced_runs: j.unpriced_runs, ...(j.applies === false ? { applies: false } : {}) }
           : { error: j && typeof j.error === "string" ? j.error : `the Control Plane answered ${r.status}`, ...(j?.not_determinable === true ? { not_determinable: true } : {}) };

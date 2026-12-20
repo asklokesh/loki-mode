@@ -30,6 +30,7 @@ import type { EventEnvelope } from "../engine10/types.ts"; import { withoutOwnLe
 import { holdsNothingLines, holdsNothingText, itemLine, flakyOf, quoteSafe, type DisplayLabel } from "../engine10/hold_labels.ts";
 import { controlRunLink, firstIncompleteStage, settleResult } from "./run_outputs.ts";
 import { colorDisabled } from "./colors.ts";
+import { hubHeaders } from "./credential_env.ts";
 import { clipWords, collapseNotProven } from "./term_width.ts";
 import { STANDARDS_REPORTED_ONLY, stdText } from "./knowledge.ts";
 import { understoodAssumptions } from "./intent_card.ts"; import { runPickedChoice } from "../engine10/stages/seal.ts";
@@ -55,9 +56,9 @@ export interface RunSummaryInput {
 /** Where the dashboard should take a person for one run: the run's own page when the Control Plane already holds the run, else the repository's page
  *  when it knows the repository, else the home page, so the link is never a broken one. `waitMs` keeps asking for the run for that long (a Control Plane
  *  started a moment ago is still reading the run in). Never throws; every request has a short timeout. */
-export async function dashboardTarget(base: string, repoDir: string, runId: string | null, o: { fetchImpl?: typeof fetch; waitMs?: number } = {}): Promise<{ url: string; what: "run" | "repository" | "home" }> {
-  const f = o.fetchImpl ?? fetch, b = base.replace(/\/+$/, ""), run = runId ? controlRunLink(b, repoDir, runId) : null;
-  const ok = async (u: string): Promise<Response | null> => { try { const r = await f(u, { signal: AbortSignal.timeout(400) }); return r.ok ? r : null; } catch { return null; } };
+export async function dashboardTarget(base: string, repoDir: string, runId: string | null, o: { fetchImpl?: typeof fetch; waitMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<{ url: string; what: "run" | "repository" | "home" }> {
+  const f = o.fetchImpl ?? fetch, b = base.replace(/\/+$/, ""), headers = hubHeaders(o.env ?? process.env, b), run = runId ? controlRunLink(b, repoDir, runId) : null;
+  const ok = async (u: string): Promise<Response | null> => { try { const r = await f(u, { headers, signal: AbortSignal.timeout(400) }); return r.ok ? r : null; } catch { return null; } };
   if (run) {
     const api = `${b}/v1/runs/${run.slice(run.indexOf("/#/runs/") + 8)}`, until = Date.now() + (o.waitMs ?? 0);
     for (;;) {
@@ -81,7 +82,7 @@ export async function dashboardLink(repoDir: string, runId: string, env: NodeJS.
     const { discoverControlUrl } = await import("../../../packages/control-plane/src/shipper/discover.ts");
     const base = await discoverControlUrl(env, { fetchImpl: o.fetchImpl });
     if (!base || !/^https?:\/\//.test(base)) return null;
-    const t = await dashboardTarget(base, repoDir, runId, o);
+    const t = await dashboardTarget(base, repoDir, runId, { ...o, env });
     return t.what === "run" ? t.url : `${base.replace(/\/+$/, "")}/`;
   } catch { return null; }
 }
