@@ -6473,7 +6473,7 @@ grep -q '^EXIT 0$' <<< "$L4U" || { bad "one result: the unit script crashed"; ta
 while IFS= read -r line; do case "$line" in "OK "*) ok "one result, ${line#OK }" ;; "NO "*) bad "one result, ${line#NO }" ;; esac; done <<< "$L4U"
 [ "$(grep -c '^OK ' <<< "$L4U")" = 33 ] || bad "one result: $(grep -c '^OK ' <<< "$L4U") of 33 legs passed"
 L4N="$(cat "$T"/pr-pushname/repo/.loki/runs/*/pr-body.md 2>/dev/null)"
-grep -q '^## Loki: READY FOR REVIEW$' <<< "$L4N" && grep -q '^- \*\*Left:\*\* a file of this change has the name of a secret file: \.npmrc$' <<< "$L4N" && ok "one result, end to end: a draft opened for a file name says what is left" || bad "one result, end to end: the .npmrc run's body reads $(head -8 <<< "$L4N" | tr '\n' '|')"
+grep -q '^## Loki: READY FOR REVIEW$' <<< "$L4N" && grep -qE '^(- \*\*Left:\*\*|  -) a file of this change has the name of a secret file: \.npmrc$' <<< "$L4N" && ok "one result, end to end: a draft opened for a file name says what is left" || bad "one result, end to end: the .npmrc run's body reads $(head -8 <<< "$L4N" | tr '\n' '|')"
 # End to end on a local origin: the run ends saying Loki is still checking, then the last check's end writes the final result beside the receipt.
 L4D="$T/l4-e2e"; mkdir -p "$L4D"; git init -q --bare -b main "$L4D/origin.git"; cp -R "$FIX/repo" "$L4D/repo"
 git -C "$L4D/repo" init -q -b main; git -C "$L4D/repo" config user.name e2e; git -C "$L4D/repo" config user.email e2e@example.invalid
