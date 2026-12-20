@@ -181,6 +181,35 @@ case "$out" in *"WARN"*"ChromaDB"*|*"WARN"*"OTEL"*|*"WARN"*"sentrux"*|*"WARN"*"L
 has "doctor lists Bun under Required" "$(printf '%s\n' "$out" | sed -n '/^Required:/,/^AI Providers:/p')" "Bun (>= 1.3)"
 has "doctor ends with one next step: loki \"<goal>\"" "$out" 'Next: loki "<goal>"'
 case "$out" in *quickstart*|*"loki demo"*) bad "doctor still names quickstart or demo" ;; *) ok "doctor names neither quickstart nor demo" ;; esac
+# A healthy default setup on the system bash prints no WARN row at all: an absent optional provider, an old bash and an unlinked skill are quiet rows.
+case "$out" in *WARN*) bad "a healthy default setup prints a WARN row: $(printf '%s\n' "$out" | grep WARN | head -3 | tr '\n' '|')" ;; *) ok "a healthy default setup prints no WARN row" ;; esac
+# Bun is the process running loki, so a plain npm install (Bun only under node_modules, none on PATH) passes doctor, with Bun as found.
+NOBUN="$T/nobun-bin"; mkdir -p "$NOBUN"; for f in "$BARE"/*; do [ "${f##*/}" = bun ] || ln -s "$(readlink "$f" || echo "$f")" "$NOBUN/${f##*/}"; done
+BUNBIN="$(command -v bun)"
+PATH="$NOBUN" command -v bun >/dev/null 2>&1 && bad "the no-Bun PATH still has bun" || ok "the no-Bun PATH has no bun"
+nb_out="$(cd "$T" && env -i HOME="$HOME" PATH="$NOBUN" TERM=dumb CI=true LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM" "$BUNBIN" "$ROOT/loki-ts/src/cli.ts" doctor 2>&1)"; nb_rc=$?
+[ "$nb_rc" -eq 0 ] && ok "doctor exits 0 when Bun runs loki but is not on PATH" || { bad "doctor exited $nb_rc with Bun off PATH"; printf '%s\n' "$nb_out" | grep -E 'FAIL|Blocking|^  - ' | sed 's/^/    | /'; }
+case "$nb_out" in *"FAIL"*Bun*|*"Bun is not installed"*) bad "doctor says Bun is missing while it is running" ;; *) ok "doctor does not call the running Bun missing" ;; esac
+nb_req="$(cd "$T" && env -i HOME="$HOME" PATH="$NOBUN" TERM=dumb ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM" "$BUNBIN" "$ROOT/loki-ts/src/cli.ts" doctor --requirements 2>&1)"
+printf '%s\n' "$nb_req" | grep -Eq '\[MISS\].*Bun' && bad "doctor --requirements calls the running Bun missing" || ok "doctor --requirements finds the running Bun"
+grep -q '"id": "bun", "path": "common", "level": "required"' "$ROOT/autonomy/lib/setup-requirements.json" && ok "the requirements table lists Bun as required" || bad "the requirements table does not list Bun as required"
+grep -q 'falls back to the slower bash' "$ROOT/autonomy/lib/setup-requirements.json" && bad "the requirements table still promises a bash fallback" || ok "the requirements table promises no bash fallback"
+grep -q 'REQUIRED.*bun\|_lsw_tool bun REQUIRED' "$ROOT/autonomy/setup-wizard.sh" && ok "the setup wizard marks Bun required" || bad "the setup wizard does not mark Bun required"
+grep -q 'bun (optional' "$ROOT/loki-ts/src/commands/doctor_fix.ts" && bad "doctor --fix still calls Bun optional" || ok "doctor --fix does not call Bun optional"
+# doctor --fix links the Loki skill: a missing link is made, a dangling one is repaired, and doctor is clean after.
+SKH="$T/skill-home"; mkdir -p "$SKH/.claude/skills" "$SKH/proj"; ln -s "$SKH/nowhere" "$SKH/.claude/skills/loki-mode"
+sk_env=(env -i HOME="$SKH" PATH="$BARE" TERM=dumb CI=true LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 LOKI_CONTROL=0 ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM")
+sk_before="$(cd "$SKH/proj" && "${sk_env[@]}" bash "$ROOT/bin/loki" doctor 2>&1)"
+has "doctor names the fix for a broken skill link" "$sk_before" "loki doctor --fix"
+(cd "$SKH/proj" && "${sk_env[@]}" bash "$ROOT/bin/loki" doctor --fix --yes >/dev/null 2>&1 </dev/null)
+[ -f "$SKH/.claude/skills/loki-mode/SKILL.md" ] && ok "loki doctor --fix repaired the broken skill link" || bad "loki doctor --fix left the skill link broken"
+sk_after="$(cd "$SKH/proj" && "${sk_env[@]}" bash "$ROOT/bin/loki" doctor 2>&1)"; sk_rc=$?
+case "$sk_after" in *"broken symlink"*) bad "doctor still reports the skill link broken after the fix" ;; *) [ "$sk_rc" -eq 0 ] && ok "doctor is clean after the fix" || bad "doctor exits $sk_rc after the fix" ;; esac
+rm -rf "$SKH/.claude"; mkdir -p "$SKH/.claude"
+(cd "$SKH/proj" && "${sk_env[@]}" bash "$ROOT/bin/loki" doctor --fix --yes >/dev/null 2>&1 </dev/null)
+[ -f "$SKH/.claude/skills/loki-mode/SKILL.md" ] && ok "loki doctor --fix links the skill into a fresh ~/.claude" || bad "loki doctor --fix made no skill link in a fresh ~/.claude"
+grep -rq 'loki setup-skill' "$ROOT/docs/INSTALLATION.md" "$ROOT/README.md" "$ROOT/docs/QUICKSTART.md" && bad "a first-hour page names the folded setup-skill" || ok "no first-hour page names setup-skill"
+grep -q 'LOKI_SDK_MODE' "$ROOT/autonomy/setup-wizard.sh" && bad "the setup wizard names LOKI_SDK_MODE" || ok "the setup wizard names no LOKI_SDK_MODE"
 
 # L034 e2e + L050: `loki "<goal>"` on the bundled SDK path, no claude, python3 or jq; and a control run with them.
 run_goal() { # run_goal <repo> <PATH> -> RC, OUT
@@ -306,6 +335,9 @@ has "L009 bare start outside a repo shows the sample receipt" "$out" "here is a 
 case "$out" in *"No live provider"*|*"Ready for your repo? loki start"*) bad "bare start outside a repo says no provider is live, or points back at itself" ;; *) ok "bare start outside a repo makes no false provider claim and does not point back at itself" ;; esac
 [ "$(printf '%s\n' "$out" | tail -1)" = 'To build something real, cd into a git repository and run: loki "<goal>"' ] && ok "bare start outside a repo ends with the one next step" || bad "bare start outside a repo ends with: $(printf '%s\n' "$out" | tail -1)"
 no_legacy "$NR" "bare start outside a repo"
+renamed_words="$(cd "$ROOT/loki-ts" && bun -e 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").map((c) => c.name).join(" "))' 2>&1)"
+sc_hit=""; for w in $renamed_words; do printf '%s\n' "$out" | grep -Eq "(^|[^A-Za-z-])loki $w( |$)" && sc_hit="$sc_hit $w"; done
+[ -z "$sc_hit" ] && ok "bare start outside a repo names no renamed or removed command anywhere in its output" || bad "bare start outside a repo names a renamed or removed command:$sc_hit"
 # A legacy-only flag outside a repo is refused like anywhere else; it never reaches the legacy loop.
 mkdir -p "$NR/spec"
 for fl in "--openspec $NR/spec --yes" "--bmad-project $NR/spec" "--issue 5"; do

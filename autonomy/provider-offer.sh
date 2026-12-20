@@ -437,7 +437,7 @@ render_provider_availability() {
                     printf '%s\n' "  ${_PO_S_GREEN}PASS${_PO_S_NC}  $_p - installed"
                 fi
             else
-                printf '%s\n' "  ${_PO_S_YELLOW}WARN${_PO_S_NC}  $_p - not installed"
+                printf '%s\n' "  ${_PO_S_DIM}  --  ${_PO_S_NC}  $_p - not installed (optional)"
             fi
         done
 

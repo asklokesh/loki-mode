@@ -41,7 +41,12 @@ _lsw_fix() {
 
 _lsw_tool() {
     # _lsw_tool NAME LABEL INSTALL_HINT
-    if command -v "$1" >/dev/null 2>&1; then
+    local _lsw_found=0 _lsw_c
+    command -v "$1" >/dev/null 2>&1 && _lsw_found=1
+    if [ "$_lsw_found" = 0 ] && [ "$1" = bun ]; then
+        for _lsw_c in "${SKILL_DIR:-.}"/node_modules/@oven/bun-*/bin/bun; do [ -x "$_lsw_c" ] && _lsw_found=1; done
+    fi
+    if [ "$_lsw_found" = 1 ]; then
         printf '  [ OK ]  %-10s %s\n' "$1" "$2"
         return 0
     fi
@@ -92,7 +97,7 @@ cmd_setup() {
     _lsw_tool jq REQUIRED "$(_lsw_fix jq "install jq")" || true
     _lsw_tool git REQUIRED "$(_lsw_fix git "install git")" || true
     _lsw_tool curl REQUIRED "$(_lsw_fix curl "install curl")" || true
-    _lsw_tool bun OPTIONAL "$(_lsw_fix bun "bundled by npm; else see https://bun.sh")" || true
+    _lsw_tool bun REQUIRED "$(_lsw_fix bun "bundled by npm; else see https://bun.sh")" || true
     if [ "$_LSW_MISSING" -gt 0 ]; then
         echo ""
         echo "Install the missing REQUIRED tools above with your package manager (setup never installs system packages), then rerun: loki setup"
@@ -126,7 +131,7 @@ cmd_setup() {
         fi
         if ! command -v claude >/dev/null 2>&1; then
             echo "          Claude Code is not mandatory if another provider above is installed,"
-            echo "          or if you use the Anthropic API-key path (LOKI_SDK_MODE=full with ANTHROPIC_API_KEY)."
+            echo "          or if ANTHROPIC_API_KEY is set."
             echo "          Requirements per path: loki doctor --requirements"
         fi
     fi

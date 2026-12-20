@@ -193,9 +193,10 @@ export async function evaluateRequirement(r: Requirement, d: EvalDeps = {}): Pro
   switch (r.kind) {
     case "command": {
       const p = await (d.commandPath ?? commandExists)(targets[0]!);
-      if (!p) return missing(`${targets[0]} not found on PATH`);
+      const self = targets[0] === "bun" && !d.commandPath ? process.versions.bun ?? null : null;
+      if (!p && !self) return missing(`${targets[0]} not found on PATH`);
       if (r.min) {
-        const v = await (d.version ?? defaultVersion)(targets[0]!);
+        const v = !p && self ? self : await (d.version ?? defaultVersion)(targets[0]!);
         if (v && !versionAtLeast(v, r.min)) return missing(`${targets[0]} ${v} is older than ${r.min}`);
       }
       return ok;
@@ -369,9 +370,16 @@ export async function checkTool(
   required: Severity,
   minVersion: string | null = null,
 ): Promise<ToolCheck> {
-  const path = await commandExists(cmd);
+  let path = await commandExists(cmd);
+  let version: string | null = null;
+  // An npm install carries Bun under node_modules, not on PATH: the process doing this check is that Bun.
+  const runningBun = cmd === "bun" ? process.versions.bun ?? null : null;
+  if (path === null && runningBun) {
+    path = process.execPath;
+    version = runningBun;
+  }
   const found = path !== null;
-  const version = found ? await probeVersion(cmd) : null;
+  if (found && version === null) version = await probeVersion(cmd);
 
   let status: Status = "pass";
   if (!found) {
@@ -719,7 +727,7 @@ export function checkSkills(selected?: string | null): SkillStatus[] {
       name,
       path: shortPath,
       status: "warn" as const,
-      detail: "(not found - run 'loki setup-skill')",
+      detail: "(not linked yet: loki doctor --fix links it)",
       dangling: false,
     };
   });
@@ -751,7 +759,7 @@ export function skillsForJson(): SkillJson[] {
           // The text view can show the target interactively, but persisted JSON
           // must not disclose an absolute run root or target-derived secret.
           ? "broken symlink. Fix: loki doctor --fix"
-          : "not found - run loki setup-skill",
+          : "not linked yet: loki doctor --fix links it",
     required: "required" as const,
   }));
 }
@@ -769,7 +777,7 @@ type ToolSpec = {
 };
 
 const NODE_MIN = (requirementMin("node") ?? "20.0").split(".")[0];
-const BUN_FIX = "curl -fsSL https://bun.sh/install | bash (Homebrew: brew install oven-sh/bun/bun; npm: reinstall without --omit=optional)";
+export const BUN_FIX = "curl -fsSL https://bun.sh/install | bash (Homebrew: brew install oven-sh/bun/bun; npm: reinstall without --omit=optional)";
 const TOOL_SPECS: readonly ToolSpec[] = [
   { displayName: `Node.js (>= ${NODE_MIN})`, jsonName: "Node.js", cmd: "node", required: "required", min: `${NODE_MIN}.0` },
   // L050: measured optional for loki "<goal>" (tests/min/newcomer-path.sh runs it with neither on PATH and gets the control outcome).
@@ -778,7 +786,7 @@ const TOOL_SPECS: readonly ToolSpec[] = [
   { displayName: "git", jsonName: "git", cmd: "git", required: "required" },
   { displayName: "curl", jsonName: "curl", cmd: "curl", required: "required" },
   { displayName: "gh (GitHub CLI: issue refs and pull requests)", jsonName: "gh", cmd: "gh", required: "recommended" },
-  { displayName: "bash (>= 4.0)", jsonName: "bash", cmd: "bash", required: "recommended", min: "4.0" },
+  { displayName: "bash", jsonName: "bash", cmd: "bash", required: "optional" },
   // Every loki start runs on Bun; without it the command exits 2.
   { displayName: "Bun (>= 1.3)", jsonName: "Bun", cmd: "bun", required: "required", min: "1.3" },
   { displayName: "Claude CLI", jsonName: "Claude CLI", cmd: "claude", required: "optional" },
@@ -1119,7 +1127,8 @@ export async function checkModelCapabilities(env: NodeJS.ProcessEnv = process.en
     return { status: "warn", detail: `Capability mismatch on ${new Set(mismatches.map((x) => x.id)).size} model(s)`, mismatches };
   }
   if (unreachable > 0) {
-    return { status: "warn", detail: `models.retrieve unavailable for ${unreachable} of ${models.length} model(s) (offline or unknown id); not compared`, mismatches };
+    // Offline is not a fault of the setup: the comparison could not run, so nothing is flagged.
+    return { status: "pass", detail: `models.retrieve unavailable for ${unreachable} of ${models.length} model(s) (offline or unknown id); not compared`, mismatches };
   }
   return { status: "pass", detail: `Catalog matches models.retrieve for ${models.length} model(s)`, mismatches };
 }
@@ -1573,7 +1582,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     // _doctor_block calls (removed from autonomy/loki).
     if (c.status === "fail") {
       if (!c.found) {
-        tally.blockers.push(`${c.name} is not installed`);
+        tally.blockers.push(`${c.name} is not installed${cmd === "bun" ? `. Fix: ${BUN_FIX}` : ""}`);
       } else if (c.min_version) {
         tally.blockers.push(`${c.name} must be >= ${c.min_version}${cmd === "bun" ? `. Fix: ${BUN_FIX}` : ""}`);
       }
@@ -1782,9 +1791,9 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
       bump(tally, "fail");
       tally.blockers.push(`${s.name} is a broken symlink. Fix: loki doctor --fix`);
     } else {
-      process.stdout.write(`  ${badge("warn")}  ${s.name}  ${DIM}${s.detail}${NC}\n`);
+      // A skill that was never linked costs nothing on the default path; a quiet row, not a warning.
+      process.stdout.write(`  ${DIM}  --  ${NC}  ${s.name}  ${DIM}${s.detail}${NC}\n`);
       if (s.dangling) process.stdout.write(`         ${YELLOW}Fix: loki doctor --fix${NC}\n`);
-      bump(tally, "warn");
     }
   }
   process.stdout.write(`\n`);
