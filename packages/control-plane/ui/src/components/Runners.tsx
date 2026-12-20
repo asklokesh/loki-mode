@@ -67,9 +67,9 @@ export function RunnersView({ d, origin, owner = true, busy = null, msg = null, 
             </div>
             {d.rows.length === 0 ? <div className="card"><p className="plain">{Object.keys(values).length ? "No runner matches these filters." : "No runner has reported here yet. Add one with the settings below."}</p></div> : groupRunners(d.rows, group).map((g) => (
             <div className="card flush" key={g.key || "all"}>
-              {group !== "none" ? <h3 style={{ padding: "12px 16px 0" }}>{g.key} <span className="dim">{g.live} live, {g.quiet} quiet{g.gone ? `, ${g.gone} gone` : ""}</span></h3> : null}
+              {group !== "none" ? <h2 style={{ padding: "12px 16px 0" }}>{g.key} <span className="dim">{g.live} live, {g.quiet} quiet{g.gone ? `, ${g.gone} gone` : ""}</span></h2> : null}
               <div className="tw"><table>
-                <thead><tr><th>Runner</th><th>Kind</th><th>Where</th><th>Pool</th><th>Repositories</th><th>Version</th><th>Doing</th><th>Last heard</th><th>State</th><th /></tr></thead>
+                <thead><tr><th>Runner</th><th>Kind</th><th>Where</th><th>Pool</th><th>Repositories</th><th>Version</th><th>Doing</th><th>Last heard</th><th>State</th><th><span className="sr">Action</span></th></tr></thead>
                 <tbody>{g.rows.map((r) => (
                   <tr key={r.id}>
                     <td><b style={{ fontWeight: 500 }} title={r.id}>{r.name}</b>{r.identity === "local" ? <span className="dim"> this Hub's machine</span> : r.identity === "recorded" ? <span className="dim"> from its runs</span> : null}</td>
@@ -94,21 +94,21 @@ export function RunnersView({ d, origin, owner = true, busy = null, msg = null, 
 
         <div className="grid2">
           <div className="card">
-            <h3>Add a runner</h3>
+            <h2>Add a runner</h2>
             <p className="plain">Two settings make any Loki report here. Nothing else changes about how people use the CLI. A run on this Hub's own machine reports here with no settings.</p>
             <p className="plain">Names: on this machine a runner is named user@host. A remote Hub never gets a user or host name by default: it shows a neutral name made from the runner's id, with where it runs, its pool and version. Set LOKI_RUNNER_NAME (or LOKI_RUNNER_POOL) on the runner to give it a name you choose.</p>
-            <pre className="cmd"><span className="c"># on the laptop, in CI, or in the pod spec</span>{"\n"}export LOKI_CONTROL_URL={origin ?? "<this Hub's address>"}{"\n"}export LOKI_CONTROL_TOKEN=...   <span className="c"># a token this Hub accepts</span>{"\n"}loki start owner/repo#123</pre>
+            <pre className="cmd" tabIndex={0}><span className="c"># on the laptop, in CI, or in the pod spec</span>{"\n"}export LOKI_CONTROL_URL={origin ?? "<this Hub's address>"}{"\n"}export LOKI_CONTROL_TOKEN=...   <span className="c"># a token this Hub accepts</span>{"\n"}loki start owner/repo#123</pre>
           </div>
           <div className="card">
-            <h3>If the Hub is down</h3>
+            <h2>If the Hub is down</h2>
             <p className="plain">A run never waits for the Hub. It keeps working and keeps its record and signed receipt on disk. To send what did not arrive, run this in the repository once the Hub is back:</p>
-            <pre className="cmd">loki control backfill</pre>
+            <pre className="cmd" tabIndex={0}>loki control backfill</pre>
           </div>
         </div>
 
         {d.fleet ? (
           <div className="card">
-            <h3>Projects on the machine that serves this page</h3>
+            <h2>Projects on the machine that serves this page</h2>
             <p className="plain">From that machine's own Loki project registry, counting only folders that still exist and are not temporary.{d.fleet.skipped_folders ? ` ${d.fleet.skipped_folders} registered folder${d.fleet.skipped_folders === 1 ? " is" : "s are"} gone or temporary and not counted.` : ""}</p>
             <div className="grid3">
               <div className="fact"><div className="k">Projects</div><div className="v">{d.fleet.total_runs}</div></div>

@@ -43,15 +43,17 @@ CP="$ROOT/packages/control-plane"
 
 echo "TEST: dashboard UI logic, Start route, build"
 
-res="$(bun "$ROOT/tests/min/fixtures/control-ui.ts" "$ROOT" 2>&1)"
-while IFS= read -r l; do
-    case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac
-done <<< "$res"
-case "$res" in *PASS*) ;; *) bad "driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
-
+# The build comes first: the frame legs (D1, D3, D8) open it in a real browser engine.
 out="$(cd "$CP/ui" && bunx tsc --noEmit 2>&1)" && ok "the UI type-checks" || bad "UI tsc errors: $(head -3 <<< "$out" | tr '\n' ' ')"
 out="$(cd "$CP/ui" && bunx vite build --outDir "$T/dist" --emptyOutDir 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -s "$T/dist/index.html" ] && ok "the UI builds into a scratch directory" || bad "vite build failed: $(tail -3 <<< "$out" | tr '\n' ' ')"
+
+res="$(LOKI_UI_DIST="$T/dist" bun "$ROOT/tests/min/fixtures/control-ui.ts" "$ROOT" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; SKIP*) echo "$l" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 if grep -rqiE "sample data|loki-factory-v7" "$CP/ui/src" "$T/dist" 2>/dev/null; then bad "sample data text found in the UI source or build"; else ok "no sample data text in the UI"; fi
 if grep -rqE "fonts.googleapis|cdn\." "$T/dist" 2>/dev/null; then bad "the build loads a remote font or script"; else ok "the build loads nothing remote"; fi
 

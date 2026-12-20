@@ -1,5 +1,5 @@
 // Hash routes: #needs #running #delivered #all #causes #spend #setup (also #settings) and #run/<source>/<run>[/<section>] (section: promised, open, change, cost). #runs/<source>/<run> is the link the CLI prints (runPageUrl).
-// Lane E1/E2: #overview, #changes, #change/<id>[/<section>] (section: runs, record) and #org[/<tab>] (tab: members, tokens, audit). Every older hash parses as before.
+// Lane E1/E2: #overview and #changes (the two tabs of the Changes page), #change/<id>[/<section>] (section: runs, record) and #org[/<tab>] (tab: members, tokens, audit). Every older hash parses as before.
 // Hub: #work/<change_id>[/<section>] (one piece of work, its latest attempt in full; route.work, view "all"), #repo/<name>, #runners, #get-started, #connect, #real, #checks (Pull request checks). A Hub page sets route.hub (and route.repo for #repo); view stays a list view so every older consumer keeps working.
 import { useEffect, useState } from "react";
 import { isChangeSection, isOrgTab, isSection, type ChangeSection, type OrgTab, type RunSection, type View } from "./model";

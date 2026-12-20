@@ -19,6 +19,7 @@ export interface RunRow {
   run_id: string;
   origin_repo: string | null;
   issue_ref: string | null;
+  folder?: string; // set by lib/data.ts: the folder the run was made in, when it names no repository and this machine knows the folder
   change_id?: string; // the piece of work this run belongs to (#work/<change_id>); absent on an older server
   runner?: { id: string; name: string | null; where: string | null; pool: string | null; version: string | null } | null; // RELEASE C: as run.started recorded it; null on an older Loki's run
   actor?: string | null; started_by?: string | null; // RELEASE C: the person (LOKI_ACTOR or git user.name) and hub:<who>, queue:<item> or cli
@@ -264,7 +265,9 @@ export async function listAllRuns(f: RunFilters = {}, maxPages = 10): Promise<Ru
 /** GET /v1/repos (loopback): the discovered checkouts' folder names and the folder name of the directory the service runs in. */
 export interface ReposResponse { repos: string[]; default_repo: string | null }
 export const getRepos = (): Promise<ReposResponse> => get<ReposResponse>("/v1/repos");
-export interface Workspace { repos: string[] }
+/** folders: source id to folder name, for runs that name no repository. recorded: owner/name of every repository this machine has a Loki record of. Both
+ *  absent on an older server. */
+export interface Workspace { repos: string[]; folders?: Record<string, string>; recorded?: string[] }
 export const getWorkspace = (): Promise<Workspace> => get<Workspace>("/v1/workspace");
 export interface RepoKnowledge { repo: string; instructions: { path: string; bytes: number; truncated: boolean; text: string }[]; notes: { path: string; bytes: number; preview: string }[] }
 export const getKnowledge = (repo: string): Promise<RepoKnowledge> => get<RepoKnowledge>(`/v1/repo/knowledge?repo=${encodeURIComponent(repo)}`);
@@ -381,6 +384,7 @@ export interface WorkLatest { source_id: string; run_id: string; status: string;
 /** One piece of work: every run that shares an issue_ref, or one run with none. label is the latest attempt's display label, or RUNNING. runs are newest first, at most 50. */
 export interface WorkItem {
   id: string; change_id?: string; issue_ref: string | null; title: string; origin_repo: string | null; label: string; reason: string | null;
+  folder?: string; // as RunRow.folder
   /** The items that hold a PARTIAL latest attempt's label (kind and raw line, the server's holdingItems); null on any other label or an older server. */
   holds?: HoldRef[] | null;
   bucket: Exclude<WorkBucket, "all">; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];

@@ -1,5 +1,5 @@
-// Changes (lane E2): the list of Changes (GET /v1/changes), one Change's page (GET /v1/changes/:id) and the leader overview (GET /v1/changes totals
-// and GET /v1/stats). New file: no view owned Changes; the run page (WorkDetail) owns one run and Spend owns money by week. Read only.
+// Changes (lane E2): one page with two tabs, the leader overview (#overview: GET /v1/changes totals and GET /v1/stats) and the list of Changes
+// (#changes: GET /v1/changes), and one Change's page (GET /v1/changes/:id). New file: no view owned Changes; the run page (WorkDetail) owns one run and Spend owns money by week. Read only.
 // Each view is a pure component (drawn in tests from props) plus a small loader. Every server string is rendered as text; a pull request is a link
 // only through safePrHref.
 import { useEffect, useMemo, useState } from "react";
@@ -13,6 +13,7 @@ import { FilterBar, filterValues, viewSpecs } from "./FilterBar";
 import { useFilterChoices } from "../lib/data";
 import { Chip, Dot } from "./WorkList";
 import { Icon } from "./Icon";
+import { EmptyState, Loading } from "./Shell";
 
 const PAGE = 50, GROUP_PAGE = 25;
 const OWNER_ONLY = "the owner of this Control Plane (its LOKI_CONTROL_TOKEN) only";
@@ -21,6 +22,17 @@ const errOf = (e: unknown): Err => (e instanceof HttpError ? { status: e.status,
 const ChangeChip = ({ c }: { c: Pick<ChangeRow, "verdict" | "tampered" | "status"> }) => <span className={`chip ${changeTone(c)}`}>{changeChip(c)}</span>;
 /** A pull request: a link when its URL is an https pull request, else its text. The link names its host, so a look-alike host is seen before it is followed. */
 const PrRef = ({ url, label }: { url: string | null; label: string }) => { const h = safePrHref(url); return h ? <a href={h} target="_blank" rel="noopener noreferrer">{label} on {new URL(h).host}</a> : url ? <span className="clip">{label}: {url.length > 200 ? `${url.slice(0, 200)}...` : url}</span> : null; };
+
+/** The two tabs of the Changes page. Class views: the digit keys open the sections of an open change, never these (App.tsx). */
+const Tabs = ({ at }: { at: "overview" | "changes" }) => (
+  <nav className="tabs views" aria-label="Changes views">
+    <a href={href.view("overview")} aria-current={at === "overview" ? "page" : undefined}>Overview</a>
+    <a href={href.view("changes")} aria-current={at === "changes" ? "page" : undefined}>Every change</a>
+  </nav>
+);
+const START = <a className="btn pri" href={href.hub("get-started")}>Get started</a>;
+/** The Changes page of a Hub that has no run: one sentence and one next step, no tabs and no tiles. */
+export const ChangesEmpty = () => <section className="page"><div className="dwrap"><EmptyState say="No change yet. One appears here when Loki starts work, with its runs, its decisions and what it cost." next={START} /></div></section>;
 
 // ---------------------------------------------------------------- the list
 
@@ -35,7 +47,7 @@ export function ChangeList({ page, err, loading, st, set, repos, selected, bar =
   return (
     <section className="list" aria-label="Changes">
       <div className="lh">
-        <h1>Changes</h1>
+        <Tabs at="changes" />
         <p>{loading ? "Loading" : err ? "Not available to this sign-in" : `${total} change${total === 1 ? "" : "s"}: each is one request and every run, decision and deploy made for it`}</p>
         <input className="lfind" type="search" placeholder="Search this page" value={st.q} onChange={(e) => set({ ...st, q: e.target.value })} aria-label="Search the changes on this page" />
         <div className="lchips" role="group" aria-label="Filter by status">
@@ -49,10 +61,11 @@ export function ChangeList({ page, err, loading, st, set, repos, selected, bar =
         {bar}
       </div>
       {err ? <div className="err" role="status">{accessText("the list of changes", OWNER_ONLY, err)}</div> : null}
+      {!err && !page && loading ? <div style={{ padding: "0 8px" }}><Loading what="Reading the changes" rows={6} /></div> : null}
       {!err && page && page.changes.length === 0 ? <div className="empty">{st.status || st.repo ? "No change matches these filters." : "No change recorded yet. A change appears when a run starts."}</div> : null}
       {!err && page && page.changes.length > 0 && rows.length === 0 ? <div className="empty">Nothing on this page matches. Clear the search, or page on: the search covers this page only.</div> : null}
       {rows.map((c) => (
-        <a key={c.change_id} className="row" href={href.change(c.change_id)} aria-selected={selected === c.change_id} data-change={c.change_id}>
+        <a key={c.change_id} className="row" href={href.change(c.change_id)} aria-current={selected === c.change_id ? "true" : undefined} data-change={c.change_id}>
           <span className="ic"><Dot t={changeTone(c)} /></span>
           <span className="t">{changeTitle(c)}</span>
           <span className="r"><ChangeChip c={c} /><small>{changeCost(c)}</small></span>
@@ -104,7 +117,7 @@ export function ChangesArea({ st, set, repos, change, finished }: { st: ListStat
 
 /** The page for one Change, pure in its props. The big picture first; runs, and decisions and deploys, each under their own address. */
 export function ChangePage({ c, err, section, back }: { c: ChangeDetail | null; err: Err | null; section: ChangeSection; back: React.ReactNode }) {
-  if (!c) return <section className="detail" aria-live="polite"><div className="dwrap">{back}{err ? <div className="err" role="status">{accessText("this change", OWNER_ONLY, err)}</div> : <div className="empty">Loading</div>}</div></section>;
+  if (!c) return <section className="detail" aria-live="polite"><div className="dwrap">{back}{err ? <div className="err" role="status">{accessText("this change", OWNER_ONLY, err)}</div> : <Loading what="Reading this change" rows={5} />}</div></section>;
   const { signed, unsigned } = splitFacts(c);
   const unsignedN = c.unsigned_decision_count + c.unsigned_approval_count + c.unsigned_deploy_count + c.unsigned_link_count;
   const runs = c.runs ?? [];
@@ -237,41 +250,44 @@ export function notVerifiedCaption(s: { breakdown: { failed: number; already_sat
   return `${b.failed} failed, partial or tampered, ${other} other${b.already_satisfied ? `; ${b.already_satisfied} more needed no change` : ""}`;
 }
 /** The leader overview, pure: tiles from numbers the server returned for the period, each a link to where the detail is. A number no route gives
- *  (cost per change, the share of changes verified) is not shown. */
+ *  (cost per change, the share of changes verified) is not shown, and a period with nothing in it is one sentence, never a row of zeros. */
 export function OverviewView({ days, setDays, d }: { days: number; setDays: (n: number) => void; d: OverviewData }) {
   const s = d.stats, b = s?.breakdown;
+  const quiet = !d.changesErr && !d.statsErr && d.active?.total === 0 && s?.runs_total === 0, longer = PERIODS.filter(([n]) => n > days)[0];
   const notVerified = b ? b.failed + b.other + (s?.verified_unchecked ?? 0) : 0;
   return (
     <section className="page">
       <div className="dwrap">
+        <Tabs at="overview" />
         <p className="lede">What changed and what was proven in the last {days} days.</p>
         <div className="lchips" role="group" aria-label="Period" style={{ marginTop: 12 }}>
           {PERIODS.map(([n, label]) => <button key={n} className="lchip" aria-pressed={days === n} onClick={() => setDays(n)}>{label}</button>)}
         </div>
+        {quiet ? <EmptyState say={`Nothing ran and nothing changed in the last ${days} days.`} next={longer ? <button className="btn pri" onClick={() => setDays(longer[0])}>Look at the last {longer[0]} days</button> : <a className="btn pri" href={href.view("changes")}>See every change</a>} /> : <>
         <div className="card">
-          <h3>Changes</h3><p className="sub">With any activity in the period.</p>
-          {d.changesErr ? <div className="err" role="status">{accessText("changes", OWNER_ONLY, d.changesErr)}</div> : (
+          <h2>Changes</h2><p className="sub">With any activity in the period.</p>
+          {d.changesErr ? <div className="err" role="status">{accessText("changes", OWNER_ONLY, d.changesErr)}</div> : !d.active ? <Loading what="Reading the changes" rows={2} /> : (
             <div className="tiles">
-              <a className="tile" href={href.view("changes")}><small>Changes</small><b>{d.active ? d.active.total : "..."}</b><span>with activity in the period</span></a>
-              <a className="tile ok" href={href.view("changes")}><small>Deployed</small><b>{d.deployed ?? "..."}</b><span>a signed deploy succeeded</span></a>
-              <a className="tile" href={href.view("changes")}><small>Pull request opened</small><b>{d.prOpen ?? "..."}</b><span>no signed deploy yet</span></a>
+              <a className="tile" href={href.view("changes")}><small>Changes</small><b>{d.active.total}</b><span>with activity in the period</span></a>
+              <a className="tile ok" href={href.view("changes")}><small>Deployed</small><b>{d.deployed}</b><span>a signed deploy succeeded</span></a>
+              <a className="tile" href={href.view("changes")}><small>Pull request opened</small><b>{d.prOpen}</b><span>no signed deploy yet</span></a>
             </div>
           )}
         </div>
         <div className="card">
-          <h3>Runs</h3><p className="sub">Started in the period.</p>
-          {d.statsErr ? <div className="err" role="status">{accessText("run counts", OWNER_ONLY, d.statsErr)}</div> : (
+          <h2>Runs</h2><p className="sub">Started in the period.</p>
+          {d.statsErr ? <div className="err" role="status">{accessText("run counts", OWNER_ONLY, d.statsErr)}</div> : !s ? <Loading what="Reading the runs" rows={2} /> : (
             <div className="tiles">
-              <a className="tile ok" href={href.view("all")}><small>Verified</small><b>{b ? b.verified : "..."}</b><span>{s ? `of ${s.runs_finished} finished run${s.runs_finished === 1 ? "" : "s"}` : ""}</span></a>
-              <a className={`tile${notVerified ? " warn" : ""}`} href={href.view("all")}><small>Not verified</small><b>{b ? notVerified : "..."}</b><span>{b ? notVerifiedCaption(s!) : ""}</span></a>
-              <a className={`tile${s?.blocked_waiting ? " warn" : ""}`} href={href.view("all")}><small>Ended on a spec conflict</small><b>{s ? s.blocked_waiting : "..."}</b><span>finished runs that stopped on a question; Needs you lists everything open now</span></a>
-              <a className="tile" href={href.view("spend")}><small>Spend</small><b>{s ? (s.cost.measured_usd !== null ? `$${s.cost.measured_usd.toFixed(2)}` : "not measured") : "..."}</b>
-                <span>{s ? spendCaption(s) : ""}</span></a>
+              <a className="tile ok" href={href.view("all")}><small>Verified</small><b>{s.breakdown.verified}</b><span>{`of ${s.runs_finished} finished run${s.runs_finished === 1 ? "" : "s"}`}</span></a>
+              <a className={`tile${notVerified ? " warn" : ""}`} href={href.view("all")}><small>Not verified</small><b>{notVerified}</b><span>{notVerifiedCaption(s)}</span></a>
+              <a className={`tile${s.blocked_waiting ? " warn" : ""}`} href={href.view("all")}><small>Ended on a spec conflict</small><b>{s.blocked_waiting}</b><span>finished runs that stopped on a question; Needs you lists everything open now</span></a>
+              <a className="tile" href={href.view("spend")}><small>Spend</small><b>{s.cost.measured_usd !== null ? `$${s.cost.measured_usd.toFixed(2)}` : "not measured"}</b>
+                <span>{spendCaption(s)}</span></a>
             </div>
           )}
         </div>
         {d.active && d.active.changes.length > 0 ? (
-          <div className="card"><h3>Latest changes</h3>
+          <div className="card"><h2>Latest changes</h2>
             <div className="lines">
               {d.active.changes.map((c) => (
                 <div className="ln" key={c.change_id}><span><Dot t={changeTone(c)} /></span><a className="lnk" href={href.change(c.change_id)}>{changeTitle(c)}</a><span className="ev"><ChangeChip c={c} /> {changeCost(c)}</span>
@@ -281,6 +297,7 @@ export function OverviewView({ days, setDays, d }: { days: number; setDays: (n: 
           </div>
         ) : null}
         <p className="note">Changes count by last activity, not by when they shipped. Run counts and spend cover runs started in the period; spend sums fully priced runs only. Cost per change and the share of changes verified are not shown: no route returns them yet.</p>
+        </>}
       </div>
     </section>
   );

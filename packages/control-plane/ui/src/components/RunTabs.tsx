@@ -12,7 +12,7 @@ export function RunTabs({ tabs, active, onPick }: { tabs: RunTab[]; active: stri
         const count = t.count === null || t.count === undefined || t.count === "" ? null : <i className={t.hot ? "hot" : undefined}>{t.count}</i>;
         return t.href
           ? <a key={t.key} href={t.href} aria-current={active === t.key ? "page" : undefined} title={`Press ${linked.indexOf(t) + 1}`} onClick={() => onPick(t.key)}>{t.label}{count}</a>
-          : <button key={t.key} type="button" aria-selected={active === t.key} onClick={() => onPick(t.key)}>{t.label}{count}</button>;
+          : <button key={t.key} type="button" aria-current={active === t.key ? "page" : undefined} onClick={() => onPick(t.key)}>{t.label}{count}</button>;
       })}
     </nav>
   );

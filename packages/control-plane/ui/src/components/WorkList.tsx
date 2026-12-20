@@ -2,12 +2,12 @@
 // the one-line ask), with the search, the repository filter and the rows that are not work all asked of the server. On an older Control Plane
 // (the route answers 404) it shows the per-run list built from the rows App loaded, as before. A work row links to #work/<change_id> (its latest
 // attempt in full), an earlier attempt and an older server's row to #run/<source>/<run>: App's
-// keyboard handler steps J and K or the arrows over `.list a.row` by aria-selected, and Enter follows the focused link.
+// keyboard handler steps J and K or the arrows over `.list a.row` by aria-current, and Enter follows the focused link.
 import type { RunRow, WorkItem } from "../api";
 import { href, setQuery, useRoute } from "../lib/router";
 import { FilterBar, filterValues, sinceOptions, type FilterSpec } from "./FilterBar";
 import { useEffect, useMemo, useState } from "react";
-import { useWork } from "../lib/data";
+import { inFolder, useWork } from "../lib/data";
 import {
   ago, attemptsText, workHref, bucketOfTitle, chipText, groupRuns, hiddenText, LIST_FILTERS, matchesFilter, money, prKind, unpricedWhy, repoName, rowsSignature, runKey, runTitle, tone,
   workBucketSeen, workChipClass, workInRepo, workLabelText, workMatches, workMoney, workReason, workSub, workTone, WORK_FILTERS, type ListFilter, type PrView, type Tone, type WorkFilter, type WorkGroup,
@@ -44,6 +44,8 @@ type Props = {
   selectedWork?: string | null;
   /** Runs the person marked seen (App's useSeen): a Needs you item whose latest run is in it shows under Delivered instead. */
   seen?: ReadonlySet<string>;
+  /** Source id to folder name, for work that names no repository (App's useData). */
+  folders?: Readonly<Record<string, string>>;
 };
 
 /** RELEASE C: the work list's filters, with choices from the runs on screen (a picked value stays listed): repository, runner, person, model, since. Pure. */
@@ -73,7 +75,7 @@ export function WorkList(p: Props) {
   const ask = (b === "needs" || b === "delivered") && p.seen && p.seen.size > 0 ? "all" : b ?? "all";
   const w = useWork({ bucket: ask, repo: fv.repo ?? (p.filter && p.filter.includes("/") ? p.filter : null), q: sent, include_hidden: hidden, runner: fv.runner, actor: fv.actor, model: fv.model, since: fv.since }, sig, b !== null);
   if (b === null || !w.served) return <RunList {...p} />;
-  return <Work {...p} bucket={b} q={q} setQ={setQ} hidden={hidden} setHidden={setHidden} w={w} bar={<FilterBar specs={specs} values={fv} onChange={setQuery} />} />;
+  return <Work {...p} bucket={b} q={q} setQ={setQ} hidden={hidden} setHidden={setHidden} w={w} bar={<details className="ffold"><summary>{Object.keys(fv).length ? `Filters: ${Object.keys(fv).length} set` : "Filters"}</summary><FilterBar specs={specs} values={fv} onChange={setQuery} /></details>} />;
 }
 
 function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { title: string; sub: string; q: string; setQ: (s: string) => void; filter: string | null; onClearFilter: () => void; children?: React.ReactNode }) {
@@ -88,7 +90,7 @@ function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { titl
   );
 }
 
-function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, seen, bar = null }: Props & {
+function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, seen, folders = {}, bar = null }: Props & {
   bucket: "needs" | "running" | "delivered" | "all"; q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; w: ReturnType<typeof useWork>; bar?: React.ReactNode;
 }) {
   const [f, setF] = useState<WorkFilter>("all");
@@ -97,7 +99,7 @@ function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter
   useEffect(() => { setF("all"); setShown(SHOW); }, [bucket, filter]);
   const short = filter && !filter.includes("/") ? filter : null;
   const none = useMemo(() => new Set<string>(), []), marked = seen ?? none;
-  const all = (w.data?.work ?? []).filter((i) => (!short || workInRepo(i, short)) && (bucket === "all" || workBucketSeen(i, marked) === bucket));
+  const all = (w.data?.work ?? []).map((i) => inFolder(i, i.latest.source_id, folders)).filter((i) => (!short || workInRepo(i, short)) && (bucket === "all" || workBucketSeen(i, marked) === bucket));
   const extra = w.data as { truncated?: unknown; considered?: unknown } | null, truncated = extra?.truncated === true;
   const considered = typeof extra?.considered === "number" ? extra.considered : null;
   const items = all.filter((i) => workMatches(i.label, f));
@@ -111,10 +113,10 @@ function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter
     const lk = key(i.latest), earlier = i.runs.filter((r) => key(r) !== lk);
     const open = openId === i.id || earlier.some((r) => key(r) === selected);
     const t = workTone(i.label), pk = prs !== undefined && i.latest.pr_url ? prKind({ pr_url: i.latest.pr_url }, prs ?? null) : "none";
-    const where = i.issue_ref ?? (i.origin_repo ? `${i.origin_repo} · brief` : "brief");
+    const where = i.issue_ref ?? (i.origin_repo ?? i.folder ? `${i.origin_repo ?? i.folder} · brief` : "brief");
     return (
       <div key={i.id} className="wg">
-        <a className="row" href={workHref(i)} aria-selected={selected === lk || (!!selectedWork && (selectedWork === i.change_id || selectedWork === i.id))} data-run={lk}>
+        <a className="row" href={workHref(i)} aria-current={selected === lk || (!!selectedWork && (selectedWork === i.change_id || selectedWork === i.id)) ? "true" : undefined} data-run={lk}>
           <span className="ic"><Dot t={dotTone(i.label)} /></span>
           <span className="t">{i.title || i.issue_ref || i.latest.run_id}</span>
           <span className="r"><WorkChip label={i.label} /><small>{workMoney(i.cost_usd_total)}</small></span>
@@ -126,7 +128,7 @@ function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter
         </a>
         {earlier.length > 0 ? <button className="attempts" aria-expanded={open} onClick={() => setOpenId(open ? null : i.id)}>{open ? "Hide" : "Show"} {earlier.length} earlier attempt{earlier.length === 1 ? "" : "s"}</button> : null}
         {open ? earlier.map((r) => (
-          <a key={key(r)} className="row sub" href={href.run(r.source_id, r.run_id)} aria-selected={selected === key(r)} data-run={key(r)}>
+          <a key={key(r)} className="row sub" href={href.run(r.source_id, r.run_id)} aria-current={selected === key(r) ? "true" : undefined} data-run={key(r)}>
             <span className="ic"><Dot t={dotTone(r.label)} /></span>
             <span className="t">Attempt from {ago(r.started_at) || "an unknown time"}</span>
             <span className="r"><WorkChip label={r.label} /><small>{typeof r.cost_usd === "number" ? `$${r.cost_usd.toFixed(2)}` : "unpriced"}</small></span>
@@ -182,7 +184,7 @@ function RunList({ title, sub, rows, selected, filter, onClearFilter, empty, mor
   const hit = rows.filter((r) => matchesFilter(r, f, q));
   const groups = groupRuns(hit);
   const line = (r: RunRow, extra: React.ReactNode = null, sub = false) => (
-    <a key={runKey(r)} className={`row${sub ? " sub" : ""}`} href={href.run(r.source_id, r.run_id)} aria-selected={selected === runKey(r)} data-run={runKey(r)}>
+    <a key={runKey(r)} className={`row${sub ? " sub" : ""}`} href={href.run(r.source_id, r.run_id)} aria-current={selected === runKey(r) ? "true" : undefined} data-run={runKey(r)}>
       <span className="ic"><Dot t={tone(r)} /></span>
       <span className="t">{sub ? `Attempt from ${ago(r.started_at ?? r.last_event_at)}` : runTitle(r)}</span>
       <span className="r"><Chip r={r} /><small title={unpricedWhy(r) ?? undefined}>{money(r)}</small></span>
