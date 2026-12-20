@@ -5960,7 +5960,7 @@ r = json.load(open(sys.argv[1])); ev = [json.loads(l) for l in open(sys.argv[2])
 c = next((c for c in r["checks"] if c["name"].endswith("svc.test.ts")), {})
 h = r.get("held_by") or []
 print(r["verdict"], c.get("result"), c.get("n", "-"), ",".join(sorted({x["kind"] + "=" + str(x.get("cause")) for x in h})) or "-",
-      sum(e["type"] == "item.settled" for e in ev), (r.get("review") or {}).get("ran"), all(x.get("cause") in ("change", "environment", "loki", "person") for x in h))
+      sum(e["type"] == "item.settled" for e in ev), "no review" in (r.get("verified_by") or {}).get("ran", []), all(x.get("cause") in ("change", "environment", "loki", "person") for x in h))
 PY
 }
 FIX0="$FIX"; FIX="$HCD/fix"; rm -f "$HC_LOG"
@@ -5982,6 +5982,11 @@ console.log("HC5", ev.length, ask.evidence.join(" ").includes("expected 5 to be 
 process.env.LOKI_MUTATION_STRICT = "0"; console.log("HC6", m.mutationStrict(), s.needsChangeProof(true, "VERIFIED", 1), s.needsChangeProof(true, "VERIFIED", 0));
 console.log("HC7", s.typedSubject("Add a search box."), "|", s.typedSubject("Fixes crash on login"), "|", s.typedSubject("API key page"));
 ' 2>&1)"
+RU="$(cd "$ROOT/loki-ts" && bun -e '
+const p = await import("./src/engine10/stages/prove.ts"), m = await import("./src/e10ext/repomemory.ts");
+const card = "Setup: it is saved at $LOKI_SCRATCH/loki-setup.sh.", b = p.proofAuthorBrief("t", null, card, true, ""), none = p.proofAuthorBrief("t", null, null, true, "");
+console.log("RU", b.includes(m.SETUP_REUSE_LINE), none.includes(m.SETUP_REUSE_LINE), require("node:fs").readFileSync("./src/e10ext/context.ts", "utf8").includes("SETUP_REUSE_LINE"));' 2>&1)"
+has "one writer: only the session that writes the proof is told to start from the stored setup" "$RU" "RU true false false"
 has "hold cause HC-3: a block holds on its findings; what the reviewer says about itself is not one, and a block that names no kind still holds all" "$HCU" "HC3 1 true 2 1"
 has "hold cause HC-4: a failed scan shows the line it matched with the value masked" "$HCU" 'HC4 secret match: a.ts:3 (const apiKey = "***"; // prod)'
 has "hold cause HC-5: the judge reads the failing tests, the first error and the failed proof step, and the log names what it read" "$HCU" 'HC5 3 true true ["bun:a.test.ts: fails on the change","bun:c.test.ts: did not run","proof, requirement 2: 1 step(s) failed in Loki'"'"'s own run"]'

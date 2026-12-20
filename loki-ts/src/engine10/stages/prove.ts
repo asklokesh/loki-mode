@@ -22,8 +22,8 @@ import { checkAsks, listBrief } from "./prove_list.ts";
 import { resumeForProve } from "../../util/conflict_resume.ts";
 import { ISSUE_FINISH_LINE, STAGE_BUDGETS, taskBlock, taskWording, type Obj, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult } from "../types.ts";
 import { ENTRY_PATH_PROOF_LINE, entryPathProofOn, OLD_RECORD_PROOF_LINE, PROOF_SCRIPT_LINE } from "../../e10ext/context.ts";
-import { repoCardOn, SETUP_FIRST_LINE } from "../../e10ext/repomemory.ts";
-import { PROOF_SCRIPT, PROVES_NOTHING_FIX } from "../proof_rerun.ts";
+import { repoCardOn, SETUP_FIRST_LINE, SETUP_REUSE_LINE } from "../../e10ext/repomemory.ts";
+import { PROOF_SCRIPT, PROVES_NOTHING_FIX, SETUP_FILE } from "../proof_rerun.ts";
 
 const off = (v: string | undefined): boolean => /^(0|off|false|no)$/i.test((v ?? "").trim());
 const num = (v: string | undefined, d: number): number => { const n = Number((v ?? "").trim()); return (v ?? "").trim() !== "" && Number.isFinite(n) && n > 0 ? n : d; };
@@ -452,7 +452,7 @@ export const PROOF_AUTHOR_AGAIN_LEAD = "Loki ran your script again by itself. Wh
 export function proofAuthorBrief(issueText: string, cardLine: string | null, knownText: string | null, firstRound: boolean, extra: string, env: NodeJS.ProcessEnv = process.env, hasAuthor = true, text = false): string {
   const w = (l: string): string => (text ? taskWording(l) : l); // RELEASE A: a text goal's prover reads "the task" in Loki's own lines; the quoted task and Loki's findings are never reworded
   if (!firstRound) return [PROOF_AUTHOR_AGAIN_LEAD, extra, w(PROOF_AUTHOR_CHANGE_RULE), w(PROOF_AUTHOR_RULES)].filter(Boolean).join("\n\n");
-  return [w(PROOF_AUTHOR_ROLE), taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, ...(proofWriteLineOn(env) ? [PROOF_WRITE_LINE] : []), ...(repoCardOn(env) ? [SETUP_FIRST_LINE] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, w(PROOF_WITHOUT_CHANGE_LINE), cardLine ?? "", knownText ?? "", w(PROOF_AUTHOR_RULES), extra].filter(Boolean).join("\n\n");
+  return [w(PROOF_AUTHOR_ROLE), taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, ...(proofWriteLineOn(env) ? [PROOF_WRITE_LINE] : []), ...(repoCardOn(env) ? [SETUP_FIRST_LINE, ...(knownText?.includes(SETUP_FILE) ? [SETUP_REUSE_LINE] : [])] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, w(PROOF_WITHOUT_CHANGE_LINE), cardLine ?? "", knownText ?? "", w(PROOF_AUTHOR_RULES), extra].filter(Boolean).join("\n\n");
 }
 export interface ProofAuthorOpts {
   issue: string; cardLine: string | null; knownText: string | null; extra: string;

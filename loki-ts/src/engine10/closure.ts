@@ -135,6 +135,7 @@ export interface StampInput {
   strictProof: boolean;
   executed: boolean;
   proof: boolean; // seal's own proof value: no proof, no proved_by
+  review?: string; // the review that ran and who ran it, or that none did
   wallPassed: boolean; // verify's wall_passed === true: only then did a Wall test prove the change
 }
 export function verificationStamp(i: StampInput): VerificationStamp {
@@ -149,6 +150,7 @@ export function verificationStamp(i: StampInput): VerificationStamp {
   if (i.proofRun) ran.push(`proof script re-run (exit ${i.proofRun.exit === null ? "none" : i.proofRun.exit}, ${i.proofRun.proved} proved, ${i.proofRun.failed} failed)`);
   if (i.ownProof) ran.push(`proof script without the change (${i.ownProof.steps} step(s) counted)`);
   if (i.ftp) ran.push("the change's own tests on the base commit");
+  if (i.review) ran.push(i.review);
   const proved_by = !i.proof ? "none"
     : i.alreadyOk ? "Loki's re-run of the kept proof script on the unchanged tree"
     : !i.noWall && i.exoProof && i.wallPassed ? "a Wall test written from the issue before the code"
