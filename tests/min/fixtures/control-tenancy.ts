@@ -538,7 +538,7 @@ await leg("fail open (review 2, item 2): with the tenancy tables gone, the owner
 });
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // The tamper check (server/integrity.ts). Plants, each restored: the file as it was before (a first completion ends the run); endOf takes any completion as
-// resumable; the two seal checks dropped; RULES back to 1 (the stored-row leg).
+// resumable; the two seal checks dropped; the rules left out of the fingerprint (the stored-row leg).
 const { createPublicKey, generateKeyPairSync, sign, createHash } = await import("node:crypto");
 const sha256 = (x: string) => createHash("sha256").update(x).digest("hex");
 const signer = generateKeyPairSync("ed25519").privateKey, { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts")), { verifyRunIntegrity } = await import(join(CP, "server/integrity.ts"));
@@ -577,6 +577,7 @@ await leg("a forged log still reads tampered: a verdict added at the end, a resu
   const other = Object.assign(() => createPublicKey(generateKeyPairSync("ed25519").privateKey), { configured: true, strict: false }), strict = Object.assign(() => undefined, { configured: true, strict: true });
   const cases: [string, string][] = [
     ["a second completion", judge(add(["run.completed", { verdict: "VERIFIED" }]))], ["a resume and a completion after the end", judge(add(["run.resumed"], ["run.completed", { verdict: "VERIFIED" }]))],
+    ["a finished run continued by an answer nobody asked for", judge(log("fg", [["run.started"], ...FINISH, ["run.resumed", { answered: true, answer: "yes", answer_sha256: sha256("yes") }], ["log.sealed"], ["run.completed", { verdict: "FAILED" }], ["log.sealed"]]))],
     ["a question continued with no answer", judge(log("fg", [["run.started"], ["run.completed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.resumed"], ["log.sealed"], ...FINISH]))],
     ["an edited line", judge(good.map((e) => (e.type === "pr.opened" ? { ...e, data: { url: "https://github.com/acme/api/pull/9" } } : e)))], ["the same edit, no key held", judge(good.map((e) => (e.type === "pr.opened" ? { ...e, data: { url: "x" } } : e)), noKey)],
     ["the stop's seal removed", judge(drop(3))], ["the end's seal removed", judge(good.slice(0, -1))], ["signed by another key", judge(good, other)], ["a key outside the declared set", judge(good, strict)],
