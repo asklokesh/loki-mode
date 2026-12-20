@@ -5999,4 +5999,31 @@ if grep -Eq '^Outcome: +VERIFIED' <<< "$ASMOUT" && grep -Eq '^PR: +none' <<< "$A
 else bad "RELEASE A What I assumed without a PR gave: $(sed -n '/^Outcome:/,$p' <<< "$ASMOUT" | tr '\n' '|' | cut -c1-700) || HANDOFF: $(tr '\n' '|' <<< "$ASMHO" | cut -c1-500)"; fi
 # ---- RELEASE A WHAT I ASSUMED end ----
 
+# ---- LANE 1 legs (12.0.0) begin ----
+# ---- LANE 1 legs (12.0.0) end ----
+
+# ---- LANE 2 legs (12.0.0) begin ----
+# ---- LANE 2 legs (12.0.0) end ----
+
+# ---- LANE 3 legs (12.0.0) begin ----
+# ---- LANE 3 legs (12.0.0) end ----
+
+# ---- LANE 4 legs (12.0.0) begin ----
+# ---- LANE 4 legs (12.0.0) end ----
+
+# ---- LANE 5 legs (12.0.0) begin ----
+# ---- LANE 5 legs (12.0.0) end ----
+
+# ---- LANE 6 legs (12.0.0) begin ----
+# ---- LANE 6 legs (12.0.0) end ----
+
+# ---- LANE 7 legs (12.0.0) begin ----
+# ---- LANE 7 legs (12.0.0) end ----
+
+# ---- LANE 8 legs (12.0.0) begin ----
+# ---- LANE 8 legs (12.0.0) end ----
+
+# ---- LANE 9 legs (12.0.0) begin ----
+# ---- LANE 9 legs (12.0.0) end ----
+
 finish

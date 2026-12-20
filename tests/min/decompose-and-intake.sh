@@ -3614,4 +3614,31 @@ PSO="$(cd "$T/ps" && env -u LOKI_DIR -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$PSO"
 [ "$PSRC" -eq 0 ] && [ "$(grep -c '^  PASS: ' <<< "$PSO")" -eq 13 ] || bad "program status: the fixture did not finish its 13 legs (exit $PSRC): $(tail -5 <<< "$PSO")"
 
+# ---- LANE 1 legs (12.0.0) begin ----
+# ---- LANE 1 legs (12.0.0) end ----
+
+# ---- LANE 2 legs (12.0.0) begin ----
+# ---- LANE 2 legs (12.0.0) end ----
+
+# ---- LANE 3 legs (12.0.0) begin ----
+# ---- LANE 3 legs (12.0.0) end ----
+
+# ---- LANE 4 legs (12.0.0) begin ----
+# ---- LANE 4 legs (12.0.0) end ----
+
+# ---- LANE 5 legs (12.0.0) begin ----
+# ---- LANE 5 legs (12.0.0) end ----
+
+# ---- LANE 6 legs (12.0.0) begin ----
+# ---- LANE 6 legs (12.0.0) end ----
+
+# ---- LANE 7 legs (12.0.0) begin ----
+# ---- LANE 7 legs (12.0.0) end ----
+
+# ---- LANE 8 legs (12.0.0) begin ----
+# ---- LANE 8 legs (12.0.0) end ----
+
+# ---- LANE 9 legs (12.0.0) begin ----
+# ---- LANE 9 legs (12.0.0) end ----
+
 finish
