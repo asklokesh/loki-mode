@@ -17,7 +17,7 @@ import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_is
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
-import { addedByPr, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
+import { addedByPr, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
@@ -555,7 +555,7 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
       const pm = lock === "yarn.lock" ? "yarn" : lock === "pnpm-lock.yaml" ? "pnpm" : ""; // a test script may call it, and a check run has no network: it stays in /deps/.corepack with its shim (verify-pr-sandbox.sh puts that on PATH)
       if (pm) steps.push(`command -v corepack >/dev/null || { npm install --prefix /deps/.corepack/npm --ignore-scripts --no-audit --no-fund --cache /deps/.cache/npm corepack@${COREPACK_VERSION}; export PATH="$PATH:/deps/.corepack/npm/node_modules/.bin"; }\nmkdir -p /deps/.corepack/bin && corepack enable --install-directory /deps/.corepack/bin ${pm}`);
       // "|| exit 1": set -e does not stop at a command that fails inside a && list, and a failed install must never read as a finished one.
-      steps.push(`{ rm -rf /deps/.src && mkdir /deps/.src && cp -R /repo/. /deps/.src/ && cd ${shq(`/deps/.src/${ld}`)} && ${inst} && cd /deps/.src; } || exit 1\n${BUILD_LINE}${shq(ld)}\n{ find . -name node_modules -prune -type d | while IFS= read -r n; do mkdir -p "/deps/$(dirname "$n")" && rm -rf "/deps/$n" && mv "$n" "/deps/$n" || exit 1; done && cd /deps && rm -rf /deps/.src; } || exit 1`);
+      steps.push(`{ rm -rf /deps/.src && mkdir /deps/.src && cp -R /repo/. /deps/.src/ && cd ${shq(`/deps/.src/${ld}`)} && { ${inst} || { echo "loki: the install failed, trying once more"; ${inst}; }; } && cd /deps/.src; } || exit 1\n${BUILD_LINE}${shq(ld)}\n{ find . -name node_modules -prune -type d | while IFS= read -r n; do mkdir -p "/deps/$(dirname "$n")" && rm -rf "/deps/$n" && mv "$n" "/deps/$n" || exit 1; done && cd /deps && rm -rf /deps/.src; } || exit 1`);
       what.push(`${at(lock)} (${lock.startsWith("bun.") ? "bun install" : inst.split(" --")[0]!.replace(/^COREPACK\S+ COREPACK\S+ /, "")})`);
     }
   } else if (kind === "python") {
@@ -600,17 +600,57 @@ function privatePackages(output: string, npmrcs: readonly string[]): string {
   if (!refused && unset.length === 0) return "";
   return `. ${unset.length ? `.npmrc uses ${unset.slice(0, 3).join(", ")}, which is not set there` : "A package registry refused the request"}: packages from a private registry are not supported, because the install gets no token (docs/verify-pr.md)`;
 }
+const sameBytes = (a: string, b: string): boolean => { try { return readFileSync(a).equals(readFileSync(b)); } catch { return false; } };
+const PM_SETTINGS: ReadonlySet<string> = new Set([".npmrc", ".yarnrc", "bunfig.toml"]);
+/** pnpm-workspace.yaml keys that say what to install; any other key is a setting of the program that installs. */
+const WORKSPACE_DEPS: ReadonlySet<string> = new Set(["packages", "catalog", "catalogs", "overrides", "patchedDependencies", "packageExtensions", "peerDependencyRules", "allowedDeprecatedVersions", "allowBuilds", "onlyBuiltDependencies", "ignoredBuiltDependencies", "neverBuiltDependencies", "minimumReleaseAge", "minimumReleaseAgeExclude", "autoInstallPeers", "strictPeerDependencies", "linkWorkspacePackages", "publicHoistPattern", "hoistPattern", "shamefullyHoist", "nodeLinker"]);
+const GIT_SOURCE = /\bgit\+|\bgit:\/\/|\bssh:\/\/|\bgit@|\.git(?:#|\b)|codeload\.github\.com|\bgithub:|\btype: git\b/;
+/** Why the pull request's own dependencies cannot be installed where there is a network, or null: it picks the program that installs by something else than a version, changes a setting of pnpm beside its dependencies, or adds a package from git, which is built on the way in. */
+export function headSettingsProblem(dir: string, files: readonly string[], baseDir: string): string | null {
+  for (const f of files) {
+    const n = basename(f), h = join(dir, f), b = join(baseDir, f);
+    if (sameBytes(h, b)) continue;
+    if (n === "package.json") {
+      const pm = readJson(h)?.["packageManager"], dev = JSON.stringify(readJson(h)?.["devEngines"] ?? null);
+      if (pm !== undefined && pm !== readJson(b)?.["packageManager"] && !/^(?:npm|pnpm|yarn|bun)@\d[\w.+-]*$/.test(String(pm))) return `${f} names a package manager that is not a released version (${String(pm).slice(0, 80)}), which Loki does not run`;
+      if (dev !== JSON.stringify(readJson(b)?.["devEngines"] ?? null) && /:\/\//.test(dev)) return `${f} names a package manager by an address, which Loki does not run`;
+    } else if (n === "pnpm-workspace.yaml") {
+      const read = (p: string): Record<string, unknown> | null => { try { return (Bun.YAML.parse(readText(p)) as Record<string, unknown> | null) ?? {}; } catch { return null; } }, now = read(h), was = read(b);
+      if (now === null || was === null) return `${f} could not be read as YAML`;
+      const key = Object.keys(now).find((k) => !WORKSPACE_DEPS.has(k) && JSON.stringify(now[k]) !== JSON.stringify(was[k]));
+      if (key) return `the pull request changes a setting of pnpm (${key} in ${f}), which Loki does not apply where there is a network`;
+    } else if (LOCKFILES.includes(n)) {
+      const had = new Set(readText(b).split("\n").map((l) => l.trim())), git = readText(h).split("\n").map((l) => l.trim()).find((l) => GIT_SOURCE.test(l) && !had.has(l));
+      if (git) return `the pull request adds a package from git, which is built while it is installed, so Loki does not install it: ${git.slice(0, 120)}`;
+    }
+  }
+  return null;
+}
 type Built = { path: string; name: string; version: string };
 /** The packages whose install scripts ran in one install. The file was written where packages' scripts run, so every path is checked before it is used. */
 function builtIn(deps: string): Built[] {
   return readText(join(deps, BUILT_FILE)).split("\n").flatMap((l) => { try { const j = JSON.parse(l) as Built; return typeof j.path === "string" && typeof j.name === "string" && /^(?:@[\w.-]+\/)?[\w.-]+$/.test(j.name) && !j.path.startsWith("/") && !j.path.split("/").some((p) => p === ".." || p === "" || p === ".") && j.path.includes("node_modules/") ? [j] : []; } catch { return []; } }).slice(0, 500);
 }
-/** Gives head's install the built files of the packages it has in the same version at the same place as base: nothing the pull request brings runs where there is a network. */
-function takeBuilt(from: string, to: string): Built[] {
+/** What the lockfile above `path` says about one installed package: the same words on both commits mean the same files. Null when it says nothing readable. */
+export function lockEntry(dir: string, b: Built): string | null {
+  const ld = parents(b.path.slice(0, Math.max(b.path.indexOf("node_modules/") - 1, 0)) || ".").find((d) => LOCKFILES.some((l) => existsSync(join(dir, d, l))));
+  if (ld === undefined) return null;
+  const lock = LOCKFILES.find((l) => existsSync(join(dir, ld, l)))!, rel = ld === "." ? b.path : b.path.slice(ld.length + 1), text = readText(join(dir, ld, lock));
+  if (lock.endsWith(".json")) { const e = ((readJson(join(dir, ld, lock))?.["packages"] ?? {}) as Record<string, { version?: string; integrity?: string }>)[rel]; return e?.integrity ? `${e.version} ${e.integrity}` : null; }
+  const id = `${b.name}@${b.version}`, quoted = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (lock === "pnpm-lock.yaml") return new RegExp(`^  '?/?${quoted}'?:\\n    resolution: (.+)$`, "m").exec(text)?.[1] ?? null;
+  if (lock === "bun.lock") return text.split("\n").find((l) => l.includes(`["${id}"`))?.trim() ?? null;
+  if (lock !== "yarn.lock") return null;
+  return text.split("\n\n").find((x) => x.split("\n").some((l) => /^\S/.test(l) && !l.startsWith("#") && l.replace(/^"/, "").startsWith(`${b.name}@`)) && x.includes(`\n  version "${b.version}"\n`) && /\n  integrity /.test(x))?.split("\n").filter((l) => /^  (?:resolved|integrity) /.test(l)).join(" ") ?? null;
+}
+/** Gives head's install the built files of the packages both lockfiles describe in the same words, at the same place: nothing the pull request brings runs where there is a network. Packages inside such a package stay head's own. */
+function takeBuilt(from: string, to: string, baseDir: string, headDir: string): Built[] {
   return builtIn(from).filter((b) => {
     const src = join(from, b.path), dst = join(to, b.path), real = (root: string, p: string): boolean => blockedParent(root, p) === null && lstatOr(join(root, p))?.isDirectory() === true;
     if (!real(from, b.path) || !real(to, b.path) || readJson(join(src, "package.json"))?.["version"] !== readJson(join(dst, "package.json"))?.["version"]) return false;
-    try { rmSync(dst, { recursive: true, force: true }); cpSync(src, dst, { recursive: true, verbatimSymlinks: true }); return true; } catch { return false; }
+    const entry = lockEntry(baseDir, b);
+    if (entry === null || entry !== lockEntry(headDir, b)) return false;
+    try { for (const e of [...new Set([...listDir(dst), ...listDir(src)])].filter((n) => n !== "node_modules")) { rmSync(join(dst, e), { recursive: true, force: true }); if (lstatOr(join(src, e))) cpSync(join(src, e), join(dst, e), { recursive: true, verbatimSymlinks: true }); } return true; } catch { return false; }
   });
 }
 /** One tree's install, in its own container: only manifests and lockfiles go in, the dependencies come out into a per-run folder that every later run of this tree mounts read-only. */
@@ -620,10 +660,12 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
   if ("blocked" in full) return full;
   // The install container has a network. What the base commit already installs may build there; what the pull request adds or changes may not: wheels only, nothing from a URL.
   const old = side === "head" && baseDir !== undefined ? installPlan(baseDir, changed, kind) : full;
-  const same = old !== null && !("blocked" in old) && old.cmd === full.cmd && old.files.join("\0") === full.files.join("\0") && (old === full || full.files.every((f) => readText(join(dir, f)) === readText(join(baseDir!, f))));
+  const same = old !== null && !("blocked" in old) && old.cmd === full.cmd && old.files.join("\0") === full.files.join("\0") && (old === full || full.files.every((f) => sameBytes(join(dir, f), join(baseDir!, f))));
   if (!same) {
-    const lines = (d: string, p: typeof full): string[] => [...p.files.filter((f) => /\.txt$/.test(f)).flatMap((f) => readText(join(d, f)).replace(/\\\r?\n/g, "").split("\n")), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1))].map((l) => l.trim());
+    const lines = (d: string, p: typeof full): string[] => [...p.files.flatMap((f) => readText(join(d, f)).replace(/\\\r?\n/g, "").split("\n")), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1))].map((l) => l.trim());
     const had = new Set(old !== null && !("blocked" in old) ? lines(baseDir!, old) : []), odd = kind === "python" ? lines(dir, full).filter((l) => !had.has(l) && !l.startsWith("#") && (/[a-z][a-z0-9+.-]*:\/\//i.test(l) || /^(?:git\+|file:|\.{0,2}\/(?!deps|repo))|@\s*file:/i.test(l) || (/^-/.test(l) && !/^(?:-r|-c|--requirement|--constraint)(?:\s|=)|^--hash=/.test(l)))) : [];
+    const bad = kind === "node" ? headSettingsProblem(dir, full.files, baseDir!) : null;
+    if (bad !== null) return { blocked: bad };
     if (odd.length > 0) return { blocked: `the pull request adds a dependency that is not from the package index, or an option for pip, and Loki does not install either: ${odd.slice(0, 3).map((x) => x.slice(0, 80)).join(", ")}` };
   }
   // The install scripts of the packages the base commit already lets run are run here, for base's packages alone: they download or compile the files a native package needs.
@@ -635,16 +677,19 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
   const plan = same && basePlan ? basePlan : { ...full, cmd: full.cmd.replaceAll("--prefer-binary", "--only-binary=:all:") };
   const key = keyOf(dir, plan), stage = join(workDir, `stage-${key}`), deps = join(workDir, `deps-${key}`), done = join(workDir, `deps-${key}.ok`);
   if (existsSync(done)) return { deps, note: `the ${side} commit has the same manifests and lockfiles (${plan.what}), so it uses the same install` };
-  for (const f of plan.files) { mkdirSync(dirname(join(stage, f)), { recursive: true }); copyFileSync(join(dir, f), join(stage, f)); }
+  // Package manager settings can name a program to run, so where there is a network they are the base commit's.
+  const settings = (f: string): boolean => !same && baseDir !== undefined && PM_SETTINGS.has(basename(f));
+  for (const f of plan.files) { const from = join(settings(f) ? baseDir! : dir, f); if (!existsSync(from)) continue; mkdirSync(dirname(join(stage, f)), { recursive: true }); copyFileSync(from, join(stage, f)); }
   if (plan.cmd.includes(`/repo/${BUILD_FILE} `)) { mkdirSync(stage, { recursive: true }); writeFileSync(join(stage, BUILD_FILE), BUILD_SCRIPT); }
   mkdirSync(stage, { recursive: true }); mkdirSync(deps, { recursive: true }); chmodSync(deps, 0o777); // the install runs as nobody
   const r = run(stage, plan.cmd, { image, deps, install: true });
   if (r.status === "COMPLETED" && r.exit_code === 0) {
     const missing = (r.output ?? "").split("\n").filter((l) => l.startsWith(NOT_INSTALLED)).map((l) => l.slice(NOT_INSTALLED.length).trim());
-    const built = same ? builtIn(deps) : basePlan && baseDir !== undefined ? takeBuilt(join(workDir, `deps-${keyOf(baseDir, basePlan)}`), deps) : [], names = [...new Set(built.map((b) => b.name))];
+    const built = same ? builtIn(deps) : basePlan && baseDir !== undefined ? takeBuilt(join(workDir, `deps-${keyOf(baseDir, basePlan)}`), deps, baseDir, dir) : [], names = [...new Set(built.map((b) => b.name))];
     writeFileSync(done, ""); return { deps, note: `dependencies installed for the ${side} commit from ${plan.what}, install scripts ${names.length ? `run only for packages the base commit already lets run them${same ? "" : " (their files were copied from the base commit's install)"}: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ` and ${names.length - 8} more` : ""}` : "off"}${missing.length ? `; could not be installed here, so a test that needs one fails: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}` : ""}` };
   }
-  const tail = (r.output ?? "").trim().split("\n").slice(-3).join(" | ").replace(/\s+/g, " ").slice(0, 300);
+  // What a package manager prints while it downloads hides the line that says what failed.
+  const said = (r.output ?? "").split("\n").map((l) => l.trim()).filter((l) => l !== "" && !/^(?:Progress:|Downloading |[+-]+$|Packages: [+-]|loki: )/.test(l)), tail = (said.some((l) => /ERR|error/i.test(l)) ? said.slice(said.findLastIndex((l) => /ERR|error/i.test(l)) - 1) : said.slice(-3)).slice(0, 3).join(" | ").replace(/\s+/g, " ").slice(0, 300);
   return { blocked: `installing the ${side} commit's dependencies failed (${r.status}${r.exit_code !== null ? ` exit ${r.exit_code}` : ""}${r.detail && r.detail !== "ok" ? `: ${r.detail}` : ""})${tail ? `: ${tail}` : ""}${r.status === "COMPLETED" ? privatePackages(r.output ?? "", plan.files.filter((f) => basename(f) === ".npmrc").map((f) => readFileSync(join(stage, f), "utf8"))) : ""}` };
 }
 
@@ -957,6 +1002,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       b ??= onBase();
       if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
       const sub = suiteAlreadyFailing(r, b);
+      if (unjudged && !sub.ok && sub.silent && (parseReport(b.report)?.passed.size ?? 0) === 0) { unjudged.push(`other tests were not checked, so Loki does not know whether the change breaks one: no test of the package suite passes on the base commit or on the pull request (${s.replace(/`/g, "'")})`); continue; }
       const plain = s.replace(/`/g, "'"); // a folder name with a backtick would pair with the ones around the test names
       const unsure = !meta.files || behind.length > 0, otherDeps = prep.base !== prep.head;
       if (!sub.ok) return withError({ ...np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${plain}; ${sub.reason}${sub.failed && behind.length > 0 ? `. The branch is behind its base commit (${few(behind)} differ), so a test the base moved on can be the cause: update the branch, then Loki can tell` : ""}`), ...(sub.failed && !unsure && !(otherDeps && sub.load) ? { failed: true as const } : {}) }, r, sub.cause);

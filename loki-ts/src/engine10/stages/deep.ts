@@ -3,7 +3,7 @@ import { installOwned } from "../../project_model/install.ts";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { appProbe, type AppProbeResult } from "../../util/app_probe.ts";
 import { secureScanChanged } from "../../util/secure_scan.ts";
 import { postDeepResults, type DeepCommentFacts } from "../../util/receipt_surface.ts";
@@ -156,11 +156,12 @@ export async function runFullSuite(ctx: RunContext, signal: AbortSignal, opts: D
   }
 }
 /** ENGINE.md section 4 app boot: util/app_probe.ts boots via autonomy/app-runner.sh, probes health and always stops the PID it  recorded. Its checks land as-is; a not_run (no app, missing runtime, throw) is NOT PROVEN, never fail and never pass. */
-async function runAppBoot(ctx: RunContext, opts: DeepOptions, checks: DeepCheck[], notProven: Set<string>): Promise<void> {
+async function runAppBoot(ctx: RunContext, opts: DeepOptions, checks: DeepCheck[], notProven: Set<string>): Promise<string> {
   let r: AppProbeResult;
   try { r = await (opts.appProbe ?? appProbe)(ctx.repoDir, join(ctx.repoDir, ".loki")); } catch (err) { r = { checks: [{ name: "app boot", cmd: "autonomy/app-runner.sh", result: "not_run", duration_s: 0, reason: `app probe threw: ${(err as Error).message}` }], pid: null, url: null }; }
   if (!r.checks.some((c) => c.name === "app boot")) notProven.add("not run: app boot (app probe reported no result)");
   for (const c of r.checks) { if (c.result === "n/a") { notProven.add(`${NA_PREFIX}${c.name} (${c.reason ?? "not applicable"})`); continue; } checks.push(c as DeepCheck); if (c.result === "not_run") notProven.add(`not run: ${c.name} (${c.reason ?? "no reason given"})`); }
+  return r.log ?? "";
 }
 /** SECRET-PUSH: the 0-based line indexes of `rel` (under `root`) that secret-scan.sh's content matcher flags, at most `cap`, found by bisection:
  *  the matcher is per line (grep and its deny filter read one line at a time), so a slice hits exactly when one of its lines does. Each probe
@@ -314,21 +315,31 @@ export async function measureSuiteBases(ctx: RunContext, signal: AbortSignal, ch
     memo.save();
   });
 }
-/** #765: a red app start or health check is compared with the base, like a red suite (verify.ts bootOutcome has the same rule): the change is blamed only when
- *  the same probe passes on the base commit. Both start nothing at the same time: appProbe stopped the app of the change before it returned. */
-export async function compareAppWithBase(ctx: RunContext, signal: AbortSignal, checks: DeepCheck[], changed: readonly string[], opts: DeepOptions = {}): Promise<void> {
+/** The lines of a start's log that name an error, each under itself without what differs from one start to the next: paths of the checkout, numbers, ids and times. In the order of the log. */
+export function appErrors(log: string, dir: string): Map<string, string> {
+  let real = dir; try { real = realpathSync(dir); } catch { /* gone */ }
+  const strip = (l: string): string => stripAnsi(l).split(real).join("").split(dir).join("").split(basename(dir).toLowerCase()).join("").replace(/\b[0-9a-f]{8,}\b|\d+/gi, "N").replace(/\s+/g, " ").trim();
+  return new Map(log.split(/[\r\n]+/).map((l): [string, string] => [strip(l), stripAnsi(l).replace(/\s+/g, " ").trim()]).filter(([l]) => /error|exception|denied|refused|not found|no such|cannot|can't|failed|unable|missing|in use|already allocated/i.test(l)).reverse()); // reversed, so the first of two equal lines is the one kept
+}
+/** #765: a red app start or health check is compared with the base commit (verify.ts bootOutcome has the same rule): the change is blamed only when the same
+ *  check passes there. When the app does not start on either, for the very same errors, this machine cannot start it (a missing image or service), so the start
+ *  was not checked. Any other pair of failures stays open: the base copy can lack an ignored file the app needs, which would hide a change that breaks it.
+ *  The two starts follow each other: appProbe stopped the app of the change, containers included, before it returned. */
+export async function compareAppWithBase(ctx: RunContext, signal: AbortSignal, checks: DeepCheck[], changed: readonly string[], notProven: Set<string>, headLog = "", opts: DeepOptions = {}): Promise<void> {
   const red = checks.filter((c) => APP_CHECKS.has(c.name) && c.result === "fail");
   if (!red.length) return;
+  const notRun = (c: DeepCheck, why: string): void => { delete c.base_compare; c.result = "not_run"; c.reason = why; notProven.add(`not run: ${c.name} (${why})`); };
+  const boot = red.find((c) => c.name === "app boot"), taken = /address already in use|EADDRINUSE|port is already allocated/i.test(headLog);
+  if (boot && taken) return notRun(boot, "another program on this machine already uses the app's port");
   for (const c of red) c.base_compare = "not_measured";
   if (opts.noBaseMeasure || signal.aborted) return;
   await withDeepBase(ctx, changed, async (dir, link) => {
     const dirs = [".", ...listDirs(ctx.repoDir).filter((d) => existsSync(join(dir, d)))].filter((d) => DEP_DIRS.some((x) => existsSync(join(ctx.repoDir, d, x))));
     if (!dirs.every((d) => link(join(dir, d)))) return; // the base cannot get its dependencies: a failure there would say nothing
-    const on = (await (opts.appProbe ?? appProbe)(dir, join(dir, ".loki"))).checks, of = (n: string): string | undefined => on.find((c) => c.name === n)?.result;
-    for (const c of red) {
-      if (of(c.name) === "pass") { delete c.base_compare; c.attributed = true; }
-      else if (of(c.name) === "fail" || of("app boot") === "fail") { delete c.base_compare; c.base_red = true; c.reason = of("app boot") === "fail" ? "the app does not start without this change either" : "the app's health check fails without this change too"; }
-    }
+    const r = await (opts.appProbe ?? ((d: string, l: string) => appProbe(d, l, { throwaway: true })))(dir, join(dir, ".loki")), of = (n: string): string | undefined => r.checks.find((c) => c.name === n)?.result;
+    for (const c of red) if (of(c.name) === "pass") { delete c.base_compare; c.attributed = true; }
+    const mine = appErrors(headLog, ctx.repoDir), theirs = appErrors(r.log ?? "", dir);
+    if (boot && of("app boot") === "fail" && mine.size > 0 && mine.size === theirs.size && [...mine.keys()].every((k) => theirs.has(k))) notRun(boot, `the app does not start on this machine with or without the change, with the same error: ${[...mine.values()].at(-1)!.slice(0, 160)}`);
   });
 }
 const APP_CHECKS: ReadonlySet<string> = new Set(["app boot", "http probe"]), DEP_DIRS = ["node_modules", ".venv"];
@@ -376,7 +387,8 @@ export function blameDeepChecks(repoDir: string, baseSha: string, checks: DeepCh
   if (!open.length) return "success";
   // DEEP-BASE: a suite red here whose base could not be measured is green only when every other check passed (or was measured red on base); otherwise
   // "error" (Loki could not finish its check), never "failure" (that says the change broke it) and never a quiet green beside an unchecked app boot.
-  return checks.every((c) => open.includes(c) || c.result === "pass" || (c.result === "fail" && (c.base_red === true || c.base_compare === "differs"))) ? "success" : "error";
+  // An app that fails with the change and was not compared is never green: no suite result stands in for it.
+  return !open.some((c) => APP_CHECKS.has(c.name)) && checks.every((c) => open.includes(c) || c.result === "pass" || (c.result === "fail" && (c.base_red === true || c.base_compare === "differs"))) ? "success" : "error";
 }
 export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepOptions = {}): Promise<StageResult> {
   if (signal.aborted) return { status: "failed", data: {}, reason: "aborted before deep verify started" };
@@ -388,8 +400,8 @@ export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepO
   await runFullSuite(ctx, signal, { ...opts, changed }, checks, notProven);
   await attributeDeep(ctx, signal, checks, changed, opts);
   const suiteNames = new Set(checks.map((c) => c.name)); // the full-suite checks: the only ones compared with a base run
-  await runAppBoot(ctx, opts, checks, notProven);
-  await compareAppWithBase(ctx, signal, checks, changed, opts);
+  const appLog = await runAppBoot(ctx, opts, checks, notProven);
+  await compareAppWithBase(ctx, signal, checks, changed, notProven, appLog, opts);
   await runSecretScan(ctx, changed, { ...opts, scanAddedSince: ctx.baseSha, attributeBase: true }, checks, notProven); // #765: only lines the change added or modified can fail; a match already on the base is base_matches
   const statusState = blameDeepChecks(ctx.repoDir, ctx.baseSha, checks, suiteNames);
   const notProvenList = [...notProven].filter((n) => !naNote(n)), notApplicable = [...notProven].filter(naNote).map(naText);

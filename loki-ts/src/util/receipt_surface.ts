@@ -268,7 +268,7 @@ export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[]
   }
   if (already) {
     lines.push("", `### Already failing on ${base}`, "Not caused by this change; nothing to do for this pull request.");
-    for (const c of preRed) lines.push(APP_WORDS[c.name] ? `- ${deepSafe(c.name)}: ${deepSafe(c.reason ?? "it fails without this change too")}. Loki tried both on the machine it runs on, so a missing service or image there can be the cause.` : `- ${deepSafe(c.name)}: already failing before this change (not caused by it); every failing test also failed on ${base}${c.base_red === true ? "" : ", some with other errors here"}.`);
+    for (const c of preRed) lines.push(`- ${deepSafe(c.name)}: already failing before this change (not caused by it); every failing test also failed on ${base}${c.base_red === true ? "" : ", some with other errors here"}.`);
     for (const c of onBase) lines.push(`- security scan: secret-like lines that were already on ${base} and that this change did not add: ${deepSafe(listOf(c.base_matches!))}.`);
   }
   // A not-run check is printed once, as its item under Not checked.

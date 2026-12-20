@@ -2,7 +2,7 @@
 // optionally runs the spec-derived functional harness, and ALWAYS stops the PID app-runner recorded. A missing runtime or no
 // detectable app is not_run, never fail (a harness limit is not a code failure).
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ReceiptCheck } from "../engine10/types.ts";
 import { plainTestEnv } from "./check_result.ts";
@@ -11,8 +11,8 @@ import { REPO_ROOT } from "./paths.ts";
 
 /** "n/a": the repo has no app to boot (FC-SEAL-NA-AS-UNPROVEN); never a gap, never a pass. */
 export interface AppProbeCheck extends Omit<ReceiptCheck, "result"> { result: ReceiptCheck["result"] | "n/a"; reason?: string }
-export interface AppProbeOptions { specText?: string; timeoutMs?: number; env?: Record<string, string>; runnerPath?: string; verifyPath?: string; skipStop?: boolean }
-export interface AppProbeResult { checks: AppProbeCheck[]; pid: number | null; url: string | null }
+export interface AppProbeOptions { specText?: string; timeoutMs?: number; env?: Record<string, string>; runnerPath?: string; verifyPath?: string; skipStop?: boolean; /** The folder is a throwaway copy: its compose volumes and images go with it. */ throwaway?: boolean }
+export interface AppProbeResult { checks: AppProbeCheck[]; pid: number | null; url: string | null; /** What the app and its start command printed during this start, at most its last 64 KB. */ log?: string }
 
 const PRELUDE = `set +e
 log_info() { :; }; log_warn() { _W="$_W|$*"; }; log_error() { :; }; log_step() { :; }; register_pid() { :; }
@@ -24,6 +24,12 @@ const BOOT = `${PRELUDE}
 _W=""
 app_runner_init >/dev/null 2>&1; ir=$?
 sr=-1; hr=-1
+# What this start creates in Docker is written down, so the stop removes it, and never containers that were already up.
+_own="$TARGET_DIR/.loki/app-runner/docker-owned"; rm -f "$_own"
+if [ "$_APP_RUNNER_IS_DOCKER" = true ]; then
+  if [ -n "\${_APP_RUNNER_DOCKER_CONTAINER:-}" ]; then printf 'container %s\\n' "$_APP_RUNNER_DOCKER_CONTAINER" > "$_own"
+  elif [ -z "$(cd "$(_app_runner_compose_dir "$TARGET_DIR")" && docker compose ps -q 2>/dev/null)" ]; then echo compose > "$_own"; fi
+fi
 if [ "$ir" -eq 0 ] && [ -s "$TARGET_DIR/.loki/app-runner/detection.json" ]; then
   app_runner_start >/dev/null 2>&1; sr=$?
   [ "$sr" -eq 0 ] && { app_runner_health_check >/dev/null 2>&1; hr=$?; }
@@ -33,6 +39,13 @@ printf '__APP_PROBE__ %s %s %s %s\\n' "$ir" "$sr" "$hr" "$na"
 `;
 const STOP = `${PRELUDE}
 _app_runner_dir
+_own="$TARGET_DIR/.loki/app-runner/docker-owned"
+if [ -f "$_own" ]; then
+  read -r _kind _name < "$_own"
+  if [ "$_kind" = container ]; then docker rm -f "$_name" >/dev/null 2>&1
+  elif [ "$_kind" = compose ]; then (cd "$(_app_runner_compose_dir "$TARGET_DIR")" && docker compose down $3 >/dev/null 2>&1); fi
+  rm -f "$_own"
+fi
 app_runner_stop >/dev/null 2>&1
 `;
 
@@ -40,11 +53,11 @@ function readJson(p: string): Record<string, unknown> | null {
   try { const v: unknown = JSON.parse(readFileSync(p, "utf8")); return v && typeof v === "object" ? (v as Record<string, unknown>) : null; } catch { return null; }
 }
 
-/** Stops only the PID app-runner recorded under repoDir/.loki/app-runner (no-op when none). */
-export function stopApp(repoDir: string, opts: Pick<AppProbeOptions, "runnerPath" | "timeoutMs"> = {}): void {
+/** Stops only what app-runner recorded under repoDir/.loki/app-runner: the PID, and the containers this start created (no-op when none). */
+export function stopApp(repoDir: string, opts: Pick<AppProbeOptions, "runnerPath" | "timeoutMs" | "throwaway"> = {}): void {
   const runner = opts.runnerPath ?? join(REPO_ROOT, "autonomy", "app-runner.sh");
-  if (!existsSync(runner) || !existsSync(join(repoDir, ".loki", "app-runner", "app.pid"))) return;
-  spawnSync("bash", ["-c", STOP, "app-probe", repoDir, runner], { cwd: repoDir, env: plainTestEnv(), timeout: opts.timeoutMs ?? 60_000, killSignal: "SIGKILL", stdio: "ignore" });
+  if (!existsSync(runner) || !["app.pid", "docker-owned"].some((f) => existsSync(join(repoDir, ".loki", "app-runner", f)))) return;
+  spawnSync("bash", ["-c", STOP, "app-probe", repoDir, runner, opts.throwaway ? "-v --rmi local" : ""], { cwd: repoDir, env: plainTestEnv(), timeout: opts.timeoutMs ?? 60_000, killSignal: "SIGKILL", stdio: "ignore" });
 }
 
 export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeOptions = {}): Promise<AppProbeResult> {
@@ -57,6 +70,9 @@ export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeO
     return { out: r.stdout ?? "", status: r.error ? null : r.status };
   };
   let pid: number | null = null, url: string | null = null;
+  // The log is appended to, so only what this start added is its own.
+  const logFile = join(dir, "app.log"), was = ((): number => { try { return statSync(logFile).size; } catch { return 0; } })();
+  const log = (): string => { try { const b = readFileSync(logFile); return b.subarray(b.length >= was ? was : 0).subarray(-65_536).toString("utf8"); } catch { return ""; } };
   if (!existsSync(runner)) return { checks: [mk("app boot", "not_run", "app-runner.sh not found"), mk("http probe", "not_run", "app not booted")], pid, url };
   try {
     const b = sh(BOOT);
@@ -76,15 +92,15 @@ export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeO
     }
     if (sr !== 0) {
       checks.push(mk("app boot", "fail", "app start command failed or exited"), mk("http probe", "not_run", "app not booted"));
-      return { checks, pid, url };
+      return { checks, pid, url, log: log() };
     }
     checks.push(mk("app boot", "pass", "app process started"));
     const health = readJson(join(dir, "health.json"));
     checks.push(hr === 0 && health?.["ok"] === true ? mk("http probe", "pass", "health.json ok") : mk("http probe", "fail", "app-runner health check failed"));
     if (opts.specText !== undefined && checks[1]?.result === "pass" && url) checks.push(await functionalVerify(opts, url, dir, lokiDir, timeoutMs));
-    return { checks, pid, url };
+    return { checks, pid, url, log: log() };
   } finally {
-    if (!opts.skipStop) stopApp(repoDir, { runnerPath: runner, timeoutMs });
+    if (!opts.skipStop) stopApp(repoDir, { runnerPath: runner, timeoutMs, throwaway: opts.throwaway });
   }
 }
 
