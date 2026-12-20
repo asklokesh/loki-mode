@@ -1514,7 +1514,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(tags(h, /<div class="sec">([^<]+)</g), ["Repositories", "More"], "groups");
     ok(shell({ counts: { all: 3 } }).includes("No name recorded yet"), "work with no name reads as none seen");
     const links = tags(h, /<a href="(#[^"]+)"/g);
-    eq(links, ["#needs", "#running", "#delivered", "#all", "#checks", "#runners", "#spend", "#causes", "#overview", "#get-started", "#connect", "#real", "#setup"], "links in order");
+    eq(links, ["#needs", "#running", "#delivered", "#all", "#checks", "#goals", "#runners", "#spend", "#causes", "#overview", "#get-started", "#connect", "#real", "#setup"], "links in order");
   });
   await leg("frame D2: an unknown repository reads in plain words with a next step and no error; the sentence the server sends for one is recognised, no other failure is", async () => {
     const h = draw(sh.RepoUnknown, { onHandIn: () => {} });
@@ -1582,6 +1582,78 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     ok(!shell({}).includes("with a failing test") && shell({ redChecks: 2 }).includes('2<span class="sr"> with a failing test</span>'), "shown only when known");
   });
 
+  // ---- Release 11.252.0, lane E: goals in the frame (H1 to H7). Plants run 2026-12-19, each turned its leg red and was restored: goalNeedsYou counts a finished goal (H1);
+  // goalIdOf links every change (H2); readGoals drops its one-minute wait (H7). ----
+  const gid = "1a2b3c4d5e6f7a8b", goal = (o: Record<string, unknown> = {}) => ({ program_id: gid, goal: "Add an invoice export. It should write a CSV and a PDF.", state: "waiting", waiting_for: { reason: "an answer", resets_at: null },
+    questions: [{ part: "p1", run_id: "e10-1", question: "Which columns?", answer_with: 'loki answer e10-1 --text "<your answer>"' }], repo: "acme/api", change_id: `program-${gid}`, ...o });
+  await leg("goals H1: a goal that waits on a person raises Needs you by one and is drawn as a row that opens it; a finished, stopped or limit-waiting goal is not counted", async () => {
+    const fin = goal({ program_id: "f".repeat(16), state: "finished", waiting_for: null, questions: [] }), stop = goal({ program_id: "e".repeat(16), state: "stopped", waiting_for: null, wanted: "stopped", stop_reason: "stopped by you in the Loki Hub" }), lim = goal({ program_id: "d".repeat(16), questions: [], waiting_for: { reason: "usage_limit", resets_at: null } });
+    const login = goal({ program_id: "c".repeat(16), questions: [], waiting_for: { reason: "login", resets_at: null } });
+    eq(model.countsWithGoals({ needs: 2, running: 1, all: 5 }, [goal(), fin, stop, lim, login]), { needs: 4, running: 1, all: 5 }, "counts");
+    eq([model.countsWithGoals({ needs: 2 }, null), model.countsWithGoals({ needs: 2 }, [fin])], [{ needs: 2 }, { needs: 2 }], "none waiting");
+    const wl = await import(join(ui, "components/WorkList.tsx")), h = draw(wl.GoalRows, { goals: [fin, goal(), stop, login] });
+    eq([...h.matchAll(/<a class="row" href="([^"]+)"/g)].map((m) => m[1]), [`#goal/${gid}`, `#goal/${"c".repeat(16)}`], "rows, in order, only the waiting");
+    ok(h.includes("Add an invoice export.") && !h.includes("It should write") && h.includes("Waiting for you: 1 question.") && h.includes("Waiting for you: sign in to your provider again."), "words");
+    eq(draw(wl.GoalRows, { goals: [fin, stop, lim] }) + draw(wl.GoalRows, { goals: undefined }), "", "nothing waiting draws nothing");
+    ok(!/%|sample/i.test(h), "a percent or sample word");
+  });
+  await leg("goals H1c: a goal waits on a person whether or not its process is alive (wanted and the open question decide, not state); its own part runs are not counted a second time", () => {
+    const dead = (o: Record<string, unknown>) => goal({ state: "stopped", waiting_for: null, ...o });
+    const wait = (g: unknown): boolean => model.goalNeedsYou(g as never);
+    eq([wait(dead({ wanted: "held", questions: [] })), wait(dead({ wanted: "running" })), wait(dead({ wanted: "stopped" })), wait(goal({ state: "finished", wanted: "stopped", waiting_for: null })), wait(dead({ wanted: "held", stop_reason: "usage cap", questions: [] }))], [true, true, false, false, true], "held and dead, a question and dead, stopped, finished, the spending cap");
+    eq([wait(goal({ questions: [], waiting_for: { reason: "usage_limit", resets_at: null }, wanted: "running" })), wait(goal({ state: "running", waiting_for: null, questions: [], wanted: "running" }))], [false, false], "the provider's wait and a goal that works");
+    eq(model.goalWaitLine(dead({ wanted: "held", questions: [] }) as never), "Waiting for you: it is on hold.", "a hold in words");
+    const part = { bucket: "needs", change_id: `program-${gid}`, latest: { source_id: "s", run_id: "e10-1" } }, other = { bucket: "needs", change_id: "chg-x", latest: { source_id: "s", run_id: "r9" } }, g = [goal()];
+    eq([model.workCountsSeen([part, other] as never, new Set(), g as never).needs, model.workCountsSeen([part, other] as never, new Set(), [] as never).needs, model.workCountsSeen([part, other] as never, new Set()).needs], [1, 2, 2], "a waiting goal's part is the goal's row");
+    eq(model.countsWithGoals(model.workCountsSeen([part, other] as never, new Set(), g as never) as never, g as never).needs, 2, "one goal row and one other piece of work: two, never three");
+    ok(model.heldByGoal(`program-${gid}`, g as never) && !model.heldByGoal(`program-${gid}`, [goal({ state: "finished", waiting_for: null, questions: [] })] as never) && !model.heldByGoal("chg-x", g as never), "which changes the goal stands for");
+    ok(model.goalInRepo({ repo: "api-work", origin: "acme/api" } as never, "acme/api") && model.goalInRepo({ repo: "api-work", origin: "acme/api" } as never, "api-work") && !model.goalInRepo({ repo: "api", origin: "other/api" } as never, "acme/api") && model.goalInRepo({ repo: "api" } as never, "acme/api"), "a repository is matched by its origin first");
+    eq([model.goalRowsShown(g as never, "INVOICE").length, model.goalRowsShown(g as never, "zebra").length, model.goalRowsShown(g as never, "", "acme/web").length, model.workSub(2, 2, "x", 1), model.workSub(0, 0, "x", 1), model.workSub(0, 0, "x")], [1, 0, 0, "1 long goal and 2 pieces of work.", "1 long goal.", "x"], "search, repository and the line above the list");
+  });
+  await leg("goals H2: only a change whose id is program-<16 hex> is part of a long goal; its run page and its change page link the goal, a change list row says it", async () => {
+    eq(["program-" + gid, "program-1a2b", "chg-one", "xprogram-" + gid, null, undefined].map((x) => model.goalIdOf(x as string)), [gid, null, null, null, null, null], "ids");
+    ok(draw(sh.PartOfGoal, { changeId: `program-${gid}` }).includes(`href="#goal/${gid}"`) && draw(sh.PartOfGoal, { changeId: `program-${gid}`, link: false }).includes("Part of a long goal") && !draw(sh.PartOfGoal, { changeId: `program-${gid}`, link: false }).includes("href"), "the link");
+    eq(draw(sh.PartOfGoal, { changeId: "chg-one" }) + draw(sh.PartOfGoal, { changeId: null }), "", "any other change");
+    const wd = await import(join(ui, "components/WorkDetail.tsx")), run = (id: string): string => { const d = { ...row({ verdict: "VERIFIED", status: "completed", title: "Part one", change_id: id }), stages: [], stages_completed: [], receipt: null, acceptance: [], not_proven: [], not_proven_plain: [] }; return draw(wd.RunPage, { r: d, d, err: null, section: "overview", back: null, bucket: "delivered", onDismiss: () => {}, onGone: () => {} }); };
+    ok(run(`program-${gid}`).includes(`href="#goal/${gid}"`) && !run("chg-one").includes("Part of a long goal"), "run page");
+    const chg = (id: string) => ({ change_id: id, request_ref: null, repo: "acme/api", status: "completed", pr_url: null, pr_state: null, verdict: "VERIFIED", last_run: null, run_count: 1, tampered: false, cost_usd: 1, partial_usd: 0, measured_sessions: 1, total_sessions: 1, decision_count: 0, approval_count: 0, deploy: null, first_seen: "2026-12-01T00:00:00Z", last_seen: "2026-12-01T00:00:00Z" });
+    const det = (id: string) => draw(ch.ChangePage, { c: { ...chg(id), runs: [], runs_truncated: false, unsigned_decision_count: 0, unsigned_approval_count: 0, unsigned_deploy_count: 0, unsigned_link_count: 0, policy_decisions: [], approvals: [], deploys: [], links: [] }, err: null, section: "overview", back: null });
+    ok(det(`program-${gid}`).includes(`href="#goal/${gid}"`) && !det("chg-one").includes("Part of a long goal"), "change page");
+    const rows = (id: string) => draw(ch.ChangeList, { page: { changes: [chg(id)], total: 1, next_cursor: null }, err: null, loading: false, st: { status: "", repo: "", q: "", cursors: [null] }, set: () => {}, repos: [], selected: null });
+    ok(rows(`program-${gid}`).includes("Part of a long goal · ") && draw(ch.ChangeList, { page: { changes: [chg(`program-${gid}`)], total: 1, next_cursor: null }, err: null, loading: false, st: { status: "", repo: "", q: "", cursors: [null] }, set: () => {}, repos: [], selected: null, goals: [goal()] }).includes("Add an invoice export.") && draw(sh.PartOfGoal, { changeId: `program-${gid}`, whole: true }).includes("All the parts of a long goal. <a href=\"#goal/" + gid) && !rows("chg-one").includes("long goal") && !/<a[^>]*><[^>]*>[^<]*<a /.test(rows(`program-${gid}`)), "change list row, with no link inside the row's link");
+  });
+  await leg("goals H3: #goals and #goal/<id> are routes that mark Goals in the sidebar; Goals sits after Pull request checks", () => {
+    eq([router.parse("#goals").hub, router.parse("#goals").goal, router.parse(`#goal/${gid}`).hub, router.parse(`#goal/${gid}`).goal, router.href.goal(gid)], ["goals", undefined, "goals", gid, `#goal/${gid}`], "routes");
+    const cur = (o: Record<string, unknown>): string[] => tags(shell(o), /<a href="(#[^"]+)"[^>]*aria-current="page"/g);
+    eq([cur({ hub: "goals" }), cur({ hub: "checks" })], [["#goals"], ["#checks"]], "current");
+    ok(shell({ hub: "goals" }).includes("<h1>Goals</h1>"), "page title");
+  });
+  await leg("goals H4: the palette opens Goals, once", () => {
+    const a = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }) as { label: string; go?: unknown }[];
+    eq(a.filter((x) => x.label === "Goals").length, 1, "rows");
+  });
+  await leg("goals H5: What is real today lists the goal page and its actions, each code only under Experimental, until a real run of a long goal is recorded", async () => {
+    const { FEATURES } = await import(join(ROOT, "loki-ts/src/cli/registry.ts"));
+    const rows = FEATURES.filter((f: { part: string }) => /^(Goals:|Start a long goal)/.test(f.part));
+    eq(rows.map((f: { evidence: { cls: string }; surface: string; state: string }) => [f.surface, f.state, f.evidence.cls]), [["hub", "live", "code-only"], ["hub", "live", "code-only"]], "the two rows");
+    ok(rows.every((f: { evidence: { basis: string } }) => /no long goal/i.test(f.evidence.basis) && !/program|stand-in/i.test(f.evidence.basis)), "the basis says what was not shown");
+    const g = pages.realGroups(pages.REAL), mine = (x: { part: string }[]) => x.filter((r) => /^(Goals:|Start a long goal)/.test(r.part)).length;
+    eq([mine(g.experimental), mine(g.proven), mine(g.notBuilt)], [2, 0, 0], "grouped");
+  });
+  await leg("goals H7: goals are read at most once a minute, one read at a time, never waited on; an older server, another machine and a failed read are told apart and keep the last answer", async () => {
+    data.resetGoals(); let calls = 0, at = 1_000_000, next: () => Promise<unknown> = async () => ({ read_at: "t", programs: [goal()], skipped: [] });
+    const get = (async () => { calls++; return next(); }) as never, now = () => at, settle = async (): Promise<void> => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
+    data.readGoals(false, get, now); data.readGoals(false, get, now); eq(calls, 1, "two asks while one is being read"); await settle();
+    eq([data.goalsSnapshot().data?.programs.length, data.goalsSnapshot().loading], [1, false], "read");
+    at += 30_000; data.readGoals(false, get, now); eq(calls, 1, "30 s later"); at += 31_000; next = async () => { throw new api.HttpError(502, "the status command took too long"); }; data.readGoals(false, get, now); await settle();
+    eq([calls, data.goalsSnapshot().data?.programs.length, data.goalsSnapshot().error], [2, 1, "the status command took too long"], "a failed read keeps the last answer and says why");
+    at += 61_000; next = async () => { throw new api.HttpError(403, "not this machine"); }; data.readGoals(false, get, now); await settle();
+    eq([data.goalsSnapshot().here, data.goalsSnapshot().served], [false, true], "another machine"); at += 61_000; data.readGoals(true, get, now); eq(calls, 3, "not read again once the server said it is another machine");
+    data.resetGoals(); calls = 0; next = async () => { throw new api.HttpError(404, "not found"); }; data.readGoals(false, get, now); await settle();
+    eq([data.goalsSnapshot().served, data.goalsSnapshot().error], [false, null], "an older server"); at += 61_000; data.readGoals(false, get, now); eq(calls, 1, "and it is not asked again");
+    data.resetGoals();
+  });
+
   // The Hub's own server with work in it: a folder with no remote, a repository, four pieces of work of which three share one change, and a repository
   // known only from its record. HOME is a folder of this fixture's own, so no real record is read or written.
   const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
@@ -1632,10 +1704,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       row({ run_id: "r2", origin_repo: "acme/web", issue_ref: "acme/web#7", title: "Keep the search text after a reload", verdict: "PARTIAL", status: "completed", cost_usd: 2.5, started_at: ago(30) }),
       row({ run_id: "r3", origin_repo: "acme/web", issue_ref: "acme/web#9", title: "Show a message when the upload is too large", verdict: "VERIFIED", status: "completed", started_at: ago(50) })];
     const chg = (id: string, o: Record<string, unknown>) => ({ change_id: id, request_ref: "acme/api#12", repo: "acme/api", status: "completed", pr_url: null, pr_state: null, verdict: "VERIFIED", last_run: null, run_count: 1, tampered: false, cost_usd: 1.25, partial_usd: 0, measured_sessions: 1, total_sessions: 1, decision_count: 0, approval_count: 0, deploy: null, first_seen: ago(3), last_seen: ago(3), ...o });
-    const changes = { changes: [chg("chg-1", {}), chg("chg-2", { request_ref: "acme/web#7", repo: "acme/web", verdict: "PARTIAL", cost_usd: 2.5 })], total: 2, next_cursor: null };
+    const pid = "1a2b3c4d5e6f7a8b", pchg = chg(`program-${pid}`, { request_ref: null, repo: "acme/api", last_seen: ago(1) });
+    const changes = { changes: [chg("chg-1", {}), chg("chg-2", { request_ref: "acme/web#7", repo: "acme/web", verdict: "PARTIAL", cost_usd: 2.5 }), pchg], total: 3, next_cursor: null };
+    // One goal waits on an answer, one finished: GET /v1/programs (lane B's route) as the contract fixes it.
+    const programs = { read_at: ago(0), skipped: [], programs: [goal({ repo: "acme/api" }), goal({ program_id: "9f8e7d6c5b4a3921", goal: "Move the settings page to the new layout.", state: "finished", waiting_for: null, questions: [], change_id: "program-9f8e7d6c5b4a3921" })] };
     const answers: Record<string, unknown> = {
       "/health": { version: "11.250.0", installed_version: "11.250.0", pid: 1 }, "/v1/workspace": { repos: ["api", "web", "some-folder"] }, "/v1/runs": { runs, total: 3, next_cursor: null },
-      "/v1/changes": changes, "/v1/stats": { since: null, runs_total: 3, runs_finished: 3, runs_running: 0, blocked_waiting: 0, verified_rate: 0.67, breakdown: { verified: 2, failed: 1, already_satisfied: 0, other: 0 }, verified_unchecked: 0, cost: { measured_usd: 3.75, measured_runs: 2, partial_usd: 0, partial_runs: 0, label: "partial" } },
+      "/v1/changes": changes, [`/v1/changes/program-${pid}`]: { ...pchg, runs: [], runs_truncated: false, unsigned_decision_count: 0, unsigned_approval_count: 0, unsigned_deploy_count: 0, unsigned_link_count: 0, policy_decisions: [], approvals: [], deploys: [], links: [] },
+      "/v1/programs": programs, "/v1/stats": { since: null, runs_total: 3, runs_finished: 3, runs_running: 0, blocked_waiting: 0, verified_rate: 0.67, breakdown: { verified: 2, failed: 1, already_satisfied: 0, other: 0 }, verified_unchecked: 0, cost: { measured_usd: 3.75, measured_runs: 2, partial_usd: 0, partial_runs: 0, label: "partial" } },
       "/v1/stats/outcomes": { cost_per_verified_usd: { value: 1.25, n: 1, label: "x", spend_usd: 1.25, priced_runs: 1, unpriced_runs: 0, verified_runs: 1 } },
       "/v1/work": { counts: { needs: 1, running: 0, delivered: 1, all: 2 }, hidden: { count: 0, examples: [] }, work: [["r1", "acme/api#12", "Round invoice totals to two decimals", "VERIFIED (signature not checked)", "delivered"], ["r2", "acme/web#7", "Keep the search text after a reload", "PARTIAL", "needs"]].map(([id, ref, title, label, bucket]) => ({ id: `issue:${ref}`, change_id: `chg-${id}`, issue_ref: ref, title, origin_repo: ref!.split("#")[0], label, reason: null, holds: null, bucket, attempts: 1, cost_usd_total: 1.25,
         latest: { source_id: "s", run_id: id, status: "completed", current_stage: null, started_at: ago(3), ended_at: ago(2), cost_usd: 1.25, elapsed_s: 600, pr_url: null, pr_draft: null }, runs: [] })) },
@@ -1665,8 +1741,15 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const empty = createApp({ dbPath: ":memory:", uiDir: dist, repoDir: ROOT, loopbackOnly: true, ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
     const real = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: empty.app.fetch });
     const busy = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: worked.app.fetch });
+    // The same fixed answers, except that the goals read never answers: the rest of the Hub must draw without it.
+    const slow = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: (q) => (new URL(q.url).pathname === "/v1/programs" ? new Promise<Response>(() => {}) : fixed.fetch(q)) });
+    // The same answers with the goal's own part run in Needs you (a SPEC_CONFLICT part, as GET /v1/work buckets it): the goal's question is the part's question.
+    const withPart = answers["/v1/work"] as { work: Record<string, any>[] };
+    const partRun = { ...withPart.work[1], id: `change:program-${gid}`, change_id: `program-${gid}`, issue_ref: null, title: "Write the CSV", origin_repo: "acme/api", label: "SPEC_CONFLICT", bucket: "needs", latest: { ...withPart.work[1]!.latest, run_id: "e10-1" } };
+    const parted = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: (q) => (new URL(q.url).pathname === "/v1/work" ? json({ ...withPart, counts: { needs: 2, running: 0, delivered: 1, all: 3 }, work: [...withPart.work, partRun] }) : fixed.fetch(q)) });
     const b = await chromium.launch({ executablePath: browser });
-    const F = `http://127.0.0.1:${fixed.port}/`, E = `http://127.0.0.1:${real.port}/`, W = `http://127.0.0.1:${busy.port}/`;
+    const P = `http://127.0.0.1:${parted.port}/`;
+    const F = `http://127.0.0.1:${fixed.port}/`, E = `http://127.0.0.1:${real.port}/`, W = `http://127.0.0.1:${busy.port}/`, S = `http://127.0.0.1:${slow.port}/`;
     const open = async (url: string, width: number, colorScheme: "light" | "dark", ready: string) => {
       const p = await b.newPage({ viewport: { width, height: width < 620 ? 812 : 900 }, colorScheme, reducedMotion: "reduce" });
       p.setDefaultTimeout(10_000); await p.goto(url); await p.waitForSelector(ready); return p;
@@ -1707,6 +1790,42 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         for (let i = 0; i < 4; i++) await step("k");
         eq(seen, ["#work/chg-one", "#work/r-b", "#work/chg-one", "#work/r-plain"], "up"); await p.close();
       });
+      await leg("goals H1b: with one goal waiting and one piece of work waiting, Needs you counts both, lists the goal first, and each row opens its own page", async () => {
+        const p = await open(`${F}#needs`, 1280, "light", ".list a.row[data-goal]");
+        eq(await p.evaluate(() => ({ n: document.querySelector('.nav a[href="#needs"] .n')?.textContent, rows: [...document.querySelectorAll(".list a.row")].map((a) => a.getAttribute("href")), goals: document.querySelectorAll(".list a.row[data-goal]").length })), { n: "2", rows: [`#goal/${gid}`, "#work/chg-r2"], goals: 1 }, "count and rows");
+        await snap(p, "needs-goal-1280-light"); await p.click(".list a.row[data-goal]"); eq(await p.evaluate(() => location.hash), `#goal/${gid}`, "the goal row"); await p.goBack();
+        await p.waitForSelector(".list a.row[data-goal]"); await p.click('.list a.row[href="#work/chg-r2"]'); eq(await p.evaluate(() => location.hash), "#work/chg-r2", "the work row"); await p.close();
+      });
+      await leg("goals H1d: a waiting goal and its own SPEC_CONFLICT part run are one thing in Needs you: the number, the line above the list and the rows count the goal once, and j and k keep the list on screen", async () => {
+        const p = await open(`${P}#needs`, 1280, "light", ".list a.row[data-goal]");
+        await p.waitForFunction(() => document.querySelectorAll(".list a.row").length >= 2);
+        eq(await p.evaluate(() => ({ n: document.querySelector('.nav a[href="#needs"] .n')?.textContent, rows: [...document.querySelectorAll(".list a.row")].map((a) => a.getAttribute("href")), line: document.querySelector(".lh p")?.textContent, where: document.querySelector(".list a.row[data-goal] .m")?.textContent })),
+          { n: "2", rows: [`#goal/${gid}`, "#work/chg-r2"], line: "1 long goal and 1 piece of work.", where: "acme/api \u00b7 Waiting for you: 1 question." }, "one goal row, one piece of work, a number that agrees");
+        const at = (): Promise<{ hash: string; rows: number; on: string | null }> => p.evaluate(() => ({ hash: location.hash, rows: document.querySelectorAll(".list a.row").length, on: (document.activeElement as HTMLElement | null)?.getAttribute("data-goal") ?? null }));
+        await p.keyboard.press("j"); eq(await at(), { hash: "#needs", rows: 2, on: gid }, "j steps onto the goal and stays on the list");
+        await p.keyboard.press("j"); await p.waitForFunction(() => location.hash === "#work/chg-r2"); eq((await at()).rows, 2, "j goes on to the first piece of work, the list still there");
+        await p.keyboard.press("k"); eq(await at(), { hash: "#work/chg-r2", rows: 2, on: gid }, "k goes back to the goal and the list stays");
+        await p.keyboard.press("Enter"); await p.waitForFunction((x: string) => location.hash === `#goal/${x}`, gid); await p.close();
+      });
+      await leg("goals H1e: search and the label filter treat a goal row like any row: its words are searched, and a label other than All leaves it out", async () => {
+        const p = await open(`${F}#needs`, 1280, "light", ".list a.row[data-goal]");
+        await p.fill(".lfind", "invoice"); await p.waitForFunction(() => document.querySelectorAll(".list a.row[data-goal]").length === 1); // the goal's words; the work row is searched on the server, which this fixture does not do
+        await p.fill(".lfind", "zebra"); await p.waitForFunction(() => document.querySelectorAll(".list a.row[data-goal]").length === 0); await p.fill(".lfind", "");
+        await p.waitForSelector(".list a.row[data-goal]"); await p.click('.filters button:has-text("Verified")'); await p.waitForFunction(() => document.querySelectorAll(".list a.row[data-goal]").length === 0);
+        await p.click('.filters button:has-text("All")'); await p.waitForSelector(".list a.row[data-goal]"); await p.close();
+      });
+      await leg("goals H2b: a program change says it is part of a long goal in the list, and its page links the goal", async () => {
+        const l = await open(`${F}#changes`, 1280, "light", ".list a.row");
+        eq(await l.evaluate(() => [...document.querySelectorAll(".list a.row")].filter((a) => /Part of a long goal/.test(a.textContent ?? "")).map((a) => a.getAttribute("href"))), [`#change/program-${gid}`], "the row");
+        eq(await l.evaluate(() => { const a = [...document.querySelectorAll<HTMLElement>(".list a.row")].find((x) => /Part of a long goal/.test(x.textContent ?? ""))!, s = a.querySelector<HTMLElement>(".s")!, t = s.firstChild!, r = document.createRange(); r.setStart(t, 0); r.setEnd(t, 19); const b = r.getBoundingClientRect(), o = s.getBoundingClientRect(); return [t.textContent!.slice(0, 19), b.width > 0 && b.right <= o.right + 1 && b.left >= o.left - 1, a.querySelector(".t")!.textContent]; }), ["Part of a long goal", true, "Add an invoice export."], "the words are inside the row's visible box, and the goal is named"); await l.close();
+        const p = await open(`${F}#change/program-${gid}`, 1280, "light", ".partof");
+        eq(await p.evaluate(() => document.querySelector(".partof a")?.getAttribute("href")), `#goal/${gid}`, "the link");
+        eq(await p.evaluate(() => [document.querySelector(".dh h2")?.textContent, getComputedStyle(document.querySelector(".partof a")!).textDecorationLine]), ["Add an invoice export.", "underline"], "the goal named, the link looks like one"); await p.close();
+      });
+      await leg("goals H7b: a goals read that never answers holds nothing up: the work rows and the count draw, with no goal row and no error", async () => {
+        const p = await open(`${S}#needs`, 1280, "light", ".list a.row");
+        eq(await p.evaluate(() => ({ n: document.querySelector('.nav a[href="#needs"] .n')?.textContent, goals: document.querySelectorAll("[data-goal]").length, err: document.querySelectorAll(".err").length })), { n: "1", goals: 0, err: 0 }, "drawn without it"); await p.close();
+      });
       await leg("frame D3b: at 375 px every table stacks with its column names and the page never scrolls sideways", async () => {
         const list = await open(`${W}#needs`, 375, "light", ".list a.row"); // the filters stay folded, so the first piece of work is on the first screen
         const top = await list.evaluate(() => document.querySelector(".list a.row")!.getBoundingClientRect().top); ok(top < 350, `the first piece of work starts at ${top} px`);
@@ -1725,11 +1844,12 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.close();
         }
       });
-      await leg("frame D8: axe-core finds nothing on the frame's pages, at desktop and 375 px, in light and dark", async () => {
-        const bad: string[] = [];
+      await leg("frame D8 (goals H6): axe-core finds nothing on the frame's pages, with goals in them, at desktop and 375 px, in light and dark", async () => {
+        const bad: string[] = [], goalsPage = !/Stand-in for the Goals page/.test((await import("node:fs")).readFileSync(join(ui, "components/Goals.tsx"), "utf8"));
         const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["overview", `${F}#overview`, ".tile"], ["changes", `${F}#changes`, ".list .row"], ["real", `${F}#real`, ".tw td"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
           ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".tiles .t-ac"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"],
-          ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"], ["get-started", `${F}#get-started`, "#gs-h"], ["connect", `${F}#connect`, "#net-h"]];
+          ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"], ["get-started", `${F}#get-started`, "#gs-h"], ["connect", `${F}#connect`, "#net-h"],
+          ["needs-goal", `${F}#needs`, ".list a.row[data-goal]"], ["change-of-goal", `${F}#change/program-${gid}`, ".partof"], ["goals", `${F}#goals`, goalsPage ? ".list a.row[data-goal]" : ".body > *"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
           for (const [name, url, ready] of at) {
             const p = await open(url, w, theme, ready);
@@ -1755,7 +1875,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await p.keyboard.press("Escape"); eq([await focus(), await p.evaluate(() => document.querySelectorAll(".app.nav-open").length)], ["iconbtn menubtn", 0], "closed");
         eq(await p.evaluate(() => document.querySelector('.nav a[href="#checks"] .n')?.textContent), "1 with a failing test", "the red count read from the checks route"); await p.close();
       });
-    } finally { await b.close(); fixed.stop(true); real.stop(true); busy.stop(true); }
+    } finally { await b.close(); fixed.stop(true); real.stop(true); busy.stop(true); slow.stop(true); parted.stop(true); }
   }
   worked.close?.(); process.env.HOME = was.home; if (was.tmp === undefined) delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; else process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = was.tmp; rmSync(box, { recursive: true, force: true });
 }

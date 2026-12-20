@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { choicesOf as choicesOfRuns } from "../components/FilterBar";
 import { getPrState, getRepoIssues, getRunDetail, getStartRequest, getWork, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type RunRow, type StartAck, type WhoAmI, type Workspace, type WorkQuery, type WorkResponse } from "../api";
-import { isRunning, runKey, repoName, startView, tenancyFrom, type PrView } from "./model";
+import { isRunning, runKey, repoName, startView, tenancyFrom, type GoalRow, type PrView } from "./model";
 import { hubGet, isRedCheck, type CheckLike } from "./pages";
 
 export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder name, for runs that name no repository */ folders: Readonly<Record<string, string>>; blocked: ReadonlySet<string>; error: string | null; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean }
@@ -247,4 +247,38 @@ export function useFilterChoices(): import("../components/FilterBar").FilterChoi
   const [c, setC] = useState<import("../components/FilterBar").FilterChoices>({ repos: [], runners: [], actors: [], models: [] });
   useEffect(() => { let live = true; listAllRuns({}, 2).then((r) => { if (live) setC(choicesOfRuns(r.runs)); }).catch(() => {}); return () => { live = false; }; }, []);
   return c;
+}
+
+/** The one reader of goals (GET /v1/programs, read through the CLI's own status in each checkout this machine knows). Everything that shows a goal reads here:
+ *  the sidebar count, the Needs you rows, the Goals page. One answer is kept for the page's life; it is read again at most once a minute while a page is open
+ *  (a run's event stream asking sooner changes nothing), one read at a time, and never waited on: a slow or failed read leaves the last answer where it is
+ *  and the rest of the Hub draws as before. A server with no such route (older) and one that is not this machine (403) are told apart from a failure. */
+export const GOALS_EVERY_MS = 60_000;
+export interface GoalsRead { read_at: string; programs: GoalRow[]; skipped: { repo: string; why: string }[] }
+export interface GoalsState {
+  data: GoalsRead | null; error: string | null; loading: boolean;
+  /** false: this server has no goals route (an older Control Plane); nothing about goals is shown */ served: boolean;
+  /** false: the server said this is not the machine it runs on (403), so the folders cannot be read from here */ here: boolean;
+}
+const goalsInit: GoalsState = { data: null, error: null, loading: true, served: true, here: true };
+let goalsNow: GoalsState = goalsInit, goalsAt = 0, goalsBusy = false;
+const goalsSubs = new Set<(s: GoalsState) => void>();
+const goalsPut = (s: GoalsState): void => { goalsNow = s; for (const f of goalsSubs) f(s); };
+/** Read goals unless one was read (or is being read) in the last GOALS_EVERY_MS; force skips the wait. Never throws and never blocks a caller on the answer. */
+export function readGoals(force = false, get: <T>(path: string) => Promise<T> = hubGet, now: () => number = Date.now): void {
+  if (goalsBusy || (!force && goalsAt && now() - goalsAt < GOALS_EVERY_MS) || !goalsNow.served || !goalsNow.here) return;
+  goalsBusy = true; goalsAt = now();
+  get<GoalsRead>("/v1/programs").then((d) => goalsPut({ ...goalsNow, data: { read_at: d.read_at, programs: Array.isArray(d.programs) ? d.programs : [], skipped: Array.isArray(d.skipped) ? d.skipped : [] }, error: null, loading: false }),
+    (e: unknown) => goalsPut(notServed(e) ? { ...goalsNow, served: false, loading: false } : e instanceof HttpError && e.status === 403 ? { ...goalsNow, here: false, loading: false } : { ...goalsNow, error: (e as Error).message || "Could not read the goals.", loading: false }))
+    .finally(() => { goalsBusy = false; });
+}
+/** What was last read, without subscribing (a test reads it; pages use useGoals). */
+export const goalsSnapshot = (): GoalsState => goalsNow;
+/** Forget what was read (a test starts from nothing). */
+export function resetGoals(): void { goalsNow = goalsInit; goalsAt = 0; goalsBusy = false; goalsSubs.clear(); }
+export function useGoals(tick = 0): GoalsState {
+  const [s, setS] = useState<GoalsState>(goalsNow);
+  useEffect(() => { goalsSubs.add(setS); setS(goalsNow); readGoals(); const t = setInterval(() => readGoals(), GOALS_EVERY_MS); return () => { goalsSubs.delete(setS); clearInterval(t); }; }, []);
+  useEffect(() => { readGoals(); }, [tick]); // a run changing may mean a part changed; the wait above keeps this to one read a minute
+  return s;
 }

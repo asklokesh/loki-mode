@@ -4,11 +4,12 @@
 // detail, its events and stream, its checks, the pr-state route and the work list; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useState } from "react";
 import { continueRun, deleteRun, getDecisions, getPrState, getRunChecks, getRunDetail, getWork, getWorkItem, notServed, publishRun, stopRun, type CheckItem, type WorkCaps, type PrStateEntry, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, canContinue, canDo, continuesLine, continuesOf, earlierAttempts, fixableItems, fixNote, statusSentence, workCostLine, workHref, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
+import { ago, goalIdOf, canContinue, canDo, continuesLine, continuesOf, earlierAttempts, fixableItems, fixNote, statusSentence, workCostLine, workHref, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
 import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Chip } from "./WorkList";
+import { PartOfGoal } from "./Shell";
 import { Icon } from "./Icon";
 import { Timeline } from "./Timeline";
 import { RunTabs, type RunTab } from "./RunTabs";
@@ -271,6 +272,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
             {d?.merge?.state === true && d.merge.target ? <span>merges into {d.merge.target}</span> : null}
           </div>
           {status ? <p className="plain" role="status">{status}.</p> : null}
+          {goalIdOf(r.change_id ?? d?.change_id) ? <p className="plain"><PartOfGoal changeId={r.change_id ?? d?.change_id} /></p> : null}
           {d?.asked ? (() => { const a = d.asked, lines = a.split("\n"), long = lines.length > 4 || a.length > 360, head = long && !askedOpen ? `${lines.slice(0, 4).join("\n").slice(0, 360).replace(/\s+\S*$/, "")}...` : a; // CLEAN-TITLE: the whole request, under its short title
             return <div className="card"><div className="eyebrow">What was asked</div><p className="plain" style={{ whiteSpace: "pre-wrap" }}>{head}</p>{long ? <button className="more" onClick={() => setAskedOpen((o) => !o)}>{askedOpen ? "Show less" : "Show more"}</button> : null}</div>; })() : null}
           <RunTabs tabs={tabs} active={shown} onPick={pick} />

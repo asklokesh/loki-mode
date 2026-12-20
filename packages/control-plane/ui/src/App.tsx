@@ -19,8 +19,8 @@ import { GetStarted } from "./components/GetStarted";
 import { Connect } from "./components/Connect";
 import { Real } from "./components/Real";
 import { getKnowledge, getService, getWork, notServed, type RunRow, type WorkCounts, type WorkItem } from "./api";
-import { inFolder, repoList, useData, usePrState, useRedChecks, useRepoKnown, useSeen, useTableLabels, useTenancy, useTheme } from "./lib/data";
-import { bucket, bucketByLatest, isRunning, releaseLine, repoName, runKey, TITLES, VIEWS, workCountsSeen, workInRepo, type View } from "./lib/model";
+import { inFolder, repoList, useData, readGoals, useGoals, usePrState, useRedChecks, useRepoKnown, useSeen, useTableLabels, useTenancy, useTheme } from "./lib/data";
+import { bucket, bucketByLatest, countsWithGoals, goalInRepo, heldByGoal, isRunning, releaseLine, repoName, runKey, TITLES, VIEWS, workCountsSeen, workInRepo, type GoalRow, type View } from "./lib/model";
 import { href, parse, useRoute } from "./lib/router";
 
 const PAGE = 100;
@@ -30,7 +30,7 @@ const isListView = (v: View): v is ListView => v in VIEWS;
 /** The sidebar counts from GET /v1/work (one per piece of work) when this service serves it; null otherwise, and the caller counts the runs it loaded.
  *  They are counted the way the list picks its rows: the same repository filter (a full name asked of the server, a short name matched here) and
  *  "Mark as seen" applied, so a count and the list under it always agree. */
-function useWorkCounts(tick: number, repo: string | null, seen: ReadonlySet<string>, folders: Readonly<Record<string, string>>): WorkCounts | null {
+function useWorkCounts(tick: number, repo: string | null, seen: ReadonlySet<string>, folders: Readonly<Record<string, string>>, goals?: readonly GoalRow[]): WorkCounts | null {
   const [items, setItems] = useState<WorkItem[] | null>(null);
   const served = useRef(true);
   useEffect(() => {
@@ -41,7 +41,7 @@ function useWorkCounts(tick: number, repo: string | null, seen: ReadonlySet<stri
       .catch((e: unknown) => { if (notServed(e)) served.current = false; if (alive) setItems(null); });
     return () => { alive = false; };
   }, [tick, repo]); // eslint-disable-line react-hooks/exhaustive-deps -- folders arrive with the tick
-  return useMemo(() => (items ? workCountsSeen(items, seen) : null), [items, seen]);
+  return useMemo(() => (items ? workCountsSeen(items, seen, goals) : null), [items, seen, goals]);
 }
 
 /** The page of a folder whose runs name no GitHub repository: the same page a repository has, from the work made in that folder. The server's own
@@ -101,12 +101,16 @@ export function App() {
         const links = [...document.querySelectorAll<HTMLAnchorElement>(".list a.row")];
         if (links.length === 0) return;
         // Two rows can share an address (two pieces of work of one change): the step starts from the row last stepped to and passes over rows of the same address.
-        const on = (a: HTMLAnchorElement | undefined): boolean => a?.getAttribute("aria-current") === "true", to = (a: HTMLAnchorElement): string => a.getAttribute("href")!;
+        const on = (a: HTMLAnchorElement | undefined): boolean => a?.getAttribute("aria-current") === "true" || (!!a && a === document.activeElement), to = (a: HTMLAnchorElement): string => a.getAttribute("href")!;
         const i = on(links[rowAt.current]) ? rowAt.current : links.findIndex(on), by = e.key === "j" || e.key === "ArrowDown" ? 1 : -1;
         let n = i < 0 ? 0 : i + by;
         while (i >= 0 && links[n] && to(links[n]!) === to(links[i]!)) n += by;
         e.preventDefault();
-        if (links[n]) { rowAt.current = n; location.hash = to(links[n]!); links[n]!.scrollIntoView({ block: "nearest" }); }
+        if (links[n]) {
+          rowAt.current = n; links[n]!.scrollIntoView({ block: "nearest" });
+          // A goal row opens a page of its own, so stepping onto it only moves focus (Enter opens it); the next step goes on to the first piece of work.
+          if (links[n]!.hasAttribute("data-goal")) links[n]!.focus({ preventScroll: true }); else { location.hash = to(links[n]!); }
+        }
       } else if (cur && /^[1-9]$/.test(e.key)) {
         const tab = document.querySelectorAll<HTMLAnchorElement>(".tabs:not(.views) a")[Number(e.key) - 1];
         if (tab) { e.preventDefault(); location.hash = tab.getAttribute("href")!; }
@@ -121,12 +125,19 @@ export function App() {
   const scoped = useMemo(() => d.runs.filter(inRepo), [d.runs, repo]); // eslint-disable-line react-hooks/exhaustive-deps
   // Every run takes the bucket of its piece of work's latest attempt (an older server's list; GET /v1/work buckets the same way on the server).
   const bucketed = useMemo(() => { const m = bucketByLatest(scoped, (r) => bucket(r, d.blocked, seen, prs)); return scoped.map((r) => ({ r, b: m.get(runKey(r)) ?? bucket(r, d.blocked, seen, prs) })); }, [scoped, d.blocked, seen, prs]);
-  const runCounts = useMemo(() => ({
-    needs: bucketed.filter((x) => x.b === "needs").length, running: bucketed.filter((x) => x.b === "running").length,
-    delivered: bucketed.filter((x) => x.b === "delivered").length, all: bucketed.length,
-  }), [bucketed]);
-  const workCounts = useWorkCounts(d.tick, repo, seen, d.folders);
-  const counts: Record<string, number> = workCounts ? { ...workCounts } : runCounts;
+  // Goals that wait on a person join Needs you: counted here and listed first there. They are read apart (lib/data.ts useGoals) and never held up for.
+  // A goal waiting on a question stands for its own part runs, so those are left out of Needs you (one rule, heldByGoal, for the count and both lists).
+  const allGoals = useGoals(d.tick).data?.programs;
+  // Leaving a goal's page is when an answer may have just been sent: read again at once, so Needs you never says a question waits that was answered.
+  const wasGoal = useRef(false);
+  useEffect(() => { const on = route.hub === "goals" && !!route.goal; if (wasGoal.current && !on) readGoals(true); wasGoal.current = on; }, [route.hub, route.goal]);
+  const goals = useMemo(() => (repo && allGoals ? allGoals.filter((g) => goalInRepo(g, repo)) : allGoals), [allGoals, repo]); // a repository filter narrows goals too
+  const runCounts = useMemo(() => {
+    const own = bucketed.filter((x) => !(x.b === "needs" && heldByGoal(x.r.change_id, goals)));
+    return { needs: own.filter((x) => x.b === "needs").length, running: bucketed.filter((x) => x.b === "running").length, delivered: bucketed.filter((x) => x.b === "delivered").length, all: bucketed.length };
+  }, [bucketed, goals]);
+  const workCounts = useWorkCounts(d.tick, repo, seen, d.folders, goals);
+  const counts: Record<string, number> = countsWithGoals(workCounts ? { ...workCounts } : runCounts, goals);
   const repos = d.repos;
   const red = useRedChecks(repos, d.tick);
   const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
@@ -135,7 +146,7 @@ export function App() {
 
   const view = route.view;
   const listView: ListView = route.run || route.work || !isListView(view) ? last : view;
-  const rows = bucketed.filter((x) => listView === "all" || x.b === listView).map((x) => x.r);
+  const rows = bucketed.filter((x) => (listView === "all" || x.b === listView) && !(listView === "needs" && heldByGoal(x.r.change_id, goals))).map((x) => x.r);
   const sel = route.run ? `${route.run.source}/${route.run.run}` : null;
   const selRow = sel ? d.runs.find((r) => runKey(r) === sel) ?? null : null;
   const finished = useMemo(() => d.runs.filter((r) => !isRunning(r)).length, [d.runs]);
@@ -173,7 +184,7 @@ export function App() {
   );
   else main = (
     <div className="body" id="body">
-      <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={rows.slice(0, shown)} selected={sel} selectedWork={route.work?.id ?? null} filter={repo} folders={d.folders} seen={seen} onClearFilter={() => setRepo(null)} prs={listView === "delivered" ? prs : undefined}
+      <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={rows.slice(0, shown)} selected={sel} selectedWork={route.work?.id ?? null} filter={repo} folders={d.folders} seen={seen} onClearFilter={() => setRepo(null)} prs={listView === "delivered" ? prs : undefined} goals={goals}
         empty={d.loading ? "Loading" : listView === "needs" ? "Nothing waiting on you. New work starts from the button on the left." : "Nothing here yet."} more={Math.max(0, rows.length - shown)} onMore={() => setShown((n) => n + PAGE)} />
       {route.run
         ? <WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick} bucket={selRow ? bucket(selRow, d.blocked, seen, prs) : null} onDismiss={markSeen}
