@@ -93,6 +93,7 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   if (a.hasPr) {
     if (a.pr === "merged") return { bucket: "delivered", waiting: null };
     if (a.pr === "closed") return { bucket: "history", waiting: null };
+    if (!a.pr) return { bucket: "needs", waiting: { on: "review", why: "Loki has not read this pull request from GitHub yet. Open the Hub from the machine that runs Loki, or look at the pull request on GitHub." } };
     return { bucket: "needs", waiting: { on: "review", why: "The pull request is open and nobody has merged or closed it." } };
   }
   if (OK_VERDICT.test(v)) return { bucket: "delivered", waiting: null };
@@ -118,14 +119,18 @@ export function listWork(db: Db, q: WorkQuery) {
   const where = and(
     q.repo ? sql`lower(${runs.originRepo}) = ${q.repo.toLowerCase()}` : undefined, // Owner/Name and owner/name are one repository (GitHub ignores case)
     q.repos ? (q.repos.length ? inArray(sql`lower(${runs.originRepo})`, q.repos) : sql`0`) : undefined,
-    runFilterSql(q), // runner, actor, model, since
   );
-  // Every run in scope is read, so a count is a count of the store and never of a sample. The lookups below run once for all groups, in chunks.
-  const rows = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.runId)).all();
+  // Every run in scope is read, so a count is a count of the store and never of a sample, and the newest attempt of a piece of work is the newest even when
+  // a person, model or runner filter would not keep it. The filters choose pieces afterwards. The lookups below run once for all groups, in chunks.
+  const rows = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all();
   const verdictOf = (r: Row): string => String(effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) ?? "UNKNOWN");
   const groups = new Map<string, Row[]>();
   for (const r of rows) { const g = groupOf(r); const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
-  if (q.change !== undefined) for (const [g, list] of groups) if (g !== q.change && !list.some((r) => changeOf(r) === q.change)) groups.delete(g);
+  if (q.change !== undefined) for (const [g, list] of groups) if (g !== q.change && !list.some((r) => changeOf(r) === q.change || r.runId === q.change)) groups.delete(g);
+  // runner, person and model keep a piece that has an attempt by them; the period keeps a piece whose newest attempt started in it.
+  const by = runFilterSql({ ...q, since: undefined });
+  const byKeys = by ? new Set(db.select({ sourceId: runs.sourceId, runId: runs.runId }).from(runs).where(by).all().map(keyOf)) : null;
+  for (const [g, list] of groups) if ((byKeys && !list.some((r) => byKeys.has(keyOf(r)))) || (q.since && (list[0]!.startedAt ?? "") < q.since)) groups.delete(g);
   const latests = [...groups.values()].map((l) => l[0]!);
 
   // A single run with no issue, no pull request and a text task may be a Loki command typed as a task: its title and seal decide (hiddenRun).
@@ -135,21 +140,23 @@ export function listWork(db: Db, q: WorkQuery) {
   readTitles(maybeHidden);
   const sealed = new Set(maybeHidden.length ? eventsOf(db, maybeHidden, eq(events.type, "receipt.sealed")).keys() : []);
 
+  // The pull request of a piece of work is the newest attempt's that has one: a later attempt that opened none does not take it away.
+  const prOf = (list: Row[]): Row | undefined => list.find((r) => !!r.prUrl);
   const prs = new Map<string, { state: string; draft: boolean | null; checked_at: string }>();
-  for (const urls of chunk([...new Set(latests.map((r) => r.prUrl).filter((u): u is string => !!u))])) for (const x of db.select().from(prState).where(inArray(prState.prUrl, urls)).all()) prs.set(x.prUrl, { state: x.state, draft: x.draft === null ? null : x.draft === 1, checked_at: x.checkedAt });
+  for (const urls of chunk([...new Set([...groups.values()].map((l) => prOf(l)?.prUrl).filter((u): u is string => !!u))])) for (const x of db.select().from(prState).where(inArray(prState.prUrl, urls)).all()) prs.set(x.prUrl, { state: x.state, draft: x.draft === null ? null : x.draft === 1, checked_at: x.checkedAt });
   const acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
   // The outcome event is read only for a failure that has no pull request: the one place a next step decides whether anyone is waiting.
-  const failedNoPr = latests.filter((r) => r.endedAt && !r.prUrl && !OK_VERDICT.test(verdictOf(r)) && !INTEGRITY_VERDICT.test(verdictOf(r)) && !/^(SPEC_CONFLICT|PARTIAL|STOPPED|CANCELLED)/.test(verdictOf(r)));
+  const failedNoPr = latests.filter((r) => r.endedAt && !prOf(groups.get(groupOf(r))!) && !OK_VERDICT.test(verdictOf(r)) && !INTEGRITY_VERDICT.test(verdictOf(r)) && !/^(SPEC_CONFLICT|PARTIAL|STOPPED|CANCELLED)/.test(verdictOf(r)));
   const outcomes = failedNoPr.length ? eventsOf(db, failedNoPr, eq(events.type, "outcome")) : new Map<string, EventEnvelope[]>();
 
   interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; hidden: boolean }
   const items: Item[] = [];
   for (const [id, list] of groups) {
-    const latest = list[0]!, pr = latest.prUrl ? prs.get(latest.prUrl) : undefined;
+    const latest = list[0]!, prUrl = prOf(list)?.prUrl, pr = prUrl ? prs.get(prUrl) : undefined;
     let bucket: Item["bucket"], waiting: Waiting | null = null, ack: Item["ack"] = null;
     if (!latest.endedAt) bucket = "running";
     else {
-      const w = waitingOf({ verdict: verdictOf(latest), pr: pr?.state, hasPr: !!latest.prUrl, outcome: (outcomes.get(keyOf(latest))?.findLast((e) => e.type === "outcome")?.data as Record<string, unknown> | undefined) ?? null });
+      const w = waitingOf({ verdict: verdictOf(latest), pr: pr?.state, hasPr: !!prUrl, outcome: (outcomes.get(keyOf(latest))?.findLast((e) => e.type === "outcome")?.data as Record<string, unknown> | undefined) ?? null });
       bucket = w.bucket; waiting = w.waiting;
       const a = acks.get(id);
       if (waiting && a && a.runId === latest.runId) { bucket = "history"; waiting = null; ack = { by: a.actor, at: a.at }; }
@@ -185,7 +192,7 @@ export function listWork(db: Db, q: WorkQuery) {
   // The page's own reads: titles, the display events of PARTIAL attempts, the stage of running ones.
   const pageRows = page.flatMap((w) => w.list);
   readTitles(pageRows);
-  const partial = page.map((w) => w.latest).filter((r) => r.endedAt && verdictOf(r) === "PARTIAL");
+  const partial = page.flatMap((w) => w.list.slice(0, WORK_MAX_ATTEMPTS)).filter((r) => r.endedAt && verdictOf(r) === "PARTIAL");
   const displayEvs = partial.length ? eventsOf(db, partial, inArray(events.type, DISPLAY_TYPES)) : new Map<string, EventEnvelope[]>();
   const running = page.map((w) => w.latest).filter((r) => !r.endedAt);
   const stageEvs = running.length ? eventsOf(db, running, like(events.type, "stage.%")) : new Map<string, EventEnvelope[]>();
@@ -195,12 +202,12 @@ export function listWork(db: Db, q: WorkQuery) {
     return { label: d.display_label ?? verdictOf(r), reason: d.display_reason, holds: d.holds };
   };
   const work = page.map((w) => {
-    const latest = w.latest, lp = parseRun(latest), l = label(latest), costs = w.list.map((r) => r.costUsd), pr = latest.prUrl ? prs.get(latest.prUrl) : undefined;
+    const latest = w.latest, lp = parseRun(latest), l = label(latest), costs = w.list.map((r) => r.costUsd), prRun = prOf(w.list), pr = prRun?.prUrl ? prs.get(prRun.prUrl) : undefined;
     return {
       id: w.id, change_id: changeOf(latest), issue_ref: latest.issueRef, title: titleFor(w), origin_repo: w.list.map((r) => r.originRepo).find((o) => !!o) ?? null,
       label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, ack: w.ack, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
-      pr: latest.prUrl ? { url: latest.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? lp.pr_draft, checked_at: pr?.checked_at ?? null } : null,
+      pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
         started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl,
@@ -323,14 +330,17 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ ...listWork(db, { bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, repos) }), caps: capsOf(c, null) });
   });
   // A person says "I have seen this" about a piece of work that waits on them. The server keeps who and when, so every browser agrees; the mark holds for the
-  // attempt it was given on, and a later attempt puts the work back in front of people. Only work that is waiting can be marked.
+  // attempt it was given on (the body names it, so a person never marks an attempt they have not seen), and a later attempt puts the work back in front of people. Only work that is waiting can be marked.
   const ackable = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]) => (c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json") && probeAllowed(ctx, c);
-  app.post("/v1/work/:id/ack", (c) => {
+  app.post("/v1/work/:id/ack", async (c) => {
     if (!ackable(c)) return c.json({ error: "acknowledging needs a JSON request from this machine or with the Hub's token", code: "ack_refused" }, 403);
     const id = c.req.param("id");
     if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
+    const seen = ((await c.req.json().catch(() => null)) as { run_id?: unknown } | null)?.run_id;
+    if (typeof seen !== "string" || !seen || seen.length > 300) return c.json({ error: "run_id is the attempt the person was looking at", code: "bad_run_id" }, 400);
     const w = listWork(db, { include_hidden: true, repos: scopedRepos(), change: id }).work[0];
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
+    if (w.latest.run_id !== seen) return c.json({ error: "A newer attempt has arrived. Open it.", code: "newer_attempt", run_id: w.latest.run_id }, 409);
     if (w.bucket !== "needs") return c.json({ error: "Nothing is waiting on a person for this work.", code: "not_waiting" }, 409);
     const row = { workId: w.id, runId: w.latest.run_id, actor: actorLabel("local"), at: new Date().toISOString() };
     db.insert(workAcks).values(row).onConflictDoUpdate({ target: workAcks.workId, set: row }).run();

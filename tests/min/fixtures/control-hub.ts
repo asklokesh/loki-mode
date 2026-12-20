@@ -1117,10 +1117,11 @@ await leg("LANE 7 acknowledge: kept on the server with who and when, holds for t
   await put(t, "s1", "l7-ok", { ...R, issue: "acme/api#21", verdict: "FAILED" });
   const id = "issue:acme/api#20";
   eq((await post(t, `/v1/work/${encodeURIComponent(id)}/ack`, { ctype: "text/plain", raw: "{}" })).status, 403, "JSON only");
-  const nw = await post(t, `/v1/work/${encodeURIComponent("issue:acme/api#21")}/ack`);
+  const nw = await post(t, `/v1/work/${encodeURIComponent("issue:acme/api#21")}/ack`, { body: { run_id: "l7-ok" } });
   eq([nw.status, nw.json.code], [409, "not_waiting"], "nothing waits on a person for a failure with no next step");
-  eq((await post(t, `/v1/work/${encodeURIComponent("issue:nope#1")}/ack`)).status, 404, "unknown work");
-  const a = await post(t, `/v1/work/${encodeURIComponent(id)}/ack`);
+  eq((await post(t, `/v1/work/${encodeURIComponent("issue:nope#1")}/ack`, { body: { run_id: "x" } })).status, 404, "unknown work");
+  eq((await post(t, `/v1/work/${encodeURIComponent(id)}/ack`)).status, 400, "the attempt the person saw must be named");
+  const a = await post(t, `/v1/work/${encodeURIComponent(id)}/ack`, { body: { run_id: "l7-a1" } });
   eq([a.status, a.json.ok, a.json.run_id, typeof a.json.by, typeof a.json.at], [200, true, "l7-a1", "string", "string"], `ack ${a.text}`);
   const one = (await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work;
   eq([one.bucket, one.waiting, one.ack.by === a.json.by, one.ack.at === a.json.at], ["history", null, true, true], "gone from Needs you, with who and when");
@@ -1128,7 +1129,7 @@ await leg("LANE 7 acknowledge: kept on the server with who and when, holds for t
   eq(audits(t, "work.ack").map((x) => x.target), [id], "audited");
   await put(t, "s1", "l7-a2", { ...R, issue: "acme/api#20", verdict: "PARTIAL" });
   eq((await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work.bucket, "needs", "a later attempt puts it back");
-  await post(t, `/v1/work/${encodeURIComponent(id)}/ack`);
+  await post(t, `/v1/work/${encodeURIComponent(id)}/ack`, { body: { run_id: "l7-a2" } });
   const del = await t.app.fetch(new Request(`http://127.0.0.1/v1/work/${encodeURIComponent(id)}/ack`, { method: "DELETE", headers: { host: "127.0.0.1" } }), LOOP);
   eq([del.status, (await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work.bucket], [200, "needs"], "undone");
   t.close();
@@ -1156,6 +1157,94 @@ await leg("LANE 7 one verified number: pieces of work, verified among the ended 
   const r = (await call(t, "/v1/work")).json.results;
   eq([r.pieces, r.ended, r.running, r.verified, r.spend_usd, r.unpriced, r.cost_per_verified_usd, r.cost_per_verified_n, r.since], [4, 3, 1, 2, 10, 1, 3, 2, null], "results");
   eq((await call(t, "/v1/work?since=2999-01-01")).json.results.pieces, 0, "the period filters it, and says which period");
+  t.close();
+});
+
+// Plants for the legs below (each applied alone, then restored): L7-10 waitingOf/listWork take the pull request of the newest attempt only; L7-11 the
+// orderBy of listWork loses asc(runs.sourceId); L7-12 `partial` is built from w.latest again; L7-13 waitingOf says the pull request is open when no state was read,
+// or mountPrState asks for the newest 300 urls again; L7-14 the ack route ignores the body's run_id; L7-15 the run filter goes back into the runs query;
+// L7-16 the since filter goes back into the runs query; L7-17 factsOf and changeFacts stop resolving a stream event's old run id; L7-18 listWork matches changeOf only.
+await leg("LANE 7 the pull request belongs to the work, not to the newest attempt, and an unread one is not called open", async () => {
+  const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  const nums = (r: string) => Array.from({ length: 80 }, (_, i) => i + 1).map((i) => ({ number: i + (r === "r1" ? 0 : r === "r2" ? 100 : r === "r3" ? 200 : 300), state: "MERGED", mergedAt: "2026-12-01T00:00:00Z", isDraft: false }));
+  const gh = async (argv: string[]) => argv[0] === "pr" && argv[1] === "list" ? { code: 0, stdout: JSON.stringify(nums(argv[argv.indexOf("--repo") + 1]!.split("/")[1]!)), stderr: "" } : { code: 1, stdout: "", stderr: "no" };
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ghImpl: gh as never });
+  const R = { repo: "acme/api" };
+  await put(t, "s1", "l7-q1", { ...R, issue: "acme/api#7", verdict: "VERIFIED", pr: PRU(7) }); setPr(t, PRU(7), "open");
+  await put(t, "s1", "l7-q2", { ...R, issue: "acme/api#7", verdict: "FAILED" });
+  await put(t, "s1", "l7-m1", { ...R, issue: "acme/api#8", verdict: "VERIFIED", pr: PRU(8) }); setPr(t, PRU(8), "merged");
+  await put(t, "s1", "l7-m2", { ...R, issue: "acme/api#8", verdict: "FAILED" });
+  await put(t, "s1", "l7-u1", { ...R, issue: "acme/api#9", verdict: "VERIFIED", sealed: true, pr: PRU(9) }); attest(t, "l7-u1");
+  const w = Object.fromEntries((await call(t, "/v1/work")).json.work.map((x: any) => [x.issue_ref, [x.bucket, x.waiting?.on ?? null, x.pr?.url ?? null, x.pr?.state ?? null, x.waiting?.why ?? ""]]));
+  eq(w["acme/api#7"].slice(0, 4), ["needs", "review", PRU(7), "open"], "a later failed attempt without a pull request leaves the open one in Needs you");
+  eq(w["acme/api#8"].slice(0, 4), ["delivered", null, PRU(8), "merged"], "a merged pull request stays delivered after a later failure");
+  eq([w["acme/api#9"][0], w["acme/api#9"][3], /nobody has merged/.test(w["acme/api#9"][4]), /not read/.test(w["acme/api#9"][4])], ["needs", null, false, true], `an unread pull request is said to be unread: ${JSON.stringify(w["acme/api#9"])}`);
+  // 320 pull requests in four repositories: every one is asked about in the end, not the newest 300
+  for (let i = 0; i < 320; i++) await put(t, "s1", `l7-big${i}`, { repo: `acme/r${1 + Math.floor(i / 80)}`, issue: `acme/r${1 + Math.floor(i / 80)}#${(i % 80) + 1}`, verdict: "FAILED", pr: `https://github.com/acme/r${1 + Math.floor(i / 80)}/pull/${(i % 80) + 1 + 100 * Math.floor(i / 80)}` });
+  const big = () => call(t, "/v1/work?repo=acme/r1&limit=1").then(async () => { let c = { needs: 0, delivered: 0 }; for (const r of ["r1", "r2", "r3", "r4"]) { const x = (await call(t, `/v1/work?repo=acme/${r}&limit=1`)).json.counts; c = { needs: c.needs + x.needs, delivered: c.delivered + x.delivered }; } return c; });
+  for (let pass = 0; pass < 4; pass++) { await call(t, "/v1/pr-state"); for (let i = 0; i < 40 && (await call(t, "/v1/pr-state")).json.checking; i++) await new Promise((r) => setTimeout(r, 25)); }
+  eq(await big(), { needs: 0, delivered: 320 }, "all 320 were read");
+  t.close();
+});
+
+await leg("LANE 7 paging: runs with one start time on two sources are each listed once, and an older attempt keeps its PARTIAL label", async () => {
+  const t = mk(), R = { repo: "acme/api" };
+  await put(t, "sB", "l7-t1", { ...R, issue: "acme/api#60", verdict: "FAILED" });
+  await put(t, "sA", "l7-t2", { ...R, issue: "acme/api#61", verdict: "FAILED" });
+  await put(t, "sA", "l7-t3", { ...R, issue: "acme/api#62", verdict: "FAILED" });
+  t.db.$client.query("update runs set started_at = '2026-12-05T00:00:00.000Z' where run_id like 'l7-t%'").run();
+  const seen: string[] = []; let cur: string | null = null, pages = 0;
+  do { const r: any = await call(t, `/v1/work?include_hidden=1&limit=1${cur ? `&cursor=${encodeURIComponent(cur)}` : ""}`); seen.push(...r.json.work.map((w: any) => w.latest.run_id)); cur = r.json.next_cursor; ok(++pages < 6, "paging does not end"); } while (cur);
+  eq([...seen].sort(), ["l7-t1", "l7-t2", "l7-t3"], "every run once");
+  await put(t, "s1", "l7-pc1", { ...R, issue: "acme/api#19", verdict: "PARTIAL", sealed: true }); attest(t, "l7-pc1");
+  await put(t, "s1", "l7-pc2", { ...R, issue: "acme/api#19", verdict: "PARTIAL", sealed: true }); attest(t, "l7-pc2");
+  const row = (await call(t, "/v1/work")).json.work.find((x: any) => x.issue_ref === "acme/api#19");
+  eq(row.runs.map((r: any) => [r.run_id, r.label]), [["l7-pc2", "PARTIAL"], ["l7-pc1", "PARTIAL"]], "an earlier attempt is labelled as its run page labels it");
+  t.close();
+});
+
+await leg("LANE 7 acknowledge names the attempt the person saw: a newer attempt is refused", async () => {
+  const t = mk(), R = { repo: "acme/api" }, id = encodeURIComponent("issue:acme/api#70");
+  await put(t, "s1", "l7-g1", { ...R, issue: "acme/api#70", verdict: "PARTIAL" });
+  await put(t, "s1", "l7-g2", { ...R, issue: "acme/api#70", verdict: "SPEC_CONFLICT" });
+  const r = await post(t, `/v1/work/${id}/ack`, { body: { run_id: "l7-g1" } });
+  eq([r.status, r.json.code, r.json.error], [409, "newer_attempt", "A newer attempt has arrived. Open it."], "the old attempt cannot hide the question");
+  eq((await call(t, "/v1/work")).json.counts.needs, 1, "the question is still in Needs you");
+  t.close();
+});
+
+await leg("LANE 7 a person, model or period filter chooses pieces and never changes what the work waits on or what it cost", async () => {
+  const t = mk(), R = { repo: "acme/api" };
+  await put(t, "s1", "l7-f1", { ...R, issue: "acme/api#11", verdict: "PARTIAL", started: { actor: "ann" } });
+  await put(t, "s1", "l7-f2", { ...R, issue: "acme/api#11", verdict: "VERIFIED", sealed: true, started: { actor: "bob" } }); attest(t, "l7-f2");
+  const ann = (await call(t, "/v1/work?actor=ann")).json;
+  eq([ann.counts.needs, ann.counts.delivered, ann.work[0].bucket, ann.work[0].attempts], [0, 1, "delivered", 2], "ann's attempt is not the newest, so the work is delivered");
+  await put(t, "s1", "l7-p1", { ...R, issue: "acme/api#10", verdict: "FAILED" });
+  await put(t, "s1", "l7-p2", { ...R, issue: "acme/api#10", verdict: "VERIFIED", sealed: true }); attest(t, "l7-p2");
+  t.db.$client.query("update runs set started_at = '2026-11-01T00:00:00.000Z', cost_usd = 20 where run_id = 'l7-p1'").run();
+  t.db.$client.query("update runs set started_at = '2026-12-10T00:00:00.000Z', cost_usd = 1 where run_id = 'l7-p2'").run();
+  const all = (await call(t, "/v1/work?since=2026-12-01")).json.results, w = (await call(t, "/v1/work?since=2026-12-01")).json.work.find((x: any) => x.issue_ref === "acme/api#10");
+  eq([all.cost_per_verified_usd, w.attempts, w.cost_usd_total], [21, 2, 21], "the period picks the piece by its newest attempt and counts every attempt");
+  t.close();
+});
+
+await leg("LANE 7 an older Change id still opens after the Hub joined it, and a deploy recorded under it follows", async () => {
+  const t = mk(), cg = await import(join(CP, "server/changes.ts")), rr = await import(join(CP, "server/runs.ts"));
+  for (const r of ["l7-e1", "l7-e2"]) await put(t, "s1", r, { repo: "acme/api", issue: "acme/api#80", verdict: "FAILED" });
+  t.db.$client.query("update runs set change_id = run_id where run_id like 'l7-e%'").run();
+  t.db.$client.query("delete from changes").run();
+  for (const r of ["l7-e1", "l7-e2"]) cg.rebuildChange(t.db, r);
+  const stream = `change-observed`;
+  const ing = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "observed-delivery", run_id: stream, events: [ev(stream, 0, "deploy.recorded", { change_id: "l7-e2", environment: "prod", status: "succeeded", source: "observed:github_actions" })] }) }), LOOP);
+  ok(ing.status === 200, `ingest ${ing.status}`);
+  cg.rebuildChange(t.db, "l7-e2");
+  eq((await call(t, "/v1/changes/l7-e2")).json.unsigned_deploy_count, 1, "before: the deploy is on the old Change");
+  cg.syncChanges(t.db, rr.fillRun);
+  const now = (await call(t, "/v1/work/l7-e1")).json;
+  eq([now.work?.attempts, (await call(t, "/v1/changes/l7-e1")).status], [2, 200], "the saved links still open");
+  const chg = (await call(t, "/v1/changes/l7-e2")).json;
+  eq([chg.run_count, chg.unsigned_deploy_count], [2, 1], "the deploy follows the run to the joined Change");
+  eq((t.db.$client.query("select count(*) n from changes where request_ref = 'acme/api#80' or change_id in ('l7-e1','l7-e2')").get() as { n: number }).n, 1, "no empty old Change is left");
   t.close();
 });
 

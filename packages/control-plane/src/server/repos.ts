@@ -146,7 +146,9 @@ export function deliveryWhere(repoNames: string[], recheckFailedHours = 24, now:
     group by json_extract(${events.data}, '$.change_id') having sum(case when ${st} = 'succeeded' then 1 else 0 end) > 0
     or (sum(case when ${st} = 'failed' then 1 else 0 end) > 0 and max(json_extract(${events.data}, '$.observed_at')) < ${cutoff}))`;
   const repos = sql.join(repoNames.map((r) => sql`lower(${changes.prUrl}) like ${`https://github.com/${r}/pull/%`}`), sql` or `);
-  return and(eq(prState.state, "merged"), sql`${changes.changeId} not in ${terminal}`, sql`(${repos})`);
+  // an observation made under a run's old change id counts for the Change that run was joined to
+  const joined = sql`(select change_id from runs where run_id in ${terminal} and change_id != run_id)`;
+  return and(eq(prState.state, "merged"), sql`${changes.changeId} not in ${terminal}`, sql`${changes.changeId} not in ${joined}`, sql`(${repos})`);
 }
 /** One page of watch candidates after a change id: the changes primary key from the cursor, joined to pr_state by its primary key. */
 export const deliveryPage = (db: Db, where: SQL | undefined, after: string) =>
@@ -200,7 +202,11 @@ export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => 
   const cursor = { after: "" };
   act.get("/v1/pr-state", (c) => {
     if (!peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
-    const urls = [...new Set(db.select({ u: runs.prUrl }).from(runs).where(isNotNull(runs.prUrl)).orderBy(desc(runs.startedAt)).limit(PR_MAX_URLS * 2).all().map((r) => r.u!).filter((u) => PR_URL.test(u)))].slice(0, PR_MAX_URLS);
+    // The pull requests the work list shows: ones GitHub was never asked about first, then open ones, then the rest, newest first, so a store with more
+    // than PR_MAX_URLS pull requests is read in the end and a merged one is not asked about again.
+    const age = sql`max(${runs.startedAt})`, rank = sql`case when max(${prState.state}) is null then 0 when max(${prState.state}) = 'open' then 1 else 2 end`;
+    const urls = db.select({ u: runs.prUrl }).from(runs).leftJoin(prState, eq(prState.prUrl, runs.prUrl)).where(sql`${runs.prUrl} like 'https://github.com/%/pull/%'`)
+      .groupBy(runs.prUrl).orderBy(rank, desc(age)).limit(PR_MAX_URLS).all().map((r) => r.u!).filter((u) => PR_URL.test(u));
     const cached = new Map(db.select().from(prState).all().map((r) => [r.prUrl, r]));
     const t = now();
     const want = urls.filter((u) => { const r = cached.get(u); return (!r || prStale(r.state, r.checkedAt, t)) && !(failed.has(u) && t - failed.get(u)! < PR_RETRY_MS); });

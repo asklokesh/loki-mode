@@ -45,11 +45,11 @@ function endSeals(seals: EvRow[]): Map<string, number> {
 
 /** Each change event with the Change it belongs to and whether it counts. An event in a change stream must name its change; one in a run's log
  *  defaults to the run's change. */
-function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, bound: (e: EvRow, d: Obj, changeId: string) => boolean = () => false, keys: KeyResolver = receiptKeys()): ChangeFact[] {
+function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, bound: (e: EvRow, d: Obj, changeId: string) => boolean = () => false, keys: KeyResolver = receiptKeys(), rekeyed: (id: string) => string = (id) => id): ChangeFact[] {
   const out: ChangeFact[] = [];
   for (const e of evs) {
     const data = objOf(e.data), stream = e.runId.startsWith(CHANGE_STREAM_PREFIX), run = stream ? undefined : runOf(e.sourceId, e.runId);
-    const changeId = str(data.change_id) ?? (stream ? null : (run?.changeId ?? e.runId));
+    const named = str(data.change_id), changeId = named ? (stream ? rekeyed(named) : named) : (stream ? null : (run?.changeId ?? e.runId));
     if (!changeId) continue;
     const cut = seals.get(key(e.sourceId, e.runId)), after = cut !== undefined && e.seq > cut;
     const signed = !stream && run !== undefined && run.tampered !== 1 && run.attested === 1 && cut !== undefined && !after; // review S3
@@ -157,14 +157,16 @@ export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]):
 /** The change events of one Change: those in its runs' logs (a row-value subquery on runs_change, never an OR per run) and those naming it. */
 export function changeFacts(db: Db, changeId: string): ChangeFact[] {
   const members = sql`(${events.sourceId}, ${events.runId}) in (select source_id, run_id from runs where change_id = ${changeId})`;
-  const named = sql`json_extract(${events.data}, '$.change_id') = ${changeId}`;
+  // A stream event written before a run was joined to its issue's Change names that run's old id; it belongs to the Change the run is in now.
+  const named = sql`(json_extract(${events.data}, '$.change_id') = ${changeId} or json_extract(${events.data}, '$.change_id') in (select run_id from runs where change_id = ${changeId} and run_id != ${changeId}))`;
   const evs = db.select(evCols).from(events).where(and(inArray(events.type, [...CHANGE_TYPES]), sql`(${members} or ${named})`)).orderBy(asc(events.seq)).all();
   if (evs.length === 0) return [];
   // the runs that hold these events, and their seal lines: bounded by the number of change events, not by the number of runs in the Change
-  const holders = sql`(select distinct source_id, run_id from events where type in (${typesIn(CHANGE_TYPES)}) and ((source_id, run_id) in (select source_id, run_id from runs where change_id = ${changeId}) or json_extract(data, '$.change_id') = ${changeId}))`;
+  const holders = sql`(select distinct source_id, run_id from events where type in (${typesIn(CHANGE_TYPES)}) and ((source_id, run_id) in (select source_id, run_id from runs where change_id = ${changeId}) or json_extract(data, '$.change_id') = ${changeId} or json_extract(data, '$.change_id') in (select run_id from runs where change_id = ${changeId} and run_id != ${changeId})))`;
   const runMap = new Map(db.select().from(runs).where(sql`(${runs.sourceId}, ${runs.runId}) in ${holders}`).all().map((r) => [key(r.sourceId, r.runId), r]));
   const seals = db.select(evCols).from(events).where(and(inArray(events.type, SEAL_TYPES), sql`(${events.sourceId}, ${events.runId}) in ${holders}`)).all();
-  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals), sealingRunBinds(db, evs)).filter((f) => f.change_id === changeId);
+  const rekeyed = (id: string): string => db.select({ c: runs.changeId }).from(runs).where(and(eq(runs.runId, id), sql`${runs.changeId} != ${runs.runId}`)).limit(1).get()?.c ?? id;
+  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals), sealingRunBinds(db, evs), receiptKeys(), rekeyed).filter((f) => f.change_id === changeId);
 }
 
 /** M3: a stream deploy counts on a Change only through the run that sealed its commit. The runs projection holds no head sha, so the server cannot

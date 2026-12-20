@@ -49,7 +49,9 @@ const factOut = (f: ChangeFact) => ({ ts: f.ts, source_id: f.source_id, run_id: 
  *  (source performed:loki) counts, with in_signed_log false and signed true; each fact carries source and signed. Nothing may gate a decision, a merge or a deploy on the unsigned_* numbers
  *  or on an event with counted false: anyone who can reach ingest can write one. Null when the Change is unknown. */
 export const DETAIL_RUNS = 200;
-export function changeDetail(db: Db, id: string) {
+export function changeDetail(db: Db, asked: string) {
+  // A saved link from before a run was joined to its issue's Change names the run: it opens the Change the run is in now.
+  const id = db.select().from(changes).where(eq(changes.changeId, asked)).get() ? asked : (db.select({ c: runs.changeId }).from(runs).where(eq(runs.runId, asked)).limit(1).get()?.c ?? asked);
   const r = db.select().from(changes).where(eq(changes.changeId, id)).get();
   if (!r) return null;
   const facts = changeFacts(db, id), of = (t: string) => facts.filter((f) => f.type === t).map(factOut);
