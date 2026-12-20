@@ -33,10 +33,10 @@ In addition to external webhooks, Loki Mode includes a built-in notification tri
 
 ### Configuration
 
-Triggers were stored in `.loki/notifications/triggers.json`; nothing reads that file now (the checker that read it was removed). The HTTP routes for triggers and acknowledgements belonged to the removed classic server and answer 410 on the Control Plane. Notifications derived from run events are at `GET /v1/notifications`:
+Triggers were stored in `.loki/notifications/triggers.json`; nothing reads that file now (the checker that read it was removed). The HTTP routes for triggers and acknowledgements belonged to the removed classic server and answer 410 on the Control Plane. What needs a person is the Needs you list, with who it waits on and why:
 
 ```bash
-curl http://localhost:47821/v1/notifications
+curl "http://localhost:47821/v1/work?bucket=needs"
 ```
 
 ### Dashboard UI
