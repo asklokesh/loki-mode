@@ -754,9 +754,11 @@ export function summaryPassFailCount(out: string): number {
   return (["pass", "fail"] as const).reduce((t, k) => t + +([...out.matchAll(new RegExp(`^(?:#|\\u2139) ${k} (\\d+)$`, "gm"))].pop()?.[1] ?? 0), 0);
 }
 /** Skipped or deselected tests from the runner's FINAL summary lines only: pytest "N skipped|deselected", jest/vitest "Tests: N skipped",
- *  node "# skipped N". Test names and captured output above the summary never count (A-115). */
+ *  node "# skipped N", unittest "OK (skipped=N, expected failures=N)" as the last line, mocha "N pending" after its "N passing (Xs)" line. Test names and
+ *  captured output above the summary never count (A-115). */
 export function skipped(raw: string): number {
-  return stripAnsi(raw).split("\n").filter((l) => /^(?:=+ )?\d+ \w+.* in [\d.]+s|^\s*Tests?:?\s+\d|^(?:#|ℹ) skipped \d/.test(l.trim()))
+  const ls = stripAnsi(raw).split("\n").filter((l) => l.trim()), unit = /^(?:OK|FAILED) \((.*)\)$/.exec(ls.at(-1) ?? "")?.[1] ?? "", at = ls.findLastIndex((l) => /^\s*\d+ passing \([\d.]+\w+\)$/.test(l));
+  return [...unit.matchAll(/\b(?:skipped|expected failures)=(\d+)/g)].reduce((t, m) => t + +m[1]!, 0) + (at < 0 ? 0 : +(/^\s*(\d+) pending$/.exec(ls[at + 1] ?? "")?.[1] ?? 0)) + ls.filter((l) => /^(?:=+ )?\d+ \w+.* in [\d.]+s|^\s*Tests?:?\s+\d|^(?:#|ℹ) skipped \d/.test(l.trim()))
     .reduce((t, l) => t + [...l.matchAll(/(\d+) (?:skipped|deselected|xfailed)|skipped (\d+)/g)].reduce((u, m) => u + +(m[1] ?? m[2]!), 0), 0);
 }
 

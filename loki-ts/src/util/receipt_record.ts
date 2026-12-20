@@ -1,5 +1,5 @@
 // ADR-0007 section 2: the run record on the forge. One receipt comment per run on its pull request (receipt_surface.ts renders it), the
-// loki.yaml switches that govern it (receipts.pr_comment, receipts.trusted_keys, pr.draft_early), the pure trust check of a receipt comment,
+// loki.yaml switches that govern it (receipts.pr_comment, receipts.trusted_keys), the pure trust check of a receipt comment,
 // and `loki runs --remote`, which rebuilds the machine record cache (repo_record.ts runs.jsonl) from the forge. New file: no existing module
 // owns trust classification of a forge-held receipt or the remote run index; receipt_surface.ts owns rendering and posting only.
 import { execFile, spawnSync } from "node:child_process";

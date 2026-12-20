@@ -4,7 +4,7 @@
 // items as closure rounds until the reading is VERIFIED or a round moves nothing. New file: closure.ts (the rule table) is a protected label file, and this
 // owns only the model judgment and its wording; it never changes a verdict or a label rule.
 import type { CapReason } from "./closure.ts";
-import type { Cause } from "./hold_labels.ts";
+import { type Cause, NO_MERGE_NOTE } from "./hold_labels.ts";
 import type { ProofRerun } from "./proof_rerun.ts";
 
 export type ItemOutcome = "fix" | "not_this_change" | "cannot";
@@ -19,12 +19,12 @@ export function openItemsOf(reasons: readonly CapReason[]): OpenItemIn[] {
     if (r.kind === "review note") continue;
     const id = `${r.kind}\n${r.detail}`;
     if (seen.has(id)) continue;
-    seen.add(id); out.push({ n: out.length + 1, kind: r.kind, detail: r.detail, measured: r.cause !== "change", cause: r.cause });
+    seen.add(id); out.push({ n: out.length + 1, kind: r.kind, detail: r.detail, measured: r.cause !== "change" || r.detail.startsWith(NO_MERGE_NOTE), cause: r.cause });
   }
   return out;
 }
 
-const NOT_CHANGE: Record<Cause, string> = { change: "", environment: "what this check needs is not on this machine or did not start", loki: "Loki could not finish checking it", person: "it is a choice only a person can make" };
+const NOT_CHANGE: Record<Cause, string> = { change: "the target moved while this run worked; the next start merges it in as its first task" /* the one measured item of the change (openItemsOf) */, environment: "what this check needs is not on this machine or did not start", loki: "Loki could not finish checking it", person: "it is a choice only a person can make" };
 const OUTCOMES: readonly ItemOutcome[] = ["fix", "not_this_change", "cannot"];
 const clean = (v: unknown, max: number): string => (typeof v === "string" ? v.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
 /** The judge's reply, checked: one entry per open item (by n), a known outcome and a reason each; a fix needs an instruction. A measured item keeps

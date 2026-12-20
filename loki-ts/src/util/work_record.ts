@@ -35,6 +35,7 @@ export interface WorkAttempt {
   checkout: string | null; // the folder it ran in, where its branch and its uncommitted work are
   branch: string | null; settled: string[]; // the stages with a stage.completed, in order: none of them is paid for twice
   usd: number | null; // null: not measured
+  there?: { base: string | null; target: string | null; tested: boolean }; // only when it ended because the work was there: the commit it read, the branch that commit was the tip of, and whether a test ran on it
 }
 /** state null: nobody has read it from the forge yet, so it is treated as open (a second pull request is never opened on a guess). */
 export interface WorkPr { url: string; state: "open" | "draft" | "merged" | "closed" | null; head: string | null; run_id: string | null; merged_at: string | null; read_at: string | null }
@@ -58,6 +59,7 @@ export interface WorkRequest {
   no_pr?: boolean; // --no-pr: no pull request is continued or closed
   answer?: boolean; // the caller brings the answer the work waits for
   asked_sha256?: string | null; // the text asked now
+  there_moved?: boolean | null; // has the target moved since the newest attempt found the work there (base_guard.ts baseMoved)? Only a plain false keeps that answer
 }
 /** say: the one plain sentence the start prints and work.step records. */
 export type NextStep = { say: string } & (
@@ -103,7 +105,9 @@ export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
   if (open) return { kind: "already_done", pr: open, run_id: open.run_id ?? last?.run_id ?? "", say: `Nothing is left for Loki to do; ${open.url} waits for your review` };
   if (merged && r.items.some((i) => i.kind === "reverted")) return { kind: "start", closes: null, items: r.items, say: `${merged.url} was merged and then reverted, so its work is not there now; starting again` };
   if (merged && r.items.length) return { kind: "start", closes: null, items: r.items, say: `${merged.url} was merged with ${things(r.items.length)}; starting from there` };
-  if (!edited && (merged || last?.verdict === "ALREADY_SATISFIED")) return { kind: "already_done", pr: merged, run_id: merged?.run_id ?? last?.run_id ?? "", say: merged ? `${merged.url} already merged this${merged.merged_at ? ` on ${merged.merged_at.slice(0, 10)}` : ""}` : `Run ${last!.run_id} found that the code already does this` };
+  const there = last?.verdict === "ALREADY_SATISFIED", stands = there && !!last.there?.base && q.there_moved === false;
+  if (!edited && (merged || stands)) return { kind: "already_done", pr: merged, run_id: merged?.run_id ?? last?.run_id ?? "", say: merged ? `${merged.url} already merged this${merged.merged_at ? ` on ${merged.merged_at.slice(0, 10)}` : ""}` : last!.there!.tested ? `Run ${last!.run_id} found that the code already does this, and nothing was merged since` : `Run ${last!.run_id} read the code and found this already there; no test ran to show it, and nothing was merged since` };
+  if (!edited && there) return { kind: "start", closes: null, items: [], say: q.there_moved ? `The code changed since run ${last.run_id} found this already there, so it is asked again` : `Loki could not tell whether the code changed since run ${last.run_id} found this already there, so it is asked again` };
   return { kind: "start", closes: null, items: [], say: stale ? `The issue changed after run ${a!.run_id} read it, so a new run starts from what it asks now` : r.attempts.length ? "Starting again; no earlier work is open" : "Starting" };
 }
 
@@ -131,10 +135,11 @@ export function workOf(ref: WorkRef, runs: readonly RunSource[], outcomes: Reado
   const w = emptyWork(ref), read = runs.map((s) => ({ s, ev: readEvents(join(s.folder, "events.jsonl")) })).filter((x) => x.ev.length > 0 && belongs(ref, x.ev))
     .sort((a, b) => (a.ev[0]!.ts < b.ev[0]!.ts ? -1 : 1));
   for (const { s, ev } of read) {
-    const run_id = s.run_id ?? ev[0]!.run ?? basename(s.folder), intake = ev.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data, end = ev.findLast((e) => e.type === "run.completed");
-    const res = readRunResult(s.folder, run_id) ?? runResultOf({ runId: run_id, events: ev, receipt: readReceiptJson(join(s.folder, "receipt.json")) }), ended = runEndedOf(ev), pr_url = res.pr_url ?? readPublished(s.folder)?.url ?? null;
+    const receipt = readReceiptJson(join(s.folder, "receipt.json")), run_id = s.run_id ?? ev[0]!.run ?? basename(s.folder), intake = ev.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data, end = ev.findLast((e) => e.type === "run.completed");
+    const res = readRunResult(s.folder, run_id) ?? runResultOf({ runId: run_id, events: ev, receipt }), ended = runEndedOf(ev), pr_url = res.pr_url ?? readPublished(s.folder)?.url ?? null;
     const branch = s.branch ?? str(ev.find((e) => e.type === "run.started")?.data["branch"]);
-    w.attempts.push({ run_id, started_at: s.started_at ?? ev[0]!.ts, ended_at: s.ended_at ?? end?.ts ?? null, ended, verdict: res.label === "ALREADY_SATISFIED" ? res.label : ended === "stopped" ? res.verdict : res.verdict ?? str(end?.data["verdict"]), folder: s.folder, checkout: s.checkout ?? null, branch, settled: fold(ev).completed, usd: res.cost_usd });
+    w.attempts.push({ run_id, started_at: s.started_at ?? ev[0]!.ts, ended_at: s.ended_at ?? end?.ts ?? null, ended, verdict: res.label === "ALREADY_SATISFIED" ? res.label : ended === "stopped" ? res.verdict : res.verdict ?? str(end?.data["verdict"]), folder: s.folder, checkout: s.checkout ?? null, branch, settled: fold(ev).completed, usd: res.cost_usd,
+      ...(res.label === "ALREADY_SATISFIED" ? { there: { base: str(receipt?.["base_sha"]), target: str((intake?.["pr_base"] as { target?: unknown } | undefined)?.target), tested: Array.isArray(receipt?.["checks"]) && (receipt["checks"] as { result?: unknown }[]).some((c) => c?.result === "pass") || (receipt?.["proof_rerun"] as { exit?: unknown } | null | undefined)?.exit === 0 } } : {}) });
     if (res.cost_usd === null) w.cost.unmeasured++; else w.cost.usd += res.cost_usd;
     w.title = str(intake?.["title"]) ?? w.title; if (intake) w.asked_sha256 = str(intake["asked_sha256"]); w.branch = branch ?? w.branch;
     if (pr_url) { const o = outcomes.get(run_id) ?? null; w.outcome = o; w.pr = { url: pr_url, state: o?.state ?? null, head: o?.final_head ?? null, run_id, merged_at: o?.merged_at ?? null, read_at: o?.read_at ?? null }; }
