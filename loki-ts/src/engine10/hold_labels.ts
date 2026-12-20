@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { openItems, withoutOwnLead } from "./closure.ts";
 import { conflictReasonOf, questionOf } from "./events.ts";
-import { currentAttempt, outcomeOf, prFailureOf, reasonOf, usageLimitOfRun, type Outcome, type PrFailure } from "./output.ts";
+import { currentAttempt, outcomeOf, prFailureOf, pushByHand, reasonOf, usageLimitOfRun, type Outcome, type PrFailure } from "./output.ts";
 import type { EventEnvelope, Verdict } from "./types.ts";
 import type { BlameLayer } from "../metrics/blame.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
@@ -43,10 +43,21 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
   { kinds: ["time ran out"], plain: "The run ran out of time." },
   { kinds: ["open choice the issue does not decide", "open note"], plain: "The issue left a choice open and Loki picked one. Check that it is the one you want." },
   { kinds: ["fails the same way on base (environment)"], plain: "This test fails the same way without the change, so the cause is the project or this machine." },
-  { kinds: ["no runner or no test command", "runner config"], plain: "Loki found no way to run this project's tests." },
+  { kinds: ["no runner or no test command"], plain: "Loki found no way to run this project's tests." },
+  { kinds: ["test command does not run"], plain: "This project's test command does not run on this machine, with or without the change." },
+  { kinds: ["shared test setup changed"], plain: "The change edits a file every test loads." },
+  { kinds: ["shared test stand-in changed"], plain: "The change edits a stand-in (mock) that other tests use." },
+  { kinds: ["test runner settings changed", "runner config", "test settings changed"], plain: "The change edits the settings the tests run with." },
+  { kinds: ["test runner settings not read"], plain: "Loki could not read the settings the tests run with, so it cannot say what the tests load." },
+  { kinds: ["link added"], plain: "The change adds a link where a file or folder was expected." },
+  { kinds: ["named file elsewhere"], plain: "A file the task names was put in another place." },
+  { kinds: ["ignore rules changed"], plain: "The list of files that stay out of the repository changed during the run, so a new file may be missing from the change." },
   { kinds: ["harness-owned failure"], plain: "A failure came from Loki itself, not from the change." },
   { kinds: ["system interpreter"], plain: "The tests ran on the machine's own Python, not the project's." },
-  { kinds: ["Wall test not executed or discarded", "Wall copy or clause", "Wall test fails at its committed path"], plain: "One of Loki's own tests for this task did not run or was thrown out." },
+  { kinds: ["Wall test not executed or discarded"], plain: "One of Loki's own tests for this task did not run or was thrown out." },
+  { kinds: ["Wall test fails at its committed path"], plain: "One of Loki's own tests for this task fails where it was committed." },
+  { kinds: ["sentence without a test"], plain: "None of Loki's own tests covers one sentence of the task." },
+  { kinds: ["Wall copy or clause"], plain: "Loki could not keep a copy of one of its own tests." },
   { kinds: ["review did not run"], plain: "The reviewer did not run." },
   { kinds: ["commit hook refused"], plain: "The repository's own commit hook refused this change." },
   { kinds: ["secret match"], plain: "The branch was not pushed because something that looks like a secret is in it." },
@@ -70,23 +81,24 @@ const BY_KIND = new Map<string, { kinds: readonly string[]; plain: string }>(HOL
 /** The layer of each hold kind HOLD_LABELS names (the closure.ts RULES names and their seal.ts held_by aliases). A convention that starts from the
  *  classes closure.ts assigns, not a measurement: every step read from this table says `mapped`. The kinds that never hold a label are NO_STEP_KINDS. */
 export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
-  // harness (14)
+  // harness
   "Loki could not finish checking": "harness", "verify stopped at its time limit": "harness", "quick re-verify only": "harness", "reverse-dependent tests dropped": "harness",
   "base not measured": "harness", "holdout not executed": "harness", "acceptance check did not answer": "harness", "harness-owned failure": "harness",
-  "Wall test not executed or discarded": "harness", "Wall copy or clause": "harness", "Wall test fails at its committed path": "harness", "review did not run": "harness", "Wall green on base": "harness",
+  "Wall test not executed or discarded": "harness", "Wall copy or clause": "harness", "sentence without a test": "harness", "test runner settings not read": "harness", "Wall test fails at its committed path": "harness", "review did not run": "harness", "Wall green on base": "harness",
   "implement stopped at its limit": "harness",
   // tool (3)
   "suite or check timed out": "tool", "suite aborted": "tool", "check not run": "tool",
-  // model (27): a conflict with the target is solved in the change, by the next start's first task (util/base_guard.ts continueBaseSync)
+  // model: a conflict with the target is solved in the change, by the next start's first task (util/base_guard.ts continueBaseSync)
   "branch does not merge": "model",
-  "no fail-then-pass test": "model", "only agent-authored tests": "model", "no agent-independent proof": "model", "no tests executed": "model", "runner config": "model", "commit hook refused": "model",
+  "no fail-then-pass test": "model", "only agent-authored tests": "model", "no agent-independent proof": "model", "no tests executed": "model", "runner config": "model", "shared test setup changed": "model", "shared test stand-in changed": "model", "test runner settings changed": "model", "test settings changed": "model",
+  "link added": "model", "named file elsewhere": "model", "ignore rules changed": "model", "commit hook refused": "model",
   "no check references a changed symbol": "model", "changed symbol not referenced": "model", "added public function not exercised": "model", "public function not exercised": "model",
   "named spec site uncovered": "model", "spec site uncovered": "model", "acceptance line not addressed": "model", "proof re-run did not pass": "model",
   "named site unchanged without a reason": "model", "review block or UNMET": "model", "review block": "model", "weakened or changed tests": "model", "weakened test": "model",
   "hidden or ignored files changed during the run": "model", "unfinished session": "model", "fix round skipped, suite failures unproven": "model", "a check fails": "model",
   "check fails": "model", "config in commit": "model", "review open": "model",
-  // environment (5)
-  "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "system interpreter": "environment",
+  // environment
+  "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "test command does not run": "environment", "system interpreter": "environment",
   "verify stopped at the run cap": "environment", "time ran out": "environment",
   // task (3): REVIEW-CONVERGE "review question" is a reviewer and builder disagreement on what the issue means
   "open choice the issue does not decide": "task", "spec conflict": "task", "review question": "task",
@@ -148,9 +160,10 @@ export type HoldClass = "work" | "proof" | "decision" | "disclosure";
 export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
   "Loki could not finish checking": "proof", "verify stopped at its time limit": "proof", "verify stopped at the run cap": "proof", "suite or check timed out": "proof",
   "suite aborted": "proof", "quick re-verify only": "proof", "reverse-dependent tests dropped": "proof", "base not measured": "proof", "holdout not executed": "proof",
-  "acceptance check did not answer": "proof", "fails the same way on base (environment)": "proof", "no runner or no test command": "proof", "runner config": "proof",
-  "harness-owned failure": "proof", "system interpreter": "proof", "Wall test not executed or discarded": "proof", "review did not run": "proof", "check not run": "proof",
+  "acceptance check did not answer": "proof", "fails the same way on base (environment)": "proof", "no runner or no test command": "proof", "test command does not run": "proof", "test runner settings not read": "proof", "runner config": "decision",
+  "harness-owned failure": "proof", "system interpreter": "proof", "Wall test not executed or discarded": "proof", "Wall test fails at its committed path": "proof", "sentence without a test": "proof", "review did not run": "proof", "check not run": "proof",
   "app boot": "proof",
+  "shared test setup changed": "decision", "shared test stand-in changed": "decision", "test runner settings changed": "decision", "test settings changed": "decision", "link added": "decision", "named file elsewhere": "decision",
   "weakened or changed tests": "decision", "weakened test": "decision", "open choice the issue does not decide": "decision", "open note": "decision", "branch does not merge": "work", "config in commit": "decision",
   "review note": "disclosure", "one reviewer": "disclosure", "reviewer": "disclosure", "full suite": "disclosure", "full test command": "disclosure", "security scan": "disclosure",
   "conflict claimed, not measured": "disclosure", "disclosure": "disclosure", "review question": "decision",
@@ -238,6 +251,12 @@ export function applyAdvice(dl: DisplayLabel, advice: Readonly<Record<string, It
 }
 const DO_DECIDE: Readonly<Record<string, [string, string]>> = {
   "weakened or changed tests": ["an existing test was changed", "Check the edit in the pull request; if it is right, this is ready"],
+  "shared test setup changed": ["the change edits a file every test loads", "Check that edit in the pull request; if it is right, this is ready"],
+  "shared test stand-in changed": ["the change edits a stand-in (mock) that other tests use", "Check that edit in the pull request; if it is right, this is ready"],
+  "test runner settings changed": ["the change edits the settings the tests run with", "Check that edit in the pull request; if it is right, this is ready"],
+  "test settings changed": ["the change edits the settings the tests run with", "Check that edit in the pull request; if it is right, this is ready"],
+  "link added": ["the change adds a link where a file or folder was expected", "Check in the pull request that the link is wanted"],
+  "named file elsewhere": ["a file the task names was put in another place", "Check in the pull request that the place is right"],
   "config in commit": ["test, build or lint settings were changed", "Check the settings change in the pull request; if it is right, this is ready"],
   "open choice the issue does not decide": ["the issue left a choice open and Loki picked one", "Confirm the choice in the pull request; if it is the one you want, this is ready"],
 };
@@ -278,7 +297,7 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
   if (detail.startsWith("spec conflict the run settled itself")) kind0 = "open note"; // features/opus_consult.ts neverStopNotes: an open choice also where only the line is read, not the receipt's kind for it
   const rule = openItems({ not_proven: [detail] })[0], ruled = rule && !rule.kind.startsWith("other: ") ? rule.kind : null;
   const exact = BY_KIND.get(detail.trim())?.kinds[0], kind = ruled ?? exact ?? (kind0 === "verify not proven" ? "other" : BY_KIND.get(kind0)?.kinds[0] ?? kind0), cls = holdClassOf(kind);
-  const name = ruled && /: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : !ruled && NAME_DETAIL.has(kind0) ? detail.trim().slice(0, 160) : null;
+  const moved = /^task names (.+) but it exists only at (.+)$/.exec(detail), name = moved ? `${moved[1]} is at ${moved[2]}` : ruled && /^runner setup file changed: |^runner config changed: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).replace(/ \([^()]*(?:\([^()]*\)[^()]*)*\)$/, "") : ruled && /: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : !ruled && NAME_DETAIL.has(kind0) ? detail.trim().slice(0, 160) : null;
   const why = kind === "check not run" && name && !name.endsWith(")") ? reasons?.[name] : undefined, file = why ? `${name} (${firstSentence(why, 160)})` : name; // DELIVER-ENG C: say why it did not run when the run knows
   const unruledNote = !ruled && !exact && kind0 === "open note"; // DELIVER-ENG C: an open note no rule names keeps its own words, never the open-choice sentence
   const d = unruledNote ? undefined : DO_DECIDE[kind], row = unruledNote ? undefined : BY_KIND.get(kind);
@@ -456,7 +475,7 @@ function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; started
 }
 const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = currentAttempt(events).findLast((e) => e.type === "escalated")?.data["stop"]; return typeof x === "string" ? x : null; };
 /** Whose turn it is and the one step they take. Exactly one command, or none when the step is a person's reading. */
-function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; say?: string }): Pick<RunResult, "who" | "next"> {
+function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; prBranch: string | null /* the branch of the pull request this run goes on with */; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; say?: string }): Pick<RunResult, "who" | "next"> {
   const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
   const start = o.ref ? `loki start ${o.ref}` : null, same = start ? "" : " with the same words";
   if (o.say) return { who: o.say === THERE_UNTESTED ? "you" : "nobody", next: { say: o.say, command: o.ref ? `loki start ${o.ref} --fresh` : null } };
@@ -474,7 +493,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.unopened?.kind === "policy") return you(`Ask whoever looks after this repository's Loki policy to allow it; the work is safe on ${o.unopened.branch}`);
   if (o.unopened?.kind === "policy check") return you(`Put that right, then start it again${same}; the work is safe on ${o.unopened.branch}`, start);
   if (o.unopened?.kind === "secret") return you(`Take the secret out of the change on ${o.unopened.branch} before you push it; nothing has left this machine`);
-  if (o.unopened) return o.unopened.publish ? you(`The work is safe on ${o.unopened.branch}; open its pull request`, o.unopened.publish) : you(`The work is safe on ${o.unopened.branch}; read why, then push it yourself`, `git push -u origin ${o.unopened.branch}`);
+  if (o.unopened) return o.unopened.publish ? you(`The work is safe on ${o.unopened.branch}; open its pull request`, o.unopened.publish) : you(`The work is safe on ${o.unopened.branch}; put it together with what is on the pull request now`, o.prBranch ? `git fetch origin ${o.prBranch} && git checkout ${o.unopened.branch} && git merge FETCH_HEAD && ${pushByHand(o.unopened.branch, o.prBranch)}` : pushByHand(o.unopened.branch, null));
   if (o.signIn && !o.pr && o.branch && (o.label === "VERIFIED" || o.label === DISPLAY_READY)) return you("Sign in to GitHub, push the work and open its pull request", `gh auth login && git push -u origin ${o.branch} && gh pr create --fill`);
   if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
@@ -492,7 +511,7 @@ const UNOPENED: Readonly<Record<PrFailure["kind"], Pick<DisplayItem, "kind" | "c
   failed: { kind: "pull request not opened", class: "decision", what: "the pull request could not be opened", cause: "environment" },
 };
 /** The place or the rule a refusal names, without the command that goes round it. */
-const unopenedAt = (u: PrFailure): string | null => (u.kind === "secret" ? /matched a secret at ([^(].*?); review it/.exec(u.why)?.[1] : u.kind.startsWith("policy") ? u.why.replace(/^policy denied:? *\(?/, "").replace(/ \(fail-closed\)/, "").replace(/\)$/, "") : firstSentence(u.why, 200)) || null;
+const unopenedAt = (u: PrFailure): string | null => (u.kind === "secret" ? /matched a secret at ([^(].*?); review it/.exec(u.why)?.[1] : u.kind.startsWith("policy") ? u.why.replace(/^policy denied:? *\(?/, "").replace(/ \(fail-closed\)/, "").replace(/\)$/, "") : firstSentence(u.why.replace(/^continue: /, ""), 200)) || null;
 /** What was asked for and is proven, counted: a line the reviewer disputes is not proven, and an optional line left undone is named, not counted. */
 function doneOf(rows: NonNullable<DisplayFacts["acceptance"]>): string | null {
   const skipped = rows.filter((a) => a?.optional === true && a.status !== "met").length, n = rows.length - skipped, met = rows.filter((a) => a?.status === "met"), disputed = met.filter((a) => a.disputed === true).length, ok = met.length - disputed;
@@ -518,7 +537,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const items = [...notOpen, ...(given || tampered ? [] : [...failing, ...dl.items].filter((i) => unopened?.kind !== "secret" || (i.kind !== "secret match" && i.file !== "security scan")))], all = why ? [why, ...items] : items; // the failed scan and the seal's hold are the same match: one item
   const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: clean(i.raw) }));
   const label = !tampered && !short && (dl.label === DISPLAY_READY || dl.label === "PARTIAL" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
-  const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), signIn: started["no_pr"] === "gh_unauthenticated", waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ...(say ? { say } : {}) });
+  const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), prBranch: s((o.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["continued_from"] as { branch?: unknown } | undefined)?.branch), signIn: started["no_pr"] === "gh_unauthenticated", waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ...(say ? { say } : {}) });
   return {
     v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
     done: say ? clean(dl.reason ?? "") || null : tampered ? null : doneOf(facts.acceptance ?? []), left, who: step.who, next: { command: step.next.command === null ? null : clean(step.next.command), say: clean(step.next.say) },

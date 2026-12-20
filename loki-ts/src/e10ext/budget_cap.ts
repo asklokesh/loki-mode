@@ -180,7 +180,7 @@ export async function budgetStart(repoDir: string, runId: string, cap: { usd: nu
   const g = await budgetGate(repoDir, runId, env, o);
   if (g === null) return null;
   if ("deny" in g) { process.stderr.write(`loki: run not started: ${g.deny}\n`); return 3; }
-  if (g.offline) { env.LOKI_E10_BUDGET_UNMETERED = "1"; process.stderr.write(`budget: LOKI_BUDGET_OFFLINE=1: started without reading usage (${g.unchecked.join(", ") || "no budget"} not checked); the per-run cap is the only limit\n`); return null; }
+  if (g.offline) { env.LOKI_E10_BUDGET_UNMETERED = "1"; process.stderr.write(`loki: started without reading what was spent, as you set it (${g.unchecked.join(", ") || "no budget"} not checked); the per-run cap is the only limit\n`); return null; }
   if (g.remainingUsd !== null) { const left = Math.max(Math.floor(g.remainingUsd * 100) / 100, 0.01); if (!(cap.usd > 0) || left < cap.usd) { cap.usd = left; cap.source = "budget"; } }
   return null;
 }

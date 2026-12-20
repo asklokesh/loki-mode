@@ -28,5 +28,5 @@ export function restoreBranch(repoDir: string, orig: string | null): boolean {
     if (safeGit(repoDir, ["status", "--porcelain", "--untracked-files=no"], { stdio: ["ignore", "pipe", "pipe"] }).trim()) return false;
     safeGit(repoDir, ["checkout", orig], { stdio: "ignore" });
     return true;
-  } catch { process.stderr.write(`engine10: stopped; tree left on run branch ${run ?? "(detached)"}, return with: git checkout ${orig}\n`); return false; }
+  } catch { process.stderr.write(`loki: stopped; tree left on run branch ${run ?? "(detached)"}, return with: git checkout ${orig}\n`); return false; }
 }

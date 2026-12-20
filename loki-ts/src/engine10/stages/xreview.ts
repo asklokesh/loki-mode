@@ -64,12 +64,26 @@ export function minVerdict(verdict: Verdict, review: CrossReview | null): Verdic
 }
 /** Exactly what review ran, for the receipt: a model verdict (fast-tier when pinned), the deterministic check alone, or none. */
 export const reviewRanWording = (xr: CrossReview | null | undefined): string => (modelReviewRan(xr) ? (xr.reviewer_model ? `reviewer (${xr.reviewer_model})` : "reviewer") + (xr.carried_from ? `, of this same change in run ${xr.carried_from}` : xr.reused ? ", read during the run" : "") : (xr as CrossReview | null | undefined)?.reviewed_by === "deterministic" ? "deterministic check" : "none"); // the guard's false branch narrows xr to never, so the cast restores the real type
+/** A model read the change while it was built (implement's review_state, or that of the run whose change this run only checks again): which run, which tree. */
+export interface BuildReview { run_id: string; tree: string; level: "pass" | "flag"; provider: string; reviewer_model?: string }
+export function buildReviewOf(implement: Record<string, unknown> | undefined, runId: string): BuildReview | null {
+  const earlier = (implement?.["checked_change"] as CheckedChange | undefined)?.build_review; if (earlier) return earlier;
+  const s = implement?.["review_state"] as { level?: unknown; tree?: unknown; read?: { reviewed_by?: unknown; provider?: unknown; reviewer_model?: unknown } } | null | undefined;
+  return s && (s.level === "pass" || s.level === "flag") && typeof s.tree === "string" && /^[0-9a-f]{40,64}$/.test(s.tree) && s.read?.reviewed_by === "model" ? { run_id: runId, tree: s.tree, level: s.level, provider: String(s.read.provider ?? "claude"), ...(typeof s.read.reviewer_model === "string" ? { reviewer_model: s.read.reviewer_model } : {}) } : null;
+}
+/** The files that differ between the tree that review read and this head: [] when it covers the head, null when git cannot say. */
+export function changedSinceReview(repoDir: string, tree: string, head: string): string[] | null {
+  try { return safeGit(repoDir, ["diff", "--name-only", "-z", tree, head, "--", ".", ":(exclude).loki"], { maxBuffer: 16 << 20 }).split("\0").filter(Boolean); } catch { return null; }
+}
+/** What the receipt says when no model review covers this head. It holds no label: where a review is a condition of VERIFIED, the seal runs one. */
+export const noReviewNote = (b: BuildReview | null, since: string[] | null): string => !b ? "no model reviewed this change (disclosed, does not cap)"
+  : `a model reviewed this change while run ${b.run_id} built it, ${since === null ? "and whether it changed since could not be read" : `before its last edits (${since.slice(0, 3).join(", ")}${since.length > 3 ? ` and ${since.length - 3} more` : ""}), not as it is now`} (disclosed, does not cap)`;
 /** The change an earlier run's receipt is about, and the model review it records, for a run that only checks that change again (implement.ts checksOnly). */
-export interface CheckedChange { run_id: string; base_sha: string; head_sha: string; review?: { provider: string; level: "pass" | "flag"; reviewer_model?: string; findings: string[] } }
+export interface CheckedChange { run_id: string; base_sha: string; head_sha: string; review?: { provider: string; level: "pass" | "flag"; reviewer_model?: string; findings: string[] }; build_review?: BuildReview }
 export function checkedChange(r: Record<string, unknown> | null): CheckedChange | null {
-  const v = r?.["review"] as { provider?: unknown; level?: unknown; ran?: unknown; reviewer_model?: unknown; findings?: unknown } | undefined, sha = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{40}$/.test(x);
+  const v = r?.["review"] as { provider?: unknown; level?: unknown; ran?: unknown; reviewer_model?: unknown; findings?: unknown; during_build?: unknown } | undefined, sha = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{40}$/.test(x);
   if (!r || !sha(r["base_sha"]) || !sha(r["head_sha"])) return null;
-  const read = v && (v.level === "pass" || v.level === "flag") && String(v.ran ?? "").startsWith("reviewer");
+  const read = v && v.during_build !== true && (v.level === "pass" || v.level === "flag") && String(v.ran ?? "").startsWith("reviewer");
   return { run_id: String(r["run_id"]), base_sha: r["base_sha"], head_sha: r["head_sha"], ...(read ? { review: { provider: String(v.provider ?? "claude"), level: v.level as "pass" | "flag", ...(typeof v.reviewer_model === "string" ? { reviewer_model: v.reviewer_model } : {}), findings: Array.isArray(v.findings) ? v.findings.filter((f): f is string => typeof f === "string") : [] } } : {}) };
 }
 /** Did that run's review and acceptance check read what this run seals? The files the change touches are the same ones, and each is byte for byte what it was at the

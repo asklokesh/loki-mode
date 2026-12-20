@@ -698,7 +698,7 @@ function settleBranch(repoDir: string, branch: string, dir: string, stem: string
   const tip = tipOf(repoDir, `refs/heads/${branch}`);
   if (!tip) return { note: "", deleted: false };
   const unique = pushed ? 0 : Number(git(repoDir, ["rev-list", "--count", `refs/heads/${branch}`, ...NOT_ELSEWHERE]) ?? NaN);
-  if (!Number.isInteger(unique)) return { note: `engine10: kept ${branch}: could not tell whether its commits exist elsewhere\n`, deleted: false };
+  if (!Number.isInteger(unique)) return { note: `loki: kept ${branch}: could not tell whether its commits exist elsewhere\n`, deleted: false };
   let bundle: string | null = null;
   try {
     mkdirSync(dir, { recursive: true });
@@ -708,9 +708,9 @@ function settleBranch(repoDir: string, branch: string, dir: string, stem: string
       bundle = relative(repoDir, file);
     }
     writeFileSync(join(dir, `${stem}.json`), JSON.stringify({ ...extra, branch, head_sha: tip, pushed, bundle } satisfies BranchRecord, null, 2) + "\n");
-  } catch { return { note: `engine10: kept ${branch}: its ${unique} unpushed commit(s) could not be saved under ${relative(repoDir, dir)}\n`, deleted: false }; }
-  if (git(repoDir, ["update-ref", "-d", `refs/heads/${branch}`, tip]) === null) return { note: `engine10: could not delete ${branch}; remove it with: git branch -D ${branch}\n`, deleted: false };
-  return { note: bundle ? `engine10: run branch ${branch} removed, its history is saved; restore it with: git fetch ${bundle} ${branch}:${branch}\n` : "", deleted: true };
+  } catch { return { note: `loki: kept ${branch}: its ${unique} unpushed commit(s) could not be saved under ${relative(repoDir, dir)}\n`, deleted: false }; }
+  if (git(repoDir, ["update-ref", "-d", `refs/heads/${branch}`, tip]) === null) return { note: `loki: could not delete ${branch}; remove it with: git branch -D ${branch}\n`, deleted: false };
+  return { note: bundle ? `loki: run branch ${branch} removed, its history is saved; restore it with: git fetch ${bundle} ${branch}:${branch}\n` : "", deleted: true };
 }
 
 /** Puts the checkout back on `orig` when it sits on the run branch and the tracked tree is clean apart from `.loki/` (Loki's own state dir, never
@@ -720,12 +720,12 @@ function returnCheckout(repoDir: string, branch: string, orig: string | null, st
   const cur = currentBranch(repoDir);
   if (cur !== branch) return null; // already back (a stop restores it) or the user moved on: left where it is
   const detached = !orig && !!startSha && /^[0-9a-f]{40}$/.test(startSha); // RW-01: the run started on a detached HEAD checkout (no branch to record): it returns to that commit, detached
-  if (!detached && (!orig || orig === branch)) return `engine10: the checkout stays on ${branch}: the run did not record the branch it started from\n`;
+  if (!detached && (!orig || orig === branch)) return `loki: the checkout stays on ${branch}: the run did not record the branch it started from\n`;
   let dirty: string | null; // raw, never trimmed: a porcelain entry starts with a status column that may be a space
   try { dirty = safeGit(repoDir, ["status", "--porcelain", "-z", "--untracked-files=no", "--no-renames"], { timeout: 20000 }); } catch { dirty = null; }
-  if (dirty === null || dirty.split("\0").filter(Boolean).some((l) => !l.slice(3).startsWith(".loki/"))) return `engine10: the checkout stays on ${branch}: it has uncommitted changes; return with: git checkout ${detached ? `--detach ${startSha}` : orig}\n`;
-  if (detached) return git(repoDir, ["checkout", "-q", "--detach", startSha!]) === null ? `engine10: the checkout stays on ${branch}: git checkout --detach ${startSha} failed; return with: git checkout --detach ${startSha}\n` : null;
-  return git(repoDir, ["checkout", "-q", orig!]) === null ? `engine10: the checkout stays on ${branch}: git checkout ${orig} failed; return with: git checkout ${orig}\n` : null;
+  if (dirty === null || dirty.split("\0").filter(Boolean).some((l) => !l.slice(3).startsWith(".loki/"))) return `loki: the checkout stays on ${branch}: it has uncommitted changes; return with: git checkout ${detached ? `--detach ${startSha}` : orig}\n`;
+  if (detached) return git(repoDir, ["checkout", "-q", "--detach", startSha!]) === null ? `loki: the checkout stays on ${branch}: git checkout --detach ${startSha} failed; return with: git checkout --detach ${startSha}\n` : null;
+  return git(repoDir, ["checkout", "-q", orig!]) === null ? `loki: the checkout stays on ${branch}: git checkout ${orig} failed; return with: git checkout ${orig}\n` : null;
 }
 
 /** Removes this run's Wall test files that are still untracked in the user's tree at run end (a run that published no Wall commit leaves them
@@ -748,7 +748,7 @@ export function removeOwnWallFiles(repoDir: string, runId: string): string[] {
 /** The one line naming where a kept run branch's work is and how to look at it; "" when the branch is gone (settleBranch named the bundle) or still checked out. */
 function workLine(repoDir: string, branch: string, orig: string | null): string {
   if (!tipOf(repoDir, `refs/heads/${branch}`) || currentBranch(repoDir) === branch) return "";
-  return `engine10: the run's work is on branch ${branch}; your checkout is back on ${orig ?? "the starting branch"}; see it with: git diff ${orig ?? "HEAD"}...${branch}\n`;
+  return `loki: the run's work is on branch ${branch}; your checkout is back on ${orig ?? "the starting branch"}; see it with: git diff ${orig ?? "HEAD"}...${branch}\n`;
 }
 
 /** True when the run's last run.completed is SPEC_CONFLICT (outcome BLOCKED): `loki answer <run>` resumes it on its local run branch. */
@@ -774,13 +774,13 @@ export function finishRunBranch(repoDir: string, runId: string, end: RunEnd, env
       mkdirSync(runDir, { recursive: true });
       const detachedAt = !end.orig && end.baseSha && /^[0-9a-f]{40}$/.test(end.baseSha) ? end.baseSha : null; // a detached start has no branch to record: keep its commit so the deferred end can return to it
       writeFileSync(join(runDir, "branch.json"), JSON.stringify({ branch, head_sha: tip, pushed: end.pushed, bundle: null, orig_branch: end.orig, deferred: true, ...(detachedAt ? { start_sha: detachedAt } : {}) } satisfies BranchRecord, null, 2) + "\n");
-      return `engine10: the checkout stays on ${branch} while the background deep verify runs, then returns to ${end.orig ?? (detachedAt ? `commit ${detachedAt.slice(0, 7)}, detached` : "the starting branch")}\n`;
+      return `loki: the checkout stays on ${branch} while the background deep verify runs, then returns to ${end.orig ?? (detachedAt ? `commit ${detachedAt.slice(0, 7)}, detached` : "the starting branch")}\n`;
     }
     removeRunWorktrees(repoDir, end.baseSha);
     migrateSessionFiles(repoDir, runLive);
     let notes = "";
     const wallGone = removeOwnWallFiles(repoDir, runId); // the run's own untracked Wall files never stay behind in the user's tree
-    if (wallGone.length) notes += `engine10: removed Loki's own acceptance test ${wallGone.join(", ")} from your tree; its sealed copy is under .loki/runs/${runId}/wall/\n`;
+    if (wallGone.length) notes += `loki: removed Loki's own acceptance test ${wallGone.join(", ")} from your tree; its sealed copy is under .loki/runs/${runId}/wall/\n`;
     const keepHere = (end.keepWork === true || answerable(runDir)) && tip !== null && tipOf(repoDir, end.baseSha ?? "") !== tip; // DELIVER-WHAT-EXISTS: a BLOCKED run with a draft pull request keeps its local branch, `loki answer` resumes on it
     const stay = tip ? returnCheckout(repoDir, branch, end.orig, end.baseSha ?? null) : null; // run safety: every outcome returns the checkout to the start branch, a kept branch included
     if (stay) notes += stay;
@@ -789,7 +789,7 @@ export function finishRunBranch(repoDir: string, runId: string, end: RunEnd, env
     }
     if (!stay) notes += workLine(repoDir, branch, end.orig);
     return notes + sweepRunBranches(repoDir, env, runId);
-  } catch (e) { return `engine10: run-end cleanup skipped: ${(e as Error).message}\n`; }
+  } catch (e) { return `loki: run-end cleanup skipped: ${(e as Error).message}\n`; }
 }
 
 /** Called by the deep worker when it ends: finishes the cleanup finishRunBranch deferred for this run. */
@@ -821,7 +821,7 @@ export function sweepRunBranches(repoDir: string, env: NodeJS.ProcessEnv = proce
     if (r.deleted) { removed++; if (r.note) saved++; } else if (r.note) kept.push(r.note);
   }
   if (removed === 0) return kept.join("");
-  return `engine10: removed ${removed} run branch(es) left by earlier runs${saved ? `; ${saved} with unpushed commits saved as bundles under .loki/runs/ (restore one with: git fetch <bundle> <branch>:<branch>)` : ""}\n${kept.join("")}`;
+  return `loki: removed ${removed} run branch(es) left by earlier runs${saved ? `; ${saved} with unpushed commits saved as bundles under .loki/runs/ (restore one with: git fetch <bundle> <branch>:<branch>)` : ""}\n${kept.join("")}`;
 }
 
 // ---- WORK-RECOVERY: finished work is never lost -----------------------------------------------------------------------------------
