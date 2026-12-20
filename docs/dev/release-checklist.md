@@ -89,11 +89,12 @@ python3 -c "import json; json.load(open('package.json')); print('JSON OK')"
 npm pack --dry-run 2>&1 | grep -E "packages/control-plane" > /dev/null || echo "FAIL: expected files missing"
 npm pack && npm install -g ./loki-mode-*.tgz
 loki --version
-loki web --no-open &
-sleep 3
-curl -s http://127.0.0.1:57374/ | grep -q "Loki" && echo "PASS: web app serves" || echo "FAIL"
-curl -s http://127.0.0.1:57374/api/status | python3 -c "import json,sys; json.load(sys.stdin)" 2>/dev/null && echo "PASS: API responds" || echo "FAIL"
-loki web stop
+loki dashboard --no-open
+hub="$(loki dashboard url)"
+curl -s "$hub/health" | grep -q "loki-control" && echo "PASS: the Control Plane answers" || echo "FAIL"
+curl -s -o /dev/null -w '%{http_code}\n' "$hub/v1/runs" | grep -q 401 && echo "PASS: /v1 refuses without the token" || echo "FAIL"
+curl -s -H "Authorization: Bearer $(cat ~/.loki/control/token)" "$hub/v1/runs" | python3 -c "import json,sys; json.load(sys.stdin)" 2>/dev/null && echo "PASS: API responds with the token" || echo "FAIL"
+loki control stop
 npm install -g loki-mode
 rm -f loki-mode-*.tgz
 ```

@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 36 are the settings Loki supports. The code reads 1249 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 37 are the settings Loki supports. The code reads 1241 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -35,7 +35,7 @@ These 36 are the settings Loki supports. The code reads 1249 `LOKI_` names in al
 | `LOKI_ALLOW_AGENT_GITHUB_TOKEN` | - | off: the GitHub tokens in your environment are withheld from the agent | Set to 1 to give the agent those tokens. |
 | `LOKI_ENTERPRISE` | - | off | Set to true for a company install: usage reports turn off (docs/PRIVACY.md). |
 | `LOKI_AIRGAP` | - | off | Set to true where nothing may leave the machine (docs/air-gapped.md). |
-| `LOKI_TELEMETRY_DISABLED` | - | see docs/PRIVACY.md | Set to true to send no usage reports. DO_NOT_TRACK=1 does the same. |
+| `LOKI_TELEMETRY_DISABLED` | - | off; turn reports on with loki telemetry on | Set to true to make sure no usage reports are sent, even after loki telemetry on. DO_NOT_TRACK=1 does the same. |
 | `LOKI_RECEIPT_SIGNING_KEY` | - | a key made on first run | The Ed25519 private key that signs receipts, as PEM text. LOKI_RECEIPT_SIGNING_KEY_FILE names a file instead. |
 
 ## Models and providers
@@ -53,7 +53,8 @@ These 36 are the settings Loki supports. The code reads 1249 `LOKI_` names in al
 | Variable | Also set by | When unset | What it does |
 | --- | --- | --- | --- |
 | `LOKI_CONTROL` | - | on | Set to 0 to turn the Control Plane off: runs are not shipped to it and loki control starts nothing. |
-| `LOKI_CONTROL_TOKEN` | - | none needed on loopback | The token a Hub that is not on loopback requires. Never printed. |
+| `LOKI_CONTROL_TOKEN` | - | the Hub makes one and keeps it in ~/.loki/control/token | The token every call to the Hub carries, and the one a Hub that is not on loopback requires. Never printed. |
+| `LOKI_ACTOR` | - | the account whose token file it is, or owner under LOKI_CONTROL_TOKEN | The name your actions in the Hub are recorded under. Set it where the Hub starts (docs/authentication.md). |
 | `LOKI_CONTROL_DB` | `--db` | ~/.loki/control/control.db | The Hub's SQLite file. |
 | `LOKI_TENANCY` | - | off | Set to 1 for organisations, roles and scoped tokens (docs/authentication.md). |
 

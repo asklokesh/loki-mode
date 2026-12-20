@@ -2241,6 +2241,31 @@ CP_QUEUE_KIND = "trigger.job"
 _CP_REPO_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#\d+", re.ASCII)
 
 
+_CP_LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)", re.IGNORECASE)
+
+
+def _control_hub(url, env):
+    """(address, token) for a call to the Hub at url: LOKI_CONTROL_TOKEN when set, else this person's own token and the recorded address, and only
+    when url is the Hub they started on this machine (the rule of hubUrl and hubToken in loki-ts/src/util/credential_env.ts). Any other address gets no token."""
+    if env.get("LOKI_CONTROL_TOKEN"):
+        return url, env["LOKI_CONTROL_TOKEN"]
+    folder, asked = os.path.join(env.get("HOME") or os.path.expanduser("~"), ".loki", "control"), _CP_LOOPBACK.fullmatch(url)
+    for name in ("instance.json", "instance.throwaway.json") if asked and os.name == "posix" else ():
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                rec = json.load(f)
+            own = str(rec["url"]).rstrip("/")
+            hub = _CP_LOOPBACK.fullmatch(own)
+            if not hub or hub.group(1) != asked.group(1) or type(rec["pid"]) is not int or rec["pid"] <= 0:
+                continue
+            os.kill(rec["pid"], 0)
+            with open(os.path.join(folder, "token"), encoding="utf-8") as f:
+                return own, f.read().strip()
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return url, ""
+
+
 class ControlQueue:
     """Client for the Control Plane work queue (/v1/queue). Every call is bounded by a timeout and returns (status, body); 0 means no answer."""
 
@@ -2269,7 +2294,8 @@ class ControlQueue:
             poll = float(env.get("LOKI_QUEUE_POLL_SEC") or 2)
         except ValueError:
             poll = 2.0
-        return ControlQueue(url, env.get("LOKI_CONTROL_TOKEN") or None, max(10, min(3600, lease)), max(0.05, min(60.0, poll)))
+        url, token = _control_hub(url.rstrip("/"), env)
+        return ControlQueue(url, token or None, max(10, min(3600, lease)), max(0.05, min(60.0, poll)))
 
     def _call(self, method, path, body=None):
         headers = {"accept": "application/json"}

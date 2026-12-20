@@ -202,7 +202,7 @@ for n in $(rb 'import { SETTINGS } from "./src/cli/registry.ts"; console.log(SET
 done
 [ -z "$set_unread" ] && ok "every supported setting is read by code" || bad "settings listed but read by no code:$set_unread"
 set_count="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings-count 2>&1 | sed -n 's/^LOKI_ names read by the code: \([0-9]*\);.*/\1/p')"
-SET_CEILING=1249 # scripts/ is counted too (the verify limits live there); lower it when names are deleted; a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
+SET_CEILING=1241 # scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
 [ -n "$set_count" ] && [ "$set_count" -le "$SET_CEILING" ] && ok "the code reads $set_count LOKI_ names (ceiling $SET_CEILING)" || bad "the code reads ${set_count:-?} LOKI_ names, above the ceiling $SET_CEILING: register the new one in SETTINGS or lower the others"
 # The first-hour pages name no renamed or removed command, say Bun is required, and show the summary block the formatter prints.
 gone_names="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").flatMap((c) => [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]).join("|"))')"
@@ -342,6 +342,7 @@ for leg in stale-install-gone-is-replaced version-mismatch-is-replaced healthy-m
 done
 # The commands themselves, against a real server from this checkout on a free port (never 47821), in this test's HOME.
 mkdir -p "$T/dash-cwd"
+code_of() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@" 2>/dev/null; }
 dash() { (cd "$T/dash-cwd" && LOKI_CONTROL=1 LOKI_CONTROL_PORT=0 LOKI_CONTROL_AUTOINGEST=0 LOKI_CONTROL_START_WAIT_MS=30000 run bash "$ROOT/bin/loki" "$@" </dev/null); }
 dash_pid() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$HOME/.loki/control/instance.json" 2>/dev/null; }
 coh="$(dash control open --help)"; coh_rc=$?
@@ -354,12 +355,13 @@ case "$co_url" in http://127.0.0.1:47821/*) bad "loki control open used the defa
 co2="$(dash control open)"
 [ "$(sed -n 1p <<< "$co2")" = "$co_url" ] && ! grep -q '^Started the dashboard' <<< "$co2" && [ "$(dash_pid)" = "$co_pid" ] && ok "a second loki control open reuses the running dashboard (same URL, same process)" || bad "second loki control open: $(head -c 300 <<< "$co2")"
 db1="$(dash dashboard)"
-[ "$(sed -n 1p <<< "$db1")" = "${co_url%/}" ] && grep -q '^Give it work:' <<< "$db1" && [ "$(dash_pid)" = "$co_pid" ] && ok "loki dashboard is the same path: it prints the same URL and starts no second server" || bad "loki dashboard printed: $(head -c 300 <<< "$db1")"
+[ "$(sed -n 1p <<< "$db1")" = "$co_url" ] && grep -q '^Give it work:' <<< "$db1" && [ "$(dash_pid)" = "$co_pid" ] && ok "loki dashboard is the same path: it prints the same URL and starts no second server" || bad "loki dashboard printed: $(head -c 300 <<< "$db1")"
+grep -q 'Sign in with: *http://127.0.0.1:[0-9]*/open/' <<< "$db1" && ok "loki dashboard goes through control open: it prints the private sign-in link, not the bare address alone" || bad "loki dashboard printed no sign-in link: $(head -c 300 <<< "$db1")"
 # #677: the former classic-server commands reuse the same Control Plane (same URL, same process); nothing else is started.
 for c in "api start" "serve" "dashboard start --no-open"; do
     # shellcheck disable=SC2086
     c_out="$(dash $c)"; c_rc=$?
-    [ "$c_rc" = 0 ] && grep -qxF "${co_url%/}" <<< "$c_out" && [ "$(dash_pid)" = "$co_pid" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $c reuses the running Control Plane and starts no Python server" || bad "loki $c: rc $c_rc: $(head -c 300 <<< "$c_out")"
+    [ "$c_rc" = 0 ] && grep -qxF "$co_url" <<< "$c_out" && [ "$(dash_pid)" = "$co_pid" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $c reuses the running Control Plane and starts no Python server" || bad "loki $c: rc $c_rc: $(head -c 300 <<< "$c_out")"
 done
 du_out="$(dash dashboard url)"; dj_out="$(dash dashboard url --format json)"
 [ "$du_out" = "${co_url%/}" ] && [ "$dj_out" = "{\"running\":true,\"url\":\"${co_url%/}\"}" ] && ok "loki dashboard url prints the Control Plane URL (text and json)" || bad "dashboard url: '$du_out' / '$dj_out'"
@@ -381,7 +383,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$co_pid" 2>/dev/null || break; sleep 
 # #677: --port (the classic server's flag) starts the Control Plane on that port when none is running.
 fp="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 pp_out="$(dash dashboard start --port "$fp" --no-open)"; pp_rc=$?; pp_pid="$(dash_pid)"
-[ "$pp_rc" = 0 ] && [ "$(sed -n 1p <<< "$pp_out")" = "http://127.0.0.1:$fp" ] && ok "loki dashboard start --port $fp starts the Control Plane on that port" || bad "dashboard start --port $fp: rc $pp_rc: $(head -c 300 <<< "$pp_out")"
+[ "$pp_rc" = 0 ] && [ "$(sed -n 1p <<< "$pp_out")" = "http://127.0.0.1:$fp/" ] && ok "loki dashboard start --port $fp starts the Control Plane on that port" || bad "dashboard start --port $fp: rc $pp_rc: $(head -c 300 <<< "$pp_out")"
 dash control stop >/dev/null
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -n "$pp_pid" ] && kill -0 "$pp_pid" 2>/dev/null || break; sleep 0.3; done
 [ -n "$pp_pid" ] && kill -0 "$pp_pid" 2>/dev/null && { bad "the --port server $pp_pid did not stop"; kill "$pp_pid" 2>/dev/null; }
@@ -415,7 +417,9 @@ if [ -n "$k_url" ]; then
     [ -n "$k_new" ] && [ "$k_new" != "$k_child" ] && [ "$(hget "$k_url" keeper_pid)" = "$k_wrap" ] && [ "$(dash_pid)" = "$k_wrap" ] && ok "a server killed with SIGKILL is started again on the same port by the same wrapper (child $k_child -> $k_new)" || bad "after SIGKILL of the child: health pid '$k_new' (was $k_child), wrapper $(dash_pid) (was $k_wrap)"
     k_st="$(kdash control status --json)"
     [ "$(jget "$k_st" restarts)" = "1" ] && [ "$(jget "$k_st" last_restart.signal)" = "SIGKILL" ] && ok "control status --json reads one restart (signal SIGKILL)" || bad "status after the crash: $k_st"
-    kpost() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$@" "$k_url/v1/service/restart"; }
+    printf 'Authorization: Bearer %s\n' "$(cat "$HOME/.loki/control/token" 2>/dev/null)" > "$T/k-hub.hdr"
+    [ "$(code_of -X POST -H 'content-type: application/json' -d '{}' "$k_url/v1/service/restart")" = 401 ] && [ "$(code_of -H @"$T/k-hub.hdr" "$k_url/v1/runs")" = 200 ] && ok "the local Hub answers 401 without its token and 200 with the one in ~/.loki/control/token" || bad "local Hub token: without $(code_of "$k_url/v1/runs"), with $(code_of -H @"$T/k-hub.hdr" "$k_url/v1/runs")"
+    kpost() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H @"$T/k-hub.hdr" -X POST "$@" "$k_url/v1/service/restart"; }
     k_codes="$(kpost -d '{}') $(kpost -H 'content-type: application/json' -H 'Origin: http://evil.example' -d '{}') $(kpost -H 'content-type: application/json' -H 'Origin: http://127.0.0.1:1' -d '{}') $(kpost -H 'content-type: application/json' -H 'Host: evil.example' -d '{}')"
     [ "$k_codes" = "403 403 403 403" ] && [ "$(hget "$k_url" pid)" = "$k_new" ] && ok "restart without JSON, from a foreign origin, from another loopback port or with a foreign Host is 403 and restarts nothing" || bad "restart guard codes: '$k_codes' (want 403 x4), pid $(hget "$k_url" pid)"
     sleep 10 # the route refuses a server up for under 10 s
@@ -470,7 +474,6 @@ cpd() { # cpd <name> <env...>: `loki control open` in $T/cp-<name> with HOME $T/
     (cd "$T/cp-$n" && env HOME="$T/home-$n" LOKI_CONTROL=1 LOKI_CONTROL_PORT=0 LOKI_CONTROL_AUTOINGEST=0 LOKI_CONTROL_START_WAIT_MS=30000 "$@" timeout 90 bash "$ROOT/bin/loki" control open </dev/null >"$T/cp-$n.out" 2>"$T/cp-$n.err")
 }
 cpstop() { (cd "$T/cp-$1" && HOME="$T/home-$1" LOKI_CONTROL=1 timeout 30 bash "$ROOT/bin/loki" control stop </dev/null >/dev/null 2>&1); }
-code_of() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@" 2>/dev/null; }
 if [ "$cp_fw" = on ]; then
     echo "  SKIP: container publish legs (macOS application firewall is on)"
 else
@@ -506,8 +509,8 @@ print("\n".join(json.dumps({"v": 1, "seq": i, "ts": "2026-12-08T10:00:0%d.000Z" 
     l_url="$(sed -n 1p "$T/cp-loc.out")"; l_url="${l_url%/}"; l_rec="$(cat "$T/home-loc/.loki/control/instance.json" 2>/dev/null)"
     case "$l_url" in
         http://127.0.0.1:[0-9]*)
-            [ ! -e "$T/cp-loc/.loki/dashboard/control-token" ] && [ -z "$(jget "$l_rec" published)" ] && ! grep -q 'published from this container' "$T/cp-loc.err" && [ "$(code_of "$l_url/v1/runs")" = 200 ] \
-                && ok "not a container: loopback as before, no token file, no notice, /v1 open on loopback" || bad "not a container: token file $(ls "$T/cp-loc/.loki/dashboard" 2>&1), record $(head -c 200 <<< "$l_rec"), err $(head -c 200 "$T/cp-loc.err")" ;;
+            [ ! -e "$T/cp-loc/.loki/dashboard/control-token" ] && [ -z "$(jget "$l_rec" published)" ] && ! grep -q 'published from this container' "$T/cp-loc.err" && [ "$(code_of "$l_url/v1/runs")" = 401 ] && [ "$(code_of -H "Authorization: Bearer $(cat "$T/home-loc/.loki/control/token" 2>/dev/null)" "$l_url/v1/runs")" = 200 ] \
+                && ok "not a container: loopback as before, no token file in the workspace, no notice, /v1 asks for the person's own token" || bad "not a container: token file $(ls "$T/cp-loc/.loki/dashboard" 2>&1), record $(head -c 200 <<< "$l_rec"), err $(head -c 200 "$T/cp-loc.err")" ;;
         *) bad "not a container: rc $l_rc, printed $(head -c 300 "$T/cp-loc.out")" ;;
     esac
     cpstop loc
@@ -938,6 +941,13 @@ ok "the names the program and the feature pages send people to are in SETTINGS"
 grep -rEn 'Every (variable|setting) (is listed|:)|full list of settings' "$ROOT/docs" "$ROOT/README.md" "$ROOT/autonomy/loki" --include='*.md' --include=loki 2>/dev/null | grep -v '/docs/dev/' | head -1 | grep -q . && bad "a page still promises the settings page lists every variable" || ok "no page promises the settings page lists every variable"
 # A name that was removed does not come back in text a person reads.
 git -C "$ROOT" grep -n 'LOKI_SDK_MODE' -- README.md docs ':!docs/dev' bin autonomy | grep -q . && bad "shipped text still names LOKI_SDK_MODE" || ok "no README, docs, bin or autonomy text names LOKI_SDK_MODE"
+# Usage reports are off until the person turns them on (behaviour: redaction.sh U1 to U3). The text says so everywhere: the README has the one line, and no shipped
+# text calls collection on by default. Plants: put "(on by default for interactive installs)" back in autonomy/loki; delete the README line; restore the old fallback notice in bin/loki.
+grep -qF 'Loki sends no usage reports unless you turn them on with `loki telemetry on`.' "$ROOT/README.md" && ok "README says in one line that Loki sends no usage reports unless you turn them on" || bad "README lacks the usage-reports line"
+tel_on="$(git -C "$ROOT" grep -nIiE 'on by default|on-by-default' -- README.md docs ':!docs/dev' bin autonomy loki-ts/src SKILL.md | grep -iE 'telemetry|diagnostic|usage report|collection|anonymous|analytics')"
+[ -z "$tel_on" ] && ! git -C "$ROOT" grep -qI 'sends anonymous diagnostics' -- bin autonomy README.md docs ':!docs/dev' && ok "no shipped text says usage reports or diagnostics are on by default, and bin/loki holds no second notice of its own" || bad "text still says reports are on: $(head -c 300 <<< "$tel_on")"
+tel_st="$(HOME="$T/tel-home" LOKI_TELEMETRY= run bin/loki telemetry help 2>&1 </dev/null)"
+grep -q "no usage reports unless you turn them on" <<< "$tel_st" && ! grep -qi 'ON by default' <<< "$tel_st" && ok "loki telemetry help says reports are off until you turn them on" || bad "loki telemetry help: $(head -c 300 <<< "$tel_st")"
 # Plain `loki onboard` with Bun present says the tour was removed and names loki onboard pr; it never tells a person to install Bun.
 ob="$(run bin/loki onboard 2>&1 </dev/null)"; ob_h="$(run bin/loki onboard --help 2>&1 </dev/null)"
 case "$ob$ob_h" in *"needs the Bun runtime"*) bad "loki onboard tells a person who has Bun to install Bun" ;; *"loki onboard pr"*) ok "loki onboard and loki onboard --help print the one true sentence (the tour was removed; use loki onboard pr)" ;; *) bad "loki onboard printed: $ob" ;; esac

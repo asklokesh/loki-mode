@@ -8,8 +8,8 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 
 - KEEP: 12
 - HIDE: 51
-- FOLD: 58
-- REMOVED: 29
+- FOLD: 53
+- REMOVED: 34
 - Total rows: 150
 - Registry paths (commands and nested subcommands): 255
 
@@ -97,14 +97,14 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | try | autonomy/loki | REMOVED |  | Onboarding: never touches your checkout | Use: loki start <repo url> --no-pr from a fresh clone |
 | factory | autonomy/loki | FOLD | code only | propose, execute, operate unchanged | loki start -v |
 | welcome | autonomy/loki | FOLD | code only | Onboarding | loki doctor |
-| onboard | bun route, bash fallthrough | FOLD | code only | Overlaps wiki; ADR-0007 onboarding pull request | loki chat |
+| onboard | bun route, bash fallthrough | HIDE | code only | ADR-0007 onboarding pull request; the codebase tour was removed |  |
 | setup-skill | autonomy/loki | FOLD | code only | Setup | loki doctor --fix |
 | self-update | autonomy/loki | HIDE | code only | Maintenance |  |
 | self_update | autonomy/loki | HIDE | code only | Alias of self-update |  |
 | update | autonomy/loki | HIDE | code only | Alias of self-update |  |
 | remote | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki status |
 | rc | autonomy/loki | REMOVED |  | Alias of remote |  |
-| cockpit | autonomy/loki | FOLD | code only | Engine-neutral | loki control serve |
+| cockpit | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki control serve |
 | code | autonomy/loki | REMOVED |  | Overlaps wiki | Use: loki chat |
 | context | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki chat |
 | ctx | autonomy/loki | REMOVED |  | Alias of context |  |
@@ -112,11 +112,11 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | api | autonomy/loki | FOLD | code only | Engine-neutral | loki control serve |
 | sandbox | autonomy/loki | HIDE | code only | Isolation |  |
 | docker | autonomy/loki | HIDE | code only | Isolation |  |
-| web | autonomy/loki | HIDE | code only | Overlaps Control Plane UI |  |
+| web | autonomy/loki | REMOVED |  | Overlaps Control Plane UI | Use: loki control serve |
 | preview | autonomy/loki | FOLD | code only | Delivery | loki deploy |
 | telemetry | autonomy/loki | HIDE | code only | Privacy surface; no config key replaces it yet |  |
 | otel | autonomy/loki | HIDE | code only | Alias of telemetry |  |
-| explain | autonomy/loki | FOLD | code only | Knowledge | loki chat |
+| explain | autonomy/loki | REMOVED |  | Knowledge | Use: loki chat |
 | docs | autonomy/loki | FOLD | code only | Core | loki help |
 | test | autonomy/loki | HIDE | code only | Legacy runner |  |
 | voice | autonomy/loki | REMOVED |  | Experimental | Use: loki start |
@@ -129,7 +129,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | audit | autonomy/loki | HIDE | code only | Enterprise |  |
 | cost | autonomy/loki | HIDE | code only | Spend so far; loki start --dry-run quotes a run, it does not report spend |  |
 | metrics | autonomy/loki | HIDE | code only | Duplicates report metrics |  |
-| sentrux | autonomy/loki | FOLD | code only | Legacy gate input | loki start |
+| sentrux | autonomy/loki | REMOVED |  | Legacy gate input | Use: loki start |
 | magic | autonomy/loki | HIDE | code only | Legacy UI generator |  |
 | estimate | autonomy/loki | FOLD | code only | Estimates the legacy PRD flow | loki start <PRD> --dry-run |
 | plan | autonomy/loki | FOLD | code only | Legacy PRD flow | loki start <PRD> --dry-run |
@@ -163,7 +163,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | wt | autonomy/loki | REMOVED |  | Alias of worktree |  |
 | checkpoint | autonomy/loki | FOLD | code only | Legacy engine | loki undo |
 | cp | autonomy/loki | FOLD | code only | Alias of checkpoint |  |
-| analyze | autonomy/loki | FOLD | code only | Legacy analyze flow | loki start "<goal>" |
+| analyze | autonomy/loki | REMOVED |  | Legacy analyze flow | Use: loki start "<goal>" |
 | demo | autonomy/loki | FOLD | code only | Legacy engine demo | loki start outside a repo |
 | run | autonomy/loki | FOLD | code only | Alias; use start | loki start |
 | trust-metrics | autonomy/loki | REMOVED |  | Nothing writes its sources since the legacy loop was removed | Use: loki status --json |
@@ -203,7 +203,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 - quick: 1
 - resume: 1
 - rollback: 2
-- secrets: 3
+- secrets: 2
 - secure: 3
 - setup-skill: 1
 - share: 7

@@ -11,8 +11,8 @@ The classic API server that remained (FastAPI on port 57374, `server.py` in `das
 | UI and API on port 57374 (FastAPI, `server.py` in `dashboard/`, removed) | Control Plane on port 47821 by default (`loki control serve`) |
 | `loki dashboard start` serves the classic UI | `loki dashboard`, `loki dashboard start` and `loki dashboard open` open the Control Plane |
 | `dashboard-ui` build (`npm run build:all`) | `cd packages/control-plane && bun run build:all` (UI plus bundled server) |
-| REST under `/api/*` | REST under `/v1/*`, plus `/health` and `/ready` |
-| Token management through the dashboard | One bearer token, `LOKI_CONTROL_TOKEN`, on `/v1/*` |
+| REST under `/api/*` | REST under `/v1/*`, plus `/health` and `/ready`. The Control Plane does not answer `/api/*` or `/metrics` any more |
+| Token management through the dashboard | One bearer token on `/v1/*`: `LOKI_CONTROL_TOKEN` when you set it, else the token the Control Plane keeps for itself in `~/.loki/control/token` |
 
 ## Start the Control Plane
 
@@ -35,7 +35,7 @@ Notes:
 - Still open: after a reboot, or when `loki control serve` itself is killed with SIGKILL and no run is alive, the dashboard stays down until the next `loki start` or `loki dashboard`.
 - Import runs that finished before the server existed: `loki control backfill [DIR]`.
 - Remove runs: `loki control prune --repo OWNER/NAME` or `--before ISO_DATE`, with `--dry-run` to preview.
-- `LOKI_HEADLESS=1`, `LOKI_NO_BROWSER=1` or `--no-open` print the URL instead of opening a browser.
+- `loki dashboard` and `loki control open` open a private sign-in page, so the browser is signed in without a token in the address. `LOKI_HEADLESS=1`, `LOKI_NO_BROWSER=1` or `--no-open` print the URL and a one-time sign-in link instead of opening a browser.
 - `LOKI_CONTROL=0` turns the Control Plane off.
 - `loki dashboard start --port N`, `loki api start --port N` and `loki serve --port N` start it on port N (the same as `LOKI_CONTROL_PORT`). `--host` with a non-loopback address, `--tls-cert`, `--tls-key` and `LOKI_LEGACY_DASHBOARD=1` belonged to the classic server and now exit 2 with the Control Plane route to use instead (`LOKI_CONTROL_HOST` plus `LOKI_CONTROL_TOKEN` with `loki control serve`; TLS through a proxy in front of it).
 - `loki dashboard stop` and `loki api stop` also stop a classic server an older install recorded in `~/.loki/dashboard/dashboard.pid`.
@@ -48,20 +48,19 @@ Environment variables:
 | `LOKI_CONTROL_URL` | where clients and the shipper send runs (overrides discovery) |
 | `LOKI_CONTROL_DB` | SQLite path (default `~/.loki/control/control.db`). A URL such as `postgres://...` is refused at start: a server database is not supported yet. |
 | `LOKI_CONTROL_HOST` | bind address (default 127.0.0.1) |
-| `LOKI_CONTROL_TOKEN` | bearer token for `/v1/*`; required for any non-loopback bind, otherwise the server exits 2 |
-| `LOKI_CONTROL_ALLOW_INSECURE_BIND` | `1` accepts a tokenless non-loopback bind (not recommended) |
+| `LOKI_CONTROL_TOKEN` | bearer token for `/v1/*`. Unset, the Control Plane makes one and keeps it in `~/.loki/control/token` (mode 0600). Required for any non-loopback bind, otherwise the server exits 2 |
 | `LOKI_CONTROL_ANSWER_DIR` | where BLOCKED-run answers are written |
 | `LOKI_CONTROL_AUTOSTART` | `0`: `loki start` neither starts nor revives the dashboard (`loki dashboard` still does) |
 | `LOKI_CONTROL_RESTART_MAX` | crashes allowed in 10 minutes before `loki control serve` gives up (default 5; `0` never restarts) |
 | `LOKI_CONTROL_RESTART_BACKOFF_MS` | first restart delay, doubled each time up to 30 s (default 1000) |
 
-With a token set, send `Authorization: Bearer <token>` on every `/v1/*` call. Actions that touch the machine (start, stop, import, delete, config) exist only on a loopback-bound server and need a JSON content type.
+Send `Authorization: Bearer <token>` on every `/v1/*` call. `loki`, `loki mcp` and the SDKs do it for you on the Control Plane you started on this machine, and send the token to no other address. Actions that touch the machine (start, stop, import, delete, config) exist only on a loopback-bound server and need a JSON content type.
 
 ## Route mapping
 
-Legacy routes come from the removed classic server (`server.py` in `dashboard/`). Rows marked "no direct legacy route" are Control Plane routes that did not exist in the classic server.
+The old routes came from the removed classic server (`server.py` in `dashboard/`) and are no longer answered. Rows marked "no direct legacy route" are Control Plane routes that did not exist in the classic server.
 
-| Legacy | Control Plane |
+| Old route (gone) | Control Plane |
 | --- | --- |
 | `GET /api/status` | `GET /v1/runs` (list, filters `verdict`, `repo`, `since`, `until`, `group_id`, `limit`, `cursor`), `GET /v1/runs/<source>/<run>` (detail), `GET /v1/stats` |
 | `GET /api/cost` | `GET /v1/stats/cost` |
@@ -82,7 +81,7 @@ Legacy routes come from the removed classic server (`server.py` in `dashboard/`)
 
 ## Not yet available in the Control Plane
 
-These legacy features have no Control Plane route today:
+These classic features have no Control Plane route today:
 
 - `POST /api/control/pause`, `/api/control/app-restart` and `/api/control/app-stop`.
 - `GET /api/audit/summary` and `GET /api/audit/verify` (the Control Plane has `GET /v1/audit` only).
@@ -102,7 +101,7 @@ These legacy features have no Control Plane route today:
 
 ## Clients
 
-SDKs and the VS Code extension talk to the Control Plane. Set `LOKI_CONTROL_URL` (and `LOKI_CONTROL_TOKEN` when the server has one) to point them at a remote instance.
+SDKs and the VS Code extension talk to the Control Plane. They read the token the Control Plane keeps on this machine by themselves. To point them at a remote instance, set `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN`.
 
 ## Building from source
 

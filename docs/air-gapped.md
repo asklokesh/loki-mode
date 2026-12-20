@@ -87,10 +87,10 @@ LM Studio endpoint listens, so confirm that yourself. An in-network gateway for
 claude (`ANTHROPIC_BASE_URL`) keeps traffic inside
 your network, but the audit still counts it as required egress.
 
-Telemetry is ON by default for an individual interactive install and auto-off
-in CI, non-interactive, `LOKI_ENTERPRISE=true` and `LOKI_AIRGAP=true`
-contexts. The audit shows its real state. Every opt-out wins (`DO_NOT_TRACK=1`,
-`LOKI_TELEMETRY=off`, `loki telemetry off`). The adoption instrumentation requires a second explicit opt-in on top of that -- see
+Usage reports are off until you turn them on with `loki telemetry on`. The
+audit shows their real state. Every
+opt-out wins (`DO_NOT_TRACK=1`, `LOKI_TELEMETRY=off`, `loki telemetry off`). The
+adoption instrumentation requires a second explicit opt-in on top of that, see
 [PRIVACY.md](./PRIVACY.md).
 
 ## Why `unknown` is the right answer offline

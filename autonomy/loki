@@ -738,13 +738,15 @@ PY
 }
 
 _loki_control_ui() {
-    local url="" open_it=1 arg
-    for arg in "$@"; do [ "$arg" = "--no-open" ] && open_it=0; done
-    if [ "${LOKI_HEADLESS:-0}" = "1" ] || [ "${LOKI_NO_BROWSER:-0}" = "1" ]; then open_it=0; fi
+    local url="" arg
+    local -a open_args=()
+    for arg in "$@"; do [ "$arg" = "--no-open" ] && open_args=(--no-open); done
+    if [ "${LOKI_HEADLESS:-0}" = "1" ] || [ "${LOKI_NO_BROWSER:-0}" = "1" ]; then open_args=(--no-open); fi
     command -v python3 >/dev/null 2>&1 || return 1
     # LOKI_CONTROL=0 is the test off switch (supervisor, run-all-tests, local-ci);
     # it must never start a detached `control serve` that writes ~/.loki/control.
-    # With it, or with no bun, only a Control Plane that is already running is used.
+    # With it, or with no bun, only a Control Plane that is already running is used,
+    # and its address is printed: only `control open` can sign a browser in.
     if [ "${LOKI_CONTROL:-}" = "0" ] || ! command -v bun >/dev/null 2>&1; then
         url=$(_loki_control_live_url) || url=""
         if [ -z "$url" ]; then
@@ -755,32 +757,20 @@ _loki_control_ui() {
             fi
             return 1
         fi
-    else
-        # One path with `loki control open` and the live console's o key
-        # (loki-ts/src/commands/control.ts ensureControlPlane): a running Control
-        # Plane is reused only when the install it was started from still exists,
-        # still holds the dashboard page and is this version; a stale one is
-        # stopped by its recorded PID and this install's own is started detached
-        # in its place. The first stdout line is the URL.
-        local cli="$SKILL_DIR/loki-ts/dist/loki.js"
-        [ -f "$cli" ] || cli="$SKILL_DIR/loki-ts/src/cli.ts"
-        url=$(LOKI_CONTROL=1 LOKI_NO_BROWSER=1 LOKI_CONTROL_START_WAIT_MS="${LOKI_CONTROL_START_WAIT_MS:-10000}" bun --no-env-file --config=/dev/null "$cli" control open --no-open </dev/null | sed -n 1p) || url=""
-        case "$url" in
-            http://*) url="${url%/}" ;;
-            *)
-                echo "loki: the Control Plane did not start (see ${HOME}/.loki/control/serve.log)." >&2
-                return 1
-                ;;
-        esac
-    fi
-    if [ "$open_it" = "1" ]; then
-        loki_open_url "$url" || echo "$url"
-    else
         echo "$url"
+        echo "Give it work:   loki start \"<brief>\""
+        echo "Stop the UI:    loki control stop"
+        return 0
     fi
-    echo "Give it work:   loki start \"<brief>\""
-    echo "Stop the UI:    loki control stop"
-    return 0
+    # One path with `loki control open` and the live console's o key
+    # (loki-ts/src/commands/control.ts): it starts the Control Plane or reuses
+    # one that is this install's own and this version, opens the private sign-in
+    # page in the browser, and prints the URL first.
+    local cli="$SKILL_DIR/loki-ts/dist/loki.js"
+    [ -f "$cli" ] || cli="$SKILL_DIR/loki-ts/src/cli.ts"
+    LOKI_CONTROL=1 LOKI_CONTROL_START_WAIT_MS="${LOKI_CONTROL_START_WAIT_MS:-10000}" bun --no-env-file --config=/dev/null "$cli" control open ${open_args[@]+"${open_args[@]}"} </dev/null && return 0
+    echo "loki: the Control Plane did not start (see ${HOME}/.loki/control/serve.log)." >&2
+    return 1
 }
 
 # bare `loki`: open the Control Plane (the only dashboard), or say why not.
@@ -3404,12 +3394,8 @@ cmd_welcome_terminal() {
     echo -e "  Quick start:  ${BOLD}loki quickstart${NC} (from your idea) or ${BOLD}loki start ./prd.md${NC} (from a spec)"
     echo -e "  Docs:         ${BOLD}https://www.autonomi.dev/docs${NC}"
     echo ""
-    # One-time honest disclosure (this welcome screen shows once, via the
-    # WELCOME_MARKER). On-by-default anonymous diagnostics must be disclosed
-    # somewhere so collection is never covert; this single line is that
-    # disclosure. It is NOT repeated on later runs. Enterprise/CI/air-gapped
-    # installs auto-disable collection, so the line only appears when it is
-    # actually on. Opt out anytime: loki telemetry off.
+    # One-time line (this welcome screen shows once, via the WELCOME_MARKER),
+    # shown only when the person turned usage reports on. Turn off: loki telemetry off.
     if _loki_welcome_analytics_on; then
         echo -e "  ${DIM}Anonymous diagnostics on (os/arch/version/error type only -- never${NC}"
         echo -e "  ${DIM}code, prompts, or paths). Off: loki telemetry off  -  docs/PRIVACY.md${NC}"
@@ -7735,7 +7721,7 @@ _loki_airgap_profile_checks() {
     printf 'Control Plane Ask off\t%s\tLOKI_CP_ASK=1 lets the Control Plane run the claude CLI, which needs a model endpoint\n' "$v"
     local host="${LOKI_CONTROL_HOST:-127.0.0.1}"
     case "$host" in
-        127.0.0.1|localhost|::1|\[::1\]) v="ok"; printf 'Control Plane token\t%s\tbinds loopback (%s); no token needed\n' "$v" "$(_loki_airgap_clean "$host")" ;;
+        127.0.0.1|localhost|::1|\[::1\]) v="ok"; printf 'Control Plane token\t%s\tbinds loopback (%s); it keeps its own token in ~/.loki/control/token\n' "$v" "$(_loki_airgap_clean "$host")" ;;
         *) [ -n "${LOKI_CONTROL_TOKEN:-}" ] && v="ok" || v="no"
            printf 'Control Plane token\t%s\tbinds %s, so LOKI_CONTROL_TOKEN must be set (the server refuses to start without it)\n' "$v" "$(_loki_airgap_clean "$host")" ;;
     esac
@@ -7921,7 +7907,7 @@ egress = [{
     "host": os.environ["_AG_TELHOST"],
     "required": False,
     "enabled": os.environ["_AG_TEL"] == "on",
-    "disable": "loki telemetry off, DO_NOT_TRACK=1, or LOKI_AIRGAP=true (on by default for interactive installs; auto-off in CI)",
+    "disable": "loki telemetry off, DO_NOT_TRACK=1, or LOKI_AIRGAP=true (off unless you turn it on with loki telemetry on)",
 }, {
     "name": "update_check",
     "host": "registry.npmjs.org",
@@ -8007,7 +7993,7 @@ print(json.dumps({
         echo "            LOKI_ALLOW_CLAUDE_SIDECALLS=1 lets engine steps prompt the claude CLI under $provider."
     fi
     echo -e "  optional  telemetry           [$tel_state]  -> $tel_host"
-    echo "            disable: loki telemetry off, DO_NOT_TRACK=1, or LOKI_AIRGAP=true (on by default for interactive installs)"
+    echo "            disable: loki telemetry off, DO_NOT_TRACK=1, or LOKI_AIRGAP=true (off unless you turn it on with loki telemetry on)"
     echo -e "  optional  update check        [$upd_state]  disable: export LOKI_NO_UPDATE_CHECK=1"
     if [ -n "$cfg_egress" ]; then
         local c_name c_host c_loc c_dis
@@ -8375,8 +8361,7 @@ cmd_logs() {
     fi
 }
 
-# `loki api`: the HTTP API is the Control Plane's /v1 routes (plus the legacy
-# /api/* answers in packages/control-plane/src/server/legacy/), served by the
+# `loki api`: the HTTP API is the Control Plane's /v1 routes, served by the
 # same process as the dashboard. start/stop/status are the dashboard's own.
 cmd_api() {
     local subcommand="${1:-help}"
@@ -8417,7 +8402,7 @@ cmd_api() {
             echo ""
             echo "Environment:"
             echo "  LOKI_CONTROL_PORT   Listen port (default 47821)"
-            echo "  LOKI_CONTROL_TOKEN  Bearer token required on /v1/* when set"
+            echo "  LOKI_CONTROL_TOKEN  Bearer token for /v1/* (without it the Hub makes and keeps its own in ~/.loki/control/token)"
             echo ""
             echo "Endpoints (selection):"
             echo "  GET  /health                          - Liveness"
@@ -18347,7 +18332,7 @@ cmd_enterprise() {
                 if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
                     echo -e "  Owner Token:    ${GREEN}Set${NC} (LOKI_CONTROL_TOKEN)"
                 else
-                    echo -e "  Owner Token:    ${DIM}Not set${NC} (LOKI_CONTROL_TOKEN; the Control Plane then serves 127.0.0.1 only)"
+                    echo -e "  Owner Token:    ${DIM}Not set${NC} (LOKI_CONTROL_TOKEN; the Control Plane then keeps its own token and serves 127.0.0.1 only)"
                 fi
                 echo -e "  Tenancy:        ${GREEN}Enabled${NC} (LOKI_TENANCY: organisations, roles and scoped tokens in the Control Plane store)"
             elif [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
@@ -18359,7 +18344,7 @@ cmd_enterprise() {
             # OIDC/SSO login was part of the classic dashboard server removed in #677; nothing implements it now.
             echo -e "  OIDC/SSO:       ${DIM}Not implemented${NC}"
             if [ -n "${LOKI_OIDC_ISSUER:-}" ] || [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
-                echo "                  LOKI_OIDC_* / LOKI_ENTERPRISE_AUTH enable no login; without LOKI_CONTROL_TOKEN they make the legacy /api routes refuse"
+                echo "                  LOKI_OIDC_* / LOKI_ENTERPRISE_AUTH enable no login"
             fi
 
             echo "  Audit:          each run's event log and signed receipt (.loki/runs/<id>/); Hub actions at GET /v1/audit"
@@ -18943,34 +18928,14 @@ try {
                 fi
             fi
 
-            # Unified collection state (PostHog usage telemetry + crash reporting).
-            # loki_collection_enabled is the single source of truth (crash.sh).
-            # Collection is ON BY DEFAULT for individual interactive installs and
-            # auto-off in enterprise/CI/air-gapped/non-interactive contexts; an
-            # explicit opt-out always wins. AC8 (council cH_r1): the status copy
-            # must distinguish "on by default" from an explicit "you opted in".
+            # Unified collection state (usage reports + crash reporting): off until
+            # the person turns it on (loki telemetry on or LOKI_TELEMETRY=on).
             echo ""
             if type loki_collection_enabled &>/dev/null; then
                 if loki_collection_enabled; then
-                    # Detect an EXPLICIT opt-in (env LOKI_TELEMETRY=on, or the
-                    # persistent ~/.loki/config TELEMETRY_ENABLED=true written by
-                    # `loki telemetry on`). Anything else that is enabled is the
-                    # individual on-by-default path.
-                    local _telem_lower_status
-                    _telem_lower_status="$(printf '%s' "${LOKI_TELEMETRY:-}" | tr '[:upper:]' '[:lower:]')"
-                    local _explicit_optin=false
-                    if [ "$_telem_lower_status" = "on" ]; then
-                        _explicit_optin=true
-                    elif [ -f "$global_config" ] && grep -q "^TELEMETRY_ENABLED=true" "$global_config" 2>/dev/null; then
-                        _explicit_optin=true
-                    fi
-                    if [ "$_explicit_optin" = true ]; then
-                        echo -e "  Collection: ${GREEN}enabled${NC} (you opted in; anonymous diagnostics; opt out with: loki telemetry off)"
-                    else
-                        echo -e "  Collection: ${GREEN}on by default${NC} (anonymous diagnostics; opt out with: loki telemetry off)"
-                    fi
+                    echo -e "  Collection: ${GREEN}enabled${NC} (you turned it on; anonymous diagnostics; turn off with: loki telemetry off)"
                 else
-                    echo -e "  Collection: ${YELLOW}off${NC} (nothing sent; enterprise/CI/air-gapped or opted out; opt in with: loki telemetry on)"
+                    echo -e "  Collection: ${YELLOW}off${NC} (nothing sent; turn it on with: loki telemetry on)"
                 fi
             fi
 
@@ -19200,9 +19165,8 @@ for ev, props in s["events"].items():
             echo "  show                Print the telemetry schema and the last debug-recorded events"
             echo "                      (LOKI_TELEMETRY_DEBUG=1 prints event keys instead of sending)"
             echo ""
-            echo "Anonymous diagnostics are ON by default for individual interactive installs,"
-            echo "and OFF in CI, enterprise, air-gapped and non-interactive contexts. An opt-out"
-            echo "(loki telemetry off, LOKI_TELEMETRY=off or DO_NOT_TRACK=1) always wins."
+            echo "Loki sends no usage reports unless you turn them on with 'loki telemetry on'."
+            echo "An opt-out (loki telemetry off, LOKI_TELEMETRY=off or DO_NOT_TRACK=1) always wins."
             echo "See docs/PRIVACY.md for the full disclosure."
             echo ""
             ;;
@@ -19719,8 +19683,10 @@ cmd_metrics() {
                 echo "Start it with: loki dashboard" >&2
                 exit 1
             fi
-            if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
-                response=$(curl -sf -H @<(printf 'Authorization: Bearer %s\n' "$LOKI_CONTROL_TOKEN") "${url}/v1/metrics" 2>/dev/null) || response=""
+            local token="${LOKI_CONTROL_TOKEN:-}"
+            [ -n "$token" ] || token=$(tr -d '[:space:]' < "${HOME}/.loki/control/token" 2>/dev/null) || token=""
+            if [ -n "$token" ]; then
+                response=$(curl -sf -H @<(printf 'Authorization: Bearer %s\n' "$token") "${url}/v1/metrics" 2>/dev/null) || response=""
             else
                 response=$(curl -sf "${url}/v1/metrics" 2>/dev/null) || response=""
             fi
