@@ -1230,9 +1230,9 @@ await leg("LANE 7 pull request checks: a pull request Loki opened carries its re
 });
 
 // Plant L7-9: git checkout the two deleted route files and mount them again in routes/index.ts: the routes answer and the leg goes red.
-await leg("LANE 7 routes nothing called are gone: the notifications list and the merge queue and risk routes answer 404", async () => {
+await leg("LANE 7 routes nothing called are gone: the notifications list, the integrations probe and the merge queue and risk routes answer 404", async () => {
   const t = mk();
-  for (const path of ["/v1/notifications", "/v1/merge/queue", "/v1/review/risk"]) eq([path, (await call(t, path)).status], [path, 404], "gone");
+  for (const path of ["/v1/notifications", "/v1/merge/queue", "/v1/review/risk", "/v1/integrations"]) eq([path, (await call(t, path)).status], [path, 404], "gone");
   t.close();
 });
 
