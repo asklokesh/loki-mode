@@ -392,7 +392,7 @@ PY
         has "usage limit ($name): run.completed is a resumable pause" "$(cat "$T/ul-$name.check")" "paused=usage_limit:True"
         [ "$(git -C "$R" branch --show-current)" = feature ] && ok "usage limit ($name): checkout is back on its start branch" || bad "usage limit ($name): checkout is on '$(git -C "$R" branch --show-current)'"
         OUT="$(cd "$R" && E2E_STUB_MODE="$mode" E2E_STUB_FIX=fixit E2E_STUB_LIMIT="$stage" E2E_STUB_LIMIT_MARK="$T/ul-$name.mark" LOKI_E10_CAP_S=1800 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"; RC=$?
-        has "usage limit ($name): the next loki start of the same task resumes the paused run" "$OUT" "resumed run $(basename "$(dirname "$ev")"): VERIFIED"
+        grep -Eq "^loki: Going on with run $(basename "$(dirname "$ev")") after its [0-9]+ settled steps\." <<< "$OUT" && grep -Eq '^Outcome:[[:space:]]+VERIFIED$' <<< "$OUT" && ok "usage limit ($name): the next loki start of the same task goes on with the paused run, and it ends VERIFIED" || bad "usage limit ($name): the next start did not go on with the paused run: $(grep -E '^(loki: Going on|Outcome:)' <<< "$OUT" | tr '\n' '|')"
         python3 -I - "$ev" "$stage" <<'PY' > "$T/ul-$name.resume" 2>&1
 import json, sys
 ev = [json.loads(l) for l in open(sys.argv[1])]
@@ -451,9 +451,10 @@ if [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null; then bad "detach: pid $DPID is
 [ "$(git -C "$DR" branch --show-current)" = feature ] && ok "detach: checkout is back on its start branch" || bad "detach: checkout is on '$(git -C "$DR" branch --show-current)'"
 [ "$(git -C "$DR" status --porcelain)" = "$DBEFORE" ] && ok "detach: git status --porcelain is unchanged" || bad "detach: porcelain was [$DBEFORE], now [$(git -C "$DR" status --porcelain)]"
 [ "$(cat "$DR/notes.txt" 2>/dev/null)" = 'my own notes, not part of the run' ] && ok "detach: the user's untracked file is untouched" || bad "detach: notes.txt changed or vanished"
-for i in $(seq 1 50); do grep -q 'Run finished' "$T/slack.jsonl" 2>/dev/null && break; sleep 0.1; done
+for i in $(seq 1 50); do grep -q 'Loki run e10-' "$T/slack.jsonl" 2>/dev/null && break; sleep 0.1; done
 SLK="$(cat "$T/slack.jsonl" 2>/dev/null)"
-has "detach: Slack got the finished message" "$SLK" "Run finished"
+has "detach: Slack got the finished message: the run, its label, the four lines" "$SLK" "Loki run e10-"
+grep -Fq 'VERIFIED\nDone: the one thing asked for is proven\nLeft: nothing\nWho: you\nNext: ' <<< "$SLK" && ok "detach: the Slack message is the label and the four lines of the result" || bad "detach: the Slack message is not the label and four lines: $(head -c 300 <<< "$SLK")"
 has "detach: the Slack message carries the outcome" "$SLK" "VERIFIED"
 kill -TERM "$WRAP_PID" 2>/dev/null; kill -TERM "$SINK_PID" 2>/dev/null; wait "$SINK_PID" 2>/dev/null
 
@@ -2786,12 +2787,15 @@ const oc = s.childEnv(call, { provider: "opencode" }); out.push(`opencode=${"OPE
 console.log(out.join(" "));' 2>&1 | tail -1)"
 has "session env: secret-shaped names are withheld (count only) while toolchain, proxy, provider login and Loki's own names stay" "$SS" "toolchain=true withheld=6 gone=true auth=true registry=true:3 bedrock=true opencode=true"
 S10="$ROOT/loki-ts/src/engine10/session.ts" SUP="$ROOT/loki-ts/src/engine10/supervisor.ts"
-grep -q 'isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession(sessionExecutor(), cmd, args' "$S10" \
-    && ok "session.started carries the tier and the withheld count, and every session process starts through launchSession" || bad "session.started tier/count or launchSession wiring missing"
-grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' "$SUP" && grep -q 'road, isolation: isoTier.tier,' "$SUP" && grep -q 'JSON.parse(out), isolation: isoTier.tier' "$SUP" \
+grep -qF '...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession(sessionExecutor(), cmd, args' "$S10" \
+    && ok "session.started carries what confined the session (runIsolation: the tier, the network, the push rule, the names given) and the withheld count, and every session process starts through launchSession" || bad "session.started tier/count or launchSession wiring missing"
+grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' "$SUP" \
     && grep -q 'if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\\n`)' "$SUP" && ! grep -q 'engine legacy' "$SUP" \
-    && ok "the run prints its isolation tier with the start lines, records it on run.started and in --json, refuses an unavailable asked-for sandbox, and no message names the removed legacy engine" \
+    && ok "the run prints its isolation tier with the start lines, refuses an unavailable asked-for sandbox, and no message names the removed legacy engine" \
     || bad "supervisor isolation tier wiring missing"
+# Kept as it was and red until join-engine's remaining join: run.started and the --json result carried the tier (runIsolation is only on session.started and the receipt's ran_under today).
+grep -q 'road, isolation: isoTier.tier,' "$SUP" && grep -q 'JSON.parse(out), isolation: isoTier.tier' "$SUP" \
+    && ok "the tier is recorded on run.started and in the --json result" || bad "the tier is no longer recorded on run.started or in the --json result (supervisor.ts has neither 'road, isolation: isoTier.tier,' nor 'JSON.parse(out), isolation: isoTier.tier')"
 
 # SESSION-KEEP (#827): the person's own keep list (session.keep_env in ~/.config/loki-mode/settings.json, never a repository file) keeps a
 # secret-looking name in every session; its NAMES (never values) and count are recorded; a repository's loki.yaml, .loki/config.yaml,
