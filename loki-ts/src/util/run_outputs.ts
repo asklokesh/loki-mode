@@ -861,7 +861,7 @@ export function settleResult(runDir: string, runId: string): RunResult | null {
 export function renderMainOutput(events: EventEnvelope[], summary: SummaryInput, verbose = true): string {
   const c = alreadyDoneTextComment(events), un = unmergedLokiWorkNote(events), sealed = events.findLast((e) => e.type === "receipt.sealed")?.data["path"], runId = events[0]?.run ?? "", dir = typeof sealed === "string" ? dirname(sealed) : "";
   const r0 = dir ? resultFrom(dir, runId, events) : runResultOf({ runId, events, receipt: null }), r = { ...r0, pr_url: r0.pr_url ?? summary.pr?.url ?? null };
-  const pm = (events.findLast((e) => e.type === "run.completed")?.data.pre_model ?? null) as PreModelTiming | null, end = endOfRun(r, { cost: costText(summary.cost), more: ".loki/review/HANDOFF.md" }).join("\n");
+  const pm = (events.findLast((e) => e.type === "run.completed")?.data.pre_model ?? null) as PreModelTiming | null, end = endOfRun(r, { draft: summary.pr?.draft === true, cost: costText(summary.cost), more: ".loki/review/HANDOFF.md" }).join("\n");
   return `${c ? `\n${c}\n` : ""}${un ? `\n${un}\n` : ""}${verbose ? formatPreModelLine(pm) : ""}${end}\n${verbose ? `\n${formatSummary(summary.assumed !== undefined ? summary : { ...summary, assumed: ((a) => assumedSection(a.assumptions, a.understand, "", { notProven: summary.notProven, terminal: 5 }))(assumedOf(events)) || null }, true)}\n` : ""}`;
 }
 // E-59: every token field the provider reported, cache included (E-50 found "1k shown for 372k used" when this summed only input+output). The sole place tokens are computed for the Cost line.

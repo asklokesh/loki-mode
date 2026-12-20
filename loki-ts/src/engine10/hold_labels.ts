@@ -447,7 +447,7 @@ function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; started
 }
 const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = currentAttempt(events).findLast((e) => e.type === "escalated")?.data["stop"]; return typeof x === "string" ? x : null; };
 /** Whose turn it is and the one step they take. Exactly one command, or none when the step is a person's reading. */
-function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; say?: string }): Pick<RunResult, "who" | "next"> {
+function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; say?: string }): Pick<RunResult, "who" | "next"> {
   const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
   const start = o.ref ? `loki start ${o.ref}` : null, same = start ? "" : " with the same words";
   if (o.say) return { who: "nobody", next: { say: o.say, command: null } };
@@ -461,7 +461,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.stop) return you(`Put that right, then start it again${same}`, start);
   if (o.label === "ALREADY_SATISFIED") return { who: "nobody", next: { say: "Nothing to do: the repository already does this", command: null } };
   if (o.unopened) return o.unopened.publish ? you(`The work is safe on ${o.unopened.branch}; open its pull request`, o.unopened.publish) : you(`The work is safe on ${o.unopened.branch}; read why, then push it yourself`, `git push -u origin ${o.unopened.branch}`);
-  if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? "Review and merge the pull request" : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
+  if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
   const work = o.items.find((i) => i.class === "work");
   if (work && work.advice?.can_another_run_help !== false && !o.items.every((i) => (i.cause ?? causeOfKind(i.kind)) === "environment")) return loki(`Start it again${same}; it works on what is left`, start);
   const one = o.items.length === 1 ? o.items[0]! : null, then = o.pr ? ", then merge the pull request" : "";
@@ -483,7 +483,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: i.raw }));
   const acc = tampered ? [] : facts.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length;
   const label = !tampered && (dl.label === DISPLAY_READY || dl.label === "PARTIAL" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
-  const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ...(dl.next ? { say: dl.next } : {}) });
+  const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ...(dl.next ? { say: dl.next } : {}) });
   return {
     v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
     done: dl.next ? dl.reason : acc.length ? `${met === acc.length ? (acc.length === 1 ? "the one thing asked for is" : `all ${acc.length} things asked for are`) : `${met} of ${acc.length} things asked for ${met === 1 ? "is" : "are"}`} proven` : null, left, ...step,
