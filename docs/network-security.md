@@ -10,6 +10,11 @@ Loki Mode has no application-level egress setting: no runtime code restricts
 outbound hosts. Network security is enforced entirely at the infrastructure
 level, using the Docker network and Kubernetes NetworkPolicy recipes below.
 
+A run's record says what its sessions could reach and do, in plain words: the
+isolation they ran in, the network (by default open: a session can reach every
+host the machine can), whether a GitHub login was given, and the names of the
+variables passed. It never says "unknown", and it never holds a value.
+
 ## Docker Network Isolation
 
 ### Custom Network with ICC Disabled
