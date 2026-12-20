@@ -110,16 +110,16 @@ export const couldNotRunSuffix = (notProven: readonly unknown[]): string => { co
 export const flagsFirst = <T,>(notProven: readonly T[]): T[] => { const f = new Set<unknown>(reviewerFlags(notProven)); return f.size ? [...notProven.filter((n) => f.has(n)), ...notProven.filter((n) => !f.has(n))] : [...notProven]; };
 
 /** One structured reason seal's evaluation held the label below VERIFIED: the kind, and the check name or receipt line it came from. */
-export interface CapReason { kind: string; detail: string }
-/** VERIFY-PLAN V7: the mode of one label rule. off: the rule does nothing; observe: it runs and writes what it would have done to the receipt's
- *  `observe` list, never the label; enforce: it decides the label. 0/off/false/no is off, observe is observe, 1/on/true/yes/enforce is enforce,
+export interface CapReason { kind: string; detail: string; cause: import("./hold_labels.ts").Cause }
+/** The mode of an opt-in rule (the improve loop, structured test reports; no label rule has one). off: the rule does nothing; observe: it records what
+ *  it would do; enforce: it acts. 0/off/false/no is off, observe is observe, 1/on/true/yes/enforce is enforce,
  *  empty or anything else is the rule's default. */
 export type RuleMode = "off" | "observe" | "enforce";
 export function ruleMode(name: string, dflt: RuleMode, env: NodeJS.ProcessEnv = process.env): RuleMode {
   const v = (env[name] ?? "").trim().toLowerCase();
   return /^(0|off|false|no)$/.test(v) ? "off" : v === "observe" ? "observe" : /^(1|on|true|yes|enforce)$/.test(v) ? "enforce" : dflt;
 }
-/** One observe-mode rule that would have changed the label: the rule's knob, the label it would give at its own step of the seal, and why. */
+/** A line of a receipt written before 12.0.0 (rules that only recorded what they would have done); nothing writes it any more. */
 export interface ObservedRule { rule: string; would_label: string; detail: string }
 /** VERIFY-PLAN V7 stamp: what Loki ran before the label and the one thing that proved the change, or "none". */
 export interface VerificationStamp { ran: string[]; proved_by: string }
@@ -135,6 +135,7 @@ export interface StampInput {
   strictProof: boolean;
   executed: boolean;
   proof: boolean; // seal's own proof value: no proof, no proved_by
+  review?: string; // the review that ran and who ran it, or that none did
   wallPassed: boolean; // verify's wall_passed === true: only then did a Wall test prove the change
 }
 export function verificationStamp(i: StampInput): VerificationStamp {
@@ -149,6 +150,7 @@ export function verificationStamp(i: StampInput): VerificationStamp {
   if (i.proofRun) ran.push(`proof script re-run (exit ${i.proofRun.exit === null ? "none" : i.proofRun.exit}, ${i.proofRun.proved} proved, ${i.proofRun.failed} failed)`);
   if (i.ownProof) ran.push(`proof script without the change (${i.ownProof.steps} step(s) counted)`);
   if (i.ftp) ran.push("the change's own tests on the base commit");
+  if (i.review) ran.push(i.review);
   const proved_by = !i.proof ? "none"
     : i.alreadyOk ? "Loki's re-run of the kept proof script on the unchanged tree"
     : !i.noWall && i.exoProof && i.wallPassed ? "a Wall test written from the issue before the code"
@@ -169,22 +171,12 @@ export const wallCheckNames = (o: V2Outputs): Set<string> => {
   const files = (Array.isArray(o.wall?.files) ? (o.wall!.files as Record<string, unknown>[]) : []).map((f) => String(f.path ?? "")).filter(Boolean);
   return new Set(v2raw(o).map((c) => String(c.name)).filter((n) => n.includes(":") && files.some((f) => f === fileOfCheck(n) || f.endsWith("/" + fileOfCheck(n)))));
 };
-/** VERIFY-PLAN V2 (LOKI_E10_INTRODUCED, default observe; enforce is accepted and behaves as observe until verify owns it): each failing check
- *  verify did not excuse, sorted by what one differential measurement shows. introduced: the change's own check (a Wall, holdout, task-named
+/** FAILURE CLASSES: each failing check verify did not excuse, sorted by what one differential measurement shows. introduced: the change's own check (a Wall, holdout, task-named
  *  or changed test file, a lint, typecheck, scan or selector check), a check verify attributed to the change (introduced_checks), or one whose
  *  base run was compared and showed a failing id not red on base (fresh >= 1) or whose failure names a changed file. pre_existing: compared,
  *  every failing id also red on base (fresh 0), the same error as on base (known_red_same_error), and nothing names a changed file.
  *  unknown: any other failing check, with why (the error differs from base, the base run was cut, not started, not comparable or
  *  unattributable, or no base comparison was recorded). */
-/** SEAL-OWN-PROOF (#753; LOKI_E10_SEAL_OWN_PROOF, default observe; enforce is accepted and behaves as observe, off records nothing): a patch Loki did not
- *  write (--seal-existing, implement exit "external") is never VERIFIED without a Wall file that ran (seal.ts verdictOf, FC-EXTERNAL-SEAL-WITHOUT-WALL-VERIFIED),
- *  and the Wall is off by default, so a sealed patch reads PARTIAL at best. This rule records, on the receipt's observe list only, when the patch's own test
- *  was shown by Loki's own run to fail without the change and pass with it (the same fail-then-pass reader the implement route uses, run on the base commit
- *  with the change's code put back) and every other rule of the label would read VERIFIED with that proof. It never changes the label, held_by or
- *  not_proven: measured on 12 real merged pull requests before any enforce mode is considered. */
-export const sealOwnProofMode = (env: NodeJS.ProcessEnv = process.env): RuleMode => ruleMode("LOKI_E10_SEAL_OWN_PROOF", "observe", env);
-export const SEAL_OWN_PROOF_RULE = "LOKI_E10_SEAL_OWN_PROOF";
-export const introducedMode = (env: NodeJS.ProcessEnv = process.env): RuleMode => ruleMode("LOKI_E10_INTRODUCED", "observe", env);
 export const V2_ERROR_DIFFERS = "every failing id is red on base, but its error differs from the base run";
 export const V2_SUITE_NOT_EXCUSED = "a full suite red on base with the same error that verify did not excuse (see its not_excused line)";
 export const V2_NO_RECORD = "no base comparison was recorded for this check";
@@ -291,6 +283,8 @@ export function openItems(r: ReceiptView): OpenItem[] {
   return out;
 }
 
+/** The rule that knows a receipt line, by name; null when none does. */
+export const ruleOf = (line: string): string | null => RULES.find(([, , rx]) => rx.test(line))?.[0] ?? null;
 /** The class of a hold kind whose detail is not one of the receipt lines RULES knows (seal.ts evaluateSeal names the kinds). */
 const KIND_CLASS: Readonly<Record<string, ItemClass>> = {
   "check fails": "b", "check not run": "c", "verify not proven": "a", "weakened test": "b", "runner config": "c", "no agent-independent proof": "b", "no fail-then-pass test": "b",
@@ -300,7 +294,7 @@ const KIND_CLASS: Readonly<Record<string, ItemClass>> = {
 /** What a closure round may work on, from evaluateSeal's structured reasons: `items` are the class a (more checking) and class b (one more session)
  *  holds, one per kind and detail; `blocked` names the first class c hold (a person, the environment, a fault of Loki's own), which no round can close.
  *  A reviewer note that is not a block is not a hold and is left out of both. */
-export function closurePlan(reasons: readonly CapReason[]): { items: OpenItem[]; blocked: string | null } {
+export function closurePlan(reasons: readonly Pick<CapReason, "kind" | "detail">[]): { items: OpenItem[]; blocked: string | null } {
   const items: OpenItem[] = [], seen = new Set<string>(); let blocked: string | null = null;
   for (const r of reasons) {
     if (r.kind === "review note") continue;

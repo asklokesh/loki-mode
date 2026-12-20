@@ -112,7 +112,7 @@
 #   25. verify.ts: skip the envCrash conversion (the base crash leg reads STALLED, no base-crash line).
 #   19. claude_model.ts DEFAULT_SESSION_MODEL changed to haiku without autonomy/route.sh (the newcomer-path acc-156 route leg reads ts haiku, route sonnet).
 #   20. claude_model.ts chooseSessionModel: drop the LOKI_ROUTER check (the router leg reads source default; auto-route.sh's small, hard, wall legs run on sonnet).
-#   21. seal.ts commitStage: drop the hooks-off retry (the commit hook leg reads FAILED, git commit failed).
+#   21. seal.ts commitStage and machine.ts: the plants are at the commit hook legs (C1 to C3).
 #   22. seal.ts commitStage: skip the read-tree/checkout-index restore (the delivered commit holds "hook was here").
 #   23. machine.ts: return before seal on a failed commit (the signing leg reads no-receipt).
 #   34. loki-ts/src/util/receipt_surface.ts proofCardOf: go green on verdict VERIFIED instead of mutation_outcome "yes" (the never-green and states proof card unit lines fail).
@@ -839,27 +839,49 @@ for leg in "default||" "flag|--session-model haiku|" "env||LOKI_MODEL_DEVELOPMEN
 done
 unset dm_name dm_flag dm_env DM
 
-# acc-160 COMMIT-HOOK-BYPASS: a repo's own commit hooks never fail Loki's delivery. msw: the session's `pnpm run build` installed simple-git-hooks,
-# whose commit-msg commitlint rejected "loki: ..." and ended the run "git commit failed" with no receipt. The prep installs a pre-commit hook that
-# rewrites and restages calc.ts (lint-staged style) and a commit-msg hook that rejects a "loki:" subject.
+# THE REPOSITORY'S COMMIT HOOK decides (seal.ts commitStage, machine.ts): a refusal is obeyed. Loki's subject is tried in the typed form many commit rules
+# ask for; a hook that still refuses is handed to the session in its own words; one the session cannot satisfy holds the change. Plants:
+#  C1. seal.ts commitStage: `if (true) hookNote = ...` in place of the operator's setting (H3 commits past the hook).
+#  C2. machine.ts: drop the hand-back loop (H2 reads PARTIAL).
+#  C3. machine.ts: drop the verify after hook_rewrote (H1 has one verify: the label rests on a tree the hook changed).
+HKD="$T/hook"; mkdir -p "$HKD/fix"; cp -R "$FIX/bin" "$FIX/repo" "$HKD/fix/"; mv "$HKD/fix/bin/claude" "$HKD/real-claude"
+cat > "$HKD/fix/bin/claude" <<'HKSTUB'
+#!/bin/bash
+p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
+if [ "${LOKI_E10_STAGE:-}" = fix ]; then case "$p" in *"commit hook accepts it"*)
+  echo handed >> "$HK_LOG"; [ "${HK_FIX:-1}" = 1 ] && printf '// licence: MIT\n' >> calc.ts
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"done\nLOKI_DONE","total_cost_usd":0.001}'; exit 0 ;; esac; fi
+exec "$HK_REAL" "$@"
+HKSTUB
+chmod +x "$HKD/fix/bin/claude"
 hook_prep() {
     printf '#!/bin/sh\nprintf "// hook was here\\n" >> calc.ts && git add calc.ts\n' > "$1/.git/hooks/pre-commit"
     printf '#!/bin/sh\nif head -1 "$1" | grep -q "^loki:"; then echo "commitlint: type must be one of [feat, fix]" >&2; exit 1; fi\n' > "$1/.git/hooks/commit-msg"
     chmod +x "$1/.git/hooks/pre-commit" "$1/.git/hooks/commit-msg"
 }
-sign_prep() { git -C "$1" config commit.gpgSign true; git -C "$1" config gpg.program false; } # a signing setup that cannot sign: not a hook, so no bypass
-hk_np() { python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("verdict"), "|", " ".join(n for n in r.get("not_proven", []) if "commit" in n)[:300])' "$RUNDIR/receipt.json" 2>/dev/null || echo "no-receipt"; }
-E2E_PREP=hook_prep run_engine done
-HK="$(hk_np)"
-case "$HK" in "VERIFIED | "*"the repo's own commit hook rejected Loki's commit (commitlint: type must be one of [feat, fix])"*) ok "commit hook: a hook that rejects the message is bypassed for Loki's commit, VERIFIED, and the receipt says so" ;; *) bad "commit hook: rejecting hook gave '$HK' (rc $RC)" ;; esac
-grep -q "hook was here" "$REPO/calc.ts" && bad "commit hook: the pre-commit hook's restaged edit reached the delivered commit" || ok "commit hook: the delivered commit holds the verified tree, not the hook's restaged edit"
-git -C "$REPO" log -1 --format=%s | grep -q "^loki: " && ok "commit hook: the delivered commit keeps Loki's own message" || bad "commit hook: delivered message '$(git -C "$REPO" log -1 --format=%s)'"
-E2E_PREP=hook_prep LOKI_E10_COMMIT_HOOK_BYPASS=0 run_engine done
-[ "$RC" -ne 0 ] && grep -q "git commit failed" <<< "$OUT" && [ ! -f "${RUNDIR:-/nonexistent}/receipt.json" ] && ok "commit hook: LOKI_E10_COMMIT_HOOK_BYPASS=0 keeps the old stop (git commit failed, no receipt)" || bad "commit hook: knob off gave rc $RC, receipt $( [ -f "${RUNDIR:-/x}/receipt.json" ] && echo yes || echo no)"
-E2E_PREP=sign_prep run_engine done
-HK="$(hk_np)"
-case "$HK" in "FAILED | Loki could not finish checking: git commit failed: "*) ok "commit hook: a failure no hook caused (signing) is not bypassed, and the run still writes a FAILED receipt naming the git error" ;; *) bad "commit hook: signing failure gave '$HK' (rc $RC)" ;; esac
-unset -f hook_prep sign_prep
+licence_prep() { printf '#!/bin/sh\ngrep -q "licence: MIT" calc.ts || { echo "licence line missing: calc.ts" >&2; exit 1; }\n' > "$1/.git/hooks/pre-commit"; chmod +x "$1/.git/hooks/pre-commit"; }
+sign_prep() { git -C "$1" config commit.gpgSign true; git -C "$1" config gpg.program false; } # a signing setup that cannot sign: not a hook
+hk_np() { python3 -I - "$RUNDIR/receipt.json" "$RUNDIR/events.jsonl" <<'PY' 2>/dev/null || echo "no-receipt"
+import json, sys
+r = json.load(open(sys.argv[1])); ev = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+h = [x for x in r.get("held_by") or [] if x["kind"] == "commit hook refused"]
+print(r["verdict"], "|", h[0]["detail"] if h else "-", "|", sum(e["type"] == "stage.completed" and e.get("stage") == "verify" for e in ev), "|", " ".join(n for n in r.get("not_proven", []) if "commit" in n)[:300])
+PY
+}
+FIX0="$FIX"; FIX="$HKD/fix"; export HK_LOG="$HKD/log" HK_REAL="$HKD/real-claude"
+E2E_PREP=hook_prep run_engine done; HK="$(hk_np)"
+case "$HK" in "VERIFIED | - | 2 | "*) ok "commit hook H1: a rule on the message is followed, not bypassed, and what the hook rewrote is verified again before the label" ;; *) bad "commit hook H1: got '$HK' (rc $RC)" ;; esac
+[ "$(git -C "$REPO" log -1 --format=%s)" = "feat: add a multiply(a, b) function to calc.ts" ] && [ "$(grep -c 'hook was here' "$REPO/calc.ts")" = 1 ] && ok "commit hook H1: the commit has the form the rule asks for and what the hook wrote" || bad "commit hook H1: '$(git -C "$REPO" log -1 --format=%s)', $(grep -c 'hook was here' "$REPO/calc.ts") line(s)"
+rm -f "$HK_LOG"; E2E_PREP=licence_prep run_engine done; HK="$(hk_np)"
+case "$HK" in "VERIFIED | - | 2 | "*) [ "$(grep -c handed "$HK_LOG")" = 1 ] && git -C "$REPO" show HEAD:calc.ts | grep -q "licence: MIT" && ok "commit hook H2: the hook's words go to the session, its fix is verified and the hook takes the commit" || bad "commit hook H2: handed $(cat "$HK_LOG" 2>/dev/null)" ;; *) bad "commit hook H2: got '$HK' (rc $RC)" ;; esac
+rm -f "$HK_LOG"; HK_FIX=0 E2E_PREP=licence_prep run_engine done; HK="$(hk_np)"
+case "$HK" in "PARTIAL | licence line missing: calc.ts | 1 | the repository's commit hook refused this change, so it is not committed: licence line missing: calc.ts"*) ok "commit hook H3: a hook the session cannot satisfy holds the change with the hook's own words" ;; *) bad "commit hook H3: got '$HK' (rc $RC)" ;; esac
+[ "$(git -C "$REPO" rev-list --count --all)" = 1 ] && grep -q multiply "$REPO/calc.ts" && ok "commit hook H3: nothing was committed past the hook, and the work is still in the folder" || bad "commit hook H3: $(git -C "$REPO" rev-list --count --all) commit(s); calc.ts: $(tail -2 "$REPO/calc.ts" | tr '\n' ' ')"
+E2E_PREP=licence_prep LOKI_E10_COMMIT_HOOK_BYPASS=1 run_engine done; HK="$(hk_np)"
+case "$HK" in "VERIFIED | - | 1 | "*"committed with hooks off because LOKI_E10_COMMIT_HOOK_BYPASS=1 is set"*) ok "commit hook H4: only the operator's own setting commits past a hook, and the receipt says so" ;; *) bad "commit hook H4: got '$HK' (rc $RC)" ;; esac
+FIX="$FIX0"; E2E_PREP=sign_prep run_engine done; HK="$(hk_np)"
+case "$HK" in "FAILED | - | "*"Loki could not finish checking: git commit failed: "*) ok "commit hook H5: a failure no hook caused (signing) is named as the git error, never as a hook's refusal" ;; *) bad "commit hook H5: got '$HK' (rc $RC)" ;; esac
+unset -f hook_prep licence_prep sign_prep; unset HK_LOG HK_REAL
 
 # acc-162 NTF: a low-tier change whose repo maps no test file (an npm package whose tests have no .test name) still runs the repo's own test command.
 ntf_prep() {
@@ -1097,19 +1119,6 @@ if python3 -m pytest --version >/dev/null 2>&1; then
     LOKI_E10_ONE_ROAD=0 PY_UNTESTED=1 py_engine calc.py # plain road: on the work road the stub's proof script calls multiply, so the change is exercised
     [ -n "$(outcome)" ] && [ "$(outcome)" != "VERIFIED" ] && ok "python, impacted test passes but never calls multiply(): not VERIFIED ($(outcome))" || { bad "python, unexercised change: outcome '$(outcome)'"; printf '%s\n' "$NOTES" | sed 's/^/    np | /'; }
     grep -q "no passing check references a changed symbol.*multiply" <<< "$NOTES" && ok "python, unexercised change: the receipt names multiply as unexercised" || bad "python, unexercised change: no changed-symbol note"
-    # VERIFY-PLAN R1 (LOKI_E10_LEAN_SYMBOL_HOLD, enforce by default): L1 is the leg above. L2 observe: the label without the hold and one observe entry; L3 =0: the label
-    # without the hold, the line disclosed, no entry. Plants (each reverted): off still passes leanGap (L3 PARTIAL); observe applies the hold (L2 PARTIAL, no entry).
-    l_facts() { python3 -I -c 'import json, sys, glob
-r = json.load(open(glob.glob(sys.argv[1] + "/.loki/runs/*/receipt.json")[0]))
-e = [o["would_label"] for o in r.get("observe") or [] if o.get("rule") == "LOKI_E10_LEAN_SYMBOL_HOLD"]
-ln = [n for n in r.get("not_proven") or [] if n.startswith("no passing check references a changed symbol")]
-print(r["verdict"], "entry=" + (e[0] if e else "none"), ("disclosed" if "(disclosed, does not cap)" in ln[0] else "hold") if ln else "noline", "held" if any(h["kind"] == "changed symbol not referenced" for h in r.get("held_by") or []) else "notheld")' "$REPO" 2>&1; }
-    l1="$(l_facts)"
-    LOKI_E10_ONE_ROAD=0 LOKI_E10_LEAN_SYMBOL_HOLD=observe PY_UNTESTED=1 py_engine calc.py; l2="$(l_facts)"
-    LOKI_E10_ONE_ROAD=0 LOKI_E10_LEAN_SYMBOL_HOLD=0 PY_UNTESTED=1 py_engine calc.py; l3="$(l_facts)"
-    case "$l1" in "PARTIAL entry=none hold held") ok "R1 L1 enforce (default): the changed-symbol hold holds the label and is on held_by ($l1)" ;; *) bad "R1 L1 gave: $l1" ;; esac
-    [ "$l2" = "${l3%% *} entry=PARTIAL disclosed notheld" ] && [ "${l3%% *}" != PARTIAL ] && ok "R1 L2 observe: the label without the hold (${l2%% *}) and one observe entry saying PARTIAL ($l2)" || bad "R1 L2 gave: $l2 (L3: $l3)"
-    case "$l3" in "PARTIAL "*) bad "R1 L3 =0 still held: $l3" ;; *" entry=none disclosed notheld") ok "R1 L3 =0: the label without the hold, the line disclosed, no entry ($l3)" ;; *) bad "R1 L3 gave: $l3" ;; esac
     # acc-162 BCE: a test whose conftest cannot import on base and head alike is the environment, not the change: not_run on NOT PROVEN, never FAILED.
     bce_prep() { printf 'import loki_missing_module_bce\n' > "$REPO/tests/conftest.py"; }
     PY_PREP=bce_prep LOKI_E10_BASE_CRASH_ENV=1 py_engine calc.py
@@ -1681,7 +1690,7 @@ PY
 )"
 has "secret match: the receipt's failed security scan check records where it matched and why (SCAN-WHY)" "$f" 'SCANWHY ["calc.ts:5"] secret match: calc.ts:5'
 f="${f%%$'\n'*}"
-[ "$f" = 'FAILED 0 ["calc.ts:5"] True' ] && ok "secret match: no PR, the receipt names calc.ts:5 in push_refused and NOT PROVEN" || { bad "secret match facts: $f"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
+[ "$f" = 'PARTIAL 0 ["calc.ts:5"] True' ] && ok "secret match: no PR, the receipt names calc.ts:5 in push_refused and NOT PROVEN" || { bad "secret match facts: $f"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ -z "$(git -C "$D/origin.git" rev-parse --verify -q "loki/$(basename "$RUNDIR")")" ] && ok "secret match: nothing was pushed" || bad "secret match: loki/<run> reached the origin"
 [ -n "$(git -C "$REPO" rev-parse --verify -q "loki/$(basename "$RUNDIR")")" ] && ok "secret match: the run branch is kept locally" || bad "secret match: the run branch is gone"
 has "secret match: one line names the file:line and the push command" "$OUT" "engine10: run $(basename "$RUNDIR"): not pushed: the security scan matched a secret at calc.ts:5; review it, then push by hand: git push -u origin loki/$(basename "$RUNDIR")"
@@ -2046,63 +2055,6 @@ E2E_STUB_WALL=multiply LOKI_E10_WALL=1 LOKI_E10_WALL_ON_LEAN=1 LOKI_E10_WALL_SNA
 f="$(wall_facts)"; set -- $f
 [ "$1" = stage.failed ] && ok "snapshot fallback: without the cascade flag a failed snapshot still fails the Wall stage, as before ($f)" || bad "snapshot no-flag facts: $f"
 
-# VERIFY-PLAN V3 WALL OBSERVE (LOKI_E10_WALL=observe; unset stays off). The Wall author writes and seals its tests, observeWall moves the record under observe_*
-# keys and takes the files out of the checkout, a complete verify runs the sealed copies last (wall_observe), and seal writes an observe entry when they would
-# change the label. W1 agrees (done), W2 disagrees (multiply adds, and the base calc.test.ts no longer calls multiply, so today's label is not FAILED), W2off is
-# the same run with the Wall off, W3 is enforce. Plants (each reverted): observeWall keeps `files` (W1 wall.files non-empty); observeWall does not remove the
-# installed files (W1/W2 a loki_wall file in the checkout or in an implement prompt); runObservedWall pushes into checks (W2 label moves); the seal block
-# applies `would` to the label (W2 label FAILED); wallMode reads observe as enforce (W1 wall.files non-empty, W4); observeWall leaves wallSealed set (W6).
-wobs_facts() { python3 -I - "$RUNDIR/events.jsonl" "$RUNDIR/receipt.json" "$REPO" <<'PY'
-import json, sys, os, subprocess
-ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
-vd = [e.get("data") or {} for e in ev if e.get("stage") == "verify" and e["type"] == "stage.completed"]
-v = vd[-1] if vd else {}
-try: rec = json.load(open(sys.argv[2]))
-except Exception: rec = {}
-wo = (v.get("wall_observe") or {}).get("files") or []
-obs = [o for o in rec.get("observe") or [] if o.get("rule") == "LOKI_E10_WALL"]
-left = [f for f in os.listdir(sys.argv[3]) if f.startswith("loki_wall")]
-tree = subprocess.run(["git", "-C", sys.argv[3], "ls-tree", "-r", "--name-only", "HEAD"], capture_output=True, text=True).stdout.split()
-print(rec.get("verdict"), "files=%d" % len(rec.get("wall", {}).get("files") or []), "obs=" + ",".join(f["result"] for f in wo) if wo else "obs=none",
-      "entry=" + (obs[0]["would_label"] if obs else "none"), "left=%d" % len(left), "committed=%d" % sum(1 for t in tree if "loki_wall" in t),
-      "disclosed" if any(n.startswith("Wall (observe):") and n.endswith("(disclosed, does not cap)") for n in rec.get("not_proven") or []) else "undisclosed")
-PY
-}
-wobs_prep() { # W2: the base calc.test.ts stops calling multiply, so a wrong multiply() is caught by the Wall only
-    python3 -I -c 'import sys; p = sys.argv[1] + "/calc.test.ts"; s = open(p).read(); open(p, "w").write("".join(l for l in s.splitlines(True) if "multiply" not in l))' "$1"
-    git -C "$1" add calc.test.ts; git -C "$1" commit -q --amend -m base
-}
-E2E_STUB_WALL=multiply LOKI_E10_WALL=observe LOKI_E10_WALL_ON_LEAN=1 run_engine done
-w1="$(wobs_facts)"
-[ "$w1" = "VERIFIED files=0 obs=pass entry=none left=0 committed=0 disclosed" ] && ok "V3 W1: observe on a right change: VERIFIED as with the Wall off, no Wall files on the receipt, the observed Wall passed, no entry, nothing left in the checkout or committed ($w1)" || bad "V3 W1 gave: $w1"
-E2E_PREP=wobs_prep E2E_STUB_WALL=multiply LOKI_E10_WALL=0 run_engine wrong; w2off="$(outcome)"
-rm -f "$T"/wobs.prompt*; E2E_PREP=wobs_prep E2E_STUB_WALL=multiply E2E_STUB_PROMPT_LOG="$T/wobs.prompt" LOKI_E10_WALL=observe LOKI_E10_WALL_ON_LEAN=1 run_engine wrong
-w2="$(wobs_facts)"; w2o="$(outcome)"
-case "$w2" in *" files=0 obs=fail entry=FAILED left=0 committed=0 disclosed") [ "$w2o" = "$w2off" ] && [ "$w2o" != FAILED ] && ok "V3 W2: observe on a wrong change: the label is the Wall-off label ($w2o), the observed Wall failed and the receipt says it would be FAILED ($w2)" || bad "V3 W2: label $w2o, Wall-off label $w2off ($w2)" ;; *) bad "V3 W2 gave: $w2 (Wall-off label $w2off)" ;; esac
-! grep -qs 'loki_wall' "$T"/wobs.prompt.implement* && ok "V3 W2: no implement or fix brief names a loki_wall file" || bad "V3 W2: an implement or fix brief named the observed Wall file"
-E2E_PREP=wobs_prep E2E_STUB_WALL=multiply LOKI_E10_WALL=1 LOKI_E10_WALL_ON_LEAN=1 run_engine wrong
-w3="$(wobs_facts) $(python3 -I -c 'import json, sys; ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]; w = [e for e in ev if e.get("stage") == "wall" and e["type"] == "stage.completed"]; print("wallran=%d" % len((w[-1].get("data") or {}).get("files") or []) if w else "wallran=none")' "$RUNDIR/events.jsonl")"
-case "$w3" in "PARTIAL files=0 obs=none entry=none left=0 committed=0 undisclosed wallran=1") grep -Eq "^ {12}Loki's own acceptance tests still failed after a fix round: loki_wall_multiply.test.ts set aside" <<< "$OUT" && ok "V3 W3: LOKI_E10_WALL=1 is today's Wall: it runs, its red test is set aside as a Wall-only failure (PARTIAL), and nothing is observed ($w3)" || bad "V3 W3: no Wall-only set-aside item line under Outcome (the receipt holds it; F2 prints holds one per line) ($w3)" ;; *) bad "V3 W3 gave: $w3" ;; esac
-W46="$(cd "$ROOT/loki-ts" && bun -e '
-import { wallMode } from "./src/engine10/sizing.ts"; import { observeWall } from "./src/engine10/stages/wall.ts";
-import { mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs"; import { join } from "node:path"; import { tmpdir } from "node:os";
-const m = (e: Record<string, string>) => wallMode(e as never);
-console.log("W4", [m({}), m({ LOKI_E10_WALL: "observe" }), m({ LOKI_E10_WALL: " Observe " }), m({ LOKI_E10_WALL: "1" }), m({ LOKI_E10_WALL: "0" }), m({ LOKI_E10_CASCADE_V0: "1" }), m({ LOKI_E10_CASCADE_V0: "1", LOKI_E10_WALL: "0" }), m({ LOKI_E10_CASCADE_V0: "1", LOKI_E10_WALL: "observe" })].join(","));
-const d = mkdtempSync(join(tmpdir(), "w6-")), f = join(d, "loki_wall_x.test.ts"); writeFileSync(f, "x");
-const r = { status: "completed", data: { files: [{ path: f, sha256: "s" }], readOnlyFiles: [{ path: f }], base_run: { pass: 0, fail: 1 }, not_proven: ["n"], iteration_ids: ["i"] } } as never;
-const c1 = { wallSealed: true }, o1 = observeWall(c1, r, { LOKI_E10_WALL: "observe" } as never) as { status: string; data: Record<string, unknown> };
-console.log("W6o", c1.wallSealed, o1.status, o1.data.observe, "files" in o1.data, "not_proven" in o1.data, existsSync(f), JSON.stringify(o1.data.observe_base_run));
-writeFileSync(f, "x"); const c2 = { wallSealed: true }, o2 = observeWall(c2, r, {} as never);
-console.log("W6u", c2.wallSealed, o2 === r, existsSync(f));
-const c3 = { wallSealed: true }, o3 = observeWall(c3, { status: "failed", data: {}, reason: "boom" } as never, { LOKI_E10_WALL: "observe" } as never) as { status: string; data: Record<string, unknown> };
-console.log("W6f", o3.status, o3.data.observe_status, o3.data.observe_reason);
-rmSync(d, { recursive: true, force: true });
-' 2>&1)"
-has "V3 W4: wallMode reads observe in any case, 1 and cascade v0 as enforce, 0 and unset as off, and observe wins over cascade v0" "$W46" "W4 off,observe,observe,enforce,off,enforce,off,observe"
-has "V3 W6: in observe mode observeWall clears wallSealed, moves the record under observe_* keys, drops files and not_proven, removes the installed file" "$W46" 'W6o false completed true false false false {"pass":0,"fail":1}'
-has "V3 W6: with the knob unset observeWall leaves wallSealed set and the record untouched" "$W46" "W6u true true true"
-has "V3 W6: a failed Wall in observe mode is recorded and never fails the run" "$W46" "W6f completed failed boom"
-
 # VERIFY-PLAN V6 REPLAN (LOKI_E10_REPLAN, off by default; LOKI_E10_REPLAN_MAX default 1, 0 allows none). At a stalled fix loop that no designed stop already
 # decided, one more fix round runs in a fresh session past the round cap, with a STEP BACK block (the earlier rounds' own summaries and the class-of-failure
 # sentence) in place of the ESCALATED ROUND paragraph. E2E_STUB_FIX=stepback fixes multiply() only from a STEP BACK brief. Plants (each reverted): replanDue
@@ -2153,76 +2105,11 @@ has "V6 R6 to R9: a stalled state re-plans; a Wall-only, full-suite-only or spec
 has "V6 R5: a replan brief carries both summaries numbered and the class sentence, in place of the ESCALATED ROUND paragraph" "$RPU" "R5 true true true true"
 has "V6 R5: without stepBack the ESCALATED ROUND paragraph is today's text, and an ordinary brief has neither block" "$RPU" "R5b true true true"
 
-# VERIFY-PLAN V8 FLAKY QUARANTINE (LOKI_E10_FLAKY_QUARANTINE, off by default; observe keeps the per-repo list and reports, enforce applies it). A flaky test the
-# change did not touch is run three times on the base tree; one pass and one fail there quarantines it in ~/.loki/cache/v10/<repo key>/flaky-quarantine.json
-# (each engine cell below gets its own HOME). The fixture's flaky.test.ts flips on a counter in $T, on the base too; headonly.test.ts fails once, on its first
-# run with multiply() present (head), and always passes on base. Plants (each reverted): quarantine a check that flips only on head (Q4b quarantined); quarantine the change's own edited test file (Qc); drop the
-# deadline guard (Q5); keep the `not run:` line under enforce (Q3 enforce); observe applies to the label (Q3 observe reads VERIFIED); pruneQuarantine never
-# removes (Q2); default read as observe (Q3 off runs base commands).
-q_prep() { # q_prep <repo>: a flaky test the change never touches, committed in the base
-    local ctr="$T/q.ctr"; rm -f "$ctr"
-    printf 'import { expect, test } from "bun:test";\nimport { add } from "./calc";\nimport { existsSync, readFileSync, writeFileSync } from "node:fs";\nconst p = "%s", n = existsSync(p) ? Number(readFileSync(p, "utf8")) : 0;\nwriteFileSync(p, String(n + 1));\ntest("flaky", () => {\n  expect(add(1, 1)).toBe(2);\n  expect((n + 1) %% 2).toBe(0);\n});\n' "$ctr" > "$1/flaky.test.ts"
-    git -C "$1" add flaky.test.ts; git -C "$1" commit -q --amend -m base; rm -f "$ctr"
-}
-q_prep_head() { # q_prep_head <repo>: a test that flips only once multiply() exists (head), stable on base
-    local ctr="$T/q.ctr"; rm -f "$ctr"
-    printf 'import { expect, test } from "bun:test";\nimport * as calc from "./calc";\nimport { existsSync, writeFileSync } from "node:fs";\nconst p = "%s", first = "multiply" in calc && !existsSync(p);\nif (first) writeFileSync(p, "1");\ntest("head only", () => {\n  expect(calc.add(1, 1)).toBe(2);\n  expect(first).toBe(false);\n});\n' "$ctr.head" > "$1/headonly.test.ts"
-    git -C "$1" add headonly.test.ts; git -C "$1" commit -q --amend -m base; rm -f "$ctr" "$ctr.head"
-}
-q_facts() { python3 -I - "$RUNDIR/events.jsonl" "$RUNDIR/receipt.json" "$1" <<'PY'
-import json, sys, glob
-ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
-vd = [e.get("data") or {} for e in ev if e.get("stage") == "verify" and e["type"] == "stage.completed"]
-v = vd[-1] if vd else {}
-try: rec = json.load(open(sys.argv[2]))
-except Exception: rec = {}
-np = rec.get("not_proven") or []
-lst = [json.load(open(p)) for p in glob.glob(sys.argv[3] + "/.loki/cache/v10/*/flaky-quarantine.json")]
-ent = [o["would_label"] for o in rec.get("observe") or [] if o.get("rule") == "LOKI_E10_FLAKY_QUARANTINE"]
-print(rec.get("verdict"), "q=" + ",".join(v.get("flaky_quarantine") or []), "base=" + ",".join("%s:%d/%d" % (k, b["pass"], b["fail"]) for k, b in (v.get("flaky_base") or {}).items()),
-      "list=" + ",".join(sorted(k for d in lst for k in d)), "entry=" + (ent[0] if ent else "none"),
-      "notrun" if any(n.startswith("not run: ") and "flaky.test.ts" in n for n in np) else "no-notrun",
-      "disclosed" if any(n.startswith("quarantined flaky test: bun:flaky.test.ts") and n.endswith("(disclosed, does not cap)") for n in np) else "undisclosed")
-PY
-}
-q_run() { local h="$T/qhome-$1"; shift; rm -rf "$h"; mkdir -p "$h"; HOME="$h" LOKI_E10_LOW_TIER_FULL_SUITE=0 run_engine done "$@"; }
-E2E_PREP=q_prep LOKI_E10_FLAKY_QUARANTINE=observe q_run obs; qo="$(q_facts "$T/qhome-obs")"; qo_n="$(cat "$T/q.ctr")"
-[ "$qo" = "PARTIAL q=bun:flaky.test.ts base=bun:flaky.test.ts:1/2 list=bun:flaky.test.ts entry=VERIFIED notrun undisclosed" ] && ok "V8 Q4/Q3 observe: an untouched test that flips on head and on base is quarantined in the per-repo list; the label stays PARTIAL and the receipt says it would be VERIFIED ($qo)" || bad "V8 Q4/Q3 observe gave: $qo"
-E2E_PREP=q_prep LOKI_E10_FLAKY_QUARANTINE=enforce q_run enf; qe="$(q_facts "$T/qhome-enf")"
-[ "$qe" = "VERIFIED q=bun:flaky.test.ts base=bun:flaky.test.ts:1/2 list=bun:flaky.test.ts entry=none no-notrun disclosed" ] && ok "V8 Q3 enforce: the quarantined test is left out of the label (VERIFIED), disclosed, and has no 'not run:' open item ($qe)" || bad "V8 Q3 enforce gave: $qe"
-E2E_PREP=q_prep q_run off; qf="$(q_facts "$T/qhome-off")"; qf_n="$(cat "$T/q.ctr")"
-[ "$qf" = "PARTIAL q= base= list= entry=none notrun undisclosed" ] && [ "$((qo_n - qf_n))" = 3 ] && ok "V8 Q3/Q4 off (default): PARTIAL as today, no list, no entry, and no base run (the counter shows 3 fewer runs than observe: $qo_n vs $qf_n)" || bad "V8 Q3/Q4 off gave: $qf (counter observe $qo_n, off $qf_n)"
-E2E_PREP=q_prep_head LOKI_E10_FLAKY_QUARANTINE=observe q_run head; qh="$(q_facts "$T/qhome-head") $(python3 -I -c 'import json, sys; ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]; v = [e["data"] for e in ev if e.get("stage") == "verify" and e["type"] == "stage.completed"][-1]; print("flaky=" + ",".join(c["name"] for c in v["checks"] if c["result"] == "flaky"))' "$RUNDIR/events.jsonl")"
-case "$qh" in "PARTIAL q= base= list= "*" flaky=bun:headonly.test.ts") ok "V8 Q4b: a test that flips only on the change passes three times on base and is never quarantined (a real regression is not hidden) ($qh)" ;; *) bad "V8 Q4b gave: $qh" ;; esac
-QU="$(cd "$ROOT/loki-ts" && bun -e '
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs"; import { join } from "node:path"; import { tmpdir } from "node:os";
-import { pruneQuarantine, readQuarantine, writeQuarantine, QUARANTINE_CLEAN_RUNS } from "./src/util/failure_memory.ts"; import { flakyCandidates, flakyOnBase } from "./src/engine10/stages/verify.ts";
-const d = mkdtempSync(join(tmpdir(), "q1-")), e = { first_run: "r1", last_run: "r1", base: "1 pass, 2 fail of 3 on the base commit", clean: 0 };
-writeQuarantine(d, { "bun:a.test.ts": e }); const back = readQuarantine(d);
-writeFileSync(join(d, "flaky-quarantine.json"), "{not json"); const bad = readQuarantine(d);
-writeFileSync(join(d, "flaky-quarantine.json"), JSON.stringify({ "bun:a.test.ts": e, "bun:b.test.ts": { first_run: "r1", base: "x", clean: 0 } })); const part = readQuarantine(d);
-console.log("Q1", JSON.stringify(back) === JSON.stringify({ "bun:a.test.ts": e }), JSON.stringify(bad), Object.keys(part).join(","));
-let q = { "bun:a.test.ts": e } as Record<string, typeof e>;
-for (let i = 0; i < QUARANTINE_CLEAN_RUNS; i++) q = pruneQuarantine(q, ["bun:a.test.ts"], [], {}, "r" + (i + 2));
-const r = pruneQuarantine({ "bun:a.test.ts": { ...e, clean: 2 } }, [], ["bun:a.test.ts"], {}, "r9"), n = pruneQuarantine({}, [], [], { "bun:n.test.ts": "2 pass, 1 fail of 3 on the base commit" }, "r5");
-console.log("Q2", JSON.stringify(q), r["bun:a.test.ts"]!.clean, r["bun:a.test.ts"]!.last_run, JSON.stringify(n["bun:n.test.ts"]));
-const c = (name: string) => ({ name, result: "flaky" }), opts = { wall: new Set(["bun:loki_wall_x.test.ts"]), target: new Set(["bun:task.test.ts"]), changed: ["edited.test.ts"], testNames: new Set(["bun:untouched.test.ts", "bun:edited.test.ts", "bun:task.test.ts", "bun:loki_wall_x.test.ts", "bun:held.test.ts"]), hold: (x: { name: string }) => x.name === "bun:held.test.ts" };
-console.log("Qc", flakyCandidates([c("bun:untouched.test.ts"), c("bun:edited.test.ts"), c("bun:task.test.ts"), c("bun:loki_wall_x.test.ts"), c("bun:held.test.ts"), c("full suite: bun test"), { name: "bun:untouched.test.ts", result: "fail" }], opts).map((x) => x.name).join(","), "end");
-let ran = 0; const now = 1_000_000, run = async () => { ran++; return { ok: true, cut: false, missing: false, out: "1 pass\n0 fail\nRan 1 tests across 1 files." }; };
-const near = await flakyOnBase(run, now + 1000, () => now), ranNear = ran, far = await flakyOnBase(run, now + 60_000, () => now);
-console.log("Q5", near, ranNear, JSON.stringify(far));
-rmSync(d, { recursive: true, force: true });
-' 2>&1)"
-has "V8 Q1: the quarantine list round-trips; corrupt JSON reads empty; an entry missing a field is dropped" "$QU" "Q1 true {} bun:a.test.ts"
-has "V8 Q2: three clean first-try passes remove an entry; a flaky run resets clean; a new name is added with its base text" "$QU" 'Q2 {} 0 r9 {"first_run":"r5","last_run":"r5","base":"2 pass, 1 fail of 3 on the base commit","clean":0}'
-has "V8 Qc: only an untouched test check is a candidate (never the change's edited file, a task-named test, the Wall, holdout or a full suite)" "$QU" "Qc bun:untouched.test.ts end"
-has "V8 Q5: with the deadline inside the suite margin no base run is made and nothing can be quarantined; with time left it runs three times" "$QU" 'Q5 null 0 {"pass":3,"fail":0,"not_run":0}'
-
-# VERIFY-PLAN V10 CHECKLIST (LOKI_E10_CHECKLIST, observe by default). A tracked .loki-checklist.json read only from the base commit; an item fires when the diff
+# THE REPOSITORY'S CHECKLIST. A tracked .loki-checklist.json read only from the base commit; an item fires when the diff
 # matches its trigger. K4 runs the engine on the stub with a base checklist whose forbid_added item fires on the multiply() line the done change adds.
 # Plants (each reverted): read the working-tree file instead of the base (K3 edit cell); fire on context lines (K1); an invalid regex matches everything (K3);
-# enforce writes no check (K4 enforce reads VERIFIED); observe changes the label (K4 observe); a cmd failure that also fails on base counted as fail (K5);
-# cmd items run with the knob unset (K5 cmdOn cell); read tracked diffs only, no new-file branch in addedLines (K6 new-file cell reads pass and fires none); read the whole tracked file (K6 old.sh reads old.sh:1 and four lines).
+# verify writes no check (K4 reads VERIFIED); a cmd failure that also fails on base counted as fail (K5);
+# read tracked diffs only, no new-file branch in addedLines (K6 new-file cell reads pass and fires none); read the whole tracked file (K6 old.sh reads old.sh:1 and four lines).
 k_prep() { # k_prep <repo>: a base checklist that forbids adding an exported multiply
     printf '{"version": 1, "items": [{"id": "no-multiply", "trigger": {"paths": ["*.ts"]}, "check": {"forbid_added": "export function multiply"}, "why": "stub", "taught_by": "k4"}]}\n' > "$1/.loki-checklist.json"
     git -C "$1" add .loki-checklist.json; git -C "$1" commit -q --amend -m base
@@ -2233,12 +2120,8 @@ np = r.get("not_proven") or []
 e = [o["would_label"] for o in r.get("observe") or [] if o.get("rule") == "LOKI_E10_CHECKLIST"]
 line = [n for n in np if n.startswith("checklist item no-multiply failed:")]
 print(r["verdict"], "entry=" + (e[0] if e else "none"), ("line-observe" if line[0].endswith("(observe mode: disclosed, does not cap)") else "line-enforce") if line else "no-line", "checkfail" if any(c["name"] == "checklist" and c["result"] == "fail" for c in r["checks"]) else "nocheck")' "$RUNDIR/receipt.json" 2>&1; }
-E2E_PREP=k_prep run_engine done; k_obs="$(k_facts)"
-E2E_PREP=k_prep LOKI_E10_CHECKLIST=enforce run_engine done; k_enf="$(k_facts)"
-E2E_PREP=k_prep LOKI_E10_CHECKLIST=0 run_engine done; k_off="$(k_facts)"
-[ "$k_obs" = "VERIFIED entry=FAILED line-observe nocheck" ] && ok "V10 K4 observe (default): the label stays VERIFIED, the receipt says it would be FAILED and lists the item as a disclosed line ($k_obs)" || bad "V10 K4 observe gave: $k_obs"
-[ "$k_enf" = "FAILED entry=none line-enforce checkfail" ] && ok "V10 K4 enforce: a failing item is a failing check named checklist and the label is FAILED ($k_enf)" || bad "V10 K4 enforce gave: $k_enf"
-[ "$k_off" = "VERIFIED entry=none no-line nocheck" ] && ok "V10 K4 off: no item is read ($k_off)" || bad "V10 K4 off gave: $k_off"
+E2E_PREP=k_prep run_engine done; k="$(k_facts)"
+[ "$k" = "FAILED entry=none line-enforce checkfail" ] && ok "checklist K4: a failing item of the committed checklist is a failing check, with no setting" || bad "checklist K4 gave: $k"
 KG="$(mktemp -d "$T/k3.XXXXXX")"; git -C "$KG" init -q -b main; git -C "$KG" config user.name t; git -C "$KG" config user.email t@example.invalid
 printf '{"version": 1, "items": [{"id": "base-item", "trigger": {}, "check": {"forbid_added": "x"}, "why": "w", "taught_by": "t"}]}\n' > "$KG/.loki-checklist.json"; printf 'a\n' > "$KG/f.txt"
 git -C "$KG" add -A; git -C "$KG" commit -q -m base; KB="$(git -C "$KG" rev-parse HEAD)"
@@ -2252,35 +2135,32 @@ KA="$(mktemp -d "$T/k6.XXXXXX")"; git -C "$KA" init -q -b main; git -C "$KA" con
 printf 'grep -q base\na\nb\n' > "$KA/old.sh"; git -C "$KA" add -A; git -C "$KA" commit -q -m base; KAB="$(git -C "$KA" rev-parse HEAD)"
 printf 'grep -q base\na\nb\ngrep -q x\n' > "$KA/old.sh"; printf 'echo hi\ncurl -s z\ngrep -q y\n' > "$KA/new.sh"; printf 'grep -q outside\n' > "$T/k6-outside.sh"; ln -s "$T/k6-outside.sh" "$KA/link.sh"
 KU="$(cd "$ROOT/loki-ts" && bun -e '
-import { addedLines, checklistCmdOn, firedItems, readChecklist, runChecklist } from "./src/features/checklist.ts";
+import { addedLines, firedItems, readChecklist, runChecklist } from "./src/features/checklist.ts";
 const [kg, kb, kn, knb, kj, kjb, kjr, ka, kab] = process.argv.slice(1);
 const it = (id: string, trigger: object, check: object) => ({ id, trigger, check, why: "w", taught_by: "t" }) as never;
 const added: Record<string, string[]> = { "src/a.ts": ["const x = 1;", "grep -q ok proof"], "lib/deep/b.ts": ["y"], "docs/c.md": ["z"] }, al = (f: string) => added[f] ?? [];
 const names = (xs: { id: string }[]) => xs.map((x) => x.id).join(",") || "none";
 console.log("K1", names(firedItems([it("glob-hit", { paths: ["src/*.ts"] }, {}), it("glob-miss", { paths: ["test/*.ts"] }, {}), it("deep", { paths: ["lib/**/*.ts"] }, {}), it("added-hit", { paths: ["src/*.ts"], added: "grep -q" }, {}), it("context-only", { paths: ["src/*.ts"], added: "never added" }, {}), it("any", {}, {})], Object.keys(added), al)), "end");
 const fa = it("no-grep-q", { paths: ["src/*.ts"] }, { forbid_added: "grep -q" }), no = async () => ({ ok: true, cut: false, missing: false, out: "" });
-const k2 = await runChecklist([fa], al, { cmdOn: false, changed: ["src/a.ts"], lineNo: (f, i) => [10, 11][i], run: no, runBase: async () => null });
-const k2b = await runChecklist([fa], (f) => (f === "src/a.ts" ? ["const x = 1;"] : []), { cmdOn: false, changed: ["src/a.ts"], run: no, runBase: async () => null });
+const k2 = await runChecklist([fa], al, { changed: ["src/a.ts"], lineNo: (f, i) => [10, 11][i], run: no, runBase: async () => null });
+const k2b = await runChecklist([fa], (f) => (f === "src/a.ts" ? ["const x = 1;"] : []), { changed: ["src/a.ts"], run: no, runBase: async () => null });
 console.log("K2", k2[0].result, k2[0].detail.includes("src/a.ts:11"), k2b[0].result);
 console.log("K3", names(readChecklist(kg, kb).items), names(readChecklist(kn, knb).items), readChecklist(kn, knb).problem ?? "noproblem", names(readChecklist(kj, kjb).items), readChecklist(kj, kjb).problem ? "problem" : "noproblem", readChecklist(kj, kjr).problem ? "re-problem" : "re-ok", "end");
 const ci = it("cmd", {}, { cmd: "false" });
 let runs = 0, bases = 0; const r = (ok: boolean) => async () => { runs++; return { ok, cut: false, missing: false, out: "" }; }, b = (v: boolean | null) => async () => { bases++; return v === null ? null : { ok: v, cut: false, missing: false, out: "" }; };
-const c0 = await runChecklist([ci], al, { cmdOn: false, changed: [], run: r(false), runBase: b(true) }); const c0runs = runs;
-const c1 = await runChecklist([ci], al, { cmdOn: true, changed: [], run: r(false), runBase: b(true) });
-const c2 = await runChecklist([ci], al, { cmdOn: true, changed: [], run: r(false), runBase: b(false) });
-const c3 = await runChecklist([ci], al, { cmdOn: true, changed: [], run: r(false), runBase: b(null) });
-bases = 0; const c4 = await runChecklist([ci], al, { cmdOn: true, changed: [], run: r(true), runBase: b(true) });
-console.log("K5", c0[0].result, c0runs, c1[0].result, c2[0].result, c2[0].detail.includes("fails on the base commit too"), c3[0].result, c3[0].detail.startsWith("not compared"), c4[0].result, bases);
-console.log("K5c", checklistCmdOn({} as never), checklistCmdOn({ LOKI_E10_CHECKLIST: "observe" } as never), checklistCmdOn({ LOKI_E10_CHECKLIST: "0" } as never));
+const c1 = await runChecklist([ci], al, { changed: [], run: r(false), runBase: b(true) });
+const c2 = await runChecklist([ci], al, { changed: [], run: r(false), runBase: b(false) });
+const c3 = await runChecklist([ci], al, { changed: [], run: r(false), runBase: b(null) });
+bases = 0; const c4 = await runChecklist([ci], al, { changed: [], run: r(true), runBase: b(true) });
+console.log("K5", c1[0].result, c2[0].result, c2[0].detail.includes("fails on the base commit too"), c3[0].result, c3[0].detail.startsWith("not compared"), c4[0].result, bases);
 const ch = ["old.sh", "new.sh", "link.sh"], alg = (f: string) => addedLines(ka, kab, f).lines;
-const k6 = await runChecklist([it("no-grep-q-old", { paths: ["old.sh"] }, { forbid_added: "grep -q" }), it("no-grep-q-new", { paths: ["new.sh"] }, { forbid_added: "grep -q" })], alg, { cmdOn: false, changed: ch, lineNo: (f, i) => addedLines(ka, kab, f).nos[i], run: no, runBase: async () => null });
+const k6 = await runChecklist([it("no-grep-q-old", { paths: ["old.sh"] }, { forbid_added: "grep -q" }), it("no-grep-q-new", { paths: ["new.sh"] }, { forbid_added: "grep -q" })], alg, { changed: ch, lineNo: (f, i) => addedLines(ka, kab, f).nos[i], run: no, runBase: async () => null });
 console.log("K6", k6[0].result, k6[0].detail.includes("old.sh:4: grep -q x"), JSON.stringify(addedLines(ka, kab, "old.sh")), k6[1].result, k6[1].detail.includes("new.sh:3: grep -q y"), names(firedItems([it("trig-new", { paths: ["*.sh"], added: "curl -s" }, { forbid_added: "x" })], ch, alg)), JSON.stringify(addedLines(ka, kab, "new.sh").nos), alg("link.sh").length, "end");
 ' "$KG" "$KB" "$KN" "$KNB" "$KJ" "$KJB" "$KJR" "$KA" "$KAB" 2>&1)"
 has "V10 K1 firedItems: a path glob hit and miss, ** across directories, an added-line regex on added lines only (a context-only pattern never fires), and no paths fires on any file" "$KU" "K1 glob-hit,deep,added-hit,any end"
 has "V10 K2 forbid_added: an added matching line fails naming file:line; the same text on an unchanged line passes" "$KU" "K2 fail true pass"
 has "V10 K3 readChecklist: the base commit's file is read and a working-tree edit ignored; a file only in the change reads as none; bad JSON and a bad regex are problems, never a throw" "$KU" "K3 base-item none noproblem none problem re-problem end"
-has "V10 K5 cmd: not run without the knob (never run); fails on head and passes on base fails; fails on both is not run; no base tree is not run; passes on head never runs base" "$KU" "K5 not_run 0 fail not_run true not_run true pass 0"
-has "V10 K5 checklistCmdOn: unset false, observe true, 0 false" "$KU" "K5c false true false"
+has "V10 K5 cmd: fails on head and passes on base fails; fails on both is not run; no base tree is not run; passes on head never runs base" "$KU" "K5 fail not_run true not_run true pass 0"
 has "V10 K6 addedLines (real git): a modified tracked file fails at its diff line; an untracked file the change creates counts every line as added (fails at new.sh:3, a trigger.added item fires on it, lines numbered 1-3 with no phantom trailing line); an untracked symlink is never read" "$KU" 'K6 fail true {"lines":["grep -q x"],"nos":[4]} fail true trig-new [1,2,3] 0 end'
 # K7 one reader: the -U0 hunk numbering and the per-file added-lines read live only in features/self_review.ts (cold review of V10). Plant (reverted): a hunk
 # loop copied back into checklist.ts, or addedLineNumbers defined again in deep.ts, reads "K7 dup".
@@ -4857,12 +4737,7 @@ RE_WANT="1,True,True,False,2,True | 9,9,True,True,True,True | ['A', 'B'],1,3,0,1
     || bad "REVIEW-EVAL: rc $RE_BRC.$RE_ARC.$RE_BBRC.$RE_RRC.$RE_USE.$RE_LRC (want 0.0.0.0.2.2), facts: $RE_FACTS (want $RE_WANT); build: ${RE_OUT:0:300}; legacy: $RE_LEG"
 # REVIEW-EVAL end
 
-# ---- SEAL-OWN-PROOF (#753; closure.ts sealOwnProofMode, default observe) ----------------------------------------------------------------------------
-# A patch Loki did not write (--seal-existing) carries its own test: add() in calc.js now rounds, and a node:test case asserts it. With the Wall off (the
-# default) the external-patch cap keeps it PARTIAL. Observe records, on the receipt's observe list only, that Loki's own run showed the patch's test failing
-# without the change and passing with it; verdict, held_by and not_proven are identical with the rule off. A bad variant never fires it: the test without
-# its source change, and the change with a broken line (Math.floor), each fail their own test. Plant: seal.ts drop the observed.push for
-# SEAL_OWN_PROOF_RULE (the good leg reads no entry).
+# A patch Loki did not write (--seal-existing) with its own test: add() in calc.js now rounds, and a node:test case asserts it.
 SOP="$T/seal-own"; mkdir -p "$SOP/base" "$SOP/src"
 printf '{"name":"calc","private":true,"scripts":{"test":"node --test"}}\n' > "$SOP/base/package.json"; printf 'function add(a, b) {\n  return a + b;\n}\nmodule.exports = { add };\n' > "$SOP/base/calc.js"
 printf 'const { test } = require("node:test");\nconst assert = require("node:assert");\nconst calc = require("./calc");\n\ntest("add", () => {\n  assert.strictEqual(calc.add(2, 3), 5);\n});\n' > "$SOP/base/calc.test.js"
@@ -4877,11 +4752,9 @@ sop_run() { # sop_run <patch> [VAR=value...] -> one JSON line: verdict, held_by,
     python3 -I -c 'import glob,json,sys; f=glob.glob(sys.argv[1]+"/.loki/runs/*/receipt.json"); r=json.load(open(f[0])) if f else {}; print(json.dumps({"v": r.get("verdict", "no-receipt"), "h": r.get("held_by"), "n": r.get("not_proven"), "o": [x["rule"] for x in r.get("observe") or []]}, sort_keys=True))' "$d/repo"
 }
 sop_get() { python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get(sys.argv[2]))' "$1" "$2"; }
-SOPG="$(sop_run "$T/sop-good.patch")"; SOPO="$(sop_run "$T/sop-good.patch" LOKI_E10_SEAL_OWN_PROOF=0)"; SOPT="$(sop_run "$T/sop-tests.patch")"; SOPB="$(sop_run "$T/sop-broken.patch")"
-[ "$(sop_get "$SOPG" v)" = "PARTIAL" ] && [ "$(sop_get "$SOPG" o)" = "['LOKI_E10_SEAL_OWN_PROOF']" ] && ok "seal-own-proof observe: a sealed patch whose own test fails without the change and passes with it stays PARTIAL and the observe list records it" || bad "seal-own-proof observe: good patch gave $SOPG"
-[ "$(sop_get "$SOPO" o)" = "[]" ] && [ "$(sop_get "$SOPO" v)" = "PARTIAL" ] && [ "$(sop_get "$SOPG" v)|$(sop_get "$SOPG" h)|$(sop_get "$SOPG" n)" = "$(sop_get "$SOPO" v)|$(sop_get "$SOPO" h)|$(sop_get "$SOPO" n)" ] && ok "seal-own-proof observe: with the rule off the verdict, held_by and not_proven are identical and nothing is recorded" || bad "seal-own-proof observe: off gave $SOPO, observe gave $SOPG"
-case "$(sop_get "$SOPT" v)/$(sop_get "$SOPT" o)" in FAILED/\[\]|PARTIAL/\[\]) ok "seal-own-proof observe (bad variant): the patch's test without its source change is $(sop_get "$SOPT" v) and records nothing" ;; *) bad "seal-own-proof observe (bad variant, tests only): $SOPT" ;; esac
-case "$(sop_get "$SOPB" v)/$(sop_get "$SOPB" o)" in FAILED/\[\]|PARTIAL/\[\]) ok "seal-own-proof observe (bad variant): the change with a broken line is $(sop_get "$SOPB" v) and records nothing" ;; *) bad "seal-own-proof observe (bad variant, broken line): $SOPB" ;; esac
+SOPG="$(sop_run "$T/sop-good.patch")"; SOPB="$(sop_run "$T/sop-broken.patch")"
+[ "$(sop_get "$SOPG" v)" = PARTIAL ] && [ "$(sop_get "$SOPG" o)" = "[]" ] && ok "sealed patch: without a Wall test it is held, and no rule only records what it would have said" || bad "sealed patch: $SOPG"
+[ "$(sop_get "$SOPB" v)" = FAILED ] && ok "sealed patch: a change that breaks its own test is FAILED" || bad "sealed patch, broken line: $SOPB"
 # PATCH-DEPS (#716; install.ts patchDepsInstall): a sealed patch that edits the lockfile gets the package's own install once more,
 # after the patch is applied (a deps.install event of the implement stage, "patch": true), so a dependency the patch adds is there for its tests. A stub npm
 # records each call. Plant: implement.ts drop the patchDepsInstall call (no implement-stage install, one npm ci only).
@@ -5376,7 +5249,7 @@ const parsed = x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n
 const d = im.splitDisagreements(["UNMET: multiply(-2, 3) returns -6. no guard", "DEFECT: b"], [1, 2], new Map([[1, "follows add()"]]), () => false, undefined, asks);
 const carried = im.carriedFinding("UNMET: multiply(-2, 3) returns -6. still", ["reviewer finding still open after the fix: UNMET: multiply(-2, 3) returns -6. no guard"], asks);
 console.log([rq.kinds.join(","), sp.held.length, sp.disclosed.length, blk.held.length, x.isUnmetNote(rq.notes[0]), parsed.notes.length, x.handBackReasons(parsed).join("|"), d.questions.length + "/" + d.open.join(","), carried, [...x.declinedLines("ok\nDECLINED 2: because\n**DECLINED 3**: why")].map((e) => e.join("=")).join(";")].join(" ; "));' 2>&1)"
-[ "$CV_U" = "QUESTION,DEFECT ; 1 ; 1 ; 2 ; false ; 2 ; DEFECT: real bug ; 1/2 ; true ; 2=because;3=why" ] \
+[ "$CV_U" = "QUESTION,DEFECT ; 1 ; 1 ; 1 ; false ; 2 ; DEFECT: real bug ; 1/2 ; true ; 2=because;3=why" ] \
     && ok "REVIEW-CONVERGE C5: an UNMET on an asked line reads as QUESTION and is disclosed (a BLOCK still holds all); a QUESTION is never handed back; a follow-up's protocol lines are no findings; a declined finding is a question, an unanswered one stays open; a carried hold matches by line" \
     || bad "REVIEW-CONVERGE C5 gave: $CV_U"
 # C6 the display, when the question is the only hold: READY FOR REVIEW with one item to check (a decision), never "left to finish"; the pull request row of a
@@ -5558,9 +5431,9 @@ FIRPY
 fir_run fixed FIR_MODE=fix FIR_FIX=fixit
 case "$FIR_FACTS" in "VERIFIED sessions=1 head_ok=yes dirty=kept items=fixed in this run summary=fix in run: 1 round run, 1 kept; the first reading was FAILED, the published one is VERIFIED"*) ok "FIR-1 fix in run: the judge says fix now, one round closes every item, the FAILED run is published VERIFIED, each item and the round on the receipt ($FIR_FACTS)" ;; *) bad "FIR-1 fix in run gave: $FIR_FACTS ($(grep -E '^(Outcome|Reason)' <<< "$FIR_OUT" | tr '\n' ' '))" ;; esac
 fir_run cannot FIR_MODE=cannot
-case "$FIR_FACTS" in "FAILED sessions=0 head_ok=yes dirty=kept items=cannot be done in this run summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
+case "$FIR_FACTS" in "FAILED sessions=0 head_ok=yes dirty=kept items=cannot be done in this run|not caused by this change summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
 fir_run nothing FIR_MODE=fix FIR_FIX=touch
-case "$FIR_FACTS" in "FAILED sessions=2 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open summary=fix in run: 2 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: two rounds that close nothing are each undone (no round count: two flat rounds end it), the first reading is published and its head_sha is the run branch's tip, and a tracked file the user edited during the run keeps its edit ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
+case "$FIR_FACTS" in "FAILED sessions=2 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open|not caused by this change summary=fix in run: 2 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: two rounds that close nothing are each undone (no round count: two flat rounds end it), the first reading is published and its head_sha is the run branch's tip, and a tracked file the user edited during the run keeps its edit ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
 # FIR-4 (#800): a finding first raised by the final seal review reaches the builder on the default settings. The verify fix round makes multiply() right
 # (E2E_STUB_FIX=fixit) after every in-run read, which passed the wrong one; the seal review then blocks for a missing negative-number test, the open-items
 # judge says fix now, one closure turn adds the test, the seal review reads it and passes, and that reading is published. Also asserted from the events: no
@@ -5996,6 +5869,127 @@ else bad "RELEASE A What I assumed without a PR gave: $(sed -n '/^Outcome:/,$p' 
 # ---- LANE 2 legs (12.0.0) end ----
 
 # ---- LANE 3 legs (12.0.0) begin ----
+# ONE RESULT PER TREE (proof_rerun.ts testFileResult, cachedRerun). A test that skips itself when nobody gives it a database ran no test in verify while
+# Loki's own run of the proof had run it for real on the same files, and the person was told to run it by hand. The kit, the proof run and bun test are the
+# real ones; initdb, pg_ctl and redis-server are stand-ins on PATH. Plants (each makes the named leg fail):
+#  P1. testFileResult: drop `r.tree === tree &&` (OP2: a result of other files is copied).
+#  P2. cachedRerun: compare with "" in place of resultTree (OP3: the proof runs again on an unchanged tree).
+#  P3. proofTestRuns: drop the failedCount test (OP4: a run whose tests failed behind a pipe counts).
+#  P4. check_result.ts plainTestEnv: drop the CONNECTION_ENV test (OP6: the person's database address reaches a test).
+OPD="$T/oneproof"; mkdir -p "$OPD/bin" "$OPD/run" "$OPD/repo/api/tests"
+printf '#!/bin/sh\necho "$@" >> "%s/svc.log"\nexit 0\n' "$OPD" | tee "$OPD/bin/initdb" "$OPD/bin/pg_ctl" > "$OPD/bin/redis-server"; chmod +x "$OPD/bin/"*
+cat > "$OPD/repo/api/tests/alerts.test.ts" <<'TS'
+import { expect, test } from "bun:test";
+const url = process.env.ALERTS_IT_DATABASE_URL;
+test.skipIf(!url)("stores an alert", () => { expect(url).toStartWith("postgres://"); });
+TS
+printf '{"name":"op","private":true}\n' > "$OPD/repo/package.json"
+printf 'import { test } from "bun:test";\ntest("x", () => { throw new Error("no"); });\n' > "$OPD/repo/api/tests/bad.test.ts"
+git -C "$OPD/repo" init -q -b main; git -C "$OPD/repo" config user.name e2e; git -C "$OPD/repo" config user.email e2e@example.invalid
+git -C "$OPD/repo" add -A; git -C "$OPD/repo" commit -q -m base
+cat > "$OPD/run/loki-proof.sh" <<'SH'
+. "$LOKI_SCRATCH/loki-check.sh"
+echo ran >> "$OP_COUNT"
+API="$PWD/api"
+loki_cmd 1 "an alert is stored in a real database" bash -c "cd '$API' && env -u REDIS_URL ALERTS_IT_DATABASE_URL='postgres://x@127.0.0.1:1/y' bun test ./tests/alerts.test.ts 2>&1 | tail -25"
+loki_cmd 2 "behind a pipe" bash -c "cd '$API' && bun test ./tests/bad.test.ts 2>&1 | tail -25"
+SH
+cat > "$T/oneproof.ts" <<'TS'
+import { appendFileSync, readFileSync, existsSync } from "node:fs";
+const S = process.env.OP_SRC!, D = process.env.OPD!, R = `${D}/repo`, RUN = `${D}/run`;
+const pr = await import(`${S}/engine10/proof_rerun.ts`), cr = await import(`${S}/util/check_result.ts`), sg = await import(`${S}/util/safe_git.ts`);
+const t = { path: "api/tests/alerts.test.ts", cmd: "bun", args: ["test", "./tests/alerts.test.ts"], cwd: `${R}/api` }, env = process.env; process.env.PATH = `${D}/bin:${process.env.PATH}`;
+const out: Record<string, unknown> = {}, runs = (): number => readFileSync(process.env.OP_COUNT!, "utf8").split("\n").filter(Boolean).length;
+const first = await pr.rerunProof(R, RUN), tree = sg.resultTree(R);
+const a = await pr.testFileResult(R, RUN, tree, t, undefined, env);
+out.op1 = `${first.proved},${a.ran?.by},${a.ran?.n},${a.ran?.cwd},${a.ran?.vars.join("+")},${a.ran?.command}`;
+const e: unknown[] = [], c = { name: `bun:${t.path}`, result: "not_run", n: 0, reason: cr.NO_TESTS_REASON + " (ran 0 tests, empty or all skipped)" };
+pr.settleCheck({ emit: (ty: string, st: string, d: Record<string, unknown>) => e.push([ty, st, d.settled, d.by]) }, "verify", c, a); out.op1b = `${c.result},${c.n},${"reason" in c},${JSON.stringify(e)}`;
+const again = pr.cachedRerun(R, RUN); out.op3 = `${again?.reused},${again?.proved},${runs()}`;
+out.op4 = cr.readChecks(RUN).filter((r: { name: string }) => r.name.endsWith("bad.test.ts")).length;
+appendFileSync(`${R}/package.json`, "\n"); const t2 = sg.resultTree(R), n0 = cr.readChecks(RUN).length;
+const b = await pr.testFileResult(R, RUN, t2, t, undefined, env); // other files: the proof's result is not theirs; Loki starts the database the file asks for
+out.op2 = `${tree !== t2},${b.ran?.by},${b.ran?.n},${b.ran?.vars.join("+")},${cr.readChecks(RUN).length - n0},${existsSync(`${D}/svc.log`)},${pr.cachedRerun(R, RUN) === null}`;
+appendFileSync(`${R}/package.json`, "\n"); const f = await pr.testFileResult(R, RUN, sg.resultTree(R), { ...t, cmd: "/usr/bin/false" }, undefined, env);
+out.op5 = `${f.ran},${f.why}`;
+process.env.DATABASE_URL = "postgres://prod"; process.env.APP_MODE = "x"; const pe = cr.plainTestEnv(); out.op6 = `${"DATABASE_URL" in pe},${pe.APP_MODE}`;
+console.log(JSON.stringify(out));
+TS
+OP="$(cd "$ROOT/loki-ts" && OP_SRC="$ROOT/loki-ts/src" OPD="$OPD" OP_COUNT="$OPD/count" bun "$T/oneproof.ts" 2>"$OPD/err" | tail -1)"
+opv() { python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.argv[2]))' "$OP" "$1" 2>/dev/null || tail -3 "$OPD/err"; }
+case "$(opv op1)" in "2,proof,1,api,ALERTS_IT_DATABASE_URL,bun test ./tests/alerts.test.ts") ok "one proof OP1: a test file the proof ran on this tree has its real result, with its own command, folder and variable names" ;; *) bad "OP1: got $(opv op1)" ;; esac
+[ "$(opv op1b)" = 'pass,1,False,[["item.settled","verify",true,"check"]]' ] || [ "$(opv op1b)" = 'pass,1,false,[["item.settled","verify",true,"check"]]' ] && ok "one proof OP1: the check reads pass with its count, and the log says which check settled it" || bad "OP1b: got $(opv op1b)"
+[ "$(opv op2)" = "true,verify,1,ALERTS_IT_DATABASE_URL,1,true,true" ] && ok "one proof OP2: on other files the proof's result is not used; Loki starts the database the test asks for and runs it once" || bad "OP2: got $(opv op2)"
+[ "$(opv op3)" = "true,2,1" ] && ok "one proof OP3: the proof runs once per tree; the second reader gets the stored result" || bad "OP3: got $(opv op3)"
+[ "$(opv op4)" = 0 ] && ok "one proof OP4: a failing run behind a pipe that exits 0 is no result for the test file" || bad "OP4: got $(opv op4)"
+case "$(opv op5)" in "null,Loki started an empty PostgreSQL for it (ALERTS_IT_DATABASE_URL) and it "*) ok "one proof OP5: a test that still cannot run says what was started for it, never a guess" ;; *) bad "OP5: got $(opv op5)" ;; esac
+[ "$(opv op6)" = "false,x" ] && ok "one proof OP6: the person's own database address never reaches a test Loki runs" || bad "OP6: got $(opv op6)"
+# A CAUSE ON EVERY HOLD, and one proof through the engine (seal.ts, fix_in_run.ts, verify.ts). The change comes with a test that needs a service nobody gave
+# it (SVC_URL). HC-1: no proof runs it, so the hold is the machine's and no session is spent on it. HC-2: the proof runs it, and that result is the check's.
+# Plants:
+#  K1. seal.ts: give "check not run" no cause argument (HC-1 reads change).
+#  K2. fix_in_run.ts openItemsOf: `measured: false` (HC-1 asks the judge about a hold the change did not cause).
+#  K3. verify.ts: drop the settleCheck call, and seal.ts settleUnrun: return raw (HC-2 reads PARTIAL).
+#  K4. xreview.ts splitFlags: drop the `block && kind === null` line (HC-3 counts the remark).
+#  K5. seal.ts maskedLine: return the line as it is (HC-4 shows the key).
+HCD="$T/holdcause"; mkdir -p "$HCD/fix"; cp -R "$FIX/bin" "$FIX/repo" "$HCD/fix/"; mv "$HCD/fix/bin/claude" "$HCD/real-claude"
+cat > "$HCD/fix/bin/claude" <<'HCSTUB'
+#!/bin/bash
+p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
+case "$p" in "Question (open-items)"*) echo asked >> "$HC_LOG" ;; esac
+[ "${LOKI_E10_STAGE:-}" = implement ] && printf 'import { expect, test } from "bun:test";\nconst u = process.env.SVC_URL;\ntest.skipIf(!u)("asks the service", () => { expect(u).toBe("svc://x"); });\n' > svc.test.ts
+"$HC_REAL" "$@"; rc=$?
+s="${LOKI_SCRATCH:-/nonexistent}/loki-proof.sh"
+[ "${HC_PROVE:-0}" = 1 ] && [ -f "$s" ] && ! grep -q svc.test "$s" && printf 'loki_cmd 1 "the service answers" bash -c "SVC_URL=svc://x bun test ./svc.test.ts"\n' >> "$s"
+exit $rc
+HCSTUB
+chmod +x "$HCD/fix/bin/claude"; export HC_LOG="$HCD/log" HC_REAL="$HCD/real-claude"
+hc_facts() { python3 -I - "$RUNDIR/receipt.json" "$RUNDIR/events.jsonl" <<'PY' 2>/dev/null || echo "no-receipt"
+import json, sys
+r = json.load(open(sys.argv[1])); ev = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+c = next((c for c in r["checks"] if c["name"].endswith("svc.test.ts")), {})
+h = r.get("held_by") or []
+print(r["verdict"], c.get("result"), c.get("n", "-"), ",".join(sorted({x["kind"] + "=" + str(x.get("cause")) for x in h})) or "-",
+      sum(e["type"] == "item.settled" for e in ev), "no review" in (r.get("verified_by") or {}).get("ran", []), all(x.get("cause") in ("change", "environment", "loki", "person") for x in h))
+PY
+}
+FIX0="$FIX"; FIX="$HCD/fix"; rm -f "$HC_LOG"
+E2E_STUB_PROVER=0 run_engine done; HC="$(hc_facts)"
+case "$HC" in "PARTIAL not_run "*"check not run=environment"*" True") [ ! -e "$HC_LOG" ] && ok "hold cause HC-1: a test this machine cannot run is held as the machine's, and no session or judge is spent on it ($HC)" || bad "hold cause HC-1: the judge was asked $(grep -c . "$HC_LOG") time(s) ($HC)" ;; *) bad "hold cause HC-1: $HC" ;; esac
+HC_PROVE=1 run_engine done; HC="$(hc_facts)"
+case "$HC" in "VERIFIED pass 1 - "*" True") ok "hold cause HC-2: the proof ran that test on the same files, so nothing is left to check ($HC)" ;; *) bad "hold cause HC-2: $HC" ;; esac
+FIX="$FIX0"; unset HC_LOG HC_REAL
+HCU="$(cd "$ROOT/loki-ts" && bun -e '
+const x = await import("./src/engine10/stages/xreview.ts"), s = await import("./src/engine10/stages/seal.ts"), f = await import("./src/engine10/fix_in_run.ts"), m = await import("./src/util/mutation_proof.ts");
+const rv = x.parseReview("claude", JSON.stringify({ result: "VERDICT: BLOCK\n- These defects come from reading the code; I could not run anything.\n- DEFECT: valid requests are refused\n- LIMIT: I did not see the page" }));
+const sp = x.splitFlags(rv, { touched: [], preRedFiles: [] }), none = x.splitFlags(x.parseReview("claude", JSON.stringify({ result: "VERDICT: BLOCK\n- it crashes" })), { touched: [], preRedFiles: [] });
+console.log("HC3", sp.held.length, sp.held[0]?.includes("DEFECT: valid requests"), sp.disclosed.length, none.held.length);
+const c = { name: "security scan", result: "fail", secret_matches: ["a.ts:3"], reason: "secret match: a.ts:3" };
+console.log("HC4", s.scanWhy(c, () => "const apiKey = \"sk-FAKEnotarealkey0000000000\"; // prod").reason);
+const ev = f.checkEvidence({ checks: [{ name: "bun:a.test.ts", result: "fail", ids: ["a > b"], first_error: "expected 5 to be 6" }, { name: "lint:x", result: "pass" }, { name: "bun:c.test.ts", result: "not_run", reason: "no tests executed" }], pre_red_checks: [] }, { lines: { "2": { proved: 1, failed: 1, first_failed: "the export has 3 rows | exit 1" } } } as never);
+const it = f.openItemsOf([{ kind: "check fails", detail: "bun:a.test.ts", cause: "change" }]), ask = f.openItemsAsk("t", it, ev, []), v = f.judgmentsOf({ items: [{ n: 1, outcome: "fix", reason: "r", instruction: "i", confidence: 1 }] }, it)!;
+console.log("HC5", ev.length, ask.evidence.join(" ").includes("expected 5 to be 6"), ask.evidence.join(" ").includes("the export has 3 rows"), JSON.stringify(ask.eventData(v).read));
+process.env.LOKI_MUTATION_STRICT = "0"; console.log("HC6", m.mutationStrict(), s.needsChangeProof(true, "VERIFIED", 1), s.needsChangeProof(true, "VERIFIED", 0));
+console.log("HC7", s.typedSubject("Add a search box."), "|", s.typedSubject("Fixes crash on login"), "|", s.typedSubject("API key page"));
+' 2>&1)"
+RU="$(cd "$ROOT/loki-ts" && bun -e '
+const p = await import("./src/engine10/stages/prove.ts"), m = await import("./src/e10ext/repomemory.ts");
+const card = "Setup: it is saved at $LOKI_SCRATCH/loki-setup.sh.", b = p.proofAuthorBrief("t", null, card, true, ""), none = p.proofAuthorBrief("t", null, null, true, "");
+console.log("RU", b.includes(m.SETUP_REUSE_LINE), none.includes(m.SETUP_REUSE_LINE), require("node:fs").readFileSync("./src/e10ext/context.ts", "utf8").includes("SETUP_REUSE_LINE"));' 2>&1)"
+has "one writer: only the session that writes the proof is told to start from the stored setup" "$RU" "RU true false false"
+has "hold cause HC-3: a block holds on its findings; what the reviewer says about itself is not one, and a block that names no kind still holds all" "$HCU" "HC3 1 true 2 1"
+has "hold cause HC-4: a failed scan shows the line it matched with the value masked" "$HCU" 'HC4 secret match: a.ts:3 (const apiKey = "***"; // prod)'
+has "hold cause HC-5: the judge reads the failing tests, the first error and the failed proof step, and the log names what it read" "$HCU" 'HC5 3 true true ["bun:a.test.ts: fails on the change","bun:c.test.ts: did not run","proof, requirement 2: 1 step(s) failed in Loki'"'"'s own run"]'
+has "hold cause HC-6: what VERIFIED asks of a change is the same whatever the environment says" "$HCU" "HC6 true true false"
+has "commit hook: the typed form of Loki's subject" "$HCU" "HC7 feat: add a search box | fix: fixes crash on login | feat: API key page"
+# FRESH INSTALL: the line Loki adds in a repository with a database does not judge a change that touches only tests or text. Plant: seal.ts `freshCan = true`.
+fi_prep() { printf '{"name":"calc","private":true,"dependencies":{"pg":"8.0.0"}}\n' > "$1/package.json"; printf 'services:\n  db:\n    image: postgres:16\n' > "$1/docker-compose.yml"; git -C "$1" add -A; git -C "$1" commit -q -m db; }
+fi_facts() { python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); a=r.get("issue_acceptance") or []; print(len(a) > 0, sum(x["line"].startswith("Fresh install (added by Loki)") for x in a))' "$RUNDIR/receipt.json" 2>/dev/null || echo no-receipt; }
+E2E_PREP=fi_prep run_engine done; FI1="$(fi_facts)"
+FID="$T/freshinst"; mkdir -p "$FID/fix"; cp -R "$FIX/bin" "$FIX/repo" "$FID/fix/"; mv "$FID/fix/bin/claude" "$FID/real-claude"
+printf '#!/bin/bash\n"%s" "$@"; rc=$?\n[ "${LOKI_E10_STAGE:-}" = implement ] && git checkout -q -- calc.ts && printf '"'"'import { expect, test } from "bun:test";\nimport { add } from "./calc";\ntest("add more", () => { expect(add(1, 1)).toBe(2); });\n'"'"' > more.test.ts\nexit $rc\n' "$FID/real-claude" > "$FID/fix/bin/claude"; chmod +x "$FID/fix/bin/claude"
+FIX0="$FIX"; FIX="$FID/fix"; E2E_PREP=fi_prep run_engine done; FI2="$(fi_facts)"; FIX="$FIX0"; unset -f fi_prep
+[ "$FI1" = "True 1" ] && [ "$FI2" = "True 0" ] && ok "fresh install: Loki's added line judges a change to code, never one that only adds a test" || bad "fresh install: code change '$FI1' (want True 1), test only '$FI2' (want True 0)"
 # ---- LANE 3 legs (12.0.0) end ----
 
 # ---- LANE 4 legs (12.0.0) begin ----

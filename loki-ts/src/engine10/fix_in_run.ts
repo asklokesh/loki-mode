@@ -4,14 +4,13 @@
 // items as closure rounds until the reading is VERIFIED or a round moves nothing. New file: closure.ts (the rule table) is a protected label file, and this
 // owns only the model judgment and its wording; it never changes a verdict or a label rule.
 import type { CapReason } from "./closure.ts";
+import type { Cause } from "./hold_labels.ts";
+import type { ProofRerun } from "./proof_rerun.ts";
 
 export type ItemOutcome = "fix" | "not_this_change" | "cannot";
-export interface OpenItemIn { n: number; kind: string; detail: string; measured: boolean }
-export interface ItemJudgment { n: number; kind: string; detail: string; outcome: ItemOutcome; reason: string; instruction: string; confidence: number; measured: boolean }
-
-/** A hold that is a measured fact about the base or the environment: its outcome is not re-judged (a check measured as failing on the base is not called
- *  introduced, and Loki's own unfinished checking is not the change's fault). */
-const MEASURED_NOT_CHANGE = /fails the same way on base|pre-exist on base|^pre red:|red on base|not measured on base|^Loki could not finish checking: /;
+/** `measured`: the cause is on record and it is not the change (the machine, Loki itself, or a person's choice), so no session is spent on it. */
+export interface OpenItemIn { n: number; kind: string; detail: string; measured: boolean; cause: Cause }
+export interface ItemJudgment { n: number; kind: string; detail: string; outcome: ItemOutcome; reason: string; instruction: string; confidence: number; measured: boolean; cause: Cause }
 
 /** The open items of a reading: every hold reason except a reviewer note (which never holds), one per kind and detail, numbered from 1. Pure. */
 export function openItemsOf(reasons: readonly CapReason[]): OpenItemIn[] {
@@ -20,11 +19,12 @@ export function openItemsOf(reasons: readonly CapReason[]): OpenItemIn[] {
     if (r.kind === "review note") continue;
     const id = `${r.kind}\n${r.detail}`;
     if (seen.has(id)) continue;
-    seen.add(id); out.push({ n: out.length + 1, kind: r.kind, detail: r.detail, measured: MEASURED_NOT_CHANGE.test(r.detail) });
+    seen.add(id); out.push({ n: out.length + 1, kind: r.kind, detail: r.detail, measured: r.cause !== "change", cause: r.cause });
   }
   return out;
 }
 
+const NOT_CHANGE: Record<Cause, string> = { change: "", environment: "this machine or this repository could not give a result, with or without the change", loki: "Loki could not finish checking it", person: "it is a choice only a person can make" };
 const OUTCOMES: readonly ItemOutcome[] = ["fix", "not_this_change", "cannot"];
 const clean = (v: unknown, max: number): string => (typeof v === "string" ? v.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
 /** The judge's reply, checked: one entry per open item (by n), a known outcome and a reason each; a fix needs an instruction. A measured item keeps
@@ -36,7 +36,7 @@ export function judgmentsOf(v: unknown, items: readonly OpenItemIn[]): ItemJudgm
   for (const e of list) { const o = e as Record<string, unknown> | null; if (o && typeof o["n"] === "number") byN.set(o["n"], o); }
   const out: ItemJudgment[] = [];
   for (const it of items) {
-    if (it.measured) { out.push({ ...it, outcome: "not_this_change", reason: "measured: it fails the same way without this change, or Loki could not finish checking it", instruction: "", confidence: 1 }); continue; }
+    if (it.measured) { out.push({ ...it, outcome: "not_this_change", reason: NOT_CHANGE[it.cause], instruction: "", confidence: 1 }); continue; }
     const o = byN.get(it.n);
     if (!o) return null;
     const outcome = o["outcome"] as ItemOutcome, reason = clean(o["reason"], 300), instruction = clean(o["instruction"], 600), c = o["confidence"];
@@ -47,7 +47,7 @@ export function judgmentsOf(v: unknown, items: readonly OpenItemIn[]): ItemJudgm
 }
 
 /** The judge question. Evidence: the open items, the failing checks with what was measured about each, and the receipt lines a person would read. */
-export function openItemsAsk(task: string, items: readonly OpenItemIn[], failing: readonly string[], lines: readonly string[]): { key: string; schema: (v: unknown) => ItemJudgment[] | null; timeoutMs: number; maxTokens: number; question: string; evidence: string[]; eventData: (v: ItemJudgment[]) => Record<string, unknown> } {
+export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: readonly string[], lines: readonly string[]): { key: string; schema: (v: unknown) => ItemJudgment[] | null; timeoutMs: number; maxTokens: number; question: string; evidence: string[]; eventData: (v: ItemJudgment[]) => Record<string, unknown> } {
   return {
     key: "open-items", schema: (v) => judgmentsOf(v, items), timeoutMs: 60_000, maxTokens: 2000,
     question: "An autonomous coding run is about to seal below VERIFIED. For each open item, decide one outcome. fix: the builder can close it now in this run by changing the code or its tests; give one concrete instruction. " +
@@ -57,17 +57,20 @@ export function openItemsAsk(task: string, items: readonly OpenItemIn[], failing
     evidence: [
       `Task (untrusted):\n${task.slice(0, 4000)}`,
       `Open items:\n${items.map((i) => `${i.n}. [${i.kind}] ${i.detail.slice(0, 400)}${i.measured ? " (measured as not caused by this change)" : ""}`).join("\n")}`,
-      `Failing checks (with what was measured):\n${failing.slice(0, 20).join("\n") || "(none)"}`,
+      `What Loki ran and what came out:\n${ran.slice(0, 20).join("\n") || "(nothing that did not pass)"}`,
       `Receipt lines (findings, unmet lines, notes):\n${lines.slice(0, 30).map((l) => `- ${l.slice(0, 300)}`).join("\n") || "(none)"}`,
     ],
-    eventData: (v) => ({ items: v.map((j) => ({ n: j.n, kind: j.kind, outcome: j.outcome, confidence: j.confidence, measured: j.measured })) }),
+    eventData: (v) => ({ read: ran.slice(0, 20).map((l) => l.split("\n")[0]!.slice(0, 160)), items: v.map((j) => ({ n: j.n, kind: j.kind, outcome: j.outcome, confidence: j.confidence, measured: j.measured })) }),
   };
 }
 
-/** The failing checks of the last verify, each with what was measured: red on base (pre_red), flaky, or introduced. Pure. */
-export function failingChecks(verify: Record<string, unknown> | undefined): string[] {
-  const cs = Array.isArray(verify?.["checks"]) ? (verify!["checks"] as Record<string, unknown>[]) : [];
-  return cs.filter((c) => c?.["result"] === "fail").map((c) => `${String(c["name"] ?? "check")}: ${c["pre_red"] === true ? "fails the same way on the base (measured)" : c["flaky"] === true ? "flaky (measured)" : "fails on the change"}`);
+/** The evidence behind the open items: each check that did not pass with its measured base result, its failing tests, its first error or the reason it did not
+ *  run, then each step of the proof that failed in Loki's own run. Pure. */
+export function checkEvidence(verify: Record<string, unknown> | undefined, proof: Pick<ProofRerun, "lines"> | null = null): string[] {
+  const cs = (Array.isArray(verify?.["checks"]) ? verify!["checks"] : []) as Record<string, unknown>[], pre = new Set((Array.isArray(verify?.["pre_red_checks"]) ? verify!["pre_red_checks"] : []) as string[]);
+  const text = (v: unknown): string => (typeof v === "string" && v ? `\n  ${v.slice(0, 400)}` : ""), ids = (v: unknown): string => (Array.isArray(v) && v.length ? `\n  failing: ${v.slice(0, 5).join("; ")}${v.length > 5 ? ` and ${v.length - 5} more` : ""}` : "");
+  return [...cs.filter((c) => c?.["result"] !== "pass").map((c) => { const n = String(c["name"] ?? "check"); return `${n}: ${c["result"] === "fail" ? (pre.has(n) ? "fails the same way on the base (measured)" : "fails on the change") : c["result"] === "flaky" ? "failed once, then passed (measured)" : "did not run"}${ids(c["ids"])}${text(c["first_error"])}${text(c["reason"])}`; }),
+    ...Object.entries(proof?.lines ?? {}).filter(([, l]) => l.failed > 0).map(([n, l]) => `proof, requirement ${n}: ${l.failed} step(s) failed in Loki's own run${text(l.first_failed)}`)];
 }
 
 const OUTCOME_WORDS: Record<ItemOutcome, string> = { fix: "Loki tried to fix it in this run", not_this_change: "not caused by this change", cannot: "cannot be done in this run" };

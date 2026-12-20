@@ -2,15 +2,14 @@
 import { understoodAssumptions } from "../util/intent_card.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { baseDepsLinker } from "../util/base_guard.ts";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts";
-import { knowledgeBeforeCommit } from "../e10ext/knowledge_facts.ts";
 import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, CASCADE_LEAD, cascadeIntroducedTail, cascadeWallTail, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
-import { safeGit, commitHookBypassOn, treeDiffStat, treeSnapshot } from "../util/safe_git.ts";
+import { safeGit, treeDiffStat, treeSnapshot } from "../util/safe_git.ts";
 import { assumptionOf, consultAvailable, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
 import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
-import { REGISTRY } from "./registry.ts"; import { environmentShaped } from "./failures.ts";
-import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { attemptDeps, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { stallClimb } from "../runner/router/unit_model.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase, observeWall } from "./stages/wall.ts";
+import { REGISTRY } from "./registry.ts"; import { cachedRerun } from "./proof_rerun.ts"; import { environmentShaped } from "./failures.ts";
+import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { attemptDeps, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { stallClimb } from "../runner/router/unit_model.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase } from "./stages/wall.ts";
 import { replanDue, REPLAN_REASON, type ReplanState } from "./types.ts"; import { backstopS, clockHold, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
 import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
 import { PROVE_MIN_S, proveApplies, proveBudgetS, proveReserveOfS, proveNotRun, proveScope, recheckProve, type ProveRecord } from "./stages/prove.ts"; import { capCeilingS } from "../util/run_cap.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
@@ -412,7 +411,6 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         } finally { rmSync(base, { recursive: true, force: true }); if (fresh) { try { safeGit(ctx.repoDir, ["worktree", "prune"]); } catch { /* best effort */ } } }
       }
     } catch (err) { r = { status: "failed", data: {}, reason: err instanceof Error ? err.message : String(err) }; }
-    r = observeWall(sctx, r); // VERIFY-PLAN V3: in observe mode the record moves under observe_* keys and the files leave the checkout; otherwise unchanged
     if (r.status === "completed") { outputs.wall = r.data; ctx.emit("stage.completed", "wall", { ...r.data, duration_s: dur() }); }
     else if (r.status === "skipped") { if (Array.isArray(r.data.not_proven)) outputs.wall = r.data; ctx.emit("stage.skipped", "wall", { ...r.data, reason: r.reason ?? "skipped by stage" }); } // TEN-COST-09: a skip that disclosed what it left unproven reaches seal, as runStage does
     else ctx.emit("stage.failed", "wall", { ...r.data, duration_s: dur(), reason: r.reason ?? "failed" });
@@ -441,7 +439,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (capReached() || fatal || limited) break;
       const open = fir.openItemsOf(ev.reasons), kinds = open.map((i) => i.kind);
       let work: { kind: string; why: string }[] = [], legacy: ReturnType<typeof closurePlan> | null = null;
-      const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.failingChecks(outputs.verify), ev.notProven))) : null;
+      const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.checkEvidence(outputs.verify, cachedRerun(ctx.repoDir, ctx.runDir)), ev.notProven))) : null;
       if (js) {
         for (const j of js) judged.set(`${j.kind}\n${j.detail}`, j);
         work = js.filter((j) => j.outcome === "fix" && j.confidence >= ADJUDICATE_MIN_CONFIDENCE).map((j) => ({ kind: j.kind, why: `${j.detail}\nInstruction: ${j.instruction}` }));
@@ -528,13 +526,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     }
     if (judged.size) { // the receipt says, per item, what the model decided and whether a round closed it; plain words, never a hold by themselves
       const still = new Set(sealKept ? fir.openItemsOf(sealKept.reasons).map((i) => `${i.kind}\n${i.detail}`) : []);
-      for (const [k, j] of judged) note(fir.outcomeLine(j, j.outcome === "fix" ? !still.has(k) : null));
+      for (const [k, j] of judged) if (j.outcome === "fix" || still.has(k)) note(fir.outcomeLine(j, j.outcome === "fix" ? !still.has(k) : null));
       note(`fix in run: ${roundsRun} round${roundsRun === 1 ? "" : "s"} run, ${roundsKept} kept; the first reading was ${firstVerdict}, the published one is ${sealKept?.verdict ?? "read again at seal"} (disclosed, not blocking)`);
     }
     return roundsKept > 0;
   };
   try {
-    let jumped = false, resized = false, stopped: string | null = null, knowledgeTried = false;
+    let jumped = false, resized = false, stopped: string | null = null;
     const sigs: string[] = [];
     const sigOf = (d: Obj | undefined, r?: StageResult | null): string => r && r.status !== "completed" ? `verify-crashed-${sigs.length}` : JSON.stringify([...((d?.failures_grouped ?? []) as { signature?: string; carried?: boolean }[]).filter((g) => !g.carried).map((g) => stallSignature(String(g.signature))).sort(), `holdout_failed=${d?.holdout_failed ?? 0}`]); // a crashed or timed-out verify leaves outputs.verify stale: record a marker that never matches (A-113b)
     for (const step of opts.flow ?? FLOW) {
@@ -554,17 +552,28 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (todo[0] === "verify" && !outputs.verify && !jumped && !outputs.prove && proveApplies(ctx.provider, outputs)) await proveNow(); // Q1 PROVE: after implement's continue loop and review turn, before verify // LOKI_E10_SCAFFOLD: the deterministic release-note fragment, before the first verify so verify and the commit see it
       if (todo[0] === "seal" && CLOSURE_ROUNDS_BUILT && (verifiedOn() || !judgeOff()) && !jumped && !capHit && !fatal && (stopped === null || (stopped === "stalled" && !judgeOff())) && outputs.implement?.exit === "done" && outputs.commit !== undefined && outputs.commit.failed !== true) { if (await closeOpenItems() && stopped === "stalled") stopped = null; /* a kept round answered the stall */ if (/^(1|on|true|yes)$/i.test((process.env["LOKI_STANDARDS"] ?? "").trim())) sealKept = null; } // RW-03 and FIX IN RUN; a standards pack (run next) changes what seal reads, so seal then reads again
       if (todo[0] === "seal" && hooks.standards && !(capHit || fatal !== null || stopped !== null || capReached())) { const roomS = Math.max(0, unbounded ? STANDARDS_UNBOUNDED_S : Math.floor(softCapS(ctx.capS) - elapsedS() - (STAGE_BUDGETS.seal.limitS + STAGE_BUDGETS.pr.limitS))); let pending: Promise<void> | null = null; try { pending = hooks.standards({ repoDir: ctx.repoDir, runDir: ctx.runDir, baseSha: ctx.baseSha, budgetS: roomS, changed: () => changedFiles(ctx.repoDir, ctx.baseSha), emit: (t, d) => ctx.emit(t as EventType, null, d) }); } catch (e) { process.stderr.write(`loki: standards checks skipped: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`); } if (pending) { const how = await settleWithin(pending, (roomS + STANDARDS_GRACE_S) * 1000); if (how !== "done") process.stderr.write(`loki: standards checks ${how === "timeout" ? `did not finish in ${roomS + STANDARDS_GRACE_S}s` : "failed"}; the run seals without them\n`); } } // D1 STANDARDS PACKS: after commit (and the closure rounds), before seal; null with no pack (nothing awaited); bounded by the time left before seal and pr plus a grace; writes no output, so seal reads what it would have read
-      if (todo[0] === "commit" && !knowledgeTried && !jumped && !(capHit || fatal !== null || stopped !== null) && outputs.implement?.exit === "done") { knowledgeTried = true; try { knowledgeBeforeCommit({ repoDir: ctx.repoDir, runDir: ctx.runDir, baseSha: ctx.baseSha, runId: ctx.runId, checks: outputs.verify?.checks, changed: changedFiles(ctx.repoDir, ctx.baseSha) }); } catch { /* knowledge never stops a run */ } } // KNOWLEDGE (plan section 9 step 1): after the final verify, before the commit stage, so verify, test selection and the risk tier never see the facts file; adopted: one new .github/loki/facts/<date>-<run>.facts the commit takes, else <record>/pending.facts; no output, event or verdict input
       const all = await Promise.allSettled(todo.map((n) => runStage(n, !isTail))), cut = all.find((x) => x.status === "rejected"); // allSettled: a parallel stage cut by a usage limit still settles before the run stops
       if (cut) throw (cut as PromiseRejectedResult).reason;
       const results = all.map((x) => (x as PromiseFulfilledResult<StageResult | null>).value);
       if (todo[0] === "intake" && results[0]?.status === "failed" && !capHit) {
         return { outputs, capHit, stopped: "intake failed" };
       }
-      if (results[todo.indexOf("commit")]?.status === "failed") { // A-104b r2: a failed commit never advances to pr; COMMIT-HOOK-BYPASS: seal still writes the receipt (verdictOf reads commit.failed: FAILED, with the git error on NOT PROVEN)
-        outputs.commit = { ...(results[todo.indexOf("commit")]?.data ?? {}), failed: true };
-        if (commitHookBypassOn()) await runStage("seal", false);
-        return { outputs, capHit, stopped: "commit failed" };
+      if (todo.includes("commit")) {
+        let c = results[todo.indexOf("commit")] ?? null, said = "";
+        // A hook that refuses the change is answered like any other check: its words go to the session, the fix is verified, and the commit is tried again. It
+        // ends when the hook says the same thing twice or the session changed nothing.
+        for (let round = 1; c?.status === "failed" && typeof c.data.hook_refused === "string" && c.data.hook_refused !== said && outputs.implement?.exit === "done" && !fatal && !capReached(); round++) {
+          said = c.data.hook_refused; const tree = treeSnapshot(ctx.repoDir);
+          ctx.emit("loop.repeat", "fix", { reason: "the repository's commit hook refused the change", round, hook: said });
+          outputs.fix = { ...outputs.fix, closure_pending: { round, items: [{ kind: "commit hook refused", why: `${said}\nInstruction: change the code so the repository's own commit hook accepts it. Do not edit, skip or turn off the hook.` }] } }; await runStage("fix", true);
+          if (treeSnapshot(ctx.repoDir) === tree) break;
+          await runStage("verify", true); results[todo.indexOf("commit")] = c = await runStage("commit", false);
+        }
+        if (c?.status === "failed") { // a failed commit never advances to pr; seal writes the receipt with the hook's words or the git error
+          outputs.commit = { ...c.data, failed: true }; await runStage("seal", false);
+          return { outputs, capHit, stopped: "commit failed" };
+        }
+        if (outputs.commit?.hook_rewrote === true && !capHit) await runStage("verify", true); // the hook formatted what it committed: the label rests on the committed tree
       }
       if (opts.resize && !resized && (todo.includes("plan") || todo.includes("wall"))) { resized = true; try { const sized = opts.resize(), add = Number(process.env["LOKI_E10_CAP_FIXED_S"]) > 0 ? 0 : proveReserveS(); applyResize(add > 0 ? Math.max(sized, Math.min(sized + add, capCeilingS(!(Number(parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"])) > 0)))) : sized); } catch { /* an unreadable plan scope keeps the current cap */ } } // Q1 PROVE: a sized cap grows by the stage budget, never past the cap ceiling; an explicit cap does not grow
       if (fatal) { stopped = fatal; jumped = true; continue; }

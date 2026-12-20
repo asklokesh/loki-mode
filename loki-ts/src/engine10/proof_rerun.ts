@@ -7,10 +7,10 @@ import { defaultBudgetsOn } from "./types.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { cleanupSessionScratch, createSessionScratch, scratchSessionEnv, TASK_MEMORY_SUBDIR, withScratchMarker } from "../runner/worker_proc.ts";
 import { run } from "../util/shell.ts";
-import { noteHarnessRestored, safeGit, treeSnapshot, withTrackedRestored } from "../util/safe_git.ts";
+import { noteHarnessRestored, resultTree, safeGit, withTrackedRestored } from "../util/safe_git.ts";
 import { CONNECTION_ENV } from "./session.ts";
 import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, optionalAsk, readPromise } from "../util/intent_card.ts";
 import { neededServices } from "../util/stack_tools.ts";
@@ -18,7 +18,10 @@ import { maskOutbound } from "../util/redact.ts";
 import { issueRunBrief } from "./types.ts";
 import { MANIFEST } from "../e10ext/commit_filter.ts";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
-import { changedSymbols, CODE_FILE_EXT } from "../util/check_result.ts";
+import { changedSymbols, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, firstError, NO_TESTS_REASON, readChecks, saveCheck } from "../util/check_result.ts";
+import { failedCount } from "./failures.ts";
+import { holdItemId } from "./hold_labels.ts";
+import type { ItemSettledData, RunContext, StageName } from "./types.ts";
 import { isTestFile } from "../util/test_file_text.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 
@@ -176,6 +179,8 @@ loki_cmd() {
     out="$("$@" 2>&1)"; rc=$?
   fi
   snip="$(printf '%s' "$out" | tail -n 3 | tr '\\n' ' ' | cut -c1-300)"
+  # The whole command, where it ran and the end of its output, to LOKI_PROOF_LOG only: what lets Loki read a test file's own result from this step.
+  if [ -n "\${LOKI_PROOF_LOG:-}" ]; then printf 'LOKI-PROOF %s RAN %s: %s %s %s %s\\n' "\${LOKI_PROOF_TOKEN:-session}" "$n" "$rc" "$(pwd | base64 | tr -d '\\n')" "$(printf '%s\\0' "$@" | base64 | tr -d '\\n')" "$(printf '%s' "$out" | tail -c 65536 | base64 | tr -d '\\n')" >> "$LOKI_PROOF_LOG" 2>/dev/null; fi
   _lstep "end $n $rc $(( $(date +%s) - t0 ))"
   if [ -n "$late" ]; then _lp FAILED "$n" "$what | no result after $lim s | cmd: $cmdline| $snip"; _lmore "$n" "$out"; return 1; fi
   if [ "$rc" = 0 ]; then _lp PROVED "$n" "$what | exit 0 | cmd: $cmdline| $snip"; else _lp FAILED "$n" "$what | exit $rc | cmd: $cmdline| $snip"; _lmore "$n" "$out"; return 1; fi
@@ -489,7 +494,7 @@ export function proofScriptRefusal(text: string): string | null {
   // The countable shape is exactly "LOKI-PROOF <marker> PROVED <n>": PROVED as the third word. A summary such as "LOKI-PROOF SUMMARY: all items PROVED" is
   // not that shape and is allowed (a fourth Haiku run was refused in every round for printing it). The refusal quotes the line so the session can fix it.
   const lines = text.split("\n"), at = (re: RegExp): string | null => { const n = lines.findIndex((l) => !/^\s*#/.test(l) && re.test(l)); return n < 0 ? null : ` (line ${n + 1}: ${lines[n]!.trim().slice(0, 120)})`; };
-  const printed = at(/(^|[\s;&|(])(echo|printf|print|tee|cat)\b.*LOKI-PROOF\s+\S+\s+PROVED\s+\S/);
+  const printed = at(/(^|[\s;&|(])(echo|printf|print|tee|cat)\b.*LOKI-PROOF\s+\S+\s+(?:PROVED|RAN)\s+\S/);
   if (printed) return `the proof script prints a "LOKI-PROOF <marker> PROVED <n>" result line itself${printed}; a pass counts only when loki_http or loki_cmd print it. A summary line is fine if it does not have that shape`;
   const direct = at(/(^|[\s;&|({])_lp\s+["']?PROVED\b/);
   if (direct) return `the proof script calls _lp PROVED directly${direct}; a pass counts only when loki_http or loki_cmd made the check. Use loki_cmd with the command that shows it`;
@@ -571,20 +576,86 @@ export async function rerunProof(repoDir: string, runDir: string, signal?: Abort
   if (!r) return { exit: null, seconds: 0, proved: 0, failed: 0, tail: "Loki could not create a scratch directory for its own re-run", script_chars: scriptChars, stopped: 0, left: 0, lines: {} };
   const lines = tallyProof(r.results, r.token, repoDir, fns), vals = Object.values(lines); // from the result file when it has lines, else from the output
   const out: ProofRerun = { exit: r.exit, seconds: r.seconds, proved: vals.reduce((a, v) => a + v.proved, 0), failed: vals.reduce((a, v) => a + v.failed, 0), tail: r.text.replace(new RegExp(`LOKI-PROOF ${r.token} `, "g"), "").slice(-TAIL_CHARS), script_chars: scriptChars, stopped: r.stopped, left: r.left, lines, checks: proofChecks(r.results, r.token, repoDir, fns), ...(restored.length ? { restored } : {}), ...(() => { const f = recordedBase(repoDir, runDir); return f ? { facts: f } : {}; })(), ...(() => { const d = Object.values(lines).flatMap((v) => (v.inert && v.first_inert ? [v.first_inert.slice(0, 160)] : [])).slice(0, 20); return d.length ? { dropped: d } : {}; })() };
-  saveRerun(repoDir, runDir, out); return out;
+  if (!r.timedOut && !signal?.aborted) saveRerun(repoDir, runDir, out, proofTestRuns(r.results, r.token, repoDir)); // a run that was cut is no result of this tree
+  return out;
 }
 const RERUN_CACHE = "proof-rerun.json";
 const scriptSha = (runDir: string): string => createHash("sha256").update(readFileSync(join(runDir, PROOF_SCRIPT))).digest("hex");
-/** D6: Loki's last own run of the kept script, with the tree and the script it was measured on. Written after every in-place run. */
-export function saveRerun(repoDir: string, runDir: string, r: ProofRerun): void {
-  try { const tree = treeSnapshot(repoDir); if (tree && r.exit !== null && !r.refused) writeFileSync(join(runDir, RERUN_CACHE), JSON.stringify({ tree, script: scriptSha(runDir), at: new Date().toISOString(), result: r })); } catch { /* no record: the next caller runs the script */ }
+/** Loki's last own run of the kept script, with the tree and the script it was measured on, and one check record per test file a step of it ran. */
+export function saveRerun(repoDir: string, runDir: string, r: ProofRerun, tests: readonly ProofTestRun[] = []): void {
+  try {
+    const tree = resultTree(repoDir), at = new Date().toISOString(); if (!tree || r.exit === null || r.refused) return;
+    writeFileSync(join(runDir, RERUN_CACHE), JSON.stringify({ tree, script: scriptSha(runDir), at, result: r }));
+    for (const t of tests) saveCheck(runDir, { v: 1, ...testKey(tree, t.command, t.cwd), name: t.path, by: "proof", result: "pass", n: t.n, seconds: null, at });
+  } catch { /* no record: the next caller runs the script */ }
 }
-/** D6: that result again, only when it was fully green (exit 0, no FAILED line) and neither the working tree nor the script changed since. Else null. */
+/** THE proof result of this tree, green or red, when the script did not change either; null: nobody ran it here yet. */
 export function cachedRerun(repoDir: string, runDir: string): ProofRerun | null {
   try {
     const c = JSON.parse(readFileSync(join(runDir, RERUN_CACHE), "utf8")) as { tree?: string; script?: string; at?: string; result?: ProofRerun };
-    return c.tree && c.result && c.result.exit === 0 && c.result.failed === 0 && c.tree === treeSnapshot(repoDir) && c.script === scriptSha(runDir) ? { ...c.result, reused: true, ...(c.at ? { measured_at: c.at } : {}) } : null;
+    return c.tree && c.result && c.tree === resultTree(repoDir) && c.script === scriptSha(runDir) ? { ...c.result, reused: true, ...(c.at ? { measured_at: c.at } : {}) } : null;
   } catch { return null; }
+}
+
+// ---- A TEST FILE'S OWN RESULT ----
+// A test that needs a database skips itself when nobody gives it one, so verify reads "ran 0 tests" for a file the proof ran for real on the same tree. The
+// proof's result for that file is read first; with none, Loki starts the services the file asks for and runs it once itself.
+export interface ProofTestRun { path: string; cwd: string; command: string; n: number }
+/** The segments of a shell line, split at a newline, ;, | or & outside quotes. */
+export function shellSegments(cmd: string): string[] {
+  const segs: string[] = []; let cur = "", q = "";
+  for (const ch of cmd) { if (q) { cur += ch; if (ch === q) q = ""; } else if (ch === "'" || ch === '"' || ch === "`") { q = ch; cur += ch; } else if (/[\n;|&]/.test(ch)) { segs.push(cur); cur = ""; } else cur += ch; }
+  return [...segs, cur];
+}
+/** The test files Loki's own run of the proof ran and saw pass: a step that exits 0, whose command names exactly one test file of the repository, and whose
+ *  output a test runner printed with at least one test run and none failed. */
+export function proofTestRuns(results: string, token: string, repoDir: string): ProofTestRun[] {
+  const un = (x: string): string => Buffer.from(x, "base64").toString("utf8"), bare = (w: string): string => w.replace(/^["']+|["']+$/g, "");
+  let root: string; try { root = realpathSync(repoDir); } catch { return []; }
+  return results.split("\n").flatMap((l) => {
+    const m = /^LOKI-PROOF (\S+) RAN \d{1,3}: (\d+) (\S+) (\S+) ?(\S*)/.exec(l.trim()); if (!m || m[1] !== token || m[2] !== "0") return [];
+    const words = un(m[4]!).split("\0").slice(0, -1), out = un(m[5]!), hits: ProofTestRun[] = []; let at = un(m[3]!).trim();
+    for (const seg of SHELLS.test(words[0] ?? "") && words[1] === "-c" ? shellSegments(words[2] ?? "") : [words.join(" ")]) {
+      const w = seg.trim().split(/\s+/).map(bare); if (w[0] === "cd" && w[1]) { at = resolve(at, w[1]); continue; }
+      for (const x of w) { let rel = ""; try { rel = relative(root, realpathSync(resolve(at, x))); } catch { continue; } if (rel && !rel.startsWith("..") && isTestFile(rel) && statSync(join(root, rel)).isFile()) hits.push({ path: rel, cwd: relative(root, realpathSync(at)) || ".", command: seg.replace(/\s*\d?>+\s*$/, "").trim(), n: 0 }); }
+    }
+    const one = hits.length === 1 && !READERS.test(hits[0]!.command.split(/\s+/)[0]!) ? hits[0]! : null, c = one ? classifyCheck({ kind: "test", ok: true, cut: false, missing: false, out, path: one.path }) : null;
+    return one && c?.result === "pass" && (c.n ?? 0) > 0 && !failedCount(out) ? [{ ...one, n: c.n! }] : [];
+  });
+}
+/** The key of a test command: `env -u NAME` takes a name away and sets none. */
+const testKey = (tree: string, command: string, cwd: string): ReturnType<typeof checkRecordKey> => checkRecordKey(tree, command.replace(/^env\s+((?:-u\s+\S+\s+)+)/, "env ").replace(/^env\s+(?![A-Za-z_]\w*=)/, ""), cwd);
+/** The variables a test file reads that name a database or a Redis, by service. */
+const SERVICE_NAME = /(?:process\.env(?:\.|\[\s*["'])|Bun\.env\.|environ(?:\.get\(\s*|\[\s*)["']|getenv\(\s*["']|ENV(?:\.fetch\(|\[)\s*["'])([A-Z][A-Z0-9_]*)/g;
+export function serviceNames(src: string): { postgres: string[]; redis: string[] } {
+  const all = [...new Set([...src.matchAll(SERVICE_NAME)].map((m) => m[1]!))].filter((n) => /_(?:URL|URI|DSN)$|^(?:PG|REDIS_)(?:HOST|PORT)$/.test(n));
+  return { postgres: all.filter((n) => /DATABASE|POSTGRES|^PG|_DB_|^DB_/.test(n)), redis: all.filter((n) => /REDIS/.test(n)) };
+}
+/** A check that started its runner and ran no test (NO_TESTS_REASON), for a reason that is not Loki's own. */
+export const ranNoTest = (c: { result?: unknown; reason?: unknown; owner?: unknown }): boolean => c.result === "not_run" && !c.owner && String(c.reason ?? "").startsWith(NO_TESTS_REASON);
+/** Writes what testFileResult found onto the check and says so on the run's log. */
+export function settleCheck(ctx: Pick<RunContext, "emit">, stage: StageName, c: { name?: unknown; result?: unknown; n?: unknown; reason?: unknown }, r: { ran: CheckRecord | null; why: string }): void {
+  if (r.ran) { c.result = "pass"; c.n = r.ran.n; delete c.reason; } else if (r.why) c.reason = `${NO_TESTS_REASON}: ${r.why}`; else return;
+  const name = String(c.name), d: ItemSettledData = { item: holdItemId(name), what: r.ran ? `${name} ran ${r.ran.by === "proof" ? "in Loki's own run of the proof" : "with the services it asks for"}: ${r.ran.n} passed` : `${name}: ${r.why}`, by: "check", settled: r.ran !== null, key: r.ran ? { tree: r.ran.tree, cwd: r.ran.cwd, command: r.ran.command, vars: r.ran.vars } : null }; ctx.emit("item.settled", stage, { ...d });
+}
+export interface UnrunTest { path: string; cmd: string; args: string[]; cwd: string }
+/** One test file that ran no test by itself: the proof's result for it on this tree, else one run by Loki with the services the file asks for. `ran` null:
+ *  no test ran either way, and `why` says what was tried, for the person who reads it. */
+export async function testFileResult(repoDir: string, runDir: string, tree: string | null, t: UnrunTest, signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<{ ran: CheckRecord | null; why: string }> {
+  const here = tree ? readChecks(runDir).filter((r) => r.tree === tree && r.name === t.path) : [], had = here.findLast((r) => r.result === "pass"), tried = here.findLast((r) => r.result === "not_run");
+  if (had || tried) return { ran: had ?? null, why: had ? "" : tried!.reason ?? "" };
+  let src = ""; try { src = readFileSync(join(repoDir, t.path), "utf8"); } catch { return { ran: null, why: "" }; }
+  const need = serviceNames(src), names = [...need.postgres, ...need.redis]; if (!names.length || !tree) return { ran: null, why: "" };
+  const script = [`. "$LOKI_SCRATCH/${PROOF_HELPER}"`, "trap loki_services_stop EXIT", ...(need.postgres.length ? ['loki_pg_start "$1" || exit 97'] : []), ...(need.redis.length ? ['loki_redis_start "$1" || exit 98'] : []),
+    ...need.postgres.filter((n) => !/^PG/.test(n)).map((n) => `export ${n}="$DATABASE_URL"`), ...need.redis.filter((n) => !/^REDIS_(HOST|PORT)$/.test(n)).map((n) => `export ${n}="$REDIS_URL"`), [t.cmd, ...t.args].map((x) => `'${x.replace(/'/g, "'\\''")}'`).join(" ")].join("\n");
+  const r = await withTrackedRestored(repoDir, () => runProofScript(env, signal, runDir, async (dir) => { const f = join(dir, "test-with-services.sh"); writeFileSync(f, script, { mode: 0o700 }); return { script: f, cwd: t.cwd, extra: { FORCE_COLOR: "0", NO_COLOR: "1", CI: "1" } }; }), (p) => noteHarnessRestored(runDir, p), env);
+  if (!r?.ran) return { ran: null, why: "" };
+  const what = [need.postgres.length ? "PostgreSQL" : "", need.redis.length ? "Redis" : ""].filter(Boolean).join(" and "), down = r.exit === 97 ? "PostgreSQL" : r.exit === 98 ? "Redis" : null;
+  const c = classifyCheck({ kind: "test", ok: r.exit === 0, cut: r.timedOut, missing: false, out: r.text, path: t.path }), ok = !down && c.result === "pass" && (c.n ?? 0) > 0;
+  const why = ok ? "" : down ? `it needs ${down}, which did not start on this machine: ${r.text.trim().split("\n").pop()!.slice(0, 160)}` : `Loki started an empty ${what} for it (${names.join(", ")}) and it ${c.result === "fail" ? `failed there: ${firstError(r.text).slice(0, 160)}` : "still ran no test"}`;
+  const rec: CheckRecord = { v: 1, ...checkRecordKey(tree, [t.cmd, ...t.args].join(" "), relative(repoDir, t.cwd) || ".", names), name: t.path, by: "verify", result: ok ? "pass" : "not_run", n: ok ? c.n! : null, seconds: r.seconds, ...(why ? { reason: maskOutbound(why) } : {}), at: new Date().toISOString() };
+  try { saveCheck(runDir, rec); } catch { /* the result still counts for this reading */ }
+  return { ran: ok ? rec : null, why: rec.reason ?? "" };
 }
 
 // ---- PROVES THE CHANGE: the same proof script, run against the base commit ----
