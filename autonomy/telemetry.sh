@@ -37,8 +37,7 @@ _loki_telemetry_enabled() {
     [ "$_set" = "on" ] || grep -q "^TELEMETRY_ENABLED=true" "$_cfg" 2>/dev/null || return 1
     command -v curl >/dev/null 2>&1
 }
-# `loki telemetry status`, the welcome page and crash capture ask under this name; crash.sh, sourced
-# before this file, has an older copy of the rule that is on by default.
+# `loki telemetry status`, the welcome page and crash capture (crash.sh) ask under this name.
 loki_collection_enabled() { _loki_telemetry_enabled; }
 
 # _loki_telemetry_id_load: sets _LOKI_TID (the id), _LOKI_TID_MINTED (1 when this

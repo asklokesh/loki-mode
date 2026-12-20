@@ -414,7 +414,7 @@ await leg("the switch reads 1 and true; with it on, a request with no token or a
   u.close(); none.close();
 });
 await leg("a bind other machines can reach is refused without LOKI_CONTROL_TOKEN, and no setting lifts that", () => {
-  for (const x of [{}, { LOKI_TENANCY: "1" }, { LOKI_CONTROL_ALLOW_INSECURE_BIND: "1" }]) ok(/without a token/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: "0.0.0.0", ...x }))), `refused with ${JSON.stringify(x)}`);
+  for (const x of [{}, { LOKI_TENANCY: "1" }, { LOKI_CONTROL_ALLOW_INSECURE_BIND: "1" }]) ok(/without LOKI_CONTROL_TOKEN/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: "0.0.0.0", ...x }))), `refused with ${JSON.stringify(x)}`);
   eq([auth.bindRefusal({ LOKI_CONTROL_HOST: "0.0.0.0", LOKI_CONTROL_TOKEN: "x" }), auth.bindRefusal({ LOKI_CONTROL_HOST: "127.0.0.1" }), auth.bindRefusal({})], [null, null, null], "a token, or loopback: allowed");
   // review 4 item 15: an owner token shaped like an API token is refused at start (tenancy on), on any bind
   for (const host of [undefined, "127.0.0.1", "0.0.0.0"]) ok(/begins with lkt_/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: host, LOKI_TENANCY: "1", LOKI_CONTROL_TOKEN: "lkt_abc" }))), `lkt_ owner token refused (host ${host ?? "default"})`);
@@ -423,7 +423,7 @@ await leg("a bind other machines can reach is refused without LOKI_CONTROL_TOKEN
 // The real server (serve.ts) in a home of its own on a free port, as `loki control serve` starts it. Its PID is the only one signalled.
 // Plants (each restored): serve.ts without the keptToken line (a call with no token is 200, the old loopback rule); credential_env.ts hubToken returns the
 // file for any address (the stranger leg); auth.ts openRoute without used.set (the second use is 200); run_identity.ts hubOwner returns "local"; keptToken without
-// the folder's chmod (the mode cell reads 755).
+// the folder's chmod (the mode cell reads 755); ship_hook.ts back to env.LOKI_CONTROL_TOKEN (the run never arrives); session.ts childEnv keeps LOKI_CONTROL_TOKEN.
 const HOME = join(T, "hub-home"), bound = { pid: 0, url: "" };
 mkdirSync(join(HOME, ".loki/control"), { recursive: true, mode: 0o755 }); // as an older install could leave it: open to every user of the machine
 const henv = { PATH: process.env.PATH ?? "", HOME };
@@ -445,7 +445,21 @@ await leg("the token goes only to the Hub this person started, never to another 
   writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: u })); const tok = readFileSync(tokFile, "utf8").trim();
   eq([cred.hubToken(henv, `${u}/`), cred.hubToken(henv, stranger), cred.hubToken({ ...henv, LOKI_CONTROL_HUB_URL: stranger }, stranger)], [tok, undefined, tok], "the recorded Hub, a stranger, the Hub that started this run");
   eq([cred.hubToken({ ...henv, LOKI_CONTROL_TOKEN: "given" }, stranger), cred.hubHeaders(henv, u)], ["given", { authorization: `Bearer ${tok}` }], "a token set by hand wins");
+  writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: "http://192.0.2.7:47821" })); eq(cred.hubToken(henv, "http://192.0.2.7:47821"), undefined, "a recorded address on another machine");
   writeFileSync(inst, JSON.stringify({ pid: 2147483646, url: u })); eq(cred.hubToken(henv, u), undefined, "a record whose process is gone"); writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: u }));
+});
+await leg("a running run, loki outcomes and loki stats reach the Hub with the file's token; a session is given neither it nor a way to read it", async () => {
+  const ship = await import(join(ROOT, "loki-ts/src/e10ext/ship_hook.ts")), trust = await import(join(ROOT, "loki-ts/src/commands/trust.ts")), stats = await import(join(ROOT, "loki-ts/src/commands/stats.ts")), ses = await import(join(ROOT, "loki-ts/src/engine10/session.ts"));
+  const repo = join(T, "shipped"), rd = join(repo, ".loki/runs/ship1"), tok = readFileSync(tokFile, "utf8").trim(), env = { ...henv, LOKI_CONTROL_ALLOW_TMP: "1" }; mkdirSync(rd, { recursive: true });
+  writeFileSync(join(rd, "events.jsonl"), `${JSON.stringify(started("ship1", "acme/api"))}\n`); await ship.startShip(repo, join(rd, "events.jsonl"), env);
+  const seen = async () => ((await (await fetch(`${bound.url}/v1/runs`, { headers: { authorization: `Bearer ${tok}` } })).json()) as { runs: { run_id: string }[] }).runs.map((r) => r.run_id);
+  for (let i = 0; i < 100 && !(await seen()).includes("ship1"); i++) await new Promise((r) => setTimeout(r, 50));
+  eq([await seen(), typeof await trust.fetchLedger(env), (await stats.runMetering(["--metering"], env)).exitCode], [["ship1"], "object", 0], "shipped, outcomes, metering");
+  const was = { ...process.env }; Object.assign(process.env, henv, { LOKI_CONTROL_TOKEN: tok });
+  try {
+    const given = ses.childEnv({ stage: "implement", brief: "p", iterationId: "1", cwd: repo, limitS: 60, silenceS: 60, maxTurns: 1, tier: "development" }, { provider: "claude", repoDir: repo, runDir: rd }) as Record<string, string>;
+    eq([given.LOKI_CONTROL_TOKEN, JSON.stringify(given).includes(tok), (cred.credentialStorePaths(henv) as string[]).some((p) => tokFile.startsWith(`${p}/`))], [undefined, false, true], "the session's environment, and the paths it may not read");
+  } finally { for (const k of Object.keys(process.env)) if (!(k in was)) delete process.env[k]; Object.assign(process.env, was); }
 });
 await leg("a sign-in link holds no token, opens the asked page once, and is refused the second time, when changed, and when old", async () => {
   const tok = readFileSync(tokFile, "utf8").trim(), link = control.signInLink(`${bound.url}/#/runs/a/b`, henv) as string;
@@ -460,7 +474,7 @@ await leg("what the token holder does is recorded under the account's name, neve
   const headers = { authorization: `Bearer ${readFileSync(tokFile, "utf8").trim()}`, "content-type": "application/json" };
   await asks("/v1/runs/s/r/answer", { method: "POST", headers, body: JSON.stringify({ answer: "x" }) });
   const rows = (await (await fetch(`${bound.url}/v1/audit`, { headers })).json() as { actions: { actor: string; kind: string }[] }).actions;
-  eq(rows.map((x) => [x.actor, x.kind]), [[execFileSync("id", ["-un"], { encoding: "utf8" }).trim(), "run.answer"]], "actions: the account, not the USER this server was started with");
+  eq([rows.filter((x) => x.kind === "run.answer").length, [...new Set(rows.map((x) => x.actor))]], [1, [execFileSync("id", ["-un"], { encoding: "utf8" }).trim()]], "actions: the account, not the USER this server was started with");
   const id = await import(join(ROOT, "loki-ts/src/util/run_identity.ts"));
   eq([id.hubOwner({ LOKI_ACTOR: "ana" }), id.hubOwner({ LOKI_CONTROL_TOKEN: "x" })], ["ana", "owner"], "a name given, and a shared token");
   mkdirSync(join(HOME, ".config/gh"), { recursive: true }); writeFileSync(join(HOME, ".config/gh/hosts.yml"), "github.com:\n    git_protocol: https\n    users:\n        ana-dev:\n    user: ana-dev\n");

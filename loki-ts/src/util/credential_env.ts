@@ -310,15 +310,15 @@ export function keptToken(file: string): string {
   return token;
 }
 /** The token a call to the Hub at `url` carries: LOKI_CONTROL_TOKEN when set (a Hub on another machine, or a run token), else the person's own token,
- *  and that one only for a Hub this person started: the running one recorded under ~/.loki/control, or the one that started this run. Any other
- *  address gets nothing, so a program another user left listening on the Hub's port never receives it. */
+ *  and that one only for a Hub this person started on this machine: the running one recorded under ~/.loki/control, or the one that started this run.
+ *  Any other address gets nothing, so a program another user left listening on the Hub's port never receives it. */
 export function hubToken(env: NodeJS.ProcessEnv, url: string): string | undefined {
   if (env["LOKI_CONTROL_TOKEN"]) return env["LOKI_CONTROL_TOKEN"];
   const bare = (u: unknown): string => String(u ?? "").trim().replace(/\/+$/, ""), file = hubTokenFile(env);
   const mine = bare(env["LOKI_CONTROL_HUB_URL"]) === bare(url) || ["instance.json", "instance.throwaway.json"].some((n) => {
     try { const r = JSON.parse(readFileSync(join(dirname(file), n), "utf8")) as { pid?: unknown; url?: unknown }; return bare(r.url) === bare(url) && Number.isInteger(r.pid) && process.kill(r.pid as number, 0); } catch { return false; }
   });
-  if (!mine || !bare(url)) return undefined;
+  if (!mine || !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(bare(url))) return undefined;
   try { return readFileSync(file, "utf8").trim() || undefined; } catch { return undefined; }
 }
 /** hubToken as the request header every Hub call spreads in. */

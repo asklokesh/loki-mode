@@ -15,10 +15,8 @@ service:
 # The pod binds 0.0.0.0, so the server requires LOKI_CONTROL_TOKEN or it exits 2.
 # Create the Secret yourself: kubectl create secret generic loki-control-token --from-literal=LOKI_CONTROL_TOKEN=...
 controlToken:
-  existingSecret: ""           # required unless allowInsecureBind is true
+  existingSecret: ""           # required
   key: LOKI_CONTROL_TOKEN
-# Opt-out only for a trusted private network: sets LOKI_CONTROL_ALLOW_INSECURE_BIND=1 and drops the token.
-allowInsecureBind: false
 
 ingress:
   enabled: false

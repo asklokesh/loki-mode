@@ -37,7 +37,7 @@ export function bindRefusal(env: Record<string, string | undefined>): string | n
   if (tenancyOn(env) && (env.LOKI_CONTROL_TOKEN ?? "").startsWith(TOKEN_PREFIX)) return `loki-control: refusing to start: LOKI_CONTROL_TOKEN begins with ${TOKEN_PREFIX}, the prefix of API tokens. Choose another owner token.`;
   const host = env.LOKI_CONTROL_HOST;
   if (!host || LOOPBACK_BINDS.has(host.toLowerCase()) || env.LOKI_CONTROL_TOKEN) return null;
-  return `loki-control: refusing to listen on ${host} without a token: anyone who can reach it could read runs and start paid work. Set LOKI_CONTROL_TOKEN and start it again.`;
+  return `loki-control: refusing to listen on ${host} without LOKI_CONTROL_TOKEN: anyone who can reach it could read runs and start paid work. Set LOKI_CONTROL_TOKEN and start it again.`;
 }
 
 /** Host allowlist guard (apply on "*"; /health and /ready still need the Host check on loopback). */

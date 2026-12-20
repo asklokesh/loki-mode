@@ -84,7 +84,7 @@ variable "dashboard_port" {
 }
 
 variable "control_token_secret_arn" {
-  description = "Secrets Manager ARN holding LOKI_CONTROL_TOKEN. Required unless allow_insecure_bind is true. SSM parameter ARNs are not supported (the execution role is granted secretsmanager:GetSecretValue only)."
+  description = "Secrets Manager ARN holding LOKI_CONTROL_TOKEN. Required: the Control Plane refuses to start without it. SSM parameter ARNs are not supported (the execution role is granted secretsmanager:GetSecretValue only)."
   type        = string
   default     = ""
 
@@ -98,12 +98,6 @@ variable "secrets_kms_key_arn" {
   description = "ARN of the customer-managed KMS key that encrypts the secrets above. Grants the execution role kms:Decrypt on that key only. Leave empty when the secrets use the default aws/secretsmanager key."
   type        = string
   default     = ""
-}
-
-variable "allow_insecure_bind" {
-  description = "Run the Control Plane with no token on 0.0.0.0. Anyone who can reach the port can forge runs and answers. Leave false."
-  type        = bool
-  default     = false
 }
 
 variable "log_retention_days" {

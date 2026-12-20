@@ -14,9 +14,7 @@ source tree, no engine, no CLI, no secrets and no model keys.
 The image binds 0.0.0.0, so `LOKI_CONTROL_TOKEN` is required at run time. Without
 it the server prints the reason and exits 2 before it opens the database or
 listens. Every `/v1/*` call then needs `Authorization: Bearer <token>`. The token
-is never baked into the image. `LOKI_CONTROL_ALLOW_INSECURE_BIND=1` turns the
-refusal off; use it only on a trusted private network (the server prints a
-warning), and never with `LOKI_TENANCY=1`, which it does not cover.
+is never baked into the image, and no setting turns the refusal off.
 
 Health: `/health` (liveness; reports `version` from the image's VERSION file) and
 `/ready` (answers 200 once the database answers a query, else 503). The image's
@@ -70,8 +68,8 @@ helm install loki-hub ./deploy/helm/control-plane --namespace loki \
 
 The chart renders a Deployment (1 replica, Recreate), a PersistentVolumeClaim for
 `/data`, a Service and, when `ingress.enabled=true`, an Ingress. The token comes
-only from the Secret you name; the chart refuses to render without it (unless
-`allowInsecureBind=true`). The pod runs non-root with a read-only root filesystem
+only from the Secret you name; the chart refuses to render without
+it. The pod runs non-root with a read-only root filesystem
 and no Kubernetes API token. `tenancy=true` sets `LOKI_TENANCY=1`; `queue=true`
 sets `LOKI_QUEUE=control`. Model provider keys (`ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, and the rest) are refused in `secretKeys`
@@ -128,7 +126,6 @@ shipping off. The CI runner must reach the Hub's address.
 | `PORT` | 47821 | listen port |
 | `LOKI_CONTROL_HOST` | 0.0.0.0 | bind address (outside the image: 127.0.0.1) |
 | `LOKI_CONTROL_TOKEN` | none (required) | owner bearer token for `/v1/*`; required on a non-loopback bind |
-| `LOKI_CONTROL_ALLOW_INSECURE_BIND` | unset | `1` accepts a tokenless non-loopback bind (not recommended) |
 | `LOKI_CONTROL_DB` | /data/control.db | SQLite path; a server database URL is refused at start |
 | `LOKI_VERSION_FILE` | /app/VERSION | where `/health` reads the version |
 | `LOKI_TENANCY` | unset | `1` turns on organisations, roles and scoped API tokens |
