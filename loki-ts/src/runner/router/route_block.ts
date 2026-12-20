@@ -148,18 +148,3 @@ export function routeNotProven(r: RouteBlock): string[] {
     ...r.not_proven,
   ];
 }
-
-/** Insert the route line directly under the verdict line; a body with no route line is returned untouched. */
-export function withRouteLine(body: string, line: string | null): string {
-  if (!line) return body;
-  const lines = body.split("\n");
-  const i = lines.findIndex((l) => /^(- )?Verdict:/.test(l));
-  if (i < 0) return body;
-  lines.splice(i + 1, 0, line);
-  return lines.join("\n");
-}
-
-/** pr.ts hook: the sealed route line (receipt.sealed output) goes into the real PR body only while the router is on. */
-export function withSealRoute(body: string, env: Record<string, string | undefined>, seal: { route_line?: unknown }): string {
-  return withRouteLine(body, routerEnabled(env) && typeof seal.route_line === "string" ? seal.route_line : null);
-}

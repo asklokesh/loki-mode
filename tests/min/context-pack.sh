@@ -523,8 +523,8 @@ out.sn_chatter = summaryNote("Running the unit suite passes in every package now
 out.sn_restate = summaryNote("Fixed the loader crash when a file is unreadable.", "Fix the loader crash when a file is unreadable") === "" ? "empty" : "picked";
 out.sn_table = summaryNote("| a | b |\n| - | - |\n\n```\ncode here is long enough to count as text\n```\n", "Fix x") === "" ? "empty" : "picked";
 out.veto = [taskForbidsReleaseNote("Fix x, no changelog entry"), taskForbidsReleaseNote("skip the changeset"), taskForbidsReleaseNote("do not add a news fragment"), taskForbidsReleaseNote("Update the changelog generator to sort entries"), taskForbidsReleaseNote("Fix the release notes page")].join(",");
-{ const { renderReviewerBody } = await import(join(SRC, "e10ext/reviewer_body.ts")), L = fragmentNoticeLine(".changeset/x.md");
-  const body = (outputs: Record<string, Record<string, unknown>>) => renderReviewerBody({ verdict: "VERIFIED", draftReason: null, notProven: [], receiptPath: null, receiptSha256: null, signed: null, runId: "r", outputs }, {}, "0.0.0");
+{ const { resultBody } = await import(join(SRC, "engine10/stages/pr.ts")), { runResultOf } = await import(join(SRC, "engine10/hold_labels.ts")), L = fragmentNoticeLine(".changeset/x.md");
+  const body = (outputs: Record<string, Record<string, unknown>>) => resultBody({ runId: "r", verdict: "VERIFIED", result: runResultOf({ runId: "r", events: [], receipt: null }), receipt: null, outputs, rest: [], assumed: "", lead: "", links: "", evidence: "", notes: [], sha: null, signed: null, route: null, template: null, marker: null } as never);
   out.pr_line = [body({ implement: { scaffold: { path: ".changeset/x.md", kind: "changeset" } } }).includes(`- ${L}`), body({ implement: {} }).includes("Loki added")].join(","); }
 out.knob = [fragmentWriterOn({}), fragmentWriterOn({ LOKI_E10_SCAFFOLD: "1" }), fragmentWriterOn({ LOKI_E10_SCAFFOLD: "0" })].join(",");
 if (process.env.FW_REAL_CS) { const r = wf(process.env.FW_REAL_CS, ["packages/core/src/a.ts"], TITLE, SUMMARY) as { validated?: string; skipped?: string }; out.fw_real_cs = r.validated ?? `skipped:${r.skipped}`; } else out.fw_real_cs = "offline";

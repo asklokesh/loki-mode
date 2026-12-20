@@ -3,11 +3,12 @@
 // Presentation only: it reads the run's events (the same tail LiveLine reads) and never changes a stage, a verdict or a model call. It replaces LiveLine
 // on a TTY (LOKI_CONSOLE=0 keeps the one-line status); pipes and CI keep LiveLine's plain lines. ASCII only, colors off under NO_COLOR.
 // (New file: liveline.ts owns the one-line status and the candidate diff; a multi-line panel with keys is a different surface.)
-import { formatDuration, spendSoFar } from "../engine10/output.ts";
+import { formatDuration, spendSoFar, spentWords } from "../engine10/output.ts";
+import { labelOf } from "../engine10/hold_labels.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { terminalWidth } from "../util/term_width.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
-import { controlRunLink } from "../util/run_outputs.ts";
+import { controlRunLink, resultOfRun } from "../util/run_outputs.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { format } from "node:util";
@@ -165,6 +166,7 @@ export class LiveConsole {
     if (typeof e.run === "string" && e.run) this.runId = e.run;
     this.seen.push(e as EventEnvelope);
     if (e.type === "cost") { try { this.spent = (this.o.spend ?? ((ev) => spendSoFar(ev, this.o.repoDir ? `${this.o.repoDir}/.loki` : undefined)))(this.seen).replace(/^\((.*)\)$/, "$1"); } catch { /* spend stays as it was */ } }
+    if (e.type === "spend.now") this.spent = spentWords(typeof d["usd"] === "number" ? d["usd"] : null);
     if (e.stage && e.type === "stage.started") { this.stage.set(e.stage, { state: "running", at: this.now() }); this.note(`${e.stage} started`); }
     else if (e.stage && /^stage\.(completed|failed|skipped)$/.test(e.type)) {
       const st: StageState = e.type === "stage.completed" ? "done" : e.type === "stage.failed" ? "failed" : "skipped", prev = this.stage.get(e.stage);
@@ -178,7 +180,7 @@ export class LiveConsole {
     if (e.type === "test.result") { if (d["result"] === "pass") this.tests.pass++; else if (d["result"] === "fail") this.tests.fail++; }
     if (e.type === "proof.rerun") { this.proof = `Loki ran the proof itself, round ${Number(d["round"] ?? 1)}: ${d["exit"] === 0 ? "passed" : "did not pass"}, ${Number(d["proved"] ?? 0)} passing and ${Number(d["failed"] ?? 0)} failing checks in ${Number(d["seconds"] ?? 0)}s`; this.note(this.proof); if (Array.isArray(d["statuses"])) this.setLines(d["statuses"] as Record<string, unknown>[], d["source"]); }
     if (e.type === "pr.opened" && typeof d["url"] === "string") this.pr = String(d["url"]);
-    if (e.type === "run.completed") { if (!this.outcome && typeof d["verdict"] === "string") this.outcome = String(d["verdict"]); if (!this.pr && typeof d["pr_url"] === "string") this.pr = String(d["pr_url"]); }
+    if (e.type === "run.completed") { let label: string | undefined; try { label = this.o.repoDir && this.runId ? resultOfRun(join(this.o.repoDir, ".loki", "runs", this.runId), this.runId)?.label : undefined; } catch { /* the signed word stays */ } this.outcome = label ?? (this.outcome || String(d["verdict"] ?? "")); if (!this.pr && typeof d["pr_url"] === "string") this.pr = String(d["pr_url"]); }
     if (e.type === "proof.base" && !d["cached"]) this.note(d["available"] ? `proof run against the base commit too: ${Number(d["also_pass_on_base"] ?? 0)} of ${Number(d["passing"] ?? 0)} passing checks also pass without the change` : `proof not compared with the base commit: ${String(d["why"] ?? "not available").slice(0, 160)}`);
     if (e.type === "review.early" && Array.isArray(d["question_lines"])) for (const n of d["question_lines"] as unknown[]) if (typeof n === "number") this.questioned.add(n);
     if (e.type === "acceptance.round") this.note(`acceptance check, round ${Number(d["round"] ?? 1)}: ${Number(d["met"] ?? 0)} met, ${Number(d["unmet"] ?? 0)} handed back to the session`);
@@ -266,11 +268,9 @@ export class LiveConsole {
  *  runs share nothing with this view. A terminal gets the lines redrawn in place; a pipe gets a plain line each time an issue's stage, met count,
  *  label or pull request changes. Each issue's row is a headless LiveConsole (the one fold of the events, not a second one). Presentation only. */
 export interface ManyRow { stage: string; met: number; lines: number; spent: string; verdict: string; pr: string }
-/** The label a person acts on: green only for a VERIFIED run. "" while the run has no verdict. */
-export const lokiLabelOf = (verdict: string): string => (verdict === "" ? "" : /^VERIFIED\b/.test(verdict) ? "safe to merge" : "needs you");
 export function manyLine(n: number, r: ManyRow, elapsedS: number, title = ""): string {
   const acc = r.lines ? `${r.met} of ${r.lines} lines met` : "lines not read yet";
-  return [`#${n}`.padEnd(6), (lokiLabelOf(r.verdict) || r.stage).padEnd(13), acc.padEnd(20), (r.spent || "-").padEnd(14), formatDuration(elapsedS).padEnd(7), r.pr || title].join(" ").trimEnd();
+  return [`#${n}`.padEnd(6), (r.verdict ? labelOf(r.verdict).words : r.stage).padEnd(16), acc.padEnd(20), (r.spent || "-").padEnd(14), formatDuration(elapsedS).padEnd(7), r.pr || title].join(" ").trimEnd();
 }
 export class ManyStatus {
   private readonly rows = new Map<number, { title: string; dir: string; t0: number; con: LiveConsole; file: string | null; offset: number; rest: string; last: string; final: string | null }>();

@@ -3,10 +3,13 @@
 // change that cannot move a label). Display only: nothing here reads or changes a verdict. The raw receipt line is always kept beside it.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { openItems } from "./closure.ts";
+import { openItems, withoutOwnLead } from "./closure.ts";
+import { conflictReasonOf, questionOf } from "./events.ts";
+import { currentAttempt, outcomeOf, prFailureOf, reasonOf, usageLimitOfRun, type Outcome, type PrFailure } from "./output.ts";
+import type { EventEnvelope, Verdict } from "./types.ts";
 import type { BlameLayer } from "../metrics/blame.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
-import { collapseNotProven, firstSentence } from "../util/term_width.ts";
+import { clipWords, collapseNotProven, firstSentence } from "../util/term_width.ts";
 
 /** Each row: the kind names that mean it (the closure.ts RULES name, its seal.ts held_by name, a deep check item), and the plain sentence. */
 export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[] = [
@@ -146,14 +149,14 @@ export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
 export const holdClassOf = (kind: string): HoldClass => HOLD_CLASS[kind] ?? "work";
 export const DISPLAY_READY = "READY FOR REVIEW", MAX_READY_ITEMS = 5;
 /** One item that holds the label, for a person: what it is, the file or check it names (null when it names none), and the one thing to do. */
-export interface DisplayItem { advice?: ItemAdvice /* JUDGE: the end-of-run advice for this item, display only */; kind: string; class: HoldClass; what: string; file: string | null; todo: string; raw: string; n?: number /* DELIVER-ENG C: how many held_by entries read as this same line (printed "x2"); absent is 1 */; name?: string /* the file before a recorded reason was added to it */ }
+export interface DisplayItem { advice?: ItemAdvice /* JUDGE: the end-of-run advice for this item, display only */; kind: string; class: HoldClass; what: string; file: string | null; todo: string; raw: string; n?: number /* DELIVER-ENG C: how many held_by entries read as this same line (printed "x2"); absent is 1 */; name?: string /* the file before a recorded reason was added to it */; cause?: Cause | null /* the cause the receipt recorded for it (held_by[].cause); absent: causeOfKind */ }
 export interface DisplayLabel { label: string; reason: string | null; items: DisplayItem[]; reviewerNotes: number; disclosures: number; rest: string[]; /** set only when the issue preflight stopped the run: the one Next step, which replaces every "run loki start again" (another run only stops again) */ next?: string }
 /** What the receipt and the run already hold. heldBy is receipt.json held_by (null when the receipt could not be read or predates it: then notProven
  *  is classified line by line). baselineLine is verify's baseline_line, which seal lists whole and never holds. prScopeOk false: the pull request
  *  stage found the branch would merge something the run did not measure (a hold the receipt cannot name). branchMerges: lane F1's fact, null unknown. */
 export interface DisplayFacts {
   verdict: string | null; outcome?: string | null; receiptRead?: boolean;
-  notProven: readonly string[]; heldBy?: readonly { kind?: unknown; detail?: unknown }[] | null; baselineLine?: string | null;
+  notProven: readonly string[]; heldBy?: readonly { kind?: unknown; detail?: unknown; cause?: unknown }[] | null; baselineLine?: string | null;
   acceptance?: readonly { status?: unknown; line?: unknown; reason?: unknown }[] | null; proofExit?: number | null; failingChecks?: readonly string[];
   prExists?: boolean; branchMerges?: boolean | null; target?: string | null; prScopeOk?: boolean; prScopeReason?: string | null;
   /** DELIVER-ENG C: the recorded reason of each check that did not run (receipt checks[].reason), by check name, so its line says why. */
@@ -163,6 +166,8 @@ export interface DisplayFacts {
   /** The issue intake preflight's stop (features/issue_preflight.ts PreflightStop, receipt issue_preflight.stop): the run made no change because prior art
    *  already covers the issue. null when the run was not stopped. */
   preflightStop?: { kind?: unknown; pr?: unknown; reason?: unknown } | null;
+  /** What was found after the receipt was sealed and holds the label whatever the receipt says: the pull request step's own scan, and the last check (lastCheckItems). */
+  late?: readonly DisplayItem[];
 }
 /** TRIAGE: the reason and the Next step of a run the issue preflight stopped. Running again only stops again, so neither names work or a rerun. The only
  *  stop kind today is merged_pr; another kind says its own reason. Display only: the sealed verdict and the exit code are decided elsewhere. Pure. */
@@ -247,7 +252,7 @@ const NO_STEP_REASON = /^(Loki's own run has no passing check for this line|ther
 export function measuredAcceptance(row: { status?: unknown; reason?: unknown } | undefined): Pick<DisplayItem, "class" | "what" | "todo"> | null {
   const reason = typeof row?.reason === "string" ? row.reason.trim() : "";
   if (!row || row.status === "met" || !reason) return null;
-  if (row.status === "not_checked" || NO_STEP_REASON.test(reason)) return { class: "proof", what: "not checked: no check was written for this requirement", todo: "Check this requirement yourself in the pull request before you merge; Loki has no measured result for it" };
+  if (row.status === "not_checked" || NO_STEP_REASON.test(reason)) return { class: "proof", what: "not checked: no check was written for this requirement", todo: "Decide from the change itself whether this requirement is met; Loki has no measured result for it" };
   if (/^a check failed in Loki's own run/.test(reason)) return { class: "work", what: `a check for this requirement failed in Loki's own run (${firstSentence(reason.replace(/^a check failed in Loki's own run: ?/, ""), 160)})`, todo: "Fix what the failing check shows, or run loki start on this task again" };
   return { class: "work", what: `this requirement's checks did not count: ${firstSentence(reason, 200)}`, todo: "Read the reason in the pull request; if it does not apply to this change, decide the item fair" };
 }
@@ -265,17 +270,20 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
   const unruledNote = !ruled && !exact && kind0 === "open note"; // DELIVER-ENG C: an open note no rule names keeps its own words, never the open-choice sentence
   const d = unruledNote ? undefined : DO_DECIDE[kind], row = unruledNote ? undefined : BY_KIND.get(kind);
   const what = d ? d[0] : row ? lower1(row.plain) : lower1(firstSentence(detail, 160));
-  const todo = d ? d[1] : cls === "proof" ? "Run this check yourself before you merge" : cls === "decision" ? "Check it in the pull request" : "Run loki start on this task again to finish it";
+  const todo = d ? d[1] : cls === "proof" ? "Decide whether the change can merge without this check" : cls === "decision" ? "Check it in the pull request" : "Run loki start on this task again to finish it";
   const m = kind === "acceptance line not addressed" && name && acceptance ? measuredAcceptance(acceptance.find((r) => typeof r?.line === "string" && (r.line === name || r.line.slice(0, 160) === name || r.line.trim().slice(0, 160) === name))) : null;
   return { kind, class: m?.class ?? cls, what: m?.what ?? what, file, todo: m?.todo ?? todo, raw: detail, ...(name && file !== name ? { name } : {}) };
 }
+const targetName = (t: string | null | undefined): string => (t || "its target").replace(/^origin\//, "");
+const NO_MERGE = (target: string | null | undefined): DisplayItem => ({ kind: "branch does not merge", class: "work", what: `does not merge into ${targetName(target)}`, file: null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: `${NO_MERGE_NOTE}${targetName(target)}` });
 const REVIEWER_NOTE = /^reviewer note|^cross-review (flag|note)|^reviewer finding/i;
 /** One item per kind and file; a check that did not run is one item by its name, with or without its reason in parentheses (held_by names the check, a
  *  verify line carries "name (reason)"). */
 const keyOf = (it: DisplayItem): string => `${it.kind}\n${it.kind === "check not run" && it.file ? it.file.replace(/ \(.*\)$/, "") : it.file ?? it.raw}`;
 /** The display label and its one-clause reason. Pure: the same facts always give the same label. */
 export function displayLabel(f: DisplayFacts): DisplayLabel {
-  const base = String(f.verdict ?? ""), seg = new Set((f.baselineLine ?? "").split("; ").map((x) => x.trim()).filter(Boolean));
+  const late = [...(f.prScopeOk === false ? [{ kind: "pull request scope", class: "work" as const, what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: f.prScopeReason ?? "pull request scope differs" }] : []), ...(f.prExists && f.branchMerges === false ? [NO_MERGE(f.target)] : []), ...(f.late ?? [])];
+  const given = f.verdict === "VERIFIED" || f.verdict === "ALREADY_SATISFIED", base = given && late.length ? "PARTIAL" : String(f.verdict ?? ""), seg = new Set((f.baselineLine ?? "").split("; ").map((x) => x.trim()).filter(Boolean));
   const lines = collapseNotProven(f.notProven.filter((l) => typeof l === "string" && l.trim() !== ""));
   const items: DisplayItem[] = [], seen = new Set<string>(), rs = f.checkReasons, labelKeys = new Set<string>(); // labelKeys: the item keys as 11.212.0 counted them, so merging lines never moves the label (the "more than 5" bar)
   const add = (it: DisplayItem): void => { // DELIVER-ENG C: one item per kind and file, and one per printed line (a repeat is counted on it, never printed twice)
@@ -284,9 +292,10 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
     const same = items.find((x) => lineOf(x) === lineOf(it)); if (same) same.n = (same.n ?? 1) + 1; else items.push(it);
   };
   const isBaseline = (l: string): boolean => (f.baselineLine ?? "") !== "" && (l === f.baselineLine || seg.has(l));
-  if (Array.isArray(f.heldBy)) { for (const h of f.heldBy) { const k = String(h?.kind ?? ""), d = String(h?.detail ?? ""); if (k && k !== "review note" && !isBaseline(d)) add(itemOf(k, d, rs, f.acceptance)); } }
+  if (given && late.length) { /* what the receipt lists held nothing: only what was found after it was sealed does */ }
+  else if (Array.isArray(f.heldBy)) { for (const h of f.heldBy) { const k = String(h?.kind ?? ""), d = String(h?.detail ?? ""); if (k && k !== "review note" && !isBaseline(d)) add({ ...itemOf(k, d, rs, f.acceptance), ...(isCause(h?.cause) ? { cause: h.cause } : {}) }); } }
   else for (const l of lines) if (!isBaseline(l) && openItems({ not_proven: [l] }).length) add(itemOf("verify not proven", l, rs, f.acceptance));
-  if (f.prScopeOk === false) add({ kind: "pull request scope", class: "work", what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: f.prScopeReason ?? "pull request scope differs" });
+  for (const i of late) if (i.kind !== "branch does not merge" || !items.some((x) => x.kind === i.kind)) add(i); // a seal that already held the conflict named its files
   const held = new Set(items.map((i) => i.raw)), key = (l: string): string => keyOf(itemOf("verify not proven", l, rs));
   const rest = lines.filter((l) => !held.has(l) && !seen.has(key(l))); // a line naming the same kind and file as a holding item is that item, not a disclosure
   const reviewerNotes = rest.filter((l) => REVIEWER_NOTE.test(l)).length, disclosures = rest.length - reviewerNotes;
@@ -294,11 +303,12 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   if (f.preflightStop && typeof f.preflightStop === "object") { const t = preflightStopText(f.preflightStop); return { label: "PARTIAL", reason: t.reason, items: [], reviewerNotes, disclosures, rest, next: t.next }; } // TRIAGE: no change was made, so nothing is work and no line says run again
   const acc = f.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, failing = f.failingChecks ?? [];
   const work = items.filter((i) => i.class === "work").length;
-  const why = (f.outcome ?? "PARTIAL") !== "PARTIAL" || f.receiptRead === false ? "the run did not finish normally"
+  const why = given ? (f.prScopeOk === false || !(f.prExists && f.branchMerges === false) ? (work ? `${work} left to finish${items.length > work ? `, ${items.length - work} to check` : ""}` : null) : `does not merge into ${targetName(f.target)}`)
+    : (f.outcome ?? "PARTIAL") !== "PARTIAL" || f.receiptRead === false ? "the run did not finish normally"
     : acc.length === 0 ? "no acceptance line was checked"
     : met < acc.length ? `${acc.length - met} of ${acc.length} acceptance lines not met`
     : failing.length ? `${failing.length} check${failing.length === 1 ? " fails" : "s fail"} on the change`
-    : f.prExists && f.branchMerges === false ? `does not merge into ${(f.target || "its target").replace(/^origin\//, "")}`
+    : f.prExists && f.branchMerges === false ? `does not merge into ${targetName(f.target)}`
     : typeof f.proofExit === "number" && f.proofExit !== 0 ? "Loki's own proof did not pass"
     : work ? `${work} left to finish${items.length > work ? `, ${items.length - work} to check` : ""}` // DELIVER-ENG C: both classes named, so the counts total the item lines printed under it (the work count still decides the label)
     : labelKeys.size > MAX_READY_ITEMS ? `${labelKeys.size} items to check, more than ${MAX_READY_ITEMS}`
@@ -327,7 +337,7 @@ export const PR_SCOPE_NOTE = /^the (pull request would merge \d+ files? the labe
 type Ev = { type: string; stage?: string | null; ts?: string; data: Record<string, unknown> };
 /** The display facts of a run from its events and, when it could be read, its receipt.json (held_by, checks, acceptance, proof). One reader for
  *  the terminal, the pull request and the dashboard, so they cannot disagree. The receipt's verdict wins over the events' when both exist. */
-export function displayFactsOf(events: readonly Ev[], receipt: Record<string, unknown> | null, outcome: string | null, mergeState: unknown = null): DisplayFacts {
+export function displayFactsOf(events: readonly Ev[], receipt: Record<string, unknown> | null, outcome: string | null, mergeState: unknown = null, last: LastCheck = null): DisplayFacts {
   const done = (s: string): Record<string, unknown> | undefined => events.findLast((e) => e.type === "stage.completed" && e.stage === s)?.data;
   const v = done("verify"), seal = done("seal"), pr = done("pr"), sealed = events.findLast((e) => e.type === "receipt.sealed")?.data;
   const arr = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
@@ -349,7 +359,7 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     acceptance: acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
     prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, target: typeof target === "string" ? target : null,
     prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events),
-    preflightStop: preflightStopOf(receipt, done("intake")),
+    preflightStop: preflightStopOf(receipt, done("intake")), late: [...scanGapItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
   };
 }
 /** The preflight stop a run recorded: the receipt's issue_preflight.stop, else intake's (the Hub reads events only). null when there is none. */
@@ -376,6 +386,35 @@ export function holdsNothingText(lines: readonly string[]): string {
 }
 
 // ---------- the result of a run ----------
+/** The last check of a run (stages/deep.ts: the whole test suite, the app start, a secret scan, after the pull request is open): its addendum,
+ *  "running" until it ends, null when none runs. */
+export type LastCheck = "running" | Record<string, unknown> | null;
+type LastRow = { name: string; result: string; reason?: string; cmd?: string; base_red?: boolean; base_compare?: string; attributed?: boolean; secret_matches?: string[]; base_matches?: string[] };
+const lastRows = (last: LastCheck): LastRow[] => (last && typeof last === "object" && Array.isArray(last["checks"]) ? (last["checks"] as LastRow[]).filter((c) => typeof c?.name === "string") : []);
+const alreadyRed = (c: LastRow): boolean => c.result === "fail" && (c.base_red === true || (c.attributed !== true && c.base_compare === "differs"));
+const APP_WORDS: Readonly<Record<string, string>> = { "app boot": "the app does not start", "http probe": "the app does not answer its health check" };
+/** What the last check found that holds the label. A failure is the change's only when Loki measured it so (attributed); one it could not try without the change is said as that. */
+export function lastCheckItems(last: LastCheck): DisplayItem[] {
+  return lastRows(last).filter((c) => c.result === "fail" && !alreadyRed(c)).map((c): DisplayItem => {
+    const app = APP_WORDS[c.name], raw = `last check: ${c.name}`;
+    if (c.name === "security scan" && c.attributed === true) return { kind: "secret match", class: "work", what: "a line this change adds looks like a secret", file: namesAndMore(c.secret_matches ?? [], 5) || (c.reason ?? null), todo: "Take the secret out of the change, or say in the pull request that it is not one", raw, cause: "change" };
+    if (c.attributed === true) return { kind: "check fails", class: "work", what: app ? `${app} with this change, and does without it` : "a check fails with this change and passes without it", file: app ? null : c.name, todo: "Run loki start on this task again to finish it", raw, cause: "change" };
+    return { kind: "check not compared", class: "proof", what: `${app ?? "a check fails"} here, and Loki could not try it without this change`, file: app ? null : c.name, todo: "Decide whether this failure comes from the change", raw, cause: "loki" };
+  });
+}
+/** What the last check found that holds nothing, one line each, for the details. */
+export function lastCheckNotes(last: LastCheck): string[] {
+  if (last === null || last === "running") return [];
+  const rows = lastRows(last), of = (f: (c: LastRow) => boolean): string[] => rows.filter(f).map((c) => c.name), pass = of((c) => c.result === "pass"), red = of(alreadyRed);
+  return [...(rows.length ? [] : ["Loki's last check (the whole test suite and the app start) did not finish"]), ...(pass.length ? [`passed after the pull request was opened: ${namesAndMore(pass, 5)}`] : []),
+    ...(red.length ? [`already failing without this change: ${namesAndMore(red, 5)}`] : []), ...rows.filter((c) => c.base_matches?.length).map((c) => `lines that look like a secret were there before this change: ${namesAndMore(c.base_matches!, 5)}`),
+    ...rows.filter((c) => c.result === "not_run").map((c) => `did not run: ${c.name}${c.reason ? ` (${firstSentence(c.reason, 160)})` : ""}`)];
+}
+/** The scan before the push could not finish (stages/pr.ts scanBeforePush): known only after the receipt was sealed, so it rides on the run's own last event. */
+const scanGapItems = (notes: readonly unknown[]): DisplayItem[] => notes.filter((n): n is string => typeof n === "string" && n.startsWith("not run: security scan (")).slice(0, 1).map((raw) => ({ kind: "security scan", class: "proof", what: "Loki could not finish looking for secrets in this change", file: null, todo: "Read the change for secrets before you merge", raw, cause: "loki" }));
+const CAUSES: readonly unknown[] = ["change", "environment", "loki", "person"];
+const isCause = (x: unknown): x is Cause => CAUSES.includes(x);
+
 /** How a run ended. stopped: the person stopped it. not_started: it failed before any model session. unfinished: no end is recorded (it crashed, or it runs). */
 export type RunEnded = "finished" | "stopped" | "not_started" | "unfinished";
 export function runEndedOf(events: readonly Ev[]): RunEnded {
@@ -386,31 +425,108 @@ export function runEndedOf(events: readonly Ev[]): RunEnded {
 }
 /** One thing the run left open. id: holdItemId, the key the Hub and `loki answer --accept` decide it by. raw: the receipt's own line. */
 export interface LeftItem { id: string; kind: string; what: string; cause: Cause | null; raw: string }
-/** How the run ended, for every surface. It never decides the label: label is what displayLabel gives, and verdict is the signed receipt's. `ended` says a
- *  stop is a stop even where the label still reads FAILED. who: whose turn it is. done: null when the run recorded no acceptance line. */
+/** How the run ended, for every surface. label: what displayLabel gives, or the run's outcome (docs/exit-codes.md) when it has none; verdict is the signed
+ *  receipt's. `ended` says a stop is a stop even where the label still reads FAILED. who: whose turn it is. done: null when the run recorded no acceptance line. */
 export interface RunResult {
   v: 1; run_id: string; at: string; label: string; verdict: string | null; ended: RunEnded; cause: Cause | null;
   done: string | null; left: LeftItem[]; who: "you" | "loki" | "nobody"; next: { say: string; command: string | null };
   pr_url: string | null; tree: string | null; cost_usd: number | null;
 }
-/** The result from what the run stored: today's display label and items, with the cause of each. Pure. */
-export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: Record<string, unknown> | null; mergeState?: unknown }): RunResult {
-  const s = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null);
-  const last = o.events.findLast((e) => e.type === "run.completed"), end = last?.data ?? {}, started = o.events.find((e) => e.type === "run.started")?.data ?? {};
-  const ended = runEndedOf(o.events), facts = displayFactsOf(o.events, o.receipt, s(end["outcome"]) ?? s(end["verdict"]), o.mergeState ?? null), dl = displayLabel(facts);
-  const given = facts.verdict === "VERIFIED" || facts.verdict === "ALREADY_SATISFIED", items = given ? [] : dl.items; // a line on a run that got its label holds nothing (plainHold)
-  const left = items.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: `${i.what}${i.file ? `: ${i.file}` : ""}`, cause: causeOfKind(i.kind), raw: i.raw }));
-  const acc = facts.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, pr = s(end["pr_url"]) ?? s(o.events.findLast((e) => e.type === "pr.opened")?.data["url"]);
-  const again = ended === "unfinished" || ended === "stopped" || ended === "not_started" || items.some((i) => i.class === "work"), ref = s(started["issue_ref"]);
+/** Why a run ended early, as the one thing that is left; null when it ran to its end. */
+function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; started: Record<string, unknown>; outcome: Outcome; tampered: boolean; sealed: boolean }): (DisplayItem & { cause: Cause | null }) | null {
+  const item = (kind: string, what: string, cause: Cause | null, file: string | null = null): DisplayItem & { cause: Cause | null } => ({ kind, class: "work", what, file, todo: "", raw: `${kind}: ${what}`, cause });
+  if (o.tampered) return item("log changed", "something other than Loki changed this run's log, so nothing in it can be trusted", "environment");
+  if (o.ended === "unfinished") return item("no end recorded", "the run ended without saying why", "loki");
+  if (o.ended === "stopped") { const u = usageLimitOfRun(o.events); return u ? item("usage limit", `your AI provider's usage limit stopped it${u.resets ? `; it resets ${u.resets}` : ""}`, "environment") : item("stopped", "you stopped it before it finished", "person"); }
+  if (o.outcome === "BLOCKED") return item("spec conflict", "one question for you", "person", firstSentence(questionOf(o.events)?.summary ?? conflictReasonOf(o.events) ?? "see the pull request", 400));
+  const cap = o.events.findLast((e) => e.type === "cap.hit")?.data; // the event names no limit: it was the money one unless the time one was near
+  if (cap && o.outcome !== "VERIFIED") { const usd = Number(o.started["max_cost_usd"]), time = Number(o.started["cap_s"]), money = usd > 0 && !(time > 0 && Number(cap["elapsed_s"]) >= time * 0.8); return item(money ? "cost limit" : "time limit", `it reached the ${money ? `cost limit you set ($${usd.toFixed(2)})` : "time limit set for it"}`, "person"); }
+  const why = o.ended === "not_started" || !o.sealed ? withoutOwnLead(reasonOf([...o.events], false, stopOf(o.events), o.outcome) ?? "") : "";
+  if (why.startsWith("provider ")) return item("provider", why.startsWith("provider credit") ? "your AI provider account has no credit left" : "your AI provider refused the sign-in", "environment");
+  return why ? item(o.ended === "not_started" ? "not started" : "stopped early", o.ended === "not_started" ? "it stopped before any work began" : "it stopped before it finished", "environment", firstSentence(why, 200)) : null;
+}
+const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = currentAttempt(events).findLast((e) => e.type === "escalated")?.data["stop"]; return typeof x === "string" ? x : null; };
+/** Whose turn it is and the one step they take. Exactly one command, or none when the step is a person's reading. */
+function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; say?: string }): Pick<RunResult, "who" | "next"> {
+  const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
+  const start = o.ref ? `loki start ${o.ref}` : null, same = start ? "" : " with the same words";
+  if (o.say) return { who: "nobody", next: { say: o.say, command: null } };
+  if (o.waiting) return loki("Wait: Loki is running the whole test suite and starting the app, and updates this result when it is done");
+  if (o.stop === "spec conflict") return you("Answer the question, and the run goes on", `loki answer ${o.runId}`);
+  if (o.stop === "log changed") return you(`Do not use this result; start it again${same}`, start);
+  if (o.stop === "usage limit") return loki("Start it again after the reset; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
+  if (o.stop === "cost limit" || o.stop === "time limit") return you(`Start it again${same} and a higher limit`, start ? `${start} ${o.stop === "cost limit" ? "--max-cost" : "--max-time"} <higher>` : null);
+  if (o.stop === "provider") return you("Sign in or add credit, then start it again", "claude auth login");
+  if (o.stop === "stopped" || o.stop === "no end recorded") return loki("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
+  if (o.stop) return you(`Put that right, then start it again${same}`, start);
+  if (o.label === "ALREADY_SATISFIED") return { who: "nobody", next: { say: "Nothing to do: the repository already does this", command: null } };
+  if (o.unopened) return o.unopened.publish ? you(`The work is safe on ${o.unopened.branch}; open its pull request`, o.unopened.publish) : you(`The work is safe on ${o.unopened.branch}; read why, then push it yourself`, `git push -u origin ${o.unopened.branch}`);
+  if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
+  const work = o.items.find((i) => i.class === "work");
+  if (work && work.advice?.can_another_run_help !== false && !o.items.every((i) => (i.cause ?? causeOfKind(i.kind)) === "environment")) return loki(`Start it again${same}; it works on what is left`, start);
+  const one = o.items.length === 1 ? o.items[0]! : null, then = o.pr ? ", then merge the pull request" : "";
+  return you(one?.todo ? one.todo : o.items.length ? `Decide the ${o.items.length} things left${then}` : o.pr ? "Read the pull request and decide whether it is good enough" : "Read the change and decide whether it is good enough");
+}
+/** The result from what the run stored, with the cause of each item. `last`: the last check, or "running". `facts`: what the pull request step knows before
+ *  the run's own last event says it. Pure. */
+export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: Record<string, unknown> | null; mergeState?: unknown; last?: LastCheck; facts?: Partial<DisplayFacts> }): RunResult {
+  const s = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null), ev = o.events as readonly EventEnvelope[], last = o.last ?? null;
+  const done = o.events.findLast((e) => e.type === "run.completed"), end = done?.data ?? {}, started = o.events.find((e) => e.type === "run.started")?.data ?? {};
+  const ended = runEndedOf(o.events), tampered = o.events.some((e) => e.type === "tamper.detected");
+  const facts = { ...displayFactsOf(o.events, o.receipt, o.events.some((e) => e.type === "cap.hit") ? "BUDGET_STOP" : s(end["outcome"]) ?? s(end["verdict"]), o.mergeState ?? null, last), ...o.facts }, dl = displayLabel(facts);
+  const outcome: Outcome = ended === "stopped" ? "CANCELLED" : outcomeOf((facts.verdict ?? s(end["verdict"]) ?? "FAILED") as Verdict, o.events.some((e) => e.type === "cap.hit"), stopOf(ev), tampered, o.receipt !== null || facts.verdict !== null);
+  const good = !tampered && (dl.label === "VERIFIED" || dl.label === "ALREADY_SATISFIED"), why = good || dl.next ? null : endItem({ events: ev, ended, started, outcome, tampered, sealed: o.receipt !== null || o.events.some((e) => e.type === "receipt.sealed") });
+  const failing = facts.verdict === "FAILED" && !dl.items.some((i) => i.kind === "a check fails") ? (facts.failingChecks ?? []).map((n): DisplayItem => ({ kind: "a check fails", class: "work", what: "a check failed", file: n, todo: "", raw: n })) : [];
+  const pr = s(end["pr_url"]) ?? s(o.events.findLast((e) => e.type === "pr.opened")?.data["url"]), np = Array.isArray(end["not_proven"]) ? (end["not_proven"] as unknown[]).filter((n): n is string => typeof n === "string") : [];
+  const unopened = pr || facts.prExists ? null : prFailureOf(np, o.runId), notOpen: DisplayItem[] = unopened ? [{ kind: "pull request not opened", class: "decision", what: "the pull request could not be opened", file: firstSentence(unopened.why, 200), todo: "", raw: unopened.why, cause: "environment" }] : [];
+  const items = [...notOpen, ...(good || tampered ? [] : [...failing, ...dl.items])], all = why ? [why, ...items] : items;
+  const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: i.raw }));
+  const acc = tampered ? [] : facts.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length;
+  const label = !tampered && (dl.label === DISPLAY_READY || dl.label === "PARTIAL" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
+  const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ...(dl.next ? { say: dl.next } : {}) });
   return {
-    v: 1, run_id: o.runId, at: last && "ts" in last ? String(last.ts) : "", label: dl.label || (facts.outcome ?? (ended === "unfinished" ? "UNFINISHED" : "FAILED")), verdict: facts.verdict, ended,
-    cause: ended === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
-    done: acc.length ? `${met} of ${acc.length} things asked for are proven` : null, left,
-    who: again ? "loki" : pr || left.length ? "you" : "nobody",
-    next: { say: dl.next ?? items[0]?.todo ?? (again ? "Start it again to go on" : pr ? "Review and merge the pull request" : "Nothing to do"), command: again && ref ? `loki start ${ref}` : null },
+    v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
+    done: dl.next ? dl.reason : acc.length ? `${met === acc.length ? (acc.length === 1 ? "the one thing asked for is" : `all ${acc.length} things asked for are`) : `${met} of ${acc.length} things asked for ${met === 1 ? "is" : "are"}`} proven` : null, left, ...step,
     pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" ? end["cost_usd"] : null,
   };
 }
+/** Words of the record that mean nothing to a person, taken out of an item. */
+const plainWords = (t: string): string => t.replace(/,? ?\bharness-owned\b/g, "").replace(/: (?:DEFECT|LIMIT|BLOCK|FLAG|UNMET|NOTE): /g, ": ").replace(/\s+/g, " ").trim();
+const CAUSE_NOTE: Readonly<Record<Cause, string>> = { change: "", person: "", environment: " (this machine, not the change)", loki: " (Loki's own limit, not the change)" };
+/** One open item as a person reads it, with whose fault it is not. */
+export const leftLine = (i: LeftItem, max = 220): string => `${clipWords(i.what, max).replace(/(?<!\.)\.$/, "")}${i.cause && !/not from the change/.test(i.what) ? CAUSE_NOTE[i.cause] : ""}`;
+const WHO: Readonly<Record<RunResult["who"], string>> = { you: "you", loki: "Loki", nobody: "nobody" };
+/** THE four lines. Every surface prints these and words none of them again: what is done, what is left, whose turn it is, and the one next step. */
+export function fourLines(r: RunResult): [name: "Done" | "Left" | "Who" | "Next", text: string][] {
+  const n = r.left.length;
+  return [["Done", r.done ?? (r.label === "ALREADY_SATISFIED" ? "the repository already did this before the run" : r.label === "VERIFIED" ? "the change is made, and the checks that cover it pass" : r.ended === "finished" ? "the request was not checked line by line" : "nothing was proven before it ended")],
+    ["Left", n === 0 ? "nothing" : n === 1 ? leftLine(r.left[0]!) : `${n} things`], ["Who", WHO[r.who]], ["Next", `${r.next.say.replace(/\.$/, "")}${r.next.command ? `: ${r.next.command}` : ""}`]];
+}
+/** How a label reads away from the terminal's Outcome line, which prints the outcome names docs/exit-codes.md lists, and which GitHub label and status it gets. The one table. */
+export const LABELS: Readonly<Record<string, { words: string; github: "safe" | "ready" | "needs"; state: "success" | "pending" | "failure" }>> = {
+  VERIFIED: { words: "VERIFIED", github: "safe", state: "success" }, ALREADY_SATISFIED: { words: "ALREADY DONE", github: "safe", state: "success" }, [DISPLAY_READY]: { words: DISPLAY_READY, github: "ready", state: "pending" },
+  PARTIAL: { words: "PARTIAL", github: "needs", state: "failure" }, FAILED: { words: "FAILED", github: "needs", state: "failure" }, STALLED: { words: "FAILED", github: "needs", state: "failure" },
+  BLOCKED: { words: "NEEDS ANSWER", github: "needs", state: "failure" }, BUDGET_STOP: { words: "STOPPED", github: "needs", state: "failure" }, CANCELLED: { words: "STOPPED", github: "needs", state: "failure" },
+};
+/** The result block of a pull request and of the issue comment: the label and the four lines, between two marks, so the last check's result takes the place
+ *  of the first one and whatever a person wrote around it stays. */
+export const RESULT_BEGIN = "<!-- loki-result -->", RESULT_END = "<!-- /loki-result -->";
+export function resultBlock(r: RunResult, notes: readonly string[] = []): string {
+  return [RESULT_BEGIN, `## Loki: ${labelOf(r.label).words}`, ...fourLines(r).flatMap(([name, text]) => [`- **${name}:** ${quoteSafe(text)}`, ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, 10).map((i) => `  - ${quoteSafe(leftLine(i))}`), ...(r.left.length > 10 ? [`  - and ${r.left.length - 10} more`] : [])] : [])]), ...(notes.length ? ["", "<details><summary>The last check</summary>", "", ...notes.map((n) => `- ${quoteSafe(n)}`), "", "</details>"] : []), RESULT_END].join("\n");
+}
+/** A text with this run's result block in place of the one it holds; null when it holds none. */
+export function withResultBlock(text: string, r: RunResult, notes: readonly string[] = []): string | null {
+  const a = text.indexOf(RESULT_BEGIN), b = text.indexOf(RESULT_END, a);
+  return a < 0 || b < 0 ? null : `${text.slice(0, a)}${resultBlock(r, notes)}${text.slice(b + RESULT_END.length)}`;
+}
+/** Text from the repository, a check or a model put on GitHub: one line, no path of this machine, no closing keyword, no mention, no markup. */
+export const quoteSafe = (t: string): string => noLocalPaths(t).replace(/[\r\n]+/g, " ").trim().replace(/<(?=[!/a-zA-Z])/g, "<\u200b").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)(?=[\w./-]*#\d|https?:)/gi, "$1 -$2");
+/** No path of the machine a run worked on leaves it: the checkout becomes ".", and the person's home becomes "~" and the system's temp folder "$TMPDIR". */
+export function noLocalPaths(t: string, repoDir?: string): string {
+  const own = repoDir && repoDir.length > 1 ? t.split(`/private${repoDir}`).join(".").split(repoDir).join(".") : t;
+  return own.replace(/(?:\/private)?\/var\/folders\/[^\s/'"`]+\/[^\s/'"`]+\/[A-Z]\b/g, "$$TMPDIR").replace(/(^|[^\w.-])(?:\/Users\/[^\s/'"`]+|\/home\/[^\s/'"`]+|\/root(?=\/))(?=\/|[\s'"`),;:]|$)/g, "$1~").replace(/\b[A-Za-z]:\\Users\\[^\s\\'"`]+/g, "~");
+}
+export const labelOf = (label: string): (typeof LABELS)[string] => LABELS[label] ?? { words: label, github: "needs", state: "failure" };
 /** Beside receipt.json, unsigned: written once, after the last step that can change how the run ended (the deep verify). No gate reads it. */
 export const RESULT_FILE = "result.json";
 export const writeRunResult = (runDir: string, r: RunResult): void => atomicWriteJson(`${runDir}/${RESULT_FILE}`, r);
