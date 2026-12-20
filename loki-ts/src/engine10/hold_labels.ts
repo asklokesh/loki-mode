@@ -1,6 +1,7 @@
 // #746: one plain sentence per hold kind, for the dashboard and `loki status`. New file: no existing module owns user-facing wording for hold
 // kinds (closure.ts owns their classification and is a calibration-list label file; a display table there would force a calibration run for a
 // change that cannot move a label). Display only: nothing here reads or changes a verdict. The raw receipt line is always kept beside it.
+import { escapeRegex } from "../util/regex_escape.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -418,7 +419,7 @@ const APP_WORDS: Readonly<Record<string, string>> = { "app boot": "the app does 
 export function lastCheckItems(last: LastCheck): DisplayItem[] {
   return lastRows(last).filter((c) => c.result === "fail" && !alreadyRed(c)).map((c): DisplayItem => {
     const app = APP_WORDS[c.name], raw = `last check: ${c.name}`;
-    if (c.name === "security scan" && c.attributed === true) return { kind: "secret match", class: "work", what: "a line this change adds looks like a secret", file: namesAndMore(c.secret_matches ?? [], 5) || (c.reason ?? null), todo: "Take the secret out of the change, or say in the pull request that it is not one", raw, cause: "change" };
+    if (c.name === "security scan" && c.attributed === true) return { kind: "secret match", class: "work", what: "a line this change adds seems to hold a secret at this line", file: namesAndMore(c.secret_matches ?? [], 5) || (c.reason ?? null), todo: "Take the secret out of the change, or say in the pull request that it is not one", raw, cause: "change" };
     if (c.attributed === true) return { kind: "check fails", class: "work", what: app ? `${app} with this change, and does without it` : "a check fails with this change and passes without it", file: app ? null : c.name, todo: "Run loki start on this task again to finish it", raw, cause: "change" };
     return { kind: "check not compared", class: "proof", what: `${app ?? "a check fails"} here, and Loki could not try it without this change`, file: app ? null : c.name, todo: "Decide whether this failure comes from the change", raw, cause: "loki" };
   });
@@ -577,7 +578,7 @@ export function withResultBlock(text: string, r: RunResult, notes: readonly stri
 /** Text from the repository, a check or a model put on GitHub: one line, no path of this machine, no closing keyword, no mention, no markup. */
 export const quoteSafe = (t: string): string => noLocalPaths(t).replace(/[\r\n]+/g, " ").trim().replace(/<(?=[!/a-zA-Z])/g, "<\u200b").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)(?=[\w./-]*#\d|https?:)/gi, "$1 -$2");
 /** One folder where a path starts and that folder's name ends: "/app" is in "see /app/a.ts", never in "acme/app#12", "@/app/x" or "/app-two". */
-const folderIn = (dir: string, start: string): RegExp => new RegExp(`(?:${start}|(?<=file://|(?:^|\\s)-[A-Za-z]))(?:/private)?${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w@%-]|\\.\\w)`, "g");
+const folderIn = (dir: string, start: string): RegExp => new RegExp(`(?:${start}|(?<=file://|(?:^|\\s)-[A-Za-z]))(?:/private)?${escapeRegex(dir)}(?![\\w@%-]|\\.\\w)`, "g");
 const HOMES: readonly RegExp[] = [...new Set([homedir(), ((): string => { try { return userInfo().homedir; } catch { return ""; } })()])].filter((h) => h.length > 1).map((h) => folderIn(h, "(?<![\\w./~-])"));
 /** THE EXIT of every text Loki prints or publishes about a run: the terminal, --json, result.json, the pull request, the status, the issue, Slack and the webhook all
  *  get a result whose texts went through here (runResultOf), and the body as a whole does too. No secret leaves (util/redact.ts maskOutbound), and no path of the

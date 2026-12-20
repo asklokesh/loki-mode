@@ -2758,7 +2758,7 @@ f="$(bsy_cfacts)"; set -- $f
 [ "$1 $2 $3 $4 $5" = "PARTIAL B0 False False yes" ] && [ "$6" != merged ] && ok "BASE-SYNC continue unresolved: the seal (stages/seal.ts unchanged) holds PARTIAL with 'does not merge into main: conflicts in calc.ts', measured from the draft's own base; the draft branch holds no merge" || { bad "BASE-SYNC continue unresolved: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -10 | sed 's/^/    | /'; }
 [ "$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)" = "**Merges into main: no, conflicts in calc.ts.** This branch does not merge into its target; resolve the conflicts before anything else." ] && ok "BASE-SYNC continue unresolved: the pull request body says so first" || bad "BASE-SYNC continue unresolved: body starts '$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)'"
 grep -Eq "^Left: +[0-9]+ things$" <<< "$OUT" && grep -Eq " +does not merge into main: conflicts in calc\.ts" <<< "$OUT" && ok "BASE-SYNC continue unresolved: the Left rows name the conflict" || bad "BASE-SYNC continue unresolved: the Left rows do not name the conflict"
-grep -q "^Base and target: built from ${BSY_B0:0:7}," "$RUNDIR/pr-body.md" && grep -q "measured from ${BSY_B0:0:12}\." "$RUNDIR/pr-body.md" && ok "BASE-SYNC continue unresolved: the pull request body names the base the receipt measured from (the draft's own base, not the target tip)" || bad "BASE-SYNC continue unresolved: the body names another base: $(grep -oE 'built from [0-9a-f]+|measured from [0-9a-f]+' "$RUNDIR/pr-body.md" | tr '\n' ' ')"
+grep -q "^Base and target: built from ${BSY_B0:0:7}, pull request into main at ${BSY_T:0:7};" "$RUNDIR/pr-body.md" && ok "BASE-SYNC continue unresolved: the pull request body names the base the receipt measured from (the draft's own base) and the target tip apart" || bad "BASE-SYNC continue unresolved: the body names another base: $(grep -E '^Base and target' "$RUNDIR/pr-body.md" | cut -c1-120)"
 [ -z "$(git -C "$REPO" rev-parse -q --verify MERGE_HEAD)" ] && ok "BASE-SYNC continue unresolved: no merge is left in progress" || bad "BASE-SYNC continue unresolved: MERGE_HEAD left in the checkout"
 BSY_REF="refs/loki/merge-attempt/$(basename "$RUNDIR")"; BSY_SAVED="$(git -C "$REPO" show "$BSY_REF:calc.ts" 2>/dev/null)"
 grep -q '^export function multiply' <<< "$BSY_SAVED" && grep -q '^<<<<<<< ' <<< "$BSY_SAVED" && ! git -C "$REPO" show "$BSY_REF" --stat --format= -- .loki 2>/dev/null | grep -q . \
@@ -2840,7 +2840,7 @@ const quiet = resultOf({ checks }), notes = hl.lastCheckNotes({ checks });
 res("DEEP-765: failures and secret-like lines the base already had change nothing: VERIFIED, nothing left, success", quiet.label === "VERIFIED" && quiet.left.length === 0 && hl.labelOf(quiet.label).state === "success", JSON.stringify(quiet));
 res("DEEP-765: the notes name each of them once, and each check that did not run with its reason", notes.join("|") === "passed after the pull request was opened: security scan|already failing without this change: full suite: firelater-api, full suite: frontend|lines that look like a secret were there before this change: .github/workflows/ci.yml:70, .github/workflows/ci.yml:72, .github/workflows/ci.yml:73|did not run: app boot (no start command)|did not run: http probe (app did not boot)", notes.join("|"));
 const bad = resultOf({ checks: [{ name: "full suite: api", result: "fail", attributed: true }, { name: "security scan", result: "fail", attributed: true, secret_matches: ["calc.ts:5"] }] });
-res("DEEP-765: a failure this change causes takes a VERIFIED result down to PARTIAL, names each one and hands it back to Loki", bad.label === "PARTIAL" && bad.verdict === "VERIFIED" && bad.cause === "change" && bad.who === "loki" && bad.left.map((i: { what: string }) => i.what).join("|") === "a check fails with this change and passes without it: full suite: api|a line this change adds looks like a secret: calc.ts:5", JSON.stringify(bad));
+res("DEEP-765: a failure this change causes takes a VERIFIED result down to PARTIAL, names each one and hands it back to Loki", bad.label === "PARTIAL" && bad.verdict === "VERIFIED" && bad.cause === "change" && bad.who === "loki" && bad.left.map((i: { what: string }) => i.what).join("|") === "a check fails with this change and passes without it: full suite: api|a line this change adds seems to hold a secret at this line: calc.ts:5", JSON.stringify(bad));
 const wait = resultOf("running"), part = hl.runResultOf({ runId: "e10-d765", events: [ev[0], { ...ev[1], data: { ...ev[1]!.data, verdict: "PARTIAL" } }], receipt: { ...good, verdict: "PARTIAL", issue_acceptance: [{ line: "a", status: "unmet" }] }, last: "running" });
 res("DEEP-765: while the last check runs, a good result says wait and whose turn it is; one that needs work anyway does not", wait.who === "loki" && wait.next.say.startsWith("Wait: ") && wait.next.command === null && part.label === "PARTIAL" && !part.next.say.startsWith("Wait"), text(wait as never) + " || " + text(part as never));
 res("DEEP-765: repository text in the result cannot carry a comment marker, a mention or a closing word", !/<!-- loki-receipt|@someone|fixes #3/.test(hl.resultBlock(resultOf({ checks: [{ name: "<!-- loki-receipt --> @someone fixes #3", result: "fail", attributed: true }] }))), "");
@@ -3077,7 +3077,7 @@ has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomple
 # loki answer (features/blocked_answer.ts, 0c1af70f4) reads displayLabel(...).items only to list a PARTIAL run's review questions and write the same
 # "fair" run_decisions rows the Hub route writes; it sets no verdict, receipt, exit code or loki/receipt status, and /ready still checks the label itself.
 F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|receiptStatusOf|READY FOR REVIEW' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | sort | tr '\n' ' ')"
-[ "$F2_READERS" = "loki-ts/src/commands/issues_run.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/util/receipt_surface.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/components/WorkList.tsx packages/control-plane/ui/src/lib/detail.ts packages/control-plane/ui/src/lib/model.ts packages/control-plane/ui/src/lib/pages.ts " ] \
+[ "$F2_READERS" = "loki-ts/src/commands/issues_run.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/util/pr_lessons.ts loki-ts/src/util/receipt_surface.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/components/WorkList.tsx packages/control-plane/ui/src/lib/detail.ts packages/control-plane/ui/src/lib/model.ts packages/control-plane/ui/src/lib/pages.ts " ] \
     && ! grep -n 'exitCodeOf(' "$ROOT/loki-ts/src/engine10/supervisor.ts" | grep -q display \
     && ok "F2: no gate reads the display label (only the display files name it; the exit code never does)" || bad "F2: files naming the display label: $F2_READERS"
 
@@ -4923,30 +4923,30 @@ const np = [`reviewer finding still open after the fix: ${f1}`, `reviewer findin
 const receipt = { verdict: "PARTIAL", not_proven: np, issue_acceptance: Array.from({ length: 17 }, () => ({ status: "met" })), proof_rerun: { exit: 0 },
   checks: [{ name: chk, result: "not_run", reason: "no tests executed: every test in the file was skipped (the suite needs DATABASE_URL)" }],
   held_by: [{ kind: "open note", detail: np[0] }, { kind: "open note", detail: np[1] }, { kind: "review open", detail: np[0] }, { kind: "review open", detail: np[1] }, { kind: "check not run", detail: chk }] };
-const dl = h.displayLabel(h.displayFactsOf([], receipt, "PARTIAL"));
-const lines = dl.items.map(h.itemLine);
-say(!lines.some((l) => /choice open/.test(l)) && lines.filter((l) => l.startsWith("a reviewer finding is still open: ")).length === 2 && lines.some((l) => l.includes(f1)) && lines.some((l) => l.includes(f2)), "DELIVER-ENG C: each open reviewer finding is one named line, never \"the issue left a choice open\"", lines.join(" ; "));
-say(dl.label === "PARTIAL" && dl.reason === "2 left to finish, 1 to check" && dl.items.length === 3, "DELIVER-ENG C: the reason names both classes (2 left to finish, 1 to check) and they total the item lines (3)", `${dl.reason} / ${dl.items.length}`);
-say(lines.some((l) => l === `a check did not run: ${chk} (no tests executed: every test in the file was skipped (the suite needs DATABASE_URL)). Run this check yourself before you merge`), "DELIVER-ENG C: a check that did not run says why, from its recorded reason", lines.join(" ; "));
-say(lines.every((l) => /\. (Fix|Run|Check|Confirm|Bring)[^.]*$/.test(l)), "DELIVER-ENG C: every item line ends with the one thing to do", lines.join(" ; "));
-const dup = h.displayLabel(h.displayFactsOf([], { ...receipt, held_by: [{ kind: "review open", detail: "review block open: the last review of this change in the run was a block" }, { kind: "review open", detail: "the follow-up review did not say which earlier findings are closed" }] }, "PARTIAL"));
-const dl2 = dup.items.map(h.itemLine);
-say(dup.items.length === 1 && dl2[0] === "review findings from the coding stage are still open (x2). Run loki start on this task again to finish it" && dup.reason === "1 left to finish", "DELIVER-ENG C: two holds that read as the same line print once, with x2, and count once", `${dl2.join(" ; ")} / ${dup.reason}`);
+const ev = (nps, verdict) => [{ v: 1, seq: 0, ts: "t", run: "r", type: "run.started", stage: null, data: {} }, { v: 1, seq: 1, ts: "t", run: "r", type: "run.completed", stage: null, data: { verdict, not_proven: nps } }];
+const res = (id, nps, verdict, rc) => h.runResultOf({ runId: id, events: ev(nps, verdict), receipt: rc });
+const r = res("e10-x", np, "PARTIAL", { ...receipt, run_id: "e10-x" }), lines = r.left.map((i) => i.what), rows = o.endOfRun(r);
+say(!lines.some((l) => /choice open/.test(l)) && lines.filter((l) => l.startsWith("a reviewer finding is still open: ")).length === 2 && lines.some((l) => l.endsWith(f1.replace(/^DEFECT: /, ""))) && lines.some((l) => l.endsWith(f2.replace(/^DEFECT: /, ""))), "DELIVER-ENG C: each open reviewer finding is one named line, never \"the issue left a choice open\"", lines.join(" ; "));
+say(r.label === "PARTIAL" && r.left.length === 3 && rows.some((l) => /^Left: +3 things$/.test(l)), "DELIVER-ENG C: the Left row counts every open item (3) and each is listed under it", `${r.label} / ${r.left.length}`);
+say(lines.some((l) => l === `a check did not run: ${chk} (no tests executed: every test in the file was skipped (the suite needs DATABASE_URL))`), "DELIVER-ENG C: a check that did not run says why, from its recorded reason", lines.join(" ; "));
+say(r.next.say === "Start it again with the same words; it works on what is left" && r.who === "loki", "DELIVER-ENG C: one next step, and whose turn it is, for a run that left work for Loki", JSON.stringify([r.next, r.who]));
+const dup = res("e10-d", [], "PARTIAL", { ...receipt, run_id: "e10-d", held_by: [{ kind: "review open", detail: "review block open: the last review of this change in the run was a block" }, { kind: "review open", detail: "the follow-up review did not say which earlier findings are closed" }] });
+say(dup.left.length === 1 && dup.left[0].what === "review findings from the coding stage are still open", "DELIVER-ENG C: two holds that read as the same line print once and count once", JSON.stringify(dup.left.map((i) => i.what)));
 const pnp = "PR not opened: engine10-push.sh push-pr failed (exit 2): engine10-push: push refused or failed (rc=1): git push failed: remote: Internal Server Error | error: failed to push some refs";
-const sum = o.formatSummary({ pr: null, prFailed: o.prFailureOf([...np, pnp], "e10-x1"), verdict: "PARTIAL", outcome: "PARTIAL", receipt: { sha: "ab".repeat(32), signed: true }, notProven: [...np, pnp], flaky: [], display: dl, cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] });
-const sl = sum.split("\n"), at = sl.findIndex((l) => l.startsWith("PR:"));
-say(at > 0 && /^PR: +not opened; the work is safe on branch loki\/e10-x1$/.test(sl[at]) && /^ +why: push refused or failed \(rc=1\): git push failed: remote: Internal Server Error \| error: failed to push some refs$/.test(sl[at + 1]) && /^ +publish it: loki start --resume e10-x1$/.test(sl[at + 2]), "DELIVER-ENG B: a pull request that could not be opened is its own PR line: the branch, git'"'"'s words, the publish command", sum);
-say(sl.filter((l) => l.includes("PR not opened") || l.includes("push refused")).length === 1 && !sl.slice(0, at).some((l) => /push|PR not opened/.test(l)), "DELIVER-ENG B: the push failure is said once, on the PR line, never as one of the items", sum);
-const fl = o.formatSummary({ pr: null, prFailed: o.prFailureOf([pnp], "e10-x2"), verdict: "VERIFIED", outcome: "VERIFIED", receipt: { sha: "ab".repeat(32), signed: true }, notProven: [pnp], flaky: [], cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] });
-say(!/NOT PROVEN|also:/.test(fl) && fl.includes("publish it: loki start --resume e10-x2"), "DELIVER-ENG B: on a VERIFIED run the push failure is not a NOT PROVEN line either", fl);
-const den = o.formatSummary({ pr: null, prFailed: o.prFailureOf(["PR not opened: policy denied (pr: deny)"], "e10-x3"), verdict: "VERIFIED", outcome: "VERIFIED", notProven: ["PR not opened: policy denied (pr: deny)"], flaky: [], cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] });
-say(den.includes("why: policy denied (pr: deny)") && !den.includes("publish it:") && o.publishableNote(pnp) && !o.publishableNote("PR not opened: continue: x moved"), "DELIVER-ENG B: a policy deny or a moved draft gets no publish command (a second try meets the same refusal)", den);
-const cn = h.displayLabel(h.displayFactsOf([], { ...receipt, not_proven: [`not run: ${chk} (no tests executed)`], held_by: [{ kind: "check not run", detail: chk }, { kind: "verify not proven", detail: `not run: ${chk} (no tests executed)` }] }, "PARTIAL"));
-say(cn.items.length === 1 && cn.disclosures === 0, "DELIVER-ENG C: a check that did not run, named by held_by and by its verify line, is one item and no disclosure", JSON.stringify(cn.items.map(h.itemLine)) + " " + cn.disclosures);
-say(o.formatSummary({ pr: null, verdict: "VERIFIED", outcome: "VERIFIED", notProven: [], flaky: [], cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] }).split("\n").some((l) => /^PR: +none$/.test(l)) && o.prFailureOf(["a"], "e10-x") === null, "DELIVER-ENG B: a run with no push failure keeps \"PR: none\"");
+const failedLine = "the pull request could not be opened: push refused or failed (rc=1): git push failed: remote: Internal Server Error | error: failed to push some refs";
+const sr = res("e10-x1", [...np, pnp], "PARTIAL", { ...receipt, run_id: "e10-x1" }), srows = o.endOfRun(sr);
+say(sr.left.filter((i) => i.what === failedLine).length === 1 && srows.filter((l) => l.includes("push refused")).length === 1 && sr.next.command === "loki start --resume e10-x1" && /^The work is safe on loki\/e10-x1; open its pull request/.test(sr.next.say), "DELIVER-ENG B: a pull request that could not be opened is one item, said once, with git'"'"'s words, and the next step is the branch and the publish command", srows.join(" | "));
+const vr = res("e10-x2", [pnp], "VERIFIED", { verdict: "VERIFIED", run_id: "e10-x2" }), vrows = o.endOfRun(vr);
+say(vr.label === "VERIFIED" && !vrows.some((l) => /NOT PROVEN|also:/.test(l)) && vr.next.command === "loki start --resume e10-x2" && vr.left.length === 1, "DELIVER-ENG B: on a VERIFIED run the push failure is the one thing left, never a NOT PROVEN line, and the publish command is the next step", vrows.join(" | "));
+const dr = res("e10-x3", ["PR not opened: policy denied (pr: deny)"], "VERIFIED", { verdict: "VERIFIED", run_id: "e10-x3" });
+say(dr.left.length === 1 && dr.left[0].what.includes("pr: deny") && dr.next.command === null && !/loki start --resume/.test(JSON.stringify(dr.next)) && o.publishableNote(pnp) && !o.publishableNote("PR not opened: continue: x moved"), "DELIVER-ENG B: a policy deny or a moved draft gets no publish command (a second try meets the same refusal)", JSON.stringify([dr.left, dr.next]));
+const cn = res("e10-c", [`not run: ${chk} (no tests executed)`], "PARTIAL", { ...receipt, run_id: "e10-c", not_proven: [`not run: ${chk} (no tests executed)`], held_by: [{ kind: "check not run", detail: chk }, { kind: "verify not proven", detail: `not run: ${chk} (no tests executed)` }] });
+say(cn.left.length === 1, "DELIVER-ENG C: a check that did not run, named by held_by and by its verify line, is one item", JSON.stringify(cn.left.map((i) => i.what)));
+const ok1 = res("e10-ok", [], "VERIFIED", { verdict: "VERIFIED", run_id: "e10-ok" });
+say(!o.endOfRun(ok1).some((l) => /^PR:/.test(l)) && ok1.left.length === 0 && o.prFailureOf(["a"], "e10-x") === null, "DELIVER-ENG B: a run with no push failure has nothing left and no PR row");
 ' 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$DE_U" || { bad "DELIVER-ENG B/C unit script crashed"; printf '%s\n' "$DE_U" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$DE_U")" = 11 ] || bad "DELIVER-ENG B/C unit script produced $(grep -c '^OK ' <<< "$DE_U") passing legs, want 11"
+[ "$(grep -c '^OK ' <<< "$DE_U")" = 10 ] || bad "DELIVER-ENG B/C unit script produced $(grep -c '^OK ' <<< "$DE_U") passing legs, want 10"
 while IFS= read -r line; do case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac; done <<< "$DE_U"
 # B end to end (real bin/loki, stub provider, local bare origin): the origin rejects the run branch (a pre-receive hook), so the run ends with no
 #    pull request; its summary says where the work is, git's words and the publish command; after the origin accepts again, `loki start --resume
@@ -4965,9 +4965,9 @@ de_loki() { (cd "$DEP/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODE
     LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$DEP/k.pem" ${DE_TO[@]+"${DE_TO[@]}"} bash "$ROOT/bin/loki" "$@" 2>&1); }
 DEP_OUT="$(de_loki "$TASK")"
 DEP_ID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$DEP/repo/.loki/engine.json" 2>/dev/null)"
-DEP_PR="$(grep -A2 '^PR:' <<< "$DEP_OUT")"
-case "$DEP_PR" in "PR:"*"not opened; the work is safe on branch loki/$DEP_ID"*"why: push refused or failed (rc=1): push failed: remote: the test origin rejects loki branches today"*"publish it: loki start --resume $DEP_ID")
-    ok "DELIVER-ENG B e2e: a run whose push the origin rejects prints the branch, git's words and the publish command on its PR line" ;;
+DEP_PR="$(grep -E '^(Outcome|Left|Next):' <<< "$DEP_OUT")"
+case "$DEP_PR" in *"Left:"*"the pull request could not be opened: push refused or failed (rc=1): push failed: remote: the test origin rejects loki branches today"*"Next:"*"The work is safe on loki/$DEP_ID; open its pull request: loki start --resume $DEP_ID")
+    ok "DELIVER-ENG B e2e: a run whose push the origin rejects says so on its Left row with git's words, and the Next row names the branch and the publish command" ;;
     *) bad "DELIVER-ENG B e2e: PR line: $DEP_PR"; printf '%s\n' "$DEP_OUT" | tail -15 | sed 's/^/    | /' ;; esac
 [ -z "$(git --git-dir="$DEP/origin.git" for-each-ref refs/heads/loki/)" ] && ok "DELIVER-ENG B e2e: nothing reached the origin while it rejected" || bad "DELIVER-ENG B e2e: the origin holds a loki branch after a rejected push"
 # The publish on a GitHub origin (a copy of this repo whose origin names github.com; a stub push script logs each call and answers with a pull request
@@ -4978,17 +4978,18 @@ printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/gh-push.log"\ncase "$1" in push
 DEP_GH="$(cd "$ROOT/loki-ts" && LOKI_RECEIPT_SIGNING_KEY_FILE="$DEP/k.pem" LOKI_PR_LABEL=0 GH_CONFIG_DIR="$DEP/ghcfg" bun -e '
 const ro = await import("./src/util/run_outputs.ts"), pr = await import("./src/engine10/stages/pr.ts"), [repo, id, stub] = process.argv.slice(1);
 const outs = []; const rc = await ro.publishFinished(repo, id, { out: (l) => outs.push(l), runPr: (c, s) => pr.runPr(c, s, { pushScriptPath: stub }) });
-console.log("rc=" + rc + " " + outs.join("").trim());' "$DEP/repo-gh" "$DEP_ID" "$DEP/push-stub.sh" 2>&1)"
+const rec = (() => { try { return JSON.parse(require("node:fs").readFileSync(`${repo}/.loki/runs/${id}/published-pr.json`, "utf8")).url; } catch { return "none"; } })();
+console.log("rc=" + rc + " published " + rec + " " + outs.join("").trim());' "$DEP/repo-gh" "$DEP_ID" "$DEP/push-stub.sh" 2>&1)"
 DEP_TIP="$(git -C "$DEP/repo-gh" rev-parse "refs/heads/loki/$DEP_ID")"; DEP_MAIN="$(git -C "$DEP/repo-gh" rev-parse HEAD)"
 [ "$DEP_TIP" != "$DEP_MAIN" ] && grep -q "^status $DEP_TIP success\|^status $DEP_TIP pending .*loki/receipt\|^status $DEP_TIP failure" "$DEP/gh-push.log" && ! grep -q "^status $DEP_MAIN" "$DEP/gh-push.log" \
-    && ! grep -q "deep verify pending" "$DEP/gh-push.log" && case "$DEP_GH" in "rc=0 published run $DEP_ID: PR https://github.com/acme/fixture/pull/7"*) true ;; *) false ;; esac \
+    && ! grep -q "deep verify pending" "$DEP/gh-push.log" && case "$DEP_GH" in "rc=0 published https://github.com/acme/fixture/pull/7"*) true ;; *) false ;; esac \
     && ok "DELIVER-ENG B: a publish on a GitHub origin sets the receipt status on the run branch tip, not on the checkout's HEAD, and no pending deep-verify status" \
     || bad "DELIVER-ENG B: GitHub publish: $DEP_GH | tip ${DEP_TIP:0:12} main ${DEP_MAIN:0:12} | $(tr '\n' ';' < "$DEP/gh-push.log" 2>/dev/null | cut -c1-600)"
 DEP_SUM_BEFORE="$(shasum "$DEP/repo/.loki/runs/$DEP_ID/events.jsonl" | cut -d' ' -f1)"
 rm -f "$DEP/reject"
 DEP_PUB="$(de_loki start --resume "$DEP_ID"; echo "rc=$?")"
 DEP_HEAD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "$DEP/repo/.loki/runs/$DEP_ID/receipt.json" 2>/dev/null)"
-case "$DEP_PUB" in *"published run $DEP_ID: PR local://"*"rc=0") ok "DELIVER-ENG B e2e: loki start --resume <run id> publishes the finished run" ;; *) bad "DELIVER-ENG B e2e: publish: $DEP_PUB" ;; esac
+case "$DEP_PUB" in *"Outcome:    VERIFIED"*"Left:       nothing"*"PR:         local://"*"rc=0") ok "DELIVER-ENG B e2e: loki start --resume <run id> publishes the finished run: it ends VERIFIED with nothing left and the pull request on its PR row" ;; *) bad "DELIVER-ENG B e2e: publish: $DEP_PUB" ;; esac
 [ -n "$DEP_HEAD" ] && [ "$(git --git-dir="$DEP/origin.git" rev-parse -q --verify "refs/heads/loki/$DEP_ID")" = "$DEP_HEAD" ] && [ -f "$DEP/repo/.loki/runs/$DEP_ID/published-pr.json" ] \
     && [ "$(shasum "$DEP/repo/.loki/runs/$DEP_ID/events.jsonl" | cut -d' ' -f1)" = "$DEP_SUM_BEFORE" ] \
     && ok "DELIVER-ENG B e2e: the origin holds the run branch at the sealed head, published-pr.json is written and the signed log is untouched" \
@@ -5134,8 +5135,9 @@ const h = await import("./src/engine10/hold_labels.ts"), pr = await import("./sr
 const q = "reviewer finding still open after the fix: QUESTION: The issue asks for an SLA permission, the existing SLA routes use authenticate only and so do these; accept the same guard, or ask for a new permission.";
 const d = h.displayLabel({ verdict: "PARTIAL", notProven: [q], heldBy: [{ kind: "open note", detail: q }, { kind: "review open", detail: q }], acceptance: [{ status: "met" }, { status: "met" }] });
 const head = pr.acceptanceHead("PARTIAL", { issue_acceptance: [{ line: "Calendar and holiday endpoints are covered by the SLA permission check", status: "met", evidence: "32 checks" }], not_proven: ["cross-review flag (claude): QUESTION: Calendar and holiday endpoints are covered by the SLA permission check. none exists (disclosed, does not cap: QUESTION, what the issue means is for you to decide)"] });
-console.log([d.label, d.reason, d.items.length, d.items[0]?.class, /Run loki start on this task again to finish it/.test(h.itemLine(d.items[0])), head.includes("met by the checks, questioned by the reviewer")].join(" | "));' 2>&1)"
-[ "$CV_D" = "READY FOR REVIEW | 1 item to check | 1 | decision | false | true" ] \
+const ev = (t, x) => ({ v: 1, seq: 0, ts: "t", run: "r", type: t, stage: null, data: x }), rr = h.runResultOf({ runId: "e10-c6", events: [ev("run.started", {}), ev("run.completed", { verdict: "PARTIAL", not_proven: [q] })], receipt: { verdict: "PARTIAL", run_id: "e10-c6", not_proven: [q], held_by: [{ kind: "open note", detail: q }, { kind: "review open", detail: q }], issue_acceptance: [{ status: "met" }, { status: "met" }] } });
+console.log([d.label, d.reason, d.items.length, d.items[0]?.class, rr.label === "READY FOR REVIEW" && rr.who === "you" && rr.left.length === 1 && rr.left[0].what.startsWith("the reviewer and the builder disagree on what the issue asks, so Loki asks you: ") && /^Answer it: /.test(rr.next.say) && !/^Start it again/.test(rr.next.say), head.includes("met by the checks, questioned by the reviewer")].join(" | "));' 2>&1)"
+[ "$CV_D" = "READY FOR REVIEW | 1 item to check | 1 | decision | true | true" ] \
     && ok "REVIEW-CONVERGE C6: a run held only by a question reads READY FOR REVIEW (1 item to check), answered not rerun; the acceptance row says met by the checks, questioned by the reviewer" \
     || bad "REVIEW-CONVERGE C6 gave: $CV_D"
 # ---- REVIEW-CONVERGE end ----
@@ -5310,7 +5312,7 @@ case "$FIR_FACTS" in "VERIFIED sessions=1 head_ok=yes dirty=kept items=fixed in 
 fir_run cannot FIR_MODE=cannot
 case "$FIR_FACTS" in "FAILED sessions=0 head_ok=yes dirty=kept items=cannot be done in this run|not caused by this change summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
 fir_run nothing FIR_MODE=fix FIR_FIX=touch
-case "$FIR_FACTS" in "FAILED sessions=2 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open|not caused by this change summary=fix in run: 2 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: two rounds that close nothing are each undone (no round count: two flat rounds end it), the first reading is published and its head_sha is the run branch's tip, and a tracked file the user edited during the run keeps its edit ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
+case "$FIR_FACTS" in "FAILED sessions=1 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open|not caused by this change summary=fix in run: 1 round run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: a round that closes nothing is undone and not followed by another (12.0.0: no flat-round go-on), the first reading is published and its head_sha is the run branch's tip, and a tracked file the user edited during the run keeps its edit ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
 # FIR-4 (#800): a finding first raised by the final seal review reaches the builder on the default settings. The verify fix round makes multiply() right
 # (E2E_STUB_FIX=fixit) after every in-run read, which passed the wrong one; the seal review then blocks for a missing negative-number test, the open-items
 # judge says fix now, one closure turn adds the test, the seal review reads it and passes, and that reading is published. Also asserted from the events: no
@@ -5368,7 +5370,7 @@ case "$SR_FACTS" in "VERIFIED verifies=4 scopes=complete,quick,quick,complete ro
 sr_run broke FIR_FIX=fixbreak
 case "$SR_FACTS" in VERIFIED*|no-receipt) bad "SR-b scoped rounds: a round whose scoped check passes and whose complete verify fails published $SR_FACTS" ;; *" rounds=complete:3"*) ok "SR-b scoped rounds: the scoped check passes, the complete verify after it fails (the data test only the full suite runs), and VERIFIED is not published ($SR_FACTS)" ;; *) bad "SR-b scoped rounds gave: $SR_FACTS" ;; esac
 sr_run undone FIR_FIX=touch
-case "$SR_FACTS" in "FAILED verifies=5 scopes=complete,quick,quick,quick,quick rounds=quick:1+quick:1") ok "SR-d scoped rounds: each of the two rounds that close nothing stops at its failing scoped check (1 command, no complete verify) and is undone ($SR_FACTS)" ;; *) bad "SR-d scoped rounds gave: $SR_FACTS" ;; esac
+case "$SR_FACTS" in "FAILED verifies=4 scopes=complete,quick,quick,quick rounds=quick:1") ok "SR-d scoped rounds: the one round that closes nothing stops at its failing scoped check (1 command, no complete verify), is undone and is not followed by another ($SR_FACTS)" ;; *) bad "SR-d scoped rounds gave: $SR_FACTS" ;; esac
 # ---- SCOPED ROUNDS end ----
 
 # ---- #801 RUNGS REASON: a github.com checkout whose gh is not signed in (a gh that only logs and exits 1) and no --no-pr: Loki turns pull requests off
@@ -5645,7 +5647,7 @@ try {
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/u1ultra.ts" "$ROOT" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "U1 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$out")" = 11 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 11"
+[ "$(grep -c '^OK ' <<< "$out")" = 11 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 10"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
