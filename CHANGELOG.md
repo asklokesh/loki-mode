@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v12.0.0 - One change, one record: a second start goes on where the first one stopped, and nothing is built twice
+
+### What is better
+- **A start takes the next step instead of beginning again.** Loki keeps one record per issue. `loki start` on the same issue goes on with the stopped run or the open pull request, answers review comments, says when nothing is left, or starts. It prints how many runs the work has had and what they cost.
+- **Work that is already there is not built again.** When the code already does what the issue asks, the run ends before the build and names the evidence.
+- **You see dollars while it runs.** The quote comes from the runs that finished in your repository, failed ones included, or says there is no history. Loki tells you when a run passes twice its quote. It sets no limit you did not ask for.
+- **Large work no longer starts many agents on its own.** You ask for that by name.
+- **Loki runs the checks it can run.** When a test needs PostgreSQL or Redis and the program is installed, Loki starts an empty one for it, also to show that the test fails without the change.
+- **One result, said once.** The terminal, the pull request, the comments and the Hub show the same four things: what is done, what is left, who does it, and the next step.
+- **Every open item names its cause:** the change, the machine, Loki itself, or a decision only you can take. A run you stopped reads stopped, not failed.
+- **The Hub shows one row per piece of work,** opens on what needs a person, and takes merged work out of the list. Text no longer runs over other text, and a test opens the pages to check it. The Hub always starts the Loki it was installed with.
+- **Less to keep.** The shipped code is about 5,000 lines smaller.
+
+### Upgrading: what changes for you
+- The Hub on your own machine asks for a sign-in. Run `loki dashboard`. Scripts that call its API send the token in `~/.loki/control/token`.
+- A commit hook that refuses Loki's commit is obeyed. Loki tries to fix what the hook says; if it cannot, the work stays in your folder.
+- `--fresh` closes the pull request it replaces, once the new one is open.
+- Starting an issue with nothing left to do ends with exit code 0. It was 2.
+- `loki/receipt` is the one status Loki sets. If a branch rule requires `loki/deep-verify`, change it.
+- Usage reports are off unless you turn them on.
+- Loki's own notes no longer appear in your pull requests.
+- Old command names that were already renamed or hidden are removed. Each prints the name to use.
+- The full list is in docs/INSTALLATION.md under "Upgrading to 12.0.0".
+
+### Shown on real issues before this release
+- A small bug fix: VERIFIED in 8 minutes for $0.85, then a review comment on its pull request answered, with the whole pull request checked again.
+- A large issue, 20 files, in plain sessions: all 8 things asked for proven in 23 minutes for $3.05, one changed test left for a person to look at.
+- An issue whose work was already merged: ended in 63 seconds for $0.16, naming the pull request that did it and the tests that pass.
+- An issue that had one check open: finished in 144 seconds with no build session.
+- A database change: VERIFIED, with a PostgreSQL that Loki started for its test.
+
+### Not shown yet
+- A change whose test reaches the code only over HTTP can still end PARTIAL although the test fails without the change. Loki says so and keeps the pull request a draft (#873).
+- Long goals run as parts (`--program`) and the Hub pages for them have been tested with made-up goals only.
+- Company sign-in, GitHub Enterprise Server in the start path, and audit export are planned for 12.1.
+
+### Truth meter
+- Truth meter: not measured on this candidate (4927b918c); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (4927b918c).
+- False VERIFIED set: not run on this candidate (4927b918c).
+- Blind score: not run on this candidate (4927b918c).
+- Real runs: not run on this candidate (none recorded for v12.0.0).
+
 ## v11.251.0 - Loki verify runs more pull requests' own tests, and Loki no longer blames a change for an app that does not start without it either
 
 Measured on the same 40 random merged pull requests from 21 public repositories as the two releases before, on GitHub's own runners with a 300 second limit per run. All 40 finished: 0 blocked, 0 red, 12 TESTED (11.250.0: 5) and 28 NOT PROVEN (35). 5 of the 12 say that the package's full suite could not be judged, so other tests were not checked. 20 of the 28 still fail inside Loki's container, and 4 test only code that is new in the pull request.

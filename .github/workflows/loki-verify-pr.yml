@@ -9,7 +9,7 @@
 #   jobs:
 #     loki:
 #       permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-#       uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v11.251.0
+#       uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v12.0.0
 # Call it from a pull_request workflow only, never pull_request_target: on pull_request a fork's run gets a
 # read-only token and no secrets, so the pull request's code can never reach a write token.
 #
@@ -40,7 +40,7 @@ on:
         description: 'loki-mode npm version to install: an exact x.y.z release (never latest). Keep it equal to the tag this workflow is called at.'
         type: string
         required: false
-        default: '11.251.0'
+        default: '12.0.0'
       require-verified:
         description: 'Fail the report job and the "Loki verify" check unless the result is VERIFIED on the default branch (a TESTED result then blocks a merge that requires the check).'
         type: boolean
