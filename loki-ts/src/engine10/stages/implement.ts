@@ -313,14 +313,14 @@ async function measureProof(ctx: RunContext, signal: AbortSignal, rounds: ThinPr
 /** A continued run whose open items need no change in the code: no session builds or writes a proof. The stored proof script of the earlier attempt runs on this
  *  tree, and verify then runs the checks, the open one included. null: a check of the proof fails here, so it is the work of an ordinary build session, which
  *  is told only that. A script that cannot start is written anew by the prover alone (sealExistingThin). */
-async function checksOnly(ctx: RunContext, signal: AbortSignal, from: { dir: string; run_id: string }): Promise<StageResult | null> {
+async function checksOnly(ctx: RunContext, signal: AbortSignal, from: { dir: string; run_id: string; whole?: boolean /* the check of the whole pull request after a fix: what fails is its result, and the next start works on it */ }): Promise<StageResult | null> {
   const o = ctx.outputs(), rounds: ThinProofDeps["proofRounds"] = [], applied: StageResult = { status: "completed", data: { exit: "done", checks_only: true, impacted_tests: impactedTests(ctx), iteration_ids: [] } };
   const sd = createSessionScratch(ctx.runDir); process.once("exit", () => { if (existsSync(sd.dir)) writeExitCleanup(ctx.runDir, cleanupSessionScratch(sd)); });
   writeProofKit(sd.dir, labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks);
   const reused = reusePriorProof(ctx.runDir, sd.dir), pr = reused && !signal.aborted ? (await measureProof(ctx, signal, rounds)).pr : null; cleanupSessionScratch(sd);
   if (!reused || reusedProofDidNotStart(pr)) return sealExistingThin(ctx, signal, applied);
   const failing = (pr!.checks ?? []).filter((c) => !c.ok);
-  if (failing.length) { Object.assign(o.intake ?? {}, { task: (await import("../../commands/issues_run.ts")).failedCheckIsWork(ctx.runDir, String(o.intake?.task ?? ""), failing.map((c) => `${c.what}: ${c.out ?? ""}`.replace(/\s+/g, " ").trim().slice(0, 600)), Object.values(pr!.lines).filter((l) => l.proved > 0 && l.failed === 0).length) }); return null; } // in place: every later reader of the request sees it
+  if (failing.length && !from.whole) { Object.assign(o.intake ?? {}, { task: (await import("../../commands/issues_run.ts")).failedCheckIsWork(ctx.runDir, String(o.intake?.task ?? ""), failing.map((c) => `${c.what}: ${c.out ?? ""}`.replace(/\s+/g, " ").trim().slice(0, 600)), Object.values(pr!.lines).filter((l) => l.proved > 0 && l.failed === 0).length) }); return null; } // in place: every later reader of the request sees it
   const change = checkedChange(readReceiptJson(join(from.dir, "receipt.json"))), built = buildReviewOf(readEvents(join(from.dir, "events.jsonl")).findLast((e) => e.type === "stage.completed" && e.stage === "implement")?.data, from.run_id);
   return { ...applied, data: { ...applied.data, proof_author: { status: "script", reused_from: reused.from, iteration_ids: [], restored: [], created: [], rounds: 0 }, proof_rounds: rounds, ...(change ? { checked_change: { ...change, ...(built ? { build_review: built } : {}) } } : {}) } };
 }
