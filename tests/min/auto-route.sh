@@ -684,7 +684,7 @@ has "roles typo on a real run: --dev-model sonet exits before any session, namin
 # reader that finds nothing all build the whole request. Real git repo, real planStage, startAlreadyCheck and runMachine; fake sessions and judge, no model call.
 # Planted defects, each turns its leg red: plan.ts drops the `if (check && und.already)` stop (A1, A5: implement starts); alreadyThere ignores readerMissing (A6); alreadyThere returns "nothing" without
 # evidence (A3); alreadyBlock returns "", or implement.ts leaves it out of the brief (A2, A7); readerAnswer reads the marker line only (A6); alreadyDoneCheckOn ignores
-# the judge (A7); plan.ts passes no alreadyRefuted, or alreadyChecks runs nothing (A8); plan.ts asks ALREADY_ASK on every run (A4); settleAlreadyCheck never waits for the reader (A1).
+# the judge (A7); already_done.ts citedPerLine returns `there` (A9); plan.ts passes no alreadyRefuted, or alreadyChecks runs nothing (A8); plan.ts asks ALREADY_ASK on every run (A4); settleAlreadyCheck never waits for the reader (A1).
 cat > "$T/there.ts" <<'TS'
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -733,6 +733,10 @@ leg("A6b missing things on lines of their own are read like those on the marker 
 const a7 = await run("unanswered", { judge: null, reader: "src/f.ts:1 exports frobnicate MISSING: the README section" }), b7 = (await a7.build()).brief, b7b = (await (await run("plain-brief", { judge: null, reader: null })).build()).brief;
 leg("A7 a reader's answer is bought only when a model can judge it, and one that no answer settled goes to the build session to check first", b7.includes("Check it first.") && b7.includes("- src/f.ts:1 exports frobnicate\n") && b7.includes("Missing, by that report:\n- the README section") && b7b.length > 0 && !b7b.includes("Check it first.")
   && ik.alreadyDoneCheckOn("issue", {}) && !ik.alreadyDoneCheckOn("issue", { LOKI_JUDGE: "off" }) && !ik.alreadyDoneCheckOn("issue", { LOKI_E10_ALREADY_DONE_CHECK: "0" }), { b7: b7.slice(-900) });
+const L2 = "defrobnicate() returns 0", half = { ...answer({ missing: "nothing", evidence: ["src/f.ts:1 exports frobnicate"], left: [] }), acceptance: [{ line: "frobnicate() returns 1", source: "stated" }, { line: L2, source: "stated" }] }, a9 = await run("half", { judge: half }), { p: r9, brief: b9 } = await a9.build();
+const per = (ev: string[], lines = ["one", "two"], missing = "nothing") => { const s = { already: { missing, evidence: ev, left: missing === "little" ? ["x"] : [] } }, r = ad.citedPerLine(ad.alreadyThere(s), s, lines, a9.ctx.repoDir, repoMap.files); return `${r.missing}:${r.left.join("+")}`; }, T9 = "tests/frobnicate.test.ts:1 tests it", F9 = "src/f.ts:1 exports it";
+leg("A9 each line of the request needs a citation of its own: a line with none, with one already used or with a file that is not there is built, and none at all builds everything", r9.data["already_satisfied"] === undefined && b9.includes(`Missing:\n- ${L2}`) && b9.includes("Build only what is missing")
+  && [per([F9, T9]), per([F9]), per([F9, ""]), per([F9, F9]), per([F9, "src/gone.ts:1 does it"]), per(["", ""]), per([F9, ""], undefined, "little"), per([F9], [])].join() === "nothing:,little:two,little:two,little:two,little:two,unknown:,little:x+two,nothing:", { r9, b9: b9.slice(-600), p: [per([F9, T9]), per([F9]), per([F9, ""]), per([F9, F9]), per([F9, "src/gone.ts:1 does it"]), per(["", ""]), per([F9, ""], undefined, "little"), per([F9], [])] });
 const testOf = (n: number) => `import { expect, test } from "bun:test";\ntest("one", () => { expect(frobnicate()).toBe(${n}); });\n`, testMapHere = testMap as { sourceRefs?: unknown }; testMapHere.sourceRefs = { f: ["tests/frobnicate.test.ts"] }; said = "";
 const a8 = await run("green", { test: testOf(1) }), r8 = await a8.plan(), said8 = said, a8b = await run("red", { test: testOf(2) }), { p: r8b, brief: b8b } = await a8b.build(); delete testMapHere.sourceRefs;
 leg("A8 the tests that use the files the evidence names are run first: green is said and kept with the finding, red means the whole request is built and the build session is told why", r8.data["already_satisfied"] === true && (r8.data["checks"] as { result: string; n: number }[]).map((c) => `${c.result} ${c.n}`).join() === "pass 1" && (r8.data["stop"] as { reason?: string }).reason === "the code this run starts from does what was asked (pull request #7 was merged for it on 2026-01-02); its tests pass on this code: tests/frobnicate.test.ts"
@@ -748,7 +752,7 @@ process.stderr.write = w0 as never; process.exit(0);
 TS
 res="$(mkdir -p "$T/there" && cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/there.ts" "$ROOT" "$T/there" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "already there ${l#PASS }" ;; *) bad "already there ${l#FAIL }" ;; esac; done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" = 9 ] || bad "already there driver: expected 9 legs, got $(grep -c '^PASS ' <<< "$res")"
+[ "$(grep -c '^PASS ' <<< "$res")" = 10 ] || bad "already there driver: expected 10 legs, got $(grep -c '^PASS ' <<< "$res")"
 
 # RM7 begin
 # #668: no claude session Loki starts inside a repository loads the repository's own Claude Code settings (permissions, hooks, tools); each loads the user
