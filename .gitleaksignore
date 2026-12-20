@@ -229,5 +229,7 @@ d04fd96fbebba805a617bea1e2f31c3673a4c2d2:CHANGELOG.md:generic-api-key:12
 # "Authorization: Bearer hub-probe-token". A literal test value for a server the test itself starts on loopback; not a credential.
 a80af46a4e5564dd28fe64418229bd37311922f0:tests/min/docker-and-zip-sources.sh:curl-auth-header:348
 896075c6abdee80c2ca4e9ebe8128c12e132db8c:tests/min/docker-and-zip-sources.sh:curl-auth-header:347
-# tests/min/engine10-e2e-stub.sh: the made-up line "curl -u bot:pw1 x" that the leg MASK gives to the function that hides passwords. Not a credential.
+# tests/min/engine10-e2e-stub.sh: a made-up login line that the leg MASK gives to the function that hides passwords; the next entry is the commit
+# whose comment in this file quoted it. Not a credential.
 43d116a54c52b0037fc6fa7b8334f858f4de15ec:tests/min/engine10-e2e-stub.sh:curl-auth-user:6005
+4fa3e5b92c7095e1109f26437a1ebb3a2d05a666:.gitleaksignore:curl-auth-user:232
