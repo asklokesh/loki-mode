@@ -6542,17 +6542,17 @@ while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$v5out"
 
-# ---------------------------------------------------------------- VERIFY-PLAN V3 W5 steer staleness with an observed Wall (util/steer.ts staleAtSeal). An observed Wall froze nothing
-# the label reads, so a steer consumed after its author started does not stale the seal; an enforce record still does, and so does wallSealed (the P12-13c race rule).
-# Planted defect (reverted): drop the observe test in steer.ts (the observe cell returns the revision).
+# ---------------------------------------------------------------- VERIFY-PLAN V3 W5 steer staleness (util/steer.ts staleAtSeal). The observe Wall is gone (12.0.0), so only a Wall record or wallSealed freezes tests:
+# with neither, a steer consumed after its author started does not stale the seal; a Wall record does, and so does wallSealed (the P12-13c race rule).
+# Planted defect (reverted): treat every run as frozen (the no-Wall cell returns the revision).
 W5D="$(mktemp -d "$T/w5.XXXXXX")"
 W5="$(cd "$ROOT/loki-ts" && bun -e '
 import { staleAtSeal } from "./src/util/steer.ts";
 const dir = process.argv[1]!, rev = () => [{ rev: 1, source: null, actor: null, sha: "x", at: 2000 }], tl = [{ stage: "wall", startMs: 1000 }];
 const n = (outputs: () => object, wallSealed: boolean) => staleAtSeal(dir, { intentRevisions: rev() as never, timeline: tl, outputs: outputs as never, wallSealed }).length;
-console.log("W5", n(() => ({ wall: { observe: true } }), false), n(() => ({ wall: { files: [] } }), false), n(() => ({ wall: { observe: true } }), true));
+console.log("W5", n(() => ({}), false), n(() => ({ wall: { files: [] } }), false), n(() => ({}), true));
 ' "$W5D" 2>&1)"
-has "V3 W5: staleAtSeal: an observed Wall stales nothing, an enforce Wall record does, and wallSealed still does" "$W5" "W5 0 1 1"
+has "V3 W5: staleAtSeal: a run with no Wall record stales nothing, a Wall record does, and wallSealed still does (the observe Wall is gone)" "$W5" "W5 0 1 1"
 
 # ---------------------------------------------------------------- LABEL-TRUST (#717; xreview.ts splitFlags, seal.ts ftpHoldListed): a hold whose own text says the proof exists, or that states no defect, is not listed.
 # Fields: held and disclosed of a FLAG review with kinds UNMET, DEFECT, LIMIT, INFO and an untagged reason (3 held: UNMET, DEFECT, the untagged one; 2 disclosed, each ending in its kind),
