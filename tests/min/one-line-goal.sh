@@ -1026,6 +1026,34 @@ ow_new 26; ow "$OWN" start acme/one#7; ow_settle "$OWN"; ow_code; OWENV+=(E2E_ST
 ow_settle "$OWN"; ow_open "check not run" "bun:calc.test.ts" "not run: bun:calc.test.ts"; ow "$OWN" start acme/one#7; JW22B="$(tail -n +4 "$OW/prs/8")"; ow_settle "$OWN"
 grep -q 'PR: https://github.com/acme/one/pull/8' "$OW/status.out" && grep -Eq '^- This run added 1 commit on top of [0-9a-f]{12} to settle what was open\.$' <<< "$JW22A" && grep -Eq '^- This run added no commit: it checked this pull request again as it was at [0-9a-f]{12}\.$' <<< "$JW22B" && ! grep -q 'Continues this draft' <<< "$JW22A$JW22B" && ! grep -q 'engine10:' <<< "$JW22O$OUT" \
     && ok "joins JW22: loki status names the pull request a run goes on with, and its body says what this run added" || { bad "joins JW22: status '$(grep -h 'PR:' "$OW/status.out" | head -2 | tr '\n' '|')', engine10 lines $(grep -c 'engine10:' <<< "$JW22O$OUT")"; grep -n 'This run added\|Continues this' <<< "$JW22A$JW22B" | cut -c1-200 | sed 's/^/    | /'; head -5 "$OW/status.out" | cut -c1-200 | sed 's/^/    | /'; }
+
+# ONE RESULT FOR THE HEAD. A fix for a review is its own small run; the same start then checks the whole pull request on the new head. The stand-in provider
+# replays a patch that adds one test the code already passes, so the fix itself ends PARTIAL and is pushed as what it is.
+#   JW23 the status waits while that runs, then body, label and status are of the new head together; no build session (plant: takeStep ends after the fix)
+#   JW24 a fix that breaks the kept proof: the comment is answered, and the pull request's result turns, in all three places, with no build session (plant:
+#        implement.ts checksOnly hands the failing proof to a build session)
+ow_said() { grep -- "^api repos/acme/one/statuses/$1 .*context=loki/receipt" "$OW/gh.log" | sed 's/.*-f state=\([a-z]*\) .*description=\(.*\)/\1 \2/'; }
+ow_ask() { # ow_ask <comment id> <word>: ann asks for a test; the fix is a patch that adds the test "multiply <word>"
+    rm -rf "$OW/patcher"; git clone -q -b "$JWB" "$OW/origin.git" "$OW/patcher"; printf '\ntest("multiply %s", async () => { const c = await import("./calc"); expect((c as any).multiply(0, 3)).toBe(0); });\n' "$2" >> "$OW/patcher/calc.test.ts"; git -C "$OW/patcher" diff > "$OW/$2.patch"
+    printf '[{"id":%s,"body":"Please cover %s too.","path":"calc.ts","line":5,"user":{"login":"ann"},"html_url":"https://github.com/acme/one/pull/8#r%s"}]' "$1" "$2" "$1" > "$OW/threads.json"
+    OWENV+=(E2E_STUB_APPLY_PATCH="$OW/$2.patch" E2E_STUB_APPLY_MARK="$OW/$2.mark"); git -C "$OWN" checkout -qf main; : > "$OW/stub.log"; : > "$OW/gh.log"
+}
+ow_new 27; ow "$OWN" start acme/one#7; ow_settle "$OWN"; JWB="$(sed -n 1p "$OW/prs/8")"; JW23A="$(ow_tip "$JWB")"; OWENV+=(LOKI_PR_RESPOND_CMD= LOKI_WATCH_DIR="$OW/watch27" E2E_STUB_PROOF=multiply)
+ow_ask 701 zero; OW_MODE=apply ow "$OWN" start acme/one#7; JW23R="$RC"; ow_settle "$OWN"; JW23T="$(ow_tip "$JWB")"; JW23S="$(ow_said "$JW23T")"; JW23N="$(ow_runs "$OWN" | tail -1)"
+[ "$JW23R" = 0 ] && [ "$JW23T" != "$JW23A" ] && [ "$(ls "$OW/prs")" = 8 ] && [ "$(head -1 <<< "$JW23S")" = "pending Loki is checking the whole pull request after the last fix" ] && grep -q '^success VERIFIED: ' <<< "$(tail -1 <<< "$JW23S")" \
+    && grep -q "<!-- loki-result $JW23N -->" "$OW/prs/8" && grep -q '^## Loki: VERIFIED$' "$OW/prs/8" && grep -q -- 'pr edit 8 .*--add-label loki: safe to merge' "$OW/gh.log" && [ "$(grep -c implement "$OW/stub.log")" = 2 ] \
+    && grep -q '^loki: Added: "multiply zero" in `calc.test.ts`\. It passes\. It also passes on the code before this commit, so the code already did this\.$' <<< "$OUT" && grep -q '^loki: Now the whole pull request is checked again after that fix; no build session is started$' <<< "$OUT" \
+    && ok "joins JW23: after a review fix the same start checks the whole pull request on the new head, and body, label and status are that one result" || { bad "joins JW23: rc $JW23R, head ${JW23A:0:12} to ${JW23T:0:12}, sessions $(tr '\n' ' ' < "$OW/stub.log"), states $(tr '\n' '|' <<< "$JW23S")"; ow_show; }
+python3 -I - "$OWN/.loki/runs/$JW23N" <<'PY'
+import hashlib, json, os, sys
+d = sys.argv[1]; f = os.path.join(d, "loki-proof.sh"); s = open(f).read().rstrip("\n") + "\nloki_cmd 1 \"the test file holds no second zero\" bash -c '! grep -q \"multiply twice\" calc.test.ts'\n"; open(f, "w").write(s)
+j = os.path.join(d, "proof-rerun.json"); r = json.load(open(j)); r["script"] = hashlib.sha256(s.encode()).hexdigest(); json.dump(r, open(j, "w"))
+PY
+ow_ask 702 twice; OW_MODE=apply ow "$OWN" start acme/one#7; JW24R="$RC"; ow_settle "$OWN"; JW24T="$(ow_tip "$JWB")"; JW24S="$(ow_said "$JW24T")"; JW24N="$(ow_runs "$OWN" | tail -1)"
+[ "$JW24R" != 0 ] && [ "$JW24T" != "$JW23T" ] && [ "$JW24N" != "$JW23N" ] && grep -q 'Added: "multiply twice"' "$OW/gh.log" && grep -q '^failure ' <<< "$(tail -1 <<< "$JW24S")" && grep -q "<!-- loki-result $JW24N -->" "$OW/prs/8" && ! grep -q '^## Loki: VERIFIED$' "$OW/prs/8" \
+    && grep -q -- 'pr edit 8 .*--add-label loki: needs you' "$OW/gh.log" && [ "$(grep -c implement "$OW/stub.log")" = 2 ] \
+    && ok "joins JW24: a fix that breaks the proof of the whole request is answered on its comment, and the pull request's one result turns in body, label and status" || { bad "joins JW24: rc $JW24R, head ${JW24T:0:12}, sessions $(tr '\n' ' ' < "$OW/stub.log"), states $(tr '\n' '|' <<< "$JW24S"), labels $(grep -- '-label' "$OW/gh.log" | tr '\n' '|')"; sed -n 4,12p "$OW/prs/8" | cut -c1-200 | sed 's/^/    | /'; ow_show; }
+rm -f "$OW/threads.json"; OWENV+=(E2E_STUB_PROOF= E2E_STUB_APPLY_PATCH= E2E_STUB_APPLY_MARK=)
 # ---- LANE 1 legs (12.0.0) end ----
 
 # ---- LANE 2 legs (12.0.0) begin ----
@@ -1043,6 +1071,8 @@ grep -q 'PR: https://github.com/acme/one/pull/8' "$OW/status.out" && grep -Eq '^
 #   JQ6 a conflict with the base beside a check: a session with the conflict as its task, at every start, and it reads as the change's (plants:
 #       base_guard.ts continueBaseSync keeps checks_only; seal.ts gives the conflict the cause "loki")
 #   JQ7 "already there" ends a start only while the target is where it was read; read alone, it says so (plant: work_record.ts stands = there)
+#   JQ9 the same start that fixed a review comment checks the whole pull request: a question to the person still holds that result (plant: takeStep keeps
+#       only WHOLE_CHECK after a fix)
 #   JQ8 what unittest, mocha, jest, cargo, maven and the others left out is a skip (plant: proof_rerun.ts PARTLY_RUN and check_result.ts skipped as before)
 jq_open() { # jq_open <lines not met beside the met one> <kind> <line> [<kind> <line>...]: the newest finished run in $OWN ends PARTIAL with these open items
     python3 -I - "$OWN/.loki/runs/$(ow_runs "$OWN" | tail -1)" "$@" <<'PY'
@@ -1088,6 +1118,12 @@ jq_start; ow_settle "$OWN"; JQ6="$(grep -qx implement "$OW/stub.log" && echo ses
 JQ6L="$(python3 -I -c 'import json,sys; print([h["cause"] for h in json.load(open(sys.argv[1]))["held_by"] if h["detail"].startswith("does not merge into main")])' "$OWN/.loki/runs/$(ow_runs "$OWN" | tail -1)/receipt.json" 2>&1)"; JQ6O="$OUT"
 git -C "$OWN" checkout -qf main; : > "$OW/stub.log"; jq_start; JQ6B="$(grep -qx implement "$OW/stub.log" && echo session)"; ow_settle "$OWN"; git --git-dir "$OW/origin.git" update-ref refs/heads/main "$JQM"
 [ "$JQ6" = "session 0 first item 0" ] && [ "$JQ6L" = "['change']" ] && [ "$JQ6B" = session ] && ok "joins JQ6: a conflict with the base starts a build session that has it as its first task, and so does the next start while it is there" || { bad "joins JQ6: '$JQ6' (want session 0 first item 0), cause $JQ6L, next start '$JQ6B'"; OUT="$JQ6O"; ow_show; }
+
+ow_new 36; ow "$OWN" start acme/one#7; ow_settle "$OWN"; JWB="$(sed -n 1p "$OW/prs/8")"; jq_open 0 "open note" "open choice the issue does not decide, picked by the run: Open choice: round or truncate -> no evidence picks one"; JQ9A="$(ow_tip "$JWB")"
+OWENV+=(LOKI_PR_RESPOND_CMD= LOKI_WATCH_DIR="$OW/watch36" E2E_STUB_PROOF=multiply); ow_ask 801 nine; OW_MODE=apply ow "$OWN" start acme/one#7; ow_settle "$OWN"; JQ9T="$(ow_tip "$JWB")"; JQ9="$(jq_run "round or truncate")"
+[ "$JQ9T" != "$JQ9A" ] && [ "$JQ9" = "PARTIAL READY_FOR_REVIEW 1 1 1 you" ] && grep -q '^loki: Now the whole pull request is checked again after that fix; no build session is started$' <<< "$OUT" && grep -q '^loki: It still waits for your answer, and holds the label until then: ' <<< "$OUT" && ! grep -q '^success ' <<< "$(ow_said "$JQ9T")" \
+    && ok "joins JQ9: after a fix for a review comment, the question to the person still holds the result of the whole pull request" || { bad "joins JQ9: '$JQ9' (want PARTIAL READY_FOR_REVIEW 1 1 1 you), head ${JQ9A:0:12} to ${JQ9T:0:12}, states $(ow_said "$JQ9T" | tr '\n' '|')"; ow_show; }
+rm -f "$OW/threads.json"; OWENV+=(E2E_STUB_PROOF= E2E_STUB_APPLY_PATCH= E2E_STUB_APPLY_MARK=)
 
 cat > "$T/joins-unit.ts" <<'TS'
 import { mkdirSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process"; import { join } from "node:path";

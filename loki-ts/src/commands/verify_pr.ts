@@ -1584,7 +1584,7 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
   if (args.includes("--watch")) { if (args.includes("--seen")) return (err(ADDRESS_USAGE), 2); return (await import("./issues_watch.ts")).runPrWatch(args); } // before the checkout tests: the watch runs from any folder, in fresh clones
   const si = args.indexOf("--seen"), seenFile = si >= 0 ? args[si + 1] : undefined;
   if (si >= 0 && (!seenFile || seenFile.startsWith("-"))) return (err(ADDRESS_USAGE), 2);
-  const post = args.includes("--post"), rest = args.filter((a, i) => a !== "--post" && i !== si && (si < 0 || i !== si + 1));
+  const post = args.includes("--post"), follows = args.includes("--check-follows") /* a start's own flag: it goes on with the whole pull request */, rest = args.filter((a, i) => a !== "--post" && a !== "--check-follows" && i !== si && (si < 0 || i !== si + 1));
   if (rest.length !== 1 || rest[0]!.startsWith("-")) return (err(ADDRESS_USAGE), 2);
   const { respondToReview, replyWords, addressTask, parseFixRun, GhError } = await import("../util/pr_lessons.ts");
   const cmd = (process.env["LOKI_PR_RESPOND_CMD"] ?? "").trim(), [bin, ...pre] = cmd ? cmd.split(/\s+/) : ["bash", join(REPO_ROOT, "bin", "loki")];
@@ -1603,7 +1603,7 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
     return m ? (m[1] as "change" | "none") : null;
   };
   try {
-    const r = await respondToReview(process.cwd(), rest[0]!, { fix, post, wants, ...(seenFile ? { seenFile: resolve(seenFile) } : {}) });
+    const r = await respondToReview(process.cwd(), rest[0]!, { fix, post, wants, ...(follows ? { follows } : {}), ...(seenFile ? { seenFile: resolve(seenFile) } : {}) });
     for (const e of r.entries) out(`loki: ${r.entries.length > 1 ? `On ${e.title ?? (e.path || "the review")}: ` : ""}${replyWords(e.reply)}\n`); // the same sentences the pull request gets
     if (!r.entries.length) out("loki: Nothing there asks Loki for a change.\n");
     if (r.denied > 0) out(`loki: ${r.denied} comment${r.denied === 1 ? "" : "s"} by people who cannot write to this repository ${r.denied === 1 ? "was" : "were"} left alone.\n`);
