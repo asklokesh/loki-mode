@@ -609,7 +609,8 @@ function proofVars(runDir: string, tree: string, path: string): Record<string, s
 export interface ProofTestRun { path: string; cwd: string; command: string; n: number; vars: Record<string, string> }
 /** The flags that choose no tests: they change how a run prints, stops or loads. A step with any other flag (-t, -k, -run, --grep) is never read as the whole file. */
 const WHOLE_FLAG = /^(?:-[qvsx]+|-r\w*|-race|-json|-count=\d+|--(?:quiet|verbose|silent|run|test|ci|bun|runInBand|forceExit|detectOpenHandles|coverage|no-[\w-]+|experimental-[\w-]+|(?:colou?rs?|reporters?|timeout|testTimeout|tb|cov|config|preload|import|require|loader|rootDir|rootdir|bail|maxfail)(?:=.*)?))$/;
-const PARTLY_RUN = /^\s*(?:[1-9]\d* (?:skip|todo|filtered out)\b|--- SKIP)/m;
+/** The summary lines that say a runner left tests out, for the runners check_result.ts skipped does not count: bun, go -v, playwright, cargo, deno, rspec, minitest, phpunit. */
+const PARTLY_RUN = /^\s*(?:[1-9]\d* (?:skip(?:ped)?|todo|filtered out)\b|--- SKIP)|^\s*(?:test result: |ok \| |Tests?:? |\d+ (?:examples?|runs), ).*(?:\b[1-9]\d* (?:skips|skipped|ignored|pending|todo|filtered out)\b|\b(?:Skipped|Incomplete): [1-9])/m;
 /** The segments of a shell line, split at a newline, ;, | or & outside quotes. */
 export function shellSegments(cmd: string): string[] {
   const segs: string[] = []; let cur = "", q = "";
