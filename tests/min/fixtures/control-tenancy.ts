@@ -536,6 +536,54 @@ await leg("fail open (review 2, item 2): with the tenancy tables gone, the owner
   ok((await call(withTok, "GET", "/v1/runs", { tok: k.alice.token })).status >= 400, "a scoped token fails closed");
   withTok.close();
 });
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// The tamper check (server/integrity.ts). Plants, each restored: the file as it was before (a first completion ends the run); endOf takes any completion as
+// resumable; the two seal checks dropped; RULES back to 1 (the stored-row leg).
+const { createPublicKey, generateKeyPairSync, sign, createHash } = await import("node:crypto");
+const sha256 = (x: string) => createHash("sha256").update(x).digest("hex");
+const signer = generateKeyPairSync("ed25519").privateKey, { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts")), { verifyRunIntegrity } = await import(join(CP, "server/integrity.ts"));
+const KID = kidOf(createPublicKey(signer)) as string, keyed = Object.assign((k: string) => (k === KID ? createPublicKey(signer) : undefined), { configured: true, strict: false }), noKey = Object.assign(() => undefined, { configured: false, strict: false });
+type Line = ReturnType<typeof ev>;
+const log = (run: string, steps: [string, Record<string, unknown>?][]): Line[] => steps.reduce<Line[]>((all, [type, data = {}]) => {
+  const sum = sha256(all.map((e) => `${JSON.stringify(e)}\n`).join(""));
+  return [...all, ev(run, all.length, type, type === "log.sealed" ? { kid: KID, events_sha256: sum, tampered: false, sig: sign(null, Buffer.from(`${sum}:false`), signer).toString("base64url") } : type === "receipt.sealed" ? { verdict: "VERIFIED", signed: true, kid: KID, receipt_sha256: "a".repeat(64), ...data } : data)];
+}, []);
+const STOP: [string, Record<string, unknown>?][] = [["run.started", { origin_repo: "acme/api" }], ["stage.started"], ["run.completed", { verdict: "FAILED", cancelled: true, outcome: "CANCELLED" }], ["log.sealed"]];
+const FINISH: [string, Record<string, unknown>?][] = [["stage.started"], ["receipt.sealed"], ["log.sealed"], ["pr.opened", { url: "https://github.com/acme/api/pull/1" }], ["run.completed", { verdict: "VERIFIED" }], ["log.sealed"]];
+const judge = (evs: Line[], k: unknown = keyed) => { const r = verifyRunIntegrity(evs, { pubkeyFor: k }); return r.tampered ? "tampered" : `${r.attested ? "attested" : "unattested"}${r.sig_checked ? ", signature checked" : ""}`; };
+await leg("a run the person stopped, resumed and finished reads VERIFIED in the Hub, not tampered; so do an answered question and a seal pass after a cap", async () => {
+  const resumed = log("rs1", [...STOP, ["run.resumed"], ["log.sealed"], ...FINISH]), u = mk({ token: OWNER });
+  eq(judge(resumed), "attested, signature checked", "stopped, then resumed");
+  eq(judge(resumed, noKey), "attested", "the same on a server without the key");
+  const asked = { answered: true, answer: "yes", answer_sha256: sha256("yes") };
+  eq(judge(log("rs2", [["run.started"], ["receipt.sealed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.completed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.resumed", asked], ["log.sealed"], ...FINISH])), "attested, signature checked", "a question, answered");
+  eq(judge(log("rs3", [["run.started"], ["cap.hit"], ["log.sealed"], ...FINISH])), "attested, signature checked", "sealed after a cap");
+  eq(judge(log("rs4", [...STOP, ["run.resumed"], ["log.sealed"], ["stage.started"]])), "attested, signature checked", "resumed and still running");
+  const save = process.env.LOKI_RECEIPT_SIGNING_KEY; process.env.LOKI_RECEIPT_SIGNING_KEY = signer.export({ type: "pkcs8", format: "pem" }) as string;
+  try {
+    eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcA", run_id: "rs1", events: resumed } })).status, 200, "ingest");
+    const row = async (a: App) => { const r = (await call(a, "GET", "/v1/runs", { tok: OWNER })).json.runs as Record<string, unknown>[]; return [r[0]!.verdict, r[0]!.effective_verdict, r[0]!.tampered]; };
+    eq(await row(u), ["VERIFIED", "VERIFIED", false], "the Hub's row: the verdict is the resumed run's, not the stop's");
+    // a row an older Hub called tampered is judged again when this one starts
+    u.db.$client.exec("update runs set tampered = 1, verdict = 'FAILED', integrity_key_fp = '" + sha256(KID).slice(0, 16) + "'"); const dir = join(T, `app-${n}`); u.close();
+    const again = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, token: OWNER });
+    eq(await row(again), ["VERIFIED", "VERIFIED", false], "after an upgrade"); again.close();
+  } finally { if (save === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY; else process.env.LOKI_RECEIPT_SIGNING_KEY = save; }
+});
+await leg("a forged log still reads tampered: a verdict added at the end, a resume after a finished run, an unanswered question, an edit, a missing seal, a wrong key", () => {
+  const good = log("fg", [...STOP, ["run.resumed"], ["log.sealed"], ...FINISH]), end = good.length;
+  const add = (...steps: [string, Record<string, unknown>?][]) => [...good, ...steps.map(([t, d = {}], i) => ev("fg", end + i, t, d))];
+  const drop = (i: number) => good.filter((_, k) => k !== i).map((e, k) => ({ ...e, seq: k }));
+  const other = Object.assign(() => createPublicKey(generateKeyPairSync("ed25519").privateKey), { configured: true, strict: false }), strict = Object.assign(() => undefined, { configured: true, strict: true });
+  const cases: [string, string][] = [
+    ["a second completion", judge(add(["run.completed", { verdict: "VERIFIED" }]))], ["a resume and a completion after the end", judge(add(["run.resumed"], ["run.completed", { verdict: "VERIFIED" }]))],
+    ["a question continued with no answer", judge(log("fg", [["run.started"], ["run.completed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.resumed"], ["log.sealed"], ...FINISH]))],
+    ["an edited line", judge(good.map((e) => (e.type === "pr.opened" ? { ...e, data: { url: "https://github.com/acme/api/pull/9" } } : e)))], ["the same edit, no key held", judge(good.map((e) => (e.type === "pr.opened" ? { ...e, data: { url: "x" } } : e)), noKey)],
+    ["the stop's seal removed", judge(drop(3))], ["the end's seal removed", judge(good.slice(0, -1))], ["signed by another key", judge(good, other)], ["a key outside the declared set", judge(good, strict)],
+    ["VERIFIED with no receipt", judge(log("fg", [["run.started"], ["run.completed", { verdict: "VERIFIED" }], ["log.sealed"]]))], ["tamper.detected", judge(log("fg", [["run.started"], ["tamper.detected"], ...FINISH]))],
+  ];
+  eq(cases.filter(([, v]) => v !== "tampered"), [], "forgeries not caught");
+});
 await leg("migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept", async () => {
   const full = JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/_journal.json"), "utf8"));
   const whens = full.entries.map((e: { when: number }) => e.when);
