@@ -1,5 +1,5 @@
 // New work: what to build (owner/repo#N, an issue link or one line), the repository, a spend cap and the model for the build, with the provider and
-// the other roles' models under More options. These are exactly the fields POST /v1/start takes (packages/control-plane/src/server/spawn.ts planStart).
+// the other roles' models under More options. "Work on this as a long goal, in parts" starts it as a program (--program) instead. These are exactly the fields POST /v1/start takes (packages/control-plane/src/server/spawn.ts planStart).
 // Start now posts to POST /v1/start (the run then appears through the event stream). "Show me the contract first" posts the same input and options
 // to POST /v1/contract, which runs `loki start --dry-run --json` and keeps its contract for 24 hours: the acceptance lines, whether the branch merges,
 // the estimate and what it cannot do. "Start with this contract" starts exactly that plan (POST /v1/contract/:id/start); "Change something" goes back.
@@ -8,6 +8,7 @@ import { getProviders, getRepos, getWorkCaps, previewContract, startContract, st
 import { canDo, QUEUED_TEXT, startQueueLine } from "../lib/model";
 import { useStartWatch } from "../lib/data";
 import { choiceFor, startChoices, type RepoChoice } from "../lib/data";
+import { href } from "../lib/router";
 import { Icon } from "./Icon";
 
 const ISSUE_URL = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\/?$/;
@@ -41,10 +42,11 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
   const [contract, setContract] = useState<ContractView | null>(null);
   const [budget, setBudget] = useState("");
   const [split, setSplit] = useState(false); // #815: --split, off by default
+  const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts; the Goals page (#goals) follows it
   const [providers, setProviders] = useState<ProviderRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [ok, setOk] = useState<{ command: string } | null>(null);
+  const [ok, setOk] = useState<{ command: string; goal?: boolean } | null>(null);
   const [caps, setCaps] = useState<WorkCaps | null>(null); // what this Hub can do (GET /v1/work caps); null from an older server: Start stays on
   const sw = useStartWatch(); // after the click answers: starting, then running, or the CLI's refusal on this screen (never "started" for a refusal)
   useEffect(() => { getProviders().then((p) => setProviders(p.providers.filter((x) => x.installed))).catch(() => setProviders([])); }, []);
@@ -60,7 +62,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
     }
     if (!open && d.open) d.close();
   }, [open, defaultRepo, origins]);
-  const options = () => { const r = pickRoles(roles); return { repo, ...(provider ? { provider } : {}), ...(Object.keys(r).length ? { roles: r } : {}), ...(budget.trim() ? { budget: budget.trim() } : {}), ...(split ? { split: true } : {}) }; };
+  const options = () => { const r = pickRoles(roles); return { repo, ...(provider ? { provider } : {}), ...(Object.keys(r).length ? { roles: r } : {}), ...(budget.trim() ? { budget: budget.trim() } : {}), ...(goal ? { program: true } : split ? { split: true } : {}) }; };
   const showContract = async (): Promise<void> => {
     setChecking(true); setErr(null); setOk(null); setContract(null);
     try {
@@ -80,14 +82,15 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
     setBusy(true); setErr(null); setOk(null); setContract(null);
     try {
       const r = await startRun(normalizeTarget(target), options());
-      setOk({ command: ackLine(r) }); setTarget(""); onStarted(); void sw.run(() => Promise.resolve(r));
+      setOk({ command: ackLine(r), goal }); setTarget(""); setGoal(false); onStarted(); void sw.run(() => Promise.resolve(r));
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
+  const asIssue = goal && /^[^\s/]+\/[^\s/]+#\d+$/.test(normalizeTarget(target)); // `--program` takes words, not an issue: said here, before anything is sent
   const opencode = provider === "opencode";
   const model = (k: keyof RoleModels, label: string, cls?: string) => opencode
     ? <input className={cls} aria-label={label} value={roles[k] ?? ""} onChange={(e) => setRoles({ ...roles, [k]: e.target.value })} placeholder="Default" />
     : <select className={cls} aria-label={label} value={roles[k] ?? ""} onChange={(e) => setRoles({ ...roles, [k]: e.target.value })}><option value="">Default</option>{TIERS.map((t) => <option key={t} value={t}>{t}</option>)}</select>;
-  const idle = !busy && !checking && !!target.trim() && !!repo;
+  const idle = !busy && !checking && !!target.trim() && !!repo && !asIssue;
   const can = canDo("start", caps), queueLine = startQueueLine(caps); // Start is off with the plain reason when this Hub cannot start or queue it
   return (
     <dialog ref={ref} aria-labelledby="dlgT" onClose={onClose} onCancel={onClose}>
@@ -108,6 +111,11 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
           <label>Stop at this cost (USD)<input inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="No cap" /></label>
           <label>Model for the build{model("dev", "Model for the build")}</label>
         </div>
+        <label style={{ display: "grid", gridTemplateColumns: "18px minmax(0,1fr)", gap: "2px 10px", fontSize: 14, cursor: "pointer" }}>
+          <input type="checkbox" checked={goal} onChange={(e) => setGoal(e.target.checked)} aria-describedby="nw-goal" style={{ width: 16, height: 16, marginTop: 3 }} /> Work on this as a long goal, in parts
+          <span id="nw-goal" className="hint" style={{ gridColumn: 2, color: "var(--fg2)" }}>Loki plans parts, runs each as its own run, and proves the goal line by line. It can take hours.</span>
+        </label>
+        {asIssue ? <p className="msg bad" role="alert" style={{ marginTop: 0 }}>A long goal is written in words, not as an issue link. Say above what should be true when it is done.</p> : null}
         <details>
           <summary>More options</summary>
           <div className="fields" style={{ marginTop: 12 }}>
@@ -115,12 +123,12 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
               <select value={provider} onChange={(e) => setProvider(e.target.value)}><option value="">Default</option>{providers.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}</select>
             </label>
             {ROLES.filter((r) => r.key !== "dev").map((r) => <label key={r.key}>{r.label} model{model(r.key, `${r.label} model`)}</label>)}
-            <label><input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} /> Split: when Loki reads the task as several separate pieces of work, build them as ordered parts</label>
+            <label><input type="checkbox" checked={split && !goal} disabled={goal} onChange={(e) => setSplit(e.target.checked)} /> Split: when Loki reads the task as several separate pieces of work, build them as ordered parts</label>
           </div>
         </details>
         <div className="btns" style={{ marginTop: 0 }}>
-          <button type="button" className="btn pri" disabled={!idle} onClick={() => void showContract()}>{checking ? "Reading the contract" : "Show me the contract first"}</button>
-          <button type="submit" className="btn" disabled={!idle || !can.ok} title={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : "Start now"}</button>
+          {goal ? null : <button type="button" className="btn pri" disabled={!idle} onClick={() => void showContract()}>{checking ? "Reading the contract" : "Show me the contract first"}</button>}
+          <button type="submit" className={`btn${goal ? " pri" : ""}`} disabled={!idle || !can.ok} title={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : goal ? "Start the goal" : "Start now"}</button>
         </div>
         {!can.ok ? <p className="msg" role="status">{can.why}</p> : queueLine ? <p className="note">{queueLine}</p> : null}
         </>}
@@ -128,11 +136,11 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
         {err ? <p className="msg bad" role="alert">{err}</p> : null}
         {ok ? (
           <div role="status">
-            <p className={`msg${sw.view?.phase === "refused" || sw.view?.phase === "exited" ? " bad" : ""}`}>{sw.view?.phase === "running" ? "Running. It shows under Running in a few seconds." : sw.view?.phase === "queued" ? QUEUED_TEXT : sw.view ? sw.view.text : "Starting. It shows under Running in a few seconds."}</p>
+            <p className={`msg${sw.view?.phase === "refused" || sw.view?.phase === "exited" ? " bad" : ""}`}>{ok.goal && sw.view?.phase !== "refused" && sw.view?.phase !== "exited" && sw.view?.phase !== "queued" ? <>Starting. Loki plans the first parts, then works on them. <a href={href.hub("goals")} onClick={onClose} style={{ textDecoration: "underline" }}>Follow it on the Goals page</a>.</> : sw.view?.phase === "running" ? "Running. It shows under Running in a few seconds." : sw.view?.phase === "queued" ? QUEUED_TEXT : sw.view ? sw.view.text : "Starting. It shows under Running in a few seconds."}</p>
             <details><summary>Details</summary><pre className="checkout">{ok.command}</pre></details>
           </div>
         ) : null}
-        {contract ? null : <p className="msg" style={{ marginTop: 0 }}>Show me the contract first runs the preflight only: you get the acceptance lines Loki will hold itself to, whether the branch merges, what it should cost and anything it cannot do. No model works on the change and nothing is spent until you start.</p>}
+        {contract ? null : goal ? <p className="msg" style={{ marginTop: 0 }}>Loki writes down what the goal promises before it builds, and asks you only when a decision is yours. The Goals page shows both. You can stop it at any time.</p> : <p className="msg" style={{ marginTop: 0 }}>Show me the contract first runs the preflight only: you get the acceptance lines Loki will hold itself to, whether the branch merges, what it should cost and anything it cannot do. No model works on the change and nothing is spent until you start.</p>}
       </form>
     </dialog>
   );
