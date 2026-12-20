@@ -4,8 +4,8 @@
 // Usage: bun control-setup.ts <repo root> [<folder for screenshots>]
 //
 // Planted defects used to prove these legs can fail (each run once, then restored):
-//   Review fixes: U1 drop the sentence of what it can run, or draw `none` under the steps; U2 always the self-hosted sentence; U3 "The check is on" back; U4c the sign-in advice on every 502;
-//   U3c drop the focus listener; U3d noAction={pick ?? false}; U3e Refresh disabled={st.loading}; U6 drop clip and qbtn from Get started's card, or clip from the setup card; N1 change NETWORK_NOTE.
+//   Review fixes: U1 drop the sentence of what it can run; never draw `none`; U2 always the self-hosted sentence; U3 "The check is on" back; U4c the sign-in advice on every 502;
+//   U3c drop the focus listener; U3d noAction={pick ?? false}; U3e Refresh disabled={st.loading}, or drop its `if (!st.loading)`; U5 "no cost" back; U6 drop clip from the setup card, or qbtn from Get started's button; N1 change NETWORK_NOTE.
 //   U1b VerifySetup.tsx newPage: always d.link. U2 VerifySetup.tsx file: always d.file (the caller file under the switch). U3 VerifySetup.tsx on:
 //   `d ? d.installed ?? { version: null } : null` (claims "on" when the file is not there). U4 setupError: drop the 403 line. U5 GetStarted.tsx: take PickRepo out.
 //   U6 VerifySetup.tsx: drop tabIndex from the file box. U7 Repo.tsx: draw the issues card first. U3b VerifySetup.tsx: drop refresh=1. N1 Connect.tsx: drop one line of NETWORK_LINES; docs/verify-pr.md: change one line.
