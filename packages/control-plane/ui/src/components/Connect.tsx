@@ -1,4 +1,4 @@
-// Deploy and connect (#connect): what the Loki verify check sends and where (NETWORK_LINES and NETWORK_NOTE, the same words as docs/verify-pr.md), how the Hub fits with the machines that run Loki, and the three ways to run it. Every command here exists in this
+// Deploy and connect (a fold in Settings): what the Loki verify check sends and where (NETWORK_LINES and NETWORK_NOTE, the same words as docs/verify-pr.md), how the Hub fits with the machines that run Loki, and the three ways to run it. Every command here exists in this
 // tree: `loki control serve` (loki-ts/src/commands/control.ts), docker/Dockerfile.control-plane, the chart at deploy/helm/control-plane, and the
 // runner settings LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN (loki-ts/src/e10ext/ship_hook.ts). Static: no fetch, no controls.
 import { Icon } from "./Icon";

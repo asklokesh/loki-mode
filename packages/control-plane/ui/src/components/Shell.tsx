@@ -51,7 +51,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
   view: View; down?: boolean; counts: Record<string, number>; repos: string[]; repo: string | null; onRepo: (r: string | null) => void; open: boolean;
   navOpen: boolean; setNavOpen: (b: boolean) => void; onNew: () => void; onToggleTheme: () => void; theme: Theme;
   /** lane E1: the server reports tenancy on, so the Organisation link shows; off, nothing about it appears */ org?: boolean;
-  /** the Hub page on screen (#repo, #runners, #get-started, #connect, #real), which then holds the current mark instead of a list view */ hub?: HubPage | null;
+  /** the Hub page on screen (#repo, #runners, #checks), which then holds the current mark instead of a list view */ hub?: HubPage | null;
   /** the repository whose page is open (#repo/<name>) */ repoPage?: string | null;
   /** opens "Search or do anything"; without it the search pill is not drawn */ onSearch?: () => void;
   /** the top bar's title when the page wants its own */ title?: string;
@@ -97,9 +97,6 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
           {link("spend", "coin")}
           {link("causes", "why")}
           <a href={href.view("overview")} aria-current={cur("overview") ?? cur("changes")} onClick={close}><Icon id="chart" />{label("changes")}</a>
-          {hubLink("get-started", "book")}
-          {hubLink("connect", "plug")}
-          {hubLink("real", "list")}
           {link("setup", "gear")}
           {org ? <a href={href.org()} aria-current={view === "org" && !hub ? "page" : undefined} onClick={close}><Icon id="org" />{TITLES.org}</a> : null}
         </nav>

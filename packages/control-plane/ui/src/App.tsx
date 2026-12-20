@@ -16,8 +16,6 @@ import { VerifySetup } from "./components/VerifySetup";
 import { Repo, RepoView, type RepoData } from "./components/Repo";
 import { Runners } from "./components/Runners";
 import { GetStarted } from "./components/GetStarted";
-import { Connect } from "./components/Connect";
-import { Real } from "./components/Real";
 import { getKnowledge, getService, getWork, type WorkCounts, type WorkItem } from "./api";
 import { inFolder, useData, readGoals, useGoals, usePrState, useRedChecks, useRepoKnown, useTableLabels, useTenancy, useTheme } from "./lib/data";
 import { countsWithGoals, goalInRepo, isRunning, releaseLine, repoName, runKey, tabTitle, TITLES, VIEWS, workCounts, workInRepo, type GoalRow, type PrView, type View } from "./lib/model";
@@ -152,9 +150,6 @@ export function App() {
   else if (hub === "repo" && repos.includes(route.repo ?? "") && Object.values(d.folders).includes(route.repo ?? "")) main = <div className="body"><FolderRepo key={route.repo} name={route.repo!} folders={d.folders} tick={d.tick} onShowWork={showWork} onHandIn={handIn} /></div>;
   else if (hub === "repo") main = <div className="body"><Repo name={route.repo ?? ""} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
   else if (hub === "runners") main = <div className="body"><Runners tick={d.tick} /></div>;
-  else if (hub === "get-started") main = <div className="body"><GetStarted onNew={() => setNewOpen(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={repos.find((r) => r.includes("/")) ?? repos[0] ?? null} /></div>;
-  else if (hub === "connect") main = <div className="body"><Connect /></div>;
-  else if (hub === "real") main = <div className="body"><Real /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="body"><section className="page"><div className="dwrap"><div className="err" role="alert">{d.error}</div><div className="btns"><button className="btn" onClick={d.reload}>Try again</button></div></div></section></div>;
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} prs={prs} /></div>;
@@ -165,9 +160,10 @@ export function App() {
   else if (orgOn) main = <div className="body"><Org tab={route.org ?? "members"} who={tenancy.who} /></div>;
   else if (view === "changes") main = <ChangesArea st={chg} set={setChg} repos={repos.filter((r) => r.includes("/"))} change={route.change ?? null} finished={finished} />;
   else if (fresh && !route.run && !route.work && !route.goal) main = (
-    <div className="body"><section className="page"><div className="dwrap">
-      <EmptyState say="No work here yet. Each piece of work shows up here as soon as Loki starts on it." next={<a className="btn pri" href={href.hub("get-started")}>Get started</a>} />
-    </div></section></div>
+    <div className="body" style={{ overflow: "auto" }}><div style={{ gridColumn: "1/-1" }}>
+      <section className="page"><div className="dwrap"><EmptyState say="No work here yet. Each piece of work shows up here as soon as Loki starts on it." /></div></section>
+      <GetStarted onNew={() => setNewOpen(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={repos.find((r) => r.includes("/")) ?? repos[0] ?? null} />
+    </div></div>
   );
   else main = (
     <div className="body" id="body">

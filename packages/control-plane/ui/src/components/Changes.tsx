@@ -30,7 +30,7 @@ const Tabs = ({ at }: { at: "overview" | "changes" }) => (
     <a href={href.view("changes")} aria-current={at === "changes" ? "page" : undefined}>Every change</a>
   </nav>
 );
-const START = <a className="btn pri" href={href.hub("get-started")}>Get started</a>;
+const START = <a className="btn pri" href={href.view("needs")}>Open the work lists</a>;
 /** The Changes page of a Hub that has no run: one sentence and one next step, no tabs and no tiles. */
 export const ChangesEmpty = () => <section className="page"><div className="dwrap"><EmptyState say="No change yet. One appears here when Loki starts work, with its runs, its decisions and what it cost." next={START} /></div></section>;
 

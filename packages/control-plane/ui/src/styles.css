@@ -102,6 +102,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .page{overflow:auto;min-width:0;grid-column:1/-1}
 .page>.dwrap,.page>.in{padding:6px 26px 60px;max-width:1160px;width:100%;margin:0 auto}
 .dwrap.narrow,.page>.dwrap.narrow{max-width:900px}
+.dwrap .page,details>.page{overflow:visible;animation:none}.dwrap .page>.dwrap,details>.page>.dwrap{padding:0 0 12px;max-width:none}
 .lede{color:var(--fg2);font-size:14.5px;max-width:72ch}
 .sub{color:var(--fg3);font-size:13px;margin-top:2px}
 .eyebrow{font-size:12px;color:var(--fg3);font-weight:500}

@@ -105,14 +105,14 @@ export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onO
           : on.version ? `The file is on ${d.default_branch}. It uses loki-mode ${on.version}.` : `The file is on ${d.default_branch}. It does not say which version of loki-mode it uses.`}
         {newer ? " A newer file is available." : ""}
       </p>
-      {!slug ? <p className="plain">Open <a href={href.hub("get-started")}>Get started</a> and give it as owner/name.</p> : null}
+      {!slug ? <p className="plain">Open the repository by its owner/name, as in <span className="mono">#repo/owner/name</span>.</p> : null}
       {d && st.err ? <p className="plain">This is from the last time GitHub answered. {st.err}</p> : null}
       {none ? <p className="note warn">{none.trim()}</p> : null}
       {d && !on ? (
         <>
           <p className="plain">It runs a pull request's tests on GitHub Actions and writes what it saw on the pull request. It can run vitest, jest, pytest and bun tests. With other tests it says "No proof".</p>
           <p className="plain">It uses no AI model. It uses your Actions minutes, which GitHub may charge for on private repositories.</p>
-          <p className="plain"><a href={href.hub("connect")}>What it sends, and where</a></p>
+          <p className="plain"><a href={href.view("setup")}>What it sends, and where, in Settings</a></p>
           <ol className="steps">
             <li><div>
               <b>Add this file as <span className="mono">{WORKFLOW_PATH}</span> on {d.default_branch}.</b>

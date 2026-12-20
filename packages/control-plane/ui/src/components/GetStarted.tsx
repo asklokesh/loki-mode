@@ -1,4 +1,4 @@
-// Get started (#get-started): first the check on pull requests (it needs no model and no run of Loki; VerifySetup.tsx has the steps), then four
+// Get started (the first run panel under the empty work list): first the check on pull requests (it needs no model and no run of Loki; VerifySetup.tsx has the steps), then four
 // steps from nothing to a change you can merge, each ticked only when the server knows it is done (GET
 // /v1/doctor for this machine, GET /v1/runners for a runner reporting here, GET /v1/stats for a run and a finished run), the label glossary,
 // and the pointer to Search or do anything.

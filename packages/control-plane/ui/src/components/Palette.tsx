@@ -24,10 +24,7 @@ export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => 
     { group: "Go to", label: "Runners", cli: "", go: to(href.hub("runners")), words: "machines fleet" },
     { group: "Go to", label: "Spend and results", cli: "loki cost", go: to(href.view("spend")), words: "money cost budget" },
     { group: "Go to", label: "Why runs fail", cli: "loki improve", go: to(href.view("causes")), words: "causes failures" },
-    { group: "Go to", label: "Get started", cli: "loki doctor", go: to(href.hub("get-started")), words: "setup help learn" },
-    { group: "Go to", label: "Deploy and connect", cli: "loki control serve", go: to(href.hub("connect")), words: "hub install deploy" },
-    { group: "Go to", label: "What is real today", cli: "", go: to(href.hub("real")), words: "status built preview" },
-    { group: "Go to", label: "Settings", cli: "", go: to(href.view("setup")), words: "settings config providers" },
+    { group: "Go to", label: "Settings", cli: "", go: to(href.view("setup")), words: "settings config providers about version deploy connect what is real today" },
   ];
   // The keys the list pages answer to, so a person can find them without reading the code.
   for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 9"], ["Start new work", "n"], ["Open this search", "Shift K or Ctrl K"]] as const)

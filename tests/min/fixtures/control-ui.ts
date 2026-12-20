@@ -1516,7 +1516,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(tags(h, /<div class="sec">([^<]+)</g), ["Repositories", "More"], "groups");
     ok(shell({ counts: { all: 3 } }).includes("No name recorded yet"), "work with no name reads as none seen");
     const links = tags(h, /<a href="(#[^"]+)"/g);
-    eq(links, ["#needs", "#running", "#delivered", "#all", "#checks", "#runners", "#spend", "#causes", "#overview", "#get-started", "#connect", "#real", "#setup"], "links in order");
+    eq(links, ["#needs", "#running", "#delivered", "#all", "#checks", "#runners", "#spend", "#causes", "#overview", "#setup"], "links in order");
   });
   await leg("frame D2: an unknown repository reads in plain words with a next step and no error; the sentence the server sends for one is recognised, no other failure is", async () => {
     const h = draw(sh.RepoUnknown, { onHandIn: () => {} });
@@ -1562,7 +1562,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   });
   await leg("frame D7: the palette opens Pull request checks, and Changes once", () => {
     const a = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }) as { label: string }[];
-    eq(["Pull request checks", "Changes", "Changes overview"].map((l) => a.filter((x) => x.label === l).length), [1, 1, 0], "rows");
+    eq(["Pull request checks", "Changes", "Changes overview", "Get started", "Deploy and connect", "What is real today", "Goals"].map((l) => a.filter((x) => x.label === l).length), [1, 1, 0, 0, 0, 0, 0], "rows");
+    ok(["Keys"].every((g) => a.some((x) => (x as { group?: string }).group === g)) && a.filter((x) => (x as { group?: string }).group === "Keys").length >= 5, "the keys are listed in the palette");
+    const st = readFileSync(join(ui, "components/Settings.tsx"), "utf8"); ok(st.includes("<Connect />") && st.includes("<Real />"), "Deploy and connect and What is real today are folds of Settings, not pages");
   });
   await leg("frame D9: Settings shows the process ids only under Details, says what it can see of a sign-in, and loads as a row of the table", () => {
     const info = { pid: 15974, keeper_pid: 4242, supervised: true, version: "unknown", installed_version: "unknown", latest_version: null, started_at: null, restarts: [], stopped: null, failed: null };
@@ -1783,12 +1785,12 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     };
     const snap = async (p: { screenshot: (o: unknown) => Promise<unknown> }, name: string): Promise<void> => { if (shots) { mkdirSync(shots, { recursive: true }); await p.screenshot({ path: join(shots, `${name}.png`) }); } };
     try {
-      await leg("frame D1b: the real empty Hub, opened in a browser, lists no repository, shows no error and no tile, and offers one first step", async () => {
+      await leg("frame D1b: the real empty Hub, opened in a browser, lists no repository, shows no error and no tile, and offers the first run panel", async () => {
         const worn = process.env.HOME; process.env.HOME = join(box, "new-person"); // no record either
         try {
         const p = await open(`${E}#needs`, 1280, "light", ".nothing");
         const got = await p.evaluate(() => ({ repos: document.querySelectorAll(".nav a.repo").length, err: document.querySelectorAll(".err,.msg.bad").length, tiles: document.querySelectorAll(".tile").length, step: [...document.querySelectorAll<HTMLElement>(".page .btn")].map((x) => x.innerText) }));
-        eq(got, { repos: 0, err: 0, tiles: 0, step: ["Get started"] }, "needs");
+        eq([got.repos, got.err, got.tiles, got.step[0], got.step.includes("New work")], [0, 0, 0, "Set it up", true], "needs: the first run panel is under the one sentence, with the check first and New work among the steps");
         await p.goto(`${E}#overview`); await p.waitForSelector(".nothing"); await p.waitForFunction(() => document.querySelector("h1")?.textContent === "Changes");
         eq(await p.evaluate(() => document.querySelectorAll(".tile,.err").length), 0, "changes"); await p.close();
         } finally { process.env.HOME = worn; }
@@ -1859,7 +1861,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         eq(await list.evaluate(() => document.querySelector(".list")!.scrollWidth - document.querySelector(".list")!.clientWidth), 0, "list"); await list.click(".ffold summary");
         eq(await list.evaluate(() => { const l = document.querySelector(".list")!, s = [...document.querySelectorAll(".ffold label")].map((x) => Math.round(x.getBoundingClientRect().top)); return [l.scrollWidth - l.clientWidth, s.length > 2 && s[0] === s[1]]; }), [0, true], "filters, two to a row");
         await snap(list, "filters-375-light"); await list.close();
-        for (const [hash, ready] of [["#real", ".tw td"], ["#setup", ".tw td:not(.load-cell)"], ["#spend", ".tw td .chip"], ["#causes", ".qsum"], ["#repo/acme%2Fapi", ".tw td .chip"]] as const) {
+        for (const [hash, ready] of [["#setup", ".tw td:not(.load-cell)"], ["#spend", ".tw td .chip"], ["#causes", ".qsum"], ["#repo/acme%2Fapi", ".tw td .chip"]] as const) {
           const p = await open(`${F}${hash}`, 375, "light", ready);
           const got = await p.evaluate(() => {
             const cells = [...document.querySelectorAll<HTMLElement>(".tw tbody tr:first-child td:not(.load-cell)")].filter((c) => c.childNodes.length > 0);
@@ -1873,9 +1875,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       });
       await leg("frame D8 (goals H6): axe-core finds nothing on the frame's pages, with goals in them, at desktop and 375 px, in light and dark", async () => {
         const bad: string[] = [], crooked: string[] = [], goalsPage = !/Stand-in for the Goals page/.test((await import("node:fs")).readFileSync(join(ui, "components/Goals.tsx"), "utf8"));
-        const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["overview", `${F}#overview`, ".tile"], ["changes", `${F}#changes`, ".list .row"], ["real", `${F}#real`, ".tw td"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
+        const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["overview", `${F}#overview`, ".tile"], ["changes", `${F}#changes`, ".list .row"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
           ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".card.lead .verdict"], ["attempts", `${W}#work/chg-one/history`, ".tw td"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"],
-          ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"], ["get-started", `${F}#get-started`, "#gs-h"], ["connect", `${F}#connect`, "#net-h"],
+          ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"],
           ["needs-goal", `${F}#needs`, ".list a.row[data-goal]"], ["change-of-goal", `${F}#change/program-${gid}`, ".partof"], ["goals", `${F}#goals`, goalsPage ? ".list a.row[data-goal]" : ".body > *"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
           for (const [name, url, ready] of at) {
