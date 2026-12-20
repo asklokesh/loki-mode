@@ -27,5 +27,5 @@ New file: no other document owns what a Hub page must do before a release. One p
 
 Two more things every list page holds to. A piece of work waits under Needs you only while a person can finish it (a question, a record that does not
 hold, a pull request not yet merged or closed); `shelfOf` in `lib/model.ts` is the one rule, and the sidebar counts, the list and the tab title all use it,
-so nothing is dismissed by hand and nothing is kept in the browser to change a count. A page that is about the product and not about a person's work
+so nothing is dismissed by hand and nothing is kept in the browser to change a count. A long goal that was read is one row on every list and one in every count, and its part runs are not listed or counted again (`partOfGoal`); a goal that could not be read is said above the rows, never left out in silence. A page that is about the product and not about a person's work
 (Get started, Deploy and connect, What is real today) is not a page: it lives under the empty list or in Settings.
