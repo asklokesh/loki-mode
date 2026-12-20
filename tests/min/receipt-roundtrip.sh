@@ -559,10 +559,10 @@ if not w or not d: print("no receipt: wrong=%s done=%s" % (bool(w), bool(d))); s
 hb = w.get("held_by")
 failing = sorted(c["name"] for c in w.get("checks", []) if c.get("result") == "fail")
 held_fail = sorted(h["detail"] for h in (hb or []) if h.get("kind") == "check fails")
-print("|".join([w["verdict"], "list" if isinstance(hb, list) and hb and all(set(h) == {"kind", "detail"} for h in hb) else "none", "fails-match" if failing and held_fail == failing else "fails %s vs %s" % (held_fail, failing), d["verdict"], "absent" if "held_by" not in d else "present"]))
+print("|".join([w["verdict"], "list" if isinstance(hb, list) and hb and all(set(h) == {"kind", "detail", "cause"} and isinstance(h.get("cause"), str) and h["cause"] for h in hb) else "none", "fails-match" if failing and held_fail == failing else "fails %s vs %s" % (held_fail, failing), d["verdict"], "absent" if "held_by" not in d else "present"]))
 PY
 )"
-case "$HB" in "FAILED|list|fails-match|VERIFIED|absent"|"PARTIAL|list|fails-match|VERIFIED|absent") ok "F0 held_by: a run held below VERIFIED by a failing check carries held_by [{kind, detail}] with one 'check fails' entry per failing check in the receipt; a VERIFIED receipt has no held_by" ;; *) bad "F0 held_by gave: $HB" ;; esac
+case "$HB" in "FAILED|list|fails-match|VERIFIED|absent"|"PARTIAL|list|fails-match|VERIFIED|absent") ok "F0 held_by: a run held below VERIFIED by a failing check carries held_by [{kind, detail, cause}] (cause a non-empty string) with one 'check fails' entry per failing check in the receipt; a VERIFIED receipt has no held_by" ;; *) bad "F0 held_by gave: $HB" ;; esac
 
 # --- VERIFY-PLAN V7: ruleMode (S1), verificationStamp (S2, one cell per proved_by branch in order), and the seal's stamp on real receipts (S3) ---
 S12="$(cd "$ROOT/loki-ts" && bun -e '
