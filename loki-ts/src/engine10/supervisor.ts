@@ -508,7 +508,7 @@ export async function goOnHere(named: string | undefined, o: { noPr: boolean; js
 }
 const sayReplaced = (line: string | null, json: boolean): void => { if (line) (json ? process.stderr : process.stdout).write(`loki: ${line}\n`); };
 /** What the person was quoted at the start of this run, for the sessions that go on with it: the run's own record of it, with the size it was given. */
-function quoteOf(events: readonly EventEnvelope[]): NodeJS.ProcessEnv {
+export function quoteOf(events: readonly EventEnvelope[]): NodeJS.ProcessEnv {
   const quote = events.find((e) => e.type === "run.started")?.data["quote"], size = events.findLast((e) => e.type === "variant" && typeof e.data["size"] === "string")?.data["size"];
   return quote && typeof quote === "object" ? { LOKI_E10_COST_ESTIMATE: JSON.stringify({ ...quote, ...(size ? { size } : {}) }) } : {};
 }

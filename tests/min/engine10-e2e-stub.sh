@@ -5777,6 +5777,103 @@ else bad "RELEASE A What I assumed without a PR gave: $(sed -n '/^Outcome:/,$p' 
 # ---- RELEASE A WHAT I ASSUMED end ----
 
 # ---- LANE 1 legs (12.0.0) begin ----
+# THE JOINS, TO THE END OF A RUN. Real runs on the stub provider, each way of printing them at once, with a local server that takes the notices.
+#   JE1 in every mode the terminal, --json and Slack say what result.json holds, and one notice is sent (plant: supervisor.ts sayEnd prints one other line)
+#   JE2 the run and its receipt say who it acted for and what confined it, with nothing unknown; a session's event names what it was given, never a value
+#       (plant: supervisor.ts leaves ranUnder out of run.started)
+#   JE3 the start line has the quote, and a heartbeat the dollars so far (plant: supervisor.ts liveView drops usd)
+#   JE4 a commit hook that refuses: the end says where the work is, and its one command brings it into a clean checkout (plant: hold_labels.ts drops REFUSED_WORK)
+#   JE5 a last check that cannot start, or whose waiter cannot, leaves a settled result (plant: spawnDeep keeps a worker nobody waits for; endLastCheck settles nothing)
+#   JE6 a run that goes on is quoted as at its start, with its size; the live line reads each heartbeat's dollars (plants: quoteOf returns {}; liveline.ts drops spend.now)
+#   JE7 the queue, the budget check and the run's page call this person's own Hub at its recorded address with its token, and no other address gets one
+#       (plants: queue.ts, budget_cap.ts or run_summary.ts drops hubHeaders or hubUrl)
+JE="$T/joins-end"; mkdir -p "$JE"
+cat > "$JE/hook.py" <<'PY'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length") or 0)).decode()
+        open(sys.argv[1] + self.path.replace("/", "/hook-"), "a").write(body + "\n"); self.send_response(200); self.end_headers()
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); open(sys.argv[1] + "/port.tmp", "w").write(str(s.server_port))
+import os; os.rename(sys.argv[1] + "/port.tmp", sys.argv[1] + "/port"); s.serve_forever()
+PY
+python3 -I "$JE/hook.py" "$JE" & JE_PID=$!
+for _ in $(seq 1 100); do [ -s "$JE/port" ] && break; sleep 0.1; done; JE_PORT="$(cat "$JE/port" 2>/dev/null)"
+je_run() ( # je_run <name> <loki flag or ""> [VAR=value...]: one whole run in this subshell; its output in $JE/<name>.out, its run folder's path in .dir
+    n="$1"; flag="$2"; shift 2; for v in "$@"; do export "${v?}"; done; export LOKI_SLACK_WEBHOOK_URL="http://127.0.0.1:$JE_PORT/$n"
+    run_engine done ${flag:+"$flag"}; printf '%s\n' "$OUT" > "$JE/$n.out"; echo "$RUNDIR" > "$JE/$n.dir"; echo "$RC" > "$JE/$n.rc"
+)
+JE_PIDS=(); for m in default: quiet:--quiet json:--json; do je_run "${m%%:*}" "${m#*:}" & JE_PIDS+=($!); done
+je_run verbose --verbose E2E_STUB_SLEEP=33 & JE_PIDS+=($!)
+je_licence() { printf '#!/bin/sh\necho "licence line missing: calc.ts" >&2; exit 1\n' > "$1/.git/hooks/pre-commit"; chmod +x "$1/.git/hooks/pre-commit"; }
+je_run refused "" E2E_PREP=je_licence & JE_PIDS+=($!); wait "${JE_PIDS[@]}"; kill "$JE_PID" 2>/dev/null; wait "$JE_PID" 2>/dev/null
+cat > "$JE/read.py" <<'PY'
+import json, os, re, sys
+je = sys.argv[1]; rd = lambda n, x: open(os.path.join(je, f"{n}.{x}")).read()
+def leg(name, good, why=""): print(("OK " if good else "NO ") + name + ("" if good else " :: " + str(why).replace("\n", "|")[:700]))
+runs = {}
+for n in ("default", "quiet", "json", "verbose", "refused"):
+    try: d = rd(n, "dir").strip(); runs[n] = {"dir": d, "out": rd(n, "out"), "res": json.load(open(d + "/result.json")), "ev": [json.loads(l) for l in open(d + "/events.jsonl") if l.strip()], "rec": json.load(open(d + "/receipt.json")), "hook": [json.loads(l) for l in open(f"{je}/hook-{n}") if l.strip()]}
+    except Exception as e: leg(f"JE0 the {n} run left its result, its receipt and its notice", False, f"{e!r} {open(f'{je}/{n}.out').read()[-500:] if os.path.exists(f'{je}/{n}.out') else ''}"); sys.exit()
+def rows(out): return {k: v.strip() for k, v in re.findall(r"^(Outcome|Done|Left|Who|Next): +(.*)$", out, re.M)}
+def want(r): n = r["next"]; return {"Outcome": r["label"], "Done": r["done"] or "nothing is proven yet", "Who": r["who"], "Next": n["say"] + (f": {n['command']}" if n["command"] else "")}
+for n in ("default", "quiet", "verbose"):
+    x = runs[n]; got = rows(x["out"]); w = want(x["res"])
+    leg(f"JE1 {n}: the terminal ends with what result.json holds, said once", all(got.get(k) == v for k, v in w.items()) and x["out"].count("\nOutcome:") == 1, (got, w))
+j = runs["json"]; last = json.loads(j["out"].strip().splitlines()[-1]); leg("JE1 json: --json gives the same result as data and prints no line for a person on stdout", last["result"] == j["res"] and last["ok"] is True and "\nOutcome:" not in j["out"], j["out"][-500:])
+leg("JE1 Slack gets one notice a run, with the result's own words", all(len(x["hook"]) == 1 and all(f"{k}: {v}" in x["hook"][0]["text"] for k, v in want(x["res"]).items() if k not in ("Outcome",)) for x in runs.values()), {n: [h["text"] for h in x["hook"]] for n, x in runs.items()})
+x = runs["default"]; st = next(e for e in x["ev"] if e["type"] == "run.started")["data"]; ru = x["rec"].get("ran_under") or {}; ss = [e["data"] for e in x["ev"] if e["type"] == "session.started"]
+keys = ("actor", "actor_proof", "isolation", "network", "push", "policy")
+leg("JE2 run.started and the receipt say who, isolation, network, push and policy, the same in both and none of it unknown", all(ru.get(k) and st.get(k) == ru[k] for k in keys) and not any("unknown" in str(ru[k]).lower() for k in keys) and not any(e["type"].startswith("capability") for e in x["ev"]), (ru, {k: st.get(k) for k in keys}))
+leg("JE2 each session's event names what it was given and holds no value of it", ss and all("PATH" in s.get("given", []) and s.get("network") and s.get("push") for s in ss) and "ghp_E2ECANARY" not in json.dumps(x["ev"]) and "ghp_E2ECANARY" not in json.dumps(x["rec"]) and "given" not in ru, ss[:1])
+v = runs["verbose"]; leg("JE3 the start says the quote, its run keeps it, and a heartbeat says the dollars so far", re.search(r"estimate: ", v["out"]) and next(e for e in v["ev"] if e["type"] == "run.started")["data"].get("quote") and any(e["type"] == "spend.now" for e in v["ev"]) and re.search(r"waiting on claude session .*(so far|spend not measured yet)", v["out"]), v["out"][:900])
+f = runs["refused"]; print("REFUSED", f["res"]["next"]["command"]); leg("JE4 a refused commit: the result names the hook's own words, says the work is in the folder, and names no merge", f["res"]["label"] == "PARTIAL" and "licence line missing: calc.ts" in f["res"]["left"][0]["what"] and "in the run's folder" in f["res"]["next"]["say"] and "merge" not in f["res"]["next"]["say"], f["res"])
+PY
+JEO="$(python3 -I "$JE/read.py" "$JE" 2>&1)"
+JEC="$(sed -n 's/^REFUSED //p' <<< "$JEO")"; JER="$(cd "$(cat "$JE/refused.dir")/../../.." 2>/dev/null && pwd)"; git -C "$JER" worktree add -q --detach "$JE/clean" main 2>/dev/null
+case "$JEC" in "git cherry-pick -n refs/loki/refused/e10-"*) (cd "$JE/clean" && $JEC) >/dev/null 2>&1; grep -qs 'function multiply' "$JE/clean/calc.ts" && ok "joins JE4 the one command of a refused commit brings the work into a clean checkout" || bad "joins JE4: '$JEC' brought nothing" ;; *) bad "joins JE4: the command is '$JEC'" ;; esac
+cat > "$JE/unit.ts" <<'TS'
+import { execFileSync } from "node:child_process"; import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"; import { join } from "node:path";
+const [root, D] = process.argv.slice(2) as [string, string], at = (p: string) => import(join(root, "loki-ts/src", p));
+const leg = (n: string, good: unknown, why: unknown = ""): void => { console.log(`${good ? "OK" : "NO"} ${n}${good ? "" : ` :: ${JSON.stringify(why)?.slice(0, 700)}`}`); };
+const sup = await at("engine10/supervisor.ts"), deep = await at("engine10/stages/deep.ts"), live = await at("e10ext/liveline.ts"), cp = await at("runner/router/cost_preview.ts");
+// JE5
+const spawned = (pids: (number | null)[]) => { const killed: number[] = [], ev: unknown[] = []; let i = 0; const why = sup.spawnDeep(["bun", "cli", "engine10", "deep-worker", "e10-je5", "claude", "m"], "/o.git", { workerEnv: {}, env: {}, repoDir: D, append: (e: unknown) => ev.push(e), spawn: () => pids[i++] ?? null, kill: (p: number) => { killed.push(p); } }); return { why, killed, started: ev.length }; };
+const both = spawned([4001, 4002]), noWaiter = spawned([4001, null]), none = spawned([null]);
+leg("JE5 the last check starts with the process that waits for it, or not at all", both.why === null && both.started === 2 && !both.killed.length && typeof noWaiter.why === "string" && noWaiter.killed.join() === "4001" && noWaiter.started === 0 && typeof none.why === "string" && none.started === 0, { both, noWaiter, none });
+const id = "e10-20261220T000000Z-je05", run = join(D, "je5", ".loki", "runs", id); mkdirSync(run, { recursive: true });
+const ev = (seq: number, type: string, data: object) => JSON.stringify({ v: 1, seq, ts: `2026-12-20T00:00:0${seq}.000Z`, run: id, type, stage: null, data });
+writeFileSync(join(run, "events.jsonl"), [ev(0, "run.started", { branch: `loki/${id}`, issue_ref: "acme/calc#7" }), ev(1, "receipt.sealed", { receipt_sha256: "ab" }), ev(2, "pr.opened", { url: "https://github.com/acme/calc/pull/9", draft: false }), ev(3, "run.completed", { verdict: "VERIFIED", pr_url: "https://github.com/acme/calc/pull/9", not_proven: [] })].join("\n") + "\n");
+writeFileSync(join(run, "receipt.json"), JSON.stringify({ run_id: id, verdict: "VERIFIED", receipt_sha256: "ab", head_sha: "c".repeat(40), held_by: [], not_proven: [], checks: [] }));
+deep.noLastCheck(run, id, "its process did not start"); const said = await deep.endLastCheck({ repoDir: join(D, "je5"), runDir: run, runId: id, origin: "", env: {} }), r5 = existsSync(join(run, "result.json")) ? JSON.parse(readFileSync(join(run, "result.json"), "utf8")) : null;
+leg("JE5 a run whose last check could not start is settled, and its result does not say wait", Array.isArray(said) && r5 && !/^Wait/.test(r5.next.say) && r5.pr_url?.endsWith("/9"), { said, r5 });
+// JE6
+const est = cp.estimateFrom([1, 2, 3].map((n) => ({ run: `r${n}`, usd: n, wallS: 60, size: "small" })).concat([{ run: "big", usd: 40, wallS: 60, size: "large" }])), started = { type: "run.started", data: { quote: est } }, q = sup.quoteOf([started, { type: "variant", data: { size: "small" } }]);
+leg("JE6 a run that goes on is measured against the quote of its start, for the size it was given", cp.quotedUsd(q) === 3 && cp.quotedUsd(sup.quoteOf([started])) === 40 && JSON.stringify(sup.quoteOf([{ type: "run.started", data: {} }])) === "{}", { q });
+let shown = ""; const l = new live.LiveLine({ tty: true, write: (x: string) => { shown = x; }, columns: 200, env: {}, repoDir: D, now: () => 1000 }); l.onEvent({ type: "stage.started", stage: "implement", data: {} }); const before = shown; l.onEvent({ type: "spend.now", stage: "implement", data: { usd: 1.25 } });
+leg("JE6 the live line says the dollars of the last heartbeat", before.includes("spend not measured yet") && shown.includes("$1.25 so far"), { before, shown });
+// JE7
+const home = join(D, "hubhome"), seen: { path: string; host: string | null; auth: string | null }[] = [], token = "5".repeat(64); mkdirSync(join(home, ".loki", "control"), { recursive: true }); writeFileSync(join(home, ".loki", "control", "token"), token + "\n", { mode: 0o600 });
+const answer = (req: Request): Response => { const u = new URL(req.url); seen.push({ path: u.pathname, host: req.headers.get("host"), auth: req.headers.get("authorization") }); return Response.json({ measured_usd_micros: 1, tokens: 1, runs: 1, unpriced_runs: 0 }); };
+const mine = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: answer }), other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: answer });
+writeFileSync(join(home, ".loki", "control", "instance.json"), JSON.stringify({ pid: process.pid, url: `http://127.0.0.1:${mine.port}` }));
+const repo = join(D, "hubrepo"); mkdirSync(join(repo, ".loki"), { recursive: true }); execFileSync("git", ["init", "-q", repo]); writeFileSync(join(repo, ".loki", "policies.json"), '{"budgets":[]}');
+writeFileSync(join(D, "check.js"), 'const plan = process.argv[2] === "--budget-plan"; console.log(JSON.stringify(plan ? { declares: true, budgets: [{ name: "b", scope: {}, since: "a", until: "b" }] } : { budgets: [] }));\n');
+const calls = async (port: number): Promise<typeof seen> => {
+  const env = { PATH: process.env.PATH, HOME: home, LOKI_CONTROL_URL: `http://localhost:${port}` }; seen.length = 0;
+  await (await at("commands/queue.ts")).controlPlane(env, fetch); await (await at("e10ext/budget_cap.ts")).budgetGate(repo, id, env, { checkJs: join(D, "check.js") }); await (await at("util/run_summary.ts")).dashboardTarget(`http://127.0.0.1:${port}`, repo, id, { env });
+  return [...seen];
+};
+const own = await calls(mine.port!), alien = await calls(other.port!), paths = (x: typeof seen): string => [...new Set(x.map((c) => c.path.split("/").slice(0, 4).join("/")))].sort().join(" ");
+leg("JE7 the queue, the budget check and the run's page reach this person's own Hub at its recorded address, with its token", own.length >= 3 && /\/v1\/cost\/usage/.test(paths(own)) && /\/v1\/queue\/stats/.test(paths(own)) && /\/v1\/runs/.test(paths(own)) && own.every((c) => c.auth === `Bearer ${token}` && c.host === `127.0.0.1:${mine.port}`), own);
+leg("JE7 an address that is not this person's Hub is never sent the token", alien.length >= 3 && alien.every((c) => c.auth === null), alien);
+mine.stop(true); other.stop(true); process.exit(0);
+TS
+JEO="$JEO
+$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$JE/unit.ts" "$ROOT" "$JE" 2>&1)"
+while IFS= read -r line; do case "$line" in "OK "*) ok "joins ${line#OK }" ;; "NO "*) bad "joins ${line#NO }" ;; esac; done <<< "$JEO"
+[ "$(grep -c '^OK ' <<< "$JEO")" = 15 ] || { bad "joins: $(grep -c '^OK ' <<< "$JEO") of 15 legs of the ends passed"; grep -v '^OK \|^NO \|^REFUSED' <<< "$JEO" | tail -8 | cut -c1-300 | sed 's/^/    | /'; }
 # ---- LANE 1 legs (12.0.0) end ----
 
 # ---- LANE 2 legs (12.0.0) begin ----
