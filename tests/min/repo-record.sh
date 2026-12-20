@@ -14,12 +14,12 @@
 #   issues    G1; leases H1-H7 (exclusive, live holder refused, dead or reused pid taken, other host by expiry, holder-only release and beat,
 #             corrupt lease, two racing takers: exactly one wins, three rounds); I1-I6 limits, mirror lock, batch, no directory deletion,
 #             read-only doctorLines, otherLiveRuns
-#   claims    K1-K9 (ADR-0007 items 1 and 2, issues_run.ts CLAIM-FENCE, engine10-push.sh against a local bare origin): K1 two processes race to
-#             claim one issue, exactly one wins (three rounds); K2a a claimed run pushes loki/issue-<n> as a fast-forward and records its tip;
-#             K2b loki claim --takeover, then the paused holder's push is refused and makes no further side effect; K2c a takeover between the
-#             push and the side effects stops every side effect; K3 no rewrite (non fast-forward refused, no rebase, amend or force in the claim
-#             code); K4 continuing a draft is a leased takeover; K5 old loki/e10-* drafts and no-claim runs read as before; K6 rung L0 and runs
-#             with no claim; K7 stale claims released only when safe; K8 release at a run end with no pull request; K9 merges pass the head sha
+#   claims    K1-K13 (ADR-0007 items 1 and 2, issues_run.ts THE CLAIM, engine10-push.sh against a local bare origin): K1 two processes race to
+#             claim one issue, exactly one wins (three rounds), and the claim is in no branch; K2 the pull request holds no commit of Loki's; K4 going
+#             on with a pull request is leased on its head and never written over; K5 any pull request names its run; K6 a claim that cannot be
+#             taken stops the start, a user with no write access goes on towards a fork; K7 a claim lives by its heartbeat; K8 it goes away with
+#             its run; K11 loki claim list and --takeover, and the run that was taken over opens no pull request; K13 a fresh start closes the pull
+#             request it replaces; K9 merges pass the head sha
 #   outcomes  O1-O8 (#772, util/receipt_record.ts and repo_record.ts outcomes.jsonl; gh is a fixture function, every call checked to be a GET to the
 #             record's host): O1 merged as delivered with check counts; O2 edited after delivery (files and line counts, base merges apart); O3 revert
 #             found by the merge sha or "Reverts owner/repo#N", an unrelated one not; O4 gh not signed in: only auth status, nothing stored; O5 delivered
@@ -49,19 +49,16 @@
 #   P8 storeDir: always the legacy dir                             -> J2, J3 red
 #   P9 storeDir: the record dir even when no record exists        -> J1, J2 red
 # Claims (2026-12-10, each planted alone, run, restored with git checkout from the commit, rerun green):
-#   P10 takeClaim: a lost create read as rung L0                   -> K1, K7 red
-#   P11 engine10-push.sh _e10_local_push: no fast-forward check    -> K3 red
-#   P12 stages/pr.ts stillHeld: always true                        -> K2c red
-#   P13 stages/pr.ts: the claimed push carries no --lease          -> K2a, K2b, K2c red
-#   P14 continueClaim: a moved draft branch not checked            -> K4 red
+#   P10 takeClaim: a lost create read as taken                     -> K1, K7 red
+#   P11 engine10-push.sh _e10_local_push: no fast-forward check    -> K4 red
+#   P12 takeClaim: the heartbeat's age not read (never expires)    -> K7 red
+#   P13 takeClaim: an error goes on as if there were no claim      -> K6 red
+#   P14 continueClaim: a moved branch not checked                  -> K4 red
 #   P15 bodyRunId: the AI marker line not read                     -> K5 red
-#   P16 takeClaim: no push access (exit 5) read as held            -> K6 red
-#   P17 staleClaim: the machine-local lease not required           -> K1, K7 red
-#   P18 releaseClaim: a lost claim still counted as held           -> K8 red
+#   P16 claimKeeper held: always true                              -> K11 red
+#   P17 dropClaim: the claim that a late heartbeat wrote is left   -> K8 red
+#   P18 engine10-push.sh pr-close --ready: drafts only             -> K13 red
 #   P19 autonomy/loki: the merge call without --match-head-commit  -> K9 red
-#   P20 pushedBranchOf: always the run branch                      -> K2a red
-#   P21 staleClaim: no age limit for another machine's bare claim  -> K11 red (written 2026-12-10, not yet run)
-#   P22 releaseClaim: claim_sha not compared with the tip          -> K12 red (written 2026-12-10, not yet run)
 # Contracts (2026-12-20, each planted alone in a copy of the tree; the copy with no plant is green):
 #   P23 nextStep: an edited issue text ends the match             -> W2 red
 #   P24 unfinishedAttempt: only the newest attempt is read         -> W2 red

@@ -6,8 +6,10 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { canonicalIssueRef, changeIdFor, fold, questionOf, readEvents } from "../engine10/events.ts";
+import { FIX_RUN_HEAD } from "../engine10/sizing.ts";
 import { readReceiptJson, runEndedOf, runResultOf, type LeftItem, type RunEnded } from "../engine10/hold_labels.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
+import { redactEventData } from "./redact.ts";
 import { ensureSub, listRuns, readLease, readOutcomes, withGate, writeAtomic, type RunOutcome } from "./repo_record.ts";
 
 /** id is the change id the run's log already carries (events.ts changeIdFor for an issue, program-<hash> for a goal), so the Hub's rows join on it. */
@@ -70,6 +72,12 @@ function unfinishedAttempt(r: WorkRecord): WorkAttempt | null {
   for (const a of [...r.attempts].reverse()) { if (a.ended === "finished") return null; if (a.ended !== "not_started" && a.settled.length) return a; }
   return null;
 }
+/** What this work has cost so far, for the start line; null before the first run. */
+export function spentSay(w: WorkRecord): string | null {
+  const n = w.attempts.length, un = w.cost.unmeasured; if (!n) return null;
+  const usd = un === n ? "cost not measured" : `$${w.cost.usd.toFixed(2)}${un ? ` (the cost of ${un} not measured)` : ""}`;
+  return `This ${w.kind === "issue" ? "issue" : "goal"} so far: ${n} run${n === 1 ? "" : "s"}, ${usd}`;
+}
 /** What to do next on this change. Pure: the same record and request always give the same step. */
 export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
   if (r.claim?.live && r.claim.run_id !== q.run_id) return { kind: "refuse", holder: r.claim, say: `Run ${r.claim.run_id} is working on this now (${r.claim.where}, last seen ${r.claim.heartbeat_at}), so nothing was started` };
@@ -77,7 +85,7 @@ export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
   const edited = !!q.asked_sha256 && !!r.asked_sha256 && q.asked_sha256 !== r.asked_sha256, last = r.attempts.findLast((a) => a.ended === "finished");
   if (q.fresh) return { kind: "start", closes: open, items: [], say: open ? `Starting over; this replaces ${open.url}, which will be closed` : "Starting over" };
   if (r.question && q.answer) return { kind: "continue_attempt", run_id: r.question.run_id, settled: r.attempts.find((a) => a.run_id === r.question!.run_id)?.settled ?? [], say: `Going on with run ${r.question.run_id} with your answer` };
-  if (r.question) return { kind: "wait", run_id: r.question.run_id, items: [], say: `Run ${r.question.run_id} waits for your answer: ${r.question.text}` };
+  if (r.question && !edited) return { kind: "wait", run_id: r.question.run_id, items: [], say: `Run ${r.question.run_id} waits for your answer: ${r.question.text}` };
   const a = unfinishedAttempt(r);
   if (a && !(merged?.merged_at && Date.parse(merged.merged_at) > Date.parse(a.started_at))) return { kind: "continue_attempt", run_id: a.run_id, settled: a.settled, say: `Going on with run ${a.run_id} after its ${stages(a.settled.length)}` };
   if (open && r.items.length && !edited && r.items.every((i) => i.cause === "person")) return { kind: "wait", run_id: r.items[0]!.run_id, items: r.items, say: `${open.url} has ${things(r.items.length)} only you can decide` };
@@ -91,6 +99,14 @@ export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
 // ---------- reading and writing ----------
 export interface RunSource { folder: string; run_id?: string; checkout?: string | null; branch?: string | null; started_at?: string; ended_at?: string | null }
 const str = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null);
+// What a continued run's intake adds to the text it was given (commands/issues_run.ts), so the same request still reads as the same text.
+export const LEFT_HEAD = "What an earlier pull request left open", CONTINUE_HEAD = "Continue the draft pull request";
+/** The sha256 of a request's own words: the added part cut, the labels line dropped (Loki sets labels itself), masked as the event log masks it. */
+export function askedSha(task: string): string {
+  const cuts = [LEFT_HEAD, CONTINUE_HEAD, FIX_RUN_HEAD].map((h) => task.indexOf(`\n\n## ${h}\n`)).filter((i) => i >= 0), own = cuts.length ? task.slice(0, Math.min(...cuts)) : task;
+  const d = redactEventData("stage.completed", { task: own.replace(/^Labels: .*$/m, "").replace(/\s+/g, " ").trim() }) as { task?: unknown };
+  return createHash("sha256").update(String(d.task ?? "")).digest("hex");
+}
 /** The ref a run's log says it worked for: its change id, or the goal text's when it ran before goals had one. */
 const belongs = (ref: WorkRef, ev: readonly EventEnvelope[]): boolean => {
   if (ev.find((e) => e.type === "run.started")?.data["change_id"] === ref.id) return true;
@@ -107,7 +123,7 @@ export function workOf(ref: WorkRef, runs: readonly RunSource[], outcomes: Reado
     const branch = s.branch ?? str(ev.find((e) => e.type === "run.started")?.data["branch"]);
     w.attempts.push({ run_id, started_at: s.started_at ?? ev[0]!.ts, ended_at: s.ended_at ?? end?.ts ?? null, ended, verdict: res.verdict ?? str(end?.data["verdict"]), folder: s.folder, checkout: s.checkout ?? null, branch, settled: fold(ev).completed, usd: res.cost_usd });
     if (res.cost_usd === null) w.cost.unmeasured++; else w.cost.usd += res.cost_usd;
-    w.title = str(intake?.["title"]) ?? w.title; w.asked_sha256 = str(intake?.["task_sha256"]) ?? w.asked_sha256; w.branch = branch ?? w.branch;
+    w.title = str(intake?.["title"]) ?? w.title; { const t = str(intake?.["task"]); if (t) w.asked_sha256 = askedSha(t); } w.branch = branch ?? w.branch;
     if (res.pr_url) { const o = outcomes.get(run_id) ?? null; w.outcome = o; w.pr = { url: res.pr_url, state: o?.state ?? null, head: o?.final_head ?? null, run_id, merged_at: o?.merged_at ?? null, read_at: o?.read_at ?? null }; }
     if (ended !== "finished") continue;
     const blocked = str(end?.data["verdict"]) === "SPEC_CONFLICT";
@@ -117,15 +133,17 @@ export function workOf(ref: WorkRef, runs: readonly RunSource[], outcomes: Reado
 }
 const workPath = (dir: string, id: string): string => join(dir, "work", `${id}.json`);
 const stored = (dir: string, ref: WorkRef): WorkRecord | null => { try { const j = JSON.parse(readFileSync(workPath(dir, ref.id), "utf8")) as WorkRecord; return j?.v === 1 && j.id === ref.id && Array.isArray(j.attempts) && Array.isArray(j.items) ? { ...emptyWork(ref), ...j } : null; } catch { return null; } };
-/** The claim on an issue now. Today it is this machine's lease; another machine's claim is still a branch (issues_run.ts readHolder) until lane 1 makes it a ref. */
+/** The claim on an issue as this machine knows it: its lease. Another machine's claim is a ref on origin, read by a start (commands/issues_run.ts readClaimRef). */
 function claimOf(dir: string, ref: WorkRef, now: Date): WorkClaim | null {
   const n = ref.kind === "issue" ? /#(\d+)$/.exec(ref.key)?.[1] : undefined, l = n ? readLease(dir, Number(n), now) : null;
   return l ? { run_id: l.lease.run_id, host_id: l.lease.host_id, where: l.lease.run_dir, heartbeat_at: l.lease.heartbeat_at, live: l.live } : null;
 }
-/** The record of a change in a repository's record folder (repo_record.ts repoRecord().dir): the stored one, else built from the runs. Never null: work nobody began has no attempts. */
+/** The record of a change in a repository's record folder (repo_record.ts repoRecord().dir): the stored one, else built from the runs. A run that began or
+ *  ended after it was stored means it is built again, so a run that crashed is in it. Never null: work nobody began has no attempts. */
 export function loadWorkRecord(dir: string, ref: WorkRef, now: Date = new Date()): WorkRecord {
-  const w = stored(dir, ref) ?? workOf(ref, listRuns(dir).flatMap(({ start: s, end }) => {
-    const folder = [join(dir, "runs", s.run_id), join(s.path, ".loki", "runs", s.run_id)].find((d) => existsSync(join(d, "events.jsonl")));
+  const runs = listRuns(dir), kept = stored(dir, ref), since = (t: string | null | undefined): boolean => !!t && !!kept && t > kept.updated_at;
+  const w = kept && !runs.some((r) => since(r.start.started_at) || since(r.end?.ended_at)) ? kept : workOf(ref, runs.flatMap(({ start: s, end }) => {
+    const folder = [join(s.path, ".loki", "runs", s.run_id), join(dir, "runs", s.run_id)].find((d) => existsSync(join(d, "events.jsonl"))); // where it ran comes first: a stopped run that went on wrote there
     return folder ? [{ folder, run_id: s.run_id, checkout: s.path, branch: s.branch, started_at: s.started_at, ended_at: end?.ended_at ?? null }] : [];
   }), readOutcomes(dir));
   return { ...w, claim: claimOf(dir, ref, now) };
