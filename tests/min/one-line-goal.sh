@@ -657,7 +657,7 @@ console.log(f.join(","));' 2>&1)"
 #   OW7 a finished run whose pull request could not be opened is published by the next start, never built again, also with an older one open, which it closes
 #   OW9 a stopped run that cannot go on right now (an untracked file, a claim that origin refused once) ends the start with the reason and one next step;
 #       no second run begins. The stop was a `loki cancel` request, which does not stop the run again once it goes on
-#   OW10 a blocked run that was answered is not waited for: the next start reads its result
+#   OW10 a blocked run that was answered is not waited for: its pull request gets the new commit and is ready, and the next start reads its result
 #   OW11 a colleague's pull request, read with no receipt comment, ends the start of a person whose own run was stopped before it: no second one opens
 #   OW12 an issue edited while its run was stopped is built to its new text, in a new run, and the start says so
 #   OW13 loki claim --takeover stops the run on this machine, says the issue is free when it is, and the next start goes on with that run
@@ -666,7 +666,7 @@ console.log(f.join(","));' 2>&1)"
 #   returns StartFrom (OW2 red); engine10/cli.ts resume back on run_outputs.ts resumeMain (OW6 red); takeStep: no unpublished
 #   test (OW7 red); takeStep: a pull request that cannot be read counts as closed (OW8 red); takeStep: gone() true for every refusal (OW9 red);
 #   supervisor.ts goOnHere: no clearRunControl (OW9 red); blocked_answer.ts: resumeFlag called directly and work_record.ts: no look at events.jsonl
-#   (OW10 red); work_record.ts movedOn: always false (OW11 red); takeStep: the text asked not read for a stopped run (OW12 red); issues_run.ts
+#   (OW10 red), or goOnHere: the push record kept (OW10 red: origin holds the code from before the answer); work_record.ts movedOn: always false (OW11 red); takeStep: the text asked not read for a stopped run (OW12 red); issues_run.ts
 #   runClaim: no stopRunNow and no look at the lease (OW13 red); supervisor.ts goOnHere: no closeReplaced (OW3, OW7 red).
 OW="$T/ow"; mkdir -p "$OW/home" "$OW/nowhere" "$OW/ghbin" "$OW/prs"
 git init -q --bare -b main "$OW/origin.git"; mkrepo ow-repo "$OW/origin.git"; OWR="$REPO"; git -C "$OWR" push -q origin main; git -C "$OWR" remote set-url origin https://github.com/acme/one.git
@@ -811,10 +811,10 @@ ow_new() { # ow_new <n>: a home and a checkout of its own, and no pull request y
 }
 ow_runs() { ls "$1/.loki/runs" 2>/dev/null | grep '^e10-'; }
 # OW10
-ow_new 10; OUT="$(cd "$OWN" && "${OWENV[@]}" E2E_STUB_MODE=wrong E2E_STUB_FIX=conflict LOKI_E10_MEASURED_LABELS=0 ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/one#7 </dev/null 2>&1)"; OW10_RC="$RC"; OW10="$(ow_runs "$OWN")"; ow "$OWN" start acme/one#7; OW10W="$RC $(grep -c "^loki: Run $OW10 waits for your answer: " <<< "$OUT")"
-ow "$OWN" answer "$OW10" --text "do not round"; OW10A="$RC $(sed -n 2p "$OW/prs/8")"; OW10_OUT="$OUT"; ow_settle "$OWN"; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
-[ "$OW10W" = "2 1" ] && [ "$OW10A" = "0 false" ] && grep -q '^PR: https://github.com/acme/one/pull/8$' <<< "$OW10_OUT" && [ "$RC" = 0 ] && [ ! -s "$OW/stub.log" ] && [ "$(ow_runs "$OWN")" = "$OW10" ] && grep -q '^loki: Nothing is left for Loki to do; https://github.com/acme/one/pull/8 waits for your review\.$' <<< "$OUT" \
-    && ok "one way in OW10: a blocked run waits for its answer, and once it was answered the next start reads its result" || { bad "one way in OW10: waited '$OW10W', answered '$OW10A', then rc $RC, runs $(ow_runs "$OWN" | tr '\n' ' ')"; printf '%s\n' "$OW10_OUT" | tail -8 | cut -c1-240 | sed 's/^/    | /'; ow_show; }
+ow_new 10; OUT="$(cd "$OWN" && "${OWENV[@]}" E2E_STUB_MODE=wrong E2E_STUB_FIX=conflict LOKI_E10_MEASURED_LABELS=0 ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/one#7 </dev/null 2>&1)"; OW10_RC=$?; OW10="$(ow_runs "$OWN")"; ow "$OWN" start acme/one#7; OW10W="$OW10_RC $RC $(grep -c "^loki: Run $OW10 waits for your answer: " <<< "$OUT")"
+ow "$OWN" answer "$OW10" --text "do not round"; OW10A="$RC $(sed -n 2p "$OW/prs/8") $(git --git-dir "$OW/origin.git" show "loki/$OW10:calc.ts" | grep -c 'return a \* b')"; OW10_OUT="$OUT"; ow_settle "$OWN"; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
+[ "$OW10W" = "4 2 1" ] && [ "$OW10A" = "0 false 1" ] && grep -q '^PR: https://github.com/acme/one/pull/8$' <<< "$OW10_OUT" && [ "$RC" = 0 ] && [ ! -s "$OW/stub.log" ] && [ "$(ow_runs "$OWN")" = "$OW10" ] && grep -q '^loki: Nothing is left for Loki to do; https://github.com/acme/one/pull/8 waits for your review\.$' <<< "$OUT" \
+    && ok "one way in OW10: a blocked run waits for its answer, and once it was answered its pull request holds the answered work, ready for review, and the next start reads its result" || { bad "one way in OW10: waited '$OW10W', answered '$OW10A', then rc $RC, runs $(ow_runs "$OWN" | tr '\n' ' ')"; printf '%s\n' "$OW10_OUT" | tail -8 | cut -c1-240 | sed 's/^/    | /'; ow_show; }
 
 # OW11
 ow_new 11; OW11A="$OWN"; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; OW11="$(ow_runs "$OWN")"; ow_new 11b; ow "$OWN" start acme/one#7; OW11B="$RC $(sed -n 3p "$OW/prs/8" 2>/dev/null)"; ow_settle "$OWN"
