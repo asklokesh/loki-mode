@@ -520,11 +520,11 @@ export function withResultBlock(text: string, r: RunResult, notes: readonly stri
   return a < 0 || b < 0 ? null : `${text.slice(0, a)}${resultBlock(r, notes)}${text.slice(b + RESULT_END.length)}`;
 }
 /** Text from the repository, a check or a model put on GitHub: one line, no path of this machine, no closing keyword, no mention, no markup. */
-export const quoteSafe = (t: string): string => noLocalPaths(t).replace(/[\r\n]+/g, " ").trim().replace(/</g, "&lt;").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)(?=[\w./-]*#\d|https?:)/gi, "$1 -$2");
-/** No path of the machine a run worked on leaves it: the checkout becomes ".", and the person's home and the temp folders become "~" and "<temp>". */
+export const quoteSafe = (t: string): string => noLocalPaths(t).replace(/[\r\n]+/g, " ").trim().replace(/<(?=[!/a-zA-Z])/g, "<\u200b").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)(?=[\w./-]*#\d|https?:)/gi, "$1 -$2");
+/** No path of the machine a run worked on leaves it: the checkout becomes ".", and the person's home becomes "~" and the system's temp folder "$TMPDIR". */
 export function noLocalPaths(t: string, repoDir?: string): string {
   const own = repoDir && repoDir.length > 1 ? t.split(`/private${repoDir}`).join(".").split(repoDir).join(".") : t;
-  return own.replace(/(?:\/private)?\/(?:var\/folders\/[^\s/'"`]+\/[^\s/'"`]+\/[A-Z]|tmp)(?=\/|\b)/g, "<temp>").replace(/(^|[^\w.-])(?:\/Users\/[^\s/'"`]+|\/home\/[^\s/'"`]+|\/root)(?=\/|[\s'"`),;:]|$)/g, "$1~").replace(/\b[A-Za-z]:\\Users\\[^\s\\'"`]+/g, "~");
+  return own.replace(/(?:\/private)?\/var\/folders\/[^\s/'"`]+\/[^\s/'"`]+\/[A-Z]\b/g, "$$TMPDIR").replace(/(^|[^\w.-])(?:\/Users\/[^\s/'"`]+|\/home\/[^\s/'"`]+|\/root(?=\/))(?=\/|[\s'"`),;:]|$)/g, "$1~").replace(/\b[A-Za-z]:\\Users\\[^\s\\'"`]+/g, "~");
 }
 export const labelOf = (label: string): (typeof LABELS)[string] => LABELS[label] ?? { words: label, github: "needs", state: "failure" };
 /** Beside receipt.json, unsigned: written once, after the last step that can change how the run ended (the deep verify). No gate reads it. */
