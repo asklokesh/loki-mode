@@ -495,7 +495,7 @@ export async function deepPost(args: string[], deps: { pushScriptPath?: string; 
   // was reused, even by another user, where kill(0) reads EPERM), or once the worker's addendum has existed for addendumGraceMs (the worker writes it last).
   const startOf = (): string => { try { const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000 }); return r.status === 0 ? r.stdout.trim() : ""; } catch { return ""; } };
   const { lastCheckOf } = await import("../../util/run_outputs.ts"), checked = (): boolean => { const l = lastCheckOf(runDir, runId); return l !== null && l !== "running"; }, sealed = (): unknown => readReceiptJson(join(runDir, "receipt.json"))?.["receipt_sha256"] ?? null, mine = sealed();
-  const born = startOf(), addPath = join(runDir, LAST_CHECK_FILE), graceMs = deps.addendumGraceMs ?? 60_000; let sawAdd: number | null = null;
+  const born = startOf(), graceMs = deps.addendumGraceMs ?? 60_000; let sawAdd: number | null = null;
   const waiting = (): boolean => { if (!alive() || (born !== "" && startOf() !== born)) return false; if (checked()) { sawAdd ??= Date.now(); if (Date.now() - sawAdd >= graceMs) return false; } return true; };
   for (const t0 = Date.now(); waiting() && Date.now() - t0 < capMs; ) await sleep();
   const { readEvents } = await import("../events.ts"), { runOwnerAlive } = await import("../../util/run_pid.ts"), ended = (): boolean => runEndedOf(readEvents(join(runDir, "events.jsonl"))) !== "unfinished";

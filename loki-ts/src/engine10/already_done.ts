@@ -4,10 +4,10 @@
 import { specificPin } from "../util/claude_model.ts";
 import { capToRunTier, wallPinModel } from "./sizing.ts";
 import type { RepoMap } from "./repomap.ts";
-import { buildAlreadyDoneCommentArgv, citesRealHit, evidenceLines, findEvidence, renderAlreadyDoneComment, type EvidenceHit } from "../util/already_done_evidence.ts";
+import { citesRealHit, evidenceLines, findEvidence, type EvidenceHit } from "../util/already_done_evidence.ts";
 import { type RunContext, taskBlock, type TestMap } from "./types.ts";
 import type { VerifyCheck } from "./stages/verify.ts";
-export { buildAlreadyDoneCommentArgv, evidenceLines, findEvidence, renderAlreadyDoneComment };
+export { evidenceLines, findEvidence };
 export type { EvidenceHit };
 
 export interface AlreadyDoneResult {

@@ -7,25 +7,25 @@
 //   verify.changed_files / checks   <- verify stage.completed (the diff and the evidence)
 //   wall.files / wall.base_run      <- wall stage.completed
 import { understoodAssumptions } from "./intent_card.ts";
-import { clipWords, stderrIsTty } from "./term_width.ts";
+import { clipWords } from "./term_width.ts";
 import { execFile, spawnSync } from "node:child_process";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
-import { conflictReasonOf, fold, partialCost, readEvents, recordChangeEvent, type Folded, runCostUsd } from "../engine10/events.ts";
+import { basename, join, relative, resolve } from "node:path";
+import { conflictReasonOf, partialCost, readEvents, recordChangeEvent, type Folded, runCostUsd } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
 import { eventsRelPath, readOriginUrl } from "./engine_origin.ts";
 import { runOwnerAlive } from "./run_pid.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
-import { costText, endOfRun, formatPreModelLine, formatSummary, plainLine, publishableNote, type Outcome, type PreModelTiming, type SummaryInput } from "../engine10/output.ts";
+import { plainLine, publishableNote, type Outcome } from "../engine10/output.ts";
 import { LAST_CHECK_FILE, readAdvice, readMergeState, readReceiptJson, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
 import { applyArbitrations } from "./conflict_resume.ts";
-import { deepPid, noteOf } from "./base_guard.ts";
+import { deepPid } from "./base_guard.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
-import { redactSecrets } from "./redact.ts"; import { assumedOf, assumedSection } from "./run_summary.ts";
+import { redactSecrets } from "./redact.ts";
 import { checkpointProblem, onlyWallPublish, resumeCheckpointTail, runStateProblem, verifyLogSeals } from "./seal_drift.ts";
 import type { IntentRevision } from "./steer.ts";
 import { REPO_ROOT } from "./paths.ts";
@@ -334,10 +334,6 @@ export function resumeMachineOpts<F extends string>(ctx: Parameters<typeof seedR
   const done = new Set<string>(STAGE_ORDER.filter((s) => (s === "intake" || s === "plan" || s === "wall" || s === "implement") && settled(events, s))), restored: StageOutputs = {};
   for (const s of done) { const e = events.findLast((x) => x.type === "stage.completed" && x.stage === s); if (e) restored[s] = e.data; }
   if (restored["wall"]) { const wi = events.findLastIndex((x) => x.type === "stage.completed" && x.stage === "wall"); const w = restored["wall"] as Record<string, unknown>; restored["wall"] = { ...w, ...(Array.isArray(w["files"]) ? { files: (w["files"] as object[]).map((x) => ({ ...x })) } : {}), ...(Array.isArray(w["readOnlyFiles"]) ? { readOnlyFiles: (w["readOnlyFiles"] as object[]).map((x) => ({ ...x })) } : {}) }; applyArbitrations(restored["wall"], events.slice(wi + 1)); } // a Wall check arbitrated after its stage settled keeps its replacement hash and disclosure
-  // D61-04: a deferred already-done hit lands on intake AFTER its stage.completed was written, so the flag is durable only in the supervisor-written already.attested event (SUPERVISOR_ONLY: a worker line of that type is dropped). It counts only if it precedes implement's stage.completed and no intent.revised follows it (stale evidence). Absent or malformed -> not satisfied (old logs restore as before).
-  const hitIdx = events.findLastIndex((x) => x.type === "already.attested" && x.stage === "intake"), hit = hitIdx < 0 ? undefined : events[hitIdx], ev = hit?.data["evidence"];
-  const implDone = events.findLastIndex((x) => x.type === "stage.completed" && x.stage === "implement");
-  if (restored["intake"] && hit && hit.data["already_satisfied"] === true && Array.isArray(ev) && ev.length > 0 && ev.every((x) => typeof x === "string" && x !== "") && (implDone < 0 || hitIdx < implDone) && !events.slice(hitIdx + 1).some((x) => x.type === "intent.revised")) restored["intake"] = { ...restored["intake"], already_satisfied: true, evidence: ev };
   if (restored["intake"] && typeof restored["intake"]["task"] === "string") restored["intake"] = { ...restored["intake"], task: answeredTask(restored["intake"]["task"], all) }; // the answer joins the locked task text every later stage reads
   if (restored["intake"] && done.has("plan")) { const pe = events.findLast((x) => (x.type === "stage.completed" || x.type === "stage.skipped") && x.stage === "plan"), a = understoodAssumptions(restored["intake"], pe?.data); if (a) restored["intake"] = { ...restored["intake"], assumptions: a }; } // RELEASE A: a settled plan stage's understand decisions and assumptions rejoin intake's, as machine.ts joined them on the first run
   { const moved = runBaseOverride(all); if (restored["intake"] && moved) restored["intake"] = { ...restored["intake"], base_sha: moved }; } // the target was merged in before the run went on
@@ -470,7 +466,6 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
   if ("problem" in facts) { out(`resume: refused: ${plainLine(facts.problem, 400)}\n`); return 5; }
   const sealedData: Record<string, unknown> = { ...((it.events.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), ...facts.seal }; // verdict, not_proven, hash and path come from the verified receipt file, never from a log line
   const verdict = facts.verdict;
-  const started = it.events.find((e) => e.type === "run.started")?.data ?? {};
   const origin = readOriginUrl(repoDir);
   if (!origin) { out("resume: no origin remote; nothing to publish\n"); return 2; }
   const { SupervisorLog } = await import("../engine10/supervisor.ts");
@@ -549,22 +544,11 @@ export function readPublished(runDir: string): { url: string } | null {
   try { const j = JSON.parse(readFileSync(join(runDir, PUBLISHED_FILE), "utf8")) as { url?: unknown }; return typeof j.url === "string" && j.url ? { url: j.url } : null; } catch { return null; }
 }
 
-export type RecoveryChoice = "resume" | "fresh" | "discard" | "details";
 
-/** SB-12: maps one typed answer to a choice; "" is the default, null is unparseable (the caller re-asks). Resume is refused when the run is not resumable. */
-export function parseRecoveryChoice(raw: string, resumable: boolean): RecoveryChoice | null {
-  const a = raw.trim().toLowerCase(), order: RecoveryChoice[] = resumable ? ["resume", "fresh", "discard", "details"] : ["fresh", "discard", "details"];
-  if (a === "") return order[0]!;
-  if (/^[1-9]$/.test(a)) return order[Number(a) - 1] ?? null;
-  if (["f", "s", "fresh", "start", "start fresh"].includes(a)) return "fresh";
-  if (["d", "x", "discard", "discard old run"].includes(a)) return "discard";
-  if (["i", "?", "details", "show", "show details"].includes(a)) return "details";
-  return resumable && ["r", "resume"].includes(a) ? "resume" : null;
-}
 
 /** SB-12: what the next `loki start` will do with this run; shared by `loki status` and the end-of-run cancel line. */
 export function nextStepText(runId: string, phase: Phase, resumable: boolean, kept: string): string { // kept: keptWork's line
-  return resumable ? `next loki start with the same task offers to ${phase === "publish" ? "finish its pull request step" : "resume it from its settled stages"} (run ${runId}) or start fresh` : `next loki start offers to start fresh; ${kept}`;
+  return resumable ? `the next loki start with the same task ${phase === "publish" ? "finishes its pull request step" : "goes on with it from where it stopped"} (run ${runId}); --fresh starts over` : `the next loki start begins a new run; ${kept}`;
 }
 
 const branchExists = (repoDir: string, runId: string): boolean => { try { return safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${runId}`]).trim() !== ""; } catch { return false; } };
@@ -619,90 +603,9 @@ export function statusNextStep(repoDir: string, runsDir: string, runId: string, 
   return nextStepText(runId, phase, phase === "publish" ? hasBranch && taskOf(events) !== null : stagesResumable(repoDir, runId, events), keptWork(repoDir, runId, events));
 }
 
-/** `Discard old run`: writes the harness-owned marker inside the run's own directory, after checking that it is a real directory (not a link) under this repo's runs dir. */
-export function discardRun(repoDir: string, runId: string): boolean {
-  if (!/^e10-[A-Za-z0-9-]+$/.test(runId)) return false;
-  const dir = join(repoDir, ".loki", "runs", runId);
-  try { if (!lstatSync(dir).isDirectory()) return false; writeFileSync(join(dir, DISCARD_MARK), `${new Date().toISOString()}\n`, { flag: "wx" }); return true; } catch { return false; } // wx: a pre-planted file or dangling link at the marker path is refused, never followed
-}
 
-/** What a reader resolves on Ctrl-C. EOF (null) means the same: no choice was made, so nothing starts and nothing resumes. */
-export const RECOVERY_ABORT = "\u0000abort";
-const askLine = async (q: string): Promise<string | null> => {
-  const rl = (await import("node:readline")).createInterface({ input: process.stdin, output: process.stderr });
-  try { return await new Promise<string | null>((res) => { rl.once("close", () => res(null)); rl.once("SIGINT", () => res(RECOVERY_ABORT)); rl.question(q, (a) => res(a)); }); } finally { rl.close(); }
-};
 
-/** The run-state half of "resumePublish can finish this run": the record is intact and clean, and a record still open (a crash) is accepted only behind a valid signed checkpoint. */
-function publishStateOk(runDir: string, it: Interrupted): boolean {
-  const sealedAt = it.events.findIndex((e) => e.type === "receipt.sealed"), hash = String(it.events[sealedAt]?.data["receipt_sha256"] ?? ""), cp = checkpointProblem(runDir, it.events);
-  return runStateProblem(runDir, it.runId, hash, cp.signed && cp.problem === null) === null;
-}
-/** Called by `loki start` before it opens a new run (and by a bare `loki start`, task ""). Returns an exit code when it resumed, null to go on.
- *  A run whose recorded task equals this task (any task when none was given) is resumable, cancelled or interrupted: a publish-phase run needs its origin, branch and
- *  policy; an earlier phase needs its branch, base commit and an intact log with a settled stage, and re-enters at the first unsettled stage. TTY: the user picks. No TTY or LOKI_NONINTERACTIVE=1: a resumable run resumes, else a one-line note.
- *  First, an open program record for this goal (any open program when no task was given) is named as continuable and null is returned: the program
- *  driver owns its parts, so none is offered here as a single run. --fresh (deps.fresh) and LOKI_NO_RESUME=1 skip all of it. */
-export async function startRecovery(repoDir: string, task: string, noPr: boolean, deps: ResumeDeps = {}): Promise<number | null> {
-  if (process.env["LOKI_NO_RESUME"] === "1" || deps.fresh === true) return null;
-  const note = deps.out ?? ((s: string) => { process.stderr.write(s); });
-  if (existsSync(join(repoDir, ".loki", "milestones"))) { // #827: an open program (for this goal, or any when no task was given) is continued by the program driver, not offered as a single run
-    try { const rg = await import("../features/speed/run_group.ts"), p = rg.openProgramFor(repoDir, task); if (p) { note(`${rg.programLine(repoDir, p)}\n`); return null; } } catch { /* an unreadable record never blocks a start */ }
-  }
-  const it = findInterrupted(repoDir, undefined, true);
-  if (!it) return null;
-  const hasBranch = branchExists(repoDir, it.runId), t = task.trim();
-  const sameTask = it.task !== null && (t === "" || it.task === t), publish = it.phase === "publish";
-  const resumable = sameTask && (publish ? !noPr && hasBranch && readOriginUrl(repoDir) !== null && !("deny" in prGate(repoDir)) && publishStateOk(join(repoDir, ".loki", "runs", it.runId), it) : stagesResumable(repoDir, it.runId, it.events)); // offered only when the resume can proceed: publish needs branch, origin, policy and the supervisor's run-state record; earlier phases need branch, base commit, a verified log and a settled stage
-  const kept = keptWork(repoDir, it.runId, it.events), was = it.cancelled ? "cancelled" : "interrupted";
-  const interactive = (deps.tty ?? (process.stdin.isTTY === true && stderrIsTty())) && process.env["LOKI_NONINTERACTIVE"] !== "1";
-  let began = false;
-  const go = async (): Promise<number> => publish ? resumePublish(repoDir, it, deps) : resumeFlag(it.runId, noPr, { ...deps, supervise: async (o) => { began = true; return (deps.supervise ?? (async (x) => (await import("../engine10/supervisor.ts")).runSupervisor(x)))(o); } });
-  if (resumable && !interactive) { const rc = await go(); if (publish || began || rc === 0) return rc; note(`note: run ${it.runId} could not be resumed; starting a new run, ${kept}.\n`); return null; } // a refusal before the engine started (dirty tree, cap) never blocks a fresh start
-  if (!interactive || (t === "" && !resumable)) {
-    note(`note: run ${it.runId} was ${was} in phase ${it.phase}; ${t === "" ? `give a task to start a new run (loki start <task>); ${kept}` : `starting a new run, ${kept}`}.\n`);
-    return null;
-  }
-  const ask = deps.ask ?? askLine, discardItem = "Discard old run (not offered again; nothing is deleted)";
-  const menu = resumable ? [publish ? "Resume (finish the pull request step)" : "Resume (continue from the settled stages)", `Start fresh (${kept})`, discardItem, "Show details"] : [`Start fresh (${kept})`, discardItem, "Show details"];
-  note(`loki: run ${it.runId} was ${was} in phase ${it.phase}${it.task ? ` (task: ${it.task.replace(/\s+/g, " ").slice(0, 80)})` : ""}.\n`);
-  for (let tries = 0; tries < 5; tries++) {
-    note(`${menu.map((m, i) => `  ${i + 1}) ${m}${i === 0 ? " [default]" : ""}`).join("\n")}\n`);
-    const ans = await ask("choice: ");
-    if (ans === null || ans === RECOVERY_ABORT) { note("no choice made; nothing was started or resumed\n"); return 130; } // Ctrl-C or closed input is never a choice
-    const c = parseRecoveryChoice(ans, resumable);
-    if (c === null) { note(`not a choice: ${ans.trim().slice(0, 40)}\n`); continue; }
-    if (c === "details") { note(`  run ${it.runId}: ${it.events.length} events, last seq ${fold(it.events).lastSeq}, phase ${it.phase}, ${was}; ${kept}; ${resumable ? `resumable (same task, ${publish ? "publish phase" : "settled stages kept"})` : "not resumable here (different task, --no-pr, or the branch, base commit, log or a settled stage is missing)"}\n`); continue; }
-    if (c === "resume") return go();
-    note(c === "discard" ? (discardRun(repoDir, it.runId) ? `Discarded run ${it.runId}: it will not be offered again; ${kept}.\n` : `Could not mark run ${it.runId} as discarded; starting fresh.\n`) : `Starting fresh; ${kept}.\n`);
-    return null;
-  }
-  note("no valid choice; nothing was started or resumed\n");
-  return 130;
-}
 
-/** `loki resume [run-id]` for engine10 runs. Exit 0 resumed, 3 nothing to resume, 4 phase not auto-resumable, else failure. */
-export async function resumeMain(args: string[], deps: ResumeDeps = {}): Promise<number> {
-  const out = deps.out ?? ((s: string) => { process.stdout.write(s); });
-  let repoDir: string;
-  try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { out("resume: not inside a git repository\n"); return 2; }
-  const why: { reason?: string } = {}, it = findInterrupted(repoDir, args.find((a) => !a.startsWith("-")), false, why);
-  if (!it) { out(`resume: no interrupted engine10 run${why.reason ? ` (${plainLine(why.reason, 400)})` : ""}\n`); return 3; }
-  if (it.phase === "publish") return resumePublish(repoDir, it, deps);
-  out(`interrupted run ${plainLine(it.runId, 80)} stopped in phase: ${it.phase} (last seq ${fold(it.events).lastSeq}); ${plainLine(keptWork(repoDir, it.runId, it.events), 900)}\n`);
-  out(`phase ${it.phase} is not auto-resumable (stage state is in memory); start a new run${it.task ? " with the same task" : ""}: loki start\n`);
-  return 4;
-}
-/** E-66: a text run confirmed already-done has no issue to comment on (no comment_argv, intake.ts);
- *  main() prints intake's comment body instead so the no-change decision is not swallowed. */
-export function alreadyDoneTextComment(events: EventEnvelope[]): string | null {
-  const d = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data;
-  return d?.source === "text" && d?.already_satisfied === true && typeof d.comment === "string" ? d.comment : null;
-}
-/** FC-15 (L5/L6): intake's harness-owned "work exists on <branch>, not on <target>" note, null when absent. */
-export function unmergedLokiWorkNote(events: EventEnvelope[]): string | null {
-  return noteOf(events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data);
-}
 
 // Moved from engine10/supervisor.ts (core line budget); supervisor re-exports both.
 /** The directory whose .loki holds the policy for repoDir, as src/policies/engine.js policyRoot reads it (review A2 item 3: .loki is gitignored, so a run in a

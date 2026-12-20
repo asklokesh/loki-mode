@@ -3,7 +3,7 @@
 // selects document passages. Deterministic, no model call, no network. Used by the implement brief (knowledgePack) and `loki ask` (answerFrom).
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { listRepoFiles } from "../engine10/repomap.ts";
 import { identTokens, taskKeywords } from "./relevance.ts";
 import { redactSecrets } from "./redact.ts";

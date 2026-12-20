@@ -58,6 +58,15 @@ export function sealedPrefix(evs: readonly EventEnvelope[]): EventEnvelope[] {
   return end >= 0 && evs[end + 1]?.type === "log.sealed" ? evs.slice(0, end + 2) : [...evs];
 }
 
+/** The seq of the last seal an ending of the run carries: every line before it is signed. A stop that a person continued is such an ending until the run ends again, so what was
+ *  decided after the resume counts once the run is sealed, and what was decided before the stop counts all along. Null when no ending is sealed. Takes a run's SEAL_TYPES lines in seq order. */
+export const SEAL_TYPES = ["run.completed", "run.resumed", "receipt.sealed", "log.sealed"];
+export function endSealSeq(evs: readonly EventEnvelope[]): number | null {
+  const end = endOf(evs), upTo = end < 0 ? evs.length : end + 1;
+  for (let i = upTo - 1; i >= 0; i--) if (evs[i]!.type === "run.completed" && evs[i + 1]?.type === "log.sealed" && evs[i + 1]!.seq === evs[i]!.seq + 1) return evs[i + 1]!.seq;
+  return null;
+}
+
 export function verifyRunIntegrity(evs: readonly EventEnvelope[], opts: { pubkeyFor?: KeyResolver } = {}): RunIntegrity {
   const bad: string[] = [], end = endOf(evs), lines = evs.map(line), at = (type: string): number[] => evs.flatMap((e, i) => (e.type === type ? [i] : []));
   const receipts = at("receipt.sealed"), seals = at("log.sealed"), signed = receipts.some((i) => evs[i]!.data["signed"] === true), keyed = signed || seals.length > 0, sealed = end >= 0 && evs[end + 1]?.type === "log.sealed";

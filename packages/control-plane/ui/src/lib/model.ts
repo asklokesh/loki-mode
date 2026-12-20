@@ -1,16 +1,18 @@
 // Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and the weekly spend table. No fetches, no React.
-import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type WorkCaps, type WorkCounts, type WorkItem } from "../api";
+import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type WorkCaps, type WorkItem, type WorkPr } from "../api";
 
-export type View = "needs" | "running" | "delivered" | "all" | "causes" | "spend" | "setup" | "org";
-export const VIEWS: Record<"needs" | "running" | "delivered" | "all", [string, string]> = {
+export type ListView = "needs" | "running" | "delivered" | "history" | "all";
+export type View = ListView | "causes" | "spend" | "setup" | "org";
+export const VIEWS: Record<ListView, [string, string]> = {
   needs: ["Needs you", "Decisions waiting on you"],
   running: ["Running", "Work in progress"],
-  delivered: ["Delivered", "Finished, stopped or handed back"],
+  delivered: ["Delivered", "Verified, or merged on GitHub"],
+  history: ["History", "Failed, stopped or closed, and what someone marked as seen"],
   all: ["All work", "Every run Loki has recorded"],
 };
 /** The browser tab's title: how many pieces of work wait on a person, then the page, so a tab in the background says when it is needed. */
 export const tabTitle = (needs: number | null | undefined, page: string): string => `${needs ? `(${needs}) ` : ""}${page} - Loki Hub`;
-export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", all: "All work", causes: "Why runs fail", spend: "Spend", setup: "Settings", org: "Organisation" };
+export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", history: "History", all: "All work", causes: "Why runs fail", spend: "Spend", setup: "Settings", org: "Organisation" };
 
 export const STAGES = ["Preflight", "Contract", "Build", "Verify", "Deliver"] as const;
 /** The one table that maps engine stage names onto the five shown stages. A name not listed folds into the stage before it. */
@@ -55,20 +57,6 @@ export const labelOf = (r: RunRow): string | null => { const v = verdictOf(r); r
 export const chipText = (r: RunRow): string => (isRunning(r) ? (r.current_stage ?? "working") : String(labelOf(r) ?? "")).toUpperCase().replace(/_/g, " ");
 
 export const runKey = (r: Pick<RunRow, "source_id" | "run_id">): string => `${r.source_id}/${r.run_id}`;
-
-export type Bucket = "needs" | "running" | "delivered";
-/** The one rule for where a piece of work is listed (the list, the sidebar counts and the tab title all ask it). Work waits on a person only when there
- *  is something to do today: a question (SPEC_CONFLICT), a record that does not hold (TAMPERED), or a pull request nobody has finished (open, or not opened yet).
- *  A failure with no pull request is handed back under Delivered, where its page offers Continue or Start again; one with a pull request not yet merged or closed waits like the rest. A pull request known merged or closed
- *  unmerged leaves Needs you by itself; there is nothing to dismiss. */
-export function shelfOf(i: Pick<WorkItem, "bucket" | "label" | "latest">, pr: PrView | null = null): Bucket {
-  if (i.bucket !== "needs") return i.bucket;
-  const l = String(i.label ?? "").toUpperCase().replace(/_/g, " "), k = prKind(i.latest, pr);
-  if (/^(SPEC CONFLICT|TAMPERED)/.test(l)) return "needs";
-  if (k === "merged" || k === "closed") return "delivered";
-  if (l === "PARTIAL" || l === "READY FOR REVIEW") return "needs"; // finished work whose pull request is open or not yet opened
-  return k === "none" ? "delivered" : "needs";
-}
 
 export const money = (r: Pick<RunRow, "cost_usd" | "partial_usd">): string =>
   typeof r.cost_usd === "number" ? `$${r.cost_usd.toFixed(2)}` : typeof r.partial_usd === "number" && r.partial_usd > 0 ? `$${r.partial_usd.toFixed(2)}+` : "unpriced";
@@ -160,6 +148,8 @@ export function weekly(rows: RunRow[], now = Date.now()): Week[] {
 }
 
 /** What is known of a run's pull request. "none": the run has no PR link (not counted in any rate). "checking": GitHub is being asked. "unknown": the lookup gave no answer (never read as not merged). */
+/** A row's words for its pull request, from what the server last read on GitHub; "" when the work has none. */
+export const prWords = (pr: WorkPr | null | undefined): string => (!pr ? "" : pr.state === "merged" ? "PR merged" : pr.state === "closed" ? "PR closed" : pr.state === "open" ? (pr.draft ? "draft PR open" : "PR open") : "PR not read yet");
 export type PrKind = "merged" | "open" | "closed" | "none" | "checking" | "unknown";
 export interface PrView { states: Record<string, { state: "merged" | "open" | "closed" }>; checking: boolean }
 export function prKind(r: Pick<RunRow, "pr_url">, pr: PrView | null): PrKind {
@@ -404,7 +394,7 @@ export const ORG_CLI: Record<"members" | "tokens", string> = {
 };
 /** What a view says when its route refuses: who may see it, never a blank page. what: "the member list"; need: who the route is open to. */
 export function accessText(what: string, need: string, e: { status: number; code?: string; message?: string }): string {
-  if (e.status === 401) return `Sign in to see ${what}: open the link printed by \`loki control serve\`, which carries a token.`;
+  if (e.status === 401) return `Sign in to see ${what}: run \`loki dashboard\` in a terminal.`;
   if (e.status === 403) return `The signed-in token may not see ${what}. It is open to ${need}.`;
   if (e.status === 400 && e.code === "owner_no_org") return `You are signed in as the owner of this Control Plane. The owner belongs to no organisation, so ${what} cannot be shown here. Use the command below on the Control Plane's machine.`;
   if (e.status === 404 && e.code === "change_not_found") return "No change with this id on this machine.";
@@ -438,40 +428,20 @@ export function workLabelText(label: string | null | undefined): string { return
 /** The chip class for a work label: ok, warn, bad, run and idle are the run chip's classes; READY FOR REVIEW uses the accent (c-rev). */
 export const workChipClass = (label: string | null | undefined): string => { const t = workTone(label); return t === "rev" ? "chip c-rev" : `chip ${t}`; };
 
-/** The label pills over a list. They filter the rows the server returned (the route takes no label parameter). */
+/** The label pills over a list, as GET /v1/work takes them (label=). */
 export type WorkFilter = "all" | "review" | "work" | "verified";
 export const WORK_FILTERS: [WorkFilter, string][] = [["all", "All"], ["review", "Ready for review"], ["work", "Needs work"], ["verified", "Verified"]];
-export function workMatches(label: string | null | undefined, f: WorkFilter): boolean {
-  const t = workTone(label);
-  if (f === "review") return t === "rev";
-  if (f === "work") return t === "warn" || t === "bad";
-  if (f === "verified") return t === "ok";
-  return true;
-}
-/** The sidebar counts from the pieces of work GET /v1/work?bucket=all returned: the same units and the same rule (shelfOf) as the list. */
-export function workCounts(items: readonly Pick<WorkItem, "bucket" | "label" | "latest" | "change_id">[], pr: PrView | null, goals?: readonly Pick<GoalRow, "program_id">[] | null): WorkCounts {
-  const c: WorkCounts = { needs: 0, running: 0, delivered: 0, all: 0 };
-  for (const i of items) { if (partOfGoal(i.change_id, goals)) continue; c[shelfOf(i, pr)]++; c.all++; } // a goal read stands for its own parts: its row, not a second one
-  return c;
-}
-/** The pieces of work a list shows: those the rule files under it (every list for All) that no goal's row stands for. */
-export const listedWork = <T extends Pick<WorkItem, "bucket" | "label" | "latest" | "change_id">>(items: readonly T[], list: Bucket | "all", pr: PrView | null, goals: readonly Pick<GoalRow, "program_id">[]): T[] =>
-  items.filter((i) => (list === "all" || shelfOf(i, pr) === list) && !partOfGoal(i.change_id, goals));
-/** A piece of work is in a repository given by its full name (owner/name) or its short name (a checkout folder) when its origin, the repository
- *  its issue names, or the folder it was made in, is that name or ends in /name. */
-export const workInRepo = (i: Pick<WorkItem, "origin_repo" | "issue_ref" | "folder">, name: string): boolean => { const r = repoName(i); return r === name || r.endsWith(`/${name}`); };
 /** Total spend of a piece of work: the server's sum, or "unpriced" when it sent none (never $0 for an unpriced attempt). */
 export const workMoney = (usd: number | null | undefined): string => (typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(2)} in all` : "unpriced");
+/** A piece of work's title. Work whose run has read no task yet has none (the server sends the run's id then): that is said in words, the id stands in the line below. */
+export const untitled = (i: Pick<WorkItem, "title" | "issue_ref" | "latest">): boolean => !i.issue_ref && (!i.title || i.title === i.latest.run_id);
+export const workTitle = (i: Pick<WorkItem, "title" | "issue_ref" | "latest">): string => (untitled(i) ? (i.latest.ended_at ? "Ended before its task was read" : "Reading its task") : i.title || i.issue_ref!);
 export const attemptsText = (n: number): string => `${n} attempt${n === 1 ? "" : "s"}`;
-/** The list a title names (App passes the VIEWS titles), or null for any other title. */
-export const bucketOfTitle = (title: string): "needs" | "running" | "delivered" | "all" | null =>
-  (Object.entries(VIEWS) as ["needs" | "running" | "delivered" | "all", [string, string]][]).find(([, v]) => v[0] === title)?.[0] ?? null;
-/** The line under a list's heading from the rows on screen: "3 pieces of work. The 11 runs behind them are folded into these 3." */
+/** The line under a list's heading, from the server's totals: "3 pieces of work, 11 attempts." */
 export function workSub(items: number, runs: number, fallback: string, goals = 0): string {
   const g = goals > 0 ? `${goals} long goal${goals === 1 ? "" : "s"}` : "";
   if (items === 0) return g ? `${g}.` : fallback;
-  const head = `${g ? `${g} and ` : ""}${items} piece${items === 1 ? "" : "s"} of work.`;
-  return runs > items ? `${head} The ${runs} runs behind ${items === 1 ? "it are folded into this one" : `them are folded into these ${items}`}.` : head;
+  return `${g ? `${g} and ` : ""}${items} piece${items === 1 ? "" : "s"} of work${runs > items ? `, ${runs} attempts` : ""}.`;
 }
 /** The line for rows that are not work (a Loki command recorded as a run). */
 export const hiddenText = (count: number, shown: boolean): string =>
@@ -604,7 +574,7 @@ export const workHref = (w: { change_id?: string; latest: { source_id: string; r
 // ---- Goals (a long goal run as a program): what the frame needs of one, read from GET /v1/programs (lib/data.ts readGoals). The Goals page draws the rest. ----
 /** One goal as GET /v1/programs sends it: `loki status --json`'s program object, plus the repository it was read in and its change id. Only what the frame reads is typed. */
 export interface GoalRow {
-  program_id: string; goal: string; state: "running" | "waiting" | "stopped" | "finished" | "unknown";
+  program_id: string; goal: string; /** the list it is on, decided by the server (routes/programs.ts goalBucket) */ bucket: WorkItem["bucket"]; state: "running" | "waiting" | "stopped" | "finished" | "unknown";
   waiting_for: { reason: string; resets_at: string | null } | null;
   questions: { part: string; run_id: string; question: string; answer_with: string }[];
   repo?: string; change_id?: string;
@@ -615,46 +585,6 @@ export interface GoalRow {
 }
 /** The goal a change belongs to: its change id is program-<first 16 characters of the program id> (the id every part run is tagged with), else null. */
 export const goalIdOf = (changeId: string | null | undefined): string | null => /^program-([0-9a-f]{16})$/.exec(changeId ?? "")?.[1] ?? null;
-type GoalWaitFields = Pick<GoalRow, "state" | "waiting_for" | "questions" | "wanted">;
-/** The goal a change is the work of, when this machine's goals say so. */
-export const goalOfChange = <T extends Pick<GoalRow, "program_id">>(changeId: string | null | undefined, goals: readonly T[] | null | undefined): T | null => {
-  const id = goalIdOf(changeId);
-  return id ? (goals ?? []).find((g) => g.program_id === id) ?? null : null;
-};
-/** A goal that waits on a person, whether or not its process is still alive (`loki status` says stopped when the process is gone). A finished goal, and one the
- *  record says is stopped, wait on nobody. Otherwise an open question, a hold (login, credit, the spending cap, a repository question) or an answer it waits for is
- *  a person's turn. A usage limit is the provider's wait, not a person's. The Goals page and the frame both use this one rule. */
-export const goalNeedsYou = (g: GoalWaitFields): boolean => {
-  if (g.state === "finished" || g.wanted === "stopped") return false;
-  return (g.questions?.length ?? 0) > 0 || g.wanted === "held" || g.waiting_for?.reason === "login" || g.waiting_for?.reason === "an answer";
-};
-/** The goals that wait on a person, in the order they were read. */
-export const goalsNeedingYou = <T extends GoalWaitFields>(goals: readonly T[] | null | undefined): T[] => (goals ?? []).filter(goalNeedsYou);
-/** True when a change is a part of a goal this machine read: the goal's row stands for its part runs on every list and in every count (workCounts and the
- *  list both ask this), so a goal and its parts are never listed or counted twice. */
-export const partOfGoal = (changeId: string | null | undefined, goals: readonly Pick<GoalRow, "program_id">[] | null | undefined): boolean => {
-  const id = goalIdOf(changeId);
-  return !!id && (goals ?? []).some((g) => g.program_id === id);
-};
-/** A goal is in a repository (given as owner/name or as a folder name) by its origin's owner/name when the route sends it, else by its folder name. */
-export function goalInRepo(g: Pick<GoalRow, "repo" | "origin">, repo: string): boolean {
-  if (g.origin) return g.origin === repo || g.origin.endsWith(`/${repo}`) || g.repo === repo;
-  return !!g.repo && (g.repo === repo || g.repo.endsWith(`/${repo}`) || repo.endsWith(`/${g.repo}`));
-}
-/** The list a goal is in, by the same names as a piece of work: Needs you while it waits on a person, Delivered once it is finished or stopped, else Running
- *  (also while it waits on the provider's usage limit). */
-export const goalShelf = (g: GoalWaitFields): Bucket => (goalNeedsYou(g) ? "needs" : g.state === "finished" || g.state === "stopped" || g.wanted === "stopped" ? "delivered" : "running");
-/** The goals a list shows as rows: those on that list (All: every goal), in the repository picked (none picked: all), whose words, folder or repository hold the search text. */
-export function goalRowsShown<T extends GoalWaitFields & Pick<GoalRow, "goal" | "repo" | "origin">>(goals: readonly T[] | null | undefined, list: Bucket | "all", q = "", repo: string | null = null): T[] {
-  const s = q.trim().toLowerCase();
-  return (goals ?? []).filter((g) => (list === "all" || goalShelf(g) === list) && (!repo || goalInRepo(g, repo)) && (!s || `${g.goal} ${g.repo ?? ""} ${g.origin ?? ""}`.toLowerCase().includes(s)));
-}
-/** The sidebar counts with the goals added: each goal is one row on its list and in All. The goal's own part runs were left out of the work counts (workCounts). */
-export const countsWithGoals = <C extends Record<string, number>>(counts: C, goals: readonly GoalWaitFields[] | null | undefined): C => {
-  const c: Record<string, number> = { ...counts };
-  for (const g of goals ?? []) { const b = goalShelf(g); c[b] = (c[b] ?? 0) + 1; c["all"] = (c["all"] ?? 0) + 1; }
-  return c as C;
-};
 /** The first sentence of a goal, cut at a word when it is long: the row's title. */
 export function goalTitle(goal: string): string {
   const one = goal.replace(/\s+/g, " ").trim(), end = /[.!?](\s|$)/.exec(one), s = end ? one.slice(0, end.index + 1) : one;
@@ -668,9 +598,9 @@ export function goalWaitLine(g: Pick<GoalRow, "questions" | "waiting_for"> & Par
   return g.wanted === "held" && g.waiting_for?.reason !== "an answer" ? "Waiting for you: it is on hold." : "Waiting for you: an answer.";
 }
 /** The one plain sentence under a goal's row, by the list it is on. The goal's own page says the rest. */
-export function goalLine(g: Pick<GoalRow, "questions" | "waiting_for" | "state"> & Partial<Pick<GoalRow, "wanted">>): string {
-  const b = goalShelf(g);
-  if (b === "needs") return goalWaitLine(g);
-  if (b === "delivered") return g.state === "finished" ? "Finished." : "Stopped.";
+export function goalLine(g: Pick<GoalRow, "bucket" | "questions" | "waiting_for"> & Partial<Pick<GoalRow, "wanted">>): string {
+  if (g.bucket === "needs") return goalWaitLine(g);
+  if (g.bucket === "delivered") return "Finished.";
+  if (g.bucket === "history") return "Stopped.";
   return g.waiting_for?.reason === "usage_limit" ? "Waiting for your provider's usage limit to reset." : "Working on it in parts.";
 }

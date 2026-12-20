@@ -1,6 +1,6 @@
 // The receipt comment: the signed record of a run on its pull request. The result itself is in the pull request body (engine10/pr_body.ts) and is not said again here.
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Passport } from "./receipt_bundle.ts"; import { quoteSafe } from "../engine10/hold_labels.ts"; import { signedLine } from "../engine10/pr_body.ts";
 
@@ -73,27 +73,8 @@ export function proofCardOf(receipt: Record<string, unknown> | null | undefined)
   if (outcome === "no") return { green: false, state: "not shown", why: "the new tests also pass on your old code, so they do not show the fix", before: [], notProven, notProvenMore };
   return { green: false, state: "not run", why: receipt == null ? "no trusted receipt was sealed" : outcome === "inconclusive" ? `inconclusive${reason ? `: ${reason}` : ""}` : "the fail-then-pass proof runs only on a VERIFIED run", before: [], notProven, notProvenMore };
 }
-/** receipt.json at a sealed path, or null when absent or unreadable (the card then reads "not run"). */
-export function readReceiptAt(path: unknown): Record<string, unknown> | null {
-  if (typeof path !== "string" || !path) return null;
-  try { const r: unknown = JSON.parse(readFileSync(path, "utf8")); return typeof r === "object" && r !== null && !Array.isArray(r) ? (r as Record<string, unknown>) : null; } catch { return null; }
-}
 /** One Before line: a proof-script step that fails in a copy without the change, or a test file that fails on the base code. */
 export const proofRowLead = (b: { file: string; lines: string[]; step?: true }, base: string): string => (b.step ? `proof step ${b.file} fails in a copy of the checkout without the change` : `${b.file} fails on ${base}`) + (b.lines.length ? (b.step ? ", with:" : " with:") : " (output line not recorded)");
-/** D48 default output: the proof card as one line (yes/no plus the proving test files); the full card prints under --verbose. */
-export function renderAweProofLine(c: ProofCard): string {
-  const files = c.before.map((b) => b.file), named = files.slice(0, 2).join(", ") + (files.length > 2 ? ` +${files.length - 2} more` : "");
-  if (c.green && c.before.every((b) => b.step)) return `Proof: yes, proof step ${named} fails without the change and passes with it`;
-  return c.green ? `Proof: yes, ${named} fails on your code and passes after the change` : c.state === "not shown" ? `Proof: no (${c.why})` : `Proof: not run (${c.why})`;
-}
-/** Terminal proof card, printed after the summary. Green (when color is on) only for a shown proof. */
-export function renderAweProofCard(c: ProofCard, color = false): string {
-  const g = (s: string): string => (color && c.green ? `\x1b[32m${s}\x1b[0m` : s);
-  const L = [c.green ? `Proof: ${g("fail-then-pass shown")}` : `Proof: ${c.state} (${c.why})`];
-  for (const b of c.before) { L.push(`  Before: ${proofRowLead(b, "your code")}`, ...b.lines.map((l) => `    ${l}`), b.step ? "  After: passes on the change" : "  After: passes"); }
-  L.push(c.notProven.length ? "Not proven:" : "Not proven: none listed on the receipt", ...c.notProven.map((n) => `  - ${n}`), ...(c.notProvenMore ? [`  - (+${c.notProvenMore} more in receipt.json)`] : []));
-  return L.join("\n");
-}
 
 /** The receipt comment. Its "- Outcome:" line is the signed one, read by a later start (commands/issues_run.ts); what a person does next is in the body. */
 export function renderReceiptComment(i: ReceiptCommentInput): string {

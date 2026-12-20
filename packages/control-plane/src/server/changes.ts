@@ -13,14 +13,13 @@
 // grows with the number of runs in its expression tree.
 import { and, asc, desc, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import { canonicalIssueRef } from "../../../../loki-ts/src/engine10/events.ts";
-import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type Obj } from "../../../../loki-ts/src/engine10/types.ts";
+import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type EventEnvelope, type Obj } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, runs } from "../db/schema.ts";
-import { effectiveVerdict, pubkeysFromEnv, type KeyResolver } from "./integrity.ts";
+import { effectiveVerdict, endSealSeq, pubkeysFromEnv, SEAL_TYPES, type KeyResolver } from "./integrity.ts";
 import { PERFORMED_SOURCE, signatureHolds, signedBodyHash } from "../../../../loki-ts/src/integrations/delivery.ts";
 
 export const CHANGE_TYPES: readonly string[] = Object.keys(CHANGE_EVENT_REQUIRED);
-const SEAL_TYPES = ["log.sealed", "receipt.sealed"];
 type RunRow = typeof runs.$inferSelect;
 type EvRow = { sourceId: string; runId: string; seq: number; ts: string; type: string; data: unknown; receivedAt?: string };
 export interface ChangeFact { source_id: string; run_id: string; seq: number; ts: string; type: string; data: Obj; change_id: string; from_stream: boolean; counted: boolean; in_signed_log: boolean; source: string; signed: boolean; not_counted_reason: string | null }
@@ -31,15 +30,11 @@ const objOf = (x: unknown): Obj => (typeof x === "object" && x !== null && !Arra
 const evCols = { sourceId: events.sourceId, runId: events.runId, seq: events.seq, ts: events.ts, type: events.type, data: events.data, receivedAt: events.receivedAt };
 const typesIn = (ts: readonly string[]): SQL => sql.join(ts.map((t) => sql`${t}`), sql`, `);
 
-/** The seq of each run's end seal (a log.sealed whose previous line is not receipt.sealed, integrity.ts isCheckpoint); a run without one is absent. */
+/** The seq of each run's end seal (integrity.ts endSealSeq); a run without one is absent. */
 function endSeals(seals: EvRow[]): Map<string, number> {
-  const receiptAt = new Set(seals.filter((e) => e.type === "receipt.sealed").map((e) => `${key(e.sourceId, e.runId)}\u0000${e.seq}`));
-  const out = new Map<string, number>();
-  for (const e of seals) {
-    if (e.type !== "log.sealed" || receiptAt.has(`${key(e.sourceId, e.runId)}\u0000${e.seq - 1}`)) continue;
-    const k = key(e.sourceId, e.runId), prev = out.get(k);
-    if (prev === undefined || e.seq < prev) out.set(k, e.seq);
-  }
+  const by = new Map<string, EvRow[]>(), out = new Map<string, number>();
+  for (const e of seals) { const k = key(e.sourceId, e.runId), l = by.get(k) ?? []; l.push(e); by.set(k, l); }
+  for (const [k, l] of by) { const at = endSealSeq(l.sort((a, b) => a.seq - b.seq) as unknown as EventEnvelope[]); if (at !== null) out.set(k, at); }
   return out;
 }
 

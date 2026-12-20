@@ -1,7 +1,7 @@
 // Pure helpers for the Hub pages (Repo, Runners, Spend, Get started, What is real today): label colours, totals from GET /v1/work, the first-run
 // step states and the release's live, preview and not built list (read from the CLI's evidence registry, the one import from loki-ts). New file: model.ts owns one run's words; these read the Hub contract's shapes.
 // Only hubGet fetches; everything else is pure, so each page's numbers can be checked from fixed inputs.
-import { authToken, failIfNotOk, type WorkItem } from "../api";
+import { authToken, failIfNotOk, type WorkItem, type WorkResponse, type WorkResults } from "../api";
 import { EVIDENCE_WORD, EXPERIMENTAL_HEADING, FEATURES, type EvidenceClass, type FeatureSpec, type FeatureState } from "../../../../../loki-ts/src/cli/registry";
 
 /** GET a route api.ts has no function for (doctor, fleet summary), with the same token header and the same error sentences api.ts uses. */
@@ -33,40 +33,17 @@ export function labelClass(label: string | null | undefined): string {
 export const labelText = (label: string | null | undefined): string => String(label ?? "no label").toUpperCase().replace(/_/g, " ");
 
 export const usd = (n: number): string => `$${n.toFixed(2)}`;
-const isVerified = (w: Pick<WorkItem, "label">): boolean => String(w.label).toUpperCase().replace(/_/g, " ").trim() === "VERIFIED";
-const isReview = (w: Pick<WorkItem, "label">): boolean => String(w.label).toUpperCase().startsWith("READY FOR REVIEW");
-
-export interface WorkTotals {
-  pieces: number; runs: number; verified: number; review: number; needs: number; running: number;
-  /** Sum of the priced pieces; null when no piece has a price. */
-  spend: number | null; unpriced: number;
-  /** Spend divided by verified pieces; null unless at least one piece is verified and some spend is priced. */
-  perVerified: number | null;
+/** The caption under Pieces of work: only the counts that are not zero, as the server counted them. */
+export function piecesCaption(w: Pick<WorkResponse, "counts" | "results">): string {
+  const v = w.results?.verified ?? 0, c = w.counts;
+  return [`${v} verified`, c.needs ? `${c.needs} ${c.needs === 1 ? "needs" : "need"} you` : "", c.running ? `${c.running} running` : ""].filter(Boolean).join(", ");
 }
-/** Totals for a set of pieces of work. A piece with no price is counted apart, never as $0. */
-export function workTotals(work: readonly Pick<WorkItem, "label" | "bucket" | "attempts" | "cost_usd_total">[]): WorkTotals {
-  let runs = 0, verified = 0, review = 0, needs = 0, running = 0, spend = 0, priced = 0, unpriced = 0;
-  for (const w of work) {
-    runs += Number.isFinite(w.attempts) ? w.attempts : 0;
-    if (isVerified(w)) verified++;
-    if (isReview(w)) review++;
-    if (w.bucket === "needs" && !isReview(w)) needs++;
-    if (w.bucket === "running") running++;
-    if (typeof w.cost_usd_total === "number" && Number.isFinite(w.cost_usd_total)) { spend += w.cost_usd_total; priced++; } else unpriced++;
-  }
-  const s = priced > 0 ? spend : null;
-  return { pieces: work.length, runs, verified, review, needs, running, spend: s, unpriced, perVerified: verified > 0 && s !== null ? s / verified : null };
-}
-/** The caption under Pieces of work: only the counts that are not zero. */
-export function piecesCaption(t: WorkTotals): string {
-  const parts = [`${t.verified} verified`, t.review ? `${t.review} ready for review` : "", t.needs ? `${t.needs} need work` : "", t.running ? `${t.running} running` : ""].filter(Boolean);
-  return parts.join(", ");
-}
-/** The caption under Spent: cost per verified change only when something is verified, and the unpriced pieces named. */
-export function spentCaption(t: WorkTotals): string {
-  const head = t.perVerified !== null ? `${usd(t.perVerified)} per verified change` : t.verified === 0 ? "nothing verified yet" : "no priced spend";
-  return t.unpriced ? `${head}; ${t.unpriced} piece${t.unpriced === 1 ? "" : "s"} not priced` : head;
-}
+/** Spent, and its caption: work with no full price is counted apart, never as $0. */
+export const spentText = (r: WorkResults | undefined): string => (!r ? "..." : r.pieces > r.unpriced ? usd(r.spend_usd) : "not measured");
+export const spentCaption = (r: WorkResults | undefined): string => (!r || r.pieces === 0 ? "" : r.unpriced ? `${r.pieces - r.unpriced} of ${r.pieces} pieces of work priced, the rest left out` : "every attempt priced");
+/** Everything spent on finished work divided by the pieces that were verified, so failed work counts against it; "not measured" when none is both verified and priced. */
+export const perVerifiedText = (r: WorkResults | undefined): string => (!r ? "..." : r.cost_per_verified_usd === null ? "not measured" : usd(r.cost_per_verified_usd));
+export const perVerifiedCaption = (r: WorkResults | undefined): string => (!r ? "" : r.verified === 0 ? "nothing verified yet" : r.cost_per_verified_n === 0 ? "no verified work is fully priced" : `all finished work, over the ${r.cost_per_verified_n} verified`);
 /** A piece of work's money: its priced total, or "unpriced". */
 export const workMoney = (w: Pick<WorkItem, "cost_usd_total">): string => (typeof w.cost_usd_total === "number" ? usd(w.cost_usd_total) : "unpriced");
 /** The latest attempt's money. */

@@ -323,7 +323,6 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
 }
 /** One line per holding item: "<what>: <file>. <todo>" (or "<what>. <todo>" when it names no file). */
 const lineOf = (i: DisplayItem): string => `${i.what}${i.file ? `: ${i.file}` : ""}. ${i.todo}`;
-export const itemLine = (i: DisplayItem): string => (i.n ?? 1) > 1 ? `${i.what}${i.file ? `: ${i.file}` : ""} (x${i.n}). ${i.todo}` : lineOf(i);
 /** Lane F1's fact: does the run's branch merge cleanly into its target. null (unknown) until F1 records it; unknown never demotes a label. */
 /** Lane F1's fact branch_merges = { state: true | false | "unknown", target, target_sha, conflicts, behind }. Read order: the run directory file
  *  merge-state.json (latest; written at start, at seal and before the pull request is opened or updated), else the receipt at pr_base.branch_merges,
@@ -376,18 +375,6 @@ function preflightStopOf(receipt: Record<string, unknown> | null, intake: Record
 export function readReceiptJson(path: unknown): Record<string, unknown> | null {
   if (typeof path !== "string" || path === "") return null;
   try { const r = JSON.parse(readFileSync(path, "utf8")) as unknown; return r && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : null; } catch { return null; }
-}
-/** The flaky test names verify recorded (stage data `flaky`), strings only; [] when none. */
-export const flakyOf = (events: readonly Ev[]): string[] => { const f = events.findLast((e) => e.type === "stage.completed" && e.stage === "verify")?.data["flaky"]; return Array.isArray(f) ? f.filter((n): n is string => typeof n === "string") : []; };
-/** #765: the lines that hold nothing, one list for the surfaces that count them (the terminal's count line and HANDOFF.md read it; the Control Plane
- *  can read it from events alone, as displayFor in its runs.ts already calls displayLabel): the display label's rest (collapseNotProven already folded a
- *  flood such as 88 "pre red:" tests into one line) plus one line per flaky test. The dashboard's tile counts the raw not_proven lines instead, which gave
- *  93 where the terminal said 6 for the same run. */
-export const holdsNothingLines = (dl: Pick<DisplayLabel, "rest">, flaky: readonly string[]): string[] => [...dl.rest, ...flaky.map((f) => `flaky test: ${f}`)];
-/** "8 reviewer notes and 3 disclosures" (either part left out at zero; "" when both are zero): the one wording of what holds nothing. */
-export function holdsNothingText(lines: readonly string[]): string {
-  const n = lines.filter((l) => REVIEWER_NOTE.test(l)).length, m = lines.length - n;
-  return [n ? `${n} reviewer note${n === 1 ? "" : "s"}` : "", m ? `${m} disclosure${m === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
 }
 
 // ---------- the result of a run ----------
@@ -469,7 +456,8 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.stop === "usage limit") return loki("Start it again after the reset; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
   if (o.stop === "cost limit" || o.stop === "time limit") return you(`Start it again${same} and a higher limit`, start ? `${start} ${o.stop === "cost limit" ? "--max-cost" : "--max-time"} <higher>` : null);
   if (o.stop === "provider") return you("Sign in or add credit, then start it again", "claude auth login");
-  if (o.stop === "stopped" || o.stop === "no end recorded") return loki("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
+  if (o.stop === "stopped") return you("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
+  if (o.stop === "no end recorded") return loki("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
   if (o.stop === "cut off") return loki(`Start it again${same}`, start);
   if (o.stop) return you(`Put that right, then start it again${same}`, start);
   if (o.label === "ALREADY_SATISFIED") return { who: "nobody", next: { say: "Nothing to do: the repository already does this", command: null } };

@@ -13,7 +13,7 @@ import { mergeHoldNote, mergeLine, mergeState, type PrScope, prScope, prScopeLin
 import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine, taskTitle } from "../../util/term_width.ts"; import { readJudgedSize } from "../sizing.ts";
 import { branchHeadProblem, parseSliceHead, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts";
 import { postReceiptComment, renderReceiptComment, unsignedReceiptNote } from "../../util/receipt_surface.ts";
-import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, draftEarlyOn, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
+import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
 import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { idempotencyKey, runOnce } from "../../util/outbox.ts";
 import { failedCheckNames } from "../../util/failure_memory.ts";
 import { conflictReasonOf, questionOf, readEvents, type QuestionCard } from "../events.ts"; import { assumedSection, rerunCommand } from "../../util/run_summary.ts"; import { eventsRelPath } from "../../util/engine_origin.ts"; import type { EventEnvelope } from "../types.ts";
@@ -406,16 +406,10 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   }
   // CLAIM-FENCE (ADR-0007): a claimed run pushes its claim branch (loki/issue-<n>, or the continued draft's branch) leased on its own last pushed tip, as a
   // fast-forward; its local work branch keeps its name. A run branch that does not carry the claim commit releases the claim and publishes as before.
-  const im = await import("../../commands/issues_run.ts").catch(() => null), held = im?.heldClaim(ctx.runDir) ?? null, claimNotes: string[] = [];
-  let lease: string | undefined, src: string | undefined, claim = held;
+  const im = await import("../../commands/issues_run.ts").catch(() => null), held = im?.heldClaim(ctx.runDir) ?? null;
+  let lease: string | undefined, claim = held;
   if (held && cont) { if (held.mode === "continue" && held.branch === cont.branch) lease = held.tip; else claim = null; }
-  else if (held) {
-    const runTip = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `refs/heads/${ctx.branch}^{commit}`]).trim(); } catch { return ""; } })();
-    let onClaim = false; try { safeGit(ctx.repoDir, ["merge-base", "--is-ancestor", held.tip, runTip]); onClaim = runTip !== ""; } catch { onClaim = false; }
-    if (onClaim) { pushBranch = held.branch; src = `refs/heads/${ctx.branch}`; lease = held.tip; }
-    else { const issue = im!.runIssue(ctx.runDir), where = issue ? im!.claimOrigin(ctx.repoDir, issue.repo) : null; const rl = where ? im!.releaseClaim(ctx.runDir, im!.claimSh(ctx.repoDir, where.origin, { scriptPath: opts.pushScriptPath ?? DEFAULT_PUSH_SH })) : null; claimNotes.push(`${ctx.branch} does not carry the claim commit ${held.tip.slice(0, 12)}, so this run publishes on ${ctx.branch}${rl ? `; ${rl.replace(/^loki: /, "")}` : ""}`); claim = null; }
-  }
-  const replaces = (process.env.LOKI_E10_REPLACES_PR ?? "").trim(), carried = cont ? `\nContinues this draft: Loki run ${ctx.runId} took the ${cont.holds.length} open hold${cont.holds.length === 1 ? "" : "s"} from ${cont.holds_from} as its task and added its commits on top of ${cont.head_sha.slice(0, 12)}. The result above covers the whole pull request, measured from ${String((ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha ?? cont.base_sha).slice(0, 12)}.\n` : PR_URL_RE.test(replaces) ? `\nReplaces ${replaces}: this issue was started over with --fresh. That pull request stays open until you close it.\n` : ""; // #687
+  const carried = cont ? `\nContinues this draft: Loki run ${ctx.runId} took the ${cont.holds.length} open hold${cont.holds.length === 1 ? "" : "s"} from ${cont.holds_from} as its task and added its commits on top of ${cont.head_sha.slice(0, 12)}. The result above covers the whole pull request, measured from ${String((ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha ?? cont.base_sha).slice(0, 12)}.\n` : ""; // #687
   const link = issueLink(ctx.runDir, verdict) + carried;
   const bodyFile = join(ctx.runDir, "pr-body.md");
   const beforeAfter = await beforeAfterBlock(ctx.repoDir, ctx.runDir, ((ctx.outputs().verify?.["changed_files"] ?? []) as unknown[]).map(String), ctx.baseSha, { signal });
@@ -444,11 +438,10 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const title = prTitle(verdict === "VERIFIED" && result.label !== verdict ? "PARTIAL" : verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing, result.label); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
   const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
   const env = pushEnv(ctx.repoDir, pinnedOrigin);
-  const pushedSha = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `${src ?? `refs/heads/${pushBranch}`}^{commit}`]).trim(); } catch { return ""; } })();
-  const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}), ...(src ? { src } : {}) }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
+  const pushedSha = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `refs/heads/${pushBranch}^{commit}`]).trim(); } catch { return ""; } })();
+  const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}) }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
   if (!pr.ok && pr.lost && claim) { im!.writeClaim(ctx.runDir, { ...claim, released: true }); } // lost: this run no longer holds it, so nothing releases or compares it later
-  const holderPr = ((): string => { if (pr.ok || !pr.lost || !claim) return ""; try { const tip = /is at ([0-9a-f]{40,64})/.exec(pr.reason)?.[1] ?? "none", issue = im!.runIssue(ctx.runDir), where = issue ? im!.claimOrigin(ctx.repoDir, issue.repo) : null, h = where ? im!.readHolder({ repoDir: ctx.repoDir, slug: where.slug, branch: pushBranch, tip, env }) : null; return h?.pr ? ` The holder's pull request: ${h.pr.url} (${h.pr.state.toLowerCase()}).` : h?.trailers?.run ? ` The holder is run ${h.trailers.run}, with no pull request yet.` : ""; } catch { return ""; } })(); // the holder's link, read once; a failed read only drops the link
-  if (!pr.ok && pr.lost && claim) return { status: "failed", data: { claim_lost: true }, reason: `claim lost: ${pr.reason.replace(/^.*?claim lost: /, "")}.${holderPr} This run stopped before any pull request side effect; its work is kept on ${ctx.branch}. To publish it anyway, take the issue over: loki claim --takeover ${claim.issue}` }; // the one deliberate stop (ADR-0007): the holder's branch is left as it is
+  if (!pr.ok && pr.lost && claim) return { status: "failed", data: { claim_lost: true }, reason: `claim lost: ${pr.reason.replace(/^.*?claim lost: /, "")}. This run stopped before any pull request side effect; its work is kept on ${ctx.branch}. To publish it anyway, take the issue over: loki claim --takeover ${claim.issue}` }; // the one deliberate stop (ADR-0007): the holder's branch is left as it is
   if (!pr.ok) return { status: "failed", data: {}, reason: pr.reason + publishFallback(ctx.runDir, pushBranch, base) };
   const { url, localOk, existing } = pr;
   if (claim && lease && /^[0-9a-f]{40,64}$/.test(pushedSha)) im!.writeClaim(ctx.runDir, { ...claim, tip: pushedSha }); // the run's own last pushed tip: the lease of its next push
@@ -464,7 +457,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const contNotes: string[] = []; // #687: the same pull request gets this run's body and title; a draft stays a draft until a run proves it
   if (cont && existing === true && !localOk && stillHeld()) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the continued pull request kept its old body: ${rr.reason}`); }
   else if (cont && existing === false) contNotes.push(`the draft ${cont.pr_url} was no longer open, so this run opened ${url} from the same branch`);
-  else if (!cont && existing === true && !localOk && !isGitlabOrigin(pinnedOrigin) && draftEarlyOn(ctx.repoDir, baseOf ?? ctx.baseSha)) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the open pull request kept its old body: ${rr.reason}`); } // ADR-0007 pr.draft_early: the one pull request of this branch is rewritten at the end, never a second one
+  else if (!cont && existing === true && !localOk && !isGitlabOrigin(pinnedOrigin)) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the open pull request kept its old body: ${rr.reason}`); } // ADR-0007 pr.draft_early: the one pull request of this branch is rewritten at the end, never a second one
   if (draft && !localOk && !isGitlabOrigin(pinnedOrigin)) recordRunDraft(ctx.runDir, url, pushBranch);
   ctx.emit("pr.opened", "pr", { url, draft, existing });
   const headSha = ctx.headSha ?? safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
@@ -488,7 +481,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   if (commentMiss) notProvenOut.push(commentMiss);
   if (verdict !== "SPEC_CONFLICT" && stillHeld()) await (await import("../../integrations/writeback.ts")).writeBack({ phase: verdict === "FAILED" ? "failed" : "done", ...(verdict === "FAILED" ? { reason: `failing: ${failing.join(", ") || "see the receipt"}` } : {}), verdict, prUrl: url, receiptSha256: seal.receipt_sha256 ?? null, task: String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? "") }); // B6: opt-in, never throws
   { const kl = await (await import("../../e10ext/knowledge_facts.ts")).deliverSeparateKnowledge({ repoDir: ctx.repoDir, runDir: ctx.runDir, runId: ctx.runId, workPrUrl: url, push: (branch, title, bodyFile, from) => runScannedPushPr({ repoDir: ctx.repoDir, branch, title, bodyFile, draft: false, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, scanBase: from }) }); if (kl) process.stderr.write(`${kl}\n`); } // knowledge.delivery: separate-pr, its own pull request after the work one; never fails the run
-  notProvenOut.push(...contNotes, ...claimNotes, ...(fenceNote ? [fenceNote] : []));
+  notProvenOut.push(...contNotes, ...(fenceNote ? [fenceNote] : []));
   if (scanNote && !(seal.not_proven ?? []).includes(scanNote)) notProvenOut.unshift(scanNote); // PUSH-SCAN: the result reads it from the run's last event
   if (scopeGate.notProven.length) notProvenOut.unshift(...scopeGate.notProven); // PR-BASE: the run's own not-proven list and console carry the reason too
   return { status: "completed", data: { pr_url: url, draft, existing, pr_scope: scopeGate.scope, ...(notProvenOut.length ? { not_proven: notProvenOut } : {}) } };

@@ -50,6 +50,27 @@ export interface Checkout { dir: string; name: string; own: string }
 /** What one folder answered: its goal (null: it has none), or the sentence saying why it could not be read. */
 export type Answer = { program: Rec | null } | { why: string };
 
+/** What every list needs of a goal: its id, the list it is on, and the words and places a search or a repository pick goes by. The route sends the rest of `loki status` too. */
+export interface GoalView extends Rec { program_id: string; goal: string; bucket: GoalBucket; repo: string; origin: string | null }
+export type GoalBucket = "needs" | "running" | "delivered" | "history";
+/** The one rule for which list a goal is on, by the same names as a piece of work (work.ts waitingOf). It waits on a person whether or not its process is still alive:
+ *  an open question, a hold (sign-in, credit, the spending cap) or an answer it waits for. A usage limit is the provider's wait, so the goal is still running.
+ *  Finished is Delivered; stopped is History. */
+export function goalBucket(g: { state?: unknown; wanted?: unknown; questions?: unknown; waiting_for?: unknown }): GoalBucket {
+  const why = (g.waiting_for as { reason?: unknown } | null | undefined)?.reason;
+  if (g.state === "finished") return "delivered";
+  if (g.wanted === "stopped") return "history";
+  if ((Array.isArray(g.questions) && g.questions.length > 0) || g.wanted === "held" || why === "login" || why === "an answer") return "needs";
+  return g.state === "stopped" ? "history" : "running";
+}
+/** A goal is in a repository (owner/name, or a folder's name) by its folder's origin, else by the folder's own name. */
+export function goalInRepo(g: Pick<GoalView, "repo" | "origin">, repo: string): boolean {
+  const r = repo.toLowerCase(), o = (g.origin ?? "").toLowerCase(), n = g.repo.toLowerCase();
+  return n === r || (o ? o === r || o.endsWith(`/${r}`) : n.endsWith(`/${r}`) || r.endsWith(`/${n}`));
+}
+/** The goal a change is a part of: every part run of a goal carries the change id program-<the goal's id>. Null for any other change. */
+export const goalOfChange = (changeId: string | null | undefined): string | null => /^program-([0-9a-f]{16})$/.exec(changeId ?? "")?.[1] ?? null;
+
 /** Every folder on this machine that may hold a goal: the ones this Hub discovered, the registered projects, and every folder a `loki start` ran in (so a new
  *  clone is found before the Hub is restarted). Existing folders only, each once; Loki's own worktrees hold parts, never a goal. */
 export function goalCheckouts(db: Db, repoDir: string): Checkout[] {
@@ -208,19 +229,21 @@ export function registerPrograms(ctx: RouteCtx): void {
   const FAR = { error: "Goals are read from the folders on the machine that serves the Hub, so open the Hub there.", code: "loopback_only" }, ORIGIN = { error: "origin not allowed", code: "origin_not_allowed" };
   const refuse = (c: Context): Response | null => (!ctx.peerIsLoopback(c) ? c.json(FAR, 403) : sameOrigin(c) ? null : c.json(ORIGIN, 403));
   /** The status object as it came, with the folder's name, the goal's change id, and what its record says it should be doing and why it stopped. */
-  const goalOf = (c: Checkout, p: Rec): Rec => {
+  const goalOf = (c: Checkout, p: Rec): GoalView => {
     let rec: Rec = {}; try { rec = JSON.parse(readFileSync(join(c.dir, ".loki", "milestones", `${String(p.program_id)}.json`), "utf8")) as Rec; } catch { /* only the status is known */ }
-    return { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, ...p, repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` };
+    const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, ...p };
+    return { ...g, program_id: String(p.program_id), goal: String(p.goal), bucket: goalBucket(g), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` };
   };
 
   act.get("/v1/programs", async (c) => {
     const no = refuse(c); if (no) return no;
-    const programs: Rec[] = [], skipped: { repo: string; why: string }[] = [], at = goalCheckouts(db, repoDir), got = await Promise.all(at.map((x) => status.read(x.dir)));
+    const programs: GoalView[] = [], skipped: { repo: string; why: string }[] = [], at = goalCheckouts(db, repoDir), got = await Promise.all(at.map((x) => status.read(x.dir)));
     at.forEach((x, i) => {
       const a = got[i]!, why = [a === null ? STILL : "why" in a ? a.why : null, damagedIn(x.dir)].filter(Boolean).join(" ");
       if (a && "program" in a && a.program) programs.push({ ...goalOf(x, a.program), read_at: a.read_at });
       if (why) skipped.push({ repo: x.name, why });
     });
+    if (ctx.goals) ctx.goals.rows = programs; // the work list and its counts stand a goal's row for its parts from here on
     return c.json({ read_at: new Date().toISOString(), programs, skipped });
   });
 

@@ -48,7 +48,7 @@ into the durable contract further down.
 | 4 | BLOCKED | Contradictory spec (SPEC_CONFLICT) |
 | 5 | STALLED | A fix round left the same failures, so fixing stopped |
 | 6 | PARTIAL, READY FOR REVIEW | Done, with things left. READY FOR REVIEW: everything asked for is proven and only a few items wait for a person |
-| 130 | CANCELLED | SIGINT or SIGTERM during a run (143 for SIGTERM) |
+| 130 | CANCELLED (printed as Stopped) | SIGINT or SIGTERM during a run (143 for SIGTERM) |
 
 The run prints the outcome on its `Outcome:` line, then four lines: what is done, what is left, whose turn it is and the one next step. The same
 four lines are on the pull request, on the issue and in `loki status`. `.loki/runs/<run>/result.json` holds them for a script (`label`, `left`,

@@ -100,12 +100,8 @@ export function reviewHoldsAfter(s: unknown, rr: { findings: readonly string[] }
   fr.notes.forEach((n, i) => { const k = fr.kinds?.[i] ?? null; if (fr.level === "block" || k === null || k === "DEFECT" || k === "UNMET") out.push(`changed after the last review: a review of that change found: ${reviewNoteBody(n)}`); });
   return [...new Set(out)];
 }
-/** Beside the label: ", 5 reviewer flags open", or "" when there are none. */
-export const reviewerFlagsSuffix = (notProven: readonly unknown[]): string => { const n = reviewerFlags(notProven).length; return n ? `, ${n} reviewer flag${n === 1 ? "" : "s"} open` : ""; };
 /** UNRUNNABLE-CHECK: the lead of the receipt line for a check that could not run on the base commit or on the change and so did not hold the label. */
 export const COULD_NOT_RUN_LEAD = "could not run here, on the original code either: ";
-/** Beside the label: ", 1 check could not run here (on the original code either)", or "" when there is none. */
-export const couldNotRunSuffix = (notProven: readonly unknown[]): string => { const n = notProven.filter((x) => typeof x === "string" && x.startsWith(COULD_NOT_RUN_LEAD)).length; return n ? `, ${n} check${n === 1 ? "" : "s"} could not run here (on the original code either)` : ""; };
 /** The same list with the reviewer's findings first, so they are read before the disclosures. Order within each part is kept. */
 export const flagsFirst = <T,>(notProven: readonly T[]): T[] => { const f = new Set<unknown>(reviewerFlags(notProven)); return f.size ? [...notProven.filter((n) => f.has(n)), ...notProven.filter((n) => !f.has(n))] : [...notProven]; };
 
@@ -119,8 +115,6 @@ export function ruleMode(name: string, dflt: RuleMode, env: NodeJS.ProcessEnv = 
   const v = (env[name] ?? "").trim().toLowerCase();
   return /^(0|off|false|no)$/.test(v) ? "off" : v === "observe" ? "observe" : /^(1|on|true|yes|enforce)$/.test(v) ? "enforce" : dflt;
 }
-/** A line of a receipt written before 12.0.0 (rules that only recorded what they would have done); nothing writes it any more. */
-export interface ObservedRule { rule: string; would_label: string; detail: string }
 /** VERIFY-PLAN V7 stamp: what Loki ran before the label and the one thing that proved the change, or "none". */
 export interface VerificationStamp { ran: string[]; proved_by: string }
 export interface StampInput {

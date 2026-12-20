@@ -291,7 +291,7 @@ def mins(seconds):
 def parse_result(rc, text):
     """-> (ok, status line text, cost_usd or None)."""
     pr = pr_text(text)
-    why = re.search(r"^Reason:\s+(.+)$", text, re.M)
+    why = re.search(r"^(?:Reason|Left):\s+(?!nothing$)(.+)$", text, re.M)
     cost = re.search(r"^Cost:\s+(?:partial:\s+)?\$([0-9]+(?:\.[0-9]+)?)", text, re.M)
     usd = float(cost.group(1)) if cost else None
     plan = re.search(r"^Split planning:\s+(?:partial:\s+)?\$([0-9]+(?:\.[0-9]+)?)", text, re.M)  # a refused split's planning sessions

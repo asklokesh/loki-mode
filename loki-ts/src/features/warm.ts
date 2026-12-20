@@ -93,15 +93,6 @@ export class WarmEngine {
     return this.entries.size;
   }
 }
-/** Dashboard hook: starts the warm socket only under LOKI_SPEED=1; never throws. */
-export function startWarmIfEnabled(): WarmServer | null {
-  if (!speedEnabled()) return null;
-  try {
-    return startWarmServer();
-  } catch {
-    return null;
-  }
-}
 
 export interface WarmServer {
   path: string;

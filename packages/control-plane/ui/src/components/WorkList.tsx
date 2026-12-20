@@ -1,16 +1,16 @@
-// The list pane: one row per piece of work (title, label, issue, attempts, total spend and the one-line ask), with the search, the repository filter and
-// the rows that are not work all asked of the server. Which list a piece of work is in is shelfOf (lib/model.ts), the rule the sidebar counts use too.
+// The list pane: one row per piece of work (title, label, issue, attempts, total spend and the one-line ask). Which list a piece of work is on, how many there are,
+// what the filters offer and which goals stand for their parts is the server's answer (GET /v1/work); this file only draws it, a page of rows at a time.
 // A work row links to #work/<change_id> (its latest attempt in full), an earlier attempt to #run/<source>/<run>: App's keyboard handler steps j and k
 // over `.list a.row` by aria-current, and Enter follows the focused link.
 import type { RunRow, WorkItem } from "../api";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
-import { goalLine, goalRowsShown, goalShelf, goalTitle, listedWork, type Bucket, type GoalRow } from "../lib/model";
-import { FilterBar, filterValues, sinceOptions, type FilterSpec } from "./FilterBar";
-import { useEffect, useMemo, useState } from "react";
-import { inFolder, readGoals, useWork, type GoalsState } from "../lib/data";
+import { goalLine, goalTitle, type GoalRow, type ListView } from "../lib/model";
+import { choicesOf, FilterBar, filterValues, viewSpecs } from "./FilterBar";
+import { useEffect, useRef, useState } from "react";
+import { inFolder, readGoals, useWork, WORK_PAGE, type GoalsState } from "../lib/data";
 import { NOT_HERE } from "./Goals";
 import {
-  ago, attemptsText, workHref, chipText, hiddenText, prKind, tone, workChipClass, workInRepo, workLabelText, workMatches, workMoney, workReason, workSub, workTone, WORK_FILTERS, type PrView, type Tone, type WorkFilter,
+  ago, attemptsText, workHref, chipText, hiddenText, prWords, tone, workChipClass, untitled, workLabelText, workMoney, workReason, workSub, workTitle, workTone, WORK_FILTERS, type Tone, type WorkFilter,
 } from "../lib/model";
 import { Icon, type IconId } from "./Icon";
 
@@ -22,32 +22,27 @@ export const WorkChip = ({ label }: { label: string }) => <span className={workC
 
 /** The status dot for a work label: READY FOR REVIEW waits on a person, so it takes the neutral dot, never the warning one (the chip carries its colour). */
 const dotTone = (label: string): Tone => { const t = workTone(label); return t === "rev" ? "idle" : t; };
-const PR_WORDS = { merged: "PR merged", open: "PR open", closed: "PR closed", checking: "PR checking", unknown: "PR state unknown", none: "" } as const;
-const EMPTY: Record<"needs" | "running" | "delivered" | "all", string> = {
+const EMPTY: Record<ListView, string> = {
   needs: "Nothing is waiting on you.",
   running: "Nothing is running right now.",
   delivered: "Nothing delivered yet.",
+  history: "Nothing failed, was stopped or was closed.",
   all: "No work recorded yet. New work starts from the button at the top.",
 };
-const SHOW = 200;
-const GOAL_TONE: Record<Bucket, Tone> = { needs: "warn", running: "run", delivered: "idle" };
+const GOAL_TONE: Record<WorkItem["bucket"], Tone> = { needs: "warn", running: "run", delivered: "idle", history: "idle" };
 
 type Props = {
-  title: string; sub: string; /** every run loaded: the choices of the Runner, Person and Model filters */ rows: RunRow[]; selected: string | null; filter: string | null; onClearFilter: () => void;
-  /** The pull request states read from GitHub: they decide where a piece of work is listed (shelfOf) and are shown on each row that has a PR link. */
-  prs: PrView | null;
+  title: string; sub: string; selected: string | null; filter: string | null; onClearFilter: () => void;
   /** The list to show. */
-  bucket: "needs" | "running" | "delivered" | "all";
-  /** Changes whenever the runs change (App's event-stream tick). */
-  tick: number;
+  bucket: ListView;
+  /** Changes whenever the runs or the goals change (App's event-stream tick and the goals' last read). */
+  tick: unknown;
   /** The work page open now (#work/<id>): the row whose change id or item id it names is marked selected. */
   selectedWork?: string | null;
   /** The goal page open now (#goal/<id>): its row is marked selected. */
   selectedGoal?: string | null;
   /** Source id to folder name, for work that names no repository (App's useData). */
   folders?: Readonly<Record<string, string>>;
-  /** The goals this machine holds (lib/data.ts useGoals): those that wait on a person are listed first in Needs you, as rows that open the goal. */
-  goals?: readonly GoalRow[];
   /** How the read of the goals went: what could not be read is said above the rows, so a goal that waits on a person is never missing without a word. */
   goalsState?: GoalsState;
 };
@@ -62,47 +57,35 @@ export function GoalsNotes({ g }: { g: GoalsState | undefined }) {
   </>;
 }
 
-/** The long goals of a list, as its first rows: those the search words and the repository pick leave in (goalRowsShown). Each opens the goal's page. Nothing when there are none. */
-export function GoalRows({ goals, list, selected = null, q = "", repo = null }: { goals: readonly GoalRow[] | undefined; list: Bucket | "all"; selected?: string | null; q?: string; repo?: string | null }) {
-  const rows = goalRowsShown(goals, list, q, repo);
-  if (rows.length === 0) return null;
-  const twice = (g: GoalRow): boolean => rows.some((x) => x.program_id === g.program_id && x.repo !== g.repo);
+/** The long goals the server put on this list, as its first rows. Each opens the goal's page. Nothing when there are none. */
+export function GoalRows({ goals, selected = null }: { goals: readonly GoalRow[] | undefined; selected?: string | null }) {
+  const rows = goals ?? [], twice = (g: GoalRow): boolean => rows.some((x) => x.program_id === g.program_id && x.repo !== g.repo);
   return <>{rows.map((g) => (
     <a key={`${g.program_id} ${g.repo ?? ""}`} className="row" href={withQuery(href.goal(g.program_id), twice(g) && g.repo ? { repo: g.repo } : {})} aria-current={selected === g.program_id ? "true" : undefined} data-goal={g.program_id}>
-      <span className="ic"><Dot t={GOAL_TONE[goalShelf(g)]} /></span>
+      <span className="ic"><Dot t={GOAL_TONE[g.bucket]} /></span>
       <span className="t">{goalTitle(g.goal)}</span>
-      <span className="r"><span className={`chip ${GOAL_TONE[goalShelf(g)]}`}>LONG GOAL</span></span>
+      <span className="r"><span className={`chip ${GOAL_TONE[g.bucket]}`}>LONG GOAL</span></span>
       <span className="m" style={{ whiteSpace: "normal" }}>{g.origin ?? g.repo ? `${g.origin ?? g.repo} · ` : ""}{goalLine(g)}</span>
     </a>
   ))}</>;
 }
 
-/** RELEASE C: the work list's filters, with choices from the runs on screen (a picked value stays listed): repository, runner, person, model, since. Pure. */
-export function workSpecs(rows: readonly RunRow[], now = Date.now()): FilterSpec[] {
-  const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
-  const runners = new Map<string, string>(); for (const r of rows) if (r.runner?.id) runners.set(r.runner.id, r.runner.name || r.runner.id);
-  return [
-    { key: "repo", label: "Repository", options: uniq(rows.map((r) => r.origin_repo)).map((v) => ({ value: v, label: v })) },
-    { key: "runner", label: "Runner", options: [...runners].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label })) },
-    { key: "actor", label: "Person", options: uniq(rows.map((r) => r.actor)).map((v) => ({ value: v, label: v })) },
-    { key: "model", label: "Model", options: uniq(rows.map((r) => r.model)).map((v) => ({ value: v, label: v })) },
-    { key: "since", label: "Since", options: sinceOptions(now) },
-  ];
-}
-
 export function WorkList(p: Props) {
-  const b = p.bucket;
-  const route = useRoute(), specs = useMemo(() => workSpecs(p.rows), [p.rows]), fv = filterValues(specs, route.query);
+  const route = useRoute(), keys = ["repo", "runner", "actor", "model", "since"] as const;
+  const fv = filterValues(viewSpecs(choicesOf(undefined), keys), route.query); // which values count as filters does not depend on what the server offers
   const [q, setQ] = useState("");
   const [sent, setSent] = useState("");
   const [hidden, setHidden] = useState(false);
+  const [f, setF] = useState<WorkFilter>("all");
+  const [want, setWant] = useState(WORK_PAGE);
   useEffect(() => { const t = setTimeout(() => setSent(q.trim()), 250); return () => clearTimeout(t); }, [q]);
-  // The route matches a repository by its full origin name (owner/name). A short name (a checkout folder) is matched here instead, the way App
-  // matches the runs: the name itself or any owner's repository of that name.
-  // Needs you and Delivered are told apart by shelfOf, which reads the pull request states, so both ask for every piece of work and pick their own rows.
-  const w = useWork({ bucket: b === "running" ? "running" : "all", repo: fv.repo ?? (p.filter && p.filter.includes("/") ? p.filter : null), q: sent, include_hidden: hidden, runner: fv.runner, actor: fv.actor, model: fv.model, since: fv.since }, p.tick);
-  const gf = { on: !fv.runner && !fv.actor && !fv.model && !fv.since, repo: fv.repo ?? null };
-  return <Work {...p} gf={gf} bucket={b} q={q} setQ={setQ} hidden={hidden} setHidden={setHidden} w={w} bar={<details className="ffold"><summary>{Object.keys(fv).length ? `Filters: ${Object.keys(fv).length} set` : "Filters"}</summary><FilterBar specs={specs} values={fv} onChange={setQuery} /></details>} />;
+  useEffect(() => { setF("all"); }, [p.bucket, p.filter]);
+  const fk = JSON.stringify(fv);
+  useEffect(() => { setWant(WORK_PAGE); }, [p.bucket, p.filter, f, fk, sent]);
+  const w = useWork({ bucket: p.bucket, repo: fv.repo ?? p.filter, q: sent, include_hidden: hidden, label: f === "all" ? undefined : f, runner: fv.runner, actor: fv.actor, model: fv.model, since: fv.since }, p.tick, want);
+  const facets = useRef(w.data?.facets); if (w.data?.facets) facets.current = w.data.facets; // the choices stay while another list loads
+  const specs = viewSpecs(choicesOf(facets.current), keys);
+  return <Work {...p} {...{ q, setQ, hidden, setHidden, f, setF, w }} onMore={() => setWant((n) => n + WORK_PAGE)} bar={<details className="ffold"><summary>{Object.keys(fv).length ? `Filters: ${Object.keys(fv).length} set` : "Filters"}</summary><FilterBar specs={specs} values={fv} onChange={setQuery} /></details>} />;
 }
 
 function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { title: string; sub: string; q: string; setQ: (s: string) => void; filter: string | null; onClearFilter: () => void; children?: React.ReactNode }) {
@@ -117,43 +100,32 @@ function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { titl
   );
 }
 
-function Work({ title, sub, selected, selectedWork = null, selectedGoal = null, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, folders = {}, bar = null, goals, goalsState, gf = { on: true, repo: null } }: Props & {
-  gf?: { on: boolean; repo: string | null };
-  bucket: "needs" | "running" | "delivered" | "all"; q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; w: ReturnType<typeof useWork>; bar?: React.ReactNode;
+/** The list as drawn, pure in its props: w is the server's answer. */
+export function Work({ title, sub, selected, selectedWork = null, selectedGoal = null, filter, onClearFilter, bucket, q, setQ, hidden, setHidden, f, setF, w, folders = {}, bar = null, goalsState, onMore }: Props & {
+  q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; f: WorkFilter; setF: (f: WorkFilter) => void; w: ReturnType<typeof useWork>; bar?: React.ReactNode; onMore: () => void;
 }) {
-  const [f, setF] = useState<WorkFilter>("all");
   const [openId, setOpenId] = useState<string | null>(null);
-  const [shown, setShown] = useState(SHOW);
-  useEffect(() => { setF("all"); setShown(SHOW); }, [bucket, filter]);
-  const short = filter && !filter.includes("/") ? filter : null;
-  const ofGoals = gf.on ? goalRowsShown(goals, "all", q, gf.repo) : []; // a goal's row stands for its parts on every list
-  const all = listedWork((w.data?.work ?? []).map((i) => inFolder(i, i.latest.source_id, folders)).filter((i) => !short || workInRepo(i, short)), bucket, prs, ofGoals);
-  const extra = w.data as { truncated?: unknown; considered?: unknown } | null, truncated = extra?.truncated === true;
-  const considered = typeof extra?.considered === "number" ? extra.considered : null;
-  const items = all.filter((i) => workMatches(i.label, f));
-  const runs = items.reduce((n, i) => n + i.attempts, 0);
-  const pills = bucket !== "running";
-  const searching = q.trim() !== "" || f !== "all";
-  const goalsShown = f === "all" && gf.on ? goalRowsShown(goals, bucket, q, gf.repo) : [];
-  const line = w.data ? workSub(items.length, runs, sub, goalsShown.length) : w.loading ? "Loading" : sub;
+  const items = (w.data?.work ?? []).map((i) => inFolder(i, i.latest.source_id, folders)), goals = w.data?.goals ?? [];
+  const total = w.data?.total ?? 0, searching = q.trim() !== "" || f !== "all";
+  const line = w.data ? workSub(total, w.data.runs ?? total, searching ? "Nothing found." : sub, goals.length) : w.loading ? "Loading" : sub;
   const key = (s: { source_id: string; run_id: string }): string => `${s.source_id}/${s.run_id}`;
 
   const row = (i: WorkItem) => {
     const lk = key(i.latest), earlier = i.runs.filter((r) => key(r) !== lk);
     const open = openId === i.id || earlier.some((r) => key(r) === selected);
-    const t = workTone(i.label), pk = i.latest.pr_url ? prKind({ pr_url: i.latest.pr_url }, prs) : "none";
+    const t = workTone(i.label), pr = prWords(i.pr), why = workReason(i) ?? (bucket === "needs" ? i.waiting?.why : null) ?? null;
     const where = i.issue_ref ?? (i.origin_repo ?? i.folder ? `${i.origin_repo ?? i.folder} · brief` : "brief");
     return (
       <div key={i.id} className="wg">
         <a className="row" href={workHref(i)} aria-current={selected === lk || (!!selectedWork && (selectedWork === i.change_id || selectedWork === i.id)) ? "true" : undefined} data-run={lk}>
           <span className="ic"><Dot t={dotTone(i.label)} /></span>
-          <span className="t">{i.title || i.issue_ref || i.latest.run_id}</span>
+          <span className="t">{workTitle(i)}</span>
           <span className="r"><WorkChip label={i.label} /><small>{workMoney(i.cost_usd_total)}</small></span>
           <span className="m">
             {where} · {attemptsText(i.attempts)}{t === "run" && i.latest.current_stage ? ` · ${i.latest.current_stage.replace(/_/g, " ")}` : ""} · {ago(i.latest.started_at)}
-            {pk !== "none" ? <> · <span className={`prmark ${pk}`}>{PR_WORDS[pk]}</span></> : null}
+            {pr ? <> · <span className={`prmark ${i.pr?.state ?? "unknown"}`}>{pr}</span></> : null}{i.ack ? ` · marked as seen by ${i.ack.by}` : ""}{untitled(i) ? ` · ${i.latest.run_id}` : ""}
           </span>
-          {workReason(i) ? <span className="m" style={{ gridColumn: "2/-1", whiteSpace: "normal", color: "var(--fg2)", fontSize: 13, marginTop: 4 }}>{workReason(i)}</span> : null}
+          {why ? <span className="m" style={{ gridColumn: "2/-1", whiteSpace: "normal", color: "var(--fg2)", fontSize: 13, marginTop: 4 }}>{why}</span> : null}
         </a>
         {earlier.length > 0 ? <button className="attempts" aria-expanded={open} onClick={() => setOpenId(open ? null : i.id)}>{open ? "Hide" : "Show"} {earlier.length} earlier attempt{earlier.length === 1 ? "" : "s"}</button> : null}
         {open ? earlier.map((r) => (
@@ -173,16 +145,15 @@ function Work({ title, sub, selected, selectedWork = null, selectedGoal = null, 
   let body: React.ReactNode;
   if (w.error && !w.data) body = <div className="err" role="alert">{w.error} <button className="btn" onClick={w.retry}>Try again</button></div>;
   else if (!w.data) body = <div className="empty" aria-busy="true">Loading</div>;
-  else if (all.length === 0 && goalsShown.length > 0) body = null; // the waiting goals above are what is waiting
-  else if (all.length === 0) body = <div className="empty">{q.trim() ? "Nothing matches this search." : filter ? `Nothing here for ${filter}.` : EMPTY[bucket]}</div>;
-  else if (items.length === 0) body = <div className="empty">Nothing here has this label. Pick All to see the rest.</div>;
-  else body = items.slice(0, shown).map(row);
+  else if (items.length === 0 && goals.length > 0) body = null; // the waiting goals above are what is waiting
+  else if (items.length === 0) body = <div className="empty">{f !== "all" ? "Nothing here has this label. Pick All to see the rest." : q.trim() ? "Nothing matches this search." : filter ? `Nothing here for ${filter}.` : EMPTY[bucket]}</div>;
+  else body = items.map(row);
 
   return (
     <section className="list" aria-label="Work" aria-busy={w.loading}>
       <Header title={title} sub={line} q={q} setQ={setQ} filter={filter} onClearFilter={onClearFilter}>
         {bar}
-        {pills && all.length > 0 ? (
+        {bucket !== "running" && (items.length > 0 || f !== "all") ? (
           <div className="filters" role="group" aria-label="Filter by label">
             {WORK_FILTERS.map(([k, label]) => <button key={k} aria-pressed={f === k} onClick={() => setF(k)}>{label}</button>)}
           </div>
@@ -190,10 +161,9 @@ function Work({ title, sub, selected, selectedWork = null, selectedGoal = null, 
       </Header>
       {w.error && w.data ? <div className="err" role="alert">Could not refresh: {w.error} <button className="btn" onClick={w.retry}>Try again</button></div> : null}
       <GoalsNotes g={goalsState} />
-      {goalsShown.length > 0 ? <GoalRows goals={goals} list={bucket} selected={selectedGoal} q={q} repo={gf.repo} /> : null}
+      <GoalRows goals={goals} selected={selectedGoal} />
       {body}
-      {truncated ? <p className="msg" style={{ padding: "0 16px" }}>{`Only the newest ${considered ?? ""} runs were read, so older work is not in this list.`.replace("  ", " ")}</p> : null}
-      {items.length > shown ? <button className="more" onClick={() => setShown((n) => n + SHOW)}>Show {items.length - shown} more</button> : null}
+      {w.data?.next_cursor && items.length < total ? <button className="more" disabled={w.loading} onClick={onMore}>{w.loading ? "Loading" : `Show ${Math.min(WORK_PAGE, total - items.length)} more of ${total - items.length}`}</button> : null}
       {hid && (hid.count > 0 || hidden) ? (
         <div className="row" style={{ cursor: "default", display: "block" }}>
           <span className="m" style={{ whiteSpace: "normal", display: "block" }}>

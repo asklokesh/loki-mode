@@ -1,7 +1,6 @@
 // Bun.$ wrapper with timeout, structured errors, exit-code propagation.
 // Foundation for every command port that needs to call out to system tools
 // (claude, opencode, jq, git, docker, curl, etc.).
-import { $ } from "bun";
 import { envWithPwd, killGroup } from "../runner/worker_proc.ts";
 import { armTimer, cmdSilenceS } from "../engine10/types.ts";
 

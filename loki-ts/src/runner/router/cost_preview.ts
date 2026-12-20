@@ -2,7 +2,7 @@
 // and stopped ones included, because those cost money too. Nothing else is quoted: with no finished run of a measured cost here the line says so. Once the run's one size is
 // known the band is that size's, when enough runs of it finished (SIZE_RUNS). LOKI_COST_PREVIEW=0 turns every quote off.
 import { readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { repoKey } from "../../engine10/cache.ts";
 import { readEvents } from "../../engine10/events.ts";
 import { readOriginUrl } from "../../util/engine_origin.ts";
@@ -18,7 +18,7 @@ export const NOT_RECORDED = "NOT RECORDED";
 export type Env = Record<string, string | undefined>;
 export interface Estimate { runs: number; usd: [number, number]; usd_mid: number; wall_s: [number, number] | null; wall_mid_s: number | null } // wall_s null: no run carries a time that can be trusted
 /** by_size and size travel with the estimate from the start to the plan stage and the seal, so every surface quotes the same runs. */
-export type EstimateResult = { by_size?: Record<string, Estimate>; size?: string } & ({ ok: true; est: Estimate } | { ok: false; reason: string; prior?: { usd: [number, number] } /* never set: issues_run.ts perRun still reads it */ });
+export type EstimateResult = { by_size?: Record<string, Estimate>; size?: string } & ({ ok: true; est: Estimate } | { ok: false; reason: string });
 export const previewOn = (env: Env): boolean => env["LOKI_COST_PREVIEW"] !== "0";
 
 export interface FinishedRun { run: string; usd: number | null /* not measured */; wallS: number | null; size?: string }
@@ -29,6 +29,7 @@ export function finishedRun(dir: string): FinishedRun | null {
   try {
     const ev = readEvents(join(dir, "events.jsonl")), start = ev.find((e) => e.type === "run.started"), end = ev.findLast((e) => e.type === "run.completed");
     if (!start || !end || (ev.some((e) => e.data["already_satisfied"] === true) && !ev.some((e) => e.type === "session.started" && e.stage === "implement"))) return null;
+    if (ev.some((e) => e.type === "variant" && e.data["checks_only"] === true) && !ev.some((e) => e.type === "session.started")) return null; // it only ran checks again
     const r = ((): { cost?: { usd?: unknown }; time?: { total_s?: unknown } } | null => { try { return JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8")); } catch { return null; } })(); // a stopped run has none
     const usd = num(r?.cost?.usd) ?? num(end.data["cost_usd"]), size = ev.findLast((e) => e.type === "variant" && typeof e.data["size"] === "string")?.data["size"] as string | undefined;
     return { run: start.run, usd, wallS: num(r?.time?.total_s) ?? (ev.some((e) => e.type === "run.resumed") ? null : num((Date.parse(end.ts) - Date.parse(start.ts)) / 1000)), ...(size ? { size } : {}) };
@@ -51,9 +52,7 @@ export function estimateFrom(runs: readonly FinishedRun[]): EstimateResult {
   const by_size: Record<string, Estimate> = {}; for (const size of new Set(runs.flatMap((r) => r.size ?? []))) { const b = bandOf(runs.filter((r) => r.size === size)); if (b) by_size[size] = b; }
   return { ok: true, est, by_size };
 }
-/** The rest parameters are what callers outside this file still pass (the model, the road, the issue): no quote depends on them. */
-export const estimateFor = (repoDir: string, ..._unused: unknown[]): EstimateResult => estimateFrom(finishedRuns(repoDir));
-export const issuesEstimate = (est: EstimateResult, ..._unused: unknown[]): EstimateResult => est;
+export const estimateFor = (repoDir: string): EstimateResult => estimateFrom(finishedRuns(repoDir));
 
 const fmtUsd = (v: number): string => (v < 0.005 ? "<$0.01" : `$${v.toFixed(2)}`), minutes = (s: number): number => Math.max(1, Math.round(s / 60));
 /** The band in force: the run's size's when SIZE_RUNS of it finished, else every run's; null with no history. */
@@ -67,7 +66,7 @@ export function startText(r: EstimateResult, capUsd = 0): string {
 }
 
 /** The estimate as carried from the supervisor to the worker (LOKI_E10_COST_ESTIMATE), or null when the preview is off. */
-export const encodeEstimate = (env: Env, repoDir: string, ..._unused: unknown[]): string | null => (previewOn(env) ? JSON.stringify(estimateFor(repoDir)) : null);
+export const encodeEstimate = (env: Env, repoDir: string): string | null => (previewOn(env) ? JSON.stringify(estimateFor(repoDir)) : null);
 const carriedEstimate = (raw: string | undefined): EstimateResult | null => { try { return raw ? JSON.parse(raw) as EstimateResult : null; } catch { return null; } };
 /** The plan stage's one size, written onto the carried estimate: the spend events and the receipt then read the quote the person was shown. */
 export function sizeEstimate(env: Env, size: string): void { const r = carriedEstimate(env["LOKI_E10_COST_ESTIMATE"]); if (r) env["LOKI_E10_COST_ESTIMATE"] = JSON.stringify({ ...r, size }); }
@@ -129,10 +128,9 @@ export function quoteAccuracy(runsDir: string, last = 50): QuoteAccuracy {
   return res;
 }
 
-/** The second line of a quote, once the run knows its size: what the runs of that size cost, when enough of them finished; else the start line stands. */
+/** The quote of a run, printed once, when its size is known: what the runs of that size cost, when enough of them finished, else what every run here cost. */
 export function sizedQuoteLine(carriedRaw: string | undefined, size: unknown, capUsd = 0): string | null {
-  const r = carriedEstimate(carriedRaw), sized = r && typeof size === "string" && size !== "" ? { ...r, size } : null;
-  return sized && bandFor(sized)?.size ? startText(sized, capUsd) : null;
+  const r = carriedEstimate(carriedRaw); return r ? startText(typeof size === "string" && size !== "" ? { ...r, size } : r, capUsd) : null;
 }
 
 export const ESTIMATE_HELP = `loki estimate - Show what a run is likely to cost

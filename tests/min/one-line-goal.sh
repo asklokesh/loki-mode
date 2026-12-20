@@ -690,7 +690,7 @@ case "$1 $2" in
   "--version "*) echo "gh version 2.60.0 (stub)"; exit 0 ;;
   "auth status") echo "Logged in to github.com account acme (stub)"; exit 0 ;;
   "auth token") echo "stub-token-not-real"; exit 0 ;;
-  "issue view") printf '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"%s","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/one/issues/7","state":"OPEN","comments":[]}\n' "$(cat "$OW/issue.txt")"; exit 0 ;;
+  "issue view") n="${3##*/}"; case "$n" in '' | *[!0-9]*) n=7 ;; esac; printf '{"number":'"$n"',"title":"add a multiply(a, b) function to calc.ts","body":"%s","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/one/issues/'"$n"'","state":"OPEN","comments":[]}\n' "$(cat "$OW/issue.txt")"; exit 0 ;;
   "repo view") echo main; exit 0 ;;
   "pr list") h="$(arg --head "$@")"; if [ -n "$h" ]; then n="$(find_pr "$h")"; [ -z "$n" ] || echo "https://github.com/acme/one/pull/$n"; else echo "[$(for f in "$OW"/prs/*; do [ -f "$f" ] && [ "$(sed -n 3p "$f")" = OPEN ] && row "$(basename "$f")"; done | paste -sd, -)]"; fi; exit 0 ;;
   "pr create") n=$((8 + $(ls "$OW/prs" | wc -l))); d=false; case " $* " in *" --draft "*) d=true ;; esac; put "$n" "$(arg --head "$@")" "$d" OPEN "$(arg --body-file "$@")"; echo "https://github.com/acme/one/pull/$n"; exit 0 ;;
@@ -707,7 +707,7 @@ case "$*" in
   "api --method GET "*"/pulls/"*merged_at*) n="${6##*/}"; [ -f "$OW/prs/$n" ] && [ ! -f "$OW/noread" ] || exit 1; row "$n" | python3 -I -c 'import json,sys; r=json.load(sys.stdin); print(json.dumps({"s": "open" if r["state"]=="OPEN" else "closed", "d": r["isDraft"], "m": "2099-01-02T00:00:00Z" if r["state"]=="MERGED" else None, "c": None, "h": r["headRefOid"] or "0"*40, "b": "main"}))'; exit 0 ;;
   "api --paginate repos/acme/one/pulls/"*"/comments") cat "$OW/threads.json" 2>/dev/null || echo '[]'; exit 0 ;;
   "api --paginate "*) echo '[]'; exit 0 ;;
-  "api --method GET "*"/commits?"*) echo '[]'; exit 0 ;;
+  "api --method GET "*"/commits?"*) cat "$OW/commits.json" 2>/dev/null || echo '[]'; exit 0 ;;
   *check-runs*--jq*) echo '[]'; exit 0 ;;
   *check-runs*) cat "$OW/checks.json" 2>/dev/null || echo '{"check_runs":[]}'; exit 0 ;;
   "api --method GET "*"/compare/"*) echo '{"st":"ahead","a":0,"m":0,"f":0,"ad":0,"de":0,"n":[]}'; exit 0 ;;
@@ -887,6 +887,54 @@ ow_settle "$OWN"
 ow_new 16; OUT="$(cd "$OWN" && "${OWENV[@]}" E2E_STUB_MODE=wrong E2E_STUB_FIX=conflict LOKI_E10_MEASURED_LABELS=0 ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/one#7 </dev/null 2>&1)"; JW4="$(ow_runs "$OWN")"; sed -i.bak '3s/OPEN/MERGED/' "$OW/prs/8"; rm -f "$OW/prs/8.bak"; : > "$OW/stub.log"; ow "$OWN" answer "$JW4" --text "do not round"
 grep -q '^loki: https://github.com/acme/one/pull/8 was merged on 2099-01-02 while this run waited, so nothing is left to go on with\. ' <<< "$OUT" && [ ! -s "$OW/stub.log" ] && [ "$(ls "$OW/prs")" = 8 ] \
     && ok "joins JW4: an answer to a run whose pull request was merged meanwhile builds nothing and opens no second one" || { bad "joins JW4: rc $RC, sessions $(wc -l < "$OW/stub.log")"; ow_show; }
+#   JW5 what became of an earlier pull request of another issue is read before the build session of the next run, and is in its brief's record (plant:
+#       supervisor.ts drops refreshOutcomes)
+#   JW6 a merge that was reverted is named as that, and the same start builds again (plant: work_record.ts nextStep drops the reverted step)
+#   JW7 a run that goes on while its target cannot be read never ends VERIFIED, and says why (plant: goOnHere drops base_unread)
+ow_new 17; ow "$OWN" start acme/one#7; JW5="$(ow_runs "$OWN")"; ow_settle "$OWN"; sed -i.bak '3s/OPEN/MERGED/' "$OW/prs/8"; rm -f "$OW/prs/8.bak"; git -C "$OWN" checkout -qf main; ow "$OWN" start acme/one#9; JW5B="$(ow_runs "$OWN" | tail -1)"
+[ "$JW5B" != "$JW5" ] && [ "$(python3 -I -c 'import json,sys; print(" ".join(sorted({o["run_id"] + ":" + o["state"] for o in map(json.loads, open(sys.argv[1])) if o["run_id"] == sys.argv[3]})), sys.argv[3] in json.load(open(sys.argv[2])).get("rows", []))' "$OW/home17/.loki/repos/github.com/acme/one/outcomes.jsonl" "$OWN/.loki/runs/$JW5B/outcomes-brief.json" "$JW5" 2>&1)" = "$JW5:merged True" ] \
+    && ok "joins JW5: a build session is told what became of an earlier issue's pull request, read by its start" || { bad "joins JW5: runs $(ow_runs "$OWN" | tr '\n' ' '), outcomes $(cut -c1-200 "$OW/home17/.loki/repos/github.com/acme/one/outcomes.jsonl" 2>&1 | head -3), brief $(cut -c1-300 "$OWN/.loki/runs/$JW5B/outcomes-brief.json" 2>&1)"; ow_show; }
+ow_settle "$OWN"
+echo '[{"s":"dddddddddddddddddddddddddddddddddddddddd","m":"Revert the multiply change\\n\\nReverts acme/one#8"}]' > "$OW/commits.json"; git -C "$OWN" checkout -qf main; ow "$OWN" start acme/one#7; rm -f "$OW/commits.json"
+grep -q '^loki: https://github.com/acme/one/pull/8 was merged and then reverted, so its work is not there now; starting again$' <<< "$OUT" && [ "$(ow_runs "$OWN" | wc -l | tr -d ' ')" = 3 ] \
+    && ok "joins JW6: a pull request that was merged and then reverted is named as that, and the start builds again" || { bad "joins JW6: rc $RC, runs $(ow_runs "$OWN" | tr '\n' ' ')"; printf '%s\n' "$OUT" | grep '^loki' | head -5 | cut -c1-260 | sed 's/^/    | /'; }
+ow_settle "$OWN"
+
+ow_new 18; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; JW7="$(ow_runs "$OWN")"; OWENV+=(LOKI_E10_NO_FETCH=1); ow "$OWN" start acme/one#7; OWENV+=(LOKI_E10_NO_FETCH=)
+[ "$(ow_runs "$OWN")" = "$JW7" ] && grep -q '^loki: could not read whether main moved since this run started, so it goes on from the main it started on, and its result says so$' <<< "$OUT" && ! grep -Eq '^Outcome: +VERIFIED' <<< "$OUT" \
+    && grep -q 'the pull request target main could not be read when this run went on' "$OWN/.loki/runs/$JW7/receipt.json" && ok "joins JW7: a run that goes on without being able to read its target is not called VERIFIED, and its receipt says why" || { bad "joins JW7: rc $RC"; ow_show; }
+ow_settle "$OWN"
+# GOING ON COSTS WHAT IS OPEN. A pull request whose only open item is a check that did not run, every line proven and the proof script kept (FireLater#101 paid
+# for the whole issue again). The stored result of its finished run is edited to say that; the stand-in provider writes one line per session to stub.log.
+#   JW8 no session starts, the check runs, the stored proof runs again, the same pull request says VERIFIED (plants: work_record.ts codeItems counts the check as
+#       code: a build session; seal.ts drops the carried review: a review session; seal.ts reads the acceptance lines again: a linecheck session)
+#   JW9 an item that needs code: the build session's own prompt names that item, what is proven and nothing to prove again; the issue is not read and sized again
+#   JW10 the proof fails on the pull request's head: that failure alone is what the build session is told
+ow_open() { # ow_open <kind> <detail> <not proven line>: the newest finished run in $OWN ends PARTIAL with this one open item
+    python3 -I - "$OWN/.loki/runs/$(ow_runs "$OWN" | tail -1)" "$1" "$2" "$3" <<'PY'
+import json, os, sys
+d, kind, detail, line = sys.argv[1:]; p = os.path.join(d, "receipt.json"); r = json.load(open(p)); r["verdict"] = "PARTIAL"; r["not_proven"] = [line]; r["held_by"] = [{"kind": kind, "detail": detail}]; json.dump(r, open(p, "w"))
+e = os.path.join(d, "events.jsonl"); t = open(e).read().replace('"verdict":"VERIFIED"', '"verdict":"PARTIAL"'); open(e, "w").write(t)
+if os.path.exists(os.path.join(d, "result.json")): os.remove(os.path.join(d, "result.json"))
+PY
+    git -C "$OWN" checkout -qf main; : > "$OW/stub.log"
+}
+ow_new 19; OWENV+=(LOKI_RISK_TIER=medium LOKI_REVIEW_PROVIDER=claude E2E_STUB_REVIEW=PASS); ow "$OWN" start acme/one#7; JW8A="$(ow_runs "$OWN")"; ow_settle "$OWN"; ow_open "check not run" "bun:calc.test.ts" "not run: bun:calc.test.ts"; sed -i.bak 's/^- \*\*Left:\*\*.*/- **Left:** OLD/' "$OW/prs/8"; rm -f "$OW/prs/8.bak"
+ow "$OWN" start acme/one#7; JW8B="$(ow_runs "$OWN" | tail -1)"; JW8="$(python3 -I -c 'import json,sys; d=sys.argv[1]; r=json.load(open(d+"/receipt.json")); print(r["verdict"], any(c["name"]=="bun:calc.test.ts" and c["result"]=="pass" for c in r["checks"]), sum(json.loads(l)["type"]=="session.started" for l in open(d+"/events.jsonl")), sys.argv[2] in (r.get("review") or {}).get("ran",""))' "$OWN/.loki/runs/$JW8B" "$JW8A" 2>&1)"; OWENV+=(LOKI_RISK_TIER= LOKI_REVIEW_PROVIDER= E2E_STUB_REVIEW=); ow_settle "$OWN"
+[ "$RC" = 0 ] && [ "$JW8B" != "$JW8A" ] && [ ! -s "$OW/stub.log" ] && [ "$JW8" = "VERIFIED True 0 True" ] && [ "$(ls "$OW/prs")" = 8 ] && ! grep -q 'OLD' "$OW/prs/8" && grep -q '^loki: No open item needs a change in the code, so Loki only runs the open checks again; no build session is started\.$' <<< "$OUT" && ! grep -q 'estimate: ' <<< "$OUT" \
+    && ok "joins JW8: with only a check open, going on starts no session: the check and the stored proof run, and the same pull request says VERIFIED" || { bad "joins JW8: rc $RC, receipt '$JW8' (want VERIFIED True 0 True), sessions $(tr '\n' ' ' < "$OW/stub.log"), pull requests $(ls "$OW/prs" | tr '\n' ' ')"; ow_show; }
+
+ow_new 20; ow "$OWN" start acme/one#7; ow_settle "$OWN"; ow_open "spec site uncovered" "calc.ts multiply has no check of a negative number" "named spec site uncovered: calc.ts multiply has no check of a negative number"; rm -f "$OW"/p20.*; OWENV+=(E2E_STUB_PROMPT_LOG="$OW/p20"); ow "$OWN" start acme/one#7; OWENV+=(E2E_STUB_PROMPT_LOG=)
+JW9="$(cat "$OW"/p20.implement0 2>/dev/null)"; [ "$(ls "$OW/prs")" = 8 ] && grep -q 'Your task is this 1 open item and nothing else; the issue above is background' <<< "$JW9" && grep -q '^- .*no check of a negative number' <<< "$JW9" && grep -q 'things the issue asks for are proven on this tree\. Do not prove them again, do not read the whole feature again' <<< "$JW9" \
+    && ! grep -qx 'plan' "$OW/stub.log" && [ "$(grep -c 'estimate: ' <<< "$OUT")" = 1 ] && ok "joins JW9: an open item that needs code is the whole task of the build session, with what is proven beside it, and one estimate is printed" \
+    || { bad "joins JW9: sessions $(tr '\n' ' ' < "$OW/stub.log"), estimates $(grep -c 'estimate: ' <<< "$OUT"), prompt end: $(tail -c 900 <<< "$JW9" | tr '\n' '|')"; ow_show; }
+ow_settle "$OWN"
+
+ow_new 21; ow "$OWN" start acme/one#7; ow_settle "$OWN"; ow_open "check not run" "bun:calc.test.ts" "not run: bun:calc.test.ts"; JW10B="$(sed -n 1p "$OW/prs/8")"; git clone -q -b "$JW10B" "$OW/origin.git" "$OW/breaker"; sed -i.bak 's/return a \* b/return a + b/' "$OW/breaker/calc.ts"; git -C "$OW/breaker" commit -qam "a person's edit"; git -C "$OW/breaker" push -q origin "$JW10B"
+rm -f "$OW"/p21.*; OWENV+=(E2E_STUB_PROMPT_LOG="$OW/p21"); ow "$OWN" start acme/one#7; OWENV+=(E2E_STUB_PROMPT_LOG=); JW10="$(cat "$OW"/p21.implement0 2>/dev/null)"
+grep -q '^- a check fails on this tree: ' <<< "$JW10" && grep -q 'Your task is this 1 open item and nothing else' <<< "$JW10" && ! grep -q '^- not run: ' <<< "$JW10" && ! grep -q 'are proven on this tree' <<< "$JW10" && [ "$(ls "$OW/prs")" = 8 ] \
+    && ok "joins JW10: when the stored proof fails on the pull request's head, a build session is told that failure and nothing else" || { bad "joins JW10: sessions $(tr '\n' ' ' < "$OW/stub.log"), prompt end: $(tail -c 900 <<< "$JW10" | tr '\n' '|')"; ow_show; }
+ow_settle "$OWN"
 # ---- LANE 1 legs (12.0.0) end ----
 
 # ---- LANE 2 legs (12.0.0) begin ----

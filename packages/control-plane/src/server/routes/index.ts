@@ -5,7 +5,7 @@ import type { Context, Hono } from "hono";
 import type { Db } from "../../db/migrate.ts";
 import { StartRequests, type runCheck, type spawnStart } from "../spawn.ts";
 import { isLoopbackHost } from "../auth.ts";
-import { mountRepos, type GhRunner } from "../repos.ts";
+import { mountRepos, prReader, type GhRunner, type PrReader } from "../repos.ts";
 import { mount as artifacts } from "./artifacts.ts";
 import { mount as ask } from "./ask.ts";
 import { mount as audit } from "./audit.ts";
@@ -33,7 +33,7 @@ import { mount as workspace } from "./workspace.ts";
 import { mount as work } from "./work.ts";
 import { registerContract } from "./contract.ts";
 import { registerDecisions } from "./decisions.ts";
-import { registerPrograms } from "./programs.ts";
+import { registerPrograms, type GoalView } from "./programs.ts";
 import { registerRunners } from "./runners.ts";
 import { registerSteer } from "./steer.ts";
 
@@ -71,6 +71,10 @@ export interface RouteCtx {
   requests?: StartRequests;
   requestsDir?: string | null;
   startWatchMs?: number;
+  /** The one reader of pull request states (repos.ts prReader): the work list and GET /v1/pr-state start the same background read. registerRoutes makes it. */
+  prs?: PrReader;
+  /** The long goals as GET /v1/programs last read them (programs.ts), so the work list counts a goal and its parts once. registerRoutes makes the holder. */
+  goals?: { rows: readonly GoalView[] };
   /** #743: this server's own lifecycle (routes/service.ts); absent when the server was not started by `loki control serve`. */
   service?: ServiceCtl;
   /** the version this process started as and the one on disk now (the /health fields), and E3 the newest published release (null: not known or the check is off). */
@@ -84,8 +88,8 @@ export interface ServiceCtl { keeperPid: number | null; stateFile?: string; star
 export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, audit, workspace, service, improve, changes, queue, campaigns, work, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms];
 
 export function registerRoutes(ctx: RouteCtx): void {
-  const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>(), requests: ctx.requests ?? new StartRequests(ctx.requestsDir ?? null) };
-  mountRepos(shared.act, shared.db, shared.peerIsLoopback, shared.repoDir, shared.ghImpl, shared.inflight);
+  const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>(), requests: ctx.requests ?? new StartRequests(ctx.requestsDir ?? null), prs: ctx.prs ?? prReader(ctx.db, ctx.ghImpl), goals: ctx.goals ?? { rows: [] } };
+  mountRepos(shared.act, shared.db, shared.peerIsLoopback, shared.repoDir, shared.ghImpl, shared.inflight, shared.prs);
   for (const m of routeModules) m(shared);
 }
 

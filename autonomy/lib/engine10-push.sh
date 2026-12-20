@@ -4,10 +4,9 @@
 #   engine10-push.sh push-pr <repo-dir> <branch> <title> <body-file> [--draft] [--base <branch>]
 #   engine10-push.sh pr-ready <repo-dir> <branch> <body-file> <pr-url> [--keep-draft] [--title T]   (reused open PR: replace its body (and title), then mark it ready unless --keep-draft; <pr-url> must be the pinned-owner PR)
 #   engine10-push.sh check-origin  (exit 0 when the pinned origin is acceptable to push-pr, else the refusal; no network)
-#   engine10-push.sh comment [--update] <pr-number> <body-file>   (--update: edit the one <!-- loki-deep-verify --> comment in place)
 #   engine10-push.sh issue-comment [--update] <issue-ref> <body-file>
 #   engine10-push.sh pr-close [--ready] <pr-number> <body-file>   (close this user's open draft, with --ready also a ready one, the body as one comment: prints closed | left)
-#   engine10-push.sh status  <sha> <pending|success|failure|error> <description> [loki/deep-verify|loki/receipt]
+#   engine10-push.sh status  <sha> <pending|success|failure|error> <description> loki/receipt
 #   engine10-push.sh claim <issue> <create|sha> <text>   (write the issue's claim, leased on what it is now: landed <sha> | lost <sha> exit 6 | no push access exit 5)
 #   engine10-push.sh claim-read <issue>                  (absent | tip <sha> <unix time>, then the claim's text; exit 1 when the remote cannot be read)
 #   engine10-push.sh claim-drop <issue> <sha>            (remove the claim only while it is at <sha>: released | lost <sha> exit 6)
@@ -974,34 +973,6 @@ case "$mode" in
         [ -n "$keep_draft" ] || { _e10_gh pr ready "$url" --repo "$_e10_repo" >/dev/null || die "gh pr ready failed"; }
         printf '%s\n' "$url"
         ;;
-    comment)
-        # --update (#765, the deep verify comment): the body's last line must be <!-- loki-deep-verify -->; the one comment by the
-        # authenticated gh user carrying that marker is edited in place (the oldest, when earlier releases left several), else one is
-        # created. A failed user or comment lookup posts nothing, so a deep verify never stacks a duplicate comment.
-        _e10_cupd=""
-        [ "${1:-}" != "--update" ] || { _e10_cupd=1; shift; }
-        [ "$#" -eq 2 ] || die "usage: comment [--update] <pr-number> <body-file>"
-        case "$1" in '' | *[!0-9]*) die "pr number must be digits" ;; esac
-        [ -f "$2" ] || die "body file not found: $2"
-        _e10_fence
-        [ -z "$_e10_local" ] || { log_info "local origin: no PR to comment on (no-op)"; exit 0; }
-        if [ -n "$_e10_cupd" ]; then
-            [ "$(tail -n 1 -- "$2")" = '<!-- loki-deep-verify -->' ] || die "comment --update: the body must end with <!-- loki-deep-verify -->"
-            _e10_me="$(_e10_gh api user --jq .login 2>/dev/null)" || _e10_me=""
-            [ -n "$_e10_me" ] || die "cannot resolve the gh user for the deep verify comment lookup"
-            _e10_ids="$(_e10_gh api "repos/$_e10_repo/issues/$1/comments" --paginate \
-                --jq ".[] | select(.user.login == \"$_e10_me\") | select(.body | contains(\"<!-- loki-deep-verify -->\")) | .id" 2>/dev/null)" \
-                || die "deep verify comment lookup failed"
-            _e10_cid="$(printf '%s\n' "$_e10_ids" | head -n 1)"
-            case "$_e10_cid" in
-                '') _e10_gh pr comment "$1" --repo "$_e10_repo" --body-file "$2" || die "gh pr comment failed" ;;
-                *[!0-9]*) die "unexpected comment id" ;;
-                *) _e10_gh api -X PATCH "repos/$_e10_repo/issues/comments/$_e10_cid" -F "body=@$2" >/dev/null || die "gh api comment update failed" ;;
-            esac
-            exit 0
-        fi
-        _e10_gh pr comment "$1" --repo "$_e10_repo" --body-file "$2" || die "gh pr comment failed"
-        ;;
     issue-comment)
         # a FAILED run with no diff (or no remote) has no PR to open; comment on the issue
         # instead so the run's reason is never silently lost. <issue-ref> is owner/repo#N or #N.
@@ -1083,11 +1054,11 @@ case "$mode" in
         echo closed
         ;;
     status)
-        [ "$#" -eq 3 ] || [ "$#" -eq 4 ] || die "usage: status <sha> <state> <description> [context]"
+        [ "$#" -eq 4 ] || die "usage: status <sha> <state> <description> loki/receipt"
         [[ "$1" =~ ^[0-9a-f]{40}$ ]] || die "sha must be 40 lowercase hex characters"
         case "$2" in pending | success | failure | error) ;; *) die "bad state: $2" ;; esac
-        _e10_ctx="${4:-loki/deep-verify}"
-        case "$_e10_ctx" in loki/deep-verify | loki/receipt) ;; *) die "bad context: $_e10_ctx" ;; esac
+        _e10_ctx="$4"
+        [ "$_e10_ctx" = loki/receipt ] || die "bad context: $_e10_ctx"
         _e10_fence
         [ -z "$_e10_local" ] || { log_info "local origin: no commit status to set (no-op)"; exit 0; }
         _e10_gh api "repos/$_e10_repo/statuses/$1" -f "state=$2" -f "context=$_e10_ctx" \

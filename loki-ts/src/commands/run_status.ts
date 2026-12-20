@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { basename, dirname, join, resolve } from "node:path";
 import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { fold, readEvents, runCostUsd } from "../engine10/events.ts";
-import { formatDuration } from "../engine10/output.ts";
+import { formatDuration, plainLine } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
 import { STAGE_ORDER, controlRunLink, resultOfRun, statusNextStep, workItemBlockers, workItemId, workItemState, type WorkItemState } from "../util/run_outputs.ts";
@@ -118,7 +118,7 @@ export function pickRun(root: string, _nowMs: number): { id: string; events: Eve
   return null;
 }
 
-export function render(s: ModernStatus, r: RunResult | null = null): string {
+export function render(s: ModernStatus, r: RunResult | null = null, toProve: readonly { line: string; status?: string }[] = []): string {
   const cost = s.cost_usd === null ? "cost not measured" : `$${s.cost_usd.toFixed(2)}`;
   const lines = [
     r ? `Loki 10 run ${s.run_id}: ${labelOf(r.label).words}` : `Loki 10 run ${s.run_id}: ${s.state}${s.outcome !== null && s.outcome !== s.state && /^[A-Z_]+$/.test(s.outcome) ? ` (${s.outcome})` : ""}${s.stage ? `, ${s.stage}` : ""}`,
@@ -128,11 +128,17 @@ export function render(s: ModernStatus, r: RunResult | null = null): string {
   ];
   if (!r && s.last_event_seq !== null && s.last_event_ago_s !== null) lines.push(`  last event ${s.last_event_ago_s}s ago (seq ${s.last_event_seq})`);
   if (!r && s.blockers.length) lines.push(`  Blockers: ${s.blockers.join("; ")}`);
+  if (toProve.length) lines.push("  To prove:", ...toProve.map((l) => `    ${l.status === "met" ? "proven" : l.status === "unmet" ? "not met" : "open"}  ${plainLine(l.line, 300)}`));
   if (s.control_plane_url) lines.push(`  Control Plane: ${s.control_plane_url}`);
   if (s.control_plane_run_url) lines.push(`  Control Plane run: ${s.control_plane_run_url}`);
   return lines.join("\n");
 }
 
+/** What the issue asks for, line by line, each with how the run found it once it did. [] when the request has no list of its own. */
+export function toProveOf(events: readonly EventEnvelope[]): { line: string; status?: string }[] {
+  const at = (st: string): Record<string, unknown> | undefined => events.findLast((e) => e.type === "stage.completed" && e.stage === st)?.data, rows = at("seal")?.["issue_acceptance"];
+  return Array.isArray(rows) && rows.length ? (rows as { line?: unknown; status?: unknown }[]).map((x) => ({ line: String(x.line ?? ""), status: String(x.status ?? "") })) : issueAcceptanceOf(at("intake")).map((line) => ({ line }));
+}
 const CONTROL_DEFAULT_PORT = 47821; // mirrors commands/control.ts DEFAULT_PORT (and its LOKI_CONTROL_DEFAULT_PORT test knob, below)
 
 /** Fallback when instance.json is missing or stale (a CP started outside `loki control serve`): probe the configured loopback port and accept it only if /health says loki-control. */
@@ -254,7 +260,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
     } catch { return []; }
   })();
   const withDeploys = deploys.length === 0 ? null : json ? { ...s, deploys: deploys.map((l) => l.trim()) } : `\n  Deploys:\n${deploys.map((l) => `  ${l}`).join("\n")}`;
-  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}) }))}\n` : `${progText}${render(s, result)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${await otherFolders(repoDir)}`);
+  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}) }))}\n` : `${progText}${render(s, result, toProveOf(hit.events))}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${await otherFolders(repoDir)}`);
   return 0;
 }
 

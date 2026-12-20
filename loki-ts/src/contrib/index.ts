@@ -4,7 +4,6 @@
 import { hooks } from "../engine10/hooks.ts";
 import { registerModule } from "../engine10/registry.ts";
 import { writeAiBom } from "./ai_bom.ts";
-import { briefFacts } from "./brief_facts.ts";
 import { buildRecords, resumeVerdicts } from "./cost_records.ts";
 import { fixEffort, resolveEffort, sessionCaps } from "./effort_policy.ts";
 import { extractRuntimeEvidence } from "./runtime_evidence.ts";
@@ -17,9 +16,8 @@ import { changedSinceBase, MANIFESTS, snapshotTree } from "./wall_snapshot.ts";
 export function registerContrib(): void {
   hooks.time = { build: buildTime, firstEventMs, reconciled: reconciledTotalS };
   hooks.costRecords = { resumeVerdicts, build: buildRecords };
-  hooks.effort = { resolve: (stage, eff) => resolveEffort(stage, eff), fix: (round, codeOwned, info) => fixEffort(round, codeOwned, process.env, info), caps: (stage, model) => sessionCaps(stage, model) };
+  hooks.effort = { resolve: (stage, eff) => resolveEffort(stage, eff), fix: (info) => fixEffort(info), caps: (stage, model) => sessionCaps(stage, model) };
   hooks.wall = { snapshotTree: (d, s) => snapshotTree(d, s), changedSinceBase, manifests: MANIFESTS };
-  hooks.briefFacts = briefFacts;
   // C1: LOKI_ATTEST=1 adds the attestation after the AI-BOM it references. Unset, the slot is exactly writeAiBom (same throw, same seal message);
   // set, an AI-BOM failure still reaches seal's catch after the attestation was tried, and the attestation reports its own failure on one line.
   hooks.sealed = (runDir, r) => {

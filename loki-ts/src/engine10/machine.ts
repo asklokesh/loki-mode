@@ -454,7 +454,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     outputs.fix ??= {}; // the holder every reading's snapshot shares: lines added to it below reach whichever reading is published
     const holder: Obj = outputs.fix;
     const note = (line: string): void => { const f = outputs.fix ?? holder; f.not_proven = [...((f.not_proven as string[] | undefined) ?? []), line]; };
-    const judged = new Map<string, import("./fix_in_run.ts").ItemJudgment>(); let roundsRun = 0, roundsKept = 0, firstVerdict = "", flatRounds = 0;
+    const judged = new Map<string, import("./fix_in_run.ts").ItemJudgment>(); let roundsRun = 0, roundsKept = 0, firstVerdict = "";
     let ev = await evaluateSeal(sctx, capCtl.signal);
     for (let round = 1; ; round++) {
       if ("failed" in ev) { sealKept = null; return false; } // the seal stage evaluates and fails as it always did
@@ -502,7 +502,6 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const next = measured && !commitFail ? await evaluateSeal(sctx, capCtl.signal, ev.review) : null, /* CLOSURE-FOLLOW (#842): the review reads only what this round changed since the kept reading */ read = next !== null && !("failed" in next) ? next : null;
       const afterOpen = read ? (legacy ? closurePlan(read.reasons).items.length : fir.openItemsOf(read.reasons).length) : before.open, verdictAfter = read ? read.verdict : next === null ? "not measured" : "FAILED";
       const moved = read !== null && (closureMoved(before.open, afterOpen, verdictAfter) || (!legacy && before.verdict === "FAILED" && (verdictAfter === "PARTIAL" || (verdictAfter === "FAILED" && afterOpen < before.open))));
-      let cleanUndo = false; // the round was taken back to the kept reading exactly (no revert commit on top, nothing left in the tree)
       if (!moved) { // undo: back to the head and the measurements of the last kept reading, so what is published is exactly that reading's head
         // Only what the round committed is undone: its reverse diff is applied to the index and the tree, then HEAD moves back with a soft reset, so a
         // file the user had modified outside the change (the run may be in their own checkout) is never touched. A round that did not commit is left
@@ -535,17 +534,12 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           }
         }
         if (reverted) sealKept = null;
-        cleanUndo = undone && !reverted;
         if (undone) { outputs.verify = saved.verify; outputs.prove = saved.prove; outputs.fix = saved.fix ?? holder; outputs.commit = saved.commit ? { ...saved.commit, ...(committed ? { scope_notes: [...((saved.commit.scope_notes as string[] | undefined) ?? []), `closure round ${round} closed nothing and was undone`] } : {}) } : saved.commit; }
         else { sealKept = null; note(`closure round ${round} closed nothing and could not be undone: its change is in this commit`); } // the seal stage then reads the tree as it is
         if (commitFail) note(commitFail); if (words !== null) (outputs.fix ?? holder).hook_refused = [refusedText(words, ctx.runId, true)];
       } else roundsKept++;
-      // NO-DEFAULT-BUDGET: a round that closed nothing and was undone cleanly is followed by another, up to noProgressRounds() in a row (progress = fewer open items
-      // than the kept reading, which every undone round returns to); a round that changed no file, failed its commit, did not finish verify or could not be undone still ends it.
-      flatRounds = moved ? 0 : flatRounds + 1;
-      const flatGoOn = unbounded && !moved && read !== null && !untouched && !commitFail && measured && cleanUndo && flatRounds < noProgressRounds();
-      recordClosureRound({ round, open_before: kinds, session: work.length > 0, open_after: read ? fir.openItemsOf(read.reasons).map((i) => i.kind) : kinds, verdict_after: verdictAfter, kept: moved, seconds: Math.round((ctx.clock.now() - r0) / 1000), ...(moved || flatGoOn ? {} : { stop: untouched ? "the builder changed nothing" : words !== null ? "the commit hook refused the round's change" : commitFail ? "the round's commit failed" : measured ? "the round closed nothing" : "the round's verify did not finish" }) });
-      if (flatGoOn) { outputs.fix ??= holder; continue; } // ev stays the kept reading
+      // a round that closed nothing is the last one: another would start from the same reading
+      recordClosureRound({ round, open_before: kinds, session: work.length > 0, open_after: read ? fir.openItemsOf(read.reasons).map((i) => i.kind) : kinds, verdict_after: verdictAfter, kept: moved, seconds: Math.round((ctx.clock.now() - r0) / 1000), ...(moved ? {} : { stop: untouched ? "the builder changed nothing" : words !== null ? "the commit hook refused the round's change" : commitFail ? "the round's commit failed" : measured ? "the round closed nothing" : "the round's verify did not finish" }) });
       if (!moved || !read) break;
       ev = read; outputs.fix ??= holder;
     }

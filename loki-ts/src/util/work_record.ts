@@ -84,6 +84,8 @@ export function spentSay(w: WorkRecord): string | null {
 }
 /** The open items a run of Loki can work on: not what only a person can settle, and not what could not be read yet. */
 export const workItems = (items: WorkRecord["items"]): WorkRecord["items"] => items.filter((i) => i.cause !== "person" && i.kind !== "unread");
+/** The open items that need a change in the code. The others are a check this machine or Loki could not run: the same code, checked again, settles them. */
+export const codeItems = (items: WorkRecord["items"]): WorkRecord["items"] => workItems(items).filter((i) => i.cause !== "environment" && i.cause !== "loki" && i.kind !== "check not run");
 /** What to do next on this change. Pure: the same record and request always give the same step. */
 export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
   if (r.claim?.live && r.claim.run_id !== q.run_id) return { kind: "refuse", holder: r.claim, say: `Run ${r.claim.run_id} is working on this now (${r.claim.where}, last seen ${r.claim.heartbeat_at}), so nothing was started` };
@@ -99,6 +101,7 @@ export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
   if (open && !edited && !work.length && r.items.length) return { kind: "wait", run_id: r.items[0]!.run_id, items: r.items, say: `${open.url} waits for you: ${r.items[0]!.what}${r.items.length > 1 ? ` (and ${r.items.length - 1} more)` : ""}` };
   if (open && (r.items.length || edited)) return { kind: "continue_pr", pr: open, items: r.items, say: `Going on with ${open.url}: ${r.items.length ? things(r.items.length) : "the request was edited since"}` };
   if (open) return { kind: "already_done", pr: open, run_id: open.run_id ?? last?.run_id ?? "", say: `Nothing is left for Loki to do; ${open.url} waits for your review` };
+  if (merged && r.items.some((i) => i.kind === "reverted")) return { kind: "start", closes: null, items: r.items, say: `${merged.url} was merged and then reverted, so its work is not there now; starting again` };
   if (merged && r.items.length) return { kind: "start", closes: null, items: r.items, say: `${merged.url} was merged with ${things(r.items.length)}; starting from there` };
   if (!edited && (merged || last?.verdict === "ALREADY_SATISFIED")) return { kind: "already_done", pr: merged, run_id: merged?.run_id ?? last?.run_id ?? "", say: merged ? `${merged.url} already merged this${merged.merged_at ? ` on ${merged.merged_at.slice(0, 10)}` : ""}` : `Run ${last!.run_id} found that the code already does this` };
   return { kind: "start", closes: null, items: [], say: stale ? `The issue changed after run ${a!.run_id} read it, so a new run starts from what it asks now` : r.attempts.length ? "Starting again; no earlier work is open" : "Starting" };

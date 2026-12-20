@@ -25,7 +25,10 @@ New file: no other document owns what a Hub page must do before a release. One p
     light and dark, and does the job the page is for. `LOKI_UI_SHOTS=<folder> bash tests/min/control-ui.sh` writes
     pictures of the frame at both widths and in both themes as a start; it does not replace that person.
 
-Two more things every list page holds to. A piece of work waits under Needs you only while a person can finish it (a question, a record that does not
-hold, a pull request not yet merged or closed); `shelfOf` in `lib/model.ts` is the one rule, and the sidebar counts, the list and the tab title all use it,
-so nothing is dismissed by hand and nothing is kept in the browser to change a count. A long goal that was read is one row on every list and one in every count, and its part runs are not listed or counted again (`partOfGoal`); a goal that could not be read is said above the rows, never left out in silence. A page that is about the product and not about a person's work
-(Get started, Deploy and connect, What is real today) is not a page: it lives under the empty list or in Settings.
+Two more things every list page holds to. Which list a piece of work is on, why it waits on a person, how many there are, what the filters offer and which goal stands for
+its parts is decided once, on the server: `waitingOf` and `listWork` in `packages/control-plane/src/server/routes/work.ts`, and `goalBucket` in `routes/programs.ts` for a long
+goal. `GET /v1/work` sends it (`bucket`, `waiting`, `counts`, `results`, `facets`, `goals`, and pages by `next_cursor`); a page draws that answer and never counts, filters or
+files the rows it happens to hold. Needs you empties by itself when a pull request is merged or closed; a person may also mark an attempt as seen, which the server keeps with who
+and when until a new attempt arrives. Nothing is kept in the browser to change a count. A goal that could not be read is said above the rows, never left out in silence. A page
+that is about the product and not about a person's work (Get started, Deploy and connect, What is real today) is not a page: it lives under the empty list or in Settings. A tab
+with no sign-in shows one sentence and the one command that signs in (`SignIn` in `components/Shell.tsx`), never an error inside an empty page.

@@ -348,13 +348,8 @@ if [ "$_hk_has" = "1" ]; then
 fi
 unset _hk_has _hk_out _hk_a
 
-# Fail-to-pass, on for a real start. SWE-bench counts a fix only when a test
-# fails on the base and passes on the head. mutation_proof.ts already re-runs
-# the Wall tests on the old tree; LOKI_MUTATION_STRICT=1 is what refuses
-# VERIFIED when they still pass and the plan declared a behavior change.
-# The library default stays off. This command turns it on. Opt out with
-# LOKI_MUTATION_STRICT=0. --help does not set it.
-_loki_f2p_default() {
+# Tool logs are trimmed on a real start unless LOKI_E10_TRIM is set. --help does not set it.
+_loki_trim_default() {
     case "${1:-}" in
         start|run|quick) ;;
         *" "*|*/*\#[0-9]*|http://*|https://*) ;;
@@ -364,10 +359,6 @@ _loki_f2p_default() {
     for _a in "$@"; do
         case "$_a" in --help|-h) return 0 ;; esac
     done
-    if [ -z "${LOKI_MUTATION_STRICT:-}" ]; then
-        export LOKI_MUTATION_STRICT=1
-        export LOKI_F2P_DEFAULTED=1
-    fi
     # Tool logs are shortened before the next turn. The tail of a command
     # stays (trim.ts never halves it), so a failure is not cut off. Earlier
     # turns are not rewritten, so the prompt cache stays valid. Opt out: 0.
@@ -376,18 +367,14 @@ _loki_f2p_default() {
         export LOKI_TRIM_DEFAULTED=1
     fi
 }
-# Same text as loki_f2p_banner in autonomy/loki: names only the defaults this run turned on.
+# Same text as loki_trim_banner in autonomy/loki.
 # stderr, so a --json run's stdout stays one JSON document.
-_loki_f2p_banner() {
-    if [ "${LOKI_F2P_DEFAULTED:-}" = "1" ] && [ "${LOKI_TRIM_DEFAULTED:-}" = "1" ]; then
-        echo "Factory: a change to code is not verified when its own tests also pass on the old code, and tool logs are trimmed before the next turn. Opt out: LOKI_MUTATION_STRICT=0, LOKI_E10_TRIM=0." >&2
-    elif [ "${LOKI_F2P_DEFAULTED:-}" = "1" ]; then
-        echo "Factory: a change to code is not verified when its own tests also pass on the old code. Opt out: LOKI_MUTATION_STRICT=0." >&2
-    elif [ "${LOKI_TRIM_DEFAULTED:-}" = "1" ]; then
+_loki_trim_banner() {
+    if [ "${LOKI_TRIM_DEFAULTED:-}" = "1" ]; then
         echo "Factory: tool logs are trimmed before the next turn. Opt out: LOKI_E10_TRIM=0." >&2
     fi
 }
-_loki_f2p_default "$@"
+_loki_trim_default "$@"
 
 _loki_print_autonomy() {
     local _pol="" _f _data="${LOKI_DATA_DIR:-${HOME}/.loki}"
@@ -912,7 +899,7 @@ case "v10" in
                 *)
                     for _e10_v in ${_e10_args[@]+"${_e10_args[@]}"}; do
                         [ "$_e10_v" != "--" ] || break # #759: after `--` is task text, never a flag
-                        if [ "$_e10_v" = "--verbose" ]; then _loki_f2p_banner; _loki_print_autonomy; break; fi
+                        if [ "$_e10_v" = "--verbose" ]; then _loki_trim_banner; _loki_print_autonomy; break; fi
                     done
                     unset _e10_v
                     ;;

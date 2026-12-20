@@ -25,11 +25,10 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync
 import { basename, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { redactSecrets } from "../util/redact.ts";
-import { formatDuration, type Outcome } from "../engine10/output.ts";
-import type { EventEnvelope } from "../engine10/types.ts"; import { withoutOwnLead } from "../engine10/closure.ts";
+import { formatDuration } from "../engine10/output.ts";
+import type { EventEnvelope } from "../engine10/types.ts"; 
 import { fourLines, labelOf, leftLine, quoteSafe, type RunResult as RunEndResult } from "../engine10/hold_labels.ts";
 import { controlRunLink } from "./run_outputs.ts";
-import { colorDisabled } from "./colors.ts";
 import { hubHeaders } from "./credential_env.ts";
 import { clipWords, collapseNotProven } from "./term_width.ts";
 import { STANDARDS_REPORTED_ONLY, stdText } from "./knowledge.ts";

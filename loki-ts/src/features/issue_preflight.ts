@@ -314,12 +314,3 @@ export function preflightBriefBlock(intake: unknown, env: NodeJS.ProcessEnv = pr
   const lines = [PREFLIGHT_BRIEF_HEAD, "Freshness:", ...(r.freshness.length ? r.freshness.map(fact) : ["- UNKNOWN: nothing the issue cites could be checked against the base"]), "Thread:", ...r.thread.map(fact), "Prior art (issues and pull requests in every state):", ...(r.prior_art.length ? r.prior_art.map(rowLine) : r.unknown.length ? [] : ["- none found by these lookups (a search result, not proof that none exists)"]), ...r.unknown.map((u) => `- UNKNOWN: ${u}`), "Coverage:", ...r.coverage.map(fact)];
   return [redactSecrets(lines.join("\n")), preflightRules(env, bare)];
 }
-/** The same report for the pull request body: the prior art table, the coverage note and what could not be read. Empty when there is no report. */
-export function preflightPrSection(intake: unknown): string {
-  const r = reportOf(intake); if (!r) return "";
-  const inert = (s: string): string => s.replace(/@(?=[A-Za-z0-9_])/g, "@ ").replace(/#(?=\d)/g, "# "); // text cut from the issue must not mention a user or link an issue from the pull request body
-  const cell = (s: string): string => inert(s).replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ");
-  const ifact = (f: Fact): string => inert(fact(f));
-  const table = r.prior_art.length ? ["| # | Kind | State | Age (days) | Review | CI | Mergeable | Closes this issue | Author | Found by | Label |", "|---|---|---|---|---|---|---|---|---|---|---|", ...r.prior_art.map((p) => `| #${p.number} | ${p.kind} | ${p.state}${p.draft ? " (draft)" : ""} | ${p.age_days ?? "n/a"} | ${p.review} | ${p.ci} | ${p.mergeable} | ${p.closes} | ${p.author} | ${cell(p.found_by.join(", "))} | ${p.label} |`)] : r.unknown.length ? ["Prior art is UNKNOWN: the lookups below could not be read."] : ["No related issue or pull request was found by these lookups."];
-  return redactSecrets(["", "## Issue preflight", `Read before any code was written, with gh and git only (${r.calls} lookup(s), ${r.seconds}s).`, "", ...table, "", "Coverage:", ...r.coverage.map(fact), ...(r.freshness.length ? ["", "Freshness:", ...r.freshness.map(ifact)] : []), ...(r.unknown.length ? ["", "Could not be read (prior art there is not ruled out):", ...r.unknown.map((u) => `- UNKNOWN: ${cell(u)}`)] : []), ""].join("\n"));
-}

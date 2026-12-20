@@ -884,9 +884,9 @@ loki_apply_haiku_optin() {
     done
 }
 
-# Same fail-to-pass default as _loki_f2p_default in bin/loki. Direct bash
-# starts never see the shim. Explicit 0 or 1 wins. --help does not set it.
-loki_f2p_default() {
+# Same default as _loki_trim_default in bin/loki. Direct bash starts never
+# see the shim. An explicit 0 or 1 wins. --help does not set it.
+loki_trim_default() {
     case "${1:-}" in
         start|run|quick) ;;
         *) return 0 ;;
@@ -895,23 +895,14 @@ loki_f2p_default() {
     for _a in "$@"; do
         case "$_a" in --help|-h) return 0 ;; esac
     done
-    if [ -z "${LOKI_MUTATION_STRICT:-}" ]; then
-        export LOKI_MUTATION_STRICT=1
-        export LOKI_F2P_DEFAULTED=1
-    fi
     if [ -z "${LOKI_E10_TRIM:-}" ]; then
         export LOKI_E10_TRIM=1
         export LOKI_TRIM_DEFAULTED=1
     fi
 }
-# Names only the defaults this run actually turned on (an explicit 0 or 1 is the user's, not a default).
-loki_f2p_banner() {
-    local f2p="${LOKI_F2P_DEFAULTED:-}" trim="${LOKI_TRIM_DEFAULTED:-}"
-    if [ "$f2p" = "1" ] && [ "$trim" = "1" ]; then
-        echo "Factory: a change to code is not verified when its own tests also pass on the old code, and tool logs are trimmed before the next turn. Opt out: LOKI_MUTATION_STRICT=0, LOKI_E10_TRIM=0." >&2
-    elif [ "$f2p" = "1" ]; then
-        echo "Factory: a change to code is not verified when its own tests also pass on the old code. Opt out: LOKI_MUTATION_STRICT=0." >&2
-    elif [ "$trim" = "1" ]; then
+# Printed only when this run turned it on (an explicit 0 or 1 is the user's, not a default).
+loki_trim_banner() {
+    if [ "${LOKI_TRIM_DEFAULTED:-}" = "1" ]; then
         echo "Factory: tool logs are trimmed before the next turn. Opt out: LOKI_E10_TRIM=0." >&2
     fi
 }
@@ -1143,7 +1134,7 @@ cmd_start() {
                 echo "  --budget USD          Per-run cost cap (alias --max-cost; default: none, the run stops when done or making no progress)"
                 echo "  --cost PROFILE        Opt-in cost profile: lean (LOKI_ROUTER=auto, LOKI_E10_TRIM=1, LOKI_E10_SMALL_NO_RUNNER=1, LOKI_E10_SMALL_MAX_CHARS=1200 unless already set) or off"
                 echo "  --haiku                Opt in to Haiku for implement and fix (LOKI_ROUTER=auto, the --cost lean levers, plus LOKI_COST_FIRST=1). A failed check climbs to Sonnet, then Opus. An explicit LOKI_ROUTER wins. Without it a Claude run uses Sonnet (--session-model sets another; LOKI_DEFAULT_SESSION_MODEL=provider keeps the Claude CLI default)"
-                echo "  Proof                 Default LOKI_MUTATION_STRICT=1 and LOKI_E10_TRIM=1. A change to code is not VERIFIED when its own tests also pass on the old code. Tool logs are trimmed before the next turn; a command's tail is kept. Opt out: LOKI_MUTATION_STRICT=0, LOKI_E10_TRIM=0"
+                echo "  Proof                 A change to code is not VERIFIED when its own tests also pass on the old code. Tool logs are trimmed before the next turn; a command's tail is kept. Opt out of the trimming: LOKI_E10_TRIM=0"
                 echo "  --max-duration DUR    Wall-clock cap: seconds, or 90m / 2h (default: none)"
                 echo "  --max-time DUR        Outer time limit the run finishes inside, sealing what is done (LOKI_RUN_DEADLINE_S): seconds, or 90m / 2h."
                 echo "                        Default: none. With no limit the run stops when it is done or makes no progress."
@@ -13530,7 +13521,7 @@ main() {
             fi
             # --haiku is opt-in. The dump below shows the levers when the flag is present.
             loki_apply_haiku_optin "$@"
-            loki_f2p_default "$command" "$@"
+            loki_trim_default "$command" "$@"
             # #691: documented observation hook. When LOKI_CONFIG_DUMP=1, print
             # the resolved LOKI_* environment (after the config pre-pass AND any
             # ambient env) and exit 0 WITHOUT running a build. Lets operators and
