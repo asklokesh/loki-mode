@@ -3071,19 +3071,25 @@ const a3 = await appOn(["fail", "not_run", "Error: boom"], null), a3b = await ap
 res("DEEP-765 app: no base result, another error on the base, or no error text is never green and never blamed: the comment asks for a look on the default branch", [a3, a3b, a3c].every((a) => a.st === "error" && !a.body.includes("Fails on this change") && a.body.includes("Loki could not check whether it does on main (710cf29)")), JSON.stringify([a3, a3b, a3c]));
 const a4 = await appOn(["pass", "fail"], ["pass", "pass"]), a5 = await appOn(["pass", "pass"], ["fail", "fail"]), a6 = await appOn(["pass", "fail"], null), a7 = await appOn(["fail", "not_run", "Error: listen EADDRINUSE: address already in use :::3000"], ["pass", "pass"]);
 res("DEEP-765 app: a health check that only fails with the change is blamed and one that was not compared is not green; an app that starts is never compared; a port in use is not a result", a4.st === "failure" && a6.st === "error" && a5.st === "success" && a5.dirs.length === 1 && a7.st === "success" && a7.dirs.length === 1 && a7.body.includes("another program on this machine already uses the app's port"), JSON.stringify([a4.st, a6.st, a5.st, a5.dirs, a7]));
+// The base copy starts with the files git does not track, so a change that stops reading .env is seen.
+const UN = join(T, "d765-untracked"); rmSync(UN, { recursive: true, force: true }); for (const d of ["a/node_modules/x", "b"]) mkdirSync(join(UN, d), { recursive: true });
+spawnSync("git", ["init", "-q", join(UN, "a")]); writeFileSync(join(UN, "a/.gitignore"), ".env\nnode_modules\n"); writeFileSync(join(UN, "a/.env"), "K=1\n"); writeFileSync(join(UN, "a/node_modules/x/i.js"), "x");
+const un1 = dp.copyUntracked(join(UN, "a"), join(UN, "b")), un2 = existsSync(join(UN, "b/.env")) && !existsSync(join(UN, "b/node_modules")); writeFileSync(join(UN, "a/big.env.local"), "x".repeat(6 * 1024 * 1024));
+res("DEEP-765 app: the base copy gets .env and not the dependency folders; a file it cannot get leaves the comparison open", un1 === true && un2 && dp.copyUntracked(join(UN, "a"), join(UN, "b")) === false, JSON.stringify([un1, un2]));
 // Containers this start created are stopped again; containers that were up before it are left alone.
-const DK = join(T, "d765-docker"), dockerRun = async (already: boolean): Promise<string> => {
+const DK = join(T, "d765-docker"), dockerRun = async (already: boolean, ownProject?: string): Promise<string> => {
   rmSync(DK, { recursive: true, force: true }); mkdirSync(join(DK, "bin"), { recursive: true }); mkdirSync(join(DK, "app"), { recursive: true });
   writeFileSync(join(DK, "app/docker-compose.yml"), "services:\n  web:\n    image: x\n    ports: ['39917:80']\n");
-  writeFileSync(join(DK, "bin/docker"), `#!/bin/bash\necho "$*" >> "${DK}/log"\ncase "$*" in "compose ps -q") [ -f "${DK}/up" ] && echo c1 ;; "compose up -d") touch "${DK}/up" ;; "compose ps --format {{.State}}") [ -f "${DK}/up" ] && echo running ;; "compose down"*) rm -f "${DK}/up" ;; esac\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(DK, "bin/docker"), `#!/bin/bash\necho "$*" >> "${DK}/log"\ncase "$*" in "compose ps -aq") [ -f "${DK}/up" ] && echo c1 ;; "volume ls"*) echo "$COMPOSE_PROJECT_NAME-vol" ;; "compose up -d") touch "${DK}/up" ;; "compose ps --format {{.State}}") [ -f "${DK}/up" ] && echo running ;; "compose down"*) rm -f "${DK}/up" ;; esac\nexit 0\n`, { mode: 0o755 });
   writeFileSync(join(DK, ".bash_profile"), `export PATH="${join(DK, "bin")}:$PATH"\n`); // the app starts in a login shell, which sets PATH again
   if (already) writeFileSync(join(DK, "up"), "");
   const path0 = process.env.PATH; process.env.PATH = `${join(DK, "bin")}:${path0}`;
-  try { await (await import(root + "/loki-ts/src/util/app_probe.ts")).appProbe(join(DK, "app"), join(DK, "app/.loki"), { timeoutMs: 60_000, env: { HOME: DK } }); } finally { process.env.PATH = path0; }
+  try { await (await import(root + "/loki-ts/src/util/app_probe.ts")).appProbe(join(DK, "app"), join(DK, "app/.loki"), { timeoutMs: 60_000, env: { HOME: DK }, ownProject }); } finally { process.env.PATH = path0; }
   return readFileSync(join(DK, "log"), "utf8");
 };
-const dk1 = await dockerRun(false), dk2 = await dockerRun(true);
-res("DEEP-765 app: compose containers this start created are taken down, and ones that were already up are not", dk1.includes("compose up -d") && /^compose down *$/m.test(dk1) && !dk2.includes("compose down"), `${dk1} || ${dk2}`);
+const dk1 = await dockerRun(false), dk2 = await dockerRun(true), dk3 = await dockerRun(false, "loki-base-ab");
+res("DEEP-765 app: compose containers this start created are taken down, and ones that were already up are not", dk1.includes("compose up -d") && /^compose down *$/m.test(dk1) && !dk2.includes("compose down") && [dk1, dk2].every((l) => !/volume|rmi|-v\b/.test(l.replace(/--version/g, ""))), `${dk1} || ${dk2}`);
+res("DEEP-765 app: volumes go only for a start under a project name of our own, and only those with its label", dk3.includes("volume ls -q --filter label=com.docker.compose.project=loki-base-ab") && dk3.includes("volume rm loki-base-ab-vol") && !/compose down -v/.test(dk3), dk3);
 writeFileSync(join(R, "conf/app.yaml"), `name: demo\ntoken: ${V}\nport: 2\napi_token: ${V2}\n`); g("commit", "-qam", "change: adds a secret");
 const s2 = await scan({ scanAddedSince: base, attributeBase: true });
 res("DEEP-765 scan: a secret line the change adds still fails, located at its head line, with the base line kept apart", s2.result === "fail" && JSON.stringify(s2.secret_matches) === '["conf/app.yaml:4"]' && JSON.stringify(s2.base_matches) === '["conf/app.yaml:2"]', JSON.stringify(s2));

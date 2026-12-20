@@ -604,7 +604,46 @@ const sameBytes = (a: string, b: string): boolean => { try { return readFileSync
 const PM_SETTINGS: ReadonlySet<string> = new Set([".npmrc", ".yarnrc", "bunfig.toml"]);
 /** pnpm-workspace.yaml keys that say what to install; any other key is a setting of the program that installs. */
 const WORKSPACE_DEPS: ReadonlySet<string> = new Set(["packages", "catalog", "catalogs", "overrides", "patchedDependencies", "packageExtensions", "peerDependencyRules", "allowedDeprecatedVersions", "allowBuilds", "onlyBuiltDependencies", "ignoredBuiltDependencies", "neverBuiltDependencies", "minimumReleaseAge", "minimumReleaseAgeExclude", "autoInstallPeers", "strictPeerDependencies", "linkWorkspacePackages", "publicHoistPattern", "hoistPattern", "shamefullyHoist", "nodeLinker"]);
-const GIT_SOURCE = /\bgit\+|\bgit:\/\/|\bssh:\/\/|\bgit@|\.git(?:#|\b)|codeload\.github\.com|\bgithub:|\btype: git\b/;
+/** The logical lines of a requirements file as pip reads them: split where Python splits lines, a comment never continues, a trailing backslash does. A file pip could read in another encoding gives one line that is always refused. */
+export function requirementLines(path: string): string[] {
+  let b: Buffer; try { b = readFileSync(path); } catch { return []; }
+  const text = b.toString("utf8"), out: string[] = [], lines = text.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/);
+  if (b.includes(0) || text.includes("\ufffd") || text.startsWith("\ufeff") || lines.slice(0, 2).some((l) => /^\s*#.*coding[:=]/.test(l))) return [`-- ${basename(path)} states an encoding of its own`];
+  let part = "";
+  for (const l of lines) {
+    if (/^\s*#/.test(l)) { if (part) out.push(part); part = ""; continue; }
+    if (l.endsWith("\\")) { part += l.slice(0, -1); continue; }
+    out.push(part + l); part = "";
+  }
+  if (part) out.push(part);
+  return out.map((l) => l.replace(/(?:^|\s+)#.*$/, "").trim()).filter((l) => l !== "");
+}
+/** True for a package source that only unpacks an archive: a .tgz address that no tool reads as a git host's repository. */
+const archiveUrl = (u: string): boolean => { try { const x = new URL(u), p = x.pathname.split("/").filter(Boolean); return /^https?:$/.test(x.protocol) && /\.(?:tgz|tar\.gz)$/.test(x.pathname) && !/(?:^|\.)codeload\./.test(x.hostname) && !(/(?:^|\.)(?:github\.com|gitlab\.com|bitbucket\.org|sr\.ht)$/.test(x.hostname) && p.length < 4); } catch { return false; } };
+/** A dependency range in a package.json that names a version, a tag or a place inside the repository: no address, no git host, no owner/repo short form. */
+const plainSpec = (v: string): boolean => /^(?:workspace:|catalog:|file:|link:|portal:)/.test(v) || /^npm:(?:@[\w.-]+\/)?[\w.-]+(?:@[^/:]*)?$/.test(v) || !/[/:]/.test(v);
+const specsOf = (j: Record<string, unknown> | null): string[] => { const out: string[] = [], walk = (v: unknown, k: string): void => { if (typeof v === "string") out.push(`${k}\0${v}`); else if (v && typeof v === "object") for (const [n, x] of Object.entries(v)) walk(x, `${k}>${n}`); }; for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions", "pnpm"]) walk(j?.[k], k); return out; };
+/** Every package source a lockfile names, read the way the package manager reads it (an escaped letter is that letter), each with the package it is for. Null when it cannot be read. */
+function lockSources(path: string): string[] | null {
+  const text = readText(path), name = basename(path), plain = (s: string): string => s.replace(/\\u\{?([0-9a-f]{1,6})\}?|\\x([0-9a-f]{2})/gi, (_, a: string | undefined, b: string | undefined) => { const n = parseInt(a ?? b!, 16); return n <= 0x10ffff ? String.fromCodePoint(n) : ""; });
+  if (text === "") return [];
+  if (name.endsWith(".json")) {
+    const j = readJson(path), out: string[] = []; if (j === null) return null;
+    type Entry = { resolved?: unknown; version?: unknown; link?: unknown; dependencies?: unknown };
+    const entries = (m: unknown): [string, Entry][] => (m && typeof m === "object" ? Object.entries(m as Record<string, Entry>).filter(([, e]) => e !== null && typeof e === "object") : []);
+    const take = (k: string, e: Entry): void => { if (e.resolved !== undefined && e.link !== true) out.push(`${k}\0${String(e.resolved)}`); if (e.version !== undefined && /[:/]/.test(String(e.version))) out.push(`${k}\0${String(e.version)}`); };
+    for (const [k, e] of entries(j["packages"])) take(k, e);
+    const old = (m: unknown, at: string): void => { for (const [k, e] of entries(m)) { take(`${at}${k}`, e); old(e.dependencies, `${at}${k}>`); } }; // lockfile version 1
+    old(j["dependencies"], "");
+    return out;
+  }
+  if (name === "pnpm-lock.yaml") {
+    let docs: unknown; try { docs = Bun.YAML.parse(text); } catch { return null; }
+    return (Array.isArray(docs) ? docs : [docs]).flatMap((d) => Object.entries(((d as Record<string, unknown> | null)?.["packages"] ?? {}) as Record<string, { resolution?: Record<string, unknown> }>).flatMap(([k, v]) => { const r = v?.resolution ?? {}; return r["repo"] !== undefined || r["commit"] !== undefined || r["type"] === "git" ? [`${k}\0git ${String(r["repo"] ?? "")}`] : typeof r["tarball"] === "string" ? [`${k}\0${r["tarball"]}`] : []; }));
+  }
+  if (name === "yarn.lock") return plain(text).split("\n").flatMap((l) => { const m = /^\s+"?resolved"?\s+"?([^"\s]+)"?/.exec(l); return m ? [`\0${m[1]!}`] : []; });
+  return plain(text).split("\n").filter((l) => /git\+|github:|git@|ssh:|:\/\//.test(l)).map((l) => `\0${l.trim()}`);
+}
 /** Why the pull request's own dependencies cannot be installed where there is a network, or null: it picks the program that installs by something else than a version, changes a setting of pnpm beside its dependencies, or adds a package from git, which is built on the way in. */
 export function headSettingsProblem(dir: string, files: readonly string[], baseDir: string): string | null {
   for (const f of files) {
@@ -613,6 +652,8 @@ export function headSettingsProblem(dir: string, files: readonly string[], baseD
     if (n === "package.json") {
       const pm = readJson(h)?.["packageManager"], dev = JSON.stringify(readJson(h)?.["devEngines"] ?? null);
       if (pm !== undefined && pm !== readJson(b)?.["packageManager"] && !/^(?:npm|pnpm|yarn|bun)@\d[\w.+-]*$/.test(String(pm))) return `${f} names a package manager that is not a released version (${String(pm).slice(0, 80)}), which Loki does not run`;
+      const had = new Set(specsOf(readJson(b))), spec = specsOf(readJson(h)).find((s) => !had.has(s) && !plainSpec(s.split("\0")[1]!));
+      if (spec) return `the pull request adds a package by its address or from git (${spec.replace("\0", " ").slice(0, 120)} in ${f}), and Loki installs only packages from the registry`;
       if (dev !== JSON.stringify(readJson(b)?.["devEngines"] ?? null) && /:\/\//.test(dev)) return `${f} names a package manager by an address, which Loki does not run`;
     } else if (n === "pnpm-workspace.yaml") {
       const read = (p: string): Record<string, unknown> | null => { try { return (Bun.YAML.parse(readText(p)) as Record<string, unknown> | null) ?? {}; } catch { return null; } }, now = read(h), was = read(b);
@@ -620,8 +661,10 @@ export function headSettingsProblem(dir: string, files: readonly string[], baseD
       const key = Object.keys(now).find((k) => !WORKSPACE_DEPS.has(k) && JSON.stringify(now[k]) !== JSON.stringify(was[k]));
       if (key) return `the pull request changes a setting of pnpm (${key} in ${f}), which Loki does not apply where there is a network`;
     } else if (LOCKFILES.includes(n)) {
-      const had = new Set(readText(b).split("\n").map((l) => l.trim())), git = readText(h).split("\n").map((l) => l.trim()).find((l) => GIT_SOURCE.test(l) && !had.has(l));
-      if (git) return `the pull request adds a package from git, which is built while it is installed, so Loki does not install it: ${git.slice(0, 120)}`;
+      const now = lockSources(h), had = new Set(lockSources(b) ?? []);
+      if (now === null) return `${f} could not be read`;
+      const odd = now.find((s) => { const u = s.split("\0")[1]!; return !had.has(s) && !/^file:/.test(u) && !archiveUrl(u); });
+      if (odd) return `the pull request adds a package from git or from an address that is not a package archive, so Loki does not install it: ${odd.replace("\0", " ").trim().slice(0, 160)}`;
     }
   }
   return null;
@@ -662,7 +705,7 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
   const old = side === "head" && baseDir !== undefined ? installPlan(baseDir, changed, kind) : full;
   const same = old !== null && !("blocked" in old) && old.cmd === full.cmd && old.files.join("\0") === full.files.join("\0") && (old === full || full.files.every((f) => sameBytes(join(dir, f), join(baseDir!, f))));
   if (!same) {
-    const lines = (d: string, p: typeof full): string[] => [...p.files.flatMap((f) => readText(join(d, f)).replace(/\\\r?\n/g, "").split("\n")), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1))].map((l) => l.trim());
+    const lines = (d: string, p: typeof full): string[] => [...(kind === "python" ? p.files.flatMap((f) => requirementLines(join(d, f))) : []), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1))].map((l) => l.trim());
     const had = new Set(old !== null && !("blocked" in old) ? lines(baseDir!, old) : []), odd = kind === "python" ? lines(dir, full).filter((l) => !had.has(l) && !l.startsWith("#") && (/[a-z][a-z0-9+.-]*:\/\//i.test(l) || /^(?:git\+|file:|\.{0,2}\/(?!deps|repo))|@\s*file:/i.test(l) || (/^-/.test(l) && !/^(?:-r|-c|--requirement|--constraint)(?:\s|=)|^--hash=/.test(l)))) : [];
     const bad = kind === "node" ? headSettingsProblem(dir, full.files, baseDir!) : null;
     if (bad !== null) return { blocked: bad };
@@ -1002,7 +1045,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       b ??= onBase();
       if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
       const sub = suiteAlreadyFailing(r, b);
-      if (unjudged && !sub.ok && sub.silent && (parseReport(b.report)?.passed.size ?? 0) === 0) { unjudged.push(`other tests were not checked, so Loki does not know whether the change breaks one: no test of the package suite passes on the base commit or on the pull request (${s.replace(/`/g, "'")})`); continue; }
+      if (unjudged && !sub.ok && sub.silent && (parseReport(b.report)?.passed.size ?? 0) === 0) { unjudged.push(`other tests were not checked, so Loki does not know whether the change breaks one: no test of the package suite passes on the base commit (${s.replace(/`/g, "'")})`); continue; }
       const plain = s.replace(/`/g, "'"); // a folder name with a backtick would pair with the ones around the test names
       const unsure = !meta.files || behind.length > 0, otherDeps = prep.base !== prep.head;
       if (!sub.ok) return withError({ ...np(`package suite did not pass on the pull request (exit ${r.exit_code}): ${plain}; ${sub.reason}${sub.failed && behind.length > 0 ? `. The branch is behind its base commit (${few(behind)} differ), so a test the base moved on can be the cause: update the branch, then Loki can tell` : ""}`), ...(sub.failed && !unsure && !(otherDeps && sub.load) ? { failed: true as const } : {}) }, r, sub.cause);

@@ -314,7 +314,7 @@ export function sameSilence(a: SandboxResult, b: SandboxResult): boolean {
 }
 
 /** A package suite red on head still passes (for TESTED and for VERIFIED) when both sides wrote a readable runner report with tests in it and every test failing on head already fails on base. `already` lists those failures for the notes. */
-export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string; failed?: true; /** Every regression is a file that could not load, which a dependency missing here also explains. */ load?: boolean; /** The failure to show: the first regression, else the first failure that is not on base. */ cause?: string; /** No test passes in it on either commit. */ silent?: true } {
+export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string; failed?: true; /** Every regression is a file that could not load, which a dependency missing here also explains. */ load?: boolean; /** The failure to show: the first regression, else the first failure that is not on base. */ cause?: string; /** No test in it passes on both commits. */ silent?: true } {
   if (base.status !== "COMPLETED") return { ok: false, reason: `the suite did not complete on the base commit (${base.status}${base.detail ? `: ${base.detail}` : ""}), so its failures on head cannot be compared` };
   const h = parseReport(head.report), b = parseReport(base.report);
   if (!h || !b || h.run === 0 || b.run === 0) return { ok: false, reason: "the suite left no readable runner report with tests in it on both sides, so its failures on head cannot be compared" };
@@ -322,7 +322,7 @@ export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): {
   const old = new Set(b.failures.map((f) => f.id)), fresh = h.failures.filter((f) => !old.has(f.id));
   // Red only for a regression: a test that passed on base fails on head, or a test file that passed tests on base cannot load on head. A new test that fails on head is not one.
   const brokeFile = (f: ReportFailure): boolean => (f.load ? [...b.passed].some((p) => p.startsWith(`${f.id.split(" > ")[0]} > `)) : b.passed.has(f.id));
-  if (fresh.length === 0 && h.passed.size === 0) return { ok: false, silent: true, reason: "no test of the suite passes on the pull request, and its failures are all on the base commit too, so the suite says nothing about the change" };
+  if (fresh.length === 0 && ![...h.passed].some((id) => b.passed.has(id))) return { ok: false, silent: true, reason: "no test of the suite passes on both commits, so the suite cannot show whether the change breaks one" };
   if (fresh.length > 0) return { ok: false, cause: (fresh.find(brokeFile) ?? fresh[0]!).id, ...(fresh.some(brokeFile) ? { failed: true as const, load: fresh.filter(brokeFile).every((f) => f.load) } : {}), reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => testCode(f.id)).join("; ")}` };
   return { ok: true, already: h.failures };
 }

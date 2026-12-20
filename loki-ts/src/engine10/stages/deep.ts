@@ -1,6 +1,7 @@
 // loki-ts/src/engine10/stages/deep.ts -- E-23 Deep verify (ENGINE.md section 4). Runs after Seal + PR: full suite, app-boot probe, secret scan; reports via engine10-push.sh (comment + addendum + status). A refused or unavailable check is NOT PROVEN, never red; only a failing full suite measured against a base run of the same suite (DEEP-BLAME suiteBlame; already red on base or never measured on base is never red) or a secret match on a line the change added or modified is failure (#765). Rule of Two: assertWorkerEnv asserts no real GitHub token, since the deep worker runs repo code. L003: no model session here; the run's one review is seal's pre-seal xreview, whose verdict and cost reach the receipt.
 import { installOwned } from "../../project_model/install.ts";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
@@ -323,7 +324,7 @@ export function appErrors(log: string, dir: string): Map<string, string> {
 }
 /** #765: a red app start or health check is compared with the base commit (verify.ts bootOutcome has the same rule): the change is blamed only when the same
  *  check passes there. When the app does not start on either, for the very same errors, this machine cannot start it (a missing image or service), so the start
- *  was not checked. Any other pair of failures stays open: the base copy can lack an ignored file the app needs, which would hide a change that breaks it.
+ *  was not checked. The base copy first gets the files git does not track (.env and the like), so it starts with what the change had. Any other pair of failures stays open.
  *  The two starts follow each other: appProbe stopped the app of the change, containers included, before it returned. */
 export async function compareAppWithBase(ctx: RunContext, signal: AbortSignal, checks: DeepCheck[], changed: readonly string[], notProven: Set<string>, headLog = "", opts: DeepOptions = {}): Promise<void> {
   const red = checks.filter((c) => APP_CHECKS.has(c.name) && c.result === "fail");
@@ -336,11 +337,28 @@ export async function compareAppWithBase(ctx: RunContext, signal: AbortSignal, c
   await withDeepBase(ctx, changed, async (dir, link) => {
     const dirs = [".", ...listDirs(ctx.repoDir).filter((d) => existsSync(join(dir, d)))].filter((d) => DEP_DIRS.some((x) => existsSync(join(ctx.repoDir, d, x))));
     if (!dirs.every((d) => link(join(dir, d)))) return; // the base cannot get its dependencies: a failure there would say nothing
-    const r = await (opts.appProbe ?? ((d: string, l: string) => appProbe(d, l, { throwaway: true })))(dir, join(dir, ".loki")), of = (n: string): string | undefined => r.checks.find((c) => c.name === n)?.result;
+    if (!copyUntracked(ctx.repoDir, dir)) return; // nor one that only misses an ignored file such as .env
+    const r = await (opts.appProbe ?? ((d: string, l: string) => appProbe(d, l, { ownProject: `loki-base-${randomBytes(6).toString("hex")}` })))(dir, join(dir, ".loki")), of = (n: string): string | undefined => r.checks.find((c) => c.name === n)?.result;
     for (const c of red) if (of(c.name) === "pass") { delete c.base_compare; c.attributed = true; }
     const mine = appErrors(headLog, ctx.repoDir), theirs = appErrors(r.log ?? "", dir);
     if (boot && of("app boot") === "fail" && mine.size > 0 && mine.size === theirs.size && [...mine.keys()].every((k) => theirs.has(k))) notRun(boot, `the app does not start on this machine with or without the change, with the same error: ${[...mine.values()].at(-1)!.slice(0, 160)}`);
   });
+}
+/** Copies what git does not track from the checkout into the base copy (which only this user can read, and which is removed right after). Dependency folders are linked instead, and caches are left out. False when something could not be copied whole: the base would then start with less. */
+export function copyUntracked(from: string, to: string): boolean {
+  const skip = ["node_modules", ".venv", ".loki", ".git", "coverage", "__pycache__", ".pytest_cache", ".next", ".turbo", ".cache"].map((d) => `:(exclude,glob)**/${d}/**`);
+  let files: string[];
+  try { files = safeGit(from, ["ls-files", "-z", "--others", "--", ".", ...skip], { maxBuffer: 16 * 1024 * 1024 }).split("\0").filter((f) => f !== "" && !/(?:^|\/)\.DS_Store$|\.(?:log|tsbuildinfo)$/.test(f)); } catch { return false; }
+  if (files.length > 500) return false;
+  try {
+    for (const f of files) {
+      const st = lstatSync(join(from, f));
+      if (!st.isFile() || st.size > 5 * 1024 * 1024) return false;
+      if (existsSync(join(to, f))) continue; // the base commit tracks a file of that name
+      mkdirSync(dirname(join(to, f)), { recursive: true }); copyFileSync(join(from, f), join(to, f));
+    }
+    return true;
+  } catch { return false; }
 }
 const APP_CHECKS: ReadonlySet<string> = new Set(["app boot", "http probe"]), DEP_DIRS = ["node_modules", ".venv"];
 const listDirs = (d: string): string[] => { try { return readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules").map((e) => e.name); } catch { return []; } };

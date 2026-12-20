@@ -11,7 +11,7 @@ import { REPO_ROOT } from "./paths.ts";
 
 /** "n/a": the repo has no app to boot (FC-SEAL-NA-AS-UNPROVEN); never a gap, never a pass. */
 export interface AppProbeCheck extends Omit<ReceiptCheck, "result"> { result: ReceiptCheck["result"] | "n/a"; reason?: string }
-export interface AppProbeOptions { specText?: string; timeoutMs?: number; env?: Record<string, string>; runnerPath?: string; verifyPath?: string; skipStop?: boolean; /** The folder is a throwaway copy: its compose volumes and images go with it. */ throwaway?: boolean }
+export interface AppProbeOptions { specText?: string; timeoutMs?: number; env?: Record<string, string>; runnerPath?: string; verifyPath?: string; skipStop?: boolean; /** The folder is a throwaway copy: its containers run under this compose project name, made up for this one start, so nothing of it is ever the user's own. */ ownProject?: string }
 export interface AppProbeResult { checks: AppProbeCheck[]; pid: number | null; url: string | null; /** What the app and its start command printed during this start, at most its last 64 KB. */ log?: string }
 
 const PRELUDE = `set +e
@@ -24,11 +24,11 @@ const BOOT = `${PRELUDE}
 _W=""
 app_runner_init >/dev/null 2>&1; ir=$?
 sr=-1; hr=-1
-# What this start creates in Docker is written down, so the stop removes it, and never containers that were already up.
+# What this start creates in Docker is written down, so the stop removes it, and never containers that were there before, running or stopped.
 _own="$TARGET_DIR/.loki/app-runner/docker-owned"; rm -f "$_own"
 if [ "$_APP_RUNNER_IS_DOCKER" = true ]; then
   if [ -n "\${_APP_RUNNER_DOCKER_CONTAINER:-}" ]; then printf 'container %s\\n' "$_APP_RUNNER_DOCKER_CONTAINER" > "$_own"
-  elif [ -z "$(cd "$(_app_runner_compose_dir "$TARGET_DIR")" && docker compose ps -q 2>/dev/null)" ]; then echo compose > "$_own"; fi
+  elif [ -z "$(cd "$(_app_runner_compose_dir "$TARGET_DIR")" && docker compose ps -aq 2>/dev/null)" ]; then echo compose > "$_own"; fi
 fi
 if [ "$ir" -eq 0 ] && [ -s "$TARGET_DIR/.loki/app-runner/detection.json" ]; then
   app_runner_start >/dev/null 2>&1; sr=$?
@@ -42,8 +42,12 @@ _app_runner_dir
 _own="$TARGET_DIR/.loki/app-runner/docker-owned"
 if [ -f "$_own" ]; then
   read -r _kind _name < "$_own"
-  if [ "$_kind" = container ]; then docker rm -f "$_name" >/dev/null 2>&1
-  elif [ "$_kind" = compose ]; then (cd "$(_app_runner_compose_dir "$TARGET_DIR")" && docker compose down $3 >/dev/null 2>&1); fi
+  if [ "$_kind" = container ]; then docker rm -f "$_name" >/dev/null 2>&1; [ -z "$3" ] || docker rmi "$_name" >/dev/null 2>&1
+  elif [ "$_kind" = compose ]; then
+    # Volumes are kept: they can hold the user's data. Only those made under a project name of our own go, found by that name's label.
+    (cd "$(_app_runner_compose_dir "$TARGET_DIR")" && docker compose down >/dev/null 2>&1)
+    if [ -n "$3" ] && [ "\${COMPOSE_PROJECT_NAME:-}" = "$3" ]; then docker volume ls -q --filter "label=com.docker.compose.project=$3" 2>/dev/null | while IFS= read -r _v; do docker volume rm "$_v" >/dev/null 2>&1; done; fi
+  fi
   rm -f "$_own"
 fi
 app_runner_stop >/dev/null 2>&1
@@ -53,11 +57,13 @@ function readJson(p: string): Record<string, unknown> | null {
   try { const v: unknown = JSON.parse(readFileSync(p, "utf8")); return v && typeof v === "object" ? (v as Record<string, unknown>) : null; } catch { return null; }
 }
 
+const projectEnv = (p: string | undefined): Record<string, string> => (p ? { COMPOSE_PROJECT_NAME: p } : {});
+
 /** Stops only what app-runner recorded under repoDir/.loki/app-runner: the PID, and the containers this start created (no-op when none). */
-export function stopApp(repoDir: string, opts: Pick<AppProbeOptions, "runnerPath" | "timeoutMs" | "throwaway"> = {}): void {
+export function stopApp(repoDir: string, opts: Pick<AppProbeOptions, "runnerPath" | "timeoutMs" | "ownProject"> = {}): void {
   const runner = opts.runnerPath ?? join(REPO_ROOT, "autonomy", "app-runner.sh");
   if (!existsSync(runner) || !["app.pid", "docker-owned"].some((f) => existsSync(join(repoDir, ".loki", "app-runner", f)))) return;
-  spawnSync("bash", ["-c", STOP, "app-probe", repoDir, runner, opts.throwaway ? "-v --rmi local" : ""], { cwd: repoDir, env: plainTestEnv(), timeout: opts.timeoutMs ?? 60_000, killSignal: "SIGKILL", stdio: "ignore" });
+  spawnSync("bash", ["-c", STOP, "app-probe", repoDir, runner, opts.ownProject ?? ""], { cwd: repoDir, env: { ...plainTestEnv(), ...projectEnv(opts.ownProject) }, timeout: opts.timeoutMs ?? 60_000, killSignal: "SIGKILL", stdio: "ignore" });
 }
 
 export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeOptions = {}): Promise<AppProbeResult> {
@@ -66,7 +72,7 @@ export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeO
   const t0 = Date.now();
   const mk = (name: string, result: AppProbeCheck["result"], reason: string): AppProbeCheck => ({ name, cmd: "autonomy/app-runner.sh", result, duration_s: (Date.now() - t0) / 1000, reason });
   const sh = (script: string): { out: string; status: number | null } => {
-    const r = spawnSync("bash", ["-c", script, "app-probe", repoDir, runner], { cwd: repoDir, env: { ...plainTestEnv(), ...(opts.env ?? {}) }, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] });
+    const r = spawnSync("bash", ["-c", script, "app-probe", repoDir, runner], { cwd: repoDir, env: { ...plainTestEnv(), ...(opts.env ?? {}), ...projectEnv(opts.ownProject) }, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] });
     return { out: r.stdout ?? "", status: r.error ? null : r.status };
   };
   let pid: number | null = null, url: string | null = null;
@@ -100,7 +106,7 @@ export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeO
     if (opts.specText !== undefined && checks[1]?.result === "pass" && url) checks.push(await functionalVerify(opts, url, dir, lokiDir, timeoutMs));
     return { checks, pid, url, log: log() };
   } finally {
-    if (!opts.skipStop) stopApp(repoDir, { runnerPath: runner, timeoutMs, throwaway: opts.throwaway });
+    if (!opts.skipStop) stopApp(repoDir, { runnerPath: runner, timeoutMs, ownProject: opts.ownProject });
   }
 }
 
