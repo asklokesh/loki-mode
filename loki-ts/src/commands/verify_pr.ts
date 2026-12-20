@@ -1586,7 +1586,7 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
   if (si >= 0 && (!seenFile || seenFile.startsWith("-"))) return (err(ADDRESS_USAGE), 2);
   const post = args.includes("--post"), rest = args.filter((a, i) => a !== "--post" && i !== si && (si < 0 || i !== si + 1));
   if (rest.length !== 1 || rest[0]!.startsWith("-")) return (err(ADDRESS_USAGE), 2);
-  const { respondToReview, addressTask, parseFixRun, GhError } = await import("../util/pr_lessons.ts");
+  const { respondToReview, replyWords, addressTask, parseFixRun, GhError } = await import("../util/pr_lessons.ts");
   const cmd = (process.env["LOKI_PR_RESPOND_CMD"] ?? "").trim(), [bin, ...pre] = cmd ? cmd.split(/\s+/) : ["bash", join(REPO_ROOT, "bin", "loki")];
   const fix = async (c: Parameters<typeof addressTask>[0], headRef: string) => {
     const r = spawnSync(bin!, [...pre, addressTask(c, headRef), "--no-pr", "--json"], { stdio: ["ignore", "pipe", "inherit"], cwd: process.cwd(), env: { ...tokenFreeEnv(process.env), LOKI_PR_BASE: headRef, LOKI_NO_BROWSER: "1" }, encoding: "utf8", maxBuffer: 16 << 20 });
@@ -1604,9 +1604,11 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
   };
   try {
     const r = await respondToReview(process.cwd(), rest[0]!, { fix, post, wants, ...(seenFile ? { seenFile: resolve(seenFile) } : {}) });
-    out(`${rest[0]}: ${r.fixed} addressed, ${r.held} held, ${r.skipped} skipped (resolved, answered or empty), ${r.denied} skipped (author without write access)\n`);
-    out(r.posted ? `pushed and replied; replies saved in ${r.dir}\n` : `nothing pushed or posted; replies saved in ${r.dir}${r.fixed > 0 ? `; publish with: loki address ${rest[0]} --post` : ""}\n`);
-    if (r.unjudged > 0) return (out(`${r.unjudged} comment(s) could not be judged this time; run again to look at them\n`), 75);
+    for (const e of r.entries) out(`loki: ${r.entries.length > 1 ? `On ${e.title ?? (e.path || "the review")}: ` : ""}${replyWords(e.reply)}\n`); // the same sentences the pull request gets
+    if (!r.entries.length) out("loki: Nothing there asks Loki for a change.\n");
+    if (r.denied > 0) out(`loki: ${r.denied} comment${r.denied === 1 ? "" : "s"} by people who cannot write to this repository ${r.denied === 1 ? "was" : "were"} left alone.\n`);
+    if (r.entries.length && !r.posted) out(`loki: Nothing was pushed or posted.${r.fixed > 0 ? ` To publish it: loki address ${rest[0]} --post` : ""}\n`);
+    if (r.unjudged > 0) return (out(`loki: ${r.unjudged} comment${r.unjudged === 1 ? "" : "s"} could not be judged this time. Next: run it again\n`), 75);
     return 0;
   } catch (e) {
     if (e instanceof GhError) return (err(`Error: ${e.message}\n`), 1);
