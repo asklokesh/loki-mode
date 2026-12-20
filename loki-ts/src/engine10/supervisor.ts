@@ -15,7 +15,7 @@ import { dirname, join, relative, resolve, sep } from "node:path"; import { writ
 import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
-import { withholdGithubTokens } from "../runner/github_token.ts"; import { claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
+import { withholdGithubTokens } from "../runner/github_token.ts"; import { outcomesOn, refreshOutcomes } from "../util/receipt_record.ts"; import { claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
 import { writeStandardsStartLines } from "../util/knowledge.ts";
 import { EventLog, changeIdFor, changeLinkFromEnv, conflictReasonOf, fold, partialCost, recordChangeEvent, runCostUsd, summaryCost, readEvents, tail } from "./events.ts"; import { stageShareText } from "../util/cost_breakdown.ts"; import { verifiedHeader, verifiedOn } from "./closure.ts";
 import { disclosureLine } from "../providers/provider_guard.ts";
@@ -279,6 +279,9 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
       asking = true; askStartMs = Date.now(); holdConsoles(true); void askQuestions(e.data.questions as AskQuestion[], join(opts.repoDir, ".loki", "runs", opts.runId)).catch(() => { /* the worker keeps waiting; a cancel stops it */ }).finally(() => { askedMs += Date.now() - askStartMs; asking = false; lastEventMs = Date.now(); holdConsoles(false); });
     }
   };
+  if (opts.pr && outcomesOn(env)) { // what became of earlier pull requests, read here because the build session that is told it has no GitHub login
+    const ev = readEvents(log.path), first = ev.find((e) => e.type === "run.started")?.data; if (first?.["issue_ref"] && !ev.some((e) => e.type === "stage.completed" && e.stage === "implement")) await refreshOutcomes(opts.repoDir, { env });
+  }
   let workerStopped = false;
   let worker = await spawnWorker(opts.workerArgv, workerEnv, opts.repoDir, backstopMs, escalateMs, onWorkerLine, hang, (stopped) => { for (const g of sessionGroups) killGroup(g, "SIGKILL"); workerStopped = stopped; if (stopped && !(backstopSealOn(env) && !sealed)) restoreBranch(opts.repoDir, origBranch); }, heldMs).finally(() => clearInterval(beat)); // BACKSTOP-SEAL: a kill with no receipt keeps the tree on the run branch for the seal pass
   { const rdir = join(opts.repoDir, ".loki", "runs", opts.runId), own = cleanupScratchRecord(rdir), sc = own ?? readExitCleanup(rdir); if (sc && (sc.stopped.length || sc.left.length)) log.append("scratch.cleanup", null, { when: own ? "after the worker exited" : "at the worker's exit", stopped: sc.stopped, left: sc.left, removed: sc.removed, ...(sc.kept ? { kept: sc.kept } : {}) }); } // Q1 SCRATCH-OWNED: a worker stopped by a signal or the backstop never ran its own cleanup
@@ -495,7 +498,7 @@ export async function goOnHere(named: string | undefined, o: { noPr: boolean; js
       s.env = { ...s.env, ...quoteOf(readEvents(path)) }; const many = o.json || o.quiet ? null : multiAgentLine(s.env); if (many) process.stdout.write(`${many}\n`);
       const now = readEvents(path), intake = now.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data, was = runBaseOverride(now) ?? intake?.["base_sha"], target = (intake?.["pr_base"] as { target?: unknown } | undefined)?.target;
       const base = (await import("../util/base_guard.ts")).resumeBaseSync(repoDir, runId, typeof was === "string" ? was : null, typeof target === "string" && target !== "unresolved" ? target : null); if (base.line) process.stderr.write(`loki: ${base.line}\n`);
-      if (base.base_sha) s.started = { ...s.started, base_sha: base.base_sha };
+      if (base.base_sha || base.unread) s.started = { ...s.started, ...(base.base_sha ? { base_sha: base.base_sha } : { base_unread: target }) };
       const res = await runSupervisor({ ...s, talks: !o.json && !o.quiet, ...(pr ? { pr: heldPr(pr, rec), deepArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model] } : {}) }); outcome = res.outcome;
       return res;
     } });
@@ -730,7 +733,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, "spec.snapshot.md"), spec.raw);
     for (const e of [env, process.env]) { e.LOKI_E10_SPEC_PATH = relative(repoDir, spec.path); e.LOKI_E10_SPEC_SHA256 = spec.sha256; e.LOKI_E10_REPO_DIR = repoDir; }
   }
-  let continueFrom: string | null = null, continueTarget: string | null = null, syncLine: string | null = null;
+  let continueFrom: string | null = null, continueTarget: string | null = null, syncLine: string | null = null, baseUnread: string | null = null;
   env.LOKI_E10_MAX_COST_USD = String(cap.usd); const seed = cap.usd > 0 ? priorSpend(repoDir, task) : 0; if (seed > 0) env.LOKI_E10_SPENT_USD = String(seed); if (sealPatch !== null) { if (!existsSync(sealPatch)) { process.stderr.write(`engine10: --seal-existing patch not found: ${sealPatch}\n`); return 2; } env.LOKI_E10_SEAL_EXISTING_PATCH = sealPatch; } if (!isIssue) env.LOKI_E10_TASK_TEXT = task;
   else if (isIssue) {
     mkdirSync(runDir, { recursive: true }); // runDir must exist before the fetch child writes issue.json
@@ -744,7 +747,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       if (from.cont) { // the open pull request is gone on with: its branch, what it left open as the task, its own base
         const c = irm.prepareContinue(repoDir, runDir, from.cont); if (!c.ok) { process.stdout.write(`${c.line}\n`); return 2; } continueFrom = c.rec.base_sha;
         const origin = readOriginUrl(repoDir), n = irm.runIssue(runDir)?.number, cc = origin && n ? irm.continueClaim({ runDir, runId, issue: n, cont: c.rec, sh: irm.claimSh(repoDir, origin) }) : null; if (cc && !cc.ok) { process.stdout.write(`${cc.line}\n`); noteRefusal("other"); return 2; }
-        const onto = from.cont.pr.baseRef; if (onto && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(onto) && !onto.includes("..")) { continueTarget = `origin/${onto}`; try { const sy = (await import("../util/base_guard.ts")).continueBaseSync(repoDir, runDir, c.rec, continueTarget); if (sy.merge) continueFrom = sy.merge.target_sha; syncLine = sy.line; } catch (err) { process.stderr.write(`loki: base sync skipped: ${err instanceof Error ? err.message : String(err)}\n`); } } // BASE-SYNC (#762): the pull request's own base branch, fetched once; a moved target is merged in before the build
+        const onto = from.cont.pr.baseRef; if (onto && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(onto) && !onto.includes("..")) { continueTarget = `origin/${onto}`; try { const sy = (await import("../util/base_guard.ts")).continueBaseSync(repoDir, runDir, c.rec, continueTarget); if (sy.merge) continueFrom = sy.merge.target_sha; syncLine = sy.line; if (sy.unread) baseUnread = continueTarget; } catch (err) { process.stderr.write(`loki: base sync skipped: ${err instanceof Error ? err.message : String(err)}\n`); } } // BASE-SYNC (#762): the pull request's own base branch, fetched once; a moved target is merged in before the build
       }
       { const pf = await import("../features/issue_preflight.ts"), note = pf.preflightStartLine(pf.runIssuePreflight({ repoDir, runDir, anyway: fresh })); if (note) process.stderr.write(`${note}\n`); } // issue intake preflight: prior art, thread and freshness read with gh and git before any model call (read-only, never throws; LOKI_ISSUE_PREFLIGHT=0 opts out)
     }
@@ -819,7 +822,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, talks: !json && !quiet, ...(localReason === "gh_unauthenticated" ? { noPrReason: "gh is missing or not signed in (install gh and run gh auth login to get a pull request next time)" } : {}),
     workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "worker", runId, provider, model, deep ? "deep" : "fast"], deepArgv: noPr ? undefined : [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model], status: statusStep,
     started: {
-      task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(costEst ? { quote: JSON.parse(costEst) as unknown } : {}), ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd, // CLEAN-TITLE: the title
+      task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(baseUnread ? { base_unread: baseUnread } : {}), ...(costEst ? { quote: JSON.parse(costEst) as unknown } : {}), ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd, // CLEAN-TITLE: the title
       model_override_applied: !!process.env.LOKI_MODEL_OVERRIDE && provider === "claude", branch: `loki/${runId}`,
       ...(downgrades.length ? { downgrades } : {}), ...runIdentity(repoDir, process.env, model),
       ...(await import("../e10ext/runner_report.ts").then((m) => m.recordedRunner(process.env)).catch(() => ({}))), // RELEASE C: the runner and who started it, recorded in the signed log

@@ -1053,13 +1053,14 @@ export interface BaseMerge { target: string; target_sha: string; orig_base: stri
 /** The supervisor's base sync for a continued draft, before any model call: fetch the pull request's base once, test the merge of the draft head into it,
  *  and decide. Clean and up to date: nothing changes. Behind (clean or with conflicts) and syncing on: the run starts and measures its baseline on the
  *  fetched target tip (so the pre-red base is what would merge), and intake merges the target into the draft head. Returns the start line (or null) and the merge. */
-export function continueBaseSync(repoDir: string, runDir: string, rec: { head_sha: string; base_sha: string }, target: string, env: NodeJS.ProcessEnv = process.env): { line: string | null; merge: BaseMerge | null; state: MergeState } {
+export function continueBaseSync(repoDir: string, runDir: string, rec: { head_sha: string; base_sha: string }, target: string, env: NodeJS.ProcessEnv = process.env): { line: string | null; merge: BaseMerge | null; state: MergeState; unread?: boolean /* as resumeBaseSync */ } {
   const fetched = env.LOKI_E10_NO_FETCH === "1" ? null : fetchTarget(repoDir, target, env);
   let m = mergeState(repoDir, rec.head_sha, target);
   if (fetched === false) { m = { ...m, state: "unknown", why: "target not fetched, merge state unknown" }; process.stderr.write(`loki: could not fetch ${target} within ${BASE_FETCH_TIMEOUT_MS / 1000}s; target not fetched, merge state unknown\n`); }
   writeMergeFact(runDir, m, "start");
   const t = tname(target), n = m.behind, ahead = `${t} is ${n} commit${n === 1 ? "" : "s"} ahead of this branch`;
-  if (m.state === "unknown" || (m.state === true && n === 0)) return { line: null, merge: null, state: m };
+  const unread = target.startsWith("origin/") && fetched !== true;
+  if (m.state === "unknown" || (m.state === true && n === 0)) return { line: null, merge: null, state: m, unread };
   if (!baseSyncOn(env)) return { line: m.state === true ? `base: ${ahead}; not merged in (LOKI_E10_BASE_SYNC=0)` : `conflicts with ${t} in ${m.conflicts.length} file${m.conflicts.length === 1 ? "" : "s"}; not merged in (LOKI_E10_BASE_SYNC=0)`, merge: null, state: m };
   const merge: BaseMerge = { target, target_sha: m.target_sha!, orig_base: rec.base_sha, conflicts: m.state === false ? m.conflicts : [] };
   try { const f = join(runDir, "continue.json"), c = JSON.parse(readFileSync(f, "utf8")) as Record<string, unknown>; writeFileSync(f, `${JSON.stringify({ ...c, base_sha: merge.target_sha, base_merge: merge }, null, 2)}\n`); } catch { return { line: `could not record the merge with ${t}; the run builds on the draft as before`, merge: null, state: m }; }
@@ -1080,10 +1081,11 @@ export function baseMoved(repoDir: string, measuredOn: string, target: string, e
 /** Before a stopped or blocked run goes on, its checkout on the run's branch: has the target moved since the run started? Then the target is merged in first and
  *  the run is measured from there (run_outputs.ts runBaseOverride reads `base_sha` from the run.resumed event), so its label never rests on a base that is gone.
  *  A conflict is left for the pull request to say and the run goes on where it was. `line`: what to tell the person, when there is something. */
-export function resumeBaseSync(repoDir: string, runId: string, measuredOn: string | null, target: string | null, env: NodeJS.ProcessEnv = process.env): { base_sha: string | null; line: string | null } {
+export function resumeBaseSync(repoDir: string, runId: string, measuredOn: string | null, target: string | null, env: NodeJS.ProcessEnv = process.env): { base_sha: string | null; line: string | null; unread?: true /* not shown unmoved: the label is held (unreadBaseNotes) */ } {
   if (!measuredOn || !target) return { base_sha: null, line: null };
   const moved = baseMoved(repoDir, measuredOn, target, env), t = tname(target), branch = `loki/${runId}`;
-  if (moved !== true) return { base_sha: null, line: moved === null && target.startsWith("origin/") && env.LOKI_E10_NO_FETCH !== "1" ? `could not read whether ${t} moved since this run started, so it goes on from the ${t} it started on` : null };
+  if (moved === null) return { base_sha: null, unread: true, line: `could not read whether ${t} moved since this run started, so it goes on from the ${t} it started on, and its result says so` };
+  if (!moved) return { base_sha: null, line: null };
   const tip = git(repoDir, ["rev-parse", "--verify", "-q", `${target}^{commit}`]), head = git(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]);
   if (!tip || !head || ok(repoDir, ["merge-base", "--is-ancestor", tip, head])) return { base_sha: tip && head ? tip : null, line: null }; // already in the branch
   if (!baseSyncOn(env)) return { base_sha: null, line: `${t} moved since this run started; not merged in (LOKI_E10_BASE_SYNC=0)` };
@@ -1091,6 +1093,12 @@ export function resumeBaseSync(repoDir: string, runId: string, measuredOn: strin
   if (r.ok && r.state === "merged") return { base_sha: tip, line: `${t} moved since this run started; merged in, and everything is checked again on it` };
   if (r.ok) safeGitSpawn(repoDir, ["merge", "--abort"], { encoding: "utf8", timeout: 120000, repoDrivers: true });
   return { base_sha: null, line: r.ok ? `${t} moved since this run started and changed the same lines (${fileList(r.conflicts)}), so the run goes on from the ${t} it started on` : `${t} moved since this run started; ${r.why}` };
+}
+/** The note that holds the label of a run that went on (a stopped run, or one on an open pull request) without being able to read where its target is now:
+ *  the last start or resume recorded `base_unread`. Nothing shows that the result holds on the code it would be merged into. */
+export function unreadBaseNotes(events: readonly { type: string; data: Record<string, unknown> }[]): string[] {
+  const t = events.findLast((e) => e.type === "run.started" || e.type === "run.resumed")?.data["base_unread"];
+  return typeof t === "string" ? [`the pull request target ${tname(t)} could not be read when this run went on, so nothing shows that this result holds on ${tname(t)} as it is now`] : [];
 }
 /** Intake, after the baseline on the target tip: put the run branch on the draft head and merge the target into it (first parent the draft head, so an
  *  abort lands back on it and the push stays a fast-forward). Clean: one merge commit with the run's trailer. Conflicts: the merge is left in progress with

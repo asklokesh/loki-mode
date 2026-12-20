@@ -2620,7 +2620,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
 export async function followed(repoDir: string, issue: string, runId: string): Promise<string | null> {
   const key = normalizeRef(issue.trim()) ?? issue.trim(), m = /^([^#\s]+\/[^#\s]+)#\d+$/.exec(key), ref = workRefOf({ issueRef: key }); if (!m || !ref || !claimOrigin(repoDir, m[1]!)?.slug) return null;
   let record: string; try { record = recordDir(repoId(repoDir)); if (!existsSync(join(record, "record.json"))) return null; } catch { return null; }
-  const w = await (await import("../util/pr_lessons.ts")).followPr(record, ref), a = w.attempts.find((x) => x.run_id === runId); return a && w.pr?.state === "merged" && movedOn(a, w.pr) ? `${w.pr.url} was merged${w.pr.merged_at ? ` on ${w.pr.merged_at.slice(0, 10)}` : ""} while this run waited, so nothing is left to go on with. Next: loki start ${key} --fresh to build it again` : null;
+  const w = await (await import("../util/pr_lessons.ts")).followPr(record, ref), a = w.attempts.find((x) => x.run_id === runId); return a && w.pr?.state === "merged" && movedOn(a, w.pr) && !w.items.some((i) => i.kind === "reverted") ? `${w.pr.url} was merged${w.pr.merged_at ? ` on ${w.pr.merged_at.slice(0, 10)}` : ""} while this run waited, so nothing is left to go on with. Next: loki start ${key} --fresh to build it again` : null;
 }
 /** What came in on an open pull request whose own work is done: review comments, red checks, a conflict with its base. The same start works on them, as
  *  `loki address` does (commands/verify_pr.ts runAddress): a fresh clone at the pull request's head, one fix run each, the branch pushed once, every item

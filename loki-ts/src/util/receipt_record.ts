@@ -2,7 +2,7 @@
 // loki.yaml switches that govern it (receipts.pr_comment, receipts.trusted_keys, pr.draft_early), the pure trust check of a receipt comment,
 // and `loki runs --remote`, which rebuilds the machine record cache (repo_record.ts runs.jsonl) from the forge. New file: no existing module
 // owns trust classification of a forge-held receipt or the remote run index; receipt_surface.ts owns rendering and posting only.
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createPublicKey, type KeyObject } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -238,9 +238,10 @@ export function closeRunDraft(a: { runDir: string; scriptPath: string; env: Node
 /** One gh call: arguments in, exit status and stdout out. */
 export type OutcomeGh = (args: string[]) => { ok: boolean; out: string } | Promise<{ ok: boolean; out: string }>;
 export const realOutcomeGh = (env: NodeJS.ProcessEnv, timeoutMs = 15_000): OutcomeGh => (args) => {
-  const r = spawnSync("gh", args, { env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
-  return { ok: r.status === 0, out: r.stdout ?? "" };
+  return new Promise((res) => { const p = execFile("gh", args, { env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 }, (e, out) => res({ ok: !e, out: out ?? "" })); p.stdin?.end(); });
 };
+/** LOKI_OUTCOMES=off: what became of earlier pull requests is neither read for a run nor told to its build session. */
+export const outcomesOn = (env: NodeJS.ProcessEnv): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_OUTCOMES"] ?? "").trim());
 const SHA_RE = /^[0-9a-f]{40,64}$/;
 const getJson = async (gh: OutcomeGh, host: string, path: string, jq: string): Promise<unknown> => {
   const r = await gh(["api", "--method", "GET", "--hostname", host, path, "--jq", jq]);
@@ -328,19 +329,15 @@ export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?
   const env = o.env ?? process.env, rec = await outcomeRows(repoDir, env);
   if (!rec) return { read: 0, skipped: "this folder's repository has no Loki run record yet" };
   const rr = await import("./repo_record.ts"), gh = o.gh ?? realOutcomeGh(env), now = o.now ?? new Date();
-  let read = 0, tried = 0;
-  const failed: number[] = [];
-  for (const row of rec.rows.slice(0, o.max ?? 8)) {
-    const s = row.outcome;
-    if (s && (s.state === "closed" || (s.state === "merged" && s.merged_at && Date.parse(s.read_at) - Date.parse(s.merged_at) > REVERT_WINDOW_MS))) continue;
-    const run = rec.runs.find((p) => p.start.run_id === row.run_id)!;
-    const out = await readPrOutcome({ prUrl: run.end!.pr_url!, runId: row.run_id, verdict: run.end!.verdict, delivered: deliveredHeadOf(rec.dir, run), gh, now });
-    tried++;
-    if (!out) { failed.push(row.pr); if (tried === 2 && failed.length === 2) break; continue; }
-    try { rr.appendOutcome(rec.dir, out); read++; row.outcome = out; } catch { /* an unwritable record: the run goes on without it */ }
-  }
+  let read = 0;
+  const failed: number[] = [], due = rec.rows.slice(0, o.max ?? 8).filter(({ outcome: s }) => !(s && (s.state === "closed" || (s.state === "merged" && s.merged_at && Date.parse(s.read_at) - Date.parse(s.merged_at) > REVERT_WINDOW_MS))));
+  const look = async (rows: OutcomeRow[]): Promise<void> => {
+    const outs = await Promise.all(rows.map((row) => { const run = rec.runs.find((p) => p.start.run_id === row.run_id)!; return readPrOutcome({ prUrl: run.end!.pr_url!, runId: row.run_id, verdict: run.end!.verdict, delivered: deliveredHeadOf(rec.dir, run), gh, now }); }));
+    outs.forEach((out, i) => { const row = rows[i]!; if (!out) { failed.push(row.pr); return; } try { rr.appendOutcome(rec.dir, out); read++; row.outcome = out; } catch { /* an unwritable record: the run goes on without it */ } });
+  };
+  await look(due.slice(0, 2)); const dead = failed.length === 2; if (!dead) await look(due.slice(2)); // the first two show whether gh answers at all; the rest are read at the same time
   if (!failed.length) return { read };
-  return { read, failed: `pull request${failed.length === 1 ? "" : "s"} ${failed.map((n) => `#${n}`).join(", ")} could not be read (gh gave no answer)${tried === 2 && failed.length === 2 && read === 0 ? ", so the ones after were not tried" : ""}` };
+  return { read, failed: `pull request${failed.length === 1 ? "" : "s"} ${failed.map((n) => `#${n}`).join(", ")} could not be read (gh gave no answer)${dead ? ", so the ones after were not tried" : ""}` };
 }
 
 /** Per label, how many pull requests (not runs) merged, were closed unmerged, were reverted, or are still open: what lets a label be shown to hold. Rows with no stored outcome are counted apart. */
@@ -394,7 +391,7 @@ export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runI
   const env = o.env ?? process.env;
   try {
     const cmp = (await import("../metrics/compare_arms.ts")).comparisonId(env); // #773: a with/without pair shares it
-    if (/^(0|off|false|no)$/i.test((env["LOKI_OUTCOMES"] ?? "").trim())) { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ off: true, bytes: 0, comparison_id: cmp })}\n`, "utf8"); } catch { /* evidence only */ } return null; }
+    if (!outcomesOn(env)) { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ off: true, bytes: 0, comparison_id: cmp })}\n`, "utf8"); } catch { /* evidence only */ } return null; }
     const rec = await outcomeRows(ctx.repoDir, env), rows = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && r.outcome).slice(0, 8);
     const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ comparison_id: cmp, ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
     if (!rows.length) { const unread = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && !r.outcome).length; note({ rows: [], relevant: null, advice: null, bytes: 0, ...(unread ? { unread, why: `${unread} earlier pull request${unread === 1 ? " is" : "s are"} recorded but nothing was read from them: no outcome is stored yet` } : {}) }); return null; }
