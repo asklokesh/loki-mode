@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { scanJunitCases } from "../util/python.ts";
 
-export interface SandboxResult { status: "COMPLETED" | "TIMEOUT" | "ERROR" | "BLOCKED"; exit_code: number | null; detail?: string; output?: string; report?: string; hits?: string }
+export interface SandboxResult { status: "COMPLETED" | "TIMEOUT" | "ERROR" | "BLOCKED"; exit_code: number | null; detail?: string; output?: string; /** `output` is only the start of what the run printed. */ truncated?: boolean; report?: string; hits?: string }
 export type F2pOutcome =
   | { ok: true }
   | { ok: false; blocked: boolean; reason: string };
@@ -202,7 +202,8 @@ export function addedByPr(baseDir: string, headDir: string, changed: readonly st
 /** Failure texts that mean "this does not exist here": a missing function, export, name or attribute, or a module that cannot be found. */
 const MISSING_SYMBOL = [/([A-Za-z_$][\w$]*)\)? is not a (?:function|constructor)/g, /\b([A-Za-z_$][\w$]*) is not defined/g, /does not provide an export named '([\w$]+)'/g, /"([\w$]+)" is not exported/g,
   /name '(\w+)' is not defined/g, /cannot import name '(\w+)'/g, /has no attribute '(\w+)'/g, /\(reading '([\w$]+)'\)/g];
-const MISSING_MODULE = [/Cannot find module '([^']+)'/g, /Failed to resolve import "([^"]+)"/g, /Failed to load url (\S+)/g, /No module named '([\w.]+)'/g, /Cannot find package '([^']+)'/g, /(?:No such file or directory|ENOENT)[^'"\n]*['"]([^'"\n]+)['"]/g];
+const NO_MODULE = [/Cannot find module '([^']+)'/g, /Failed to resolve import "([^"]+)"/g, /Failed to load url (\S+)/g, /No module named '([\w.]+)'/g, /Cannot find package '([^']+)'/g];
+const MISSING_MODULE = [...NO_MODULE, /(?:No such file or directory|ENOENT)[^'"\n]*['"]([^'"\n]+)['"]/g];
 
 /** The names the pull request adds that a failure text says are missing; empty when the failure is about something else. */
 export function addedNamesIn(message: string, added: Added): string[] {
@@ -213,6 +214,71 @@ export function addedNamesIn(message: string, added: Added): string[] {
     if (added.modules.has(stem) || added.modules.has(last) || [...added.modules].some((p) => p.includes("/") && spec.replace(/^\.\//, "").endsWith(p.replace(/\.[^.]+$/, "")))) hit.add(spec);
   }
   return [...hit];
+}
+
+/** One line of a run's own text, made safe to show: no escape sequences, control or invisible characters and no backticks, at most 200 characters. Repeated until nothing changes, so a line read back from a saved result is the same line. */
+export function cleanLine(text: string): string {
+  for (let s = text; ; ) {
+    const t = s.replace(/(?:\x1b|#x1B)\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "").replace(/\s+/g, " ").replace(/[\p{Cc}\p{Cf}\p{Cs}`]/gu, "").replace(/ +/g, " ").trim().slice(0, 200).replace(/\p{Cs}/gu, "").trim();
+    if (t === s) return t;
+    s = t;
+  }
+}
+const textLines = (text: string): string[] => text.split(/[\r\n\u0085\u2028\u2029]+/).map(cleanLine).filter((l) => l !== "");
+/** A line that names an error, as Python, Node, bun and pytest (after its "E" mark) print one, a program that puts its own name first, tsc, or a shell's "not found". */
+const ERROR_LINE = /^(?:E )?(?:Uncaught )?[\w.]*(?:Error|Exception|error|ERROR)(?: \[\w+\])?: \S|^[\w./:-]+(?: [\w./-]+)*: error: \S|\berror TS\d+: \S|: (?:command )?not found$/;
+/** The first line of a failed expect() in jest, bun or Playwright: only the name of the matcher. What was expected and what came is on the lines after it. */
+const MATCHER = /^((?:\w*[Ee]rror: )?expect\(.*?\)\.[\w.]+\(.*?\))(?: failed)?(?: \/\/ .*)?$/;
+const namesError = (l: string): boolean => ERROR_LINE.test(l) || MATCHER.test(l);
+/** Lines that name no cause: a usage banner, and what npm, yarn, pnpm and bun print after a script that failed. */
+const NO_CAUSE = /^(?:(?:ERROR: )?usage: |npm (?:ERR!|error)(?! Missing script: )|npm (?:WARN|warn|notice)\b|info Visit https:\/\/yarnpkg\.com\/|error Command failed(?: with exit code \d+)?\.$|yarn run v\d|Done in [\d.]+m?s\.?$|\[?(?:ELIFECYCLE|ERR_PNPM_RECURSIVE_\w+|WARN)\]? |Exit status \d+$|\/\S+:$|error: script "[^"]*" exited with code \d+)/;
+/** What a runner writes first when a whole file could not load: it names no error, the lines after it do. */
+const NO_ERROR_NAMED = /^(?:collection failure|(?:\u25cf )?Test suite failed to run)$/;
+/** A bare matcher with the expected and the received value after it: the lines that name them, else the first changed line of the diff. */
+function withValues(l: readonly string[]): string {
+  const sig = MATCHER.exec(l[0] ?? "")?.[1], end = l.findIndex((x) => x.startsWith("at "));
+  if (!sig) return l[0] ?? "";
+  const body = l.slice(1, end < 0 ? undefined : end), diff = (sign: string): string | undefined => body.find((x) => x.startsWith(`${sign} `) && !/^[-+] (?:Expected|Received|Snapshot)(?: [-+] \d+)?$/.test(x))?.slice(2);
+  const want = body.find((x) => /^(?:Expected\b|Snapshot:)/.test(x)) ?? diff("-")?.replace(/^/, "Expected: "), got = body.find((x) => /^Received\b/.test(x)) ?? diff("+")?.replace(/^/, "Received: ");
+  return cleanLine([sig, ...[want, got].filter((x) => x !== undefined).map((x) => (x.length > 64 ? `${x.slice(0, 61)}...` : x))].join("; "));
+}
+/** The first line of one failure's text, with the values when that line is only a matcher's name; when it only says that a file did not load, the line that says why (a Python syntax error with the place pytest prints above it). */
+export function failureLine(message: string): string {
+  const l = textLines(message);
+  if (!NO_ERROR_NAMED.test(l[0] ?? "")) return withValues(l);
+  const e = l.filter((x) => x.startsWith("E ")), why = (e.find((x) => ERROR_LINE.test(x)) ?? e[0])?.slice(2), place = /^E File "([^"]+)", line (\d+)/.exec(e[0] ?? "");
+  if (why !== undefined) return cleanLine(place && why !== e[0]!.slice(2) ? `${why} (${place[1]}, line ${place[2]})` : why);
+  return (l[1] === "Jest encountered an unexpected token" ? l.find((x) => ERROR_LINE.test(x)) : undefined) ?? l[1] ?? "";
+}
+/** A test id from a report as a name to show: cleaned, without the empty or repeated parts a whole file's failure has. */
+export function testName(id: string): string {
+  const p = id.replace(/^ > /, "").replace(/ > (?:\(file\))?$/, ""), half = (p.length - 3) / 2;
+  return cleanLine(p.slice(half) === ` > ${p.slice(0, half)}` ? p.slice(0, half) : p) || "a test without a name";
+}
+/** The same name as Markdown code, so nothing in it is a link, a mention or markup. */
+export const testCode = (id: string): string => `\`${testName(id)}\``;
+/** `test`: the failing test the line belongs to. Without it no runner report says which error came first, and the line is from the end of the output. */
+export interface FirstError { line: string; test?: string }
+/** The first error of a run that failed on the pull request: the own line of `cause` (a failure's id in the runner's report), else of the first failing test. bun's report has no text for a failure, so there it is the error bun printed right above that test's "(fail)" line. With no failing test in a report, the last line of the output that names an error, else its last line. Null for a run that did not fail, and when the line would be a guess: the output was cut, or bun's "(fail)" line is not in it. It is the pull request's own text: shown, never read for a verdict. */
+export function firstErrorOf(r: SandboxResult, cause?: string): FirstError | null {
+  if (r.status !== "COMPLETED" || r.exit_code === null || r.exit_code === 0) return null;
+  const failures = parseReport(r.report)?.failures ?? [], first = failures.find((f) => f.id === cause) ?? failures[0], out = textLines(r.output ?? "");
+  if (first) {
+    const own = failureLine(first.message);
+    if (own !== "") return { line: own, test: testName(first.id) };
+    const name = (l: string): string | undefined => /^\(fail\) (.*?)(?: \[[\d.]+m?s\])?$/.exec(l)?.[1], id = first.id.replace(/\s+/g, " ");
+    const fail = out.findIndex((l) => { const n = name(l); return n !== undefined && id.endsWith(` > ${n.split(" > ").pop()!}`); }), own0 = out.slice(0, Math.max(fail, 0)), from = own0.findLastIndex((l) => /^\((?:pass|fail|skip|todo)\) /.test(l)) + 1, at = own0.findLastIndex(namesError);
+    return at < from ? null : { line: failureLine(own0.slice(at).join("\n")), test: name(out[fail]!)! };
+  }
+  if (r.truncated) return null;
+  const told = out.filter((l) => !NO_CAUSE.test(l)), at = told.findLastIndex(namesError), line = at < 0 ? told.at(-1) : failureLine(told.slice(at).join("\n")).replace(/^E /, "");
+  return line ? { line } : null;
+}
+/** The package or command a first error says is missing, or null. Only a bare name at the start of the error counts: a path, an alias or a part of a package says nothing about what was installed, and a test may quote such a sentence. */
+export function missingName(line: string, exit: number | null): string | null {
+  const text = line.replace(/^(?:[\w.]*(?:Error|error)(?: \[\w+\])?: )+/, "");
+  for (const re of NO_MODULE) for (const m of text.matchAll(re)) if (m.index === 0 && /^(?:@[a-z0-9][\w.-]*\/)?\w[\w.-]*$/i.test(m[1]!) && !(m[0].startsWith("No module named") && m[1]!.includes("."))) return m[1]!;
+  return exit === 127 ? /(?:^|[:\s])([\w.@+-]+): (?:command )?not found$/.exec(line)?.[1] ?? null : null;
 }
 
 export type OwnOutcome = { ok: true; counted: string[] } | { ok: false; blocked: boolean; reason: string };
@@ -236,13 +302,13 @@ export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxRes
     if (h.passed.has(f.id)) counted.push(f.id);
   }
   if (counted.length > 0) return { ok: true, counted };
-  if (addedHits.size > 0) return { ok: false, blocked: false, reason: `the pull request's tests fail on the base commit only because something the pull request adds is missing there (${[...addedHits].slice(0, 5).join(", ")}), which shows the new code exists, not that it is right: ${cmd}` };
+  if (addedHits.size > 0) return { ok: false, blocked: false, reason: `the pull request's tests fail on the base commit only because something the pull request adds is missing there (${[...addedHits].slice(0, 5).map(testCode).join(", ")}), which shows the new code exists, not that it is right: ${cmd}` };
   if (load > 0) return { ok: false, blocked: false, reason: `the pull request's tests fail on the base commit only because a test file could not load there, not because a test found wrong behaviour: ${cmd}` };
   return { ok: false, blocked: false, reason: `no test that fails on the base commit passes on the pull request: ${cmd}` };
 }
 
 /** A package suite red on head still passes (for TESTED and for VERIFIED) when both sides wrote a readable runner report with tests in it and every test failing on head already fails on base. `already` lists those failures for the notes. */
-export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string; failed?: true; /** Every regression is a file that could not load, which a dependency missing here also explains. */ load?: boolean } {
+export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string; failed?: true; /** Every regression is a file that could not load, which a dependency missing here also explains. */ load?: boolean; /** The failure to show: the first regression, else the first failure that is not on base. */ cause?: string } {
   if (base.status !== "COMPLETED") return { ok: false, reason: `the suite did not complete on the base commit (${base.status}${base.detail ? `: ${base.detail}` : ""}), so its failures on head cannot be compared` };
   const h = parseReport(head.report), b = parseReport(base.report);
   if (!h || !b || h.run === 0 || b.run === 0) return { ok: false, reason: "the suite left no readable runner report with tests in it on both sides, so its failures on head cannot be compared" };
@@ -250,6 +316,6 @@ export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): {
   const old = new Set(b.failures.map((f) => f.id)), fresh = h.failures.filter((f) => !old.has(f.id));
   // Red only for a regression: a test that passed on base fails on head, or a test file that passed tests on base cannot load on head. A new test that fails on head is not one.
   const brokeFile = (f: ReportFailure): boolean => (f.load ? [...b.passed].some((p) => p.startsWith(`${f.id.split(" > ")[0]} > `)) : b.passed.has(f.id));
-  if (fresh.length > 0) return { ok: false, ...(fresh.some(brokeFile) ? { failed: true as const, load: fresh.filter(brokeFile).every((f) => f.load) } : {}), reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => f.id).join("; ")}` };
+  if (fresh.length > 0) return { ok: false, cause: (fresh.find(brokeFile) ?? fresh[0]!).id, ...(fresh.some(brokeFile) ? { failed: true as const, load: fresh.filter(brokeFile).every((f) => f.load) } : {}), reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => testCode(f.id)).join("; ")}` };
   return { ok: true, already: h.failures };
 }

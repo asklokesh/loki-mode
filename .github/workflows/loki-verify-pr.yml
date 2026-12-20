@@ -50,6 +50,10 @@ on:
 # Nothing by default; each job asks for exactly what it needs.
 permissions: {}
 
+# No usage report from a check, whatever the runner's home folder says (the server file sets the same).
+env:
+  LOKI_TELEMETRY_DISABLED: 'true'
+
 jobs:
   verify:
     if: github.event_name == 'pull_request'
@@ -186,6 +190,6 @@ jobs:
         run: |
           set -uo pipefail
           case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "::error::The merge queue gave no commit to answer for."; exit 1 ;; esac
-          gh api -X POST "repos/$REPO/check-runs" -f name='Loki verify' -f head_sha="$HEAD_SHA" -f status=completed -f conclusion=neutral \
+          gh api -X POST "repos/$REPO/check-runs" -f name='Loki verify' -f head_sha="$HEAD_SHA" -f external_id='loki-verify/1 QUEUE' -f status=completed -f conclusion=neutral \
             -f 'output[title]=Checked on the pull request before it entered the queue' \
             -f "output[summary]=Loki did not run again on the queue's merge commit. The result on the pull request is the one that counts."

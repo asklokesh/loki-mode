@@ -22,6 +22,15 @@ loki verify-pr init                      # or write that file into this reposito
 
 The result is written to `.loki/verify-pr/verify-pr-result.json` (or `--out DIR`); `--json` prints it.
 
+When the pull request's own tests, a package suite or the issue's check fail on the pull request, the result also gives the
+error that run gave (`firstError`), and the test it belongs to (`firstErrorTest`): from the runner's report, the line of the
+test that made the result red, else of the first failing test, with the expected and the received value. When no report says
+which error came first, the check says so and shows the last error in the output, or its last line; a run that printed more
+than 1 MB without a report gives none, because Loki keeps only the start of the output. The error and the names of failing
+tests are text from the pull request's own run, so they are cleaned, cut at 200 characters, shown as code, and never change
+the result. When the error says that a package or a command is missing, the result adds that it was not installed in the
+container, or that the pull request removes a file or folder of that name.
+
 ## Make a pull request VERIFIED
 
 Give the test in the issue the pull request fixes (link it with `Fixes #N` in the pull request description). Either name
@@ -115,6 +124,19 @@ Limits per container, each with one override: memory 2g (`LOKI_VPR_MEMORY`), 2 C
 (`LOKI_VPR_DISK`), 900 seconds per run (`LOKI_VPR_TIMEOUT`). They were sized on a 6304-test vitest suite, which peaked at
 370 MB of memory and 50 processes and took about 60 seconds on one CPU.
 
+## What the Loki verify check sends, and where
+
+- It runs on your GitHub runners. Your code is fetched there and stays there.
+- It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and
+  your own dependencies from the package registries your project uses.
+- The pull request's code runs in containers with no network and no token.
+- It writes one check on the pull request, through GitHub.
+- It calls no model. It sends nothing to Loki's makers.
+- If you run the Loki Hub, it reads the checks from GitHub with the login of the machine it runs on, and stores none of them.
+
+The check's text can hold the first error of a run and a test the pull request adds. GitHub also keeps the result with the
+workflow run (the short file stores it as an artifact for 7 days).
+
 ## The pull request's own tests (TESTED)
 
 When no independent check holds, Loki uses the test files the pull request adds or changes:
@@ -179,6 +201,11 @@ copy and paste it instead.
 Every pull request then gets a check named "Loki verify": success for VERIFIED on a pull request to the default branch; neutral for VERIFIED on one to any
 other branch, for TESTED, no proof, blocked and NOT PROVEN; failure only when a test that passed on the base commit fails on the pull request, or it removes the package's test script. Package suites run only after the pull request's own tests or the issue's check hold. Its text says what ran, base
 against head, why, and what to add to the issue to make the pull request provable. A VERIFIED or TESTED result also says what it does not show: only the listed tests ran, in a container with no network, so it does not show that the change is complete or safe to deploy. The exit code does not depend on the colour.
+
+Programs can read the kind of a result from the check run's `external_id`: `loki-verify/1 ` and one of `VERIFIED`, `TESTED`,
+`FAILED` (a test that passed before fails here, or the test script was removed), `NOT_PROVEN`, `NO_PROOF`, `BLOCKED`, `QUEUE`
+(the answer to a merge queue) or `OTHER_COMMIT`. The kind is not the colour: where VERIFIED is required, the check can be red
+for other kinds too, so read the colour from the check run's `conclusion`.
 
 The file has to reach the default branch: GitHub runs the check only on pull requests that have it. `init` warns when the
 clone already knows (from `origin/HEAD`, without a network call) that the default branch does not have the file.
