@@ -11,7 +11,7 @@ export const TABLE: Record<string, { module: string; fn: string }> = { // export
   "export-sarif": { module: "../commands/export_sarif.ts", fn: "main" },
   modernize: { module: "modernize/cli.ts", fn: "main" },
   plan: { module: "plan_cmd.ts", fn: "main" },
-  resume: { module: "../util/run_outputs.ts", fn: "resumeMain" },
+  resume: { module: "supervisor.ts", fn: "resumeMain" },
   // Hidden subcommands spawned by the supervisor.
   worker: { module: "worker.ts", fn: "main" },
   session: { module: "session.ts", fn: "main" },

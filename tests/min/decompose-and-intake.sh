@@ -382,15 +382,17 @@ case "$W3PIN" in *,issue_preflight,*) : ;; *) bad "S1b opt-out: the default pin 
 [ "$W3OSIG" = "$W3OPIN" ] && [ "$W3OSIG" != "$W3PIN" ] \
     && ok "S1b opt-out (issue run): LOKI_ISSUE_PREFLIGHT=0 gives brief hash b8fb76be34ea8c2d and the receipt key set without issue_preflight" || bad "S1b opt-out (issue run) differs from the pre-preflight signature: $W3OSIG"
 
-# --- F4 rerun guard: before any model call, an open Loki pull request from the origin's owner that covers the issue stops `loki start owner/repo#N` --------
+# --- F4 one pull request per issue: before any model call, the open Loki pull request from the origin's owner that covers the issue is what a start goes by --
 RG="$T/rerun-unit"; make_repo "$RG" 0; git -C "$RG" remote add origin https://github.com/acme/search.git
 RGL="$T/rerun-local"; make_repo "$RGL" 0; git init -q --bare "$T/rerun-local-origin.git"; git -C "$RGL" remote add origin "$T/rerun-local-origin.git"
 RGU="$(ROOT="$ROOT" RG="$RG" RGL="$RGL" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
 const calls = []; const gh = (list, rc = 0) => (args) => { calls.push(args.join(" ")); return { rc, stdout: rc === 0 ? JSON.stringify(list) : "", stderr: rc ? "HTTP 502" : "" }; };
 const pr = (owner, head, body, url) => ({ number: 7, headRefName: head, body, url, headRepositoryOwner: { login: owner } });
-const at = (list, extra = {}, rc = 0) => { const g = m.openLokiPrGuard({ repoDir: process.env.RG, slug: "acme/search", number: 24, noPr: false, env: {}, gh: gh(list, rc), ...extra }); return g ? (g.kind === "refuse" ? g.code : g.kind) + ":" + g.line : "go"; };
+const wk = await import(process.env.ROOT + "/loki-ts/src/util/work_record.ts"), ref = wk.workRefOf({ issueRef: "acme/search#24" });
+const at = (list, extra = {}, rc = 0) => { const g = m.readOpenPr({ repoDir: process.env.RG, slug: "acme/search", number: 24, env: {}, gh: gh(list, rc), ...extra }); if (!g) return "go"; if (g.error) return "stop:" + g.error; const s = wk.nextStep(m.withOpenPr(wk.emptyWork(ref), g)); return s.kind + ":" + s.say; };
 const out = [
+  at([pr("acme", "loki/e10-20261115T000000Z-ab12", "Closes acme/search#24\n- Verdict: VERIFIED", "https://github.com/acme/search/pull/7")]),
   at([pr("acme", "loki/e10-20261115T000000Z-ab12", "Closes acme/search#24", "https://github.com/acme/search/pull/7")]),
   at([pr("someone", "loki/e10-x", "Closes acme/search#24", "https://github.com/acme/search/pull/8")]),
   at([pr("acme", "feature/search", "Closes #24", "https://github.com/acme/search/pull/9")]),
@@ -398,27 +400,26 @@ const out = [
   at([], {}, 1),
 ];
 const before = calls.length;
-out.push(at([pr("acme", "loki/e10-z", "#24", "u")], { repoDir: process.env.RGL }), at([pr("acme", "loki/e10-z", "#24", "u")], { noPr: true }), at([pr("acme", "loki/e10-z", "#24", "u")], { env: { LOKI_RERUN_GUARD: "0" } }), "gh calls after skips: " + (calls.length - before));
+out.push(at([pr("acme", "loki/e10-z", "#24", "u")], { repoDir: process.env.RGL }), "gh calls after skips: " + (calls.length - before));
 console.log(out.join("\n"));
 ' 2>&1)"
 printf '%s\n' "$RGU" | sed 's/^/    rerun guard: /'
-[ "$RGU" = "2:loki: acme/search#24 already has an open Loki pull request: https://github.com/acme/search/pull/7 (ready for review); not starting a second one. Either review it there, or start over with loki start acme/search#24 --fresh (its pull request says it replaces this one)
+[ "$RGU" = "already_done:Nothing is left for Loki to do; https://github.com/acme/search/pull/7 waits for your review
+wait:https://github.com/acme/search/pull/7 waits for you: Loki could not read how its last run ended
 go
 go
 go
-2:loki: could not list the open pull requests of acme/search (gh pr list rc 1); not starting a run that could open a second pull request for #24 (LOKI_RERUN_GUARD=0 starts the run anyway)
-go
-go
+stop:could not read the open pull requests of acme/search (gh pr list ended with 1), so nothing was started. Next: gh auth status, then start again
 go
 gh calls after skips: 0" ] \
-    && ok "rerun guard: an open Loki PR from the origin's owner covering the issue stops with its URL; a fork's PR, a non-Loki branch and another issue's PR do not; an unreadable list fails closed; a local origin, --no-pr and LOKI_RERUN_GUARD=0 make no gh call" \
+    && ok "rerun guard: an open Loki PR from the origin's owner covering the issue is found, and called finished only when its result can be read; a fork's PR, a non-Loki branch and another issue's PR are not; an unreadable list stops the start; a local origin makes no gh call" \
     || bad "rerun guard unit gave: $(printf '%s' "$RGU" | tr '\n' '|')"
 mkdir -p "$T/bin-rg"
 cat > "$T/bin-rg/gh" <<GH
 #!/usr/bin/env bash
 [ "\${1:-}" = "--version" ] && { echo "gh version 2.80.0 (stub)"; exit 0; } # preflight ghReady: PR mode stays on
 case "\${1:-} \${2:-}" in
-  "pr list") echo '[{"number":7,"headRefName":"loki/e10-20261115T000000Z-ab12","body":"Closes acme/search#24","url":"https://github.com/acme/search/pull/7","headRepositoryOwner":{"login":"acme"}}]'; exit 0 ;;
+  "pr list") echo '[{"number":7,"headRefName":"loki/e10-20261115T000000Z-ab12","body":"Closes acme/search#24\\n- Verdict: VERIFIED","url":"https://github.com/acme/search/pull/7","headRepositoryOwner":{"login":"acme"}}]'; exit 0 ;;
   "pr create"|"pr edit"|"pr close"|"pr comment"|"issue comment") echo "\$*" >> "$T/rerun-gh-writes.log"; exit 1 ;;
 esac
 exec "$T/bin/gh" "\$@"
@@ -427,14 +428,14 @@ chmod +x "$T/bin-rg/gh"
 RGE="$T/rerun-e2e"; make_repo "$RGE" 0; git -C "$RGE" remote add origin https://github.com/acme/search.git
 OUT="$(cd "$RGE" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" \
     PATH="$T/bin-rg:$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$T/rerun-e2e-stub.log" E2E_STUB_MODE=done LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/search#24 --max-cost 5 2>&1)"; RC=$?
-printf '%s\n' "$OUT" | grep '^loki: acme/search#24' | sed 's/^/    rerun e2e: /'
-[ "$RC" = 2 ] && grep -q 'already has an open Loki pull request: https://github.com/acme/search/pull/7' <<< "$OUT" && [ ! -s "$T/rerun-e2e-stub.log" ] && [ ! -s "$T/rerun-gh-writes.log" ] \
+printf '%s\n' "$OUT" | grep '^loki: Nothing' | sed 's/^/    rerun e2e: /'
+[ "$RC" = 0 ] && grep -q '^loki: Nothing is left for Loki to do; https://github.com/acme/search/pull/7 waits for your review\.$' <<< "$OUT" && [ ! -s "$T/rerun-e2e-stub.log" ] && [ ! -s "$T/rerun-gh-writes.log" ] \
     && [ -z "$(find "$RGE/.loki/runs" -name events.jsonl 2>/dev/null)" ] \
-    && ok "rerun guard e2e: a rerun of #24 with an open Loki PR exits 2 naming it, starts no model session and no engine run, and never writes to the PR" \
+    && ok "rerun guard e2e: a rerun of #24 whose open Loki PR has nothing left ends with 0 naming it, starts no model session and no engine run, and never writes to the PR" \
     || { bad "rerun guard e2e: rc $RC, stub calls $(wc -l < "$T/rerun-e2e-stub.log" 2>/dev/null), gh writes $(cat "$T/rerun-gh-writes.log" 2>/dev/null)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 
 # --- #687 continue an open draft: a rerun on an issue whose open Loki pull request is a draft with open holds continues it; --fresh starts over ----------
-# Plant: issues_run.ts openLokiPrGuard returns refuse("ready for review", ...) for a draft too (rebuild dist); the unit line and both e2e legs fail.
+# Plant: work_record.ts nextStep: no continue_pr (rebuild dist); the unit line and both e2e legs fail.
 RCI="$T/cont-unit"; make_repo "$RCI" 0; git -C "$RCI" remote add origin https://github.com/acme/search.git
 mkdir -p "$RCI/.loki/runs/e10-20261201T000000Z-aa01" "$RCI/.loki/runs/e10-20261201T000000Z-aa02" "$RCI/.loki/runs/e10-20261201T000000Z-aa03"
 printf '{"verdict":"PARTIAL","not_proven":["acceptance 2 not proven: the search box shows ranked results","acceptance 2 not proven: the search box shows ranked results"]}\n' > "$RCI/.loki/runs/e10-20261201T000000Z-aa01/receipt.json"
@@ -443,7 +444,8 @@ printf '{"verdict":"SPEC_CONFLICT","not_proven":["blocked: which ranking"]}\n' >
 RCU="$(ROOT="$ROOT" RG="$RCI" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
 const sha = "a".repeat(40), pr = (head, draft, body = "Closes acme/search#24") => ({ number: 7, headRefName: head, body, url: "https://github.com/acme/search/pull/7", headRepositoryOwner: { login: "acme" }, isDraft: draft, headRefOid: sha, baseRefName: "main" });
-const at = (p, extra = {}) => { const g = m.openLokiPrGuard({ repoDir: process.env.RG, slug: "acme/search", number: 24, noPr: false, env: {}, gh: () => ({ rc: 0, stdout: JSON.stringify([p]), stderr: "" }), ...extra }); return g ? g.kind + (g.holds ? "[" + g.holds.join("|") + "]" : "") + ":" + g.line : "go"; };
+const wk = await import(process.env.ROOT + "/loki-ts/src/util/work_record.ts");
+const at = (p, q = {}) => { const g = m.readOpenPr({ repoDir: process.env.RG, slug: "acme/search", number: 24, env: {}, gh: () => ({ rc: 0, stdout: JSON.stringify([p]), stderr: "" }) }), s = wk.nextStep(m.withOpenPr(wk.emptyWork(wk.workRefOf({ issueRef: "acme/search#24" })), g), q); return s.kind + (g.holds.length ? "[" + g.holds.join("|") + "] from " + g.from : "") + ":" + s.say; };
 console.log([
   at(pr("loki/e10-20261201T000000Z-aa01", true)),
   at(pr("loki/e10-20261201T000000Z-ff99", true, "Closes acme/search#24\n\n## What is open\n- the question above\n- failing when the run stopped: calc.test.ts\n- (+2 more)\n## Cost\n- $0.10")),
@@ -453,23 +455,22 @@ console.log([
 ].join("\n"));
 ' 2>&1)"
 printf '%s\n' "$RCU" | sed 's/^/    continue unit: /'
-[ "$RCU" = "continue[acceptance 2 not proven: the search box shows ranked results]:loki: continuing the draft https://github.com/acme/search/pull/7 on branch loki/e10-20261201T000000Z-aa01. The task is the 1 open hold recorded in the receipt of e10-20261201T000000Z-aa01.
-To start over instead, run loki start acme/search#24 --fresh; the new pull request will say it replaces this one.
-continue[failing when the run stopped: calc.test.ts]:loki: continuing the draft https://github.com/acme/search/pull/7 on branch loki/e10-20261201T000000Z-ff99. The task is the 1 open hold recorded in the pull request body.
-To start over instead, run loki start acme/search#24 --fresh; the new pull request will say it replaces this one.
-refuse:loki: acme/search#24 already has an open Loki pull request: https://github.com/acme/search/pull/7 (a draft with no open holds in the receipt of e10-20261201T000000Z-aa02); not starting a second one. Either finish or mark it ready there, or start over with loki start acme/search#24 --fresh (its pull request says it replaces this one)
-refuse:loki: acme/search#24 already has an open Loki pull request: https://github.com/acme/search/pull/7 (a draft that waits on one answer); not starting a second one. Either answer it with loki answer e10-20261201T000000Z-aa03, or start over with loki start acme/search#24 --fresh (its pull request says it replaces this one)
-fresh:loki: starting acme/search#24 over (--fresh): its pull request will say it replaces https://github.com/acme/search/pull/7, which stays open until you close it" ] \
-    && ok "continue decision: a draft's holds come from its run's local receipt (deduped), else the held lines of its body; a draft with no holds and a blocked draft are refused naming both choices; --fresh names the pull request it replaces" \
+[ "$RCU" = "continue_pr[acceptance 2 not proven: the search box shows ranked results] from the receipt of e10-20261201T000000Z-aa01:Going on with https://github.com/acme/search/pull/7: 1 open item
+continue_pr[failing when the run stopped: calc.test.ts] from the pull request body:Going on with https://github.com/acme/search/pull/7: 1 open item
+continue_pr[finish what this pull request left open] from the pull request itself (its run ended PARTIAL; no open hold could be read from the receipt of e10-20261201T000000Z-aa02):Going on with https://github.com/acme/search/pull/7: 1 open item
+wait[blocked: which ranking] from the receipt of e10-20261201T000000Z-aa03:Run e10-20261201T000000Z-aa03 waits for your answer: blocked: which ranking
+start[acceptance 2 not proven: the search box shows ranked results] from the receipt of e10-20261201T000000Z-aa01:Starting over; this replaces https://github.com/acme/search/pull/7, which will be closed" ] \
+    && ok "continue decision: what a pull request left open comes from its run's local receipt (deduped), else the held lines of its body; an unfinished one that lists nothing is gone on with, a blocked one for the answer; --fresh names the pull request it closes" \
     || bad "continue decision unit gave: $(printf '%s' "$RCU" | tr '\n' '|')"
 
-# The e2e legs: a stateful stub gh keeps a github.com origin hermetic. push-pr skips the network push when the remote ref lookup returns the local tip
-# (engine10-push.sh RECOVERY), so the stub answers that lookup from the local repo and logs the branch and commit as pushed (a run deletes its
-# pushed loki/ branches at its end, util/base_guard.ts); pull request writes are logged, never sent.
+# The e2e legs: https://github.com/acme/search is a local bare origin (insteadOf) and the stub gh reads its branches from there, so the claim, the push
+# and the lease are the real ones and nothing leaves the machine; pull request writes are logged, never sent.
 RCE="$T/cont-e2e"; make_repo "$RCE" 0; git -C "$RCE" remote add origin https://github.com/acme/search.git
 CB="loki/e10-20261201T000000Z-bb01"; CBASE="$(git -C "$RCE" rev-parse HEAD)"
 git -C "$RCE" checkout -q -b "$CB"; printf '\n// search: ranking pending\n' >> "$RCE/paginate.ts"; git -C "$RCE" commit -q -am "search: first part" -m "Loki-Run: e10-20261201T000000Z-bb01"
 CHEAD="$(git -C "$RCE" rev-parse HEAD)"; git -C "$RCE" checkout -q main
+RCO="$T/cont-origin.git"; git init -q --bare -b main "$RCO"; git -C "$RCE" push -q "$RCO" main "$CB"
+git config --file "$T/cont-gitconfig" "url.$RCO.insteadOf" https://github.com/acme/search.git
 mkdir -p "$RCE/.loki/runs/e10-20261201T000000Z-bb01"
 printf '{"verdict":"PARTIAL","not_proven":["CONTINUE_HOLD_MARK acceptance 4 not proven: search history is not tracked"]}\n' > "$RCE/.loki/runs/e10-20261201T000000Z-bb01/receipt.json"
 mkdir -p "$T/bin-cont"; : > "$T/cont-gh-writes.log"
@@ -484,10 +485,14 @@ case "\$all" in
   "pr list --repo acme/search --head $CB "*) echo "https://github.com/acme/search/pull/7"; exit 0 ;;
   "pr list --repo acme/search --head "*) exit 0 ;;
   "api repos/acme/search --jq .permissions.push") echo true; exit 0 ;;
-  "api repos/acme/search/git/ref/heads/"*) b="\${2#repos/acme/search/git/ref/heads/}"; h="\$(git -C "$RCE" rev-parse -q --verify "refs/heads/\$b")"; echo "\$b \$h" >> "$T/cont-pushed.log"; echo "\$h"; exit 0 ;; # "pushed": the run deletes its pushed branches at its end
+  "api repos/acme/search/git/ref/heads/"*) git --git-dir "$RCO" rev-parse -q --verify "refs/heads/\${2#repos/acme/search/git/ref/heads/}"; exit 0 ;;
+  "repo view "*) echo main; exit 0 ;;
   "pr create "*|"pr edit "*|"pr ready "*)
     { echo "\$all"; prev=""; for a in "\$@"; do [ "\$prev" = "--body-file" ] && { echo "BODY<<"; cat "\$a"; echo ">>BODY"; }; prev="\$a"; done; } >> "$T/cont-gh-writes.log"
     case "\$all" in "pr create "*) echo "https://github.com/acme/search/pull/8" ;; esac; exit 0 ;;
+  "api user"*) echo acme; exit 0 ;;
+  "api repos/acme/search/pulls/7 "*) printf 'open\ttrue\tacme\n'; exit 0 ;;
+  "pr close "*) echo "\$all" >> "$T/cont-gh-writes.log"; exit 0 ;;
   "pr comment "*|"api -X POST "*|"api --method POST "*|"issue edit "*|"pr view "*|"label "*|"issue comment "*) echo "\$all" >> "$T/cont-gh-writes.log"; exit 0 ;;
 esac
 exec "$T/bin/gh" "\$@"
@@ -495,7 +500,7 @@ GH
 chmod +x "$T/bin-cont/gh"
 cont_run() { # cont_run <stub log> <args...>: the real bin/loki on the stub provider with the stub gh; sets OUT and RC
     local log="$1"; shift
-    OUT="$(cd "$RCE" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" \
+    OUT="$(cd "$RCE" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED GIT_CONFIG_GLOBAL="$T/cont-gitconfig" LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" \
         PATH="$T/bin-cont:$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$log" E2E_STUB_PROMPT_LOG="$log.prompt" E2E_STUB_MODE=done LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/search#24 --max-cost 5 "$@" 2>&1)"; RC=$?
 }
@@ -509,17 +514,16 @@ cont_settle() { # the run's background deep verify holds the folder (.loki/run.l
     return 1
 }
 cont_run "$T/cont-e2e-stub.log"; cont_settle || bad "continue e2e: the first run's deep verify still held the folder after 180s"
-CRUN="$(ls -t "$RCE/.loki/runs" | grep '^e10-' | grep -v 'bb01$' | head -1)"; CTIP="$(awk -v b="$CB" '$1 == b { t = $2 } END { print t }' "$T/cont-pushed.log" 2>/dev/null)"
-CRUNP="$(grep -c "^loki/$CRUN " "$T/cont-pushed.log" 2>/dev/null)"
+CRUN="$(ls -t "$RCE/.loki/runs" | grep '^e10-' | grep -v 'bb01$' | head -1)"; CTIP="$(git --git-dir "$RCO" rev-parse -q --verify "refs/heads/$CB")"
+CRUNP="$(git --git-dir "$RCO" for-each-ref "refs/heads/loki/$CRUN" | grep -c .)"
 CIBASE="$(python3 -I -c 'import json, sys
 for l in open(sys.argv[1]):
     e = json.loads(l)
     if e.get("type") == "stage.completed" and e.get("stage") == "intake": print(e["data"].get("base_sha", "")); break' "$RCE/.loki/runs/$CRUN/events.jsonl" 2>/dev/null)"
-printf '%s\n' "$OUT" | grep -E '^(loki: continuing|Outcome:|PR:)' | sed 's/^/    continue e2e: /'
+printf '%s\n' "$OUT" | grep -E '^(loki: Going on|Outcome:|PR:)' | sed 's/^/    continue e2e: /'
 CVERDICT="$(printf '%s\n' "$OUT" | sed -n 's/^Outcome: *//p' | head -1)"
 [ -n "$CTIP" ] && [ "$CTIP" != "$CHEAD" ] && [ "${CRUNP:-0}" = 0 ] && git -C "$RCE" merge-base --is-ancestor "$CHEAD" "$CTIP" && [ "$CIBASE" = "$CBASE" ] \
-    && grep -q 'loki: continuing the draft https://github.com/acme/search/pull/7 on branch loki/e10-20261201T000000Z-bb01. The task is the 1 open hold' <<< "$OUT" \
-    && grep -qx 'To start over instead, run loki start acme/search#24 --fresh; the new pull request will say it replaces this one.' <<< "$OUT" \
+    && grep -qx 'loki: Going on with https://github.com/acme/search/pull/7: 1 open item. To start over instead: loki start acme/search#24 --fresh' <<< "$OUT" \
     && grep -q 'CONTINUE_HOLD_MARK acceptance 4 not proven' "$T/cont-e2e-stub.log.prompt.implement0" 2>/dev/null \
     && ! grep -q '^pr create' "$T/cont-gh-writes.log" && grep -q '^pr edit https://github.com/acme/search/pull/7 .*--body-file' "$T/cont-gh-writes.log" \
     && grep -q 'Continues this draft: Loki run' "$T/cont-gh-writes.log" \
@@ -529,15 +533,15 @@ CVERDICT="$(printf '%s\n' "$OUT" | sed -n 's/^Outcome: *//p' | head -1)"
 
 : > "$T/cont-gh-writes.log"
 cont_run "$T/cont-fresh-stub.log" --fresh; cont_settle || bad "fresh e2e: the run's deep verify still held the folder after 180s"
-FRUN="$(ls -t "$RCE/.loki/runs" | grep '^e10-' | grep -v -e 'bb01$' -e "^$CRUN\$" | head -1)"; FTIP="$(awk -v b="loki/$FRUN" '$1 == b { t = $2 } END { print t }' "$T/cont-pushed.log" 2>/dev/null)"
-FBASE="$(git -C "$RCE" merge-base main "$FTIP" 2>/dev/null)"; FDRAFT="$(grep -c "^$CB " "$T/cont-pushed.log" 2>/dev/null)"
-printf '%s\n' "$OUT" | grep -E '^(loki: starting|Outcome:|PR:)' | sed 's/^/    fresh e2e: /'
-grep -q 'loki: starting acme/search#24 over (--fresh): its pull request will say it replaces https://github.com/acme/search/pull/7' <<< "$OUT" \
-    && grep -q "^pr create .*--head loki/$FRUN" "$T/cont-gh-writes.log" && grep -q '^Replaces https://github.com/acme/search/pull/7: this issue was started over with --fresh' "$T/cont-gh-writes.log" \
+FRUN="$(ls -t "$RCE/.loki/runs" | grep '^e10-' | grep -v -e 'bb01$' -e "^$CRUN\$" | head -1)"; FTIP="$(git --git-dir "$RCO" rev-parse -q --verify "refs/heads/loki/$FRUN")"
+FBASE="$(git -C "$RCE" merge-base main "$FTIP" 2>/dev/null)"; FDRAFT="$(git --git-dir "$RCO" rev-parse -q --verify "refs/heads/$CB")"
+printf '%s\n' "$OUT" | grep -E '^(loki: Starting|loki: Closed|Outcome:|PR:)' | sed 's/^/    fresh e2e: /'
+grep -q '^loki: Starting over; this replaces https://github.com/acme/search/pull/7, which will be closed$' <<< "$OUT" && grep -q '^loki: Closed https://github.com/acme/search/pull/7; https://github.com/acme/search/pull/8 replaces it$' <<< "$OUT" \
+    && grep -q "^pr create .*--head loki/$FRUN" "$T/cont-gh-writes.log" && grep -q '^pr close 7 .*https://github.com/acme/search/pull/8 replaces this pull request' "$T/cont-gh-writes.log" \
     && [ -s "$T/cont-fresh-stub.log.prompt.implement0" ] && ! grep -q 'CONTINUE_HOLD_MARK' "$T/cont-fresh-stub.log.prompt.implement0" && [ -n "$FTIP" ] && [ "$FBASE" = "$CBASE" ] && ! git -C "$RCE" merge-base --is-ancestor "$CHEAD" "$FTIP" \
-    && [ "$FDRAFT" = 1 ] && ! grep -q '^pr edit https://github.com/acme/search/pull/7 ' "$T/cont-gh-writes.log" \
-    && ok "fresh e2e: --fresh on the same issue starts from main without the draft's work or holds, opens its own pull request whose body names the one it replaces, and leaves the draft and its branch alone" \
-    || { bad "fresh e2e: rc $RC, run $FRUN, pushed ${FTIP:0:12} on base ${FBASE:0:12}, draft branch pushed $FDRAFT times in all, gh writes: $(grep -E '^(pr|api|issue)' "$T/cont-gh-writes.log" | cut -c1-80 | tr '\n' '|')"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
+    && [ "$FDRAFT" = "$CTIP" ] && ! grep -q '^pr edit https://github.com/acme/search/pull/7 ' "$T/cont-gh-writes.log" \
+    && ok "fresh e2e: --fresh on the same issue starts from main without the draft's work or holds, opens its own pull request, closes the one it replaces with a link to the new one, and leaves the old branch alone" \
+    || { bad "fresh e2e: rc $RC, run $FRUN, pushed ${FTIP:0:12} on base ${FBASE:0:12}, draft branch at ${FDRAFT:0:12}, gh writes: $(grep -E '^(pr|api|issue)' "$T/cont-gh-writes.log" | cut -c1-80 | tr '\n' '|')"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 
 # --- CONTINUE-LATEST / CONTINUE-FIX: a continue reads the newest attempt on the draft; a draft left with only reviewer findings reruns as a fix run --------
 # The founder clicked "Have Loki fix these findings" on a PARTIAL run with 17 of 17 lines met and 2 findings open; the third attempt was handed the first
@@ -773,7 +777,7 @@ c1_run issue-cardoff pg start acme/search#24 --no-pr --max-cost 5 -- LOKI_E10_EN
 c1_has "$C1P" "This issue lists several things to deliver." && ! c1_has "$C1P" "Available on this machine" && ! c1_has "$C1PATH" "$T/fake-opt" \
     && ok "candidate 1 card: LOKI_E10_ENV_CARD=0 turns off only the card" || bad "candidate 1 card: LOKI_E10_ENV_CARD=0 did not turn the card off"
 # The path a real user hits most: the session cannot do an item, writes LOKI_UNFINISHED, is resumed once, changes nothing. One PR, PARTIAL, the diff committed,
-# and the session's own what-is-left text on the receipt and in the PR body. The pushed branch is the issue's claim loki/issue-24 (ADR-0007).
+# and the session's own what-is-left text on the receipt and in the PR body. The pushed branch is the run's own.
 UF="$T/c1-unfinished"; make_repo "$UF" 0; git init -q --bare "$UF-origin.git"; git -C "$UF" remote add origin "$UF-origin.git"; git -C "$UF" push -q origin main
 run_loki_env "$UF" "$UF.stub.log" E2E_STUB_MODE=done E2E_STUB_NOFINISH=unfinished -- start acme/search#24 --max-cost 5
 UFRUN="$(dirname "$(ls "$UF"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"
@@ -781,7 +785,7 @@ UFPR="$(grep -cE '^PR: +local:///.+#loki/' <<< "$OUT")"
 UFNP="$(python3 -I -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1])).get("not_proven") or []))' "$UFRUN/receipt.json" 2>/dev/null)"
 UFBODY="$(cat "$UFRUN/pr-body.md" 2>/dev/null)"
 [ "$UFPR" = 1 ] && grep -Eq '^Outcome: +PARTIAL' <<< "$OUT" && grep -qF "LOKI_UNFINISHED: the docs for multiply are not written" <<< "$UFNP" && grep -qF "LOKI_UNFINISHED: the docs for multiply are not written" <<< "$UFBODY" \
-    && [ -n "$(git --git-dir="$UF-origin.git" log --format=%H main..loki/issue-24 2>/dev/null)" ] \
+    && [ -n "$(git --git-dir="$UF-origin.git" log --format=%H --branches='loki/e10-*' --not main 2>/dev/null)" ] \
     && ok "candidate 1: an issue run whose session stays LOKI_UNFINISHED with an unchanged tree seals PARTIAL with one PR, the diff pushed, and its what-is-left text in the receipt and the PR body" \
     || { bad "candidate 1 LOKI_UNFINISHED issue run: PR lines $UFPR, outcome $(grep '^Outcome:' <<< "$OUT"), receipt line $(grep -c LOKI_UNFINISHED <<< "$UFNP"), PR body line $(grep -c LOKI_UNFINISHED <<< "$UFBODY")"; tail -8 <<< "$OUT" | sed 's/^/    | /'; }
 C1U="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
