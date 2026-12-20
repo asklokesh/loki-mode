@@ -6,6 +6,7 @@
 // the host only fetches with safe_git and reads files. No model call. Docs: docs/verify-pr.md.
 // Exit codes align with `loki verify`: 0 VERIFIED, 5 TESTED, 2 NOT PROVEN because the sandbox was blocked/usage, 3 NOT PROVEN
 // because no proof exists to run, 4 NOT PROVEN because the proof ran and failed.
+import { EXIT } from "../engine10/output.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -1589,6 +1590,7 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
   const cmd = (process.env["LOKI_PR_RESPOND_CMD"] ?? "").trim(), [bin, ...pre] = cmd ? cmd.split(/\s+/) : ["bash", join(REPO_ROOT, "bin", "loki")];
   const fix = async (c: Parameters<typeof addressTask>[0], headRef: string) => {
     const r = spawnSync(bin!, [...pre, addressTask(c, headRef), "--no-pr", "--json"], { stdio: ["ignore", "pipe", "inherit"], cwd: process.cwd(), env: { ...tokenFreeEnv(process.env), LOKI_PR_BASE: headRef, LOKI_NO_BROWSER: "1" }, encoding: "utf8", maxBuffer: 16 << 20 });
+    if (r.signal || r.status === EXIT.CANCELLED || r.status === 143) process.exit(EXIT.CANCELLED); // the fix was stopped, it did not fail: nothing is answered or pushed, so the next look finds the comment as open as it was
     return parseFixRun(String(r.stdout ?? ""));
   };
   const wants = async (c: Parameters<typeof addressTask>[0]): Promise<"change" | "none" | null> => { // one tool-less call: the model decides, never a keyword

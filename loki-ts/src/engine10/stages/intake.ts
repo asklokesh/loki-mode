@@ -144,7 +144,7 @@ export async function runIntake(ctx: RunContext, signal: AbortSignal, opts: Inta
   // FC-15: the claim rests on the PR target. Evidence that is only in target..HEAD is no claim; Loki's own work there is reported, never refused.
   if (adOn) startAlreadyCheck(ctx, signal, task, repoMap, testmap, (a) => {
     const stale = unmergedEvidence(ctx.repoDir, a.paths, startBranch); if (!stale) return true;
-    process.stderr.write(`engine10: ${stale.lokiOwn ? unmergedEvidenceNote(stale) : `evidence for the task is on ${stale.branch ?? "HEAD"} but not on ${stale.target}; implementing`}\n`);
+    process.stderr.write(`loki: ${stale.lokiOwn ? unmergedEvidenceNote(stale) : `evidence for the task is on ${stale.branch ?? "HEAD"} but not on ${stale.target}; implementing`}\n`);
     if (stale.lokiOwn) Object.assign(data, { unmerged_loki_work: { branch: stale.branch, target: stale.target, commits: stale.commits, message: unmergedEvidenceNote(stale) } });
     return false;
   });

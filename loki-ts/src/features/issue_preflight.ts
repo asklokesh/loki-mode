@@ -284,12 +284,12 @@ export function preflightOverturnLine(before: PreflightReport | null, after: Pre
   const why = after.coverage.at(-1)?.text.split(": ").slice(1).join(": ") ?? "";
   return `loki: correction: ${after.issue} is not covered on this run's base after all${why ? ` (${why})` : ""}; the run goes on`;
 }
-/** One line for the terminal before any stage runs: the stop, or the open pull requests that say they close the issue. null when there is neither. */
-export function preflightStartLine(r: PreflightReport | null): string | null {
+/** One line for the terminal before any stage runs: the stop, or the other open pull requests that say they close the issue (`goesOn`: the one this run works on). null when there is neither. */
+export function preflightStartLine(r: PreflightReport | null, goesOn: string | null = null): string | null {
   if (!r) return null;
   if (r.stop) return `loki: ${r.issue} is already covered: merged pull request #${r.stop.pr} closes it and is on this base, so nothing is built`;
-  const open = r.prior_art.filter((p) => p.kind === "pr" && p.state === "OPEN" && p.closes === "yes").map((p) => `#${p.number}`);
-  return open.length ? `loki: open pull request(s) ${open.join(", ")} say they close ${r.issue}; they are not merged, so the run goes on and names them in its brief, receipt and pull request body (LOKI_ISSUE_PREFLIGHT=0 skips this read)` : null;
+  const open = r.prior_art.filter((p) => p.kind === "pr" && p.state === "OPEN" && p.closes === "yes" && !goesOn?.endsWith(`/pull/${p.number}`)).map((p) => `#${p.number}`);
+  return open.length ? `loki: ${open.length === 1 ? `another open pull request says it closes` : "other open pull requests say they close"} ${r.issue}: ${open.join(", ")}. Not merged, so this run goes on and names ${open.length === 1 ? "it" : "them"} in its own` : null;
 }
 const reportOf = (intake: unknown): PreflightReport | null => { const r = (intake as { issue_preflight?: PreflightReport } | undefined)?.issue_preflight; return r && r.v === 1 && Array.isArray(r.prior_art) ? r : null; };
 const fact = (f: Fact): string => `- ${f.label}${f.label === "UNKNOWN" ? "" : ` (${f.source})`}: ${f.text}`;

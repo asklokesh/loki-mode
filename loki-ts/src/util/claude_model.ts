@@ -253,7 +253,7 @@ export function chooseSessionModel(e: NodeJS.ProcessEnv = process.env): SessionM
   const raw = (e["LOKI_DEFAULT_SESSION_MODEL"] ?? "").trim().toLowerCase();
   if (raw === "provider") return { source: "provider", pin: null, why: "LOKI_DEFAULT_SESSION_MODEL=provider (the Claude CLI's own default)" };
   const pin = canonicalSessionPin(raw || DEFAULT_SESSION_MODEL)!;
-  return { source: "default", pin, why: raw ? `LOKI_DEFAULT_SESSION_MODEL=${raw}` : "Loki default, set another with --session-model or LOKI_DEFAULT_SESSION_MODEL=provider" };
+  return { source: "default", pin, why: raw ? `LOKI_DEFAULT_SESSION_MODEL=${raw}` : "Loki default; --session-model sets another" };
 }
 
 /** Q1 HAIKU-SCOPE: true when this run will implement on Haiku, as far as the environment decides it before any session. Covered, in the order the
