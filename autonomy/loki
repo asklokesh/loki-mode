@@ -705,201 +705,17 @@ _help_verify_dsse() {
     echo "          66  no signing key, or no runs"
 }
 
-# Default help screen: core verbs only. `loki help all` prints show_help_all.
-show_help() {
-    # shellcheck source=/dev/null
-    source "$_LOKI_SCRIPT_DIR/lib/help-core.sh"
-    help_core_screen "$(get_version)"
+# Help is generated from loki-ts/src/cli/registry.ts (renderHelp), so it cannot differ from the
+# commands. Without Bun there is nothing to run, and the help says so.
+_help_page() {
+    if _loki_bun_delegate help "$@"; then return 0; fi
+    echo "Loki Mode needs Bun to run: ${_LOKI_DELEGATE_WHY}"
+    echo "Fix: ${_LOKI_DELEGATE_FIX}"
+    return 2
 }
-
-show_help_all() {
-    local version=$(get_version)
-    # Strip color when stdout is not a TTY (piped/redirected) so captured help
-    # output is clean, matching the bare-loki welcome path. Local overrides only.
-    local BOLD="$BOLD" NC="$NC"
-    if [ ! -t 1 ]; then
-        BOLD=''; NC=''
-    fi
-    # shellcheck source=/dev/null
-    source "$_LOKI_SCRIPT_DIR/lib/help-core.sh"
-    echo -e "${BOLD}Loki Mode v$version${NC}"
-    echo ""
-    # The 11 core commands, then the hidden ones, then the renamed ones. The two
-    # lists below are the HIDE and FOLD classes of loki-ts/src/cli/registry.ts;
-    # tests/min/cli-entrypoints.sh fails when they drift from it.
-    help_core_commands
-    echo ""
-    echo "Integration and maintenance (hidden from the front page; they keep working):"
-    echo "  stats memory backup restore kpis report crash contract slack engine10 review mcp acp github"
-    echo "  ci modernize self-update secrets sandbox docker web test compliance enterprise"
-    echo "  audit metrics magic workspace agents trigger merge policy heal outcomes knowledge lessons address ask"
-    echo "  improve telemetry cost outbox claim"
-    echo ""
-    echo "Renamed (the old name keeps working unchanged; each target below runs today):"
-    echo "  provider     -> loki config set provider NAME"
-    echo "  rollback     -> loki undo <run>"
-    echo "  wiki         -> loki chat"
-    echo "  runs         -> loki status"
-    echo "  intent       -> loki status <run>"
-    echo "  trust        -> loki status --json"
-    echo "  queue        -> loki start owner/repo#1 owner/repo#2"
-    echo "  issues       -> loki start owner/repo --label L --limit N --parallel K"
-    echo "  verify-pr    -> loki verify <PR url>"
-    echo "  answer       -> loki start --answer \"<text>\""
-    echo "  edit         -> loki \"<change>\" --no-pr"
-    echo "  diff         -> loki status <run>"
-    echo "  models       -> loki config list"
-    echo "  setup        -> loki doctor --fix"
-    echo "  quick        -> loki \"<task>\" --no-pr"
-    echo "  quickstart   -> loki \"<idea>\" in an empty folder"
-    echo "  keys         -> loki receipt key"
-    echo "  dashboard    -> loki control serve"
-    echo "  pause        -> loki stop --graceful"
-    echo "  resume       -> loki start"
-    echo "  cancel       -> loki stop --graceful"
-    echo "  why          -> loki status"
-    echo "  next         -> loki status"
-    echo "  logs         -> loki status"
-    echo "  share        -> loki receipt share"
-    echo "  export       -> loki verify <run> --sarif"
-    echo "  notify       -> loki status"
-    echo "  tour         -> loki start outside a repo"
-    echo "  wow          -> loki start outside a repo"
-    echo "  factory      -> loki start -v"
-    echo "  welcome      -> loki doctor"
-    echo "  onboard      -> loki chat"
-    echo "  setup-skill  -> loki doctor --fix"
-    echo "  cockpit      -> loki control serve"
-    echo "  api          -> loki control serve"
-    echo "  preview      -> loki deploy"
-    echo "  explain      -> loki chat"
-    echo "  docs         -> loki help"
-    echo "  own          -> loki chat"
-    echo "  projects     -> loki control serve"
-    echo "  sentrux      -> loki start"
-    echo "  estimate     -> loki start <PRD> --dry-run"
-    echo "  plan         -> loki start <PRD> --dry-run"
-    echo "  grill        -> loki start <PRD> --dry-run"
-    echo "  spec         -> loki start <PRD> --dry-run"
-    echo "  backlog      -> LOKI_START_PARALLEL=K loki start owner/repo --label L"
-    echo "  state        -> loki start \"<goal>\""
-    echo "  agent        -> loki start \"<goal>\""
-    echo "  failover     -> loki start \"<goal>\""
-    echo "  migrate      -> loki \"modernize <what> to <target>\""
-    echo "  steer        -> loki chat --attach"
-    echo "  checkpoint   -> loki undo"
-    echo "  analyze      -> loki start \"<goal>\""
-    echo "  demo         -> loki start outside a repo"
-    echo "  run          -> loki start"
-    echo "  serve        -> loki control serve"
-    echo ""
-    # #777: the commands with evidence beyond code, by class (registry provenCommands; cli-entrypoints compares).
-    echo "Evidence beyond code (every other command above is experimental, not yet proven on a real run; all still run when called):"
-    echo "  real run: start verify-pr"
-    echo "  suite only: status doctor control improve issues verify stop"
-    echo ""
-    echo "Options for 'start' (the full list: loki start --help):"
-    echo "  --provider NAME  AI provider: claude (default) or opencode"
-    echo "  --model ID       Model tier or id (small, opus, ollama/qwen3-coder, openrouter/<id>); a route can also be set with LOKI_MODEL_ROUTE"
-    echo "  --no-pr          Keep the result local (a run opens a pull request by default)"
-    echo "  --cost PROFILE   Opt-in cost profile: lean sets LOKI_ROUTER=auto, LOKI_E10_TRIM=1, LOKI_E10_SMALL_NO_RUNNER=1 and LOKI_E10_SMALL_MAX_CHARS=1200 unless already set (also LOKI_COST_PROFILE)"
-    echo "  --spec FILE      Run against an edited spec (written by 'loki plan <task> --spec'; see also --spec-first)"
-    echo "  --budget USD     Per-run cost cap in USD (default: none, the run stops when done or making no progress; see docs/cost-controls.md)"
-    echo "  --label L [--limit N] [--parallel K]   With owner/repo: every open issue carrying label L, K at a time"
-    echo "  --answer TEXT    Answer a BLOCKED run; it continues under the same run id"
-    echo "  --isolation LVL  none (default) or worktree: run in its own git worktree and branch; your checkout is never touched (-w for short)"
-    echo "  --deploy         After a start that exits 0, run the gated loki deploy --execute. Deploy flags: --destination preview|staging|production,"
-    echo "                   --canary, --env-file FILE (deploy env, not config, with --deploy), --domain HOST, --github (publish after deploy),"
-    echo "                   --health-url URL, --health-match STR, --auto-rollback"
-    echo ""
-    echo "Deprecated alias 'run': 'loki run <issue-ref>' still works as an alias"
-    echo "for 'loki start'. See its options with 'loki run --help'."
-    echo ""
-    echo "Examples:"
-    echo ""
-    echo "  loki start ./prd.md           # Build from a PRD file"
-    echo "  loki start owner/repo#123     # Build from a GitHub issue"
-    echo "  loki start ./prd.md --dry-run # Quote complexity and cost, change nothing"
-    echo "  loki status --json            # What is running, as JSON"
-    echo "  loki verify --json            # Machine-readable verification for CI"
-    echo "  loki doctor --fix             # Check setup and repair what it can"
-    echo ""
-    echo "  # Providers + model routing"
-    echo "  loki provider list            # Show available providers, including opencode"
-    echo "  loki provider set opencode    # Switch active provider"
-    echo "  # Cheap / open models (DeepSeek, GLM, MiniMax, Kimi) via OpenRouter:"
-    echo "  export OPENROUTER_API_KEY=sk-or-..."
-    echo "  loki start ./prd.md --provider opencode --model openrouter/deepseek/deepseek-v3.2"
-    echo "  # Or pin it for every run:"
-    echo "  export LOKI_OPENCODE_MODEL=openrouter/z-ai/glm-4.6"
-    echo ""
-    echo "  # Anthropic-PROTOCOL gateways (LiteLLM, Bedrock proxies, self-hosted):"
-    echo "  export ANTHROPIC_BASE_URL=https://your-gateway/v1 \\\\"
-    echo "         LOKI_MODEL_OVERRIDE=<model-id-your-gateway-serves>"
-    echo "  # NOTE: this routes Claude Code itself, so the endpoint must speak the"
-    echo "  #       Anthropic /v1/messages API. OpenRouter does NOT -- it serves"
-    echo "  #       only the OpenAI-shaped /v1/chat/completions. Use the opencode"
-    echo "  #       route above for OpenRouter."
-    echo ""
-    echo "Any command: loki <command> --help"
-    echo ""
-    echo "Phase A-J features are default-on. See CHANGELOG."
-    echo ""
-    echo "Environment variables an operator would set: docs/environment-variables.md"
-    echo "Cost controls (budget, iteration and wall-clock caps): docs/cost-controls.md"
-    echo "Already have a codebase? Start read-only: docs/brownfield.md"
-    echo "No egress allowed? What runs disconnected: docs/air-gapped.md"
-    echo ""
-    echo "Scripting Loki? Exit codes for every command are documented in"
-    echo "docs/exit-codes.md. Severity rises with the code, and 'loki start'"
-    echo "has a richer contract under LOKI_DURABLE_STATE=1 for k8s and ECS."
-    echo ""
-    echo "Environment Variables:"
-    echo "  Opt-outs: LOKI_HOOK_EVENTS=off, LOKI_DYNAMIC_PROMPT_SECTIONS=keep,"
-    echo "  LOKI_MEMORY_BASE_PATH (shared memory dir for app graph)"
-    echo "  See: docs/environment-variables.md for the full list."
-}
-
-# CLI consolidation (Phase A): `loki help aliases` subview. Lists every
-# deprecated alias and its canonical command for users with scripts. The old
-# forms continue to work (they print a one-line stderr pointer and never alter
-# --json output); they are supported through at least two MAJOR versions and
-# considered for removal no earlier than vN+2.0.0.
-show_help_aliases() {
-    # Strip color when stdout is not a TTY (piped/redirected), matching the
-    # bare-loki welcome path and show_help. Local overrides only.
-    local BOLD="$BOLD" NC="$NC"
-    if [ ! -t 1 ]; then
-        BOLD=''; NC=''
-    fi
-    echo -e "${BOLD}Loki Mode -- deprecated command aliases${NC}"
-    echo ""
-    echo "These older command names still work. Each forwards 1:1 to its"
-    echo "canonical command, prints exactly one pointer line to stderr, and"
-    echo "never alters --json output (the pointer is suppressed under --json,"
-    echo "-q, and --quiet). They are supported through at least two MAJOR"
-    echo "versions; removal no earlier than vN+2.0.0."
-    echo ""
-    echo "  Old command        Canonical command"
-    echo "  -----------        -----------------"
-    echo "  run <issue>        start <issue>"
-    echo "  serve              api start"
-    echo "  otel               telemetry"
-    echo "  cp                 checkpoint"
-    echo "  stats              report session"
-    echo "  metrics            report metrics"
-    echo "  cost               report cost"
-    echo "  export             report export"
-    echo "  share              receipt share <run id>"
-    echo "  kpis               report kpis"
-    echo "  explain            analyze explain"
-    echo "  onboard            analyze onboard"
-    echo "  heal               modernize heal"
-    echo "  migrate            modernize migrate"
-    echo ""
-    echo "More groupings (ui, new, admin) land in later Phase B slices."
-    echo "See internal/CLI-CONSOLIDATION-DESIGN.md for the full migration plan."
-}
+show_help() { _help_page; }
+show_help_all() { _help_page all; }
+show_help_aliases() { _help_page renamed; }
 
 # C3: the Control Plane is the default UI. Prints a live loopback URL from
 # ~/.loki/control/instance.json (pid alive, http loopback only, /health says
@@ -13873,21 +13689,8 @@ maybe_show_auto_plan() {
 _suggest_command() {
     local typo="$1"
     [ -n "$typo" ] || return 1
-    # Canonical top-level command names (keep in sync with the dispatch case
-    # below). Deprecated aliases are intentionally included so a typo of an
-    # alias still resolves to a helpful pointer.
-    local known="start run quick plan grill spec verify proof trust review \
-ultracode council demo dogfood heal modernize import issue github init template \
-status stop pause resume monitor watch watchdog dashboard web open preview share \
-memory context ctx checkpoint state report kpis cost metrics stats logs otel \
-telemetry crash config provider doctor setup setup-skill onboard quickstart try \
-welcome update self-update rollback merge failover cluster enterprise remote deploy docker \
-sandbox api mcp magic compound assets export wiki control docs explain why audit compliance \
-welcome update self-update rollback failover cluster enterprise remote deploy docker \
-sandbox api mcp acp magic compound assets export wiki control docs explain why audit compliance \
-secrets analyze optimize ci reset cleanup notify trigger voice sentrux \
-worktree wt projects cp rc trust-metrics serve agent code self_update test help version \
-chat route agents models edit receipt setup diff undo"
+    # The core commands only (loki-ts/src/cli/registry.ts KEEP; tests/min/cli-entrypoints.sh compares them): a hidden or renamed name is never suggested.
+    local known="start chat status verify receipt stop undo deploy doctor config control"
     local best
     best=$(printf '%s\n' $known | awk -v t="$typo" '
         function min3(a, b, c) { if (a < b) { if (a < c) return a; return c } if (b < c) return b; return c }
@@ -14475,8 +14278,8 @@ main() {
                 show_help_aliases
             elif [ "${1:-}" = "all" ]; then
                 show_help_all
-            elif [ -n "${1:-}" ] && case "${1:-}" in providers|exit-codes) true ;; *) false ;; esac && { source "$_LOKI_SCRIPT_DIR/lib/help-core.sh"; help_topic_text "$1"; }; then
-                :
+            elif case "${1:-}" in providers|exit-codes|renamed) true ;; *) false ;; esac; then
+                _help_page "$1"
             elif [ -n "${1:-}" ]; then
                 # `loki help <command>` reaches the command's own help. Before
                 # this, $1 was read only for the literal "aliases" and otherwise

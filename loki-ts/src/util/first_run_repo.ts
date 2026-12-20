@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { safeGitRun } from "./safe_git.ts";
 
 export const NOT_A_REPO = (dir: string): string => `not a git repository: ${dir} is not inside a git work tree; run loki from inside a git checkout`;
-const NON_EMPTY_FIX = (dir: string): string => `${NOT_A_REPO(dir)}. This folder is not empty, so loki will not initialise it; run: git init && git add . && git commit -m init`;
+const NON_EMPTY_FIX = (dir: string): string => `${NOT_A_REPO(dir)}. This folder is not empty, so loki will not initialise it; run git init, then git add the files you want in the first commit (check for .env files and keys first), then git commit -m init`;
 
 // OS metadata files Finder/Explorer drop into a folder the user considers empty.
 const OS_METADATA = new Set([".DS_Store", ".localized", "Thumbs.db", "desktop.ini"]);

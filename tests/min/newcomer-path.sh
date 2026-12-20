@@ -54,12 +54,12 @@
 #   23. autonomy/route.sh: accept --engine legacy again: the --engine legacy and LOKI_ENGINE=legacy refusal route checks fail.
 #   24. retired with the legacy engine (#777).
 #   25. loki-ts/src/commands/start.ts: the PRD_MAX refusal put back: the two over-100000-byte --dry-run checks fail.
-#   First screen: in an empty folder with no git and a fresh HOME, `loki --help` exits 0, lists exactly the commands with
-#              real-run or suite evidence (start status verify verify-pr stop doctor control), points a new user at
+#   First screen: in an empty folder with no git and a fresh HOME, `loki --help` exits 0, lists exactly the 11 core commands
+#              (start chat status verify receipt stop undo deploy doctor config control), points a new user at
 #              `loki doctor --fix`, shows none of the old front-page commands as a row (edit quick setup models plan resume
 #              cost), and each of those old names still runs (--help exits 0).
-#   26. autonomy/lib/help-core.sh: add a `quick` row to help_core_commands: the first-screen rows check fails.
-#   27. autonomy/lib/help-core.sh: drop the `loki doctor --fix` hint: the first-screen hint check fails.
+#   26. registry.ts: cmd("quick", "HIDE" ...) to "KEEP": the first-screen rows check fails.
+#   27. registry.ts renderHelp: drop the "Start here: loki doctor --fix" line: the first-screen hint check fails.
 #   28. bin/loki: make `edit` exit 2: the old-names-still-run check fails.
 #   29. bin/loki (#759): drop the `--` stop from the --verbose banner scan: the start --brief=--verbose route check fails.
 # No network, no model, no real key: the fake key never leaves the machine (stubs answer every call).
@@ -176,6 +176,11 @@ grep -q 'gh auth login' "$ROOT/README.md" && grep -q 'gh auth login' "$ROOT/docs
 out="$(cd "$T" && "${doc_env[@]}" bash "$ROOT/bin/loki" doctor 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "L050 loki doctor exits 0 with only a key, no python3, no jq" || { bad "loki doctor exited $rc on a key-only host"; printf '%s\n' "$out" | grep -E 'FAIL|^  - ' | sed 's/^/    | /'; }
 has "L034 loki doctor names loki \"<goal>\" on the bundled SDK" "$out" 'loki "<goal>" needs no separate CLI'
+# First hour: a setup that never asked for an integration is not warned about it, Bun is a required tool, and the one next step is the one command.
+case "$out" in *"WARN"*"ChromaDB"*|*"WARN"*"OTEL"*|*"WARN"*"sentrux"*|*"WARN"*"LSP servers"*|*"WARN"*"MCP SDK"*|*"WARN"*"LOKI_MODEL_OVERRIDE"*|*"newer than the qualified"*) bad "doctor warns about an integration the default path does not use" ;; *) ok "doctor shows no warning row for an integration nobody turned on" ;; esac
+has "doctor lists Bun under Required" "$(printf '%s\n' "$out" | sed -n '/^Required:/,/^AI Providers:/p')" "Bun (>= 1.3)"
+has "doctor ends with one next step: loki \"<goal>\"" "$out" 'Next: loki "<goal>"'
+case "$out" in *quickstart*|*"loki demo"*) bad "doctor still names quickstart or demo" ;; *) ok "doctor names neither quickstart nor demo" ;; esac
 
 # L034 e2e + L050: `loki "<goal>"` on the bundled SDK path, no claude, python3 or jq; and a control run with them.
 run_goal() { # run_goal <repo> <PATH> -> RC, OUT
@@ -473,13 +478,14 @@ out="$(cd "$REPO" && "${l009_env[@]}" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" 
 [ "$rc" -eq 0 ] && ok "--dry-run on a PRD over 100000 bytes previews it (exit 0)" || bad "--dry-run on a PRD over 100000 bytes exited $rc: $(tail -2 <<< "$out")"
 case "$out" in *"over the 100000-byte limit"*|*"legacy engine"*) bad "--dry-run on a PRD over 100000 bytes still names a size limit or the legacy engine" ;; *) ok "--dry-run on a PRD over 100000 bytes names no size limit and no legacy engine" ;; esac
 
-# First screen of a new user: empty folder, fresh HOME, no git. The front page lists the commands with real-run or suite evidence; old names still run.
+# First screen of a new user: empty folder, fresh HOME, no git. The front page is the 11 core commands from the registry; old names still run.
 FS="$T/first-screen"; mkdir -p "$FS"
 out="$(cd "$FS" && bash "$ROOT/bin/loki" --help 2>&1 </dev/null)"; rc=$?
 [ "$rc" -eq 0 ] && ok "first screen: loki --help in an empty folder exits 0" || bad "first screen: loki --help exited $rc"
 fs_rows="$(printf '%s\n' "$out" | awk '/^  [a-z]/ && $1 != "loki" { print $1 }' | sort | tr '\n' ' ')"
-[ "$fs_rows" = "control doctor start status stop verify verify-pr " ] && ok "first screen: the commands with real-run or suite evidence (the code-only core commands are in loki help all)" || bad "first screen rows: '$fs_rows'"
-has "first screen: points a new user at loki doctor --fix" "$out" "first run: loki doctor --fix"
+[ "$fs_rows" = "chat config control deploy doctor receipt start status stop undo verify " ] && ok "first screen: the 11 core commands, receipt and verify among them, no maturity commentary" || bad "first screen rows: '$fs_rows'"
+has "first screen: points a new user at loki doctor --fix, then the goal" "$out" 'Start here: loki doctor --fix, then loki "<goal>"'
+case "$out" in *"Not yet proven"*|*"Evidence:"*) bad "first screen carries maturity commentary" ;; *) ok "first screen says nothing about which commands are proven" ;; esac
 old_bad=""
 for c in edit quick setup models plan resume cost; do
     (cd "$FS" && bash "$ROOT/bin/loki" "$c" --help >/dev/null 2>&1 </dev/null) || old_bad="$old_bad $c"
