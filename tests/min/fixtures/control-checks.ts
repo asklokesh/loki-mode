@@ -5,9 +5,15 @@
 // The browser is the installed Chrome, else Playwright's own. With neither, K6 to K8 print SKIP here and FAIL in CI.
 // Planted defects (run 2026-12-19 on a scratch copy holding lanes A, D and E's work in progress, each restored after; the legs that went red):
 //   P1 Checks.tsx checkRows sorts by time only: K1, K2, K4b, K7. P2 the empty state is dropped: K3. P3 verify_pr.ts checkRunFor renames its Why heading:
-//   K4, K4b, K7. P4 a check with no kind and a neutral conclusion reads Not proven: K1, K2, K5. P5 a test cut short can still be copied: K4b.
+//   K4, K4b, K7. P4 a check with no kind and a neutral conclusion reads Not proven: K1. P5 a test cut short can still be copied: K4b.
 //   P6 each filter shows the count of the whole list: K5. P7 rows carry aria-selected, which a link may not: K6, K7. P8 the focus does not follow an
 //   opened row on a phone: K7. P9 Refresh asks without refresh=1: K8.
+//   P10 to P24 (run 2026-12-19 on a scratch merge of the five lanes): P10 a Verified check ignores its conclusion: K1. P11 red without a kind reads A test
+//   fails: K1, K2, K3, K5, K7. P12 an all clear over results that cannot be sorted: K3. P13 an all clear that claims every repository: K3. P14 a link whose
+//   repository could not be read says merged or closed: K3, K7b. P15 nothing is drawn while a link is read: K3, K7b. P16 a failed list of repositories is
+//   dropped: K3. P17 an added repository goes last: K8. P18 the focus jumps to the old row when a filter is pressed: K7. P19 the reason stays behind Details:
+//   K4. P20 the sign-in hint on every gh sentence: K3. P21 the placeholder can be copied: K4. P22 a row is marked while the detail is hidden: K2, K7.
+//   P23 Escape acts behind the open menu: K7. P24 "Checked 6m ago" is read aloud: K4.
 // Usage: bun control-checks.ts <repo root>   (LOKI_CHECKS_SHOTS=<dir> also writes screenshots, desktop and 375 px, light and dark)
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -241,7 +247,8 @@ try {
         await page.keyboard.press("j"); eq(await key(page), "#checks?pr=acme/api#4", "j opens the second row, the first is already shown");
         await page.keyboard.press("ArrowUp"); eq(await key(page), "#checks?pr=acme/web#13", "the arrow goes back up");
         await page.keyboard.press("Escape"); eq(await key(page), "#checks", "Escape");
-        await page.keyboard.press("j"); await page.focus('.filters button:has-text("Not proven")'); await page.keyboard.press("Enter"); await page.waitForSelector('.filters button[aria-pressed="true"]:has-text("Not proven")');
+        await page.evaluate("location.hash = '#checks?show=all&pr=acme%2Fweb%2314'"); await page.waitForSelector('.detail h2:has-text("Round prices")'); // the open row stays in the list under the filter
+        await page.focus('.filters button:has-text("Not proven")'); await page.keyboard.press("Enter"); await page.waitForSelector('.filters button[aria-pressed="true"]:has-text("Not proven")');
         await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"); ok(String(await page.evaluate("document.activeElement.textContent")).startsWith("Not proven"), "a filter keeps the focus");
       } finally { await close(); }
       const ph = await open("phone", "light", "checks");
@@ -264,7 +271,7 @@ try {
           await page.waitForSelector(`.detail:has-text("${text}")`); ok(await page.isVisible(".detail .back"), "the way back"); ok(!(await page.innerText(".detail")).includes("merged or closed"), `"${text}" is not "merged or closed"`);
           if (shots) await page.screenshot({ path: join(shots, `phone-link-${text.replace(/\W+/g, "-").slice(0, 20)}.png`) });
           await then?.(page);
-        } finally { await close(); delete says["acme/web"]; }
+        } finally { go(); await close(); delete says["acme/web"]; } // go: an answer still held back would keep the server, and this run, from ending
       };
       await see(async () => { await held; return Response.json(live(answer("acme/web", WEB))); }, "Reading GitHub", async (p) => { go(); await p.waitForSelector('.detail h2:has-text("Retry a failed login once")'); });
       await see(() => Response.json({ error: "loopback only" }, { status: 403 }), "only when you open the Hub on that machine");
