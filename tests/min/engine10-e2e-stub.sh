@@ -4923,30 +4923,30 @@ const np = [`reviewer finding still open after the fix: ${f1}`, `reviewer findin
 const receipt = { verdict: "PARTIAL", not_proven: np, issue_acceptance: Array.from({ length: 17 }, () => ({ status: "met" })), proof_rerun: { exit: 0 },
   checks: [{ name: chk, result: "not_run", reason: "no tests executed: every test in the file was skipped (the suite needs DATABASE_URL)" }],
   held_by: [{ kind: "open note", detail: np[0] }, { kind: "open note", detail: np[1] }, { kind: "review open", detail: np[0] }, { kind: "review open", detail: np[1] }, { kind: "check not run", detail: chk }] };
-const dl = h.displayLabel(h.displayFactsOf([], receipt, "PARTIAL"));
-const lines = dl.items.map(h.itemLine);
-say(!lines.some((l) => /choice open/.test(l)) && lines.filter((l) => l.startsWith("a reviewer finding is still open: ")).length === 2 && lines.some((l) => l.includes(f1)) && lines.some((l) => l.includes(f2)), "DELIVER-ENG C: each open reviewer finding is one named line, never \"the issue left a choice open\"", lines.join(" ; "));
-say(dl.label === "PARTIAL" && dl.reason === "2 left to finish, 1 to check" && dl.items.length === 3, "DELIVER-ENG C: the reason names both classes (2 left to finish, 1 to check) and they total the item lines (3)", `${dl.reason} / ${dl.items.length}`);
-say(lines.some((l) => l === `a check did not run: ${chk} (no tests executed: every test in the file was skipped (the suite needs DATABASE_URL)). Run this check yourself before you merge`), "DELIVER-ENG C: a check that did not run says why, from its recorded reason", lines.join(" ; "));
-say(lines.every((l) => /\. (Fix|Run|Check|Confirm|Bring)[^.]*$/.test(l)), "DELIVER-ENG C: every item line ends with the one thing to do", lines.join(" ; "));
-const dup = h.displayLabel(h.displayFactsOf([], { ...receipt, held_by: [{ kind: "review open", detail: "review block open: the last review of this change in the run was a block" }, { kind: "review open", detail: "the follow-up review did not say which earlier findings are closed" }] }, "PARTIAL"));
-const dl2 = dup.items.map(h.itemLine);
-say(dup.items.length === 1 && dl2[0] === "review findings from the coding stage are still open (x2). Run loki start on this task again to finish it" && dup.reason === "1 left to finish", "DELIVER-ENG C: two holds that read as the same line print once, with x2, and count once", `${dl2.join(" ; ")} / ${dup.reason}`);
+const ev = (nps, verdict) => [{ v: 1, seq: 0, ts: "t", run: "r", type: "run.started", stage: null, data: {} }, { v: 1, seq: 1, ts: "t", run: "r", type: "run.completed", stage: null, data: { verdict, not_proven: nps } }];
+const res = (id, nps, verdict, rc) => h.runResultOf({ runId: id, events: ev(nps, verdict), receipt: rc });
+const r = res("e10-x", np, "PARTIAL", { ...receipt, run_id: "e10-x" }), lines = r.left.map((i) => i.what), rows = o.endOfRun(r);
+say(!lines.some((l) => /choice open/.test(l)) && lines.filter((l) => l.startsWith("a reviewer finding is still open: ")).length === 2 && lines.some((l) => l.endsWith(f1.replace(/^DEFECT: /, ""))) && lines.some((l) => l.endsWith(f2.replace(/^DEFECT: /, ""))), "DELIVER-ENG C: each open reviewer finding is one named line, never \"the issue left a choice open\"", lines.join(" ; "));
+say(r.label === "PARTIAL" && r.left.length === 3 && rows.some((l) => /^Left: +3 things$/.test(l)), "DELIVER-ENG C: the Left row counts every open item (3) and each is listed under it", `${r.label} / ${r.left.length}`);
+say(lines.some((l) => l === `a check did not run: ${chk} (no tests executed: every test in the file was skipped (the suite needs DATABASE_URL))`), "DELIVER-ENG C: a check that did not run says why, from its recorded reason", lines.join(" ; "));
+say(r.next.say === "Start it again with the same words; it works on what is left" && r.who === "loki", "DELIVER-ENG C: one next step, and whose turn it is, for a run that left work for Loki", JSON.stringify([r.next, r.who]));
+const dup = res("e10-d", [], "PARTIAL", { ...receipt, run_id: "e10-d", held_by: [{ kind: "review open", detail: "review block open: the last review of this change in the run was a block" }, { kind: "review open", detail: "the follow-up review did not say which earlier findings are closed" }] });
+say(dup.left.length === 1 && dup.left[0].what === "review findings from the coding stage are still open", "DELIVER-ENG C: two holds that read as the same line print once and count once", JSON.stringify(dup.left.map((i) => i.what)));
 const pnp = "PR not opened: engine10-push.sh push-pr failed (exit 2): engine10-push: push refused or failed (rc=1): git push failed: remote: Internal Server Error | error: failed to push some refs";
-const sum = o.formatSummary({ pr: null, prFailed: o.prFailureOf([...np, pnp], "e10-x1"), verdict: "PARTIAL", outcome: "PARTIAL", receipt: { sha: "ab".repeat(32), signed: true }, notProven: [...np, pnp], flaky: [], display: dl, cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] });
-const sl = sum.split("\n"), at = sl.findIndex((l) => l.startsWith("PR:"));
-say(at > 0 && /^PR: +not opened; the work is safe on branch loki\/e10-x1$/.test(sl[at]) && /^ +why: push refused or failed \(rc=1\): git push failed: remote: Internal Server Error \| error: failed to push some refs$/.test(sl[at + 1]) && /^ +publish it: loki start --resume e10-x1$/.test(sl[at + 2]), "DELIVER-ENG B: a pull request that could not be opened is its own PR line: the branch, git'"'"'s words, the publish command", sum);
-say(sl.filter((l) => l.includes("PR not opened") || l.includes("push refused")).length === 1 && !sl.slice(0, at).some((l) => /push|PR not opened/.test(l)), "DELIVER-ENG B: the push failure is said once, on the PR line, never as one of the items", sum);
-const fl = o.formatSummary({ pr: null, prFailed: o.prFailureOf([pnp], "e10-x2"), verdict: "VERIFIED", outcome: "VERIFIED", receipt: { sha: "ab".repeat(32), signed: true }, notProven: [pnp], flaky: [], cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] });
-say(!/NOT PROVEN|also:/.test(fl) && fl.includes("publish it: loki start --resume e10-x2"), "DELIVER-ENG B: on a VERIFIED run the push failure is not a NOT PROVEN line either", fl);
-const den = o.formatSummary({ pr: null, prFailed: o.prFailureOf(["PR not opened: policy denied (pr: deny)"], "e10-x3"), verdict: "VERIFIED", outcome: "VERIFIED", notProven: ["PR not opened: policy denied (pr: deny)"], flaky: [], cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] });
-say(den.includes("why: policy denied (pr: deny)") && !den.includes("publish it:") && o.publishableNote(pnp) && !o.publishableNote("PR not opened: continue: x moved"), "DELIVER-ENG B: a policy deny or a moved draft gets no publish command (a second try meets the same refusal)", den);
-const cn = h.displayLabel(h.displayFactsOf([], { ...receipt, not_proven: [`not run: ${chk} (no tests executed)`], held_by: [{ kind: "check not run", detail: chk }, { kind: "verify not proven", detail: `not run: ${chk} (no tests executed)` }] }, "PARTIAL"));
-say(cn.items.length === 1 && cn.disclosures === 0, "DELIVER-ENG C: a check that did not run, named by held_by and by its verify line, is one item and no disclosure", JSON.stringify(cn.items.map(h.itemLine)) + " " + cn.disclosures);
-say(o.formatSummary({ pr: null, verdict: "VERIFIED", outcome: "VERIFIED", notProven: [], flaky: [], cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] }).split("\n").some((l) => /^PR: +none$/.test(l)) && o.prFailureOf(["a"], "e10-x") === null, "DELIVER-ENG B: a run with no push failure keeps \"PR: none\"");
+const failedLine = "the pull request could not be opened: push refused or failed (rc=1): git push failed: remote: Internal Server Error | error: failed to push some refs";
+const sr = res("e10-x1", [...np, pnp], "PARTIAL", { ...receipt, run_id: "e10-x1" }), srows = o.endOfRun(sr);
+say(sr.left.filter((i) => i.what === failedLine).length === 1 && srows.filter((l) => l.includes("push refused")).length === 1 && sr.next.command === "loki start --resume e10-x1" && /^The work is safe on loki\/e10-x1; open its pull request/.test(sr.next.say), "DELIVER-ENG B: a pull request that could not be opened is one item, said once, with git'"'"'s words, and the next step is the branch and the publish command", srows.join(" | "));
+const vr = res("e10-x2", [pnp], "VERIFIED", { verdict: "VERIFIED", run_id: "e10-x2" }), vrows = o.endOfRun(vr);
+say(vr.label === "VERIFIED" && !vrows.some((l) => /NOT PROVEN|also:/.test(l)) && vr.next.command === "loki start --resume e10-x2" && vr.left.length === 1, "DELIVER-ENG B: on a VERIFIED run the push failure is the one thing left, never a NOT PROVEN line, and the publish command is the next step", vrows.join(" | "));
+const dr = res("e10-x3", ["PR not opened: policy denied (pr: deny)"], "VERIFIED", { verdict: "VERIFIED", run_id: "e10-x3" });
+say(dr.left.length === 1 && dr.left[0].what.includes("pr: deny") && dr.next.command === null && !/loki start --resume/.test(JSON.stringify(dr.next)) && o.publishableNote(pnp) && !o.publishableNote("PR not opened: continue: x moved"), "DELIVER-ENG B: a policy deny or a moved draft gets no publish command (a second try meets the same refusal)", JSON.stringify([dr.left, dr.next]));
+const cn = res("e10-c", [`not run: ${chk} (no tests executed)`], "PARTIAL", { ...receipt, run_id: "e10-c", not_proven: [`not run: ${chk} (no tests executed)`], held_by: [{ kind: "check not run", detail: chk }, { kind: "verify not proven", detail: `not run: ${chk} (no tests executed)` }] });
+say(cn.left.length === 1, "DELIVER-ENG C: a check that did not run, named by held_by and by its verify line, is one item", JSON.stringify(cn.left.map((i) => i.what)));
+const ok1 = res("e10-ok", [], "VERIFIED", { verdict: "VERIFIED", run_id: "e10-ok" });
+say(!o.endOfRun(ok1).some((l) => /^PR:/.test(l)) && ok1.left.length === 0 && o.prFailureOf(["a"], "e10-x") === null, "DELIVER-ENG B: a run with no push failure has nothing left and no PR row");
 ' 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$DE_U" || { bad "DELIVER-ENG B/C unit script crashed"; printf '%s\n' "$DE_U" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$DE_U")" = 11 ] || bad "DELIVER-ENG B/C unit script produced $(grep -c '^OK ' <<< "$DE_U") passing legs, want 11"
+[ "$(grep -c '^OK ' <<< "$DE_U")" = 10 ] || bad "DELIVER-ENG B/C unit script produced $(grep -c '^OK ' <<< "$DE_U") passing legs, want 10"
 while IFS= read -r line; do case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac; done <<< "$DE_U"
 # B end to end (real bin/loki, stub provider, local bare origin): the origin rejects the run branch (a pre-receive hook), so the run ends with no
 #    pull request; its summary says where the work is, git's words and the publish command; after the origin accepts again, `loki start --resume
@@ -4965,9 +4965,9 @@ de_loki() { (cd "$DEP/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODE
     LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$DEP/k.pem" ${DE_TO[@]+"${DE_TO[@]}"} bash "$ROOT/bin/loki" "$@" 2>&1); }
 DEP_OUT="$(de_loki "$TASK")"
 DEP_ID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$DEP/repo/.loki/engine.json" 2>/dev/null)"
-DEP_PR="$(grep -A2 '^PR:' <<< "$DEP_OUT")"
-case "$DEP_PR" in "PR:"*"not opened; the work is safe on branch loki/$DEP_ID"*"why: push refused or failed (rc=1): push failed: remote: the test origin rejects loki branches today"*"publish it: loki start --resume $DEP_ID")
-    ok "DELIVER-ENG B e2e: a run whose push the origin rejects prints the branch, git's words and the publish command on its PR line" ;;
+DEP_PR="$(grep -E '^(Outcome|Left|Next):' <<< "$DEP_OUT")"
+case "$DEP_PR" in *"Left:"*"the pull request could not be opened: push refused or failed (rc=1): push failed: remote: the test origin rejects loki branches today"*"Next:"*"The work is safe on loki/$DEP_ID; open its pull request: loki start --resume $DEP_ID")
+    ok "DELIVER-ENG B e2e: a run whose push the origin rejects says so on its Left row with git's words, and the Next row names the branch and the publish command" ;;
     *) bad "DELIVER-ENG B e2e: PR line: $DEP_PR"; printf '%s\n' "$DEP_OUT" | tail -15 | sed 's/^/    | /' ;; esac
 [ -z "$(git --git-dir="$DEP/origin.git" for-each-ref refs/heads/loki/)" ] && ok "DELIVER-ENG B e2e: nothing reached the origin while it rejected" || bad "DELIVER-ENG B e2e: the origin holds a loki branch after a rejected push"
 # The publish on a GitHub origin (a copy of this repo whose origin names github.com; a stub push script logs each call and answers with a pull request
@@ -4978,17 +4978,18 @@ printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/gh-push.log"\ncase "$1" in push
 DEP_GH="$(cd "$ROOT/loki-ts" && LOKI_RECEIPT_SIGNING_KEY_FILE="$DEP/k.pem" LOKI_PR_LABEL=0 GH_CONFIG_DIR="$DEP/ghcfg" bun -e '
 const ro = await import("./src/util/run_outputs.ts"), pr = await import("./src/engine10/stages/pr.ts"), [repo, id, stub] = process.argv.slice(1);
 const outs = []; const rc = await ro.publishFinished(repo, id, { out: (l) => outs.push(l), runPr: (c, s) => pr.runPr(c, s, { pushScriptPath: stub }) });
-console.log("rc=" + rc + " " + outs.join("").trim());' "$DEP/repo-gh" "$DEP_ID" "$DEP/push-stub.sh" 2>&1)"
+const rec = (() => { try { return JSON.parse(require("node:fs").readFileSync(`${repo}/.loki/runs/${id}/published-pr.json`, "utf8")).url; } catch { return "none"; } })();
+console.log("rc=" + rc + " published " + rec + " " + outs.join("").trim());' "$DEP/repo-gh" "$DEP_ID" "$DEP/push-stub.sh" 2>&1)"
 DEP_TIP="$(git -C "$DEP/repo-gh" rev-parse "refs/heads/loki/$DEP_ID")"; DEP_MAIN="$(git -C "$DEP/repo-gh" rev-parse HEAD)"
 [ "$DEP_TIP" != "$DEP_MAIN" ] && grep -q "^status $DEP_TIP success\|^status $DEP_TIP pending .*loki/receipt\|^status $DEP_TIP failure" "$DEP/gh-push.log" && ! grep -q "^status $DEP_MAIN" "$DEP/gh-push.log" \
-    && ! grep -q "deep verify pending" "$DEP/gh-push.log" && case "$DEP_GH" in "rc=0 published run $DEP_ID: PR https://github.com/acme/fixture/pull/7"*) true ;; *) false ;; esac \
+    && ! grep -q "deep verify pending" "$DEP/gh-push.log" && case "$DEP_GH" in "rc=0 published https://github.com/acme/fixture/pull/7"*) true ;; *) false ;; esac \
     && ok "DELIVER-ENG B: a publish on a GitHub origin sets the receipt status on the run branch tip, not on the checkout's HEAD, and no pending deep-verify status" \
     || bad "DELIVER-ENG B: GitHub publish: $DEP_GH | tip ${DEP_TIP:0:12} main ${DEP_MAIN:0:12} | $(tr '\n' ';' < "$DEP/gh-push.log" 2>/dev/null | cut -c1-600)"
 DEP_SUM_BEFORE="$(shasum "$DEP/repo/.loki/runs/$DEP_ID/events.jsonl" | cut -d' ' -f1)"
 rm -f "$DEP/reject"
 DEP_PUB="$(de_loki start --resume "$DEP_ID"; echo "rc=$?")"
 DEP_HEAD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "$DEP/repo/.loki/runs/$DEP_ID/receipt.json" 2>/dev/null)"
-case "$DEP_PUB" in *"published run $DEP_ID: PR local://"*"rc=0") ok "DELIVER-ENG B e2e: loki start --resume <run id> publishes the finished run" ;; *) bad "DELIVER-ENG B e2e: publish: $DEP_PUB" ;; esac
+case "$DEP_PUB" in *"Outcome:    VERIFIED"*"Left:       nothing"*"PR:         local://"*"rc=0") ok "DELIVER-ENG B e2e: loki start --resume <run id> publishes the finished run: it ends VERIFIED with nothing left and the pull request on its PR row" ;; *) bad "DELIVER-ENG B e2e: publish: $DEP_PUB" ;; esac
 [ -n "$DEP_HEAD" ] && [ "$(git --git-dir="$DEP/origin.git" rev-parse -q --verify "refs/heads/loki/$DEP_ID")" = "$DEP_HEAD" ] && [ -f "$DEP/repo/.loki/runs/$DEP_ID/published-pr.json" ] \
     && [ "$(shasum "$DEP/repo/.loki/runs/$DEP_ID/events.jsonl" | cut -d' ' -f1)" = "$DEP_SUM_BEFORE" ] \
     && ok "DELIVER-ENG B e2e: the origin holds the run branch at the sealed head, published-pr.json is written and the signed log is untouched" \
@@ -5645,7 +5646,7 @@ try {
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/u1ultra.ts" "$ROOT" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "U1 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$out")" = 11 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 11"
+[ "$(grep -c '^OK ' <<< "$out")" = 11 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 10"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
