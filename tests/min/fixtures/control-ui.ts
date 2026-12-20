@@ -1726,10 +1726,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           for (const [name, url, ready] of at) {
             const p = await open(url, w, theme, ready);
             const check = async (what: string): Promise<void> => {
+              await snap(p, `${what}-${w}-${theme}`);
+              await p.setViewportSize({ width: w, height: 3600 }); // axe-core does not judge the contrast of text that is scrolled out of view
               await p.evaluate(axe);
               const v = await p.evaluate(async () => (await (globalThis as any).axe.run(document, { resultTypes: ["violations"] })).violations.map((x: any) => `${x.id}: ${x.nodes.slice(0, 3).map((n: any) => `${n.target.join(" ")} ${(n.any[0] ?? n.all[0] ?? n.none[0])?.message ?? ""}`).join(" | ")}`));
               for (const x of v as string[]) bad.push(`${what} ${w} ${theme}: ${x}`);
-              await snap(p, `${what}-${w}-${theme}`);
             };
             await check(name);
             if (name === "overview" && w === 375) { await p.click(".menubtn"); await p.waitForSelector(".app.nav-open"); await check("drawer"); }
