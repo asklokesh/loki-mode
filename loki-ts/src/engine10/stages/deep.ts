@@ -334,6 +334,7 @@ export async function compareAppWithBase(ctx: RunContext, signal: AbortSignal, c
   if (boot && taken) return notRun(boot, "another program on this machine already uses the app's port");
   for (const c of red) c.base_compare = "not_measured";
   if (opts.noBaseMeasure || signal.aborted) return;
+  if (sharedVolumes(ctx.repoDir)) return; // the base copy's app would write to the same data
   await withDeepBase(ctx, changed, async (dir, link) => {
     const dirs = [".", ...listDirs(ctx.repoDir).filter((d) => existsSync(join(dir, d)))].filter((d) => DEP_DIRS.some((x) => existsSync(join(ctx.repoDir, d, x))));
     if (!dirs.every((d) => link(join(dir, d)))) return; // the base cannot get its dependencies: a failure there would say nothing
@@ -343,6 +344,11 @@ export async function compareAppWithBase(ctx: RunContext, signal: AbortSignal, c
     const mine = appErrors(headLog, ctx.repoDir), theirs = appErrors(r.log ?? "", dir);
     if (boot && of("app boot") === "fail" && mine.size > 0 && mine.size === theirs.size && [...mine.keys()].every((k) => theirs.has(k))) notRun(boot, `the app does not start on this machine with or without the change, with the same error: ${[...mine.values()].at(-1)!.slice(0, 160)}`);
   });
+}
+/** True when the compose file names a volume outside its own project (external, or with a fixed name), or cannot be read: an older app started beside it could change the user's data. */
+export function sharedVolumes(repoDir: string): boolean {
+  const f = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"].map((n) => join(repoDir, n)).filter((p) => existsSync(p));
+  try { return f.some((p) => Object.values(((Bun.YAML.parse(readFileSync(p, "utf8")) as { volumes?: Record<string, { external?: unknown; name?: unknown } | null> } | null)?.volumes ?? {})).some((v) => v !== null && typeof v === "object" && (v.external !== undefined || v.name !== undefined))); } catch { return true; }
 }
 /** Copies what git does not track from the checkout into the base copy (which only this user can read, and which is removed right after). Dependency folders are linked instead, and caches are left out. False when something could not be copied whole: the base would then start with less. */
 export function copyUntracked(from: string, to: string): boolean {

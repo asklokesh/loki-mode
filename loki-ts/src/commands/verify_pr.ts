@@ -520,7 +520,7 @@ const PIP = "python -m pip install --no-cache-dir --disable-pip-version-check --
 function requirementFiles(dir: string, file: string, seen: Set<string> = new Set()): string[] {
   if (seen.has(file) || seen.size > 50 || file.startsWith("../") || !lstatOr(join(dir, file))?.isFile()) return [];
   seen.add(file);
-  for (const m of readText(join(dir, file)).matchAll(/^\s*(?:-r|-c|--requirement|--constraint)[ \t=]*([^\s#]+)/gm)) requirementFiles(dir, normalize(join(dirname(file), m[1]!)), seen);
+  for (const l of requirementLines(join(dir, file))) { const m = /^(?:-r|-c|--requirement|--constraint)[ \t=]*(\S+)$/.exec(l); if (m && /\.(?:txt|in|pip|cfg)$/.test(m[1]!)) requirementFiles(dir, normalize(join(dirname(file), m[1]!)), seen); }
   return [...seen];
 }
 /** What to install for one tree, from its manifests and lockfiles read as data: the files to give the install container (only manifests, lockfiles and package manager settings, never source) and the command it runs. The package managers run no install script: npm, pnpm and yarn run with --ignore-scripts (pnpm also --ignore-pnpmfile), pip prefers wheels and builds a source package when there is no wheel (in this container: no token, none of the repository's source), and the project itself is never installed, go only downloads modules. Null when nothing needs installing. */
@@ -618,11 +618,11 @@ export function requirementLines(path: string): string[] {
   if (part) out.push(part);
   return out.map((l) => l.replace(/(?:^|\s+)#.*$/, "").trim()).filter((l) => l !== "");
 }
-/** True for a package source that only unpacks an archive: a .tgz address that no tool reads as a git host's repository. */
-const archiveUrl = (u: string): boolean => { try { const x = new URL(u), p = x.pathname.split("/").filter(Boolean); return /^https?:$/.test(x.protocol) && /\.(?:tgz|tar\.gz)$/.test(x.pathname) && !/(?:^|\.)codeload\./.test(x.hostname) && !(/(?:^|\.)(?:github\.com|gitlab\.com|bitbucket\.org|sr\.ht)$/.test(x.hostname) && p.length < 4); } catch { return false; } };
+/** True for a package source that only unpacks an archive: a .tgz address, and never one on a git host, which npm can read as a repository. */
+const archiveUrl = (u: string): boolean => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && /\.(?:tgz|tar\.gz)$/.test(x.pathname) && !/(?:^|\.)codeload\./.test(x.hostname) && !/(?:^|\.)(?:github\.com|gitlab\.com|bitbucket\.org|sr\.ht)$/.test(x.hostname); } catch { return false; } };
 /** A dependency range in a package.json that names a version, a tag or a place inside the repository: no address, no git host, no owner/repo short form. */
 const plainSpec = (v: string): boolean => /^(?:workspace:|catalog:|file:|link:|portal:)/.test(v) || /^npm:(?:@[\w.-]+\/)?[\w.-]+(?:@[^/:]*)?$/.test(v) || !/[/:]/.test(v);
-const specsOf = (j: Record<string, unknown> | null): string[] => { const out: string[] = [], walk = (v: unknown, k: string): void => { if (typeof v === "string") out.push(`${k}\0${v}`); else if (v && typeof v === "object") for (const [n, x] of Object.entries(v)) walk(x, `${k}>${n}`); }; for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions", "pnpm"]) walk(j?.[k], k); return out; };
+const specsOf = (j: Record<string, unknown> | null): string[] => { const out: string[] = [], walk = (v: unknown, k: string): void => { if (typeof v === "string") out.push(`${k}\0${v}`); else if (v && typeof v === "object") for (const [n, x] of Object.entries(v)) walk(x, `${k}>${n}`); }; for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions"]) walk(j?.[k], k); walk((j?.["pnpm"] as { overrides?: unknown } | undefined)?.overrides, "pnpm.overrides"); return out; };
 /** Every package source a lockfile names, read the way the package manager reads it (an escaped letter is that letter), each with the package it is for. Null when it cannot be read. */
 function lockSources(path: string): string[] | null {
   const text = readText(path), name = basename(path), plain = (s: string): string => s.replace(/\\u\{?([0-9a-f]{1,6})\}?|\\x([0-9a-f]{2})/gi, (_, a: string | undefined, b: string | undefined) => { const n = parseInt(a ?? b!, 16); return n <= 0x10ffff ? String.fromCodePoint(n) : ""; });
@@ -641,7 +641,7 @@ function lockSources(path: string): string[] | null {
     let docs: unknown; try { docs = Bun.YAML.parse(text); } catch { return null; }
     return (Array.isArray(docs) ? docs : [docs]).flatMap((d) => Object.entries(((d as Record<string, unknown> | null)?.["packages"] ?? {}) as Record<string, { resolution?: Record<string, unknown> }>).flatMap(([k, v]) => { const r = v?.resolution ?? {}; return r["repo"] !== undefined || r["commit"] !== undefined || r["type"] === "git" ? [`${k}\0git ${String(r["repo"] ?? "")}`] : typeof r["tarball"] === "string" ? [`${k}\0${r["tarball"]}`] : []; }));
   }
-  if (name === "yarn.lock") return plain(text).split("\n").flatMap((l) => { const m = /^\s+"?resolved"?\s+"?([^"\s]+)"?/.exec(l); return m ? [`\0${m[1]!}`] : []; });
+  if (name === "yarn.lock") return plain(text).split("\n").flatMap((l) => { const m = /^\s+"?resolved"?\s+"?([^"\s]+)"?/.exec(l); return m ? [`\0${m[1]!}`] : /^\S.*:$/.test(l) ? l.slice(0, -1).split(/,\s*/).map((s) => s.replace(/^"|"$/g, "").replace(/^@?[^@]+@/, "")).filter((s) => !plainSpec(s)).map((s) => `\0${s}`) : []; });
   return plain(text).split("\n").filter((l) => /git\+|github:|git@|ssh:|:\/\//.test(l)).map((l) => `\0${l.trim()}`);
 }
 /** Why the pull request's own dependencies cannot be installed where there is a network, or null: it picks the program that installs by something else than a version, changes a setting of pnpm beside its dependencies, or adds a package from git, which is built on the way in. */
@@ -706,7 +706,7 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
   const same = old !== null && !("blocked" in old) && old.cmd === full.cmd && old.files.join("\0") === full.files.join("\0") && (old === full || full.files.every((f) => sameBytes(join(dir, f), join(baseDir!, f))));
   if (!same) {
     const lines = (d: string, p: typeof full): string[] => [...(kind === "python" ? p.files.flatMap((f) => requirementLines(join(d, f))) : []), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1))].map((l) => l.trim());
-    const had = new Set(old !== null && !("blocked" in old) ? lines(baseDir!, old) : []), odd = kind === "python" ? lines(dir, full).filter((l) => !had.has(l) && !l.startsWith("#") && (/[a-z][a-z0-9+.-]*:\/\//i.test(l) || /^(?:git\+|file:|\.{0,2}\/(?!deps|repo))|@\s*file:/i.test(l) || (/^-/.test(l) && !/^(?:-r|-c|--requirement|--constraint)(?:\s|=)|^--hash=/.test(l)))) : [];
+    const had = new Set(old !== null && !("blocked" in old) ? lines(baseDir!, old) : []), odd = kind === "python" ? lines(dir, full).filter((l) => !had.has(l) && !l.startsWith("#") && (/[a-z][a-z0-9+.-]*:\/\//i.test(l) || /^(?:git\+|file:|\.{0,2}\/(?!deps|repo))|@\s*file:/i.test(l) || (/^-/.test(l) ? !/^(?:-r|-c|--requirement|--constraint)(?:\s|=)|^--hash=/.test(l) : /[\/\\]|\.(?:whl|zip|tgz|tar(?:\.\w+)?|tbz2?|txz)\s*(?:$|[;\[])/i.test(l.replace(/\s+--hash=\S+/g, "").replace(/;.*$/, ""))))) : [];
     const bad = kind === "node" ? headSettingsProblem(dir, full.files, baseDir!) : null;
     if (bad !== null) return { blocked: bad };
     if (odd.length > 0) return { blocked: `the pull request adds a dependency that is not from the package index, or an option for pip, and Loki does not install either: ${odd.slice(0, 3).map((x) => x.slice(0, 80)).join(", ")}` };

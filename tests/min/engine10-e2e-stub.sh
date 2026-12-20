@@ -3076,6 +3076,8 @@ const UN = join(T, "d765-untracked"); rmSync(UN, { recursive: true, force: true 
 spawnSync("git", ["init", "-q", join(UN, "a")]); writeFileSync(join(UN, "a/.gitignore"), ".env\nnode_modules\n"); writeFileSync(join(UN, "a/.env"), "K=1\n"); writeFileSync(join(UN, "a/node_modules/x/i.js"), "x");
 const un1 = dp.copyUntracked(join(UN, "a"), join(UN, "b")), un2 = existsSync(join(UN, "b/.env")) && !existsSync(join(UN, "b/node_modules")); writeFileSync(join(UN, "a/big.env.local"), "x".repeat(6 * 1024 * 1024));
 res("DEEP-765 app: the base copy gets .env and not the dependency folders; a file it cannot get leaves the comparison open", un1 === true && un2 && dp.copyUntracked(join(UN, "a"), join(UN, "b")) === false, JSON.stringify([un1, un2]));
+const SV = join(T, "d765-volumes"); mkdirSync(SV, { recursive: true }); const svol = [["volumes:\n  db:\n", false], ["volumes:\n  db: { external: true }\n", true], ["volumes:\n  db:\n    name: shop\n", true], ["services: {}\n", false], ["a: [\n", true]].map(([y, want]) => { writeFileSync(join(SV, "docker-compose.yml"), y as string); return dp.sharedVolumes(SV) === want; });
+res("DEEP-765 app: the base is not started when its app would share a volume with the user's own", svol.every(Boolean), JSON.stringify(svol));
 // Containers this start created are stopped again; containers that were up before it are left alone.
 const DK = join(T, "d765-docker"), dockerRun = async (already: boolean, ownProject?: string): Promise<string> => {
   rmSync(DK, { recursive: true, force: true }); mkdirSync(join(DK, "bin"), { recursive: true }); mkdirSync(join(DK, "app"), { recursive: true });
