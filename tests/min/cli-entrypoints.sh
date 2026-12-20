@@ -180,8 +180,12 @@ for typo in fix login build; do
 done
 [ -z "$dym_bad" ] && ok "did you mean offers core commands only" || bad "did you mean offered a non-core command:$dym_bad"
 case "$(run bin/loki doctr 2>&1 </dev/null)" in *"Did you mean 'loki doctor'"*) ok "did you mean still catches a typo of a core command" ;; *) bad "did you mean no longer catches doctr" ;; esac
-bash_known="$(sed -n 's/^    local known="\(.*\)"$/\1/p' "$ROOT/autonomy/loki" | words)"
-[ "$bash_known" = "$core_sorted" ] && ok "the bash suggestion list is the 11 core commands" || bad "bash suggestion list: '$bash_known'"
+# A typo of a live command gets that command, including an everyday one that is not on the front page; the bash dispatcher asks the same registry.
+for pair in "updte:update" "verison:version" "doctr:doctor"; do
+    typo="${pair%%:*}"; want="${pair##*:}"
+    case "$(run bin/loki "$typo" 2>&1 </dev/null)" in *"Did you mean 'loki $want'?"*) ok "did you mean: $typo -> $want" ;; *) bad "did you mean: $typo did not suggest $want: $(run bin/loki "$typo" 2>&1 </dev/null | head -2 | tr '\n' ' ')" ;; esac
+done
+grep -q '^    local known=' "$ROOT/autonomy/loki" && bad "autonomy/loki keeps a second suggestion list" || ok "autonomy/loki keeps no second suggestion list"
 # One first command: the front page, the README and the first-hour page all send a new person to loki doctor --fix first.
 fc_bad=""
 for f in README.md docs/QUICKSTART.md; do grep -q 'loki doctor --fix' "$ROOT/$f" || fc_bad="$fc_bad $f"; done
@@ -194,11 +198,11 @@ set_page="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings 2>&1
 [ "$set_page" = "$(cat "$ROOT/docs/environment-variables.md")" ] && ok "docs/environment-variables.md is exactly what SETTINGS generates" || bad "docs/environment-variables.md differs from bun loki-ts/scripts/gen-command-lists.ts settings"
 set_unread=""
 for n in $(rb 'import { SETTINGS } from "./src/cli/registry.ts"; console.log(SETTINGS.map((s) => s.name).join(" "))'); do
-    (cd "$ROOT" && git grep -lq -F "$n" -- autonomy bin loki-ts/src providers packages/control-plane/src ':!loki-ts/src/cli/registry.ts') || set_unread="$set_unread $n"
+    (cd "$ROOT" && git grep -lq -F "$n" -- autonomy bin scripts loki-ts/src providers packages/control-plane/src ':!loki-ts/src/cli/registry.ts') || set_unread="$set_unread $n"
 done
 [ -z "$set_unread" ] && ok "every supported setting is read by code" || bad "settings listed but read by no code:$set_unread"
 set_count="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings-count 2>&1 | sed -n 's/^LOKI_ names read by the code: \([0-9]*\);.*/\1/p')"
-SET_CEILING=1202 # lower it when names are deleted; a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
+SET_CEILING=1249 # scripts/ is counted too (the verify limits live there); lower it when names are deleted; a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
 [ -n "$set_count" ] && [ "$set_count" -le "$SET_CEILING" ] && ok "the code reads $set_count LOKI_ names (ceiling $SET_CEILING)" || bad "the code reads ${set_count:-?} LOKI_ names, above the ceiling $SET_CEILING: register the new one in SETTINGS or lower the others"
 # The first-hour pages name no renamed or removed command, say Bun is required, and show the summary block the formatter prints.
 gone_names="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").flatMap((c) => [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]).join("|"))')"
@@ -898,5 +902,45 @@ else bad "loki intent show through bin/loki gave rc $ir_show_rc: $(tr '\n' '|' <
 [ "$ir_rec_rc" = 0 ] && grep -Eq '^recorded: [0-9a-f]{12}$' <<< "$ir_rec" && [ "$ir_stat_rc" = 0 ] && grep -q '^Intent Ledger: ' <<< "$ir_stat" && ! grep -q 'no intent has been recorded' <<< "$ir_stat" \
     && grep -q '^  show <run-id> ' <<< "$ir_help" && grep -q '^  record ' <<< "$ir_help" \
     && ok "loki intent record and status stay on the bash ledger through bin/loki (record writes, status reads it), and the help lists show" || bad "loki intent record/status gave: rec rc $ir_rec_rc '$ir_rec' / status rc $ir_stat_rc '$(head -2 <<< "$ir_stat" | tr '\n' '|')' / help '$(tr '\n' '|' <<< "$ir_help" | cut -c1-300)'"
+
+# ---- LANE 9 legs (12.0.0) ----
+# A config key the settings page names is read from the file the page names: set it in a loki.yaml and read the value back.
+# Plant: rename a key in SETTINGS (config: "budgets.per_run" to "budget.per_run"), or name .loki/config.yaml again.
+ck="$(rb '
+import { SETTINGS } from "./src/cli/registry.ts"; import { resolveCap } from "./src/e10ext/budget_cap.ts"; import { yamlRunCapS } from "./src/util/run_cap.ts";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs"; import { join } from "node:path"; import { tmpdir } from "node:os";
+const out: string[] = [];
+for (const s of SETTINGS.filter((x) => x.config)) {
+  const [a, b] = s.config!.split("."); const text = `${a}:\n  ${b}: 7\n`;
+  const dir = mkdtempSync(join(tmpdir(), "loki-ck-"));
+  try {
+    writeFileSync(join(dir, "loki.yaml"), text);
+    const got = s.config === "budgets.per_run" ? (resolveCap(null, dir, {}) as { usd?: number }).usd : s.config === "budgets.run_cap_s" ? yamlRunCapS(text) : "no reader named in this leg";
+    out.push(`${s.config}=${got}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+console.log(out.join(" "));')"
+[ "$ck" = "budgets.per_run=7 budgets.run_cap_s=7" ] && ok "every config key on the settings page is read back from loki.yaml ($ck)" || bad "a config key on the settings page is not read from loki.yaml: $ck"
+grep -q 'config.yaml' "$ROOT/docs/environment-variables.md" && bad "the settings page names .loki/config.yaml, which Loki does not read for these keys" || ok "the settings page names no config.yaml"
+# Every LOKI_ name the first-hour pages, the README and the printed help tell a person to set is a supported setting, or is on this short list of values that are refused or only described.
+# Plant: add LOKI_NOTHING_LISTED to README.md.
+supp="$(rb 'import { SETTINGS } from "./src/cli/registry.ts"; console.log(SETTINGS.map((s) => s.name).join(" "))')"
+unlisted=""
+for n in $( (cd "$ROOT" && cat README.md docs/QUICKSTART.md docs/INSTALLATION.md; run bin/loki help all; run bin/loki --help) 2>/dev/null | grep -o 'LOKI_[A-Z0-9_]*' | sort -u); do
+    case " $supp LOKI_ENGINE " in *" $n "*) ;; *) unlisted="$unlisted $n" ;; esac
+done
+[ -z "$unlisted" ] && ok "every LOKI_ name in README, the first-hour pages and the help is a supported setting (LOKI_ENGINE is the refused legacy value)" || bad "LOKI_ names told to a person but not in SETTINGS:$unlisted"
+# The program's own advice names a setting the page lists.
+for n in LOKI_SESSION_MODEL LOKI_ADDRESS_RULE_FILES LOKI_AUDIT_EXPECT_KID LOKI_AUDIT_VERIFIER LOKI_VPR_TIMEOUT; do
+    case " $supp " in *" $n "*) ;; *) bad "$n is described to people but is not in SETTINGS" ;; esac
+done
+ok "the names the program and the feature pages send people to are in SETTINGS"
+grep -rEn 'Every (variable|setting) (is listed|:)|full list of settings' "$ROOT/docs" "$ROOT/README.md" "$ROOT/autonomy/loki" --include='*.md' --include=loki 2>/dev/null | grep -v '/docs/dev/' | head -1 | grep -q . && bad "a page still promises the settings page lists every variable" || ok "no page promises the settings page lists every variable"
+# A name that was removed does not come back in text a person reads.
+git -C "$ROOT" grep -n 'LOKI_SDK_MODE' -- README.md docs ':!docs/dev' bin autonomy | grep -q . && bad "shipped text still names LOKI_SDK_MODE" || ok "no README, docs, bin or autonomy text names LOKI_SDK_MODE"
+# Plain `loki onboard` with Bun present says the tour was removed and names loki onboard pr; it never tells a person to install Bun.
+ob="$(run bin/loki onboard 2>&1 </dev/null)"; ob_h="$(run bin/loki onboard --help 2>&1 </dev/null)"
+case "$ob$ob_h" in *"needs the Bun runtime"*) bad "loki onboard tells a person who has Bun to install Bun" ;; *"loki onboard pr"*) ok "loki onboard and loki onboard --help print the one true sentence (the tour was removed; use loki onboard pr)" ;; *) bad "loki onboard printed: $ob" ;; esac
+# ---- LANE 9 legs end ----
 
 finish

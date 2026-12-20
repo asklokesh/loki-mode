@@ -7086,7 +7086,7 @@ cmd_config_show() {
     echo "  notifications:    ${LOKI_NOTIFICATIONS:-true}"
     echo "  dashboard port:   ${LOKI_CONTROL_PORT:-47821} (Control Plane)"
     echo ""
-    echo "Every setting: docs/environment-variables.md"
+    echo "Supported settings: docs/environment-variables.md"
     echo -e "Run ${CYAN}loki config path${NC} to see all config file locations"
     echo -e "Run ${CYAN}loki config set <key> <value>${NC} to change a setting"
 }
@@ -9360,11 +9360,6 @@ cmd_demo() {
             fi
         fi
 
-        echo ""
-        echo -e "${DIM}---------------------------------------${NC}"
-        echo -e "${BOLD}That was a sample. Build your own:${NC}"
-        echo -e "  ${CYAN}loki quickstart${NC}                  # one guided command, your first real build"
-        echo -e "  ${CYAN}loki demo${NC}                        # build a bundled sample app for real"
         return 0
     fi
 
@@ -13428,48 +13423,11 @@ maybe_show_auto_plan() {
     show_prd_plan "$abs_prd" "false" "false"
 }
 
-# Suggest the closest known command for a typo (the did-you-mean hint).
-# Prints "Did you mean 'X'?" to stderr when an unknown command is within a
-# small Levenshtein distance of a real command. Silent (returns 1) when
-# nothing is close enough, so a genuinely-unknown command is not given a
-# misleading suggestion. Pure bash + awk (no extra deps); the candidate list
-# is the canonical set of top-level commands accepted by the dispatcher.
+# Suggest the closest live command for a typo (the did-you-mean hint). The registry decides (suggestCommand in loki-ts/src/cli/registry.ts);
+# silent (returns 1) when nothing is close enough or Bun is not there.
 _suggest_command() {
-    local typo="$1"
-    [ -n "$typo" ] || return 1
-    # The core commands only (loki-ts/src/cli/registry.ts KEEP; tests/min/cli-entrypoints.sh compares them): a hidden or renamed name is never suggested.
-    local known="start chat status verify receipt stop undo deploy doctor config control"
-    local best
-    best=$(printf '%s\n' $known | awk -v t="$typo" '
-        function min3(a, b, c) { if (a < b) { if (a < c) return a; return c } if (b < c) return b; return c }
-        function lev(s1, s2,   n, m, i, j, prev, cur, cost, tmp) {
-            n = length(s1); m = length(s2)
-            if (n == 0) return m
-            if (m == 0) return n
-            for (j = 0; j <= m; j++) prev[j] = j
-            for (i = 1; i <= n; i++) {
-                cur[0] = i
-                for (j = 1; j <= m; j++) {
-                    cost = (substr(s1, i, 1) == substr(s2, j, 1)) ? 0 : 1
-                    cur[j] = min3(prev[j] + 1, cur[j-1] + 1, prev[j-1] + cost)
-                }
-                for (j = 0; j <= m; j++) prev[j] = cur[j]
-            }
-            return prev[m]
-        }
-        { d = lev(t, $1); if (d < bestd || NR == 1) { bestd = d; bestc = $1 } }
-        END {
-            # Only suggest when the edit distance is small relative to the typo
-            # length: <=2 for short commands, <=3 for longer ones. This avoids
-            # absurd suggestions (e.g. "xyz" -> "web").
-            thr = (length(t) <= 4) ? 2 : 3
-            if (bestd <= thr) print bestc
-        }')
-    if [ -n "$best" ]; then
-        printf '%s\n' "$best"
-        return 0
-    fi
-    return 1
+    [ -n "${1:-}" ] || return 1
+    _loki_bun_delegate internal suggest-command "$1" 2>/dev/null
 }
 
 # Main command dispatcher
@@ -13929,7 +13887,7 @@ main() {
             cmd_failover "$@"
             ;;
         onboard)
-            # `loki onboard pr` is the Bun command; bin/loki routes it there when Bun is present.
+            # Every `loki onboard` form is the Bun command; bin/loki routes it there when Bun is present, so this line is the no-Bun case only.
             echo "loki onboard pr needs the Bun runtime (install bun, then re-run: loki onboard pr)" >&2
             exit 2
             ;;

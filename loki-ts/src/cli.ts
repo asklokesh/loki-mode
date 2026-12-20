@@ -265,6 +265,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "                  or human with a one-line reason. Driven by loki backlog.",
           "  tracker-list    List the open items of a Jira project or Linear team",
           "                  (jira:PROJ, linear:TEAM) as JSON. Driven by loki backlog.",
+          "  suggest-command The closest command to a mistyped one, or nothing. Driven by",
+          "                  the unknown-command line of the bash dispatcher.",
           "  stop-run        Stop this folder's live Loki 10 run now (SIGTERM after the",
           "                  run.pid checks). Driven by loki stop.",
           "  role-preview    Check the per-role models and print one line per role",
@@ -280,6 +282,12 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         ].join("\n");
         process.stdout.write(`${help}\n`);
         return 0;
+      }
+      if (subcmd === "suggest-command") { // the did-you-mean line of the bash dispatcher, so one registry answers for both
+        const { suggestCommand } = await import("./cli/registry.ts");
+        const hint = suggestCommand(rest[1] ?? "");
+        if (hint) process.stdout.write(`${hint}\n`);
+        return hint ? 0 : 1;
       }
       if (subcmd === "stop-run") {
         // `loki stop` (autonomy/loki cmd_stop) on a Loki 10 run: SIGTERM to this folder's live run after the run.pid checks.

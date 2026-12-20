@@ -38,7 +38,7 @@ export interface FlagSpec {
  *  has no row (or a row nothing reads) fails a leg. */
 export interface SettingSpec {
   name: string; // "LOKI_BUDGET_LIMIT"
-  config?: string; // the .loki/config.yaml key, "budgets.per_run"
+  config?: string; // the loki.yaml key, "budgets.per_run"
   flag?: string; // the `loki start` flag that sets it, "--max-cost"
   type: ValueType;
   values?: readonly string[]; // enum
@@ -474,10 +474,15 @@ export const FEATURES: readonly FeatureSpec[] = [
  *  docs/environment-variables.md is generated from this list (bun loki-ts/scripts/gen-command-lists.ts settings), and tests/min/cli-entrypoints.sh
  *  fails when the page differs, when a name here is read by no code, or when the count of names the code reads moves without this list being looked at. */
 export const SETTINGS: readonly SettingSpec[] = [
-  { name: "LOKI_PROVIDER", config: "provider", flag: "--provider", type: "enum", values: ["claude", "opencode"], unset: "claude", desc: "Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
+  { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode"], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
+  { name: "LOKI_SESSION_MODEL", flag: "--session-model", type: "enum", values: ["small", "medium", "high"], unset: "medium: a Claude run uses Sonnet", desc: "Pin every session to one tier; each provider supplies its own latest model in that class.", group: "models" },
   { name: "LOKI_PRD_FILE", type: "path", unset: "no file", desc: "Path to a spec file, in place of the argument to loki start.", group: "run" },
   { name: "LOKI_NO_RESUME", flag: "--fresh", type: "bool", unset: "an interrupted run is offered for continuing", desc: "Set to 1 to skip that offer and start over.", group: "run" },
+  { name: "LOKI_E10_FIX_RESUME", type: "bool", unset: "on: the plan session continues into implement", desc: "Set to 0 to start a fresh session for each step instead.", group: "run" },
   { name: "LOKI_PR_FORK", type: "bool", unset: "on: a repo you cannot push to gets your fork", desc: "Set to 0 to stop Loki pushing to your fork when you cannot push to the repo.", group: "run" },
+  { name: "LOKI_ADDRESS_RULE_FILES", type: "bool", unset: "on: a fix that changes a rule file or a secret-named file is held", desc: "Set to 0 to let a review fix change those files (docs/git-workflow.md).", group: "safety" },
+  { name: "LOKI_AUDIT_EXPECT_KID", type: "string", unset: "none: an archive check proves only that the archive is consistent", desc: "The key id you got from the signer, which verify.sh in an --audit archive requires (docs/audit-logging.md). --expect-kid does the same.", group: "safety" },
+  { name: "LOKI_AUDIT_VERIFIER", type: "path", unset: "an installed loki", desc: "The program verify.sh in an --audit archive runs to check it.", group: "safety" },
   { name: "LOKI_MUTATION_STRICT", type: "bool", unset: "on: a declared behavior change needs a test that fails before and passes after", desc: "Set to 0 to allow a run to reach VERIFIED without it.", group: "safety" },
   { name: "LOKI_PROJECT_SETTINGS", type: "bool", unset: "off: the repo's own Claude settings are not loaded; its instruction files are put in the prompt", desc: "Set to 1 to load the repo's Claude settings too.", group: "safety" },
   { name: "LOKI_BUDGET_LIMIT", config: "budgets.per_run", flag: "--max-cost", type: "string", unset: "no cap: a run stops when it is done or makes no progress", desc: "A spend cap in USD for one run. A value Loki cannot read stops the run before it spends anything.", group: "spend" },
@@ -497,6 +502,11 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_CONTROL_TOKEN", type: "string", unset: "none needed on loopback", desc: "The token a Hub that is not on loopback requires. Never printed.", group: "hub" },
   { name: "LOKI_CONTROL_DB", flag: "--db", type: "path", unset: "~/.loki/control/control.db", desc: "The Hub's SQLite file.", group: "hub" },
   { name: "LOKI_TENANCY", type: "bool", unset: "off", desc: "Set to 1 for organisations, roles and scoped tokens (docs/authentication.md).", group: "hub" },
+  { name: "LOKI_VPR_MEMORY", type: "string", unset: "2g, or 4g for an install", desc: "Memory for the container the verify check runs tests in, for example 2g or 1536m (docs/verify-pr.md).", group: "support" },
+  { name: "LOKI_VPR_CPUS", type: "int", unset: "2", desc: "CPUs for that container.", group: "support" },
+  { name: "LOKI_VPR_DISK", type: "string", unset: "1g", desc: "Size of that container's work folder.", group: "support" },
+  { name: "LOKI_VPR_TIMEOUT", type: "int", unset: "900", desc: "Seconds one test run in that container may take, from 1 to 3600.", group: "support" },
+  { name: "LOKI_VPR_IMAGE", type: "string", unset: "the pinned image Loki pulls once", desc: "A container image already on the machine, in place of that one.", group: "support" },
   { name: "LOKI_NO_UPDATE_CHECK", type: "bool", unset: "on", desc: "Set to 1 to skip the check for a newer release.", group: "support" },
   { name: "LOKI_NO_COMPLETIONS", type: "bool", unset: "completions are installed on the first terminal run", desc: "Set to 1 to skip installing shell completions.", group: "support" },
   { name: "LOKI_TS_ENTRY", type: "path", unset: "the bundled program", desc: "Run a different built loki.js, for a custom build or a test.", group: "support" },
@@ -507,7 +517,7 @@ const GROUP_TITLE: Record<SettingSpec["group"], string> = { run: "Running a chan
 /** docs/environment-variables.md, whole. `names` is how many LOKI_ names the code reads (counted by the generator, never typed). */
 export function renderSettingsPage(names: number): string {
   const out = ["# Settings", "", "Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.", "",
-    `These ${SETTINGS.length} are the settings Loki supports. The code reads ${names} \`LOKI_\` names in all; the others are internal, may change in any release, and are not documented. A flag or a \`.loki/config.yaml\` key that sets the same thing is named in the row, and a flag wins over the variable.`, ""];
+    `These ${SETTINGS.length} are the settings Loki supports. The code reads ${names} \`LOKI_\` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a \`loki.yaml\` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.`, ""];
   for (const g of Object.keys(GROUP_TITLE) as SettingSpec["group"][]) {
     const rows = SETTINGS.filter((s) => s.group === g);
     if (rows.length === 0) continue;
@@ -630,9 +640,15 @@ export function suggestWord(typo: string, names: readonly string[]): string | un
   return best;
 }
 
-/** Closest of the core commands within distance 2, else undefined: a hidden or renamed name is never suggested. */
+/** Words a person types every day that are not on the front page. */
+const EVERYDAY = ["version", "update", "help"];
+
+/** The closest live command (core, hidden or alias) within distance 2, offered only when it is a core or an everyday one: a hidden or renamed name is never suggested. */
 export function suggestCommand(typo: string): string | undefined {
-  return suggestWord(typo, visibleCommands().flatMap((c) => [...allNames(c)]));
+  const live = REGISTRY.filter((c) => c.cls === "KEEP" || c.cls === "HIDE").flatMap((c) => allNames(c)).filter((n) => !n.startsWith("-"));
+  const best = suggestWord(typo, live);
+  if (best === undefined) return undefined;
+  return visibleCommands().some((c) => allNames(c).includes(best)) || EVERYDAY.includes(best) ? best : undefined;
 }
 
 /** Words bin/loki routes before the registry is consulted (autonomy/route.sh). */

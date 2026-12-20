@@ -433,7 +433,7 @@ _loki_print_autonomy() {
 # point covers all four dispositions of a start: the Bun SDK fork, the
 # needs-bash divert, LOKI_LEGACY_BASH, and the no-Bun fallthrough. An emit down
 # in autonomy/loki would be bash-route-only and would report installs climbing while
-# starts sat near zero under LOKI_SDK_MODE=full, which is exactly the blind spot
+# starts sat near zero on the key-only path, which is exactly the blind spot
 # this is meant to close. Placed after the removed-provider guard (that path exits) and
 # before the LOKI_LEGACY_BASH check (which execs).
 #
@@ -1068,11 +1068,8 @@ fi
 # Commands ported in Phase 2 -- route to Bun. Everything else goes to bash.
 # Two-token routes (provider show/list, memory list/index) match on the first
 # token only; the Bun dispatcher handles subcommand routing internally.
-# ADR-0007: `loki onboard pr` (the onboarding pull request) is Bun; plain `loki onboard` stays the bash codebase tour.
-_loki_onboard_bun="__no_onboard_pr__"
-if [ "${1:-}" = "onboard" ] && [ "${2:-}" = "pr" ]; then _loki_onboard_bun="onboard"; fi
 case "${1:-}" in
-    version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|kpis|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|outbox|issues|claim|answer|address|undo|runs|verify-pr|improve|completion|__complete|"$_loki_onboard_bun")
+    version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|kpis|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|outbox|issues|claim|answer|address|undo|runs|verify-pr|improve|completion|__complete|onboard)
         # v7.5.2: rollback added (wires loki-ts/src/commands/rollback.ts).
         # v7.5.3: internal added (hidden runtime hooks for Loki's own bash commands).
         # v7.5.28: kpis added (Phase K MVP: read-only KPI snapshot).

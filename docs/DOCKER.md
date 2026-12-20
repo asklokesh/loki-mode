@@ -313,7 +313,7 @@ The legacy loop's settings that earlier versions of this page listed
 `LOKI_SKIP_MEMORY`, `LOKI_SKIP_PREREQS`, `LOKI_STAGED_AUTONOMY`,
 `LOKI_AUDIT_LOG`, the `LOKI_PHASE_*` switches and `LOKI_TLS_CERT` /
 `LOKI_TLS_KEY`) change nothing in a Loki 10 run: the engine does not read
-them. The full list of settings is
+them. The settings Loki supports are in
 [docs/environment-variables.md](environment-variables.md).
 
 ## CLI Commands

@@ -2,15 +2,16 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 26 are the settings Loki supports. The code reads 1202 `LOKI_` names in all; the others are internal, may change in any release, and are not documented. A flag or a `.loki/config.yaml` key that sets the same thing is named in the row, and a flag wins over the variable.
+These 36 are the settings Loki supports. The code reads 1249 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
 | Variable | Also set by | When unset | What it does |
 | --- | --- | --- | --- |
-| `LOKI_PROVIDER` | `--provider`, `provider` | claude | Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement. One of: claude, opencode. |
+| `LOKI_PROVIDER` | `--provider` | the provider saved with loki provider set, else claude | Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement. One of: claude, opencode. |
 | `LOKI_PRD_FILE` | - | no file | Path to a spec file, in place of the argument to loki start. |
 | `LOKI_NO_RESUME` | `--fresh` | an interrupted run is offered for continuing | Set to 1 to skip that offer and start over. |
+| `LOKI_E10_FIX_RESUME` | - | on: the plan session continues into implement | Set to 0 to start a fresh session for each step instead. |
 | `LOKI_PR_FORK` | - | on: a repo you cannot push to gets your fork | Set to 0 to stop Loki pushing to your fork when you cannot push to the repo. |
 
 ## Spend and time
@@ -26,6 +27,9 @@ These 26 are the settings Loki supports. The code reads 1202 `LOKI_` names in al
 
 | Variable | Also set by | When unset | What it does |
 | --- | --- | --- | --- |
+| `LOKI_ADDRESS_RULE_FILES` | - | on: a fix that changes a rule file or a secret-named file is held | Set to 0 to let a review fix change those files (docs/git-workflow.md). |
+| `LOKI_AUDIT_EXPECT_KID` | - | none: an archive check proves only that the archive is consistent | The key id you got from the signer, which verify.sh in an --audit archive requires (docs/audit-logging.md). --expect-kid does the same. |
+| `LOKI_AUDIT_VERIFIER` | - | an installed loki | The program verify.sh in an --audit archive runs to check it. |
 | `LOKI_MUTATION_STRICT` | - | on: a declared behavior change needs a test that fails before and passes after | Set to 0 to allow a run to reach VERIFIED without it. |
 | `LOKI_PROJECT_SETTINGS` | - | off: the repo's own Claude settings are not loaded; its instruction files are put in the prompt | Set to 1 to load the repo's Claude settings too. |
 | `LOKI_ALLOW_AGENT_GITHUB_TOKEN` | - | off: the GitHub tokens in your environment are withheld from the agent | Set to 1 to give the agent those tokens. |
@@ -38,6 +42,7 @@ These 26 are the settings Loki supports. The code reads 1202 `LOKI_` names in al
 
 | Variable | Also set by | When unset | What it does |
 | --- | --- | --- | --- |
+| `LOKI_SESSION_MODEL` | `--session-model` | medium: a Claude run uses Sonnet | Pin every session to one tier; each provider supplies its own latest model in that class. One of: small, medium, high. |
 | `LOKI_MODEL_ROUTE` | - | the Claude models | Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom. |
 | `LOKI_MODEL_BASE_URL` | - | none | The base URL a custom route needs. |
 | `LOKI_MODEL_OVERRIDE` | - | the provider's own choice | Use this model for every session. A route such as ollama/qwen3-coder works too. |
@@ -56,6 +61,11 @@ These 26 are the settings Loki supports. The code reads 1202 `LOKI_` names in al
 
 | Variable | Also set by | When unset | What it does |
 | --- | --- | --- | --- |
+| `LOKI_VPR_MEMORY` | - | 2g, or 4g for an install | Memory for the container the verify check runs tests in, for example 2g or 1536m (docs/verify-pr.md). |
+| `LOKI_VPR_CPUS` | - | 2 | CPUs for that container. |
+| `LOKI_VPR_DISK` | - | 1g | Size of that container's work folder. |
+| `LOKI_VPR_TIMEOUT` | - | 900 | Seconds one test run in that container may take, from 1 to 3600. |
+| `LOKI_VPR_IMAGE` | - | the pinned image Loki pulls once | A container image already on the machine, in place of that one. |
 | `LOKI_NO_UPDATE_CHECK` | - | on | Set to 1 to skip the check for a newer release. |
 | `LOKI_NO_COMPLETIONS` | - | completions are installed on the first terminal run | Set to 1 to skip installing shell completions. |
 | `LOKI_TS_ENTRY` | - | the bundled program | Run a different built loki.js, for a custom build or a test. |

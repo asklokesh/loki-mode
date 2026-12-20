@@ -182,7 +182,7 @@ loki config validate loki.yaml    # rejects raw secrets and bad keys
 loki start --config loki.yaml ./prd.md
 ```
 
-A CLI flag beats an environment variable, which beats the config file, which beats the defaults. Reference secrets as `${VAR}`; never write them inline. Every variable is listed in [environment-variables.md](environment-variables.md).
+A CLI flag beats an environment variable, which beats the config file, which beats the defaults. Reference secrets as `${VAR}`; never write them inline. The settings Loki supports are in [environment-variables.md](environment-variables.md); a name a feature page describes is on that page.
 
 ---
 

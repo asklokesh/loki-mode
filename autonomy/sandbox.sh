@@ -669,8 +669,7 @@ cleanup_worktrees() {
 # v8.1 DEPRECATION SPLIT (binary-hosting is legacy; isolation is NOT):
 # This path creates a microVM from Docker Desktop's "claude" sandbox TEMPLATE,
 # which bakes the `claude` CLI binary into the VM so the agent can run inside it.
-# With v8's SDK route, the judge/text sites (and, under LOKI_SDK_MODE, the whole
-# engine) run pure-HTTPS with only ANTHROPIC_API_KEY -- NO in-VM `claude` binary
+# With the SDK route, the judge/text sites run pure-HTTPS with only ANTHROPIC_API_KEY -- NO in-VM `claude` binary
 # is needed. So the *binary-hosting* purpose of this template is obsolete.
 #
 # What is NOT obsolete, and matters MORE with an in-process SDK: isolating
