@@ -4,7 +4,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { safeGit } from "./safe_git.ts";
 import { readScopeText } from "./run_cap.ts";
 import { sealedWallCopy, sealedWallDir } from "./check_result.ts";
@@ -58,8 +58,9 @@ function insideWorktree(wt: string, rel: string): boolean {
   for (let n = 1; n < parts.length; n++) { const p = join(wt, ...parts.slice(0, n)); try { if (lstatSync(p).isSymbolicLink()) return false; } catch { return true; } }
   return true;
 }
-/** CTO ruling: the downgrade to PARTIAL is off unless LOKI_MUTATION_STRICT=1 (and then only for a model-declared behavior change). With the Wall off, LOKI_MUTATION_STRICT=1 also holds a change to code whose own proof was tried and showed nothing (seal.ts needsChangeProof, proofTried). */
-export const mutationStrict = (env: NodeJS.ProcessEnv = process.env): boolean => (env["LOKI_MUTATION_STRICT"] ?? "").trim() === "1";
+/** One rule, with no setting: a change to code whose own proof was tried and showed nothing is never VERIFIED (seal.ts needsChangeProof, proofTried), nor is a
+ *  declared behavior change whose Wall tests pass without it. Kept as a function only for stages/plan.ts. */
+export const mutationStrict = (): boolean => true;
 export const mutationEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => (env["LOKI_MUTATION_PROOF"] ?? "").trim() !== "0";
 /** The extra environment of every proof run in a base worktree. The base version of an edited test runs first and would leave a compiled cache; the head bytes written next can be the same length in the same second, and the interpreter then runs the stale cache in place of the new source. */
 export const PROOF_RUN_ENV: Record<string, string> = { PYTHONDONTWRITEBYTECODE: "1" };
@@ -194,11 +195,10 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
   }
 }
 
-/** T3 intent: the plan brief line asking the model to declare whether the task changes observable behavior (asked for only under strict). */
+/** T3 intent: the plan brief line asking the model to declare whether the task changes observable behavior (asked for on every plan). */
 export const behaviorChangeInstruction = (scopePath: string): string => `In the same JSON object (${scopePath}) also add "behavior_change": true if this task changes observable behavior (a fix or a feature a new test can distinguish from the old code), false for a refactor, rename, docs or config-only change.`;
-/** The model-declared flag from plan-scope.json as plan output data; {} unless strict and a real boolean (undeclared never downgrades). */
-export function readBehaviorChange(runDir: string, env: NodeJS.ProcessEnv = process.env): { behavior_change?: boolean } {
-  if (!mutationStrict(env)) return {};
+/** The model-declared flag from plan-scope.json as plan output data; {} unless a real boolean (undeclared never downgrades). */
+export function readBehaviorChange(runDir: string): { behavior_change?: boolean } {
   const rd = readScopeText(runDir); if (rd.status !== "ok") return {};
   try { const bc = (JSON.parse(rd.text) as { behavior_change?: unknown }).behavior_change; return typeof bc === "boolean" ? { behavior_change: bc } : {}; } catch { return {}; }
 }

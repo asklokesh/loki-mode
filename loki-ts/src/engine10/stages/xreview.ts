@@ -33,15 +33,17 @@ export function isPreRedInfo(note: string, touched: readonly string[], preRedFil
   if (touched.some(names)) return false;
   return preRedFiles.some(names);
 }
-/** What of a flag-level review holds the label and what is only recorded: `held` keeps the note text as is, `disclosed` is the same text with a does-not-cap tail the closure rules read. A block holds every note (the cap is the review's own), a note with no kind or an unknown kind holds, an UNMET note holds. */
+/** What of a flag-level review holds the label and what is only recorded: `held` keeps the note text as is, `disclosed` is the same text with a does-not-cap tail the closure rules read. A note with no kind holds, unless the review is a block that names its findings by kind: what stands beside them is the reviewer talking ("I could not run anything"), recorded and never counted as a finding. A block that names none holds every note. */
 export function splitFlags(xr: CrossReview | null | undefined, ctx: { touched: readonly string[]; preRedFiles: readonly string[] }, env: NodeJS.ProcessEnv = process.env): { held: string[]; disclosed: string[] } {
   const notes = xr?.notes ?? [];
-  if (!xr || xr.level !== "flag" || !reviewKindsOn(env)) return { held: [...notes], disclosed: [] };
+  const finding = (i: number): boolean => xr!.kinds?.[i] === "DEFECT" || xr!.kinds?.[i] === "UNMET", block = xr?.level === "block";
+  if (!xr || !(xr.level === "flag" || (block && notes.some((_, i) => finding(i)))) || !reviewKindsOn(env)) return { held: [...notes], disclosed: [] };
   const held: string[] = [], disclosed: string[] = [];
   notes.forEach((n, i) => {
     const kind = xr.kinds?.[i] ?? null, body = n.replace(/^cross-review \w+ \([^)]*\):\s*/, "");
     const info = kind !== "UNMET" && kind !== "DEFECT" ? isPreRedInfo(body, ctx.touched, ctx.preRedFiles) : false, soft = kind === "LIMIT" || kind === "INFO" || kind === "QUESTION" || info;
-    if (soft && !isUnmetNote(n)) disclosed.push(`${n} (disclosed, does not cap: ${info ? "INFO, a failure in a file this change does not touch that is already red before it" : kind === "QUESTION" ? "QUESTION, what the issue means is for you to decide" : kind})`); else held.push(n);
+    if (block && kind === null && !isUnmetNote(n)) disclosed.push(`${n} (disclosed, does not cap: the reviewer's own remark, not a finding)`);
+    else if (soft && !isUnmetNote(n)) disclosed.push(`${n} (disclosed, does not cap: ${info ? "INFO, a failure in a file this change does not touch that is already red before it" : kind === "QUESTION" ? "QUESTION, what the issue means is for you to decide" : kind})`); else held.push(n);
   });
   return { held, disclosed };
 }
