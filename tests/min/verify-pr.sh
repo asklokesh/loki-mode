@@ -548,7 +548,7 @@ HTTPS_PROXY="http://127.0.0.1:$nport" bun --no-env-file --config=/dev/null -e 'a
 kill "$net_pid" 2>/dev/null; wait "$net_pid" 2>/dev/null
 if grep -q '^curl .*posthog' "$T/net-control" && grep -q '^proxy CONNECT loki.invalid' "$T/net.proxy"; then ok "NET1 the recorders see a usage report sent with curl and a fetch made by Bun"; else bad "NET1 control: $(head -c 300 "$T/net-control") / $(cat "$T/net.proxy")"; fi
 if [ "$n1" = 0 ] && grep -q 'loki verify-pr init' "$T/net-help.out" && [ "$n2" != 2 ] && [ -s "$T/nw/out/verify-pr-result.json" ] && [ "$n3" = 0 ] && grep -q 'check-runs' "$V_LOG.gh" && [ "$quiet" = 1 ] && [ ! -s "$T/net-help" ] && [ ! -s "$T/net-check" ] && [ ! -s "$T/net-post" ]
-then ok "NET2 in CI the help, a whole check and posting its result make no call with curl, wget or Bun's fetch and start no model"; else bad "NET2 $n1/$n2/$n3 quiet=$quiet: $(cat "$T/net-help" "$T/net-check" "$T/net-post" | head -c 400) $(head -c 300 "$T/net-check.out") $(head -c 200 "$T/net.proxy")"; fi
+then ok "NET2 in CI the help, a whole check and posting its result make no call with curl, wget or Bun's fetch and start no model"; else bad "NET2 $n1/$n2/$n3 quiet=$quiet: $(head -c 130 "$T/net-help") $(head -c 130 "$T/net-check") $(head -c 130 "$T/net-post") $(head -c 300 "$T/net-check.out") $(head -c 200 "$T/net.proxy")"; fi
 envres="$(python3 -I - "$WF" "$SWF" <<'PYE'
 import re, sys
 print(" ".join("ok" if re.search(r"^env:\n(?:  .*\n)*?  LOKI_TELEMETRY_DISABLED: 'true'\n", open(f).read(), re.M) else "bad" for f in sys.argv[1:3]))
