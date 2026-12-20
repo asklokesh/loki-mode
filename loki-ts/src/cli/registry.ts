@@ -380,7 +380,6 @@ export interface FeatureSpec { part: string; surface: "hub" | "feature"; state: 
 const CONTROL_UI = suite("the Hub's own tests, at 11.213.0");
 const START_TESTS = suite("Loki's own tests of a start, at 11.213.0");
 const NOT_BUILT = codeOnly("not built");
-const NEW_11_250 = codeOnly("new in 11.250.0; no real run has shown it yet");
 const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
 const feat = (part: string, behind: string, evidence: Evidence, state: FeatureState = "live"): FeatureSpec => ({ part, surface: "feature", state, behind, evidence });
 export const FEATURES: readonly FeatureSpec[] = [
@@ -399,8 +398,8 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Decide each item that holds Ready for review, then mark the pull request ready", "live", "GET and POST /v1/runs/:source/:run/decisions, POST /v1/runs/:source/:run/ready (ready: loopback bind)", CONTROL_UI),
   hub("Tell a running run something, or stop it after its current step", "live", "POST /v1/runs/:source/:run/steer, /stop-after-step (loopback bind)", CONTROL_UI),
   hub("Spend, cost per verified change and cost per repository", "live", "GET /v1/stats, /v1/stats/outcomes, /v1/cost/repos", CONTROL_UI),
-  hub("What the Loki verify check said on the open pull requests of your repositories", "live", "GET /v1/verify-pr/checks (loopback bind; the gh login of the serving machine)", NEW_11_250),
-  hub("The file that turns the Loki verify check on, from a repository's page", "live", "GET /v1/verify-pr/setup (loopback bind; the gh login of the serving machine)", NEW_11_250),
+  hub("What the Loki verify check said on the open pull requests of your repositories", "live", "GET /v1/verify-pr/checks (loopback bind; the gh login of the serving machine)", realRun("11.250.0 candidate: read three real results of one repository from GitHub")),
+  hub("The file that turns the Loki verify check on, from a repository's page", "live", "GET /v1/verify-pr/setup (loopback bind; the gh login of the serving machine)", codeOnly("new in 11.250.0; nobody has set a repository up from it yet")),
   hub("Why runs fail", "live", "GET /v1/improve/causes", CONTROL_UI),
   hub("Checking this machine", "live", "GET /v1/doctor (loki doctor --json)", NO_EVIDENCE),
   hub("A CLI reporting to a remote Hub", "live", "LOKI_CONTROL_URL, LOKI_CONTROL_TOKEN; loki control backfill", CONTROL_UI),
@@ -419,7 +418,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Single sign-on", "none", "not built", NOT_BUILT),
   hub("A database other than the local file", "none", "not built", NOT_BUILT),
   // ---- Documented features (release notes 11.213.0 to 11.216.1, and 11.250.0) ----
-  feat("The Loki verify check says the first error the test runner printed, and carries its result for programs", "loki verify-pr", NEW_11_250),
+  feat("The Loki verify check says the first error the test runner printed, and carries its result for programs", "loki verify-pr", realRun("11.250.0 candidate: 22 public pull requests whose tests failed in the container, each with its first error")),
   feat("One record per repository, found from its remote and shared by every clone", "~/.loki/repos/<host>/<owner>/<name>", realRun("three runs from different folders appended to one record")),
   feat("A start outside a checkout runs in a worktree based on the remote default branch, never on local commits", "loki start owner/repo#N", realRun("each real run named the origin commit it started from")),
   feat("The worktree is removed at the end once the pull request holds the work", "loki start owner/repo#N", realRun("removed at the end of three real runs")),
