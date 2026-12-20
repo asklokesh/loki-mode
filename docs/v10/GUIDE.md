@@ -218,6 +218,46 @@ verify, seal) and then, in the supervisor, the pr stage, ending in the
 Slack is not part of the v10 engine surface (no command, no notification
 hook) and is in progress, tracked with the other wave 3 items.
 
+## A long goal, in parts
+
+For work too large for one run, give Loki one goal and let it work through the goal in parts:
+
+```
+loki start --program "Move the billing pages to the new design"
+```
+
+This is new: no run on a real project has been recorded yet. Every part still carries its own proof.
+
+Loki plans a round of parts, runs each part as its own run, and merges what holds up into one branch of its own; your own
+branch is not touched. When a round settles it plans the next one. At the end it checks every line of the goal again on the
+finished branch and opens one pull request, a draft unless every line was proven. With `--no-pr`, or in a folder with no
+origin to push to, no pull request is opened.
+
+**Where to watch it.** Run `loki status` in the folder you started it from. It says in one sentence whether the goal is
+running, waiting or finished, then lists the parts with their receipts, the goal lines proven so far, any question that is
+waiting for you with the command that answers it, the cost so far, the pull request once there is one, and what to do next.
+In the Hub (`loki control open`), the Goals page shows the same.
+
+| You want to | Run |
+|-------------|-----|
+| Answer a question a part asked | the `loki answer ...` command that `loki status` prints |
+| Tell it something before the next round | `loki answer --text "<your direction>"` |
+| Continue after the computer restarted or the terminal closed | `loki start` in the same folder |
+| Stop it | `loki stop` |
+| Start a stopped goal again | `loki start --program "<the same goal>"` |
+
+The record is one file in the folder, `.loki/milestones/<id>.json`. Once a goal is stopped, by you or because rounds went by
+without closing a line, `loki status` no longer shows it; its record stays, so the last row of the table picks it up where it
+stopped.
+
+**Reading it from a script.** `loki status --json` carries the goal under `program`. Two fields say what was shown:
+
+- `parts[].label` is the verdict the part's own receipt holds, for example `VERIFIED` or `PARTIAL`. It is `null` when there is
+  no receipt to read it from: the part has not finished, or its receipt is missing, was changed after it was sealed, or belongs
+  to another run. It can differ from `parts[].state`: a part can be `held` with a `VERIFIED` receipt when its work did not merge.
+- `pull_request` is `{ "url", "draft" }`, or `null` until one is open. With several repositories (`--repo`) it is the one of the
+  folder you started in, and `repos[]` lists each repository's own.
+
 ## Small changes: loki edit
 
 `loki edit` is the lightest path: one Claude pass on the current repo with no

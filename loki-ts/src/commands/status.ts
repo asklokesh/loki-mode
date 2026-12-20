@@ -445,7 +445,9 @@ export function otherFoldersLine(repoDir: string): string | null {
 // A long goal run as a program (features/speed/run_group.ts ProgramRecord, .loki/milestones/<id>.json), for `loki status` (printed by
 // commands/run_status.ts runModernStatus before the single-run lines). null when this folder holds no program record (a plain milestone record is
 // not one), so status output is then unchanged. Read only: never opens, stamps or writes the record. Never throws.
-export interface ProgramPartRow { id: string; wave: number; title: string; state: "done" | "running" | "held" | "lost" | "superseded" | "not started"; run_id: string | null; receipt: string | null; note: string | null; repo?: string }
+export interface ProgramPartRow { id: string; wave: number; title: string; state: "done" | "running" | "held" | "lost" | "superseded" | "not started"; run_id: string | null; receipt: string | null;
+  /** The verdict the part's own sealed receipt holds (partLabel below), never worked out from `state`; null when there is no receipt it can be read from. */
+  label: string | null; note: string | null; repo?: string }
 /** Fleet lane 10: one repository of a program of several: where its checkout is, its program branch and tip, how many of its parts are done, the tree its
  *  label was computed on, and its pull request. "." is the home repository (this folder). */
 export interface ProgramRepoRow { name: string; path: string; branch: string | null; tip: string | null; parts_done: number; parts: number; label_on: string | null; pull_request: string | null; draft: boolean | null }
@@ -457,8 +459,23 @@ export interface ProgramStatus {
   acceptance: { proven: number; total: number; open: number; dropped: { id: string; text: string; reason: string | null }[] };
   questions: ProgramQuestion[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
   elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string;
+  /** The program's own pull request once the record names one, else null. In a program of several repositories it is this folder's; `repos` has every one. */
+  pull_request: { url: string; draft: boolean } | null;
   /** Fleet lane 10: present only for a program that changes several repositories. */
   repos?: ProgramRepoRow[]; held?: string | null;
+}
+/** A part's label: the verdict its receipt holds, read by the same check `loki verify` runs. null when there is no receipt, it cannot be read, it was
+ *  edited after it was sealed, or it describes another run (a part started again still names its earlier attempt's receipt). Never throws. */
+async function partLabel(repoDir: string, receipt: string | null, runId: string | null): Promise<string | null> {
+  if (receipt === null) return null;
+  try {
+    const path = resolve(repoDir, receipt), { verifyReceipt } = await import("../engine10/verify_cmd.ts"), { envelopeRunIdProblem, outcomeOf } = await import("../features/receipt_dsse.ts"), { receiptSealIntact } = await import("../runner/router/history_store.ts");
+    const j = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    if (runId !== null && envelopeRunIdProblem(j, runId) !== null) return null;
+    if (!receiptSealIntact(j) || (await verifyReceipt(path)).verdict === "TAMPERED") return null; // UNSIGNED and UNCHECKED (signed by a key not on this machine) keep the verdict: its hash matches
+    const v = outcomeOf(j);
+    return /^[A-Z_]+$/.test(v) && v !== "UNREADABLE" ? v : null;
+  } catch { return null; }
 }
 export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): Promise<{ status: ProgramStatus; text: string } | null> {
   if (!existsSync(join(repoDir, ".loki", "milestones"))) return null; // no record folder: nothing is loaded
@@ -502,7 +519,8 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
         questions.push({ part: x.id, run_id: got.run, question: (card?.summary ?? why ?? "the part stopped on a question about the goal").replace(/\s+/g, " ").slice(0, 300), answer_with: `loki answer ${got.run} --text "<your answer>"` });
       }
       const receipt = x.result?.receipt ?? (got && existsSync(join(got.root, got.run, "receipt.json")) ? relative(repoDir, join(got.root, got.run, "receipt.json")) : null);
-      rows.push({ id: x.id, wave: w.n, title: x.title.replace(/\s+/g, " ").slice(0, 100), state, run_id: x.run_id ?? got?.run ?? null, receipt, note: x.note, ...(x.repo ? { repo: x.repo } : {}) });
+      const run_id = x.run_id ?? got?.run ?? null;
+      rows.push({ id: x.id, wave: w.n, title: x.title.replace(/\s+/g, " ").slice(0, 100), state, run_id, receipt, label: await partLabel(repoDir, receipt, run_id), note: x.note, ...(x.repo ? { repo: x.repo } : {}) });
     }
     const counts = { done: 0, running: 0, held: 0, lost: 0, superseded: 0, "not started": 0 } as ProgramStatus["counts"];
     for (const r of rows) counts[r.state]++;
@@ -523,7 +541,8 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       : state === "unknown" ? `It was opened on host ${ob.host}; check it there, or run loki start here to continue it on this machine.`
       : "Run loki start here: it continues the program.";
     const status: ProgramStatus = { program_id: id, goal: rec.goal, record: relative(repoDir, p.path), wave: rec.waves.length, state, waiting_for, counts, parts: rows, acceptance: { proven, total: acc.length, open, dropped }, questions, answers: answers.length,
-      usd_so_far: measured ? usd : null, cost_measured: measured, cost_runs: costRuns, elapsed_s: elapsed, opened_by: { host: ob.host, pid: ob.pid, this_host: here, alive }, next };
+      usd_so_far: measured ? usd : null, cost_measured: measured, cost_runs: costRuns, elapsed_s: elapsed, opened_by: { host: ob.host, pid: ob.pid, this_host: here, alive }, next,
+      pull_request: rec.publish?.url ? { url: rec.publish.url, draft: rec.publish.draft !== false } : null }; // not recorded as ready: a draft, as programPublish reads it
     if (rec.repos && Object.keys(rec.repos).length) { // fleet lane 10: each repository's own state
       const tipOf = (dir: string, b: string | null | undefined): string | null => { if (!b) return null; try { return safeGit(dir, ["rev-parse", "--verify", "-q", `refs/heads/${b}`]).trim() || null; } catch { return null; } };
       const closing = new Set(rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => x.closing).map((x) => x.id)), mine = (n: string): ProgramPartRow[] => rows.filter((r) => r.state !== "superseded" && !closing.has(r.id) && (r.repo ?? ".") === n); // the closing check is no repository's part
@@ -549,6 +568,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       ...dropped.map((l) => `    dropped ${l.id}: ${l.text} (reason: ${l.reason ?? "none written"})`),
       ...(questions.length ? [`  Open questions (nobody has answered them; other parts go on):`, ...questions.map((q) => `    part ${q.part}: ${q.question}  Answer: ${q.answer_with}`)] : []),
       ...(answers.length ? [`  Answers and directions given: ${answers.length} (the next round's planner reads them)`] : []),
+      ...(status.pull_request && !status.repos ? [`  Pull request: ${status.pull_request.url} (${status.pull_request.draft ? "draft" : "ready for review"})`] : []), // several repositories: each one's is on its own line above
       `  Cost so far: ${cost}`,
       `  Time so far: ${elapsed === null ? "no part has started yet" : `${fmt(elapsed)} since the first part started${rec.complete ? " (to when the record was last written)" : ""}`}`,
       `  Opened by: host ${ob.host}, process ${ob.pid}${here ? (alive ? " (alive)" : " (no longer running)") : ""}; record ${status.record}`,
