@@ -389,7 +389,7 @@ export async function deliverSeparateKnowledge(a: { repoDir: string; runDir: str
 
 // A run writes nothing of Loki's into the change, so nothing is added before the commit, named in the pull request or exempt from its scope. These go with
 // their last callers: machine.ts, stages/pr.ts, e10ext/scope.ts and features/self_review.ts.
-export const knowledgeBeforeCommit = (_a: unknown): null => null, knowledgePrLine = (_runDir: string): string => "", pointerEdit = (_repoDir: string, _runDir: string, _f: string): boolean => false;
+export const pointerEdit = (_repoDir: string, _runDir: string, _f: string): boolean => false;
 
 // ---------- loki knowledge compact | show ----------
 

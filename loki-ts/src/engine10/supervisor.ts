@@ -3,7 +3,7 @@ import { cleanupScratchRecord, cleanupStaleScratches, readExitCleanup } from "..
 import { routeStartLine } from "../runner/router/route_block.ts";
 import { spawnSync } from "node:child_process"; import { currentBranch, restoreBranch } from "../e10ext/stop_restore.ts";
 import { createHash, createPublicKey, sign, type Hash } from "node:crypto";
-import { diffAgainstBase } from "../util/safe_git.ts"; import { maskOutbound, redactEventData } from "../util/redact.ts"; import { deadlineCapS, localBranchNote, parseDurationS, resolveRunCapS, TIME_FLAGS } from "../util/run_cap.ts"; import { safeGit } from "../util/safe_git.ts";
+import { diffAgainstBase } from "../util/safe_git.ts"; import { redactEventData } from "../util/redact.ts"; import { deadlineCapS, localBranchNote, parseDurationS, resolveRunCapS, TIME_FLAGS } from "../util/run_cap.ts"; import { safeGit } from "../util/safe_git.ts";
 import { taskTitle, terminalWidth } from "../util/term_width.ts"; import { ROLE_FLAG_ENV, type SessionModeConflict } from "../util/claude_model.ts";
 import { dashboardLink, diffStat, runHead, writeHandoff } from "../util/run_summary.ts";
 import { commitUnsealedWork, deepAfterPr, deliverAsDraft, guardedBackstop, validBase } from "../e10ext/commit_filter.ts";
@@ -17,16 +17,16 @@ import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } fr
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
 import { withholdGithubTokens } from "../runner/github_token.ts"; import { outcomesOn, refreshOutcomes } from "../util/receipt_record.ts"; import { claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
 import { writeStandardsStartLines } from "../util/knowledge.ts";
-import { EventLog, changeIdFor, changeLinkFromEnv, conflictReasonOf, fold, partialCost, recordChangeEvent, runCostUsd, summaryCost, readEvents, tail } from "./events.ts"; import { stageShareText } from "../util/cost_breakdown.ts"; import { verifiedHeader, verifiedOn } from "./closure.ts";
+import { EventLog, changeIdFor, changeLinkFromEnv, fold, partialCost, recordChangeEvent, runCostUsd, summaryCost, readEvents, tail } from "./events.ts"; import { verifiedHeader, verifiedOn } from "./closure.ts";
 import { disclosureLine } from "../providers/provider_guard.ts";
 import { resolveRunProvider } from "../runner/state.ts";
-import { budgetNext, budgetStart, capNote, groupEnv, parseCapUsd, priorSpend, resolveCap, SUBSCRIPTION_NOTE, unenforceableNote, writeBudgetStop } from "../e10ext/budget_cap.ts";
+import { budgetStart, capNote, groupEnv, parseCapUsd, priorSpend, resolveCap, SUBSCRIPTION_NOTE, unenforceableNote, writeBudgetStop } from "../e10ext/budget_cap.ts";
 import { fetchIssueToFile } from "./fetch_issue.ts";
 import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_intake.ts";
 import { clearRunControl } from "../util/run_control.ts"; import { idempotencyKey } from "../util/outbox.ts";
 import { costText, currentAttempt, endOfRun, EXIT, exitCodeOf, formatHeartbeatLine, formatStageLine, outcomeOf, preModelTiming, shownOutcome, spendSoFar, usageLimitOfRun, type Outcome } from "./output.ts"; import { displayFactsOf, displayLabel, leftLine, readMergeState, readReceiptJson, RESULT_FILE, ADVICE_FILE, type RunResult } from "./hold_labels.ts"; import { spendNow } from "./cost.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, holdConsoles, LiveConsole } from "../e10ext/console.ts";
-import { SAFE_BUN_FLAGS, envWithPwd, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
+import { SAFE_BUN_FLAGS, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
 import { askQuestions, type AskQuestion, confirmRequested, CONSOLE_ACCEPTANCE_ENV } from "../util/intent_card.ts";
 import { assertPreflight, PreflightError } from "./preflight.ts"; import { noteRefusal, noteRefusalFromEvents, type PreflightBlocker } from "../util/funnel.ts";
 import { multiAgentLine, resolveModel } from "./session.ts";
@@ -34,7 +34,7 @@ import { cleanTreeId, failedCheckNames, recordFingerprints } from "../util/failu
 import { modelDowngrades } from "../runner/model_downgrades.ts";
 import { runIdentity } from "../util/run_identity.ts";
 import type { PrContext } from "./stages/pr.ts";
-import { type EventEnvelope, type PushEnv, type PushRefusal, type StageName, type Verdict, type WorkStepData, backstopS, BACKSTOP_GRACE_S, budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, hangSilenceS, issueRunBrief, proveByRunningOn, pushArgv, SESSION_MODE_ENV, STAGE_BUDGETS, WORK_ROAD_ENV } from "./types.ts";
+import { type EventEnvelope, type PushEnv, type PushRefusal, type StageName, type Verdict, type WorkStepData, backstopS, BACKSTOP_GRACE_S, budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, hangSilenceS, issueRunBrief, proveByRunningOn, SESSION_MODE_ENV, STAGE_BUDGETS, WORK_ROAD_ENV } from "./types.ts";
 import { baseLine, finishRunBranch, prBasePlan, worktreeCommand } from "../util/base_guard.ts";
 import { noticeOf, outcomeData, policyGate, prGate, ranUnder, resultFrom, resultOfRun, runBaseOverride, settleResult, summaryCache, summaryTokens, type PolicyGate } from "../util/run_outputs.ts";
 
@@ -75,7 +75,7 @@ export function sessionModeConflicts(env: NodeJS.ProcessEnv, implModel?: string)
 }
 export const TAMPER_NOT_PROVEN = "event log modified outside the engine";
 async function slackEvent(...a: Parameters<typeof import("../util/slack_events.ts").notifyEvent>): Promise<void> { try { await (await import("../util/slack_events.ts")).notifyEvent(...a); } catch { /* best-effort */ } }
-const SUPERVISOR_ONLY = new Set(["watchdog.silent", "run.started", "run.completed", "tamper.detected", "run.resumed", "pr.opened", "log.sealed", "deep.started", "already.attested", "policy.decided", "approval.recorded", "deploy.recorded", "change.linked", "work.step", "outcome"]); // types only the supervisor may write; same types from the worker are dropped
+const SUPERVISOR_ONLY = new Set(["watchdog.silent", "run.started", "run.completed", "tamper.detected", "run.resumed", "pr.opened", "log.sealed", "deep.started", "policy.decided", "approval.recorded", "deploy.recorded", "change.linked", "work.step", "outcome"]); // types only the supervisor may write; same types from the worker are dropped
 /** WATCHDOG (LOKI_E10_WATCHDOG_SILENT_S, default 120; 0 turns it off): after this many seconds with no worker event, the supervisor records one watchdog.silent
  *  event, and another each further interval of silence, with the last stage and event type and the names (executable basenames, never arguments) of every
  *  process under the supervisor. A silence the worker's own heartbeats cannot report (a step outside any session, or a blocked event loop) then names its step. */
@@ -177,11 +177,9 @@ export class SupervisorLog { // single writer with a running sha256 of the bytes
     this.hash = createHash("sha256"); // seed AFTER construction: EventLog may truncate a torn last line
     try { this.hash.update(readFileSync(path)); } catch { /* new file */ }
   }
-  private implementOpen = false; // P12-07j: implement started and not yet settled; the only window a deferred already-done hit can be genuine
   append(type: string, stage: StageName | null, data: Record<string, unknown>): EventEnvelope {
     const e = this.log.append(type, stage, redactEventData(type, data) as Record<string, unknown>); // EL-FC08b: redact before the line is written, hashed and sealed, so the CP hashes the same bytes; seal crypto fields are exempt by type
     this.hash.update(JSON.stringify(e) + "\n");
-    if (stage === "implement") { if (type === "stage.started") this.implementOpen = true; else if (type === "stage.completed" || type === "stage.failed" || type === "stage.skipped") this.implementOpen = false; }
     return e;
   }
   ingest(line: string): EventEnvelope | null { // validates one untrusted worker stdout line; returns the appended event or null when dropped
@@ -195,9 +193,6 @@ export class SupervisorLog { // single writer with a running sha256 of the bytes
     if (!dataOk(type, data as Record<string, unknown>)) return null;
     const e = this.append(type, stage as StageName | null, data as Record<string, unknown>);
     if (type === "session.ended") this.verify();
-    // P12-07j (D61-04): resume trusts only the supervisor-written already.attested. The worker's already.satisfied is attested here, and only for a well-formed deferred hit on intake while implement is in flight; anything else stays an inert note.
-    const d = data as Record<string, unknown>, ev = d["evidence"];
-    if (type === "already.satisfied" && stage === "intake" && this.implementOpen && d["deferred"] === true && d["already_satisfied"] === true && Array.isArray(ev) && ev.length > 0 && ev.every((x) => typeof x === "string" && x !== "")) this.append("already.attested", "intake", { already_satisfied: true, evidence: ev });
     return e;
   }
   sealLog(): void { // A-117: signed line after run.completed over every earlier byte, so deleting the tail or the line itself breaks `loki verify`; unsigned runs have no key and skip it
@@ -688,7 +683,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const isoTier = (await import("../runner/providers.ts")).isolationTier(provider, process.env); // ISOLATION TIER (#827, fleet lane 3): after the provider is final; printed with the start lines, on run.started and in the --json result
   if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\n`); noteRefusal("unsupported_flag"); return 2; } // asked for the OS sandbox and it is not here: never a weaker run than asked for
   if (isoTier.asked === "auto") process.env.LOKI_OS_SANDBOX = isoTier.tier === "process with OS sandbox" ? "on" : "off"; // auto is decided once, here: every worker and session inherits the answer the run printed, never a probe of its own
-  let localReason: import("../util/one_line_goal.ts").LocalReason | null = null, origBranch: string | null = null; try { origBranch = safeGit(repoDir, ["symbolic-ref", "-q", "--short", "HEAD"]).trim() || null; } catch { /* detached HEAD: landNext falls back to main */ }
+  let localReason: import("../util/one_line_goal.ts").LocalReason | null = null;
   if (!noPr && sealPatch === null) { const pp = await olg.publishPlan(readOriginUrl(repoDir), () => import("./preflight.ts").then((m) => m.ghReady(process.env as Record<string, string>))); localReason = pp.reason; noPr = pp.noPr; const note = olg.publishNote(pp.reason); if (note) process.stderr.write(`${note}\n`); }
   const irm = await import("../commands/issues_run.ts"), parentEnds = process.env[irm.RECORD_END_ENV] === "parent";
   let from: import("../commands/issues_run.ts").StartFrom = { work: null, cont: null, closes: null, left: null };

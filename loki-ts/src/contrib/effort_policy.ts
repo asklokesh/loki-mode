@@ -1,5 +1,5 @@
 // ER-01 / COST-1: per-stage reasoning effort. Pure.
-// wall runs at medium; implement runs at the provider default (see stageEffort); fix round 1 at high, fix round 2+ at xhigh only for a code-owned failure (Haiku: medium every round, see fixEffort).
+// wall runs at medium; implement runs at the provider default (see stageEffort); every fix round at high (Haiku: medium, see fixEffort).
 import { defaultBudgetsOn } from "../engine10/types.ts";
 
 /** Effort for stages that need only the stage name; undefined when the stage is not covered.
@@ -11,11 +11,11 @@ export function stageEffort(stage: string, env: NodeJS.ProcessEnv = process.env)
 }
 
 export const isHaikuModel = (model: string | undefined): boolean => /haiku/i.test(model ?? "");
-/** Fix effort by round. codeOwned = testFailures.length > 0 (the unit_model signal); lint and select-tests failures stay at high.
+/** The effort of every fix round: high, so a later round never runs at another effort than the first.
  *  On Haiku every round is medium (E5: one useful fix round in the 40-session replay, and fix rounds were 40% of spend), low only when every failing group is environment-shaped (info.envOnly). */
-export function fixEffort(round: number, codeOwned: boolean, _env: NodeJS.ProcessEnv = process.env, info?: { model?: string; envOnly?: boolean }): string | undefined {
+export function fixEffort(info?: { model?: string; envOnly?: boolean }): string {
   if (isHaikuModel(info?.model)) return info?.envOnly ? "low" : "medium";
-  return round >= 2 && codeOwned ? "xhigh" : "high";
+  return "high";
 }
 
 // E5 session caps on Haiku. Sized from lab/ledger.csv arm L-Haiku-v131 (437 messages, 20 implement and 10 fix sessions): p90 of hidden-pass sessions is 29 implement turns and 23 fix turns,

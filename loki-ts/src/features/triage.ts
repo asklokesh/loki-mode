@@ -72,11 +72,6 @@ export function triageReceiptBlock(intake: Record<string, unknown> | undefined):
   const t = validTriage(intake?.triage);
   return t ? { triage: t } : {};
 }
-/** PR body line; empty without a recorded triage. */
-export function triagePrLine(intake: Record<string, unknown> | undefined): string {
-  const t = validTriage(intake?.triage);
-  return t ? `\nTriage: ${t.class} (${t.reason})\n` : "";
-}
 
 /** `loki internal triage [--repo-dir DIR]`: JSON array of {id, title, body, labels, split?} on stdin, JSON array of {id, class, reason, rule} on stdout. Used by `loki backlog`. */
 export async function runTriageCli(args: readonly string[]): Promise<number> {

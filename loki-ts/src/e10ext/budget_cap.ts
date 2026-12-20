@@ -112,8 +112,6 @@ export function lastBudgetStop(repoDir: string, task?: string): (BudgetStop & { 
 }
 /** Dollars already spent on this exact task by budget-stopped runs; 0 when none. */
 export function priorSpend(repoDir: string, task: string): number { return lastBudgetStop(repoDir, task)?.spent_usd ?? 0; }
-/** The one next step after a budget stop. */
-export function budgetNext(spentUsd: number, capUsd: number): string { return `raise with --max-cost (spent $${spentUsd.toFixed(2)} of $${capUsd.toFixed(2)}), then rerun the same task`; }
 /** Start-time warning when a dollar cap is set but the provider reports no cost, so the cap cannot stop anything. null otherwise. */
 export function unenforceableNote(provider: string, capUsd: number): string | null {
   return capUsd > 0 && capability(provider)?.cost === "none" ? `warning: ${provider} reports no cost, so the $${capUsd.toFixed(2)} cap cannot be enforced` : null;

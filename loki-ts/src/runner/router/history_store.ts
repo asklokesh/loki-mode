@@ -30,7 +30,6 @@ export interface RunOutcome {
   /** RECEIPT-TRUTH: what wallS measures. "total-v1" = receipt time.total_s that reconciled with its stage buckets. Entries without it hold the old stage sum (implement only) and are ignored for wall estimates. */
   wallKind?: typeof WALL_KIND;
   /** RM9: the steps the run ran, "<road>: author[ + proof writer]", as observed at seal from the run's own session.started events. A row without it never counts toward a start estimate. */
-  pipeline?: string;
   /** RM9: the run id that wrote the row, for audit. */
   run?: string;
 }
@@ -51,7 +50,6 @@ function validRun(v: unknown): v is RunOutcome {
     typeof r["escalated"] === "boolean" &&
     typeof r["usd"] === "number" && Number.isFinite(r["usd"]) &&
     typeof r["wallS"] === "number" && Number.isFinite(r["wallS"]) &&
-    (r["pipeline"] === undefined || (typeof r["pipeline"] === "string" && r["pipeline"] !== "")) &&
     (r["run"] === undefined || typeof r["run"] === "string")
   );
 }

@@ -17,8 +17,6 @@ import { ambiguityGate, rankedRemedy, rankedRemedyEnabled, voteOpenChoices, type
 import { confirmPreflightStop, preflightOverturnLine, readPreflight, type PreflightReport } from "../../features/issue_preflight.ts"; import { execSpecPrefetchOn, prefetchExecSpec } from "../../features/exec_spec.ts"; import { wallEnabled } from "../sizing.ts"; import { wallConcurrent } from "../../util/wall_knobs.ts";
 export interface IntakeOptions { taskText?: string; issueJsonPath?: string; }
 interface IssueFields { state: string | null }
-/** owner/repo#number, when the issue JSON carries both (GitHub); null for anything else, never guessed. */
-function issueRefOf(raw: { repo?: unknown; number?: unknown }): string | null { return typeof raw.repo === "string" && raw.repo && typeof raw.number === "number" ? `${raw.repo}#${raw.number}` : null; }
 function git(repoDir: string, args: string[]): string { return safeGit(repoDir, args).trim(); }
 /** Tracked-only dirty check: untracked files never block Intake. */
 function dirtyTrackedFiles(repoDir: string): string[] {
@@ -62,14 +60,6 @@ async function prefetchLeanExecSpec(ctx: RunContext, task: string, repoMap: Retu
   } catch { return { skipped: "prefetch setup failed" }; }
 }
 export async function runIntake(ctx: RunContext, signal: AbortSignal, opts: IntakeOptions = {}): Promise<StageResult> {
-  const held: { fold: string | null } = { fold: null }; // per call: set only when the supervisor would fold the Readiness line into the last line; a failed intake never reaches that line, so it is printed here
-  const flush = (): void => { if (held.fold) process.stderr.write(`${held.fold}\n`); held.fold = null; };
-  let r: StageResult;
-  try { r = await runIntakeBody(ctx, signal, opts, held); } catch (e) { flush(); throw e; }
-  if (r.status === "failed") flush();
-  return r;
-}
-async function runIntakeBody(ctx: RunContext, signal: AbortSignal, opts: IntakeOptions, held: { fold: string | null }): Promise<StageResult> {
   const t0 = Date.now(); if (signal.aborted) return { status: "failed", data: {}, reason: "aborted before intake started" };
   const { blocking: dirty, preexisting } = splitDirty(ctx.repoDir, dirtyTrackedFiles(ctx.repoDir));
   if (dirty.length > 0) return { status: "failed", data: { blocker: "dirty_tracked_tree" }, reason: `dirty tracked tree: ${dirty.join(", ")}; loki never stashes or commits your edits: commit them or run git stash push -m wip yourself, then rerun the same command` }; // AN-08: the class travels in the stage.failed event
@@ -88,7 +78,7 @@ async function runIntakeBody(ctx: RunContext, signal: AbortSignal, opts: IntakeO
   let task = taskText ?? "";
   let alreadySatisfied = false;
   let preflight: PreflightReport | null = null; // issue intake preflight (features/issue_preflight.ts): the supervisor's gh and git report, read back from the run dir
-  let issueRef: string | null = null; let issueComments: NonNullable<ChoiceCtx["comments"]> = [];
+  let issueComments: NonNullable<ChoiceCtx["comments"]> = [];
   if (existsSync(issueJsonPath)) {
     source = "issue";
     const raw = readFileSync(issueJsonPath, "utf8");
@@ -97,7 +87,6 @@ async function runIntakeBody(ctx: RunContext, signal: AbortSignal, opts: IntakeO
     task = [i.title, i.body].filter((x) => typeof x === "string" && x !== "").join("\n\n");
     const recorded = readPreflight(ctx.runDir); preflight = confirmPreflightStop(recorded, ctx.repoDir, baseSha); const overturned = preflightOverturnLine(recorded, preflight); if (overturned) process.stderr.write(`${overturned}\n`); if (preflight) ctx.emit("issue.preflight", "intake", { issue: preflight.issue, calls: preflight.calls, seconds: preflight.seconds, prior_art: preflight.prior_art.length, covering_open: preflight.prior_art.filter((r) => r.kind === "pr" && r.state === "OPEN" && r.closes === "yes").map((r) => r.number), unknown: preflight.unknown.length, stop: preflight.stop?.kind ?? null });
     alreadySatisfied = (isAlreadyDone(loadIssue(issueJsonPath)) && !buildAnyway()) || preflight?.stop !== undefined; // a merged pull request that closes the issue and is on this base stops the run with its evidence
-    issueRef = issueRefOf(i);
     if (Array.isArray(i.comments)) issueComments = i.comments.filter((c): c is NonNullable<ChoiceCtx["comments"]>[number] => typeof c?.author === "string" && typeof c?.association === "string" && typeof c?.body === "string"); // fetch_issue kept only OWNER, MEMBER and COLLABORATOR comments
   } else if (taskText !== undefined) {
     source = "text";
@@ -137,8 +126,7 @@ async function runIntakeBody(ctx: RunContext, signal: AbortSignal, opts: IntakeO
   const defer = baselineOn && baseOnDemandOn() && multiPackageRepo(ctx.repoDir); // RW-01: a multi-package repository runs no suite on base before the model starts; verify measures on base what is red on head
   const icap = intakeCapS(), built = baselineOn ? ensureProfile(ctx.repoDir, { timeoutS: icap === null ? baselineCmdS(ctx.capS) : Math.min(baselineCmdS(ctx.capS), icap), ...(defer ? { defer: true } : {}) }) : null, baselineMs = baselineEnd(); if (icap !== null && built && !built.reused && built.profile.baseline.timed_out && icap < baselineCmdS(ctx.capS)) intakeBudgetNote(baselineMs / 1000, "root baseline cut off on base"); // R3 LOKI_E10_INTAKE_CAP_S: the root baseline and the suite baselines below share one budget // REPOMEM: commands + a baseline test run on the untouched tree, reused while the manifests are unchanged; never throws
   const readiness = built ? readinessNotice(ctx.repoDir, repoReadiness(built.profile, undefined, built.profile.commands.some((c) => c.kind === "test") ? [] : verifyCommandRows(ctx.repoDir, testmap as { runners: RunnerName[]; evidence?: Partial<Record<RunnerName, string>> }))) : null; // once per repo and score: a repo-config grade is not part of every run's outcome
-  if (readiness && process.env.LOKI_E10_READINESS_FOLD === "1") held.fold = readiness;
-  else if (readiness) process.stderr.write(`${readiness}\n`); // FV-readiness-env-3; D48 default mode: the supervisor folds it into the last line instead
+  if (readiness) process.stderr.write(`${readiness}\n`); // FV-readiness-env-3
   const untestable = untestableReason(testmap.runners, repoMap.files, process.env, ctx.repoDir); // FR05: said before any session, on every run, never folded
   if (untestable) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}loki: cannot run this repo's tests on this machine: ${untestable}. The run continues, but it cannot end VERIFIED.\n`);
   const adOn = !cont && alreadyDoneCheckOn(source); tm.already_done = { skipped: adOn ? "read beside the plan stage, which waits for it before anything is built" : cont ? "a continued draft has work left" : source === "issue" ? "no reader: the check, or the model that judges what it finds, is off" : "direct task: the implement session reports LOKI_ALREADY_DONE itself" };
@@ -150,11 +138,6 @@ async function runIntakeBody(ctx: RunContext, signal: AbortSignal, opts: IntakeO
   let baseSync: Record<string, unknown> | null = null; // BASE-SYNC (#762): the draft head merged with its moved target; the baseline above ran on the target tip
   if (cont?.c.base_merge && /^[0-9a-f]{40}$/.test(cont.c.base_merge.target_sha) && /^[0-9a-f]{40}$/.test(cont.c.base_merge.orig_base)) { const bm = cont.c.base_merge, r = intakeBaseMerge(ctx.repoDir, ctx.runId, ctx.branch, cont.c.head_sha, bm); if (r.ok) baseSync = { state: r.state, target: bm.target, target_sha: bm.target_sha, orig_base: bm.orig_base, head: cont.c.head_sha, conflicts: r.conflicts }; else { baseSha = bm.orig_base; ctx.baseSha = baseSha; baseSync = { state: "failed", target: bm.target, target_sha: bm.target_sha, orig_base: bm.orig_base, head: cont.c.head_sha, why: r.why }; process.stderr.write(`loki: ${r.why}; the run builds on the draft as before (its baseline ran on ${bm.target})\n`); } }
   else if (cont) { try { safeGit(ctx.repoDir, ["merge", "--ff-only", "--quiet", cont.c.head_sha], { repoDrivers: true }); } catch { return { status: "failed", data: { ...base }, reason: `continue: could not move ${ctx.branch} from the base ${baseSha.slice(0, 12)} to the draft head ${cont.c.head_sha.slice(0, 12)} (a file in the way?); nothing was changed` }; } } // #687: the baseline above ran on the base; the work goes on from the draft's head
-  else if (source === "issue") { // CLAIM-FENCE (ADR-0007): the run's work goes on from its empty claim commit, so its one push fast-forwards the claimed branch; the base stays the measured base
-    const cl = await import("../../commands/issues_run.ts").then((m) => m.heldClaim(ctx.runDir)).catch(() => null), par = ((): string => { try { return cl ? git(ctx.repoDir, ["rev-parse", `${cl.tip}^`]) : ""; } catch { return ""; } })();
-    if (cl && cl.mode === "created" && cl.base === baseSha && par === baseSha) { try { safeGit(ctx.repoDir, ["merge", "--ff-only", "--quiet", cl.tip], { repoDrivers: true }); } catch { process.stderr.write(`loki: the run branch could not take its claim commit ${cl.tip.slice(0, 12)}; it publishes on ${ctx.branch} instead\n`); } }
-    else if (cl && cl.mode === "created") process.stderr.write(`loki: the claim commit ${cl.tip.slice(0, 12)} is not on this run's base ${baseSha.slice(0, 12)}; the run publishes on ${ctx.branch} instead\n`);
-  }
   const data = { ...base, ...(baseSync ? { base_sync: baseSync, base_sha: baseSha } : {}), ...pm, ...depsData, zero_baseline, hidden_cfg: (() => { try { return hiddenRunnerConfigs(ctx.repoDir); } catch { return null; } })(), ignore_snapshot: ignoreSnapshot(ctx.repoDir), intake_timing: tm, repomap_ref: repomapRef, testmap, already_satisfied: false };
   // FC-15: the claim rests on the PR target. Evidence that is only in target..HEAD is no claim; Loki's own work there is reported, never refused.
   if (adOn) startAlreadyCheck(ctx, signal, task, repoMap, testmap, (a) => {

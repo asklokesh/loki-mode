@@ -17,12 +17,11 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline"; import { createHash } from "node:crypto";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
 import { partialCostText, publishableNote } from "../engine10/output.ts";
-import { estimateFor, issuesEstimate, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
+import { estimateFor, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
 import { clearOutcome, epicOutcome, epicTag, invalidSplitNote, lastOutcome, makeSessionDecompose, NO_JSON_REASON, splitCost, splitCostText, overCapNote, parseDecomposition, planComment, progressLine, renderEpicTree, runEpicSlices, sliceTask, stacksOn, type Decomposition, type Slice, type SliceResult } from "./issues_epic.ts";
 import { combineSlices, defaultCombineIo, onePrEnabled, type CombineIo, type CombineResult } from "./issues_combine.ts"; import { readOriginUrl } from "../util/engine_origin.ts";
 import { calculateRateLimitBackoff, isRateLimited, parseRetryAfter } from "../runner/budget.ts";
 import { safeGit } from "../util/safe_git.ts"; import { deepPid } from "../util/base_guard.ts"; import { envWithPwd, SAFE_BUN_FLAGS, spawnDetached } from "../runner/worker_proc.ts";
-import { resolveModel } from "../engine10/session.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { issueAcceptance } from "../util/intent_card.ts"; import { cmdSilenceS, defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
 import { providerSlots } from "../features/speed/route.ts";
@@ -30,7 +29,7 @@ import { escapeRegex } from "../util/regex_escape.ts";
 import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { DISPLAY_READY, holdItemId, LABELS, plainHold } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
 import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { stopRunNow, writeRunControl } from "../util/run_control.ts";
 import { askedSha, CONTINUE_HEAD, emptyWork, leaseClaim, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
-import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
+import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, parseRemote, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
 import { rawHostId } from "../util/outbox.ts"; import { RUN_OWNER_ENV } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
@@ -62,7 +61,7 @@ export interface IssuesRunDeps {
   triage: (slug: string, issue: GhIssue) => Promise<Triage>;
   decompose: (slug: string, issue: GhIssue, triageReason: string, note?: string) => Promise<string>; // the model's JSON split, validated here
   runner: QueueDeps["runner"];
-  estimate: (issues?: readonly GhIssue[]) => EstimateResult; // COST-SIZE: given the issues, the per-issue quote sized by each (cost_preview.ts issuesEstimate)
+  estimate: () => EstimateResult;
   confirm: (question: string) => Promise<boolean>;
   isTTY: boolean;
   worktree: { create: (name: string, base: string) => string; remove: (name: string, path: string, keep?: string) => void /* keep: the dir whose receipts/<id> gets this worktree's runs again after a live deep verify ends */ };
@@ -565,7 +564,7 @@ export function claimKeeper(o: { issue: number; runId: string; tip: string; text
 /** The lease of a continued pull request's push (claim.json, read by stages/pr.ts): the branch it goes on with and the head the run started from, so the
  *  run's push must fast-forward that head and a branch someone else moved is never written over. */
 export const CLAIM_FILE = "claim.json";
-export interface ClaimRecord { branch: string; issue: number; tip: string; base: string; run_id: string; mode: "continue" | "created" /* the claim of an older run, read by stages/intake.ts */; released?: boolean; at: string }
+export interface ClaimRecord { branch: string; issue: number; tip: string; base: string; run_id: string; mode: "continue"; released?: boolean; at: string }
 export function readClaim(runDir: string): ClaimRecord | null {
   try {
     const c = JSON.parse(readFileSync(join(runDir, CLAIM_FILE), "utf8")) as Partial<ClaimRecord>;
@@ -585,9 +584,6 @@ export function continueClaim(o: { runDir: string; runId: string; issue: number;
   writeClaim(o.runDir, { branch: o.cont.branch, issue: o.issue, tip: o.cont.head_sha, base: o.cont.base_sha, run_id: o.runId, mode: "continue", at: (o.now ?? new Date()).toISOString() });
   return { ok: true };
 }
-// Called by stages/pr.ts only, for a claim that was a branch; no run writes one any more. The sweep removes both sides.
-export const releaseClaim = (_runDir: string, _sh: ClaimSh): string | null => null;
-export const readHolder = (_o: { repoDir: string; slug: string | null; branch: string; tip: string; env?: NodeJS.ProcessEnv }): { pr: { url: string; state: string } | null; trailers: { run: string | null } | null } => ({ pr: null, trailers: null });
 
 /** Where a run's claim lives: the GitHub origin whose repository is the issue's own (slug), or a local path origin (plain git, no forge API: slug null).
  *  null: no claim for this run (another repository's issue, no origin, a host Loki does not push to). */
@@ -767,11 +763,11 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   else d.out(`${slug}: ${issues.length} open issue${issues.length === 1 ? "" : "s"}${a.label ? ` labeled ${a.label}` : ""}${a.milestone ? ` in milestone ${a.milestone}` : ""}, ${dupes.length} already ha${dupes.length === 1 ? "s" : "ve"} an open Loki PR, ${todo.length} to ${a.triage ? "triage" : "run"}\n`);
   for (const i of dupes) d.out(`  skip #${i.number} (open Loki PR exists): ${clip(i.title, 70)}\n`);
   for (const i of todo) d.out(`  plan #${i.number}: ${clip(i.title, 70)}\n`);
-  const est = d.estimate(todo);
-  const per = perRun(est);
+  const est = d.estimate();
+  const per = est.ok ? est.est.usd : null;
   const extra = a.triage ? (a.split ? ", plus one triage call each and one Opus split call per too-large issue" : ", plus one triage call each") : (a.split ? ", plus one Opus split call per issue whose whole run fails" : "");
   const estLine = per
-    ? `estimated total: ${per.tilde}$${(per.usd[0] * todo.length).toFixed(2)}-$${(per.usd[1] * todo.length).toFixed(2)} for ${todo.length} issue${todo.length === 1 ? "" : "s"} (${startText(est)} per issue)${extra}`
+    ? `estimated total: $${(per[0] * todo.length).toFixed(2)}-$${(per[1] * todo.length).toFixed(2)} for ${todo.length} issue${todo.length === 1 ? "" : "s"} (${startText(est)} per issue)${extra}`
     : `estimated total: NOT AVAILABLE (${est.ok ? "" : est.reason})`;
   d.out(`${estLine}\n`);
   // --json --dry-run: the plan as data; no triage call is made, so todo issues are "pending"
@@ -847,7 +843,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
       const n = e.plan.slices.length;
       slices += n;
       d.out(per
-        ? `epic #${e.issue.number}: ${n} slices x ${per.tilde}$${per.usd[0].toFixed(2)}-$${per.usd[1].toFixed(2)}${per.label} = ${per.tilde}$${(per.usd[0] * n).toFixed(2)}-$${(per.usd[1] * n).toFixed(2)}\n`
+        ? `epic #${e.issue.number}: ${n} slices x $${per[0].toFixed(2)}-$${per[1].toFixed(2)} = $${(per[0] * n).toFixed(2)}-$${(per[1] * n).toFixed(2)}\n`
         : `epic #${e.issue.number}: ${n} slices x NOT AVAILABLE (${est.ok ? "" : est.reason})\n`);
     }
     const q = `Run ${actionable.length} issue${actionable.length === 1 ? "" : "s"} and ${slices} slices in ${epics.length} epic${epics.length === 1 ? "" : "s"} on ${slug}? [y/N] `;
@@ -982,7 +978,7 @@ export async function splitWithReask(d: Pick<IssuesRunDeps, "decompose" | "out">
 
 /** One run with the rate-limit backoff; a worktree run keeps its receipt under `receiptsDir` before the worktree goes. */
 /** The `Reason:` line a slice run printed (a SPEC_CONFLICT carries the question there), or undefined. */
-const slicePrintedReason = (out: string): string | undefined => /^Reason:\s+(.+)$/m.exec(out)?.[1]?.trim() || undefined;
+const slicePrintedReason = (out: string): string | undefined => /^(?:Reason|Left):\s+(?!nothing$)(.+)$/m.exec(out)?.[1]?.trim() || undefined;
 async function runWithRetry(d: Pick<IssuesRunDeps, "runner" | "sleep" | "out" | "err">, receiptsDir: string, label: string, ref: string, opts: RunOpts, wt: string | null, retries = RATE_LIMIT_RETRIES): Promise<RunResult> {
   for (let attempt = 0; ; attempt++) {
     const res = await d.runner(ref, { ...opts, ...(wt ? { cwd: wt } : {}) });
@@ -2063,11 +2059,6 @@ export function wholeRunTooLarge(pr: string | null | undefined, res: Pick<RunRes
 
 const PR_URL_RE = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+|local:\/\/\/[^\s#]+#[A-Za-z0-9._\/-]+/; // local://: a run published to a local bare origin (engine10-push.sh, E-41)
 
-/** The per-run USD band and its label: measured history, else the labelled rough prior (F2), else null (NOT AVAILABLE). */
-function perRun(est: EstimateResult): { usd: [number, number]; tilde: string; label: string } | null {
-  if (est.ok) return { usd: est.est.usd, tilde: "", label: "" };
-  return est.prior ? { usd: est.prior.usd, tilde: "~", label: " (rough prior)" } : null;
-}
 
 /** An engine10 run in a worktree writes its receipt under <wt>/.loki/runs/<id>; copy it out before the worktree is removed (also an isolated run, engine10/supervisor.ts runIsolated). */
 export function keepReceipt(wt: string, runId: string, runDir: string, err: (s: string) => void): void {
@@ -2275,7 +2266,7 @@ function issuesDeps(repoDir: string, lokiDir: string, userEnv: NodeJS.ProcessEnv
     // A worktree slice keeps its run branch: a dependent slice stacks on it. The sweep after the batch saves and removes them. opts.env is an overlay
     // (a managed run's id, record and cap settings); a value "" there unsets that variable for the child.
     runner: inject?.runner ?? ((ref, opts) => { const e: NodeJS.ProcessEnv = { ...userEnv, ...(opts.env ?? {}), ...(opts.cwd ? { LOKI_KEEP_RUN_BRANCH: "1" } : {}) }; for (const k of Object.keys(opts.env ?? {})) if (e[k] === "") delete e[k]; return base(ref, { ...opts, env: e }); }),
-    estimate: inject?.estimate ?? ((issues) => issuesEstimate(estimateFor(repoDir, undefined, { model: resolveModel(provider), env: process.env }), repoDir, issues)), // F2: rough prior when no history
+    estimate: inject?.estimate ?? (() => estimateFor(repoDir)),
     confirm: inject?.confirm ?? askYesNo,
     isTTY: inject?.isTTY ?? (!!process.stdin.isTTY && !!process.stdout.isTTY),
     worktree: inject?.worktree ?? makeWorktrees(repoDir),

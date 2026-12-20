@@ -3,7 +3,7 @@ import type { EventEnvelope, Verdict } from "./types.ts";
 import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts";
 export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
 import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
-import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, holdsNothingLines, holdsNothingText, itemLine, leftLine, type DisplayLabel, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason, reviewerFlagsSuffix, couldNotRunSuffix } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
+import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, leftLine, type DisplayLabel, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
 const NAME_WIDTH = 12; // fits "implement" + padding to align the next column
 const STATUS_WIDTH = 8; // E-44: "skipped" plus one separating space (7 ran it into the duration)
 const LABEL_WIDTH = 12; // fits "NOT PROVEN:" + one space
@@ -109,8 +109,6 @@ export function preModelTiming(events: EventEnvelope[], startMs: number): PreMod
   for (const e of events.slice(0, events.indexOf(cut))) { charge(Math.min(Math.max(Date.parse(e.ts), prev), cutMs)); if (e.type === "stage.started" && e.stage) open.push(e.stage); else if (/^stage\.(completed|failed|skipped)$/.test(e.type)) { const i = open.lastIndexOf(String(e.stage)); if (i >= 0) open.splice(i, 1); } }
   charge(cutMs); const ph = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data?.["intake_timing"]; return { span_s: (cutMs - startMs) / 1000, stages, ...(ph && typeof ph === "object" ? { intake_phases: ph as IntakePhases } : {}) };
 }
-const phasesNote = (t: PreModelTiming): string => t.intake_phases ? ` [intake: ${Object.entries(t.intake_phases).map(([k, v]) => `${k} ${"ms" in v ? `${(v.ms / 1000).toFixed(1)}s${v.cached ? " cached" : ""}` : "skipped"}`).join(", ")}]` : "";
-export const formatPreModelLine = (t: PreModelTiming | null, env: NodeJS.ProcessEnv = process.env): string => env.LOKI_SPEED === "0" || !t ? "" : `pre-model ${t.span_s.toFixed(1)}s (${Object.entries(t.stages).filter(([, v]) => v >= 0.05).map(([k, v]) => `${k} ${v.toFixed(1)}s`).join(", ")})${phasesNote(t)}\n`; // flag off: byte-identical output
 export interface SummaryInput {
   pr: { url: string; draft: boolean; draftReason?: string | null } | null;
   /** DELIVER-ENG B: the pull request was due and could not be opened (prFailureOf). The PR line then says where the work is, why, and the command
@@ -163,12 +161,7 @@ export function notProvenForDisplay(notProven: readonly string[], verdict: strin
   for (const n of collapseNotProven(flagsFirst(notProven)).map((l) => shortenNameList(l.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/ {2,}/g, " ").trim()))) (plainHold(n, { verdict, heldByKinds }).holds === "yes" ? holding : rest).push(n);
   return { holding, rest };
 }
-/** The stderr line of a FAILED run with no pull request. When the summary prints NOT PROVEN (listShown) the list is said once, there; under --json or
- *  --quiet this line is the only place, so it carries the reason. */
-export const failedNoPrLine = (runId: string, reason: string, listShown: boolean): string => `engine10: run ${runId} ended FAILED with no PR${listShown ? " (NOT PROVEN below says why)" : `: ${reason}`}`;
-const REVIEWER_NOTE_LINE = /^reviewer note|^cross-review note/i; // a reviewer note that holds nothing (xreview.ts disclosureLines); a flag or block line is never one
 const HOLD_LINES = 5; // the D48 default output stays short: at most this many holding items get a line of their own
-const ALSO_ITEMS = 5; // the "also:" line under them names at most this many, then a count
 function cacheText(c: SummaryInput["cost"]): string {
   if (c.cacheReadTokens === undefined && c.cacheSavedUsd === undefined) return "";
   return c.cacheReadTokens == null || c.cacheSavedUsd == null ? "; cache not measured" : `; cache read ${formatTokens(c.cacheReadTokens)} tokens, saved $${c.cacheSavedUsd.toFixed(2)}`;
@@ -197,35 +190,4 @@ export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; more
 export function costText(c: SummaryInput["cost"]): string {
   return c.usd != null ? `$${c.usd.toFixed(2)} (${c.provider}, ${c.tokens != null ? `${formatTokens(c.tokens)} tokens` : "tokens not measured"}${cacheText(c)}${c.note ? `; ${c.note}` : ""}${c.capUsd ? `; ${Math.round((c.usd / c.capUsd) * 100)}% of cap $${c.capUsd.toFixed(2)}` : ""})`
     : c.measuredSessions ? `partial: $${(c.partialUsd ?? 0).toFixed(2)} for ${c.measuredSessions} of ${c.totalSessions ?? c.measuredSessions} sessions` : `not measured${c.note ? ` (${c.note})` : ""}`;
-}
-/** The run in full, for --verbose (details: without the rows endOfRun prints). Joined by "\n", no trailing newline. */
-export function formatSummary(input: SummaryInput, details = false): string {
-  const pf = input.pr ? null : input.prFailed ?? null, pad1 = " ".repeat(LABEL_WIDTH);
-  if (pf) input = { ...input, notProven: input.notProven.filter((n) => !n.startsWith(PR_NOT_OPENED) && !n.startsWith("not pushed: ")) }; // said once, on the PR line; never one of the items
-  const prLine = input.pr
-    ? `${labelCol("PR")}${input.pr.url}${input.pr.draft ? (input.pr.draftReason ? ` (draft: ${input.pr.draftReason})` : " (draft)") : ""}` // #760 (b): never "(draft: draft)"
-    : pf ? [`${labelCol("PR")}not opened; the work is safe on branch ${pf.branch}`, `${pad1}why: ${clipWords(pf.why, 300)}`, ...(pf.publish ? [`${pad1}publish it: ${pf.publish}`] : [])].join("\n")
-    : `${labelCol("PR")}none`;
-  const dl = input.verdict === "PARTIAL" && input.display ? input.display : null, pad0 = " ".repeat(LABEL_WIDTH);
-  const verdictLine = dl ? `${labelCol("Outcome")}${dl.label}${dl.reason ? ` (${dl.reason})` : ""}` : `${labelCol("Outcome")}${input.outcome ?? input.verdict}${reviewerFlagsSuffix(input.notProven)}${couldNotRunSuffix(input.notProven)}`; // RW-03: the reviewer's open findings are counted beside the label; the label rule is unchanged
-  const r = input.receipt;
-  const receiptLine = r ? [`${labelCol("Receipt")}${r.tampered ? "TAMPERED (event log modified; receipt not trustworthy)" : r.sha ? `sha256:${r.sha}${r.signed === false ? " (UNSIGNED)" : r.signed === null ? " (UNCHECKED)" : ""}` : "none (UNCHECKED)"}`] : [];
-  const np = notProvenForDisplay(input.notProven, input.verdict, input.heldByKinds), flaky = input.flaky.length > 8 ? `flaky ${input.flaky.length} tests (listed in receipt.json)` : input.flaky.length ? `flaky ${input.flaky.join(", ")}` : "";
-  const notes = input.verdict === "FAILED" ? np.rest.filter((l) => REVIEWER_NOTE_LINE.test(l)) : []; // #760: a FAILED run counts its reviewer notes instead of listing them
-  if (notes.length) np.rest = np.rest.filter((l) => !notes.includes(l));
-  const restText = np.rest.join(", ") || (np.holding.length === 0 && input.receipt && !input.receipt.sha ? "everything (no receipt sealed)" : "");
-  const restBody = [restText, flaky].filter(Boolean).join("; "); // FC-OUTCOME-FLOOD; an empty list prints no line
-  // Printed once: with no item holding the label (a VERIFIED run) the one comma-joined line it always was; otherwise each holding item on its own line
-  // (at most HOLD_LINES, then a count), and everything else on one "also:" line under them.
-  const pad = " ".repeat(LABEL_WIDTH), held = np.holding.length > HOLD_LINES ? [...np.holding.slice(0, HOLD_LINES), `and ${np.holding.length - HOLD_LINES} more that hold the label (listed in receipt.json)`] : np.holding;
-  const alsoText = np.rest.length > ALSO_ITEMS ? `${np.rest.slice(0, ALSO_ITEMS).join(", ")} and ${np.rest.length - ALSO_ITEMS} more; see the receipt or the dashboard` : np.rest.join(", "), alsoBody = [alsoText, flaky].filter(Boolean).join("; ");
-  const notesText = notes.length ? `${notes.length} reviewer note${notes.length === 1 ? "" : "s"}: see .loki/review/HANDOFF.md` : "";
-  const alsoBody2 = [alsoBody, notesText].filter(Boolean).join("; "), restBody2 = [restBody, notesText].filter(Boolean).join("; ");
-  const dlLines = dl ? [...dl.items.slice(0, HOLD_LINES).map((i) => `${pad0}${itemLine(i)}`), ...(dl.items.length > HOLD_LINES ? [`${pad0}and ${dl.items.length - HOLD_LINES} more (listed in .loki/review/HANDOFF.md)`] : []),
-    ...((t) => (t ? [`${pad0}${t} hold nothing: see .loki/review/HANDOFF.md`] : []))(holdsNothingText(holdsNothingLines(dl, input.flaky)))] : []; // #765: the same list the Control Plane counts
-  const npLines = dl ? [] : held.length > 0 ? [...held.map((l, i) => `${i === 0 ? labelCol("NOT PROVEN") : pad}${l}`), ...(alsoBody2 ? [`${pad}also: ${alsoBody2}`] : [])]
-    : restBody2 ? [`${labelCol("NOT PROVEN")}${restBody2}`] : [];
-  const stagesStr = input.stages.map((s) => `${s.label} ${formatDuration(s.seconds)}`).join(", ") + ((slow) => (slow ? `; slowest: ${slow.label} ${Math.min(100, Math.round((slow.seconds / input.wallS) * 100))}%` : ""))(input.wallS > 0 ? input.stages.filter((s) => s.seconds > 0).reduce<{ label: string; seconds: number } | null>((a, s) => (a && a.seconds >= s.seconds ? a : s), null) : null); // TEN-SPEED-03: slowest stage share of wall; needs real durations and wall
-  const timeLine = `${labelCol("Time")}${formatDuration(input.wallS)} (${stagesStr})${input.firstSealed === true ? " - first sealed PR in this repo" : ""}`;
-  return [...(details ? [] : [verdictLine, ...dlLines]), ...(input.reason ? [`${labelCol("Reason")}${input.reason}`] : []), ...(details ? [] : [prLine]), ...(input.merges ? [plainLine(input.merges, 120)] : []), ...receiptLine, ...npLines, ...(input.assumed ? input.assumed.split("\n") : []), ...(details ? [] : [`${labelCol("Cost")}${costText(input.cost)}`]), ...(input.cost.stageShares ? [`${labelCol("Spend")}${input.cost.stageShares}`] : []), timeLine].join("\n");
 }

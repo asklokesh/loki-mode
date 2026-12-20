@@ -32,8 +32,6 @@ function yamlBool(repoDir: string, parent: string, key: string, dflt: boolean, b
 }
 /** receipts.pr_comment: on unless loki.yaml at the run's base commit says false (the working tree when there is no base commit). */
 export const receiptCommentOn = (repoDir: string, baseSha?: string | null): boolean => yamlBool(repoDir, "receipts", "pr_comment", true, baseSha);
-/** pr.draft_early: on unless loki.yaml at the run's base commit says false (the working tree when there is no base commit). */
-export const draftEarlyOn = (repoDir: string, baseSha?: string | null): boolean => yamlBool(repoDir, "pr", "draft_early", true, baseSha);
 
 /** One JWK list item: JSON ('{"kty":"OKP",...}') or a one-line YAML flow map ({kty: OKP, crv: Ed25519, x: ...}). */
 export function parseJwkItem(item: string): Record<string, string> | null {
@@ -191,26 +189,6 @@ export function recordRunDraft(runDir: string, url: string, branch: string): voi
 export type PushRunner = (args: readonly string[]) => { status: number | null; stdout: string; stderr: string };
 /** The body line that marks a draft opened at the claim, before any work was pushed (read by the rerun guard; the end-of-run body replaces it). */
 export const EARLY_DRAFT_MARK = "<!-- loki-early-draft -->";
-/** ADR-0007 pr.draft_early at the claim: right after the claim commit lands on origin, the draft pull request is opened from the claim branch
- *  (engine10-push.sh pr-draft-open, which pushes nothing). The claim commit is an empty commit on the base, so no secret check is skipped: the
- *  work itself is pushed at the end through push-pr and its checks as before. Off for a bot author (the end-of-run code and the close act as
- *  that author) and a stacked slice (LOKI_PR_BASE). Returns a line, or null when nothing was opened. Never throws: any refusal (a forge that
- *  does not take a pull request with no change, no push access, a local origin) falls back silently to opening at the end. */
-export function openEarlyDraft(a: { repoDir: string; runDir: string; runId: string; branch: string; issue: number; title: string; sh: PushRunner; env: NodeJS.ProcessEnv; now?: Date }): string | null {
-  try {
-    if (!draftEarlyOn(a.repoDir) || (a.env["LOKI_PR_BASE"] ?? "") !== "") return null;
-    const author = ((a.env["LOKI_PR_AUTHOR"] ?? "").trim() || (() => { const t = lokiYamlTexts(a.repoDir)[0]; return t === undefined ? "" : yamlKey(t, "pr", "author") ?? ""; })()).toLowerCase();
-    if (author === "bot") return null;
-    const title = `Loki in progress: ${a.title.replace(/[\r\n]+/g, " ").trim() || `issue #${a.issue}`}`.slice(0, 200);
-    const body = join(a.runDir, "early-draft-body.md");
-    writeFileSync(body, `Loki is working on this. Run ${a.runId}, started ${(a.now ?? new Date()).toISOString()}.\n\nThis is for issue #${a.issue}. When the run ends, this pull request gets the run's result and its receipt.\n\n${EARLY_DRAFT_MARK}\n`, "utf8");
-    const r = a.sh(["pr-draft-open", a.branch, title, body]);
-    const lines = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean), url = lines[lines.length - 1] ?? "";
-    if (r.status !== 0 || !/^https:\/\/[^\s]+\/pull\/\d+$/.test(url)) return null;
-    recordRunDraft(a.runDir, url, a.branch);
-    return `loki: opened the draft pull request ${url} from ${a.branch}; the run's result replaces its text at the end`;
-  } catch { return null; }
-}
 /** Closes the draft this run recorded (early-draft.json) with one plain sentence ("Loki closed this draft: <reason>.") through the push child's pr-close, which closes only an open
  *  draft of the authenticated user. Returns a line saying it was not closed, or null (closed, or nothing to close). Never throws. */
 export function closeRecordedDraft(runDir: string, sh: PushRunner, reason: string): string | null {

@@ -53,12 +53,6 @@ export function parseIntentCard(raw: string): ParsedPlan {
 
 export function renderIntent(card: string[] | null): string { return card ? card.join("\n") : NOT_STATED_LINE; }
 
-/** PR body section; present whenever the card is on, so a missing card is visible rather than silent. */
-export function intentSection(plan: Record<string, unknown> | undefined): string {
-  if (!plan || plan.intent_enabled !== true) return "";
-  const card = Array.isArray(plan.intent_card) ? (plan.intent_card as unknown[]).map(String) : null;
-  return `\n\n## Intent\n\n${renderIntent(card)}\n`;
-}
 
 /** RELEASE A ASK ONCE: the one question channel. The worker has no terminal, so it emits the questions (variant intent_question) and waits for the supervisor,
  *  which owns the terminal, to write the answers here as {"ask_id":"<id>","answers":[<0-based choice, or null for no answer>, ...]}. Attended only: the supervisor sets LOKI_INTENT_TTY=1 when its
@@ -370,7 +364,6 @@ export function cardWithIssueLines(card: string[] | null, issueLines: string[]):
   return [...head, ...issueLines.map((l) => `Acceptance: ${l}`), ...acc, ...rest];
 }
 
-export const intentLine = (card: unknown): string | null => { for (const l of Array.isArray(card) ? card : []) { const m = /^\s*what i think you want\s*:\s*(\S.*)$/i.exec(String(l)); if (m) return m[1]!.trim(); } return null; };
 
 // E10 DRIFT (LOKI_E10_DRIFT, default on; 0/off/false/no opts out): report only, never changes the label. Three lists built with no model call from what the run already holds: the first
 // session's closing table (line number, evidence, status; contractBlock in e10ext/context.ts asks for it), the acceptance check's own rows, and the outside-scope notes.
