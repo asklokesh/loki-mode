@@ -13,7 +13,7 @@
 //
 // Exit codes: 0 on success (including insufficient/empty history), 1 only on a
 // flag parse error.
-import { hubHeaders } from "../util/credential_env.ts";
+import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import {
   computeTrajectory,
   formatTrajectoryHuman,
@@ -429,7 +429,7 @@ export interface Ledger { url: string; accuracy: { min_sample: number; changes: 
 
 /** The Control Plane URL (LOKI_CONTROL_URL, else the recorded running instance), or the one-line reason there is none. */
 async function controlUrlOf(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<{ url: string } | string> {
-  let url: string | null = env.LOKI_CONTROL_URL ? env.LOKI_CONTROL_URL.trim().replace(/\/+$/, "") : null;
+  let url: string | null = env.LOKI_CONTROL_URL ? hubUrl(env, env.LOKI_CONTROL_URL) : null;
   if (!url && env.LOKI_CONTROL !== "0") {
     try {
       const { discoverControlUrl } = await import("../../../packages/control-plane/src/shipper/discover.ts");

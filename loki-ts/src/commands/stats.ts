@@ -10,7 +10,7 @@
 // and matches Bun's strengths. The JSON shape and text output match the bash
 // version byte-for-byte (with one rounding deviation noted below).
 
-import { hubHeaders } from "../util/credential_env.ts";
+import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { lokiDir } from "../util/paths.ts";
@@ -626,7 +626,7 @@ export async function runMetering(argv: readonly string[], env: NodeJS.ProcessEn
     return { exitCode: 2, stdout: "", stderr: `${key ? `${a} needs a value` : `Unknown option with --metering: ${a}`} (see: loki stats --help)` };
   }
   if (!json) q.set("format", "csv");
-  let url: string | null = env.LOKI_CONTROL_URL || null;
+  let url: string | null = env.LOKI_CONTROL_URL ? hubUrl(env, env.LOKI_CONTROL_URL) : null;
   if (!url) { try { url = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env); } catch { url = null; } }
   if (!url) return { exitCode: 1, stdout: "", stderr: "loki stats --metering: no Control Plane is reachable (set LOKI_CONTROL_URL or run `loki control serve`)" };
   try {

@@ -1,8 +1,11 @@
 // Control Plane auth: bearer token on every /v1 call, Host allowlist on loopback (DNS rebinding), bind refusal without a token.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
+import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
 import { apiTokens, runs } from "../db/schema.ts";
 import { orgRepos, ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
@@ -275,12 +278,15 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
 
 const OPEN_LINK_MS = 600_000;
 const openMac = (token: string, body: string): string => createHmac("sha256", token).update(`loki-open:${body}`).digest("hex");
-/** A link that signs one browser in: it carries no token, works once and for ten minutes, so it may be printed or stand in another process's argument
- *  list, which every user of the machine can read. `to` is the page to show (a hash route). */
+/** A link that signs one browser in, once, within ten minutes. Whoever opens it first gets the token, so it may be printed in the person's own terminal and
+ *  never stands in a process's argument list, which every user of the machine can read (openPage). `to` is the page to show (a hash route). */
 export function openLink(base: string, token: string, to = "", now = Date.now()): string {
   const body = `${now + OPEN_LINK_MS}.${randomBytes(12).toString("hex")}`;
   return `${base.replace(/\/+$/, "")}/open/${body}.${openMac(token, body)}${to ? `?to=${encodeURIComponent(to)}` : ""}`;
 }
+/** The private page (0600) a browser is started on instead of the link itself; it only leads to the link. Its name is the link's expiry and nonce, without
+ *  the code that makes the link work. Removed when the link is used, or by the next sign-in once it is too old. */
+export const openPage = (ticket: string, env: NodeJS.ProcessEnv = process.env): string => join(dirname(hubTokenFile(env)), `sign-in-${ticket}.html`);
 /** GET /open/:ticket: a link from openLink hands the browser tab the token where the page looks for it (ui/src/api.ts TOKEN_KEY), then shows the page. */
 export function openRoute(token: string): (c: Context) => Response {
   const used = new Map<string, number>();
@@ -288,7 +294,7 @@ export function openRoute(token: string): (c: Context) => Response {
     const m = /^((\d{1,15})\.[0-9a-f]{24})\.([0-9a-f]{64})$/.exec(c.req.param("ticket") ?? ""), now = Date.now();
     for (const [k, exp] of used) if (exp < now) used.delete(k);
     if (!m || Number(m[2]) < now || used.has(m[1]!) || !timingSafeEqual(Buffer.from(m[3]!), Buffer.from(openMac(token, m[1]!)))) return c.text("This sign-in link was already used or is too old. Run: loki dashboard\n", 403);
-    used.set(m[1]!, Number(m[2]));
+    used.set(m[1]!, Number(m[2])); rmSync(openPage(m[1]!), { force: true });
     const to = (c.req.query("to") ?? "").replace(/^#?/, "#"), js = (v: string): string => JSON.stringify(v).replace(/</g, "\\u003c");
     return c.html(`<!doctype html><title>Loki Hub</title><script>sessionStorage.setItem("loki-control-token", ${js(token)}); location.replace(${js(`/${to}`)});</script>`, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
   };

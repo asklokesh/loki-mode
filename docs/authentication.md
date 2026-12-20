@@ -12,9 +12,11 @@ Every `/v1/*` request needs `Authorization: Bearer <token>`; anything else is a 
 another user of a shared machine cannot read your runs or start paid work through your Hub. The comparison is constant time.
 
 - **On your own machine** the token is a file only you can read, `~/.loki/control/token`, made when the Hub first starts. Loki's own commands read it, and
-  `loki dashboard` opens the page signed in. Loki sends it only to the Hub you started, never to another program on the same port.
-- **A sign-in link** (`http://127.0.0.1:47821/open/...`) is what the browser is opened with, and what `loki control open --no-open` prints. It holds no token,
-  works once, and stops working after ten minutes. Each new browser tab needs one: run `loki dashboard` again.
+  `loki dashboard` opens the page signed in. Loki sends it only to the Hub you started, never to another program on the same port. So do Loki's MCP tools and
+  the Python and TypeScript SDKs.
+- **A sign-in link** (`http://127.0.0.1:47821/open/...`) is what `loki control open` prints. It holds no token, works once, and stops working after ten
+  minutes, but whoever opens it first is signed in as you, so do not share it. The browser is started on a page only you can read that leads to such a
+  link, so the link is never in a process list other users of the machine can see. Each new browser tab needs one: run `loki dashboard` again.
 - **For other machines** set `LOKI_CONTROL_TOKEN` yourself, on the Hub and on each machine that reports to it. The Hub refuses to listen on any address but
   127.0.0.1 without it, and no setting lifts that (`LOKI_CONTROL_ALLOW_INSECURE_BIND` is gone).
 - To change your token, stop the Hub, delete `~/.loki/control/token` and start it again. Open pages then need a new sign-in link.

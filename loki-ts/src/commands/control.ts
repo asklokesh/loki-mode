@@ -7,6 +7,7 @@ import { createServer } from "node:net";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { discoveryRefusal, gitOrigin, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watch.ts";
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
@@ -20,9 +21,9 @@ import { folderLockPath, processStartTime, runLockOn } from "../util/run_pid.ts"
 import { noProgressRounds } from "../engine10/types.ts";
 import { atomicWriteJson, atomicWriteText } from "../util/atomic.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { hubHeaders, hubToken, keptToken } from "../util/credential_env.ts";
+import { hubHeaders, hubToken, hubTokenFile, hubUrl, keptToken } from "../util/credential_env.ts";
 import { hubOwner } from "../util/run_identity.ts";
-import { openLink } from "../../../packages/control-plane/src/server/auth.ts";
+import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
 const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "stop", "status", "unattended", "runners", "help"] as const;
 
@@ -67,7 +68,7 @@ Runs on this machine ship to a running control plane automatically (~/.loki/cont
 allowed per 10 minutes (0 = never restart).
 `;
 
-const baseUrl = (env: NodeJS.ProcessEnv): string => (env.LOKI_CONTROL_URL || `http://127.0.0.1:${env.LOKI_CONTROL_PORT || DEFAULT_PORT}`).replace(/\/+$/, "");
+const baseUrl = (env: NodeJS.ProcessEnv): string => hubUrl(env, env.LOKI_CONTROL_URL || `http://127.0.0.1:${env.LOKI_CONTROL_PORT || DEFAULT_PORT}`);
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -255,7 +256,7 @@ async function stopStale(pid: number, why: string, o: StaleOpts, stateFile?: str
  *  LOKI_CONTROL_URL is the operator's choice: used when it answers, never judged and never stopped. */
 export async function liveControlPlane(env: NodeJS.ProcessEnv, o: StaleOpts & { current?: string } = {}): Promise<string | null> {
   if (env.LOKI_CONTROL === "0") return null;
-  if (env.LOKI_CONTROL_URL) { const u = env.LOKI_CONTROL_URL.replace(/\/+$/, ""); return (await healthOf(u, 1000, o.fetchImpl)) ? u : null; }
+  if (env.LOKI_CONTROL_URL) { const u = hubUrl(env, env.LOKI_CONTROL_URL); return (await healthOf(u, 1000, o.fetchImpl)) ? u : null; }
   const current = o.current ?? installedVersion();
   if (o.replace !== false) await restartStaleControlPlane(env, current, o);
   const found = await recordedUrl(recordFile(env, o), o);
@@ -553,15 +554,26 @@ export function signInLink(url: string, env: NodeJS.ProcessEnv): string {
   return at && token ? openLink(at[1]!, token, at[2]) : url;
 }
 
+/** Writes the private page that leads a browser to `link` (auth.ts openPage) and returns its path; pages whose link is too old are removed. */
+function signInPage(link: string, env: NodeJS.ProcessEnv): string {
+  const dir = dirname(hubTokenFile(env)), page = openPage(/\/open\/(\d+\.[0-9a-f]{24})\./.exec(link)![1]!, env);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const f of readdirSync(dir)) if (Number(/^sign-in-(\d+)\.[0-9a-f]{24}\.html$/.exec(f)?.[1] ?? Infinity) < Date.now()) rmSync(join(dir, f), { force: true });
+  writeFileSync(page, `<!doctype html><meta charset="utf-8"><title>Loki Hub</title><script>location.replace(${JSON.stringify(link)});</script>\n`, { mode: 0o600, flag: "wx" });
+  return page;
+}
+
 /** Opens the URL in the browser when one should be tried (browserArgv), signed in when it is the Hub's. False means nothing was spawned: the caller
  *  prints the URL instead. */
 export function openBrowser(url: string, env: NodeJS.ProcessEnv, o: Parameters<typeof browserArgv>[2] & { spawnImpl?: (argv: string[]) => void } = {}): boolean {
-  const argv = browserArgv(signInLink(url, env), env, o);
+  const argv = browserArgv(url, env, o);
   if (!argv) return false;
+  const link = signInLink(url, env); let page = "";
   try {
+    if (link !== url) argv[argv.length - 1] = pathToFileURL(page = signInPage(link, env)).href;
     (o.spawnImpl ?? ((a: string[]) => { const c = nodeSpawn(a[0]!, a.slice(1), { detached: true, stdio: "ignore" }); c.on("error", () => { /* no opener after all */ }); c.unref(); }))(argv);
     return true;
-  } catch { return false; }
+  } catch { if (page) rmSync(page, { force: true }); return false; }
 }
 
 const OPEN_USAGE = "Usage: loki control open [--no-open]   (also: loki dashboard)\n\nOpens the dashboard (the Control Plane) in your browser and prints its URL. Starts it first when it is not running.\n  --no-open   print the URL only (LOKI_NO_BROWSER=1 does the same)\n";
@@ -576,8 +588,8 @@ async function open(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     process.stderr.write(`loki control: could not start the dashboard: ${(e as Error).message}; run \`loki control serve\`\n`);
     return 1;
   }
-  const url = `${cp.url}/`, opened = !args.includes("--no-open") && openBrowser(url, env), link = opened || readPublishNotice(env) ? url : signInLink(url, env);
-  process.stdout.write(`${url}\n${cp.started ? "Started the dashboard. " : ""}${opened ? "Opened it in your browser.\n" : cp.started ? "\n" : ""}${link !== url ? `Sign in with:   ${link}  (works once, for ten minutes)\n` : ""}Give it work:   loki start "<brief>"\nStop the UI:    loki control stop\n`);
+  const url = `${cp.url}/`, opened = !args.includes("--no-open") && openBrowser(url, env), link = readPublishNotice(env) ? url : signInLink(url, env);
+  process.stdout.write(`${url}\n${cp.started ? "Started the dashboard. " : ""}${opened ? "Opened it in your browser.\n" : cp.started ? "\n" : ""}${link !== url ? `${opened ? "If it asks you to sign in, open:" : "Sign in with:  "} ${link}  (works once, for ten minutes)\n` : ""}Give it work:   loki start "<brief>"\nStop the UI:    loki control stop\n`);
   const note = readPublishNotice(env); // stderr: the first stdout line stays the URL for every caller that reads it
   if (note) process.stderr.write(note);
   return 0;

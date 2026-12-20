@@ -309,17 +309,24 @@ export function keptToken(file: string): string {
   renameSync(tmp, file);
   return token;
 }
+const hubAt = (u: unknown): string => String(u ?? "").trim().replace(/\/+$/, ""), LOOPBACK_HUB = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)$/i;
+/** The addresses of the Hubs this person started on this machine: the one that started this run, and the running ones recorded under ~/.loki/control. */
+const ownHubs = (env: NodeJS.ProcessEnv): string[] => [hubAt(env["LOKI_CONTROL_HUB_URL"]), ...["instance.json", "instance.throwaway.json"].map((n) => {
+  try { const r = JSON.parse(readFileSync(join(dirname(hubTokenFile(env)), n), "utf8")) as { pid?: unknown; url?: unknown }; return Number.isInteger(r.pid) && process.kill(r.pid as number, 0) ? hubAt(r.url) : ""; } catch { return ""; }
+})].filter((u) => LOOPBACK_HUB.test(u));
+/** Where a call to `url` goes: the recorded address when `url` is this person's own Hub under another loopback name, else `url` itself. localhost can also
+ *  mean [::1], where another user's program may listen, so the token is sent to the recorded address and never to the name. */
+export function hubUrl(env: NodeJS.ProcessEnv, url: string): string {
+  const u = hubAt(url), port = LOOPBACK_HUB.exec(u)?.[1];
+  return (port && ownHubs(env).find((h) => LOOPBACK_HUB.exec(h)?.[1] === port)) || u;
+}
 /** The token a call to the Hub at `url` carries: LOKI_CONTROL_TOKEN when set (a Hub on another machine, or a run token), else the person's own token,
- *  and that one only for a Hub this person started on this machine: the running one recorded under ~/.loki/control, or the one that started this run.
- *  Any other address gets nothing, so a program another user left listening on the Hub's port never receives it. */
+ *  and that one only for a Hub this person started on this machine (ownHubs), at the address hubUrl gives. Any other address gets nothing, so a program
+ *  another user left listening on the Hub's port never receives it. */
 export function hubToken(env: NodeJS.ProcessEnv, url: string): string | undefined {
   if (env["LOKI_CONTROL_TOKEN"]) return env["LOKI_CONTROL_TOKEN"];
-  const bare = (u: unknown): string => String(u ?? "").trim().replace(/\/+$/, ""), file = hubTokenFile(env);
-  const mine = bare(env["LOKI_CONTROL_HUB_URL"]) === bare(url) || ["instance.json", "instance.throwaway.json"].some((n) => {
-    try { const r = JSON.parse(readFileSync(join(dirname(file), n), "utf8")) as { pid?: unknown; url?: unknown }; return bare(r.url) === bare(url) && Number.isInteger(r.pid) && process.kill(r.pid as number, 0); } catch { return false; }
-  });
-  if (!mine || !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(bare(url))) return undefined;
-  try { return readFileSync(file, "utf8").trim() || undefined; } catch { return undefined; }
+  if (!ownHubs(env).includes(hubAt(url))) return undefined;
+  try { return readFileSync(hubTokenFile(env), "utf8").trim() || undefined; } catch { return undefined; }
 }
 /** hubToken as the request header every Hub call spreads in. */
 export const hubHeaders = (env: NodeJS.ProcessEnv, url: string): Record<string, string> => { const t = hubToken(env, url); return t ? { authorization: `Bearer ${t}` } : {}; };

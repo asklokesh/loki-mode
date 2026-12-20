@@ -1,6 +1,7 @@
 // C2 CP-DEFAULT: find a running local Control Plane (docs/v10/CONTROL-PLANE.md section 6). Reads
 // ~/.loki/control/instance.json; returns its url only when the pid is alive and /health answers service=loki-control
 // within 300 ms. Never starts a server, never throws. LOKI_CONTROL=0 disables discovery.
+import { hubUrl } from "../../../../loki-ts/src/util/credential_env.ts";
 import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -79,7 +80,7 @@ export function discoverLocalRepos(repoDir: string, env: NodeJS.ProcessEnv = pro
 export const HUB_URL_ENV = "LOKI_CONTROL_HUB_URL";
 export async function discoverControlUrl(env: NodeJS.ProcessEnv, o: DiscoverOpts = {}): Promise<string | null> {
   if (env.LOKI_CONTROL === "0") return null;
-  if (env.LOKI_CONTROL_URL) return env.LOKI_CONTROL_URL;
+  if (env.LOKI_CONTROL_URL) return hubUrl(env, env.LOKI_CONTROL_URL);
   const parent = (env[HUB_URL_ENV] ?? "").trim().replace(/\/+$/, "");
   if (parent && isLoopbackHttp(parent)) {
     try {
