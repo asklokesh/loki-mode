@@ -2,6 +2,7 @@
 // Binds loopback unless LOKI_CONTROL_HOST is set (the container image sets 0.0.0.0). It binds PORT or nothing: a taken port is never swapped for a
 // random one. It exits 3 then (the wrapper decides: the Hub already running there is used, or one plain sentence says who holds the port).
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { createApp } from "./app.ts";
 import { SERVER_DB_REFUSAL, serverDbRefusal } from "../db/migrate.ts";
 import { queueOn } from "./routes/queue.ts";
@@ -42,7 +43,9 @@ let token = process.env.LOKI_CONTROL_TOKEN ?? "";
 if (!token) {
   try { token = keptToken(hubTokenFile(process.env)); } catch (e) { console.error(`loki-control: refusing to start: the sign-in token cannot be kept in ${hubTokenFile(process.env)} (${(e as Error).message.split("\n")[0]}). Set LOKI_CONTROL_TOKEN and start it again.`); process.exit(2); }
 }
-const { app } = createApp({ latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
+// The Hub starts the Loki it was installed with (dist/ and src/server/ lie at two depths), so a second install that comes first on the PATH never does its work.
+const startBin = ["../../../bin/loki", "../../../../bin/loki"].map((p) => join(import.meta.dir, p)).find((p) => existsSync(p));
+const { app } = createApp({ startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
 const serve = (port: number) => Bun.serve({ port, hostname: process.env.LOKI_CONTROL_HOST || "127.0.0.1", fetch: app.fetch });
 let s: ReturnType<typeof serve>;
 try {

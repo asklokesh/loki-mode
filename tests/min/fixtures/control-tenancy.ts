@@ -435,7 +435,9 @@ await leg("a bind other machines can reach is refused without LOKI_CONTROL_TOKEN
 const HOME = join(T, "hub-home"), bound = { pid: 0, url: "" };
 mkdirSync(join(HOME, ".loki/control"), { recursive: true, mode: 0o755 }); // as an older install could leave it: open to every user of the machine
 const henv = { PATH: process.env.PATH ?? "", HOME };
-const hub = Bun.spawn(["bun", join(CP, "server/serve.ts")], { env: { ...henv, USER: "someone-else", PORT: "0", LOKI_CONTROL_DB: join(HOME, "control.db") }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+// another Loki, first on the PATH, that only says it was run: what a machine with two installs looks like
+const otherBin = join(T, "other-loki"); mkdirSync(otherBin, { recursive: true }); writeFileSync(join(otherBin, "loki"), `#!/bin/sh\necho "$@" >> '${join(T, "other-loki-ran")}'\necho '{}'\n`, { mode: 0o755 });
+const hub = Bun.spawn(["bun", join(CP, "server/serve.ts")], { env: { ...henv, PATH: `${otherBin}:${henv.PATH}`, USER: "someone-else",PORT: "0", LOKI_CONTROL_DB: join(HOME, "control.db") }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 for (const rd = hub.stdout.getReader(), dec = new TextDecoder(); !bound.url;) { const x = await rd.read(); if (x.done) break; bound.url = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(dec.decode(x.value))?.[1] ?? ""; }
 const cred = await import(join(ROOT, "loki-ts/src/util/credential_env.ts")), control = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
 const tokFile = join(HOME, ".loki/control/token"), inst = join(HOME, ".loki/control/instance.json");
@@ -446,6 +448,10 @@ await leg("the real Hub answers no /v1 call without the person's token, and make
   const st = statSync(tokFile), tok = readFileSync(tokFile, "utf8").trim();
   eq([(st.mode & 0o777).toString(8), (statSync(join(HOME, ".loki/control")).mode & 0o777).toString(8), /^[0-9a-f]{64}$/.test(tok)], ["600", "700", true], "the file, its folder, its form");
   eq([await asks("/v1/runs", { headers: { authorization: `Bearer ${tok}` } }), await asks("/health")], [200, 200], "with the token; health stays open");
+});
+await leg("the Hub runs the Loki it belongs to, never another install that comes first on the PATH", async () => { // plant: serve.ts without startBin
+  const r = await fetch(`${bound.url}/v1/doctor`, { headers: { authorization: `Bearer ${readFileSync(tokFile, "utf8").trim()}` } }), checks = ((await r.json()) as { checks?: { name: string }[] }).checks ?? [];
+  eq([r.status, checks.length > 3, existsSync(join(T, "other-loki-ran"))], [200, true, false], "doctor through the Hub");
 });
 await leg("the token goes only to the Hub this person started, never to another program on the port", () => {
   const u = bound.url, stranger = "http://127.0.0.1:9";
