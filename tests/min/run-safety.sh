@@ -371,10 +371,10 @@ console.log("reruns=" + reruns);
         ev="$(ls "$R"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
         [ -f "$T/ul-$name.mark" ] && ok "usage limit ($name): the stub's $stage session hit the limit" || { bad "usage limit ($name): the $stage session never ran"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; continue; }
         grep -Eq '^Outcome:[[:space:]]+CANCELLED' <<< "$OUT" && ok "usage limit ($name): the run stops as a resumable stop (rc $RC), never FAILED or STALLED" || { bad "usage limit ($name): outcome is not CANCELLED (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
-        has "usage limit ($name): the Reason line names the stage, the limit and its reset" "$OUT" "paused by a provider usage limit at stage $stage (You've hit your weekly limit · resets Nov 18 at 12pm (America/New_York))"
-        has "usage limit ($name): the Reason line says the next start resumes it" "$OUT" "next loki start offers to resume it (settled stages are kept)"
-        has "usage limit ($name): the Reason line says why a capped run did not wait" "$OUT" "a time or cost limit is set for this run, so it did not wait for the reset"
-        [ "$(grep -c 'hit your weekly limit' <<< "$OUT")" = 1 ] && ok "usage limit ($name): the provider's limit line is printed once" || bad "usage limit ($name): the limit line is printed $(grep -c 'hit your weekly limit' <<< "$OUT") times"
+        has "usage limit ($name): the Left row names the provider's usage limit and its reset" "$OUT" "Left:       your AI provider's usage limit stopped it; it resets Nov 18 at 12pm (America/New_York) (this machine, not the change)"
+        grep -Eq "^Next:[[:space:]]+Start it again after the reset; it goes on from where it stopped: loki start --resume e10-[0-9TZ]+-[0-9a-f]+\$" <<< "$OUT" && ok "usage limit ($name): the Next row says to start again after the reset and gives the one resume command" || bad "usage limit ($name): the Next row: $(grep -E '^Next:' <<< "$OUT")"
+        grep -Eq '^Who:[[:space:]]+Loki$' <<< "$OUT" && ! grep -Eq '^Reason:' <<< "$OUT" && ok "usage limit ($name): the stop is Loki's and there is no second Reason line" || bad "usage limit ($name): Who/Reason rows: $(grep -E '^(Who|Reason):' <<< "$OUT")"
+        [ "$(grep -c 'resets Nov 18 at 12pm' <<< "$OUT")" = 1 ] && ok "usage limit ($name): the provider's reset is printed once" || bad "usage limit ($name): the reset is printed $(grep -c 'resets Nov 18 at 12pm' <<< "$OUT") times"
         ls "$R"/.loki/runs/*/receipt.json >/dev/null 2>&1 && bad "usage limit ($name): a receipt was sealed" || ok "usage limit ($name): no receipt was sealed"
         python3 -I - "$ev" "$stage" <<'PY' > "$T/ul-$name.check" 2>&1
 import json, sys
@@ -722,20 +722,20 @@ console.log([...first, off, rd("config.json"), got.length - n].join(" | "));' 2>
 [ "$HRO" = '7 | config.json,sub/gone.txt,tool.sh | {"a":1} | keep | x | x | true | theirs | 1 | off | 0' ] && ok "HARNESS-RESTORE: a Loki-run command leaves tracked files as it found them; created and untracked files are not touched; =0 restores nothing" || bad "HARNESS-RESTORE gave: $HRO"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # RERUN-REUSE (proof_rerun.ts saveRerun, cachedRerun): a result, green or red, is the one result of its tree and script; a changed tracked file or a
-# changed script has none; sealStepLines prints steps of 5 s or more and reused ones.
+# changed script has none.
 RR="$T/rerun-reuse"; mkdir -p "$RR/.loki/runs/r1"; printf 'a\n' > "$RR/app.txt"
 git -C "$RR" init -q -b main; git -C "$RR" config user.name e2e; git -C "$RR" config user.email e2e@example.invalid; git -C "$RR" add app.txt; git -C "$RR" commit -q -m base
 printf '#!/bin/bash\ntrue\n' > "$RR/.loki/runs/r1/loki-proof.sh"
 RRO="$(cd "$ROOT/loki-ts" && RR="$RR" bun --no-env-file --config=/dev/null -e '
-const { saveRerun, cachedRerun } = await import("./src/engine10/proof_rerun.ts"); const { sealStepLines } = await import("./src/e10ext/reviewer_body.ts");
+const { saveRerun, cachedRerun } = await import("./src/engine10/proof_rerun.ts");
 const { writeFileSync } = await import("node:fs");
 const d = process.env.RR, rd = d + "/.loki/runs/r1", green = { exit: 0, seconds: 9, proved: 2, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: {} };
 saveRerun(d, rd, green); const a = cachedRerun(d, rd)?.reused === true;
 writeFileSync(d + "/app.txt", "b\n"); const b = cachedRerun(d, rd);
 writeFileSync(d + "/app.txt", "a\n"); writeFileSync(rd + "/loki-proof.sh", "#!/bin/bash\nfalse\n"); const c = cachedRerun(d, rd);
 saveRerun(d, rd, { ...green, exit: 1, failed: 1 }); const e = cachedRerun(d, rd);
-console.log([a, String(b), String(c), e?.reused + ":" + e?.failed, sealStepLines({ seal_steps: [{ step: "proof script on the change", seconds: 0, reused: true }, { step: "copies", seconds: 346.2 }, { step: "small", seconds: 2 }] })[0]].join(" | "));' 2>&1)"
-[ "$RRO" = "true | null | null | true:1 | - Seal reran: proof script on the change (reused, tree and script unchanged); copies 346 s" ] && ok "RERUN-REUSE: a tree and script have one result, green or red, and a change of either has none, and the PR names what seal reran" || bad "RERUN-REUSE gave: $RRO"
+console.log([a, String(b), String(c), e?.reused + ":" + e?.failed].join(" | "));' 2>&1)"
+[ "$RRO" = "true | null | null | true:1" ] && ok "RERUN-REUSE: a tree and script have one result, green or red, and a change of either has none" || bad "RERUN-REUSE gave: $RRO"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # RESUME-BRANCH (e10ext/stop_restore.ts resumeOrigBranch): on the run branch the recorded start branch wins; elsewhere the current branch; a recorded
 # branch that is gone, a missing record, or a record naming the run branch gives null (the run end detaches at the base commit).
@@ -2724,12 +2724,12 @@ has "usage wait: the ISO reset of the rate_limit_event marker is read past the w
 
 # e2e (CLI invoker, stub claude, no cap): the stub's implement session hits the weekly limit once; the run waits (the reset does not parse: 30 s backoff),
 # records session.waiting, starts the implement session again with the note that work is already in the tree, and ends VERIFIED in the same run, its
-# Reason line saying it waited and went on by itself. Plant: pass no UsageWait in machine.ts (the run pauses CANCELLED again).
+# result reading Left: nothing; the wait itself is on stderr and in session.waiting. Plant: pass no UsageWait in machine.ts (the run pauses CANCELLED again).
 UWR="$T/repo-uw"; new_repo "$UWR"
 UWOUT="$(cd "$UWR" && E2E_STUB_MODE=done E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/uw.mark" E2E_STUB_PROMPT_LOG="$T/uw.prompt" ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
 UWEV="$(ls "$UWR"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$UWOUT" && ok "usage wait (e2e): an uncapped run hit by a usage limit in implement ends VERIFIED in the same start" || { bad "usage wait (e2e): outcome is not VERIFIED"; printf '%s\n' "$UWOUT" | tail -12 | sed 's/^/    | /'; }
-has "usage wait (e2e): the Reason line says the run waited for the usage limit and went on by itself" "$UWOUT" "for a provider usage limit to reset, then went on by itself"
+grep -Eq '^Left:[[:space:]]+nothing$' <<< "$UWOUT" && ! grep -Eq '^Reason:' <<< "$UWOUT" && ok "usage wait (e2e): after the wait the result reads Left: nothing, with no Reason row (the wait is said on stderr and recorded as session.waiting, below)" || bad "usage wait (e2e): result rows: $(grep -E '^(Left|Reason):' <<< "$UWOUT")"
 has "usage wait (e2e): stderr says at the start of the wait that the run goes on by itself" "$UWOUT" "the run goes on by itself"
 [ "$(ls "$UWR"/.loki/runs | wc -l | tr -d ' ')" = 1 ] && ok "usage wait (e2e): one run, no second start needed" || bad "usage wait (e2e): $(ls "$UWR"/.loki/runs | wc -l | tr -d ' ') run dirs"
 if [ -f "$UWEV" ]; then
