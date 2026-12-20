@@ -419,7 +419,7 @@ const APP_WORDS: Readonly<Record<string, string>> = { "app boot": "the app does 
 export function lastCheckItems(last: LastCheck): DisplayItem[] {
   return lastRows(last).filter((c) => c.result === "fail" && !alreadyRed(c)).map((c): DisplayItem => {
     const app = APP_WORDS[c.name], raw = `last check: ${c.name}`;
-    if (c.name === "security scan" && c.attributed === true) return { kind: "secret match", class: "work", what: "a line this change adds looks like a secret", file: namesAndMore(c.secret_matches ?? [], 5) || (c.reason ?? null), todo: "Take the secret out of the change, or say in the pull request that it is not one", raw, cause: "change" };
+    if (c.name === "security scan" && c.attributed === true) return { kind: "secret match", class: "work", what: "a line this change adds seems to hold a secret at this line", file: namesAndMore(c.secret_matches ?? [], 5) || (c.reason ?? null), todo: "Take the secret out of the change, or say in the pull request that it is not one", raw, cause: "change" };
     if (c.attributed === true) return { kind: "check fails", class: "work", what: app ? `${app} with this change, and does without it` : "a check fails with this change and passes without it", file: app ? null : c.name, todo: "Run loki start on this task again to finish it", raw, cause: "change" };
     return { kind: "check not compared", class: "proof", what: `${app ?? "a check fails"} here, and Loki could not try it without this change`, file: app ? null : c.name, todo: "Decide whether this failure comes from the change", raw, cause: "loki" };
   });
