@@ -168,12 +168,13 @@ export function costTotalsOf(c: CostResult): CostTotals {
   return { usd: c.usd, ...(c.tokens_measured ? { tokensMeasured: c.tokens_measured } : {}), inputTokens: c.input_tokens, outputTokens: c.output_tokens, cacheReadTokens: c.cache_read_tokens, cacheCreationTokens: c.cache_creation_tokens, cacheReadSeen: c.cache_read_seen === true, cacheCreationSeen: c.cache_creation_seen === true, ...(c.duration_ms !== undefined ? { durationMs: c.duration_ms } : {}), ...(c.records ? { records: c.records } : {}), measuredCount: c.measuredCount, totalCount: c.totalCount, partialUsd: c.partialUsd, unmetered: c.unmetered, ...(c.children ? { children: c.children } : {}) };
 }
 
-/** What the run has cost so far, from its log: the sessions and judge calls that ended, plus `live` (the priced usage of those still running, null for one that
- *  cannot be priced). A reader with only the log gets the last heartbeat's figure when it is the higher one. null: nothing measured yet, never 0. Pure but for the ledger. */
+/** What the run has cost so far: the sessions and judge calls that ended, plus `live` (the priced usage of those still running, null for one that cannot be priced).
+ *  A reader with only the log passes no `live` and gets the last heartbeat's figure until a session ended after it. null: nothing measured yet, never 0. Pure but for the ledger. */
 export function spendNow(events: readonly EventEnvelope[], quotedUsd: number | null, o: { lokiRoot?: string; live?: readonly (number | null)[] } = {}): SpendNowData {
-  const c = runCost([...events], o.lokiRoot), live = o.live ?? [], last = events.findLast((e) => e.type === "spend.now")?.data;
-  const usd = Math.max(c.partialUsd + live.reduce<number>((t, x) => t + (x ?? 0), 0), num(last?.["usd"]));
-  return { usd: usd > 0 ? usd : null, quoted_usd: quotedUsd, sessions: Math.max(c.totalCount + live.length, num(last?.["sessions"])) };
+  const last = o.live ? undefined : events.findLast((e) => e.type === "spend.now" || e.type === "cost");
+  if (last?.type === "spend.now") return { ...(last.data as unknown as SpendNowData), quoted_usd: quotedUsd };
+  const c = runCost([...events], o.lokiRoot), live = o.live ?? [], usd = c.partialUsd + live.reduce<number>((t, x) => t + (x ?? 0), 0);
+  return { usd: usd > 0 ? usd : null, quoted_usd: quotedUsd, sessions: c.totalCount + live.length };
 }
 /** The one line and the Needs you item are due: the run has cost more than twice the top of its quote. Nothing stops for it. */
 export const passedTwice = (s: SpendNowData): boolean => s.usd !== null && s.quoted_usd !== null && s.usd > 2 * s.quoted_usd;

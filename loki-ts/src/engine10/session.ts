@@ -100,8 +100,8 @@ export function ultracodeEnded(nested: { started: number; done: number } | undef
 export function longestCommands(seen: readonly { at: number; tool: string; elapsed_s: number; what?: string }[], recorded: readonly RunningCommand[] = [], n = 5): RunningCommand[] {
   const calls: (RunningCommand & { began: number })[] = [];
   for (const s of seen) {
-    const began = s.at - s.elapsed_s * 1000, last = calls.at(-1);
-    if (last && last.tool === s.tool && Math.abs(last.began - began) < 10_000) { last.seconds = Math.max(last.seconds, s.elapsed_s); last.began = began; if (s.what) last.what = s.what; }
+    const began = s.at - s.elapsed_s * 1000, call = calls.findLast((c) => c.tool === s.tool && (c.what === s.what || !c.what || !s.what) && Math.abs(c.began - began) < 10_000); // any call, not the last one: two can run side by side
+    if (call) { call.seconds = Math.max(call.seconds, s.elapsed_s); call.began = began; if (s.what) call.what = s.what; }
     else calls.push({ tool: s.tool, seconds: s.elapsed_s, ...(s.what ? { what: s.what } : {}), began });
   }
   calls.sort((a, b) => b.seconds - a.seconds);
