@@ -2531,7 +2531,7 @@ grep -qE 'starting from |building on your branch|is not in origin/main' <<< "$OU
     && ok "PR-BASE e: VERIFIED, a ready pull request of one commit and only the run's own files, the receipt records base and target with equal counts" || { bad "PR-BASE e: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 PRB_STAGES="$(python3 -I -c 'import json,sys; print(",".join(json.loads(l)["stage"] for l in open(sys.argv[1]) if "\"stage.completed\"" in l))' "$RUNDIR/events.jsonl" 2>/dev/null)"
 [ "$PRB_STAGES" = "intake,plan,implement,verify,commit,seal" ] && ok "PR-BASE e: the stages are the ones a run from main always had ($PRB_STAGES)" || bad "PR-BASE e: stages: $PRB_STAGES"
-grep -q '^<!-- loki-result -->' "$RUNDIR/pr-body.md" && grep -q '^## Loki: VERIFIED$' "$RUNDIR/pr-body.md" && grep -q '^- \*\*Left:\*\* nothing$' "$RUNDIR/pr-body.md" && grep -q '^<!-- /loki-result -->' "$RUNDIR/pr-body.md" && ! grep -q '^## Reviewer brief\|^## What changed and why\|^## Receipt' "$RUNDIR/pr-body.md" && ! grep -q 'Stacked on\|sealed before' "$RUNDIR/pr-body.md" && ok "PR-BASE e: the pull request body is the result block alone for a plain VERIFIED run, and gains no stacked or sealed-before line" || bad "PR-BASE e: pull request body changed shape"
+grep -q '^<!-- loki-result e10-' "$RUNDIR/pr-body.md" && grep -q '^## Loki: VERIFIED$' "$RUNDIR/pr-body.md" && grep -q '^- \*\*Left:\*\* nothing$' "$RUNDIR/pr-body.md" && grep -q '^<!-- /loki-result -->' "$RUNDIR/pr-body.md" && grep -q '^<details><summary>What was asked, and what proved it</summary>' "$RUNDIR/pr-body.md" && grep -q '^Base and target: built from ' "$RUNDIR/pr-body.md" && ! grep -q '^## Reviewer brief\|^## What changed and why\|^## Receipt' "$RUNDIR/pr-body.md" && ! grep -q 'Stacked on\|sealed before' "$RUNDIR/pr-body.md" && ok "PR-BASE e: the pull request body is the result block, then its details, with the base and target line, and gains no stacked or sealed-before line" || bad "PR-BASE e: pull request body changed shape"
 PRB_HEAD="$(awk '/^(Loki 10 engine|model |cap |estimate:)/ && !done { print; next } { done = 1 }' <<< "$OUT")"
 [ "$(grep -c '' <<< "$PRB_HEAD")" -le 3 ] && [ "$(head -1 <<< "$PRB_HEAD")" = "Loki 10 engine, PR target: origin/main, base: main" ] && [ "$(sed -n 2p <<< "$PRB_HEAD" | cut -c1-6)" = "model " ] && ! grep -q 'no dollar cap\|downgrade:' <<< "$PRB_HEAD" \
     && ok "PR-BASE e: the header is at most three lines: target and base, then the model; the no-cap note and downgrades are not in it" || { bad "PR-BASE e: header:"; printf '%s\n' "$PRB_HEAD" | sed 's/^/    | /'; }
@@ -2664,7 +2664,7 @@ BSY_MOVE=conflict BSY_STUB="$FIX/bin/claude" PRB_CLI="$T/bsy-claude" prb_run bsy
 f="$(prb_facts)"; set -- $f
 [ "$2 $3" = "1 True" ] && ok "BASE-SYNC moved: the pull request opens as a draft" || { bad "BASE-SYNC moved: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)" = "**Merges into main: no, conflicts in calc.ts.** This branch does not merge into its target; resolve the conflicts before anything else." ] && ok "BASE-SYNC moved: the body's first line says it does not merge and names calc.ts" || bad "BASE-SYNC moved: body starts '$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)'"
-has "BASE-SYNC moved: the result line names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts"
+grep -Eq "^Left: +does not merge into main: conflicts in calc\.ts" <<< "$OUT" && ok "BASE-SYNC moved: the Left row names the conflict" || bad "BASE-SYNC moved: the Left row does not name the conflict: $(grep -E '^Left:' <<< "$OUT")"
 grep -qE '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && bad "BASE-SYNC moved: the console reads VERIFIED" || ok "BASE-SYNC moved: the console never reads VERIFIED"
 [ "$(bsy_merge)" = "False pr" ] && ok "BASE-SYNC moved: merge-state.json reads false at the pull request" || bad "BASE-SYNC moved: fact $(bsy_merge)"
 
@@ -2676,7 +2676,7 @@ f="$(prb_facts)"; set -- $f
 # leg off: LOKI_E10_BASE_SYNC=0 still says the branch does not merge and still holds
 LOKI_E10_BASE_SYNC=0 BSY_MOVE=conflict BSY_STUB="$FIX/bin/claude" PRB_CLI="$T/bsy-claude" prb_run bsy-off main
 f="$(prb_facts)"; set -- $f
-[ "$2 $3" = "1 True" ] && [ "$(bsy_merge)" = "False pr" ] && has "BASE-SYNC off: the result line still names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts" && ok "BASE-SYNC off: with the setting off the run still says it does not merge and opens a draft" || bad "BASE-SYNC off: facts $f, fact $(bsy_merge) (rc $RC)"
+[ "$2 $3" = "1 True" ] && [ "$(bsy_merge)" = "False pr" ] && grep -Eq "^Left: +does not merge into main: conflicts in calc\.ts" <<< "$OUT" && ok "BASE-SYNC off: with the setting off the run still says it does not merge and opens a draft" || bad "BASE-SYNC off: facts $f, fact $(bsy_merge) (rc $RC)"
 
 # end to end: `loki <slug>#7` continuing a draft pull request whose target moved on (the founder's path). The origin is a GitHub URL rewritten to a
 # local bare repo by this leg's own GIT_CONFIG_GLOBAL (the push runs from a temp repo, so a repo-local rewrite is not enough; the real global
@@ -2777,13 +2777,13 @@ bsy_cont cnot conflict
 f="$(bsy_cfacts)"; set -- $f
 [ "$1 $2 $3 $4 $5" = "PARTIAL B0 False False yes" ] && [ "$6" != merged ] && ok "BASE-SYNC continue unresolved: the seal (stages/seal.ts unchanged) holds PARTIAL with 'does not merge into main: conflicts in calc.ts', measured from the draft's own base; the draft branch holds no merge" || { bad "BASE-SYNC continue unresolved: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -10 | sed 's/^/    | /'; }
 [ "$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)" = "**Merges into main: no, conflicts in calc.ts.** This branch does not merge into its target; resolve the conflicts before anything else." ] && ok "BASE-SYNC continue unresolved: the pull request body says so first" || bad "BASE-SYNC continue unresolved: body starts '$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)'"
-has "BASE-SYNC continue unresolved: the result line names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts"
+grep -Eq "^Left: +[0-9]+ things$" <<< "$OUT" && grep -Eq " +does not merge into main: conflicts in calc\.ts" <<< "$OUT" && ok "BASE-SYNC continue unresolved: the Left rows name the conflict" || bad "BASE-SYNC continue unresolved: the Left rows do not name the conflict"
 grep -q "^Base and target: built from ${BSY_B0:0:7}," "$RUNDIR/pr-body.md" && grep -q "measured from ${BSY_B0:0:12}\." "$RUNDIR/pr-body.md" && ok "BASE-SYNC continue unresolved: the pull request body names the base the receipt measured from (the draft's own base, not the target tip)" || bad "BASE-SYNC continue unresolved: the body names another base: $(grep -oE 'built from [0-9a-f]+|measured from [0-9a-f]+' "$RUNDIR/pr-body.md" | tr '\n' ' ')"
 [ -z "$(git -C "$REPO" rev-parse -q --verify MERGE_HEAD)" ] && ok "BASE-SYNC continue unresolved: no merge is left in progress" || bad "BASE-SYNC continue unresolved: MERGE_HEAD left in the checkout"
 BSY_REF="refs/loki/merge-attempt/$(basename "$RUNDIR")"; BSY_SAVED="$(git -C "$REPO" show "$BSY_REF:calc.ts" 2>/dev/null)"
 grep -q '^export function multiply' <<< "$BSY_SAVED" && grep -q '^<<<<<<< ' <<< "$BSY_SAVED" && ! git -C "$REPO" show "$BSY_REF" --stat --format= -- .loki 2>/dev/null | grep -q . \
     && ok "BASE-SYNC continue unresolved: the session's work is kept: $BSY_REF holds its calc.ts (its multiply() and the markers it left), and no .loki file" || bad "BASE-SYNC continue unresolved: $BSY_REF missing or without the session's calc.ts"
-has "BASE-SYNC continue unresolved: the result says where the session's work is" "$OUT" "your session's attempt is saved at $BSY_REF"
+has "BASE-SYNC continue unresolved: the start-up line says where the session's work is kept" "$OUT" "the session's tree is kept at $BSY_REF"
 
 # leg behind: the target moved on cleanly: merged in before the build, verified on the merged tree
 bsy_cont cbeh clean
@@ -2795,7 +2795,7 @@ has "BASE-SYNC continue behind: one start line says main moved on and was merged
 LOKI_E10_BASE_SYNC=0 bsy_cont coff conflict
 f="$(bsy_cfacts)"; set -- $f
 has "BASE-SYNC continue off: the start line says the conflict is not merged in" "$OUT" "conflicts with main in 1 file; not merged in (LOKI_E10_BASE_SYNC=0)"
-[ "$1 $2 $5 $7" = "PARTIAL B0 yes no" ] && has "BASE-SYNC continue off: the result line still names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts" && ok "BASE-SYNC continue off: measured from the draft base as before, held PARTIAL with the hold, no conflict task" || bad "BASE-SYNC continue off: facts $f (rc $RC)"
+[ "$1 $2 $5 $7" = "PARTIAL B0 yes no" ] && grep -Eq "does not merge into main: conflicts in calc\.ts" <<< "$OUT" && ok "BASE-SYNC continue off: measured from the draft base as before, held PARTIAL with the hold, no conflict task" || bad "BASE-SYNC continue off: facts $f (rc $RC)"
 # ---------------------------------------------------------------- BASE-SYNC end
 # ---------------------------------------------------------------- DEEP-POST (FireLater#24 PRs #40 to #43): the poster, not the credential-less worker, settles the end of the last check
 # Its deepPost cases (waits for the worker, posts the comment and the status, trusts only the run's own addendum, the wait cap, bad arguments) are the
@@ -3097,7 +3097,7 @@ has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomple
 # loki answer (features/blocked_answer.ts, 0c1af70f4) reads displayLabel(...).items only to list a PARTIAL run's review questions and write the same
 # "fair" run_decisions rows the Hub route writes; it sets no verdict, receipt, exit code or loki/receipt status, and /ready still checks the label itself.
 F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|receiptStatusOf|READY FOR REVIEW' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | sort | tr '\n' ' ')"
-[ "$F2_READERS" = "loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/util/receipt_surface.ts loki-ts/src/util/run_summary.ts loki-ts/src/util/slack_events.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/components/WorkList.tsx packages/control-plane/ui/src/lib/detail.ts packages/control-plane/ui/src/lib/model.ts packages/control-plane/ui/src/lib/pages.ts " ] \
+[ "$F2_READERS" = "loki-ts/src/commands/issues_run.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/util/receipt_surface.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/components/WorkList.tsx packages/control-plane/ui/src/lib/detail.ts packages/control-plane/ui/src/lib/model.ts packages/control-plane/ui/src/lib/pages.ts " ] \
     && ! grep -n 'exitCodeOf(' "$ROOT/loki-ts/src/engine10/supervisor.ts" | grep -q display \
     && ok "F2: no gate reads the display label (only the display files name it; the exit code never does)" || bad "F2: files naming the display label: $F2_READERS"
 
