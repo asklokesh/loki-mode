@@ -3467,7 +3467,7 @@ grep -qxF 'MPR3 0 true true true' <<< "$MP" \
 # Fleet lane 10 (#828): a program over several repositories (issues_run.ts startProgram repos, record.repos, closeOnFinal's side-by-side workspace,
 # repoAccount; status.ts programStatus repos). Source level as above: stub planner, parts and proof re-run; real git, real managed worktrees, real local
 # bare origins and the real push script. MPR0 is the single-repository program's record and output, normalised (paths, shas, times, run ids) and hashed:
-# the hash pins that record and output (re-pinned in 11.252.0, when a part's own checks got the id of their part).
+# the hash pins that record and output (re-pinned in 12.0.0, when a part's own checks got the id of their part).
 mkdir -p "$T/mp2" "$T/mpb"
 cat > "$T/mp2.js" <<'MP2JS'
 const ROOT = process.env.ROOT, D = process.env.MP_DIR, f = [];
@@ -3554,7 +3554,7 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const r1 = await go(A, goal, plan, mkRunner(), { repos: [L] }), q1 = rec(A, goal), r2 = await go(A, goal, plan, mkRunner(), { explicit: false }), q2 = rec(A, goal);
   f.push("MPR4c " + [r1.rc, JSON.stringify(q1.repo_folders) === JSON.stringify([fs.realpathSync(L)]), r2.rc, part(q2, "a").state, gok(L, "cat-file", "-e", q2.branch + ":a.txt")].join(" ")); }
 
-// MPR9 the planner side: the brief of a single-repository program is the one pinned here (both rounds; re-pinned in 11.252.0, when goal line ids and the rule on characterization parts were added); with another repository it names it and
+// MPR9 the planner side: the brief of a single-repository program is the one pinned here (both rounds; re-pinned in 12.0.0, when goal line ids and the rule on characterization parts were added); with another repository it names it and
 // the repo and needs fields; the parser keeps repo and needs in program mode and refuses a repo that is not a name
 { const ep = await import(ROOT + "/loki-ts/src/commands/issues_epic.ts"), h = (x) => require("node:crypto").createHash("sha256").update(x).digest("hex");
   const b = (k, more = {}) => ep.decomposeBrief("", { number: 0, title: "g", body: "goal body", labels: [] }, "", "/out.json", "", {}, { wave: k, recordPath: "/r.json", mustKeepGreen: ["t.test"], ...more });
