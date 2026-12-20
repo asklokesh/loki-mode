@@ -800,7 +800,7 @@ for leg in "default||" "flag|--session-model haiku|" "env||LOKI_MODEL_DEVELOPMEN
     unset E2E_STUB_ARGV_LOG; if [ -n "$dm_env" ]; then unset "${dm_env%%=*}"; fi
     DM="$( [ -n "$RUNDIR" ] && dm_facts 2>&1)"
     case "$dm_name:$DM" in
-        "default:sonnet~default~sonnet~sonnet (Loki default, "*) ok "default model: a bare run pins sonnet (implement --model sonnet), the start line says Loki default, receipt model_source default" ;;
+        "default:sonnet~default~sonnet~sonnet (Loki default; "*) ok "default model: a bare run pins sonnet (implement --model sonnet), the start line says Loki default, receipt model_source default" ;;
         "flag:haiku~explicit~haiku~haiku (--session-model"*) ok "default model: --session-model haiku wins over the default (receipt explicit)" ;;
         "env:haiku~explicit~haiku~haiku (LOKI_MODEL_DEVELOPMENT)") ok "default model: LOKI_MODEL_DEVELOPMENT wins over the default (receipt explicit)" ;;
         "provider:claude (provider default)~provider~none~claude (provider default) (LOKI_DEFAULT_SESSION_MODEL=provider"*) ok "default model: LOKI_DEFAULT_SESSION_MODEL=provider restores the CLI default (no --model passed)" ;;
