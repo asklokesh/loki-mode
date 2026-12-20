@@ -3456,7 +3456,7 @@ grep -qxF 'MPR3 0 true true true' <<< "$MP" \
 # Fleet lane 10 (#828): a program over several repositories (issues_run.ts startProgram repos, record.repos, closeOnFinal's side-by-side workspace,
 # repoAccount; status.ts programStatus repos). Source level as above: stub planner, parts and proof re-run; real git, real managed worktrees, real local
 # bare origins and the real push script. MPR0 is the single-repository program's record and output, normalised (paths, shas, times, run ids) and hashed:
-# the hash was recorded on v11.238.0 before this lane's change, so a single-repository program is byte for byte what it was.
+# the hash pins that record and output (re-pinned in 11.252.0, when a part's own checks got the id of their part).
 mkdir -p "$T/mp2" "$T/mpb"
 cat > "$T/mp2.js" <<'MP2JS'
 const ROOT = process.env.ROOT, D = process.env.MP_DIR, f = [];
@@ -3543,11 +3543,11 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const r1 = await go(A, goal, plan, mkRunner(), { repos: [L] }), q1 = rec(A, goal), r2 = await go(A, goal, plan, mkRunner(), { explicit: false }), q2 = rec(A, goal);
   f.push("MPR4c " + [r1.rc, JSON.stringify(q1.repo_folders) === JSON.stringify([fs.realpathSync(L)]), r2.rc, part(q2, "a").state, gok(L, "cat-file", "-e", q2.branch + ":a.txt")].join(" ")); }
 
-// MPR9 the planner side: the brief of a single-repository program is the one measured on v11.238.0 (both rounds); with another repository it names it and
+// MPR9 the planner side: the brief of a single-repository program is the one pinned here (both rounds; re-pinned in 11.252.0, when goal line ids and the rule on characterization parts were added); with another repository it names it and
 // the repo and needs fields; the parser keeps repo and needs in program mode and refuses a repo that is not a name
 { const ep = await import(ROOT + "/loki-ts/src/commands/issues_epic.ts"), h = (x) => require("node:crypto").createHash("sha256").update(x).digest("hex");
   const b = (k, more = {}) => ep.decomposeBrief("", { number: 0, title: "g", body: "goal body", labels: [] }, "", "/out.json", "", {}, { wave: k, recordPath: "/r.json", mustKeepGreen: ["t.test"], ...more });
-  const ok1 = h(b(1)) === "b6adf759166f76c4fc4573e7f54fcfb7a33e6d8cb28c13c35a963e6c76f9769a" && h(b(2)) === "7ec51ba2bd28f5cc5026f5c9ebc66317526f022d2383211de805f6009502728d";
+  const ok1 = h(b(1)) === "5d22bb54aafed6e9717bb0b56a364c44cbac2f8eb05a91375319b1462acb2867" && h(b(2)) === "c0d19c534828856ab055a761b04d88d93eeff8a0398e0178956760d47e68cdea";
   const withRepo = b(2, { repos: [{ name: "lib", path: "/x/lib" }] }), pd = ep.parseDecomposition(JSON.stringify({ slices: [{ id: "a", title: "a", acceptance: ["x"], repo: "lib", needs: [".", "lib"] }] }), {}, { program: true });
   const bad = ep.parseDecomposition(JSON.stringify({ slices: [{ id: "a", title: "a", acceptance: ["x"], repo: "../lib" }] }), {}, { program: true });
   f.push("MPR9 " + [ok1, /the others are "lib" \(\/x\/lib\)/.test(withRepo) && /"needs"/.test(withRepo), pd.ok && pd.slices[0].repo, pd.ok && JSON.stringify(pd.slices[0].needs), bad.ok === false && /repo must be the name of one repository/.test(bad.reason)].join(" ")); }
@@ -3581,8 +3581,8 @@ process.exit(0);
 MPBJS
 MP2="$(cd "$T/mp2" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u LOKI_PR_BOT_TOKEN -u LOKI_BUDGET_LEDGER GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" MP_DIR="$T/mp2" bun --no-env-file --config=/dev/null "$T/mp2.js" 2>&1)"
 MPB="$(cd "$T/mpb" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" MP_DIR="$T/mpb" bun --no-env-file --config=/dev/null "$T/mpb.js" 2>&1)"
-grep -qxF 'MPR0 2502eecfe2f94eb0c1a613fa6792e3c933e5d97acb8396a8e42189dcbfe04672' <<< "$MPB" \
-    && ok "program MPR0: a single-repository program's record and output are byte for byte those recorded on v11.238.0 (normalised for paths, shas, times and run ids)" || bad "MPR0: $(grep '^MPR0 ' <<< "$MPB" || printf '%s' "$MPB" | tail -5)"
+grep -qxF 'MPR0 f4e9110838a3197508a05d5fcfad2f9ed2f75a9f66c4e5538fe0af43c71923d2' <<< "$MPB" \
+    && ok "program MPR0: a single-repository program's record and output are byte for byte the pinned ones (normalised for paths, shas, times and run ids)" || bad "MPR0: $(grep '^MPR0 ' <<< "$MPB" || printf '%s' "$MPB" | tail -5)"
 grep -qxF 'MPR4 0 a+b true lib true true true true true true true true true true true urls ["lib"]' <<< "$MP2" \
     && ok "program MPR4: part b in a second repository waits for part a in the first, each runs in a worktree of its own repository, lands on that repository's own program branch, and each repository gets its own pull request; neither checkout moves; the account gives each repository's label and the merge order" || bad "MPR4: $(grep '^MPR4 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
 grep -qxF 'MPR4b true true true true' <<< "$MP2" \
@@ -3600,7 +3600,7 @@ grep -qxF 'MPR6 true 130 held true ran-after 0 done true true true' <<< "$MP2" \
 grep -qxF 'MPR7 2 true 2 true true' <<< "$MP2" \
     && ok "program MPR7: --repo naming a linked worktree or a missing folder is refused before any record is written" || bad "MPR7: $(grep '^MPR7 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
 grep -qxF 'MPR9 true true lib [".","lib"] true' <<< "$MP2" \
-    && ok "program MPR9: a single-repository planner brief is the one measured on v11.238.0 (both rounds); with another repository it names it; the parser keeps repo and needs and refuses a repo that is not a name" || bad "MPR9: $(grep '^MPR9 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
+    && ok "program MPR9: a single-repository planner brief is the pinned one (both rounds); with another repository it names it; the parser keeps repo and needs and refuses a repo that is not a name" || bad "MPR9: $(grep '^MPR9 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
 grep -q 'else if (a === "--repo" || a.startsWith("--repo="))' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q 'give it with --program' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && grep -qF -- '--repo) passthru+=(--repo "$val")' "$ROOT/autonomy/route.sh" && grep -q ' --limit --repo "' "$ROOT/autonomy/route.sh" && grep -q 'str("--repo", "<dir>", "Experimental. With --program' "$ROOT/loki-ts/src/cli/registry.ts" \
     && ok "program MPR8: --repo crosses the shell router (with its value), the registry (experimental) and the supervisor, which refuses it without --program" || bad "program MPR8: --repo wiring missing"
