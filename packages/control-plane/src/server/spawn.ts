@@ -104,7 +104,7 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   if (refusal) return { ok: false, error: refusal };
   const f = runFlags(b, env);
   if (!f.ok) return f;
-  if (b.program === true && issue) return { ok: false, error: PROGRAM_TAKES };
+  if (b.program === true && issue) return { ok: false, error: GOAL_NOT_ISSUE };
   const { workspace } = f;
   if (workspace !== undefined && b.program === true) return { ok: false, error: "a workspace run cannot be worked as a long goal; start the goal in one repository" };
   if (workspace !== undefined && (f.provider !== undefined || f.budget !== undefined)) return { ok: false, error: "workspace runs do not take provider or budget; set them per repo in loki.yaml" };
@@ -118,8 +118,8 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
  *  --provider, --budget and the --<role>-model pairs; env holds the model variable (opencode reads its model only from LOKI_OPENCODE_MODEL). planStart
  *  uses it for a new run and the retry route (routes/control.ts) for the options it carries from the run it retries. */
 export type RunOpts = { provider?: unknown; model?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown; split?: unknown /* #815: true adds --split */; program?: unknown /* a long goal: true adds --program */ };
-/** The CLI's own refusal (engine10/supervisor.ts), given here at once: the CLI says it only after it has read the issue from GitHub. */
-export const PROGRAM_TAKES = "--program takes a one-line text goal (not an issue, a --spec file, --seal-existing, --deep or --json); nothing was run";
+/** An issue as a long goal, refused here at once and in a page's words: the CLI refuses it too, in its flags' names and only after reading the issue from GitHub. */
+export const GOAL_NOT_ISSUE = "A long goal starts from a sentence, not from an issue. Write what you want done, or untick the long goal box. Nothing was started.";
 export function runFlags(b: RunOpts, env: NodeJS.ProcessEnv = process.env): { ok: true; flags: string[]; roleArgs: string[]; env: Record<string, string>; provider?: string; model?: string; budget?: string; workspace?: string } | { ok: false; error: string } {
   const opt = (v: unknown): string | undefined => (v === undefined || v === null || v === "" ? undefined : typeof v === "number" && Number.isFinite(v) ? String(v) : typeof v === "string" ? v : "\0bad");
   const provider = opt(b.provider), model = opt(b.model), budget = opt(b.budget), workspace = opt(b.workspace);

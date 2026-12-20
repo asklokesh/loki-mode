@@ -77,8 +77,8 @@ export function mount(ctx: RouteCtx): void {
     // The dashboard sends the repository's name as it shows it (the GitHub name). When no known folder has that name, the name is resolved through the
     // checkouts Loki has seen and the origins their runs recorded; one match becomes the path, several stay ambiguous, none is refused as before.
     const b = body as { repo?: unknown; program?: unknown } | null, known = [repoDir, ...registryRepos()];
-    // a goal that is continued goes on in the folder that holds its record, also when two folders share that name or the Hub has not listed it yet
-    if (b?.program === true && typeof b.repo === "string" && b.repo !== "" && !b.repo.includes("/") && target) { const at = goalFolder(db, repoDir, b.repo, target); if (at) { known.push(at); b.repo = at; } }
+    // a goal that is continued goes on in the folder that holds its record, also when two folders share that name (the Goals page then sends x/good) or the Hub has not listed it yet
+    if (b?.program === true && typeof b.repo === "string" && b.repo !== "" && target) { const at = goalFolder(db, repoDir, b.repo, target); if (at) { known.push(at); b.repo = at; } }
     if (b && typeof b.repo === "string" && b.repo !== "" && !b.repo.includes("/") && !known.some((k) => basename(resolve(k)) === b.repo)) {
       const hits = repoPathsByName(db, b.repo);
       if (hits.length === 1) { known.push(hits[0]!); b.repo = hits[0]!; }

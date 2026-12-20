@@ -1,6 +1,6 @@
 // Driver for tests/min/control-ui.sh: the Hub's goal routes (packages/control-plane/src/server/routes/programs.ts) and program: true on POST /v1/start.
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: control-steer.ts owns a direction to one run and control-hub.ts the run starts; none owns a goal.
-// In-process, nothing bound, no model, no network. `loki status` is a stand-in script, except in P8, which asks the real one. Goal records are made by
+// In-process (P11 alone binds a free loopback port), no model, no network. `loki status` is a stand-in script, except in P8, P12 and P13, which ask the real one. Goal records are made by
 // the program's own functions (features/speed/run_group.ts). Its HOME is <temp dir>/home. Usage: bun control-programs-routes.ts <repo root> <temp dir>
 //
 // Planted defects (each applied to one file after this driver was written, seen red, then restored; run 2026-12-19):
@@ -11,6 +11,12 @@
 //   G8 programs.ts stop: resumes_without_progress written too: P6 red.  G9 statusReader: the limit at 99: P9 red.  G10 the kept answer dropped: P9 red.
 //   G11 spawn.ts runFlags: --program not added: P10 red.  G12 start.ts: a long goal offered to the queue: P10 red.
 //   G13 programs.ts GET /v1/programs: a folder that failed left out of skipped: P2 red.  G14 answer: source without the run id: P8 red.
+// After the review (same way, run 2026-12-19):
+//   R1 statusReader: no limit on the wait: P11 red.  R2 an earlier answer not given while a folder is slow: P9 red.
+//   R3 damagedIn returns null: P12 list red.  R4 locate: a damaged record is "not on this machine": P12 red.
+//   R5 askStatus: LOKI_TELEMETRY_DISABLED dropped: P1 red.  R6 reasonIn: the last line as it came: P2 red.
+//   P13 is red until loki-ts/src/commands/status.ts programStatus names a stopped goal (seen red without that line and green with it).
+//   R7 goalCheckouts: namesakes keep one name: P14 red.  R8 steer: always the inbox: P5 red.  R9 stop: one sentence for any number of parts: P6 red.
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -38,7 +44,7 @@ const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 // ---- stand-ins and records ----
 const LOG = join(T, "asked.log"), BIN = join(T, "loki-stub");
 // The stand-in prints <folder>/answer.txt; a folder's exit, wait and stderr come from files beside it. It logs "+" when it starts and "-" when it ends.
-writeFileSync(BIN, `#!/bin/sh\necho "+ $PWD $*" >> "${LOG}"\n[ -f wait ] && sleep "$(cat wait)"\n[ -f said ] && cat said >&2\n[ -f answer.txt ] && cat answer.txt\necho "- $PWD" >> "${LOG}"\n[ -f code ] && exit "$(cat code)"\nexit 0\n`); chmodSync(BIN, 0o755);
+writeFileSync(BIN, `#!/bin/sh\necho "+ $PWD $*" >> "${LOG}"\necho "$LOKI_TELEMETRY_DISABLED" > usage-off\n[ -f wait ] && sleep "$(cat wait)"\n[ -f said ] && cat said >&2\n[ -f answer.txt ] && cat answer.txt\necho "- $PWD" >> "${LOG}"\n[ -f code ] && exit "$(cat code)"\nexit 0\n`); chmodSync(BIN, 0o755);
 const REAL = join(T, "loki-real"); writeFileSync(REAL, `#!/bin/sh\nexec bun --no-env-file --config=/dev/null "${join(LK, "cli.ts")}" "$@"\n`); chmodSync(REAL, 0o755);
 const asked = (): string[] => (existsSync(LOG) ? readFileSync(LOG, "utf8").split("\n").filter(Boolean) : []);
 const register = (dirs: string[]) => writeFileSync(join(T, "home", ".loki", "dashboard", "projects.json"), JSON.stringify({ projects: Object.fromEntries(dirs.map((d, i) => [`p${i}`, { path: d }])) }));
@@ -94,6 +100,7 @@ await leg("P1 the list: one goal per folder, as `loki status` gives it, with the
   eq(r.status, 200, r.text.slice(0, 200)); eq(Object.keys(r.json).sort(), ["programs", "read_at", "skipped"], "top keys"); ok(!Number.isNaN(Date.parse(r.json.read_at)), "read_at is a time");
   const g = r.json.programs[0]; eq([r.json.programs.length, r.json.skipped], [1, []], "one goal, nothing skipped");
   eq([g.program_id, g.goal, g.repo, g.change_id, g.state, g.parts.length, g.wanted, g.stop_reason], [p.id, GOAL, "shop", `program-${rg.programKey(GOAL).slice(0, 16)}`, "running", 4, "running", null], "the goal");
+  eq(readFileSync(join(d, "usage-off"), "utf8").trim(), "true", "a page that reads is not a person running a command: no usage event");
   ok(asked().some((l) => l === `+ ${d} status --json`), `fixed argv in the goal's own folder: ${asked().join(" | ")}`);
   t.close();
 });
@@ -106,6 +113,9 @@ await leg("P2 a folder with no goal is left out and not asked; one that fails is
   const t = mk(), r = await call(t, "GET", "/v1/programs");
   eq(r.json.programs.map((g: any) => g.repo), ["good"], "goals");
   eq(r.json.skipped, [{ repo: "bad", why: "Loki could not read that folder: loki: the record is unreadable" }, { repo: "odd", why: "Loki's answer there could not be read. Run loki status in that folder to see why." }], "skipped");
+  const crash = async (said: string) => { writeFileSync(join(bad, "said"), said); return (await P.askStatus(BIN, bad)).why; };
+  eq(await crash('1 | throw new Error("the disk is full")\n          ^\nerror: the disk is full\n      at /x/cli.ts:1:7\n\nBun v1.3.13 (macOS arm64)\n'), "Loki could not read that folder: the disk is full", "a crash is told by its error, not by Bun's banner");
+  eq(await crash("Bun v1.3.13 (macOS arm64)\n"), "Loki could not read that folder. Run loki status there to see why.", "nothing useful said");
   ok(!asked().some((l) => l.includes(none)), "a folder that never held a goal is not asked");
   const t2 = mk({ bin: join(T, "no-such-loki") }), r2 = await call(t2, "GET", "/v1/programs");
   eq([r2.status, r2.json.programs.length, r2.json.skipped[0].why], [200, 0, "The loki command could not be run there."], "no loki command");
@@ -131,7 +141,7 @@ await leg("P3 one goal: a part's run is the Hub's own row, found by the run's id
 
 await leg("P4 a message to a goal is what `loki steer` writes, the driver reads every waiting one before its next round, and a goal nobody works on refuses it", async () => {
   const d = folder("steer"), p = goalIn(d); says(d, p); const cli = folder("steer-cli"); mkdirSync(join(cli, ".loki")); register([d]);
-  const t = mk(), a = await call(t, "POST", `/v1/programs/${p.id}/steer`, { body: { text: "Leave the admin pages out" } }); eq([a.status, a.json.ok, a.json.rev], [202, true, 1], a.text);
+  const driver = liveIn(d, `prog-${p.id}`), t = mk(), a = await call(t, "POST", `/v1/programs/${p.id}/steer`, { body: { text: "Leave the admin pages out" } }); eq([a.status, a.json.ok, a.json.rev], [202, true, 1], a.text);
   execFileSync("bash", [join(ROOT, "autonomy/loki"), "steer", "Leave the admin pages out"], { cwd: cli, env: { ...process.env, LOKI_STEER_ACTOR: "me", LOKI_STEER_SOURCE: "cli" }, stdio: "pipe" });
   const form = (s: string) => s.split("\n")[0]!.replace(/\(.*?Z\)/, "(T)").replace(/actor=\S+ source=\S+/, "actor=A source=S"), mine = inbox(d)!, theirs = inbox(cli)!;
   eq([form(mine), mine.endsWith("\n\n")], [form(theirs), theirs.endsWith("\n\n")], "the same header and the same ending as the CLI's");
@@ -144,22 +154,21 @@ await leg("P4 a message to a goal is what `loki steer` writes, the driver reads 
   edit(p, { wanted: "stopped", stop_reason: "x" }); await refused("stopped", "goal_stopped");
   edit(p, { wanted: "stopped", complete: true }); await refused("finished", "goal_finished");
   edit(p, { wanted: "running", complete: false }); await Bun.sleep(15); goalIn(d, "A newer goal in the same folder"); await refused("a newer goal would read it", "goal_not_current");
-  t.close();
+  driver.stop(); t.close();
 });
 
-await leg("P5 a message is refused while a single run works in the goal's folder, sent while the goal's own driver does, and a later single run sets it aside", async () => {
+await leg("P5 a message no single run can take: with nobody on the goal, or another run in its folder, it goes into the goal's record, and a later single run never sees it", async () => {
   const d = folder("busy"), p = goalIn(d); says(d, p); register([d]);
-  const t = mk(), single = liveIn(d, "e10-single");
-  try {
-    const r = await call(t, "POST", `/v1/programs/${p.id}/steer`, { body: { text: "Use blue" } });
-    eq([r.status, r.json.code, inbox(d)], [409, "single_run_live", null], "refused, nothing written");
-    eq(r.json.error, "Another run is working in busy right now, and it would pick up your message instead of this goal. Send it once that run has finished.", "the sentence");
-  } finally { single.stop(); }
-  const driver = liveIn(d, `prog-${p.id}`);
-  try { const r = await call(t, "POST", `/v1/programs/${p.id}/steer`, { body: { text: "Use blue" } }); eq([r.status, r.json.applies], [202, "Read before the next round of parts."], "the goal's own driver is not a single run"); } finally { driver.stop(); }
-  const dropped: unknown[] = [], got = steerLib.consumeSteer(d, {}, () => new Date(), [], undefined, { runId: "e10-later", onDiscard: (x: unknown[]) => dropped.push(...x) });
-  eq([got, dropped.length], [null, 1], "set aside: a single run started later never takes a goal's message as its own");
-  t.close();
+  const t = mk(), tell = (text: string) => call(t, "POST", `/v1/programs/${p.id}/steer`, { body: { text } }), kept = () => onDisk(p).answers.map((a: any) => [a.wave, a.source, a.text.split("\n").at(-1)]), before = onDisk(p);
+  const idle = await tell("Use blue"); eq([idle.status, idle.json], [202, { ok: true, applies: "Nothing is working on this goal now. Continue the goal, and it reads your message before the next round of parts." }], "nobody works on it");
+  eq([kept(), inbox(d)], [[[2, "a message from the Loki Hub", "> Use blue"]], null], "in the record for the next round, and not in the inbox"); eq({ ...onDisk(p), answers: 0 }, { ...before, answers: 0 }, "nothing else in the record");
+  eq([(await tell("Use blue")).json.deduped, kept().length], [true, 1], "a double click is one message");
+  eq(steerLib.consumeSteer(d, {}, () => new Date(), [], undefined, { runId: "e10-later" }), null, "a single run started first finds nothing to take"); eq(kept().length, 1, "and the goal still has it");
+  const single = liveIn(d, "e10-single"); try { eq([(await tell("Use green")).status, inbox(d), kept().length], [202, null, 2], "a single run is working there"); } finally { single.stop(); }
+  const driver = liveIn(d, `prog-${p.id}`), part = liveIn(d, "e10-part");
+  try { const r = await tell("Use red"); eq([r.status, r.json.applies, inbox(d), kept().length], [202, "Read before the next round of parts.", null, 3], "the goal is worked on and another run is in the folder"); part.stop();
+    const q = await tell("Use grey"); eq([q.status, q.json.applies, inbox(d) !== null, kept().length], [202, "Read before the next round of parts.", true, 3], "its driver alone: the inbox `loki steer` uses"); } finally { part.stop(); driver.stop(); }
+  ok(rg.readProgram(d, GOAL).rec.answers.length === 3, "the goal's own reader finds them in the record"); t.close();
 });
 
 await leg("P6 stop marks the goal stopped and changes nothing else: every other field, the goal's process and the Hub's tables stay", async () => {
@@ -167,6 +176,8 @@ await leg("P6 stop marks the goal stopped and changes nothing else: every other 
   const t = mk(), before = onDisk(p), tab = tables(t), driver = liveIn(d, `prog-${p.id}`);
   try {
     const r = await call(t, "POST", `/v1/programs/${p.id}/stop`); eq([r.status, r.json], [200, { ok: true, effect: "No new part starts. A part that is running now finishes its own work first." }], r.text);
+    const d2 = folder("stop-two"), p2 = goalIn(d2, "Two parts at once"); register([d, d2]); rg.startPart(p2, "p4", { run_id: "e10-a4", worktree: null }); const beside = liveIn(d2, `prog-${p2.id}`);
+    try { eq((await call(t, "POST", `/v1/programs/${p2.id}/stop`)).json.effect, "No new part starts. The parts that are running may finish their work first, or be stopped before they do.", "side by side, a part may be ended in its work, and the sentence says so"); } finally { beside.stop(); }
     const after = onDisk(p); eq([after.wanted, after.stop_reason], ["stopped", "stopped by you in the Loki Hub"], "stopped, and by whom");
     eq({ ...after, wanted: 0, stop_reason: 0 }, { ...before, wanted: 0, stop_reason: 0 }, "nothing else in the record"); ok(driver.alive(), "no process was signalled");
     const now = tables(t); eq([Object.keys(now), Object.keys(now).filter((k) => now[k] !== tab[k])], [Object.keys(tab), ["actions"]], "no table was added, and only the audit was written"); ok(!Object.keys(tab).some((k) => /goal|program/i.test(k)), "no table for goals");
@@ -174,7 +185,7 @@ await leg("P6 stop marks the goal stopped and changes nothing else: every other 
     eq([gone.status, gone.json.error], [409, "This goal is stopped (stopped by you in the Loki Hub). Start it again from New work with the same words, as a long goal, and it goes on from where it was."], "a stopped goal `loki status` does not name is told as stopped, with the way back");
     edit(p, { stop_reason: "kept" }); eq((await call(t, "POST", `/v1/programs/${p.id}/stop`)).json.deduped, true, "stopping twice"); eq(onDisk(p).stop_reason, "kept", "the first reason stays");
     edit(p, { complete: true }); eq((await call(t, "POST", `/v1/programs/${p.id}/stop`)).json.code, "goal_finished", "a finished goal");
-    eq((sq(t).query("select kind, result from actions order by id").all() as any[]).map((x) => `${x.kind} ${x.result}`), ["goal.stop ok", "goal.stop deduped", "goal.stop refused"], "each is audited");
+    eq((sq(t).query("select kind, result from actions order by id").all() as any[]).map((x) => `${x.kind} ${x.result}`), ["goal.stop ok", "goal.stop ok", "goal.stop deduped", "goal.stop refused"], "each is audited");
   } finally { driver.stop(); }
   t.close();
 });
@@ -224,20 +235,60 @@ await leg("P9 many folders and many pages: at most four folders are asked at onc
   eq((await call(t, "POST", `/v1/programs/${ps[0]!.id}/stop`, { body: { repo: "f3" } })).status, 200, "named"); eq(ps.map((p) => onDisk(p).wanted === "stopped").indexOf(true), 3, "and only that one");
   await call(t, "GET", "/v1/programs"); eq(asked().filter((l) => l.startsWith("+")).length, 10, "after an action only that folder is asked again");
   let clock = 0, asks = 0; const rd = P.statusReader(async () => { asks++; return { program: null }; }, () => clock); await rd.read("x"); await Bun.sleep(0); clock = P.STATUS_KEEP_MS - 1; await rd.read("x"); eq(asks, 1, "kept"); clock = P.STATUS_KEEP_MS; await rd.read("x"); eq(asks, 2, "then read again");
+  let late = 0, tick = 0; const ids = ["a", "b", "c"], slow = P.statusReader(async () => { const k = ids[late++]; await Bun.sleep(80); return { program: { k } }; }, () => tick, 30), k = async () => { const a = await slow.read("y"); return a && a.program.k; };
+  eq(await k(), null, "a slow folder: no answer yet"); await Bun.sleep(70); tick = P.STATUS_KEEP_MS; eq([await k(), late], ["a", 2], "later the page gets the answer that came, while the folder is asked again"); await Bun.sleep(70); eq(await k(), "b", "then the newer one"); slow.forget("y"); eq(await k(), null, "after an action, never an answer from before it");
   t.close();
 });
 
-await leg("P10 program: true reaches `loki start --program`; an issue is refused in the CLI's own words; a continued goal goes on in the folder that holds it", async () => {
+await leg("P10 program: true reaches `loki start --program`; an issue is refused in plain words; a continued goal goes on in the folder that holds it", async () => {
   const d1 = folder("a/site"), d2 = folder("b/site"); goalIn(d2); register([d1, d2]);
   const t = mk({ queue: true }), was = spawned.length, go = (body: Record<string, unknown>, path = "/v1/start") => call(t, "POST", path, { body });
   const r = await go({ target: GOAL, repo: "site", program: true }); eq([r.status, r.json.state], [200, "starting"], r.text); eq(spawned.slice(was), [{ argv: [BIN, "start", "--brief", GOAL, "--program"], cwd: d2 }], "the argv and the folder");
   eq((await go({ target: "A new goal", repo: "site", program: true })).status, 400, "a new goal in one of two folders with that name is still asked which");
-  const iss = await go({ target: "acme/shop#12", program: true }); eq([iss.status, iss.json.error], [400, spawnLib.PROGRAM_TAKES], "an issue"); ok(readFileSync(join(LK, "engine10/supervisor.ts"), "utf8").includes(`loki: ${spawnLib.PROGRAM_TAKES}`), "the CLI still says exactly that");
+  const iss = await go({ target: "acme/shop#12", program: true }); eq([iss.status, iss.json.error], [400, "A long goal starts from a sentence, not from an issue. Write what you want done, or untick the long goal box. Nothing was started."], "an issue, refused in a page's words");
   eq([(await go({ target: "x y", program: "yes" })).json.error, (await go({ target: "x y", program: true, split: true })).status, spawnLib.runFlags({ program: false }).flags], ["program must be true or false", 400, []], "only true turns it on, and not with split");
   const c = await go({ target: "Tidy the docs", program: true }, "/v1/start/check"); eq([c.json.ok, checked.at(-1)], [true, [BIN, "start", "--brief", "Tidy the docs", "--dry-run"]], "check first: the CLI's dry run refuses --program, so it checks the rest"); ok(/has no preview/.test(c.json.output), "and says so");
   eq(spawned.length - was, 1, "nothing else was started");
   process.env.LOKI_QUEUE = "control"; try { const q = mk({ queue: true }), x = await call(q, "POST", "/v1/start", { body: { target: "acme/shop#12", program: true } }); eq([x.status, x.json.queued ?? null], [400, null], "a long goal never becomes a queue item, which is one run"); q.close(); } finally { delete process.env.LOKI_QUEUE; }
   t.close();
+});
+
+await leg("P11 through a real server: a folder that takes 11 seconds never holds up or hides the others, and its goal is there once it answers", async () => {
+  const quick = folder("serve/quick"), slow = folder("serve/slow"); says(quick, goalIn(quick)); const p = goalIn(slow, "The slow one"); says(slow, p); writeFileSync(join(slow, "wait"), "11"); register([quick, slow]);
+  const t = mk(), s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: t.app.fetch }), get = async (path: string) => { try { const r = await fetch(`${s.url.origin}${path}`); return { status: r.status, json: await r.json() as any }; } catch (e) { return { status: 0, json: { error: (e as Error).message } as any }; } };
+  try {
+    const [a, one] = await Promise.all([get("/v1/programs"), get(`/v1/programs/${p.id}`)]);
+    eq([a.status, a.json.programs?.map((g: any) => g.repo), a.json.skipped], [200, ["quick"], [{ repo: "slow", why: "Still reading this folder. It shows here when Loki answers." }]], "the list comes, and names the folder it waits for");
+    eq([one.status, one.json.code, one.json.error], [503, "status_slow", "Loki is still reading this goal's folder. It shows here when Loki answers."], "the slow goal itself");
+    const b = await get("/v1/programs"); eq([b.json.programs?.map((g: any) => g.repo), b.json.skipped, asked().filter((l) => l === `+ ${slow} status --json`).length], [["quick", "slow"], [], 1], "the next read has it, from the one question");
+  } finally { await s.stop(true); t.close(); }
+});
+
+await leg("P12 a damaged record is named with its file, in the list and when its goal is opened, as the real `loki status` passes over it", async () => {
+  const d = folder("torn"), p = goalIn(d); register([d]); writeFileSync(p.path, readFileSync(p.path, "utf8").slice(0, 200));
+  const t = mk({ bin: REAL }), file = `.loki/milestones/${p.id}.json`, r = await call(t, "GET", "/v1/programs");
+  eq([r.json.programs, r.json.skipped], [[], [{ repo: "torn", why: `The record of a goal in this folder is damaged and cannot be read (${file}).` }]], "the list");
+  const one = await call(t, "GET", `/v1/programs/${p.id}`); eq([one.status, one.json.code, one.json.error], [409, "goal_damaged", `The record of this goal in torn is damaged and cannot be read. It is the file ${file} in that folder.`], "the goal");
+  eq((await call(t, "POST", `/v1/programs/${p.id}/stop`)).json.code, "goal_damaged", "an action says the same");
+  t.close(); const q = goalIn(d, "A second goal"), t2 = mk({ bin: REAL }); eq((await call(t2, "GET", `/v1/programs/${q.id}`)).status, 200, "another goal of that folder still opens");
+  const l = await call(t2, "GET", "/v1/programs"); eq([l.json.programs.map((g: any) => g.program_id), l.json.skipped.length], [[q.id], 1], "and the damaged one is still named beside it"); t2.close();
+});
+
+await leg("P13 a stopped goal stays in the list, as stopped, and opens with its parts, as the real `loki status` gives it", async () => {
+  const d = folder("halt"), old = goalIn(d, "An older goal that finished"), p = goalIn(d); register([d]); edit(old, { complete: true }); edit(p, { opened_by: { ...onDisk(p).opened_by, pid_start: "an earlier process" } }); // its driver has ended
+  const t = mk({ bin: REAL }); eq((await call(t, "POST", `/v1/programs/${p.id}/stop`)).status, 200, "stopped");
+  const l = await call(t, "GET", "/v1/programs"); eq(l.json.programs.map((g: any) => [g.program_id, g.state, g.wanted, g.stop_reason]), [[p.id, "stopped", "stopped", "stopped by you in the Loki Hub"]], "the list: needs loki-ts/src/commands/status.ts programStatus to name a stopped goal (lane A)");
+  const one = await call(t, "GET", `/v1/programs/${p.id}`); eq([one.status, one.json.parts?.length], [200, 4], "opened with its parts"); t.close();
+});
+
+await leg("P14 two folders with one name and one goal: each has its own name in the list, and that name opens, stops and continues the right one", async () => {
+  const a = folder("x/good"), b = folder("y/good"), pa = goalIn(a), pb = goalIn(b); says(a, pa); says(b, pb); register([a, b]);
+  const t = mk(), r = await call(t, "GET", "/v1/programs"); eq(r.json.programs.map((g: any) => g.repo), ["x/good", "y/good"], "the names");
+  eq((await call(t, "GET", `/v1/programs/${pa.id}`)).json.error, "This goal is in 2 folders on this machine (x/good, y/good). Open the one you mean from the list.", "no folder named");
+  eq((await call(t, "GET", `/v1/programs/${pa.id}?repo=y%2Fgood`)).json.repo, "y/good", "opened by the name in the list"); eq((await call(t, "GET", `/v1/programs/${pa.id}?repo=..%2Fgood`)).status, 404, "only a folder the Hub knows");
+  eq([(await call(t, "POST", `/v1/programs/${pb.id}/stop`, { body: { repo: "y/good" } })).status, onDisk(pa).wanted, onDisk(pb).wanted], [200, "running", "stopped"], "only that one is stopped");
+  const was = spawned.length, go = await call(t, "POST", "/v1/start", { body: { target: GOAL, repo: "y/good", program: true } }); eq([go.status, spawned.slice(was).map((x) => x.cwd)], [200, [b]], "and continued in its own folder");
+  register([b]); const u = mk(); eq([(await call(u, "GET", "/v1/programs")).json.programs[0].repo, (await call(u, "GET", `/v1/programs/${pb.id}?repo=y%2Fgood`)).status], ["good", 200], "a link made while there were two still opens when one is left"); t.close(); u.close();
 });
 
 process.stdout.write(`${out.join("\n")}\n`);

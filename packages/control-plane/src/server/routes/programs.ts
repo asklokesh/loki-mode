@@ -5,8 +5,10 @@
 // in each folder; nothing is written to the Hub's database but the audit row every action leaves.
 //
 // GET  /v1/programs                { read_at, programs: Goal[], skipped: [{ repo, why }] }: one goal per folder this machine knows, the one `loki status` names there.
+//                                  A folder that is slow, fails or holds a damaged record is in skipped with its sentence; it never holds the others up.
 // GET  /v1/programs/:id            that Goal, and on each part `run`: the Hub's own row for the part's run, or null. ?repo=<name> when two folders hold the same goal.
-// POST /v1/programs/:id/steer      { text, repo? }: one direction in the inbox `loki steer` writes; the goal's driver reads it before the next round (run_group.ts takeSteer).
+// POST /v1/programs/:id/steer      { text, repo? }: one direction. While the goal's driver is the only run in the folder: the inbox `loki steer` writes, read before the
+//                                  next round (run_group.ts takeSteer). Else the goal's record, where `loki answer` puts one: a single run would empty the inbox first.
 // POST /v1/programs/:id/answer     { run_id, text } or { run_id, decide: true }: a part's question, answered in the goal's record as `loki answer <run>` does. The
 //                                  run's own answer route cannot do it: it leaves a file only `loki answer` in a single run's folder reads, and no part is resumed by hand.
 // POST /v1/programs/:id/stop       { repo? }: marks the goal stopped in its record, as `loki stop` does. No process is signalled: the driver reads it before the next part.
@@ -15,7 +17,7 @@
 // Guards: registered on `act` only (a non-loopback bind never has these routes), the real loopback peer, same-origin for a browser (a plain GET here starts a
 // process), JSON for the actions, and the owner's scope (auth.ts ROUTE_SCOPES declares them machine).
 import { spawn } from "node:child_process";
-import { closeSync, constants, existsSync, openSync, readFileSync, realpathSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { inArray } from "drizzle-orm";
 import type { Context } from "hono";
@@ -38,26 +40,54 @@ import { sameOrigin } from "./session_control.ts";
 import { cleanSteerText, directiveHeader, hubSource, inboxState, STEER_BODY_MAX, writeDirective, type Clean } from "./steer.ts";
 import type { RouteCtx } from "./index.ts";
 
-export const STATUS_TIMEOUT_MS = 25_000, STATUS_AT_ONCE = 4, STATUS_KEEP_MS = 5_000;
+// STATUS_WAIT_MS is how long a page waits for a folder: under the 10 s after which Bun.serve drops a request that has not answered (serve.ts).
+export const STATUS_TIMEOUT_MS = 25_000, STATUS_WAIT_MS = 6_000, STATUS_AT_ONCE = 4, STATUS_KEEP_MS = 5_000;
 const ID = /^[0-9a-f]{16}$/, MAX_OUT = 16 * 1024 * 1024;
 type Rec = Record<string, unknown>;
-export interface Checkout { dir: string; name: string }
+/** name: what the page shows and sends back as `repo`, different for every folder; own: the name the Hub has for the folder itself. */
+export interface Checkout { dir: string; name: string; own: string }
 /** What one folder answered: its goal (null: it has none), or the sentence saying why it could not be read. */
 export type Answer = { program: Rec | null } | { why: string };
 
 /** Every folder on this machine that may hold a goal: the ones this Hub discovered, the registered projects, and every folder a `loki start` ran in (so a new
  *  clone is found before the Hub is restarted). Existing folders only, each once; Loki's own worktrees hold parts, never a goal. */
 export function goalCheckouts(db: Db, repoDir: string): Checkout[] {
-  const out = new Map<string, Checkout>();
-  const add = (p: string, name?: string): void => { try { const dir = realpathSync(p); if (!out.has(dir) && statSync(dir).isDirectory()) out.set(dir, { dir, name: name ?? basename(dir) }); } catch { /* moved or deleted */ } };
+  const out = new Map<string, { dir: string; own: string }>();
+  const add = (p: string, name?: string): void => { try { const dir = realpathSync(p); if (!out.has(dir) && statSync(dir).isDirectory()) out.set(dir, { dir, own: name ?? basename(dir) }); } catch { /* moved or deleted */ } };
   for (const r of db.select({ p: localRepos.realpath, n: localRepos.name }).from(localRepos).all()) add(r.p, r.n);
   for (const p of [repoDir, ...registryRepos(), ...registeredCheckouts()]) add(p);
-  return [...out.values()].filter((c) => existsSync(join(c.dir, ".loki", "milestones")) && !managedWorktree(c.dir)).sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir));
+  const all = [...out.values()].filter((c) => existsSync(join(c.dir, ".loki", "milestones")) && !managedWorktree(c.dir)), tail = (dir: string, n: number): string => dir.split("/").slice(-n).join("/");
+  const named = all.map((c) => { // two folders called good are shown as x/good and y/good, with as many folders above as it takes to tell them apart
+    const same = all.filter((o) => o.own === c.own); let n = 2;
+    while (same.length > 1 && n < 64 && new Set(same.map((o) => tail(o.dir, n))).size < same.length) n++;
+    return { ...c, name: same.length > 1 ? tail(c.dir, n) : c.own };
+  });
+  return named.sort((a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir));
+}
+/** The folders a person means by `repo`: the name the list shows, else the folder's own name or the end of its path (a name grows when a namesake appears). */
+const calledBy = <T extends Checkout>(at: T[], repo: string): T[] => { const exact = at.filter((c) => c.name === repo); return exact.length ? exact : at.filter((c) => c.own === repo || c.dir.endsWith(`/${repo}`)); };
+/** A goal's record: its fields, null when the file is not there or is not a goal's, "damaged" when it is there and cannot be read. */
+function readRecord(path: string): Rec | "damaged" | null {
+  let text: string; try { text = readFileSync(path, "utf8"); } catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT" ? null : "damaged"; }
+  try { const r = JSON.parse(text) as Rec | null; return r && Array.isArray(r.waves) && Array.isArray(r.acceptance) && typeof r.goal === "string" ? r : null; } catch { return "damaged"; }
+}
+/** The sentence for a folder's records that cannot be read, or null. `loki status` passes over such a file without a word. */
+function damagedIn(dir: string): string | null {
+  let names: string[] = []; try { names = readdirSync(join(dir, ".loki", "milestones")); } catch { return null; }
+  const bad = names.filter((n) => /^[0-9a-f]{16}\.json$/.test(n) && readRecord(join(dir, ".loki", "milestones", n)) === "damaged").sort().map((n) => `.loki/milestones/${n}`);
+  return !bad.length ? null : bad.length === 1 ? `The record of a goal in this folder is damaged and cannot be read (${bad[0]}).` : `The records of ${bad.length} goals in this folder are damaged and cannot be read (${bad.join(", ")}).`;
 }
 /** The one folder named `repo` whose record is for this goal, so a continued goal starts where it was even when two folders share a name; else null. */
 export function goalFolder(db: Db, repoDir: string, repo: string, goal: string): string | null {
-  const hits = goalCheckouts(db, repoDir).filter((c) => c.name === repo && existsSync(programRecordPath(c.dir, goal)));
+  const hits = calledBy(goalCheckouts(db, repoDir).filter((c) => existsSync(programRecordPath(c.dir, goal))), repo);
   return hits.length === 1 ? hits[0]!.dir : null;
+}
+
+/** The line of a failed command that says what went wrong: the last one that names an error or that Loki wrote, else the last one left once Bun's banner,
+ *  the stack and the source lines it prints around an error are taken out; null when nothing is left. */
+function reasonIn(err: string): string | null {
+  const left = redactSecrets(err.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")).split("\n").map((l) => l.trim()).filter((l) => l && !/^(?:Bun v\d|at |\d+ \||\^+$)/.test(l));
+  return (left.findLast((l) => /^(?:\w*error|loki)\b/i.test(l)) ?? left.at(-1))?.replace(/^error: /, "").slice(0, 300) ?? null;
 }
 
 /** `loki status --json` in one folder: fixed argv, no shell, no Hub secrets. Never rejects; what went wrong is a sentence for a person. */
@@ -65,7 +95,7 @@ export function askStatus(bin: string, dir: string, timeoutMs = STATUS_TIMEOUT_M
   return new Promise((resolve) => {
     let out = "", err = "", done = false, timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (a: Answer): void => { if (!done) { done = true; clearTimeout(timer); resolve(a); } };
-    const env = { ...childEnv(), LOKI_CONTROL: "0" }; // the child need not look for this Hub
+    const env = { ...childEnv(), LOKI_CONTROL: "0", LOKI_TELEMETRY_DISABLED: "true" }; // it need not look for this Hub, and nobody ran a command: a page that reads is not usage
     for (const k of ["LOKI_DIR", "LOKI_E10_REPO_DIR"]) delete (env as NodeJS.ProcessEnv)[k]; // a Hub started inside a run would otherwise answer every folder with that run's
     let child: ReturnType<typeof spawn>;
     try { child = spawn(bin, ["status", "--json"], { cwd: dir, env, shell: false, stdio: ["ignore", "pipe", "pipe"] }); } catch { return finish({ why: "The loki command could not be run there." }); }
@@ -78,28 +108,34 @@ export function askStatus(bin: string, dir: string, timeoutMs = STATUS_TIMEOUT_M
         const j = JSON.parse(out.split("\n").findLast((l) => l.startsWith("{")) ?? "") as Rec, p = j.program as Rec | undefined;
         return finish({ program: p && typeof p === "object" && typeof p.program_id === "string" && ID.test(p.program_id) && typeof p.goal === "string" ? p : null });
       } catch { /* said below */ }
-      const said = redactSecrets(err.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")).split("\n").map((l) => l.trim()).filter(Boolean).pop()?.slice(0, 300);
-      finish({ why: code ? `Loki could not read that folder${said ? `: ${said}` : "."}` : "Loki's answer there could not be read. Run loki status in that folder to see why." });
+      const said = reasonIn(err);
+      finish({ why: code ? `Loki could not read that folder${said ? `: ${said}` : ". Run loki status there to see why."}` : "Loki's answer there could not be read. Run loki status in that folder to see why." });
     });
   });
 }
 
 /** One reader per Hub: at most STATUS_AT_ONCE folders are asked at a time however many pages are open, a question on its way is shared, and its answer is
- *  kept STATUS_KEEP_MS after it came (so a slow folder is never asked twice at once). forget() is called after an action, so the next page sees its effect. */
-export function statusReader(ask: (dir: string) => Promise<Answer>, now: () => number = Date.now): { read: (dir: string) => Promise<Answer>; forget: (dir: string) => void } {
-  const kept = new Map<string, { p: Promise<Answer>; at: number | null }>(), waiting: (() => void)[] = [];
+ *  kept STATUS_KEEP_MS after it came (so a slow folder is never asked twice at once). A page waits at most waitMs: then it gets the folder's answer from
+ *  before (read_at says when that was), or null when there is none yet, and the question goes on for the next page. ask never rejects. forget() is called
+ *  after an action, so the next page sees its effect. */
+type Dated = Answer & { read_at: string };
+export function statusReader(ask: (dir: string) => Promise<Answer>, now: () => number = Date.now, waitMs = STATUS_WAIT_MS): { read: (dir: string) => Promise<Dated | null>; forget: (dir: string) => void } {
+  type Asked = { p: Promise<Dated>; at: number | null; got: Dated | null };
+  const kept = new Map<string, Asked>(), waiting: (() => void)[] = [];
   let active = 0;
   const turn = async (dir: string): Promise<Answer> => {
     if (active >= STATUS_AT_ONCE) await new Promise<void>((go) => waiting.push(go)); else active++; // a finished one hands its place to the next in line
     try { return await ask(dir); } finally { const next = waiting.shift(); if (next) next(); else active--; }
   };
   return {
-    read: (dir) => {
-      const hit = kept.get(dir);
-      if (hit && (hit.at === null || now() - hit.at < STATUS_KEEP_MS)) return hit.p;
-      const e: { p: Promise<Answer>; at: number | null } = { p: turn(dir), at: null };
-      kept.set(dir, e); void e.p.then(() => { e.at = now(); }, () => { if (kept.get(dir) === e) kept.delete(dir); });
-      return e.p;
+    read: async (dir) => {
+      let e = kept.get(dir);
+      if (!e || (e.at !== null && now() - e.at >= STATUS_KEEP_MS)) {
+        const mine: Asked = { at: null, got: e?.got ?? null, p: turn(dir).then((a) => { mine.at = now(); return (mine.got = { ...a, read_at: new Date().toISOString() }); }) };
+        kept.set(dir, e = mine);
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined; const late = new Promise<null>((r) => { timer = setTimeout(() => r(null), waitMs); });
+      try { return (await Promise.race([e.p, late])) ?? e.got; } finally { clearTimeout(timer); }
     },
     forget: (dir) => { kept.delete(dir); },
   };
@@ -118,20 +154,22 @@ function partRuns(db: Db, ids: string[], changeId: string): Map<string, Rec> {
   return out;
 }
 
+const STILL = "Still reading this folder. It shows here when Loki answers.";
 const NOT_HERE = "This goal is not on this machine. Its folder may have been moved or removed, or it was started on another machine.";
 type Found = Checkout & { path: string; rec: Rec; complete: boolean };
 type Fail = { status: 404 | 409; code: string; error: string };
 /** The goal's record, found by its id in the folders this machine knows. The same goal text in two folders is two goals with one id: say which, never guess. */
 function locate(db: Db, repoDir: string, id: string, repo?: string): Found | Fail {
-  const hits: Found[] = [];
+  const hits: Found[] = [], bad: Checkout[] = [];
   if (ID.test(id)) for (const c of goalCheckouts(db, repoDir)) {
-    const path = join(c.dir, ".loki", "milestones", `${id}.json`);
-    try { const rec = JSON.parse(readFileSync(path, "utf8")) as Rec; if (Array.isArray(rec.waves) && Array.isArray(rec.acceptance) && typeof rec.goal === "string") hits.push({ ...c, path, rec, complete: rec.complete === true }); } catch { /* not a goal of this folder */ }
+    const path = join(c.dir, ".loki", "milestones", `${id}.json`), rec = readRecord(path);
+    if (rec === "damaged") bad.push(c); else if (rec) hits.push({ ...c, path, rec, complete: rec.complete === true });
   }
-  const of = repo ? hits.filter((h) => h.name === repo) : hits;
+  const of = repo ? calledBy(hits, repo) : hits, broken = (repo ? calledBy(bad, repo) : bad)[0];
   if (of.length === 1) return of[0]!;
+  if (!of.length && broken) return { status: 409, code: "goal_damaged", error: `The record of this goal in ${broken.name} is damaged and cannot be read. It is the file .loki/milestones/${id}.json in that folder.` };
   if (!of.length) return { status: 404, code: "goal_not_found", error: NOT_HERE };
-  return { status: 409, code: "goal_in_two_folders", error: `This goal is in ${of.length} folders on this machine (${of.map((h) => h.name).join(", ")}). Open it from the list, or use loki in the folder you mean.` };
+  return { status: 409, code: "goal_in_two_folders", error: `This goal is in ${of.length} folders on this machine (${of.map((h) => h.name).join(", ")}). Open the one you mean from the list.` };
 }
 /** Why a message or an answer would not reach this goal now, or null. Both are read by the goal that goes on in the folder, so it must be this one. */
 function unheard(f: Found, id: string, what: "message" | "answer"): { code: string; error: string } | null {
@@ -142,7 +180,7 @@ function unheard(f: Found, id: string, what: "message" | "answer"): { code: stri
 }
 
 /** One direction into the goal's inbox, as `loki steer` adds one: the first makes the file, a later one is added under it, and all are read together before
- *  the next round. It is addressed to the goal's driver, so a single run started in this folder later sets it aside unread instead of taking it as its own. */
+ *  the next round. It is addressed to the goal's driver, so a single run never takes it as its own. */
 function tellGoal(dir: string, id: string, clean: Extract<Clean, { ok: true }>, actor: string, source: string): { ok: true; rev: number | null } | { ok: false; status: 409 | 500; code: string; error: string } {
   const lokiDir = join(dir, ".loki"), box = join(lokiDir, "HUMAN_INPUT.md");
   for (let i = 0; i < 5; i++) {
@@ -176,8 +214,12 @@ export function registerPrograms(ctx: RouteCtx): void {
 
   act.get("/v1/programs", async (c) => {
     const no = refuse(c); if (no) return no;
-    const programs: Rec[] = [], skipped: { repo: string; why: string }[] = [], at = goalCheckouts(db, repoDir);
-    (await Promise.all(at.map((x) => status.read(x.dir)))).forEach((a, i) => { if ("why" in a) skipped.push({ repo: at[i]!.name, why: a.why }); else if (a.program) programs.push(goalOf(at[i]!, a.program)); });
+    const programs: Rec[] = [], skipped: { repo: string; why: string }[] = [], at = goalCheckouts(db, repoDir), got = await Promise.all(at.map((x) => status.read(x.dir)));
+    at.forEach((x, i) => {
+      const a = got[i]!, why = [a === null ? STILL : "why" in a ? a.why : null, damagedIn(x.dir)].filter(Boolean).join(" ");
+      if (a && "program" in a && a.program) programs.push({ ...goalOf(x, a.program), read_at: a.read_at });
+      if (why) skipped.push({ repo: x.name, why });
+    });
     return c.json({ read_at: new Date().toISOString(), programs, skipped });
   });
 
@@ -186,11 +228,12 @@ export function registerPrograms(ctx: RouteCtx): void {
     const id = c.req.param("id") ?? "", f = locate(db, repoDir, id, c.req.query("repo"));
     if ("error" in f) return c.json({ error: f.error, code: f.code }, f.status);
     const a = await status.read(f.dir);
+    if (a === null) return c.json({ error: "Loki is still reading this goal's folder. It shows here when Loki answers.", code: "status_slow" }, 503);
     if ("why" in a) return c.json({ error: a.why, code: "status_failed" }, 502);
     if (a.program?.program_id !== id && !f.complete && f.rec.wanted === "stopped") return c.json({ error: `This goal is stopped${typeof f.rec.stop_reason === "string" && f.rec.stop_reason ? ` (${f.rec.stop_reason})` : ""}. Start it again from New work with the same words, as a long goal, and it goes on from where it was.`, code: "goal_stopped" }, 409);
     if (a.program?.program_id !== id) return c.json({ error: `Loki shows one goal for each folder, and in ${f.name} that is not this one any more. Its record is kept there in .loki/milestones/${id}.json.`, code: "goal_not_current" }, 404);
     const g = goalOf(f, a.program), parts = Array.isArray(g.parts) ? g.parts as Rec[] : [], by = partRuns(db, parts.flatMap((p) => (typeof p.run_id === "string" ? [p.run_id] : [])), String(g.change_id));
-    return c.json({ ...g, read_at: new Date().toISOString(), parts: parts.map((p) => ({ ...p, run: (typeof p.run_id === "string" ? by.get(p.run_id) : undefined) ?? null })) });
+    return c.json({ ...g, read_at: a.read_at, parts: parts.map((p) => ({ ...p, run: (typeof p.run_id === "string" ? by.get(p.run_id) : undefined) ?? null })) });
   });
 
   type Acting = { c: Context; id: string; f: Found; body: Rec; done: (status: number, result: string, body: Rec, detail?: string) => Response };
@@ -210,17 +253,27 @@ export function registerPrograms(ctx: RouteCtx): void {
     });
   };
   const driving = (f: Found, id: string): boolean => liveRuns(join(f.dir, ".loki", "runs")).some((r) => r.id === `prog-${id}`);
+  const IDLE = (what: "message" | "answer"): string => `Nothing is working on this goal now. Continue the goal, and it reads your ${what} before the next round of parts.`;
 
-  action("steer", ({ id, f, body, done }) => {
+  action("steer", async ({ id, f, body, done }) => {
     const clean = cleanSteerText(body.text);
     if (!clean.ok) return done(clean.status, "refused", { error: clean.code === "text_too_long" ? "Your message is over 2000 characters, so nothing was sent. Shorten it and send it again." : "Write something first.", code: clean.code });
     const no = unheard(f, id, "message"); if (no) return done(409, "refused", no);
-    if (liveRuns(join(f.dir, ".loki", "runs")).some((r) => r.id !== `prog-${id}`)) return done(409, "refused", { error: `Another run is working in ${f.name} right now, and it would pick up your message instead of this goal. Send it once that run has finished.`, code: "single_run_live" });
-    const r = tellGoal(f.dir, id, clean, actorLabel("local"), hubSource(clean.sha256.slice(0, 16), `prog-${id}`));
-    if (!r.ok) return done(r.status, r.status === 500 ? "error" : "refused", { error: r.error, code: r.code });
+    // the inbox belongs to whichever run reads it first, so it is used only while that can be nobody but the goal's driver
+    const live = liveRuns(join(f.dir, ".loki", "runs")), drives = live.some((r) => r.id === `prog-${id}`);
+    let rev: number | null = null, same = false;
+    if (drives && live.length === 1) {
+      const r = tellGoal(f.dir, id, clean, actorLabel("local"), hubSource(clean.sha256.slice(0, 16), `prog-${id}`));
+      if (!r.ok) return done(r.status, r.status === 500 ? "error" : "refused", { error: r.error, code: r.code });
+      rev = r.rev; same = rev === null;
+    } else {
+      const source = "a message from the Loki Hub", rec = f.rec as unknown as ProgramRecord;
+      same = (Array.isArray(rec.answers) ? rec.answers : []).some((a) => a.source === source && a.text === clean.body && a.wave === rec.waves.length + 1); // the same words are already waiting (a double click)
+      const r = same ? null : await recordProgramAnswer(f.dir, clean.body, source);
+      if (typeof r === "string") return done(500, "error", { error: "Your message could not be written in the goal's record, so nothing was sent. Send it again.", code: "write_failed" }, r);
+    }
     status.forget(f.dir);
-    const applies = driving(f, id) ? "Read before the next round of parts." : "Nothing is working on this goal now. It is read when the goal goes on, before the next round of parts.";
-    return done(r.rev === null ? 200 : 202, r.rev === null ? "deduped" : "ok", { ok: true, ...(r.rev === null ? { deduped: true } : { rev: r.rev }), applies }, JSON.stringify({ sha256: clean.sha256, chars: clean.chars, rev: r.rev, preview: redactSecrets(clean.text).slice(0, 200) }));
+    return done(same ? 200 : 202, same ? "deduped" : "ok", { ok: true, ...(same ? { deduped: true } : rev === null ? {} : { rev }), applies: drives ? "Read before the next round of parts." : IDLE("message") }, JSON.stringify({ sha256: clean.sha256, chars: clean.chars, rev, preview: redactSecrets(clean.text).slice(0, 200) }));
   });
 
   action("answer", async ({ id, f, body, done }) => {
@@ -234,13 +287,15 @@ export function registerPrograms(ctx: RouteCtx): void {
     const r = same ? null : await recordProgramAnswer(f.dir, clean.text, source);
     if (typeof r === "string") return done(500, "error", { error: "Your answer could not be written in the goal's record, so nothing was sent. Send it again.", code: "write_failed" }, r);
     status.forget(f.dir);
-    const applies = driving(f, id) ? "Read before the next round of parts. Other parts go on." : "Nothing is working on this goal now. Continue the goal, and it reads your answer before the next round of parts.";
+    const applies = driving(f, id) ? "Read before the next round of parts. Other parts go on." : IDLE("answer");
     return done(200, same ? "deduped" : "ok", { ok: true, ...(same ? { deduped: true } : {}), part: part.id, applies }, JSON.stringify({ run, part: part.id, preview: redactSecrets(clean.text).slice(0, 200) }));
   });
 
   action("stop", ({ id, f, done }) => {
     if (f.complete) return done(409, "refused", { error: "This goal is finished, so there is nothing to stop.", code: "goal_finished" });
-    const effect = driving(f, id) ? "No new part starts. A part that is running now finishes its own work first." : "Nothing was working on this goal. It stays stopped until you continue it.";
+    // issues_run.ts runRound: the driver reads the stop when it is about to start another part, and ends the other parts then; with one part there is no other
+    const busy = (f.rec as unknown as ProgramRecord).waves.flatMap((w) => Object.values(w.parts ?? {})).filter((p) => p.state === "started").length;
+    const effect = driving(f, id) ? `No new part starts. ${busy > 1 ? "The parts that are running may finish their work first, or be stopped before they do." : "A part that is running now finishes its own work first."}` : "Nothing was working on this goal. It stays stopped until you continue it.";
     if (f.rec.wanted === "stopped") return done(200, "deduped", { ok: true, deduped: true, effect });
     if (!setProgramFields(f.path, f.rec.spec_sha256, { wanted: "stopped", stop_reason: "stopped by you in the Loki Hub" })) return done(500, "error", { error: "The goal's record could not be written, so it was not stopped. Try again.", code: "write_failed" });
     status.forget(f.dir);
