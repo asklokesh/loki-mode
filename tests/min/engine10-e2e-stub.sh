@@ -138,10 +138,10 @@ cd "$ROOT" || exit 2
 # ---- RW-03 HONEST REASONS (wording only; no verdict, outcome word or exit code moves) ----
 # Unit, from source. A cause of Loki's own reads "Loki could not finish checking: <cause>" in the outcome line's reason: a failed checking or delivery
 # stage (commit here), a stage's time limit, a run that ended with no receipt. A failing check still wins the reason, the cap reason and a session
-# stage's own reason (implement) are unchanged, the next-step hint is picked from the cause as before, the outcome word and exit code for a FAILED and
+# stage's own reason (implement) are unchanged, the outcome word and exit code for a FAILED and
 # a capped sealed run are what they were, and openItems names each item that held a receipt with its class.
 # Planted defects (each reverted): closure.ts ownReason returns the reason unchanged (commit and limit read without the lead); output.ts drops the
-# lead from the no-receipt reason; run_summary.ts nextOf matches the raw reason (the no-receipt hint is no longer "loki doctor"); closure.ts RULES:
+# lead from the no-receipt reason; closure.ts RULES:
 # class of "no fail-then-pass test" set to "a" (the items line reads a); seal.ts: drop the lead from either receipt line (the source pin fails).
 RW3="$(cd "$ROOT/loki-ts" && bun -e '
 const o = await import("./src/engine10/output.ts"), s = await import("./src/util/run_summary.ts"), c = await import("./src/engine10/closure.ts"), fs = await import("node:fs");
@@ -156,7 +156,6 @@ const out = [
   "cap=" + o.reasonOf([ev("cap.hit", "implement", {}), ev("stage.failed", "verify", { reason: "cap" })], false, null, "PARTIAL"),
   "words=" + [o.outcomeOf("FAILED", false, "commit failed", false, true), o.outcomeOf("PARTIAL", true, null, false, true), o.outcomeOf("FAILED", true, null, false, false)].join(","),
   "exit=" + [o.EXIT.FAILED, o.EXIT.PARTIAL, o.EXIT.BUDGET_STOP, o.EXIT.VERIFIED].join(","),
-  "next=" + s.nextOf("failed", 0, c.LOKI_OWN_LEAD + "engine ended before sealing a receipt") + "|" + (s.nextOf("failed", 1, c.LOKI_OWN_LEAD + "git commit failed") === s.nextOf("failed", 1, "git commit failed")),
   "items=" + c.openItems({ checks: [{ name: "bun:a.test.ts", result: "fail" }, { name: "bun:b.test.ts", result: "fail", pre_red: true }], cost: { fix_rounds: [{}, {}] }, not_proven: ["no test shown to fail on the base commit and pass on the change", "verify stopped at its time limit before all checks ran", c.LOKI_OWN_LEAD + "git commit failed: gpg failed", "pre red: x", "something new"] }).map((i) => `${i.class}:${i.kind}${i.tried ? `(${i.tried})` : ""}`).join(";"),
   "seal=" + ["${LOKI_OWN_LEAD}diff not computed (git diff-tree failed)", "${LOKI_OWN_LEAD}git commit failed: "].map((t) => fs.readFileSync("./src/engine10/stages/seal.ts", "utf8").includes(t)).join(","),
 ];
@@ -170,7 +169,6 @@ check=bun:calc.test.ts failed: expected 6
 cap=cost/time cap reached
 words=FAILED,PARTIAL,BUDGET_STOP
 exit=1,6,3,0
-next=loki doctor|true
 items=b:a check fails(2 fix round(s));b:no fail-then-pass test;a:verify stopped at its time limit;c:Loki could not finish checking;c:other: something new
 seal=true,true'
 [ "$RW3" = "$RW3_WANT" ] && ok "rw-03 unit: Loki's own causes read 'Loki could not finish checking', a failing check and the cap keep their reason, no outcome word or exit code moved, open items carry their class" || bad "rw-03 unit gave: $RW3"
@@ -721,7 +719,8 @@ lk="$(links)"
 grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT" && { bad "VERIFIED console summary compares models"; printf '%s\n' "$OUT" | grep -iE 'opus|parity|top-tier|cost avoided|tier sealed' | sed 's/^/    | /'; } || ok "VERIFIED console summary (default): no opus, parity, top-tier or tier-sealed text (Loki's own cost only)"
 run_engine done --verbose
 grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT" && bad "VERIFIED console summary (--verbose) compares models" || ok "VERIFIED console summary (--verbose): no opus, parity, top-tier or tier-sealed text"
-grep -qE '^Proof: ' <<< "$OUT" && grep -qE '^Not proven:' <<< "$OUT" && ok "--verbose: the full proof card prints after the summary" || { bad "--verbose: no full proof card"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
+# 12.0.0: one result, said once: --verbose adds the stage lines to the same four rows and prints no second card of proof and not-proven lines after them.
+grep -qE '^\[[0-9:]+\] verify +done' <<< "$OUT" && grep -qE '^Outcome:[[:space:]]+VERIFIED$' <<< "$OUT" && grep -qE '^Done: +' <<< "$OUT" && grep -qE '^Left: +nothing$' <<< "$OUT" && grep -qE '^Who: +' <<< "$OUT" && grep -qE '^Next: +' <<< "$OUT" && ! grep -qE '^(Proof|Not proven): ' <<< "$OUT" && ok "--verbose: the stage lines and the four rows print, and no second proof card follows" || { bad "--verbose: stage lines, the four rows or a second card are wrong"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 
 run_engine tamper
 [ "$RC" -ne 0 ] && ok "tampered run exits non-zero" || bad "tampered run exited 0"
@@ -919,7 +918,7 @@ if [ -n "$CAP" ]; then
     [ "$RC" -eq 6 ] && ok "capped run: cap \$$CAP, exit 6" || { bad "capped run: exit $RC (want 6) with cap $CAP"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
     grep -Eq '^Outcome:[[:space:]]+PARTIAL' <<< "$OUT" && ok "capped run prints Outcome: PARTIAL, never VERIFIED" || bad "capped run did not print Outcome: PARTIAL"
     CAPTXT="$(python3 -I -c 'import sys; print("%.2f" % float(sys.argv[1]))' "$CAP")"
-    grep -Fxq "Left:       it reached the cost limit you set (\$$CAPTXT)" <<< "$OUT" && ! grep -Eq '^Reason:' <<< "$OUT" && ok "capped run names the cost limit it reached on the Left row, with the amount set" || bad "capped run does not name the cost limit on the Left row: $(grep -E '^(Left|Reason):' <<< "$OUT")"
+    grep -Eq "^ +it reached the cost limit you set \(\\\$$CAPTXT\)" <<< "$OUT" && ! grep -Eq '^Reason:' <<< "$OUT" && ok "capped run names the cost limit it reached under the Left row, with the amount set" || bad "capped run does not name the cost limit under the Left row: $(grep -E '^(Left|Reason): *|^ +it reached' <<< "$OUT")"
     grep -q 'estimate: no history here' <<< "$(grep -F "cap \$$CAPTXT (--max-cost)" <<< "$OUT")" && ok "start line states the cap and says what is known of the cost before spending" || bad "start line lacks 'cap \$$CAPTXT (--max-cost)' and the quote: $(head -1 <<< "$OUT")"
     git -C "$REPO" show main:calc.ts | grep -q multiply && bad "capped run changed main" || ok "capped run leaves main untouched"
     capid="$(basename "$RUNDIR")"
@@ -3126,7 +3125,8 @@ const fx = JSON.parse(fs.readFileSync(root + "/tests/min/fixtures/display-label-
 // layout
 const base = { pr: { url: "https://github.com/o/r/pull/106", draft: false }, verdict: "VERIFIED", outcome: "VERIFIED", receipt: { sha: "ab".repeat(32), signed: true }, notProven: ["one reviewer"], flaky: [], cost: { usd: 2.05, provider: "claude", tokens: 4258143, stageShares: "implement 80%, verify 20%" }, wallS: 815, stages: [{ label: "implement", seconds: 707 }] };
 const U = "http://127.0.0.1:47821/#/runs/abc/e10-x";
-res("layout: the dashboard is one row of its own under the end of the run; with none running the end is untouched", s.withNextBlock("Outcome:    VERIFIED\nCost:       $1.00\n", { dashboardUrl: U }) === `Outcome:    VERIFIED\nCost:       $1.00\nDashboard:  ${U}\n` && s.withNextBlock("Outcome:    VERIFIED\n", { dashboardUrl: null }) === "Outcome:    VERIFIED\n");
+const okRun = h.runResultOf({ runId: "e10-x", events: [], receipt: { verdict: "VERIFIED", run_id: "e10-x" } }), endPlain = o.endOfRun(okRun, { cost: "$1.00" }), endDash = o.endOfRun(okRun, { cost: "$1.00", dashboard: U });
+res("layout: the dashboard is one row of its own under the Cost row; with none running the end is untouched", endDash.filter((l: string) => l === `Dashboard:  ${U}`).length === 1 && endDash.indexOf(`Dashboard:  ${U}`) === endDash.findIndex((l: string) => l.startsWith("Cost:")) + 1 && JSON.stringify(endDash.filter((l: string) => !l.startsWith("Dashboard:"))) === JSON.stringify(endPlain) && JSON.stringify(o.endOfRun(okRun, { cost: "$1.00", dashboard: null })) === JSON.stringify(endPlain), endDash.join(" | "));
 // count: 88 pre red lines on the FireLater#101 run, read by the terminal (receipt) and by the Control Plane's source (events only)
 const pre = Array.from({ length: 88 }, (_, i) => `pre red: oncall escalation ${i}`), rc = C(fx.receipt), ev = C(fx.events);
 rc.not_proven = [...rc.not_proven, ...pre]; for (const e of ev) if (Array.isArray(e.data?.not_proven)) e.data.not_proven = [...e.data.not_proven, ...pre];
@@ -3135,9 +3135,9 @@ const dlT = h.displayLabel(h.displayFactsOf(ev, rc, "PARTIAL")), term = o.format
 const cpN = h.holdsNothingLines(h.displayLabel(h.displayFactsOf(ev, null, "PARTIAL")), h.flakyOf(ev)).length, termLine = term.split("\n").find((l: string) => l.includes("hold nothing")) ?? "", termN = (termLine.match(/(\d+) disclosures?/) ?? [])[1];
 res("count: the terminal's holds-nothing count equals the same list read from the events alone (the Control Plane's reading), and is not the raw line count", termN !== undefined && Number(termN) === cpN && cpN < rc.not_proven.length - 50, `terminal '${termLine}', control plane ${cpN}, raw ${rc.not_proven.length}`);
 // capped: a sealed PARTIAL run with a cap.hit event reads the same whatever outcome the caller holds
-const sup = await import(root + "/loki-ts/src/engine10/supervisor.ts"), capEv = [...C(fx.events), { v: 1, seq: 98, ts: "2026-12-09T19:39:00Z", run: "r", type: "cap.hit", stage: "implement", data: {} }];
-const capA = await sup.runDisplay(capEv, "PARTIAL", "PARTIAL", "/nonexistent"), capB = await sup.runDisplay(capEv, "PARTIAL", "BUDGET_STOP", "/nonexistent"), capV = await sup.runDisplay(capEv, "VERIFIED", "VERIFIED", "/nonexistent");
-res("capped: runDisplay reads a capped sealed run as BUDGET_STOP whatever outcome is passed; VERIFIED gets none", capA !== null && capA.label === "PARTIAL" && capA.reason === "the run did not finish normally" && JSON.stringify(capA) === JSON.stringify(capB) && capV === null, JSON.stringify([capA?.label, capA?.reason, capB?.reason, capV]));
+const capEv = [...C(fx.events), { v: 1, seq: 98, ts: "2026-12-09T19:39:00Z", run: "r", type: "cap.hit", stage: "implement", data: {} }, { v: 1, seq: 99, ts: "2026-12-09T19:39:01Z", run: "r", type: "run.completed", stage: null, data: { verdict: "PARTIAL" } }];
+const capR = h.runResultOf({ runId: "e10-x", events: capEv, receipt: fx.receipt }), capV = h.runResultOf({ runId: "e10-x", events: capEv.map((e: { type: string; data: Record<string, unknown> }) => (e.type === "run.completed" ? { ...e, data: { verdict: "VERIFIED" } } : e)), receipt: { ...fx.receipt, verdict: "VERIFIED" } });
+res("capped: a sealed run that hit its cap names the limit it reached among what is left; a VERIFIED one names none", capR.left.some((i: { kind: string }) => i.kind === "time limit" || i.kind === "cost limit") && !capV.left.some((i: { kind: string }) => i.kind === "time limit" || i.kind === "cost limit"), JSON.stringify([capR.label, capR.left.map((i: { kind: string }) => i.kind), capV.label, capV.left.map((i: { kind: string }) => i.kind)]));
 // slack
 const rr = h.runResultOf({ runId: "e10-x", events: [...fx.events, { type: "session.started", data: {} }, { type: "run.completed", ts: "t", data: { verdict: "PARTIAL", pr_url: "https://github.com/o/r/pull/106" } }], receipt: fx.receipt }), four = h.fourLines(rr).map(([n, t]: string[]) => `${n}: ${t}`);
 const msg = sl.slackPayload("finished", { result: rr, issue: "o/r#101" }), hook = sl.webhookPayload("blocked", { result: { ...rr, label: "BLOCKED", next: { say: "x", command: "loki answer e10-x" } }, outcome: "SPEC_CONFLICT" });
@@ -3145,8 +3145,8 @@ res("slack: with a result the message is the issue, the label, the four lines an
 res("webhook: the body names the run, its label, how many things are left and the one command, so a blocked notice can be acted on", hook.run_id === "e10-x" && hook.outcome === "BLOCKED" && hook.left === 1 && hook.next_command === "loki answer e10-x", JSON.stringify(hook));
 // handoff
 const facts = { repoDir: "/nonexistent", runId: "e10-x", events: fx.events, outcome: "PARTIAL", usd: 1, elapsedS: 10, notProven: fx.receipt.not_proven, task: "add search", requirements: null, prUrl: "https://github.com/o/r/pull/106", draft: true };
-const dl = h.displayLabel(h.displayFactsOf(fx.events, fx.receipt, "PARTIAL")), md = s.renderHandoff(s.composeHandoff({ ...facts, display: dl })).split("\n");
-res("handoff: HANDOFF.md opens with the display label and its reason, names the receipt verdict, the item and the holds-nothing count the terminal prints", md[0] === "# Review handoff: READY FOR REVIEW (1 item to check) (draft)" && md[1] === "Receipt verdict: PARTIAL (the signed label; READY FOR REVIEW is how it is shown)" && md[2] === `- ${h.itemLine(dl.items[0])}` && md[3] === `${h.holdsNothingText(h.holdsNothingLines(dl, []))} hold nothing: listed under Not checked` && o.formatSummary({ ...base, verdict: "PARTIAL", outcome: "PARTIAL", display: dl, notProven: fx.receipt.not_proven }).includes(`${md[3].split(" hold nothing")[0]} hold nothing`), md.slice(0, 5).join(" | "));
+const md = s.renderHandoff(s.composeHandoff({ ...facts, result: rr })).split("\n");
+res("handoff: HANDOFF.md opens with the label and the same four rows the terminal prints, then says what the signed record reads", md[0] === "# Review handoff: READY FOR REVIEW (draft)" && JSON.stringify(md.slice(1, 5)) === JSON.stringify(four.map((l: string) => `- ${l}`)) && md[5] === "The signed record of this run says PARTIAL." && md[6] === "Task: add search", md.slice(0, 7).join(" | "));
 res("handoff: a VERIFIED handoff is byte-identical with or without the field", s.renderHandoff(s.composeHandoff({ ...facts, outcome: "VERIFIED" })) === s.renderHandoff(s.composeHandoff({ ...facts, outcome: "VERIFIED", display: null })) && s.renderHandoff(s.composeHandoff({ ...facts, outcome: "VERIFIED" })).startsWith("# Review handoff: VERIFIED (draft)\nTask: add search\n"));
 // candidate: a real repository. B is the draft's own base, T the target tip (two files added there); the tree is B plus the change (calc.ts +2) after the merge was undone.
 const d = process.argv[3]!, g = (...a: string[]) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8" }).trim();
