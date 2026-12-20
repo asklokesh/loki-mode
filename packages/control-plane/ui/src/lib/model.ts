@@ -129,8 +129,9 @@ export const duration = (s: number | null | undefined): string => {
   return m ? `${m}m ${String(sec).padStart(2, "0")}s` : `${sec}s`;
 };
 export const runTitle = (r: Pick<RunRow, "title" | "issue_ref" | "run_id">): string => r.title || r.issue_ref || r.run_id;
-export const repoName = (r: Pick<RunRow, "origin_repo" | "issue_ref">): string =>
-  r.origin_repo ?? (r.issue_ref && /^[^/\s]+\/[^#\s]+#\d+$/.test(r.issue_ref) ? r.issue_ref.split("#")[0]! : "unknown");
+/** The repository a run or a piece of work names, else the folder it was made in (folder, from lib/data.ts), else "unknown". */
+export const repoName = (r: Pick<RunRow, "origin_repo" | "issue_ref" | "folder">): string =>
+  r.origin_repo ?? (r.issue_ref && /^[^/\s]+\/[^#\s]+#\d+$/.test(r.issue_ref) ? r.issue_ref.split("#")[0]! : r.folder ?? "unknown");
 
 export interface Week { label: string; start: number; runs: number; verified: number; partial: number; failed: number; usd: number; unpriced: number }
 /** Runs grouped by local calendar week (Monday start), newest first. usd sums fully priced runs only; unpriced runs are counted apart, never as $0. */
@@ -183,20 +184,21 @@ export function mergeWeekly(rows: RunRow[], pr: PrView | null): Map<number, Merg
   return by;
 }
 
-/** #743: the Settings page's sentences for the dashboard service, in one place so they are tested without a browser. */
+/** #743: the sentences about the service behind this Hub, in one place so they are tested without a browser. Words between backticks are a command
+ *  (Shell.tsx Say draws them as one). */
 export type ServicePhase = "idle" | "restarting" | "back" | "timeout" | "unsupervised" | "stopping" | "stopped" | "error";
-export const SERVICE_HINT = "Runs keep going; only this page's service restarts.";
-export const SERVICE_DOWN = "The dashboard service is not answering. After a crash it restarts by itself and this page reconnects; if it was stopped, or this stays, run `loki dashboard` in a terminal.";
+export const SERVICE_HINT = "Runs keep going; only this Hub restarts.";
+export const SERVICE_DOWN = "This Hub is not answering. After a crash it restarts by itself and this page reconnects; if it was stopped, or this stays, run `loki dashboard` in a terminal.";
 export function serviceText(p: ServicePhase, o: { version?: string; since?: string | null; error?: string } = {}): string {
   switch (p) {
     case "idle": return "";
     case "restarting": return "Restarting...";
-    case "back": return `Restarted. Running ${o.version ?? "the dashboard"}${o.since ? ` since ${new Date(o.since).toLocaleTimeString()}` : ""}.`;
+    case "back": return `Restarted. Running ${o.version ?? "this Hub"}${o.since ? ` since ${new Date(o.since).toLocaleTimeString()}` : ""}.`;
     case "timeout": return "It did not come back at this address within 30 seconds. Run `loki dashboard` in a terminal.";
-    case "unsupervised": return "This dashboard was not started by loki, so it cannot restart itself. Run `loki dashboard` in a terminal.";
+    case "unsupervised": return "This Hub was not started by the loki command, so it cannot restart itself. Run `loki dashboard` in a terminal.";
     case "stopping": return "Stopping...";
     case "stopped": return "Stopped. It stays down until the next `loki start` or `loki dashboard`.";
-    case "error": return o.error ?? "The service did not take the request.";
+    case "error": return o.error ?? "This Hub did not take the request.";
   }
 }
 /** "Restarted N times in the last 10 minutes, last at T (exit 1)", or "" when it has not restarted in that time. */
@@ -511,9 +513,9 @@ export function workCountsSeen(items: readonly Pick<WorkItem, "bucket" | "latest
   for (const i of items) c[workBucketSeen(i, seen)]++;
   return c;
 }
-/** A piece of work is in a repository given by its full name (owner/name) or its short name (a checkout folder) when its origin, or the repository
- *  its issue names, is that name or ends in /name. */
-export const workInRepo = (i: Pick<WorkItem, "origin_repo" | "issue_ref">, name: string): boolean => { const r = repoName(i); return r === name || r.endsWith(`/${name}`); };
+/** A piece of work is in a repository given by its full name (owner/name) or its short name (a checkout folder) when its origin, the repository
+ *  its issue names, or the folder it was made in, is that name or ends in /name. */
+export const workInRepo = (i: Pick<WorkItem, "origin_repo" | "issue_ref" | "folder">, name: string): boolean => { const r = repoName(i); return r === name || r.endsWith(`/${name}`); };
 /** Total spend of a piece of work: the server's sum, or "unpriced" when it sent none (never $0 for an unpriced attempt). */
 export const workMoney = (usd: number | null | undefined): string => (typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(2)} in all` : "unpriced");
 export const attemptsText = (n: number): string => `${n} attempt${n === 1 ? "" : "s"}`;

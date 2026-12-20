@@ -22,7 +22,7 @@ export function Timeline({ stages, current = null, label = "Run timeline" }: { s
   const total = known.reduce((a, b) => a + b, 0);
   const lc = current ? current.toLowerCase() : null;
   return (
-    <ol className="scrub" aria-label={label}>
+    <ol className="scrub" aria-label={label} tabIndex={0}>
       {stages.map((s, i) => {
         const st: StageStatus = lc && s.name.toLowerCase() === lc ? "running" : s.status;
         const cls = st === "running" ? "sg now" : st === "done" ? "sg on" : st === "failed" ? "sg fail" : "sg wait";

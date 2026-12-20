@@ -13,7 +13,7 @@ export function CauseCard({ g, rank }: { g: CauseGroup; rank: number }) {
   const subjects = g.subjects.length ? `${g.subjects.map((s) => `${s.subject} (${causeHowOften(s)})`).join("; ")}` : "";
   return (
     <div className="card">
-      <h3 className="qsum"><b>{rank}.</b> {g.plain}</h3>
+      <h2 className="qsum"><b>{rank}.</b> {g.plain}</h2>
       <small>{causeHowOften(g)}. Cost: {causeCost(g)}.</small>
       <p className="note">Where it is fixed: {g.fix_plain}.</p>
       <p className="note">Next: {g.next_step}</p>

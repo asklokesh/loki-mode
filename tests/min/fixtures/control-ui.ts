@@ -516,7 +516,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(model.serviceText("restarting"), "Restarting...", "restarting");
     if (!/^Restarted\. Running 11\.0\.0 since /.test(model.serviceText("back", { version: "11.0.0", since: "2026-11-29T10:00:00Z" }))) throw new Error(`back: ${model.serviceText("back", { version: "11.0.0", since: "2026-11-29T10:00:00Z" })}`);
     eq(model.serviceText("timeout"), "It did not come back at this address within 30 seconds. Run `loki dashboard` in a terminal.", "timed out");
-    eq(model.serviceText("unsupervised"), "This dashboard was not started by loki, so it cannot restart itself. Run `loki dashboard` in a terminal.", "unsupervised");
+    eq(model.serviceText("unsupervised"), "This Hub was not started by the loki command, so it cannot restart itself. Run `loki dashboard` in a terminal.", "unsupervised");
     eq(model.serviceText("stopped"), "Stopped. It stays down until the next `loki start` or `loki dashboard`.", "stopped");
     const now = Date.parse("2026-11-29T10:10:00Z");
     eq(model.restartsLine([{ at: "2026-11-29T09:00:00Z", exit: 1, signal: null }], now), "", "an old restart is not shown");
@@ -1484,12 +1484,15 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
 }
 
 // ---- The frame (release 11.250.0, items 5 and 6): sidebar, empty Hub, unknown repository, one table rule, one chip set, Settings words, accessibility ----
-// D1 to D9 below. The browser legs open the build control-ui.sh made (LOKI_UI_DIST) in the machine's own Chromium, from fixed answers or from a real
+// D1 to D13 below. The browser legs open the build control-ui.sh made (LOKI_UI_DIST) in the machine's own Chromium, from fixed answers or from a real
 // empty createApp; with no build or no browser they print SKIP and why, never PASS. LOKI_UI_SHOTS=<folder> also writes pictures (docs/dev/ui-rule.md).
 // Plants run 2026-12-19, each turned its leg red and was restored: App.tsx lists the server's folders again when no run names a repository (D1);
 // App.tsx draws the repository page for an unknown name (D2); a second table breakpoint in Settings.tsx (D3); labelTables not called (D3b); labelClass
 // forgets NOT PROVEN (D4); OverviewView draws its tiles for an empty period (D5); the checks link loses its current mark (D6); the palette row is gone
 // (D7); --fg3 back to its old grey (D8); the process ids above Details (D9); redChecks answers 0 when a repository failed (D10); Escape leaves the drawer open (D11).
+// Plants of the review fixes, the same day, each turned its leg red and was restored: workspace.ts names no folder (D12, D2c); data.ts drops the recorded
+// repositories (D1, D2c); a chip in a stacked cell keeps one line, and .note keeps a long word whole (D3b); WorkList.tsx marks its row with aria-selected,
+// and the tile text is back at opacity .78 (D8); the cmd words drawn with their backticks (D9); j starts from the first marked row again (D13).
 {
   const { existsSync, readdirSync, readFileSync, mkdirSync } = await import("node:fs");
   const { userInfo } = await import("node:os");
@@ -1505,15 +1508,17 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   await leg("frame D1: only a repository a run names is listed; the sidebar is the work lists with Pull request checks, Repositories, and More", () => {
     eq(data.repoList([]), [], "no run");
     eq(data.repoList([row({}), row({ origin_repo: null }), row({ origin_repo: null, issue_ref: "a/b#3" })]), ["a/b", "o/r"], "named by runs");
+    eq(data.repoList([row({}), data.inFolder(row({ origin_repo: null }), "s", { s: "plain" }), data.inFolder(row({}), "s", { s: "other" })], ["O/R", "a/recorded"]), ["a/recorded", "o/r", "plain"], "a folder with no remote, and a recorded repository, once each");
     const h = shell();
     ok(h.includes("None seen yet") && !/class="repo[^"]*" href/.test(h), "an empty Hub lists a repository");
     eq(tags(h, /<div class="sec">([^<]+)</g), ["Repositories", "More"], "groups");
+    ok(shell({ counts: { all: 3 } }).includes("No name recorded yet"), "work with no name reads as none seen");
     const links = tags(h, /<a href="(#[^"]+)"/g);
     eq(links, ["#needs", "#running", "#delivered", "#all", "#checks", "#runners", "#spend", "#causes", "#overview", "#get-started", "#connect", "#real", "#setup"], "links in order");
   });
   await leg("frame D2: an unknown repository reads in plain words with a next step and no error; the sentence the server sends for one is recognised, no other failure is", async () => {
     const h = draw(sh.RepoUnknown, { onHandIn: () => {} });
-    ok(h.includes("Loki has not worked in this repository on this machine.") && h.includes(">Hand in work</button>"), "sentence or next step missing");
+    ok(h.includes("This Hub has no work under this repository name.") && !/has not worked/.test(h) && h.includes(">Hand in work</button>"), "sentence or next step missing");
     ok(!/class="[^"]*\b(err|bad)\b/.test(h), "drawn as an error");
     const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true, ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
     const r = await t.app.request("http://127.0.0.1/v1/repos/issues?repo=no-such-repository", { headers: { host: "127.0.0.1" } }, peer);
@@ -1563,6 +1568,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     ok(h.includes("15974") && !/pid|15974|4242/.test(out), "a process id outside Details"); ok(!/unknown/i.test(out), "a bare unknown");
     const t = draw(se.ProvidersTable, { rows: [{ id: "claude", installed: true, version: "2.0.0", auth_present: false, tiers: {} }] });
     ok(t.includes("<td>not set</td>") && !/in env|not signed in/.test(t) && t.includes("This page cannot see such a login."), "key words");
+    const say = draw(sh.Say, { text: model.serviceText("unsupervised") });
+    ok(say.includes('<span class="cmd">loki dashboard</span>') && !say.includes("`"), "a command drawn with backticks");
+    ok(![model.SERVICE_HINT, model.SERVICE_DOWN, ...["back", "timeout", "unsupervised", "stopped", "error"].map((x) => model.serviceText(x))].some((x) => /dashboard/i.test(x.replace(/`[^`]*`/g, ""))), "a second name for this Hub");
     ok(/<tr><td colSpan="6"|<tr><td colspan="6"/.test(draw(se.ProvidersTable, { rows: null })), "no loading row");
   });
   await leg("frame D10: the sidebar's red count is only what was read: red checks of owner/name repositories, ten at most, nothing when a repository failed and none was red", async () => {
@@ -1572,6 +1580,36 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     asked.length = 0; await data.redChecks(Array.from({ length: 14 }, (_, i) => `a/r${i}`), read); eq(asked.length, 10, "ten at most");
     asked.length = 0; await data.redChecks(["a/no", "a/ok"], read); eq(asked, ["a/no"], "not allowed: asked once");
     ok(!shell({}).includes("with a failing test") && shell({ redChecks: 2 }).includes('2<span class="sr"> with a failing test</span>'), "shown only when known");
+  });
+
+  // The Hub's own server with work in it: a folder with no remote, a repository, four pieces of work of which three share one change, and a repository
+  // known only from its record. HOME is a folder of this fixture's own, so no real record is read or written.
+  const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
+  const { sourceId } = await import(join(ROOT, "packages/control-plane/src/shipper/ship.ts"));
+  const box = realpathSync(mkdtempSync(join((await import("node:os")).tmpdir(), "loki-d-"))), plain = join(box, "plain-folder"), was = { home: process.env.HOME, tmp: process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES };
+  mkdirSync(plain); process.env.HOME = join(box, "home"); process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1"; // the box is under the temp folder
+  const rec = join(box, "home/.loki/repos/github.com/acme/recorded"); mkdirSync(rec, { recursive: true });
+  writeFileSync(join(rec, "record.json"), JSON.stringify({ v: 1, id: "github.com/acme/recorded", remote: null, display: "Acme/Recorded", node_id: null, upstream: null, aliases: [], created_at: "2026-12-01T00:00:00Z", legacy: {} }));
+  const worked = createApp({ dbPath: ":memory:", uiDir: existsSync(join(process.env.LOKI_UI_DIST ?? "", "index.html")) ? process.env.LOKI_UI_DIST : undefined, repoDir: plain, loopbackOnly: true, ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
+  const ask = async (path: string): Promise<any> => (await worked.app.request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1" } }, peer)).json();
+  const folderSource = sourceId(plain);
+  const work = async (source: string, run: string, hoursAgo: number, start: Record<string, unknown>, title: string, verdict: string): Promise<void> => {
+    const at = new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), line = "The total is rounded to two decimals";
+    const evs = [["run.started", null, { task_source: start.issue_ref ? "issue" : "text", provider: "claude", model: "a-model", ...start }], ["stage.completed", "intake", { title, task: title, issue_acceptance: [line] }],
+      ["stage.completed", "seal", { issue_acceptance: [{ line, status: verdict === "VERIFIED" ? "met" : "unmet", checks: 1 }] }], ["receipt.sealed", null, { receipt_sha256: "a".repeat(64), signed: false, verdict, not_proven: verdict === "VERIFIED" ? [] : ["a check fails: total.test.ts"] }],
+      ["run.completed", null, { verdict, not_proven: verdict === "VERIFIED" ? [] : ["a check fails: total.test.ts"] }]].map(([type, stage, d], seq) => ({ v: 1, seq, ts: at, run, type, stage, data: d }));
+    const a = await worked.app.request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1" }, body: JSON.stringify({ source, run_id: run, events: evs }) }, peer);
+    if (a.status !== 200) throw new Error(`seed ${run}: ${a.status} ${await a.text()}`);
+  };
+  await leg("frame D12: GET /v1/workspace names the folder of every run that names no repository, and the repositories this machine has a record of; a folder with no run is in neither", async () => {
+    eq([(await ask("/v1/workspace")).folders, (await ask("/v1/workspace")).recorded], [{}, ["Acme/Recorded"]], "before any run");
+    await work(folderSource, "r-plain", 1, { origin_repo: null, issue_ref: null }, "Round the totals on the invoice page", "PARTIAL");
+    await work("src-api", "r-a1", 2, { origin_repo: "acme/api", issue_ref: "acme/api#1", change_id: "chg-one" }, "First part of one change", "VERIFIED");
+    await work("src-api", "r-a2", 3, { origin_repo: "acme/api", issue_ref: "acme/api#2", change_id: "chg-one" }, "Second part of one change", "PARTIAL");
+    await work("src-api", "r-b", 4, { origin_repo: "acme/api", issue_ref: "acme/api#3" }, "Another piece of work", "VERIFIED");
+    await work("src-api", "r-a3", 5, { origin_repo: "acme/api", issue_ref: "acme/api#4", change_id: "chg-one" }, "Third part of one change", "VERIFIED");
+    await work("src-api", "r-c", 6, { origin_repo: "acme/api", issue_ref: "acme/api#5" }, "The last piece of work", "FAILED");
+    const w = await ask("/v1/workspace"); eq([w.folders, JSON.stringify(w).includes(box)], [{ [folderSource]: "plain-folder" }, false], "folder name, never its path");
   });
 
   // ---- in a real browser engine ----
@@ -1584,7 +1622,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   const home = userInfo().homedir; // the suite's HOME is a throwaway one; a browser is found in the person's own cache
   const browser = [process.env.LOKI_UI_BROWSER ?? "", ...[join(home, "Library/Caches/ms-playwright"), join(home, ".cache/ms-playwright"), process.env.PLAYWRIGHT_BROWSERS_PATH ?? ""].map((d) => (d ? newest(d, /^(chrome-)?headless[-_]shell$|^chrome$/) ?? "" : "")),
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((p) => p && existsSync(p)) ?? null;
-  if (!existsSync(join(dist, "index.html")) || !browser) out.push(`SKIP the frame's browser legs (D1b, D2b, D3b, D8, D11): ${browser ? "LOKI_UI_DIST names no build" : "no Chromium or Chrome found; set LOKI_UI_BROWSER"}`);
+  if (!existsSync(join(dist, "index.html")) || !browser) out.push(`SKIP the frame's browser legs (D1b, D2b, D2c, D3b, D8, D11, D13): ${browser ? "LOKI_UI_DIST names no build" : "no Chromium or Chrome found; set LOKI_UI_BROWSER"}`);
   else {
     const { chromium } = await import(join(ROOT, "packages/control-plane/node_modules/playwright-core/index.mjs"));
     const axe = readFileSync(join(ROOT, "packages/control-plane/node_modules/axe-core/axe.min.js"), "utf8");
@@ -1598,6 +1636,12 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const answers: Record<string, unknown> = {
       "/health": { version: "11.250.0", installed_version: "11.250.0", pid: 1 }, "/v1/workspace": { repos: ["api", "web", "some-folder"] }, "/v1/runs": { runs, total: 3, next_cursor: null },
       "/v1/changes": changes, "/v1/stats": { since: null, runs_total: 3, runs_finished: 3, runs_running: 0, blocked_waiting: 0, verified_rate: 0.67, breakdown: { verified: 2, failed: 1, already_satisfied: 0, other: 0 }, verified_unchecked: 0, cost: { measured_usd: 3.75, measured_runs: 2, partial_usd: 0, partial_runs: 0, label: "partial" } },
+      "/v1/stats/outcomes": { cost_per_verified_usd: { value: 1.25, n: 1, label: "x", spend_usd: 1.25, priced_runs: 1, unpriced_runs: 0, verified_runs: 1 } },
+      "/v1/work": { counts: { needs: 1, running: 0, delivered: 1, all: 2 }, hidden: { count: 0, examples: [] }, work: [["r1", "acme/api#12", "Round invoice totals to two decimals", "VERIFIED (signature not checked)", "delivered"], ["r2", "acme/web#7", "Keep the search text after a reload", "PARTIAL", "needs"]].map(([id, ref, title, label, bucket]) => ({ id: `issue:${ref}`, change_id: `chg-${id}`, issue_ref: ref, title, origin_repo: ref!.split("#")[0], label, reason: null, holds: null, bucket, attempts: 1, cost_usd_total: 1.25,
+        latest: { source_id: "s", run_id: id, status: "completed", current_stage: null, started_at: ago(3), ended_at: ago(2), cost_usd: 1.25, elapsed_s: 600, pr_url: null, pr_draft: null }, runs: [] })) },
+      "/v1/improve/causes": { schema: "x", window: { runs_read: 3, ok: 2, blamed: 1, skipped: {} }, groups: [{ key: "model|check", layer: "model", cause: "check", plain: "A check failed on the finished change.", count: 1, tasks: 1, cost: { usd: 2.5, priced: 1 }, wall_s: { total: 60, measured: 1 }, last_at: ago(30), runs: ["r2"], rules: ["B07"], confidence: { recorded: 1, mapped: 0, wording: 0 },
+        subjects: [{ subject: "vitest:packages/storefront/src/checkout/summary/__tests__/InvoiceTotalsRoundingAndCurrencyFormatting.integration.test.tsx", count: 1, tasks: 1 }], note: null, fix: "x", fix_plain: "in the repository", next_step: "Read the failing check." }] },
+      "/v1/repos/issues": { repo: "acme/api", key: "github.com/acme/api", issues: [], prs_checked: true, truncated: false, can_start: true, cannot_start_why: null, checkouts: [] },
       "/v1/pr-state": { states: {}, checking: false }, "/v1/service": { pid: 15974, keeper_pid: 4242, supervised: true, version: "11.250.0", installed_version: "11.250.0", latest_version: null, started_at: ago(5), restarts: [], stopped: null, failed: null },
       "/v1/providers": { providers: [{ id: "claude", installed: true, version: "2.1.0", auth_present: false, tiers: { planning: "planning-model", development: "development-model", fast: "fast-model" } }, { id: "opencode", installed: false, version: null, auth_present: false, tiers: {} }], catalog_updated: null },
       "/v1/repo/knowledge": { repo: "acme/api", instructions: [{ path: "CLAUDE.md", bytes: 900, truncated: false, text: "x" }], notes: [] },
@@ -1613,8 +1657,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     // The empty Hub is the real server on an empty store, started in this checkout's own folder: the state a new person opens.
     const empty = createApp({ dbPath: ":memory:", uiDir: dist, repoDir: ROOT, loopbackOnly: true, ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
     const real = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: empty.app.fetch });
+    const busy = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: worked.app.fetch });
     const b = await chromium.launch({ executablePath: browser });
-    const F = `http://127.0.0.1:${fixed.port}/`, E = `http://127.0.0.1:${real.port}/`;
+    const F = `http://127.0.0.1:${fixed.port}/`, E = `http://127.0.0.1:${real.port}/`, W = `http://127.0.0.1:${busy.port}/`;
     const open = async (url: string, width: number, colorScheme: "light" | "dark", ready: string) => {
       const p = await b.newPage({ viewport: { width, height: width < 620 ? 812 : 900 }, colorScheme, reducedMotion: "reduce" });
       p.setDefaultTimeout(10_000); await p.goto(url); await p.waitForSelector(ready); return p;
@@ -1622,32 +1667,61 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const snap = async (p: { screenshot: (o: unknown) => Promise<unknown> }, name: string): Promise<void> => { if (shots) { mkdirSync(shots, { recursive: true }); await p.screenshot({ path: join(shots, `${name}.png`) }); } };
     try {
       await leg("frame D1b: the real empty Hub, opened in a browser, lists no repository, shows no error and no tile, and offers one first step", async () => {
+        const worn = process.env.HOME; process.env.HOME = join(box, "new-person"); // no record either
+        try {
         const p = await open(`${E}#needs`, 1280, "light", ".nothing");
         const got = await p.evaluate(() => ({ repos: document.querySelectorAll(".nav a.repo").length, err: document.querySelectorAll(".err,.msg.bad").length, tiles: document.querySelectorAll(".tile").length, step: [...document.querySelectorAll<HTMLElement>(".page .btn")].map((x) => x.innerText) }));
         eq(got, { repos: 0, err: 0, tiles: 0, step: ["Get started"] }, "needs");
         await p.goto(`${E}#overview`); await p.waitForSelector(".nothing"); await p.waitForFunction(() => document.querySelector("h1")?.textContent === "Changes");
         eq(await p.evaluate(() => document.querySelectorAll(".tile,.err").length), 0, "changes"); await p.close();
+        } finally { process.env.HOME = worn; }
       });
-      await leg("frame D2b: the page of the folder the server was started in says Loki has not worked there, with no red text", async () => {
+      await leg("frame D2b: the page of the folder the server was started in says this Hub has no work there, with no red text", async () => {
         const p = await open(`${E}#repo/${encodeURIComponent(ROOT.split("/").pop()!)}`, 1280, "light", ".nothing");
-        ok((await p.evaluate(() => document.querySelector(".nothing p")!.textContent)) === "Loki has not worked in this repository on this machine.", "sentence");
+        ok((await p.evaluate(() => document.querySelector(".nothing p")!.textContent)) === "This Hub has no work under this repository name.", "sentence");
         eq(await p.evaluate(() => document.querySelectorAll(".err,.msg.bad").length), 0, "red text"); await p.close();
       });
+      await leg("frame D2c: a folder with no remote is in the sidebar, its page holds its work, All work narrows to it, and nothing says Loki did not work there; a recorded repository with no run is listed too", async () => {
+        const p = await open(`${W}#repo/plain-folder`, 1280, "light", ".page .tw td a");
+        const text = (): Promise<string> => p.evaluate(() => document.body.innerText);
+        eq(await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".nav a.repo")].map((x) => x.innerText)), ["Acme/Recorded", "acme/api", "plain-folder"], "sidebar");
+        eq(await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".page .tw td a")].map((x) => x.innerText)), ["Round the totals on the invoice page"], "its work");
+        ok(!/has not worked|None seen yet|no work under|knows \(give/.test(await text()), "a denial"); eq(await p.evaluate(() => document.querySelectorAll(".err,.msg.bad").length), 0, "red text");
+        await snap(p, "folder-1280-light"); await p.click("text=Show its runs in All work"); await p.waitForSelector(".list a.row");
+        await p.waitForFunction(() => document.querySelectorAll(".list a.row").length === 1); ok((await text()).includes("plain-folder \u00b7 brief"), "the row does not say where"); await p.close();
+      });
+      await leg("frame D13: j walks every piece of work, also past rows that share an address, and k walks back", async () => {
+        const p = await open(`${W}#all`, 1280, "light", ".list a.row"), seen: string[] = [];
+        await p.waitForFunction(() => document.querySelectorAll(".list a.row").length === 6);
+        const at = (): Promise<string> => p.evaluate(() => decodeURIComponent(location.hash));
+        const step = async (key: string): Promise<void> => { await p.keyboard.press(key); const h = await at(); await p.waitForFunction((x: string) => [...document.querySelectorAll(".list a.row[aria-current=true]")].some((a) => decodeURIComponent(a.getAttribute("href")!) === x), h); seen.push(h); };
+        for (let i = 0; i < 6; i++) await step("j");
+        eq(seen, ["#work/r-plain", "#work/chg-one", "#work/r-b", "#work/chg-one", "#work/r-c", "#work/r-c"], "down"); seen.length = 0;
+        for (let i = 0; i < 4; i++) await step("k");
+        eq(seen, ["#work/chg-one", "#work/r-b", "#work/chg-one", "#work/r-plain"], "up"); await p.close();
+      });
       await leg("frame D3b: at 375 px every table stacks with its column names and the page never scrolls sideways", async () => {
-        for (const [hash, ready] of [["#real", ".tw td"], ["#setup", ".tw td:not(.load-cell)"]] as const) {
+        const list = await open(`${W}#needs`, 375, "light", ".list a.row"); // the filters stay folded, so the first piece of work is on the first screen
+        const top = await list.evaluate(() => document.querySelector(".list a.row")!.getBoundingClientRect().top); ok(top < 350, `the first piece of work starts at ${top} px`);
+        eq(await list.evaluate(() => document.querySelector(".list")!.scrollWidth - document.querySelector(".list")!.clientWidth), 0, "list"); await list.click(".ffold summary");
+        eq(await list.evaluate(() => { const l = document.querySelector(".list")!, s = [...document.querySelectorAll(".ffold label")].map((x) => Math.round(x.getBoundingClientRect().top)); return [l.scrollWidth - l.clientWidth, s.length > 2 && s[0] === s[1]]; }), [0, true], "filters, two to a row");
+        await snap(list, "filters-375-light"); await list.close();
+        for (const [hash, ready] of [["#real", ".tw td"], ["#setup", ".tw td:not(.load-cell)"], ["#spend", ".tw td .chip"], ["#causes", ".qsum"], ["#repo/acme%2Fapi", ".tw td .chip"]] as const) {
           const p = await open(`${F}${hash}`, 375, "light", ready);
           const got = await p.evaluate(() => {
             const cells = [...document.querySelectorAll<HTMLElement>(".tw tbody tr:first-child td:not(.load-cell)")].filter((c) => c.childNodes.length > 0);
             return { cells: cells.length, bare: cells.filter((c) => !c.dataset.label || !getComputedStyle(c, "::before").content.includes(c.dataset.label) || getComputedStyle(c).display !== "block").length,
-              side: document.documentElement.scrollWidth - innerWidth, inner: [...document.querySelectorAll<HTMLElement>(".page")].map((e) => e.scrollWidth - e.clientWidth), role: document.querySelector(".tw table")!.getAttribute("role") };
+              side: document.documentElement.scrollWidth - innerWidth, inner: [...document.querySelectorAll<HTMLElement>(".page,.tw")].filter((e) => e.scrollWidth > e.clientWidth).length, role: document.querySelector(".tw table")?.getAttribute("role") ?? null };
           });
-          ok(got.cells > 0, `${hash}: no cells`); eq([got.bare, got.side, got.inner, got.role], [0, 0, [0], "table"], hash);
+          await snap(p, `${hash.replace(/\W+/g, "-")}-375-light`);
+          ok(hash === "#causes" || got.cells > 0, `${hash}: no cells`); eq([got.bare, got.side, got.inner, got.role], [0, 0, 0, hash === "#causes" ? null : "table"], hash);
           await p.close();
         }
       });
       await leg("frame D8: axe-core finds nothing on the frame's pages, at desktop and 375 px, in light and dark", async () => {
         const bad: string[] = [];
-        const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["overview", `${F}#overview`, ".tile"], ["changes", `${F}#changes`, ".list .row"], ["real", `${F}#real`, ".tw td"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"]];
+        const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["overview", `${F}#overview`, ".tile"], ["changes", `${F}#changes`, ".list .row"], ["real", `${F}#real`, ".tw td"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
+          ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".tiles .t-ac"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"]];
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
           for (const [name, url, ready] of at) {
             const p = await open(url, w, theme, ready);
@@ -1662,7 +1736,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             await p.close();
           }
         }));
-        if (bad.length) throw new Error(`${bad.length} findings: ${bad.slice(0, 6).join(" ;; ")}`);
+        if (bad.length) throw new Error(`${bad.length} findings: ${bad.slice(0, 12).join(" ;; ")}`);
       });
       await leg("frame D11: by keyboard, the first Tab offers to skip to the page; the phone drawer takes the focus, and Escape closes it and gives the focus back", async () => {
         const p = await open(`${F}#overview`, 375, "light", ".tile");
@@ -1672,8 +1746,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await p.keyboard.press("Escape"); eq([await focus(), await p.evaluate(() => document.querySelectorAll(".app.nav-open").length)], ["iconbtn menubtn", 0], "closed");
         eq(await p.evaluate(() => document.querySelector('.nav a[href="#checks"] .n')?.textContent), "1 with a failing test", "the red count read from the checks route"); await p.close();
       });
-    } finally { await b.close(); fixed.stop(true); real.stop(true); }
+    } finally { await b.close(); fixed.stop(true); real.stop(true); busy.stop(true); }
   }
+  worked.close?.(); process.env.HOME = was.home; if (was.tmp === undefined) delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; else process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = was.tmp; rmSync(box, { recursive: true, force: true });
 }
 
 console.log(out.join("\n"));

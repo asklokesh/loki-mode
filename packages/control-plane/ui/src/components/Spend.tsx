@@ -50,7 +50,7 @@ export function SpendView({ d, runs, prs, bar = null }: { d: SpendData; runs: Ru
         </div>
 
         <div className="card">
-          <h3>Read this number honestly</h3>
+          <h2>Read this number honestly</h2>
           <p className="plain">Cost per verified change divides all priced spend by the verified runs, so every failed or repeated attempt counts against it. A run with an unpriced session is left out of spend, never counted as $0. The useful view is per piece of work: how many attempts it took, and what the last one cost.</p>
           {d.workMissing ? <p className="plain">This control service does not list pieces of work yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</p>
             : d.workErr ? <div className="err">{d.workErr}</div>
@@ -75,7 +75,7 @@ export function SpendView({ d, runs, prs, bar = null }: { d: SpendData; runs: Ru
         </div>
 
         <div className="card">
-          <h3>By week</h3>
+          <h2>By week</h2>
           {weeks.length === 0 ? <div className="empty">No runs recorded yet.</div> : (
             <div className="tw"><table><thead><tr><th>Week</th><th className="num">Runs</th><th className="num">Verified</th><th className="num">Partial</th><th className="num">Failed</th><th className="num">Spend</th><th className="num">Unpriced</th><th className="num">Merged</th><th className="num">Open</th><th className="num">Closed unmerged</th><th className="num">No PR</th><th className="num">Merge rate</th></tr></thead>
               <tbody>{weeks.map((w) => {

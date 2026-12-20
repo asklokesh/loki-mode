@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { isNull } from "drizzle-orm";
 import type { Context } from "hono";
 import { localRepos, runs } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
@@ -70,6 +71,26 @@ export const knownRepos = (db: Db): string[] => [...new Set([...repoNames(db), .
 /** The repositories with runs that no project holds yet, so work is never invisible (a machine can hold hundreds of idle checkouts; those stay in the picker). */
 export const unassigned = (ws: Workspace, withRuns: string[]): string[] => { const held = new Set(ws.orgs.flatMap((o) => o.projects.flatMap((p) => p.repos))); return withRuns.filter((r) => !held.has(r)); };
 
+/** The folder names of the sources whose runs name no repository (a folder with no GitHub remote): source id to display name, never a path, so the
+ *  Hub can say where that work is. A source whose folder was not found on this machine is left out. */
+export function unnamedFolders(db: Db): Record<string, string> {
+  const sources = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
+  return Object.fromEntries(db.select({ s: localRepos.sourceId, n: localRepos.name }).from(localRepos).all().filter((r) => sources.has(r.s)).map((r) => [r.s, r.n]));
+}
+/** The GitHub repositories this machine has a Loki record of (~/.loki/repos/github.com/<owner>/<name>/record.json), as owner/name in the record's own
+ *  spelling. A record outlives this Hub's database, so a repository stays listed after the database is reset. Read only; never throws. */
+export function recordedRepos(env: NodeJS.ProcessEnv = process.env): string[] {
+  const root = join(env.HOME || homedir(), ".loki", "repos", "github.com"), out = new Set<string>();
+  const ls = (d: string): string[] => { try { return readdirSync(d); } catch { return []; } };
+  for (const o of ls(root)) for (const n of ls(join(root, o))) {
+    try {
+      const j = JSON.parse(readFileSync(join(root, o, n, "record.json"), "utf8")) as { id?: unknown; display?: unknown };
+      if (j.id === `github.com/${o}/${n}` && typeof j.display === "string" && j.display.toLowerCase() === `${o}/${n}`.toLowerCase()) out.add(j.display);
+    } catch { /* not a record */ }
+  }
+  return [...out].sort();
+}
+
 /** The local directory of a registered repository (by display name), or null. Only directories Loki itself discovered are ever read or written. */
 export function repoDirsOf(db: Db, name: string): string[] {
   // Runs name a repository "owner/repo" while discovery stores the folder name, so "owner/repo" also matches a
@@ -124,7 +145,7 @@ export function mount(ctx: RouteCtx): void {
   // A store that cannot be read falls back to the file (and says why on stderr), never a failed page.
   const fromStore = () => { try { return storeWorkspaceOrgs(db); } catch (e) { console.error(`loki-control: workspace from the store failed, using workspace.json: ${(e as Error).message}`); return null; } };
   const current = (active: string[]): Workspace => { const ws = loadWorkspace(active), so = ctx.tenancy ? fromStore() : null; return so ? { account: ws.account, orgs: so } : ws; };
-  app.get("/v1/workspace", (c) => { if (!probeAllowed(ctx, c)) return c.json(deny, 403); const active = reposWithRuns(db), ws = current(active); return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active) }); });
+  app.get("/v1/workspace", (c) => { if (!probeAllowed(ctx, c)) return c.json(deny, 403); const active = reposWithRuns(db), ws = current(active); return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active), folders: unnamedFolders(db), recorded: recordedRepos() }); });
   act.put("/v1/workspace", async (c) => {
     const b = await body(c); if (!b.ok) return b.res;
     const p = parseWorkspace(b.json); if (!p.ok) { audit(db, { kind: "workspace.save", result: "refused", detail: p.error }); return c.json({ error: p.error }, 400); }

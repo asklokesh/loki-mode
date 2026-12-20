@@ -378,6 +378,7 @@ export const REGISTRY: readonly CmdSpec[] = [
 export type FeatureState = "live" | "prev" | "none";
 export interface FeatureSpec { part: string; surface: "hub" | "feature"; state: FeatureState; behind: string; evidence: Evidence }
 const CONTROL_UI = suite("the Hub's own tests, at 11.213.0");
+const START_TESTS = suite("Loki's own tests of a start, at 11.213.0");
 const NOT_BUILT = codeOnly("not built");
 const NEW_11_250 = codeOnly("new in 11.250.0; no real run has shown it yet");
 const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
@@ -404,7 +405,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Checking this machine", "live", "GET /v1/doctor (loki doctor --json)", NO_EVIDENCE),
   hub("A CLI reporting to a remote Hub", "live", "LOKI_CONTROL_URL, LOKI_CONTROL_TOKEN; loki control backfill", CONTROL_UI),
   hub("Changes and the leader overview", "live", "GET /v1/changes, /v1/changes/:id, /v1/stats", CONTROL_UI),
-  hub("One Hub per machine on 127.0.0.1:47821; an older one is replaced", "live", "loki control serve", suite("cli-entrypoints, 11.213.0 tree: hub-port legs")),
+  hub("One Hub per machine on 127.0.0.1:47821; an older one is replaced", "live", "loki control serve", suite("Loki's own command tests, at 11.213.0")),
   hub("Work queue that workers lease from, and campaigns", "prev", "LOKI_QUEUE=control on the Hub", CONTROL_UI),
   hub("Organisations, roles, scoped tokens and the audit list", "prev", "LOKI_TENANCY=1 on the Hub", CONTROL_UI),
   hub("Did merged changes last", "prev", "LOKI_CP_ACCURACY=1 on the Hub", NO_EVIDENCE),
@@ -423,8 +424,8 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("A start outside a checkout runs in a worktree based on the remote default branch, never on local commits", "loki start owner/repo#N", realRun("each real run named the origin commit it started from")),
   feat("The worktree is removed at the end once the pull request holds the work", "loki start owner/repo#N", realRun("removed at the end of three real runs")),
   feat("Otherwise the worktree is kept with a printed reason", "loki start owner/repo#N", NO_EVIDENCE),
-  feat("A second start of an issue a live run holds names the holder; a dead holder's lease is taken over", "~/.loki/repos/.../issues", suite("one-line-goal, 11.213.0 tree")),
-  feat("With no git identity and no GitHub sign-in a run stops before any spend", "loki start", suite("one-line-goal, 11.213.0 tree")),
+  feat("A second start of an issue a live run holds names the holder; a dead holder's lease is taken over", "~/.loki/repos/.../issues", START_TESTS),
+  feat("With no git identity and no GitHub sign-in a run stops before any spend", "loki start", START_TESTS),
   feat("A cost quote sized from the issue text, with no model call, printed before spending", "loki start, loki issues run", realRun("printed on three real runs")),
   feat("The quoted cost range holds the actual cost", "loki start, loki issues run", codeOnly("the range missed the actual cost on all three real runs")),
   feat("The issue is claimed as the remote branch loki/issue-N", "loki start owner/repo#N", realRun("11.216.0: branch created, first commit claims the issue")),

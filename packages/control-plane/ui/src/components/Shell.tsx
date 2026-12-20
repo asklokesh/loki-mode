@@ -26,11 +26,14 @@ export function EmptyState({ say, next = null }: { say: string; next?: ReactNode
 export function Loading({ what, rows = 3 }: { what: string; rows?: number }) {
   return <div className="load" role="status"><span>{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
 }
-/** The page of a repository Loki never worked in on this machine: plain words and the way to start, not an error. children: what still works for it. */
+/** A sentence that names a command between backticks: the command is drawn as one. */
+export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i) => (i % 2 ? <span key={i} className="cmd">{s}</span> : s))}</>;
+/** The page of a name this Hub cannot match to a repository: plain words and the way to start, not an error. It never says Loki did not work there: work
+ *  from a folder that is gone, or from before the Hub's database, can be missing here. children: what still works for it. */
 export function RepoUnknown({ onHandIn, children = null }: { onHandIn: () => void; children?: ReactNode }) {
   return (
     <section className="page"><div className="dwrap">
-      <EmptyState say="Loki has not worked in this repository on this machine." next={<button className="btn pri" onClick={onHandIn}>Hand in work</button>} />
+      <EmptyState say="This Hub has no work under this repository name." next={<button className="btn pri" onClick={onHandIn}>Hand in work</button>} />
       {children}
     </div></section>
   );
@@ -78,7 +81,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
           {NAV.map(([v, i]) => link(v, i, v === "needs"))}
           {hubLink("checks", "change", redChecks)}
           <div className="sec">Repositories</div>
-          {repos.length === 0 ? <div className="repo none">None seen yet</div> : repos.map((r) => (
+          {repos.length === 0 ? <div className="repo none">{counts.all ? "No name recorded yet" : "None seen yet"}</div> : repos.map((r) => (
             <a key={r} className={`repo${repo === r ? " filtered" : ""}`} href={href.repo(r)} aria-current={hub === "repo" && repoPage === r ? "page" : undefined} onClick={close}><i />{r}</a>
           ))}
           <div className="sec">More</div>
@@ -105,7 +108,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
           {onSearch ? <button className="gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="Shift+K Control+K Meta+K"><Icon id="search" /><span>Search or do anything</span><kbd>{MOD} K</kbd></button> : null}
           <button className="pill" onClick={onNew} aria-label="New work"><Icon id="plus" /><span>New work</span></button>
         </header>
-        {down ? <div className="err" role="status">{SERVICE_DOWN}</div> : null}
+        {down ? <div className="err" role="status"><Say text={SERVICE_DOWN} /></div> : null}
         {children}
       </main>
     </div>

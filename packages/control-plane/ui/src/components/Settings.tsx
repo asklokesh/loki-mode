@@ -1,9 +1,9 @@
 // Settings: the Hub itself (#743: version, Restart and Stop; the process ids sit under Details), then a read-only view of the providers on this machine
 // and each repository's project knowledge (CLAUDE.md and notes).
 import { Fragment, useEffect, useRef, useState } from "react";
-import { getHealth, getKnowledge, getProviders, getService, restartService, stopService, type ProviderRow, type RepoKnowledge, type ServiceInfo } from "../api";
+import { HttpError, getHealth, getKnowledge, getProviders, getService, restartService, stopService, type ProviderRow, type RepoKnowledge, type ServiceInfo } from "../api";
 import { releaseLine, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
-import { Loading } from "./Shell";
+import { Loading, Say } from "./Shell";
 
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
@@ -83,7 +83,7 @@ function Dashboard({ tick }: { tick: number }) {
               ? <><button className="btn" onClick={() => void stop()}>Stop it</button><button className="btn" onClick={() => setConfirm(false)}>Keep it running</button></>
               : <button className="btn" disabled={busy || !info.supervised} onClick={() => setConfirm(true)}>Stop</button>}
           </div>
-          <p className="hint" role="status" aria-live="polite" style={{ marginTop: 10 }}>{!info.supervised ? serviceText("unsupervised") : msg || (confirm ? "Stop the dashboard? It stays down until the next `loki start` or `loki dashboard`." : SERVICE_HINT)}</p>
+          <p className="hint" role="status" aria-live="polite" style={{ marginTop: 10 }}><Say text={!info.supervised ? serviceText("unsupervised") : msg || (confirm ? "Stop this Hub? It stays down until the next `loki start` or `loki dashboard`." : SERVICE_HINT)} /></p>
         </>
       )}
     </div>
@@ -101,7 +101,7 @@ export function Settings({ repos, tick = 0 }: { repos: string[]; tick?: number }
   useEffect(() => {
     if (!repo) return;
     setKnow(null); setKerr(null);
-    getKnowledge(repo).then(setKnow).catch((e: Error) => setKerr(e.message));
+    getKnowledge(repo).then(setKnow).catch((e: unknown) => setKerr(e instanceof HttpError && e.code === "repo_unknown" ? "Loki found no copy of this repository on this machine, so it cannot read its instructions and notes." : (e as Error).message));
   }, [repo]);
   return (
     <section className="page">
@@ -112,7 +112,7 @@ export function Settings({ repos, tick = 0 }: { repos: string[]; tick?: number }
           {err ? <div className="err">{err}</div> : <ProvidersTable rows={rows} />}
         </div>
         <div className="card"><h2>Project knowledge</h2>
-          {repos.length === 0 ? <p className="plain">No repository yet. One shows up here once Loki has worked in it.</p> : (
+          {repos.length === 0 ? <p className="plain">No repository to choose yet. One is listed here when this Hub knows the name of a repository or folder Loki worked in.</p> : (
             <>
               <label className="hint" htmlFor="kr">Repository </label>
               <select id="kr" className="inp" value={repo} onChange={(e) => setRepo(e.target.value)} style={{ maxWidth: 360 }}>{repos.map((r) => <option key={r} value={r}>{r}</option>)}</select>

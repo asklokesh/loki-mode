@@ -15,7 +15,7 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 
 ## Commands
 
-Evidence (#777): real run, suite (a passing leg in a finished suite log on a release tree) or code only (nothing has shown it working; it still runs). `loki --help` lists only commands with real-run or suite evidence; the code-only core commands are named in one line and listed under Experimental in `loki help all`.
+Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's own tests on a release tree) or code only (nothing has shown it working; it still runs). `loki --help` lists only commands shown by a real run or a test suite; the code-only core commands are named in one line and listed under Experimental in `loki help all`.
 
 | Command | Where dispatched | Class | Evidence | Reason | Replacement |
 | --- | --- | --- | --- | --- | --- |
