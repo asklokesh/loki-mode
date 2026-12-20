@@ -2794,9 +2794,19 @@ grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' 
     && grep -q 'if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\\n`)' "$SUP" && ! grep -q 'engine legacy' "$SUP" \
     && ok "the run prints its isolation tier with the start lines, refuses an unavailable asked-for sandbox, and no message names the removed legacy engine" \
     || bad "supervisor isolation tier wiring missing"
-# Kept as it was and red until join-engine's remaining join: run.started and the --json result carried the tier (runIsolation is only on session.started and the receipt's ran_under today).
-grep -q 'road, isolation: isoTier.tier,' "$SUP" && grep -q 'JSON.parse(out), isolation: isoTier.tier' "$SUP" \
-    && ok "the tier is recorded on run.started and in the --json result" || bad "the tier is no longer recorded on run.started or in the --json result (supervisor.ts has neither 'road, isolation: isoTier.tier,' nor 'JSON.parse(out), isolation: isoTier.tier')"
+# The tier is recorded where it is read: the --json result, run.started (isolation, network, push) and the receipt's ran_under; read from a real stub run.
+IR="$T/repo-iso"; new_repo "$IR"
+IOUT="$(cd "$IR" && E2E_STUB_MODE=done ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr --json </dev/null 2>/dev/null)"
+IRES="$(IOUT="$IOUT" python3 -I - "$IR" <<'PY' 2>&1
+import glob, json, os, sys
+j = json.loads(next(l for l in os.environ["IOUT"].splitlines() if l.startswith("{")))
+ev = [json.loads(l) for f in glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]
+rs = next(e["data"] for e in ev if e["type"] == "run.started")
+ru = json.load(open(glob.glob(sys.argv[1] + "/.loki/runs/*/receipt.json")[0])).get("ran_under") or {}
+print(j.get("isolation"), "|", rs.get("isolation"), "|", bool(rs.get("network")) and bool(rs.get("push")), "|", ru.get("isolation"), "|", bool(ru.get("network")) and bool(ru.get("push")))
+PY
+)"
+[ "$IRES" = "process, no OS sandbox | process, no OS sandbox | True | process, no OS sandbox | True" ] && ok "the isolation tier is in the --json result, on run.started with the network and push words, and in the receipt's ran_under" || bad "isolation tier records: $IRES"
 
 # SESSION-KEEP (#827): the person's own keep list (session.keep_env in ~/.config/loki-mode/settings.json, never a repository file) keeps a
 # secret-looking name in every session; its NAMES (never values) and count are recorded; a repository's loki.yaml, .loki/config.yaml,
