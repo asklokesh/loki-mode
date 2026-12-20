@@ -24,7 +24,7 @@ export function openItemsOf(reasons: readonly CapReason[]): OpenItemIn[] {
   return out;
 }
 
-const NOT_CHANGE: Record<Cause, string> = { change: "", environment: "this machine or this repository could not give a result, with or without the change", loki: "Loki could not finish checking it", person: "it is a choice only a person can make" };
+const NOT_CHANGE: Record<Cause, string> = { change: "", environment: "what this check needs is not on this machine or did not start", loki: "Loki could not finish checking it", person: "it is a choice only a person can make" };
 const OUTCOMES: readonly ItemOutcome[] = ["fix", "not_this_change", "cannot"];
 const clean = (v: unknown, max: number): string => (typeof v === "string" ? v.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
 /** The judge's reply, checked: one entry per open item (by n), a known outcome and a reason each; a fix needs an instruction. A measured item keeps
@@ -36,7 +36,7 @@ export function judgmentsOf(v: unknown, items: readonly OpenItemIn[]): ItemJudgm
   for (const e of list) { const o = e as Record<string, unknown> | null; if (o && typeof o["n"] === "number") byN.set(o["n"], o); }
   const out: ItemJudgment[] = [];
   for (const it of items) {
-    if (it.measured) { out.push({ ...it, outcome: "not_this_change", reason: NOT_CHANGE[it.cause], instruction: "", confidence: 1 }); continue; }
+    if (it.measured) { out.push({ ...it, outcome: "not_this_change", reason: it.cause === "environment" && /\bbase\b/i.test(it.detail) ? "it came out the same without the change" : NOT_CHANGE[it.cause], instruction: "", confidence: 1 }); continue; }
     const o = byN.get(it.n);
     if (!o) return null;
     const outcome = o["outcome"] as ItemOutcome, reason = clean(o["reason"], 300), instruction = clean(o["instruction"], 600), c = o["confidence"];
