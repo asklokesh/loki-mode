@@ -36,25 +36,25 @@ export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => 
 export interface Hit { label: string; sub: string; open: string }
 const MAX_HITS = 8;
 
-/** Work matching q, from GET /v1/work; failed is true when the search did not answer, so that is said and never read as no match. */
-function useWorkHits(q: string): { hits: Hit[]; failed: boolean } {
-  const [hits, setHits] = useState<Hit[]>([]);
-  const [failed, setFailed] = useState(false);
-  const s = q.trim();
-  useEffect(() => {
-    setFailed(false);
-    if (!s) { setHits([]); return; }
-    let alive = true;
-    const t = setTimeout(() => {
-      getWork({ bucket: "all", q: s }).then((w) => {
-        if (alive) setHits(w.work.slice(0, MAX_HITS).map((x) => ({ label: x.title, sub: [x.issue_ref, `${x.attempts} attempt${x.attempts === 1 ? "" : "s"}`].filter(Boolean).join(" · "), open: workHref(x) })));
-      }).catch(() => { if (alive) { setHits([]); setFailed(true); } });
-    }, 150);
-    return () => { alive = false; clearTimeout(t); };
-  }, [s]);
-  return { hits, failed };
+/** Work matching q, from GET /v1/work. failed is true when the search did not answer, so that is said and never read as no match. */
+export async function findWork(q: string, get: typeof getWork = getWork): Promise<{ hits: Hit[]; failed: boolean }> {
+  try {
+    const w = await get({ bucket: "all", q });
+    return { hits: w.work.slice(0, MAX_HITS).map((x) => ({ label: x.title, sub: [x.issue_ref, `${x.attempts} attempt${x.attempts === 1 ? "" : "s"}`].filter(Boolean).join(" · "), open: workHref(x) })), failed: false };
+  } catch { return { hits: [], failed: true }; }
 }
 
+function useWorkHits(q: string): { hits: Hit[]; failed: boolean } {
+  const [found, setFound] = useState<{ hits: Hit[]; failed: boolean }>({ hits: [], failed: false });
+  const s = q.trim();
+  useEffect(() => {
+    if (!s) { setFound({ hits: [], failed: false }); return; }
+    let alive = true;
+    const t = setTimeout(() => { void findWork(s).then((r) => { if (alive) setFound(r); }); }, 150);
+    return () => { alive = false; clearTimeout(t); };
+  }, [s]);
+  return found;
+}
 export function Palette({ open, onClose, actions }: { open: boolean; onClose: () => void; actions: PaletteAction[] }) {
   if (!open) return null;
   return <PaletteDialog onClose={onClose} actions={actions} />;

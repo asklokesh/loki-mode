@@ -1658,6 +1658,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     ok(fine.includes("Move down and up the list") && !/role="option"[^>]*><span>(Move down|Open the row|Back to the list|Open one tab|Start new work<|Open this search)/.test(fine), "a key is a row to choose");
     ok(/class="pkey"><span>Start new work<\/span><span class="cli">n<\/span>/.test(fine), "the key rows are not drawn as text");
     ok(down.includes("The search did not answer. Try again.") && !down.includes("Nothing matches"), "a failed search is not said");
+    eq(await pal.findWork("x", (async () => { throw new Error("500"); }) as never), { hits: [], failed: true }, "a search that threw reads as no match");
+    eq((await pal.findWork("x", (async () => ({ work: [{ title: "Work r1", issue_ref: null, attempts: 1, change_id: "c1", latest: { source_id: "s", run_id: "r" } }] })) as never)).failed, false, "an answer is not a failure");
   });
   await leg("set-up page: a folder with no GitHub name offers the form that takes owner/name, not a sentence about typing an address", async () => {
     const vs = await import(join(ui, "components/VerifySetup.tsx")), page = (repo: string) => draw(vs.VerifySetupView, { repo, st: { data: null, err: null, loading: false }, noAction: false, onNoAction: () => {}, onRefresh: () => {} });
