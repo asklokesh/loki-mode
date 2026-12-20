@@ -527,15 +527,15 @@ grep -qx 'already True' <<< "$F" && grep -q '^evidence \["pull request #32 ' <<<
     && ok "preflight: a merged closing pull request on the base stops the run with its evidence and no model session" || bad "preflight: the merged pull request did not stop the run with evidence"
 grep -qx 'receipt_stop 32' <<< "$F" && ok "preflight: the receipt records the stop and its pull request" || bad "preflight: the receipt lacks the stop"
 grep -q 'already covered: merged pull request #32' "$T/pf-merged.out" && ok "preflight: the terminal says which pull request covers the issue" || bad "preflight: no terminal line about the covering pull request"
-# Pinned on purpose: the stop goes through the existing already-satisfied exit, measured here as PARTIAL with exit code 6 (no check ran). A change to either is a decision, not a side effect.
-# The display (hold_labels.ts displayLabel, preflightStopText) says why and that there is nothing to do: no work item and no "run again" sentence, since
-# another run only stops again. Plant: displayLabel ignores facts.preflightStop: the Done line no longer names the pull request and this cell goes red.
-[ "$(cat "$T/pf-merged.rc")" = "6" ] && grep -qx 'verdict PARTIAL' <<< "$F" && grep -qx 'Done: *already covered by merged pull request #32' "$T/pf-merged.out" && grep -qx 'Left: *nothing' "$T/pf-merged.out" && grep -qx 'Who: *nobody' "$T/pf-merged.out" \
-    && ok "preflight: the merged stop ends PARTIAL with exit code 6 and the Done line names the covering pull request" || bad "preflight: the merged stop ended rc $(cat "$T/pf-merged.rc"), $(grep '^verdict' <<< "$F"), $(grep '^Outcome:' "$T/pf-merged.out")"
+# 12.0.0: the stop is a result of its own: Outcome ALREADY_SATISFIED, exit code 0, the Done line names the covering pull request and its evidence, nothing is left and nobody
+# is to act. The receipt still reads PARTIAL (no check ran). The one command offered is the start over with --fresh. A change to any of it is a decision, not a side effect.
+# Plant: displayLabel ignores facts.preflightStop: the Outcome and Done lines no longer name the covering pull request and this cell goes red.
+[ "$(cat "$T/pf-merged.rc")" = "0" ] && grep -qx 'verdict PARTIAL' <<< "$F" && grep -Eq '^Outcome: +ALREADY_SATISFIED$' "$T/pf-merged.out" && grep -q '^Done: *merged pull request #32 covers it already\. Evidence: ' "$T/pf-merged.out" && grep -qx 'Left: *nothing' "$T/pf-merged.out" && grep -qx 'Who: *nobody' "$T/pf-merged.out" \
+    && ok "preflight: the merged stop is ALREADY_SATISFIED with exit code 0 and the Done line names the covering pull request" || bad "preflight: the merged stop ended rc $(cat "$T/pf-merged.rc"), $(grep '^verdict' <<< "$F"), $(grep '^Outcome:' "$T/pf-merged.out")"
 HO="$T/pf-merged/.loki/review/HANDOFF.md"
-grep -q '^Next: *Nothing to do: the merged pull request already covers this issue\. Reopen the issue with what is still missing if that is wrong$' "$T/pf-merged.out" && ! grep -qi 'loki start\|no tests ran' "$T/pf-merged.out" \
-    && grep -qx '# Review handoff: PARTIAL (already covered by merged pull request #32) (draft)' "$HO" && ! grep -qi 'loki start\|again' "$HO" \
-    && ok "preflight: the merged stop says there is nothing to do, with no work item and no run-again sentence, in the terminal and HANDOFF.md" || bad "preflight: the merged stop output: $(grep -i '^Next:\|loki start\|no tests ran' "$T/pf-merged.out" | tr '\n' ';') handoff: $(grep -i '^# \|loki start\|again' "$HO" 2>&1 | head -3 | tr '\n' ';')"
+grep -qx 'Next: *Nothing to do\. If you want it built anyway, start over: loki start acme/calc#7 --fresh' "$T/pf-merged.out" && ! grep -qi 'no tests ran' "$T/pf-merged.out" \
+    && grep -qx '# Review handoff: ALREADY DONE (draft)' "$HO" && grep -qx -- '- Next: Nothing to do\. If you want it built anyway, start over: loki start acme/calc#7 --fresh' "$HO" \
+    && ok "preflight: the merged stop says there is nothing to do and offers only the start over with --fresh, in the terminal and HANDOFF.md" || bad "preflight: the merged stop output: $(grep -i '^Next:\|loki start\|no tests ran' "$T/pf-merged.out" | tr '\n' ';') handoff: $(grep -i '^# \|loki start' "$HO" | tr '\n' ';')"
 
 pf_run off PF_MODE=merged LOKI_ISSUE_PREFLIGHT=0
 F="$(cat "$T/pf-off.facts")"
@@ -732,12 +732,12 @@ out("deadline_in_check", `${one[0]?.result} ${(one[0]?.evidence ?? "").startsWit
 out("deadline_ms", `${heavyMs} sync ${syncMs} ticks ${ticks}`);
 out("deadline_setting", `${S.stdDeadlineS({})} ${S.stdDeadlineS({ LOKI_STANDARDS_DEADLINE_S: "5" })} ${S.stdDeadlineS({ LOKI_STANDARDS_DEADLINE_S: "9999" })} ${S.stdDeadlineS({ LOKI_STANDARDS_DEADLINE_S: "x" })}`);
 // 15 report text is inert (review S1): a path in evidence with a mention, a link and an image, and a rejected pack whose source and reason carry markup,
-// render only inside backtick-free code spans in HANDOFF.md and in the pull request body (handoffSection); a check path with markup is invalid
+// render only inside backtick-free code spans in HANDOFF.md (the pull request body no longer carries a handoff copy); a check path with markup is invalid
 const evil = "@octocat [click](http://evil.example)/![x](http://evil.example/p.png) `tick` <img src=x>";
 const evEv = [{ v: 1, seq: 0, ts: "2026-12-09T00:00:00.000Z", run: "r1", type: "standards.check", stage: null, data: { pack: "p", version: "1", check: "c", kind: "file_exists", result: "fail", evidence: `${evil} does not exist` } },
   { v: 1, seq: 1, ts: "2026-12-09T00:00:00.000Z", run: "r1", type: "standards.checked", stage: null, data: { note: "[note](http://evil.example)", pass: 0, fail: 1, could_not_run: 0, rejected: [{ source: evil, reason: evil }] } }];
 const inert = (md: string): boolean => { const sec = md.slice(md.indexOf("## Standards")), outside = sec.split("\n").map((l) => l.replace(/`[^`]*`/g, "")).join("\n"); return sec.includes("## Standards") && !/evil|@octocat|\]\(|<img/.test(outside) && (sec.match(/`/g) ?? []).length % 2 === 0; };
-out("report_inert", `${inert(H.renderHandoff(H.composeHandoff(env0(evEv))))} ${inert(H.handoffSection(env0(evEv)))}`);
+out("report_inert", `${inert(H.renderHandoff(H.composeHandoff(env0(evEv))))} ${typeof H.handoffSection === "undefined"}`); // the pull request body carries no handoff copy any more, so there is no second place to check; the second field pins that
 out("path_markup", [err({ ...base, checks: [{ id: "c", kind: "file_exists", path: "@octocat[x](y)" }] }), err({ ...base, rules: [{ id: "r", text: "t", paths: ["src/(a)/**"] }] })].every((e: string) => e !== "VALID"));
 // 16 invisible and look-alike characters (review S2): zero-width, bidi override, BOM, U+0085 and look-alike angle brackets never reach the brief or a report
 out("std_text", JSON.stringify(K.stdText("a\u200Bb\u202Ec\u0085d\uFF1Ce\u2039f\uFEFFg\u2066h\u27E8i\u3008j")));
@@ -823,7 +823,7 @@ std_is hook_live true "with a pack the hook returns the evaluation to wait on"
 std_is deadline "true true true 400 true" "8 packs x 50 checks over 30 files of 1 MB stop at a 0.1 s deadline within 1 s: all 400 checks reported, those not reached as time limit; the promise exists at once and a timer runs meanwhile"
 std_is deadline_in_check "could_not_run true" "the deadline is checked per file: one check over 30 large files stops part way and says how far it got"
 std_is deadline_setting "20 5 300 20" "LOKI_STANDARDS_DEADLINE_S: default 20 s, at most 300, a bad value is the default"
-std_is report_inert "true true" "pack and repository text in the report (HANDOFF.md and the pull request body) is only inside backtick-free code spans: no mention, link, image or HTML forms"
+std_is report_inert "true true" "pack and repository text in the report (HANDOFF.md; the pull request body has no handoff copy) is only inside backtick-free code spans: no mention, link, image or HTML forms"
 std_is path_markup true "a check path or glob with markup characters is invalid"
 std_is std_text '"abc defghij"' "stdText drops zero-width, bidi, BOM and look-alike brackets and turns U+0085 into a space"
 std_is brief_invisible true "a rule with bidi overrides, a zero-width space and fullwidth brackets reaches the brief without any of them"
