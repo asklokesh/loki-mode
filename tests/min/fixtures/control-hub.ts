@@ -1190,6 +1190,44 @@ await leg("LANE 7 one change per issue: older rows keyed by run id become one Ch
   t.close();
 });
 
+// Plant L7-7: refreshPrState drops isDraft from the gh call (or save() stores null): the draft leg reads the run's own stale "draft" again.
+await leg("LANE 7 pull request truth: draft and merged come from GitHub when read, not from what the run saw when it ended", async () => {
+  const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  const calls: string[][] = [];
+  const gh = async (argv: string[]) => { calls.push(argv); return argv[0] === "pr" && argv[1] === "list" ? { code: 0, stdout: JSON.stringify([{ number: 124, state: "OPEN", mergedAt: null, isDraft: false }]), stderr: "" } : { code: 1, stdout: "", stderr: "no" }; };
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ghImpl: gh as never });
+  await put(t, "s1", "l7-p1", { repo: "acme/api", issue: "acme/api#124", verdict: "PARTIAL", pr: PRU(124) }); // pr.opened says draft: false in this fixture; make the run's copy say draft
+  t.db.$client.query("update runs set pr_draft = 1 where run_id = 'l7-p1'").run();
+  await call(t, "/v1/pr-state");
+  for (let i = 0; i < 40 && (await call(t, "/v1/pr-state")).json.checking; i++) await new Promise((r) => setTimeout(r, 25));
+  const st = (await call(t, "/v1/pr-state")).json.states[PRU(124)];
+  eq([st.state, st.draft], ["open", false], "pr-state carries what GitHub said");
+  ok(calls.some((a) => a.includes("number,state,mergedAt,isDraft")), "isDraft is asked for");
+  const w = (await call(t, "/v1/work")).json.work[0];
+  eq([w.pr.state, w.pr.draft, "pr_draft" in w.latest], ["open", false, false], "the work row shows GitHub's draft, not the run's copy");
+  t.close();
+});
+
+// Plant L7-8: receiptsFor returns an empty map: the checks page says nothing about Loki's own pull request (the old "No check yet").
+await leg("LANE 7 pull request checks: a pull request Loki opened carries its receipt (label, signed, and whether it covers the head commit), and draft is GitHub's", async () => {
+  const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  let head = "";
+  const gh = async (argv: string[]) => argv[0] === "api" ? { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequests: { totalCount: 2, nodes: [
+    { number: 124, title: "Add alerts", url: PRU(124), isDraft: false, updatedAt: ts(), author: { login: "loki" }, headRefOid: head, commits: { nodes: [{ commit: { checkSuites: { nodes: [] } } }] } },
+    { number: 125, title: "Bump a dependency", url: PRU(125), isDraft: true, updatedAt: ts(), author: { login: "bot" }, headRefOid: "b".repeat(40), commits: { nodes: [{ commit: { checkSuites: { nodes: [] } } }] } },
+  ] } } } }), stderr: "" } : { code: 1, stdout: "", stderr: "" };
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ghImpl: gh as never });
+  await put(t, "s1", "l7-k1", { repo: "acme/api", issue: "acme/api#124", verdict: "PARTIAL", pr: "https://github.com/Acme/API/pull/124" }); // the run spelled the address with capitals
+  const { dir: repo } = repoFor(t, "s1", "l7-k1"); head = git(repo, "rev-parse", "HEAD");
+  const get = async () => (await call(t, "/v1/verify-pr/checks?repo=acme/api")).json.prs as any[];
+  const prs = await get();
+  const a = prs.find((p) => p.number === 124), b = prs.find((p) => p.number === 125);
+  eq([a.draft, a.receipt.run_id, a.receipt.current, typeof a.receipt.label, a.receipt.signed, b.draft, b.receipt], [false, "l7-k1", true, "string", false, true, null], `receipt on Loki's own pull request only: ${JSON.stringify(a)}`);
+  const moved = (await import(join(CP, "server/repos.ts"))).receiptsFor(t.db, [{ ...a, head_sha: "c".repeat(40) }]);
+  eq(moved.get(PRU(124).toLowerCase())?.current, false, "someone pushed since: the receipt does not cover the head commit");
+  t.close();
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);

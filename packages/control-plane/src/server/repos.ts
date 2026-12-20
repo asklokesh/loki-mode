@@ -15,6 +15,8 @@ import { changes, events, localRepos, prOutcomes, prState, runs } from "../db/sc
 import { deliverySettingsPath, loadDeliverySettings, OBSERVED_GITHUB } from "../../../../loki-ts/src/integrations/delivery.ts";
 import { githubActionsObserver } from "../../../../loki-ts/src/integrations/github.ts";
 import { ingest } from "./ingest.ts";
+import { displayFor, parseRun } from "./runs.ts";
+import { readRunJson, runDirFor } from "./diffstat.ts";
 import { discoverLocalRepos } from "../shipper/discover.ts";
 import { fitLines, initWorkflow, isBranchName, keptSettings, newFileLink } from "../../../../loki-ts/src/commands/verify_pr.ts";
 import { originSlug } from "./routes/workspace.ts";
@@ -98,20 +100,20 @@ const prStale = (kind: string, checkedAt: string, now: number): boolean => kind 
 async function refreshPrState(db: Db, gh: GhRunner, want: string[], failed: Map<string, number>, now: () => number): Promise<void> {
   const byRepo = new Map<string, Map<number, string>>();
   for (const u of want) { const m = PR_URL.exec(u)!; const repo = `${m[1]}/${m[2]}`; (byRepo.get(repo) ?? byRepo.set(repo, new Map()).get(repo)!).set(Number(m[3]), u); }
-  const save = (url: string, kind: PrKind, mergedAt: unknown): void => {
-    const row = { prUrl: url, state: kind, mergedAt: typeof mergedAt === "string" && mergedAt ? mergedAt : null, checkedAt: new Date(now()).toISOString() };
+  const save = (url: string, kind: PrKind, mergedAt: unknown, draft: unknown): void => {
+    const row = { prUrl: url, state: kind, mergedAt: typeof mergedAt === "string" && mergedAt ? mergedAt : null, checkedAt: new Date(now()).toISOString(), draft: typeof draft === "boolean" ? Number(draft) : null };
     db.insert(prState).values(row).onConflictDoUpdate({ target: prState.prUrl, set: row }).run();
     failed.delete(url);
   };
   for (const [repo, nums] of byRepo) {
     const seen = new Set<number>();
-    const l = await gh(["pr", "list", "--repo", repo, "--state", "all", "--limit", String(PR_LIST_LIMIT), "--json", "number,state,mergedAt"]);
+    const l = await gh(["pr", "list", "--repo", repo, "--state", "all", "--limit", String(PR_LIST_LIMIT), "--json", "number,state,mergedAt,isDraft"]);
     if (l.code === 0) {
       try {
         const j = JSON.parse(l.stdout) as unknown;
-        if (Array.isArray(j)) for (const p of j as Array<{ number?: unknown; state?: unknown; mergedAt?: unknown }>) {
+        if (Array.isArray(j)) for (const p of j as Array<{ number?: unknown; state?: unknown; mergedAt?: unknown; isDraft?: unknown }>) {
           const url = typeof p.number === "number" ? nums.get(p.number) : undefined, kind = prKind(p.state, p.mergedAt);
-          if (url && kind) { save(url, kind, p.mergedAt); seen.add(p.number as number); }
+          if (url && kind) { save(url, kind, p.mergedAt, p.isDraft); seen.add(p.number as number); }
         }
       } catch { /* unreadable list: the urls stay unanswered and are retried after the backoff */ }
     }
@@ -119,10 +121,10 @@ async function refreshPrState(db: Db, gh: GhRunner, want: string[], failed: Map<
     for (const [n, url] of nums) {
       if (seen.has(n)) continue;
       if (views++ >= PR_VIEW_MAX) { failed.set(url, now()); continue; }
-      const v = await gh(["pr", "view", String(n), "--repo", repo, "--json", "state,mergedAt"]);
-      let kind: PrKind | null = null, mergedAt: unknown;
-      if (v.code === 0) { try { const j = JSON.parse(v.stdout) as { state?: unknown; mergedAt?: unknown }; kind = prKind(j.state, j.mergedAt); mergedAt = j.mergedAt; } catch { kind = null; } }
-      if (kind) save(url, kind, mergedAt); else failed.set(url, now());
+      const v = await gh(["pr", "view", String(n), "--repo", repo, "--json", "state,mergedAt,isDraft"]);
+      let kind: PrKind | null = null, mergedAt: unknown, draft: unknown;
+      if (v.code === 0) { try { const j = JSON.parse(v.stdout) as { state?: unknown; mergedAt?: unknown; isDraft?: unknown }; kind = prKind(j.state, j.mergedAt); mergedAt = j.mergedAt; draft = j.isDraft; } catch { kind = null; } }
+      if (kind) save(url, kind, mergedAt, draft); else failed.set(url, now());
     }
   }
 }
@@ -191,7 +193,7 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
   return written;
 }
 
-/** GET /v1/pr-state: `{ states: { <pr_url>: { state, merged_at, checked_at } }, checking }`. A url with no entry is unknown once checking is false. Loopback only (it can spawn gh). */
+/** GET /v1/pr-state: `{ states: { <pr_url>: { state, merged_at, checked_at, draft } }, checking }` (draft is what GitHub said at checked_at, null when it was not asked). A url with no entry is unknown once checking is false. Loopback only (it can spawn gh). */
 export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, gh: GhRunner = defaultGh, now: () => number = Date.now): void {
   const failed = new Map<string, number>();
   let inflight: Promise<void> | null = null, observing: Promise<void> | null = null, lastObserve = 0;
@@ -208,8 +210,8 @@ export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => 
       lastObserve = t;
       observing = (inflight ?? Promise.resolve()).then(() => observeDeploys(db, gh, process.env, cursor)).then(() => undefined, (e) => { try { process.stderr.write(`loki-control: pipeline watch failed: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`); } catch { /* nothing more */ } }).finally(() => { observing = null; });
     }
-    const states: Record<string, { state: PrKind; merged_at: string | null; checked_at: string }> = {};
-    for (const u of urls) { const r = cached.get(u); if (r) states[u] = { state: r.state as PrKind, merged_at: r.mergedAt, checked_at: r.checkedAt }; }
+    const states: Record<string, { state: PrKind; merged_at: string | null; checked_at: string; draft: boolean | null }> = {};
+    for (const u of urls) { const r = cached.get(u); if (r) states[u] = { state: r.state as PrKind, merged_at: r.mergedAt, checked_at: r.checkedAt, draft: r.draft === null ? null : r.draft === 1 }; }
     return c.json({ states, checking: inflight !== null });
   });
 }
@@ -383,9 +385,12 @@ export function liveLease(dir: string | null, n: number): { run_id: string; host
 // Read from GitHub with this machine's gh login; nothing is stored or written. Loopback only, like /v1/pr-state (gh can be spawned). ----
 export const CHECKS_PRS = 50, CHECKS_TTL_MS = 60_000, CHECK_SUMMARY_MAX = 20_000;
 export const CHECK_KINDS = ["VERIFIED", "TESTED", "FAILED", "NOT_PROVEN", "NO_PROOF", "BLOCKED", "QUEUE", "OTHER_COMMIT"] as const;
-const CHECKS_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:$n,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{number title url updatedAt author{login} headRefOid commits(last:1){nodes{commit{checkSuites(first:5,filterBy:{checkName:"Loki verify"}){nodes{checkRuns(first:10,filterBy:{checkName:"Loki verify"}){nodes{name externalId title summary conclusion status completedAt permalink}}}}}}}}}}}`;
+const CHECKS_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:$n,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{number title url isDraft updatedAt author{login} headRefOid commits(last:1){nodes{commit{checkSuites(first:5,filterBy:{checkName:"Loki verify"}){nodes{checkRuns(first:10,filterBy:{checkName:"Loki verify"}){nodes{name externalId title summary conclusion status completedAt permalink}}}}}}}}}}}`;
 export interface VerifyCheck { kind: (typeof CHECK_KINDS)[number] | null; conclusion: string | null; title: string; summary: string; url: string | null; completed_at: string | null }
-export interface VerifyPr { number: number; title: string; url: string; author: string | null; head_sha: string; updated_at: string | null; check: VerifyCheck | null }
+/** receipt: what Loki's own run said about this pull request, from this Hub's store (null when no run of Loki's opened it). current: the receipt covers the pull request's head commit now
+ *  (false: someone pushed since; null: the receipt's head is not readable here). */
+export interface VerifyReceipt { source_id: string; run_id: string; label: string; verdict: string | null; signed: boolean; at: string | null; head_sha: string | null; current: boolean | null }
+export interface VerifyPr { number: number; title: string; url: string; draft: boolean | null; author: string | null; head_sha: string; updated_at: string | null; check: VerifyCheck | null; receipt?: VerifyReceipt | null }
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
 /** The kind a check run carries in its external_id (`loki-verify/1 <KIND>`), or null for a run from before that form or one this code does not know. */
 export const kindOfExternalId = (x: unknown): VerifyCheck["kind"] => {
@@ -407,11 +412,27 @@ export function parseChecks(stdout: string): { prs: VerifyPr[]; truncated: boole
     runs.sort((a, b) => (str(b.completedAt) ?? "9").localeCompare(str(a.completedAt) ?? "9"));
     const r = runs[0];
     prs.push({
-      number: n.number, title: n.title, url: n.url, author: str(n.author?.login), head_sha: str(n.headRefOid) ?? "", updated_at: str(n.updatedAt),
+      number: n.number, title: n.title, url: n.url, draft: typeof n.isDraft === "boolean" ? n.isDraft : null, author: str(n.author?.login), head_sha: str(n.headRefOid) ?? "", updated_at: str(n.updatedAt),
       check: r ? { kind: kindOfExternalId(r.externalId), conclusion: str(r.conclusion)?.toLowerCase() ?? null, title: str(r.title) ?? "", summary: (str(r.summary) ?? "").slice(0, CHECK_SUMMARY_MAX), url: str(r.permalink), completed_at: str(r.completedAt) } : null,
     });
   }
   return { prs, truncated: typeof conn.totalCount === "number" && conn.totalCount > prs.length };
+}
+/** What Loki's own newest finished run said about each pull request, so a pull request Loki opened shows its receipt and never "No check yet". The run is found by the
+ *  pull request's address (GitHub ignores case in it); current compares the receipt's head commit with the pull request's own, as far as this machine can read it. */
+export function receiptsFor(db: Db, prs: readonly VerifyPr[]): Map<string, VerifyReceipt> {
+  const out = new Map<string, VerifyReceipt>();
+  if (prs.length === 0) return out;
+  const want = new Map(prs.map((p) => [p.url.toLowerCase(), p] as const));
+  const rows = db.select().from(runs).where(and(isNotNull(runs.endedAt), sql`lower(${runs.prUrl}) in (${sql.join([...want.keys()].map((u) => sql`${u}`), sql`, `)})`)).orderBy(desc(runs.endedAt), asc(runs.runId)).all();
+  for (const r of rows) {
+    const key = r.prUrl!.toLowerCase();
+    if (out.has(key)) continue;
+    const p = parseRun(r), d = displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null), loc = runDirFor(db, r.sourceId, r.runId);
+    const head = loc ? readRunJson(loc.runDir, "receipt.json")?.["head_sha"] : null, sha = typeof head === "string" && /^[0-9a-f]{40}$/.test(head) ? head : null, now = want.get(key)!.head_sha;
+    out.set(key, { source_id: r.sourceId, run_id: r.runId, label: d.display_label ?? p.effective_verdict ?? "UNKNOWN", verdict: p.effective_verdict ?? null, signed: p.attested && p.sig_checked, at: r.endedAt, head_sha: sha, current: sha && now ? sha === now : null });
+  }
+  return out;
 }
 /** The Hub's own version: what LOKI_VERSION_FILE or the VERSION file of this install says (the version a file written now is pinned to). */
 export const hubVersion = (): string => { for (const f of [process.env.LOKI_VERSION_FILE, join(import.meta.dir, "../../../../VERSION")]) { try { if (f) { const v = readFileSync(f, "utf8").trim(); if (v) return v; } } catch { /* next */ } } return "unknown"; };
@@ -480,7 +501,8 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
       if (r.code !== 0) return { status: 502 as const, body: { error: ghTrouble(r.stderr, r.code, "the pull requests") } };
       const got = parseChecks(r.stdout);
       if (!got) return { status: 502 as const, body: { error: "GitHub did not find this repository, or this sign-in cannot see it. Check gh auth status, then refresh." } };
-      return { status: 200 as const, body: { repo, read_at: new Date(now()).toISOString(), truncated: got.truncated, prs: got.prs } };
+      const receipts = receiptsFor(db, got.prs);
+      return { status: 200 as const, body: { repo, read_at: new Date(now()).toISOString(), truncated: got.truncated, prs: got.prs.map((p) => ({ ...p, receipt: receipts.get(p.url.toLowerCase()) ?? null })) } };
     });
     return c.json(res.body, res.status);
   });
