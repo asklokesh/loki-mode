@@ -1,4 +1,4 @@
-// Hash routes: #needs #running #delivered #all #causes #spend #setup (also #settings) and #run/<source>/<run>[/<section>] (section: promised, open, change, proof, cost, history, record). #runs/<source>/<run> is the link the CLI prints (runPageUrl).
+// Hash routes: #needs #running #delivered #history #all #causes #spend #setup (also #settings) and #run/<source>/<run>[/<section>] (section: promised, open, change, proof, cost, history, record). #runs/<source>/<run> is the link the CLI prints (runPageUrl).
 // #org[/<tab>] (tab: members, tokens, audit). A hash that names no page opens Needs you.
 // Hub: #work/<change_id>[/<section>] (one piece of work, its latest attempt in full; route.work, view "all"), #repo/<name>, #runners, #checks (Pull request checks), #goal/<id> (one long goal). A Hub page sets route.hub (and route.repo for #repo); view stays a list view so every older consumer keeps working.
 import { useEffect, useState } from "react";
@@ -11,7 +11,7 @@ const HUB_SET = new Set<string>(["runners", "checks"]);
 export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string; /** #goal/<id>: one goal; hub is "goals" too */ goal?: string;
   /** RELEASE C: list filters after the path, #all?repo=a%2Fb&runner=rn_x, so a filtered list can be linked. Absent when the hash has no "?". */
   query?: Record<string, string> };
-const VIEW_SET = new Set<string>(["needs", "running", "delivered", "all", "causes", "spend", "setup"]);
+const VIEW_SET = new Set<string>(["needs", "running", "delivered", "history", "all", "causes", "spend", "setup"]);
 
 /** The filters after "?" in a hash: keys and values decoded, empty values dropped, at most 20 keys of at most 200 characters. */
 export function parseQuery(qs: string): Record<string, string> {

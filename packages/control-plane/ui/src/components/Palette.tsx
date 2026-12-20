@@ -3,7 +3,7 @@
 // A native modal dialog keeps focus inside it; arrow keys move, Enter opens, Escape closes.
 import { useEffect, useRef, useState } from "react";
 import { getWork } from "../api";
-import { workHref } from "../lib/model";
+import { workHref, workTitle } from "../lib/model";
 import { href } from "../lib/router";
 
 export interface PaletteAction { group: string; label: string; cli: string; go: () => void; words?: string }
@@ -17,7 +17,8 @@ export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => 
     { group: "Do", label: "Switch between light and dark", cli: "", go: o.onToggleTheme, words: "theme dark light" },
     { group: "Go to", label: "Needs you", cli: "loki status", go: to(href.view("needs")), words: "inbox waiting" },
     { group: "Go to", label: "Running", cli: "loki status", go: to(href.view("running")) },
-    { group: "Go to", label: "Delivered", cli: "", go: to(href.view("delivered")), words: "done finished" },
+    { group: "Go to", label: "Delivered", cli: "", go: to(href.view("delivered")), words: "done finished merged verified" },
+    { group: "Go to", label: "History", cli: "", go: to(href.view("history")), words: "failed stopped closed seen" },
     { group: "Go to", label: "All work", cli: "", go: to(href.view("all")), words: "runs list" },
     { group: "Go to", label: "Pull request checks", cli: "loki verify-pr", go: to(href.hub("checks")), words: "pull request verify check github merge" },
     { group: "Go to", label: "Runners", cli: "", go: to(href.hub("runners")), words: "machines fleet" },
@@ -39,8 +40,8 @@ const MAX_HITS = 8;
 /** Work matching q, from GET /v1/work. failed is true when the search did not answer, so that is said and never read as no match. */
 export async function findWork(q: string, get: typeof getWork = getWork): Promise<{ hits: Hit[]; failed: boolean }> {
   try {
-    const w = await get({ bucket: "all", q });
-    return { hits: w.work.slice(0, MAX_HITS).map((x) => ({ label: x.title, sub: [x.issue_ref, `${x.attempts} attempt${x.attempts === 1 ? "" : "s"}`].filter(Boolean).join(" · "), open: workHref(x) })), failed: false };
+    const w = await get({ bucket: "all", q, limit: MAX_HITS });
+    return { hits: w.work.slice(0, MAX_HITS).map((x) => ({ label: workTitle(x), sub: [x.issue_ref, `${x.attempts} attempt${x.attempts === 1 ? "" : "s"}`].filter(Boolean).join(" · "), open: workHref(x) })), failed: false };
   } catch { return { hits: [], failed: true }; }
 }
 

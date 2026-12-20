@@ -99,7 +99,7 @@ await leg("U5 Get started opens with the check, links the first repository, and 
   for (const x of [none, folder]) { has(x, "Repository on GitHub, as owner/name"); hasNot(x, "Set it up on"); }
 });
 await leg("U7 a repository's page draws the setup card above Open issues", () => {
-  const h = html(createElement(rp.RepoView, { name: "acme/api", d: { work: [], workErr: null, workMissing: false, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
+  const h = html(createElement(rp.RepoView, { name: "acme/api", d: { work: { work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } }, workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
   has(h, "Loki verify on pull requests", "Reading GitHub", "ISSUES CARD"); ok(words(h).indexOf("Loki verify on pull requests") < words(h).indexOf("ISSUES CARD"), "the setup card is under the issues");
 });
 await leg("N1 Deploy and connect opens with what the check sends: every line, each with a file that exists; no Trackers or Chat box", () => {
@@ -149,7 +149,7 @@ if (b) try {
       if (u.pathname === "/app.js") return r.fulfill({ contentType: "text/javascript", body: js });
       asked.push(u.pathname + u.search);
       if (u.pathname === "/v1/verify-pr/setup") return json(...(o.answer ?? (() => [200, setup()] as [number, unknown]))());
-      if (u.pathname === "/v1/work") return json(200, { work: [], counts: {} });
+      if (u.pathname === "/v1/work") return json(200, { work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } });
       if (u.pathname === "/v1/runners") return json(200, { runners: [] });
       if (u.pathname === "/v1/doctor") return json(200, { checks: [{ name: "git", status: "pass", detail: "2.50" }] });
       if (u.pathname === "/v1/repos/issues") return json(200, { repo: "acme/api", key: "github.com/acme/api", issues: [], prs_checked: true, truncated: false, can_start: true, cannot_start_why: null, checkouts: [] });

@@ -120,7 +120,7 @@ async function refreshPrState(db: Db, gh: GhRunner, want: string[], failed: Map<
     let views = 0;
     for (const [n, url] of nums) {
       if (seen.has(n)) continue;
-      if (views++ >= PR_VIEW_MAX) { failed.set(url, now()); continue; }
+      if (l.code !== 0 || views++ >= PR_VIEW_MAX) { failed.set(url, now()); continue; } // gh that cannot list a repository is not asked once more for each pull request
       const v = await gh(["pr", "view", String(n), "--repo", repo, "--json", "state,mergedAt,isDraft"]);
       let kind: PrKind | null = null, mergedAt: unknown, draft: unknown;
       if (v.code === 0) { try { const j = JSON.parse(v.stdout) as { state?: unknown; mergedAt?: unknown; isDraft?: unknown }; kind = prKind(j.state, j.mergedAt); mergedAt = j.mergedAt; draft = j.isDraft; } catch { kind = null; } }
@@ -195,13 +195,14 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
   return written;
 }
 
-/** GET /v1/pr-state: `{ states: { <pr_url>: { state, merged_at, checked_at, draft } }, checking }` (draft is what GitHub said at checked_at, null when it was not asked). A url with no entry is unknown once checking is false. Loopback only (it can spawn gh). */
-export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, gh: GhRunner = defaultGh, now: () => number = Date.now): void {
+/** What GitHub said about the pull requests this Hub holds. read() answers from the cache at once and starts one background pass for those never read or too old
+ *  (one pass at a time, PR_TTL_MS apart, a failed one again after a minute); checking says a pass is on its way. GET /v1/work and GET /v1/pr-state share one reader. */
+export interface PrReader { read: () => { states: Record<string, { state: PrKind; merged_at: string | null; checked_at: string; draft: boolean | null }>; checking: boolean } }
+export function prReader(db: Db, gh: GhRunner = defaultGh, now: () => number = Date.now): PrReader {
   const failed = new Map<string, number>();
   let inflight: Promise<void> | null = null, observing: Promise<void> | null = null, lastObserve = 0;
   const cursor = { after: "" };
-  act.get("/v1/pr-state", (c) => {
-    if (!peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
+  return { read: () => {
     // The pull requests the work list shows: ones GitHub was never asked about first, then open ones, then the rest, newest first, so a store with more
     // than PR_MAX_URLS pull requests is read in the end and a merged one is not asked about again.
     const age = sql`max(${runs.startedAt})`, rank = sql`case when max(${prState.state}) is null then 0 when max(${prState.state}) = 'open' then 1 else 2 end`;
@@ -216,10 +217,14 @@ export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => 
       lastObserve = t;
       observing = (inflight ?? Promise.resolve()).then(() => observeDeploys(db, gh, process.env, cursor)).then(() => undefined, (e) => { try { process.stderr.write(`loki-control: pipeline watch failed: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`); } catch { /* nothing more */ } }).finally(() => { observing = null; });
     }
-    const states: Record<string, { state: PrKind; merged_at: string | null; checked_at: string; draft: boolean | null }> = {};
+    const states: ReturnType<PrReader["read"]>["states"] = {};
     for (const u of urls) { const r = cached.get(u); if (r) states[u] = { state: r.state as PrKind, merged_at: r.mergedAt, checked_at: r.checkedAt, draft: r.draft === null ? null : r.draft === 1 }; }
-    return c.json({ states, checking: inflight !== null });
-  });
+    return { states, checking: inflight !== null };
+  } };
+}
+/** GET /v1/pr-state: `{ states: { <pr_url>: { state, merged_at, checked_at, draft } }, checking }` (draft is what GitHub said at checked_at, null when it was not asked). A url with no entry is unknown once checking is false. Loopback only. */
+export function mountPrState(act: Hono, peerIsLoopback: (c: Context) => boolean, prs: PrReader): void {
+  act.get("/v1/pr-state", (c) => (peerIsLoopback(c) ? c.json(prs.read()) : c.json({ error: "loopback only" }, 403)));
 }
 
 // ---- the machine record (loki-ts/src/util/repo_record.ts, plan 2026-12-09 section 5): repositories known by key, and run folders found through it ----
@@ -552,8 +557,8 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
   });
 }
 
-export function mountRepos(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, repoDir?: string, gh: GhRunner = defaultGh, inflight: ReadonlySet<string> = new Set()): void {
-  mountPrState(act, db, peerIsLoopback, gh);
+export function mountRepos(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, repoDir?: string, gh: GhRunner = defaultGh, inflight: ReadonlySet<string> = new Set(), prs: PrReader = prReader(db, gh)): void {
+  mountPrState(act, peerIsLoopback, prs);
   mountVerifyPr(act, db, peerIsLoopback, gh);
   // GET /v1/repos/issues?repo=<owner/name | record key | folder name>: { repo, key, issues: IssueRow[], prs_checked, truncated, can_start,
   // cannot_start_why, checkouts }. Open issues, newest gh order, at most ISSUES_LIMIT (truncated: GitHub has more). A repository with no local folder

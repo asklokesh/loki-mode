@@ -1,14 +1,14 @@
-// Spend and results (#spend): measured spend and verified of finished runs (GET /v1/stats), cost per verified change (GET /v1/stats/outcomes),
-// one row per piece of work with its attempts and spend (GET /v1/work), and the per-week table computed from the recorded runs. Unpriced runs
-// are counted apart, never as $0. Merge columns come from the pull request state GitHub reported (GET /v1/pr-state): a run with no PR link is
-// "No PR" and is not in the rate; a PR whose state could not be read is unknown, never "not merged".
-import { useEffect, useState } from "react";
-import { getOutcomes, getStats, getWork, type CostPerVerified, type RunRow, type StatsReport, type ViewFilter, type WorkResponse } from "../api";
-import { href, setQuery, useRoute } from "../lib/router";
-import { FilterBar, filterValues, viewSpecs } from "./FilterBar";
-import { useFilterChoices } from "../lib/data";
-import { mergeWeekly, weekly, type MergeWeek, type PrView } from "../lib/model";
-import { labelClass, labelText, latestMoney, usd, workMoney } from "../lib/pages";
+// Spend and results (#spend): what was spent, how much of the finished work is verified and the cost per verified piece of work (the results of GET /v1/work, the one
+// count every page uses), one row per piece of work, and the per-week table of the recorded runs. Work with no full price is counted apart, never as $0. Merge
+// columns come from the pull request state GitHub reported (GET /v1/pr-state, on the machine that runs Loki): a run with no pull request is "No PR" and is not in the
+// rate; a pull request whose state could not be read is unknown, never "not merged".
+import { useState } from "react";
+import type { RunRow, ViewFilter, WorkResponse } from "../api";
+import { setQuery, useRoute } from "../lib/router";
+import { choicesOf, FilterBar, filterValues, viewSpecs } from "./FilterBar";
+import { usePrState, useWork } from "../lib/data";
+import { mergeWeekly, weekly, workHref, workTitle, type MergeWeek, type PrView } from "../lib/model";
+import { labelClass, labelText, latestMoney, perVerifiedCaption, perVerifiedText, spentCaption, spentText, workMoney } from "../lib/pages";
 
 const pct = (x: number): string => `${Math.round(x * 100)}%`;
 /** The rate cell: a percentage only from PRs whose state is known; otherwise why there is none. */
@@ -19,62 +19,42 @@ function rateCell(m: MergeWeek | undefined): string {
 }
 const PIECES = 50;
 
-export interface SpendData { stats: StatsReport | null; statsErr: string | null; cpv: CostPerVerified | null; cpvErr: string | null; work: WorkResponse | null; workErr: string | null }
-
-/** The measured spend tile's caption: how many runs were priced and which were left out of the sum. */
-export function spendCaption(s: { runs_total: number; cost: { measured_runs: number; partial_runs: number } }): string {
-  const priced = s.cost.measured_runs, partial = s.cost.partial_runs, none = Math.max(0, s.runs_total - priced - partial);
-  const left = [partial ? `${partial} not fully priced` : "", none ? `${none} with no price` : ""].filter(Boolean).join(", ");
-  return `${priced} of ${s.runs_total} run${s.runs_total === 1 ? "" : "s"} priced${left ? `; left out: ${left}` : ""}`;
-}
-
-/** The cost per verified change tile's caption. */
-export function cpvCaption(c: CostPerVerified | null): string {
-  if (!c) return "";
-  if (c.value === null) return c.verified_runs === 0 ? "nothing verified yet" : "no priced spend to divide";
-  return `${c.spend_usd !== null ? usd(c.spend_usd) : "priced spend"} over ${c.n} verified run${c.n === 1 ? "" : "s"}`;
-}
-
 /** The page, pure in its props (no fetch), so a test can draw it. */
-export function SpendView({ d, runs, prs, bar = null }: { d: SpendData; runs: RunRow[]; prs: PrView | null; bar?: React.ReactNode }) {
-  const [shown, setShown] = useState(PIECES);
+export function SpendView({ work: w, err, runs, prs, onMore, bar = null }: { work: WorkResponse | null; err: string | null; onMore?: () => void; runs: RunRow[]; prs: PrView | null; bar?: React.ReactNode }) {
   const weeks = weekly(runs);
   const merge = mergeWeekly(runs, prs);
-  const s = d.stats, c = d.cpv;
-  const work = d.work?.work ?? [];
+  const res = w?.results, left = w ? w.total - w.work.length : 0;
   return (
     <section className="page">
       <div className="dwrap">
-        <p className="lede">What the money bought. Every figure here comes from the runs this control service holds.</p>
+        <p className="lede">What the money bought. Every figure here comes from the runs this Hub holds.</p>
         {bar}
-        {d.statsErr ? <div className="err">{d.statsErr}</div> : null}
-        {d.cpvErr ? <div className="err">{d.cpvErr}</div> : null}
         <div className="grid3">
-          <div className="card fact"><div className="k">Measured spend</div><div className="v">{s ? (s.cost.measured_usd !== null ? usd(s.cost.measured_usd) : "not measured") : "..."}</div><div className="s">{s ? spendCaption(s) : ""}</div></div>
-          <div className="card fact"><div className="k">Verified</div><div className="v">{s ? `${s.breakdown.verified} of ${s.runs_finished}` : "..."}</div><div className="s">finished runs</div></div>
-          <div className="card fact"><div className="k">Cost per verified change</div><div className="v">{c ? (c.value !== null ? usd(c.value) : "not measured") : "..."}</div><div className="s">{cpvCaption(c)}</div></div>
+          <div className="card fact"><div className="k">Spent</div><div className="v">{spentText(res)}</div><div className="s">{spentCaption(res)}</div></div>
+          <div className="card fact"><div className="k">Verified</div><div className="v">{res ? `${res.verified} of ${res.ended}` : "..."}</div><div className="s">finished pieces of work{res?.unchecked ? `; ${res.unchecked} more say verified, but nobody checked their signature` : ""}</div></div>
+          <div className="card fact"><div className="k">Cost per verified piece</div><div className="v">{perVerifiedText(res)}</div><div className="s">{perVerifiedCaption(res)}</div></div>
         </div>
 
         <div className="card">
-          <h2>Read this number honestly</h2>
-          <p className="plain">Cost per verified change divides all priced spend by the verified runs, so every failed or repeated attempt counts against it. A run with an unpriced session is left out of spend, never counted as $0. The useful view is per piece of work: how many attempts it took, and what the last one cost.</p>
-          {d.workErr ? <div className="err">{d.workErr}</div>
-            : !d.work ? <div className="empty">Loading</div>
-            : work.length === 0 ? <div className="empty">No work recorded yet.</div>
+          <h2>Where it went</h2>
+          <p className="plain">A piece of work is one issue or one task, with every attempt at it. What it cost is the sum of those attempts, the failed ones too. The cost per verified piece divides everything spent on finished work by the pieces that were verified, so work that failed counts against it.</p>
+          {err ? <div className="err">{err}</div>
+            : !w ? <div className="empty">Loading</div>
+            : w.work.length === 0 ? <div className="empty">No work recorded yet.</div>
             : (
               <>
                 <div className="tw"><table>
                   <thead><tr><th>Work</th><th>Result now</th><th className="num">Attempts</th><th className="num">Spent</th><th className="num">Last attempt</th></tr></thead>
-                  <tbody>{work.slice(0, shown).map((w) => (
+                  <tbody>{w.work.map((w) => (
                     <tr key={w.id}>
-                      <td><a className="lnk" href={href.run(w.latest.source_id, w.latest.run_id)}>{w.title}</a>{w.issue_ref || w.origin_repo ? <div className="sub">{w.issue_ref ?? w.origin_repo}</div> : null}</td>
+                      <td><a className="lnk" href={workHref(w)}>{workTitle(w)}</a>{w.issue_ref || w.origin_repo ? <div className="sub">{w.issue_ref ?? w.origin_repo}</div> : null}</td>
                       <td><span className={labelClass(w.label)}>{labelText(w.label)}</span></td>
                       <td className="num">{w.attempts}</td><td className="num">{workMoney(w)}</td><td className="num">{latestMoney(w)}</td>
                     </tr>
                   ))}</tbody>
                 </table></div>
-                {work.length > shown ? <button className="more" onClick={() => setShown((n) => n + PIECES)}>Show {Math.min(PIECES, work.length - shown)} more of {work.length - shown}</button> : null}
-                {d.work.hidden.count > 0 ? <p className="note">{d.work.hidden.count} Loki command{d.work.hidden.count === 1 ? " was" : "s were"} recorded as {d.work.hidden.count === 1 ? "a run" : "runs"} and {d.work.hidden.count === 1 ? "is" : "are"} left out of this table, for example {d.work.hidden.examples.slice(0, 3).map((x) => `"${x}"`).join(", ")}.</p> : null}
+                {left > 0 && onMore ? <button className="more" onClick={onMore}>Show {Math.min(PIECES, left)} more of {left}</button> : null}
+                {w.hidden.count > 0 ? <p className="note">{w.hidden.count} Loki command{w.hidden.count === 1 ? " was" : "s were"} recorded as {w.hidden.count === 1 ? "a run" : "runs"} and {w.hidden.count === 1 ? "is" : "are"} left out of this table, for example {w.hidden.examples.slice(0, 3).map((x) => `"${x}"`).join(", ")}.</p> : null}
               </>
             )}
         </div>
@@ -103,16 +83,8 @@ export function SpendView({ d, runs, prs, bar = null }: { d: SpendData; runs: Ru
 /** HUB FILTERS R2: a run row against a view's filters, client side (the weekly table reads the runs App already holds). Pure. */
 export const runMatches = (r: Pick<RunRow, "origin_repo" | "runner" | "actor" | "model" | "started_at">, f: ViewFilter): boolean =>
   (!f.repo || (r.origin_repo ?? "").toLowerCase() === f.repo.toLowerCase()) && (!f.runner || r.runner?.id === f.runner) && (!f.actor || r.actor === f.actor) && (!f.model || r.model === f.model) && (!f.since || (r.started_at ?? "") >= f.since);
-export function Spend({ runs, tick, prs }: { runs: RunRow[]; tick: number; prs: PrView | null }) {
-  const route = useRoute(), choices = useFilterChoices(), specs = viewSpecs(choices, ["repo", "runner", "actor", "model", "since"]), fv = filterValues(specs, route.query), fk = JSON.stringify(fv); // HUB FILTERS R2
-  const [d, setD] = useState<SpendData>({ stats: null, statsErr: null, cpv: null, cpvErr: null, work: null, workErr: null });
-  useEffect(() => {
-    let alive = true;
-    const put = (p: Partial<SpendData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
-    getStats(fv.since ?? null, fv).then((s) => put({ stats: s, statsErr: null })).catch((e: Error) => put({ statsErr: e.message }));
-    getOutcomes(fv).then((o) => put({ cpv: o.cost_per_verified_usd ?? null, cpvErr: null })).catch((e: Error) => put({ cpvErr: e.message }));
-    getWork({ bucket: "all", repo: fv.repo ?? null, runner: fv.runner, actor: fv.actor, model: fv.model, since: fv.since }).then((w) => put({ work: w, workErr: null })).catch((e: Error) => put({ work: null, workErr: e.message }));
-    return () => { alive = false; };
-  }, [tick, fk]); // eslint-disable-line react-hooks/exhaustive-deps
-  return <SpendView d={d} runs={runs.filter((r) => runMatches(r, fv))} prs={prs} bar={<FilterBar specs={specs} values={fv} onChange={setQuery} />} />;
+export function Spend({ runs, tick }: { runs: RunRow[]; tick: number }) {
+  const route = useRoute(), keys = ["repo", "runner", "actor", "model", "since"] as const, fv = filterValues(viewSpecs(choicesOf(undefined), keys), route.query);
+  const [want, setWant] = useState(PIECES), w = useWork({ ...fv }, tick, want), prs = usePrState(tick);
+  return <SpendView work={w.data} err={w.data ? null : w.error} onMore={() => setWant((n) => n + PIECES)} runs={runs.filter((r) => runMatches(r, fv))} prs={prs} bar={<FilterBar specs={viewSpecs(choicesOf(w.data?.facets), keys)} values={fv} onChange={setQuery} />} />;
 }

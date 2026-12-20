@@ -1,4 +1,5 @@
 // The only file that talks to the control service. Shapes mirror packages/control-plane/src/server/runs.ts (parseRun, listRuns, runDetail).
+import type { GoalRow } from "./lib/model";
 
 /** FC-08: the one display verdict. Mirrors src/server/integrity.ts effectiveVerdict (parity-tested). Plain VERIFIED only for an attested, signature-checked run. */
 export const UNCHECKED_SIG = "VERIFIED (signature not checked)";
@@ -33,6 +34,7 @@ export interface RunRow {
   verdict: Verdict | null; // null while the run is still in progress
   pr_url: string | null;
   pr_draft: boolean | null;
+  pr_state?: PrStateEntry | null; // what GitHub said about pr_url when the Hub last read it; null: not read yet
   cost_usd: number | null; // null when any session was unpriced: show "unpriced", never 0
   partial_usd: number | null;
   measured_sessions: number;
@@ -134,7 +136,7 @@ export async function explainHttp(status: number, serverMessage?: string, code?:
     } catch { /* health unreachable: fall through to the generic sentence */ }
     return `The control service could not find this request${serverMessage ? ` (${serverMessage})` : ""}. Reload this page and try again; if it keeps happening, restart it with \`loki control serve\`.`;
   }
-  if (status === 401) return "The control service needs a sign-in token. Open the link printed by `loki control serve`.";
+  if (status === 401) return "This page is not signed in. Run `loki dashboard` in a terminal.";
   if (status === 403) return "The control service refused this request. Open it from the machine that runs the service.";
   if (status >= 500) return "The control service hit an error. Try again, and check the terminal running `loki control serve` if it keeps happening.";
   return "The control service could not complete this request. Reload this page and try again.";
@@ -275,8 +277,6 @@ export const getKnowledge = (repo: string): Promise<RepoKnowledge> => get<RepoKn
 export interface ProviderRow { id: string; installed: boolean; version: string | null; auth_present: boolean; tiers: Record<string, string | null> }
 export const getProviders = (): Promise<{ providers: ProviderRow[]; catalog_updated: string | null }> => get("/v1/providers");
 
-export interface CostPerVerified { value: number | null; n: number; label: string; spend_usd: number | null; priced_runs: number; unpriced_runs: number; verified_runs: number }
-export const getOutcomes = (f: ViewFilter = {}): Promise<{ cost_per_verified_usd?: CostPerVerified; runs_finished?: number }> => get(`/v1/stats/outcomes${filterQs({ repo: f.repo, runner: f.runner, actor: f.actor, model: f.model, since: f.since })}`);
 
 /** GET /v1/improve/causes: why runs end below VERIFIED, grouped and ranked (loki improve). The shape of loki-ts metrics/improve_causes.ts CausesReport. */
 export interface CauseGroup {
@@ -370,28 +370,41 @@ export const listAudit = (cursor: string | null, limit = 50, f: ViewFilter = {})
 
 // Loki Hub contract (fixed API; the Server lane implements the routes). Every call rejects with HttpError, and a view reads status 404 as
 // "this control service does not serve this yet": an older server answers 404 for all four, and the page says so instead of crashing.
-export type WorkBucket = "needs" | "running" | "delivered" | "all";
+export type WorkBucket = "needs" | "running" | "delivered" | "history" | "all";
 export interface WorkAttempt { source_id: string; run_id: string; change_id?: string; started_at: string | null; label: string; cost_usd: number | null; elapsed_s: number | null }
-export interface WorkLatest { source_id: string; run_id: string; status: string; current_stage: string | null; started_at: string | null; ended_at: string | null; cost_usd: number | null; elapsed_s: number | null; pr_url: string | null; pr_draft: boolean | null }
+export interface WorkLatest { source_id: string; run_id: string; status: string; current_stage: string | null; started_at: string | null; ended_at: string | null; cost_usd: number | null; elapsed_s: number | null; pr_url: string | null }
+/** The pull request of a piece of work: the newest attempt's that has one. state null: GitHub has not been read yet. */
+export interface WorkPr { url: string; state: "merged" | "open" | "closed" | null; draft: boolean | null; checked_at: string | null }
 /** One piece of work: every run that shares an issue_ref, or one run with none. label is the latest attempt's display label, or RUNNING. runs are newest first, at most 50. */
 export interface WorkItem {
   id: string; change_id?: string; issue_ref: string | null; title: string; origin_repo: string | null; label: string; reason: string | null;
   folder?: string; // as RunRow.folder
   /** The items that hold a PARTIAL latest attempt's label (kind and raw line, the server's holdingItems); null on any other label or an older server. */
   holds?: HoldRef[] | null;
-  bucket: Exclude<WorkBucket, "all">; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
+  /** The list it is on, decided by the server (routes/work.ts waitingOf); waiting says on what and why in one sentence, null when it waits on nobody; ack is who marked the newest attempt as seen. */
+  bucket: Exclude<WorkBucket, "all">; waiting?: { on: string; why: string } | null; ack?: { by: string; at: string } | null; pr?: WorkPr | null; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
 }
-export interface WorkCounts { needs: number; running: number; delivered: number; all: number }
+export type WorkCounts = Record<WorkBucket, number>;
+/** The pieces of work of a period and what they came to: the one count of what was verified. cost_per_verified_usd is what all finished, fully priced work cost over the pieces of it that were verified, cost_per_verified_n says how many. */
+export interface WorkResults { since: string | null; pieces: number; ended: number; running: number; verified: number; /** say VERIFIED, with a signature this Hub did not check: not counted as verified */ unchecked: number; spend_usd: number; unpriced: number; cost_per_verified_usd: number | null; cost_per_verified_n: number }
+/** Every person, model, runner and repository the store holds (more: the store holds more than it lists). */
+export interface Facet { values: { value: string; n: number; name?: string | null }[]; more: boolean }
+export type WorkFacets = Record<"actors" | "models" | "runners" | "repos", Facet>;
 /** hidden: rows that are not work (a Loki command line recorded as a run); never a run with an issue_ref, a pull request or a receipt. */
 /** What this Hub can do from this page (routes/work.ts WorkCaps): act routes registered and the caller on this machine, the queue on, and for one
  *  attempt whether its repository folder is on this machine (null: not asked). Absent on an older server: every control is drawn as before. */
 export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null }
-export interface WorkResponse { work: WorkItem[]; counts: WorkCounts; hidden: { count: number; examples: string[] }; caps?: WorkCaps }
+/** total and runs: the pieces of work this list holds and the runs behind them, over every page; next_cursor: where the next page starts, null at the end. goals: the long goals of this list
+ *  (first page). facets: first page. checking: the Hub is reading pull requests from GitHub right now, so a later answer may differ. */
+export interface WorkResponse {
+  work: WorkItem[]; goals?: GoalRow[]; counts: WorkCounts; results?: WorkResults; total: number; runs?: number; next_cursor: string | null; facets?: WorkFacets; checking?: boolean;
+  hidden: { count: number; examples: string[] }; caps?: WorkCaps;
+}
 /** GET /v1/work/:id: one piece of work by any attempt's change id, with every attempt and the caps. */
 /** What this Hub can do (the caps GET /v1/work sends), read from the smallest list. Null from an older server that sends none. */
-export const getWorkCaps = (): Promise<WorkCaps | null> => getWork({ bucket: "running" }).then((w) => w.caps ?? null);
-export const getWorkItem = (id: string): Promise<{ work: WorkItem; caps?: WorkCaps }> => get(`/v1/work/${encodeURIComponent(id)}`);
-export interface WorkQuery { bucket?: WorkBucket; repo?: string | null; q?: string; include_hidden?: boolean; runner?: string; actor?: string; model?: string; since?: string } // RELEASE C: runner, actor, model, since
+export const getWorkCaps = (): Promise<WorkCaps | null> => getWork({ bucket: "running", limit: 1 }).then((w) => w.caps ?? null);
+export const getWorkItem = (id: string): Promise<{ work: WorkItem; caps?: WorkCaps; checking?: boolean }> => get(`/v1/work/${encodeURIComponent(id)}`);
+export interface WorkQuery { bucket?: WorkBucket; repo?: string | null; q?: string; include_hidden?: boolean; runner?: string; actor?: string; model?: string; since?: string; label?: string; limit?: number; cursor?: string }
 /** GET /v1/work. */
 export function getWork(w: WorkQuery = {}): Promise<WorkResponse> {
   const q = new URLSearchParams();
@@ -399,10 +412,15 @@ export function getWork(w: WorkQuery = {}): Promise<WorkResponse> {
   if (w.repo) q.set("repo", w.repo);
   if (w.q && w.q.trim()) q.set("q", w.q.trim());
   if (w.include_hidden !== undefined) q.set("include_hidden", w.include_hidden ? "1" : "0");
-  for (const k of ["runner", "actor", "model", "since"] as const) if (w[k]) q.set(k, w[k]!);
+  for (const k of ["runner", "actor", "model", "since", "label", "cursor"] as const) if (w[k]) q.set(k, w[k]!);
+  if (w.limit) q.set("limit", String(w.limit));
   const s = q.toString();
   return get<WorkResponse>(`/v1/work${s ? `?${s}` : ""}`);
 }
+/** Mark a piece of work as seen: the run id is the attempt on screen, so a newer one is never marked unseen (409 newer_attempt). */
+export const ackWork = (id: string, runId: string): Promise<{ ok: boolean; by: string; at: string }> => postJson(`/v1/work/${encodeURIComponent(id)}/ack`, { run_id: runId });
+/** Take the mark back. */
+export async function unackWork(id: string): Promise<void> { await failIfNotOk(await fetch(`${base()}/v1/work/${encodeURIComponent(id)}/ack`, { method: "DELETE", headers: authHeaders() })); }
 
 /** One thing that holds the label (holds is always true here), with the named file's change between the run's base and head: at most 200 lines and 20 kB. */
 export interface CheckDiff { added: number; removed: number; truncated: boolean; lines: string[] }

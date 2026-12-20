@@ -136,7 +136,7 @@ export function Runners({ tick = 0 }: { tick?: number }) {
     getRunners(server).then((r) => put({ rows: r.runners, thresholds: r.thresholds, err: null, missing: false, hiddenGone: r.hidden_gone ?? 0 }))
       .catch((e: unknown) => put({ rows: null, err: (e as Error).message, missing: notServed(e) }));
     getFleetSummary().then((f) => put({ fleet: typeof f.total_runs === "number" && (f.total_runs > 0 || (f.skipped_folders ?? 0) > 0) ? f : null })).catch(() => put({ fleet: null }));
-    getWork({ bucket: "running" }).then((w) => put({ runningNow: w.counts.running })).catch(() => put({ runningNow: null })); // the Running list's own count
+    getWork({ limit: 1 }).then((w) => put({ runningNow: w.counts.running })).catch(() => put({ runningNow: null })); // the Running list's own count
     // With tenancy on, only the owner may forget; tenancy off (no whoami route) means this page is the owner's.
     void probeWhoami().then(({ status, body }) => { if (alive) setOwner(!(status === 200 && (body as { kind?: string } | null)?.kind !== "owner")); });
     return () => { alive = false; };

@@ -1,6 +1,6 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
-import { useEffect, useMemo, useRef, useState } from "react";
-import { EmptyState, Loading, RepoUnknown, Shell } from "./components/Shell";
+import { useEffect, useRef, useState } from "react";
+import { EmptyState, Loading, RepoUnknown, Shell, SignIn } from "./components/Shell";
 import { WorkList } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
 import { NewWork } from "./components/NewWork";
@@ -12,50 +12,18 @@ import { Palette, paletteActions } from "./components/Palette";
 import { Checks } from "./components/Checks";
 import { Goals } from "./components/Goals";
 import { VerifySetup } from "./components/VerifySetup";
-import { Repo, RepoView, type RepoData } from "./components/Repo";
+import { Repo } from "./components/Repo";
 import { Runners } from "./components/Runners";
 import { GetStarted } from "./components/GetStarted";
-import { getKnowledge, getService, getWork, type WorkCounts, type WorkItem } from "./api";
-import { inFolder, useData, readGoals, useGoals, usePrState, useRedChecks, useRepoKnown, useTableLabels, useTenancy, useTheme } from "./lib/data";
-import { countsWithGoals, goalInRepo, isRunning, releaseLine, repoName, runKey, tabTitle, TITLES, VIEWS, workCounts, workInRepo, type GoalRow, type PrView, type View } from "./lib/model";
+import { getService } from "./api";
+import { useData, readGoals, useGoals, usePrState, useRedChecks, useRepoKnown, useTableLabels, useTenancy, useTheme, useWork } from "./lib/data";
+import { isRunning, releaseLine, runKey, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { href, HUB_TITLES, parse, useRoute } from "./lib/router";
 
-type ListView = "needs" | "running" | "delivered" | "all";
 const isListView = (v: View): v is ListView => v in VIEWS;
-
-/** The sidebar counts from GET /v1/work (one per piece of work), counted the way the list picks its rows (shelfOf) with the same repository filter
- *  (a full name asked of the server, a short name matched here), so a count and the list under it always agree. Null until read. */
-function useWorkCounts(tick: number, repo: string | null, pr: PrView | null, folders: Readonly<Record<string, string>>, goals?: readonly GoalRow[]): WorkCounts | null {
-  const [items, setItems] = useState<WorkItem[] | null>(null);
-  useEffect(() => {
-    let alive = true;
-    getWork({ bucket: "all", repo: repo && repo.includes("/") ? repo : null })
-      .then((w) => { if (alive) setItems(repo && !repo.includes("/") ? w.work.filter((i) => workInRepo(inFolder(i, i.latest.source_id, folders), repo)) : w.work); })
-      .catch(() => { if (alive) setItems(null); });
-    return () => { alive = false; };
-  }, [tick, repo]); // eslint-disable-line react-hooks/exhaustive-deps -- folders arrive with the tick
-  return useMemo(() => (items ? workCounts(items, pr, goals) : null), [items, pr, goals]);
-}
-
-/** The page of a folder whose runs name no GitHub repository: the same page a repository has, from the work made in that folder. The server's own
- *  repository filter goes by owner/name, so the pieces are picked here. */
-function FolderRepo({ name, folders, tick, onShowWork, onHandIn }: { name: string; folders: Readonly<Record<string, string>>; tick: number; onShowWork: (r: string) => void; onHandIn: (r: string) => void }) {
-  const [d, setD] = useState<RepoData>({ work: null, workErr: null, know: null, knowErr: null });
-  useEffect(() => {
-    let alive = true;
-    const put = (p: Partial<RepoData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
-    getWork({ bucket: "all" }).then((w) => put({ work: w.work.map((i) => inFolder(i, i.latest.source_id, folders)).filter((i) => repoName(i) === name), workErr: null }))
-      .catch((e: unknown) => put({ work: null, workErr: (e as Error).message }));
-    getKnowledge(name).then((know) => put({ know, knowErr: null })).catch((e: unknown) => put({ know: null, knowErr: (e as Error).message }));
-    return () => { alive = false; };
-  }, [name, tick]); // eslint-disable-line react-hooks/exhaustive-deps -- folders arrive with the tick
-  return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn}
-    issues={<div className="card"><h3>Open issues</h3><p className="plain">Loki recorded no GitHub repository for this folder, so it has no issues to list.</p></div>} />;
-}
 
 export function App() {
   const d = useData();
-  const prs = usePrState(d.tick);
   const route = useRoute();
   const [theme, toggleTheme] = useTheme();
   const tenancy = useTenancy();
@@ -111,15 +79,12 @@ export function App() {
     return () => removeEventListener("keydown", on);
   }, []);
 
-  // Goals that wait on a person join Needs you: counted here and listed first there. They are read apart (lib/data.ts useGoals) and never held up for.
-  // A goal stands for its own part runs, so those are left out of every list and count (one rule, partOfGoal, for the count and the list).
-  const goalsRead = useGoals(d.tick), allGoals = goalsRead.data?.programs;
+  // The goals are read apart (lib/data.ts useGoals) and never held up for; once the Hub has read them its lists and counts hold them, so both are asked again then.
+  const goalsRead = useGoals(d.tick), allGoals = goalsRead.data?.programs, tick = `${d.tick} ${goalsRead.data?.read_at ?? ""}`;
   // Leaving a goal's page is when an answer may have just been sent: read again at once, so Needs you never says a question waits that was answered.
   const wasGoal = useRef(false);
   useEffect(() => { const on = route.hub === "goals" && !!route.goal; if (wasGoal.current && !on) readGoals(true); wasGoal.current = on; }, [route.hub, route.goal]);
-  const goals = useMemo(() => (repo && allGoals ? allGoals.filter((g) => goalInRepo(g, repo)) : allGoals), [allGoals, repo]); // a repository filter narrows goals too
-  const work = useWorkCounts(d.tick, repo, prs, d.folders, goals);
-  const counts: Record<string, number> = work ? countsWithGoals({ ...work }, goals) : {};
+  const counts: Record<string, number> = useWork({ limit: 1, repo }, tick, 1).data?.counts ?? {}; // the sidebar and the tab title: the server's own counts, as the lists have them
   const repos = d.repos;
   const red = useRedChecks(repos, d.tick);
   const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
@@ -134,8 +99,10 @@ export function App() {
   const hub = route.hub === "goals" ? null : route.hub ?? null; // a goal opens beside its list, as a piece of work does
   const isPage = !!hub || view === "spend" || view === "setup" || view === "causes" || orgOn;
   const [title, sub] = VIEWS[listView];
-  const page = hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : isPage ? TITLES[view] : TITLES[listView];
+  const page = d.signedOut ? "Sign in" : hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : isPage ? TITLES[view] : TITLES[listView];
   useEffect(() => { document.title = tabTitle(counts["needs"], page); }, [counts["needs"], page]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (d.signedOut) return <SignIn here={/^(127\.|localhost$|\[::1\]$)/.test(location.hostname)} />;
 
   let main;
   const showWork = (r: string): void => { setRepo(r); location.hash = href.view("all"); };
@@ -143,12 +110,11 @@ export function App() {
   if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
   else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
-  else if (hub === "repo" && repos.includes(route.repo ?? "") && Object.values(d.folders).includes(route.repo ?? "")) main = <div className="body"><FolderRepo key={route.repo} name={route.repo!} folders={d.folders} tick={d.tick} onShowWork={showWork} onHandIn={handIn} /></div>;
-  else if (hub === "repo") main = <div className="body"><Repo name={route.repo ?? ""} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
+  else if (hub === "repo") main = <div className="body"><Repo key={route.repo} name={route.repo ?? ""} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
   else if (hub === "runners") main = <div className="body"><Runners tick={d.tick} /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="body"><section className="page"><div className="dwrap"><div className="err" role="alert">{d.error}</div><div className="btns"><button className="btn" onClick={d.reload}>Try again</button></div></div></section></div>;
-  else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} prs={prs} /></div>;
+  else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} /></div>;
   else if (view === "causes") main = <div className="body"><Causes repo={repo} finished={d.runs.filter((r) => !isRunning(r)).length} /></div>;
   else if (view === "setup") main = <div className="body"><Settings repos={repos} tick={d.tick} /></div>;
   else if (orgOn) main = <div className="body"><Org tab={route.org ?? "members"} who={tenancy.who} /></div>;
@@ -160,7 +126,7 @@ export function App() {
   );
   else main = (
     <div className="body" id="body">
-      <WorkList goalsState={goalsRead} title={title} sub={d.loading ? "Loading" : sub} rows={d.runs} bucket={listView} tick={d.tick} selected={sel} selectedWork={route.work?.id ?? null} selectedGoal={route.goal ?? null} filter={repo} folders={d.folders} onClearFilter={() => setRepo(null)} prs={prs} goals={goals} />
+      <WorkList goalsState={goalsRead} title={title} sub={d.loading ? "Loading" : sub} bucket={listView} tick={tick} selected={sel} selectedWork={route.work?.id ?? null} selectedGoal={route.goal ?? null} filter={repo} folders={d.folders} onClearFilter={() => setRepo(null)} />
       {route.run
         ? <WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick}
             onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} />
