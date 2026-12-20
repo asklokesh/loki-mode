@@ -200,7 +200,7 @@ export function listWork(db: Db, q: WorkQuery) {
       id: w.id, change_id: changeOf(latest), issue_ref: latest.issueRef, title: titleFor(w), origin_repo: w.list.map((r) => r.originRepo).find((o) => !!o) ?? null,
       label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, ack: w.ack, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
-      pr: latest.prUrl ? { url: latest.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? null, checked_at: pr?.checked_at ?? null } : null,
+      pr: latest.prUrl ? { url: latest.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? lp.pr_draft, checked_at: pr?.checked_at ?? null } : null,
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
         started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl,
