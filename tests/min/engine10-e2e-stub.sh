@@ -6030,6 +6030,8 @@ out.op2 = `${tree !== t2},${b.ran?.by},${b.ran?.n},${b.ran?.vars.join("+")},${cr
 appendFileSync(`${R}/package.json`, "\n"); const f = await pr.testFileResult(R, RUN, sg.resultTree(R), { ...t, cmd: "/usr/bin/false" }, undefined, env);
 out.op5 = `${f.ran?.result},${f.why}`;
 process.env.DATABASE_URL = "postgres://prod"; process.env.APP_MODE = "x"; const pe = cr.plainTestEnv(); out.op6 = `${"DATABASE_URL" in pe},${pe.APP_MODE}`;
+const sn = (s: string): string => { const n = pr.serviceNames(s); return `${n.postgres}/${n.redis}/${n.other}`; }, e1 = "process.env.";
+out.op7 = [`import pg from 'pg'; ${e1}ORDERS_ADMIN_URL`, `import pg from "pg"; ${e1}DATABASE_URL; ${e1}PAYMENTS_API_URL`, `${e1}ORDERS_ADMIN_URL`, `import pg from 'pg'; ${e1}IT_REDIS_URL`].map(sn).join(" ");
 console.log(JSON.stringify(out));
 TS
 OP="$(cd "$ROOT/loki-ts" && OP_SRC="$ROOT/loki-ts/src" OPD="$OPD" OP_COUNT="$OPD/count" bun "$T/oneproof.ts" 2>"$OPD/err" | tail -1)"
@@ -6041,6 +6043,7 @@ case "$(opv op1)" in "2,proof,1,api,ALERTS_IT_DATABASE_URL,bun test ./tests/aler
 [ "$(opv op4)" = 0 ] && ok "one proof OP4: a failing run behind a pipe that exits 0 is no result for the test file" || bad "OP4: got $(opv op4)"
 case "$(opv op5)" in "fail,Loki started an empty PostgreSQL for it (ALERTS_IT_DATABASE_URL) and it failed there: "*) ok "one proof OP5: a test that still cannot run says what was started for it, never a guess" ;; *) bad "OP5: got $(opv op5)" ;; esac
 [ "$(opv op6)" = "false,x" ] && ok "one proof OP6: the person's own database address never reaches a test Loki runs" || bad "OP6: got $(opv op6)"
+[ "$(opv op7)" = "ORDERS_ADMIN_URL// DATABASE_URL//PAYMENTS_API_URL //ORDERS_ADMIN_URL /IT_REDIS_URL/" ] && ok "one proof OP7: an address under a name of its own is the database's when the file opens PostgreSQL itself, never another service's" || bad "OP7: got $(opv op7)"
 # A CAUSE ON EVERY HOLD, and one proof through the engine (seal.ts, fix_in_run.ts, verify.ts). The change comes with a test that needs a service nobody gave
 # it (SVC_URL). HC-1: no proof runs it, so the hold is the machine's and no session is spent on it. HC-2: the proof runs it, and that result is the check's.
 # Plants:

@@ -19,7 +19,7 @@ Starting work:
 - An issue whose work is already on the branch ends without a build. To build it anyway, use `--fresh`.
 - Large issues no longer start many agents by themselves. Set `LOKI_E10_ULTRACODE=1` when you want that.
 - A start stops when Loki cannot reserve the issue on GitHub. Add `--no-pr` to keep the work on your machine.
-- `loki resume` really goes on with the run, and its exit code is the run's.
+- Going on with a stopped run is `loki start` again, and its exit code is the run's.
 
 What Loki publishes:
 
@@ -28,7 +28,7 @@ What Loki publishes:
 - `loki/receipt` is the one status Loki sets. If your branch rules require `loki/deep-verify`, require `loki/receipt` instead.
 - Loki no longer adds `.loki-knowledge` files or lines in `AGENTS.md` and `CLAUDE.md` to your pull requests.
 - Tests that Loki runs do not see your shell's `DATABASE_URL` or `REDIS_URL`. Loki starts a throwaway PostgreSQL or Redis when a test asks for one and the program is installed.
-- A code change whose proof showed nothing is never VERIFIED. `LOKI_MUTATION_STRICT` and `LOKI_MUTATION_PROOF` do nothing any more.
+- A code change whose proof showed nothing is never VERIFIED. The two settings that turned this off are gone.
 
 The Hub and the command line:
 

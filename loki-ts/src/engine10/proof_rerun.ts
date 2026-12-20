@@ -643,9 +643,11 @@ const SET_VAR = /^([A-Za-z_]\w*)=('[^']*'|"[^"]*"|[^\s'"]*)(?:\s+|$)/;
 const testKey = (tree: string, command: string, cwd: string): ReturnType<typeof checkRecordKey> => checkRecordKey(tree, command.replace(/^env\s+((?:-u\s+\S+\s+)+)/, "env ").replace(/^env\s+(?![A-Za-z_]\w*=)/, ""), cwd);
 /** The variables a test file reads that name a service, an address or a key somebody has to give it; the databases and Redis Loki can start are listed apart. */
 const ENV_READ = /(?:process\.env(?:\.|\[\s*["'])|Bun\.env\.|environ(?:\.get\(\s*|\[\s*)["']|getenv\(\s*["']|ENV(?:\.fetch\(|\[)\s*["'])([A-Z][A-Z0-9_]*)/g;
+const OPENS_PG = /(?:from|require\(|import)\s*["'(]?(?:pg|postgres|pg-promise|psycopg2?|asyncpg)\b/, OTHER_ADDRESS = /API|APP|BASE|WEB|SITE|HTTP|HOOK|CALLBACK|ORIGIN|ENDPOINT|PROXY|SERVER|SERVICE|MONGO|MYSQL|MARIA|AMQP|RABBIT|KAFKA|NATS|ELASTIC|SEARCH|S3|BUCKET/;
 export function serviceNames(src: string): { postgres: string[]; redis: string[]; other: string[] } {
   const all = [...new Set([...src.matchAll(ENV_READ)].map((m) => m[1]!))].filter((n) => /_(?:URL|URI|DSN|HOST|PORT|KEY|TOKEN)$|^PG(?:HOST|PORT)$/.test(n)), can = all.filter((n) => /_(?:URL|URI|DSN)$|^(?:PG|REDIS_)(?:HOST|PORT)$/.test(n));
-  const postgres = can.filter((n) => /DATABASE|POSTGRES|^PG|_DB_|^DB_/.test(n)), redis = can.filter((n) => /REDIS/.test(n));
+  // An address with a name of its own (ORDERS_ADMIN_URL) in a file that opens PostgreSQL itself is that PostgreSQL's, unless the name says it is another thing's.
+  const redis = can.filter((n) => /REDIS/.test(n)), postgres = can.filter((n) => /DATABASE|POSTGRES|^PG|_DB_|^DB_/.test(n) || (OPENS_PG.test(src) && /_(?:URL|URI|DSN)$/.test(n) && !OTHER_ADDRESS.test(n) && !redis.includes(n)));
   return { postgres, redis, other: all.filter((n) => !postgres.includes(n) && !redis.includes(n)) };
 }
 /** A check that started its runner and ran no test (NO_TESTS_REASON), for a reason that is not Loki's own. */

@@ -485,6 +485,8 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_AUDIT_VERIFIER", type: "path", unset: "an installed loki", desc: "The program verify.sh in an --audit archive runs to check it.", group: "safety" },
   { name: "LOKI_PROJECT_SETTINGS", type: "bool", unset: "off: the repo's own Claude settings are not loaded; its instruction files are put in the prompt", desc: "Set to 1 to load the repo's Claude settings too.", group: "safety" },
   { name: "LOKI_BUDGET_LIMIT", config: "budgets.per_run", flag: "--max-cost", type: "string", unset: "no cap: a run stops when it is done or makes no progress", desc: "A spend cap in USD for one run. A value Loki cannot read stops the run before it spends anything.", group: "spend" },
+  { name: "LOKI_E10_ULTRACODE", type: "bool", unset: "off: one session builds", desc: "Set to 1 to let the build session start many agents of its own. It costs more.", group: "run" },
+  { name: "LOKI_E10_COMMIT_HOOK_BYPASS", type: "bool", unset: "off: a commit hook that refuses is obeyed", desc: "Set to 1 to commit past a hook that refuses Loki's commit.", group: "safety" },
   { name: "LOKI_E10_CAP_S", config: "budgets.run_cap_s", flag: "--max-duration", type: "int", unset: "no cap", desc: "A run time cap in seconds.", group: "spend" },
   { name: "LOKI_RUN_DEADLINE_S", flag: "--max-time", type: "int", unset: "no limit", desc: "An outer wall-clock limit in seconds that the run finishes inside, sealing what is done with a draft pull request.", group: "spend" },
   { name: "LOKI_COST_PROFILE", flag: "--cost", type: "enum", values: ["lean", "off"], unset: "off", desc: "lean is the opt-in cost profile; off is the default.", group: "spend" },
