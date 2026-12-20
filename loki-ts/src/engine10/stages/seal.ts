@@ -322,24 +322,26 @@ export const commitStage: Stage = {
     if ((await git(ctx, ["diff", "--cached", "--quiet"])).code === 0) return { status: "completed", data: { committed: false, scope_notes: notes, ...late, ...format } };
     const title = (str(ctx.outputs().intake?.title) ?? `run ${ctx.runId}`).split("\n")[0]!.slice(0, 72);
     const trailers = [`Loki-Run: ${ctx.runId}`, ...aiTrailers({ runId: ctx.runId, provider: ctx.provider, model: externalRun(ctx.outputs()) ? EXTERNAL_MODEL_LABEL : ctx.model, receiptRel: receiptRel(ctx) })].join("\n");
-    const verified = (await git(ctx, ["write-tree"])).out.trim(), kept = staged.filter(({ f, st }) => !dropped.has(f) && st !== "D").map(({ f }) => f), before = (await git(ctx, ["rev-parse", "HEAD"])).out.trim(); // the tree verify judged, before any hook can restage it
+    const verified = (await git(ctx, ["write-tree"])).out.trim(), kept = staged.filter(({ f, st }) => !dropped.has(f) && st !== "D").map(({ f }) => f); // the tree verify judged, before any hook can restage it
     const commit = (subject: string, hooks = true) => git(ctx, [...(hooks ? [] : ["-c", "core.hooksPath=/dev/null"]), "commit", "-q", "-m", subject, "-m", trailers], { repoDrivers: true, userHooks: true }, 120000); // a repo pre-commit hook (lint-staged) can take longer than 20 s
     const putBack = async (): Promise<void> => { // a hook that ran a formatter and restaged leaves the index changed: the verified tree and the run's own files, never a dropped (user) file
       await git(ctx, ["read-tree", verified]);
       for (let i = 0; i < kept.length; i += 200) await git(ctx, ["checkout-index", "-f", "--", ...kept.slice(i, i + 200)], { repoDrivers: true });
     };
-    // THE REPOSITORY'S COMMIT HOOK decides: a refusal is obeyed. The same commit with hooks off, made and taken back, only shows that a hook was the cause (a
-    // signing or git fault is not one). Then the subject is tried once in the typed form many commit rules ask for; a hook that still refuses is handed
+    // THE REPOSITORY'S COMMIT HOOK decides: a refusal is obeyed. A commit object of the same tree that no branch points at, signed as the person's
+    // own would be, only shows that a hook was the cause (a signing or git fault is not one). Then the subject is tried once in the typed form many commit rules ask for; a hook that still refuses is handed
     // back to the session in its own words (machine.ts), and holds the change when the session cannot satisfy it. Only an operator's own
     // LOKI_E10_COMMIT_HOOK_BYPASS=1 commits past it.
     let hookNote: string[] = [], c = await commit(`loki: ${title}`);
     if (c.code !== 0) {
       const error = gitErrorLine(c.err), failed = (data: Obj): StageResult => ({ status: "failed", data: { commit_error: error, ...data }, reason: data.hook_refused ? "the repository's commit hook refused the change" : "git commit failed" });
       if (!/^[0-9a-f]{40,64}$/.test(verified)) return failed({});
-      await putBack(); if ((await commit(`loki: ${title}`, false)).code !== 0) return failed({});
-      if (commitHookBypassOn()) hookNote = [hookBypassNote(c.err)];
+      await putBack();
+      const sign = (await git(ctx, ["config", "--type=bool", "commit.gpgSign"], { userHooks: true })).out.trim() === "true" ? ["-S"] : [];
+      if ((await git(ctx, ["commit-tree", ...sign, "-p", "HEAD", "-m", `loki: ${title}`, verified], { userHooks: true })).code !== 0) return failed({});
+      if (commitHookBypassOn()) { if ((await commit(`loki: ${title}`, false)).code !== 0) return failed({}); hookNote = [hookBypassNote(c.err)]; }
       else {
-        await git(ctx, ["update-ref", "HEAD", before]); await putBack(); c = await commit(typedSubject(title));
+        c = await commit(typedSubject(title));
         if (c.code !== 0) { const words = gitErrorLine(c.err); await putBack(); return failed({ hook_refused: words }); }
       }
     }
