@@ -202,15 +202,6 @@ if [ -f "$_LOKI_SCRIPT_DIR/lib/config-map.sh" ]; then
     source "$_LOKI_SCRIPT_DIR/lib/config-map.sh"
 fi
 
-# v8.1: one-switch SDK activation resolver (LOKI_SDK_MODE=off|judges|full,
-# default off). Idempotent; bin/loki sources+resolves it too. Sourced here so any
-# in-CLI SDK judge site sees the resolved per-site flags. No-op when mode unset.
-if [ -f "$_LOKI_SCRIPT_DIR/lib/sdk-mode.sh" ]; then
-    # shellcheck source=autonomy/lib/sdk-mode.sh
-    source "$_LOKI_SCRIPT_DIR/lib/sdk-mode.sh"
-    loki_sdk_resolve_mode
-fi
-
 # Resolve the script's real path (handles symlinks)
 resolve_script_path() {
     local script="$1"
@@ -8504,34 +8495,13 @@ cmd_secrets() {
                 fi
             done
             ;;
-        validate)
-            echo "Validating API keys..."
-            python3 -c "
-import sys
-sys.path.insert(0, '$(dirname "$(dirname "$(resolve_script_path "$0")")")')
-from dashboard.secrets import load_secrets
-result = load_secrets()
-for name, info in result.items():
-    status = 'OK' if info['valid_format'] else 'INVALID'
-    source = info['source']
-    masked = info['masked']
-    warning = info.get('warning', '')
-    if info['set']:
-        print(f'  {name}: {status} ({masked}, source: {source})')
-        if warning:
-            print(f'    WARNING: {warning}')
-    else:
-        print(f'  {name}: NOT SET')
-" 2>/dev/null || echo "  (Python validation unavailable, showing basic status)"
-            ;;
         help)
-            echo "Usage: loki secrets [status|validate|help]"
+            echo "Usage: loki secrets [status|help]"
             echo ""
             echo "Manage API keys and credentials."
             echo ""
             echo "Commands:"
             echo "  status    Show which API keys are configured (default)"
-            echo "  validate  Validate API key formats"
             echo "  help      Show this help"
             echo ""
             echo "Secret Loading Priority:"

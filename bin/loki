@@ -65,21 +65,12 @@ case "${1:-}" in
         ;;
 esac
 
-# v8.1: resolve the one-switch SDK mode (LOKI_SDK_MODE=off|judges|full) into the
-# per-site LOKI_SDK_* flags HERE, in the outermost shim, so every child (bash or
-# Bun) reads the same resolved flags. Same idempotent lib all three entrypoints
-# source. No-op when the mode is unset.
 # LOKI_SDK_LOOP once routed `loki start` to a separate Bun loop; that loop is gone and every start runs
-# the default engine. Read the user's own value before the mode resolver can set it.
+# the default engine.
 if [ "${1:-}" = "start" ]; then
     case "${LOKI_SDK_LOOP:-}" in
         1|true) echo "loki: LOKI_SDK_LOOP no longer selects a separate loop; the default engine is Loki 10 (engine10)." >&2 ;;
     esac
-fi
-if [ -f "$REPO_ROOT/autonomy/lib/sdk-mode.sh" ]; then
-    # shellcheck source=../autonomy/lib/sdk-mode.sh
-    source "$REPO_ROOT/autonomy/lib/sdk-mode.sh"
-    loki_sdk_resolve_mode
 fi
 
 # v7.89.0 telemetry TTY fix (council cH_r1): resolve interactivity EXACTLY ONCE

@@ -416,4 +416,13 @@ else
     echo "SKIP: comment-swallow check (typescript is not installed under loki-ts/node_modules)"
 fi
 
+# A python -c block in the bash CLI imports a module that is in the tree. `loki secrets validate` once imported dashboard.secrets (gone) with the
+# error sent to /dev/null, so the command printed "unavailable" on every machine. Planted defect: add `from dashboard.secrets import load_secrets`
+# to a python3 -c block in autonomy/loki.
+imp_bad=""
+for m in $(grep -ohE '(from|import) dashboard\.[a-z_]+' "$ROOT"/autonomy/loki "$ROOT"/autonomy/*.sh "$ROOT"/autonomy/lib/*.sh "$ROOT"/bin/loki | awk '{print $2}' | sort -u | sed 's/^dashboard\.//'); do
+    [ -f "$ROOT/dashboard/$m.py" ] || imp_bad="$imp_bad dashboard.$m"
+done
+[ -z "$imp_bad" ] && ok "every dashboard module the bash CLI imports exists" || bad "the bash CLI imports a module that is not in the tree:$imp_bad"
+
 finish

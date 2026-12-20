@@ -13,14 +13,8 @@ import { runVersion } from "./commands/version.ts";
 import { runProvider } from "./commands/provider.ts";
 import { runKnowledge, runMemory } from "./commands/memory.ts";
 import { installCrashHandlers } from "./runner/crash.ts";
-import { resolveSdkMode } from "./runner/sdk_mode.ts";
 
 async function dispatch(argv: readonly string[]): Promise<number> {
-  // v8.1: resolve the one-switch SDK mode (LOKI_SDK_MODE=off|judges|full) into
-  // the per-site LOKI_SDK_* flags before any Bun SDK site reads them. Mirror of
-  // the bash resolver (bin/loki and autonomy/loki source autonomy/lib/sdk-mode.sh). No-op when the
-  // mode is unset; an explicit per-site flag always wins. See runner/sdk_mode.ts.
-  resolveSdkMode();
   const cmd = argv[0];
   const rest = argv.slice(1);
 

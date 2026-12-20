@@ -383,7 +383,7 @@ no_legacy "$REPO" "LOKI_PROVIDER=foo"
 echo "TEST: newcomer path (one start decision: autonomy/route.sh; no separate Bun loop)"
 # bin/loki + route.sh in a copy whose bun and bash CLI print the argv they were handed, so each case shows where it went.
 RT="$T/route-root"; mkdir -p "$RT/bin" "$RT/providers" "$RT/autonomy/lib" "$RT/loki-ts/dist" "$T/route-sb"
-cp bin/loki "$RT/bin/loki"; cp autonomy/route.sh "$RT/autonomy/route.sh"; cp autonomy/lib/sdk-mode.sh "$RT/autonomy/lib/sdk-mode.sh"; cp VERSION "$RT/VERSION"; cp providers/loader.sh "$RT/providers/loader.sh"
+cp bin/loki "$RT/bin/loki"; cp autonomy/route.sh "$RT/autonomy/route.sh"; cp VERSION "$RT/VERSION"; cp providers/loader.sh "$RT/providers/loader.sh"
 printf '// stub\n' > "$RT/loki-ts/dist/loki.js"
 printf '#!/usr/bin/env bash\necho "BASH: $*"\n' > "$RT/autonomy/loki"
 printf '#!/usr/bin/env bash\n[ "${1:-}" = --version ] && { echo 1.3.13; exit 0; }\na=(); for x in "$@"; do case "$x" in --no-env-file|--config=/dev/null|*/loki-ts/dist/loki.js) ;; *) a+=("$x") ;; esac; done\necho "BUN: ${a[*]}"\n' > "$T/route-sb/bun"
