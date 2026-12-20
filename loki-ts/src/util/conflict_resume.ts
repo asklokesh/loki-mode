@@ -374,7 +374,7 @@ export const resumeForSelfReview = (ctx: RunContext, first: SessionRunOptions, f
 /** Q1 PROVE repair (stages/prove.ts, LOKI_E10_PROVE_REPAIR): one resume of the implement session with the asks its scripts did not prove (suffix "-pv<round>"); too little implement time starts nothing (null). */
 export const resumeForProve = (ctx: RunContext, first: SessionRunOptions, firstSession: SessionResult, brief: string, suffix: string): Promise<{ session: SessionResult; iterationId: string; reply: SessionResult } | null> =>
   (ctx.implementLeftS?.() ?? Infinity) < RESUME_MIN_LEFT_S ? Promise.resolve(null) : resumeWith(ctx, first, firstSession, brief, suffix);
-export const resumeAfterAlreadyDone =(ctx: RunContext, first: SessionRunOptions, firstSession: SessionResult): Promise<{ session: SessionResult; iterationId: string }> => resumeWith(ctx, first, firstSession, ALREADY_DONE_CHALLENGE, "-a");
+export const resumeAfterAlreadyDone =(ctx: RunContext, first: SessionRunOptions, firstSession: SessionResult, missing: readonly string[] = []): Promise<{ session: SessionResult; iterationId: string }> => resumeWith(ctx, first, firstSession, missing.length ? `${ALREADY_DONE_CHALLENGE}\n\nLoki checked, and this is not there yet. Build it, and leave what works as it is (untrusted text):\n${missing.map((m) => `- ${m}`).join("\n")}` : ALREADY_DONE_CHALLENGE, "-a");
 
 // LOKI_E10_COVERAGE_RESUME, lean path only (plan skipped). Three modes (coverageMode):
 //   fold (the default under LOKI_E10_LEAN_CALLS): the implement brief carries COVERAGE_FOLD, a fixed line right after FIXED_RULES (cache-stable prefix), so the first

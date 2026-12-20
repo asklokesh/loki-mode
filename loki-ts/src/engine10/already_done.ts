@@ -59,7 +59,7 @@ export async function checkAlreadyDone(ctx: RunContext, signal: AbortSignal, tas
 
 /** What the understand call adds to its question when a reader found the work in the code. Only then: every other run is asked the measured question unchanged. */
 export const ALREADY_ASK = `The evidence also holds what a reader found when it opened this repository's files for this task. Add one more key to the same JSON object, after "not_here":
-"already":{"missing":"nothing"|"little"|"much","evidence":["file:line and what it already does"],"left":["one thing the request asks for that the code does not do yet"]}
+"already":{"missing":"nothing"|"little"|"much","evidence":["file:line and what it already does, one entry for each line the request states, in the order of those lines; an empty entry for a line no code does yet"],"left":["one thing the request asks for that the code does not do yet"]}
 - nothing: every acceptance line you wrote is already met by code the evidence names. A pull request that says it does not close the request means something was left out, so find what; when you cannot name it, answer much.
 - little: most of it is there and you can name each thing that is left, one entry in left per thing. Only those things will be built, so leave none out.
 - much: anything else, and whenever you cannot tell.
@@ -72,6 +72,14 @@ export function alreadyThere(u: unknown, readerMissing: readonly string[] = []):
   const evidence = strs(a?.["evidence"]), named = strs(a?.["left"]), left = named.length ? named : strs([...readerMissing]), m = a?.["missing"];
   if (!evidence.length || (m !== "nothing" && m !== "little") || (m === "little" && !left.length)) return { missing: "unknown", evidence: [], left: [] };
   return { missing: left.length ? "little" : "nothing", evidence, left };
+}
+/** Each line the request states needs a citation of its own, in the order of the lines: code that is in this tree, and not the place another line was already shown by. A line
+ *  without one is not there, whatever the answer says of the whole, and is built. With none shown, nothing is. `lines` empty: the request states none, so the answer stands. */
+export function citedPerLine(there: AlreadyThere, said: unknown, lines: readonly string[], dir: string, files: readonly string[]): AlreadyThere {
+  if (there.missing === "unknown" || !lines.length) return there;
+  const raw = (said as { already?: { evidence?: unknown } } | null)?.already?.evidence, cited = Array.isArray(raw) ? raw : [], used = new Set<string>();
+  const open = lines.filter((_, i) => { const c = typeof cited[i] === "string" ? citationOf(cited[i], dir, files) : null, at = c?.ok ? c.code!.split("\n\n")[0]!.split("\n")[0]! : null; if (!at || used.has(at)) return true; used.add(at); return false; });
+  return open.length === lines.length ? { missing: "unknown", evidence: [], left: [] } : open.length ? { ...there, missing: "little", left: [...new Set([...there.left, ...open])] } : there;
 }
 type Merged = { number: number; merged_at: string | null };
 /** Merged pull requests that name the issue, newest first, from intake's preflight report (features/issue_preflight.ts). Pure. */
@@ -104,15 +112,20 @@ export function alreadyStop(there: AlreadyThere, cited: readonly string[], prefl
 }
 /** Why the run builds after all: a test of what was read as already there fails. null when none does. Pure. */
 export const alreadyRefuted = (ran: readonly VerifyCheck[]): string | null => { const red = ran.filter((c) => c.result === "fail"); return red.length ? `${checkNames(red)} ${red.length === 1 ? "fails" : "fail"} on the code this run starts from` : null; };
+/** The one sentence for a claim that Loki's own run of the checks beside it does not bear out. */
+export const notAllThere = (open: readonly string[]): string => `Loki read this as already in the code, but not all of it is there: ${open.slice(0, 3).join("; ")}${open.length > 3 ? ` and ${open.length - 3} more` : ""}`;
 /** A build session changed nothing and said the work is there. The same two things decide as in the plan stage: a reading of the cited lines against the whole request
- *  (`read`), then the tests the evidence leads to. null: not settled, so the session is asked once more (`last` false); at the end there is always an answer. */
-export async function settleClaim(ctx: RunContext, o: { claim: string; map: TestMap | null; files: readonly string[]; preflight: unknown; last: boolean; read: (found: AlreadyDoneResult) => Promise<AlreadyThere | null> }, signal: AbortSignal): Promise<{ stop: AlreadyStop; checks: VerifyCheck[] } | null> {
+ *  (`read`), then the tests the evidence leads to; and the checks the session itself left, run by Loki (`open`: what they do not show). { missing }: not settled, so the session is
+ *  asked once more (`last` false), and told what is known to be missing; at the end there is always an answer. */
+export async function settleClaim(ctx: RunContext, o: { claim: string; map: TestMap | null; files: readonly string[]; preflight: unknown; last: boolean; read: (found: AlreadyDoneResult) => Promise<AlreadyThere | null>; open: () => Promise<string[] | null> }, signal: AbortSignal): Promise<{ stop: AlreadyStop; checks: VerifyCheck[] } | { missing: string[] }> {
   const claim = o.claim.replace(/\s+/g, " ").trim().slice(0, 1000), cite = citationOf(claim, ctx.repoDir, o.files);
   ctx.emit("already.read", "implement", { citation: claim, missing: [] });
-  if (!cite.ok) { ctx.emit("already.vetoed", "implement", { reason: cite.reason, citation: claim }); if (!o.last) return null; }
-  const there = cite.ok ? await o.read({ satisfied: true, evidence: [claim], missing: [], paths: cite.files, code: cite.code }) : null, agreed = there?.missing === "nothing"; if (!agreed && !o.last) return null;
-  const ran = cite.ok ? await alreadyChecks(ctx, [...cite.files, ...(agreed ? there.evidence : [])], o.map, signal) : [], red = alreadyRefuted(ran); if (red && !o.last) return null;
-  const stop = alreadyStop(agreed ? there : { missing: "nothing", evidence: cite.ok ? cite.files : [], left: [] }, [], o.preflight, ran); if (agreed && !red && stop.tested) return { stop, checks: ran };
+  if (!cite.ok) { ctx.emit("already.vetoed", "implement", { reason: cite.reason, citation: claim }); if (!o.last) return { missing: [] }; }
+  const open = await o.open() ?? []; if (open.length && !o.last) return { missing: open };
+  const there = cite.ok ? await o.read({ satisfied: true, evidence: [claim], missing: [], paths: cite.files, code: cite.code }) : null, agreed = there?.missing === "nothing"; if (!agreed && !o.last) return { missing: there?.left ?? [] };
+  const ran = cite.ok ? await alreadyChecks(ctx, [...cite.files, ...(agreed ? there.evidence : [])], o.map, signal) : [], red = alreadyRefuted(ran); if (red && !o.last) return { missing: [red] };
+  const stop = alreadyStop(agreed ? there : { missing: "nothing", evidence: cite.ok ? cite.files : [], left: [] }, [], o.preflight, ran); if (agreed && !red && stop.tested && !open.length) return { stop, checks: ran };
+  if (open.length) return { stop: { ...stop, shown: false, reason: notAllThere(open) }, checks: ran };
   const why = red ? `but ${red}` : !cite.ok ? "but named no line of code that shows it" : !stop.tested ? "; no test shows it" : "but a second reading did not confirm that all of it is there";
   return { stop: { ...stop, shown: false, reason: `Loki read this as already in the code${why.startsWith(";") ? "" : ", "}${why}${cite.ok ? `. It named ${cite.files.slice(0, 3).join(", ")}${cite.files.length > 3 ? ` and ${cite.files.length - 3} more` : ""}` : ""}` }, checks: ran };
 }

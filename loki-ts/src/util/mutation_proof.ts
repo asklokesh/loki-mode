@@ -180,7 +180,15 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
     // When the deadline passes or the reset fails after at least one failure is confirmed, confirming stops there and what is confirmed is kept.
     let sure = rs.length, confirmed = 0; // results at index >= sure are concurrent and not confirmed
     if (par) for (let k = 0; k < rs.length; k++) if (rs[k]!.fail > 0) { if (remaining() <= 0) { if (confirmed > 0) { sure = k; break; } return np("timeout"); } if (!reset()) { if (confirmed > 0) { sure = k; break; } return np("could not reset the base worktree"); } rs[k] = await runOne(active[k]!); if (rs[k]!.fail > 0) confirmed++; }
+    // A test that was given a new, empty service fails without the change for two reasons: the change is not there, or the data is not (its check on the change may have run on a
+    // service somebody filled first). So it counts only when it passes on the change too, in this same worktree, with a service started the same way: only the code differs.
+    let unfilled = false; const own = i.headSha ? active.flatMap((t, k) => (rs[k]!.fail > 0 && i.served?.(t.path) ? [k] : [])) : [];
+    if (own.length) {
+      const there = git(wt, ["reset", "-q", "--hard", i.headSha!]).status === 0 && git(wt, ["clean", "-fdxq", ...DEP_DIRS.flatMap((d) => ["-e", d])]).status === 0;
+      for (const k of own) { const x = there && remaining() > 0 ? await runIn(mk(), active[k]!) : null; if (!x || x.pass < 1 || x.fail > 0 || (x.not_run ?? 0) > 0) { rs[k] = { pass: 0, fail: 0, not_run: 1 }; unfilled = true; } }
+    }
     for (const r of rs) { pass += r!.pass; fail += r!.fail; notRun += r!.not_run ?? 0; }
+    if (unfilled && fail === 0) return np("with a new, empty service the test does not pass on the change either, so failing without it shows nothing");
     if (remaining() <= 0 && fail === 0) return np("timeout");
     const failed = active.filter((_, k) => k < sure && rs[k]!.fail > 0 && (!i.requireAssertion || ((rs[k] as { assertFail?: number }).assertFail ?? 0) > 0)).map((t) => t.path);
     const before = failed.map((file) => ({ file, lines: lines[file] ?? [] })); // [] lines: the card says "not recorded", never a paraphrase

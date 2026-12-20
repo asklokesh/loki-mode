@@ -5953,10 +5953,11 @@ case "$p" in
 import json, os, sys
 left = [x for x in sys.argv[2:] if x]
 a = {"size": "small", "title": "Add multiply", "acceptance": [{"line": "multiply(a, b) returns a * b", "source": "stated"}], "assumptions": [], "contradictions": [], "questions": [], "not_here": None}
-if "Add one more key to the same JSON object" in sys.argv[1]: a["already"] = {"missing": os.environ.get("AT_READ") or ("little" if left else "nothing"), "evidence": [os.environ.get("AT_EV") or "calc.ts:5 exports multiply, multiply.test.ts:4 tests it"], "left": left}
+if "Add one more key to the same JSON object" in sys.argv[1]: a["already"] = {"missing": os.environ.get("AT_READ") or ("little" if left else "nothing"), "evidence": os.environ["AT_EVS"].split("|") if os.environ.get("AT_EVS") else [os.environ.get("AT_EV") or "calc.ts:5 exports multiply, multiply.test.ts:4 tests it"], "left": left}
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(a), "total_cost_usd": 0.001, "usage": {"input_tokens": 1, "output_tokens": 1}}))' "$p" "${AT_LEFT:-}"; exit 0 ;;
 esac
 if [ "${LOKI_E10_STAGE:-}" = implement ] && [ -n "$p" ] && [ -n "${AT_CLAIM:-}" ]; then # a build session that changes nothing and says the work is there
+    printf '%s\n' "$p" >> "$E2E_STUB_PROMPT_LOG.claims"; [ -z "${AT_HALF:-}" ] || cp "$AT_HALF" "$LOKI_SCRATCH/loki-proof.sh"
     [ -z "${AT_PROOF:-}" ] || printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "multiply(3, 4) is 12" bun test multiply.test.ts\n' > "$LOKI_SCRATCH/loki-proof.sh"
     echo "LOKI_ALREADY_DONE: $AT_CLAIM"; exit 0
 fi
@@ -5966,7 +5967,7 @@ cat > "$ATD/bin/gh" <<'ATGH'
 #!/bin/bash
 case "${1:-} ${2:-}" in
   "auth "*) exit 0 ;;
-  "issue view") echo '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/calc/issues/7","state":"OPEN","closedByPullRequestsReferences":[],"comments":[]}' ;;
+  "issue view") echo '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"'"${AT_BODY:-Add multiply(a, b) to calc.ts.}"'","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/calc/issues/7","state":"OPEN","closedByPullRequestsReferences":[],"comments":[]}' ;;
   *) echo "stub gh: unsupported: $*" >&2; exit 1 ;;
 esac
 ATGH
@@ -5997,6 +5998,11 @@ case "$ATP" in *"Build only what is missing, and leave what works as it is."*"Mi
 #   AT8 the same with no test that reaches it: one open thing, what it read, where to look and how to build it anyway; never "already done" (plant: seal.ts and hold_labels.ts do not look at shown)
 #   AT9 a claim the second reading does not confirm is asked once more and is never "already done", whatever tests pass (plant: settleClaim does not look at the reading)
 #   AT10 the checks such a session left are run by Loki and count for the line they name (plant: implement.ts does not keep them)
+#   AT11 half the request is there, and the session's own checks show it, though a reading says all of it is: the session is told the missing line and asked once more; at
+#        the end that line is what is left, never "already done" (plant: settleClaim does not look at `open`, and seal.ts evaluateSeal: drop the claimOpen line)
+#   AT12 the same when only the seal's own run of those checks shows it (plant: seal.ts evaluateSeal: drop the claimOpen line)
+#   AT13 half the request is there and the second reading cites nothing for the other half: the run does not end, and the build is asked for that line only (plant:
+#        already_done.ts citedPerLine returns there)
 at_run cite "loki start acme/calc#7" AT_CITE="core/product.ts:1 multiplies two numbers" & at_run nofile "loki start acme/calc#7" AT_CITE="core/nowhere.ts:3 multiplies" & at_run docs "loki start acme/calc#7" AT_CITE="README.md:3 and CHANGELOG.md:1 say so" & wait
 at_run claim "loki start acme/calc#7" AT_CITE=none AT_CLAIM="calc.ts:5 (exports multiply), :6 (returns the product)I checked it by hand." & at_run untested "loki start acme/calc#7" AT_CITE=none AT_CLAIM="core/product.ts:1 multiplies" AT_EV="core/product.ts:1 multiplies" & wait
 at_run doubted "loki start acme/calc#7" AT_CITE=none AT_CLAIM="calc.ts:1 add already exists" AT_READ=much & at_run proved "loki start acme/calc#7" AT_CITE=none AT_CLAIM="calc.ts:5 exports multiply" AT_READ=much AT_PROOF=1 & wait
@@ -6014,6 +6020,15 @@ ATX="$(at_is claim)"; [ "$ATX" = "0 | intake implement | ALREADY_SATISFIED ALREA
 ATX="$(at_is untested)"; [ "$ATX" = "6 | intake implement | PARTIAL PARTIAL you 1 | Loki read this as already in the code; no test shows it. It named core/product.ts | loki start acme/calc#7 --fresh | 0 | " ] && ! grep -Eq -- '--resume|work is on branch|ALREADY' "$ATD/untested.out" && ok "AT8 with no test to show it there is one open thing, where to look, and how to build it anyway" || bad "AT8 '$ATX' $(tail -9 "$ATD/untested.out" | tr '\n' '|' | cut -c1-900)"
 ATX="$(at_is doubted)"; case "$ATX" in "6 | intake implement implement | PARTIAL PARTIAL you 1 | Loki read this as already in the code, but a second reading did not confirm that all of it is there. It named calc.ts | loki start acme/calc#7 --fresh | 0 | ") ok "AT9 a claim that a second reading does not confirm is never already done, though tests of the file it names pass" ;; *) bad "AT9 '$ATX'" ;; esac
 ATX="$(at_is proved)|$(python3 -I -c 'import glob,json,sys; r=json.load(open(glob.glob(sys.argv[1]+"/.loki/runs/*/receipt.json")[0])); print((r.get("proof_rerun") or {}).get("proved"), [a["status"] for a in r["issue_acceptance"]][:1])' "$ATD/proved" 2>&1)"; case "$ATX" in *"|1 ['met']") ok "AT10 the checks a session left are run by Loki and count for the line they name" ;; *) bad "AT10 '$ATX'" ;; esac
+AT2L="## Acceptance criteria\\n\\n- [ ] multiply(a, b) returns a times b\\n- [ ] divide(a, b) returns a over b"; AT2E="calc.ts:5 exports multiply|calc.ts:6 divides"
+printf '. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "multiply" bun test multiply.test.ts\nloki_cmd 2 "divide" grep -q divide calc.ts\n' > "$ATD/half.sh"
+printf '. "$LOKI_SCRATCH/loki-check.sh"\nn="$(cat "%s/ran" 2>/dev/null || echo 0)"; echo $((n + 1)) > "%s/ran"\nloki_cmd 1 "multiply" bun test multiply.test.ts\nif [ "$n" = 0 ]; then loki_cmd 2 "divide" grep -q multiply calc.ts; else loki_cmd 2 "divide" grep -q divide calc.ts; fi\n' "$ATD" "$ATD" > "$ATD/later.sh"
+at_run half "loki start acme/calc#7" AT_BODY="$AT2L" AT_EVS="$AT2E" AT_CITE=none AT_CLAIM="calc.ts:5 exports multiply" AT_HALF="$ATD/half.sh" & at_run later "loki start acme/calc#7" AT_BODY="$AT2L" AT_EVS="$AT2E" AT_CITE=none AT_CLAIM="calc.ts:5 exports multiply" AT_HALF="$ATD/later.sh" & at_run part "loki start acme/calc#7" AT_BODY="$AT2L" AT_EVS="calc.ts:5 exports multiply" & wait
+AT2W="PARTIAL PARTIAL you 1 | Loki read this as already in the code, but not all of it is there: divide(a, b) returns a over b | loki start acme/calc#7 --fresh | 0 | "
+ATX="$(at_is half)"; [ "$ATX" = "6 | intake implement implement | $AT2W" ] && grep -q '^- divide(a, b) returns a over b$' "$ATD/half.prompt.claims" && ok "AT11 with half of it there, the session is told the line that is missing, and that line is what is left" || bad "AT11 '$ATX' $(tail -4 "$ATD/half.prompt.claims" | tr '\n' '|' | cut -c1-400)"
+ATX="$(at_is later)"; [ "$ATX" = "6 | intake implement | $AT2W" ] && ok "AT12 the seal's own run of those checks decides before the reading does" || bad "AT12 '$ATX'"
+ATP="$(cat "$ATD"/part.prompt.implement0 2>/dev/null)"; case "$(at_is part) $ATP" in "0 |"*ALREADY*) bad "AT13 half a request ended as already there" ;; *" implement"*"Build only what is missing"*"Missing:
+- divide(a, b) returns a over b"*) ok "AT13 a line the second reading cites nothing for is what the build session is asked for" ;; *) bad "AT13 '$(at_is part)' $(tail -c 500 <<< "$ATP" | tr '\n' '|')" ;; esac
 # ---- LANE 2 legs (12.0.0) end ----
 
 # ---- LANE 3 legs (12.0.0) begin ----
@@ -6224,6 +6239,7 @@ has "commit hook H8: a part whose worktree is removed leaves its refused work un
 has "commit hook H9: when the verify after the hook's rewrite does not end, the label says so" "$HU" 'CUT 2 ["the files changed around the commit (the repository'"'"'s commit hook) and Loki did not finish checking them again"]'
 # A TEST THAT NEEDS A DATABASE PROVES THE CHANGE TOO, and what the result says is left (FireLater#129: Loki started the database for the check, not for the same
 # test on the code before the change). initdb and pg_ctl are the stand-ins above; node runs the tests. Plants (each makes the named leg fail):
+#  V0. mutation_proof.ts: `own` is always empty (SV9: a change that does nothing is proven by a service the proof had filled).
 #  V1. seal.ts failThenPass: leave `served` out (SV8). mutation_proof.ts: never use it (SV1).
 #  V2. wall.ts runServed: every result it is given is a failure (SV2, SV3).
 #  V3. proof_rerun.ts runServed: no trap (SV4: a server is started and never stopped).
@@ -6244,6 +6260,10 @@ console.log("SV1", await change("store.test.mjs"), await onBase("store.test.mjs"
 console.log("SV2", await change("later.test.mjs"), await onBase("later.test.mjs"));
 const log = readFileSync(`${D}/pg.log`, "utf8").split("\n").filter(Boolean), at = (w: string): string[] => log.filter((l) => l.endsWith(` ${w}`)).map((l) => /^-D (\S+)/.exec(l)![1]!).sort(), up = at("start");
 console.log("SV4", up.length, new Set(up).size, JSON.stringify(at("stop")) === JSON.stringify(up), up.every((d) => !existsSync(d)));
+// SV9: the change only renames a local variable. The proof filled the service first, so the test passed there; on a new, empty one it fails with and without the change.
+git("checkout", "-q", "-b", "rename", base); put("filled.test.mjs", `import test from "node:test"; import assert from "node:assert";\nconst url = process.env.ORDERS_DATABASE_URL;\ntest("add counts the stored orders", { skip: !url }, async () => { const { add } = await import("./calc.mjs"); assert.strictEqual(url.includes("filled") ? add(1, 2) : 0, 3); });\n`); put("calc.mjs", "export const add = (left, b) => left + b;\n"); const renamed = save("rename");
+writeFileSync(`${RUN}/loki-proof.sh`, `. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "orders" bash -c "ORDERS_DATABASE_URL='postgres://x@127.0.0.1:1/filled' node --test filled.test.mjs"\n`); const proved = await pr.rerunProof(R, RUN), r9 = await mp.mutationProof({ repoDir: R, baseSha: base, runDir: RUN, wallFiles: [{ path: "filled.test.mjs" }], checks: [{ name: "node:filled.test.mjs" }], runner: (ms: number) => sl.baseProofRunner(ms, undefined, R), headSha: renamed, requireAssertion: true, served: pr.servedLikeCheck(R, RUN) });
+console.log("SV9", proved.proved, pr.servedLikeCheck(R, RUN)("filled.test.mjs") !== null, `${r9.outcome}:${(r9.failed ?? []).join()}`, r9.line.includes("does not pass on the change either")); git("checkout", "-q", "main");
 writeFileSync(`${D}/down`, ""); console.log("SV3", await onBase("store.test.mjs")); rmSync(`${D}/down`);
 // what is left and whose turn it is
 const line = "After the migrations run, the table has the column", id = "e10-20261220T000000Z-sv01", no = { can_another_run_help: false, next: "Add a test", why: "w" };
@@ -6258,7 +6278,8 @@ SV="$(cd "$ROOT/loki-ts" && SV_SRC="$ROOT/loki-ts/src" SVD="$SVD" bun --no-env-f
 has "served test SV1: a test that needs a database fails on the code before the change with a database of its own, and counts; without one it gave no result" "$SV" "SV1 pass:1 yes:store.test.mjs inconclusive:"
 has "served test SV2: one that skips itself on the code before the change shows nothing" "$SV" "SV2 pass:1 inconclusive:"
 has "served test SV3: a database that does not start there is no result either" "$SV" "SV3 inconclusive:"
-has "served test SV4: each side had a new empty database, stopped and removed at its end" "$SV" "SV4 4 4 true true"
+has "served test SV9: a test that passed only on data the proof had put in its service proves nothing: it fails on an empty one with the change too" "$SV" "SV9 1 true inconclusive: true"
+has "served test SV4: each side had a new empty database, stopped and removed at its end" "$SV" "SV4 5 5 true true"
 has "what is left SV6: the requirement that is not met comes first" "$SV" "SV6 3 true 1 of 2 things asked for is proven"
 has "what is left SV7: Loki goes on while something is open that is not a person's to decide, whatever the advice; a question or a review is the person's" "$SV" "SV7 loki:loki start a/b#7 loki:loki start a/b#7 loki:loki start a/b#7 you:null you:null"
 case "$SV" in *SV7*) ;; *) printf '%s\n' "$SV" | tail -6 | cut -c1-300 | sed 's/^/    | /' ;; esac
