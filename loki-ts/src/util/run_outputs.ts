@@ -21,7 +21,7 @@ import { runOwnerAlive } from "./run_pid.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
 import { costText, endOfRun, formatPreModelLine, formatSummary, plainLine, publishableNote, type Outcome, type PreModelTiming, type SummaryInput } from "../engine10/output.ts";
-import { readAdvice, readMergeState, readReceiptJson, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
+import { LAST_CHECK_FILE, readAdvice, readMergeState, readReceiptJson, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
 import { applyArbitrations } from "./conflict_resume.ts";
 import { deepPid, noteOf } from "./base_guard.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
@@ -747,7 +747,7 @@ export function controlRunLink(base: string | null | undefined, repoDir: string,
 export function issueStatusBody(r: RunResult | null, prUrl: string | null = r?.pr_url ?? null): string {
   return `${[STATUS_MARKER, r ? resultBlock(r) : "Loki is working on this issue.", ...(prUrl && /^https:/.test(prUrl) ? ["", `Pull request: ${prUrl}`] : [])].join("\n")}\n`;
 }
-export type StatusExtra = { prUrl?: string | null; outcome?: string | null; reason?: string | null };
+export type StatusExtra = { prUrl?: string | null; outcome?: string | null; reason?: string | null; /** the run's not-proven lines, why a pull request could not be opened included: its own last event follows this comment */ notProven?: readonly string[] };
 /** Projector for the issue status comment: each call re-reads the run's events, renders the body and upserts it through `issue-comment --update`.
  *  Calls are serialised (two in flight would both see no comment and create twice) and an unchanged body is not re-posted. */
 export function issueStatusProjector(o: { pushSh: string; env: NodeJS.ProcessEnv; origin?: string | null; repoDir: string; runDir: string; runId: string; issueRef: string; eventsPath: string }): (x?: StatusExtra) => Promise<{ argv: string[]; ok: boolean; skipped?: boolean } | null> {
@@ -755,7 +755,7 @@ export function issueStatusProjector(o: { pushSh: string; env: NodeJS.ProcessEnv
   const env = o.origin ? { ...o.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: o.origin } : o.env; // engine10-push.sh refuses an unpinned origin
   const argvOf = (bodyFile: string): string[] => ["issue-comment", "--update", o.issueRef, bodyFile];
   const once = async (x: StatusExtra): Promise<{ argv: string[]; ok: boolean; skipped?: boolean } | null> => {
-    const events = readEvents(o.eventsPath), end = x.outcome ? { verdict: x.outcome === "BLOCKED" ? "SPEC_CONFLICT" : /^(VERIFIED|PARTIAL|ALREADY_SATISFIED)$/.test(x.outcome) ? x.outcome : "FAILED", ...(x.outcome === "CANCELLED" ? { cancelled: true } : {}), pr_url: x.prUrl ?? null } : null; // the run's own last event follows this comment
+    const events = readEvents(o.eventsPath), end = x.outcome ? { verdict: x.outcome === "BLOCKED" ? "SPEC_CONFLICT" : /^(VERIFIED|PARTIAL|ALREADY_SATISFIED)$/.test(x.outcome) ? x.outcome : "FAILED", ...(x.outcome === "CANCELLED" ? { cancelled: true } : {}), pr_url: x.prUrl ?? null, not_proven: x.notProven ?? [] } : null;
     const r = end ? resultFrom(o.runDir, o.runId, [...events, { type: "run.completed", stage: null, ts: new Date().toISOString(), data: end } as unknown as EventEnvelope]) : null;
     const body = issueStatusBody(r, x.prUrl ?? null), bodyFile = join(o.runDir, "status-comment.md"), argv = argvOf(bodyFile);
     if (body === last) return { argv, ok: true };
@@ -839,10 +839,15 @@ export function prWorkflowsSkipping(repoDir: string, base: string): string[] {
   return runs ? [] : skips;
 }
 
-/** The result of a run from what its folder holds now. last: the last check, "running" while its process lives. */
-function resultFrom(runDir: string, runId: string, events: readonly EventEnvelope[]): RunResult {
-  const add = readReceiptJson(join(runDir, "receipt-addendum-1.json")), last: LastCheck = add && add["run_id"] === runId ? add : deepPid(runDir) !== null ? "running" : null, advice = readAdvice(runDir);
-  const r = runResultOf({ runId, events, receipt: readReceiptJson(join(runDir, "receipt.json")), mergeState: readMergeState(runDir), last, ...(advice ? { facts: { advice } } : {}) });
+/** The last check of the receipt on disk: its addendum, "running" while its process lives, else null. An addendum of another run, or of a receipt this run
+ *  sealed before it went on, checked another tree and is none. */
+export function lastCheckOf(runDir: string, runId: string): LastCheck {
+  const add = readReceiptJson(join(runDir, LAST_CHECK_FILE)), sealed = readReceiptJson(join(runDir, "receipt.json"))?.["receipt_sha256"] ?? null;
+  return add && add["run_id"] === runId && (add["base_receipt_sha256"] ?? null) === sealed ? add : deepPid(runDir) !== null ? "running" : null;
+}
+/** The result of a run from what its folder holds now. */
+function resultFrom(runDir: string, runId: string, events: readonly EventEnvelope[], last: LastCheck = lastCheckOf(runDir, runId)): RunResult {
+  const advice = readAdvice(runDir), r = runResultOf({ runId, events, receipt: readReceiptJson(join(runDir, "receipt.json")), mergeState: readMergeState(runDir), last, ...(advice ? { facts: { advice } } : {}), repoDir: resolve(runDir, "../../..") });
   return r.pr_url ? r : { ...r, pr_url: readPublished(runDir)?.url ?? null };
 }
 /** A run's result: the stored one when it is of the run's last end, else worked out from the folder. null: no such run. The one reader for a person's surface. */
@@ -854,7 +859,7 @@ export function resultOfRun(runDir: string, runId: string): RunResult | null {
 /** Writes result.json when nothing can change the result any more, and returns the result. Called at the end of a run and at the end of its last check. */
 export function settleResult(runDir: string, runId: string): RunResult | null {
   const events = readEvents(join(runDir, "events.jsonl")); if (!events.length) return null;
-  const r = resultFrom(runDir, runId, events); if (deepPid(runDir) === null || existsSync(join(runDir, "receipt-addendum-1.json"))) writeRunResult(runDir, r);
+  const last = lastCheckOf(runDir, runId), r = resultFrom(runDir, runId, events, last); if (last !== "running") writeRunResult(runDir, r);
   return r;
 }
 /** What main() writes to stdout once a run finishes: the end of the run, and with --verbose the run in full. */
