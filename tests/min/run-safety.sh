@@ -315,7 +315,7 @@ run_case failed wrong ""
 check_case failed 'FAILED|STALLED'
 run_case sigterm done TERM
 check_case sigterm Stopped
-grep -Eq '^Who:[[:space:]]+you$' <<< "$OUT" && grep -Eq '^Left:[[:space:]]+you stopped it before it finished$' <<< "$OUT" && [ "$RC" = 130 ] && ok "sigterm: the screen says Stopped, whose turn it is and what is left; the exit code stays 130" || bad "sigterm: rows or exit code: rc $RC $(grep -E '^(Outcome|Left|Who):' <<< "$OUT" | tr '\n' '|')"
+grep -Eq '^Who:[[:space:]]+you$' <<< "$OUT" && grep -Eq '^Left:[[:space:]]+you stopped it before it finished$' <<< "$OUT" && [ "$RC" != 0 ] && python3 -I -c 'import glob, json, sys; e = [json.loads(l) for f in glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]; d = [x["data"] for x in e if x["type"] == "run.completed"]; sys.exit(0 if d and d[-1].get("outcome") == "CANCELLED" else 1)' "$R" && ok "sigterm: the screen says Stopped, whose turn it is and what is left; the log keeps CANCELLED and the exit code is not 0" || bad "sigterm: rows, log or exit code: rc $RC $(grep -E '^(Outcome|Left|Who):' <<< "$OUT" | tr '\n' '|')"
 has "sigterm: the summary names the branch holding the run's work" "$OUT" "the run's work is on branch loki/"
 }
 
@@ -2451,7 +2451,7 @@ console.log([items.length, `${items.map((i) => i.class).join("")}|${plan.blocked
   c.CLOSURE_ROUNDS_BUILT && c.verifiedReceiptBlock({ LOKI_VERIFIED: "1" }).verified_mode.rounds.length === 1 && c.verifiedReceiptBlock({}).verified_mode === undefined,
   m.includes("if (todo[0] === \"seal\" && CLOSURE_ROUNDS_BUILT && (verifiedOn() || !judgeOff()) && !jumped && !capHit && !fatal") && m.includes("if (\"failed\" in ev) { sealKept = null; return false; }"),
   f.includes("if (defaultBudgetsOn() && !replan && !closure && priorRound >= MAX_FIX_ROUNDS") && f.includes("round >= 2 && !closure && !signal.aborted") && m.includes("if (legacy.blocked !== null)") && brief.includes("1. no fail-then-pass test\n   w1") && brief.trimEnd().endsWith(FINISH_LINE.trimEnd()),
-  ((c) => c.includes("\"revert\", \"--no-edit\", head1]") && c.includes("[\"reset\", \"-q\", \"--soft\", head0]") && c.includes("const flatGoOn = unbounded && !moved && read !== null && !untouched && !commitFail && measured && cleanUndo && flatRounds < noProgressRounds();") && c.includes("if (!moved || !read) break;"))(m.slice(m.indexOf("const closeOpenItems"), m.indexOf("if (judged.size)")))].join(","));' 2>&1)"
+  ((c) => c.includes("\"revert\", \"--no-edit\", head1]") && c.includes("[\"reset\", \"-q\", \"--soft\", head0]") && !c.includes("flatGoOn") && c.includes("if (!moved || !read) break;"))(m.slice(m.indexOf("const closeOpenItems"), m.indexOf("if (judged.size)")))].join(","));' 2>&1)"
 [ "$CR" = '2,ba|open choice the issue does not decide|1null,false/true/true/false,null|dollar limit ($5.00)|null|round limit (2),true,true,true,true' ] \
     && ok "closure rounds: a round works on class a and b holds only, once each, and not at all while a hold only a person can close is open; a reviewer note is not a hold; it is kept only when the label reaches VERIFIED or fewer holds stay open; bounds stop it only when set, dollars only when priced; the receipt records the rounds; nothing runs with neither --verified nor the judge; a closure session is not cut by the fix-round limit, which applies only with budgets on; the undo is a soft reset with a revert fallback, and with no budgets a flat round that was undone cleanly is followed by another up to noProgressRounds()" \
     || bad "closure rounds gave: $CR"

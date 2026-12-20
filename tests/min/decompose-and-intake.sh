@@ -820,7 +820,7 @@ const run = async (name, intake, mode) => {
   if (mode) process.env.LOKI_E10_SESSION_MODE = mode; else delete process.env.LOKI_E10_SESSION_MODE;
   const ctx = { provider: "claude", repoDir: d, runDir: `${d}/.loki/runs/r`, outputs: () => ({ intake }), emit: () => {}, tests: { impacted: () => [] }, sessions: { run: async () => { throw new Error("no session may start"); } } };
   const before = errs.length; let r; try { r = await pl.planStage.run(ctx, new AbortController().signal); } catch (e) { return String(e?.message ?? e).includes("no session may start") ? "planned" : `error:${String(e?.message ?? e).slice(0, 80)}`; }
-  return `${r.status}:${r.reason === pl.BARE_PLAN_REASON ? "BARE" : r.reason}:${errs.slice(before).join("").includes("Acceptance: multiply(2, 3) returns 6")}`;
+  return `${r.status}:${r.reason === pl.BARE_PLAN_REASON ? "BARE" : r.reason}:${(() => { const t = errs.slice(before).join(""); return t.includes("1 thing to prove, from the issue (list: loki status)") && !t.includes("Acceptance: multiply(2, 3) returns 6"); })()}`;
 };
 const prose = { source: "issue", task: "Add multiply(a, b) to calc.ts\n\nIt should sit beside add()." }, listed = { ...prose, issue_acceptance: ["multiply(2, 3) returns 6"] };
 const large = { source: "issue", task: process.env.EPIC_TITLE + "\n\n" + process.env.EPIC_BODY }; // sizes large by structure, so a full run plans it
@@ -829,7 +829,7 @@ out.push(pr.labelAsks("claude", prose, undefined, T).source, pr.labelAsks("claud
 console.log(out.join("|"));
 ' 2>&1)"
 [ "$PLB" = "skipped:BARE:false|skipped:BARE:true|skipped:normal task: implementer plans:false|skipped:the issue has its own acceptance list: the implementer plans:true|skipped:BARE:false|planned|title|plan" ] \
-    && ok "BARE-SESSION T5: a bare run skips the plan stage with the bare reason for a prose issue, one with its own list (whose lines are still shown) and a large issue a full run plans; the same inputs in full mode keep today's reasons and plan the large one, and with no plan a prose issue is judged on its title line (F3) where a plan's acceptance lines would be used" \
+    && ok "BARE-SESSION T5: a bare run skips the plan stage with the bare reason for a prose issue, one with its own list (shown as one line with its count; the lines are in loki status) and a large issue a full run plans; the same inputs in full mode keep today's reasons and plan the large one, and with no plan a prose issue is judged on its title line (F3) where a plan's acceptance lines would be used" \
     || bad "BARE-SESSION T5 gave: $PLB"
 # --- ONE SIZE: planStage.run on a fake context with a stubbed understand answer. The size the call reads is the run's size in both directions, and the variant event
 # says who decided: a short free-text task the rule sizes small that the call reads as large is planned as large; an epic the rule sizes large by structure that
