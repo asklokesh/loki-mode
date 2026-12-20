@@ -1,14 +1,19 @@
 // Driver for tests/min/control-ui.sh: the Hub's Goals page (#goals, #goal/<id>) and the long goal checkbox in New work. Prints "PASS <leg>" or
 // "FAIL <leg>: <why>". New file: control-ui.ts owns the shell and the run views, control-programs-routes.ts the routes; no fixture owns this page.
-// G1 to G8 draw GoalsView from fixed data. G9 to G16 run the whole built UI in a real browser against a stand-in server on a free loopback port: no model,
-// no Hub process, no `loki`. The browser is the installed Chrome, else Playwright's own. With neither, they print SKIP here and FAIL in CI.
+// G1 to G8 draw GoalsView from fixed data. G17 reads a real record through the real `loki status` and the real route, and holds the fixed data to what they send.
+// G9 to G16 run the whole built UI in a real browser against a stand-in server on a free loopback port: no model, no Hub process. The browser is the installed
+// Chrome, else Playwright's own. With neither, they print SKIP here and FAIL in CI.
 // Planted defects (run 2026-12-19, each restored after; the legs that went red):
 //   P1 Goals.tsx lists a held part under Done: G1. P2 the rows keep the order they were read in: G2. P3 a dropped line counts as proven: G3. P4 a proof the
 //   Hub found changed still reads as proof: G3. P5 a part without a run gets a chip: G4. P6 an unpriced goal costs $0.00: G5. P7 the line that says long goals
 //   are new ignores the registry: G6. P8 a failed read says there is no goal: G7. P9 the parts done as a percent: G1, G8. P10 a goal somebody stopped still
 //   asks for an answer: G2, G8. P11 NewWork.tsx does not send the checkbox: G9. P12 the text box has no label: G10. P13 the focus does not follow an opened
-//   goal on a phone: G11. P14 an answer does not name its run: G12. P15 a stopped goal leaves the page: G13.
-//   P16 the "stopped" answer of the route leaves what was read before it on screen: G13.
+//   goal on a phone: G11. P14 an answer does not name its run: G12.
+// After the review (same way, run 2026-12-19; P1, P3, P4, P10, P11 and P14 were run again):
+//   P15 Continue drops the new limit: G14, G15. P16 a goal held at its limit goes on without a word about it: G15. P17 a part shows the record's own note: G1.
+//   P18 an answered question keeps its buttons: G13. P19 the question on screen is not held there: G13. P20 a stop is over at once: G1, G14. P21 the focus is
+//   lost after a stop: G14. P22 a goal just started is not looked for: G16. P23 no Refresh on the empty page: G7. P24 the route sends no lines: G17. P25
+//   `loki status` does not name a stopped goal: G17.
 // Usage: bun control-goals.ts <repo root>   (LOKI_GOALS_SHOTS=<dir> also writes screenshots, desktop and 375 px, light and dark)
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
