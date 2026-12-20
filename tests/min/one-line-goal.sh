@@ -1021,18 +1021,18 @@ rm -f "$OW/threads.json"
 #   JQ2 the same beside an item that needs code: the session is told the code item, not the question (plant: issues_run.ts takeStep: for_person left out)
 #   JQ3 an earlier review counts only for the content it read: a line moved to a like function, a changed binary file, a base that altered one of the
 #       files (plant: xreview.ts sameChange returns true)
-#   JQ4 an edited issue with only a check open gets a build session (plant: takeStep checks: drop !edited)
+#   JQ4 an edited issue with only a check open gets a build session (plant: issues_run.ts continuedWork: drop the edited test)
 #   JQ5 a line not met with only a check open gets a build session (plant: takeStep checks: drop lines_met === lines_total)
 #   JQ6 a conflict with the base beside a check: a session with the conflict as its task, at every start, and it reads as the change's (plants:
 #       base_guard.ts continueBaseSync keeps checks_only; seal.ts gives the conflict the cause "loki")
 #   JQ7 "already there" ends a start only while the target is where it was read; read alone, it says so (plant: work_record.ts stands = there)
 #   JQ8 what unittest, mocha, cargo and the others left out is a skip (plant: proof_rerun.ts PARTLY_RUN and check_result.ts skipped as before)
-jq_open() { # jq_open <not met lines> <kind> <line> [<kind> <line>...]: the newest finished run in $OWN ends PARTIAL with these open items
+jq_open() { # jq_open <lines not met beside the met one> <kind> <line> [<kind> <line>...]: the newest finished run in $OWN ends PARTIAL with these open items
     python3 -I - "$OWN/.loki/runs/$(ow_runs "$OWN" | tail -1)" "$@" <<'PY'
 import json, os, sys
 d, unmet, *xs = sys.argv[1:]; p = os.path.join(d, "receipt.json"); r = json.load(open(p)); r["verdict"] = "PARTIAL"; r["not_proven"] = xs[1::2]
 r["held_by"] = [{"kind": k, "detail": l[len("not run: "):] if k == "check not run" else l} for k, l in zip(xs[::2], xs[1::2])]
-for a in (r.get("issue_acceptance") or [])[:int(unmet)]: a["status"] = "unmet"
+rows = r.get("issue_acceptance") or []; r["issue_acceptance"] = rows + [{**rows[0], "line": f"one more thing {i + 1}", "status": "unmet"} for i in range(int(unmet))]
 json.dump(r, open(p, "w")); e = os.path.join(d, "events.jsonl"); t = open(e).read().replace('"verdict":"VERIFIED"', '"verdict":"PARTIAL"'); open(e, "w").write(t)
 if os.path.exists(os.path.join(d, "result.json")): os.remove(os.path.join(d, "result.json"))
 PY

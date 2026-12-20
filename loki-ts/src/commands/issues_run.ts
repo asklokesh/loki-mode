@@ -2623,7 +2623,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   if (s.kind === "continue_pr" && open && workItems(s.items).length && workItems(s.items).every((i) => i.id.startsWith("pr:"))) return answerReview(o, s, m!, ref, say, again); // the run's own work is done: each comment, red check or conflict gets its own fix and its reply
   if (s.kind === "continue_pr" && open) {
     const asks = s.items.filter((i) => asksPerson(i) && i.raw !== UNREAD), theirs = new Set(asks.map((i) => i.raw)), extra = s.items.filter((i) => i.id.startsWith("pr:") && i.kind !== "unread").map((i) => i.what), edited = editedSince(w, asked), holds = [...open.holds.filter((h) => forLoki(h) && !theirs.has(h)), ...extra, ...(edited ? ["the issue was edited after this pull request was opened: build what its text asks for now and the change does not do yet"] : [])];
-    const c = open.continues, checks = !!c?.proof && !!c.dir && c.lines_total > 0 && c.lines_met === c.lines_total && !edited && s.items.length > 0 && codeItems(s.items).length === 0;
+    const c = open.continues, checks = !!c?.proof && !!c.dir && c.lines_total > 0 && c.lines_met === c.lines_total && s.items.length > 0 && codeItems(s.items).length === 0;
     if (!o.said) { say(`${s.say}. To ${again}`); if (c?.fix_run) say(continuesLine(c)); for (const i of asks) say(`It still waits for your answer, and holds the label until then: ${i.what}`); }
     return { ...none, work, cont: { pr: open.pr, holds: holds.length ? holds : [OPEN_TASK], ...(asks.length ? { for_person: [...theirs] } : {}), holdsFrom: open.from, ...(c ? { continues: { ...c, ...(checks ? { checks_only: true } : {}) } } : {}), ...(open.context ? { context: open.context } : {}) } };
   }
