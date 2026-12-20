@@ -84,6 +84,8 @@ export function spentSay(w: WorkRecord): string | null {
 }
 /** The open items a run of Loki can work on: not what only a person can settle, and not what could not be read yet. */
 export const workItems = (items: WorkRecord["items"]): WorkRecord["items"] => items.filter((i) => i.cause !== "person" && i.kind !== "unread");
+/** The open items that need a change in the code. The others are a check this machine or Loki could not run: the same code, checked again, settles them. */
+export const codeItems = (items: WorkRecord["items"]): WorkRecord["items"] => workItems(items).filter((i) => i.cause !== "environment" && i.cause !== "loki" && i.kind !== "check not run");
 /** What to do next on this change. Pure: the same record and request always give the same step. */
 export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
   if (r.claim?.live && r.claim.run_id !== q.run_id) return { kind: "refuse", holder: r.claim, say: `Run ${r.claim.run_id} is working on this now (${r.claim.where}, last seen ${r.claim.heartbeat_at}), so nothing was started` };

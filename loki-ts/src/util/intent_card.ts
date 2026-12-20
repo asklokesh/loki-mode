@@ -130,15 +130,16 @@ export async function workerConfirm(runDir: string, env: NodeJS.ProcessEnv, emit
 /** #765: set by the supervisor on the worker only while the live console owns the terminal (e10ext/console.ts): the console's panel lists the issue's
  *  acceptance lines with their state from intake on, so the printed card leaves them out instead of showing the same list twice. */
 export const CONSOLE_ACCEPTANCE_ENV = "LOKI_E10_CONSOLE_ACCEPTANCE";
-/** The card as printed: without the issue's own "Acceptance:" lines when the console already lists them (CONSOLE_ACCEPTANCE_ENV), else unchanged. */
+/** The card as printed. An issue with its own list says how many things there are to prove, once; the lines themselves are in `loki status` (and in the live
+ *  console's panel, CONSOLE_ACCEPTANCE_ENV). Only a request without a list shows the lines Loki wrote for it. */
 export const printedCard = (shown: string[] | null, issueLines: readonly string[], env: NodeJS.ProcessEnv = process.env): string[] | null => {
-  if (env[CONSOLE_ACCEPTANCE_ENV] !== "1" || !shown || issueLines.length === 0) return shown;
-  const own = new Set(issueLines.map((l) => `Acceptance: ${l}`));
-  return shown.filter((l) => !own.has(l));
+  if (!shown || issueLines.length === 0) return shown;
+  const head = shown.filter((l) => l.startsWith(INTENT_HEADER)), rest = shown.filter((l) => !l.startsWith(INTENT_HEADER) && !/^\s*(Acceptance:|Also \()/.test(l)), n = issueLines.length;
+  return [...head, ...(env[CONSOLE_ACCEPTANCE_ENV] === "1" ? [] : [`${n} thing${n === 1 ? "" : "s"} to prove, from the issue (list: loki status)`]), ...rest];
 };
 /** Plan-session hook: parse and print the plan's card (stderr, before implement). card off or an empty plan is silent and changes nothing. */
 export async function applyIntent(raw: string, on: boolean, runDir: string, emit: (data: Record<string, unknown>) => void, issueLines: string[] = []): Promise<{ rest: string; data: Record<string, unknown> }> {
-  if (on && raw.trim() === "" && issueLines.length) { if (process.env[CONSOLE_ACCEPTANCE_ENV] !== "1") process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${renderIntent(issueLines.map((l) => `Acceptance: ${l}`))}\n`); return { rest: raw, data: {} }; } // Q1 ISSUE-ACCEPTANCE: no card, but the issue's own lines are still shown
+  if (on && raw.trim() === "" && issueLines.length) { if (process.env[CONSOLE_ACCEPTANCE_ENV] !== "1") process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${renderIntent(printedCard([], issueLines))}\n`); return { rest: raw, data: {} }; } // Q1 ISSUE-ACCEPTANCE: no card, but the issue's own lines are still shown
   if (!on || raw.trim() === "") return { rest: raw, data: {} };
   const parsed = parseIntentCard(raw), rest = parsed.rest;
   // An issue with its own acceptance lines has no room for a plan-written "Out of scope:" line: dropped from the printed and stored card, kept as scope_narrowed.

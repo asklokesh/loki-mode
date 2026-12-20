@@ -1,10 +1,11 @@
 // E-16: Plan (ENGINE.md 4). A fast-tier session sees up to 8 relevant files (keyword overlap with the repo map) and writes its plan to <runDir>/plan-output.txt; the engine reads it
 // (missing/unreadable is an empty plan, never a crash). NO-LIMITS (#827): every plan line reaches the implementer (planForBrief); 10 lines only with LOKI_E10_DEFAULT_BUDGETS=1.
+import { readEvents } from "../events.ts";
 import { fullSpecText } from "../../util/spec_file.ts"; import { safeGit } from "../../util/safe_git.ts";
 import { preflightBriefBlock } from "../../features/issue_preflight.ts";
 import { stderrIsTty } from "../../util/term_width.ts";
 import { wallOnLeanOn } from "../../util/wall_knobs.ts";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { RepoMap } from "../repomap.ts"; import { buildRepoMap } from "../repomap.ts"; import { cachedRepoMap, cachedTestMap, repoCacheDir, repoKey } from "../cache.ts"; import { buildTestMap } from "../testmap.ts";
 import { selectRelevantFiles } from "../relevant_files.ts";
@@ -17,7 +18,7 @@ import { assumptionsBlock, CHOICE_PREFIX } from "../../features/spec_ambiguity.t
 import { loadTaskText } from "./wall.ts"; import { sizeEstimate } from "../../runner/router/cost_preview.ts"; import { ALREADY_ASK, alreadyChecks, alreadyEvidence, alreadyRefuted, alreadyStop, alreadyThere, type AlreadyDoneResult, type AlreadyThere } from "../already_done.ts"; import { settleAlreadyCheck } from "../../features/speed/already_done_async.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { planFallbackModel, planRoute, PRESET_PLAN_INSTRUCTION, ROUTER_UNITS_INSTRUCTION } from "../../runner/router/plan_route.ts";
-import { applyIntent, assumptionLines, understoodAssumptions, attended, CONSOLE_ACCEPTANCE_ENV, confirmedBasis, confirmRequested, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm } from "../../util/intent_card.ts";
+import { applyIntent, assumptionLines, understoodAssumptions, attended, CONSOLE_ACCEPTANCE_ENV, confirmedBasis, confirmRequested, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm, printedCard } from "../../util/intent_card.ts";
 import { createHash } from "node:crypto"; import { ISSUE_CONTEXT_HEAD } from "../fetch_issue.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { listRepoFiles } from "../repomap.ts"; import { contentSearch, rankRelevant } from "../../util/relevance.ts"; import { isTestSidePath } from "../../util/test_file_text.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { behaviorChangeInstruction, readBehaviorChange } from "../../util/mutation_proof.ts";
@@ -164,8 +165,8 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     const promise: PromiseList | null = plines.length ? { source: "judge", lines: plines } : null;
     const judged = judgedSizeOf({ size: u.size, plan_or_skip: u.size === "large" ? "plan" : "skip", reason: `the understand call read the request as ${u.size}`, title: u.title })!; // CLEAN-TITLE: judgedSizeOf keeps a short plain title and drops anything else
     try { mkdirSync(ctx.runDir, { recursive: true }); if (promise) writeFileSync(join(ctx.runDir, PROMISE_FILE), JSON.stringify({ ...promise, also: shown, task_sha256: rec.task_sha256 }), "utf8"); writeFileSync(join(ctx.runDir, JUDGED_SIZE_FILE), JSON.stringify({ ...judged, task_sha256: rec.task_sha256 }), "utf8"); } catch { /* the stage event still carries both */ }
-    const cardOn = intentCardEnabled(process.env), card = understandCard(u, own), consoleOwns = process.env[CONSOLE_ACCEPTANCE_ENV] === "1";
-    if (cardOn) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${(consoleOwns ? card.filter((l) => !own.some((x) => l === `Acceptance: ${x}`)) : card).join("\n")}\n`);
+    const cardOn = intentCardEnabled(process.env), card = understandCard(u, own);
+    if (cardOn) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${(printedCard(card, own) ?? []).join("\n")}\n`);
     const base = { understand: summary, ...(promise ? { promise } : own.length ? {} : { promise_none: "the understand answer has no line the request states" }), ...(shown.length ? { understand_shown: shown } : {}), ...(cardOn ? { intent_enabled: true, intent_card: card } : {}), understand_assumptions: assumptionLines(u) };
     if (found && u.already?.missing === "nothing") { // the code is there: no question about how to build it is worth asking, unless one of its tests says otherwise
       const why = await refuted(u.already); if (why === null) return { data: base, judged, stop: true, already: u.already };
@@ -212,6 +213,15 @@ export const planStage: Stage = {
     const repoMap: RepoMap = loaded ?? { files: [], entries: [], truncated: false };
     const testMap = (prior.intake?.testmap as TestMap | undefined) ?? null;
 
+    const cw = await import("../../commands/issues_run.ts").then((m) => m.continuedWork(ctx.runDir)).catch(() => null);
+    if (cw) { // the request was read and sized by the attempt this run goes on from: its record stands, and the size is that of what is open
+      const size = cw.holds.length > 2 ? "normal" : "small", before = readEvents(join(cw.dir, "events.jsonl")).findLast((e) => e.stage === "plan" && (e.type === "stage.completed" || e.type === "stage.skipped"))?.data ?? {}, { reason: _r, duration_s: _d, iteration_ids: _i, plan: _p, ...kept } = before;
+      for (const f of [PROMISE_FILE, UNDERSTAND_FILE]) if (existsSync(join(cw.dir, f))) copyFileSync(join(cw.dir, f), join(ctx.runDir, f));
+      sizeEstimate(process.env, size); ctx.emit("variant", null, { size, size_by: "open items", reasons: [`${cw.holds.length} open item${cw.holds.length === 1 ? "" : "s"} on the pull request`], ...(cw.checks_only ? { checks_only: true } : {}) });
+      (await planRoute(ctx.runDir, ctx.provider, process.env, ctx.repoDir)).record({ planModel: "none", skipReason: "goes on with a pull request: its open items are the work" });
+      seedPlanScope(ctx.runDir, namedFiles(fullTask, loaded));
+      return { status: "skipped", data: { ...kept, size }, reason: "goes on with a pull request: its open items are the work" };
+    }
     const rule = sizeTask(task, loaded, testMap); // E-45: a small task skips this session and the implementer plans
     // RELEASE A UNDERSTAND: one call reads the request before any session (understandFor), and its size is the run's size (sizing.ts effectiveSize)
     const hit = await settleAlreadyCheck(ctx.runDir); let ran: Awaited<ReturnType<typeof alreadyChecks>> = [];

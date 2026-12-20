@@ -453,7 +453,7 @@ export function reusePriorProof(runDir: string, scratchDir: string): { from: str
   try {
     const c = (JSON.parse(readFileSync(join(runDir, "continue.json"), "utf8")) as { continues?: { run_id?: unknown; fix_run?: unknown; proof?: { path?: unknown; sha256?: unknown } } }).continues;
     const from = c?.run_id, path = c?.proof?.path, sha = c?.proof?.sha256;
-    if (c?.fix_run !== true || typeof from !== "string" || typeof path !== "string" || typeof sha !== "string" || !/^[0-9a-f]{64}$/.test(sha)) return null;
+    if (typeof from !== "string" || typeof path !== "string" || typeof sha !== "string" || !/^[0-9a-f]{64}$/.test(sha)) return null;
     if (!path.endsWith(`/${from}/${PROOF_SCRIPT}`)) return null; // only the kept script of the attempt it names
     const bytes = readFileSync(path); if (bytes.length === 0 || bytes.length > MAX_SCRIPT_BYTES || createHash("sha256").update(bytes).digest("hex") !== sha) return null;
     for (const d of [runDir, scratchDir]) writeFileSync(join(d, PROOF_SCRIPT), bytes, { mode: 0o700 });

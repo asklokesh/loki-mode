@@ -904,6 +904,37 @@ ow_new 18; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; JW7="$(ow_runs "$OWN"
 [ "$(ow_runs "$OWN")" = "$JW7" ] && grep -q '^loki: could not read whether main moved since this run started, so it goes on from the main it started on, and its result says so$' <<< "$OUT" && ! grep -Eq '^Outcome: +VERIFIED' <<< "$OUT" \
     && grep -q 'the pull request target main could not be read when this run went on' "$OWN/.loki/runs/$JW7/receipt.json" && ok "joins JW7: a run that goes on without being able to read its target is not called VERIFIED, and its receipt says why" || { bad "joins JW7: rc $RC"; ow_show; }
 ow_settle "$OWN"
+# GOING ON COSTS WHAT IS OPEN. A pull request whose only open item is a check that did not run, every line proven and the proof script kept (FireLater#101 paid
+# for the whole issue again). The stored result of its finished run is edited to say that; the stand-in provider writes one line per session to stub.log.
+#   JW8 no session starts, the check runs, the stored proof runs again, the same pull request says VERIFIED (plants: work_record.ts codeItems counts the check as
+#       code: a build session; seal.ts drops the carried review: a review session; seal.ts reads the acceptance lines again: a linecheck session)
+#   JW9 an item that needs code: the build session's own prompt names that item, what is proven and nothing to prove again; the issue is not read and sized again
+#   JW10 the proof fails on the pull request's head: that failure alone is what the build session is told
+ow_open() { # ow_open <kind> <detail> <not proven line>: the newest finished run in $OWN ends PARTIAL with this one open item
+    python3 -I - "$OWN/.loki/runs/$(ow_runs "$OWN" | tail -1)" "$1" "$2" "$3" <<'PY'
+import json, os, sys
+d, kind, detail, line = sys.argv[1:]; p = os.path.join(d, "receipt.json"); r = json.load(open(p)); r["verdict"] = "PARTIAL"; r["not_proven"] = [line]; r["held_by"] = [{"kind": kind, "detail": detail}]; json.dump(r, open(p, "w"))
+e = os.path.join(d, "events.jsonl"); t = open(e).read().replace('"verdict":"VERIFIED"', '"verdict":"PARTIAL"'); open(e, "w").write(t)
+if os.path.exists(os.path.join(d, "result.json")): os.remove(os.path.join(d, "result.json"))
+PY
+    git -C "$OWN" checkout -qf main; : > "$OW/stub.log"
+}
+ow_new 19; OWENV+=(LOKI_RISK_TIER=medium LOKI_REVIEW_PROVIDER=claude E2E_STUB_REVIEW=PASS); ow "$OWN" start acme/one#7; JW8A="$(ow_runs "$OWN")"; ow_settle "$OWN"; ow_open "check not run" "bun:calc.test.ts" "not run: bun:calc.test.ts"; sed -i.bak 's/^- \*\*Left:\*\*.*/- **Left:** OLD/' "$OW/prs/8"; rm -f "$OW/prs/8.bak"
+ow "$OWN" start acme/one#7; JW8B="$(ow_runs "$OWN" | tail -1)"; JW8="$(python3 -I -c 'import json,sys; d=sys.argv[1]; r=json.load(open(d+"/receipt.json")); print(r["verdict"], any(c["name"]=="bun:calc.test.ts" and c["result"]=="pass" for c in r["checks"]), sum(json.loads(l)["type"]=="session.started" for l in open(d+"/events.jsonl")), sys.argv[2] in (r.get("review") or {}).get("ran",""))' "$OWN/.loki/runs/$JW8B" "$JW8A" 2>&1)"; OWENV+=(LOKI_RISK_TIER= LOKI_REVIEW_PROVIDER= E2E_STUB_REVIEW=); ow_settle "$OWN"
+[ "$RC" = 0 ] && [ "$JW8B" != "$JW8A" ] && [ ! -s "$OW/stub.log" ] && [ "$JW8" = "VERIFIED True 0 True" ] && [ "$(ls "$OW/prs")" = 8 ] && ! grep -q 'OLD' "$OW/prs/8" && grep -q '^loki: No open item needs a change in the code, so Loki only runs the open checks again; no build session is started\.$' <<< "$OUT" && ! grep -q 'estimate: ' <<< "$OUT" \
+    && ok "joins JW8: with only a check open, going on starts no session: the check and the stored proof run, and the same pull request says VERIFIED" || { bad "joins JW8: rc $RC, receipt '$JW8' (want VERIFIED True 0 True), sessions $(tr '\n' ' ' < "$OW/stub.log"), pull requests $(ls "$OW/prs" | tr '\n' ' ')"; ow_show; }
+
+ow_new 20; ow "$OWN" start acme/one#7; ow_settle "$OWN"; ow_open "spec site uncovered" "calc.ts multiply has no check of a negative number" "named spec site uncovered: calc.ts multiply has no check of a negative number"; rm -f "$OW"/p20.*; OWENV+=(E2E_STUB_PROMPT_LOG="$OW/p20"); ow "$OWN" start acme/one#7; OWENV+=(E2E_STUB_PROMPT_LOG=)
+JW9="$(cat "$OW"/p20.implement0 2>/dev/null)"; [ "$(ls "$OW/prs")" = 8 ] && grep -q 'Your task is this 1 open item and nothing else; the issue above is background' <<< "$JW9" && grep -q '^- .*no check of a negative number' <<< "$JW9" && grep -q 'things the issue asks for are proven on this tree\. Do not prove them again, do not read the whole feature again' <<< "$JW9" \
+    && ! grep -qx 'plan' "$OW/stub.log" && [ "$(grep -c 'estimate: ' <<< "$OUT")" = 1 ] && ok "joins JW9: an open item that needs code is the whole task of the build session, with what is proven beside it, and one estimate is printed" \
+    || { bad "joins JW9: sessions $(tr '\n' ' ' < "$OW/stub.log"), estimates $(grep -c 'estimate: ' <<< "$OUT"), prompt end: $(tail -c 900 <<< "$JW9" | tr '\n' '|')"; ow_show; }
+ow_settle "$OWN"
+
+ow_new 21; ow "$OWN" start acme/one#7; ow_settle "$OWN"; ow_open "check not run" "bun:calc.test.ts" "not run: bun:calc.test.ts"; JW10B="$(sed -n 1p "$OW/prs/8")"; git clone -q -b "$JW10B" "$OW/origin.git" "$OW/breaker"; sed -i.bak 's/return a \* b/return a + b/' "$OW/breaker/calc.ts"; git -C "$OW/breaker" commit -qam "a person's edit"; git -C "$OW/breaker" push -q origin "$JW10B"
+rm -f "$OW"/p21.*; OWENV+=(E2E_STUB_PROMPT_LOG="$OW/p21"); ow "$OWN" start acme/one#7; OWENV+=(E2E_STUB_PROMPT_LOG=); JW10="$(cat "$OW"/p21.implement0 2>/dev/null)"
+grep -q '^- a check fails on this tree: ' <<< "$JW10" && grep -q 'Your task is this 1 open item and nothing else' <<< "$JW10" && ! grep -q '^- not run: ' <<< "$JW10" && ! grep -q 'are proven on this tree' <<< "$JW10" && [ "$(ls "$OW/prs")" = 8 ] \
+    && ok "joins JW10: when the stored proof fails on the pull request's head, a build session is told that failure and nothing else" || { bad "joins JW10: sessions $(tr '\n' ' ' < "$OW/stub.log"), prompt end: $(tail -c 900 <<< "$JW10" | tr '\n' '|')"; ow_show; }
+ow_settle "$OWN"
 # ---- LANE 1 legs (12.0.0) end ----
 
 # ---- LANE 2 legs (12.0.0) begin ----

@@ -456,7 +456,8 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.stop === "usage limit") return loki("Start it again after the reset; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
   if (o.stop === "cost limit" || o.stop === "time limit") return you(`Start it again${same} and a higher limit`, start ? `${start} ${o.stop === "cost limit" ? "--max-cost" : "--max-time"} <higher>` : null);
   if (o.stop === "provider") return you("Sign in or add credit, then start it again", "claude auth login");
-  if (o.stop === "stopped" || o.stop === "no end recorded") return loki("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
+  if (o.stop === "stopped") return you("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
+  if (o.stop === "no end recorded") return loki("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
   if (o.stop === "cut off") return loki(`Start it again${same}`, start);
   if (o.stop) return you(`Put that right, then start it again${same}`, start);
   if (o.label === "ALREADY_SATISFIED") return { who: "nobody", next: { say: "Nothing to do: the repository already does this", command: null } };

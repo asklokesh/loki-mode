@@ -40,7 +40,7 @@ import { noticeOf, outcomeData, policyGate, prGate, ranUnder, resultFrom, result
 
 export { backstopS, BACKSTOP_GRACE_S }; // re-exported: callers import the backstop math from here, its home before r4
 import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts";
-import { encodeEstimate, sizedQuoteLine, startText } from "../runner/router/cost_preview.ts";
+import { encodeEstimate, sizedQuoteLine } from "../runner/router/cost_preview.ts";
 export const START_LINE = "Loki 10 engine";
 /** BARE-SESSION D8: the run output's one sentence for a bare build session (the receipt field waits for a release that carries a calibration run). */
 export const BARE_START_LINE = "Build session: bare (one tool, short prompt; Loki still proves the result).";
@@ -269,7 +269,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
     const hint = e?.type === "session.started" ? (e.data as Record<string, unknown> | undefined)?.["secrets_hint"] : undefined; // SESSION-KEEP: once per run, on stderr, never under --json or --quiet
     if (typeof hint === "string" && !keepHintSaid && opts.talks) { keepHintSaid = true; process.stderr.write(`loki: ${hint}\n`); }
     if (e?.type === "session.started" && typeof e.data.pgid === "number") sessionGroups.add(e.data.pgid); if (e?.type === "receipt.sealed") { sealed = e.data; log.checkpoint(e.data["receipt_sha256"]); }
-    if (e?.type === "variant" && opts.talks) { const sl = sizedQuoteLine(env.LOKI_E10_COST_ESTIMATE, e.data.size, Number(opts.started?.["max_cost_usd"]) || 0); if (sl) process.stdout.write(`${sl}\n`); } // the start line quoted every run here; once the size is known, the runs of that size, when there are enough of them
+    if (e?.type === "variant" && opts.talks && e.data.checks_only !== true) { const sl = sizedQuoteLine(env.LOKI_E10_COST_ESTIMATE, e.data.size, Number(opts.started?.["max_cost_usd"]) || 0); if (sl) process.stdout.write(`${sl}\n`); } // the one quote of the run, once its size is known
     if (e?.type === "variant" && e.data.intent_question === true && Array.isArray(e.data.questions) && workerEnv.LOKI_INTENT_TTY === "1" && !asking) {
       asking = true; askStartMs = Date.now(); holdConsoles(true); void askQuestions(e.data.questions as AskQuestion[], join(opts.repoDir, ".loki", "runs", opts.runId)).catch(() => { /* the worker keeps waiting; a cancel stops it */ }).finally(() => { askedMs += Date.now() - askStartMs; asking = false; lastEventMs = Date.now(); holdConsoles(false); });
     }
@@ -794,7 +794,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (prPlan?.pr_base) process.env.LOKI_PR_BASE = env.LOKI_PR_BASE = prPlan.pr_base; // the push opens the pull request into the user's branch (stages/pr.ts stackBase)
   // The header is at most three short lines: target and base; the model and how to change it; the cap (when one is set), the estimate and, under --verified, the verified-mode bounds. The rest (no-cap note, downgrades) is behind --verbose. Only a run with LOKI_ROUTER on gets a fourth line: its route and the downgrades that route makes.
   const downLine = downgrades.length ? `downgrade: ${downgrades.map((d) => `${d.stage} ${d.model} (${d.reason})`).join(", ")}` : "";
-  const headLines = [`${START_LINE}, ${prPlan?.header ?? baseLine(repoDir)}`, modelWhy ? `model ${model} (${modelWhy})` : "", roleLine, [cap.usd > 0 ? capNote(cap.usd, cap.source) : "", costEst ? startText(JSON.parse(costEst), cap.usd) : "", verifiedOn(env) ? verifiedHeader(env) : ""].filter(Boolean).join("; "), multiAgentLine(process.env) ?? "", routeStart ? [routeStart, downLine].filter(Boolean).join("; ") : "",
+  const headLines = [`${START_LINE}, ${prPlan?.header ?? baseLine(repoDir)}`, modelWhy ? `model ${model} (${modelWhy})` : "", roleLine, [cap.usd > 0 ? capNote(cap.usd, cap.source) : "", verifiedOn(env) ? verifiedHeader(env) : ""].filter(Boolean).join("; "), multiAgentLine(process.env) ?? "", routeStart ? [routeStart, downLine].filter(Boolean).join("; ") : "",
     verbose ? [cap.usd > 0 ? "" : capNote(cap.usd, cap.source), routeStart ? "" : downLine].filter(Boolean).join("; ") : ""].filter(Boolean);
   if (!json) process.stdout.write(`${headLines.join("\n")}\n${isoTier.line}\n`); if (verbose && !json && cap.source === "subscription") process.stdout.write(`${SUBSCRIPTION_NOTE}\n`); // D48: the start lines name the engine; provider, model and run id are in the receipt
   if (!json && buildMode.mode === "bare") process.stdout.write(`${BARE_START_LINE}\n`); else if (!json && buildMode.set) process.stdout.write(`Build session: full (${buildMode.why}).\n`); // BARE-SESSION D8: nothing when LOKI_SESSION is unset and the mode is full, so the default header is unchanged

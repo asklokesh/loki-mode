@@ -5827,7 +5827,7 @@ x = runs["default"]; st = next(e for e in x["ev"] if e["type"] == "run.started")
 keys = ("actor", "actor_proof", "isolation", "network", "push", "policy")
 leg("JE2 run.started and the receipt say who, isolation, network, push and policy, the same in both and none of it unknown", all(ru.get(k) and st.get(k) == ru[k] for k in keys) and not any("unknown" in str(ru[k]).lower() for k in keys) and not any(e["type"].startswith("capability") for e in x["ev"]), (ru, {k: st.get(k) for k in keys}))
 leg("JE2 each session's event names what it was given and holds no value of it", ss and all("PATH" in s.get("given", []) and s.get("network") and s.get("push") for s in ss) and "ghp_E2ECANARY" not in json.dumps(x["ev"]) and "ghp_E2ECANARY" not in json.dumps(x["rec"]) and "given" not in ru, ss[:1])
-v = runs["verbose"]; leg("JE3 the start says the quote, its run keeps it, and a heartbeat says the dollars so far", re.search(r"estimate: ", v["out"]) and next(e for e in v["ev"] if e["type"] == "run.started")["data"].get("quote") and any(e["type"] == "spend.now" for e in v["ev"]) and re.search(r"waiting on claude session .*(so far|spend not measured yet)", v["out"]), v["out"][:900])
+v = runs["verbose"]; leg("JE3 the start says the quote, its run keeps it, and a heartbeat says the dollars so far", v["out"].count("estimate: ") == 1 and next(e for e in v["ev"] if e["type"] == "run.started")["data"].get("quote") and any(e["type"] == "spend.now" for e in v["ev"]) and re.search(r"waiting on claude session .*(so far|spend not measured yet)", v["out"]), v["out"][:900])
 f = runs["refused"]; print("REFUSED", f["res"]["next"]["command"]); leg("JE4 a refused commit: the result names the hook's own words, says the work is in the folder, and names no merge", f["res"]["label"] == "PARTIAL" and "licence line missing: calc.ts" in f["res"]["left"][0]["what"] and "in the run's folder" in f["res"]["next"]["say"] and "merge" not in f["res"]["next"]["say"], f["res"])
 PY
 JEO="$(python3 -I "$JE/read.py" "$JE" 2>&1)"
@@ -5853,6 +5853,13 @@ const est = cp.estimateFrom([1, 2, 3].map((n) => ({ run: `r${n}`, usd: n, wallS:
 leg("JE6 a run that goes on is measured against the quote of its start, for the size it was given", cp.quotedUsd(q) === 3 && cp.quotedUsd(sup.quoteOf([started])) === 40 && JSON.stringify(sup.quoteOf([{ type: "run.started", data: {} }])) === "{}", { q });
 let shown = ""; const l = new live.LiveLine({ tty: true, write: (x: string) => { shown = x; }, columns: 200, env: {}, repoDir: D, now: () => 1000 }); l.onEvent({ type: "stage.started", stage: "implement", data: {} }); const before = shown; l.onEvent({ type: "spend.now", stage: "implement", data: { usd: 1.25 } });
 leg("JE6 the live line says the dollars of the last heartbeat", before.includes("spend not measured yet") && shown.includes("$1.25 so far"), { before, shown });
+// JE8
+const ic = await at("util/intent_card.ts"), out = await at("engine10/output.ts"), hl = await at("engine10/hold_labels.ts"), rs = await at("commands/run_status.ts"), own2 = ["A is stored", "B is shown"], card = ["What I think you want: A and B", "Acceptance: A is stored", "Acceptance: B is shown", "Acceptance: A is saved", "Also (added by Loki): C", "Assumed: D"];
+leg("JE8 an issue's own list is one line with its count, and the lines are in loki status; a request without a list shows the lines written for it", JSON.stringify(ic.printedCard(card, own2, {})) === JSON.stringify(["What I think you want: A and B", "2 things to prove, from the issue (list: loki status)", "Assumed: D"]) && ic.printedCard(card, [], {}) === card
+  && JSON.stringify(rs.toProveOf([{ type: "stage.completed", stage: "intake", data: { issue_acceptance: own2 } }])) === JSON.stringify(own2.map((line) => ({ line }))), ic.printedCard(card, own2, {}));
+const halted = hl.runResultOf({ runId: id, events: [{ type: "run.started", data: { issue_ref: "acme/calc#7" } }, { type: "run.completed", ts: "2026-12-20T00:00:00Z", data: { verdict: "FAILED", cancelled: true, outcome: "CANCELLED", not_proven: ["run cancelled by SIGINT"] } }], receipt: null }), end = out.endOfRun(halted).join("\n");
+leg("JE8 a run the person stopped ends with Stopped, and the next step is theirs", /^Outcome: +Stopped$/m.test(end) && /^Who: +you$/m.test(end) && end.includes("goes on from where it stopped: loki start acme/calc#7"), end);
+leg("JE8 one quote a run: the size's own when enough runs of it finished, else every run's", cp.sizedQuoteLine(JSON.stringify(est), "small")?.includes("small runs here") && cp.sizedQuoteLine(JSON.stringify(est), "large")?.includes("runs here cost") && !cp.sizedQuoteLine(JSON.stringify(est), "large")?.includes("large runs"), [cp.sizedQuoteLine(JSON.stringify(est), "small"), cp.sizedQuoteLine(JSON.stringify(est), "large")]);
 // JE7
 const home = join(D, "hubhome"), seen: { path: string; host: string | null; auth: string | null }[] = [], token = "5".repeat(64); mkdirSync(join(home, ".loki", "control"), { recursive: true }); writeFileSync(join(home, ".loki", "control", "token"), token + "\n", { mode: 0o600 });
 const answer = (req: Request): Response => { const u = new URL(req.url); seen.push({ path: u.pathname, host: req.headers.get("host"), auth: req.headers.get("authorization") }); return Response.json({ measured_usd_micros: 1, tokens: 1, runs: 1, unpriced_runs: 0 }); };
@@ -5873,7 +5880,7 @@ TS
 JEO="$JEO
 $(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$JE/unit.ts" "$ROOT" "$JE" 2>&1)"
 while IFS= read -r line; do case "$line" in "OK "*) ok "joins ${line#OK }" ;; "NO "*) bad "joins ${line#NO }" ;; esac; done <<< "$JEO"
-[ "$(grep -c '^OK ' <<< "$JEO")" = 15 ] || { bad "joins: $(grep -c '^OK ' <<< "$JEO") of 15 legs of the ends passed"; grep -v '^OK \|^NO \|^REFUSED' <<< "$JEO" | tail -8 | cut -c1-300 | sed 's/^/    | /'; }
+[ "$(grep -c '^OK ' <<< "$JEO")" = 18 ] || { bad "joins: $(grep -c '^OK ' <<< "$JEO") of 18 legs of the ends passed"; grep -v '^OK \|^NO \|^REFUSED' <<< "$JEO" | tail -8 | cut -c1-300 | sed 's/^/    | /'; }
 # ---- LANE 1 legs (12.0.0) end ----
 
 # ---- LANE 2 legs (12.0.0) begin ----

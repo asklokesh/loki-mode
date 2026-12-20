@@ -173,7 +173,7 @@ SIGINT or SIGTERM during an engine10 run:
    run started on, and appends `run.completed` with `cancelled: true`,
    `outcome: "CANCELLED"` and the cost folded from the events. `loki status` shows the
    run as `cancelled`, distinct from `FAILED`.
-6. The run summary is printed with `Outcome: CANCELLED` and the process exits **130**.
+6. The run summary is printed with `Outcome: Stopped` and the process exits **130**.
 
 This is driven with a stub
 provider that sleeps.
@@ -191,7 +191,7 @@ See [exit codes](./exit-codes.md) for the full contract.
 
 ## Preview the cost before spending anything
 
-A run says what runs in this repository have really cost before it builds anything. One line, no model call (example figures):
+A run says what runs in this repository have really cost before it builds anything: one line, once it knows the size of the work (example figures):
 
 ```
 estimate: large runs here cost $1.00 to $12.00, typically $2.00, in 5 to 60 min, typically 10 (3 finished runs, failed and stopped ones included)
@@ -202,8 +202,8 @@ estimate: large runs here cost $1.00 to $12.00, typically $2.00, in 5 to 60 min,
 - **The runs counted** are the newest 50 that finished in this repository with a measured cost, those that failed and those you
   stopped included, because they cost money too. Runs in managed worktrees count as well. A run with a session nobody priced is left
   out rather than counted low, and so is a run that found the work already there, because it built nothing.
-- **The size.** The run quotes runs of its own size once it knows its size and 3 of that size have finished. Before that it quotes
-  every run here and says how many were like this one.
+- **The size.** The run quotes runs of its own size when 3 of that size have finished, else every run here. A run that goes on with a
+  pull request has the size of what is open there. When only a check is open, no session builds, so there is nothing to quote.
 - **No history.** With no finished run, or none with a measured cost, the line says which: `estimate: no history here: ...`. Loki shows
   no number it did not measure.
 - **Subscription runs.** The dollars are what the same usage would cost at API prices, not an amount billed to you.

@@ -29,6 +29,7 @@ export function finishedRun(dir: string): FinishedRun | null {
   try {
     const ev = readEvents(join(dir, "events.jsonl")), start = ev.find((e) => e.type === "run.started"), end = ev.findLast((e) => e.type === "run.completed");
     if (!start || !end || (ev.some((e) => e.data["already_satisfied"] === true) && !ev.some((e) => e.type === "session.started" && e.stage === "implement"))) return null;
+    if (ev.some((e) => e.type === "variant" && e.data["checks_only"] === true) && !ev.some((e) => e.type === "session.started")) return null; // it only ran checks again
     const r = ((): { cost?: { usd?: unknown }; time?: { total_s?: unknown } } | null => { try { return JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8")); } catch { return null; } })(); // a stopped run has none
     const usd = num(r?.cost?.usd) ?? num(end.data["cost_usd"]), size = ev.findLast((e) => e.type === "variant" && typeof e.data["size"] === "string")?.data["size"] as string | undefined;
     return { run: start.run, usd, wallS: num(r?.time?.total_s) ?? (ev.some((e) => e.type === "run.resumed") ? null : num((Date.parse(end.ts) - Date.parse(start.ts)) / 1000)), ...(size ? { size } : {}) };
@@ -127,10 +128,9 @@ export function quoteAccuracy(runsDir: string, last = 50): QuoteAccuracy {
   return res;
 }
 
-/** The second line of a quote, once the run knows its size: what the runs of that size cost, when enough of them finished; else the start line stands. */
+/** The quote of a run, printed once, when its size is known: what the runs of that size cost, when enough of them finished, else what every run here cost. */
 export function sizedQuoteLine(carriedRaw: string | undefined, size: unknown, capUsd = 0): string | null {
-  const r = carriedEstimate(carriedRaw), sized = r && typeof size === "string" && size !== "" ? { ...r, size } : null;
-  return sized && bandFor(sized)?.size ? startText(sized, capUsd) : null;
+  const r = carriedEstimate(carriedRaw); return r ? startText(typeof size === "string" && size !== "" ? { ...r, size } : r, capUsd) : null;
 }
 
 export const ESTIMATE_HELP = `loki estimate - Show what a run is likely to cost
