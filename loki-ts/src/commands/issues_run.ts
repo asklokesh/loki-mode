@@ -21,7 +21,7 @@ import { estimateFor, issuesEstimate, startText, type EstimateResult } from "../
 import { clearOutcome, epicOutcome, epicTag, invalidSplitNote, lastOutcome, makeSessionDecompose, NO_JSON_REASON, splitCost, splitCostText, overCapNote, parseDecomposition, planComment, progressLine, renderEpicTree, runEpicSlices, sliceTask, stacksOn, type Decomposition, type Slice, type SliceResult } from "./issues_epic.ts";
 import { combineSlices, defaultCombineIo, onePrEnabled, type CombineIo, type CombineResult } from "./issues_combine.ts"; import { readOriginUrl } from "../util/engine_origin.ts";
 import { calculateRateLimitBackoff, isRateLimited, parseRetryAfter } from "../runner/budget.ts";
-import { safeGit } from "../util/safe_git.ts"; import { deepPid, stackedOnLokiRun } from "../util/base_guard.ts"; import { envWithPwd, SAFE_BUN_FLAGS, spawnDetached } from "../runner/worker_proc.ts";
+import { safeGit } from "../util/safe_git.ts"; import { deepPid } from "../util/base_guard.ts"; import { envWithPwd, SAFE_BUN_FLAGS, spawnDetached } from "../runner/worker_proc.ts";
 import { resolveModel } from "../engine10/session.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { issueAcceptance } from "../util/intent_card.ts"; import { cmdSilenceS, defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
@@ -2587,7 +2587,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   if (s.kind === "wait") return end(2, s, s.items.length ? `decide on ${open?.pr.url ?? "the pull request"}, or ${again}` : `loki answer ${s.run_id}, or ${again}`, open?.pr.url ?? null);
   if (s.kind === "already_done") return end(0, s, s.pr && s.pr.state !== "merged" ? `review and merge ${s.pr.url}, or ${again}` : `nothing, or ${again}`, s.pr?.url ?? null);
   if (s.kind === "continue_pr" && open) {
-    const extra = s.items.filter((i) => i.id.startsWith("pr:")).map((i) => i.what), holds = [...open.holds, ...extra]; if (!o.said) say(`${s.say}. To ${again}`);
+    const extra = s.items.filter((i) => i.id.startsWith("pr:")).map((i) => i.what), holds = [...open.holds, ...extra]; if (!o.said) { say(`${s.say}. To ${again}`); if (open.continues?.fix_run) say(continuesLine(open.continues)); }
     return { ...none, work, cont: { pr: open.pr, holds: holds.length ? holds : ["the issue was edited after this pull request was opened: build what its text asks for now and the change does not do yet"], holdsFrom: open.from, ...(open.continues ? { continues: open.continues } : {}), ...(open.context ? { context: open.context } : {}) } };
   }
   if (s.kind === "start" && (s.closes || s.items.length) && !o.said) say(s.say);
