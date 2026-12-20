@@ -91,14 +91,12 @@ export async function alreadyChecks(ctx: RunContext, evidence: readonly string[]
   return out;
 }
 const checkNames = (cs: readonly VerifyCheck[]): string => `${cs.slice(0, 3).map((c) => c.name.slice(c.name.indexOf(":") + 1)).join(", ")}${cs.length > 3 ? ` and ${cs.length - 3} more` : ""}`;
-/** The finding in one clause, as the end of the run repeats it. Pure. */
-export const alreadyReason = (preflight: unknown): string => { const pr = mergedFor(preflight)[0]; return `the code this run starts from does what was asked${pr ? ` (pull request #${pr.number} was merged for it${pr.merged_at ? ` on ${pr.merged_at.slice(0, 10)}` : ""})` : ""}`; };
-/** What a person reads when the run ends here: what is there, on what evidence, what ran, and the one command that builds it anyway. Pure. */
-export function alreadySay(there: AlreadyThere, preflight: unknown, issueRef: string | null, ran: readonly VerifyCheck[] = []): string[] {
-  const pass = ran.filter((c) => c.result === "pass");
-  return [`Already there: ${alreadyReason(preflight)}. Missing: nothing found.`, ...there.evidence.slice(0, 5).map((e) => `  ${e}`),
-    pass.length ? `Its tests pass on this code: ${checkNames(pass)}.` : "No test of it ran here, so this rests on reading the code.",
-    issueRef ? `To build it anyway: LOKI_E10_ALREADY_DONE_CHECK=0 loki start ${issueRef} --fresh` : "To build it anyway, start it again with LOKI_E10_ALREADY_DONE_CHECK=0."];
+/** Why a run ends without building: what is there already, the pull request that did it when one is known, on what evidence, and whether its tests ran on
+ *  this code. The plan stage records it, and every surface prints the result made from it (hold_labels.ts preflightStopText). Pure. */
+export interface AlreadyStop { kind: "already_there"; pr: number | null; reason: string; evidence: string[] }
+export function alreadyStop(there: AlreadyThere, cited: readonly string[], preflight: unknown, ran: readonly VerifyCheck[]): AlreadyStop {
+  const pr = mergedFor(preflight)[0], pass = ran.filter((c) => c.result === "pass"), evidence = [...there.evidence, ...cited.filter((c) => !there.evidence.some((e) => e.includes(c)))];
+  return { kind: "already_there", pr: pr?.number ?? null, evidence, reason: `the code this run starts from does what was asked${pr ? ` (pull request #${pr.number} was merged for it${pr.merged_at ? ` on ${pr.merged_at.slice(0, 10)}` : ""})` : ""}; ${pass.length ? `its tests pass on this code: ${checkNames(pass)}` : "no test of it ran here, so this rests on reading the code"}` };
 }
 /** Why the run builds after all: a test of what was read as already there fails. null when none does. Pure. */
 export const alreadyRefuted = (ran: readonly VerifyCheck[]): string | null => { const red = ran.filter((c) => c.result === "fail"); return red.length ? `${checkNames(red)} ${red.length === 1 ? "fails" : "fail"} on the code this run starts from` : null; };

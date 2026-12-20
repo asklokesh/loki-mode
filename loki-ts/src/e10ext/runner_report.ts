@@ -11,6 +11,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { isLoopbackHttp } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { join } from "node:path";
 import { getVersion } from "../version.ts";
+import { hubToken, hubUrl } from "../util/credential_env.ts";
 
 export type RunnerKind = "cli" | "queue" | "ci";
 export type RunnerWhere = "machine" | "container" | "pod" | "ci";
@@ -36,7 +37,7 @@ const ID_RE = /^rn_[A-Za-z0-9_-]{16,40}$/;
 /** Where reports go: the operator-named Control Plane (LOKI_CONTROL_URL), else a discovered Hub on a loopback address (this machine). Null otherwise. */
 export const runnerReportsOn = (env: NodeJS.ProcessEnv, discovered?: string | null): string | null => {
   const u = (env.LOKI_CONTROL_URL ?? "").trim();
-  if (u) return u.replace(/\/+$/, "");
+  if (u) return hubUrl(env, u);
   const d = (discovered ?? "").trim().replace(/\/+$/, "");
   return d && isLoopbackHttp(d) ? d : null;
 };
@@ -138,7 +139,7 @@ export function startRunReports(o: { env: NodeJS.ProcessEnv; source: string; run
   if (!url) return null;
   const id = runnerIdentity(o.env, runnerKind(o.env), {}, getVersion, url);
   if (!id) return null;
-  return loop(url, o.env.LOKI_CONTROL_TOKEN, () => ({ runner: id, source: o.source, run_id: o.runId }), o.fetchImpl, o.everyMs);
+  return loop(url, hubToken(o.env, url), () => ({ runner: id, source: o.source, run_id: o.runId }), o.fetchImpl, o.everyMs);
 }
 
 /** A queue worker's reports: capacity 1 (the worker runs one item at a time) and the items it holds now. Null when LOKI_CONTROL_URL is not set. */
@@ -148,7 +149,7 @@ export function startWorkerReports(o: { env: NodeJS.ProcessEnv; holding: () => n
   const id = runnerIdentity(o.env, "queue", {}, getVersion, url);
   if (!id) return null;
   let key: KeyClaim | null = null; void signingKeyClaim().then((k) => { key = k; }); // read once; the next report carries it
-  return loop(url, o.env.LOKI_CONTROL_TOKEN, () => ({ runner: { ...id, capacity: 1, holding: Math.max(0, Math.min(1, o.holding())), ...(key ? { key } : {}) } }), o.fetchImpl, o.everyMs);
+  return loop(url, hubToken(o.env, url), () => ({ runner: { ...id, capacity: 1, holding: Math.max(0, Math.min(1, o.holding())), ...(key ? { key } : {}) } }), o.fetchImpl, o.everyMs);
 }
 
 /** Sends at once, then whenever REPORT_EVERY_MS has passed or the report changed (a worker taking or finishing an item), checked each second. */

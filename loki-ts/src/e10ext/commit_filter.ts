@@ -230,6 +230,7 @@ export const deepAfterPr = (verdict: string): boolean => verdict === "VERIFIED" 
 export function commitUnsealedWork(intact: boolean, repoDir: string, workerEnv: NodeJS.ProcessEnv, runId: string, intake: Record<string, unknown> | undefined): boolean {
   if (!intact || !intake || validBase(intake["base_sha"]) === null) return false;
   const g = (args: string[]) => safeGit(repoDir, args, { env: workerEnv });
+  try { g(["rev-parse", "-q", "--verify", `refs/loki/refused/${runId}`]); return false; } catch { /* no commit hook refused this run's work (stages/seal.ts refusedRef): work one refused is kept there and in the folder, never committed past it */ }
   rescueRunWork(repoDir, runId); // a paused or cancelled run's work in a stash or on a branch a session switched to is committed too
   try {
     if (g(["symbolic-ref", "-q", "--short", "HEAD"]).trim() !== `loki/${runId}`) return false;

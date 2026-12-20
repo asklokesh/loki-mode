@@ -17,6 +17,7 @@ import { processStartTime } from "../util/run_pid.ts";
 import { rawHostId, takeLockFile } from "../util/outbox.ts";
 import { join, resolve } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
+import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { partialCostText } from "../engine10/output.ts";
@@ -620,7 +621,7 @@ const QUEUE_WORK_FLAGS = ["--no-pr", "--max-total-cost", "--once", "--any-repo"]
 /** The Control Plane to use, or the reason there is none. LOKI_CONTROL_URL is the operator's choice; else the running instance this install
  *  recorded (never started or replaced from here). The queue answers only on a server started with LOKI_QUEUE=control. */
 export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<Cp | string> {
-  let url: string | null = env.LOKI_CONTROL_URL ? env.LOKI_CONTROL_URL.trim().replace(/\/+$/, "") : null;
+  let url: string | null = env.LOKI_CONTROL_URL ? hubUrl(env, env.LOKI_CONTROL_URL) : null;
   if (!url) {
     if (env.LOKI_CONTROL === "0") return "LOKI_CONTROL=0 and no LOKI_CONTROL_URL is set";
     try {
@@ -630,7 +631,7 @@ export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fet
     if (!url) return "no Control Plane is running (set LOKI_CONTROL_URL or run `loki control serve`)";
   }
   const base = url;
-  const headers = (json: boolean): Record<string, string> => ({ ...(env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}), ...(json ? { "content-type": "application/json" } : {}) });
+  const headers = (json: boolean): Record<string, string> => ({ ...hubHeaders(env, base), ...(json ? { "content-type": "application/json" } : {}) });
   const call: Cp["call"] = async (method, path, body) => {
     const r = await fetchImpl(`${base}${path}`, { method, headers: headers(body !== undefined), ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(10_000) });
     let b: Record<string, unknown> = {};

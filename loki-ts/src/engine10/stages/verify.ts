@@ -1013,7 +1013,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     for (const c of unrun) {
       const t = tests.find((x) => testCheckName(x) === c.name); if (!t || !changed.includes(t.path) || signal.aborted) continue;
       const tc = commandFor(t, ctx.repoDir, api), r = await testFileResult(ctx.repoDir, ctx.runDir, tree, { path: t.path, cmd: tc.cmd, args: tc.args, cwd: tc.cwd }, signal);
-      settleCheck(ctx, "verify", c, r);
+      settleCheck(ctx, "verify", c, r); if (c.result === "fail") excerpts.set(c, r.why);
     }
     vs?.lap("test files that asked for a service");
     const complete = !decisive; // L025: the full suite and the secret scan run in every complete verify, never in a quick one

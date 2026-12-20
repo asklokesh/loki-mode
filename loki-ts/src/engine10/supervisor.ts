@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process"; import { currentBranch, restoreB
 import { createHash, createPublicKey, sign, type Hash } from "node:crypto";
 import { diffAgainstBase } from "../util/safe_git.ts"; import { maskOutbound, redactEventData } from "../util/redact.ts"; import { deadlineCapS, localBranchNote, parseDurationS, resolveRunCapS, TIME_FLAGS } from "../util/run_cap.ts"; import { safeGit } from "../util/safe_git.ts";
 import { taskTitle, terminalWidth } from "../util/term_width.ts"; import { ROLE_FLAG_ENV, type SessionModeConflict } from "../util/claude_model.ts";
-import { diffStat, runHead, formatRunSummary, handoffSection, readRiskSummary, writeHandoff, withNextBlock, withRiskLine, nextOf, resultOf, summaryObject, useColor } from "../util/run_summary.ts"; // OC-OUTPUT, RISKTIER
+import { dashboardLink, diffStat, runHead, writeHandoff } from "../util/run_summary.ts";
 import { commitUnsealedWork, deepAfterPr, deliverAsDraft, guardedBackstop, validBase } from "../e10ext/commit_filter.ts";
 import { kidOf, loadSigningKey, secretPushLine, secretPushRefusal } from "./stages/seal.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"; import { homedir } from "node:os";
@@ -15,7 +15,7 @@ import { dirname, join, relative, resolve, sep } from "node:path"; import { writ
 import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
-import { stageCapability, workerStages } from "./worker.ts"; import { withholdGithubTokens } from "../runner/github_token.ts"; import { claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
+import { withholdGithubTokens } from "../runner/github_token.ts"; import { claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
 import { writeStandardsStartLines } from "../util/knowledge.ts";
 import { EventLog, changeIdFor, changeLinkFromEnv, conflictReasonOf, fold, partialCost, recordChangeEvent, runCostUsd, summaryCost, readEvents, tail } from "./events.ts"; import { stageShareText } from "../util/cost_breakdown.ts"; import { verifiedHeader, verifiedOn } from "./closure.ts";
 import { disclosureLine } from "../providers/provider_guard.ts";
@@ -24,23 +24,23 @@ import { budgetNext, budgetStart, capNote, groupEnv, parseCapUsd, priorSpend, re
 import { fetchIssueToFile } from "./fetch_issue.ts";
 import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_intake.ts";
 import { clearRunControl } from "../util/run_control.ts"; import { idempotencyKey } from "../util/outbox.ts";
-import { formatHeartbeatLine, formatStageLine, spendSoFar, failedNoPrLine, formatSummary, prFailureOf, heldByKindsOf, notProvenForDisplay, preModelTiming, EXIT, exitCodeOf, outcomeOf, reasonOf, currentAttempt, usageLimitOfRun, type Outcome } from "./output.ts";
+import { costText, currentAttempt, endOfRun, EXIT, exitCodeOf, formatHeartbeatLine, formatStageLine, outcomeOf, preModelTiming, shownOutcome, spendSoFar, usageLimitOfRun, type Outcome } from "./output.ts"; import { displayFactsOf, displayLabel, leftLine, readMergeState, readReceiptJson, RESULT_FILE, ADVICE_FILE, type RunResult } from "./hold_labels.ts"; import { spendNow } from "./cost.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, holdConsoles, LiveConsole } from "../e10ext/console.ts";
 import { SAFE_BUN_FLAGS, envWithPwd, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
 import { askQuestions, type AskQuestion, confirmRequested, CONSOLE_ACCEPTANCE_ENV } from "../util/intent_card.ts";
 import { assertPreflight, PreflightError } from "./preflight.ts"; import { noteRefusal, noteRefusalFromEvents, type PreflightBlocker } from "../util/funnel.ts";
-import { resolveModel } from "./session.ts";
+import { multiAgentLine, resolveModel } from "./session.ts";
 import { cleanTreeId, failedCheckNames, recordFingerprints } from "../util/failure_memory.ts";
 import { modelDowngrades } from "../runner/model_downgrades.ts";
 import { runIdentity } from "../util/run_identity.ts";
 import type { PrContext } from "./stages/pr.ts";
 import { type EventEnvelope, type PushEnv, type PushRefusal, type StageName, type Verdict, type WorkStepData, backstopS, BACKSTOP_GRACE_S, budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, hangSilenceS, issueRunBrief, proveByRunningOn, pushArgv, SESSION_MODE_ENV, STAGE_BUDGETS, WORK_ROAD_ENV } from "./types.ts";
 import { baseLine, finishRunBranch, prBasePlan, worktreeCommand } from "../util/base_guard.ts";
-import { alreadyDoneTextComment, policyGate, prGate, renderMainOutput, runIntent, summaryCache, summaryTokens, unmergedLokiWorkNote, type PolicyGate } from "../util/run_outputs.ts";
+import { noticeOf, outcomeData, policyGate, prGate, ranUnder, resultFrom, resultOfRun, runBaseOverride, settleResult, summaryCache, summaryTokens, type PolicyGate } from "../util/run_outputs.ts";
 
 export { backstopS, BACKSTOP_GRACE_S }; // re-exported: callers import the backstop math from here, its home before r4
 import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts";
-import { carriedQuoteLine, encodeEstimate, quoteAfterSizing, sizedQuoteLine, startText } from "../runner/router/cost_preview.ts";
+import { encodeEstimate, sizedQuoteLine, startText } from "../runner/router/cost_preview.ts";
 export const START_LINE = "Loki 10 engine";
 /** BARE-SESSION D8: the run output's one sentence for a bare build session (the receipt field waits for a release that carries a calibration run). */
 export const BARE_START_LINE = "Build session: bare (one tool, short prompt; Loki still proves the result).";
@@ -75,7 +75,7 @@ export function sessionModeConflicts(env: NodeJS.ProcessEnv, implModel?: string)
 }
 export const TAMPER_NOT_PROVEN = "event log modified outside the engine";
 async function slackEvent(...a: Parameters<typeof import("../util/slack_events.ts").notifyEvent>): Promise<void> { try { await (await import("../util/slack_events.ts")).notifyEvent(...a); } catch { /* best-effort */ } }
-const SUPERVISOR_ONLY = new Set(["watchdog.silent", "run.started", "run.completed", "tamper.detected", "run.resumed", "pr.opened", "log.sealed", "deep.started", "already.attested", "capability.recorded", "policy.decided", "approval.recorded", "deploy.recorded", "change.linked", "work.step", "outcome"]); // types only the supervisor may write; same types from the worker are dropped
+const SUPERVISOR_ONLY = new Set(["watchdog.silent", "run.started", "run.completed", "tamper.detected", "run.resumed", "pr.opened", "log.sealed", "deep.started", "already.attested", "policy.decided", "approval.recorded", "deploy.recorded", "change.linked", "work.step", "outcome"]); // types only the supervisor may write; same types from the worker are dropped
 /** WATCHDOG (LOKI_E10_WATCHDOG_SILENT_S, default 120; 0 turns it off): after this many seconds with no worker event, the supervisor records one watchdog.silent
  *  event, and another each further interval of silence, with the last stage and event type and the names (executable basenames, never arguments) of every
  *  process under the supervisor. A silence the worker's own heartbeats cannot report (a step outside any session, or a blocked event loop) then names its step. */
@@ -96,25 +96,22 @@ export function descendantNames(rootPid: number): string[] {
     return out.slice(0, 40);
   } catch { return []; }
 }
-/** DEEP-POST (LOKI_E10_DEEP_POST, default on; =0 restores the worker posting its own result, which cannot authenticate): see stages/deep.ts deepPost. */
-export const deepPostOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_DEEP_POST"] ?? "").trim());
 /** The poster's argv from the deep worker's: the same runtime and CLI, subcommand deep-post, then run id, the worker pid and the pinned origin. Null when the worker argv has no deep-worker subcommand. */
 export function deepPostArgv(deepArgv: readonly string[], origin: string, pid: number): string[] | null {
   const k = deepArgv.indexOf("deep-worker"), runId = k >= 0 ? deepArgv[k + 1] : undefined;
   return k > 0 && runId ? [...deepArgv.slice(0, k), "deep-post", runId, String(pid), origin] : null;
 }
-/** E-48 + DEEP-POST: spawns the detached deep worker (withheld credentials) and, unless LOKI_E10_DEEP_POST=0, the poster beside it with the supervisor's own env.
- *  Records capability.recorded and deep.started for the worker, then deep.started for the poster (last, so deepPid follows the process that ends last). Returns NOT PROVEN lines. */
-export function spawnDeep(deepArgv: readonly string[], origin: string, o: { workerEnv: NodeJS.ProcessEnv; env: NodeJS.ProcessEnv; repoDir: string; append: (e: { type: string; data: Record<string, unknown> }) => void; spawn?: typeof spawnDetached }): string[] {
-  const spawn = o.spawn ?? spawnDetached, out: string[] = [];
-  let argv: string[] | null = null; try { argv = ulimitArgv([...deepArgv, origin], o.workerEnv); } catch (e) { out.push(`deep verify not spawned: ${(e as Error).message}`); }
-  const poster = deepPostOn(o.env), deepEnv = poster ? { ...o.workerEnv, LOKI_E10_DEEP_POSTER: "1" } : o.workerEnv, [cmd, ...dArgs] = argv ?? [], pid = argv && cmd ? spawn(cmd, dArgs, { cwd: o.repoDir, env: deepEnv }) : null;
-  if (!pid) { if (argv) out.push("deep verify not spawned"); return out; }
-  o.append({ type: "capability.recorded", data: { stages: [stageCapability("deep", deepEnv, argv ?? [])] } }); o.append({ type: "deep.started", data: { pid } });
-  if (!poster) return out;
+/** E-48 + DEEP-POST: starts the last check, detached: the deep worker (withheld credentials) and, beside it, the process that waits for it and settles the
+ *  run's result with the supervisor's own env. Both or neither: a worker nobody waits for is stopped at once, so a result never waits for a check that will
+ *  not end it. deep.started is recorded for the worker, then for the other (last, so deepPid follows the process that ends last). Returns why it could not
+ *  start, or null. */
+export function spawnDeep(deepArgv: readonly string[], origin: string, o: { workerEnv: NodeJS.ProcessEnv; env: NodeJS.ProcessEnv; repoDir: string; append: (e: { type: string; data: Record<string, unknown> }) => void; spawn?: typeof spawnDetached; kill?: typeof killGroup }): string | null {
+  const spawn = o.spawn ?? spawnDetached; let argv: string[]; try { argv = ulimitArgv([...deepArgv, origin], o.workerEnv); } catch (e) { return (e as Error).message; }
+  const pid = spawn(argv[0]!, argv.slice(1), { cwd: o.repoDir, env: o.workerEnv }); if (!pid) return "its process did not start";
   const pArgv = deepPostArgv(deepArgv, origin, pid), ppid = pArgv ? spawn(pArgv[0]!, pArgv.slice(1), { cwd: o.repoDir, env: o.env }) : null;
-  if (ppid) o.append({ type: "deep.started", data: { pid: ppid, poster: true } }); else out.push("deep verify result poster not spawned: loki/deep-verify stays pending");
-  return out;
+  if (!ppid) { (o.kill ?? killGroup)(pid, "SIGKILL"); return "the process that waits for its result did not start"; }
+  o.append({ type: "deep.started", data: { pid } }); o.append({ type: "deep.started", data: { pid: ppid, poster: true } });
+  return null;
 }
 const VERDICTS = new Set<string>(["VERIFIED", "PARTIAL", "ALREADY_SATISFIED", "SPEC_CONFLICT", "FAILED"]);
 const ALIVE_BEAT_MS = 15_000;
@@ -140,14 +137,11 @@ export interface PrOutcome { url: string | null; draft: boolean; existing: boole
 export type PrStep = (p: {
   env: NodeJS.ProcessEnv; // the supervisor's own credentialed env (read-only by contract)
   pushEnv: PushEnv; // origin pin from memory, never from the log
-  recordSpawnEnv: (spawnEnv: NodeJS.ProcessEnv) => void; // GAME10-05a: the pr stage hands over the exact env object it spawns the push script with; the capability record is read from it
   recordScan?: (check: Record<string, unknown>) => void; // PUSH-SCAN: the pr stage hands over the security scan it ran on the pushed commit, recorded as a test.result of stage pr
   runId: string; repoDir: string; verdict: Verdict;
   notProven: string[]; // accumulated so far (backstop/tamper included): the only place the PR body learns why when a killed worker never sealed a receipt
 }) => Promise<PrOutcome | null>;
-// Backstop fallback for a FAILED run with no PR (no diff, or no remote): on an issue run, posts a comment naming the reason instead of vanishing.
-export type CommentStep = (p: { env: NodeJS.ProcessEnv; runId: string; issueRef: string; reason: string; prUrl?: string | null }) => Promise<{ argv: string[]; ok: boolean; skipped?: boolean } | null>;
-export type StatusStep = (p: { prUrl?: string | null; outcome?: string; reason?: string }) => Promise<{ argv: string[]; ok: boolean; skipped?: boolean } | null>; // FV-gh-steer-3: upserts the one status comment on the issue
+export type StatusStep = (r?: RunResult) => Promise<{ argv: string[]; ok: boolean; skipped?: boolean } | null>; // FV-gh-steer-3: upserts the one comment Loki keeps on the issue: that it is working, or the result
 export interface SupervisorOptions {
   runId: string;
   repoDir: string;
@@ -155,13 +149,12 @@ export interface SupervisorOptions {
   env?: NodeJS.ProcessEnv; // defaults to process.env; never mutated
   started?: Record<string, unknown>; // extra run.started data (task_source, provider, model, issue_ref, ...)
   pr?: PrStep; deepArgv?: string[]; // pr absent means no PR; deepArgv absent means no detached deep verify after pr.opened
-  comment?: CommentStep; status?: StatusStep; // comment absent = no issue-comment fallback (a FAILED, no-diff issue run then only prints); status (issue runs) replaces it, the failure reason rides in the status comment
+  status?: StatusStep; // issue runs: the one comment on the issue
   capCeilingS?: number; // FC-21b: the backstop is set here (the most the worker's resized cap can reach), not at the initial cap
   capS?: number; // global cap in seconds (default LOKI_E10_CAP_S, else DEFAULT_CAP_S); the backstop fires at cap minus grace
   graceS?: number; // default BACKSTOP_GRACE_S
   restoreBranch?: string | null; // P12-07i: the user's branch before a resume checkout, restored on stop instead of the run branch
-  notProvenShown?: boolean; // the caller prints the summary's NOT PROVEN lines (not --json, not --quiet): the "ended FAILED" line then does not repeat the list
-  sizedQuote?: boolean; // #694: print the second quote once the run is sized; the start line's caller sets it (off under --json and for callers that do not)
+  talks?: boolean; // a person reads along (not --json, not --quiet): the one-time hints and the quote of the run's size are printed
   noPrReason?: string; // #801: why pr is absent when Loki turned pull requests off itself (gh not signed in); the rungs event records it instead of "no pull request was asked for"
   work?: WorkStepData | null; // what the start decided over the work record, recorded as work.step
   resume?: boolean; // P12-07i: re-enter an interrupted run: appends run.resumed instead of run.started and tells the worker to restore settled stages
@@ -169,6 +162,7 @@ export interface SupervisorOptions {
 export interface SupervisorResult {
   verdict: Verdict;
   outcome: Outcome; stop: string | null; receiptSha: string | null; // A-110: the ladder input and the --json fields
+  result: RunResult; // what every surface prints (hold_labels.ts)
   tampered: boolean;
   notProven: string[];
   prUrl: string | null; prDraft: boolean; // prDraft: as the pr step opened it, so a VERIFIED run whose push step held it (an unfinished secret scan, a merge hold) is not shown as ready
@@ -245,13 +239,15 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   let stopKeeping = (): void => {}; if ((env.LOKI_CONTROL ?? process.env.LOKI_CONTROL) !== "0") void import("../commands/control.ts").then((m) => { stopKeeping = m.startKeeping(env, opts.repoDir); }).catch(() => {}); // #743: the dashboard comes up with the run and is revived while it lives (refused for tests, temp repos, throwaway installs)
   const aliveDir = join(opts.repoDir, ".loki", "runs", opts.runId), lastAlive = opts.resume ? readAliveBeat(aliveDir) : null; // P12-07n: read before the first fresh beat overwrites it
   const originRepo = githubRepoFromUrl(origin), issueRefStarted = opts.started?.["issue_ref"];
-  log.append(opts.resume ? "run.resumed" : "run.started", null, { ...opts.started, ...(opts.resume ? { phase: "stage", ...(lastAlive ? { last_alive_ts: new Date(lastAlive).toISOString() } : {}) } : {}), origin_repo: originRepo,
+  const workerEnv: NodeJS.ProcessEnv = { ...env }; withholdGithubTokens(workerEnv); // withholdGithubTokens mutates its argument: always a copy, never env itself
+  if (opts.resume) for (const f of [RESULT_FILE, "receipt-addendum-1.json", ADVICE_FILE]) rmSync(join(aliveDir, f), { force: true }); // what the earlier end said is over: the run goes on, and its new end says it again
+  log.append(opts.resume ? "run.resumed" : "run.started", null, { ...opts.started, ...ranUnder(opts.repoDir, typeof startedProvider === "string" ? startedProvider : "claude", workerEnv), ...(opts.resume ? { phase: "stage", ...(lastAlive ? { last_alive_ts: new Date(lastAlive).toISOString() } : {}) } : {}), origin_repo: originRepo,
     ...(opts.resume ? {} : { change_id: changeIdFor({ env, issueRef: typeof issueRefStarted === "string" ? issueRefStarted : null, originRepo, runId: opts.runId }) }), // A1 CHANGE GRAPH: the Change this run belongs to (run.started only; a resume keeps the first)
   });
-  if (opts.work) log.append("work.step", null, { ...opts.work });
   if (!opts.resume && env.LOKI_CHANGE_LINK) { // D2: an outside reference the starter named (the trigger server's incident), recorded by the supervisor inside the signed prefix; invalid is one stderr line, never a failed start
     try { const l = changeLinkFromEnv(env.LOKI_CHANGE_LINK); if (typeof l === "string") process.stderr.write(`loki: ignoring LOKI_CHANGE_LINK (${l})\n`); else recordChangeEvent(log, "change.linked", l); } catch { /* never fails a start */ }
   }
+  if (opts.work) log.append("work.step", null, { ...opts.work });
   const rungsP = opts.resume || (env.LOKI_E10_RUNGS ?? process.env.LOKI_E10_RUNGS) === "0" ? Promise.resolve(null) : !opts.pr ? import("../e10ext/rungs.ts").then((m) => m.noPrRungs(origin, process.env["GH_HOST"], opts.noPrReason)).catch(() => null) /* TRIAGE: a run that opens no pull request never pushes: L0 recorded, no gh call, no push probe, no line */ : import("../e10ext/rungs.ts").then(async (m) => { const r = await m.probeRungs(opts.repoDir, { ...process.env }); const l = m.rungsStartLine(r); if (l) process.stderr.write(`${l}\n`); return r; }).catch(() => null); // RUNGS (ADR-0007 capability ladder): no model call, bounded, never fails a run; recorded once before run.completed so the event never lands after the seal; LOKI_E10_RUNGS=0 skips it
   if (!opts.resume) void import("../integrations/writeback.ts").then((m) => m.writeBack({ phase: "started", verdict: "", prUrl: null, receiptSha256: null, task: "" }, env)); // P12-18: opt-in tracker "started" comment + transition, never throws
   if (opts.resume) { log.verify(); log.sealLog(); } // resume checkpoint: signs the log up to and including run.resumed, so a hard kill of the resumed part stays resumable from here
@@ -259,8 +255,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
     process.stderr.write(`engine10: no event for ${stuckMinutes(env)} min; last stage ${f.stage} at ${f.lastEventAt}; ${f.action}\n`); void slackEvent(env, "stuck", f); });
   const quiet = silenceWatch(watchdogSilentS(env), Date.now()); // WATCHDOG (dev4 gitoxide: 854 s inside implement with no event at all): a recorded event per silence, naming the processes running then
   writeAliveBeat(aliveDir); const beat = setInterval(() => { writeAliveBeat(aliveDir); if (asking) return; /* a run waiting on a person's answer is neither stuck nor silent */ stuck.tick(Date.now()); const w = quiet.due(Date.now()); if (w) log.append("watchdog.silent", w.stage as StageName, { silent_s: w.silentS, last_event: w.lastType, processes: descendantNames(process.pid) }); }, ALIVE_BEAT_MS); beat.unref(); // cheap heartbeat for quiet stages (a long verify emits no events)
-  const workerEnv: NodeJS.ProcessEnv = { ...env }; // withholdGithubTokens mutates its argument: always a copy, never env itself
-  withholdGithubTokens(workerEnv); if (opts.resume) workerEnv.LOKI_E10_RESUME = "1";
+  if (opts.resume) workerEnv.LOKI_E10_RESUME = "1";
   if (opts.started?.["road"] === "work") workerEnv[WORK_ROAD_ENV] = "1"; else delete workerEnv[WORK_ROAD_ENV]; // RW-02 ONE ROAD: every worker of a run, a resumed one included (its started data is the first run.started), reads the road the run was started on
   if (opts.started?.["session_mode"] === "bare") workerEnv[SESSION_MODE_ENV] = "bare"; else delete workerEnv[SESSION_MODE_ENV]; delete workerEnv.LOKI_E10_BARE_SESSION; // BARE-SESSION: the same for the build-session mode; the per-call marker is never inherited
   // RELEASE A ASK ONCE: the worker has no terminal; only the supervisor can ask. A person is present when stdin and stdout are a terminal, unless they opted out
@@ -272,16 +267,14 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   const backstopMs = backstopS(ceilingS, opts.graceS ?? BACKSTOP_GRACE_S) * 1000; // hard SIGKILL safety net for a stage blocking past the worker's own soft cap (Infinity: never armed)
   const escalateMs = Number.isFinite(ceilingS) ? Math.max(0, Math.min(2000, ceilingS * 1000 - backstopMs)) : 2000; // SIGTERM->SIGKILL clamped so a trapping worker cannot outlive the cap
   let lastEventMs = Date.now(), asking = false, askedMs = 0, askStartMs = 0; const heldMs = (): number => askedMs + (asking ? Date.now() - askStartMs : 0); const hang = Number.isFinite(ceilingS) ? undefined : { silenceS: hangSilenceS(env), lastEventMs: () => (asking ? Date.now() : lastEventMs) }; // NO-DEFAULT-BUDGET: with no backstop, a worker silent this long with no process of its own is hung; a worker waiting for the person's answer is not
-  let spawnArgv: string[] = opts.workerArgv; try { spawnArgv = ulimitArgv(opts.workerArgv, workerEnv); } catch { /* spawnWorker refuses the same input */ } log.append("capability.recorded", null, { stages: workerStages().map((st) => stageCapability(st, envWithPwd(workerEnv, opts.repoDir), spawnArgv)) }); // GAME10-05a: worker stages are read from the env and argv spawnWorker is given; pr is recorded by recordSpawnEnv at its own spawn
   let sealed: Record<string, unknown> | null = null; const origBranch = opts.restoreBranch !== undefined ? opts.restoreBranch : currentBranch(opts.repoDir), sessionGroups = new Set<number>(); // session children are detached (own group), so the worker's group kill misses them
-  let sizedQuoteSaid = false, keepHintSaid = false;
+  let keepHintSaid = false;
   const onWorkerLine = (line: string): void => {
     const e = log.ingest(line); if (e) { lastEventMs = Date.now(); stuck.event(String(e.stage ?? "unknown"), Date.now()); quiet.event(e.stage ?? null, e.type, Date.now()); }
-    const hint = e?.type === "session.started" ? (e.data as Record<string, unknown> | undefined)?.["secrets_hint"] : undefined; // SESSION-KEEP: once per run, on stderr, never under --json or --quiet (notProvenShown is false for both)
-    if (typeof hint === "string" && !keepHintSaid && opts.notProvenShown) { keepHintSaid = true; process.stderr.write(`loki: ${hint}\n`); }
+    const hint = e?.type === "session.started" ? (e.data as Record<string, unknown> | undefined)?.["secrets_hint"] : undefined; // SESSION-KEEP: once per run, on stderr, never under --json or --quiet
+    if (typeof hint === "string" && !keepHintSaid && opts.talks) { keepHintSaid = true; process.stderr.write(`loki: ${hint}\n`); }
     if (e?.type === "session.started" && typeof e.data.pgid === "number") sessionGroups.add(e.data.pgid); if (e?.type === "receipt.sealed") { sealed = e.data; log.checkpoint(e.data["receipt_sha256"]); }
-    if (e?.type === "variant" && !sizedQuoteSaid) { const sl = sizedQuoteLine(env, opts.sizedQuote !== true, false, e.type, e.data.size, join(opts.repoDir, ".loki", "runs"), env.LOKI_E10_COST_ESTIMATE, Number(opts.started?.["max_cost_usd"]) || 0); if (typeof e.data.size === "string") sizedQuoteSaid = true; if (sl) process.stdout.write(`${sl}\n`); } // #694: once the run has sized its task, a second quote from finished runs of that size
-    else if (e?.type === "stage.started" && !sizedQuoteSaid && opts.sizedQuote === true && !["intake", "plan", "wall"].includes(String(e.stage))) { sizedQuoteSaid = true; const cl = carriedQuoteLine(env, false, env.LOKI_E10_COST_ESTIMATE, Number(opts.started?.["max_cost_usd"]) || 0); if (cl) process.stdout.write(`${cl}\n`); } // #760 (e): no sized variant by the first stage after sizing: the carried start estimate, once
+    if (e?.type === "variant" && opts.talks) { const sl = sizedQuoteLine(env.LOKI_E10_COST_ESTIMATE, e.data.size, Number(opts.started?.["max_cost_usd"]) || 0); if (sl) process.stdout.write(`${sl}\n`); } // the start line quoted every run here; once the size is known, the runs of that size, when there are enough of them
     if (e?.type === "variant" && e.data.intent_question === true && Array.isArray(e.data.questions) && workerEnv.LOKI_INTENT_TTY === "1" && !asking) {
       asking = true; askStartMs = Date.now(); holdConsoles(true); void askQuestions(e.data.questions as AskQuestion[], join(opts.repoDir, ".loki", "runs", opts.runId)).catch(() => { /* the worker keeps waiting; a cancel stops it */ }).finally(() => { askedMs += Date.now() - askStartMs; asking = false; lastEventMs = Date.now(); holdConsoles(false); });
     }
@@ -311,14 +304,14 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   const notProven = Array.isArray(sealedData?.not_proven) ? (sealedData.not_proven as unknown[]).map(String) : [];
   if (worker.killed) notProven.push(worker.hung ? (sealPass && sealed ? HANG_SEALED_NOTE : HANG_NOT_PROVEN) : sealPass && sealed ? BACKSTOP_SEALED_NOTE : BACKSTOP_NOT_PROVEN);/* NO-DEFAULT-BUDGET: a hung worker is named as hung */ const ev0 = readEvents(log.path), usage = worker.cancelled ? null : usageLimitOfRun(ev0); // USAGE-LIMIT: a session hit a provider usage limit; the run closes as a resumable stop, never sealed FAILED
   const cancelled: string | null = worker.cancelled ?? (ev0.some((e) => e.type === "cancel_effective") ? "request" : usage ? "usage limit" : null); /* P12-10b: a loki cancel honoured at a stage boundary completes as cancelled too */ if (cancelled) notProven.push(usage && cancelled === "usage limit" ? `not sealed: run paused by a provider usage limit at stage ${usage.stage}` : `run cancelled by ${cancelled}`); // the Reason line (output.ts usagePauseLine) is the one line naming the limit and its reset // SIGINT/SIGTERM: usage so far is kept, no PR or backstop commit
-  let prUrl: string | null = null, prDraft = false;
+  let prUrl: string | null = null, prDraft = false, checking = false, noCheck: string | null = null; // checking: the last check runs on after this process; noCheck: why it could not start
   const intact = log.verify(); // unconditional re-check before the PR
   if (!intact) notProven.push(TAMPER_NOT_PROVEN);
   // E-66: already-satisfied opens no PR. E-67: FAILED (including a backstop kill) does not block the PR outright; backstopCommit lands what the kill left uncommitted so the diff below (against intake's base_sha) sees it. No diff falls to the comment/print branch below.
   let hasDiff = false; // P1: every verdict needs a net diff to publish; a SPEC_CONFLICT or PARTIAL that changed nothing must not push an empty branch
   if (!cancelled) {
     const stages = fold(readEvents(log.path)).stages; // A-104c: a failed commit stage already chose what to exclude (Wall files, lockfiles, pre-run dirt); a blanket `add -A` would undo it
-    const baseE = stages["intake"], base = validBase(baseE?.type === "stage.completed" ? baseE.data.base_sha : null); // D50-F4b: a worker-written base is never an option or ref
+    const baseE = stages["intake"], base = validBase(runBaseOverride(readEvents(log.path)) ?? (baseE?.type === "stage.completed" ? baseE.data.base_sha : null)); // D50-F4b: a worker-written base is never an option or ref
     if (verdict === "FAILED" && stages["commit"]?.type !== "stage.failed") { const why = guardedBackstop(intact, opts.repoDir, workerEnv, opts.runId, base, baseE?.type === "stage.completed" ? baseE.data.preexisting_dirty : undefined, baseE?.type === "stage.completed" ? baseE.data.install_created : undefined, baseE?.type === "stage.completed" ? baseE.data.preexisting_untracked_blobs : undefined, baseE?.type === "stage.completed" && typeof baseE.data.task === "string" ? baseE.data.task : undefined); if (why) notProven.push(why); } // no completed intake = no run branch: repoDir is still the user's own branch, never `add -A` there
     if (base === null && verdict !== "FAILED") hasDiff = true; else if (base !== null) { // no recorded base: nothing to compare, keep the pre-P1 behaviour; otherwise the net diff against base (a revert commit can leave HEAD past base with nothing to publish)
       const ch = diffAgainstBase(opts.repoDir, base, "HEAD", workerEnv); // EMPTY-PUSH: tri-state; a hardened call that fails falls back to plain git before anything counts as unknown
@@ -334,70 +327,49 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   else if (pushable && verdict !== "ALREADY_SATISFIED" && verdict !== "VERIFIED" && verdict !== "PARTIAL" && !failedPr) process.stderr.write(localBranchNote(opts.runId, verdict, opts.repoDir)); // FC-NO-PUSH-UNVERIFIED: SPEC_CONFLICT, and a FAILED run with no receipt
   if (opts.pr && pushable && !refusal && origin && (verdict === "VERIFIED" || verdict === "PARTIAL" || failedPr)) { // FC-NO-PUSH-UNVERIFIED: VERIFIED opens a ready PR, PARTIAL and FAILED a labelled DRAFT PR ("[PARTIAL]" title, Not proven first; a PR beats no PR, 2026-10-31; a FAILED run with a receipt, 2026-11-16); SPEC_CONFLICT, a FAILED run with no receipt, a secret match and cancelled stay local; ALREADY_SATISFIED opens no PR (E-66)
     const pushEnv: PushEnv = { _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: origin };
-    const out = await opts.pr({ env, pushEnv, runId: opts.runId, repoDir: opts.repoDir, verdict, notProven, recordSpawnEnv: (spawnEnv) => { log.append("capability.recorded", "pr", { stages: [stageCapability("pr", spawnEnv)] }); }, recordScan: (check) => { log.append("test.result", "pr", check); } });
+    const out = await opts.pr({ env, pushEnv, runId: opts.runId, repoDir: opts.repoDir, verdict, notProven, recordScan: (check) => { log.append("test.result", "pr", check); } });
     if (out?.refused) { refusal = out.refused; process.stderr.write(`engine10: run ${opts.runId}: ${secretPushLine(refusal)}\n`); } // PUSH-SCAN (stages/pr.ts scanBeforePush): verify did not scan this change (below the high tier), the push step did
     if (out?.policy) recordChangeEvent(log, "policy.decided", out.policy as never, "pr"); // only when a policy file was evaluated (a default stream is unchanged); never throws, so a bad shape cannot stop the run
     notProven.push(...(out?.notProven ?? []));
     if (out?.url) {
       prUrl = out.url; prDraft = out.draft || verdict !== "VERIFIED";
       log.append("pr.opened", "pr", { url: out.url, draft: out.draft, existing: out.existing });
-      await opts.status?.({ prUrl: out.url }); await slackEvent(env, "pr_opened", { repo: githubRepoFromUrl(origin) ?? undefined, issue: String(opts.started?.["issue_ref"] ?? ""), prUrl: out.url, outcome: verdict }); // D51-A4
-      // E-48: deep verify (stages/deep.ts) runs detached, never keeping the supervisor alive; deep.started records the pid so it is never orphaned untracked.
-      if (opts.deepArgv && deepAfterPr(verdict)) notProven.push(...spawnDeep(opts.deepArgv, origin, { workerEnv, env, repoDir: opts.repoDir, append: (d) => log.append(d.type as never, "deep", d.data) }));
+      // E-48: the last check (stages/deep.ts) runs detached, never keeping the supervisor alive; deep.started records the pids so it is never orphaned untracked.
+      if (opts.deepArgv && deepAfterPr(verdict)) { noCheck = spawnDeep(opts.deepArgv, origin, { workerEnv, env, repoDir: opts.repoDir, append: (d) => log.append(d.type as never, "deep", d.data) }); checking = noCheck === null; if (noCheck) (await import("./stages/deep.ts")).noLastCheck(aliveDir, opts.runId, `the last check could not start: ${noCheck}`); }
     }
   }
+  if (verdict === "PARTIAL" && receiptVerdict && !cancelled && !log.tampered) try { // JUDGE: what is left is judged once, before the result is worked out (the pull request step asks first when there is one; advice.json holds the answer)
+    const ev = readEvents(log.path), dl = displayLabel(displayFactsOf(ev, readReceiptJson(join(aliveDir, "receipt.json")), ev.some((e) => e.type === "cap.hit") ? "BUDGET_STOP" : verdict, readMergeState(aliveDir)));
+    await (await import("../features/opus_consult.ts")).endOfRunAdvice({ runDir: aliveDir, repoDir: opts.repoDir, stage: "seal", emit: (t, st, d) => { log.append(t, st as StageName | null, d); } }, dl, dl.rest, env);
+  } catch { /* the fixed next steps stand */ }
   const allEvents = readEvents(log.path), folded = fold(allEvents), lokiRoot = join(opts.repoDir, ".loki"), costUsd = runCostUsd(allEvents, log.tampered, lokiRoot), wallS = (Date.now() - t0) / 1000; // one read, reused for cost and the Slack summary; unknown cost stays null
   const stopRaw = currentAttempt(allEvents).findLast((e) => e.type === "escalated")?.data.stop, stop = typeof stopRaw === "string" ? stopRaw : null;
-  const outcome: Outcome = cancelled ? "CANCELLED" : outcomeOf(verdict, allEvents.some((e) => e.type === "cap.hit"), stop, log.tampered, receiptVerdict), blocked = outcome === "BLOCKED"; let statusReason: string | undefined;
-  if (blocked || (verdict === "FAILED" && prUrl === null && !cancelled)) { // E-67: never vanish silently -- an issue run gets a comment naming the reason, anything else is printed. A-110: BLOCKED always posts its one question
-    const why = conflictReasonOf(allEvents);
-    const shown = notProvenForDisplay(notProven, verdict, heldByKindsOf(allEvents)); // display copy for the comment and the terminal: holding items first, name lists cut to 5; notProven itself is unchanged
-    const reason = blocked ? `spec conflict: ${String(why ?? "see the receipt").replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 500)}` : [...shown.holding, ...shown.rest].join("; ") || "run failed", issueRef = opts.started?.["issue_ref"]; await (await import("../integrations/writeback.ts")).writeBack({ phase: blocked ? "blocked" : "failed", reason, verdict, prUrl, receiptSha256: null, task: "" }, env); // opt-in tracker writeback (key from LOKI_WRITEBACK_ISSUE), never throws
-    if (blocked) await slackEvent(env, "blocked", { repo: githubRepoFromUrl(origin) ?? undefined, issue: String(opts.started?.["issue_ref"] ?? ""), question: reason }); // D51-A4
-    const isIssueWithRef = opts.started?.["task_source"] === "issue" && typeof issueRef === "string" && issueRef !== ""; if (opts.status) statusReason = reason;
-    if (isIssueWithRef && opts.comment && !opts.status) {
-      const out = await opts.comment({ env, runId: opts.runId, issueRef: issueRef as string, reason, prUrl });
-      log.append("issue.commented", null, { argv: out?.argv ?? [], ok: out?.ok ?? false, ...(out?.skipped ? { skipped: true } : {}), reason });
-    } else if (!blocked && !refusal) process.stderr.write(`${failedNoPrLine(opts.runId, reason, opts.notProvenShown === true && notProven.length > 0)}\n`); // SECRET-PUSH: the refusal line above already says why there is no PR
-  }
-  if (opts.status) { const st = await opts.status({ prUrl, outcome: String(outcome), reason: statusReason }); log.append("issue.commented", null, { argv: st?.argv ?? [], ok: st?.ok ?? false, ...(st?.skipped ? { skipped: true } : {}), reason: statusReason ?? String(outcome) }); }
-  { const rg = await rungsP; if (rg) log.append("rungs", null, { ...rg }); }
   const completed: Record<string, unknown> = { verdict, ...(cancelled ? { cancelled: true, signal: cancelled, outcome: "CANCELLED", ...(usage && cancelled === "usage limit" ? { paused: "usage_limit", usage_limit: usage } : {}) } : {}), pr_url: prUrl, not_proven: notProven, cost_usd: costUsd, wall_s: wallS, pre_model: preModelTiming(allEvents, t0) }; // D61-1
-  try { // the result in short, for readers that have only the log; before run.completed, whose seal line must follow it
-    const h = await import("./hold_labels.ts"), dir = join(opts.repoDir, ".loki", "runs", opts.runId), res = h.runResultOf({ runId: opts.runId, events: [...allEvents, { seq: -1, ts: "", run: opts.runId, type: "run.completed", stage: null, data: completed } as unknown as EventEnvelope], receipt: h.readReceiptJson(join(dir, "receipt.json")), mergeState: h.readMergeState(dir) });
-    log.append("outcome", null, { label: res.label, ended: res.ended, cause: res.cause, left: res.left.length, next: res.next.say, command: res.next.command });
-  } catch { /* a reader then works it out from the receipt */ }
+  const result = resultFrom(aliveDir, opts.runId, [...allEvents, { v: 1, seq: -1, ts: "", run: opts.runId, type: "run.completed", stage: null, data: completed } as unknown as EventEnvelope]); // THE RESULT: worked out once here, and every surface below prints it
+  const outcome = shownOutcome(result, cancelled ? "CANCELLED" : outcomeOf(verdict, allEvents.some((e) => e.type === "cap.hit"), stop, log.tampered, receiptVerdict)), blocked = outcome === "BLOCKED";
+  if (blocked || (outcome === "FAILED" && prUrl === null)) await (await import("../integrations/writeback.ts")).writeBack({ phase: blocked ? "blocked" : "failed", reason: result.left.map((i) => leftLine(i)).join("; ") || result.next.say, verdict, prUrl, receiptSha256: null, task: "" }, env); // opt-in tracker writeback (key from LOKI_WRITEBACK_ISSUE), never throws
+  if (opts.status && outcome !== "ALREADY_SATISFIED") { const st = await opts.status(result); log.append("issue.commented", null, { argv: st?.argv ?? [], ok: st?.ok ?? false, ...(st?.skipped ? { skipped: true } : {}), reason: result.label }); } // a run that only found the work there says so on the terminal: it comments on nothing by itself
+  if (prUrl) await slackEvent(env, "pr_opened", noticeOf(opts.repoDir, aliveDir, result)); // D51-A4
+  { const rg = await rungsP; if (rg) log.append("rungs", null, { ...rg }); }
+  log.append("outcome", null, outcomeData(result)); // the result in short, for readers that have only the log; before run.completed, whose seal line must follow it
   log.append("run.completed", null, completed);
   log.sealLog(); log.state("closed", outcome); recordFingerprints(join(opts.repoDir, ".loki", "state"), opts.runId, "failed", failedCheckNames(folded.stages["verify"]?.data.checks, folded.stages["verify"]?.data.pre_red_checks as string[] | undefined), cleanTreeId(opts.repoDir)); // Q17-03/FC-LINT-PRE-RED: real failing checks minus base-red, read by decideRecovery so a flaky check does not mask them
   try { const pl = await import("../util/pr_lessons.ts"); if (cancelled) pl.takeStopBlocks(opts.repoDir, opts.runId); else pl.learnFromRun(opts.repoDir, opts.runId, allEvents, verdict); } catch { /* memory is best-effort; a cancelled run learns nothing but still drops its stop-block lines */ } // learn from runs: every run's mistakes become categorized lessons the next brief can retrieve; here because only the supervisor holds the complete log, killed workers included
-  const stages = allEvents.filter((e) => e.type === "stage.completed" && typeof e.data.duration_s === "number").map((e) => ({ label: String(e.stage), seconds: e.data.duration_s as number })), // E-48 notify: Slack when configured, no-op otherwise
-    pc = partialCost(allEvents, log.tampered, lokiRoot),
-    shownAs = await runDisplay(allEvents, verdict, outcome, join(opts.repoDir, ".loki", "runs", opts.runId), log.tampered), // #765: Slack shows the display label the terminal shows (display only)
-    summary = { pr: prUrl ? { url: prUrl, draft: prDraft } : null, verdict, outcome, display: shownAs, notProven, heldByKinds: heldByKindsOf(allEvents), flaky: recordFingerprints(join(opts.repoDir, ".loki", "state"), opts.runId, "flaky", folded.stages["verify"]?.data.flaky, cleanTreeId(opts.repoDir)), wallS, stages, cost: { usd: costUsd, provider: String(opts.started?.provider ?? ""), tokens: summaryTokens(folded, allEvents.some((e) => e.type === "cost")), ...summaryCache(allEvents, log.tampered), partialUsd: pc.usd, measuredSessions: pc.measured, totalSessions: pc.total, stageShares: log.tampered ? null : stageShareText(allEvents), capUsd: Number(opts.started?.["max_cost_usd"]) > 0 ? Number(opts.started?.["max_cost_usd"]) : undefined } };
+  recordFingerprints(join(opts.repoDir, ".loki", "state"), opts.runId, "flaky", folded.stages["verify"]?.data.flaky, cleanTreeId(opts.repoDir));
   if (prUrl === null && (cancelled || !receiptVerdict || (verdict !== "VERIFIED" && verdict !== "PARTIAL" && verdict !== "ALREADY_SATISFIED"))) commitUnsealedWork(intact && !log.tampered, opts.repoDir, workerEnv, opts.runId, folded.stages["intake"]?.type === "stage.completed" ? folded.stages["intake"].data : undefined); // run safety: unsealed work is committed on the run branch so the checkout can return to the start branch (e10ext/commit_filter.ts)
-  await slackEvent(env, "finished", { summary: formatSummary(summary), outcome: String(outcome), ...(shownAs ? { shown: `${shownAs.label}${shownAs.reason ? ` (${shownAs.reason})` : ""}` } : {}), cost: summary.cost.usd != null ? `$${summary.cost.usd.toFixed(2)}` : "not measured", time: `${Math.round(wallS)}s`, receipt: log.tampered ? "TAMPERED" : receiptVerdict ? verdict : undefined }); rmRunPid(); process.off("exit", rmRunPid); const ib = folded.stages["intake"]; process.stderr.write(finishRunBranch(opts.repoDir, opts.runId, { orig: origBranch, pushed: prUrl !== null, deferred: allEvents.some((e) => e.type === "deep.started"), keepWork: !cancelled && prUrl === null, baseSha: validBase(ib?.type === "stage.completed" ? ib.data.base_sha : null) }, env)); // D51-A4, replaces E-48 adapters/slack.ts call; run-end cleanup: back to the starting branch, run branch saved then removed (util/base_guard.ts); every unpublished run with a diff keeps its branch (BLOCKED and FAILED too): the code it wrote stays where the user looks, never only in a bundle
+  const settled = settleResult(aliveDir, opts.runId) ?? result; // result.json: written here, or by the end of the last check when one runs on
+  if (noCheck && origin) for (const n of await (await import("./stages/deep.ts")).endLastCheck({ repoDir: opts.repoDir, runDir: aliveDir, runId: opts.runId, origin, env }) ?? []) process.stderr.write(`loki: ${n}\n`); // the pull request was opened saying that a check runs: it gets the result now
+  else if (!checking) await slackEvent(env, blocked ? "blocked" : "finished", noticeOf(opts.repoDir, aliveDir, settled)); // D51-A4; with a last check running, its end sends this
+  rmRunPid(); process.off("exit", rmRunPid); const ib = folded.stages["intake"]; process.stderr.write(finishRunBranch(opts.repoDir, opts.runId, { orig: origBranch, pushed: prUrl !== null, deferred: checking, keepWork: !cancelled && prUrl === null && outcome !== "ALREADY_SATISFIED" /* nothing was built, so there is no work to point at */, baseSha: validBase(runBaseOverride(allEvents) ?? (ib?.type === "stage.completed" ? ib.data.base_sha : null)) }, env)); // D51-A4, replaces E-48 adapters/slack.ts call; run-end cleanup: back to the starting branch, run branch saved then removed (util/base_guard.ts); every unpublished run with a diff keeps its branch (BLOCKED and FAILED too): the code it wrote stays where the user looks, never only in a bundle
   stopKeeping();
-  return { verdict, outcome, stop: stop ?? (receiptVerdict && allEvents.some((e) => e.type === "cap.hit") ? "cap" : null), receiptSha: typeof sealedData?.receipt_sha256 === "string" ? sealedData.receipt_sha256 : null, tampered: log.tampered, notProven, prUrl, prDraft, workerExit };
+  return { verdict, outcome, stop: stop ?? (receiptVerdict && allEvents.some((e) => e.type === "cap.hit") ? "cap" : null), receiptSha: typeof sealedData?.receipt_sha256 === "string" ? sealedData.receipt_sha256 : null, result: settled, tampered: log.tampered, notProven, prUrl, prDraft, workerExit };
 }
-export { alreadyDoneTextComment, policyGate, prGate, renderMainOutput, summaryCache, summaryTokens, unmergedLokiWorkNote, type PolicyGate }; // moved to util/run_outputs.ts (line budget); re-exported for existing callers
+export { policyGate, prGate, summaryCache, summaryTokens, type PolicyGate }; // moved to util/run_outputs.ts (line budget); re-exported for existing callers
 const ISSUE_RE = /^(?:[\w.-]+\/[\w.-]+#\d+|https?:\/\/\S+\/(?:-\/)?issues\/\d+)$/;
 const isIssueTask = (task: string): boolean => ISSUE_RE.test(task.trim()) || parseTrackerRef(task.trim()) !== null;
 /** #765: the router's mark (autonomy/route.sh, commands/start.ts engineArgv) that the task after `--` is the words of a --brief: no site here reads it as
  *  an issue, a tracker key, several issues or a repository to clone. A typed positional carries no mark and is read as before. */
 export const WORDS_FLAG = "--words";
-/** #765: the display label of a finished run (hold_labels.ts displayLabel), one computation for the terminal, the handoff in the pull request body,
- *  HANDOFF.md and Slack, so they cannot disagree: only a receipt verdict of PARTIAL that is not tampered gets one, and a run that hit its cap is read as
- *  BUDGET_STOP whatever outcome the caller holds (as stages/pr.ts does). Display only: nothing that gates reads it. null when there is none. */
-export async function runDisplay(events: readonly EventEnvelope[], verdict: string, outcome: string, runDir: string, tampered = false, ask = false): Promise<import("./hold_labels.ts").DisplayLabel | null> { // ask: JUDGE, only the live end of a run may ask for the end-of-run advice; every other call reads what was recorded
-  if (verdict !== "PARTIAL" || tampered) return null;
-  try {
-    const h = await import("./hold_labels.ts"), dl = h.displayLabel(h.displayFactsOf(events, h.readReceiptJson(events.findLast((e) => e.type === "receipt.sealed")?.data.path), events.some((e) => e.type === "cap.hit") ? "BUDGET_STOP" : outcome, h.readMergeState(runDir)));
-    if (dl.items.some((i) => i.advice)) return dl; // JUDGE: the pull request stage already asked (its judge event carries the advice)
-    if (!ask) return h.applyAdvice(dl, h.readAdvice(runDir));
-    const { endOfRunAdvice } = await import("../features/opus_consult.ts"); // JUDGE: a run with no pull request stage asks here, after seal (no event: the log is sealed); advice.json caches it
-    return h.applyAdvice(dl, await endOfRunAdvice({ runDir, repoDir: dirname(dirname(dirname(runDir))) }, dl, dl.rest));
-  } catch { return null; }
-}
 /** RW-02 ONE ROAD: whether a text task takes the proof and acceptance road an issue takes (types.ts WORK_ROAD_ENV). Decided once per run, from the task alone.
  *  RELEASE B2 (lead decision 2026-12-10, founder-delegated): a run's lines are proved and decide the label on every road, so every text task on the claude
  *  provider with prove-by-running on takes this road; its lines are its own list, else the promise list the plan stage writes (proof_rerun.ts fallbackLines).
@@ -463,7 +435,7 @@ async function settleIsolation(isoFlag: string | null, provider: string): Promis
  *  The worktree is removed at the end only through the five cleanup checks (issues_run.ts managedCleanup), else kept and named. The parent claims no
  *  folder lock and writes nothing into the user's checkout or .loki: the child takes the worktree's own lock and the issue lease. null: isolation
  *  does not apply. */
-export async function runIsolated(o: { repoDir: string; args: string[]; task: string; label: string | null; words?: boolean; spec: boolean; sealPatch: boolean; json: boolean }): Promise<number | null> {
+export async function runIsolated(o: { repoDir: string; args: string[]; capUsd: number; task: string; label: string | null; words?: boolean; spec: boolean; sealPatch: boolean; json: boolean }): Promise<number | null> {
   const refuse = (why: string): number => { process.stderr.write(`loki: --isolation worktree ${why}. Nothing was run.\n`); noteRefusal("unsupported_flag"); return 2; };
   if (o.spec) return refuse("cannot take --spec yet (the spec file lives in this checkout); drop one of them");
   if (o.sealPatch) return refuse("cannot take --seal-existing (the change already exists in this checkout); drop one of them");
@@ -472,14 +444,14 @@ export async function runIsolated(o: { repoDir: string; args: string[]; task: st
   if (o.label !== null || (o.words !== true && ir.manyIssueRefs(o.task, o.label) !== null)) return null; // several issues: each already runs in its own worktree (startMany)
   const isIssue = o.words !== true && /#\d+$/.test((await import("../commands/queue.ts")).normalizeRef(o.task.trim()) ?? "");
   let base: import("../commands/issues_run.ts").ManagedBase; try { base = ir.checkoutBase(o.repoDir, ir.recordEnv(isIssue)); } catch (e) { return refuse(`could not open this repository's record: ${e instanceof Error ? e.message : String(e)}`); }
-  return runInManaged({ base, args: o.args, task: o.task, words: o.words === true, json: o.json, where: "checkout" });
+  return runInManaged({ base, args: o.args, capUsd: o.capUsd, task: o.task, words: o.words === true, json: o.json, where: "checkout" });
 }
 /** One run in a new managed worktree of `base`, as a child engine10 that is told its run id; then the run end of issues_run.ts finishManaged (copy to
  *  the record, the cleanup checks, the one end line). What the work record says to do instead is done before anything is made. */
-async function runInManaged(o: { base: import("../commands/issues_run.ts").ManagedBase; args: string[]; task: string; words: boolean; json: boolean; where: "checkout" | "mirror" }): Promise<number> {
+async function runInManaged(o: { base: import("../commands/issues_run.ts").ManagedBase; args: string[]; capUsd: number; task: string; words: boolean; json: boolean; where: "checkout" | "mirror" }): Promise<number> {
   const ir = await import("../commands/issues_run.ts"), say = (s: string): void => { (o.json ? process.stderr : process.stdout).write(`${s}\n`); };
   const fail = (why: string): number => { process.stderr.write(`loki: ${why}. Nothing was run.\n`); noteRefusal("other"); return 2; };
-  const step = await ir.takeStep({ record: o.base.record, repoDir: o.base.git, task: o.task, isIssue: !o.words && isIssueTask(o.task), noPr: o.args.includes("--no-pr"), fresh: o.args.includes("--fresh"), json: o.json, flags: o.args.filter((a) => ["--json", "--verbose", "--quiet"].includes(a)) }); // a stopped attempt goes on in its own worktree, before a new one is made
+  const step = await ir.takeStep({ record: o.base.record, repoDir: o.base.git, task: o.task, isIssue: !o.words && isIssueTask(o.task), noPr: o.args.includes("--no-pr"), fresh: o.args.includes("--fresh"), json: o.json, capUsd: o.capUsd, flags: o.args.filter((a) => ["--json", "--verbose", "--quiet"].includes(a)) }); // a stopped attempt goes on in its own worktree, before a new one is made
   if (typeof step === "number") return step;
   const st = ir.freshStart(o.base); if (!st.ok) return fail(`could not refresh the run's base: ${st.error}`);
   const idn = ir.managedIdentity(o.base); if (!idn.ok) return fail(idn.error); // the worktree must be able to commit: refused here, before the issue fetch or any spend
@@ -508,26 +480,51 @@ export async function goOnHere(named: string | undefined, o: { noPr: boolean; js
   if (o.answer && !noPr) { const olg = await import("../util/one_line_goal.ts"), pp = await olg.publishPlan(readOriginUrl(repoDir), () => import("./preflight.ts").then((m) => m.ghReady(process.env as Record<string, string>))), note = olg.publishNote(pp.reason); noPr = pp.noPr; if (note) process.stderr.write(`${note}\n`); } // as a start reads it: an answer takes no flag of its own
   const issue = typeof started["issue_ref"] === "string" && started["issue_ref"] ? started["issue_ref"] : null, max = Number(started["max_cost_usd"]);
   const cap = resolveCap(max > 0 ? String(max) : null, repoDir); if ("error" in cap) { process.stderr.write(`engine10: ${cap.error}\n`); return 2; } const bs = await budgetStart(repoDir, runId, cap); if (bs !== null) return bs;
+  if (issue && !noPr) { const step = await ir.followed(repoDir, issue, runId); if (step) { process.stdout.write(`loki: ${step}\n`); return 0; } } // what became of its pull request is read before anything goes on
   const rec = ir.recordSession({ repoDir, runId, runDir, task: issue ?? "", isIssue: issue !== null, parentEnds, claim: !noPr });
   if (rec && "refused" in rec) { process.stdout.write(`loki: ${rec.refused}\n`); noteRefusal("other"); return 2; }
   if (rec?.note) process.stderr.write(`loki: ${rec.note}\n`);
   rec?.start(`loki/${runId}`); clearRunControl(runDir); const seen = readEvents(path).length;
   rmSync(join(runDir, `outbox-${idempotencyKey("pr", runId, `loki/${runId}`)}.json`), { force: true }); // stages/pr.ts remembers a push by run and branch: what this run adds now has to be pushed too (push-pr finds the open pull request again)
   let view = (): void => {}; const provider = String(started["provider"] ?? "claude"), model = String(started["model"] ?? "");
+  const t0 = Date.now(); let outcome: Outcome | null = null;
   try {
     const rc = await resume({ supervise: async (s) => {
       view = liveView({ repoDir, eventsPath: path, provider, json: o.json, verbose: o.verbose }); const pr = s.pr;
       if (cap.source === "budget") s.env = { ...s.env, LOKI_E10_MAX_COST_USD: String(cap.usd) };
-      return runSupervisor({ ...s, notProvenShown: !o.json && !o.quiet, ...(pr ? { pr: heldPr(pr, rec), deepArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model] } : {}) });
+      s.env = { ...s.env, ...quoteOf(readEvents(path)) }; const many = o.json || o.quiet ? null : multiAgentLine(s.env); if (many) process.stdout.write(`${many}\n`);
+      const now = readEvents(path), intake = now.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data, was = runBaseOverride(now) ?? intake?.["base_sha"], target = (intake?.["pr_base"] as { target?: unknown } | undefined)?.target;
+      const base = (await import("../util/base_guard.ts")).resumeBaseSync(repoDir, runId, typeof was === "string" ? was : null, typeof target === "string" && target !== "unresolved" ? target : null); if (base.line) process.stderr.write(`loki: ${base.line}\n`);
+      if (base.base_sha) s.started = { ...s.started, base_sha: base.base_sha };
+      const res = await runSupervisor({ ...s, talks: !o.json && !o.quiet, ...(pr ? { pr: heldPr(pr, rec), deepArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model] } : {}) }); outcome = res.outcome;
+      return res;
     } });
     await new Promise((x) => setTimeout(x, 300)); view(); view = () => {};
-    const h = await import("./hold_labels.ts"), events = readEvents(path), res = h.runResultOf({ runId, events, receipt: h.readReceiptJson(join(runDir, "receipt.json")), mergeState: h.readMergeState(runDir) });
-    if (events.length > seen) process.stdout.write(o.json ? `${JSON.stringify({ ok: rc === 0, run_id: runId, label: res.label, pr_url: res.pr_url, next: res.next })}\n` : `${res.label}${res.done ? `: ${res.done}` : ""}\n${res.pr_url ? `PR: ${res.pr_url}\n` : ""}Next: ${res.next.say}${res.next.command ? ` (${res.next.command})` : ""}\n`);
-    else if (rc === 2) process.stderr.write(`loki: nothing was started. Next: clear what the line above names, then ${o.answer ? `loki answer ${runId}` : `loki start ${issue ?? "<the same goal>"}`} again${o.answer ? "" : ", or add --fresh to start over"}\n`);
-    const end = ir.runEndFacts(runDir); rec?.end(end);
-    const closed = ir.closeReplaced({ repoDir, runDir, now: end.prUrl }); if (closed) (o.json ? process.stderr : process.stdout).write(`loki: ${closed}\n`);
+    if (outcome !== null || rc === 0) await sayEnd({ repoDir, runId, json: o.json, sinceMs: t0, outcome });
+    else if (readEvents(path).length === seen && rc === 2) process.stderr.write(`loki: nothing was started. Next: clear what the line above names, then ${o.answer ? `loki answer ${runId}` : `loki start ${issue ?? "<the same goal>"}`} again${o.answer ? "" : ", or add --fresh to start over"}\n`);
+    rec?.end(ir.runEndFacts(runDir)); sayReplaced(ir.closeReplaced({ repoDir, runDir, now: ir.runEndFacts(runDir).prUrl }), o.json);
     return rc;
   } finally { view(); rec?.release(); }
+}
+const sayReplaced = (line: string | null, json: boolean): void => { if (line) (json ? process.stderr : process.stdout).write(`loki: ${line}\n`); };
+/** What the person was quoted at the start of this run, for the sessions that go on with it: the run's own record of it, with the size it was given. */
+export function quoteOf(events: readonly EventEnvelope[]): NodeJS.ProcessEnv {
+  const quote = events.find((e) => e.type === "run.started")?.data["quote"], size = events.findLast((e) => e.type === "variant" && typeof e.data["size"] === "string")?.data["size"];
+  return quote && typeof quote === "object" ? { LOKI_E10_COST_ESTIMATE: JSON.stringify({ ...quote, ...(size ? { size } : {}) }) } : {};
+}
+/** The end of a run as a person sees it, however it was started or gone on with: its one result (output.ts endOfRun), and under --json the same result as data.
+ *  The details go to HANDOFF.md. outcome: what the run ended with; null for one that only had its pull request opened. Returns the exit code. */
+async function sayEnd(o: { repoDir: string; runId: string; json: boolean; sinceMs: number; outcome: Outcome | null; stop?: string | null }): Promise<number> {
+  const runDir = join(o.repoDir, ".loki", "runs", o.runId), events = readEvents(join(runDir, "events.jsonl")), r = resultOfRun(runDir, o.runId); if (!r) return 1;
+  const started = events.find((e) => e.type === "run.started")?.data ?? {}, done = events.findLast((e) => e.type === "run.completed")?.data ?? {}, sealed = events.findLast((e) => e.type === "receipt.sealed")?.data, tampered = events.some((e) => e.type === "tamper.detected"), f = fold(events);
+  const { usd, pc } = runSummaryCost(events, tampered, o.repoDir), outcome = o.outcome ?? shownOutcome(r, outcomeOf((r.verdict ?? "FAILED") as Verdict, false, null, tampered, true)), provider = String(started["provider"] ?? "claude"), draft = events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true;
+  const cost = costText({ usd, provider, tokens: summaryTokens(f, events.some((e) => e.type === "cost")), ...summaryCache(events, tampered), note: !tampered && events.some((e) => e.type === "cost" && e.data.source === "cli-invoker-unmetered") ? "CLI invoker records no cost" : null, partialUsd: pc.usd, measuredSessions: pc.measured, totalSessions: pc.total });
+  const intake = f.stages["intake"]?.type === "stage.completed" ? f.stages["intake"].data : undefined, base = runBaseOverride(events) ?? intake?.["base_sha"], baseSha = typeof base === "string" ? base : null;
+  const map = (await import("../features/contract.ts")).writeFromEngine10(o.repoDir, join(o.repoDir, ".loki"), runDir, started["task_source"] === "issue" ? null : String(intake?.["task"] ?? ""), events); // REQTRACE: also removes an earlier run's stale map when this run has no requirements
+  const more = writeHandoff({ result: r, requirements: map?.requirements ?? null, sinceMs: o.sinceMs, repoDir: o.repoDir, runId: o.runId, events, outcome, prUrl: r.pr_url, draft: r.pr_url ? draft : r.verdict !== "VERIFIED", usd, partialUsd: pc.usd, measuredSessions: pc.measured, totalSessions: pc.total, elapsedS: Number(done["wall_s"] ?? (Date.now() - o.sinceMs) / 1000), notProven: Array.isArray(done["not_proven"]) ? done["not_proven"].map(String) : [], baseSha, stats: diffStat(o.repoDir, baseSha, runHead(o.repoDir, o.runId)) }) ? ".loki/review/HANDOFF.md" : null;
+  if (o.json) process.stdout.write(`${JSON.stringify({ ok: EXIT[outcome] === 0, outcome, stop: o.stop ?? null, run_id: o.runId, receipt_sha256: tampered ? null : sealed?.["receipt_sha256"] ?? null, isolation: started["isolation"] ?? null, result: r })}\n`);
+  else process.stdout.write(`${endOfRun(r, { draft, cost, more, dashboard: await dashboardLink(o.repoDir, o.runId) }).join("\n")}\n`);
+  return exitCodeOf(outcome);
 }
 /** The pull request step of a run that holds its issue: asked once more first, so a run that was taken over opens nothing. */
 const heldPr = (pr: PrStep, rec: { holds(): boolean } | null): PrStep => async (p) => (rec && !rec.holds() ? { url: null, draft: false, existing: null, notProven: ["PR not opened: another run took this issue over"] } : pr(p));
@@ -542,7 +539,7 @@ function liveView(o: { repoDir: string; eventsPath: string; provider: string; js
     wait = follow((e) => {
       seen.push(e); cand.onEvent(e, (l) => { process.stdout.write(`${l.join("\n")}\n`); }); const clockS = (Date.parse(e.ts) - t0) / 1000, d = e.data;
       if (e.type.startsWith("stage.") && e.type !== "stage.started") process.stdout.write(formatStageLine({ clockS, name: String(e.stage), status: e.type === "stage.completed" ? "done" : e.type === "stage.failed" ? "failed" : "skipped", durationS: Number(d.duration_s ?? 0), detail: String(d.reason ?? d.summary ?? ""), spend: spendSoFar(seen, join(o.repoDir, ".loki")) }) + "\n");
-      else if (e.type === "heartbeat") process.stdout.write(formatHeartbeatLine({ clockS, stage: String(e.stage), waitingOn: `${o.provider} session`, elapsedS: Number(d.elapsed_s ?? 0), diff: d.diff as { files: number; insertions: number; deletions: number } | null, running: (d.running as { tool: string; elapsed_s: number; what?: string } | undefined) ?? null }) + "\n");
+      else if (e.type === "heartbeat") process.stdout.write(formatHeartbeatLine({ clockS, stage: String(e.stage), waitingOn: `${o.provider} session`, elapsedS: Number(d.elapsed_s ?? 0), usd: spendNow(seen, null, { lokiRoot: join(o.repoDir, ".loki") }).usd, diff: d.diff as { files: number; insertions: number; deletions: number } | null, running: (d.running as { tool: string; elapsed_s: number; what?: string } | undefined) ?? null }) + "\n");
     });
     return () => { clearInterval(wait); stop(); };
   }
@@ -646,7 +643,8 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
           return ir.startMany({ repoDir: mb.base.record, slug: refs.slug, numbers: refs.numbers, label: refs.label, noPr, capUsd: cap.usd, provider: providerNamed ? provider : null, managed: mb.base, ...many });
         }
         process.stderr.write(`loki: this folder is not a checkout of ${slug}; the run works in a worktree of Loki's own copy under ${mb.base.record}\n`);
-        return runInManaged({ base: mb.base, args: args.filter((_, k) => !isoDrop.has(k)), task, words: false, json, where: "mirror" });
+        const cap = resolveCap(maxCost, mb.base.record); if ("error" in cap) { process.stderr.write(`engine10: ${cap.error}\n`); return 2; }
+        return runInManaged({ base: mb.base, args: args.filter((_, k) => !isoDrop.has(k)), capUsd: cap.usd, task, words: false, json, where: "mirror" });
       }
     }
   }
@@ -667,7 +665,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   }
   { // ISOLATION (#232): after the provider is settled (the child inherits it) and before the many-issue split, the folder lock and any run state
     const iso = await settleIsolation(isoFlag, provider); if (typeof iso === "number") return iso;
-    if (iso.mode === "worktree") { const r = await runIsolated({ repoDir, args: args.filter((_, k) => !isoDrop.has(k)), task, label, words: briefWords, spec: spec !== null, sealPatch: sealPatch !== null, json }); if (r !== null) return r; }
+    if (iso.mode === "worktree") { const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`engine10: ${cap.error}\n`); return 2; } const r = await runIsolated({ repoDir, args: args.filter((_, k) => !isoDrop.has(k)), capUsd: cap.usd, task, label, words: briefWords, spec: spec !== null, sealPatch: sealPatch !== null, json }); if (r !== null) return r; }
   }
   { // BARE-SESSION F10: what the environment alone decides, before any child run, issue fetch, preflight read or epic split: the unknown-value warning, the scope (full
     // with its reason, never a refusal) and, for an explicit bare still in scope, a conflicting switch (exit 2). The model and the road are decided after the road below.
@@ -693,7 +691,8 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   let from: import("../commands/issues_run.ts").StartFrom = { work: null, cont: null, closes: null, left: null };
   if (sealPatch === null && !program) { // the one decision of a start, before any spend: go on with the stopped attempt or the open pull request, say there is nothing to do, or start (over)
     let record: string | null = null; if (!irm.subRun(repoDir, process.env)) try { const rr = await import("../util/repo_record.ts"); record = rr.recordDir(rr.repoId(repoDir)); } catch { /* no record: this folder's own runs only */ }
-    const d = await irm.takeStep({ record, repoDir, task, isIssue: spec === null && !briefWords && isIssueTask(task), noPr, fresh, json, said: parentEnds, flags: [...(json ? ["--json"] : []), ...(verbose ? ["--verbose"] : []), ...(quiet ? ["--quiet"] : [])] });
+    const lim = resolveCap(maxCost, repoDir); if ("error" in lim) { process.stderr.write(`engine10: ${lim.error}\n`); return 2; }
+    const d = await irm.takeStep({ record, repoDir, task, isIssue: spec === null && !briefWords && isIssueTask(task), noPr, fresh, json, capUsd: lim.usd, said: parentEnds, flags: [...(json ? ["--json"] : []), ...(verbose ? ["--verbose"] : []), ...(quiet ? ["--quiet"] : [])] });
     if (typeof d === "number") { if (d === 2) noteRefusal("other"); return d; } from = d;
   }
   // acc-156: a claude run whose user named no model starts on DEFAULT_SESSION_MODEL (util/claude_model.ts) as a session pin, exactly as `--session-model <it>` would,
@@ -710,14 +709,14 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const runId = irm.RUN_ID_RE.test(preset) && (process.env[ISOLATED_ENV] ?? "") !== "" ? preset : irm.freshRunId(); // a managed parent named the worktree and branch after this id
   const runDir = join(repoDir, ".loki", "runs", runId);
   const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`engine10: ${cap.error}\n`); return 2; } { const bs = await budgetStart(repoDir, runId, cap); if (bs !== null) return bs; } // B3: budgets as policy, before any session; nothing declared = untouched
-  const trackerRef = briefWords ? null : parseTrackerRef(task), isIssue = !briefWords && (ISSUE_RE.test(task) || trackerRef !== null), model = resolveModel(provider), env: NodeJS.ProcessEnv = { ...process.env, ...(!quiet && !verbose && !json ? { LOKI_E10_READINESS_FOLD: "1" } : {}) };
+  const trackerRef = briefWords ? null : parseTrackerRef(task), isIssue = !briefWords && (ISSUE_RE.test(task) || trackerRef !== null), model = resolveModel(provider), env: NodeJS.ProcessEnv = { ...process.env };
+  if (fresh) for (const e of [env, process.env]) e.LOKI_E10_ALREADY_DONE_CHECK = "0"; // --fresh builds it whatever is there: the command an "already there" result offers
   env.LOKI_E10_RUN_PROVIDER = provider; // ROLE-MODELS: the worker's tool-less calls and role resolution read the run's provider (--provider sets only a local here)
   // The repository's record, and for an issue of it the lease and the claim, taken before the issue fetch and any spend. A live holder refuses (exit 2,
   // nothing run); every return from here releases them (the session's exit hook), the normal end below writes the end line.
   const recS = sealPatch === null && !trackerRef ? irm.recordSession({ repoDir, runId, runDir, task, isIssue, parentEnds, claim: !noPr }) : null;
   if (recS && "refused" in recS) { process.stdout.write(`loki: ${recS.refused}\n`); noteRefusal("other"); return 2; }
   if (recS?.note) process.stderr.write(`loki: ${recS.note}\n`);
-  if (quiet || verbose || json) delete env.LOKI_E10_READINESS_FOLD; // an inherited fold flag would hide the Readiness line outside default mode
   if (trackerRef && !process.env.LOKI_WRITEBACK_ISSUE) { process.env.LOKI_WRITEBACK_ISSUE = env.LOKI_WRITEBACK_ISSUE = trackerRef.key; process.env.LOKI_WRITEBACK_KIND = env.LOKI_WRITEBACK_KIND = trackerRef.source; } // writeback keys off the intake ref (direct `loki jira:KEY` path)
   { const rp = await (await import("../util/pr_lessons.ts")).replayKnownVerdict(repoDir, task, { fresh, json, skip: isIssue || spec !== null || sealPatch !== null || deep, provider, model }); if (rp !== null) return rp; } // L007: an identical rerun with a known verdict replays at zero cost, before any run state; --fresh runs the full pipeline
   { // D61-11b: unit intake first (fails closed, so a unit is never split into a group); its frozen spec and cost cap reach the worker env
@@ -747,7 +746,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
         const origin = readOriginUrl(repoDir), n = irm.runIssue(runDir)?.number, cc = origin && n ? irm.continueClaim({ runDir, runId, issue: n, cont: c.rec, sh: irm.claimSh(repoDir, origin) }) : null; if (cc && !cc.ok) { process.stdout.write(`${cc.line}\n`); noteRefusal("other"); return 2; }
         const onto = from.cont.pr.baseRef; if (onto && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(onto) && !onto.includes("..")) { continueTarget = `origin/${onto}`; try { const sy = (await import("../util/base_guard.ts")).continueBaseSync(repoDir, runDir, c.rec, continueTarget); if (sy.merge) continueFrom = sy.merge.target_sha; syncLine = sy.line; } catch (err) { process.stderr.write(`loki: base sync skipped: ${err instanceof Error ? err.message : String(err)}\n`); } } // BASE-SYNC (#762): the pull request's own base branch, fetched once; a moved target is merged in before the build
       }
-      { const pf = await import("../features/issue_preflight.ts"), note = pf.preflightStartLine(pf.runIssuePreflight({ repoDir, runDir })); if (note) process.stderr.write(`${note}\n`); } // issue intake preflight: prior art, thread and freshness read with gh and git before any model call (read-only, never throws; LOKI_ISSUE_PREFLIGHT=0 opts out)
+      { const pf = await import("../features/issue_preflight.ts"), note = pf.preflightStartLine(pf.runIssuePreflight({ repoDir, runDir, anyway: fresh })); if (note) process.stderr.write(`${note}\n`); } // issue intake preflight: prior art, thread and freshness read with gh and git before any model call (read-only, never throws; LOKI_ISSUE_PREFLIGHT=0 opts out)
     }
     if (!trackerRef && sealPatch === null && !deep && !json && continueFrom === null && !issueWholeFirst(process.env)) { const ep = await (await import("../commands/issues_run.ts")).startIssueEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd }); if (ep !== null) return ep; } // P12-46: under LOKI_ISSUE_WHOLE_FIRST=0 an issue whose text sizes large by structure goes down the MASS-2 split, each slice its own run; by default (WHOLE-FIRST) and on null the single path below runs the whole issue
     try { const l = (JSON.parse(readFileSync(join(runDir, "issue.json"), "utf8")) as { labels?: unknown }).labels; for (const e of [env, process.env]) e[ISSUE_LABELS_ENV] = JSON.stringify(Array.isArray(l) ? l.filter((x) => typeof x === "string") : []); } catch { /* no labels: sizing uses the text alone */ } // one large rule (features/decompose.ts): the stages' sizeTask sees the issue's epic label, as triage and startIssueEpic do
@@ -788,9 +787,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (buildMode.refuse) { process.stderr.write(`${buildMode.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }
   for (const e of [env, process.env]) { if (buildMode.mode === "bare") e[SESSION_MODE_ENV] = "bare"; else delete e[SESSION_MODE_ENV]; delete e.LOKI_E10_BARE_SESSION; }
   const routeStart = routeStartLine(process.env, provider); // FC-35: printed before any stage, so it states the pre-plan state only (route.json does not exist yet). R1-15: null unless LOKI_ROUTER is on, so the start line is byte-identical otherwise
-  const costIssue = ((): { title: string; body: string; labels: string[] } | undefined => { if (!isIssue) return undefined; try { const j = JSON.parse(readFileSync(join(runDir, "issue.json"), "utf8")) as { title?: unknown; body?: unknown; labels?: unknown }; return { title: typeof j.title === "string" ? j.title : "", body: typeof j.body === "string" ? j.body : "", labels: Array.isArray(j.labels) ? j.labels.filter((x): x is string => typeof x === "string") : [] }; } catch { return undefined; } })(); // COST-SIZE: the fetched issue sizes the quote (no model call)
-  const costEst = encodeEstimate(process.env, repoDir, undefined, model, { road, provider }, costIssue); if (costEst) env.LOKI_E10_COST_ESTIMATE = costEst; // 11.3.0 T1: null under LOKI_COST_PREVIEW=0
-  const afterSizing = !json && costEst !== null && quoteAfterSizing(process.env, join(repoDir, ".loki", "runs")); // #694: ONE estimate per run: the start line, or the sized line once the task is sized, never both
+  const costEst = encodeEstimate(process.env, repoDir); if (costEst) env.LOKI_E10_COST_ESTIMATE = costEst; // 11.3.0 T1: null under LOKI_COST_PREVIEW=0
   const downgrades = modelDowngrades(provider); // D86 L1: any downgrade is printed here and recorded on run.started (key only when non-empty, receipt hashes stay stable)
   if (noPr || sealPatch !== null) env.LOKI_KNOWLEDGE_NO_PR = "1"; // KNOWLEDGE: on by default only for a run that opens a pull request (knowledge_facts.ts writeConsent)
   if (prPlan?.target) env.LOKI_E10_PR_TARGET = prPlan.target; // intake records it, the seal measures against it
@@ -799,7 +796,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (prPlan?.pr_base) process.env.LOKI_PR_BASE = env.LOKI_PR_BASE = prPlan.pr_base; // the push opens the pull request into the user's branch (stages/pr.ts stackBase)
   // The header is at most three short lines: target and base; the model and how to change it; the cap (when one is set), the estimate and, under --verified, the verified-mode bounds. The rest (no-cap note, downgrades) is behind --verbose. Only a run with LOKI_ROUTER on gets a fourth line: its route and the downgrades that route makes.
   const downLine = downgrades.length ? `downgrade: ${downgrades.map((d) => `${d.stage} ${d.model} (${d.reason})`).join(", ")}` : "";
-  const headLines = [`${START_LINE}, ${prPlan?.header ?? baseLine(repoDir)}`, modelWhy ? `model ${model} (${modelWhy})` : "", roleLine, [cap.usd > 0 ? capNote(cap.usd, cap.source) : "", costEst && !afterSizing ? startText(JSON.parse(costEst), cap.usd) : "", verifiedOn(env) ? verifiedHeader(env) : ""].filter(Boolean).join("; "), routeStart ? [routeStart, downLine].filter(Boolean).join("; ") : "",
+  const headLines = [`${START_LINE}, ${prPlan?.header ?? baseLine(repoDir)}`, modelWhy ? `model ${model} (${modelWhy})` : "", roleLine, [cap.usd > 0 ? capNote(cap.usd, cap.source) : "", costEst ? startText(JSON.parse(costEst), cap.usd) : "", verifiedOn(env) ? verifiedHeader(env) : ""].filter(Boolean).join("; "), multiAgentLine(process.env) ?? "", routeStart ? [routeStart, downLine].filter(Boolean).join("; ") : "",
     verbose ? [cap.usd > 0 ? "" : capNote(cap.usd, cap.source), routeStart ? "" : downLine].filter(Boolean).join("; ") : ""].filter(Boolean);
   if (!json) process.stdout.write(`${headLines.join("\n")}\n${isoTier.line}\n`); if (verbose && !json && cap.source === "subscription") process.stdout.write(`${SUBSCRIPTION_NOTE}\n`); // D48: the start lines name the engine; provider, model and run id are in the receipt
   if (!json && buildMode.mode === "bare") process.stdout.write(`${BARE_START_LINE}\n`); else if (!json && buildMode.set) process.stdout.write(`Build session: full (${buildMode.why}).\n`); // BARE-SESSION D8: nothing when LOKI_SESSION is unset and the mode is full, so the default header is unchanged
@@ -813,87 +810,48 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const t0 = Date.now();
   const eventsPath = join(repoDir, eventsRelPath(runId));
   const viewDone = liveView({ repoDir, eventsPath, provider, json, verbose });
-  let reqMap: { requirements: { id: string; text: string; status: string }[] } | null | undefined; // REQTRACE: computed once, before the PR stage, from intake/spec plus verify results; undefined = not yet computed
-  const reqOnce = async (evs: ReturnType<typeof readEvents>): Promise<NonNullable<typeof reqMap> | null> => { if (reqMap === undefined) { const rq = await import("../features/contract.ts"); reqMap = rq.writeFromEngine10(repoDir, join(repoDir, ".loki"), runDir, isIssue ? null : task, evs); } return reqMap; }; // also removes a prior run's stale map when this run has no requirements
   const sized = deep ? null : resolveRunCapS(repoDir, cap.usd <= 0, env), dlS = deep ? deadlineCapS(env) : undefined, capS = sized?.capS ?? (dlS === undefined ? deepCapS(env) : Math.min(deepCapS(env), dlS)); /* NO-DEFAULT-BUDGET: --deep has no 2700 s cap unless budgets are on */ // RUN-DEADLINE: a deep run honors the outer deadline too
   applyCapEnv(env, capS, sized); // FC-21b: starts at DEFAULT_CAP_S; the worker resizes once after plan from plan-scope.json unless the cap is fixed
-  const statusStep = noPr || briefWords || !ISSUE_RE.test(task) ? undefined : (await import("../util/run_outputs.ts")).issueStatusProjector({ pushSh: (await import("./stages/pr.ts")).DEFAULT_PUSH_SH, env, origin: readOriginUrl(repoDir), repoDir, runDir, runId, issueRef: task, eventsPath }), stopPlan = statusStep ? tail(eventsPath, (e) => { if (e.type === "stage.completed" && e.stage === "plan") void statusStep(); }, { intervalMs: 500 }) : () => {};
+  const statusStep = noPr || briefWords || !ISSUE_RE.test(task) ? undefined : (await import("../util/run_outputs.ts")).issueStatusProjector({ pushSh: (await import("./stages/pr.ts")).DEFAULT_PUSH_SH, env, origin: readOriginUrl(repoDir), runDir, issueRef: task }), stopPlan = statusStep ? tail(eventsPath, (e) => { if (e.type === "stage.completed" && e.stage === "plan" && e.data["already_satisfied"] !== true) void statusStep(); }, { intervalMs: 500 }) : () => {};
   let refusedAs: PreflightBlocker = "other"; // AN-08
   recS?.start(`loki/${runId}`);
   const res = await runSupervisor({
-    runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, sizedQuote: afterSizing, notProvenShown: !json && !quiet, ...(localReason === "gh_unauthenticated" ? { noPrReason: "gh is missing or not signed in (install gh and run gh auth login to get a pull request next time)" } : {}),
+    runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, talks: !json && !quiet, ...(localReason === "gh_unauthenticated" ? { noPrReason: "gh is missing or not signed in (install gh and run gh auth login to get a pull request next time)" } : {}),
     workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "worker", runId, provider, model, deep ? "deep" : "fast"], deepArgv: noPr ? undefined : [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model], status: statusStep,
     started: {
-      task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, isolation: isoTier.tier, ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd, // CLEAN-TITLE: the title
-      model_override_applied: !!process.env.LOKI_MODEL_OVERRIDE && provider === "claude", branch: `loki/${runId}`, ...runIntent(repoDir),
+      task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(costEst ? { quote: JSON.parse(costEst) as unknown } : {}), ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd, // CLEAN-TITLE: the title
+      model_override_applied: !!process.env.LOKI_MODEL_OVERRIDE && provider === "claude", branch: `loki/${runId}`,
       ...(downgrades.length ? { downgrades } : {}), ...runIdentity(repoDir, process.env, model),
       ...(await import("../e10ext/runner_report.ts").then((m) => m.recordedRunner(process.env)).catch(() => ({}))), // RELEASE C: the runner and who started it, recorded in the signed log
       ...(buildMode.set || buildMode.mode === "bare" ? { session_mode: buildMode.mode } : {}), // BARE-SESSION D8: key only when LOKI_SESSION is set or the mode is bare (as downgrades), so a default run.started is unchanged
     },
     work: from.work,
-    pr: noPr ? undefined : heldPr(async ({ pushEnv, verdict, notProven, recordSpawnEnv, recordScan }) => {
+    pr: noPr ? undefined : heldPr(async ({ pushEnv, verdict, notProven, recordScan }) => {
       const gate = prGate(repoDir, runId), policy = gate.policy ? { policy: gate.policy } : {}; // autonomy ladder: deny = no PR plus a not-proven line; require_approval = draft PR (unless an approval is recorded for this run's decision)
       if ("deny" in gate) return { url: null, draft: false, existing: null, notProven: [gate.deny], ...policy };
       const { loadRunOutputs } = await import("../util/run_outputs.ts"), { runPr } = await import("./stages/pr.ts"); // supervisor-only: the worker never loads pr.ts
       const events = readEvents(eventsPath);
       const sealed: Record<string, unknown> = { ...((events.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), not_proven: "note" in gate && gate.note ? [...notProven, gate.note] : notProven }; // notProven (backstop/tamper included): a killed worker never sealed a receipt; explicit Record annotation keeps sealed.path typed instead of narrowing to the {} branch of the ?? union (TS2339, E-67 round 5 REJECT finding 2)
-      const hbase = (await import("../util/run_outputs.ts")).runBaseOverride(events) ?? events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.base_sha, hpc = partialCost(events, false, join(repoDir, ".loki")); // HANDOFF: the PR body carries the same handoff
-      const hdl = await runDisplay(events, verdict, verdict, runDir); // #765: the handoff in the body shows the display label too (display only)
-      const handoffMd = handoffSection({ display: hdl, requirements: (await reqOnce(events))?.requirements ?? null, sinceMs: t0, repoDir, runId, events, outcome: String(verdict), usd: runCostUsd(events, false, join(repoDir, ".loki")), partialUsd: hpc.usd, measuredSessions: hpc.measured, totalSessions: hpc.total, elapsedS: null, notProven, baseSha: typeof hbase === "string" ? hbase : null, stats: diffStat(repoDir, typeof hbase === "string" ? hbase : null) });
       const r = await runPr({
-        runId, repoDir, runDir, branch: `loki/${runId}`, pinnedOrigin: pushEnv._LOKI_PINNED_ORIGIN, handoffMd,
+        runId, repoDir, runDir, branch: `loki/${runId}`, pinnedOrigin: pushEnv._LOKI_PINNED_ORIGIN, provider, model,
         outputs: () => ({ ...loadRunOutputs(runDir, events), seal: { ...sealed, verdict, receipt_path: sealed.path } }), // L7: the PR body reads recorded intake, plan and verify data, not only seal
         capHit: () => events.some((e) => e.type === "cap.hit"), draft: gate.draft,
         emit: (t: string, _s: unknown, d: Record<string, unknown>) => { if (t === "test.result") recordScan?.(d); }, // only the scan before the push; pr.opened is appended by runSupervisor from the outcome
-      } as unknown as PrContext, new AbortController().signal, { onSpawnEnv: recordSpawnEnv });
+      } as unknown as PrContext, new AbortController().signal);
       const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null; not_proven?: string[] };
       const refused = (r.data as { push_refused?: PushRefusal }).push_refused; if (refused) return { url: null, draft: false, existing: null, notProven: [String(r.reason)], refused, ...policy };
       if (r.status !== "completed") return { url: null, draft: false, existing: null, notProven: [`PR not opened: ${r.reason}`], ...policy };
       return { url: d.pr_url ?? null, draft: d.draft === true, existing: d.existing ?? null, notProven: d.not_proven, ...policy };
     }, recS),
-    comment: noPr ? undefined : async ({ issueRef, reason, prUrl }) => { // E-67: a FAILED, no-diff issue run has no PR; comment instead of vanishing
-      const { DEFAULT_PUSH_SH } = await import("./stages/pr.ts"); // supervisor-only, same credentialed script as pr
-      mkdirSync(runDir, { recursive: true });
-      const bodyFile = join(runDir, "backstop-comment.md");
-      writeFileSync(bodyFile, `<!-- loki-backstop -->\nLoki 10 run ${runId} ${prUrl ? `opened draft PR ${prUrl}` : "ended without a PR"}.\n\n${prUrl ? "One question" : "Reason"}: ${maskOutbound(reason)}\n`); // OUTBOUND-EVIDENCE-MASK (#682): posted on the issue
-      const argv = pushArgv({ cmd: "issue-comment", issueRef, bodyFile });
-      const origin = readOriginUrl(repoDir), r = spawnSync("bash", [DEFAULT_PUSH_SH, ...argv], { env: origin ? { ...env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: origin } : env, encoding: "utf8" }); // the push script refuses an unpinned origin
-      return { argv, ok: r.status === 0, ...(/^skipped: /m.test(String(r.stdout)) ? { skipped: true } : {}) };
-    },
   }).catch((e) => { if (!(e instanceof PreflightError)) throw e; process.stderr.write(`${e.message}\n`); refusedAs = e.blocker; return null; });
   stopPlan();
   if (!res) { viewDone(); noteRefusal(refusedAs); recS?.end({ verdict: null, prUrl: null }); return 2; } // preflight refused: exit 2 with the fatal line, before any run state; the claim is released
   await new Promise((r) => setTimeout(r, 300)); // let the tail flush the last lines
   viewDone();
-  const events = readEvents(eventsPath), f = fold(events); noteRefusalFromEvents(events); // AN-08: an intake refusal (dirty tracked tree) is named by the failed intake event
+  const events = readEvents(eventsPath); noteRefusalFromEvents(events); // AN-08: an intake refusal (dirty tracked tree) is named by the failed intake event
   recS?.end({ verdict: res.verdict ?? null, prUrl: res.prUrl ?? null }); // Builder 2: the end line (or, under a managed parent, only the lease release) and the copy to <record>/runs
-  { const closed = irm.closeReplaced({ repoDir, runDir, now: res.prUrl ?? null }); if (closed) (json ? process.stderr : process.stdout).write(`loki: ${closed}\n`); }
-  const sawCost = events.some((e) => e.type === "cost"), cli = process.env.LOKI_E10_INVOKER === "cli";
-  const { usd, pc } = runSummaryCost(events, res.tampered, repoDir); // E-69: same tamper guard as costUsd elsewhere -- a TAMPERED run never prints a trusted dollar figure
-  const display = await runDisplay(events, res.verdict, res.outcome, runDir, res.tampered, true); // #760 F2: display only, never read by a gate
-  const mergeSaved = events.findLast((e) => e.type === "stage.completed" && e.stage === "implement")?.data.base_merge as { saved?: unknown } | undefined, mergeRes0 = json ? null : (await import("../util/base_guard.ts")).mergeResultLine(runDir), mergeRes = mergeRes0 && typeof mergeSaved?.saved === "string" && /^refs\/loki\/merge-attempt\/[A-Za-z0-9-]+$/.test(mergeSaved.saved) ? `${mergeRes0}\nyour session's attempt is saved at ${mergeSaved.saved}` : mergeRes0, mergeYes = !!mergeRes && mergeRes.endsWith(": yes"); // BASE-SYNC (#762)
-  const out = json ? `${JSON.stringify({ ok: EXIT[res.outcome] === 0, outcome: res.outcome, stop: res.stop, run_id: runId, receipt_sha256: res.receiptSha, display_label: display?.label ?? res.outcome, display_reason: display?.reason ?? null })}\n` : renderMainOutput(events, {
-    pr: res.prUrl ? { url: res.prUrl, draft: res.prDraft } : null, prFailed: res.prUrl ? null : prFailureOf(res.notProven, runId), // DELIVER-ENG B: where the work is, why, and the publish command
-    verdict: res.verdict, outcome: res.outcome, reason: reasonOf(events, res.tampered, res.stop, res.outcome), receipt: { sha: res.tampered ? null : res.receiptSha, tampered: res.tampered, signed: res.tampered ? null : (events.findLast((e) => e.type === "receipt.sealed")?.data.signed as boolean | undefined) ?? null }, notProven: res.notProven, heldByKinds: heldByKindsOf(events), display, flaky: ((f.stages["verify"]?.data.flaky as unknown[] | undefined) ?? []).filter((n): n is string => typeof n === "string"),
-    cost: {
-      usd, provider, tokens: summaryTokens(f, sawCost), ...summaryCache(events, res.tampered), note: !res.tampered && cli && (usd === null || events.some((e) => e.type === "cost" && e.data.source === "cli-invoker-unmetered")) ? "CLI invoker records no cost" : null,
-      partialUsd: pc.usd, measuredSessions: pc.measured, totalSessions: pc.total, stageShares: res.tampered ? null : stageShareText(events, usd),
-    },
-    wallS: Number(f.run.completed?.data.wall_s ?? (Date.now() - t0) / 1000),
-    stages: events.filter((e) => e.type === "stage.completed" && typeof e.data.duration_s === "number")
-      .map((e) => ({ label: String(e.stage), seconds: e.data.duration_s as number })), merges: mergeYes && !verbose ? mergeRes : null, // #765: "Merges into main: yes" on its own line under the PR line
-  }, verbose), outM = mergeRes && (verbose || !mergeYes) ? `${mergeRes}\n${out}` : out; // BASE-SYNC (#762): a conflict or an unknown state is its own line, before the holds; "yes" is its own line under the PR line in default mode (#765)
-  const rmap = await reqOnce(events), uncovered = rmap ? rmap.requirements.filter((r) => r.status === "uncovered").length : 0; // REQTRACE: same map the PR body used (or computed now when no PR stage ran)
-  const baseSha = (await import("../util/run_outputs.ts")).runBaseOverride(events) ?? events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.base_sha, hbs = typeof baseSha === "string" ? baseSha : null, ds = diffStat(repoDir, hbs, runHead(repoDir, runId));
-  let handoffRef = ""; if (!json) { handoffRef = writeHandoff({ requirements: rmap?.requirements ?? null, sinceMs: t0, repoDir, runId, events, outcome: res.outcome, display, reason: reasonOf(events, res.tampered, res.stop, res.outcome), prUrl: res.prUrl, draft: res.prUrl ? res.prDraft : res.verdict !== "VERIFIED", usd, partialUsd: pc.usd, measuredSessions: pc.measured, totalSessions: pc.total, elapsedS: Number(f.run.completed?.data.wall_s ?? (Date.now() - t0) / 1000), notProven: res.notProven, task, baseSha: hbs, stats: ds }) ? "review: .loki/review/HANDOFF.md" : ""; } // HANDOFF: written on every outcome; the pointer goes on the Next: line
-  // OC-OUTPUT: unified run summary, same format as the legacy engine (autonomy/lib/run-summary.sh)
-  const rr = resultOf(res.outcome); if (res.outcome === "BUDGET_STOP" && cap.usd > 0) writeBudgetStop(repoDir, runId, { task: task.trim(), cap_usd: cap.usd, spent_usd: seed + (usd ?? 0), source: cap.source });
-  const ui = { result: rr, filesChanged: ds?.files ?? null, insertions: ds?.ins, deletions: ds?.del, costUsd: usd, elapsedS: Number(f.run.completed?.data.wall_s ?? (Date.now() - t0) / 1000), receiptPath: res.receiptSha ? join(runDir, "receipt.json") : null, next: res.outcome === "BUDGET_STOP" && cap.usd > 0 ? budgetNext(seed + (usd ?? 0), cap.usd) : display?.next ? display.next : nextOf(rr, ds?.files ?? null, reasonOf(events, res.tampered, res.stop, res.outcome), provider, runId, res.prUrl ? "" : olg.landNext(localReason, typeof f.stages["intake"]?.data.branch === "string" ? f.stages["intake"].data.branch : null, origBranch)), uncovered, dashboardUrl: await import("../util/run_summary.ts").then((m) => m.dashboardLink(repoDir, runId)).catch(() => null) }; // the run's page in the dashboard when one is running (found, never started)
-  const rdy = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.readiness; // FV-readiness-env-3: default mode prints readiness on its own line above Next:
-  const riskLine = readRiskSummary(repoDir, t0); // RISKTIER: this run's recorded tier, deferred checks stated as not run
-  const rs = await import("../util/receipt_surface.ts"), card = !json && !quiet && rs.aweOn("LOKI_AWE_PROOF_CARD") ? rs.proofCardOf(res.tampered ? null : rs.readReceiptAt(events.findLast((e) => e.type === "receipt.sealed")?.data.path)) : null; // AWE-2: proof card from receipt.json; a tampered run reads "not run"
-  process.stdout.write(json ? `${JSON.stringify({ ...JSON.parse(out), isolation: isoTier.tier, summary: { ...summaryObject(ui), ...(riskLine ? { risk: riskLine } : {}) } })}\n` : quiet ? withRiskLine(formatRunSummary(ui, { color: useColor() }), riskLine, 99) + (handoffRef ? `${handoffRef}\n` : "") : verbose ? `${outM}\n${withRiskLine(formatRunSummary(ui, { color: useColor() }), riskLine, 99)}${handoffRef ? `${handoffRef}\n` : ""}` : withNextBlock(outM, ui, { review: handoffRef, readiness: typeof rdy === "string" ? rdy : "", risk: riskLine && outM.replace(/\n+$/, "").split("\n").length - (mergeYes ? 1 : 0) + 2 + (capLine ? 1 : 0) <= 7 ? riskLine : null, proof: card ? rs.renderAweProofLine(card) : null })); // #765: the summary block, then the dashboard, readiness and risk lines each on its own, then one Next: line (next, review, proof); the risk line shows when it did at v11.211.2 (a short summary: block plus Next plus it within 7 lines)
-  if (card && verbose) process.stdout.write(`\n${rs.renderAweProofCard(card, useColor())}\n`); // AWE-2: the full proof card, after the summary, under --verbose
-  return res.outcome === "CANCELLED" && res.notProven.some((n) => n.endsWith("SIGTERM")) ? 143 : exitCodeOf(res.outcome); // a SIGTERM cancel keeps the conventional 128+15
+  if (res.outcome === "BUDGET_STOP" && cap.usd > 0) writeBudgetStop(repoDir, runId, { task: task.trim(), cap_usd: cap.usd, spent_usd: seed + (runSummaryCost(events, res.tampered, repoDir).usd ?? 0), source: cap.source });
+  const code = await sayEnd({ repoDir, runId, json, sinceMs: t0, outcome: res.outcome, stop: res.stop }); sayReplaced(irm.closeReplaced({ repoDir, runDir, now: res.prUrl ?? null }), json);
+  return res.outcome === "CANCELLED" && res.notProven.some((n) => n.endsWith("SIGTERM")) ? 143 : code; // a SIGTERM cancel keeps the conventional 128+15
   } finally { recS?.release(); } // a no-op once the run ended
 }

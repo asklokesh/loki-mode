@@ -82,6 +82,8 @@ export function spentSay(w: WorkRecord): string | null {
   const usd = un === n ? "cost not measured" : `$${w.cost.usd.toFixed(2)}${un ? ` (the cost of ${un} not measured)` : ""}`;
   return `This ${w.kind === "issue" ? "issue" : "goal"} so far: ${n} run${n === 1 ? "" : "s"}, ${usd}`;
 }
+/** The open items a run of Loki can work on: not what only a person can settle, and not what could not be read yet. */
+export const workItems = (items: WorkRecord["items"]): WorkRecord["items"] => items.filter((i) => i.cause !== "person" && i.kind !== "unread");
 /** What to do next on this change. Pure: the same record and request always give the same step. */
 export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
   if (r.claim?.live && r.claim.run_id !== q.run_id) return { kind: "refuse", holder: r.claim, say: `Run ${r.claim.run_id} is working on this now (${r.claim.where}, last seen ${r.claim.heartbeat_at}), so nothing was started` };
@@ -92,7 +94,9 @@ export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
   const a = unfinishedAttempt(r), stale = !!a && edited && !open;
   if (a && !edited && !movedOn(a, open ?? merged)) return { kind: "continue_attempt", run_id: a.run_id, settled: a.settled, say: `Going on with run ${a.run_id} after its ${stages(a.settled.length)}` };
   if (r.question && !edited && !merged) return { kind: "wait", run_id: r.question.run_id, items: [], say: `Run ${r.question.run_id} waits for your answer: ${r.question.text}` };
-  if (open && r.items.length && !edited && r.items.every((i) => i.cause === "person")) return { kind: "wait", run_id: r.items[0]!.run_id, items: r.items, say: `${open.url} waits for you: ${r.items[0]!.what}${r.items.length > 1 ? ` (and ${r.items.length - 1} more)` : ""}` };
+  const work = workItems(r.items), unread = r.items.find((i) => i.kind === "unread");
+  if (open && !edited && !work.length && unread) return { kind: "wait", run_id: open.run_id ?? "", items: [unread], say: `${unread.what} (${open.url}), so nothing was started` }; // a check still runs, or GitHub did not answer: a run now would work on a guess
+  if (open && !edited && !work.length && r.items.length) return { kind: "wait", run_id: r.items[0]!.run_id, items: r.items, say: `${open.url} waits for you: ${r.items[0]!.what}${r.items.length > 1 ? ` (and ${r.items.length - 1} more)` : ""}` };
   if (open && (r.items.length || edited)) return { kind: "continue_pr", pr: open, items: r.items, say: `Going on with ${open.url}: ${r.items.length ? things(r.items.length) : "the request was edited since"}` };
   if (open) return { kind: "already_done", pr: open, run_id: open.run_id ?? last?.run_id ?? "", say: `Nothing is left for Loki to do; ${open.url} waits for your review` };
   if (merged && r.items.length) return { kind: "start", closes: null, items: r.items, say: `${merged.url} was merged with ${things(r.items.length)}; starting from there` };
@@ -125,7 +129,7 @@ export function workOf(ref: WorkRef, runs: readonly RunSource[], outcomes: Reado
     const run_id = s.run_id ?? ev[0]!.run ?? basename(s.folder), intake = ev.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data, end = ev.findLast((e) => e.type === "run.completed");
     const res = readRunResult(s.folder, run_id) ?? runResultOf({ runId: run_id, events: ev, receipt: readReceiptJson(join(s.folder, "receipt.json")) }), ended = runEndedOf(ev), pr_url = res.pr_url ?? readPublished(s.folder)?.url ?? null;
     const branch = s.branch ?? str(ev.find((e) => e.type === "run.started")?.data["branch"]);
-    w.attempts.push({ run_id, started_at: s.started_at ?? ev[0]!.ts, ended_at: s.ended_at ?? end?.ts ?? null, ended, verdict: res.verdict ?? str(end?.data["verdict"]), folder: s.folder, checkout: s.checkout ?? null, branch, settled: fold(ev).completed, usd: res.cost_usd });
+    w.attempts.push({ run_id, started_at: s.started_at ?? ev[0]!.ts, ended_at: s.ended_at ?? end?.ts ?? null, ended, verdict: res.label === "ALREADY_SATISFIED" ? res.label : ended === "stopped" ? res.verdict : res.verdict ?? str(end?.data["verdict"]), folder: s.folder, checkout: s.checkout ?? null, branch, settled: fold(ev).completed, usd: res.cost_usd });
     if (res.cost_usd === null) w.cost.unmeasured++; else w.cost.usd += res.cost_usd;
     w.title = str(intake?.["title"]) ?? w.title; { const t = str(intake?.["task"]); if (t) w.asked_sha256 = askedSha(t); } w.branch = branch ?? w.branch;
     if (pr_url) { const o = outcomes.get(run_id) ?? null; w.outcome = o; w.pr = { url: pr_url, state: o?.state ?? null, head: o?.final_head ?? null, run_id, merged_at: o?.merged_at ?? null, read_at: o?.read_at ?? null }; }
