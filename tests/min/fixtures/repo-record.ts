@@ -706,7 +706,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const after = wk.nextStep({ ...workWith(null), ...c });
     eq([c.pr.state, after.kind, after.closes, after.items.length], ["closed", "start", null, 0], "closed");
     const rv = await pl.refreshPr(workWith(null, []), forge({ state: "closed", merged_at: "2026-12-10T00:00:00Z", head: H }, { commits: [{ s: R, m: 'Revert "paging (#106)"\n\nThis reverts commit ' + M.slice(0, 7) }] }).gh), nv = wk.nextStep({ ...workWith(null, []), ...rv });
-    eq([rv.outcome?.reverted?.sha, rv.items.map((i: { id: string }) => i.id), nv.kind, /was merged with 1 open item/.test(nv.say)], [R, [`pr:reverted:${R.slice(0, 12)}`], "start", true], "a reverted merge is not work that stands");
+    eq([rv.outcome?.reverted?.sha, rv.items.map((i: { id: string }) => i.id), nv.kind, / was merged and then reverted, so its work is not there now; starting again$/.test(nv.say)], [R, [`pr:reverted:${R.slice(0, 12)}`], "start", true], "a reverted merge is not work that stands");
   });
   await leg("O13 an open pull request with an unresolved review comment and a failing check reads as open items and is continued; once they are settled the items go and it waits for review; a gh that cannot answer leaves the record as it was", async () => {
     const thread = { id: 5, body: "please rename x", path: "src/a.ts", line: 3, html_url: "u", user: { login: "alice" }, diff_hunk: "" }, failing = [{ id: 7, name: "ci", status: "completed", conclusion: "failure", output: { title: "1 failed" } }];
@@ -733,7 +733,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const stopped = { id: 90, body: "ci stopped\n" + pl.stoppedItemMark(ckey), user: { login: "me" } }, heldCheck = { id: 91, body: "ci held\n" + pl.heldItemMark(ckey, H), user: { login: "me" } };
     for (const [what, o, id] of [["stopped check", { checks: failing, issueComments: [stopped] }, `pr:check_failed`], ["held check", { checks: failing, issueComments: [heldCheck] }, `pr:check_failed`], ["held thread", { threads: [thread, held] }, `pr:review_comment`]] as [string, Open, string][]) {
       const m = await pl.refreshPr(workWith(null, []), forge({ state: "open", merged_at: null, head: H }, o).gh), st = wk.nextStep({ ...workWith(null, []), ...m });
-      eq([what, m.items.map((i: { cause: string }) => i.cause), m.items.every((i: { kind: string }) => id.endsWith(i.kind)), st.kind, / only you can decide/.test(st.say)], [what, ["person"], true, "wait", true], what);
+      eq([what, m.items.map((i: { cause: string }) => i.cause), m.items.every((i: { kind: string }) => id.endsWith(i.kind)), st.kind, /^https:\/\/\S+ waits for you: \S/.test(st.say)], [what, ["person"], true, "wait", true], what);
     }
   });
   await leg("O14 followPr stores what it read: the record knows the pull request merged, one outcome line is added, and a look that learns nothing adds none", async () => {

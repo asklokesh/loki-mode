@@ -254,17 +254,17 @@ const j = JSON.parse(pub) as { x: string };
 const flow = rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n    - {kty: OKP, crv: Ed25519, x: ${j.x}}\n    - {kty: OKP, crv: Ed25519, x: ${j.x}, d: secret}\n    - not a key\n`]);
 say("flowKeys", flow.keys.size); say("flowBad", flow.bad.length);
 const yd = `${pp}/yaml`; mkdirSync(yd, { recursive: true });
-say("defaults", `${rr.receiptCommentOn(yd)},${rr.draftEarlyOn(yd)}`);
+say("defaults", `${rr.receiptCommentOn(yd)}`);
 writeFileSync(`${yd}/loki.yaml`, "receipts:\n  pr_comment: false\npr:\n  draft_early: false\n");
-say("off", `${rr.receiptCommentOn(yd)},${rr.draftEarlyOn(yd)}`);
+say("off", `${rr.receiptCommentOn(yd)}`);
 // The switches are read at the run's base commit: an edit in the working tree (what the run's agent can make) does not count; no base reads the tree.
 const gy = (...a: string[]): string => String(spawnSync("git", ["-C", yd, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).stdout ?? "").trim();
 gy("init", "-q"); writeFileSync(`${yd}/README`, "r\n"); gy("add", "README"); gy("commit", "-qm", "base"); const base0 = gy("rev-parse", "HEAD");
-say("atBaseTreeOff", `${rr.receiptCommentOn(yd, base0)},${rr.draftEarlyOn(yd, base0)}`);
+say("atBaseTreeOff", `${rr.receiptCommentOn(yd, base0)}`);
 gy("add", "loki.yaml"); gy("commit", "-qm", "off"); const base1 = gy("rev-parse", "HEAD");
 writeFileSync(`${yd}/loki.yaml`, "receipts:\n  pr_comment: true\npr:\n  draft_early: true\n");
-say("atBaseOff", `${rr.receiptCommentOn(yd, base1)},${rr.draftEarlyOn(yd, base1)}`);
-say("noBaseTree", `${rr.receiptCommentOn(yd, null)},${rr.draftEarlyOn(yd)}`);
+say("atBaseOff", `${rr.receiptCommentOn(yd, base1)}`);
+say("noBaseTree", `${rr.receiptCommentOn(yd, null)}`);
 const gh = (args: string[]): { ok: boolean; out: string } => args[1]!.startsWith("repos/o/r/pulls") ? { ok: true, out: "7\thttps://github.com/o/r/pull/7\topen\ttrue\t\tloki/issue-3\t2026-12-10T00:00:00Z\n8\thttps://github.com/o/r/pull/8\tclosed\tfalse\t2026-12-09T00:00:00Z\tloki/e10-x\t2026-12-09T00:00:00Z\n" }
   : args[1]!.startsWith("repos/o/r/issues/7/") ? { ok: true, out: `${JSON.stringify(good)}\n` } : { ok: true, out: "" };
 const lr = rr.listRemoteRuns("o/r", k1, gh);
@@ -294,11 +294,11 @@ tampered=unverified
 otherRun=unverified
 flowKeys=1
 flowBad=2
-defaults=true,true
-off=false,false
-atBaseTreeOff=true,true
-atBaseOff=false,false
-noBaseTree=true,true
+defaults=true
+off=false
+atBaseTreeOff=true
+atBaseOff=false
+noBaseTree=true
 remote=7:draft:e10-fr08-r1:verified,8:merged:null:unverified
 down=true
 anyVerdict=ok:PARTIAL
