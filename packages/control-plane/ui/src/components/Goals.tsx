@@ -429,7 +429,7 @@ function read(path: string, every: number, force = false): void {
   if (!force && at - had.at < every) return;
   put({ loading: true });
   const end = (r: Partial<Read<unknown>>): void => { put({ ...r, loading: false, at }); if (queued.delete(path)) read(path, every, true); };
-  hubGet<unknown>(path).then((data) => end({ data, error: null, status: 200 }), (e: unknown) => end(e instanceof HttpError ? { error: e.message, status: e.status, ...(e.status === 404 ? { data: null } : {}) } : { error: "The Hub did not answer. Check that it is running, then try again.", status: 0 }));
+  hubGet<unknown>(path).then((data) => end({ data, error: null, status: 200 }), (e: unknown) => end(e instanceof HttpError ? { error: e.message, status: e.status, ...(e.status === 404 || e.code === "goal_stopped" ? { data: null } : {}) } : { error: "The Hub did not answer. Check that it is running, then try again.", status: 0 }));
 }
 /** A goal stopped on this page, kept in the page's memory: a machine that no longer lists a stopped goal would otherwise take it off the screen before it
  *  can be continued. at: when; going: it was set going again, so the machine's own word on it wins as soon as there is one. */
@@ -459,11 +459,12 @@ export function Goals({ tick, id }: { tick: number; id: string | null }) {
   const onStopped = useCallback((g: Goal): void => { stops = { ...stops, [keyOf(g)]: { goal: { ...g, state: "stopped", wanted: "stopped", waiting_for: null, stop_reason: "stopped by you" }, at: Date.now() } }; told(); look(true); }, [look]);
   const onContinued = useCallback((g: Goal): void => { const k = stops[keyOf(g)]; if (k) { stops = { ...stops, [keyOf(g)]: { ...k, going: true } }; told(); } }, []);
 
-  // A narrow window hides the detail until a row is opened (styles.css), so no row may be marked as the one on screen.
+  // A narrow window shows the list or the goal, never both (styles.css), so no row may be marked as the one on screen while the goal is out of sight.
+  const some = goals.length > 0;
   useLayoutEffect(() => {
-    const fit = (): void => setNarrow(matchMedia("(max-width:1180px)").matches);
+    const fit = (): void => setNarrow([".split > .list", ".split > .detail"].some((x) => document.querySelector<HTMLElement>(x)?.offsetParent === null));
     fit(); addEventListener("resize", fit); return () => removeEventListener("resize", fit);
-  }, []);
+  }, [id, some]);
   // There the goal replaces the list, so the focus moves with it, and back to the same row.
   const was = useRef(id), here = !!one?.data || all.data?.programs.some((g) => g.program_id === id) === true, moved = useRef(false);
   useEffect(() => {

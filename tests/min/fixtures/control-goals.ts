@@ -2,8 +2,13 @@
 // "FAIL <leg>: <why>". New file: control-ui.ts owns the shell and the run views, control-programs-routes.ts the routes; no fixture owns this page.
 // G1 to G8 draw GoalsView from fixed data. G9 to G13 run the whole built UI in a real browser against a stand-in server on a free loopback port: no model,
 // no Hub process, no `loki`. The browser is the installed Chrome, else Playwright's own. With neither, they print SKIP here and FAIL in CI.
-// Planted defects (each run once on this file's page and restored; the legs that went red):
-//   PLANTS
+// Planted defects (run 2026-12-19, each restored after; the legs that went red):
+//   P1 Goals.tsx lists a held part under Done: G1. P2 the rows keep the order they were read in: G2. P3 a dropped line counts as proven: G3. P4 a proof the
+//   Hub found changed still reads as proof: G3. P5 a part without a run gets a chip: G4. P6 an unpriced goal costs $0.00: G5. P7 the line that says long goals
+//   are new ignores the registry: G6. P8 a failed read says there is no goal: G7. P9 the parts done as a percent: G1, G8. P10 a goal somebody stopped still
+//   asks for an answer: G2, G8. P11 NewWork.tsx does not send the checkbox: G9. P12 the text box has no label: G10. P13 the focus does not follow an opened
+//   goal on a phone: G11. P14 an answer does not name its run: G12. P15 a stopped goal leaves the page: G13.
+//   P16 the "stopped" answer of the route leaves what was read before it on screen: G13.
 // Usage: bun control-goals.ts <repo root>   (LOKI_GOALS_SHOTS=<dir> also writes screenshots, desktop and 375 px, light and dark)
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -143,7 +148,7 @@ try {
     const built = await Bun.build({ entrypoints: [join(UI, "src/main.tsx")], outdir: dir, target: "browser", define: { "process.env.NODE_ENV": '"production"' } });
     ok(built.success, `the UI did not build: ${built.logs.join(" ").slice(0, 300)}`);
     writeFileSync(join(dir, "index.html"), '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Loki Hub</title><link rel="icon" href="data:,"><link rel="stylesheet" href="main.css"></head><body><div id="root"></div><script type="module" src="main.js"></script></body></html>');
-    let programs: O[] = [], denied = false;
+    let programs: O[] = [], denied = false, halted = "";
     const posts: { path: string; body: O }[] = [], says: Record<string, () => Response> = {};
     const CARD = { summary: ASK.question, choices: ["Yes, keep them", "No, delete them"], details: `${ASK.question} The goal does not say.`, source: "model", decidable: true };
     server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: async (req) => {
@@ -152,13 +157,13 @@ try {
         posts.push({ path: p, body: (await req.json().catch(() => ({}))) as O }); if (says[p]) return says[p]!();
         if (p.endsWith("/answer")) programs = programs.map((g) => (p.includes(g["program_id"] as string) ? { ...g, questions: [] } : g));
         if (p.endsWith("/answer") || p.endsWith("/steer")) return json({ ok: true, applies: "Read before the next round of parts." });
-        if (p.endsWith("/stop")) { programs = programs.filter((g) => !p.includes(g["program_id"] as string)); return json({ ok: true, effect: "x" }); }
+        if (p.endsWith("/stop")) { halted = p.split("/")[3]!; programs = programs.filter((g) => !p.includes(g["program_id"] as string)); return json({ ok: true, effect: "x" }); }
         if (p === "/v1/start") { programs = [goal("a1"), ...programs.filter((g) => g["program_id"] !== G.working["program_id"])]; return json({ ok: true, state: "running", run_id: "e10-p3", source_id: "0123456789abcdef", pid: 1, command: "start" }); }
         return json({ ok: true, path: "x", resume: "" });
       }
       if (denied && p.startsWith("/v1/programs")) return json({ error: "loopback only" }, 403);
       if (p === "/v1/programs") return json({ ...answer(programs.map((g) => ({ ...g, parts: (g["parts"] as O[]).map(({ run: _r, ...x }) => x) }))), read_at: new Date().toISOString() });
-      if (p.startsWith("/v1/programs/")) { const g = programs.find((x) => x["program_id"] === p.split("/")[3]); return g ? json(g) : json({ error: "no goal with this id on this machine", code: "program_not_found" }, 404); }
+      if (p.startsWith("/v1/programs/")) { const g = programs.find((x) => x["program_id"] === p.split("/")[3]); return g ? json(g) : p.endsWith(halted || "-") ? json({ error: "This goal is stopped (stopped by you in the Loki Hub). Start it again from New work with the same words, as a long goal, and it goes on from where it was.", code: "goal_stopped" }, 409) : json({ error: "no goal with this id on this machine", code: "program_not_found" }, 404); }
       if (p === "/v1/runs/0123456789abcdef/e10-p4") return json({ question: CARD });
       if (p === "/v1/repos") return json({ repos: ["web", "api"], default_repo: "web" });
       if (p === "/v1/work") return json({ work: [], caps: { act: true, queue: false, repo_local: null } });
@@ -213,7 +218,7 @@ try {
       programs = [...ALL]; const hash = (p: { evaluate: (f: string) => Promise<unknown> }): Promise<unknown> => p.evaluate("location.hash");
       const { page, close } = await open("desktop", "light", "goals", '.list a.row[aria-current="true"]');
       try {
-        await page.keyboard.press("j"); eq(await hash(page), `#goal/${idOf(G.stopped)}`, "j opens the second row, the first is already shown"); await page.keyboard.press("ArrowUp"); eq(await hash(page), `#goal/${idOf(G.asking)}`, "the arrow goes back up");
+        await page.keyboard.press("j"); eq(await hash(page), `#goal/${idOf(G.stopped)}`, "j opens the second row, the first is already shown"); await page.waitForSelector(`.list a.row[aria-current="true"][data-goal^="${idOf(G.stopped)}"]`); await page.keyboard.press("ArrowUp"); eq(await hash(page), `#goal/${idOf(G.asking)}`, "the arrow goes back up");
         await page.waitForSelector('.detail h2:has-text("Move the billing")'); await page.keyboard.press("Escape"); eq(await hash(page), "#goals", "Escape");
       } finally { await close(); }
       const ph = await open("phone", "light", "goals", ".list a.row");
@@ -239,9 +244,10 @@ try {
         await page.click('.detail button:text-is("Stop")'); await page.waitForSelector("text=A part that is running finishes its own work first."); eq(await page.evaluate("document.activeElement.textContent"), "Stop the goal", "the focus is on the question"); if (shots) await page.screenshot({ path: join(shots, "desktop-light-stop.png") });
         await page.keyboard.press("Escape"); await page.waitForFunction("document.activeElement.textContent === 'Stop'"); eq([posts.length, await page.evaluate("location.hash")], [0, `#goal/${id}`], "taken back: nothing sent, still here");
         await page.keyboard.press("Enter"); await page.click('button:text-is("Stop the goal")'); await page.waitForSelector('.detail .qsum:has-text("Stopped by you.")'); eq(posts, [{ path: `/v1/programs/${id}/stop`, body: { repo: "web" } }], "one stop");
-        await page.click('button:text-is("Refresh")'); await page.waitForSelector('button:text-is("Refresh"):enabled'); eq(await page.evaluate("[...document.querySelectorAll('.list a.row')].map((a) => a.dataset.goal)"), [`${id} web`], "still in the list");
+        await page.click('button:text-is("Refresh")'); await page.waitForSelector('button:text-is("Refresh"):enabled'); eq(await page.evaluate("[...document.querySelectorAll('.list a.row')].map((a) => a.dataset.goal)"), [`${id} web`], "still in the list"); ok(await page.isVisible('.detail .qsum:has-text("Stopped by you.")'), "still stopped after the machine was asked again");
         says["/v1/start"] = () => Response.json({ error: "Loki refused: a run is live in this folder.", code: "cli_refused" }, { status: 409 }); await page.click('button:text-is("Continue")'); await page.waitForSelector('.detail .msg.bad:has-text("a run is live in this folder")'); await page.waitForSelector('.detail .qsum:has-text("Stopped")');
         delete says["/v1/start"]; await page.click('button:text-is("Continue")'); await page.waitForSelector('.detail .qsum:has-text("Working on part 3 of 7.")'); eq(posts.at(-1), { path: "/v1/start", body: { target: G.working["goal"], repo: "web", program: true } }, "the same goal, as a program"); eq(errors, [], "page errors");
+        programs = []; await page.reload(); await page.waitForSelector('.detail .nothing:has-text("Start it again from New work with the same words")'); // a later visit: the machine's own sentence
         denied = true; await page.reload(); await page.waitForSelector('.nothing:has-text("open the Hub there")');
       } finally { denied = false; await close(); }
     });
