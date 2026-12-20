@@ -3,11 +3,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ScopedActor } from "../db/tenancy.ts";
 
-/** Who a request is. The owner holds LOKI_CONTROL_TOKEN (or is anyone, on a server with no token); a scoped actor holds an API token of one organisation. */
-export type Actor = { kind: "owner" } | ScopedActor;
+/** Who a request is. The owner holds the owner token (the person's token file, or LOKI_CONTROL_TOKEN) and is named when the server starts; a scoped
+ *  actor holds an API token of one organisation, or a run token. */
+export type Actor = { kind: "owner"; label: string } | ScopedActor;
 export const actorStore = new AsyncLocalStorage<Actor>();
-/** The actor of the request being handled, or null outside a tenancy request (tenancy off). */
+/** The actor of the request being handled. Every /v1 request has one (auth.ts apiGuard); null outside a request. */
 export const currentActor = (): Actor | null => actorStore.getStore() ?? null;
-/** The audit actor for the current request: a scoped actor's label (user:<id>@<org> or service:<name>@<org>), else the caller's fallback, which
- *  is what audit rows held before tenancy. Never a token, an id prefix of one, or a hash. */
-export const actorLabel = (fallback: string): string => { const a = actorStore.getStore(); return a && a.kind !== "owner" ? a.label : fallback; };
+/** The name an audit row records for the current request; outside a request the caller's fallback. Never a token, an id prefix of one, or a hash. */
+export const actorLabel = (fallback: string): string => actorStore.getStore()?.label ?? fallback;

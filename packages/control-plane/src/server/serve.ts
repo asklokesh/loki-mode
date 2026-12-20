@@ -5,19 +5,17 @@ import { existsSync } from "node:fs";
 import { createApp } from "./app.ts";
 import { SERVER_DB_REFUSAL, serverDbRefusal } from "../db/migrate.ts";
 import { queueOn } from "./routes/queue.ts";
-import { bindRefusal, insecureBindWarning, isLoopbackHost, tenancyOn, tenancyWarning } from "./auth.ts";
+import { bindRefusal, isLoopbackHost, tenancyOn } from "./auth.ts";
+import { hubTokenFile, keptToken } from "../../../../loki-ts/src/util/credential_env.ts";
+import { hubOwner } from "../../../../loki-ts/src/util/run_identity.ts";
 import { latestReader } from "../../../../loki-ts/src/util/update_check.ts";
 
-// A non-loopback bind needs LOKI_CONTROL_TOKEN (or LOKI_CONTROL_ALLOW_INSECURE_BIND=1). Refuse before opening the DB or binding.
+// A non-loopback bind needs LOKI_CONTROL_TOKEN. Refuse before opening the DB or binding.
 const refusal = bindRefusal(process.env);
 if (refusal) {
   console.error(refusal);
   process.exit(2);
 }
-const warning = insecureBindWarning(process.env);
-if (warning) console.error(warning);
-const tWarning = tenancyWarning(process.env);
-if (tWarning) console.error(tWarning);
 const bindHost = process.env.LOKI_CONTROL_HOST || "127.0.0.1";
 // A server whose install directory was deleted keeps answering /health from memory while every page fails, so nothing replaces it (one ran for 26 hours
 // after a test install was removed). It stops itself: on the first page request that finds the install gone, and on a timer.
@@ -40,7 +38,11 @@ const service = { keeperPid: keeper, stateFile: process.env.LOKI_CONTROL_STATE_F
 const latestVersion = latestReader(); // E3: one cache read at boot, which starts the day's registry read when the cache is stale
 latestVersion();
 if (serverDbRefusal(process.env.LOKI_CONTROL_DB)) { process.stderr.write(`loki control: ${SERVER_DB_REFUSAL}\n`); process.exit(2); }
-const { app } = createApp({ latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token: process.env.LOKI_CONTROL_TOKEN || undefined, tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
+let token = process.env.LOKI_CONTROL_TOKEN ?? "";
+if (!token) {
+  try { token = keptToken(hubTokenFile(process.env)); } catch (e) { console.error(`loki-control: refusing to start: the sign-in token cannot be kept in ${hubTokenFile(process.env)} (${(e as Error).message.split("\n")[0]}). Set LOKI_CONTROL_TOKEN and start it again.`); process.exit(2); }
+}
+const { app } = createApp({ latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
 const serve = (port: number) => Bun.serve({ port, hostname: process.env.LOKI_CONTROL_HOST || "127.0.0.1", fetch: app.fetch });
 let s: ReturnType<typeof serve>;
 try {
