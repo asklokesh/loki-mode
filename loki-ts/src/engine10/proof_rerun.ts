@@ -20,7 +20,7 @@ import { MANIFEST } from "../e10ext/commit_filter.ts";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
 import { changedSymbols, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
 import { errorsById, failedCount } from "./failures.ts";
-import { holdItemId } from "./hold_labels.ts";
+import { holdItemId } from "./hold_labels.ts"; import type { ServedRun } from "../util/mutation_proof.ts";
 import type { ItemSettledData, RunContext, StageName } from "./types.ts";
 import { isTestFile } from "../util/test_file_text.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
@@ -585,7 +585,7 @@ const scriptSha = (runDir: string): string => createHash("sha256").update(readFi
 export function saveRerun(repoDir: string, runDir: string, r: ProofRerun, tests: readonly ProofTestRun[] = []): void {
   try {
     const tree = resultTree(repoDir), at = new Date().toISOString(); if (!tree || r.exit === null || r.refused) return;
-    writeFileSync(join(runDir, RERUN_CACHE), JSON.stringify({ tree, script: scriptSha(runDir), at, result: r, vars: Object.fromEntries(tests.filter((t) => t.n === 0).map((t) => [t.path, t.vars])) }), { mode: 0o600 });
+    writeFileSync(join(runDir, RERUN_CACHE), JSON.stringify({ tree, script: scriptSha(runDir), at, result: r, vars: Object.fromEntries(tests.map((t) => [t.path, t.vars])) }), { mode: 0o600 });
     for (const t of tests) if (t.n > 0) saveCheck(runDir, { v: 1, ...testKey(tree, t.command, t.cwd), name: t.path, by: "proof", result: "pass", n: t.n, seconds: null, at });
   } catch { /* no record: the next caller runs the script */ }
 }
@@ -596,7 +596,7 @@ export function cachedRerun(repoDir: string, runDir: string): ProofRerun | null 
     return c.tree && c.result && c.tree === resultTree(repoDir) && c.script === scriptSha(runDir) ? { ...c.result, reused: true, ...(c.at ? { measured_at: c.at } : {}) } : null;
   } catch { return null; }
 }
-/** The variables a step of this tree's proof set for a test file it did not run whole. */
+/** The variables a step of this tree's proof set for a test file. */
 function proofVars(runDir: string, tree: string, path: string): Record<string, string> {
   try { const c = JSON.parse(readFileSync(join(runDir, RERUN_CACHE), "utf8")) as { tree?: string; vars?: Record<string, Record<string, string>> }; return c.tree === tree ? c.vars?.[path] ?? {} : {}; } catch { return {}; }
 }
@@ -662,6 +662,25 @@ export function settleCheck(ctx: Pick<RunContext, "emit"> & { repoDir?: string; 
   const d: ItemSettledData = { item: holdItemId(name), what: r.ran?.result === "pass" ? `${name} ran ${r.ran.by === "proof" ? "in Loki's own run of the proof" : "with what it asks for"}: ${r.ran.n} passed` : `${name}: ${r.why}`, by: "check", settled: r.ran?.result === "pass", key: r.ran ? { tree: r.ran.tree, cwd: r.ran.cwd, command: r.ran.command, vars: r.ran.vars } : null }; ctx.emit("item.settled", stage, { ...d });
 }
 export interface UnrunTest { path: string; cmd: string; args: string[]; cwd: string }
+/** THE one place that starts a database or a cache for a test: new and empty for this one command, with the variables that name it and those the proof gave the test
+ *  (`given`), and stopped when the command ended, also when it was cut (runProofScript). Exit 97 and 98: PostgreSQL, Redis did not start. */
+function runServed(runDir: string, need: ReturnType<typeof serviceNames>, given: Record<string, string>, t: Omit<UnrunTest, "path">, env: NodeJS.ProcessEnv, signal?: AbortSignal, o: { extra?: Record<string, string>; limitS?: number } = {}): ReturnType<typeof runProofScript> {
+  const quote = (x: string): string => `'${x.replace(/'/g, "'\\''")}'`;
+  const script = [`. "$LOKI_SCRATCH/${PROOF_HELPER}"`, "trap loki_services_stop EXIT", ...Object.entries(given).map(([n, v]) => `export ${n}=${quote(v)}`), ...(need.postgres.length ? ['loki_pg_start "$1" || exit 97'] : []), ...(need.redis.length ? ['loki_redis_start "$1" || exit 98'] : []),
+    ...need.postgres.filter((n) => !/^PG/.test(n)).map((n) => `export ${n}="$DATABASE_URL"`), ...need.redis.filter((n) => !/^REDIS_(HOST|PORT)$/.test(n)).map((n) => `export ${n}="$REDIS_URL"`), [t.cmd, ...t.args].map(quote).join(" ")].join("\n");
+  return runProofScript(env, signal, runDir, async (dir) => { const f = join(dir, "test-with-services.sh"); writeFileSync(f, script, { mode: 0o700 }); return { script: f, cwd: t.cwd, extra: { FORCE_COLOR: "0", NO_COLOR: "1", CI: "1", ...o.extra }, ...(o.limitS ? { limitS: o.limitS } : {}) }; });
+}
+/** How a test file's check got its result on this tree, for a run of the same file in a copy of the base commit (seal.ts failThenPass): with its own new services and
+ *  the same variables. Null: the check needed none, so the plain run is the same. A service that does not start gives no exit code, which is no result. */
+export function servedLikeCheck(repoDir: string, runDir: string, env: NodeJS.ProcessEnv = process.env): (path: string) => ServedRun | null {
+  const tree = resultTree(repoDir), ran = tree ? readChecks(runDir).filter((r) => r.tree === tree && r.result === "pass" && r.vars.length > 0) : [];
+  return (path) => {
+    if (!ran.some((r) => r.name === path)) return null;
+    let src = ""; try { src = readFileSync(join(repoDir, path), "utf8"); } catch { return null; }
+    const need = serviceNames(src), given = proofVars(runDir, tree!, path);
+    return async (c) => { const r = await runServed(runDir, need, given, c, env, undefined, { extra: c.env, limitS: Math.max(1, Math.floor(c.ms / 1000)) }); return { status: !r?.ran || r.timedOut || r.exit === 97 || r.exit === 98 ? null : r.exit, output: r?.text ?? "" }; };
+  };
+}
 /** One test file that ran no test by itself: the proof's result for it on this tree, else one run by Loki of the whole file, with the services it asks for and
  *  the variables the proof gave it. `ran`: the result, a pass or a failure. Null: no test ran, and `why` says what was tried, for the person who reads it. */
 export async function testFileResult(repoDir: string, runDir: string, tree: string | null, t: UnrunTest, signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<{ ran: CheckRecord | null; why: string }> {
@@ -671,10 +690,7 @@ export async function testFileResult(repoDir: string, runDir: string, tree: stri
   const need = serviceNames(src), given = tree ? proofVars(runDir, tree, t.path) : {}, names = [...new Set([...need.postgres, ...need.redis, ...Object.keys(given)])], missing = need.other.filter((n) => !(n in given) && !(n in plainTestEnv(env)));
   const asks = missing.length ? `it needs ${missing.join(", ")}, which is not set here` : "";
   if (!names.length || !tree) return { ran: null, why: asks };
-  const quote = (x: string): string => `'${x.replace(/'/g, "'\\''")}'`;
-  const script = [`. "$LOKI_SCRATCH/${PROOF_HELPER}"`, "trap loki_services_stop EXIT", ...Object.entries(given).map(([n, v]) => `export ${n}=${quote(v)}`), ...(need.postgres.length ? ['loki_pg_start "$1" || exit 97'] : []), ...(need.redis.length ? ['loki_redis_start "$1" || exit 98'] : []),
-    ...need.postgres.filter((n) => !/^PG/.test(n)).map((n) => `export ${n}="$DATABASE_URL"`), ...need.redis.filter((n) => !/^REDIS_(HOST|PORT)$/.test(n)).map((n) => `export ${n}="$REDIS_URL"`), [t.cmd, ...t.args].map(quote).join(" ")].join("\n");
-  const r = await withTrackedRestored(repoDir, () => runProofScript(env, signal, runDir, async (dir) => { const f = join(dir, "test-with-services.sh"); writeFileSync(f, script, { mode: 0o700 }); return { script: f, cwd: t.cwd, extra: { FORCE_COLOR: "0", NO_COLOR: "1", CI: "1" } }; }), (p) => noteHarnessRestored(runDir, p), env);
+  const r = await withTrackedRestored(repoDir, () => runServed(runDir, need, given, t, env, signal), (p) => noteHarnessRestored(runDir, p), env);
   if (!r?.ran) return { ran: null, why: "" };
   const what = [need.postgres.length ? "PostgreSQL" : "", need.redis.length ? "Redis" : ""].filter(Boolean).join(" and "), down = r.exit === 97 ? "PostgreSQL" : r.exit === 98 ? "Redis" : null;
   const c = classifyCheck({ kind: "test", ok: r.exit === 0, cut: r.timedOut, missing: false, out: r.text, path: t.path }), result = down || (c.result === "pass" && !c.n) ? "not_run" : c.result, error = [...errorsById(r.text).values()].flat()[0] ?? firstError(r.text);

@@ -6186,6 +6186,48 @@ HU="$(cd "$ROOT/loki-ts" && HU_SRC="$ROOT/loki-ts/src" HU_DIR="$T/hookunit" bun 
 has "commit hook H6: a file name is progress, a time, a line number or a random word is not" "$HU" "KEY true false true"
 has "commit hook H8: a part whose worktree is removed leaves its refused work under a ref, on no branch, and one command brings it back" "$HU" "PART failed no ticket main | export const a = 2;"
 has "commit hook H9: when the verify after the hook's rewrite does not end, the label says so" "$HU" 'CUT 2 ["the files changed around the commit (the repository'"'"'s commit hook) and Loki did not finish checking them again"]'
+# A TEST THAT NEEDS A DATABASE PROVES THE CHANGE TOO, and what the result says is left (FireLater#129: Loki started the database for the check, not for the same
+# test on the code before the change). initdb and pg_ctl are the stand-ins above; node runs the tests. Plants (each makes the named leg fail):
+#  V1. seal.ts failThenPass, mutation_proof.ts: leave `served` out (SV1 reads inconclusive).
+#  V2. proof_rerun.ts servedLikeCheck: status 0 when the service did not start, or wall.ts runServed reads a skip as a pass (SV2, SV3).
+#  V3. proof_rerun.ts runServed: no trap (SV4: a server is started and never stopped).
+#  V4. seal.ts issueNotes: [] unless the label is VERIFIED so far (SV5). V5. hold_labels.ts askedFirst: the list as it is (SV6). V6. nextOfRun: who is you when the advice says no run helps (SV7).
+SVD="$T/served"; mkdir -p "$SVD/bin" "$SVD/run" "$SVD/repo"
+printf '#!/bin/sh\nexit 0\n' > "$SVD/bin/initdb"; printf '#!/bin/sh\necho "$*" >> "%s/pg.log"\ncase "$*" in *" start") [ ! -f "%s/down" ] ;; esac\n' "$SVD" "$SVD" > "$SVD/bin/pg_ctl"; chmod +x "$SVD/bin/"*
+cat > "$T/served.ts" <<'TS'
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process";
+const S = process.env.SV_SRC!, D = process.env.SVD!, R = `${D}/repo`, RUN = `${D}/run`; process.env.PATH = `${D}/bin:${process.env.PATH}`;
+const pr = await import(`${S}/engine10/proof_rerun.ts`), mp = await import(`${S}/util/mutation_proof.ts`), sl = await import(`${S}/engine10/stages/seal.ts`), sg = await import(`${S}/util/safe_git.ts`), vf = await import(`${S}/engine10/stages/verify.ts`), h = await import(`${S}/engine10/hold_labels.ts`);
+const git = (...a: string[]): string => execFileSync("git", ["-C", R, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", ...a], { encoding: "utf8" }).trim(), put = (f: string, t: string): void => writeFileSync(`${R}/${f}`, t), save = (m: string): string => { git("add", "-A"); git("commit", "-qm", m); return git("rev-parse", "HEAD"); };
+git("init", "-q", "-b", "main"); put("package.json", '{"name":"sv","private":true,"type":"module"}\n'); put("calc.mjs", "export const add = (a, b) => a + b;\n"); const base = save("base");
+const test = (skip: string): string => `import test from "node:test"; import assert from "node:assert"; import { existsSync } from "node:fs";\nconst url = process.env.ORDERS_DATABASE_URL;\ntest("multiply is stored", { skip: ${skip} }, async () => { assert.match(url, /^postgres:/); const c = await import("./calc.mjs"); assert.strictEqual(c.multiply?.(2, 3), 6); });\n`;
+put("calc.mjs", "export const add = (a, b) => a + b;\nexport const multiply = (a, b) => a * b;\n"); put("ready", "yes\n"); put("store.test.mjs", test("!url")); put("later.test.mjs", test('!url || !existsSync("ready")')); const head = save("change"), tree = sg.resultTree(R);
+const change = async (path: string): Promise<string> => { const c = vf.commandFor({ runner: "node", path }, R, null), r = await pr.testFileResult(R, RUN, tree, { path, cmd: c.cmd, args: c.args, cwd: c.cwd }); return `${r.ran?.result}:${r.ran?.n}`; };
+const onBase = async (path: string, served = true): Promise<string> => { const m = await mp.mutationProof({ repoDir: R, baseSha: base, runDir: RUN, wallFiles: [{ path }], checks: [{ name: `node:${path}` }], runner: (ms: number) => sl.baseProofRunner(ms, undefined, R), headSha: head, requireAssertion: true, ...(served ? { served: pr.servedLikeCheck(R, RUN) } : {}) }); return `${m.outcome}:${(m.failed ?? []).join()}`; };
+console.log("SV1", await change("store.test.mjs"), await onBase("store.test.mjs"), await onBase("store.test.mjs", false));
+console.log("SV2", await change("later.test.mjs"), await onBase("later.test.mjs"));
+const log = readFileSync(`${D}/pg.log`, "utf8").split("\n").filter(Boolean), at = (w: string): string[] => log.filter((l) => l.endsWith(` ${w}`)).map((l) => /^-D (\S+)/.exec(l)![1]!).sort(), up = at("start");
+console.log("SV4", up.length, new Set(up).size, JSON.stringify(at("stop")) === JSON.stringify(up), up.every((d) => !existsSync(d)));
+writeFileSync(`${D}/down`, ""); console.log("SV3", await onBase("store.test.mjs")); rmSync(`${D}/down`);
+// what is left and whose turn it is
+const line = "After the migrations run, the table has the column", id = "e10-20261220T000000Z-sv01", no = { can_another_run_help: false, next: "Add a test", why: "w" };
+const held = [{ kind: "no fail-then-pass test", detail: "test fails without the fix: inconclusive", cause: "change" }, { kind: "changed symbol not referenced", detail: "migrations", cause: "change" }, { kind: "open note", detail: `not addressed: ${line}`, cause: "change" }], ask = { kind: "open note", detail: "open choice the issue does not decide, picked by the run: Open choice: a or b -> no evidence picks one", cause: "person" };
+const of = (held_by: object[], met: boolean, advice = false): any => { const receipt = { verdict: "PARTIAL", not_proven: [], held_by, issue_acceptance: [{ line: "b", status: "met" }, { line, status: met ? "met" : "unmet", ...(met ? {} : { reason: "its only passing checks read nothing of the product" }) }] }, events = [["run.started", null, { issue_ref: "a/b#7" }], ["session.started", "implement", {}], ["run.completed", null, { verdict: "PARTIAL", pr_url: "https://github.com/a/b/pull/8" }]].map(([type, stage, data]) => ({ type, stage, data })), dl = h.displayLabel({ ...h.displayFactsOf(events, receipt, "PARTIAL") });
+  return h.runResultOf({ runId: id, events, receipt, ...(advice ? { facts: { advice: Object.fromEntries(dl.items.map((i: object) => [h.adviceKey(i as never), no])) } } : {}) }); };
+const a = of(held, false), b = of(held, false, true), say = (r: any): string => `${r.who}:${r.next.command}`;
+console.log("SV6", a.left.length, a.left[0].what.includes(line) || a.left[0].raw.includes(line), a.done);
+console.log("SV7", say(a), say(b), say(of([...held, ask], false)), say(of([ask], true)), say(of([{ kind: "check not run", detail: "bun:a.test.ts", cause: "environment" }], true)));
+TS
+SV="$(cd "$ROOT/loki-ts" && SV_SRC="$ROOT/loki-ts/src" SVD="$SVD" bun --no-env-file --config=/dev/null "$T/served.ts" 2>&1)"
+has "served test SV1: a test that needs a database fails on the code before the change with a database of its own, and counts; without one it gave no result" "$SV" "SV1 pass:1 yes:store.test.mjs inconclusive:"
+has "served test SV2: one that skips itself on the code before the change shows nothing" "$SV" "SV2 pass:1 inconclusive:"
+has "served test SV3: a database that does not start there is no result either" "$SV" "SV3 inconclusive:"
+has "served test SV4: each side had a new empty database, stopped and removed at its end" "$SV" "SV4 4 4 true true"
+has "what is left SV6: the requirement that is not met comes first" "$SV" "SV6 3 true 1 of 2 things asked for is proven"
+has "what is left SV7: Loki goes on while something is open that is not a person's to decide, whatever the advice; a question or a review is the person's" "$SV" "SV7 loki:loki start a/b#7 loki:loki start a/b#7 loki:loki start a/b#7 you:null you:null"
+case "$SV" in *SV7*) ;; *) printf '%s\n' "$SV" | tail -6 | cut -c1-300 | sed 's/^/    | /' ;; esac
+E2E_STUB_FIX=noprogress run_engine wrong; SV5="$(python3 -I -c 'import json,sys; d=sys.argv[1]; r=json.load(open(d+"/receipt.json")); x=json.load(open(d+"/result.json")); print(r["verdict"], sum(h["detail"].startswith("not addressed: ") for h in r["held_by"]), sum(h["kind"]=="check fails" for h in r["held_by"]) > 0, x["left"][0]["kind"], x["who"])' "$RUNDIR" 2>&1 | tail -1)"
+[ "$SV5" = "FAILED 1 True acceptance line not addressed loki" ] && ok "what is left SV5: a requirement that is not met is an open item also when a failing check already holds the label" || bad "what is left SV5: $SV5 (want FAILED 1 True acceptance line not addressed loki)"
 # ---- LANE 3 legs (12.0.0) end ----
 
 # ---- LANE 4 legs (12.0.0) begin ----
