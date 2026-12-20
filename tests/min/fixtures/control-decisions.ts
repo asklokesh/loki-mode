@@ -252,7 +252,7 @@ await leg("the accepted comment never notifies or links: @names and #numbers fro
 });
 await leg("the audit log has the decisions and the ready, with who and when", async () => {
   const d = audits("run.decision"), r = audits("run.ready");
-  ok(d.some((x) => x.result === "ok" && x.detail.startsWith("fair item ") && x.target === "srcH/hub-r1" && x.actor === "local"), `decision rows ${JSON.stringify(d.slice(-3))}`);
+  ok(d.some((x) => x.result === "ok" && x.detail.startsWith("fair item ") && x.target === "srcH/hub-r1" && x.actor === "owner"), `decision rows ${JSON.stringify(d.slice(-3))}`);
   ok(d.some((x) => x.result === "refused" && x.detail === "item_not_holding"), "a refused decision is audited");
   ok(r.some((x) => x.result === "ok" && x.detail.includes(PR) && x.detail.includes(itemId)), `ready rows ${JSON.stringify(r)}`);
   const ts = t.db.$client.query("select ts from actions where kind = 'run.ready' and result = 'ok'").get() as { ts: string };

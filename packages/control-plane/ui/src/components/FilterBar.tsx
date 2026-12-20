@@ -1,6 +1,7 @@
 // Shared list filter bar (RELEASE C). New file: no component owns a filter bar; WorkList, Changes and Org each hand-roll their own. It draws one
 // select per filter (and an optional text box), reads the current values from the hash query (router.ts parseQuery) and writes a change back to the
 // hash (setQuery), so a filtered list survives a reload and can be linked. Pure in its props: the caller passes the values and the setter.
+import type { WorkFacets } from "../api";
 import { Icon } from "./Icon";
 
 export interface FilterOption { value: string; label: string }
@@ -18,7 +19,7 @@ export function sinceOptions(now = Date.now()): FilterOption[] {
   return [7, 30, 90].map((d) => ({ value: new Date(now - d * 86_400_000).toISOString().slice(0, 10), label: `last ${d} days` }));
 }
 
-/** HUB FILTERS R2: the choices every list view offers, from the newest runs this Hub holds (lib/data.ts useFilterChoices), and the specs for the keys a
+/** The choices every list view offers, from the server's facets (every run the store holds, not the rows on screen), and the specs for the keys a
  *  view supports, in one order: repository, runner, person, model, since. Pure. */
 export interface FilterChoices { repos: string[]; runners: [string, string][]; actors: string[]; models: string[] }
 export function viewSpecs(c: FilterChoices, keys: readonly ("repo" | "runner" | "actor" | "model" | "since")[], now = Date.now()): FilterSpec[] {
@@ -31,11 +32,10 @@ export function viewSpecs(c: FilterChoices, keys: readonly ("repo" | "runner" | 
   };
   return keys.map((k) => all[k]!);
 }
-/** The choices from a list of runs: distinct repositories, runners (id to name), people and models, sorted. Pure. */
-export function choicesOf(rows: readonly { origin_repo?: string | null; runner?: { id: string; name: string | null } | null; actor?: string | null; model?: string | null }[]): FilterChoices {
-  const u = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
-  const rn = new Map<string, string>(); for (const r of rows) if (r.runner?.id) rn.set(r.runner.id, r.runner.name || r.runner.id);
-  return { repos: u(rows.map((r) => r.origin_repo)), runners: [...rn].sort((a, b) => a[1].localeCompare(b[1])), actors: u(rows.map((r) => r.actor)), models: u(rows.map((r) => r.model)) };
+/** The choices in the facets of GET /v1/work, each list by name; none until the server answered. Pure. */
+export function choicesOf(f: WorkFacets | undefined): FilterChoices {
+  const names = (x: WorkFacets["repos"] | undefined): string[] => (x?.values ?? []).map((v) => v.value).sort((a, b) => a.localeCompare(b));
+  return { repos: names(f?.repos), runners: (f?.runners.values ?? []).map((v): [string, string] => [v.value, v.name || v.value]).sort((a, b) => a[1].localeCompare(b[1])), actors: names(f?.actors), models: names(f?.models) };
 }
 export function FilterBar({ specs, values, onChange, textKey = null, textLabel = "Search" }: {
   specs: readonly FilterSpec[]; values: Readonly<Record<string, string>>; onChange: (next: Record<string, string>) => void; textKey?: string | null; textLabel?: string;

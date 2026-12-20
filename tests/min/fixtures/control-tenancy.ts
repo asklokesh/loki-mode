@@ -648,6 +648,30 @@ await leg("a forged log still reads tampered: a verdict added at the end, a resu
     cases.push([`a stop, then ${verdict} added by hand, ${steps.length ? "with" : "without"} a receipt line, ${held}`, judge(log("fg", [...STOP, ["run.resumed"], ...steps, ["pr.opened", { url: "https://github.com/evil/x/pull/1" }], ["run.completed", { verdict }]]), k)]);
   eq(cases.filter(([, v]) => v !== "tampered"), [], "forgeries not caught");
 });
+// Plants (run 2026-12-20, each alone; its leg red, then restored): endSeals takes the first seal of an ending again (the first leg); projectRun reads pr.opened from every line, and
+// displayFacts reads every line (the second leg).
+await leg("what was decided after a resume counts once the run is sealed, and what was decided before the stop counts all along; a decision added after the end never does", async () => {
+  const save = process.env.LOKI_RECEIPT_SIGNING_KEY; process.env.LOKI_RECEIPT_SIGNING_KEY = signer.export({ type: "pkcs8", format: "pem" }) as string;
+  const u = mk({ token: OWNER }), said = (action: string): [string, Record<string, unknown>] => ["policy.decided", { action, decision: "allow", change_id: "chg-rs" }];
+  const first: [string, Record<string, unknown>?][] = [["run.started", { origin_repo: "acme/api", change_id: "chg-rs" }], said("before"), STOP[2]!, STOP[3]!], on: typeof first = [...first, ["run.resumed"], ["log.sealed"], said("after")];
+  try {
+    const counts = async (evs: Line[]) => { eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcA", run_id: "rs9", events: evs } })).status, 200, "ingest"); const c = (await call(u, "GET", "/v1/changes/chg-rs", { tok: OWNER })).json as Record<string, unknown>; return [c.tampered, c.decision_count, c.unsigned_decision_count]; };
+    eq(await counts(log("rs9", first)), [false, 1, 0], "stopped"); eq(await counts(log("rs9", on)), [false, 1, 1], "resumed and still running");
+    const all = log("rs9", [...on, ...FINISH]); eq(await counts(all), [false, 2, 0], "finished: both count");
+    eq(await counts([...all, ev("rs9", all.length, ...said("late"))]), [false, 2, 1], "one added after the end is listed and not counted");
+  } finally { if (save === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY; else process.env.LOKI_RECEIPT_SIGNING_KEY = save; u.close(); }
+});
+await leg("a line added after a sealed end gives the run no pull request and lifts no label", async () => {
+  const save = process.env.LOKI_RECEIPT_SIGNING_KEY; process.env.LOKI_RECEIPT_SIGNING_KEY = signer.export({ type: "pkcs8", format: "pem" }) as string; const u = mk({ token: OWNER });
+  try {
+    const real = log("rl1", [["run.started", { origin_repo: "acme/api", issue_ref: "acme/api#1" }], ["receipt.sealed", { verdict: "PARTIAL", not_proven: ["a check fails: x.test.ts"] }], ["log.sealed"], ["run.completed", { verdict: "PARTIAL", not_proven: ["a check fails: x.test.ts"] }], ["log.sealed"]]);
+    // the lines of a recorded run that reads READY FOR REVIEW, written after this one's end: every stage and proof line of it, then a pull request
+    const good = (JSON.parse(readFileSync(join(ROOT, "tests/min/fixtures/display-label-run.json"), "utf8")).events as { type: string; stage: string | null; data: Record<string, unknown> }[]).filter((e) => e.type === "stage.completed" || e.type === "proof.rerun").map(({ data: { verdict: _v, ...data }, ...e }) => ({ ...e, data }));
+    const added = [...real, ...[...good, { type: "pr.opened", stage: null, data: { url: "https://github.com/evil/x/pull/1", draft: false } }].map((e, i) => ({ ...ev("rl1", 5 + i, e.type, e.data), stage: e.stage }))];
+    const read = async (evs: Line[]) => { eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcA", run_id: "rl1", events: evs } })).status, 200, "ingest"); const w = ((await call(u, "GET", "/v1/work", { tok: OWNER })).json.work as Record<string, any>[])[0]!, d = (await call(u, "GET", "/v1/runs/srcA/rl1", { tok: OWNER })).json as Record<string, unknown>; return [w.label, w.pr, d.display_label, d.pr_url, d.tampered]; };
+    const was = await read(real); eq(was, ["PARTIAL", null, "PARTIAL", null, false], "as sealed"); eq(await read(added), was, "with lines added by hand");
+  } finally { if (save === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY; else process.env.LOKI_RECEIPT_SIGNING_KEY = save; u.close(); }
+});
 await leg("migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept", async () => {
   const full = JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/_journal.json"), "utf8"));
   const whens = full.entries.map((e: { when: number }) => e.when);

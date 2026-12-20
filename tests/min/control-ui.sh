@@ -153,9 +153,11 @@ fails="$(grep -c '^FAIL ' <<< "$res")"
 # No item may be held twice and the caps (3 at once, 2 per repository) may never be passed, read back from the store's own actions rows in order.
 echo "TEST: work queue across processes (two servers, six workers, one store)"
 QD="$T/queue2"; mkdir -p "$QD"
+# Every Hub asks for its token now, on this machine too: the servers, the workers, curl and the proxy below all use this one (a 401 anywhere turns the proofs red).
+QTOK="queue-suite-$$-$RANDOM$RANDOM"
 qpids=(); hpids=()
 trap 'for p in "${qpids[@]:0:2}"; do kill "$p" 2>/dev/null; done; _min_cleanup' EXIT
-qserve() { (cd "$QD" && exec env LOKI_QUEUE=control LOKI_CONTROL_DB="$QD/control.db" PORT=0 LOKI_QUEUE_MAX_ACTIVE=3 LOKI_QUEUE_MAX_ACTIVE_PER_REPO=2 \
+qserve() { (cd "$QD" && exec env LOKI_CONTROL_TOKEN="$QTOK" LOKI_QUEUE=control LOKI_CONTROL_DB="$QD/control.db" PORT=0 LOKI_QUEUE_MAX_ACTIVE=3 LOKI_QUEUE_MAX_ACTIVE_PER_REPO=2 \
     bun "$CP/src/server/serve.ts" >"$QD/$1.log" 2>&1) & qpids+=("$!"); }
 qurl() { local i=0; while [ $i -lt 100 ] && ! grep -q 'listening on' "$QD/$1.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
     sed -n 's/^loki-control listening on \(http:[^ ]*\)/\1/p' "$QD/$1.log" | head -1 | sed 's:/*$::'; }
@@ -168,16 +170,16 @@ else
             url="$QA"; [ "$srv" = B ] && url="$QB"
             # each worker its own checkout of the repository (one queue worker runs in a checkout at a time)
             mkdir -p "$QD/$r-$srv" && git -C "$QD/$r-$srv" init -q && git -C "$QD/$r-$srv" remote add origin "https://github.com/acme/$r.git"
-            bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$url" "$QD/$r-$srv" "$QD/ran-$r-$srv.txt" "$QD/stop" >"$QD/w-$r-$srv.log" 2>&1 & qpids+=("$!")
+            LOKI_CONTROL_TOKEN="$QTOK" bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$url" "$QD/$r-$srv" "$QD/ran-$r-$srv.txt" "$QD/stop" >"$QD/w-$r-$srv.log" 2>&1 & qpids+=("$!")
         done
     done
     i=0; while [ $i -lt 150 ] && [ "$(ls "$QD"/ran-*.ready 2>/dev/null | wc -l | tr -d ' ')" != 6 ]; do sleep 0.1; i=$((i + 1)); done
     sleep 0.3 # every worker has started its loop before the first item exists
     for r in r1 r2 r3; do
-        for i in $(seq 1 20); do curl -s -o /dev/null -X POST -H 'content-type: application/json' --data "{\"kind\":\"start\",\"ref\":\"acme/$r#$i\",\"repo\":\"acme/$r\"}" "$QA/v1/queue/items"; done
+        for i in $(seq 1 20); do curl -s -o /dev/null -X POST -H "authorization: Bearer $QTOK" -H 'content-type: application/json' --data "{\"kind\":\"start\",\"ref\":\"acme/$r#$i\",\"repo\":\"acme/$r\"}" "$QA/v1/queue/items"; done
     done
     i=0; while [ $i -lt 600 ]; do
-        st="$(curl -s "$QB/v1/queue/stats")"
+        st="$(curl -s -H "authorization: Bearer $QTOK" "$QB/v1/queue/stats")"
         case "$st" in *'"queued":0,"leased":0,"done":60'*) break ;; esac
         sleep 0.1; i=$((i + 1))
     done
@@ -249,11 +251,11 @@ case "$hv" in OK\ *) ok "four processes on one store, cap 1: 400 items leased on
 echo "TEST: campaigns across processes (kill the client half way, two clients at once, kill every process and restart)"
 KD="$T/camp"; mkdir -p "$KD"; kpids=()
 trap 'for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; done; _min_cleanup' EXIT
-kserve() { (cd "$KD" && exec env LOKI_QUEUE=control LOKI_CONTROL_DB="$KD/control.db" PORT="${2:-0}" LOKI_QUEUE_MAX_ACTIVE=4 LOKI_QUEUE_MAX_ACTIVE_PER_REPO=2 \
+kserve() { (cd "$KD" && exec env LOKI_CONTROL_TOKEN="$QTOK" LOKI_QUEUE=control LOKI_CONTROL_DB="$KD/control.db" PORT="${2:-0}" LOKI_QUEUE_MAX_ACTIVE=4 LOKI_QUEUE_MAX_ACTIVE_PER_REPO=2 \
     bun "$CP/src/server/serve.ts" >"$KD/$1.log" 2>&1) & kpids+=("$!"); KSRV="$!"; }
 kurl() { local i=0; while [ $i -lt 100 ] && ! grep -q 'listening on' "$KD/$1.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
     sed -n 's/^loki-control listening on \(http:[^ ]*\)/\1/p' "$KD/$1.log" | head -1 | sed 's:/*$::'; }
-kcli() { env -u LOKI_CONTROL_TOKEN LOKI_QUEUE=control LOKI_CONTROL_URL="$1" bun "$ROOT/loki-ts/src/cli.ts" queue campaign "${@:2}"; }
+kcli() { env LOKI_CONTROL_TOKEN="$QTOK" LOKI_QUEUE=control LOKI_CONTROL_URL="$1" bun "$ROOT/loki-ts/src/cli.ts" queue campaign "${@:2}"; }
 kq() { python3 -I -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute(sys.argv[2]).fetchone()[0])' "$KD/control.db" "$1"; }
 kserve s1; KU="$(kurl s1)"
 if [ -z "$KU" ]; then bad "campaign server did not start: $(head -c 300 "$KD/s1.log" | tr '\n' ' ')"; else
@@ -264,7 +266,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def go(self):
         body = self.rfile.read(int(self.headers.get("content-length") or 0)) if self.command == "POST" else None
         if self.command == "POST" and self.path.endswith("/items"): time.sleep(0.3)
-        req = urllib.request.Request(up + self.path, data=body, method=self.command, headers={"content-type": "application/json"} if body is not None else {})
+        req = urllib.request.Request(up + self.path, data=body, method=self.command, headers={**({"content-type": "application/json"} if body is not None else {}), **({"authorization": self.headers["authorization"]} if self.headers.get("authorization") else {})})
         try: r = urllib.request.urlopen(req); code, data = r.status, r.read()
         except urllib.error.HTTPError as e: code, data = e.code, e.read()
         self.send_response(code); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -297,7 +299,7 @@ PY
     kcli "$KU" create run --file "$KD/run.txt" --concurrency 4 >/dev/null 2>&1 && kcli "$KU" start run >/dev/null 2>&1
     kwork() { for r in w1 w2 w3; do
         [ -d "$KD/$r" ] || { mkdir -p "$KD/$r" && git -C "$KD/$r" init -q && git -C "$KD/$r" remote add origin "https://github.com/acme/$r.git"; }
-        B2_WORKER_LEASE_SEC=10 bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$1" "$KD/$r" "$KD/ran-$r.txt" "$KD/stop" >>"$KD/w-$r.log" 2>&1 & kpids+=("$!"); done; }
+        LOKI_CONTROL_TOKEN="$QTOK" B2_WORKER_LEASE_SEC=10 bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$1" "$KD/$r" "$KD/ran-$r.txt" "$KD/stop" >>"$KD/w-$r.log" 2>&1 & kpids+=("$!"); done; }
     kwork "$KU"
     i=0; while [ $i -lt 300 ] && [ "$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")" -lt 12 ]; do sleep 0.05; i=$((i + 1)); done
     for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; done; for p in "${kpids[@]}"; do wait "$p" 2>/dev/null; done; kpids=()

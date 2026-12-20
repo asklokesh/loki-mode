@@ -148,7 +148,8 @@ export interface CostPerVerified {
   /** Every finished plain VERIFIED run, priced or not. */
   verified_runs: number;
 }
-/** THE cost per VERIFIED run. /v1/stats/outcomes, /v1/cost/repos and `loki stats --outcomes` all read it; nothing else divides spend by verified runs. */
+/** THE cost per VERIFIED run. /v1/stats/outcomes, /v1/cost/repos, `loki stats --outcomes` and, with one row for each piece of work, GET /v1/work all read it; nothing else
+ *  divides spend by what was verified. */
 export function costPerVerified(rows: readonly OutcomeRow[]): CostPerVerified {
   let spend = 0, priced = 0, unpriced = 0, verified = 0, pricedVerified = 0;
   for (const r of rows) {
