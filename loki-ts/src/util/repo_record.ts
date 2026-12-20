@@ -659,16 +659,16 @@ export function doctorLines(repoDir: string): string[] {
   } catch { return []; }
 }
 
-/** Live runs of this repository in other folders on this machine: a start line with no end line, whose folder differs from repoDir, held either by a
- *  live issue lease for that run or by the folder's run.lock naming that run with a live process. Read only; [] when there is no record. Never throws. */
+/** Live runs of this repository in other folders on this machine: a start line whose folder differs from repoDir, held either by a live
+ *  issue lease for that run or by the folder's run.lock naming that run with a live process (a stopped run that went on has an end line already). Read only; [] when there is no record. Never throws. */
 export function otherLiveRuns(repoDir: string, now: Date = new Date()): { run_id: string; path: string; issue: number | null }[] {
   try {
     if (!inGitTree(repoDir)) return [];
     const id = repoId(repoDir), dir = recordDir(id);
     if (!readRecordJson(dir, id.key)) return [];
     const here = realOr(repoDir), host = rawHostId(), out: { run_id: string; path: string; issue: number | null }[] = [];
-    for (const { start, end } of listRuns(dir)) {
-      if (end !== null || realOr(start.path) === here) continue;
+    for (const { start } of listRuns(dir)) {
+      if (realOr(start.path) === here) continue;
       const lease = start.issue !== null ? readLease(dir, start.issue, now) : null;
       let live = lease !== null && lease.live && lease.lease.run_id === start.run_id;
       if (!live && start.host_id === host) {

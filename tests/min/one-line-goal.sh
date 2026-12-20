@@ -649,6 +649,7 @@ console.log(f.join(","));' 2>&1)"
 #   OW1 a run stopped in its session goes on at the next start in the same folder: the same run id, its intake not done again, the pull request opened,
 #       the start says what the issue has cost, and the record reads one attempt, finished
 #   OW2 with that pull request open and nothing left, a start ends at once: exit 0, one sentence, one next step, no session
+#   OW8 a pull request that was merged ends the start; one whose state GitHub does not give stops it, and neither builds again
 #   OW3 --fresh builds anew and closes the pull request it replaced, which is ready for review
 #   OW4 a run stopped in Loki's own worktree is found from a folder that is not a checkout, goes on there, and its worktree is removed at the end
 #   OW5 a ready pull request with something open is gone on with: the same branch moves, no second pull request
@@ -657,7 +658,7 @@ console.log(f.join(","));' 2>&1)"
 # Plants: work_record.ts belongs: compare the request's text (OW1, OW4 red); run_outputs.ts findInterrupted for the newest folder only in issues_run.ts
 #   canGoOn (OW4 red); work_record.ts nextStep: continue only a draft (OW5 red); supervisor.ts: no closeReplaced (OW3 red); takeStep: already_done
 #   returns StartFrom (OW2 red); engine10/cli.ts resume back on run_outputs.ts resumeMain (OW6 red); takeStep: no unpublished
-#   test (OW7 red).
+#   test (OW7 red); takeStep: a pull request that cannot be read counts as closed (OW8 red).
 OW="$T/ow"; mkdir -p "$OW/home" "$OW/nowhere" "$OW/ghbin" "$OW/prs"
 git init -q --bare -b main "$OW/origin.git"; mkrepo ow-repo "$OW/origin.git"; OWR="$REPO"; git -C "$OWR" push -q origin main; git -C "$OWR" remote set-url origin https://github.com/acme/one.git
 git config --file "$OW/gitconfig" "url.$OW/origin.git.insteadOf" https://github.com/acme/one.git; git config --file "$OW/gitconfig" user.name e2e; git config --file "$OW/gitconfig" user.email e2e@example.invalid
@@ -682,7 +683,7 @@ case "$1 $2" in
   "pr create") n=$((8 + $(ls "$OW/prs" | wc -l))); d=false; case " $* " in *" --draft "*) d=true ;; esac; put "$n" "$(arg --head "$@")" "$d" OPEN "$(arg --body-file "$@")"; echo "https://github.com/acme/one/pull/$n"; exit 0 ;;
   "pr edit") n="${3##*/}"; [ -z "$(arg --body-file "$@")" ] || put "$n" "$(sed -n 1p "$OW/prs/$n")" "$(sed -n 2p "$OW/prs/$n")" OPEN "$(arg --body-file "$@")"; exit 0 ;;
   "pr close") put "$3" "$(sed -n 1p "$OW/prs/$3")" false CLOSED /dev/null; exit 0 ;;
-  "pr view") row "${3##*/}"; exit 0 ;;
+  "pr view") [ -f "$OW/prs/${3##*/}" ] || exit 1; row "${3##*/}"; exit 0 ;;
   "pr ready"|"pr comment"|"issue comment") exit 0 ;;
 esac
 case "$*" in
@@ -733,6 +734,12 @@ ow_settle "$OWR"
 : > "$OW/stub.log"; ow "$OWR" start acme/one#7
 [ "$RC" = 0 ] && [ ! -s "$OW/stub.log" ] && [ "$(ls "$OWR/.loki/runs" | grep -c '^e10-')" = 1 ] && grep -q '^loki: Nothing is left for Loki to do; https://github.com/acme/one/pull/8 waits for your review\.$' <<< "$OUT" && [ "$(grep -c '^  Next: ' <<< "$OUT")" = 1 ] \
     && ok "one way in OW2: with its pull request open and nothing left, a start ends with 0, one sentence and one next step, and starts no session" || { bad "one way in OW2: rc $RC, sessions $(wc -l < "$OW/stub.log")"; ow_show; }
+
+# OW8
+mv "$OW/prs/8" "$OW/pr8"; : > "$OW/stub.log"; ow "$OWR" start acme/one#7; OW8_OUT="$OUT"; OW8_RC="$RC"; mv "$OW/pr8" "$OW/prs/8"; sed -i.bak '3s/OPEN/MERGED/' "$OW/prs/8" && mv "$OW/prs/8.bak" "$OW/pr8.open"; ow "$OWR" start acme/one#7
+[ "$OW8_RC" = 2 ] && grep -q '^loki: could not read what became of https://github.com/acme/one/pull/8 ' <<< "$OW8_OUT" && [ "$RC" = 0 ] && grep -q '^loki: https://github.com/acme/one/pull/8 already merged this\.$' <<< "$OUT" && [ ! -s "$OW/stub.log" ] && [ "$(ls "$OWR/.loki/runs" | grep -c '^e10-')" = 1 ] \
+    && ok "one way in OW8: a merged pull request ends the start with 0, and one whose state cannot be read stops it; neither builds again" || { bad "one way in OW8: unread rc $OW8_RC, merged rc $RC, sessions $(wc -l < "$OW/stub.log")"; printf '%s\n' "$OW8_OUT" | tail -3 | cut -c1-240 | sed 's/^/    | /'; ow_show; }
+mv "$OW/pr8.open" "$OW/prs/8"
 
 # OW3
 ow "$OWR" start acme/one#7 --fresh; OW3="$(ls "$OWR/.loki/runs" | grep '^e10-' | tail -1)"

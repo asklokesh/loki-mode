@@ -19,7 +19,7 @@
 #             on with a pull request is leased on its head and never written over; K5 any pull request names its run; K6 a claim that cannot be
 #             taken stops the start, a user with no write access goes on towards a fork; K7 a claim lives by its heartbeat; K8 it goes away with
 #             its run; K11 loki claim list and --takeover, and the run that was taken over opens no pull request; K13 a fresh start closes the pull
-#             request it replaces; K9 merges pass the head sha
+#             request it replaces; K14 the heartbeat runs beside the run; K9 merges pass the head sha
 #   outcomes  O1-O8 (#772, util/receipt_record.ts and repo_record.ts outcomes.jsonl; gh is a fixture function, every call checked to be a GET to the
 #             record's host): O1 merged as delivered with check counts; O2 edited after delivery (files and line counts, base merges apart); O3 revert
 #             found by the merge sha or "Reverts owner/repo#N", an unrelated one not; O4 gh not signed in: only auth status, nothing stored; O5 delivered
@@ -63,6 +63,9 @@
 #   P21 nextStep: an edited issue still waits for the answer       -> W6 red
 #   P22 workOf: the request compared by the issue file's bytes     -> W10 red
 #   P35 readOpenPr: only the issue's number is looked for          -> CA8 red
+#   P37 claimKeeper beat: a claim that is another run's is not said  -> K14 red
+#   P38 otherLiveRuns: a run with an end line is never live        -> I6 red
+#   P39 withOpenPr: what a reviewer asked is dropped               -> CA6 red
 #   P36 listRuns: the first end line of a run is kept              -> E1 red
 #   P19 autonomy/loki: the merge call without --match-head-commit  -> K9 red
 # Contracts (2026-12-20, each planted alone in a copy of the tree; the copy with no plant is green):

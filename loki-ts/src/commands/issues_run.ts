@@ -541,7 +541,7 @@ export function dropClaim(n: number, runId: string, tip: string, sh: ClaimSh): v
 }
 /** The heartbeat of a held claim: one push each beat(), never overlapping, never blocking the run. A push that fails is tried again at the next beat; only
  *  a claim that is gone or another run's calls lost. */
-function claimKeeper(o: { issue: number; runId: string; tip: string; text: string; repoDir: string; origin: string; env: NodeJS.ProcessEnv; lost: () => void }): { beat(): void; held(): boolean; drop(): void } {
+export function claimKeeper(o: { issue: number; runId: string; tip: string; text: string; repoDir: string; origin: string; env: NodeJS.ProcessEnv; lost: () => void }): { beat(): void; held(): boolean; drop(): void } {
   let tip = o.tip, busy = false, gone = false; const sh = claimSh(o.repoDir, o.origin, { env: o.env, timeoutMs: 20_000 }), argv = (): string[] => ["claim", String(o.issue), tip, o.text];
   const read = (r: ReturnType<ClaimSh>): void => { const t = landedOf(r); if (t) tip = t; else if (r.status === 6 && !gone) { gone = true; o.lost(); } };
   return {
@@ -2563,6 +2563,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
     if (r && !r.empty) { open = r; w = withOpenPr(w, r); }
     else if (w.pr) { // not open any more: merged, or closed
       const v = (o.gh ?? ghOf(o.repoDir, process.env))(["pr", "view", w.pr.url, "--json", "state,mergedAt,headRefOid"]), j = v.rc === 0 ? parseJson<{ state?: string; mergedAt?: string | null; headRefOid?: string }>(v.stdout) : null, merged = j?.state === "MERGED";
+      if (!j) { say(`could not read what became of ${w.pr.url} (gh pr view ended with ${v.rc}), so nothing was started. Next: gh auth status, then start again`); return 2; } // merged work is never built again on a guess
       w = { ...w, pr: { ...w.pr, state: merged ? "merged" : "closed", merged_at: j?.mergedAt ?? null, head: j?.headRefOid ?? w.pr.head } };
     }
     if (r?.empty) none.closes = r.pr.url;
