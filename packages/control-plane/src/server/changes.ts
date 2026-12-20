@@ -12,6 +12,7 @@
 // ordered LIMIT 1 queries, so a fold never loads its member rows; its change events are found through the events_type_ts index. No query
 // grows with the number of runs in its expression tree.
 import { and, asc, desc, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
+import { canonicalIssueRef } from "../../../../loki-ts/src/engine10/events.ts";
 import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type Obj } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, runs } from "../db/schema.ts";
@@ -44,11 +45,11 @@ function endSeals(seals: EvRow[]): Map<string, number> {
 
 /** Each change event with the Change it belongs to and whether it counts. An event in a change stream must name its change; one in a run's log
  *  defaults to the run's change. */
-function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, bound: (e: EvRow, d: Obj, changeId: string) => boolean = () => false, keys: KeyResolver = receiptKeys()): ChangeFact[] {
+function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, bound: (e: EvRow, d: Obj, changeId: string) => boolean = () => false, keys: KeyResolver = receiptKeys(), rekeyed: (id: string) => string = (id) => id): ChangeFact[] {
   const out: ChangeFact[] = [];
   for (const e of evs) {
     const data = objOf(e.data), stream = e.runId.startsWith(CHANGE_STREAM_PREFIX), run = stream ? undefined : runOf(e.sourceId, e.runId);
-    const changeId = str(data.change_id) ?? (stream ? null : (run?.changeId ?? e.runId));
+    const named = str(data.change_id), changeId = named ? (stream ? rekeyed(named) : named) : (stream ? null : (run?.changeId ?? e.runId));
     if (!changeId) continue;
     const cut = seals.get(key(e.sourceId, e.runId)), after = cut !== undefined && e.seq > cut;
     const signed = !stream && run !== undefined && run.tampered !== 1 && run.attested === 1 && cut !== undefined && !after; // review S3
@@ -156,14 +157,16 @@ export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]):
 /** The change events of one Change: those in its runs' logs (a row-value subquery on runs_change, never an OR per run) and those naming it. */
 export function changeFacts(db: Db, changeId: string): ChangeFact[] {
   const members = sql`(${events.sourceId}, ${events.runId}) in (select source_id, run_id from runs where change_id = ${changeId})`;
-  const named = sql`json_extract(${events.data}, '$.change_id') = ${changeId}`;
+  // A stream event written before a run was joined to its issue's Change names that run's old id; it belongs to the Change the run is in now.
+  const named = sql`(json_extract(${events.data}, '$.change_id') = ${changeId} or json_extract(${events.data}, '$.change_id') in (select run_id from runs where change_id = ${changeId} and run_id != ${changeId}))`;
   const evs = db.select(evCols).from(events).where(and(inArray(events.type, [...CHANGE_TYPES]), sql`(${members} or ${named})`)).orderBy(asc(events.seq)).all();
   if (evs.length === 0) return [];
   // the runs that hold these events, and their seal lines: bounded by the number of change events, not by the number of runs in the Change
-  const holders = sql`(select distinct source_id, run_id from events where type in (${typesIn(CHANGE_TYPES)}) and ((source_id, run_id) in (select source_id, run_id from runs where change_id = ${changeId}) or json_extract(data, '$.change_id') = ${changeId}))`;
+  const holders = sql`(select distinct source_id, run_id from events where type in (${typesIn(CHANGE_TYPES)}) and ((source_id, run_id) in (select source_id, run_id from runs where change_id = ${changeId}) or json_extract(data, '$.change_id') = ${changeId} or json_extract(data, '$.change_id') in (select run_id from runs where change_id = ${changeId} and run_id != ${changeId})))`;
   const runMap = new Map(db.select().from(runs).where(sql`(${runs.sourceId}, ${runs.runId}) in ${holders}`).all().map((r) => [key(r.sourceId, r.runId), r]));
   const seals = db.select(evCols).from(events).where(and(inArray(events.type, SEAL_TYPES), sql`(${events.sourceId}, ${events.runId}) in ${holders}`)).all();
-  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals), sealingRunBinds(db, evs)).filter((f) => f.change_id === changeId);
+  const rekeyed = (id: string): string => db.select({ c: runs.changeId }).from(runs).where(and(eq(runs.runId, id), sql`${runs.changeId} != ${runs.runId}`)).limit(1).get()?.c ?? id;
+  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals), sealingRunBinds(db, evs), receiptKeys(), rekeyed).filter((f) => f.change_id === changeId);
 }
 
 /** M3: a stream deploy counts on a Change only through the run that sealed its commit. The runs projection holds no head sha, so the server cannot
@@ -227,6 +230,14 @@ export function syncChanges(db: Db, fillRun: (db: Db, sourceId: string, runId: s
       }
     });
   }
+  // (1b) A row an older Hub wrote for an issue run keyed it by its own run id, so one issue was several Changes with several totals. Each such row is projected
+  // again once (runs.ts projectRun now keys it by its issue); both the old and the new Change are folded below, which removes the old one when it is empty.
+  const own = db.select({ s: runs.sourceId, r: runs.runId, i: runs.issueRef, o: runs.originRepo }).from(runs).where(sql`${runs.issueRef} is not null and ${runs.changeId} = ${runs.runId}`).all()
+    .filter((x) => x.i !== null && canonicalIssueRef(x.i, x.o) !== null);
+  for (let i = 0; i < own.length; i += 200) db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    for (const x of own.slice(i, i + 200)) { fillRun(t, x.s, x.r); touched.add(x.r); const c = t.select({ c: runs.changeId }).from(runs).where(and(eq(runs.sourceId, x.s), eq(runs.runId, x.r))).get()?.c; if (c) touched.add(c); }
+  });
   if (full) {
     for (const c of db.selectDistinct({ c: runs.changeId }).from(runs).all()) if (c.c) touched.add(c.c);
     for (const c of db.select({ c: sql<string | null>`json_extract(${events.data}, '$.change_id')` }).from(events).where(inArray(events.type, [...CHANGE_TYPES])).all()) if (typeof c.c === "string" && c.c !== "") touched.add(c.c);

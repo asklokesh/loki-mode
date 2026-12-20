@@ -1,9 +1,9 @@
 import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { readRunnerBaseId } from "../../../../loki-ts/src/e10ext/runner_report.ts";
-import { conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/engine10/events.ts";
+import { changeIdFor, conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/engine10/events.ts";
 import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
-import { events, runs } from "../db/schema.ts";
+import { events, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
 import { displayFactsOf, displayLabel, holdItemId, plainHold, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, mergeFor, readRunJson, runDirFor } from "./diffstat.ts";
@@ -56,7 +56,9 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
     wallS: typeof done.wall_s === "number" ? done.wall_s : null,
     lastSeq: f.lastSeq, lastEventAt: evs[evs.length - 1]?.ts ?? null, tampered: Number(tampered),
     attested: Number(integ.attested), sigChecked: Number(integ.sig_checked), integrityKeyFp: keys.fingerprint ?? "", integrityReasons: JSON.stringify(integ.reasons),
-    changeId: str(sd.change_id) ?? runId, // A1: a run that recorded no change_id (every run before it existed) is a Change of its own
+    // A run that recorded a change id of its own keeps it; one that recorded none, or only its own run id, takes its issue's id (engine10/events.ts changeIdFor,
+    // the id every newer run records), so every attempt at one issue is one Change whatever Loki wrote the older rows. A task with no issue is a Change of its own.
+    changeId: str(sd.change_id) && str(sd.change_id) !== runId ? str(sd.change_id)! : changeIdFor({ issueRef: str(sd.issue_ref), originRepo: str(sd.origin_repo), runId }),
     ...runnerColumns(sd), // RELEASE C: the runner and who started it, as run.started recorded them
   };
 }
@@ -183,7 +185,9 @@ export function holdingItems(plain: readonly PlainHold[], dlItems: readonly Disp
 }
 const withLive = (db: Db, r: typeof runs.$inferSelect) => {
   const intake = intakeData(db, r.sourceId, r.runId), full = fullTitleOf(intake), title = titleOf(intake);
-  const p = { ...parseRun(r), title, ...(full && full !== title && intake?.["source"] !== "text" ? { title_full: full } : {}) }; // CLEAN-TITLE: a text run's heading is its title; the request itself is under it (runDetail asked)
+  // Whether the pull request is a draft is what GitHub said when the Hub last read it; the run's own copy (as the pr step opened it) is only the answer until then.
+  const read = r.prUrl ? db.select({ d: prState.draft }).from(prState).where(eq(prState.prUrl, r.prUrl)).get()?.d : undefined;
+  const p = { ...parseRun(r), ...(read === null || read === undefined ? {} : { pr_draft: read === 1 }), title, ...(full && full !== title && intake?.["source"] !== "text" ? { title_full: full } : {}) }; // CLEAN-TITLE: a text run's heading is its title; the request itself is under it (runDetail asked)
   // A finished run's events carry no diff; its receipt's base and head give one (git numstat, null when unmeasurable).
   return r.endedAt ? { ...p, current_stage: null, files_touched: [] as string[], diff_stat: diffStatFor(db, r.sourceId, r.runId), ...displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null) } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null, display_label: null, display_reason: null, holds: null };
 };

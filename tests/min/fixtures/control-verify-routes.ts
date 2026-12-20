@@ -52,7 +52,7 @@ await leg("V1 the answer's shape: one row per open pull request, the newest Loki
   eq(r.status, 200, r.text.slice(0, 200));
   eq(Object.keys(r.json).sort(), ["prs", "read_at", "repo", "truncated"], "top keys");
   eq([r.json.repo, r.json.truncated, r.json.prs.length], ["acme/api", true, 2], "repo, truncated (3 open, 2 read), rows");
-  eq(Object.keys(r.json.prs[0]).sort(), ["author", "check", "head_sha", "number", "title", "updated_at", "url"], "row keys");
+  eq(Object.keys(r.json.prs[0]).sort(), ["author", "check", "draft", "head_sha", "number", "receipt", "title", "updated_at", "url"], "row keys");
   eq(r.json.prs[0].check, { kind: "VERIFIED", conclusion: "success", title: "Verified: the test went from failing to passing", summary: "S", url: "https://github.com/acme/api/runs/1", completed_at: "2026-12-18T09:00:00Z" }, "first check");
   eq([r.json.prs[1].check.kind, r.json.prs[1].check.title], ["TESTED", "a rerun"], "a rerun: the newest run wins, a differently named check is ignored");
   ok(calls.length === 1 && calls[0]![0] === "api" && calls[0]![1] === "graphql", "one gh call for the repository");
