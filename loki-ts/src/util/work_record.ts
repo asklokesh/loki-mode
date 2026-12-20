@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { canonicalIssueRef, changeIdFor, fold, questionOf, readEvents } from "../engine10/events.ts";
-import { FIX_RUN_HEAD } from "../engine10/sizing.ts";
+import { FIX_RUN_HEAD } from "../engine10/sizing.ts"; import { ISSUE_CONTEXT_HEAD } from "../engine10/fetch_issue.ts";
 import { readReceiptJson, readRunResult, RESULT_FILE, runEndedOf, runResultOf, type LeftItem, type RunEnded } from "../engine10/hold_labels.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { redactEventData } from "./redact.ts";
@@ -90,7 +90,7 @@ export const codeItems = (items: WorkRecord["items"]): WorkRecord["items"] => wo
 export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
   if (r.claim?.live && r.claim.run_id !== q.run_id) return { kind: "refuse", holder: r.claim, say: `Run ${r.claim.run_id} is working on this now (${r.claim.where}, last seen ${r.claim.heartbeat_at}), so nothing was started` };
   const open = r.pr && r.pr.state !== "merged" && r.pr.state !== "closed" && !q.no_pr ? r.pr : null, merged = r.pr?.state === "merged" ? r.pr : null;
-  const edited = !!q.asked_sha256 && !!r.asked_sha256 && q.asked_sha256 !== r.asked_sha256, last = r.attempts.findLast((a) => a.ended === "finished");
+  const edited = editedSince(r, q.asked_sha256), last = r.attempts.findLast((a) => a.ended === "finished");
   if (q.fresh) return { kind: "start", closes: open, items: [], say: open ? `Starting over; this replaces ${open.url}, which will be closed` : "Starting over" };
   if (r.question && q.answer) return { kind: "continue_attempt", run_id: r.question.run_id, settled: r.attempts.find((a) => a.run_id === r.question!.run_id)?.settled ?? [], say: `Going on with run ${r.question.run_id} with your answer` };
   const a = unfinishedAttempt(r), stale = !!a && edited && !open;
@@ -112,12 +112,14 @@ export interface RunSource { folder: string; run_id?: string; checkout?: string 
 const str = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null);
 // What a continued run's intake adds to the text it was given (commands/issues_run.ts), so the same request still reads as the same text.
 export const LEFT_HEAD = "What an earlier pull request left open", CONTINUE_HEAD = "Continue the draft pull request";
-/** The sha256 of a request's own words: the added part cut, the labels line dropped (Loki sets labels itself), masked as the event log masks it. */
-export function askedSha(task: string): string {
-  const cuts = [LEFT_HEAD, CONTINUE_HEAD, FIX_RUN_HEAD].map((h) => task.indexOf(`\n\n## ${h}\n`)).filter((i) => i >= 0), own = cuts.length ? task.slice(0, Math.min(...cuts)) : task;
-  const d = redactEventData("stage.completed", { task: own.replace(/^Labels: .*$/m, "").replace(/\s+/g, " ").trim() }) as { task?: unknown };
-  return createHash("sha256").update(String(d.task ?? "")).digest("hex");
+/** The hash of what a person wrote: the issue's title and body as fetched, before any masking, with what Loki or the tracker added to them cut off (the labels
+ *  and fields under ISSUE_CONTEXT_HEAD, what an earlier pull request left open). The mark in front tells it from the bare hash older runs stored of another text. */
+export function askedSha(text: string): string {
+  const cuts = [ISSUE_CONTEXT_HEAD, `## ${LEFT_HEAD}`, `## ${CONTINUE_HEAD}`, `## ${FIX_RUN_HEAD}`].map((h) => text.lastIndexOf(`\n\n${h}\n`)).filter((i) => i >= 0), own = cuts.length ? text.slice(0, Math.min(...cuts)) : text;
+  return `text:${createHash("sha256").update(own.replace(/\s+/g, " ").trim()).digest("hex")}`;
 }
+/** Was the request edited since the newest attempt read it? The bare hash of an older run is of a masked text with Loki's own labels in it, so it says nothing. */
+export const editedSince = (r: Pick<WorkRecord, "asked_sha256">, asked: string | null | undefined): boolean => !!asked && !!r.asked_sha256 && !/^[0-9a-f]{64}$/.test(r.asked_sha256) && asked !== r.asked_sha256;
 /** The ref a run's log says it worked for: its change id, or the goal text's when it ran before goals had one. */
 const belongs = (ref: WorkRef, ev: readonly EventEnvelope[]): boolean => {
   if (ev.find((e) => e.type === "run.started")?.data["change_id"] === ref.id) return true;
@@ -134,7 +136,7 @@ export function workOf(ref: WorkRef, runs: readonly RunSource[], outcomes: Reado
     const branch = s.branch ?? str(ev.find((e) => e.type === "run.started")?.data["branch"]);
     w.attempts.push({ run_id, started_at: s.started_at ?? ev[0]!.ts, ended_at: s.ended_at ?? end?.ts ?? null, ended, verdict: res.label === "ALREADY_SATISFIED" ? res.label : ended === "stopped" ? res.verdict : res.verdict ?? str(end?.data["verdict"]), folder: s.folder, checkout: s.checkout ?? null, branch, settled: fold(ev).completed, usd: res.cost_usd });
     if (res.cost_usd === null) w.cost.unmeasured++; else w.cost.usd += res.cost_usd;
-    w.title = str(intake?.["title"]) ?? w.title; { const t = str(intake?.["task"]); if (t) w.asked_sha256 = askedSha(t); } w.branch = branch ?? w.branch;
+    w.title = str(intake?.["title"]) ?? w.title; if (intake) w.asked_sha256 = str(intake["asked_sha256"]); w.branch = branch ?? w.branch;
     if (pr_url) { const o = outcomes.get(run_id) ?? null; w.outcome = o; w.pr = { url: pr_url, state: o?.state ?? null, head: o?.final_head ?? null, run_id, merged_at: o?.merged_at ?? null, read_at: o?.read_at ?? null }; }
     if (ended !== "finished") continue;
     const blocked = str(end?.data["verdict"]) === "SPEC_CONFLICT";

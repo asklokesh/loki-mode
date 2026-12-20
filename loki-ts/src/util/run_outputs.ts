@@ -13,7 +13,7 @@ import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import { conflictReasonOf, partialCost, readEvents, recordChangeEvent, type Folded, runCostUsd } from "../engine10/events.ts";
+import { conflictReasonOf, partialCost, readEvents, recordChangeEvent, type Folded, endedCostUsd } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
 import { eventsRelPath, readOriginUrl } from "./engine_origin.ts";
@@ -483,7 +483,7 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
   if (r.status !== "completed" || !d.pr_url) { out(`resume: publish failed: ${r.reason ?? "no PR url"}\n`); return 5; }
   if (scan) log.append("test.result", "pr", scan);
   log.append("pr.opened", "pr", { url: d.pr_url, draft: d.draft === true, existing: d.existing ?? null });
-  const now = readEvents(log.path), completed = { verdict, pr_url: d.pr_url, not_proven: notProven, cost_usd: runCostUsd(now, false, join(repoDir, ".loki")), resumed: true };
+  const now = readEvents(log.path), completed = { verdict, pr_url: d.pr_url, not_proven: notProven, cost_usd: endedCostUsd(now, false, join(repoDir, ".loki")), resumed: true };
   log.append("outcome", null, outcomeData(resultFrom(runDir, it.runId, [...now, { v: 1, seq: -1, ts: "", run: it.runId, type: "run.completed", stage: null, data: completed } as unknown as EventEnvelope])));
   log.append("run.completed", null, completed);
   log.sealLog(); settleResult(runDir, it.runId);

@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 37 are the settings Loki supports. The code reads 1241 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 36 are the settings Loki supports. The code reads 1227 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -10,7 +10,7 @@ These 37 are the settings Loki supports. The code reads 1241 `LOKI_` names in al
 | --- | --- | --- | --- |
 | `LOKI_PROVIDER` | `--provider` | the provider saved with loki provider set, else claude | Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement. One of: claude, opencode. |
 | `LOKI_PRD_FILE` | - | no file | Path to a spec file, in place of the argument to loki start. |
-| `LOKI_NO_RESUME` | `--fresh` | an interrupted run is offered for continuing | Set to 1 to skip that offer and start over. |
+| `LOKI_NO_RESUME` | `--fresh` | a stopped run goes on from where it stopped | Set to 1 to start a new run instead. |
 | `LOKI_E10_FIX_RESUME` | - | on: the plan session continues into implement | Set to 0 to start a fresh session for each step instead. |
 | `LOKI_PR_FORK` | - | on: a repo you cannot push to gets your fork | Set to 0 to stop Loki pushing to your fork when you cannot push to the repo. |
 

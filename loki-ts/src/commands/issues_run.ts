@@ -28,7 +28,7 @@ import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { causeOfKind, DISPLAY_READY, holdItemId, LABELS, plainHold } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
 import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { stopRunNow, writeRunControl } from "../util/run_control.ts";
-import { askedSha, CONTINUE_HEAD, emptyWork, leaseClaim, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
+import { askedSha, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, parseRemote, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
 import { rawHostId } from "../util/outbox.ts"; import { RUN_OWNER_ENV } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
@@ -275,6 +275,9 @@ export function latestAttempt(repoDir: string, pr: { runId: string | null; branc
   if (pr.branch) for (const r of roots) { let names: string[] = []; try { names = readdirSync(r); } catch { continue; } for (const n of names) if (ATTEMPT_ID.test(n) && readContinue(join(r, n))?.branch === pr.branch) chain.add(n); }
   const opener = { runId: pr.runId, dir: find(pr.runId), elsewhere: false, chain: chain.size };
   const sha = pr.headSha && /^[0-9a-f]{40}$/.test(pr.headSha) ? pr.headSha : null;
+  // A run that only checked this head again added no commit, so the tip still names the run before it: the newest receipt about exactly this head comes first.
+  const headOf = (d: string): unknown => { try { return (JSON.parse(readFileSync(join(d, "receipt.json"), "utf8")) as { head_sha?: unknown }).head_sha; } catch { return null; } };
+  if (sha) for (const id of [...chain].sort().reverse()) { const d = find(id); if (d && headOf(d) === sha) return { runId: id, dir: d, elsewhere: false, chain: chain.size }; }
   let tipHere = false; if (sha) { try { tipHere = git(["cat-file", "-t", sha]).trim() === "commit"; } catch { tipHere = false; } }
   if (tipHere) {
     let last = ""; try { last = git(["log", "-1", "--format=%(trailers:key=Loki-Run,valueonly)", sha!]).split("\n").map((x) => x.trim()).filter(Boolean).pop() ?? ""; } catch { last = ""; }
@@ -292,7 +295,7 @@ export function latestAttempt(repoDir: string, pr: { runId: string | null; branc
   };
   for (const id of [...chain].sort().reverse()) {
     const d = find(id); if (!d) continue;
-    try { if (onTip((JSON.parse(readFileSync(join(d, "receipt.json"), "utf8")) as { head_sha?: unknown }).head_sha)) return { runId: id, dir: d, elsewhere: false, chain: chain.size }; } catch { /* unreadable: next */ }
+    if (onTip(headOf(d))) return { runId: id, dir: d, elsewhere: false, chain: chain.size };
   }
   return opener;
 }
@@ -2570,7 +2573,7 @@ export interface StartFrom { work: WorkStepData | null; cont: ContinueFrom | nul
 export interface StartAsk { record: string | null; repoDir: string /* a checkout, or Loki's own mirror of the repository */; task: string; isIssue: boolean; noPr: boolean; fresh: boolean; json?: boolean; said?: boolean /* a parent already said what is gone on with */; flags?: readonly string[]; out?: (s: string) => void; gh?: (args: readonly string[]) => GhResult; sh?: ClaimSh; asked?: () => string | null; capUsd?: number /* the person's limit, for the fix runs of answerReview */; address?: (pr: string, capUsd: number) => Promise<number> }
 /** The text of an issue as a run would be given it, as work_record.ts askedSha reads it; null when it cannot be read. */
 function askedNow(ref: string): string | null {
-  try { const i = fetchIssue(ref); return askedSha([i.title, i.body].filter((x) => x !== "").join("\n\n")); } catch { return null; }
+  try { const i = fetchIssue(ref); return askedSha(`${i.title}\n\n${i.body}`); } catch { return null; }
 }
 /** Every start comes through here once, before any spend and before a worktree is made: the work record of the issue or goal, the claim and the open pull
  *  request as they are now, one decision, and its first half. A number: the start is over (a stopped attempt went on, or there is nothing to do, with
@@ -2618,7 +2621,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   if (s.kind === "already_done") return end(0, s, s.pr && s.pr.state !== "merged" ? `review and merge ${s.pr.url}, or ${again}` : `nothing, or ${again}`, s.pr?.url ?? null);
   if (s.kind === "continue_pr" && open && workItems(s.items).length && workItems(s.items).every((i) => i.id.startsWith("pr:"))) return answerReview(o, s, m!, ref, say, again); // the run's own work is done: each comment, red check or conflict gets its own fix and its reply
   if (s.kind === "continue_pr" && open) {
-    const extra = s.items.filter((i) => i.id.startsWith("pr:") && i.kind !== "unread").map((i) => i.what), edited = !!asked && !!w.asked_sha256 && asked !== w.asked_sha256, holds = [...open.holds, ...extra, ...(edited ? ["the issue was edited after this pull request was opened: build what its text asks for now and the change does not do yet"] : [])];
+    const extra = s.items.filter((i) => i.id.startsWith("pr:") && i.kind !== "unread").map((i) => i.what), edited = editedSince(w, asked), holds = [...open.holds, ...extra, ...(edited ? ["the issue was edited after this pull request was opened: build what its text asks for now and the change does not do yet"] : [])];
     const c = open.continues, checks = !!c?.proof && !!c.dir && c.lines_total > 0 && c.lines_met === c.lines_total && !edited && s.items.length > 0 && codeItems(s.items).length === 0;
     if (!o.said) { say(`${s.say}. To ${again}`); if (c?.fix_run) say(continuesLine(c)); else if (checks) say("No open item needs a change in the code, so Loki only runs the open checks again; no build session is started."); }
     return { ...none, work, cont: { pr: open.pr, holds: holds.length ? holds : [OPEN_TASK], holdsFrom: open.from, ...(c ? { continues: { ...c, ...(checks ? { checks_only: true } : {}) } } : {}), ...(open.context ? { context: open.context } : {}) } };

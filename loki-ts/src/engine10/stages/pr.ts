@@ -277,16 +277,21 @@ export function driftSection(receipt: Record<string, unknown> | null): string {
   const out = [...(d ? ["## Drift from the issue (report only)", ...(d.closing_table === "none" && d.contract === true ? ["The session left no closing table, so these come from the acceptance check and the scope notes only.", ""] : []), ...part("Decided on its own", list(d.decided_on_its_own)), ...part("Done differently than asked", list(d.done_differently)), ...part("Asked but missing", list(d.asked_but_missing))] : []), ...(fs.length ? ["## Existing tests the change weakened", ...fs.slice(0, 12).map((f) => `- ${String(f.file)}:${Number(f.line) || 0} ${String(f.kind).replace(/_/g, " ")}`), ...(fs.length > 12 ? [`- (+${fs.length - 12} more in the receipt)`] : []), ""] : [])];
   return out.length ? out.join("\n") + "\n" : "";
 }
-/** Puts Loki's label on the pull request and on the issue it works (created if the repository lacks it; the other label removed). Best effort: a miss is returned as a note, never a failed stage. */
+/** Puts Loki's one label on the pull request and on the issue it works: a single edit adds it and takes the earlier one away, so neither ever shows two. Labels
+ *  that cannot be read are left alone. Best effort: a miss is returned as a note, never a failed stage. */
 export function applyLokiLabel(a: { label: string; url: string; runDir: string; env: NodeJS.ProcessEnv; timeoutMs: number }): string | null {
-  const repo = /github\.com\/([^/]+\/[^/]+)\/pull\/\d+/.exec(a.url)?.[1]; if (!repo) return null; // GitHub pull requests only
-  const want = lokiLabelFor(a.label), ready = want === LOKI_LABELS.ready, drops = [LOKI_LABELS.safe, LOKI_LABELS.needs, LOKI_LABELS.ready].filter((l) => l !== want);
-  const gh = (args: string[]): boolean => { try { return spawnSync("gh", args, { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" }).status === 0; } catch { return false; } };
-  for (const l of ready ? [LOKI_LABELS.safe, LOKI_LABELS.needs, LOKI_LABELS.ready] : [LOKI_LABELS.safe, LOKI_LABELS.needs]) gh(["label", "create", l.name, "--repo", repo, "--color", l.color, "--description", l.description, "--force"]); // the third label is created only when used; every other Loki label is removed, so a continued pull request never keeps a stale one
-  const onPr = gh(["pr", "edit", a.url, "--add-label", want.name]); for (const drop of drops) gh(["pr", "edit", a.url, "--remove-label", drop.name]);
-  let issue: number | null = null; try { const i = JSON.parse(readFileSync(join(a.runDir, "issue.json"), "utf8")) as { repo?: unknown; number?: unknown }; if (i.repo === repo && Number.isInteger(i.number)) issue = i.number as number; } catch { /* a text goal has no issue */ }
-  if (issue !== null) { gh(["issue", "edit", String(issue), "--repo", repo, "--add-label", want.name]); for (const drop of drops) gh(["issue", "edit", String(issue), "--repo", repo, "--remove-label", drop.name]); }
-  return onPr ? null : `label "${want.name}" not set on the pull request`;
+  const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(a.url); if (!m) return null; // GitHub pull requests only
+  const repo = m[1]!, want = lokiLabelFor(a.label), others: string[] = Object.values(LOKI_LABELS).filter((l) => l !== want).map((l) => l.name);
+  const gh = (args: string[]): string | null => { try { const r = spawnSync("gh", args, { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" }); return r.status === 0 ? r.stdout ?? "" : null; } catch { return null; } };
+  const put = (kind: "pr" | "issue", n: string): boolean => {
+    const have = gh(["api", `repos/${repo}/issues/${n}/labels`, "--jq", ".[].name"])?.split("\n"); if (!have) return false;
+    const drops = others.filter((l) => have.includes(l)); if (have.includes(want.name) && !drops.length) return true;
+    return gh([kind, "edit", n, "--repo", repo, "--add-label", want.name, ...drops.flatMap((l) => ["--remove-label", l])]) !== null;
+  };
+  gh(["label", "create", want.name, "--repo", repo, "--color", want.color, "--description", want.description, "--force"]);
+  let issue: string | null = null; try { const i = JSON.parse(readFileSync(join(a.runDir, "issue.json"), "utf8")) as { repo?: unknown; number?: unknown }; if (i.repo === repo && Number.isInteger(i.number)) issue = String(i.number); } catch { /* a text goal has no issue */ }
+  const missed = [...(put("pr", m[2]!) ? [] : ["the pull request"]), ...(issue === null || put("issue", issue) ? [] : ["the issue"])];
+  return missed.length ? `label "${want.name}" not set on ${missed.join(" and ")}` : null;
 }
 /** The whole pull request body from what the run recorded: the result first, then each topic once, folded. */
 export function resultBody(a: { runId: string; verdict: Verdict; result: RunResult; receipt: Record<string, unknown> | null; outputs: Partial<Record<string, Record<string, unknown>>>; rest: readonly string[]; assumed: string; lead: string; links: string; evidence: string; notes: readonly string[]; sha: string | null; signed: boolean | null; route: string | null; template: string | null; marker: string | null; repoDir?: string }): string {

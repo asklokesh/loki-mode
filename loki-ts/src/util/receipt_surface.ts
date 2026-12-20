@@ -73,8 +73,6 @@ export function proofCardOf(receipt: Record<string, unknown> | null | undefined)
   if (outcome === "no") return { green: false, state: "not shown", why: "the new tests also pass on your old code, so they do not show the fix", before: [], notProven, notProvenMore };
   return { green: false, state: "not run", why: receipt == null ? "no trusted receipt was sealed" : outcome === "inconclusive" ? `inconclusive${reason ? `: ${reason}` : ""}` : "the fail-then-pass proof runs only on a VERIFIED run", before: [], notProven, notProvenMore };
 }
-/** One Before line: a proof-script step that fails in a copy without the change, or a test file that fails on the base code. */
-export const proofRowLead = (b: { file: string; lines: string[]; step?: true }, base: string): string => (b.step ? `proof step ${b.file} fails in a copy of the checkout without the change` : `${b.file} fails on ${base}`) + (b.lines.length ? (b.step ? ", with:" : " with:") : " (output line not recorded)");
 
 /** The receipt comment. Its "- Outcome:" line is the signed one, read by a later start (commands/issues_run.ts); what a person does next is in the body. */
 export function renderReceiptComment(i: ReceiptCommentInput): string {

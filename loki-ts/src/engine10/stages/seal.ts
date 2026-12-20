@@ -1,5 +1,6 @@
 // E-10: commit and Seal (docs/v10/ENGINE.md sections 4, 9). Writes receipt.json and receipt.md, computes receipt_sha256, and signs natively with node:crypto Ed25519 (A-121; no python, no
 // `cryptography`). The key is the A-120 local key, created on first use. An empty token means UNSIGNED, never presented as attested.
+import { NO_MODEL_COST } from "../output.ts"; import { noModelUsed } from "../../util/child_ledger.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { isOff } from "../../council/role_agents.ts";
 import { roleModelsReceiptBlock } from "../../util/claude_model.ts";
@@ -543,7 +544,7 @@ function checksOf(v: unknown, pc: ProvenanceCtx, preRed: readonly string[] = [],
 export function renderReceiptMd(r: Receipt): string {
   const sig = r.verification.jwt ? `SIGNED (kid ${r.verification.kid})` : "UNSIGNED", ln = (c: ReceiptCheck): string => `- ${checkResultLabel(c.result, c.pre_red === true, c.repo_skipped === true)}: ${c.name} (\`${c.cmd}\`${typeof c.duration_s === "number" ? `, ${c.duration_s}s` : ""})`, sec = (h: string, cs: ReceiptCheck[]): string[] => [h, ...(cs.length ? cs.map(ln) : ["- none"])], indep = (c: ReceiptCheck): boolean => c.provenance === "exogenous" || c.provenance === "independent"; // TEN-GATES-02: a receipt without provenance keeps the single Checks section
   // E-69: never $0.00 for an unpriced run; "partial" when some but not all sessions were priced.
-  const usd = r.cost.usd !== null
+  const usd = r.cost.usd === 0 && r.cost.total_sessions === 0 ? NO_MODEL_COST : r.cost.usd !== null
     ? `$${r.cost.usd.toFixed(4)}`
     : r.cost.measured_sessions > 0
       ? partialCostText(r.cost.partial_usd, r.cost.measured_sessions, r.cost.total_sessions)
@@ -882,8 +883,8 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     for (const [s, d] of Object.entries(o)) if (typeof d?.duration_s === "number") stages[s as StageName] = d.duration_s;
     const T = hooks.time, time = T ? T.build(ctx, stages, T.firstEventMs(join(ctx.runDir, "events.jsonl"))) : { wall_s: Object.values(stages).reduce((a, b) => a + (b ?? 0), 0), stages }, totalS = T?.reconciled(time) ?? null;
     const iterIds = [...new Set([...Object.values(o).flatMap((d) => [...strs(d?.iteration_ids), ...strs([d?.iteration_id])]), ...(ctx.sessionIds?.() ?? []), ...(xr?.cost_iteration ? [xr.cost_iteration] : []), ...(sinceXr && since ? since.costs : []), ...(rsRead?.cost_iteration ? [rsRead.cost_iteration] : [])])]; // CLOSURE-FOLLOW and REVIEW-REREAD: the earlier reads this reading rests on are counted too // a killed or failed stage's data is dropped by the machine, so its sessions come from the launch record
-    if (iterIds.length === 0) notProven.add("cost not measured (no iteration ids recorded)");
-    const cost = ctx.cost.read(ctx.repoDir, iterIds);
+    const read = ctx.cost.read(ctx.repoDir, iterIds), noModel = iterIds.length === 0 && (read.totalCount ?? 0) === 0 && noModelUsed(readEvents(join(ctx.runDir, "events.jsonl")), join(ctx.repoDir, ".loki")), cost = noModel ? { ...read, usd: 0 } : read; // no session and no call: it cost nothing
+    if (iterIds.length === 0 && !noModel) notProven.add("cost not measured (no iteration ids recorded)");
     if (cost.unmetered) notProven.add("cost unmetered (CLI invoker; recorded as 0)");
     // ponytail: events.jsonl is supervisor-written and may lag the worker; the supervisor re-hashes at receipt.sealed if exactness matters
     const eventsPath = join(ctx.runDir, "events.jsonl");

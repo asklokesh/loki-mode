@@ -60,20 +60,7 @@ export const reviewRulesBlock = (r: ReviewRules, part?: { text: string; k: numbe
 export const citesReviewRule = (reason: string): boolean => /\(review rule\)|\bREVIEW\.md\b/i.test(reason);
 
 export interface RiskDecl { path: string; risk: number; why: string; line?: number }
-export interface BriefFacts {
-  runId: string;
-  verdict?: string;
-  receiptSha256?: string | null;
-  /** Parsed receipt.json subset; undefined when the receipt could not be read. */
-  receipt?: { checks?: { name?: string; result?: string; pre_red?: boolean }[]; mutation_proof?: string; mutation_outcome?: string; mutation_before?: unknown; own_proof?: unknown; not_proven?: string[] };
-  /** The plan's intent card lines; null/undefined when none was recorded. */
-  intentCard?: string[] | null;
-  /** Files the plan declared (plan-scope.json "files"); null/undefined when none was recorded. */
-  declaredFiles?: string[] | null;
-  risks?: RiskDecl[] | null;
-}
 
-const oneLine = (t: string, n = 100): string => t.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n);
 /** A whole line up to n characters; a longer one is cut on a word boundary and ends with an ellipsis (FC-PR-BODY-PUBLIC-HYGIENE). */
 export const capWhole = (t: string, n: number): string => { const s = t.replace(/\s+/g, " ").trim(); if (s.length <= n) return s; const cut = s.slice(0, n - 3), sp = cut.lastIndexOf(" "); return `${(sp > n / 2 ? cut.slice(0, sp) : cut).trimEnd()}...`; };
 /** FC-PR-BODY-PUBLIC-HYGIENE: one flag per top-level reviewer line; a header ending in ":" absorbs the more-indented lines under it, and a header with nothing under it is dropped (a dangling header is not a flag). */
@@ -87,18 +74,6 @@ export function reviewFlagLines(text: string): string[] {
   return out.filter((e) => e.subs.length > 0 || !e.t.trimEnd().endsWith(":")).map((e) => (e.subs.length > 0 ? `${e.t.trim()} ${e.subs.join("; ")}` : e.t));
 }
 
-/** Parses the model-declared risks from plan-scope.json content; null when none are well-formed. */
-export function parseRiskDecls(j: unknown): RiskDecl[] | null {
-  const raw = (j as { risky_hunks?: unknown } | null)?.risky_hunks;
-  if (!Array.isArray(raw)) return null;
-  const out: RiskDecl[] = [];
-  for (const r of raw) {
-    const e = r as { path?: unknown; risk?: unknown; why?: unknown; line?: unknown } | null;
-    if (!e || typeof e.path !== "string" || e.path.trim() === "" || typeof e.risk !== "number" || !Number.isFinite(e.risk)) continue;
-    out.push({ path: e.path.trim().replace(/^\.\//, ""), risk: e.risk, why: typeof e.why === "string" ? oneLine(e.why) : "", ...(typeof e.line === "number" && Number.isInteger(e.line) ? { line: e.line } : {}) });
-  }
-  return out.length ? out : null;
-}
 
 /** MARK-1: LOKI_AI_MARKING=1, true or yes (any case) turns on AI trailers and the PR marker. Off by default. */
 const markingOn = (env: NodeJS.ProcessEnv): boolean => /^(1|true|yes)$/i.test((env["LOKI_AI_MARKING"] ?? "").trim());
