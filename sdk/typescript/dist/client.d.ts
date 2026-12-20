@@ -13,8 +13,11 @@ export declare class AutonomiClient {
     private baseUrl;
     private token?;
     private timeout;
+    /** set when no token was given: looked up once, before the first request */
+    private own?;
     constructor(options?: ClientOptions);
     _request<T>(method: string, path: string, body?: unknown, params?: Record<string, string>): Promise<T>;
+    /** The Control Plane's health and version, with status running or idle and how many runs are active. */
     getStatus(): Promise<Record<string, unknown>>;
     listProjects(): Promise<Project[]>;
     getProject(_projectId: number): Promise<Project>;
@@ -28,13 +31,13 @@ export declare class AutonomiClient {
     }>;
     rotateApiKey(_identifier: string, _gracePeriodHours?: number): Promise<Record<string, unknown>>;
     deleteApiKey(_identifier: string): Promise<void>;
-    /** Runs, newest first; status is running or completed. A projectId is refused: runs are not grouped into projects. */
+    /** The newest 50 runs, or the newest 50 with that status (running or completed). A projectId is refused: runs are not grouped into projects. */
     listRuns(projectId?: number, status?: string): Promise<Run[]>;
     /** runId: "source:run" (as listRuns returns it) or a bare run id. */
     getRun(runId: number | string): Promise<Run>;
     cancelRun(_runId: number): Promise<Run>;
     replayRun(_runId: number): Promise<Run>;
-    /** A run's events, oldest first (the Control Plane answers {run_id, events: [{seq, ts, type, stage}]}). */
+    /** A run's events, oldest first. */
     getRunTimeline(runId: number | string): Promise<RunEvent[]>;
     listTenants(): Promise<Tenant[]>;
     getTenant(_tenantId: number): Promise<Tenant>;

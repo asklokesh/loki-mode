@@ -2,12 +2,12 @@
 // serve runs the bundled service (packages/control-plane/dist/server.js, or the TypeScript source in a checkout) on
 // 127.0.0.1. backfill ships .loki/runs through the same shipper the live hook uses. status probes /health.
 import { spawn as nodeSpawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { discoveryRefusal, gitOrigin, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watch.ts";
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
@@ -21,6 +21,9 @@ import { folderLockPath, processStartTime, runLockOn } from "../util/run_pid.ts"
 import { noProgressRounds } from "../engine10/types.ts";
 import { atomicWriteJson, atomicWriteText } from "../util/atomic.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { hubHeaders, hubToken, hubTokenFile, hubUrl, keptToken } from "../util/credential_env.ts";
+import { hubOwner } from "../util/run_identity.ts";
+import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
 const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "stop", "status", "unattended", "runners", "help"] as const;
 
@@ -65,7 +68,7 @@ Runs on this machine ship to a running control plane automatically (~/.loki/cont
 allowed per 10 minutes (0 = never restart).
 `;
 
-const baseUrl = (env: NodeJS.ProcessEnv): string => (env.LOKI_CONTROL_URL || `http://127.0.0.1:${env.LOKI_CONTROL_PORT || DEFAULT_PORT}`).replace(/\/+$/, "");
+const baseUrl = (env: NodeJS.ProcessEnv): string => hubUrl(env, env.LOKI_CONTROL_URL || `http://127.0.0.1:${env.LOKI_CONTROL_PORT || DEFAULT_PORT}`);
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -213,30 +216,12 @@ export function containerPublishPlan(env: NodeJS.ProcessEnv, o: { cwd: string; a
   return { host: "0.0.0.0", tokenFile: join(resolve(o.cwd), CONTAINER_TOKEN_REL), publicUrl: /^https?:\/\/[A-Za-z0-9.\-[\]:]+$/.test(pub) ? pub : null };
 }
 
-/** The token in `file`, made once and then reused, so a restarted server and a second start keep the URL the person opened. The file is created
- *  0600 (temp file, then rename). A symlink or anything not a regular file is refused, never followed. Reused only when it is this user's, holds a
- *  64 hex digit token and can be set to 0600; otherwise it is replaced (a bind mount can show another owner, so that is never a hard failure).
- *  Also writes .loki/.gitignore ("*") when it is missing, so the token never lands in a commit. */
+/** keptToken in a run's own .loki, with a .loki/.gitignore ("*") when it is missing, so the token never lands in a commit. */
 export function containerToken(file: string): string {
-  const dir = dirname(file), lokiDir = dirname(dir);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lokiDir = dirname(dirname(file));
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   try { writeFileSync(join(lokiDir, ".gitignore"), "*\n", { flag: "wx" }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
-  let st: ReturnType<typeof lstatSync> | null = null;
-  try { st = lstatSync(file); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
-  if (st) {
-    if (!st.isFile()) throw new Error(`${file} is not a regular file; remove it`);
-    const uid = process.getuid?.();
-    if (uid === undefined || st.uid === uid) {
-      let t = "";
-      try { t = readFileSync(file, "utf8").trim(); chmodSync(file, 0o600); } catch { t = ""; }
-      if (/^[0-9a-f]{64}$/.test(t)) return t;
-    }
-  }
-  const token = randomBytes(32).toString("hex"), tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${token}\n`, { mode: 0o600, flag: "wx" });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-  return token;
+  return keptToken(file);
 }
 
 /** The lines that tell a person how to open a dashboard published from a container (the `published` entry serve records), or null. They name
@@ -271,7 +256,7 @@ async function stopStale(pid: number, why: string, o: StaleOpts, stateFile?: str
  *  LOKI_CONTROL_URL is the operator's choice: used when it answers, never judged and never stopped. */
 export async function liveControlPlane(env: NodeJS.ProcessEnv, o: StaleOpts & { current?: string } = {}): Promise<string | null> {
   if (env.LOKI_CONTROL === "0") return null;
-  if (env.LOKI_CONTROL_URL) { const u = env.LOKI_CONTROL_URL.replace(/\/+$/, ""); return (await healthOf(u, 1000, o.fetchImpl)) ? u : null; }
+  if (env.LOKI_CONTROL_URL) { const u = hubUrl(env, env.LOKI_CONTROL_URL); return (await healthOf(u, 1000, o.fetchImpl)) ? u : null; }
   const current = o.current ?? installedVersion();
   if (o.replace !== false) await restartStaleControlPlane(env, current, o);
   const found = await recordedUrl(recordFile(env, o), o);
@@ -563,14 +548,32 @@ export function browserArgv(url: string, env: NodeJS.ProcessEnv, o: { platform?:
   return which("xdg-open") ? ["xdg-open", url] : null;
 }
 
-/** Opens the URL in the browser when one should be tried (browserArgv). False means nothing was spawned: the caller prints the URL instead. */
+/** `url` as a link that signs a browser in once (auth.ts openLink), when it is a page of this person's own Hub; any other URL is returned as it is. */
+export function signInLink(url: string, env: NodeJS.ProcessEnv): string {
+  const at = /^(https?:\/\/[^/]+)\/?(#.*)?$/.exec(url), token = at ? hubToken(env, at[1]!) : undefined;
+  return at && token ? openLink(at[1]!, token, at[2]) : url;
+}
+
+/** Writes the private page that leads a browser to `link` (auth.ts openPage) and returns its path; pages whose link is too old are removed. */
+function signInPage(link: string, env: NodeJS.ProcessEnv): string {
+  const dir = dirname(hubTokenFile(env)), page = openPage(/\/open\/(\d+\.[0-9a-f]{24})\./.exec(link)![1]!, env);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const f of readdirSync(dir)) if (Number(/^sign-in-(\d+)\.[0-9a-f]{24}\.html$/.exec(f)?.[1] ?? Infinity) < Date.now()) rmSync(join(dir, f), { force: true });
+  writeFileSync(page, `<!doctype html><meta charset="utf-8"><title>Loki Hub</title><script>location.replace(${JSON.stringify(link)});</script>\n`, { mode: 0o600, flag: "wx" });
+  return page;
+}
+
+/** Opens the URL in the browser when one should be tried (browserArgv), signed in when it is the Hub's. False means nothing was spawned: the caller
+ *  prints the URL instead. */
 export function openBrowser(url: string, env: NodeJS.ProcessEnv, o: Parameters<typeof browserArgv>[2] & { spawnImpl?: (argv: string[]) => void } = {}): boolean {
   const argv = browserArgv(url, env, o);
   if (!argv) return false;
+  const link = signInLink(url, env); let page = "";
   try {
+    if (link !== url) argv[argv.length - 1] = pathToFileURL(page = signInPage(link, env)).href;
     (o.spawnImpl ?? ((a: string[]) => { const c = nodeSpawn(a[0]!, a.slice(1), { detached: true, stdio: "ignore" }); c.on("error", () => { /* no opener after all */ }); c.unref(); }))(argv);
     return true;
-  } catch { return false; }
+  } catch { if (page) rmSync(page, { force: true }); return false; }
 }
 
 const OPEN_USAGE = "Usage: loki control open [--no-open]   (also: loki dashboard)\n\nOpens the dashboard (the Control Plane) in your browser and prints its URL. Starts it first when it is not running.\n  --no-open   print the URL only (LOKI_NO_BROWSER=1 does the same)\n";
@@ -585,8 +588,8 @@ async function open(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     process.stderr.write(`loki control: could not start the dashboard: ${(e as Error).message}; run \`loki control serve\`\n`);
     return 1;
   }
-  const url = `${cp.url}/`, opened = !args.includes("--no-open") && openBrowser(url, env);
-  process.stdout.write(`${url}\n${cp.started ? "Started the dashboard. " : ""}${opened ? "Opened it in your browser.\n" : cp.started ? "\n" : ""}Give it work:   loki start "<brief>"\nStop the UI:    loki control stop\n`);
+  const url = `${cp.url}/`, opened = !args.includes("--no-open") && openBrowser(url, env), link = readPublishNotice(env) ? url : signInLink(url, env);
+  process.stdout.write(`${url}\n${cp.started ? "Started the dashboard. " : ""}${opened ? "Opened it in your browser.\n" : cp.started ? "\n" : ""}${link !== url ? `${opened ? "If it asks you to sign in, open:" : "Sign in with:  "} ${link}  (works once, for ten minutes)\n` : ""}Give it work:   loki start "<brief>"\nStop the UI:    loki control stop\n`);
   const note = readPublishNotice(env); // stderr: the first stdout line stays the URL for every caller that reads it
   if (note) process.stderr.write(note);
   return 0;
@@ -693,7 +696,7 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     childEnv = { ...env, LOKI_CONTROL_HOST: plan.host, LOKI_CONTROL_TOKEN: token };
     published = { host: plan.host, port: Number(port), token_file: env.LOKI_CONTROL_TOKEN ? null : plan.tokenFile, public_url: plan.publicUrl };
   }
-  mkdirSync(dirname(db), { recursive: true });
+  mkdirSync(dirname(db), { recursive: true, mode: 0o700 }); // other users of this machine cannot list or open the store
   // The default port (no --port, no LOKI_CONTROL_PORT, not a container publish): one Hub per database. The running one is used, an out-of-date
   // one of this person's is retired first, and a port held by anything else is one plain sentence; it never moves to another port by itself.
   const byDefault = explicit === undefined && !published;
@@ -744,7 +747,7 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
         // CP-INGEST: backfill this repo and every registered project, then tail .loki/runs so live runs appear with no setup. One watcher at a time.
         if (env.LOKI_CONTROL_AUTOINGEST !== "0") {
           watcher?.stop(); watcher = null;
-          void ingestAndWatch({ repoDir: process.cwd(), url, env: childEnv }).then((w) => { if (stopping) w.stop(); else watcher = w; }).catch(() => { /* ingest is best effort */ });
+          void ingestAndWatch({ repoDir: process.cwd(), url, env: { ...childEnv, LOKI_CONTROL_TOKEN: hubToken(childEnv, url) } }).then((w) => { if (stopping) w.stop(); else watcher = w; }).catch(() => { /* ingest is best effort */ });
         }
       }
     })().catch(() => { /* the exit below is what counts */ });
@@ -787,7 +790,7 @@ export type TenancyState = { on: true; tokens: number | null; active: number | n
 export const tenancyLine = (t: TenancyState): string => (t.tokens === null || t.active === null ? "tenancy on (tokens unreadable)" : `tenancy on (${t.tokens} tokens, ${t.active} active)`);
 export async function tenancyStatus(url: string, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch): Promise<TenancyState | null> {
   try {
-    const r = await fetchImpl(`${url}/v1/tenancy`, { headers: env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}, signal: AbortSignal.timeout(3000) });
+    const r = await fetchImpl(`${url}/v1/tenancy`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(3000) });
     if (!r.ok) return null;
     const b = (await r.json()) as { on?: unknown; tokens?: unknown; active?: unknown };
     const n = (v: unknown): number | null | undefined => (typeof v === "number" ? v : v === null ? null : undefined);
@@ -812,7 +815,7 @@ async function status(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     let runs: string;
     let total: number | null = null;
     try {
-      const res = await fetch(`${url}/v1/runs?limit=1`, { signal: AbortSignal.timeout(3000) });
+      const res = await fetch(`${url}/v1/runs?limit=1`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(3000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const r = (await res.json()) as { total?: unknown };
       if (typeof r.total !== "number") throw new Error("no total in response");
@@ -1274,7 +1277,7 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
   try {
     // a dry run is strictly read-only: no migrations, no WAL change, no audit row
     sqlite = dry ? openReadOnly(db) : openDb(db).sqlite;
-    const c = pruneRuns(sqlite, f, { dryRun: dry, actor: "cli" });
+    const c = pruneRuns(sqlite, f, { dryRun: dry, actor: `cli:${hubOwner(env)}` });
     process.stdout.write(`loki control: ${dry ? "would remove" : "removed"} ${c.runs} runs, ${c.events} events, ${c.sources} orphaned sources${dry ? " (dry run, nothing changed)" : ""}\n`);
     return 0;
   } catch (e) {
@@ -1305,11 +1308,11 @@ function tenancy(args: string[], env: NodeJS.ProcessEnv): number {
 }
 
 /** Fleet lane 5 (#828): `loki control runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>`, against GET /v1/runners/keys and
- *  POST /v1/runners/:id/key with the owner token (LOKI_CONTROL_TOKEN). A key a runner reported is only a claim until the owner trusts it here. */
+ *  POST /v1/runners/:id/key with the owner token. A key a runner reported is only a claim until the owner trusts it here. */
 export async function runnersCmd(rest: string[], env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch, out: (s: string) => void = (s) => void process.stdout.write(s), err: (s: string) => void = (s) => void process.stderr.write(s)): Promise<number> {
   const usage = "Usage: loki control runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>\n";
   const [act, id, kid, ...extra] = rest, url = baseUrl(env);
-  const headers = { ...(env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}), "content-type": "application/json" };
+  const headers = { ...hubHeaders(env, url), "content-type": "application/json" };
   const call = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
     try { const r = await fetchImpl(`${url}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(10_000) }); return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> }; }
     catch (e) { return { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
@@ -1360,7 +1363,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());
-      const r = await backfill({ repoDir: dir, env: { ...env, LOKI_CONTROL_URL: baseUrl(env) } });
+      const r = await backfill({ repoDir: dir, env: { ...env, LOKI_CONTROL_URL: baseUrl(env), LOKI_CONTROL_TOKEN: hubToken(env, baseUrl(env)) } });
       process.stdout.write(`loki control: backfill ${r.runs} runs, ${r.sent} events sent, ${r.failed.length} failed${r.failed.length ? ` (${r.failed.join(", ")})` : ""}\n`);
       return r.failed.length ? 1 : 0;
     }

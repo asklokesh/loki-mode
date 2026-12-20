@@ -10,6 +10,7 @@
 // and matches Bun's strengths. The JSON shape and text output match the bash
 // version byte-for-byte (with one rounding deviation noted below).
 
+import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { lokiDir } from "../util/paths.ts";
@@ -612,7 +613,7 @@ export function computeStats(argv: readonly string[]): StatsResult {
 }
 
 /** B3 metering: `loki stats --metering [--by org|team|repo|change] [--period day|week|month] [--at ISO | --since ISO --until ISO] [--json]`.
- *  Reads GET /v1/cost/metering from the Control Plane (LOKI_CONTROL_URL, else a running local one; owner token LOKI_CONTROL_TOKEN) and
+ *  Reads GET /v1/cost/metering from the Control Plane (LOKI_CONTROL_URL, else a running local one; the owner token from hubHeaders) and
  *  prints its CSV (default) or JSON. The figures are the server's; nothing is computed here. Exit 0, 1 when the server cannot answer, 2 usage. */
 export async function runMetering(argv: readonly string[], env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = fetch): Promise<StatsResult> {
   const q = new URLSearchParams(); let json = false;
@@ -625,11 +626,11 @@ export async function runMetering(argv: readonly string[], env: NodeJS.ProcessEn
     return { exitCode: 2, stdout: "", stderr: `${key ? `${a} needs a value` : `Unknown option with --metering: ${a}`} (see: loki stats --help)` };
   }
   if (!json) q.set("format", "csv");
-  let url: string | null = env.LOKI_CONTROL_URL || null;
+  let url: string | null = env.LOKI_CONTROL_URL ? hubUrl(env, env.LOKI_CONTROL_URL) : null;
   if (!url) { try { url = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env); } catch { url = null; } }
   if (!url) return { exitCode: 1, stdout: "", stderr: "loki stats --metering: no Control Plane is reachable (set LOKI_CONTROL_URL or run `loki control serve`)" };
   try {
-    const r = await fetchImpl(`${url.replace(/\/+$/, "")}/v1/cost/metering?${q}`, { headers: env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}, signal: AbortSignal.timeout(15000) });
+    const r = await fetchImpl(`${url.replace(/\/+$/, "")}/v1/cost/metering?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(15000) });
     const body = await r.text();
     if (!r.ok) return { exitCode: r.status === 400 ? 2 : 1, stdout: "", stderr: `loki stats --metering: the Control Plane answered ${r.status}: ${body.slice(0, 300)}` };
     return { exitCode: 0, stdout: body.replace(/\n$/, "") };

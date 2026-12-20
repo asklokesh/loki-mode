@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
-from .auth import TokenAuth
+from .auth import TokenAuth, own_hub
 from .types import ApiKey, AuditEntry, Project, Run, RunEvent, Tenant
 
 
@@ -108,7 +108,8 @@ class AutonomiClient:
         client = AutonomiClient()  # LOKI_CONTROL_URL / LOKI_CONTROL_TOKEN, else http://127.0.0.1:47821
         runs = client.list_runs()
 
-    base_url defaults to default_base_url() and token to LOKI_CONTROL_TOKEN.
+    base_url defaults to default_base_url(), and token to LOKI_CONTROL_TOKEN, else
+    to your own token file when base_url is the Hub you started on this machine.
     """
 
     def __init__(
@@ -121,6 +122,8 @@ class AutonomiClient:
         self.timeout = timeout
         if token is None:
             token = os.environ.get("LOKI_CONTROL_TOKEN") or None
+            if token is None:
+                self.base_url, token = own_hub(self.base_url)
         self._auth: Optional[TokenAuth] = TokenAuth(token) if token else None
 
     # -- internal helpers ----------------------------------------------------
@@ -177,8 +180,8 @@ class AutonomiClient:
                 err_data = json.loads(response_body)
                 if error_cls is NotAvailableOnControlPlaneError:
                     pass
-                elif "detail" in err_data:
-                    message = f"HTTP {exc.code}: {err_data['detail']}"
+                elif "error" in err_data:
+                    message = f"HTTP {exc.code}: {err_data['error']}"
                 elif "message" in err_data:
                     message = f"HTTP {exc.code}: {err_data['message']}"
             except (json.JSONDecodeError, KeyError):
@@ -207,9 +210,9 @@ class AutonomiClient:
     # -- status --------------------------------------------------------------
 
     def get_status(self) -> Dict[str, Any]:
-        """Get the API server status."""
-        result = self._get("/api/status")
-        return result or {}
+        """The Control Plane's health and version, with status running or idle and how many runs are active."""
+        active = (self._get("/v1/stats") or {}).get("runs_running", 0)
+        return {**(self._get("/health") or {}), "status": "running" if active else "idle", "active_sessions": active}
 
     # -- projects ------------------------------------------------------------
 
@@ -250,22 +253,26 @@ class AutonomiClient:
         project_id: Optional[str] = None,
         status: Optional[str] = None,
     ) -> List[Run]:
-        """List runs, newest first, optionally filtered by status (running or completed)."""
+        """The newest 50 runs, or the newest 50 with that status (running or completed)."""
         if project_id is not None:
             raise _unavailable("list_runs(project_id=...)", "runs are not grouped into projects; omit project_id")
-        params: Dict[str, Any] = {}
-        if status is not None:
-            params["status"] = status
-        result = self._get("/api/v2/runs", params=params or None)
-        if not result:
-            return []
-        items = result if isinstance(result, list) else result.get("runs", [])
-        return [Run.from_dict(r) for r in items]
+        if status not in (None, "running", "completed"):
+            raise AutonomiError("status must be running or completed")
+        out: List[Run] = []
+        cursor: Optional[str] = "0"
+        while cursor is not None and len(out) < 50:
+            page = self._get("/v1/runs", params={"limit": 50 if status is None else 200, "cursor": cursor}) or {}
+            out += [self._run(r) for r in page.get("runs", []) if status in (None, r.get("status"))]
+            cursor = page.get("next_cursor")
+        return out[:50]
+
+    @staticmethod
+    def _run(r: Dict[str, Any]) -> Run:
+        return Run.from_dict({**r, "id": f"{r['source_id']}:{r['run_id']}"})
 
     def get_run(self, run_id: str) -> Run:
         """Get a single run by ID ("source:run", or a bare run id)."""
-        result = self._get(f"/api/v2/runs/{run_id}")
-        return Run.from_dict(result)
+        return self._run(self._get(f"/v1/runs/{urllib.parse.quote(run_id, safe='')}") or {})
 
     def cancel_run(self, run_id: str) -> Run:
         """Not available: stop a run where it runs."""
@@ -283,12 +290,16 @@ class AutonomiClient:
 
     def get_run_timeline(self, run_id: str) -> List[RunEvent]:
         """Get the event timeline for a run."""
-        result = self._get(f"/api/v2/runs/{run_id}/timeline")
-        if not result:
-            return []
-        rid = str(result.get("run_id", run_id)) if isinstance(result, dict) else run_id
-        items = result if isinstance(result, list) else result.get("events", [])
-        return [event_from_control_plane(rid, e) for e in items]
+        key = run_id if ":" in run_id else self.get_run(run_id).id
+        source, run = (urllib.parse.quote(x, safe="") for x in key.split(":", 1))
+        out: List[RunEvent] = []
+        after: Optional[int] = None
+        while True:
+            page = self._get(f"/v1/runs/{source}/{run}/events", params={"limit": 500, "after": after}) or {}
+            out += [event_from_control_plane(key, e) for e in page.get("events", [])]
+            after = page.get("next_after")
+            if not page.get("has_more") or after is None:
+                return out
 
     # -- API keys ------------------------------------------------------------
 

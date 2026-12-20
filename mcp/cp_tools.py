@@ -4,7 +4,8 @@ Plain functions returning dicts so they are testable without the MCP SDK; the
 thin tool wrappers are attached by register_cp_tools(), called from
 mcp/server.py. Every tool is a GET. Nothing here writes to disk, spawns a
 process, or returns the CP URL or token: the connection comes from the MCP
-child env (LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN), and every
+child env (LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN, else this person's own
+token file when the URL is the Hub they started on this machine), and every
 result and error passes through scrub() before it leaves this module. Run,
 event and artifact text is untrusted data and is returned as data.
 """
@@ -42,8 +43,32 @@ def _err(msg: str) -> dict:
 
 
 def _config() -> Tuple[str, str]:
-    url = os.environ.get("LOKI_CONTROL_URL") or ""
-    return url.strip().rstrip("/"), os.environ.get("LOKI_CONTROL_TOKEN", "")
+    url = (os.environ.get("LOKI_CONTROL_URL") or "").strip().rstrip("/")
+    token = os.environ.get("LOKI_CONTROL_TOKEN", "")
+    return (url, token) if token else _own_hub(url)
+
+
+_LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)", re.IGNORECASE)
+
+
+def _own_hub(url: str) -> Tuple[str, str]:
+    """The recorded address and the token file's token when `url` is the Hub this person started on this machine, else `url` and no token.
+    The same rule as hubUrl and hubToken in loki-ts/src/util/credential_env.ts: never the token to any other program."""
+    folder, asked = os.path.join(os.path.expanduser("~"), ".loki", "control"), _LOOPBACK.fullmatch(url)
+    for name in ("instance.json", "instance.throwaway.json") if asked and os.name == "posix" else ():
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                rec = json.load(f)
+            own = str(rec["url"]).rstrip("/")
+            hub = _LOOPBACK.fullmatch(own)
+            if not hub or hub.group(1) != asked.group(1) or type(rec["pid"]) is not int or rec["pid"] <= 0:
+                continue
+            os.kill(rec["pid"], 0)  # signal 0 sends nothing: is that process running, and this person's
+            with open(os.path.join(folder, "token"), encoding="utf-8") as f:
+                return own, f.read().strip()
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return url, ""
 
 
 def scrub(value: Any, base_url: str = "", token: str = "") -> Any:

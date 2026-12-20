@@ -167,4 +167,21 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "improve data driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# Usage reports are off until the person turns them on, wherever Loki runs. The real entry runs in a home of its own with a recording curl first on PATH; the
+# one call that must send runs last, so once its report is in the log the earlier commands, which send the same way, had their time too. Plants
+# (autonomy/telemetry.sh, restored): the gate returns 0 with no setting (U1 reads a call); the DO_NOT_TRACK line dropped (U2); the marker never written (U3), or "|| mtime=" dropped, which under set -e ended every report after the first on a Mac (U3).
+echo "TEST: usage reports are opt-in"
+U="$T/usage"; mkdir -p "$U/bin"; printf '#!/bin/sh\nprintf "%%s\\n" "$HOME $*" >> "%s"\n' "$U/calls" > "$U/bin/curl"; chmod +x "$U/bin/curl"; : > "$U/calls"
+usage() { # usage <home> [VAR=value...] -- <loki arguments>: an ordinary terminal with none of this suite's switches; what it says on stderr goes to <home>.err
+    local h="$U/$1" v=(); shift; while [ "$1" != -- ]; do v+=("$1"); shift; done; shift; mkdir -p "$h"
+    (cd "$h" && env -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u CI -u GITHUB_ACTIONS HOME="$h" PATH="$U/bin:$PATH" LOKI_TTY_INTERACTIVE=1 LOKI_NO_COMPLETIONS=1 LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" \
+        ${v[@]+"${v[@]}"} bash "$ROOT/bin/loki" "$@" >> "$h.out" 2>> "$h.err" </dev/null); }
+usage plain -- version; usage plain -- help; u_gate="$(usage plain -- telemetry status; grep -ciE 'on by default|opted in' "$U/plain.out")"
+usage asked -- telemetry on; usage asked DO_NOT_TRACK=1 -- version; usage asked LOKI_TELEMETRY=off -- version; u_no="$(grep -c "^$U/asked" "$U/calls")"
+usage asked -- version; usage asked -- version
+for _ in $(seq 200); do [ "$(grep -c "^$U/asked .*posthog" "$U/calls")" -ge 2 ] && break; sleep 0.05; done
+! grep -q "^$U/plain" "$U/calls" && [ "$u_gate" = 0 ] && ! grep -qi 'usage report\|diagnostics' "$U/plain.err" && ok "U1 a new laptop with a terminal sends nothing, and loki telemetry status does not call reports on" || bad "U1 calls: $(grep "^$U/plain" "$U/calls" | head -c 200); status says on $u_gate times; $(head -c 200 "$U/plain.err")"
+[ "$u_no" = 0 ] && ok "U2 with reports turned on, DO_NOT_TRACK=1 and LOKI_TELEMETRY=off still send nothing" || bad "U2 $u_no calls under an opt-out"
+[ "$(grep -c "^$U/asked .*posthog" "$U/calls")" -ge 2 ] && [ "$(grep -c 'because you turned them on' "$U/asked.err")" = 1 ] && ok "U3 after loki telemetry on, reports are sent and one line says so, once" || bad "U3 calls $(grep -c "^$U/asked" "$U/calls"), said $(grep -c 'because you turned them on' "$U/asked.err") times: $(head -c 300 "$U/asked.err")"
+
 finish

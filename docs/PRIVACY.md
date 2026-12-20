@@ -6,44 +6,28 @@ match the code, the code is the bug; please open an issue.
 
 ## Summary
 
-- Anonymous diagnostics are ON BY DEFAULT for an ordinary individual install,
-  and AUTO-OFF in enterprise, CI, and air-gapped contexts. This covers the CLI
-  (command events, plus session events on the legacy bash engine) and the
-  welcome page form. What is sent by default is ONLY anonymous diagnostics:
-  operating system family, CPU architecture, Loki version, install channel, a
-  traffic class, the command name from a fixed list, and a random per-machine
-  id. Error types and stack signatures go only into local crash reports and are
-  never sent. The payload NEVER includes your code, prompts, PRDs, file paths,
+- Loki sends us nothing unless you turn usage reports on: `loki telemetry on`, or
+  `LOKI_TELEMETRY=on`. That holds on a laptop, in CI and on a company network
+  alike: Loki does not try to guess where it runs.
+- When they are on, the first command that sends one prints one line saying so.
+  A report holds the operating system family, CPU architecture, Loki version,
+  install channel, a traffic class, the command name from a fixed list, and a
+  random per-machine id. It NEVER includes your code, prompts, PRDs, file paths,
   environment values, API keys, repository names or emails. It carries no IP
   address field, but the analytics service (PostHog) receives each request and
   sees its source address; the request asks it not to derive a location, and
-  what the service stores on its side is not verified here. (This statement scopes to telemetry and
-  diagnostics; provider CLIs you configure, such as Claude Code or opencode, make their
-  own network calls under your own credentials and are governed by their vendors.)
-- Enterprise / CI / air-gapped deployments are safe out of the box: collection
-  AUTO-DISABLES (no opt-out needed) when any of these is detected -- CI
-  (CI/GITHUB_ACTIONS/GITLAB_CI/BUILDKITE/JENKINS_URL/TEAMCITY_VERSION/
-  CONTINUOUS_INTEGRATION), an enterprise/air-gapped marker
-  (LOKI_ENTERPRISE=true / LOKI_AIRGAP=true), or a non-interactive session (no
-  TTY: scripts, pipes, cron, detached/container runs). In those contexts an
-  untouched install sends us nothing.
-- Disclosure: a one-time notice is printed to stderr the first time collection
-  is enabled at send time, saying that anonymous diagnostics are on and how to
-  turn them off (`_loki_disclose_telemetry_once` in `autonomy/telemetry.sh`).
-  This document is the canonical reference.
-- Opt out anytime, and opt-out ALWAYS wins: `loki telemetry off` /
+  what the service stores on its side is not verified here. (This is about
+  reports to us; provider CLIs you configure, such as Claude Code or opencode,
+  make their own network calls under your own credentials and are governed by
+  their vendors.)
+- An opt-out ALWAYS wins over an opt-in: `loki telemetry off` /
   `LOKI_TELEMETRY=off` / `LOKI_TELEMETRY_DISABLED=true` / `DO_NOT_TRACK=1` /
-  `~/.loki/config: TELEMETRY_DISABLED=true`. Conversely `loki telemetry on`
-  force-enables even inside CI/enterprise if you want to send us diagnostics.
-- Crash reporting (Phase 0) is local-only with zero network egress regardless.
-  The bash route (`autonomy/crash.sh`) uses the same default-on gate as usage
-  telemetry. The Bun route (`loki-ts/src/runner/crash.ts`) writes a crash report
-  only after an explicit opt-in (`loki telemetry on`, `LOKI_TELEMETRY=on` or
-  `TELEMETRY_ENABLED=true`). An opted-out install writes nothing on either route.
-- Build-outcome and run analytics are a second, strict opt-in (default OFF even
-  when telemetry is on): `loki telemetry analytics on`, `LOKI_ANALYTICS=on`
-  (`1` also works), `LOKI_POSTHOG=on`, or `ANALYTICS_ENABLED=true` in
-  `~/.loki/config`. See sections 4 and 5.
+  `~/.loki/config: TELEMETRY_DISABLED=true`.
+- Crash reports are written to your own disk only, with no network call, and only
+  while usage reports are on.
+- Build-outcome and run analytics need a second yes on top: `loki telemetry
+  analytics on`, `LOKI_ANALYTICS=on` (`1` also works), `LOKI_POSTHOG=on`, or
+  `ANALYTICS_ENABLED=true` in `~/.loki/config`. See sections 4 and 5.
 
 ## Two collection paths exist
 
@@ -69,16 +53,12 @@ Phase 0 behavior:
     GitHub issue URL so you can submit it manually if you choose. Loki Mode does
     not submit anything for you in this version.
 
-### 2. Usage telemetry (anonymous, on by default for individuals)
+### 2. Usage reports (anonymous, off until you turn them on)
 
-Loki Mode sends anonymous usage telemetry via PostHog. It is ON by default for an
-ordinary individual install, and AUTO-OFF in enterprise, CI, air-gapped, and
-non-interactive contexts (see the precedence below). It is gated by the same
-switch as crash reporting, so a single opt-out (`loki telemetry off` /
-`DO_NOT_TRACK=1`) disables everything, and it never sends your code, prompts,
-paths, keys, or repo names -- only anonymous diagnostics.
+Once you turn them on, Loki Mode sends anonymous usage reports via PostHog. The
+same switch covers crash reports, and one opt-out stops everything.
 
-- Which events are default-on: `installed` and `cli_command`
+- With usage reports on, two events are sent: `installed` and `cli_command`
   (`session_start` and `session_end` were sent only by the removed bash loop).
   Every other event below
   (`first_start_attempted`, `first_run_blocked`, `seal_hook_decision`,
@@ -170,9 +150,8 @@ paths, keys, or repo names -- only anonymous diagnostics.
 The `loki welcome` page (`assets/welcome/welcome.html`) shows an optional form.
 It NEVER sends anything on page load. `loki welcome` opens it with
 `telemetry=off` in its URL, which makes the form inert, whenever collection is
-disabled by the gate in the precedence section below (`_loki_welcome_analytics_on`
-in `autonomy/loki`); on a default individual install the gate is on, so the form
-is live. If the form is live AND you choose to fill in and submit it, it sends
+off (`_loki_welcome_analytics_on` in `autonomy/loki`), which is the default. If
+you turned usage reports on, the form is live. If the form is live AND you choose to fill in and submit it, it sends
 these additional self-reported fields to PostHog as a `welcome_profile` event:
 your role, company size, and the tools you use, plus the same anonymous
 `distinct_id`. It still never sends
@@ -182,10 +161,8 @@ page itself and is not in the schema allowlist).
 
 ### 4. Build-outcome analytics (anonymous, STRICT opt-in, default OFF)
 
-A `build_verified` event that reports how a build turned out. Unlike crash
-reporting and usage telemetry (which default ON for individuals), this path is
-OFF by default even for users who have telemetry enabled -- it requires a
-SECOND, explicit opt-in:
+A `build_verified` event that reports how a build turned out. It is OFF even for
+people who turned usage reports on: it needs a SECOND, explicit opt-in:
 
 - Run `loki telemetry analytics on`, or set `LOKI_ANALYTICS=on` (or `1`, or
   `LOKI_POSTHOG=on`), or
@@ -232,10 +209,9 @@ enough to act on, and a version string or an install path would be a leak. It
 NEVER sends paths, versions, hostnames, spec text, or command lines: anything
 but `other` is dropped before it reaches the payload.
 
-This document and the first-run notice describe ALL paths. The model is unified:
-opt-out always wins and disables everything; crash reporting and usage telemetry
-opt in together (default ON for individuals); build-outcome analytics and the
-first-run blocker each need an explicit second opt-in on top (default OFF).
+This document describes ALL paths. An opt-out always wins and stops everything;
+usage reports and crash reports are turned on together; build-outcome analytics
+and the first-run blocker each need a second yes on top.
 
 ## What is collected (the whitelist)
 
@@ -276,49 +252,24 @@ prompts, briefs, and diffs can never reach the payload even if a redaction rule
 were to miss something. Secrets are additionally scrubbed by the shared redactor
 before whitelisting.
 
-## How to turn it off (and force it on)
+## How to turn it on and off
 
-Anonymous diagnostics are ON by default for an ordinary individual install. To
-turn them off at any time, use ANY one of the following. Opt-out always wins, so
-setting one of these guarantees nothing is collected or sent:
+Usage reports are off. To turn them on, use ANY one of:
 
-- Run `loki telemetry off` (persists `TELEMETRY_DISABLED=true` to `~/.loki/config`)
+- Run `loki telemetry on` (writes `TELEMETRY_ENABLED=true` to `~/.loki/config`)
+- Set `LOKI_TELEMETRY=on` (exact word `on`, case-insensitive)
+
+To turn them off again, or to make sure nobody can turn them on by mistake (for
+example in a base image), use ANY one of these. An opt-out always wins:
+
+- Run `loki telemetry off` (writes `TELEMETRY_DISABLED=true` to `~/.loki/config`)
 - Set `LOKI_TELEMETRY=off`
 - Set `DO_NOT_TRACK=1` (the cross-tool community convention)
 - Set `LOKI_TELEMETRY_DISABLED=true`
 
-To FORCE it on (for example to send us diagnostics from a context that would
-otherwise auto-disable, like CI), use ANY one of:
-
-- Run `loki telemetry on` (persists `TELEMETRY_ENABLED=true` to `~/.loki/config`)
-- Set `LOKI_TELEMETRY=on` (exact word `on`, case-insensitive)
-
-### Precedence (exact)
-
-1. If any opt-out flag is set, collection is OFF (hard kill, always wins).
-2. Else if an explicit opt-in (`loki telemetry on` / `LOKI_TELEMETRY=on` /
-   `TELEMETRY_ENABLED=true`) is set, collection is ON (this overrides the
-   enterprise/CI/air-gapped auto-off below).
-3. Else if the context is enterprise / CI / air-gapped / non-interactive,
-   collection is OFF (auto-off, safe out of the box). Detected via: CI /
-   GITHUB_ACTIONS / GITLAB_CI / BUILDKITE / JENKINS_URL / TEAMCITY_VERSION /
-   CONTINUOUS_INTEGRATION, or LOKI_ENTERPRISE=true / LOKI_AIRGAP=true, or no TTY.
-4. Otherwise (an ordinary individual install), collection is ON.
-
-In all enabled cases, if `curl` is unavailable there is no egress.
-
-### Air-gapped and enterprise deployments
-
-A default install in an air-gapped, CI, or non-interactive environment sends us
-no telemetry or diagnostics: collection AUTO-DISABLES there (step 3 above), so
-there is nothing to turn off. To make collection impossible across a fleet
-regardless of context, bake `LOKI_TELEMETRY_DISABLED=true` (or `DO_NOT_TRACK=1`)
-into your base image or CI environment; opt-out always wins over everything,
-including a stray `loki telemetry on`.
-
-This same gate covers the paths that exist: CLI command and session events,
-the welcome form, and local crash capture on the bash route. The npm postinstall
-script sends nothing.
+If `curl` is not installed, nothing is sent. The same gate covers every path:
+command events, the welcome form and crash reports. The npm postinstall script
+sends nothing.
 
 ### OpenTelemetry (separate, self-hosted)
 
@@ -354,17 +305,13 @@ that choice plainly so you can decide whether to opt out.
 
 ## Compliance posture
 
-- Safe-by-default for enterprise: collection AUTO-DISABLES in enterprise, CI,
-  air-gapped, and non-interactive contexts, so an untouched install in those
-  environments sends us no telemetry or diagnostics (no action required). For an
-  ordinary individual install it is on by default (anonymous diagnostics only),
-  disclosed once on first use, and a single opt-out (`loki telemetry off` /
-  `DO_NOT_TRACK=1`) always wins and disables everything.
+- Off by default: an untouched install sends us no usage reports and keeps no
+  crash reports, on any machine.
 - Anonymous by design: no PII is in the whitelist; emails and IP addresses are
   denied outright. The welcome form's role / company-size / tools fields are
   self-reported and anonymous (no name, email, or IP).
-- Disclosed: this document plus a first-run notice describe collection before
-  any egress occurs.
+- Disclosed: this document, and one line on the first command that sends a report
+  after you turn them on.
 - Opt-out is persistent, friction-free, and ALWAYS wins over opt-in. It applies
   to every collection path.
 - The project id is non-reversible (one-way hash).

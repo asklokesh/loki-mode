@@ -123,8 +123,8 @@ resource "aws_iam_role" "task" {
 resource "terraform_data" "require_token" {
   lifecycle {
     precondition {
-      condition     = var.control_token_secret_arn != "" || var.allow_insecure_bind
-      error_message = "Set control_token_secret_arn (a secret holding LOKI_CONTROL_TOKEN), or set allow_insecure_bind = true to run the Control Plane with no authentication."
+      condition     = var.control_token_secret_arn != ""
+      error_message = "Set control_token_secret_arn (a secret holding LOKI_CONTROL_TOKEN)."
     }
   }
 }
@@ -182,11 +182,6 @@ resource "aws_ecs_task_definition" "controlplane" {
         { name = "LOKI_CONTROL_HOST", value = "0.0.0.0" },
         { name = "LOKI_CONTROL_PORT", value = tostring(local.control_port) },
         { name = "LOKI_CONTROL_DB", value = "/home/loki/.loki/control/control.db" },
-        // The Control Plane refuses a non-loopback bind without a token. Open
-        // mode exists only behind allow_insecure_bind (default false); an open
-        // Control Plane accepts forged runs and answers from anyone who can
-        // reach the port, which is WORSE than the legacy dashboard.
-        { name = "LOKI_CONTROL_ALLOW_INSECURE_BIND", value = var.allow_insecure_bind ? "1" : "0" },
         { name = "LOKI_LOG_LEVEL", value = var.log_level },
         { name = "LOKI_DASHBOARD_ALLOWED_HOSTS", value = var.dashboard_allowed_hosts },
       ]

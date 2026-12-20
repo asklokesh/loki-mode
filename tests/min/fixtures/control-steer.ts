@@ -1,7 +1,7 @@
 // Driver for tests/min/control-ui.sh (route legs) and tests/min/engine10-e2e-stub.sh (the live stub-run leg): Hub steering, lane STEER,
 // packages/control-plane/src/server/routes/steer.ts. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-ui.ts owns the dashboard, control-tenancy.ts auth and organisations, control-queue.ts the queue; none owns steering.
-// The routes are mounted here with registerSteer on a Hono app carrying the same guards app.ts applies (tokenGuard, or tenancyGuard with
+// The routes are mounted here with registerSteer on a Hono app carrying the same guards app.ts applies (apiGuard, with a token or with
 // LOKI_TENANCY), so each leg owns its app (S6 checks routes/index.ts registers the module). Nothing is bound; requests go through app.request
 // with the socket peer Bun.serve would report. A "live" run is a sleep child whose pid and start time are in run.pid (verifyRunPid's three checks).
 // Usage: bun control-steer.ts <repo root> <temp dir>
@@ -35,8 +35,7 @@ const farPeer = { requestIP: () => ({ address: "10.0.0.7" }) };
 /** The app.ts guard chain around registerSteer: tenancy or token guard on /v1/*, then the routes on a loopback-bound server (act = app). */
 function mkApp(db: Db, repoDir: string, o: { token?: string; tenancy?: boolean } = {}) {
   const app = new Hono();
-  if (o.tenancy) app.use("/v1/*", auth.tenancyGuard({ db, ownerToken: o.token }));
-  else if (o.token) app.use("/v1/*", auth.tokenGuard(o.token));
+  app.use("/v1/*", auth.apiGuard({ db, token: o.token, owner: "ana", tenancy: o.tenancy }));
   const local = (c: never) => auth.peerIsLoopback(c) && auth.isLoopbackHost((c as { req: { header: (h: string) => string | undefined } }).req.header("host")) && ((c as { req: { header: (h: string) => string | undefined } }).req.header("content-type") ?? "").toLowerCase().startsWith("application/json");
   S.registerSteer({ app, act: app, db, repoDir, peerIsLoopback: auth.peerIsLoopback, local } as never);
   return app;
@@ -124,7 +123,7 @@ await leg("S1 steer on a finished run is refused (409 run_not_running), nothing 
   ok(!existsSync(s.inbox), "inbox written");
   const a = s.audits().filter((x) => x.kind === "run.steer");
   eq(a.map((x) => [x.result, x.detail]), [["refused", "run_not_running"]], "audit");
-  ok(a[0]!.actor === "local" && /^\d{4}-\d\d-\d\dT/.test(a[0]!.ts), `actor/ts ${a[0]!.actor} ${a[0]!.ts}`);
+  ok(a[0]!.actor === "ana" && /^\d{4}-\d\d-\d\dT/.test(a[0]!.ts), `actor/ts ${a[0]!.actor} ${a[0]!.ts}`);
   // a live pid with run.completed in the log is refused too
   const s2 = await setup({ events: [["stage.started", "intake"], ["run.completed", null, { verdict: "FAILED" }]] });
   eq((await call(s2.app, "POST", s2.path(), { body: { text: "x" } })).body.code, "run_not_running", "completed log, live pid");
@@ -255,7 +254,7 @@ await leg("S7 feed: received, then applied when the run's intent.revised names i
   const r = await call(s.app, "POST", s.path(), { body: { text: "prefer small functions" } });
   const g0 = (await call(s.app, "GET", s.path())).body as Record<string, unknown>;
   const f0 = (g0.feed as Record<string, unknown>[])[0]!;
-  eq([f0.kind, f0.id, f0.actor, f0.rev, f0.chars, f0.preview, f0.status, f0.line, f0.still_in_inbox, g0.can_steer, g0.why_not], ["direction", r.body.id, "local", 1, 22, "prefer small functions", "received", "direction received", true, false, "direction_pending"], "received");
+  eq([f0.kind, f0.id, f0.actor, f0.rev, f0.chars, f0.preview, f0.status, f0.line, f0.still_in_inbox, g0.can_steer, g0.why_not], ["direction", r.body.id, "ana", 1, 22, "prefer small functions", "received", "direction received", true, false, "direction_pending"], "received");
   // a CLI steer the run applied is not this direction
   s.appendEvent("intent.revised", "plan", { revisions: [{ rev: 1, source: "cli", actor: "me", sha: "ab".repeat(32), at: Date.now() }] });
   eq(((await call(s.app, "GET", s.path())).body.feed as Record<string, unknown>[])[0]!.status, "received", "another source's revision");

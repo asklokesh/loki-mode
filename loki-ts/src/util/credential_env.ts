@@ -8,9 +8,9 @@
 //   - GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never, so nothing falls back to a prompt.
 // Measured with gh on this host: GH_CONFIG_DIR alone leaves `gh auth token` exit 0 (keyring); the sentinel alone leaves a
 // direct hosts.yml read; both together make `gh auth status` report a failed login. The pure-git leg needs the helper reset.
-import { mkdtempSync, rmSync, statSync, lstatSync, realpathSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, lstatSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 
 export const GITHUB_TOKEN_VARS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
@@ -281,3 +281,52 @@ export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?:
   if (cwd) add(join(resolve(cwd), ".loki", "dashboard", "control-token"));
   return [...out];
 }
+
+// HUB TOKEN: the Loki Hub answers no call without a token. On this machine it is one file only its owner can read, made when the Hub first starts.
+/** The person's own Hub token file. */
+export const hubTokenFile = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "control", "token");
+/** The token in `file`, made once and then reused, so a restarted Hub keeps its open pages signed in. The file is created 0600 (temp file, then rename).
+ *  A symlink or anything not a regular file is refused, never followed. Reused only when it is this user's, holds a 64 hex digit token and can be set to
+ *  0600; otherwise it is replaced (a bind mount can show another owner, so that is never a hard failure). Its folder is closed to other users too: an
+ *  older install could leave it open, and the Hub's database beside the token holds every run. */
+export function keptToken(file: string): string {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  try { chmodSync(dirname(file), 0o700); } catch { /* another owner's folder: the file below is still private */ }
+  let st: ReturnType<typeof lstatSync> | null = null;
+  try { st = lstatSync(file); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+  if (st) {
+    if (!st.isFile()) throw new Error(`${file} is not a regular file; remove it`);
+    const uid = process.getuid?.();
+    if (uid === undefined || st.uid === uid) {
+      let t = "";
+      try { t = readFileSync(file, "utf8").trim(); chmodSync(file, 0o600); } catch { t = ""; }
+      if (/^[0-9a-f]{64}$/.test(t)) return t;
+    }
+  }
+  const token = randomBytes(32).toString("hex"), tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${token}\n`, { mode: 0o600, flag: "wx" });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, file);
+  return token;
+}
+const hubAt = (u: unknown): string => String(u ?? "").trim().replace(/\/+$/, ""), LOOPBACK_HUB = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)$/i;
+/** The addresses of the Hubs this person started on this machine: the one that started this run, and the running ones recorded under ~/.loki/control. */
+const ownHubs = (env: NodeJS.ProcessEnv): string[] => [hubAt(env["LOKI_CONTROL_HUB_URL"]), ...["instance.json", "instance.throwaway.json"].map((n) => {
+  try { const r = JSON.parse(readFileSync(join(dirname(hubTokenFile(env)), n), "utf8")) as { pid?: unknown; url?: unknown }; return Number.isInteger(r.pid) && process.kill(r.pid as number, 0) ? hubAt(r.url) : ""; } catch { return ""; }
+})].filter((u) => LOOPBACK_HUB.test(u));
+/** Where a call to `url` goes: the recorded address when `url` is this person's own Hub under another loopback name, else `url` itself. localhost can also
+ *  mean [::1], where another user's program may listen, so the token is sent to the recorded address and never to the name. */
+export function hubUrl(env: NodeJS.ProcessEnv, url: string): string {
+  const u = hubAt(url), port = LOOPBACK_HUB.exec(u)?.[1];
+  return (port && ownHubs(env).find((h) => LOOPBACK_HUB.exec(h)?.[1] === port)) || u;
+}
+/** The token a call to the Hub at `url` carries: LOKI_CONTROL_TOKEN when set (a Hub on another machine, or a run token), else the person's own token,
+ *  and that one only for a Hub this person started on this machine (ownHubs), at the address hubUrl gives. Any other address gets nothing, so a program
+ *  another user left listening on the Hub's port never receives it. */
+export function hubToken(env: NodeJS.ProcessEnv, url: string): string | undefined {
+  if (env["LOKI_CONTROL_TOKEN"]) return env["LOKI_CONTROL_TOKEN"];
+  if (!ownHubs(env).includes(hubAt(url))) return undefined;
+  try { return readFileSync(hubTokenFile(env), "utf8").trim() || undefined; } catch { return undefined; }
+}
+/** hubToken as the request header every Hub call spreads in. */
+export const hubHeaders = (env: NodeJS.ProcessEnv, url: string): Record<string, string> => { const t = hubToken(env, url); return t ? { authorization: `Bearer ${t}` } : {}; };

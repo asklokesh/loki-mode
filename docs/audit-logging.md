@@ -161,7 +161,7 @@ taken through it (`packages/control-plane/src/server/audit.ts`). Columns:
 | Column | Meaning |
 |--------|---------|
 | `ts` | ISO-8601 time |
-| `actor` | `local` for the owner (and for every request without `LOKI_TENANCY=1`); with tenancy, a scoped token's label (`user:<id>@<org>` or `service:<name>@<org>`), and `cli:<OS user>` for `loki enterprise` tenancy commands; never a token |
+| `actor` | the name of whoever did it: the owner's (`LOKI_ACTOR`, else the account whose token file it is, else `owner`; see [authentication.md](authentication.md)), a scoped token's label (`user:<id>@<org>` or `service:<name>@<org>`), `cli:<name>` for commands that edit the store, and `loki` for what the Hub does by itself; never a token |
 | `kind` | what was done, for example `run.start`, `run.stop` |
 | `target` | what it was done to (clipped to 500 characters) |
 | `result` | the outcome, for example `ok`, `refused`, `error` |
@@ -173,15 +173,18 @@ lease state changes, halt and open-item caps, written by
 `routes/queue.ts` into the same table with `queue.` kinds); runner key trust
 and forget (`runner.key`, `runner.forget`); accuracy overrides
 (`accuracy.override`); workspace saves (`workspace.save`); checkpoint create
-and rollback; config writes; merge actions. An answer to a blocked run is
-recorded (`run.answer`) only when it is sent with a scoped token; answers sent
-with the owner token are not.
+and rollback; config writes; merge actions; every answer to a blocked run
+(`run.answer`); run removals (`run.remove`) and imports (`runs.import`).
 
 ### Reading and exporting
 
-`GET /v1/audit` needs the owner token when `LOKI_CONTROL_TOKEN` is set (scoped
-tokens cannot read it). Without a token the Control Plane listens on 127.0.0.1
-only. Rows come newest first.
+`GET /v1/audit` needs the owner token (scoped tokens cannot read it). On your own
+machine that is the file `~/.loki/control/token`; the examples below read it into
+a variable first. Rows come newest first.
+
+```bash
+LOKI_CONTROL_TOKEN=$(cat ~/.loki/control/token)
+```
 
 | Query | Meaning |
 |-------|---------|
@@ -217,7 +220,7 @@ done > hub-actions.jsonl
 A second table, `audit`, records run removals: `loki control prune`,
 `DELETE /v1/runs/<source>/<run>`, and the startup clean-up of test fixture
 runs. Each row is written before the rows it describes are deleted.
-`GET /v1/audit/summary?days=N` (default 7, loopback only without a token)
+`GET /v1/audit/summary?days=N` (default 7)
 returns counts by action and by actor over the last N days. There is no route
 that lists its rows.
 
@@ -233,8 +236,8 @@ that lists its rows.
   the `actions` table; their record is the run's event log and receipt.
 - An `actions` row can be missing: the writer never fails the action it
   records, so if the insert fails the action still happens with no row.
-- Without `LOKI_TENANCY=1`, every `actions` row has the actor `local`: the Hub
-  does not know which person acted.
+- The name of the owner is the account that holds the token file, not a company
+  sign-in: the Hub has no login page yet.
 - The receipt is signed with a key on the machine that ran the run. It shows the
   log was not changed after the seal by anyone without that key; it does not
   protect against someone who controls that machine and its key. See

@@ -6,21 +6,36 @@ route needs which scope are in [authorization.md](authorization.md).
 The classic Python dashboard server (port 57374, `/api/*`, `LOKI_ENTERPRISE_AUTH`, OIDC login) was removed in #677. Earlier versions of this page
 described that server; none of it works today. See "What does not work" below.
 
-## The owner token: LOKI_CONTROL_TOKEN
+## The owner token
 
-- With no `LOKI_CONTROL_TOKEN`, the Control Plane listens on 127.0.0.1 only and does not check who calls it. It refuses to listen on any other
-  address unless a token is set (or `LOKI_CONTROL_ALLOW_INSECURE_BIND=1`, which prints a warning).
-- With `LOKI_CONTROL_TOKEN` set, every `/v1/*` request needs `Authorization: Bearer <token>`; anything else is a 401. The comparison is
-  constant time.
-- The holder of this token is the owner of the Control Plane and can do everything, including what no role grants (see `machine` in
-  [authorization.md](authorization.md)).
+Every `/v1/*` request needs `Authorization: Bearer <token>`; anything else is a 401. There is no mode without a token, on this machine or any other, so
+another user of a shared machine cannot read your runs or start paid work through your Hub. The comparison is constant time.
 
-This is unchanged by tenancy.
+- **On your own machine** the token is a file only you can read, `~/.loki/control/token`, made when the Hub first starts. Loki's own commands read it, and
+  `loki dashboard` opens the page signed in. Loki sends it only to the Hub you started, never to another program on the same port. So do Loki's MCP tools and
+  the Python and TypeScript SDKs.
+- **A sign-in link** (`http://127.0.0.1:47821/open/...`) is what `loki control open` prints. It holds no token, works once, and stops working after ten
+  minutes, but whoever opens it first is signed in as you, so do not share it. The browser is started on a page only you can read that leads to such a
+  link, so the link is never in a process list other users of the machine can see. Each new browser tab needs one: run `loki dashboard` again.
+- **For other machines** set `LOKI_CONTROL_TOKEN` yourself, on the Hub and on each machine that reports to it. The Hub refuses to listen on any address but
+  127.0.0.1 without it, and no setting lifts that (`LOKI_CONTROL_ALLOW_INSECURE_BIND` is gone).
+- To change your token, stop the Hub, delete `~/.loki/control/token` and start it again. Open pages then need a new sign-in link.
+
+The holder of this token is the owner of the Hub and can do everything, including what no role grants (see `machine` in [authorization.md](authorization.md)).
+
+## Who an action is recorded under
+
+Each action is recorded under a name, never as `local`:
+
+- `LOKI_ACTOR` when it is set where the Hub starts;
+- else the account whose token file it is, as the system names it;
+- `owner` when the token came from `LOKI_CONTROL_TOKEN`, because such a token can be in several hands. Set `LOKI_ACTOR` beside it to name a person;
+- with tenancy, the API token's own label (below).
 
 ## Tenancy: organisations, roles and scoped API tokens (off by default)
 
 New in this release, off unless `LOKI_TENANCY=1` is set on the Control Plane process. With the switch off, nothing below is read and every
-request is answered exactly as before. With the switch on and no token created yet, the routes that existed before answer as before, with
+request is answered by the owner token alone. With the switch on and no API token created yet, the routes answer the same, with
 two differences: a workspace save also writes the store, so a save that would drop an organisation's `owner/repo` entry or give one
 repository to two organisations is refused (409); and the new routes `/v1/whoami`, `/v1/org/members`, `/v1/org/tokens` and `/v1/tenancy`
 answer.
@@ -74,19 +89,14 @@ shipping its own runs) are not built yet. A scoped token may answer a blocked ru
 a repository discovered on this Control Plane's machine, where `loki answer` reads the answer.
 
 Audit: actions taken with a scoped token are recorded in the `actions` table (`GET /v1/audit`) with the actor `user:<id>@<org>` or
-`service:<token name>@<org>` (answers, for example). Requests made as the owner are
-recorded as before (`local`, and `http` for run removal).
+`service:<token name>@<org>` (answers, for example). The owner's are recorded under the owner's name (above).
 
-With tenancy on, once a token exists the legacy `/api/*` routes refuse any API token (403; they know nothing of organisations) and `/health`
+With tenancy on, once an API token exists `/health`
 leaves out `install_path` for anyone but the owner. `loki control status` adds "tenancy on (N tokens, M active)" (or "tenancy on (tokens unreadable)" when the server cannot read its tenancy
-tables) only when the running server has `LOKI_TENANCY=1` and answers `/v1/tenancy`: on a server with `LOKI_CONTROL_TOKEN`, only when the
-shell running the command has the same `LOKI_CONTROL_TOKEN`; otherwise that part is left out. `loki answer` reads an
+tables) only when the running server has `LOKI_TENANCY=1` and answers `/v1/tenancy`: on a server started with `LOKI_CONTROL_TOKEN`, only when the
+shell running the command has the same one; otherwise that part is left out. `loki answer` reads an
 answer only from this checkout's own source directory when answers for the run exist under several (it names the others); with the switch
 off it reads them as before.
-
-Set `LOKI_CONTROL_TOKEN` on any server other people can reach. With tenancy on and no owner token, a scoped token limits whoever presents it,
-but a request with no token at all is still the owner; the server prints a warning at start, and it refuses to listen on anything but
-127.0.0.1 in that state, even with `LOKI_CONTROL_ALLOW_INSECURE_BIND=1`.
 
 Organisations and projects in the dashboard: with the switch off they come from `~/.loki/control/workspace.json`, as before. With it on they
 come from the store when it holds any organisation (else from the file), and saving the workspace in the UI writes both the file and the store.
@@ -95,9 +105,8 @@ is refused (409, naming them): repository access is removed with `loki enterpris
 
 ## What does not work
 
-- OIDC or SSO login (Google, Azure AD, Okta): not implemented. There is no login page and no identity provider integration. The only effect
-  of `LOKI_OIDC_ISSUER` with `LOKI_OIDC_CLIENT_ID` (or `LOKI_ENTERPRISE_AUTH`) is that, on a server with no `LOKI_CONTROL_TOKEN`, the legacy
-  `/api/*` routes refuse every request.
+- OIDC or SSO login (Google, Azure AD, Okta): not implemented. There is no login page and no identity provider integration; `LOKI_OIDC_*` and
+  `LOKI_ENTERPRISE_AUTH` do nothing.
 - SCIM user provisioning: not implemented. Users and memberships are created with the commands above.
 - `~/.loki/dashboard/tokens.json`: nothing reads it. Tokens from `loki enterprise token` without
   `LOKI_TENANCY=1` (the `loki_...` kind) do not authenticate anything.

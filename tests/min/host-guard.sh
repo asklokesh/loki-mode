@@ -860,4 +860,13 @@ gc_gone="$([ -n "$(cat "$GC/dir" 2>/dev/null)" ] && [ ! -e "$(cat "$GC/dir")" ] 
     && ok "guard config: a hostile session environment cannot turn the guard off; a key read is refused on the CLI and SDK routes; a rewritten config is refused; both routes deny Read of the key folder; the config is removed on exit" \
     || bad "guard config gave: $gc $gc_gone"
 
+# What the run's record says a session was given (providers/claude_flags.ts runIsolation, util/run_identity.ts policyWords): facts at every tier, no "unknown",
+# the names passed and never a value. Plants: runIsolation ignores a real GitHub token (the token cell); given maps to NAME=value (the value cell).
+iso="$(cd "$ROOT/loki-ts" && env -u LOKI_OS_SANDBOX -u LOKI_ISOLATION bun -e '
+const f = await import("./src/providers/claude_flags.ts"), c = await import("./src/util/credential_env.ts"), i = await import("./src/util/run_identity.ts");
+const base: NodeJS.ProcessEnv = { PATH: "/bin", HOME: "/h", MY_SETTING: "value-not-to-record" }; c.hardenCredentialEnv(base);
+const plain = f.runIsolation(base), held = f.runIsolation({ ...base, GH_TOKEN: "ghp_real" }), said = JSON.stringify([plain, held]);
+console.log([plain.isolation === "process, no OS sandbox", plain.network.startsWith("open"), /SSH/.test(plain.push), held.push.includes("GH_TOKEN"), plain.given.includes("MY_SETTING") && plain.given.includes("PATH"), /unknown/.test(said), /value-not-to-record|ghp_/.test(said), i.policyWords(null), i.policyWords("ab12")].join("|"));' 2>&1 | tail -1)"
+[ "$iso" = "true|true|true|true|true|false|false|no policies file was set for this run|policies file, sha256 ab12" ] && ok "the run record names the isolation, the network, the push rights, the variables given and the policy, with no unknown and no value" || bad "run record gave: $iso"
+
 finish

@@ -4,7 +4,7 @@ What an API token of the Loki Control Plane may do. How a request authenticates,
 implemented (OIDC login, SCIM) are in [authentication.md](authentication.md).
 
 Everything on this page applies only when the Control Plane runs with `LOKI_TENANCY=1`. With the switch off there are no roles or scopes: the
-`LOKI_CONTROL_TOKEN` holder (or, with no token set, anyone on 127.0.0.1) can do everything, as before.
+holder of the owner token can do everything, and nobody else can do anything ([authentication.md](authentication.md), "The owner token").
 
 Earlier versions of this page described the roles of the removed classic dashboard server (admin, operator, viewer, auditor, the `control`,
 `write`, `read` and `audit` scopes, OIDC role mapping and `.loki/config.yaml` role settings). None of that exists any more.
@@ -13,7 +13,7 @@ Earlier versions of this page described the roles of the removed classic dashboa
 
 | Actor | How | Can |
 |---|---|---|
-| Owner | holds `LOKI_CONTROL_TOKEN` (or calls a server with no token) | everything, including `machine` |
+| Owner | holds the owner token | everything, including `machine` |
 | Organisation member | a user token: the user's role in the organisation, narrowed by the token's scopes | that organisation's runs, per the scopes below |
 | Service | a service token: the token's own role, narrowed by its scopes | that organisation's runs, per the scopes below |
 
@@ -56,7 +56,7 @@ A run belongs to an organisation when its `origin_repo` is one of the organisati
 
 ## Known limits
 
-An unauthenticated caller can tell whether any API token exists, because `/health` and the legacy `/api` routes change once one does.
+An unauthenticated caller can tell whether any API token exists, because `/health` changes once one does.
 Repository names are compared case-insensitively in two places (access and removal), which matches GitHub but not a host whose names are
 case-sensitive. A single answer file for a run under another source id is still read by `loki answer` (the strict reader applies only when
 several exist). There is no command to delete a user; a user row removed by hand leaves that user's tokens working until they are revoked.

@@ -79,7 +79,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Dashboard TLS** - The Control Plane has no TLS of its own; put a TLS proxy in front of it
 - **OIDC/SSO Authentication** - Not implemented (the classic server's OIDC login was removed in #677)
 - **Roles and scoped tokens** - Owner, admin, member and viewer roles with scoped API tokens on the Control Plane, off by default (`LOKI_TENANCY=1`)
-- **Prometheus Metrics** - OpenMetrics /metrics endpoint for monitoring
+- **Prometheus Metrics** - OpenMetrics /v1/metrics endpoint for monitoring
 - **Branch Protection** - Agent sessions auto-create feature branches with PRs
 - **Log Integrity** - SHA-256 chain-hashed audit entries, detecting corruption and truncation (not tamper-proof against a writer who can recompute the chain: `docs/AUDIT-CHAIN-THREAT-MODEL.md`) (cross-file chain verification fixed v7.7.15: new `verify_all_logs()` walks rotated daily logs in mtime order; previously verify_log_integrity false-negatived on any file beyond the first-ever)
 - **Context Window Tracking** - Real-time gauge, timeline, and per-agent breakdown of context usage

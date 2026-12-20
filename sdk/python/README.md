@@ -14,7 +14,8 @@ pip install loki-mode-sdk
 from loki_mode_sdk import Client
 
 # Defaults: LOKI_CONTROL_URL, else http://127.0.0.1:47821 (LOKI_CONTROL_PORT);
-# token: LOKI_CONTROL_TOKEN.
+# token: LOKI_CONTROL_TOKEN, else your own (~/.loki/control/token) for the Hub you
+# started on this machine.
 client = Client()
 
 # Control Plane status

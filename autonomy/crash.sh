@@ -1,23 +1,9 @@
 #!/usr/bin/env bash
 # Loki Mode crash-reporting bash helpers (Phase 0: local-only, zero egress).
 #
-# This module is the single source of truth for the unified OPT-IN gate that
-# controls BOTH PostHog usage telemetry and local crash capture. It is
-# sourceable for helpers only; it executes nothing on source.
-#
-# Collection is ON by default for an individual interactive install and
-# auto-off in CI, non-interactive, LOKI_ENTERPRISE=true and LOKI_AIRGAP=true
-# contexts (see loki_collection_enabled below and docs/PRIVACY.md).
-#
-# Explicit opt-in (forces collection on, even where it would auto-off):
-#   - LOKI_TELEMETRY=on             (case-insensitive, exact word "on")
-#   - ~/.loki/config line: TELEMETRY_ENABLED=true   (written by: loki telemetry on)
-#
-# Opt-out always wins over opt-in (belt and suspenders for users who set both):
-#   - LOKI_TELEMETRY=off            (case-insensitive)
-#   - LOKI_TELEMETRY_DISABLED=true
-#   - DO_NOT_TRACK=1
-#   - ~/.loki/config line: TELEMETRY_DISABLED=true
+# Sourceable for helpers only; it executes nothing on source. Whether anything is captured is decided by
+# loki_collection_enabled in autonomy/telemetry.sh (usage reports and crash reports share one switch, off
+# until the person turns it on); without that file nothing is captured.
 #
 # All capture is best-effort: it never blocks the parent and always returns 0.
 # Phase 0 crash capture has zero network egress; local capture uses the same
@@ -32,83 +18,6 @@ _LOKI_CRASH_SH_SOURCED=1
 # Self-locate so we do not depend on the caller's SCRIPT_DIR / _LOKI_SCRIPT_DIR.
 _LOKI_CRASH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _LOKI_CRASH_CAPTURE_PY="${_LOKI_CRASH_DIR}/lib/crash_capture.py"
-
-# loki_collection_enabled: returns 0 (enabled) ONLY when the user has opted in
-# and has not also opted out. Opt-out always wins. Default is OFF (return 1).
-# This is the SINGLE source of truth for telemetry + crash collection state, and
-# its precedence MUST be mirrored by _is_enabled in dashboard/telemetry.py and
-# _loki_telemetry_enabled in autonomy/telemetry.sh.
-#
-# Precedence (MUST mirror _loki_telemetry_enabled in autonomy/telemetry.sh and
-# _is_enabled in dashboard/telemetry.py):
-#   1. Any opt-out flag present     -> OFF (hard kill, always wins)
-#   2. Else explicit opt-in present -> ON (force-on, even in CI/enterprise)
-#   3. Else enterprise/CI/air-gapped -> OFF (auto-off, safe out of the box)
-#   4. Else (individual default)    -> ON (anonymous diagnostics, disclosed once)
-
-# _loki_collection_auto_off: enterprise / CI / air-gapped / non-interactive
-# detection. Defined here too (not only telemetry.sh) because autonomy/loki sources
-# crash.sh but not telemetry.sh. Guarded so a single definition wins if both load.
-# This list MUST stay in sync with _loki_telemetry_auto_off (telemetry.sh) and
-# dashboard/telemetry.py.
-if ! declare -f _loki_collection_auto_off >/dev/null 2>&1; then
-_loki_collection_auto_off() {
-    [ "${CI:-}" = "true" ] && return 0
-    [ -n "${GITHUB_ACTIONS:-}" ] && return 0
-    [ -n "${GITLAB_CI:-}" ] && return 0
-    [ -n "${BUILDKITE:-}" ] && return 0
-    [ -n "${JENKINS_URL:-}" ] && return 0
-    [ -n "${TEAMCITY_VERSION:-}" ] && return 0
-    [ "${CONTINUOUS_INTEGRATION:-}" = "true" ] && return 0
-    [ "${LOKI_ENTERPRISE:-}" = "true" ] && return 0
-    [ "${LOKI_AIRGAP:-}" = "true" ] && return 0
-    # Non-interactive detection (council cH_r1 AC2). MUST match
-    # _loki_telemetry_auto_off (telemetry.sh) and _auto_off (dashboard/telemetry.py):
-    # trust the explicit LOKI_TTY_INTERACTIVE signal resolved once at the entry
-    # point; fall back to a live `-t` probe only when the signal is unset (isolated
-    # unit test that bypassed the entry point). A fresh `-t` probe in an
-    # FD-detached subshell would wrongly auto-off a real interactive user.
-    if [ -n "${LOKI_TTY_INTERACTIVE:-}" ]; then
-        [ "${LOKI_TTY_INTERACTIVE}" = "1" ] && return 1
-        return 0
-    fi
-    if [ ! -t 1 ] && [ ! -t 0 ]; then
-        return 0
-    fi
-    return 1
-}
-fi
-
-loki_collection_enabled() {
-    local telem_lower
-    telem_lower="$(printf '%s' "${LOKI_TELEMETRY:-}" | tr '[:upper:]' '[:lower:]')"
-
-    # --- 1. Opt-out always wins ---
-    # Env: LOKI_TELEMETRY=off (case-insensitive)
-    [ "$telem_lower" = "off" ] && return 1
-    # Env: LOKI_TELEMETRY_DISABLED=true
-    [ "${LOKI_TELEMETRY_DISABLED:-}" = "true" ] && return 1
-    # Env: DO_NOT_TRACK=1 (community standard)
-    [ "${DO_NOT_TRACK:-}" = "1" ] && return 1
-    # Persistent opt-out in ~/.loki/config.
-    if [ -f "${HOME}/.loki/config" ] && grep -q "^TELEMETRY_DISABLED=true" "${HOME}/.loki/config" 2>/dev/null; then
-        return 1
-    fi
-
-    # --- 2. Explicit opt-in forces ON (overrides the enterprise/CI auto-off) ---
-    # Env: LOKI_TELEMETRY=on (case-insensitive, exact word "on").
-    [ "$telem_lower" = "on" ] && return 0
-    # Persistent opt-in in ~/.loki/config (written by: loki telemetry on).
-    if [ -f "${HOME}/.loki/config" ] && grep -q "^TELEMETRY_ENABLED=true" "${HOME}/.loki/config" 2>/dev/null; then
-        return 0
-    fi
-
-    # --- 3. Enterprise / CI / air-gapped: auto-off (safe out of the box) ---
-    _loki_collection_auto_off && return 1
-
-    # --- 4. Individual interactive default: ON (anonymous diagnostics) ---
-    return 0
-}
 
 # _loki_crash_python: resolve a python3 interpreter, or return 1 if absent.
 _loki_crash_python() {

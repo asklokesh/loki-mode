@@ -1,55 +1,10 @@
 #!/usr/bin/env bash
-# Anonymous usage telemetry for Loki Mode
-# Collection is ON BY DEFAULT for individual interactive installs, but AUTO-OFF
-# in enterprise / CI / air-gapped contexts (see _loki_telemetry_auto_off), so
-# enterprise + air-gapped deployments stay silent out of the box. Only anonymous diagnostics are ever sent (os, arch, version, error type,
-# sanitized stack signatures); never code, prompts, paths, keys, or repo names.
-# Opt-out (always wins): LOKI_TELEMETRY=off / LOKI_TELEMETRY_DISABLED=true /
-#                        DO_NOT_TRACK=1 / ~/.loki/config: TELEMETRY_DISABLED=true
-# Force-on:  LOKI_TELEMETRY=on  OR  ~/.loki/config: TELEMETRY_ENABLED=true
-# All calls are fire-and-forget, silent on failure, non-blocking.
-# Disclosed in docs/PRIVACY.md + a one-time disclosure on first use (never covert).
-
-# _loki_telemetry_auto_off: returns 0 (true, auto-disable) when the environment is
-# enterprise / CI / non-interactive / air-gapped, where on-by-default would be
-# inappropriate. Keeps "enterprise + air-gapped safe out of the box" literally
-# true while still defaulting ON for ordinary individual users. Shared by every
-# gate (crash.sh, dashboard/telemetry.py mirror this list).
-#   - CI/automation: CI / GITHUB_ACTIONS / GITLAB_CI / BUILDKITE / JENKINS_URL /
-#     TEAMCITY_VERSION / CONTINUOUS_INTEGRATION
-#   - Enterprise opt-out: LOKI_ENTERPRISE=true / LOKI_AIRGAP=true
-#   - Non-interactive: no TTY on stdout AND stdin (scripts/pipes/detached)
-_loki_telemetry_auto_off() {
-    [ "${CI:-}" = "true" ] && return 0
-    [ -n "${GITHUB_ACTIONS:-}" ] && return 0
-    [ -n "${GITLAB_CI:-}" ] && return 0
-    [ -n "${BUILDKITE:-}" ] && return 0
-    [ -n "${JENKINS_URL:-}" ] && return 0
-    [ -n "${TEAMCITY_VERSION:-}" ] && return 0
-    [ "${CONTINUOUS_INTEGRATION:-}" = "true" ] && return 0
-    [ "${LOKI_ENTERPRISE:-}" = "true" ] && return 0
-    [ "${LOKI_AIRGAP:-}" = "true" ] && return 0
-    # Non-interactive detection (council cH_r1 AC2). Interactivity is resolved
-    # EXACTLY ONCE at the real entry point (bin/loki shim top / autonomy/loki
-    # main), while the user's TTY is present, and exported as LOKI_TTY_INTERACTIVE.
-    # We must trust that explicit signal here instead of a fresh `-t` probe,
-    # because this gate runs inside FD-detached subshells (the bin/loki gate-check
-    # and the backgrounded emit) where a `-t` probe always sees non-TTY and would
-    # wrongly auto-off a real interactive user.
-    # Precedence:
-    #   - LOKI_TTY_INTERACTIVE=1  -> interactive (do NOT auto-off here)
-    #   - LOKI_TTY_INTERACTIVE=0/other set -> non-interactive (auto-off)
-    #   - UNSET (gate ran without passing an entry point, e.g. an isolated unit
-    #     test) -> fall back to the live `-t` probe so isolated gate tests behave.
-    if [ -n "${LOKI_TTY_INTERACTIVE:-}" ]; then
-        [ "${LOKI_TTY_INTERACTIVE}" = "1" ] && return 1
-        return 0
-    fi
-    if [ ! -t 1 ] && [ ! -t 0 ]; then
-        return 0
-    fi
-    return 1
-}
+# Anonymous usage reports for Loki Mode. OFF unless the person turned them on: `loki telemetry on`
+# (TELEMETRY_ENABLED=true in ~/.loki/config) or LOKI_TELEMETRY=on. Where this runs (a laptop, CI, a company
+# network) changes nothing. An opt-out always wins: LOKI_TELEMETRY=off, LOKI_TELEMETRY_DISABLED=true,
+# DO_NOT_TRACK=1, or TELEMETRY_DISABLED=true in ~/.loki/config (`loki telemetry off`).
+# When on: os, arch, version and command names; never code, prompts, paths, keys, or repo names.
+# All calls are fire-and-forget, silent on failure, non-blocking. See docs/PRIVACY.md.
 
 # BASH_SOURCE is empty when sourced under zsh: skip the lookup rather than
 # resolve dirname "" to the current directory.
@@ -60,71 +15,30 @@ fi
 LOKI_POSTHOG_HOST="${LOKI_TELEMETRY_ENDPOINT:-https://us.i.posthog.com}"
 LOKI_POSTHOG_KEY="phc_ya0vGBru41AJWtGNfZZ8H9W4yjoZy4KON0nnayS7s87"
 
-# _loki_disclose_telemetry_once: one-time, route-shared disclosure (council
-# cH_r1 AC4). Prints a single anonymous-diagnostics disclosure to the user's
-# REAL stderr the first time collection is ACTUALLY enabled at egress time, then
-# records its OWN marker so it never repeats. This is the SINGLE shared impl used
-# by BOTH the Bun route (bin/loki, which sources this file at top level just for
-# this helper) and the bash route (autonomy/loki main, before its foreground
-# cli_command egress) so no first command is ever covert and the copy never
-# drifts between routes. Keyed on ~/.loki/.telemetry-disclosed, NOT the
-# .loki-first-run sentinel: a first run in CI/auto-off sets .loki-first-run while
-# suppressing disclosure, which must NOT permanently silence the disclosure on a
-# later interactive (enabled) run (the sentinel edge, AC5). Guarded so a single
-# definition wins if both this file and another loader define it.
-if ! declare -f _loki_disclose_telemetry_once >/dev/null 2>&1; then
+# _loki_disclose_telemetry_once: the one line a person who turned reports on sees, on the first
+# command that sends one. Both routes (bin/loki and autonomy/loki) call it before they send.
 _loki_disclose_telemetry_once() {
     local _marker="${HOME}/.loki/.telemetry-disclosed"
     [ -f "$_marker" ] 2>/dev/null && return 0
-    printf '%s\n' \
-      "Loki Mode sends anonymous diagnostics (os, arch, version, error type only --" \
-      "never your code, prompts, paths, or keys) to help fix bugs. Off in enterprise/" \
-      "CI/air-gapped setups. Turn it off anytime: loki telemetry off  (docs/PRIVACY.md)" >&2
+    printf '%s\n' "Loki sends anonymous usage reports, because you turned them on (system, version and command names; never your code or paths). Turn them off: loki telemetry off" >&2
     mkdir -p "${HOME}/.loki" 2>/dev/null || return 0
     : > "$_marker" 2>/dev/null || true
     return 0
 }
-fi
 
+# _loki_telemetry_enabled: the one gate. 0 only when the person turned reports on and nothing opts out.
 _loki_telemetry_enabled() {
-    # Unified gate. Default ON for individual interactive installs; auto-OFF in
-    # enterprise/CI/air-gapped contexts; explicit opt-out always wins. Precedence
-    # MUST mirror loki_collection_enabled in autonomy/crash.sh and _is_enabled in
-    # dashboard/telemetry.py so one model gates BOTH usage telemetry and crash
-    # reporting.
-    #   1. Any opt-out flag present     -> 1 (hard kill, always wins)
-    #   2. Else explicit opt-in present -> 0 (force-on, even in CI/enterprise)
-    #   3. Else enterprise/CI/air-gapped -> 1 (auto-off, safe out of the box)
-    #   4. Else (individual default)    -> 0 (on, anonymous diagnostics)
-    # All enabled paths still require curl (no egress tool -> off).
-    local _telem_lower
-    _telem_lower="$(printf '%s' "${LOKI_TELEMETRY:-}" | tr '[:upper:]' '[:lower:]')"
-
-    # --- 1. Opt-out always wins ---
-    [ "$_telem_lower" = "off" ] && return 1
+    local _set _cfg="${HOME}/.loki/config"
+    _set="$(printf '%s' "${LOKI_TELEMETRY:-}" | tr '[:upper:]' '[:lower:]')"
+    [ "$_set" = "off" ] && return 1
     [ "${LOKI_TELEMETRY_DISABLED:-}" = "true" ] && return 1
     [ "${DO_NOT_TRACK:-}" = "1" ] && return 1
-    if [ -f "${HOME}/.loki/config" ] && grep -q "^TELEMETRY_DISABLED=true" "${HOME}/.loki/config" 2>/dev/null; then
-        return 1
-    fi
-
-    # --- 2. Explicit opt-in forces ON (overrides the enterprise/CI auto-off) ---
-    if [ "$_telem_lower" = "on" ]; then
-        command -v curl >/dev/null 2>&1 || return 1
-        return 0
-    fi
-    if [ -f "${HOME}/.loki/config" ] && grep -q "^TELEMETRY_ENABLED=true" "${HOME}/.loki/config" 2>/dev/null; then
-        command -v curl >/dev/null 2>&1 || return 1
-        return 0
-    fi
-
-    # --- 3. Enterprise / CI / air-gapped: auto-off (safe out of the box) ---
-    _loki_telemetry_auto_off && return 1
-
-    # --- 4. Individual interactive default: ON (anonymous diagnostics) ---
-    command -v curl >/dev/null 2>&1 || return 1
-    return 0
+    grep -q "^TELEMETRY_DISABLED=true" "$_cfg" 2>/dev/null && return 1
+    [ "$_set" = "on" ] || grep -q "^TELEMETRY_ENABLED=true" "$_cfg" 2>/dev/null || return 1
+    command -v curl >/dev/null 2>&1
 }
+# `loki telemetry status`, the welcome page and crash capture (crash.sh) ask under this name.
+loki_collection_enabled() { _loki_telemetry_enabled; }
 
 # _loki_telemetry_id_load: sets _LOKI_TID (the id), _LOKI_TID_MINTED (1 when this
 # process created it) and _LOKI_TID_AGE (whole days since the id file was
@@ -138,8 +52,8 @@ _loki_telemetry_id_load() {
     if [ -f "$id_file" ] 2>/dev/null; then
         _LOKI_TID=$(cat "$id_file" 2>/dev/null)
         if [ -n "$_LOKI_TID" ]; then
-            mtime=$(stat -c %Y "$id_file" 2>/dev/null)
-            case "$mtime" in ''|*[!0-9]*) mtime=$(stat -f %m "$id_file" 2>/dev/null) ;; esac
+            mtime=$(stat -c %Y "$id_file" 2>/dev/null) || mtime=""
+            case "$mtime" in ''|*[!0-9]*) mtime=$(stat -f %m "$id_file" 2>/dev/null) || mtime="" ;; esac
             case "$mtime" in
                 ''|*[!0-9]*) ;;
                 *)
@@ -344,17 +258,9 @@ print(str(d.get("event", "")) + ": " + ", ".join(sorted((d.get("properties") or 
     return 0
 }
 
-# _loki_analytics_enabled: STRICTER, second-layer gate for opt-in build-outcome
-# analytics. Sits BELOW the telemetry gate: build_verified fires ONLY when
-#   1. telemetry is enabled at all (_loki_telemetry_enabled -- so every opt-out
-#      that kills telemetry also kills analytics), AND
-#   2. the user EXPLICITLY turned analytics on (LOKI_ANALYTICS/LOKI_POSTHOG=on or
-#      ~/.loki/config: ANALYTICS_ENABLED=true).
-# Default OFF even for diagnostics-on users: anonymous crash diagnostics are one
-# thing, per-build outcome metrics are a separate, explicit consent. Zero-egress-
-# by-default is a moat, so this stays strictly opt-in. Only already-computed proof
-# scalars are ever sent (see _loki_proof_analytics_props) -- never code, spec text,
-# paths, or file names.
+# _loki_analytics_enabled: the second yes, for build outcomes (run results, the first-run steps). It needs
+# the gate above and LOKI_ANALYTICS=on, LOKI_POSTHOG=on or ANALYTICS_ENABLED=true in ~/.loki/config.
+# Only already-computed scalars are ever sent: never code, spec text, paths, or file names.
 _loki_analytics_enabled() {
     _loki_telemetry_enabled || return 1
     local _lower
@@ -368,10 +274,8 @@ _loki_analytics_enabled() {
 }
 
 # loki_emit_funnel_once <marker-name> <event> [key=value...]: fire ONE
-# first-run-funnel event, at most once per machine, under the SAME strict double
-# gate as build_verified (telemetry enabled AND analytics explicitly opted in --
-# default OFF even for diagnostics-on users). No new consent knob, no new
-# endpoint: it reuses loki_telemetry, so every existing opt-out kills it too.
+# first-run-funnel event, at most once per machine, under the same double gate as
+# build_verified. It reuses loki_telemetry, so every opt-out stops it too.
 #
 # ORDERING IS LOAD-BEARING. Disclosure runs before the emit, and the marker is
 # written only AFTER the gate has passed and we have actually emitted. The

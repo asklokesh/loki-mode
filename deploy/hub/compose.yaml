@@ -4,8 +4,7 @@
 #   docker compose -f deploy/hub/compose.yaml up -d --build
 #   curl -fsS http://127.0.0.1:47821/ready
 # Without LOKI_CONTROL_TOKEN, `docker compose` refuses before it creates anything (the :? below); the
-# server itself also exits 2 on its 0.0.0.0 bind without a token. LOKI_CONTROL_ALLOW_INSECURE_BIND is
-# deliberately not passed through.
+# server itself also exits 2 on its 0.0.0.0 bind without a token.
 # The port is published on 127.0.0.1 only. To serve other machines set LOKI_HUB_BIND=0.0.0.0 (or one
 # interface address) and put TLS in front (a reverse proxy); the token travels in a header.
 # One SQLite store, one writer: never run two of these against the same volume.

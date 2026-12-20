@@ -32,15 +32,6 @@ export type ProviderInvocation = {
   // true ONLY for the main session call (Loki 10 sets it in the session
   // child); subcalls leave it false.
   mainLoop?: boolean;
-  // Session-continuity Phase 2 (GitHub #165): true on the FIRST main-loop call
-  // of a RESTARTED run (the prior run was interrupted, non-terminal). With
-  // LOKI_RESUME_SESSION=1 this is the single call that emits `claude --resume
-  // <stored-uuid>` instead of the per-iteration stamp; the caller must clear it
-  // after that one call so later iterations revert to normal (no resume chain).
-  // Defaults to false. Mirrors the bash _LOKI_RESTARTED_RUN + _LOKI_RESUME_CONSUMED
-  // snapshot/latch.
-  // No caller sets this field today; providers.ts honors it. See #165.
-  resumeFirstCall?: boolean;
   // Text-only call: the model gets no tools and cannot edit anything, and no
   // project settings load. Mirrors the bash text-only roles in
   // autonomy/lib/claude-flags.sh loki_lean_child_flags (--tools=). Honoured by

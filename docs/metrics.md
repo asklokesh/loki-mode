@@ -7,13 +7,11 @@ Plane (the Hub).
 
 ```bash
 loki control serve                        # or loki dashboard
-curl http://127.0.0.1:47821/v1/metrics   # loki metrics prometheus prints the same
+curl -H "Authorization: Bearer $(cat ~/.loki/control/token)" http://127.0.0.1:47821/v1/metrics   # loki metrics prometheus prints the same
 ```
 
-`GET /v1/metrics` (and `/metrics` for older scrapers) returns
-`text/plain; version=0.0.4`. Without `LOKI_CONTROL_TOKEN` it answers loopback
-requests only (403 otherwise); with a token set, send it as a bearer token. A
-directory with no `.loki/` answers the single line `# loki_up 0`.
+`GET /v1/metrics` returns `text/plain; version=0.0.4`. Point a scraper at that
+path (`/metrics` is gone) and give it the token as a bearer token. A directory with no `.loki/` answers the single line `# loki_up 0`.
 
 ## Metrics
 

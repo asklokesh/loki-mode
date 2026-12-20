@@ -24,13 +24,6 @@ class EventStream:
     def __init__(self, client: AutonomiClient) -> None:
         self._client = client
 
-    def _run_key(self, run_id: str) -> str:
-        if ":" in run_id:
-            return run_id
-        # A bare run id: the Control Plane names it source:run.
-        result = self._client._get(f"/api/v2/runs/{urllib.parse.quote(run_id, safe='')}")
-        return str((result or {}).get("id", run_id))
-
     def poll_events(
         self,
         run_id: str,
@@ -42,7 +35,7 @@ class EventStream:
         since is an event sequence number (the id of the last RunEvent you
         read) or an ISO timestamp; events at or before it are skipped.
         """
-        key = self._run_key(run_id)
+        key = run_id if ":" in run_id else self._client.get_run(run_id).id  # the Control Plane names a run source:run
         source, _, run = key.partition(":")
         path = f"/v1/runs/{urllib.parse.quote(source, safe='')}/{urllib.parse.quote(run, safe='')}/events"
         after: Optional[str] = since if since is not None and since.isdigit() else None

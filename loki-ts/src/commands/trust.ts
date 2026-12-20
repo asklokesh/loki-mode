@@ -13,6 +13,7 @@
 //
 // Exit codes: 0 on success (including insufficient/empty history), 1 only on a
 // flag parse error.
+import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import {
   computeTrajectory,
   formatTrajectoryHuman,
@@ -415,7 +416,7 @@ export function runTrust(args: readonly string[], stdin?: string, extra?: { json
 }
 
 // ---- D3 accuracy ledger in the CLI (LOKI_OUTCOMES_SOURCE=control; unset, nothing below runs and both commands print what they always did) ----
-// The ledger is the accuracy block of the Control Plane's GET /v1/stats/outcomes (owner token in LOKI_CONTROL_TOKEN when the server has one).
+// The ledger is the accuracy block of the Control Plane's GET /v1/stats/outcomes (with the owner token, util/credential_env.ts hubHeaders).
 // The Control Plane is LOKI_CONTROL_URL, else the running instance this install recorded (discoverControlUrl, as `loki queue` finds it); it is never
 // started or restarted from here. `loki trust --check` keeps its decision and exit code from the local Seal record (lead decision 8) and reads no
 // Control Plane even with the switch on.
@@ -428,7 +429,7 @@ export interface Ledger { url: string; accuracy: { min_sample: number; changes: 
 
 /** The Control Plane URL (LOKI_CONTROL_URL, else the recorded running instance), or the one-line reason there is none. */
 async function controlUrlOf(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<{ url: string } | string> {
-  let url: string | null = env.LOKI_CONTROL_URL ? env.LOKI_CONTROL_URL.trim().replace(/\/+$/, "") : null;
+  let url: string | null = env.LOKI_CONTROL_URL ? hubUrl(env, env.LOKI_CONTROL_URL) : null;
   if (!url && env.LOKI_CONTROL !== "0") {
     try {
       const { discoverControlUrl } = await import("../../../packages/control-plane/src/shipper/discover.ts");
@@ -445,8 +446,8 @@ export async function fetchLedger(env: NodeJS.ProcessEnv = process.env, fetchImp
   if (typeof cu === "string") return cu;
   const url = cu.url;
   try {
-    const r = await fetchImpl(`${url}/v1/stats/outcomes`, { headers: env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}, signal: AbortSignal.timeout(3000) });
-    if (r.status === 401 || r.status === 403) return `the Control Plane at ${url} refused the request (HTTP ${r.status}; the ledger needs the owner token in LOKI_CONTROL_TOKEN)`;
+    const r = await fetchImpl(`${url}/v1/stats/outcomes`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(3000) });
+    if (r.status === 401 || r.status === 403) return `the Control Plane at ${url} refused the request (HTTP ${r.status}; the ledger needs that Hub's owner token in LOKI_CONTROL_TOKEN)`;
     if (r.status !== 200) return `the Control Plane at ${url} answered HTTP ${r.status}`;
     const acc = ((await r.json()) as { accuracy?: unknown }).accuracy as Ledger["accuracy"] | { error?: unknown } | undefined;
     if (!acc || typeof acc !== "object") return `the Control Plane at ${url} has no accuracy ledger (an older version)`;
@@ -518,7 +519,7 @@ export async function runOutcomesOverride(args: readonly string[], fetchImpl: ty
   const by = /^[A-Za-z0-9._@-]{1,64}$/.test(process.env.USER ?? "") ? process.env.USER : undefined;
   const outcome = kinds[0] === "--reverted" ? "reverted" : kinds[0] === "--not-reverted" ? "not_reverted" : "clear";
   try {
-    const r = await fetchImpl(`${cu.url}/v1/stats/accuracy/override`, { method: "POST", headers: { "content-type": "application/json", ...(process.env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${process.env.LOKI_CONTROL_TOKEN}` } : {}) }, body: JSON.stringify({ pr_url: url, outcome, reason, ...(by ? { by } : {}) }), signal: AbortSignal.timeout(5000) });
+    const r = await fetchImpl(`${cu.url}/v1/stats/accuracy/override`, { method: "POST", headers: { "content-type": "application/json", ...hubHeaders(process.env, cu.url) }, body: JSON.stringify({ pr_url: url, outcome, reason, ...(by ? { by } : {}) }), signal: AbortSignal.timeout(5000) });
     const b = (await r.json().catch(() => ({}))) as { error?: unknown; pr_key?: unknown; by?: unknown; at?: unknown };
     if (r.status !== 200) { process.stderr.write(`loki outcomes override: the Control Plane at ${cu.url} refused it (HTTP ${r.status}${typeof b.error === "string" ? `: ${b.error}` : ""}); nothing recorded\n`); return 1; }
     process.stdout.write(`override recorded: ${String(b.pr_key)} ${outcome === "clear" ? "override cleared" : `-> ${outcome}`} by ${String(b.by)} at ${String(b.at)}\n`);

@@ -1,6 +1,6 @@
 {{- if .Values.observability.serviceMonitor.enabled }}
-# Prometheus ServiceMonitor for the control-plane /metrics endpoint
-# (dashboard/server.py exposes GET /metrics). Gated on
+# Prometheus ServiceMonitor for the Control Plane's GET /v1/metrics, sent with
+# the owner token from the release's control token Secret. Gated on
 # observability.serviceMonitor.enabled. Requires the prometheus-operator CRDs
 # (monitoring.coreos.com/v1); without them this manifest will not apply.
 # Selects the control-plane Service by its selector labels and scrapes its named
@@ -21,6 +21,10 @@ spec:
       {{- include "autonomi.controlplane.selectorLabels" . | nindent 6 }}
   endpoints:
     - port: http
-      path: /metrics
+      path: /v1/metrics
+      authorization:
+        credentials:
+          name: {{ include "autonomi.controlTokenSecretName" . }}
+          key: {{ .Values.secrets.controlTokenKey | default "LOKI_CONTROL_TOKEN" | quote }}
       interval: {{ .Values.observability.serviceMonitor.interval }}
 {{- end }}

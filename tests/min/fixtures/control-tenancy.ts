@@ -1,7 +1,7 @@
 // Driver for tests/min/control-ui.sh: Control Plane tenancy (lane A4, LOKI_TENANCY=1). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-ui.ts drives the dashboard's view logic and Start route; no fixture owns the Control Plane's auth, organisations or tokens.
-// Everything runs in-process on SQLite files under the temp directory given as argv[3]; no server is bound, no run is started, nothing is spawned
-// (the one per-run write route used, stop, refuses before its handler because no repository is registered).
+// Everything runs in-process on SQLite files under the temp directory given as argv[3], but for one real server (serve.ts) on a free port with a home of
+// its own, for the token file; no run is started (the one per-run write route used, stop, refuses before its handler because no repository is registered).
 // Usage: bun control-tenancy.ts <repo root> <temp dir>
 //
 // Planted defects used to prove these legs can fail (run 2026-12-08, each applied to one file after commit 1054cc8b3 and restored with git checkout;
@@ -20,7 +20,8 @@
 // Review 3 (lead decision): scoped ingest was removed, so P9, P19, P20 and the review-2 source-claim plants targeted code that no longer
 //   exists. Planted (run 2026-12-09, all red): P25 auth.ts: POST /v1/ingest back to runs:write; P26 db/tenancy.ts: ingest back in SCOPES;
 //   P27 app.ts: the answer guard without the local-repository check.
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!;
 process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json");
@@ -97,8 +98,7 @@ const MATRIX: [string, string, unknown?][] = [
   ["GET", "/v1/runs/srcB/rb1/events"], ["GET", "/v1/runs/nope/nope"], ["GET", "/v1/audit"], ["GET", "/v1/workspace"], ["GET", "/v1/cost/repos"],
   ["GET", "/v1/fleet/summary"], ["GET", "/v1/nope"], ["POST", "/v1/runs/srcA/ra1/answer", { answer: "x" }], ["POST", "/v1/runs/srcA/ra1/stop", {}],
   ["POST", "/v1/ingest", { source: "srcA", run_id: "ra1", events: [started("ra1", "acme/api")] }], ["DELETE", "/v1/runs/srcN/rn1", {}],
-  ["GET", "/api/status"], ["GET", "/api/v2/runs"],
-];
+  ];
 const sweep = async (t: App, headers: (string | undefined)[]) => {
   const res: string[] = [];
   for (const h of headers) for (const [m, p, b] of MATRIX) { const r = await call(t, m, p, { tok: h, body: b }); res.push(`${h ?? "-"} ${m} ${p} ${r.status} ${r.text.replace(/"(pid|install_path|db|ts|received_at|generated_at|now|elapsed_s|uptime_seconds)":("[^"]*"|[\d.]+)/g, "")}`); }
@@ -115,17 +115,15 @@ await leg("switch off (with a token set): every 11.208.0 route answers the same 
   eq((await call(offData, "GET", "/v1/runs", { tok: tk.alice.token })).status, 401, "valid scoped token with the switch off");
   eq((await call(offData, "GET", "/v1/whoami", { tok: OWNER })).status, 404, "tenancy routes are not mounted");
   const actors = offData.db.$client.query("select distinct actor from actions").all().map((r: { actor: string }) => r.actor);
-  eq(actors, ["local"], "audit actor with the switch off");
+  eq(actors, ["owner"], "audit actor with the switch off");
   off.close(); offData.close();
 });
-await leg("switch on with no organisation, user or token: every 11.208.0 route answers as with the switch off (token set and tokenless)", async () => {
-  for (const token of [OWNER, undefined]) {
-    const off = mk({ token }), on = mk({ token, tenancy: true });
-    await seed(off, token); await seed(on, token);
-    const H = [undefined, OWNER, "wrong", "lkt_000000000000_" + "a".repeat(43)];
-    eq(diff(await sweep(off, H), await sweep(on, H)), [], `on-empty vs off (token ${token ? "set" : "unset"})`);
-    off.close(); on.close();
-  }
+await leg("switch on with no organisation, user or token: every route answers as with the switch off", async () => {
+  const off = mk({ token: OWNER }), on = mk({ token: OWNER, tenancy: true });
+  await seed(off, OWNER); await seed(on, OWNER);
+  const H = [undefined, OWNER, "wrong", "lkt_000000000000_" + "a".repeat(43)];
+  eq(diff(await sweep(off, H), await sweep(on, H)), [], "on-empty vs off");
+  off.close(); on.close();
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -269,7 +267,7 @@ await leg("threat: a revoked token, an expired token and a removed member's toke
   eq((await call(t, "GET", "/v1/runs", { tok: x.token })).status, 200, "fresh token works");
   ten.revokeToken(t.db, { ref: "temp", orgId: "acme" });
   const r = await call(t, "GET", "/v1/runs", { tok: x.token });
-  eq([r.status, r.json], [401, { error: "unauthorized" }], "revoked");
+  eq([r.status, r.json.code], [401, "token_required"], "revoked");
   const old = ten.createToken(t.db, { orgId: "acme", name: "old", userId: "alice", expiresDays: 1, at: new Date(Date.now() - 2 * 86_400_000) });
   eq([(await call(t, "GET", "/v1/runs", { tok: old.token })).status], [401], "expired");
   const odd = ten.createToken(t.db, { orgId: "acme", name: "odd-expiry", userId: "alice", expiresDays: 30 });
@@ -364,19 +362,20 @@ await leg("threat: no token, secret or hash appears in any response body, audit 
   for (const s of [...secrets(), ...hashes()]) ok(!hay.includes(s), `found a secret or hash: ${s.slice(0, 8)}...`);
   ok(lines.join("").includes("alice-laptop"), "the list itself printed");
 });
-await leg("audit and actions rows record the real actor of a scoped request, on a non-loopback server too; the owner's rows are as before", async () => {
+await leg("audit and actions rows record the real actor of a scoped request, on a non-loopback server too, and the owner's answers and removals are recorded like any other action", async () => {
   const u = mk({ token: OWNER, tenancy: true, loopbackOnly: false }); await seed(u, OWNER); const k = tenants(u.db);
   await call(u, "POST", "/v1/runs/srcA/ra1/answer", { tok: k.alice.token, body: { answer: "x" } });
   await call(u, "POST", "/v1/runs/srcA/ra1/answer", { tok: OWNER, body: { answer: "x" } });
   const rows = u.db.$client.query("select actor, kind, target, result from actions order by id").all();
-  eq(rows.map((r: { actor: string; kind: string; result: string }) => `${r.actor} ${r.kind} ${r.result}`), ["user:alice@acme run.answer 403"], "rows (the owner's answer writes none, as before)");
+  eq(rows.map((r: { actor: string; kind: string; result: string }) => `${r.actor} ${r.kind} ${r.result}`), ["user:alice@acme run.answer 403", "owner run.answer 409"], "rows");
   u.close();
   const mark = t.db.$client.query("select max(id) m from actions").get().m ?? 0;
   await call(t, "POST", "/v1/runs/srcA/ra1/stop", { tok: OWNER, body: {} });
-  eq(t.db.$client.query("select actor, kind from actions where id > ?").all(mark), [{ actor: "local", kind: "run.stop" }], "the owner's stop row is as before");
+  eq(t.db.$client.query("select actor, kind from actions where id > ?").all(mark), [{ actor: "owner", kind: "run.stop" }], "the owner's stop row");
   const del = await call(t, "DELETE", "/v1/runs/srcN/rn1", { tok: OWNER, body: {} });
   eq(del.status, 200, "owner removes a run");
-  eq(t.db.$client.query("select actor from audit where action = 'run.remove' and json_extract(detail, '$.run_id') = 'rn1'").all().map((r: { actor: string }) => r.actor), ["http"], "removal audit actor for the owner is unchanged");
+  eq(t.db.$client.query("select actor from audit where action = 'run.remove' and json_extract(detail, '$.run_id') = 'rn1'").all().map((r: { actor: string }) => r.actor), ["owner"], "the removal names who did it");
+  eq(t.db.$client.query("select actor, target, result from actions where kind = 'run.remove'").all(), [{ actor: "owner", target: "srcN/rn1", result: "ok" }], "a removal is in the audit list too");
 });
 await leg("threat: a route another lane adds without declaring a scope is refused to scoped tokens and allowed to the owner", async () => {
   (routeModules as unknown as ((c: { app: { get: (p: string, h: (c: { json: (b: unknown) => Response }) => Response) => void } }) => void)[]).push((ctx) => ctx.app.get("/v1/added-by-another-lane", (c) => c.json({ changes: ["secret-change-of-beta"] })));
@@ -388,6 +387,14 @@ await leg("threat: a route another lane adds without declaring a scope is refuse
     eq((await call(u, "GET", "/v1/added-by-another-lane", { tok: OWNER })).status, 200, "owner on an undeclared route");
     u.close();
   } finally { (routeModules as unknown as unknown[]).pop(); }
+});
+await leg("a run id without its source finds the newest such run the caller may see, and another organisation's stays unknown", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db);
+  for (const [s, repo, ts] of [["s1", "acme/api", "2026-12-01"], ["s2", "beta/web", "2026-12-02"]] as const) eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: s, run_id: "same", events: [{ ...started("same", repo), ts: `${ts}T00:00:00.000Z` }] } })).status, 200, "ingest");
+  const of = async (tok: string, id = "same") => { const r = await call(u, "GET", `/v1/runs/${id}`, { tok }); return r.json.source_id ?? r.json.code; };
+  eq([await of(OWNER), await of(k.alice.token), await of(OWNER, "none")], ["s2", "s1", "run_not_found"], "owner, acme, an unknown id"); // plant: the runInOrg test dropped from app.ts
+  u.db.$client.exec("delete from runs where source_id = 's1'");
+  eq(await of(k.alice.token), "run_not_found", "only the other organisation has it"); u.close();
 });
 await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES), so none is closed to tokens by accident", () => {
   const declared = new Set(auth.ROUTE_SCOPES.map(([m, p]: [string, string]) => `${m} ${p}`));
@@ -408,46 +415,123 @@ await leg("org routes: whoami names the actor, org, role and scopes; members for
   ok((tl.json.tokens as { org_id: string }[]).every((x) => x.org_id === "acme") && !tl.text.includes("secret_sha256") && !tl.text.includes("bob-admin"), "acme tokens only, no hash field");
   eq((await call(t, "GET", "/v1/whoami", { tok: OWNER })).json, { kind: "owner" }, "owner whoami");
 });
-await leg("tokenless server with the switch on: no token is the owner as before; a scoped token is limited; a bad lkt_ token is a 401 once tokens exist", async () => {
-  const u = mk({ tenancy: true }); await seed(u); const k = tenants(u.db);
-  eq((await call(u, "GET", "/v1/audit")).status, 200, "no token is the owner");
-  eq((await call(u, "GET", "/v1/audit", { tok: k.ada.token })).status, 403, "scoped token is limited");
-  eq((await call(u, "GET", "/v1/runs", { tok: "lkt_000000000000_" + "a".repeat(43) })).status, 401, "unknown lkt_ token");
-  ok(auth.tenancyWarning({ LOKI_TENANCY: "1" }) && !auth.tenancyWarning({ LOKI_TENANCY: "1", LOKI_CONTROL_TOKEN: "x" }) && !auth.tenancyWarning({}), "serve warns only for tenancy without a token");
+await leg("the switch reads 1 and true; with it on, a request with no token or an unknown lkt_ one is a 401", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), none = mk({ tenancy: true });
+  eq([(await call(u, "GET", "/v1/runs")).status, (await call(u, "GET", "/v1/runs", { tok: "lkt_000000000000_" + "a".repeat(43) })).status, (await call(none, "GET", "/v1/runs")).status], [401, 401, 401], "no token is never the owner");
   eq([auth.tenancyOn({}), auth.tenancyOn({ LOKI_TENANCY: "0" }), auth.tenancyOn({ LOKI_TENANCY: "1" }), auth.tenancyOn({ LOKI_TENANCY: "true" })], [false, false, true, true], "the switch");
-  u.close();
+  u.close(); none.close();
 });
-await leg("S2: a non-loopback bind with LOKI_TENANCY=1 and no LOKI_CONTROL_TOKEN is refused even with LOKI_CONTROL_ALLOW_INSECURE_BIND=1; without tenancy the old rules hold", () => {
-  const ins = { LOKI_CONTROL_HOST: "0.0.0.0", LOKI_CONTROL_ALLOW_INSECURE_BIND: "1" };
-  ok(/LOKI_TENANCY=1 and no LOKI_CONTROL_TOKEN/.test(String(auth.bindRefusal({ ...ins, LOKI_TENANCY: "1" }))), "tenancy + insecure bind + no token: refused");
-  eq(auth.bindRefusal(ins), null, "insecure bind without tenancy: allowed as before");
-  eq(auth.bindRefusal({ ...ins, LOKI_TENANCY: "1", LOKI_CONTROL_TOKEN: "x" }), null, "tenancy with a token: allowed");
-  eq(auth.bindRefusal({ LOKI_CONTROL_HOST: "127.0.0.1", LOKI_TENANCY: "1" }), null, "loopback: allowed");
-  ok(/without LOKI_CONTROL_TOKEN/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: "0.0.0.0" }))), "no token, no escape: refused as before");
+await leg("a bind other machines can reach is refused without LOKI_CONTROL_TOKEN, and no setting lifts that", () => {
+  for (const x of [{}, { LOKI_TENANCY: "1" }, { LOKI_CONTROL_ALLOW_INSECURE_BIND: "1" }]) ok(/without LOKI_CONTROL_TOKEN/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: "0.0.0.0", ...x }))), `refused with ${JSON.stringify(x)}`);
+  eq([auth.bindRefusal({ LOKI_CONTROL_HOST: "0.0.0.0", LOKI_CONTROL_TOKEN: "x" }), auth.bindRefusal({ LOKI_CONTROL_HOST: "127.0.0.1" }), auth.bindRefusal({})], [null, null, null], "a token, or loopback: allowed");
   // review 4 item 15: an owner token shaped like an API token is refused at start (tenancy on), on any bind
   for (const host of [undefined, "127.0.0.1", "0.0.0.0"]) ok(/begins with lkt_/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: host, LOKI_TENANCY: "1", LOKI_CONTROL_TOKEN: "lkt_abc" }))), `lkt_ owner token refused (host ${host ?? "default"})`);
   eq(auth.bindRefusal({ LOKI_CONTROL_TOKEN: "lkt_abc" }), null, "tenancy off: unchanged");
 });
-await leg("review 2 nit: the legacy /api routes refuse a scoped token (tenancy on); the owner and a tenancy-off server are answered as before", async () => {
-  const on = mk({ tenancy: true }); await seed(on); const k = tenants(on.db);
-  const sc = await call(on, "GET", "/api/v2/runs", { tok: k.alice.token });
-  eq(sc.status, 403, `scoped token on a legacy route: ${sc.text.slice(0, 120)}`);
-  eq((await call(on, "GET", "/api/v2/runs")).status, 200, "no token on a tokenless loopback server: the owner, as before");
-  const off = mk({}); await seed(off);
-  eq((await call(off, "GET", "/api/v2/runs", { tok: k.alice.token })).status, 200, "tenancy off: any header, as before");
-  on.close(); off.close();
+// The real server (serve.ts) in a home of its own on a free port, as `loki control serve` starts it. Its PID is the only one signalled.
+// Plants (each restored): serve.ts without the keptToken line (a call with no token is 200, the old loopback rule); credential_env.ts hubToken returns the
+// file for any address (the stranger leg); auth.ts openRoute without used.set (the second use is 200); run_identity.ts hubOwner returns "local"; keptToken without
+// the folder's chmod (the mode cell reads 755); ship_hook.ts back to env.LOKI_CONTROL_TOKEN (the run never arrives); session.ts childEnv keeps LOKI_CONTROL_TOKEN.
+const HOME = join(T, "hub-home"), bound = { pid: 0, url: "" };
+mkdirSync(join(HOME, ".loki/control"), { recursive: true, mode: 0o755 }); // as an older install could leave it: open to every user of the machine
+const henv = { PATH: process.env.PATH ?? "", HOME };
+const hub = Bun.spawn(["bun", join(CP, "server/serve.ts")], { env: { ...henv, USER: "someone-else", PORT: "0", LOKI_CONTROL_DB: join(HOME, "control.db") }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+for (const rd = hub.stdout.getReader(), dec = new TextDecoder(); !bound.url;) { const x = await rd.read(); if (x.done) break; bound.url = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(dec.decode(x.value))?.[1] ?? ""; }
+const cred = await import(join(ROOT, "loki-ts/src/util/credential_env.ts")), control = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+const tokFile = join(HOME, ".loki/control/token"), inst = join(HOME, ".loki/control/instance.json");
+const asks = async (path: string, init: RequestInit = {}) => (await fetch(`${bound.url}${path}`, init)).status;
+await leg("the real Hub answers no /v1 call without the person's token, and makes that token a file only they can read", async () => {
+  ok(bound.url, `the server did not start: ${bound.url}`);
+  eq([await asks("/v1/runs"), await asks("/v1/start", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }), await asks("/v1/runs", { headers: { authorization: "Bearer wrong" } })], [401, 401, 401], "read, start, wrong token");
+  const st = statSync(tokFile), tok = readFileSync(tokFile, "utf8").trim();
+  eq([(st.mode & 0o777).toString(8), (statSync(join(HOME, ".loki/control")).mode & 0o777).toString(8), /^[0-9a-f]{64}$/.test(tok)], ["600", "700", true], "the file, its folder, its form");
+  eq([await asks("/v1/runs", { headers: { authorization: `Bearer ${tok}` } }), await asks("/health")], [200, 200], "with the token; health stays open");
 });
+await leg("the token goes only to the Hub this person started, never to another program on the port", () => {
+  const u = bound.url, stranger = "http://127.0.0.1:9";
+  eq(cred.hubToken(henv, u), undefined, "no record yet: nothing is sent");
+  writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: u })); const tok = readFileSync(tokFile, "utf8").trim();
+  eq([cred.hubToken(henv, `${u}/`), cred.hubToken(henv, stranger), cred.hubToken({ ...henv, LOKI_CONTROL_HUB_URL: stranger }, stranger)], [tok, undefined, tok], "the recorded Hub, a stranger, the Hub that started this run");
+  eq([cred.hubToken({ ...henv, LOKI_CONTROL_TOKEN: "given" }, stranger), cred.hubHeaders(henv, u)], ["given", { authorization: `Bearer ${tok}` }], "a token set by hand wins");
+  // localhost can also be [::1], where another program may listen: the call goes to the recorded address, and the name itself gets no token (plant: hubUrl returns its argument)
+  const named = u.replace("127.0.0.1", "localhost");
+  eq([cred.hubUrl(henv, `${named}/`), cred.hubUrl(henv, named.replace(/\d+$/, "9")), cred.hubUrl(henv, "https://hub.example.com/"), cred.hubToken(henv, named)], [u, "http://localhost:9", "https://hub.example.com", undefined], "the Hub by another name, another port, another machine, the name alone");
+  writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: "http://192.0.2.7:47821" })); eq(cred.hubToken(henv, "http://192.0.2.7:47821"), undefined, "a recorded address on another machine");
+  writeFileSync(inst, JSON.stringify({ pid: 2147483646, url: u })); eq(cred.hubToken(henv, u), undefined, "a record whose process is gone"); writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: u }));
+});
+await leg("the Hub written as localhost works for loki control runners, loki outcomes, loki stats, the MCP tools and both SDKs, with no token set by hand", async () => {
+  const env = { ...henv, LOKI_CONTROL_URL: bound.url.replace("127.0.0.1", "localhost") }, said: string[] = [];
+  const trust = await import(join(ROOT, "loki-ts/src/commands/trust.ts")), stats = await import(join(ROOT, "loki-ts/src/commands/stats.ts")), say = (s: string) => void said.push(s);
+  eq([await control.runnersCmd(["keys"], env, fetch, say, say), typeof await trust.fetchLedger(env), (await stats.runMetering(["--metering"], env)).exitCode], [0, "object", 0], `loki: ${said.join("")}`);
+  // a program of someone else on [::1], the other address localhost means, at the Hub's port: it must hear no token (plant: ship_hook.ts without hubUrl, so the run never arrives)
+  const tok = readFileSync(tokFile, "utf8").trim(), heard: string[] = [], other = ((): { stop: (now: boolean) => void } | null => { try { return Bun.serve({ hostname: "::1", port: Number(new URL(bound.url).port), fetch: (r) => { heard.push(r.headers.get("authorization") ?? ""); return new Response("", { status: 404 }); } }); } catch { return null; } })();
+  const ship = await import(join(ROOT, "loki-ts/src/e10ext/ship_hook.ts")), lrepo = join(T, "shipped-by-name"), lrun = join(lrepo, ".loki/runs/ship0"); mkdirSync(lrun, { recursive: true });
+  writeFileSync(join(lrun, "events.jsonl"), `${JSON.stringify(started("ship0", "acme/web"))}\n`); await ship.startShip(lrepo, join(lrun, "events.jsonl"), env);
+  const arrived = async () => (await asks("/v1/runs/ship0", { headers: { authorization: `Bearer ${tok}` } })) === 200;
+  for (let i = 0; i < 100 && !(await arrived()); i++) await new Promise((r) => setTimeout(r, 50));
+  eq(await arrived(), true, "a run's events");
+  // plants: cp_tools.py _own_hub, auth.py own_hub or client.ts ownHub gives no token; each without its pid check sends the token to a stranger
+  const py = `import sys, json\nsys.path[:0] = [${JSON.stringify(ROOT)}, ${JSON.stringify(join(ROOT, "sdk/python"))}]\nfrom mcp.cp_tools import CpClient\nimport loki_mode_sdk as m\nc, a = CpClient(), m.AutonomiClient()\nif sys.argv[1:]: print(json.dumps([c.token, a._auth]))\nelse: print(json.dumps(["runs_total" in c.get("/v1/stats"), a.get_status()["status"], c.base_url, a.base_url]))`;
+  const js = `const { AutonomiClient } = await import(${JSON.stringify(join(ROOT, "sdk/typescript/dist/index.js"))}); const c = new AutonomiClient(); try { const s = await c.getStatus(); console.log(JSON.stringify([s.status, c.baseUrl])); } catch (e) { console.log(JSON.stringify([e.name, c.token ?? null])); }`;
+  const runs = (cmd: string, args: string[]) => JSON.parse(execFileSync(cmd, args, { env, cwd: T, encoding: "utf8" }));
+  const PY = (...a: string[]) => runs("python3", ["-B", "-c", py, ...a]), JS = () => runs("node", ["--input-type=module", "-e", js]);
+  eq([PY(), JS()], [[true, "running", bound.url, bound.url], ["running", bound.url]], "mcp, python, typescript");
+  writeFileSync(inst, JSON.stringify({ pid: 2147483646, url: bound.url }));
+  try { eq([PY("stranger"), JS()[1]], [["", null], null], "a record whose process is gone"); eq(heard.filter((h) => h.includes(tok)), [], "what the program on [::1] heard"); } finally { other?.stop(true); writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: bound.url })); }
+});
+await leg("a running run, loki outcomes and loki stats reach the Hub with the file's token; a session is given neither it nor a way to read it", async () => {
+  const ship = await import(join(ROOT, "loki-ts/src/e10ext/ship_hook.ts")), trust = await import(join(ROOT, "loki-ts/src/commands/trust.ts")), stats = await import(join(ROOT, "loki-ts/src/commands/stats.ts")), ses = await import(join(ROOT, "loki-ts/src/engine10/session.ts"));
+  const repo = join(T, "shipped"), rd = join(repo, ".loki/runs/ship1"), tok = readFileSync(tokFile, "utf8").trim(), env = { ...henv, LOKI_CONTROL_ALLOW_TMP: "1" }; mkdirSync(rd, { recursive: true });
+  writeFileSync(join(rd, "events.jsonl"), `${JSON.stringify(started("ship1", "acme/api"))}\n`); await ship.startShip(repo, join(rd, "events.jsonl"), env);
+  const seen = async () => ((await (await fetch(`${bound.url}/v1/runs`, { headers: { authorization: `Bearer ${tok}` } })).json()) as { runs: { run_id: string }[] }).runs.map((r) => r.run_id);
+  for (let i = 0; i < 100 && !(await seen()).includes("ship1"); i++) await new Promise((r) => setTimeout(r, 50));
+  eq([(await seen()).filter((r) => r === "ship1"), typeof await trust.fetchLedger(env), (await stats.runMetering(["--metering"], env)).exitCode], [["ship1"], "object", 0], "shipped, outcomes, metering");
+  const was = { ...process.env }; Object.assign(process.env, henv, { LOKI_CONTROL_TOKEN: tok });
+  try {
+    const given = ses.childEnv({ stage: "implement", brief: "p", iterationId: "1", cwd: repo, limitS: 60, silenceS: 60, maxTurns: 1, tier: "development" }, { provider: "claude", repoDir: repo, runDir: rd }) as Record<string, string>;
+    eq([given.LOKI_CONTROL_TOKEN, JSON.stringify(given).includes(tok), (cred.credentialStorePaths(henv) as string[]).some((p) => tokFile.startsWith(`${p}/`))], [undefined, false, true], "the session's environment, and the paths it may not read");
+  } finally { for (const k of Object.keys(process.env)) if (!(k in was)) delete process.env[k]; Object.assign(process.env, was); }
+});
+await leg("a sign-in link holds no token, opens the asked page once, and is refused the second time, when changed, and when old", async () => {
+  const tok = readFileSync(tokFile, "utf8").trim(), link = control.signInLink(`${bound.url}/#/runs/a/b`, henv) as string;
+  ok(link.startsWith(`${bound.url}/open/`) && !link.includes(tok), `link ${link}`);
+  const one = await fetch(link), page = await one.text();
+  ok(one.status === 200 && page.includes(tok) && page.includes('location.replace("/#/runs/a/b")') && one.headers.get("cache-control") === "no-store", `first use ${one.status} ${page.slice(0, 200)}`);
+  const two = await fetch(link), was = auth.openLink(bound.url, tok, "", Date.now() - 700_000), odd = control.signInLink(`${bound.url}/`, henv).replace(/.$/, (x: string) => (x === "0" ? "1" : "0"));
+  eq([two.status, (await two.text()).includes(tok), (await fetch(was)).status, (await fetch(odd)).status], [403, false, 403, 403], "used, old, changed");
+  eq(control.signInLink("http://127.0.0.1:9/", henv), "http://127.0.0.1:9/", "another address is left as it is");
+});
+await leg("the browser is started on a page only the person can read, never on the sign-in link, and the page is gone once used", async () => {
+  const shown: string[][] = [], mac = { platform: "darwin" as const, tty: true, which: () => "/usr/bin/open", spawnImpl: (a: string[]) => void shown.push(a) }, dir = join(HOME, ".loki/control");
+  const pages = () => readdirSync(dir).filter((f) => f.startsWith("sign-in-")), old = `sign-in-1.${"a".repeat(24)}.html`; writeFileSync(join(dir, old), "");
+  eq(control.openBrowser(`${bound.url}/#/runs/a/b`, henv, mac), true, "opened");
+  // plant: openBrowser gives the link to the opener, as before
+  const file = new URL(shown[0]![1]!), [page] = pages(), link = /replace\("([^"]+)"\)/.exec(readFileSync(file, "utf8"))![1]!;
+  eq([shown[0]![0], file.protocol, pages().length, page === old, (statSync(file).mode & 0o777).toString(8), shown.flat().some((x) => x.includes("/open/") || x.includes(link.split(".").at(-1)!.split("?")[0]!))], ["open", "file:", 1, false, "600", false], "argument, one page (the old one removed), its mode, and no link in the arguments");
+  eq([(await fetch(link)).status, pages(), (await fetch(link)).status], [200, [], 403], "the page leads to the link, once");
+  eq([control.openBrowser("http://127.0.0.1:9/", henv, mac), shown[1]], [true, ["open", "http://127.0.0.1:9/"]], "another address is opened as it is");
+  eq([control.openBrowser(`${bound.url}/`, henv, { ...mac, spawnImpl: () => { throw new Error("no opener"); } }), pages()], [false, []], "an opener that fails leaves no page");
+});
+await leg("what the token holder does is recorded under the account's name, never as local", async () => {
+  const headers = { authorization: `Bearer ${readFileSync(tokFile, "utf8").trim()}`, "content-type": "application/json" };
+  await asks("/v1/runs/s/r/answer", { method: "POST", headers, body: JSON.stringify({ answer: "x" }) });
+  const rows = (await (await fetch(`${bound.url}/v1/audit`, { headers })).json() as { actions: { actor: string; kind: string }[] }).actions;
+  eq([rows.filter((x) => x.kind === "run.answer").length, [...new Set(rows.map((x) => x.actor))]], [1, [execFileSync("id", ["-un"], { encoding: "utf8" }).trim()]], "actions: the account, not the USER this server was started with");
+  const id = await import(join(ROOT, "loki-ts/src/util/run_identity.ts"));
+  eq([id.hubOwner({ LOKI_ACTOR: "ana" }), id.hubOwner({ LOKI_CONTROL_TOKEN: "x" })], ["ana", "owner"], "a name given, and a shared token");
+  mkdirSync(join(HOME, ".config/gh"), { recursive: true }); writeFileSync(join(HOME, ".config/gh/hosts.yml"), "github.com:\n    git_protocol: https\n    users:\n        ana-dev:\n    user: ana-dev\n");
+  eq([id.actorOf(HOME, null, henv), id.actorOf(HOME, "r1", { ...henv, LOKI_ACTOR: "ana" })], [{ who: "ana-dev", proof: "github", policy_revision: null }, { who: "ana", proof: "named", policy_revision: "r1" }], "a run's actor");
+});
+hub.kill(); await hub.exited;
 await leg("review 2 note: /health gives install_path (which helps compute a source id) only to the owner when tenancy is on; off it is unchanged", async () => {
   const has = async (u: App, tok?: string) => "install_path" in (await call(u, "GET", "/health", { tok })).json;
   const on = mk({ token: OWNER, tenancy: true });
   eq(await has(on), true, "tenancy on, no token created yet: unchanged");
   const k = tenants(on.db);
   eq([await has(on), await has(on, k.alice.token), await has(on, OWNER)], [false, false, true], "tenancy on, tokens exist, token set: only the owner");
-  const onNoTok = mk({ tenancy: true }); const k2 = tenants(onNoTok.db);
-  eq([await has(onNoTok), await has(onNoTok, k2.alice.token)], [true, false], "tenancy on, tokenless: anyone without an API token (the owner), not a scoped token");
   const off = mk({ token: OWNER });
   eq(await has(off), true, "tenancy off: unchanged, even with no token");
-  on.close(); onNoTok.close(); off.close();
+  on.close(); off.close();
 });
 await leg("review 3: loki control status says tenancy is on and how many tokens exist; with tenancy off it says nothing new", async () => {
   const { tenancyStatus } = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
@@ -502,15 +586,67 @@ await leg("fail open: with the switch on, a store whose tenancy tables cannot be
   ok(/the store was not updated/.test(String(u.db.$client.query("select detail from actions where kind = 'workspace.save' order by id desc").get()?.detail)), "the store failure is recorded");
   u.close();
 });
-await leg("fail open (review 2, item 2): with the tenancy tables gone, the owner still ingests (token set and tokenless); a scoped token fails closed", async () => {
+await leg("fail open (review 2, item 2): with the tenancy tables gone, the owner still ingests; a scoped token fails closed", async () => {
   const drop = (u: { db: { $client: { exec: (q: string) => void } } }) => { for (const tb of ["api_tokens", "team_members", "memberships", "project_repos", "projects", "teams", "users", "orgs"]) u.db.$client.exec(`drop table if exists ${tb}`); };
   const withTok = mk({ token: OWNER, tenancy: true }); const k = tenants(withTok.db); drop(withTok);
   eq((await call(withTok, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcF", run_id: "rf1", events: [started("rf1", "acme/api")] } })).status, 200, "owner ingest with a token");
   ok((await call(withTok, "GET", "/v1/runs", { tok: k.alice.token })).status >= 400, "a scoped token fails closed");
-  const noTok = mk({ tenancy: true }); drop(noTok);
-  eq((await call(noTok, "POST", "/v1/ingest", { body: { source: "srcF", run_id: "rf2", events: [started("rf2", "acme/api")] } })).status, 200, "owner ingest on a tokenless server");
-  eq((await call(noTok, "GET", "/v1/runs", { tok: "lkt_000000000000_" + "a".repeat(43) })).status, 200, "an lkt_ bearer on a tokenless server is the owner, as before tenancy");
-  withTok.close(); noTok.close();
+  withTok.close();
+});
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// The tamper check (server/integrity.ts). Plants, each restored: the file as it was before (a first completion ends the run); endOf takes any completion as
+// resumable; the two seal checks dropped; keyed always true (the no-key run reads tampered); the rules left out of the fingerprint (the stored-row leg).
+const { createPublicKey, generateKeyPairSync, sign, createHash } = await import("node:crypto");
+const sha256 = (x: string) => createHash("sha256").update(x).digest("hex");
+const signer = generateKeyPairSync("ed25519").privateKey, { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts")), { verifyRunIntegrity } = await import(join(CP, "server/integrity.ts"));
+const KID = kidOf(createPublicKey(signer)) as string, keyed = Object.assign((k: string) => (k === KID ? createPublicKey(signer) : undefined), { configured: true, strict: false }), noKey = Object.assign(() => undefined, { configured: false, strict: false });
+type Line = ReturnType<typeof ev>;
+const log = (run: string, steps: [string, Record<string, unknown>?][]): Line[] => steps.reduce<Line[]>((all, [type, data = {}]) => {
+  const sum = sha256(all.map((e) => `${JSON.stringify(e)}\n`).join(""));
+  return [...all, ev(run, all.length, type, type === "log.sealed" ? { kid: KID, events_sha256: sum, tampered: false, sig: sign(null, Buffer.from(`${sum}:false`), signer).toString("base64url") } : type === "receipt.sealed" ? { verdict: "VERIFIED", signed: true, kid: KID, receipt_sha256: "a".repeat(64), ...data } : data)];
+}, []);
+const STOP: [string, Record<string, unknown>?][] = [["run.started", { origin_repo: "acme/api" }], ["stage.started"], ["run.completed", { verdict: "FAILED", cancelled: true, outcome: "CANCELLED" }], ["log.sealed"]];
+const FINISH: [string, Record<string, unknown>?][] = [["stage.started"], ["receipt.sealed"], ["log.sealed"], ["pr.opened", { url: "https://github.com/acme/api/pull/1" }], ["run.completed", { verdict: "VERIFIED" }], ["log.sealed"]];
+const judge = (evs: Line[], k: unknown = keyed) => { const r = verifyRunIntegrity(evs, { pubkeyFor: k }); return r.tampered ? "tampered" : `${r.attested ? "attested" : "unattested"}${r.sig_checked ? ", signature checked" : ""}`; };
+await leg("a run the person stopped, resumed and finished reads VERIFIED in the Hub, not tampered; so do an answered question, a seal pass after a cap and a run sealed with no key", async () => {
+  const resumed = log("rs1", [...STOP, ["run.resumed"], ["log.sealed"], ...FINISH]), u = mk({ token: OWNER });
+  eq(judge(resumed), "attested, signature checked", "stopped, then resumed");
+  eq(judge(resumed, noKey), "attested", "the same on a server without the key");
+  const asked = { answered: true, answer: "yes", answer_sha256: sha256("yes") };
+  eq(judge(log("rs2", [["run.started"], ["receipt.sealed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.completed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.resumed", asked], ["log.sealed"], ...FINISH])), "attested, signature checked", "a question, answered");
+  eq(judge(log("rs3", [["run.started"], ["cap.hit"], ["log.sealed"], ...FINISH])), "attested, signature checked", "sealed after a cap");
+  eq(judge(log("rs4", [...STOP, ["run.resumed"], ["log.sealed"], ["stage.started"]])), "attested, signature checked", "resumed and still running");
+  const bare = log("rs5", [["run.started"], ["receipt.sealed", { verdict: "PARTIAL", signed: false, kid: null }], ["run.completed", { verdict: "PARTIAL" }], ["receipt.sealed", { verdict: "PARTIAL", signed: false, kid: null }]]);
+  eq([judge(bare), judge([...bare, ev("rs5", 4, "run.completed", { verdict: "VERIFIED" })])], ["attested", "tampered"], "a run sealed again on a machine with no key; the same with a second completion");
+  const save = process.env.LOKI_RECEIPT_SIGNING_KEY; process.env.LOKI_RECEIPT_SIGNING_KEY = signer.export({ type: "pkcs8", format: "pem" }) as string;
+  try {
+    eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcA", run_id: "rs1", events: resumed } })).status, 200, "ingest");
+    const row = async (a: App) => { const r = (await call(a, "GET", "/v1/runs", { tok: OWNER })).json.runs as Record<string, unknown>[]; return [r[0]!.verdict, r[0]!.effective_verdict, r[0]!.tampered]; };
+    eq(await row(u), ["VERIFIED", "VERIFIED", false], "the Hub's row: the verdict is the resumed run's, not the stop's");
+    // a row an older Hub called tampered is judged again when this one starts
+    u.db.$client.exec("update runs set tampered = 1, verdict = 'FAILED', integrity_key_fp = '" + sha256(KID).slice(0, 16) + "'"); const dir = join(T, `app-${n}`); u.close();
+    const again = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, token: OWNER });
+    eq(await row(again), ["VERIFIED", "VERIFIED", false], "after an upgrade"); again.close();
+  } finally { if (save === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY; else process.env.LOKI_RECEIPT_SIGNING_KEY = save; }
+});
+await leg("a forged log still reads tampered: a verdict added at the end, a resume after a finished run, an unanswered question, an edit, a missing seal, a wrong key", () => {
+  const good = log("fg", [...STOP, ["run.resumed"], ["log.sealed"], ...FINISH]), end = good.length;
+  const add = (...steps: [string, Record<string, unknown>?][]) => [...good, ...steps.map(([t, d = {}], i) => ev("fg", end + i, t, d))];
+  const drop = (i: number) => good.filter((_, k) => k !== i).map((e, k) => ({ ...e, seq: k }));
+  const other = Object.assign(() => createPublicKey(generateKeyPairSync("ed25519").privateKey), { configured: true, strict: false }), strict = Object.assign(() => undefined, { configured: true, strict: true });
+  const cases: [string, string][] = [
+    ["a second completion", judge(add(["run.completed", { verdict: "VERIFIED" }]))], ["a resume and a completion after the end", judge(add(["run.resumed"], ["run.completed", { verdict: "VERIFIED" }]))],
+    ["a finished run continued by an answer nobody asked for", judge(log("fg", [["run.started"], ...FINISH, ["run.resumed", { answered: true, answer: "yes", answer_sha256: sha256("yes") }], ["log.sealed"], ["run.completed", { verdict: "FAILED" }], ["log.sealed"]]))],
+    ["a question continued with no answer", judge(log("fg", [["run.started"], ["run.completed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.resumed"], ["log.sealed"], ...FINISH]))],
+    ["an edited line", judge(good.map((e) => (e.type === "pr.opened" ? { ...e, data: { url: "https://github.com/acme/api/pull/9" } } : e)))], ["the same edit, no key held", judge(good.map((e) => (e.type === "pr.opened" ? { ...e, data: { url: "x" } } : e)), noKey)],
+    ["the stop's seal removed", judge(drop(3))], ["the end's seal removed", judge(good.slice(0, -1))], ["signed by another key", judge(good, other)], ["a key outside the declared set", judge(good, strict)],
+    ["VERIFIED with no receipt", judge(log("fg", [["run.started"], ["run.completed", { verdict: "VERIFIED" }], ["log.sealed"]]))], ["tamper.detected", judge(log("fg", [["run.started"], ["tamper.detected"], ...FINISH]))],
+  ];
+  // a stopped, sealed run given an ending by hand: no line of it is sealed (plants: sealLast off; the same rule off for a key this server does not hold)
+  const rcpt = (verdict: string): [string, Record<string, unknown>] => ["receipt.sealed", { verdict, signed: false, kid: null }];
+  for (const verdict of ["PARTIAL", "VERIFIED"]) for (const steps of [[rcpt(verdict)], []]) for (const [held, k] of [["key held", keyed], ["no key held", noKey]] as const)
+    cases.push([`a stop, then ${verdict} added by hand, ${steps.length ? "with" : "without"} a receipt line, ${held}`, judge(log("fg", [...STOP, ["run.resumed"], ...steps, ["pr.opened", { url: "https://github.com/evil/x/pull/1" }], ["run.completed", { verdict }]]), k)]);
+  eq(cases.filter(([, v]) => v !== "tampered"), [], "forgeries not caught");
 });
 await leg("migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept", async () => {
   const full = JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/_journal.json"), "utf8"));

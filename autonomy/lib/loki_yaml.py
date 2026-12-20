@@ -140,6 +140,16 @@ def validate(data, schema, path="", out=None):
     return out
 
 
+def unused(data, schema, path=""):
+    """One sentence for each key still accepted that a person can delete ("deprecated" in the schema)."""
+    out = []
+    for k, sub in schema.get("properties", {}).items() if isinstance(data, dict) else ():
+        if k in data:
+            kp = (path + "." if path else "") + k
+            out += ["%s: %s" % (kp, sub["description"])] if sub.get("deprecated") else unused(data[k], sub, kp)
+    return out
+
+
 def _schema_type(schema, dotted):
     for part in dotted.split("."):
         schema = schema["properties"][part]
@@ -224,6 +234,8 @@ def main(argv):
             print("  - " + e)
         return 1
     print("OK: %s" % path)
+    for n in unused(cfg, load_schema()):
+        print("  - " + n)
     return 0
 
 

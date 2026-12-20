@@ -2,22 +2,41 @@
 // New file: no util owns execution identity (engine_origin.ts is the origin URL only; run_outputs.ts runIntent is who/why).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { modelRouteEnv } from "../providers/model_routes.ts";
+import { hubTokenFile } from "./credential_env.ts";
 import { redactSecrets } from "./redact.ts";
 import { safeGit } from "./safe_git.ts";
 
+/** The name of the account this process runs as, asked of the system: os.userInfo reads USER under Bun, which any caller can set. "" when it has none. */
+export const accountName = (): string => { try { return execFileSync("/usr/bin/id", ["-un"], { encoding: "utf8", env: {}, timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
+
 /** Who acted, how that is known, and the policy it ran under: on every Hub row and in the receipt. who null: nobody is named, which is printed as it is and
- *  never as "local". proof: token (the per-user token file), github (the signed-in login), and the two today gives, neither of them proof: named
- *  (LOKI_ACTOR says so) and git (the repository's user.name). policy_revision: sha256 of the policies file, null when none was set. */
+ *  never as "local". proof: named (LOKI_ACTOR says so), github (the login gh is signed in with), git (the repository's user.name) and token (the account
+ *  that can read the person's own Hub token file). policy_revision: sha256 of the policies file, null when none was set. */
 export interface Actor { who: string | null; proof: "token" | "github" | "named" | "git" | "none"; policy_revision: string | null }
+/** The policy a run was under, in words, for the receipt: the revision of the file that was read, or that none was set. */
+export const policyWords = (revision: string | null): string => (revision ? `policies file, sha256 ${revision}` : "no policies file was set for this run");
 export function actorOf(repoDir: string, policyRevision: string | null, env: NodeJS.ProcessEnv = process.env): Actor {
-  const named = (env["LOKI_ACTOR"] ?? "").trim(); let git = "";
-  if (!named) { try { git = safeGit(repoDir, ["config", "user.name"]).trim(); } catch { /* no identity configured */ } }
-  const who = named || git;
-  return { who: who ? redactSecrets(who).slice(0, 200) : null, proof: named ? "named" : git ? "git" : "none", policy_revision: policyRevision };
+  const ways: [Actor["proof"], () => string | null | undefined][] = [["named", () => env["LOKI_ACTOR"]], ["github", () => githubLogin(env)], ["git", () => safeGit(repoDir, ["config", "user.name"])],
+    ["token", () => { accessSync(hubTokenFile(env), constants.R_OK); return accountName(); }]];
+  for (const [proof, read] of ways) {
+    let who = ""; try { who = (read() ?? "").trim(); } catch { /* this way names nobody here */ }
+    if (who) return { who: redactSecrets(who).slice(0, 200), proof, policy_revision: policyRevision };
+  }
+  return { who: null, proof: "none", policy_revision: policyRevision };
+}
+/** The github.com login gh is signed in with, from its own hosts file: no call is made and no token is read. */
+function githubLogin(env: NodeJS.ProcessEnv): string | null {
+  const dir = env["GH_CONFIG_DIR"] || join(env["XDG_CONFIG_HOME"] || join(env["HOME"] || homedir(), ".config"), "gh");
+  return /^github\.com:\n(?:[ \t]+.*\n)*?[ \t]{1,4}user:[ \t]*([A-Za-z0-9-]{1,39})[ \t]*$/m.exec(readFileSync(join(dir, "hosts.yml"), "utf8"))?.[1] ?? null;
+}
+/** The name the Hub records for whoever holds its owner token: LOKI_ACTOR, else the account whose token file it is. A token set by LOKI_CONTROL_TOKEN can be
+ *  in several hands, so without LOKI_ACTOR its holder is called owner, not a person. */
+export function hubOwner(env: NodeJS.ProcessEnv): string {
+  return redactSecrets((env["LOKI_ACTOR"] ?? "").trim() || (env["LOKI_CONTROL_TOKEN"] ? "" : accountName())).slice(0, 80) || "owner";
 }
 
 export interface RunIdentity { cli_version: string | null; endpoint: string | null; config_digest: string | null; requested_model: string; run_kind: "user" | "eval" | "test" }

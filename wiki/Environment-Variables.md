@@ -295,7 +295,7 @@ export LOKI_AUTO_MERGE=true
 ### Monitoring Setup (v5.38.0)
 ```bash
 # Prometheus scraping
-# Point Prometheus at the Control Plane: http://localhost:47821/v1/metrics (owner token required when LOKI_CONTROL_TOKEN is set)
+# Point Prometheus at the Control Plane: http://127.0.0.1:47821/v1/metrics, with the token in ~/.loki/control/token as its bearer token
 
 # Budget limit
 export LOKI_BUDGET_LIMIT=10.00

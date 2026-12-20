@@ -1,9 +1,12 @@
-// Control Plane auth: bearer token on /v1, Host allowlist on loopback (DNS rebinding), bind refusal without a token.
-import { createHash, timingSafeEqual } from "node:crypto";
+// Control Plane auth: bearer token on every /v1 call, Host allowlist on loopback (DNS rebinding), bind refusal without a token.
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
-import { actorStore, type Actor } from "./actor.ts";
+import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
+import { actorStore, currentActor, type Actor } from "./actor.ts";
 import { apiTokens, runs } from "../db/schema.ts";
 import { orgRepos, ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
@@ -30,25 +33,14 @@ export function tokenMatches(header: string | undefined | null, token: string): 
   return timingSafeEqual(a, b);
 }
 
-/** Message to print before exiting 2 when the env asks for a non-loopback bind with no token, else null. */
+/** Message to print before exiting 2 when the server must not start, else null. A non-loopback bind needs a token its callers were given; on loopback
+ *  the server uses the person's own token file when none is set (serve.ts), so no server ever answers /v1 without one. */
 export function bindRefusal(env: Record<string, string | undefined>): string | null {
   // review 4 item 15: with tenancy on, an owner token shaped like an API token would be ambiguous in every log and check; refuse it on any bind
   if (tenancyOn(env) && (env.LOKI_CONTROL_TOKEN ?? "").startsWith(TOKEN_PREFIX)) return `loki-control: refusing to start: LOKI_CONTROL_TOKEN begins with ${TOKEN_PREFIX}, the prefix of API tokens. Choose another owner token.`;
   const host = env.LOKI_CONTROL_HOST;
-  if (!host || LOOPBACK_BINDS.has(host.toLowerCase())) return null;
-  // tenancy (S2): with no owner token a request without a token is the owner, so a reachable server would hand anyone owner rights; the
-  // insecure-bind escape does not cover that combination
-  if (!env.LOKI_CONTROL_TOKEN && tenancyOn(env)) return `loki-control: refusing to listen on ${host} with LOKI_TENANCY=1 and no LOKI_CONTROL_TOKEN: anyone who reaches it without a token would be the owner. Set LOKI_CONTROL_TOKEN (LOKI_CONTROL_ALLOW_INSECURE_BIND does not cover tenancy).`;
-  if (env.LOKI_CONTROL_TOKEN || env.LOKI_CONTROL_ALLOW_INSECURE_BIND === "1") return null;
-  return `loki-control: refusing to listen on ${host} without LOKI_CONTROL_TOKEN. Set LOKI_CONTROL_TOKEN, or LOKI_CONTROL_ALLOW_INSECURE_BIND=1 to accept an unauthenticated non-loopback bind.`;
-}
-
-/** Stderr warning when ALLOW_INSECURE_BIND is what permits a non-loopback bind with no token, else null. Never includes a token. */
-export function insecureBindWarning(env: Record<string, string | undefined>): string | null {
-  const host = env.LOKI_CONTROL_HOST;
-  if (!host || LOOPBACK_BINDS.has(host.toLowerCase())) return null;
-  if (env.LOKI_CONTROL_TOKEN || env.LOKI_CONTROL_ALLOW_INSECURE_BIND !== "1") return null;
-  return `loki-control: WARNING listening on ${host} with no LOKI_CONTROL_TOKEN (LOKI_CONTROL_ALLOW_INSECURE_BIND=1). Anyone who can reach this port can read and write runs.`;
+  if (!host || LOOPBACK_BINDS.has(host.toLowerCase()) || env.LOKI_CONTROL_TOKEN) return null;
+  return `loki-control: refusing to listen on ${host} without LOKI_CONTROL_TOKEN: anyone who can reach it could read runs and start paid work. Set LOKI_CONTROL_TOKEN and start it again.`;
 }
 
 /** Host allowlist guard (apply on "*"; /health and /ready still need the Host check on loopback). */
@@ -59,31 +51,7 @@ export function hostGuard(): MiddlewareHandler {
   };
 }
 
-/** Bearer guard. Register it with app.use("/v1/*", ...) so Hono's decoded route matching decides coverage, never the raw URL. The owner token passes;
- *  a run token (#792) made with this owner token's hash is a run actor that reaches only the routes its scope declares; anything else is a 401. */
-export function tokenGuard(token: string): MiddlewareHandler {
-  const ownerSha = ownerTokenSha256(token);
-  return async (c, next) => {
-    const header = c.req.header("authorization");
-    if (tokenMatches(header, token)) return next();
-    const run = runActorOf(/^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "", ownerSha, new Date());
-    if (!run) return c.json({ error: "unauthorized" }, 401, { "www-authenticate": "Bearer" });
-    const no = scopeRefusal(c, run); if (no) return no;
-    return actorStore.run(run, () => next());
-  };
-}
-
-// ---- Tenancy (lane A4). Dark: createApp installs tenancyGuard in place of tokenGuard only when LOKI_TENANCY=1. ----
-
-
-/** Stderr warning when tenancy is on but no LOKI_CONTROL_TOKEN is set, else null: a request with no token is then the owner, as before. */
-export function tenancyWarning(env: Record<string, string | undefined>): string | null {
-  if (!tenancyOn(env) || env.LOKI_CONTROL_TOKEN) return null;
-  return "loki-control: LOKI_TENANCY=1 without LOKI_CONTROL_TOKEN: a scoped token limits whoever presents it, but a request with no token is still the owner. Set LOKI_CONTROL_TOKEN on any server other people can reach.";
-}
-
 export { actorLabel, currentActor, type Actor } from "./actor.ts";
-const OWNER: Actor = { kind: "owner" };
 
 /** The scope each /v1 route needs, declared once. A route not listed here is refused to every scoped token and allowed to the owner, so a route
  *  another lane adds is closed to scoped tokens until it is declared. `machine` is never granted to a role: owner only. */
@@ -98,6 +66,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // Loki Hub reads: /v1/work and /v1/runners filter by the token's organisation's repositories; checks is one run (runOfPath), its diff owner only
   ["GET", "/v1/work", "runs:read"],
   ["GET", "/v1/work/:id", "runs:read"], // one piece of work, filtered to the token's organisation's repositories like the list
+  ["POST", "/v1/work/:id/ack", "runs:write"],
+  ["DELETE", "/v1/work/:id/ack", "runs:write"],
   ["GET", "/v1/runners", "runs:read"],
   ["GET", "/v1/runs/:source/:run/checks", "runs:read"],
   // the token's own organisation
@@ -156,7 +126,6 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/fleet/runs", "machine"],
   ["GET", "/v1/fleet/summary", "machine"],
   ["GET", "/v1/improve/causes", "machine"],
-  ["GET", "/v1/integrations", "machine"],
   ["GET", "/v1/focus", "machine"],
   ["POST", "/v1/focus", "machine"],
   ["GET", "/v1/tasks", "machine"],
@@ -168,12 +137,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/memory/skills", "machine"],
   ["GET", "/v1/memory/economics", "machine"],
   ["DELETE", "/v1/focus", "machine"],
-  ["GET", "/v1/merge/queue", "machine"],
-  ["POST", "/v1/merge/queue", "machine"],
-  ["POST", "/v1/merge/run", "machine"],
-  ["GET", "/v1/review/risk", "machine"],
   ["GET", "/v1/metrics", "machine"],
-  ["GET", "/v1/notifications", "machine"],
   ["GET", "/v1/providers", "machine"],
   ["GET", "/v1/service", "machine"],
   ["POST", "/v1/service/restart", "machine"],
@@ -267,10 +231,8 @@ export function runInOrg(db: Db, source: string, run: string, orgId: string): bo
   return !!r?.repo && orgRepos(db, orgId).includes(r.repo.toLowerCase());
 }
 
-/** True when the store holds any API token. A store whose tenancy tables cannot be read holds none (rule 3: a tokenless server then answers as
- *  before tenancy). */
+/** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
 export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
-const UNAUTHORIZED = (c: Context) => c.json({ error: "unauthorized" }, 401, { "www-authenticate": "Bearer" });
 /** The run actor a presented run token stands for (#792), or null. It carries the item id the token was made for, so a route can later require the run
  *  to be that item's; today the guard enforces only the routes runs:ingest declares. Its label (run:<item id>) is what an audit row records. */
 export function runActorOf(bearer: string, ownerSha256: string | undefined, at: Date): ScopedActor | null {
@@ -285,30 +247,51 @@ function scopeRefusal(c: Context, actor: ScopedActor): Response | null {
   if (!actor.scopes.includes(need)) return c.json({ error: `this token lacks the ${need} scope`, code: "scope_missing" }, 403);
   return null;
 }
-/** The /v1 guard when tenancy is on (in place of tokenGuard). The owner token passes as before. An lkt_ token resolves to a scoped actor or is a
- *  401 with no reason. With no LOKI_CONTROL_TOKEN set, a request without an lkt_ token is the owner, as it was before; so is one with an lkt_ token
- *  while the store holds no token at all (nothing was created, so every request is answered as before tenancy). A scoped actor then needs
- *  the route's declared scope (an undeclared route is refused), and a route naming one run needs that run to be in its organisation (else the
- *  same 404 an unknown run gets). The actor is carried to audit rows through actorLabel. */
-export function tenancyGuard(o: { db: Db; ownerToken?: string; now?: () => Date }): MiddlewareHandler {
-  const ownerSha = ownerTokenSha256(o.ownerToken);
+/** The /v1 guard, the one place a request gets its actor; register it with app.use("/v1/*", ...) so Hono's decoded route matching decides coverage, never
+ *  the raw URL. The owner token passes as `owner` (the name serve.ts gives it). A run token (#792) reaches only the routes its scope declares. With
+ *  tenancy on, an lkt_ token resolves to a scoped actor, which needs the route's declared scope, and a route naming one run needs that run to be in its
+ *  organisation (else the same 404 an unknown run gets). Anything else is a 401 with no reason. No token given: only an app held in this process and
+ *  bound to no port (a test) is made that way; serve.ts always gives one. */
+export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: boolean; now?: () => Date }): MiddlewareHandler {
+  const ownerSha = ownerTokenSha256(o.token), owner: Actor = { kind: "owner", label: o.owner };
+  const actorOf = (header: string | undefined): Actor | null => {
+    if (!o.token && !o.tenancy) return currentActor() ?? owner;
+    if (o.token && tokenMatches(header, o.token)) return owner;
+    const bearer = /^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "", at = o.now?.() ?? new Date();
+    return runActorOf(bearer, ownerSha, at) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at) : null);
+  };
   return async (c, next) => {
-    const header = c.req.header("authorization");
-    const bearer = /^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "";
-    let actor: Actor;
-    if (o.ownerToken && tokenMatches(header, o.ownerToken)) actor = OWNER;
-    else if (o.ownerToken && bearer.startsWith(RUN_TOKEN_PREFIX)) { const a = runActorOf(bearer, ownerSha, o.now?.() ?? new Date()); if (!a) return UNAUTHORIZED(c); actor = a; }
-    else if (bearer.startsWith(TOKEN_PREFIX) && (o.ownerToken || anyToken(o.db))) {
-      const a = resolveToken(o.db, bearer, o.now?.() ?? new Date());
-      if (!a) return UNAUTHORIZED(c);
-      actor = a;
-    } else if (!o.ownerToken) actor = OWNER;
-    else return UNAUTHORIZED(c);
+    const actor = actorOf(c.req.header("authorization"));
+    if (!actor) return c.json({ error: "this Loki Hub needs your sign-in: run loki dashboard, or send the token in ~/.loki/control/token", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor); if (no) return no;
-      const r = runOfPath(c.req.path);
+      const r = o.tenancy ? runOfPath(c.req.path) : null;
       if (r && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !runInOrg(o.db, r.source, r.run, actor.orgId)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     }
     return actorStore.run(actor, () => next());
+  };
+}
+
+const OPEN_LINK_MS = 600_000;
+const openMac = (token: string, body: string): string => createHmac("sha256", token).update(`loki-open:${body}`).digest("hex");
+/** A link that signs one browser in, once, within ten minutes. Whoever opens it first gets the token, so it may be printed in the person's own terminal and
+ *  never stands in a process's argument list, which every user of the machine can read (openPage). `to` is the page to show (a hash route). */
+export function openLink(base: string, token: string, to = "", now = Date.now()): string {
+  const body = `${now + OPEN_LINK_MS}.${randomBytes(12).toString("hex")}`;
+  return `${base.replace(/\/+$/, "")}/open/${body}.${openMac(token, body)}${to ? `?to=${encodeURIComponent(to)}` : ""}`;
+}
+/** The private page (0600) a browser is started on instead of the link itself; it only leads to the link. Its name is the link's expiry and nonce, without
+ *  the code that makes the link work. Removed when the link is used, or by the next sign-in once it is too old. */
+export const openPage = (ticket: string, env: NodeJS.ProcessEnv = process.env): string => join(dirname(hubTokenFile(env)), `sign-in-${ticket}.html`);
+/** GET /open/:ticket: a link from openLink hands the browser tab the token where the page looks for it (ui/src/api.ts TOKEN_KEY), then shows the page. */
+export function openRoute(token: string): (c: Context) => Response {
+  const used = new Map<string, number>();
+  return (c) => {
+    const m = /^((\d{1,15})\.[0-9a-f]{24})\.([0-9a-f]{64})$/.exec(c.req.param("ticket") ?? ""), now = Date.now();
+    for (const [k, exp] of used) if (exp < now) used.delete(k);
+    if (!m || Number(m[2]) < now || used.has(m[1]!) || !timingSafeEqual(Buffer.from(m[3]!), Buffer.from(openMac(token, m[1]!)))) return c.text("This sign-in link was already used or is too old. Run: loki dashboard\n", 403);
+    used.set(m[1]!, Number(m[2])); rmSync(openPage(m[1]!), { force: true });
+    const to = (c.req.query("to") ?? "").replace(/^#?/, "#"), js = (v: string): string => JSON.stringify(v).replace(/</g, "\\u003c");
+    return c.html(`<!doctype html><title>Loki Hub</title><script>sessionStorage.setItem("loki-control-token", ${js(token)}); location.replace(${js(`/${to}`)});</script>`, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
   };
 }

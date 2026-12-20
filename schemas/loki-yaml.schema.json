@@ -81,13 +81,13 @@
       "items": { "type": "string", "minLength": 1 }
     },
     "knowledge": {
-      "description": "Committed repository knowledge (.loki-knowledge/). On by default: a run that opens a pull request adds its own .loki-knowledge/runs/<date>-<run id>.md, regenerates .loki-knowledge/KNOWLEDGE.md (a plain page any person or coding agent can read) and adds one pointer line to AGENTS.md and CLAUDE.md, all in its own pull request. LOKI_KNOWLEDGE=off turns reading and writing off.",
+      "description": "What Loki learned in a run, kept for your team. Off by default: a run leaves nothing of its own in the repository. Files already under .loki-knowledge/ are still read; LOKI_KNOWLEDGE=off stops that too.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "write": { "type": "boolean", "default": true, "description": "false: runs write nothing under .loki-knowledge/ and add no pointer. true (the default, so the key is optional): each run that opens a pull request adds what it learned, every fact citing a file and a symbol. loki knowledge on|off sets it." },
-        "pointer": { "type": "boolean", "default": true, "description": "false: leave AGENTS.md and CLAUDE.md alone. true (the default): the pull request that writes KNOWLEDGE.md adds one line naming it to AGENTS.md (creating the file with only that section when it is missing) and to an existing CLAUDE.md, once." },
-        "delivery": { "type": "string", "enum": ["pr", "separate-pr"], "description": "pr (default): the file rides in the run's own work pull request. separate-pr is not available in this version: a run with it writes no knowledge file and says so." }
+        "write": { "type": "boolean", "default": false, "description": "true: after a run opens its pull request, what it learned is offered in a pull request of its own that adds one file, .loki-knowledge/runs/<date>-<run id>.md, every fact citing a file and a symbol. loki knowledge on|off sets it." },
+        "pointer": { "type": "boolean", "deprecated": true, "description": "not used any more, Loki never edits AGENTS.md or CLAUDE.md; you can delete this line." },
+        "delivery": { "type": "string", "enum": ["pr", "separate-pr"], "deprecated": true, "description": "not needed any more, write: true always means a pull request of its own; you can delete this line once write: true is set." }
       }
     },
     "receipts": {
