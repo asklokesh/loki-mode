@@ -705,7 +705,7 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
   const old = side === "head" && baseDir !== undefined ? installPlan(baseDir, changed, kind) : full;
   const same = old !== null && !("blocked" in old) && old.cmd === full.cmd && old.files.join("\0") === full.files.join("\0") && (old === full || full.files.every((f) => sameBytes(join(dir, f), join(baseDir!, f))));
   if (!same) {
-    const lines = (d: string, p: typeof full): string[] => [...(kind === "python" ? p.files.flatMap((f) => requirementLines(join(d, f))) : []), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1)).filter((x) => !/^\/(?:repo|deps)(?:\/|$)/.test(x) && !p.files.some((f) => f === x || f.endsWith(`/${x}`)))].map((l) => l.trim());
+    const lines = (d: string, p: typeof full): string[] => [...(kind === "python" ? p.files.flatMap((f) => requirementLines(join(d, f))) : []), ...(p.cmd.match(/'[^']*'/g) ?? []).map((x) => x.slice(1, -1)).filter((x) => !x.startsWith(NOT_INSTALLED) && !/^\/(?:repo|deps)(?:\/|$)/.test(x) && !p.files.some((f) => f === x || f.endsWith(`/${x}`)))].map((l) => l.trim());
     const had = new Set(old !== null && !("blocked" in old) ? lines(baseDir!, old) : []), odd = kind === "python" ? lines(dir, full).filter((l) => !had.has(l) && !l.startsWith("#") && (/[a-z][a-z0-9+.-]*:\/\//i.test(l) || /^(?:git\+|file:|\.{0,2}\/(?!deps|repo))|@\s*file:/i.test(l) || (/^-/.test(l) ? !/^(?:-r|-c|--requirement|--constraint)(?:\s|=)|^--hash=/.test(l) : /[\/\\]|\.(?:whl|zip|tgz|tar(?:\.\w+)?|tbz2?|txz)\s*(?:$|[;\[])/i.test(l.replace(/\s+--hash=\S+/g, "").replace(/;.*$/, ""))))) : [];
     const bad = kind === "node" ? headSettingsProblem(dir, full.files, baseDir!) : null;
     if (bad !== null) return { blocked: bad };
