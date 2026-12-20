@@ -21,7 +21,7 @@ import { runOwnerAlive } from "./run_pid.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
 import { costText, endOfRun, formatPreModelLine, formatSummary, plainLine, publishableNote, type Outcome, type PreModelTiming, type SummaryInput } from "../engine10/output.ts";
-import { readAdvice, readMergeState, readReceiptJson, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
+import { LAST_CHECK_FILE, readAdvice, readMergeState, readReceiptJson, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
 import { applyArbitrations } from "./conflict_resume.ts";
 import { deepPid, noteOf } from "./base_guard.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
@@ -842,11 +842,17 @@ export function prWorkflowsSkipping(repoDir: string, base: string): string[] {
   return runs ? [] : skips;
 }
 
-/** The result of a run from what its folder holds now. last: the last check, "running" while its process lives. A pull request opened after the run ended
- *  (publishFinished) is the run's: it is then no longer one that could not be opened. */
-export function resultFrom(runDir: string, runId: string, events: readonly EventEnvelope[]): RunResult {
-  const add = readReceiptJson(join(runDir, "receipt-addendum-1.json")), last: LastCheck = add && add["run_id"] === runId ? add : deepPid(runDir) !== null ? "running" : null, advice = readAdvice(runDir), later = readPublished(runDir)?.url ?? null;
-  const r = runResultOf({ runId, events, receipt: readReceiptJson(join(runDir, "receipt.json")), mergeState: readMergeState(runDir), last, facts: { ...(advice ? { advice } : {}), ...(later ? { prExists: true } : {}) } });
+/** The last check of the receipt on disk: its addendum, "running" while its process lives, else null. An addendum of another run, or of a receipt this run
+ *  sealed before it went on, checked another tree and is none. */
+export function lastCheckOf(runDir: string, runId: string): LastCheck {
+  const add = readReceiptJson(join(runDir, LAST_CHECK_FILE)), sealed = readReceiptJson(join(runDir, "receipt.json"))?.["receipt_sha256"] ?? null;
+  return add && add["run_id"] === runId && (add["base_receipt_sha256"] ?? null) === sealed ? add : deepPid(runDir) !== null ? "running" : null;
+}
+/** The result of a run from what its folder holds now. A pull request opened after the run ended (publishFinished) is the run's: it is then no longer one
+ *  that could not be opened. */
+export function resultFrom(runDir: string, runId: string, events: readonly EventEnvelope[], last: LastCheck = lastCheckOf(runDir, runId)): RunResult {
+  const advice = readAdvice(runDir), later = readPublished(runDir)?.url ?? null;
+  const r = runResultOf({ runId, events, receipt: readReceiptJson(join(runDir, "receipt.json")), mergeState: readMergeState(runDir), last, facts: { ...(advice ? { advice } : {}), ...(later ? { prExists: true } : {}) }, repoDir: resolve(runDir, "../../..") });
   return r.pr_url ? r : { ...r, pr_url: later };
 }
 /** The outcome event: the result in short, for a reader that has only the log. */
@@ -865,7 +871,7 @@ export function resultOfRun(runDir: string, runId: string): RunResult | null {
 /** Writes result.json when nothing can change the result any more, and returns the result. Called at the end of a run and at the end of its last check. */
 export function settleResult(runDir: string, runId: string): RunResult | null {
   const events = readEvents(join(runDir, "events.jsonl")); if (!events.length) return null;
-  const r = resultFrom(runDir, runId, events); if (deepPid(runDir) === null || existsSync(join(runDir, "receipt-addendum-1.json"))) writeRunResult(runDir, r);
+  const last = lastCheckOf(runDir, runId), r = resultFrom(runDir, runId, events, last); if (last !== "running") writeRunResult(runDir, r);
   return r;
 }
 // E-59: every token field the provider reported, cache included (E-50 found "1k shown for 372k used" when this summed only input+output). The sole place tokens are computed for the Cost line.

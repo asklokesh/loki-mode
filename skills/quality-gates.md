@@ -180,10 +180,11 @@ machine or a service it lacks), Loki itself, or a choice only a person can make.
 the sealed label is VERIFIED or PARTIAL (never with `--no-pr`). Detached, no
 model session. It runs the full suite (a failure counts only when the same
 suite measured on the base commit did not fail it), an app-boot probe, and a secret scan of the lines the
-change added or modified. It writes a signed `receipt-addendum-1.json` and
-posts a pull request comment and the `loki/deep-verify` commit status
-(`LOKI_E10_DEEP_POST=0` makes the worker post it itself). It never changes the
-sealed label. At seal, a deep item (full suite, app boot, security scan) that the risk
+change added or modified. It writes a signed `receipt-addendum-1.json`. When it
+ends, the run's one result is written (`result.json`) and replaces the earlier
+one on the pull request: body, title, label, the `loki/receipt` commit status and
+the issue comment. No second comment or status is posted, and the signed receipt
+never changes. At seal, a deep item (full suite, app boot, security scan) that the risk
 tier selected and verify did not already run is listed NOT PROVEN on the
 receipt. Not the same as `loki "<task>" --deep`, which runs the worker
 in deep mode with a longer implement limit.
