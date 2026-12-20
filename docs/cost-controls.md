@@ -140,7 +140,8 @@ cap:
 
 ### Missing prices
 
-Cost is never reported as 0 when it was not measured.
+Cost is never reported as 0 when it was not measured. A run that called no model, such as
+one that only ran the open checks again, did cost nothing: it reads `$0.00 (no model was used)`.
 
 - A session with no dollar figure records `usd: null` in its cost event. Token counts
   are kept when the provider reported them.

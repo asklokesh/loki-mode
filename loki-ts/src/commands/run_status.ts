@@ -80,7 +80,7 @@ export function summarize(runId: string, events: EventEnvelope[], root: string, 
     else if (TERMINAL.has(e.type)) open.delete(e.stage);
   }
   const issue = f.run.started?.data.issue_ref;
-  const pr = events.findLast((e) => e.type === "pr.opened")?.data.url ?? f.run.completed?.data.pr_url;
+  const pr = events.findLast((e) => e.type === "pr.opened")?.data.url ?? f.run.completed?.data.pr_url ?? (events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.continued_from as { pr_url?: unknown } | undefined)?.pr_url; // a run that goes on with a pull request works on it from the start
   const sealed = events.findLast((e) => e.type === "receipt.sealed")?.data.path;
   const receipt = join(root, runId, "receipt.json");
   const state = workItemState(events, nowMs);

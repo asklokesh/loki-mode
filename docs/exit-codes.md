@@ -30,7 +30,7 @@ The run outcome and its exit code are in the "Run outcomes" table below. Usage
 errors are distinct from run outcomes: `loki start` with an unknown option exits
 64, and `loki quick` with no task description exits 64 (they were 1 and 2). A
 missing provider CLI exits 2 before any spend, and so does a working directory
-that is not a repository (`engine10: not inside a git repository`). A PRD path
+that is not a repository (`loki: not inside a git repository`). A PRD path
 that does not exist also exits 2 (`PRD file not found`). A gate that needs to
 tell "crashed" from "failed the quality gate" in a platform job can also opt
 into the durable contract further down.

@@ -2600,15 +2600,15 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   const decide = (asked: string | null = null): NextStep => nextStep(w, { fresh: o.fresh, no_pr: o.noPr, asked_sha256: asked });
   const now = decide(), asked = o.isIssue && ["wait", "already_done", "continue_attempt", "continue_pr"].includes(now.kind) ? (o.asked ?? (() => askedNow(key)))() : null; let s = asked ? decide(asked) : now; // an issue edited since is new work
   const spent = spentSay(w); if (spent && !o.json && !o.said) say(`${spent}.`);
-  const gone = (r: { code: number; began: boolean }): boolean => !r.began && (r.code === 3 || r.code === 4); // the run says it can never go on; any other refusal is one a person or a later try clears, so it ends this start
+  const gone = (r: { code: number; began: boolean }, a: WorkAttempt): boolean => !r.began && (r.code === 4 || (r.code === 3 && findInterrupted(a.checkout!, a.run_id, true) === null)); // the run can never go on; any other refusal (a budget that says no ends with 3 too) is one a person or a later try clears, so it ends this start
   const last = w.attempts.findLast((a) => a.ended !== "not_started");
   if (s.kind !== "refuse" && !o.fresh && !o.noPr && unpublished(last) && last.verdict !== "SPEC_CONFLICT" && !movedOn(last, w.pr)) {
     say(`Run ${last.run_id} is finished, only its pull request could not be opened, so that is done now. To ${again}`);
-    const r = await goOn(o.record, last, o.flags ?? [], say); if (!gone(r)) return r.code;
+    const r = await goOn(o.record, last, o.flags ?? [], say); if (!gone(r, last)) return r.code;
   }
   if (s.kind === "continue_attempt") {
     const a = w.attempts.find((x) => x.run_id === (s as { run_id: string }).run_id)!; say(`${s.say}. To ${again}`);
-    const r = await goOn(o.record, a, [...(o.noPr ? ["--no-pr"] : []), ...(o.flags ?? [])], say); if (!gone(r)) return r.code;
+    const r = await goOn(o.record, a, [...(o.noPr ? ["--no-pr"] : []), ...(o.flags ?? [])], say); if (!gone(r, a)) return r.code;
     only(() => false); s = decide(asked); say(`Run ${a.run_id} could not go on, so this start goes on without it`);
   }
   const work: WorkStepData = { work_id: w.id, step: s.kind, say: s.say, attempts: w.attempts.length, usd: w.attempts.length > w.cost.unmeasured ? w.cost.usd : null };

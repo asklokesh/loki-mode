@@ -16,7 +16,7 @@ loki start --spec .loki/specs/add-search-ranking.md
 
 ## Refusals
 
-A spec that does not parse exits 2 before any run state is created, naming the file and line, for example `engine10: .loki/specs/a.md: line 14: criteria must be bullet lines starting with "- "`. `--spec` and `--spec-first` cannot be combined.
+A spec that does not parse exits 2 before any run state is created, naming the file and line, for example `loki: .loki/specs/a.md: line 14: criteria must be bullet lines starting with "- "`. `--spec` and `--spec-first` cannot be combined.
 
 ## Evidence
 

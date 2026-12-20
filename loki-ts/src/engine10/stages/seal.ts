@@ -1,6 +1,6 @@
 // E-10: commit and Seal (docs/v10/ENGINE.md sections 4, 9). Writes receipt.json and receipt.md, computes receipt_sha256, and signs natively with node:crypto Ed25519 (A-121; no python, no
 // `cryptography`). The key is the A-120 local key, created on first use. An empty token means UNSIGNED, never presented as attested.
-import { NO_MODEL_COST } from "../output.ts"; import { noModelUsed } from "../../util/child_ledger.ts";
+import { NO_MODEL_COST, pushByHand } from "../output.ts"; import { REVIEWER_ITEM } from "../../util/check_result.ts"; import { noModelUsed } from "../../util/child_ledger.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { isOff } from "../../council/role_agents.ts";
 import { roleModelsReceiptBlock } from "../../util/claude_model.ts";
@@ -22,7 +22,7 @@ import { canonicalJson, collectToolchain, kidOf, loadSigningKey, signReceipt } f
 import { appendReceiptFact, recordRunVerdict } from "../../util/pr_lessons.ts"; import { getVersion } from "../../version.ts";
 import { sealEvidence } from "../../features/visual_evidence.ts";
 import { isTestFile } from "../testmap.ts"; import { EXEC_SPEC_TELEMETRY_FILE } from "../../features/exec_spec.ts";
-import { crossReview, type CrossReview, issueLineCheck, isUnmetNote, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags } from "./xreview.ts";
+import { crossReview, type CrossReview, issueLineCheck, isUnmetNote, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags, buildReviewOf, changedSinceReview, noReviewNote } from "./xreview.ts";
 import { cascadeV0On } from "../../util/wall_knobs.ts";
 import { STAGE_BUDGETS, type RunnerName, type Obj, type PushRefusal, type Receipt, type ReceiptCheck, type RunContext, type Stage, type StageName, type StageResult, type TestRef, type Verdict } from "../types.ts";
 import { buildRouteBlock, routeNotProven, routePrLine, routeReceiptLines } from "../../runner/router/route_block.ts";
@@ -371,12 +371,12 @@ export const TIME_RAN_OUT_NOTE = "time ran out: the run was stopped at its time 
 /** SECRET-PUSH: the push refusal when the final verify's security scan failed on a secret match (an added line, or a file named like a secret file):
  *  that change must not leave the machine until a person reviewed it. Fail-safe: a failed scan that recorded no secret_matches refuses too;
  *  a scan failed only by a secure-scan HIGH finding (secret_matches []) does not. Null when nothing refuses. */
-export function secretPushRefusal(verify: Obj | undefined, runId: string): PushRefusal | null {
+export function secretPushRefusal(verify: Obj | undefined, runId: string, intake?: Obj): PushRefusal | null {
   const c = (Array.isArray(verify?.checks) ? (verify.checks as Obj[]) : []).find((x) => x?.name === "security scan" && x?.result === "fail");
   if (!c) return null;
   const m = Array.isArray(c.secret_matches) ? (c.secret_matches as unknown[]).filter((x): x is string => typeof x === "string" && x !== "") : null;
   if (m !== null && m.length === 0 && (c.secret_matches as unknown[]).length === 0) return null;
-  return { check: "security scan", matches: m && m.length ? m : ["(where it matched was not recorded)"], command: `git push -u origin loki/${runId}` };
+  return { check: "security scan", matches: m && m.length ? m : ["(where it matched was not recorded)"], command: pushByHand(`loki/${runId}`, str((intake?.continued_from as Obj | undefined)?.branch) ?? null) };
 }
 /** SECRET-PUSH: the one line a refused push prints (and the receipt's NOT PROVEN entry). */
 export const secretPushLine = (r: PushRefusal): string => `not pushed: the ${r.check} matched a secret at ${r.matches.join(", ")}; review it, then push by hand: ${r.command}`;
@@ -781,12 +781,14 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       ...because("change", allLinesMet && proofRun?.exit === 0 ? twoReaders : (xr?.notes ?? []).filter(isUnmetNote)), /* one judge for the acceptance lines: when every line is met on evidence from Loki's own passing re-run, a reviewer UNMET (it reads the diff only and cannot see that run) is disclosed on the receipt, not a cap */
       ...because("person", openDecisionNotes(o)), ...revHolds.map((note) => ({ note, cause: reviewCause(note) })), ...because("change", namedOpen.filter((s) => s.why === null).map(namedUnchangedNote))];
     const openNotes = open.map((x) => x.note), verdict3: Verdict = openNotes.length > 0 && verdict3a === "VERIFIED" ? "PARTIAL" : verdict3a; // FALSEVER-OPEN-DECISION: an open either/or the run picked itself, or a behavior change or regression check the run could not settle, is never VERIFIED
-    const deepG = deepGaps(o.verify?.risk, vraw, Array.isArray(o.deep?.checks) ? (o.deep.checks as Obj[]) : [], modelReviewRan(xr)), notProven = new Set<string>([...(sealOnlyPass() ? [TIME_RAN_OUT_NOTE] : []), ...deepG.notProven, ...supply.notProven, ...grp.notProven, ...flagSplit.held, ...flagSplit.disclosed, ...reviewReceipt(ctx.provider, xr).notProven, ...openNotes]);
+    const built = modelReviewRan(xr) ? null : buildReviewOf(o.implement, ctx.runId), editedAfter = built ? changedSinceReview(ctx.repoDir, built.tree, head) : null, covered = !!built && editedAfter?.length === 0; // the review of the build stands for this head only when nothing changed after it
+    const deepG = deepGaps(o.verify?.risk, vraw, Array.isArray(o.deep?.checks) ? (o.deep.checks as Obj[]) : [], modelReviewRan(xr) || covered), notProven = new Set<string>([...(sealOnlyPass() ? [TIME_RAN_OUT_NOTE] : []), ...deepG.notProven, ...supply.notProven, ...grp.notProven, ...flagSplit.held, ...flagSplit.disclosed, ...reviewReceipt(ctx.provider, xr).notProven, ...openNotes]);
+    if (notProven.delete(REVIEWER_ITEM)) notProven.add(noReviewNote(built, editedAfter));
     for (const n of vLift) notProven.add(`${COULD_NOT_RUN_LEAD}${n}`); // UNRUNNABLE-CHECK: one line per check that stayed failed or not run and did not hold the label
     const reasons: CapReason[] = [], rz = (kind: string, xs: readonly string[], cause: Cause | ((detail: string) => Cause) = "change"): void => { for (const d of xs) reasons.push({ kind, detail: d, cause: typeof cause === "string" ? cause : cause(d) }); }; // RW-03: read-only, from the values the verdict above was computed from
     const notRun = (n: string): Cause => notRunCause(vraw.find((c) => String(c.name) === n)), noRun = live.filter((c) => c.result === "not_run").map((c) => notRun(c.name));
     if (typeof o.commit?.hook_refused === "string") rz("commit hook refused", [refusedText(o.commit.hook_refused, ctx.runId)]);
-    rz("check fails", live.filter((c) => c.result === "fail").map((c) => c.name), (n) => (unattributedRed(o, live.find((c) => c.name === n)!) ? "loki" : "change")); rz("check not run", live.filter((c) => c.result === "not_run").map((c) => c.name), notRun); rz("verify not proven", capVerify.filter((n) => !pinDropped.has(n)), verifyCause); rz("weakened test", weakTests); rz("runner config", capRc);
+    rz("check fails", live.filter((c) => c.result === "fail").map((c) => c.name), (n) => (unattributedRed(o, live.find((c) => c.name === n)!) ? "loki" : "change")); rz("check not run", live.filter((c) => c.result === "not_run").map((c) => c.name), notRun); rz("verify not proven", capVerify.filter((n) => !pinDropped.has(n)), verifyCause); rz("weakened test", weakTests); rz("runner config", capRc, (n) => causeOfKind(ruleOf(n) ?? "runner config") ?? "change");
     if (!proof) rz("no agent-independent proof", [executed ? AGENT_ONLY_REASON : NO_TESTS_REASON], (!executed && noRun.length && !noRun.includes("change") ? noRun[0]! : "change")); if (ftpRes && !ftpRes.ok) { if (ftpHoldListed((await (ownMemo as Promise<OwnProof | null> | null))?.ok === true)) rz("no fail-then-pass test", [ftpRes.line]); else labelRules.push("LOKI_E10_FTP_LISTING: no fail-then-pass hold listed, the kept proof script fails without the change and passes with it"); } /* #717: the listing follows what decided `proof` (line 708 does the same): when the kept proof script fails without the change and passes with it, the hold is not raised */ if (wallGreenOnBase) rz("Wall green on base", [WALL_GREEN_ON_BASE_REASON], "loki"); if (fenceKept.length) rz("config in commit", fenceKept);
     rz("changed symbol not referenced", leanGap); rz("public function not exercised", pubGap); rz("spec site uncovered", specGap); rz("Wall copy or clause", [...wpAll.notes, ...wpAll.clauseGap], "loki"); rz(xr?.level === "block" ? "review block" : "review note", flagSplit.held); for (const x of open) if (!revHolds.includes(x.note) && !flagSplit.held.includes(x.note)) rz("open note", [x.note], x.cause); rz("review open", revHolds, reviewCause);
     // The base commit's checklist items this diff fired; verify already added a failing "checklist" check.
@@ -882,7 +884,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     for (const n of thereNotes(o, checks)) notProven.add(n);
     if (repo === null) notProven.add(o.intake && "repo" in o.intake ? "repo identity unknown: the repo has no origin remote (run: git remote add origin <url>)" : "repo not recorded by intake"); // intake wrote repo:null for a repo with no origin; absent means intake never recorded it
     if (typeof o.intake?.resumed !== "boolean") notProven.add("resume state not recorded by intake");
-    const pushRefused = secretPushRefusal(o.verify, ctx.runId); if (pushRefused) notProven.add(secretPushLine(pushRefused)); // SECRET-PUSH: the receipt says why the branch stays local
+    const pushRefused = secretPushRefusal(o.verify, ctx.runId, o.intake); if (pushRefused) notProven.add(secretPushLine(pushRefused)); // SECRET-PUSH: the receipt says why the branch stays local
 
     const stages: Partial<Record<StageName, number>> = {};
     for (const [s, d] of Object.entries(o)) if (typeof d?.duration_s === "number") stages[s as StageName] = d.duration_s;
@@ -919,7 +921,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       checks,
       not_proven: [],
       ...(verdict !== "VERIFIED" && reasons.length ? { held_by: reasons.map((r) => ({ ...r })) } : {}), // F0: the structured holds that kept the verdict below VERIFIED, as evaluateSeal computed them (absent on a VERIFIED receipt)
-      verified_by: verificationStamp({ review: modelReviewRan(xr) ? `review by ${xr.provider}${xr.reviewer_model ? ` (${xr.reviewer_model})` : ""}` : "no review", checks: checks.map((c) => ({ name: c.name, result: c.result, ...(typeof c.n === "number" ? { n: c.n } : {}) })), wallFiles: wallFiles.length, proofRun: proofRun ? { exit: proofRun.exit, proved: proofRun.proved, failed: proofRun.failed } : null, ownProof: ownP ? { ok: ownP.ok, steps: ownP.steps.length } : null, ftp: ftpRes ? { ok: ftpRes.ok, files: ftpRes.files } : null, alreadyOk, exoProof, noWall, strictProof, executed, proof, wallPassed: o.verify?.wall_passed === true }), // VERIFY-PLAN V7
+      verified_by: verificationStamp({ review: modelReviewRan(xr) ? `review by ${xr.provider}${xr.reviewer_model ? ` (${xr.reviewer_model})` : ""}` : covered ? `review by ${built!.provider}${built!.reviewer_model ? ` (${built!.reviewer_model})` : ""} while the change was built` : "no review", checks: checks.map((c) => ({ name: c.name, result: c.result, ...(typeof c.n === "number" ? { n: c.n } : {}) })), wallFiles: wallFiles.length, proofRun: proofRun ? { exit: proofRun.exit, proved: proofRun.proved, failed: proofRun.failed } : null, ownProof: ownP ? { ok: ownP.ok, steps: ownP.steps.length } : null, ftp: ftpRes ? { ok: ftpRes.ok, files: ftpRes.files } : null, alreadyOk, exoProof, noWall, strictProof, executed, proof, wallPassed: o.verify?.wall_passed === true }), // VERIFY-PLAN V7
       ...((fc.introduced.length || fc.pre_existing.length || fc.unknown.length) ? { failure_classes: fc } : {}), // VERIFY-PLAN V2
       verdict, ...(patchReceipt(o.implement?.patch) ? { patch: patchReceipt(o.implement?.patch)! } : {}), ...(sessionCaps(o).length ? { session_caps: sessionCaps(o) } : {}), ...(typeof o.implement?.limit_s === "number" ? { implement_limit: { limit_s: o.implement.limit_s, elapsed_s: typeof o.implement.elapsed_s === "number" ? o.implement.elapsed_s : 0, ...(o.implement.stop_cause === "max_turns" ? { stop_cause: "max_turns" as const, owner: "harness" as const } : {}) } } : {}), ...(grp.section ? { group: grp.section } : {}), ...(ctx.failovers && ctx.failovers().length > 0 ? { failover: ctx.failovers() } : {}),
       ...(str(o.implement?.spec_conflict_reason) !== null
@@ -949,7 +951,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       ...(await sealEvidence(ctx.repoDir, ctx.runDir, o, notProven, signal, ctx.emit)),
       log_seal: true, toolchain: collectToolchain(), loki_version: getVersion(), // TEN-GATES-22: tool versions that ran the checks, absent tools null; covered by receipt_sha256. loki_version keys the replay of an identical rerun (util/pr_lessons.ts knownVerdict)
       ...receiptBlock(process.env, cost.usd, cost.unmetered === true, totalS),
-      ...(reviewReceipt(ctx.provider, xr).review ? { review: { ...reviewReceipt(ctx.provider, xr).review, ...(reviewFindings(xr?.reasons).length ? { findings: reviewFindings(xr?.reasons) } : {}) } as Receipt["review"] } : {}),
+      ...(reviewReceipt(ctx.provider, xr).review ? { review: { ...reviewReceipt(ctx.provider, xr).review, ...(reviewFindings(xr?.reasons).length ? { findings: reviewFindings(xr?.reasons) } : {}) } as Receipt["review"] } : {}), ...(covered ? { review: { provider: built!.provider, vendor_differs: false, level: built!.level, during_build: true, run_id: built!.run_id, tree: built!.tree, ran: `reviewer${built!.reviewer_model ? ` (${built!.reviewer_model})` : ""}, while run ${built!.run_id} built this change` } as Receipt["review"] } : {}),
       ...(mp ? { mutation_proof: mp.line, mutation_outcome: mp.outcome, ...(mp.outcome === "yes" && mp.before?.length ? { mutation_before: mp.before } : {}) } : {}), ...conventionsBlock(o), // AWE-2/AWE-3: display-only keys, omitted when absent so other receipts stay byte-stable; verdictOf never reads them
       ...(routeBlock ? { route: routeBlock } : {}), ...(pushRefused ? { push_refused: pushRefused } : {}),
       ...(supply.block ? { supply: supply.block } : {}), ...verifiedReceiptBlock(), // RW-03: present only under LOKI_VERIFIED=1, so every other receipt is byte-stable

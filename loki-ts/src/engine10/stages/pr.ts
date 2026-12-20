@@ -1,5 +1,6 @@
 // E-11 (TS half): PR stage (ENGINE.md sections 4, 6, 7). Runs in the SUPERVISOR (P0), never the worker: the only stage touching GitHub credentials, only through the credentialed push child engine10-push.sh (P4); no LLM, no untrusted text read here. Supervisor calls
 // runPr after the worker exits, passing pinnedOrigin (section 6). push-pr prints a "reused" or "created" marker line before the PR URL; `existing` is true/false from it, and null when the script printed none (local origin, older script).
+import { pushByHand } from "../output.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
@@ -151,7 +152,7 @@ export async function scanBeforePush(a: { repoDir: string; base: string | null |
   const check = { name: "security scan", cmd: "secret-scan.sh", result, duration_s: (Date.now() - t0) / 1000, before_push: true, head_sha: head, base_sha: a.base ?? null, files: files.length, ...(reason ? { reason } : {}), ...(bad.length ? { secret_matches: bad.flatMap((c) => c.secret_matches ?? []) } : {}), ...(names.size ? { secret_names: [...names] } : {}), ...(possible.size ? { possible_secrets: [...possible] } : {}) };
   const refusal = secretPushRefusal({ checks: [check] }, ""), places = [...possible];
   if (places.length && !refusal) process.stderr.write(`loki: ${places.slice(0, 10).join(", ")}${places.length > 10 ? ` and ${places.length - 10} more` : ""} may hold a secret (no known key format, so the push goes on): read ${places.length > 1 ? "those lines" : "that line"}\n`);
-  return { check, refusal: refusal && { ...refusal, command: `git push -u origin ${a.branch}` }, note: result === "not_run" ? `not run: security scan (${reason})` : result === "pass" && named ? `security scan: ${named}` : null };
+  return { check, refusal: refusal && { ...refusal, command: pushByHand(a.branch, null) }, note: result === "not_run" ? `not run: security scan (${reason})` : result === "pass" && named ? `security scan: ${named}` : null };
 }
 /** PUSH-SCAN: the one line printed when the push goes on with a note (an unfinished scan, or a secret-like file name). */
 export const pushScanNoteLine = (note: string, branch: string): string => `loki: ${note}; pushing ${branch} anyway, so check the diff for secrets before you merge\n`;
@@ -360,6 +361,7 @@ export function prMergeGate(repoDir: string, runDir: string, head: string, targe
     return { hold: true, notProven: sealed.includes(note) ? [] : [note], bodyLead: `**${mergeLine(ms)}.** This branch does not merge into its target; resolve the conflicts before anything else.\n\n`, line: mergeLine(ms) };
   } catch { return { hold: false, notProven: [], bodyLead: "", line: null }; }
 }
+const commitsSince = (repoDir: string, sha: string): number | null => { try { const n = Number(safeGit(repoDir, ["rev-list", "--count", `${sha}..HEAD`]).trim()); return Number.isInteger(n) ? n : null; } catch { return null; } };
 export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions = {}): Promise<StageResult> {
   if (signal.aborted) return { status: "failed", data: {}, reason: "aborted before pr started" };
   const pinnedOrigin = ctx.pinnedOrigin;
@@ -370,10 +372,10 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   // stash, the backstop commit). A scan that could not finish holds the label like a high-tier one: PARTIAL, a draft, the reason first. A file that only has
   // a secret-like name opens a draft and is one thing left for the person; the signed verdict stays.
   const sl = await import("./seal.ts"), vdone = ctx.outputs().verify as Record<string, unknown> | undefined, scanBase = (ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha ?? ctx.baseSha;
-  let refused = sl.secretPushRefusal(vdone, ctx.runId), scanNote: string | null = null, scanGap = false;
+  const intakeNow = ctx.outputs().intake as Record<string, unknown> | undefined; let refused = sl.secretPushRefusal(vdone, ctx.runId, intakeNow), scanNote: string | null = null, scanGap = false;
   if (!refused) {
     const scan = await scanBeforePush({ repoDir: ctx.repoDir, base: typeof scanBase === "string" ? scanBase : null, ref: `refs/heads/${ctx.branch}`, branch: ctx.branch, secretScanShPath: opts.secretScanShPath });
-    ctx.emit("test.result", "pr", scan.check); refused = scan.refusal; scanNote = scan.note; scanGap = scan.check.result === "not_run";
+    ctx.emit("test.result", "pr", scan.check); refused = scan.refusal && { ...scan.refusal, command: pushByHand(ctx.branch, ((intakeNow?.["continued_from"] as { branch?: string } | undefined)?.branch) ?? null) }; scanNote = scan.note; scanGap = scan.check.result === "not_run";
   }
   if (refused) return { status: "failed", data: { push_refused: refused }, reason: sl.secretPushLine(refused) };
   if (scanNote) process.stderr.write(pushScanNoteLine(scanNote, ctx.branch));
@@ -411,8 +413,8 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const im = await import("../../commands/issues_run.ts").catch(() => null), held = im?.heldClaim(ctx.runDir) ?? null;
   let lease = cont?.head_sha, claim = held;
   if (held && cont) { if (held.mode === "continue" && held.branch === cont.branch) lease = held.tip; else claim = null; }
-  const carried = cont ? `\nContinues this draft: Loki run ${ctx.runId} took the ${cont.holds.length} open hold${cont.holds.length === 1 ? "" : "s"} from ${cont.holds_from} as its task and added its commits on top of ${cont.head_sha.slice(0, 12)}. The result above covers the whole pull request, measured from ${String((ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha ?? cont.base_sha).slice(0, 12)}.\n` : ""; // #687
-  const link = issueLink(ctx.runDir, verdict) + carried;
+  const link = issueLink(ctx.runDir, verdict), added = cont ? commitsSince(ctx.repoDir, cont.head_sha) : null; // what this run did to the pull request it goes on with
+  const goesOn = added === null ? "" : `- ${added === 0 ? `This run added no commit: it checked this pull request again as it was at ${cont!.head_sha.slice(0, 12)}.` : `This run added ${added} commit${added === 1 ? "" : "s"} on top of ${cont!.head_sha.slice(0, 12)} to settle what was open.`}`;
   const bodyFile = join(ctx.runDir, "pr-body.md");
   const beforeAfter = await beforeAfterBlock(ctx.repoDir, ctx.runDir, ((ctx.outputs().verify?.["changed_files"] ?? []) as unknown[]).map(String), ctx.baseSha, { signal });
   const vo = ctx.outputs().verify as { checks?: unknown; pre_red_checks?: unknown } | undefined, failing = verdict === "FAILED" ? failedCheckNames(vo?.checks, Array.isArray(vo?.pre_red_checks) ? (vo.pre_red_checks as unknown[]).map(String) : []) : []; // FAILED-PR: the final verify's blocking failures
@@ -435,7 +437,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const assumed = heldRun ? "" : assumedSection((ctx.outputs().intake as { assumptions?: unknown } | undefined)?.assumptions, planEv?.data["understand"] as { outcome?: unknown; failure?: unknown } | undefined, rerun, { notProven }); // RELEASE A: never again for a choice the open items name (the same function writes HANDOFF.md); a held run asks its question instead
   const scanLead = scanNote && !scanGap ? `**Check this before you merge**: ${quoteSafe(scanNote)}. This pull request is a draft for that reason.\n\n` : scanNote ? `**The security scan did not finish before this branch was pushed** (${quoteSafe(scanNote.replace(/^not run: security scan \(|\)$/g, ""))}). Check the diff for secrets before you merge.\n\n` : "";
   const rest = displayLabel({ ...displayFactsOf(atPr, sealedReceipt, capHit ? "BUDGET_STOP" : verdict, merge), ...known }).rest;
-  writeFileSync(bodyFile, noLocalPaths(resultBody({ runId: ctx.runId, verdict, result, receipt: sealedReceipt, outputs: ctx.outputs(), rest, assumed, lead: scanLead + mg.bodyLead, links: question + link + stackSection(process.env, base, link !== "", ctx.repoDir), evidence: evidenceSection(seal.receipt_path) + beforeAfter, notes: [scopeGate.line.trim(), specPrLine(process.env).trim()],
+  writeFileSync(bodyFile, noLocalPaths(resultBody({ runId: ctx.runId, verdict, result, receipt: sealedReceipt, outputs: ctx.outputs(), rest, assumed, lead: scanLead + mg.bodyLead, links: question + link + stackSection(process.env, base, link !== "", ctx.repoDir), evidence: evidenceSection(seal.receipt_path) + beforeAfter, notes: [goesOn, scopeGate.line.trim(), specPrLine(process.env).trim()],
     sha: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, route: typeof seal.route_line === "string" ? seal.route_line : null, template: readPrTemplate(ctx.repoDir), marker: aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model }), repoDir: ctx.repoDir }), ctx.repoDir), "utf8");
   const title = prTitle(verdict === "VERIFIED" && result.label !== verdict ? "PARTIAL" : verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing, result.label); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
   const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;

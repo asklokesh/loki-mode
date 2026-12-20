@@ -359,19 +359,19 @@ const cannotResume = (out: (s: string) => void, id: string, reason: string): num
 export async function resumeFlag(runId: string | undefined, noPr = false, deps: ResumeDeps = {}, answer?: string, ao: { decide?: boolean; card?: import("../engine10/events.ts").QuestionCard | null } = {}): Promise<number> { // #746 ao: Let Loki decide and the card the person saw
   const out = deps.out ?? ((s: string) => { process.stderr.write(s); });
   let repoDir: string;
-  try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { out("engine10: --resume: not inside a git repository\n"); return 2; }
+  try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { out("loki: --resume: not inside a git repository\n"); return 2; }
   const id = runId && /^e10-[A-Za-z0-9-]+$/.test(runId) ? runId : undefined;
   const why: { reason?: string } = {}, it = answer === undefined ? findInterrupted(repoDir, id, true, why) : findBlocked(repoDir, id); // `loki answer`: a BLOCKED run is complete, so it is not "interrupted"
   if (!it && id && answer === undefined) { const p = await publishFinished(repoDir, id, deps); if (p !== null) return p; } // DELIVER-ENG B: a finished run whose pull request was not opened is published, never rebuilt
-  if (!it) { out(answer === undefined ? `engine10: --resume: no interrupted engine10 run${why.reason ? ` (${plainLine(why.reason, 400)})` : ""}\n` : "engine10: answer: no such engine10 run\n"); return 3; }
+  if (!it) { out(answer === undefined ? `loki: --resume: no stopped run${why.reason ? ` (${plainLine(why.reason, 400)})` : ""}\n` : "loki: answer: no such run\n"); return 3; }
   let raw = "";
   try { raw = readFileSync(join(repoDir, eventsRelPath(it.runId)), "utf8"); } catch { return cannotResume(out, it.runId, "its event log is unreadable"); }
   const tailBad = it.phase === "publish" ? null : cancelTailProblem(it.events);
-  if (tailBad) { out(`engine10: --resume refused: run ${it.runId} holds ${tailBad}\n`); return 2; }
+  if (tailBad) { out(`loki: --resume refused: run ${it.runId} holds ${tailBad}\n`); return 2; }
   const tl = trustedLog(it.events, raw), rp = resumePoint(tl.events, tl.raw, answer !== undefined);
   if (!rp.ok && /^event log (is torn|ends in a torn)/.test(rp.reason)) return cannotResume(out, it.runId, `its ${rp.reason}`);
-  if (!rp.ok) { out(`engine10: --resume refused: ${plainLine(rp.reason, 400)}\n`); return 2; }
-  if (it.phase === "publish" && noPr) { out("engine10: --resume refused: --no-pr was given and this run is in its publish phase\n"); return 2; }
+  if (!rp.ok) { out(`loki: --resume refused: ${plainLine(rp.reason, 400)}\n`); return 2; }
+  if (it.phase === "publish" && noPr) { out("loki: --resume refused: --no-pr was given and this run is in its publish phase\n"); return 2; }
   if (it.phase === "publish") return resumePublish(repoDir, it, deps);
   const st1 = (it.events.find((e) => e.type === "run.started")?.data ?? {}) as Record<string, unknown>, wantProv = process.env["LOKI_PROVIDER"], wantModel = process.env["LOKI_MODEL_OVERRIDE"];
   if (wantProv && typeof st1["provider"] === "string" && wantProv !== st1["provider"]) return cannotResume(out, it.runId, `the provider changed since the kill: the run used ${st1["provider"]}, LOKI_PROVIDER is ${wantProv}`);
@@ -379,20 +379,20 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   if (rp.skip.length === 0) return cannotResume(out, it.runId, "no stage had settled, so there is nothing to resume from");
   const baseSha = tl.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
   if (typeof baseSha === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(baseSha)) { try { safeGit(repoDir, ["cat-file", "-e", `${baseSha}^{commit}`]); } catch { return cannotResume(out, it.runId, `its base commit ${baseSha.slice(0, 12)} is gone from this repo`); } }
-  out(`engine10: resume from stage ${rp.stage} (settled: ${rp.skip.join(", ") || "none"})\n`);
+  out(`loki: resume from stage ${rp.stage} (settled: ${rp.skip.join(", ") || "none"})\n`);
   const br = `loki/${it.runId}`, curBranch = currentBranch(repoDir), origBranch = resumeOrigBranch(repoDir, br, tl.events), pc = partialCost(it.events, false, join(repoDir, ".loki")), st0 = (it.events.find((e) => e.type === "run.started")?.data ?? {}) as Record<string, unknown>;
-  if (it.events.some((e) => e.type === "cap.hit")) { out(`engine10: --resume refused: run ${it.runId} already hit its cost or time cap\n`); return 2; }
+  if (it.events.some((e) => e.type === "cap.hit")) { out(`loki: --resume refused: run ${it.runId} already hit its cost or time cap\n`); return 2; }
   let activeS = 0; for (let i = 1; i < it.events.length; i++) { const g = (Date.parse(it.events[i]!.ts) - Date.parse(it.events[i - 1]!.ts)) / 1000; if (g <= 0) continue; const ev = it.events[i]!; if (g <= 120 || ev.type !== "run.resumed") activeS += g; else { const alive = Date.parse(String(ev.data["last_alive_ts"] ?? "")), since = (alive - Date.parse(it.events[i - 1]!.ts)) / 1000; if (since > 0) activeS += Math.min(since, g); } } // P12-07l: a long gap is downtime only when it ends in run.resumed; a long verify (or any quiet running stage) that ends in its own event counts in full; P12-07n: a gap ending in run.resumed counts up to the supervisor's last heartbeat (last_alive_ts) as active, only the rest as downtime
   const capS = Number(st0["cap_s"]) > 0 ? Number(st0["cap_s"]) - activeS : undefined, ceilS = Number(st0["cap_ceiling_s"]) > 0 ? Number(st0["cap_ceiling_s"]) - activeS : undefined;
-  if (capS !== undefined && capS < 60) { out(`engine10: --resume refused: run ${it.runId} has under 60s of its time cap left\n`); return 2; }
+  if (capS !== undefined && capS < 60) { out(`loki: --resume refused: run ${it.runId} has under 60s of its time cap left\n`); return 2; }
   if (rp.skip.includes("intake") && curBranch !== br) {
     const dirty = safeGit(repoDir, ["status", "--porcelain", "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
-    if (dirty.length) { out(`engine10: --resume refused: ${dirty.length} uncommitted or untracked file(s) in your working tree would ride onto ${br}; commit or stash them first\n`); return 2; }
+    if (dirty.length) { out(`loki: --resume refused: ${dirty.length} uncommitted or untracked file(s) in your working tree would ride onto ${br}; commit or stash them first\n`); return 2; }
     try { safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${br}`]); } catch { // a BLOCKED run that changed nothing drops its empty run branch; the answer recreates it at the base the run recorded
       if (answer === undefined || typeof baseSha !== "string") return cannotResume(out, it.runId, `run branch ${br} is gone`);
       try { safeGit(repoDir, ["branch", br, baseSha]); } catch { return cannotResume(out, it.runId, `run branch ${br} is gone and cannot be recreated`); }
     }
-    try { safeGit(repoDir, ["checkout", "-q", br]); } catch { out(`engine10: --resume refused: cannot switch to run branch ${br}\n`); return 2; }
+    try { safeGit(repoDir, ["checkout", "-q", br]); } catch { out(`loki: --resume refused: cannot switch to run branch ${br}\n`); return 2; }
   }
   const st = (it.events.find((e) => e.type === "run.started")?.data ?? {}) as Record<string, unknown>, provider = String(st["provider"] ?? "claude"), model = String(st["model"] ?? ""), deep = st["deep"] === true;
   const env: NodeJS.ProcessEnv = { ...process.env, ...(capS !== undefined ? { LOKI_E10_CAP_S: String(Math.floor(capS)) } : {}), ...(pc.usd > 0 ? { LOKI_E10_SPENT_USD: String(pc.usd) } : {}), ...(Number(st["max_cost_usd"]) >= 0 && st["max_cost_usd"] !== undefined ? { LOKI_E10_MAX_COST_USD: String(st["max_cost_usd"]) } : {}) };

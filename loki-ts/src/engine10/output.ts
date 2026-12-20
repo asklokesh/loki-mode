@@ -170,6 +170,8 @@ function cacheText(c: SummaryInput["cost"]): string {
  *  the command that publishes the finished run without building it again (util/run_outputs.ts publishFinished, reached by loki start --resume). */
 export interface PrFailure { kind: "failed" | "moved" | "policy" | "policy check" | "secret"; branch: string; why: string; publish: string | null /* null: a second try would meet the same refusal (publishableNote) */ }
 export const PR_NOT_OPENED = "PR not opened: ";
+/** The command that puts a run's work where its pull request is: that pull request's own branch, else a new branch of the run's name. */
+export const pushByHand = (run: string, prBranch: string | null): string => (prBranch && prBranch !== run ? `git push origin ${run}:${prBranch}` : `git push -u origin ${run}`);
 /** True for a "PR not opened" note a publish can fix (the push or the pull request call failed): never a policy deny, a moved draft (continue:) or a
  *  refused stacked base, which a second try meets again. The one rule for the publish hint and for util/run_outputs.ts publishFinished. */
 export const publishableNote = (n: unknown): n is string => typeof n === "string" && n.startsWith(PR_NOT_OPENED) && !/^PR not opened: (policy denied|continue: )/.test(n);

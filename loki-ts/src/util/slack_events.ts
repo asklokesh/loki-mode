@@ -35,7 +35,7 @@ async function postSignedWebhook(env: NodeJS.ProcessEnv, event: SlackEvent, f: S
   if (!url || !secret) return;
   const body = JSON.stringify(webhookPayload(event, f));
   try { await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-loki-signature": signWebhookBody(secret, body) }, body }); }
-  catch (e) { process.stderr.write(`engine10: webhook notify failed: ${String((e as Error)?.message ?? e).split(url).join("[redacted]").split(secret).join("[redacted]")}\n`); }
+  catch (e) { process.stderr.write(`loki: webhook notify failed: ${String((e as Error)?.message ?? e).split(url).join("[redacted]").split(secret).join("[redacted]")}\n`); }
 }
 
 /** Never throws; no webhook means no call. A failure prints only the error text with the URL scrubbed. */
@@ -44,7 +44,7 @@ export async function notifyEvent(env: NodeJS.ProcessEnv, event: SlackEvent, f: 
   const send = async () => {
     if (!url) return;
     try { await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(slackPayload(event, f)) }); }
-    catch (e) { process.stderr.write(`engine10: slack notify failed: ${String((e as Error)?.message ?? e).split(url).join("[redacted]")}\n`); }
+    catch (e) { process.stderr.write(`loki: slack notify failed: ${String((e as Error)?.message ?? e).split(url).join("[redacted]")}\n`); }
   };
   await Promise.race([Promise.all([send(), postSignedWebhook(env, event, f)]), new Promise<void>((r) => setTimeout(r, notifyTimeoutMs(env)).unref())]);
 }
