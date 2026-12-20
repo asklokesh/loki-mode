@@ -1,5 +1,5 @@
 // CPE24-P4: session control, ported from dashboard/server.py (/api/control/{pause,resume,stop}). The Completion Council reads (/v1/council/*) were
-// removed with the legacy loop that wrote .loki/council/; their legacy /api/council/* paths answer 410 (legacy/routes.ts).
+// removed with the legacy loop that wrote .loki/council/.
 // Trust (HIGH tier): control accepts only the fixed ACTIONS enum, never a command string, and acts on the repository's live Loki 10 run the
 // way the CLI does (loki-ts/src/util/run_control.ts): pause and resume write the run's stage-boundary request, stop sends SIGTERM to the pid in
 // its run.pid after verifyRunPid's checks. It never signals by name or pattern. (Until this change it wrote .loki/PAUSE and .loki/STOP, which only
@@ -44,7 +44,7 @@ export function applyControl(repoDir: string, action: ControlAction): ControlRes
   return { status: 200, body: { success: true, message: `${action === "pause" ? "Pause" : "Resume"} requested for run ${live.id}; it takes effect at the next stage boundary`, run_id: live.id, process_verified: true } };
 }
 
-/** Runs the guarded, audited control action; shared by /v1/control/:action and the legacy mappings. */
+/** Runs the guarded, audited control action; used by /v1/control/:action. */
 export function runControl(db: Db, repoDir: string, action: ControlAction, c: Context, via: string): Response {
   if (!sameOrigin(c)) { audit(db, { kind: `session.${action}`, target: via, result: "refused", detail: "origin not allowed" }); return c.json({ error: "origin not allowed" }, 403); }
   const r = applyControl(repoDir, action);
