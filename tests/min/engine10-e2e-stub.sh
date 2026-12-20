@@ -6190,8 +6190,8 @@ has "commit hook H8: a part whose worktree is removed leaves its refused work un
 has "commit hook H9: when the verify after the hook's rewrite does not end, the label says so" "$HU" 'CUT 2 ["the files changed around the commit (the repository'"'"'s commit hook) and Loki did not finish checking them again"]'
 # A TEST THAT NEEDS A DATABASE PROVES THE CHANGE TOO, and what the result says is left (FireLater#129: Loki started the database for the check, not for the same
 # test on the code before the change). initdb and pg_ctl are the stand-ins above; node runs the tests. Plants (each makes the named leg fail):
-#  V1. seal.ts failThenPass, mutation_proof.ts: leave `served` out (SV1 reads inconclusive).
-#  V2. proof_rerun.ts servedLikeCheck: status 0 when the service did not start, or wall.ts runServed reads a skip as a pass (SV2, SV3).
+#  V1. seal.ts failThenPass: leave `served` out (SV8). mutation_proof.ts: never use it (SV1).
+#  V2. wall.ts runServed: every result it is given is a failure (SV2, SV3).
 #  V3. proof_rerun.ts runServed: no trap (SV4: a server is started and never stopped).
 #  V4. seal.ts issueNotes: [] unless the label is VERIFIED so far (SV5). V5. hold_labels.ts askedFirst: the list as it is (SV6). V6. nextOfRun: who is you when the advice says no run helps (SV7).
 SVD="$T/served"; mkdir -p "$SVD/bin" "$SVD/run" "$SVD/repo"
@@ -6230,6 +6230,14 @@ has "what is left SV7: Loki goes on while something is open that is not a person
 case "$SV" in *SV7*) ;; *) printf '%s\n' "$SV" | tail -6 | cut -c1-300 | sed 's/^/    | /' ;; esac
 E2E_STUB_FIX=noprogress run_engine wrong; SV5="$(python3 -I -c 'import json,sys; d=sys.argv[1]; r=json.load(open(d+"/receipt.json")); x=json.load(open(d+"/result.json")); print(r["verdict"], sum(h["detail"].startswith("not addressed: ") for h in r["held_by"]), sum(h["kind"]=="check fails" for h in r["held_by"]) > 0, x["left"][0]["kind"], x["who"])' "$RUNDIR" 2>&1 | tail -1)"
 [ "$SV5" = "FAILED 1 True acceptance line not addressed loki" ] && ok "what is left SV5: a requirement that is not met is an open item also when a failing check already holds the label" || bad "what is left SV5: $SV5 (want FAILED 1 True acceptance line not addressed loki)"
+# SV8: a whole run. The change comes with a test that reads its database address; the receipt says what that test did on the code before the change. (bun's own
+# output never counts as the proof, so the line alone is read here; what counts is SV1's.)
+cp -R "$FIX" "$SVD/fix"; mv "$SVD/fix/bin/claude" "$SVD/real-claude"; cp "$SVD/bin/"* "$SVD/fix/bin/"
+printf '#!/bin/bash\n"%s" "$@"; rc=$?\n[ "${LOKI_E10_STAGE:-}" = implement ] && cp "%s/store.test.ts" store.test.ts\nexit $rc\n' "$SVD/real-claude" "$SVD" > "$SVD/fix/bin/claude"; chmod +x "$SVD/fix/bin/claude"
+printf 'import { expect, test } from "bun:test";\nconst u = process.env.ORDERS_DATABASE_URL;\ntest.skipIf(!u)("multiply is stored", async () => { const c: any = await import("./calc"); expect(c.multiply?.(2, 3)).toBe(6); });\n' > "$SVD/store.test.ts"
+FIX0="$FIX"; FIX="$SVD/fix"; run_engine done; FIX="$FIX0"
+SV8="$(python3 -I -c 'import json,sys; t=open(sys.argv[1]).read(); r=json.loads(t); c=next((c for c in r["checks"] if c["name"].endswith("store.test.ts")), {}); print(c.get("result"), "a test fails on the base code" in t, "did not execute to a result" in t)' "$RUNDIR/receipt.json" 2>&1 | tail -1)"
+[ "$SV8" = "pass True False" ] && ok "served test SV8: in a whole run the same test gets a database on the code before the change too, and the receipt says it fails there" || bad "served test SV8: $SV8 (want pass True False)"
 # ---- LANE 3 legs (12.0.0) end ----
 
 # ---- LANE 4 legs (12.0.0) begin ----
