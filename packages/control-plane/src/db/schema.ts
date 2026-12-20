@@ -189,6 +189,16 @@ export const prState = sqliteTable("pr_state", {
   state: text("state").notNull(), // merged | open | closed
   mergedAt: text("merged_at"),
   checkedAt: text("checked_at").notNull(),
+  draft: integer("draft"), // 1 while GitHub says the pull request is a draft, 0 when it says it is not, null when it was never read
+});
+
+// A person's "I have seen this" on a piece of work, kept on the server so every browser agrees. The row holds only for the attempt it was given on:
+// a later attempt (a different run id) takes the work back to Needs you without anyone removing the row.
+export const workAcks = sqliteTable("work_acks", {
+  workId: text("work_id").primaryKey(), // the id GET /v1/work gives the piece of work
+  runId: text("run_id").notNull(),
+  actor: text("actor").notNull(),
+  at: text("at").notNull(),
 });
 
 // D3 ACCURACY LEDGER (migration 0013): what later happened to each pull request a Change opened, read through gh by the refresh pass in

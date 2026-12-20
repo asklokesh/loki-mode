@@ -2,24 +2,27 @@
 // GET /v1/runs/:source/:run/checks (what holds a run's label, with the named file's diff).
 // New file: no existing route module owns work grouping, runners or the checks view; runs.ts and diffstat.ts keep the per-run reads they share.
 // Every route is read-only. A scoped token sees only its organisation's repositories (the same repos list /v1/runs uses; the checks route is
-// checked by tenancyGuard through runInOrg). /v1/work reads at most WORK_MAX_RUNS newest runs with a fixed number of queries, never one per run.
+// checked by tenancyGuard through runInOrg). /v1/work counts every run in scope and pages the list by cursor, with a fixed number of queries per request, never one per run.
 import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
 import { orgRepos } from "../../db/tenancy.ts";
-import { events, localRepos, prState, runs } from "../../db/schema.ts";
+import { events, localRepos, prState, runs, workAcks } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
+import { actorLabel } from "../actor.ts";
+import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
+import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
 import { displayFactsOf, displayLabel, holdClassOf } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { effectiveVerdict } from "../integrity.ts";
 import { runFolderOf } from "../repos.ts";
 import { DISPLAY_TYPES, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
-export const WORK_MAX_RUNS = 500, WORK_MAX_ATTEMPTS = 50, RUNNERS_MAX = 200, HIDDEN_EXAMPLES = 5;
+export const WORK_MAX_ATTEMPTS = 50, RUNNERS_MAX = 200, HIDDEN_EXAMPLES = 5;
 /** The checks route lists at most CHECKS_MAX_ITEMS items and reads a diff (one git spawn, at most 20 kB) for the first CHECKS_MAX_DIFFS named files only. */
 export const CHECKS_MAX_ITEMS = 200, CHECKS_MAX_DIFFS = 20;
-const BUCKETS = new Set(["needs", "running", "delivered", "all"]);
-const NEEDS_VERDICT = /^(PARTIAL|FAILED|SPEC_CONFLICT|UNVERIFIED|TAMPERED)/;
+const BUCKETS = new Set(["needs", "running", "delivered", "history", "all"]);
 type Row = typeof runs.$inferSelect;
 const keyOf = (r: { sourceId: string; runId: string }): string => `${r.sourceId}/${r.runId}`;
 
@@ -55,11 +58,13 @@ export function hiddenRun(r: { issueRef: string | null; prUrl: string | null; ta
 }
 
 // ---- GET /v1/work ----
-/** change: only the piece of work one of whose attempts carries this change id (or whose item id is this), for GET /v1/work/:id. */
-export interface WorkQuery extends RunFilter { bucket?: string; repo?: string; q?: string; include_hidden?: boolean; repos?: string[]; change?: string }
+/** change: only the piece of work one of whose attempts carries this change id (or whose item id is this), for GET /v1/work/:id.
+ *  limit and cursor page the list (newest first); the counts, the results and the facets always cover every run in scope. */
+export interface WorkQuery extends RunFilter { bucket?: string; repo?: string; q?: string; include_hidden?: boolean; repos?: string[]; change?: string; limit?: number; cursor?: string }
 const changeOf = (r: Row): string => r.changeId ?? r.runId;
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
 const asEnv = (r: typeof events.$inferSelect): EventEnvelope => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope;
+export const WORK_PAGE = 100, WORK_PAGE_MAX = 200, FACET_MAX = 200;
 
 /** Events of the given runs, by run key, in seq order: one query per 400 run ids, never one per run. */
 function eventsOf(db: Db, rows: Row[], where: ReturnType<typeof and>): Map<string, EventEnvelope[]> {
@@ -75,82 +80,150 @@ function eventsOf(db: Db, rows: Row[], where: ReturnType<typeof and>): Map<strin
   return out;
 }
 
+/** Who a piece of work waits on, and why in one sentence. Null: nobody. */
+export interface Waiting { on: "answer" | "review" | "decide" | "next_step" | "check"; why: string }
+const OK_VERDICT = /^(VERIFIED|ALREADY_SATISFIED)/, INTEGRITY_VERDICT = /^(TAMPERED|UNVERIFIED)/, STOPPED_VERDICT = /^(STOPPED|CANCELLED)/;
+/** The one rule for what waits on a person, over the newest attempt of a piece of work (and nothing a browser remembers):
+ *  a question, a run whose log did not pass its check, a pull request nobody has merged or closed, items left to decide, or a failure that names its next step (the outcome event).
+ *  A later attempt replaces the work's newest attempt, a merged or closed pull request ends the wait, and a person's acknowledgement (stored with who and when) holds for that attempt only. */
+export function waitingOf(a: { verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: { command?: unknown; ended?: unknown; next?: unknown } | null }): { bucket: "needs" | "delivered" | "history"; waiting: Waiting | null } {
+  const v = a.verdict.toUpperCase();
+  if (INTEGRITY_VERDICT.test(v)) return { bucket: "needs", waiting: { on: "check", why: "The run's log did not pass its integrity check, so its result cannot be trusted." } };
+  if (v.startsWith("SPEC_CONFLICT")) return { bucket: "needs", waiting: { on: "answer", why: "The run stopped on a question that only a person can answer." } };
+  if (a.hasPr) {
+    if (a.pr === "merged") return { bucket: "delivered", waiting: null };
+    if (a.pr === "closed") return { bucket: "history", waiting: null };
+    return { bucket: "needs", waiting: { on: "review", why: "The pull request is open and nobody has merged or closed it." } };
+  }
+  if (OK_VERDICT.test(v)) return { bucket: "delivered", waiting: null };
+  if (v.startsWith("PARTIAL")) return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
+  if (STOPPED_VERDICT.test(v) || a.outcome?.ended === "stopped") return { bucket: "history", waiting: null };
+  if (typeof a.outcome?.command === "string" && a.outcome.command) return { bucket: "needs", waiting: { on: "next_step", why: typeof a.outcome.next === "string" && a.outcome.next ? a.outcome.next : "The run ended with a step Loki can take." } };
+  return { bucket: "history", waiting: null };
+}
+
+const issueKeyOf = (r: Row): string | null => (r.issueRef ? (canonicalIssueRef(r.issueRef, r.originRepo) ?? r.issueRef.toLowerCase()) : null);
+/** One piece of work: every attempt at one issue (any spelling of its reference), else every run of one change id (a brief's retry joins the run it retries), else the run alone. */
+const groupOf = (r: Row): string => { const i = issueKeyOf(r); return i ? `issue:${i}` : r.changeId && r.changeId !== r.runId ? `change:${r.changeId}` : `run:${keyOf(r)}`; };
+const asCursor = (r: Row): string => Buffer.from(JSON.stringify([r.startedAt ?? "", r.sourceId, r.runId])).toString("base64url");
+/** True when run a is after the cursor in the list's order (newest start first, then source and run id). */
+function afterCursor(r: Row, cursor: string): boolean {
+  try {
+    const [t, s, id] = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as [string, string, string], at = r.startedAt ?? "";
+    return at < t || (at === t && (r.sourceId > s || (r.sourceId === s && r.runId > id)));
+  } catch { return false; }
+}
+
 export function listWork(db: Db, q: WorkQuery) {
   const where = and(
     q.repo ? sql`lower(${runs.originRepo}) = ${q.repo.toLowerCase()}` : undefined, // Owner/Name and owner/name are one repository (GitHub ignores case)
     q.repos ? (q.repos.length ? inArray(sql`lower(${runs.originRepo})`, q.repos) : sql`0`) : undefined,
-    runFilterSql(q), // RELEASE C: runner, actor, model, since (applied before the WORK_MAX_RUNS cap)
+    runFilterSql(q), // runner, actor, model, since
   );
-  const fetched = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.runId)).limit(WORK_MAX_RUNS + 1).all();
-  const rows = fetched.slice(0, WORK_MAX_RUNS), truncated = fetched.length > WORK_MAX_RUNS;
-  const p = new Map(rows.map((r) => [keyOf(r), parseRun(r)] as const));
-
-  // Four bounded reads for every run considered: the intake title, whether a receipt was sealed, the display events of PARTIAL runs, the stage
-  // events of running runs. Then the cached pull request states.
-  const titles = new Map<string, string | null>();
-  for (const [k, evs] of eventsOf(db, rows, and(eq(events.type, "stage.completed"), eq(events.stage, "intake")))) titles.set(k, titleOf(evs[0]?.data as Record<string, unknown> | undefined));
-  const sealed = new Set(eventsOf(db, rows, eq(events.type, "receipt.sealed")).keys());
-  const partial = rows.filter((r) => r.endedAt && p.get(keyOf(r))!.effective_verdict === "PARTIAL");
-  const displayEvs = partial.length ? eventsOf(db, partial, inArray(events.type, DISPLAY_TYPES)) : new Map<string, EventEnvelope[]>();
-  const running = rows.filter((r) => !r.endedAt);
-  const stageEvs = running.length ? eventsOf(db, running, like(events.type, "stage.%")) : new Map<string, EventEnvelope[]>();
-  const prUrls = [...new Set(rows.map((r) => r.prUrl).filter((u): u is string => !!u))];
-  const prs = new Map<string, string>();
-  for (const urls of chunk(prUrls)) for (const x of db.select().from(prState).where(inArray(prState.prUrl, urls)).all()) prs.set(x.prUrl, x.state);
-
-  const label = (r: Row): { label: string; reason: string | null; holds: { kind: string; raw: string }[] | null } => {
-    const x = p.get(keyOf(r))!;
-    if (!r.endedAt) return { label: "RUNNING", reason: null, holds: null };
-    const d = displayFor(db, r.sourceId, r.runId, x.effective_verdict ?? null, displayEvs.get(keyOf(r)) ?? []);
-    return { label: d.display_label ?? x.effective_verdict ?? "UNKNOWN", reason: d.display_reason, holds: d.holds };
-  };
-  const bucketOf = (r: Row): "needs" | "running" | "delivered" => {
-    if (!r.endedAt) return "running";
-    const v = String(p.get(keyOf(r))!.effective_verdict ?? "").toUpperCase();
-    if (NEEDS_VERDICT.test(v)) return "needs";
-    // a VERIFIED run waits on its pull request until the cached state says merged or closed (the dashboard's own rule)
-    if (v.startsWith("VERIFIED") && r.prUrl) { const s = prs.get(r.prUrl); return s === "merged" || s === "closed" ? "delivered" : "needs"; }
-    return "delivered";
-  };
-
-  // Group, newest first: one item per issue ref (compared lower case: Owner/Name#1 and owner/name#1 are one issue). A run with none is its own item,
-  // unless it carries a change id of its own (a brief's retry joins the change of the run it retries): then every run of that change is one item.
+  // Every run in scope is read, so a count is a count of the store and never of a sample. The lookups below run once for all groups, in chunks.
+  const rows = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.runId)).all();
+  const verdictOf = (r: Row): string => String(effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) ?? "UNKNOWN");
   const groups = new Map<string, Row[]>();
-  for (const r of rows) { const g = r.issueRef ? `issue:${r.issueRef.toLowerCase()}` : r.changeId && r.changeId !== r.runId ? `change:${r.changeId}` : `run:${keyOf(r)}`; const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
+  for (const r of rows) { const g = groupOf(r); const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
   if (q.change !== undefined) for (const [g, list] of groups) if (g !== q.change && !list.some((r) => changeOf(r) === q.change)) groups.delete(g);
-  const all: (ReturnType<typeof item> & { hidden: boolean })[] = [];
-  function item(id: string, list: Row[]) {
-    const latest = list[0]!, lp = p.get(keyOf(latest))!, l = label(latest);
-    const title = list.map((r) => titles.get(keyOf(r)) ?? null).find((t) => !!t) ?? latest.issueRef ?? latest.runId;
-    const costs = list.map((r) => p.get(keyOf(r))!.cost_usd);
+  const latests = [...groups.values()].map((l) => l[0]!);
+
+  // A single run with no issue, no pull request and a text task may be a Loki command typed as a task: its title and seal decide (hiddenRun).
+  const maybeHidden = latests.filter((r) => groups.get(groupOf(r))!.length === 1 && !r.issueRef && !r.prUrl && (r.taskSource === null || r.taskSource === "text"));
+  const titles = new Map<string, string | null>();
+  const readTitles = (rs: Row[]): void => { for (const [k, evs] of eventsOf(db, rs.filter((r) => !titles.has(keyOf(r))), and(eq(events.type, "stage.completed"), eq(events.stage, "intake")))) titles.set(k, titleOf(evs[0]?.data as Record<string, unknown> | undefined)); for (const r of rs) if (!titles.has(keyOf(r))) titles.set(keyOf(r), null); };
+  readTitles(maybeHidden);
+  const sealed = new Set(maybeHidden.length ? eventsOf(db, maybeHidden, eq(events.type, "receipt.sealed")).keys() : []);
+
+  const prs = new Map<string, { state: string; draft: boolean | null; checked_at: string }>();
+  for (const urls of chunk([...new Set(latests.map((r) => r.prUrl).filter((u): u is string => !!u))])) for (const x of db.select().from(prState).where(inArray(prState.prUrl, urls)).all()) prs.set(x.prUrl, { state: x.state, draft: x.draft === null ? null : x.draft === 1, checked_at: x.checkedAt });
+  const acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
+  // The outcome event is read only for a failure that has no pull request: the one place a next step decides whether anyone is waiting.
+  const failedNoPr = latests.filter((r) => r.endedAt && !r.prUrl && !OK_VERDICT.test(verdictOf(r)) && !INTEGRITY_VERDICT.test(verdictOf(r)) && !/^(SPEC_CONFLICT|PARTIAL|STOPPED|CANCELLED)/.test(verdictOf(r)));
+  const outcomes = failedNoPr.length ? eventsOf(db, failedNoPr, eq(events.type, "outcome")) : new Map<string, EventEnvelope[]>();
+
+  interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; hidden: boolean }
+  const items: Item[] = [];
+  for (const [id, list] of groups) {
+    const latest = list[0]!, pr = latest.prUrl ? prs.get(latest.prUrl) : undefined;
+    let bucket: Item["bucket"], waiting: Waiting | null = null, ack: Item["ack"] = null;
+    if (!latest.endedAt) bucket = "running";
+    else {
+      const w = waitingOf({ verdict: verdictOf(latest), pr: pr?.state, hasPr: !!latest.prUrl, outcome: (outcomes.get(keyOf(latest))?.findLast((e) => e.type === "outcome")?.data as Record<string, unknown> | undefined) ?? null });
+      bucket = w.bucket; waiting = w.waiting;
+      const a = acks.get(id);
+      if (waiting && a && a.runId === latest.runId) { bucket = "history"; waiting = null; ack = { by: a.actor, at: a.at }; }
+    }
+    items.push({ id, list, latest, bucket, waiting, ack, hidden: list.length === 1 && hiddenRun(latest, titles.get(keyOf(latest)) ?? null, sealed.has(keyOf(latest))) });
+  }
+  const hiddenItems = items.filter((w) => w.hidden), shown = q.include_hidden ? items : items.filter((w) => !w.hidden);
+  const counts = { needs: 0, running: 0, delivered: 0, history: 0, all: shown.length };
+  for (const w of shown) counts[w.bucket]++;
+
+  // The one definition of "how much was verified": pieces of work whose newest attempt is plain VERIFIED, over the pieces that have ended, with what every attempt cost.
+  let spend = 0, unpriced = 0, pricedVerified = 0, verified = 0, ended = 0, pricedSpendOnVerified = 0;
+  for (const w of shown) {
+    const costs = w.list.map((r) => r.costUsd), total = costs.every((c) => typeof c === "number") ? (costs as number[]).reduce((x, y) => x + y, 0) : null;
+    if (total === null) unpriced++; else spend += total;
+    if (w.bucket === "running") continue;
+    ended++;
+    if (verdictOf(w.latest) === "VERIFIED") { verified++; if (total !== null) { pricedVerified++; pricedSpendOnVerified += total; } }
+  }
+  const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
+  const results = { since: q.since ?? null, pieces: shown.length, ended, running: counts.running, verified, spend_usd: r6(spend), unpriced, cost_per_verified_usd: pricedVerified ? r6(pricedSpendOnVerified / pricedVerified) : null, cost_per_verified_n: pricedVerified };
+
+  const needle = (q.q ?? "").trim().toLowerCase();
+  if (needle) readTitles(shown.flatMap((w) => w.list));
+  const titleFor = (w: Item): string => w.list.map((r) => titles.get(keyOf(r)) ?? null).find((t) => !!t) ?? w.latest.issueRef ?? w.latest.runId;
+  const matched = shown
+    .filter((w) => !q.bucket || q.bucket === "all" || w.bucket === q.bucket)
+    .filter((w) => !needle || [titleFor(w), w.latest.issueRef ?? "", w.latest.originRepo ?? "", w.latest.runId].some((s) => s.toLowerCase().includes(needle)));
+  const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.floor(q.limit!) : WORK_PAGE, 1), WORK_PAGE_MAX);
+  const from = q.cursor ? matched.findIndex((w) => afterCursor(w.latest, q.cursor!)) : 0;
+  const page = from < 0 ? [] : matched.slice(from, from + limit), more = from >= 0 && from + limit < matched.length;
+
+  // The page's own reads: titles, the display events of PARTIAL attempts, the stage of running ones.
+  const pageRows = page.flatMap((w) => w.list);
+  readTitles(pageRows);
+  const partial = page.map((w) => w.latest).filter((r) => r.endedAt && verdictOf(r) === "PARTIAL");
+  const displayEvs = partial.length ? eventsOf(db, partial, inArray(events.type, DISPLAY_TYPES)) : new Map<string, EventEnvelope[]>();
+  const running = page.map((w) => w.latest).filter((r) => !r.endedAt);
+  const stageEvs = running.length ? eventsOf(db, running, like(events.type, "stage.%")) : new Map<string, EventEnvelope[]>();
+  const label = (r: Row): { label: string; reason: string | null; holds: { kind: string; raw: string }[] | null } => {
+    if (!r.endedAt) return { label: "RUNNING", reason: null, holds: null };
+    const d = displayFor(db, r.sourceId, r.runId, verdictOf(r), displayEvs.get(keyOf(r)) ?? []);
+    return { label: d.display_label ?? verdictOf(r), reason: d.display_reason, holds: d.holds };
+  };
+  const work = page.map((w) => {
+    const latest = w.latest, lp = parseRun(latest), l = label(latest), costs = w.list.map((r) => r.costUsd), pr = latest.prUrl ? prs.get(latest.prUrl) : undefined;
     return {
-      id, change_id: changeOf(latest), issue_ref: latest.issueRef, title, origin_repo: list.map((r) => r.originRepo).find((o) => !!o) ?? null,
-      label: l.label, reason: l.reason, holds: l.holds, bucket: bucketOf(latest), attempts: list.length,
-      cost_usd_total: costs.every((c) => typeof c === "number") ? Math.round((costs as number[]).reduce((a, b) => a + b, 0) * 1e6) / 1e6 : null,
+      id: w.id, change_id: changeOf(latest), issue_ref: latest.issueRef, title: titleFor(w), origin_repo: w.list.map((r) => r.originRepo).find((o) => !!o) ?? null,
+      label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, ack: w.ack, attempts: w.list.length,
+      cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
+      pr: latest.prUrl ? { url: latest.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? null, checked_at: pr?.checked_at ?? null } : null,
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
-        started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl, pr_draft: lp.pr_draft,
+        started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl,
       },
-      runs: list.slice(0, WORK_MAX_ATTEMPTS).map((r) => { const x = p.get(keyOf(r))!; return { source_id: r.sourceId, run_id: r.runId, change_id: changeOf(r), started_at: r.startedAt, label: label(r).label, cost_usd: x.cost_usd, elapsed_s: x.elapsed_s }; }),
+      runs: w.list.slice(0, WORK_MAX_ATTEMPTS).map((r) => { const x = parseRun(r); return { source_id: r.sourceId, run_id: r.runId, change_id: changeOf(r), started_at: r.startedAt, label: label(r).label, cost_usd: x.cost_usd, elapsed_s: x.elapsed_s }; }),
     };
-  }
-  for (const [id, list] of groups) {
-    const one = list.length === 1 ? list[0]! : null;
-    all.push({ ...item(id, list), hidden: !!one && hiddenRun(one, titles.get(keyOf(one)) ?? null, sealed.has(keyOf(one))) });
-  }
-  const hiddenItems = all.filter((w) => w.hidden), shown = q.include_hidden ? all : all.filter((w) => !w.hidden);
-  const counts = { needs: 0, running: 0, delivered: 0, all: shown.length };
-  for (const w of shown) counts[w.bucket]++;
-  const needle = (q.q ?? "").trim().toLowerCase();
-  const work = shown
-    .filter((w) => !q.bucket || q.bucket === "all" || w.bucket === q.bucket)
-    .filter((w) => !needle || [w.title, w.issue_ref ?? "", w.origin_repo ?? "", w.latest.run_id].some((s) => s.toLowerCase().includes(needle)))
-    .map(({ hidden: _h, ...w }) => w);
+  });
   return {
-    work, counts,
-    hidden: { count: hiddenItems.length, examples: [...new Set(hiddenItems.map((w) => w.title))].slice(0, HIDDEN_EXAMPLES) },
-    considered: rows.length, truncated,
+    work, counts, results, total: matched.length, next_cursor: more ? asCursor(page[page.length - 1]!.latest) : null,
+    hidden: { count: hiddenItems.length, examples: [...new Set(hiddenItems.map((w) => titleFor(w)))].slice(0, HIDDEN_EXAMPLES) },
+    considered: rows.length,
   };
+}
+
+/** The people, models, runners and repositories the store holds, with how many runs each has, so a filter box offers every value and not the ones on screen.
+ *  Scope (a scoped token's repositories) applies; the filters do not, or choosing one value would hide the rest. */
+export function workFacets(db: Db, repos: string[] | undefined) {
+  const scope = repos ? (repos.length ? inArray(sql`lower(${runs.originRepo})`, repos) : sql`0`) : undefined;
+  const n = sql<number>`count(*)`;
+  const by = (col: any) => db.select({ value: col, n }).from(runs).where(and(scope, sql`${col} is not null`)).groupBy(col).orderBy(desc(n), asc(col)).limit(FACET_MAX + 1).all() as { value: string; n: number }[];
+  const cut = <T,>(xs: T[]): { values: T[]; more: boolean } => ({ values: xs.slice(0, FACET_MAX), more: xs.length > FACET_MAX });
+  const runners = db.select({ value: runs.runnerId, name: sql<string | null>`max(${runs.runnerName})`, n }).from(runs).where(and(scope, sql`${runs.runnerId} is not null`)).groupBy(runs.runnerId).orderBy(desc(n), asc(runs.runnerId)).limit(FACET_MAX + 1).all() as { value: string; name: string | null; n: number }[];
+  return { actors: cut(by(runs.actor)), models: cut(by(runs.model)), runners: cut(runners), repos: cut(by(runs.originRepo)) };
 }
 
 // ---- GET /v1/runners ----
@@ -242,10 +315,35 @@ export function mount(ctx: RouteCtx): void {
   const scopedRepos = (): string[] | undefined => { const a = currentActor(); return a && a.kind !== "owner" ? orgRepos(db, a.orgId) : undefined; };
   app.get("/v1/work", (c) => {
     const q = c.req.query();
-    if (q.bucket !== undefined && !BUCKETS.has(q.bucket)) return c.json({ error: "bucket must be needs, running, delivered or all" }, 400);
+    if (q.bucket !== undefined && !BUCKETS.has(q.bucket)) return c.json({ error: "bucket must be needs, running, delivered, history or all" }, 400);
     if (q.include_hidden !== undefined && !["0", "1"].includes(q.include_hidden)) return c.json({ error: "include_hidden must be 0 or 1" }, 400);
     if ((q.repo ?? "").length > 200 || (q.q ?? "").length > 200) return c.json({ error: "repo and q are at most 200 characters" }, 400);
-    return c.json({ ...listWork(db, { bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos: scopedRepos(), ...runFilterQuery(q) }), caps: capsOf(c, null) });
+    if (q.limit !== undefined && !/^[1-9][0-9]{0,3}$/.test(q.limit)) return c.json({ error: `limit must be a whole number from 1 to ${WORK_PAGE_MAX}` }, 400);
+    const repos = scopedRepos();
+    return c.json({ ...listWork(db, { bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, repos) }), caps: capsOf(c, null) });
+  });
+  // A person says "I have seen this" about a piece of work that waits on them. The server keeps who and when, so every browser agrees; the mark holds for the
+  // attempt it was given on, and a later attempt puts the work back in front of people. Only work that is waiting can be marked.
+  const ackable = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]) => (c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json") && probeAllowed(ctx, c);
+  app.post("/v1/work/:id/ack", (c) => {
+    if (!ackable(c)) return c.json({ error: "acknowledging needs a JSON request from this machine or with the Hub's token", code: "ack_refused" }, 403);
+    const id = c.req.param("id");
+    if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
+    const w = listWork(db, { include_hidden: true, repos: scopedRepos(), change: id }).work[0];
+    if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
+    if (w.bucket !== "needs") return c.json({ error: "Nothing is waiting on a person for this work.", code: "not_waiting" }, 409);
+    const row = { workId: w.id, runId: w.latest.run_id, actor: actorLabel("local"), at: new Date().toISOString() };
+    db.insert(workAcks).values(row).onConflictDoUpdate({ target: workAcks.workId, set: row }).run();
+    audit(db, { kind: "work.ack", target: w.id, result: "ok", detail: row.runId });
+    return c.json({ ok: true, work_id: w.id, run_id: row.runId, by: row.actor, at: row.at });
+  });
+  app.delete("/v1/work/:id/ack", (c) => {
+    if (!probeAllowed(ctx, c)) return c.json({ error: "this needs the Hub's token or a request from this machine", code: "ack_refused" }, 403);
+    const w = listWork(db, { include_hidden: true, repos: scopedRepos(), change: c.req.param("id") }).work[0];
+    if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
+    db.delete(workAcks).where(eq(workAcks.workId, w.id)).run();
+    audit(db, { kind: "work.unack", target: w.id, result: "ok" });
+    return c.json({ ok: true, work_id: w.id });
   });
   // One piece of work by its change id (any attempt's, so the page still opens after a retry that took a new id) or its item id, with every
   // attempt, newest first, and what this Hub can do for it (caps). The same rows and rules as GET /v1/work; a scoped token sees only its repositories.

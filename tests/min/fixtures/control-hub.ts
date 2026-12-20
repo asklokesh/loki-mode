@@ -121,7 +121,7 @@ await leg("grouping: runs that share an issue ref are one piece of work, newest 
   eq(r.status, 200, "status");
   const one = r.json.work.find((w: any) => w.issue_ref === "acme/api#1");
   ok(one, "acme/api#1 item missing");
-  eq([one.attempts, one.runs.map((x: any) => x.run_id), one.latest.run_id, one.label, one.bucket, one.title], [3, ["w-a3", "w-a2", "w-a1"], "w-a3", "FAILED", "needs", "Add paging"], "issue #1 item");
+  eq([one.attempts, one.runs.map((x: any) => x.run_id), one.latest.run_id, one.label, one.bucket, one.title], [3, ["w-a3", "w-a2", "w-a1"], "w-a3", "FAILED", "history", "Add paging"], "issue #1 item: a failure with no pull request and no named next step waits on nobody");
   eq(r.json.work.length, 3, "three pieces of work");
   const running = r.json.work.find((w: any) => w.issue_ref === "acme/api#3");
   eq([running.label, running.bucket, running.latest.current_stage, running.latest.status], ["RUNNING", "running", "implement", "running"], "running item");
@@ -129,8 +129,8 @@ await leg("grouping: runs that share an issue ref are one piece of work, newest 
   const eff = (await call(t, "/v1/runs?limit=10")).json.runs.find((x: any) => x.run_id === "w-b1").effective_verdict;
   ok(eff !== "ALREADY_SATISFIED", `effective verdict ${eff}`);
   eq(r.json.work.find((w: any) => w.issue_ref === "acme/api#2").label, eff, "label is the effective verdict");
-  eq(r.json.counts, { needs: 2, running: 1, delivered: 0, all: 3 }, "counts");
-  eq([r.json.considered, r.json.truncated], [5, false], "considered");
+  eq(r.json.counts, { needs: 1, running: 1, delivered: 0, history: 1, all: 3 }, "counts");
+  eq([r.json.considered, r.json.total], [5, 3], "considered");
   eq((await call(t, "/v1/work?bucket=running")).json.work.map((w: any) => w.issue_ref), ["acme/api#3"], "bucket filter");
   eq((await call(t, "/v1/work?q=SEARCH")).json.work.map((w: any) => w.issue_ref), ["acme/api#2"], "text search");
   eq((await call(t, "/v1/work?bucket=nope")).status, 400, "a bad bucket is a 400");
@@ -1053,6 +1053,121 @@ await leg("HUBQ answer: an answer for a run of another machine becomes an answer
   eq(await Q.itemStartFlags({ provider: "claude", budget: "5" }), { flags: ["--provider", "claude", "--budget", "5"], env: {} }, "start flags");
   eq(await Q.itemStartFlags({ via: "start" }), { flags: [], env: {} }, "no options, no flags (no cap added)");
   ok("error" in (await Q.itemStartFlags({ budget: "-1" })), "a bad cap fails the item, never dropped");
+  t.close();
+});
+
+// ---- LANE 7 legs (12.0.0): the Hub's truth, on the server. Each leg names the plant that turned it red (applied alone, then restored). ----
+/** A finished run with one extra event after run.started (an outcome, for the next-step rule) or a seal that makes its success verdict count. */
+const putPlus = async (t: App, source: string, run: string, o: Parameters<typeof runEvents>[1], extra: { type: string; data: Record<string, unknown> }[] = []) => {
+  const e = runEvents(run, o), end = e.pop()!;
+  for (const x of extra) e.push(ev(run, e.length, x.type, x.data));
+  e.push({ ...end, seq: e.length });
+  const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source, run_id: run, events: e }) }), LOOP);
+  ok(r.status === 200, `ingest ${run}: ${r.status} ${await r.text()}`);
+};
+const attest = (t: App, run: string) => t.db.$client.query("update runs set tampered = 0, attested = 1, sig_checked = 1 where run_id = ?").run(run);
+const setPr = (t: App, url: string, state: string, draft: number | null = null) => t.db.insert(schema.prState).values({ prUrl: url, state, mergedAt: state === "merged" ? ts() : null, checkedAt: ts(), draft }).onConflictDoUpdate({ target: schema.prState.prUrl, set: { state, draft } }).run();
+const PRU = (n: number) => `https://github.com/acme/api/pull/${n}`;
+
+// Plant L7-1: listWork reads only the newest 500 runs again (limit 500 on the runs query): the counts stop at 500 of 620 and the pages lose runs.
+await leg("LANE 7 counts and pages: 620 pieces of work are counted and paged whole, a page never repeats or skips a row, and the facets list every person, not the first page's", async () => {
+  const t = mk(), want: string[] = [];
+  for (let i = 0; i < 600; i++) { await put(t, "s1", `l7-n${i}`, { repo: "acme/api", issue: `acme/api#${1000 + i}`, title: `Piece ${i}`, verdict: "PARTIAL" }); want.push(`l7-n${i}`); }
+  for (let i = 0; i < 20; i++) await put(t, "s1", `l7-r${i}`, { repo: "acme/api", issue: `acme/api#${2000 + i}`, running: true, started: { actor: `person-${i}` } });
+  const first = await call(t, "/v1/work?bucket=needs&limit=200");
+  eq([first.json.counts.needs, first.json.counts.running, first.json.counts.all, first.json.total, first.json.considered], [600, 20, 620, 600, 620], "counts cover every run, not the first 500");
+  const seen: string[] = []; let cur: string | null = null, pages = 0;
+  do {
+    const r: any = await call(t, `/v1/work?bucket=needs&limit=200${cur ? `&cursor=${encodeURIComponent(cur)}` : ""}`);
+    seen.push(...r.json.work.map((w: any) => w.latest.run_id)); cur = r.json.next_cursor; pages++;
+    ok(pages < 6, "paging does not end");
+  } while (cur);
+  eq([pages, seen.length, new Set(seen).size, [...seen].sort().join() === [...want].sort().join()], [3, 600, 600, true], "three pages, every piece once");
+  const fa = first.json.facets;
+  eq([fa.actors.values.length, fa.actors.more, fa.repos.values], [20, false, [{ value: "acme/api", n: 620 }]], "facets: every person and repository in the store");
+  eq((await call(t, "/v1/work?limit=0")).status, 400, "a bad limit is a 400");
+  t.close();
+});
+
+// Plant L7-2: waitingOf returns "needs" for every FAILED run again (the old NEEDS_VERDICT rule): the failure, stopped and closed legs go red.
+await leg("LANE 7 needs you: only a question, a pull request nobody closed, items to decide or a failure with a named next step waits on a person", async () => {
+  const t = mk(), R = { repo: "acme/api" };
+  await put(t, "s1", "l7-fail", { ...R, issue: "acme/api#1", verdict: "FAILED" });
+  await put(t, "s1", "l7-part", { ...R, issue: "acme/api#2", verdict: "PARTIAL" });
+  await put(t, "s1", "l7-ask", { ...R, issue: "acme/api#3", verdict: "SPEC_CONFLICT" });
+  await put(t, "s1", "l7-pr", { ...R, issue: "acme/api#4", verdict: "FAILED", pr: PRU(4) });
+  await put(t, "s1", "l7-merged", { ...R, issue: "acme/api#5", verdict: "PARTIAL", pr: PRU(5) }); setPr(t, PRU(5), "merged");
+  await put(t, "s1", "l7-closed", { ...R, issue: "acme/api#6", verdict: "FAILED", pr: PRU(6) }); setPr(t, PRU(6), "closed");
+  await putPlus(t, "s1", "l7-next", { ...R, issue: "acme/api#7", verdict: "FAILED" }, [{ type: "outcome", data: { label: "FAILED", ended: "finished", cause: "loki", left: 1, next: "Start it again to go on", command: "loki start acme/api#7" } }]);
+  await putPlus(t, "s1", "l7-stop", { ...R, issue: "acme/api#8", verdict: "FAILED" }, [{ type: "outcome", data: { label: "FAILED", ended: "stopped", cause: "person", left: 0, next: "Start it again to go on", command: "loki start acme/api#8" } }]);
+  await put(t, "s1", "l7-bad", { ...R, issue: "acme/api#9", verdict: "TAMPERED" });
+  const w = Object.fromEntries((await call(t, "/v1/work?limit=200")).json.work.map((x: any) => [x.latest.run_id, [x.bucket, x.waiting?.on ?? null]]).sort());
+  eq(w, { "l7-ask": ["needs", "answer"], "l7-bad": ["needs", "check"], "l7-closed": ["history", null], "l7-fail": ["history", null], "l7-merged": ["delivered", null], "l7-next": ["needs", "next_step"], "l7-part": ["needs", "decide"], "l7-pr": ["needs", "review"], "l7-stop": ["history", null] }, "who waits");
+  // a later attempt replaces the earlier failure: the old one never waits on its own
+  await put(t, "s1", "l7-fail2", { ...R, issue: "acme/api#2", verdict: "FAILED" });
+  const two = (await call(t, "/v1/work?limit=200")).json.work.find((x: any) => x.issue_ref === "acme/api#2");
+  eq([two.attempts, two.bucket], [2, "history"], "the newest attempt decides");
+  t.close();
+});
+
+// Plant L7-3: the ack route stores nothing for the attempt (or listWork ignores acks): the stays-gone leg goes red; ignoring run_id: the new-attempt leg goes red.
+await leg("LANE 7 acknowledge: kept on the server with who and when, holds for that attempt only, a later attempt brings the work back, only waiting work can be marked", async () => {
+  const t = mk(), R = { repo: "acme/api" };
+  await put(t, "s1", "l7-a1", { ...R, issue: "acme/api#20", verdict: "PARTIAL" });
+  await put(t, "s1", "l7-ok", { ...R, issue: "acme/api#21", verdict: "FAILED" });
+  const id = "issue:acme/api#20";
+  eq((await post(t, `/v1/work/${encodeURIComponent(id)}/ack`, { ctype: "text/plain", raw: "{}" })).status, 403, "JSON only");
+  const nw = await post(t, `/v1/work/${encodeURIComponent("issue:acme/api#21")}/ack`);
+  eq([nw.status, nw.json.code], [409, "not_waiting"], "nothing waits on a person for a failure with no next step");
+  eq((await post(t, `/v1/work/${encodeURIComponent("issue:nope#1")}/ack`)).status, 404, "unknown work");
+  const a = await post(t, `/v1/work/${encodeURIComponent(id)}/ack`);
+  eq([a.status, a.json.ok, a.json.run_id, typeof a.json.by, typeof a.json.at], [200, true, "l7-a1", "string", "string"], `ack ${a.text}`);
+  const one = (await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work;
+  eq([one.bucket, one.waiting, one.ack.by === a.json.by, one.ack.at === a.json.at], ["history", null, true, true], "gone from Needs you, with who and when");
+  eq((await call(t, "/v1/work")).json.counts.needs, 0, "the count follows");
+  eq(audits(t, "work.ack").map((x) => x.target), [id], "audited");
+  await put(t, "s1", "l7-a2", { ...R, issue: "acme/api#20", verdict: "PARTIAL" });
+  eq((await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work.bucket, "needs", "a later attempt puts it back");
+  await post(t, `/v1/work/${encodeURIComponent(id)}/ack`);
+  const del = await t.app.fetch(new Request(`http://127.0.0.1/v1/work/${encodeURIComponent(id)}/ack`, { method: "DELETE", headers: { host: "127.0.0.1" } }), LOOP);
+  eq([del.status, (await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work.bucket], [200, "needs"], "undone");
+  t.close();
+});
+
+// Plant L7-4: groupOf keys by the issue text lower-cased (no canonicalIssueRef): a URL, a short ref and a bare number become three pieces of work.
+await leg("LANE 7 one unit: every spelling of one issue is one piece of work, with the sum of every attempt's cost", async () => {
+  const t = mk();
+  for (const [run, ref] of [["l7-u1", "acme/api#30"], ["l7-u2", "https://github.com/Acme/API/issues/30"], ["l7-u3", "#30"]] as const) await put(t, "s1", run, { repo: "acme/api", issue: ref, verdict: "FAILED", started: { change_id: run } });
+  t.db.$client.query("update runs set cost_usd = 1.5 where run_id in ('l7-u1','l7-u2','l7-u3')").run();
+  const w = (await call(t, "/v1/work")).json.work;
+  eq([w.length, w[0].attempts, w[0].cost_usd_total], [1, 3, 4.5], "one row, three attempts, one total");
+  t.close();
+});
+
+// Plant L7-5: results counts a VERIFIED run's own attempt only (or divides by runs): the number differs from the list's pieces.
+await leg("LANE 7 one verified number: pieces of work, verified among the ended ones, what every attempt cost, and the period", async () => {
+  const t = mk(), R = { repo: "acme/api" };
+  await put(t, "s1", "l7-v1", { ...R, issue: "acme/api#40", verdict: "FAILED" });
+  await put(t, "s1", "l7-v2", { ...R, issue: "acme/api#40", verdict: "VERIFIED", sealed: true }); attest(t, "l7-v2");
+  await put(t, "s1", "l7-v3", { ...R, issue: "acme/api#41", verdict: "VERIFIED", sealed: true }); attest(t, "l7-v3");
+  await put(t, "s1", "l7-v4", { ...R, issue: "acme/api#42", verdict: "FAILED" });
+  await put(t, "s1", "l7-v5", { ...R, issue: "acme/api#43", running: true });
+  t.db.$client.query("update runs set cost_usd = case run_id when 'l7-v1' then 2 when 'l7-v2' then 3 when 'l7-v3' then 1 when 'l7-v4' then 4 else null end where run_id like 'l7-v%'").run();
+  const r = (await call(t, "/v1/work")).json.results;
+  eq([r.pieces, r.ended, r.running, r.verified, r.spend_usd, r.unpriced, r.cost_per_verified_usd, r.cost_per_verified_n, r.since], [4, 3, 1, 2, 10, 1, 3, 2, null], "results");
+  eq((await call(t, "/v1/work?since=2999-01-01")).json.results.pieces, 0, "the period filters it, and says which period");
+  t.close();
+});
+
+await leg("LANE 7 tenancy: a scoped token's counts and facets stay inside its organisation", async () => {
+  const t = mk({ token: OWNER, tenancy: true });
+  await put(t, "sa", "l7-x1", { repo: "acme/api", issue: "acme/api#1", verdict: "PARTIAL", started: { actor: "ann" } }, OWNER);
+  await put(t, "sb", "l7-y1", { repo: "beta/web", issue: "beta/web#1", verdict: "PARTIAL", started: { actor: "bob" } }, OWNER);
+  ten.createOrg(t.db, { id: "acme" }); ten.addProjectRepos(t.db, { orgId: "acme", repos: ["acme/api"] }); ten.createUser(t.db, { id: "alice" });
+  ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "member" });
+  const alice = ten.createToken(t.db, { orgId: "acme", name: "alice", userId: "alice" }).token;
+  const w = await call(t, "/v1/work", alice);
+  eq([w.json.counts.all, w.json.facets.actors.values.map((x: any) => x.value), w.json.facets.repos.values.map((x: any) => x.value)], [1, ["ann"], ["acme/api"]], "counts and facets stay inside the scope");
   t.close();
 });
 
