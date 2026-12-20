@@ -80,6 +80,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
         <nav className="nav" aria-label="Views">
           {NAV.map(([v, i]) => link(v, i, v === "needs"))}
           {hubLink("checks", "change", redChecks)}
+          {hubLink("goals", "list")}
           <div className="sec">Repositories</div>
           {repos.length === 0 ? <div className="repo none">{counts.all ? "No name recorded yet" : "None seen yet"}</div> : repos.map((r) => (
             <a key={r} className={`repo${repo === r ? " filtered" : ""}`} href={href.repo(r)} aria-current={hub === "repo" && repoPage === r ? "page" : undefined} onClick={close}><i />{r}</a>
