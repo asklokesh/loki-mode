@@ -1332,8 +1332,25 @@ export interface ProgramDeps {
   reprove?: (repoDir: string, runDir: string) => Promise<import("../engine10/proof_rerun.ts").ProofRerun | null>;
   /** One recorded check command run on the merged tree (sh -c in the integration worktree): its exit code and whether it was stopped for silence. */
   runCheck?: (cwd: string, cmd: string) => Promise<{ exitCode: number; silent?: boolean }>;
+  /** Installs the dependencies of the integration worktree before a part's checks run there. */
+  landDeps?: (iwt: string, modelDir: string, changed: readonly string[], runId: string) => Promise<{ cmd: string; result: string; reason?: string }[]>;
   /** Fleet lane 5: how the driver reaches the Hub (tests pass the in-process app's fetch); default the global fetch. */
   hubFetch?: typeof fetch;
+}
+/** The folder a recorded test command ran in, from the check's name: "vitest:backend/src/a.test.ts" beside "npx vitest run src/a.test.ts" ran in backend. The
+ *  receipt does not record it, and rerun at the root such a command finds no test, so no part of a repository with subfolder packages could ever land. "." when
+ *  the name says nothing about a folder (a full suite's command enters its own). */
+export function recordedCwd(name: string, cmd: string): string {
+  const path = /^[\w.-]+:(\S+)$/.exec(name)?.[1]?.replace(/::.*$/, "");
+  if (!path || path.startsWith("/") || path.split("/").includes("..")) return ".";
+  const arg = cmd.split(/\s+/).map((a) => a.replace(/^["']|["']$/g, "").replace(/^\.\//, "").replace(/::.*$/, "")).filter((a) => a !== "" && (a === path || path.endsWith(`/${a}`))).sort((a, b) => b.length - a.length)[0];
+  return !arg || arg === path ? "." : path.slice(0, -(arg.length + 1));
+}
+/** The goal lines a planner names in round 1 by its own labels ("A3" for the line it wrote as "A3: ..."), as the ids the record gave them. An id of the record stands for itself. */
+export function goalLineIds(named: readonly string[], known: ReadonlySet<string>, written: readonly { id: string; text: string }[]): { ids: string[]; unknown: string[] } {
+  const label = new Map(written.flatMap((w) => { const m = /^\s*\[?([A-Za-z]{1,4}-?\d+(?:\.\d+)?)\]?\s*[:.)-]/.exec(w.text); return m ? [[m[1]!.toUpperCase(), w.id] as const] : []; })), ids: string[] = [], unknown: string[] = [];
+  for (const n of named) { const id = label.get(n.trim().toUpperCase()) ?? (known.has(n) ? n : written.find((w) => w.text === n.trim())?.id); if (id) ids.push(id); else unknown.push(n); }
+  return { ids: [...new Set(ids)], unknown };
 }
 /** The tag a goal line carries in a part's acceptance list, so the part's receipt row names the line id it proved. */
 const lineTag = (id: string, text: string): string => `[${id}] ${text}`;
@@ -1467,6 +1484,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
   const verifyReceipt = d.verifyReceipt ?? (await import("../engine10/verify_cmd.ts")).verifyReceipt;
   const reprove = d.reprove ?? (async (repo: string, runDir: string) => (await import("../engine10/proof_rerun.ts")).rerunProof(repo, runDir, undefined, env));
   const runCheck = d.runCheck ?? (async (cwd: string, cmd: string) => (await import("../util/shell.ts")).run(["sh", "-c", cmd], { cwd, group: true, timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
+  const landDeps = d.landDeps ?? (async (iwt: string, modelDir: string, changed: readonly string[], rid: string) => (await import("../project_model/install.ts")).landingDeps(iwt, modelDir, changed, `land-${rid}`, new AbortController().signal));
   // B1: one driver per folder, taken before the record is opened (openProgram stamps the opener); a part run passes as the owner's child.
   const fc = pid.claimFolder(o.repoDir, progId, { env });
   if (!fc.ok) { d.out(`loki: ${pid.folderBusyLine(o.repoDir, fc.owner, (await import("../util/base_guard.ts")).worktreeCommand(o.repoDir))}\n`); return 2; }
@@ -1619,9 +1637,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const spans = (lid: string): boolean => (p!.rec.acceptance.find((l) => l.id === lid)?.needs ?? []).some((n) => n !== (c.name ?? ".")); // fleet lane 10: not judged on one repository's tree
       const checks = async (iwt: string): Promise<{ ok: boolean; why?: string }> => {
         let rec0: { checks?: { name?: unknown; cmd?: unknown; result?: unknown }[] } = {}; try { rec0 = JSON.parse(readFileSync(resolve(o.repoDir, receipt), "utf8")) as typeof rec0; } catch { /* no recorded checks */ }
-        const named = (Array.isArray(rec0.checks) ? rec0.checks : []).filter((c) => c.result === "pass" && typeof c.cmd === "string" && c.cmd.trim() !== "" && /test|suite/i.test(String(c.name ?? ""))).map((c) => String(c.cmd));
-        const cmds = named.length ? [...new Set(named)] : ((tc) => (tc.length ? [tc.join(" ")] : []))(rg.testCommand(iwt, env)); // the suite the part's receipt names, else the repo profile's test command
-        for (const c of cmds) { const r = await runCheck(iwt, c); if (r.exitCode !== 0) return { ok: false, why: r.silent ? `\`${c}\` printed nothing for ${cmdSilenceS(env)}s on the merged tree and was stopped` : `\`${c}\` exits ${r.exitCode} on the merged tree` }; }
+        const named = (Array.isArray(rec0.checks) ? rec0.checks : []).filter((c) => c.result === "pass" && typeof c.cmd === "string" && c.cmd.trim() !== "" && /test|suite/i.test(String(c.name ?? ""))).map((c) => ({ cmd: String(c.cmd), cwd: recordedCwd(String(c.name ?? ""), String(c.cmd)) }));
+        const cmds = named.length ? [...new Map(named.map((n) => [`${n.cwd}\0${n.cmd}`, n])).values()] : ((tc) => (tc.length ? [{ cmd: tc.join(" "), cwd: "." }] : []))(rg.testCommand(iwt, env)); // the suite the part's receipt names, else the repo profile's test command
+        const failedInstall = (await landDeps(iwt, wt ?? iwt, x.touched ?? [], runId).catch(() => [])).filter((i) => i.result !== "pass").map((i) => `${i.cmd}${i.reason ? ` (${i.reason})` : ""}`);
+        const also = failedInstall.length ? `; its dependencies could not be installed there: ${failedInstall.join(", ")}` : "";
+        for (const { cmd: c, cwd } of cmds) { const r = await runCheck(join(iwt, cwd), c), at = cwd === "." ? "" : ` in ${cwd}`; if (r.exitCode !== 0) return { ok: false, why: r.silent ? `\`${c}\`${at} printed nothing for ${cmdSilenceS(env)}s on the merged tree and was stopped${also}` : `\`${c}\`${at} exits ${r.exitCode} on the merged tree${also}` }; }
         if (existsSync(join(proofDir, "loki-proof.sh"))) {
           const rr = await reprove(iwt, proofDir), bad = met.filter((m) => !spans(m.id)).filter((m) => { const e = rr && !rr.refused ? rr.lines[String(m.k)] : undefined; return !(e && e.proved > 0 && e.failed === 0); });
           if (!rr || rr.refused) return { ok: false, why: `its kept proof could not run on the merged tree${rr?.refused ? `: ${rr.refused}` : ""}` };
@@ -1811,6 +1831,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       } else {
         const n = p.rec.waves.length + 1;
         if (rg.takeSteer(o.repoDir, p, n, env) !== null) d.out(`loki: program ${progId}: operator direction recorded for round ${n}\n`);
+        d.out(`loki: program ${progId}: planning round ${n}; a model reads the repository${n === 1 ? " and writes down what the goal promises" : " and what the last round left open"}, which can take several minutes\n`);
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, slug: "", goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
           program: { wave: n, recordPath: p.path, ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(known().length ? { repos: known() } : {}) },
           onCost: (usd) => { p!.rec.plan_usd = [...(p!.rec.plan_usd ?? []), usd]; if (cap > 0 && typeof usd === "number" && usd > 0) { try { writeFileSync(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger, JSON.stringify({ pid: process.pid, usd }) + "\n", { flag: "a" }); } catch { /* the parts' own ledger lines still count */ } } } });
@@ -1825,7 +1846,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the inventory could not be measured (${(e as Error).message})\n`); }
         }
         const files = p.rec.inventory?.files ?? [];
-        if (n === 1 && plan.goal_lines?.length) rg.addAcceptance(p, n, plan.goal_lines.map((text) => ({ text, covers: coversOf(files, text) })));
+        const written = n === 1 && plan.goal_lines?.length ? rg.addAcceptance(p, n, plan.goal_lines.map((text) => ({ text, covers: coversOf(files, text) }))).map((id, k) => ({ id, text: plan.goal_lines![k]! })) : [];
         for (const x of plan.exclude ?? []) { try { rg.excludeFromInventory(p, x.file, x.reason); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: exclude ${x.file} not applied (${(e as Error).message})\n`); } }
         for (const x of plan.dropped) { const l = p.rec.acceptance.find((a) => a.id === x.line); if (l && l.state !== "dropped") rg.dropLine(p, x.line, x.reason); else if (!l) d.out(`loki: program ${progId}: the planner dropped ${x.line}, which is not a goal line\n`); }
         before = structuredClone(p.rec); // the progress snapshot: goal lines are in it; lines a part adds below count from the next round
@@ -1866,9 +1887,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           wave = rg.addProgramWave(p, plan.slices.map((s) => ({ id: ids.get(s.id)!, title: s.title, depends_on: s.depends_on.map((x) => ids.get(x)!),
             slice: [`This is part ${ids.get(s.id)} of round ${n} of a larger goal delivered in parts; earlier parts are already built in this folder. Implement only this part.`, `Part: ${s.title}`, s.files.length ? `Write only these files (the part's scope; other parts are built at the same time): ${s.files.join(", ")}` : "", `Whole goal: ${oneLineText(goal).slice(0, 2000)}`].filter(Boolean).join("\n\n") })));
           for (const s of plan.slices) {
-            const id = ids.get(s.id)!, x = wave.parts[id]!, known = (s.lines ?? []).filter((l) => p!.rec.acceptance.some((a) => a.id === l));
-            for (const l of (s.lines ?? []).filter((l) => !known.includes(l))) d.out(`loki: program ${progId}: part ${id} names ${l}, which is not a goal line; ignored\n`);
-            const own2 = rg.addAcceptance(p, n, s.acceptance.map((text) => ({ text, covers: coversOf(files, text) })));
+            const id = ids.get(s.id)!, x = wave.parts[id]!, { ids: known, unknown } = goalLineIds(s.lines ?? [], new Set(p.rec.acceptance.map((a) => a.id)), written);
+            for (const l of unknown) d.out(`loki: program ${progId}: part ${id} names ${l}, which is not a goal line; ignored\n`);
+            const own2 = rg.addAcceptance(p, n, s.acceptance.map((text) => ({ text, covers: coversOf(files, text), part: id })));
             const old = s.supersedes ? rg.findPart(p.rec, s.supersedes) : null;
             if (s.supersedes && (!old || old.id === id)) d.out(`loki: program ${progId}: part ${id} supersedes ${s.supersedes}, which is not an earlier part; ignored\n`);
             if (old && old.id !== id) old.superseded_by = id; // B7: the re-scoped part stays in the account, linked to its successor, which carries its lines

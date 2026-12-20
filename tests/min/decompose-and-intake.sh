@@ -2807,7 +2807,7 @@ const mkReprove = (fail = () => false) => async (tree, runDir) => { let rows = [
 const vr = async () => ({ verdict: "VERIFIED", reasons: [] });
 const go = async (R, goal, plan, runner, more = {}) => { const out = []; const rc = await ir.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: more.explicit ?? true, ...(more.fresh ? { fresh: true } : {}),
   env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", LOKI_EPIC_PARALLEL: more.par ?? "4", ...(more.env ?? {}) },
-  inject: { plan, runner, out: (s) => out.push(s), verifyReceipt: vr, runTests: more.runTests ?? (() => 1), reprove: more.reprove ?? mkReprove(), runCheck: more.runCheck ?? (async () => ({ exitCode: 0 })) } }); return { rc, out: out.join("") }; };
+  inject: { plan, runner, out: (s) => out.push(s), landDeps: more.landDeps ?? (async () => []), verifyReceipt: vr, runTests: more.runTests ?? (() => 1), reprove: more.reprove ?? mkReprove(), runCheck: more.runCheck ?? (async () => ({ exitCode: 0 })) } }); return { rc, out: out.join("") }; };
 const rec = (R, goal) => rg.readProgram(R, goal).rec, part = (r, id) => rg.findPart(r, id);
 const progRef = (goal) => "refs/heads/loki/prog-" + rg.programKey(goal).slice(0, 16);
 // every runner writes its receipt beside a kept proof script, so the driver re-runs it after each merge
@@ -2943,6 +2943,23 @@ if (process.env.PD_CHILD === "kill") { // FL6, the child: part b's post-merge ch
   f.push("FL18 " + [r.rc, q.inventory.files.join("+"), rg.inventoryAccount(q).uncovered.join("+"), q.oracle && q.oracle.files.map((x) => x.path).join("+"), q.oracle && q.oracle.sealed_by.receipt.includes("/.loki/repos/"), q.oracle && q.oracle.evidence && q.oracle.evidence.kind, codes.join(","), q.final_check && q.final_check.head === g(R, "rev-parse", progRef(goal)),
     /^Old behaviour: t\/old\.test sealed at [0-9a-f]{12}; shown to test the old code; green on the final tree with the old files removed \(sh old-tests\.sh\)$/m.test(r.out), /Not higher because: 1 inventoried file is named by no goal line/.test(r.out)].join(" ")); }
 
+// FL30 (FireLater, 11.250.0: nothing ever landed): a package's recorded test command is rerun in that package's folder, after its dependencies were installed there
+{ const R = repo("fl30"), goal = "a package in a subfolder", ran = [], inst = [];
+  const run = withProof(mkRunner({ a: { write: { "backend/a.txt": "a" }, checks: [{ name: "vitest:backend/src/a.test.ts", cmd: "npx --no-install vitest run src/a.test.ts", result: "pass" }, { name: "full suite: api", cmd: "(cd backend && npm test)", result: "pass" }, { name: "lint:tsc:backend", cmd: "tsc", result: "pass" }] } }));
+  const at = (cwd) => cwd.split("/worktrees/")[1].split("/").slice(1).join("/") || ".";
+  const r = await go(R, goal, mkPlan([W([S("a", { files: ["backend/a.txt"], lines: ["L1"] })], { goal_lines: ["g"] }), DONE]), run, { runCheck: async (cwd, cmd) => { ran.push(at(cwd) + "=" + cmd.split(" ").slice(0, 2).join(" ")); return { exitCode: 0 }; }, landDeps: async (iwt, from, changed) => { inst.push([ran.length, fs.existsSync(from + "/.loki/runs"), changed.join("+")].join(":")); return []; } }), q = rec(R, goal);
+  const c = ir.recordedCwd;
+  f.push("FL30 " + [r.rc, part(q, "a").state, ran.join("|").replace(/ /g, "_"), inst.join(), [c("pytest:api/tests/test_a.py", "python -m pytest tests/test_a.py::test_x"), c("vitest:src/a.test.ts", "npx vitest run src/a.test.ts"), c("full suite: x", "(cd x && y)"), c("bun:../e/a.test.ts", "bun test a.test.ts"), c("go:pkg/a", "go test ./pkg/a")].join(",")].join(" ")); }
+// FL31 an install that fails on the merged tree is named beside the red check
+{ const R = repo("fl31"), goal = "install fails", run = withProof(mkRunner({ "*": { checks: [{ name: "full suite", cmd: "npm test", result: "pass" }] } })); let n = 0;
+  await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["g"] }), DONE]), run, { runCheck: async () => ({ exitCode: n++ ? 0 : 1 }), landDeps: async () => [{ cmd: "npm ci", result: "fail", reason: "registry gone" }] });
+  f.push("FL31 " + part(rec(R, goal), "a").merge.why); }
+// FL32 a planner's own labels are the goal's lines, a part's own checks are told apart from them, and planning says that it takes a while
+{ const R = repo("fl32"), goal = "labels", run = withProof(mkRunner()), gl = ir.goalLineIds;
+  const r = await go(R, goal, mkPlan([W([S("a", { lines: ["A1"] }), S("b", { lines: ["A2", "L1", "A9"] })], { goal_lines: ["A1: first thing", "A2: second thing"] }), DONE]), run), q = rec(R, goal);
+  const ids = gl(["L2", "a1", "second"], new Set(["L1", "L2"]), [{ id: "L1", text: "[A1] x" }, { id: "L2", text: "second" }]);
+  f.push("FL32 " + [r.rc, part(q, "a").lines.join("+"), part(q, "b").lines.join("+"), q.acceptance.map((l) => l.id + ":" + (l.part ?? "goal")).join(","), /names A9, which is not a goal line/.test(r.out) && !/names A[12]/.test(r.out), /planning round 1; a model reads the repository/.test(r.out), ids.ids.join("+"), ids.unknown.length].join(" ")); }
+
 // PD12 P1 and C: the program field only on a large answer, no pieces ceiling, the second question only after large and with the same key; the parallel number a user gives is used as given
 { const j = (v) => JSON.stringify(sz.judgedSizeOf(v)), sv = await import(ROOT + "/loki-ts/src/engine10/supervisor.ts");
   const L = { size: "large", plan_or_skip: "plan", reason: "r" };
@@ -2997,6 +3014,12 @@ grep -qxF 'FL16 130 done true L1:open,L2:open PARTIAL' <<< "$PD" \
     && ok "program FL16: a part that kept no proof script lands, but its lines are not proven on the merged tree (said when it lands) and the closing check reads PARTIAL" || bad "FL16: $(grep '^FL16 ' <<< "$PD")"
 grep -qxF 'FL17 0 1+2+3+4 PARTIAL c VERIFIED' <<< "$PD" \
     && ok "program FL17: the closing check reopens a line whose proof fails on the final tree; a part proves it again and the next closing check is green" || bad "FL17: $(grep '^FL17 ' <<< "$PD")"
+grep -qxF 'FL30 0 done backend=npx_--no-install|.=(cd_backend 0:true:backend/a.txt api,.,.,.,.' <<< "$PD" \
+    && ok "program FL30: a part of a package in a subfolder lands: its recorded test command is rerun in that folder of the integration worktree, after the dependencies were installed there; a command that enters its own folder runs at the root" || bad "FL30: $(grep '^FL30 ' <<< "$PD")"
+grep -qxF 'FL31 `npm test` exits 1 on the merged tree; its dependencies could not be installed there: npm ci (registry gone)' <<< "$PD" \
+    && ok "program FL31: an install that failed on the merged tree is named beside the red check" || bad "FL31: $(grep '^FL31 ' <<< "$PD")"
+grep -qxF 'FL32 0 L1+L3 L2+L1+L4 L1:goal,L2:goal,L3:a,L4:b true true L2+L1 0' <<< "$PD" \
+    && ok "program FL32: the labels a planner gives its own goal lines (A1) are those lines, a part's own checks carry the part's id, an unknown name is still reported, and planning says it can take minutes" || bad "FL32: $(grep '^FL32 ' <<< "$PD")"
 grep -qxF 'FL18 6 gen.cbl+old/a.cbl+old/b.cbl old/b.cbl t/old.test true red_without_old 0,1,0 true true true' <<< "$PD" \
     && ok "program FL18: the inventory is measured and accounted; the integrator seals the characterization part's tests from its copied receipt, their strength is measured on the old tree, they run green on the final program tree with the old files removed, and an uncovered file caps the label at PARTIAL" || bad "FL18: $(grep '^FL18 ' <<< "$PD")"
 # RELEASE A rewrite of PD12: the intake-size and program questions are gone with the size judge (no model asks for a program; --program is the one way in).

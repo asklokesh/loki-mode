@@ -505,6 +505,17 @@ export async function patchDepsInstall(ctx: Pick<RunContext, "repoDir" | "runId"
   return r.checks;
 }
 
+/** A program lands a part by rerunning its checks in the integration worktree, a fresh checkout where nothing was ever installed. This installs what a run
+ *  installs at intake: each package with no dependencies yet, and each one whose manifest or lockfile the landed part changed. `modelDir` is a checkout whose
+ *  run already worked out the packages (the part's own worktree). Returns the installs made; a failed one is named by the caller beside a red check. */
+export async function landingDeps(repoDir: string, modelDir: string, changed: readonly string[], runId: string, signal: AbortSignal): Promise<InstallCheck[]> {
+  const model = installApi(repoDir, loadProjectApi(modelDir)); if (!model) return [];
+  const dirOf = (f: string): string => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".");
+  const roots = [...new Set([...absentDepRoots(repoDir, model), ...changed.filter((f) => DEP_FILE_RE.test(f.slice(f.lastIndexOf("/") + 1))).map(dirOf)])].filter((r) => model.installFor(r) !== null);
+  if (!roots.length) return [];
+  return (await prepareDeps({ repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: installCapMs(), opts: { runId }, intake: true })).checks;
+}
+
 // --no-filters: never run a clean filter from the agent-writable .git/config
 const hashOf = (repoDir: string, path: string, env: NodeJS.ProcessEnv = process.env): string => safeGit(repoDir, ["hash-object", "--no-filters", "--", path], { env }).trim();
 /** FC-DEPS-NOT-INSTALLED: untracked entries (a wholly untracked directory collapsed to "dir/") the dependency install created. Files carry a
