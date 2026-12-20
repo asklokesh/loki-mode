@@ -323,7 +323,7 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   const late = [...(f.prScopeOk === false ? [{ kind: "pull request scope", class: "work" as const, what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: f.prScopeReason ?? "pull request scope differs" }] : []), ...(f.prExists && f.branchMerges === false ? [NO_MERGE(f.target)] : []), ...(f.late ?? [])];
   const given = f.verdict === "VERIFIED" || f.verdict === "ALREADY_SATISFIED", base = given && late.length ? "PARTIAL" : String(f.verdict ?? ""), seg = new Set((f.baselineLine ?? "").split("; ").map((x) => x.trim()).filter(Boolean));
   const lines = collapseNotProven(f.notProven.filter((l) => typeof l === "string" && l.trim() !== ""));
-  let items: DisplayItem[] = []; const seen = new Set<string>(), rs = f.checkReasons, labelKeys = new Set<string>(); // labelKeys: the item keys as 11.212.0 counted them, so merging lines never moves the label (the "more than 5" bar)
+  const items: DisplayItem[] = [], seen = new Set<string>(), rs = f.checkReasons, labelKeys = new Set<string>(); // labelKeys: the item keys as 11.212.0 counted them, so merging lines never moves the label (the "more than 5" bar)
   const add = (it: DisplayItem): void => { // DELIVER-ENG C: one item per kind and file, and one per printed line (a repeat is counted on it, never printed twice)
     if (it.class !== "disclosure") labelKeys.add(`${it.kind}\n${it.name ?? it.file ?? it.raw}`);
     const k = keyOf(it); if (it.class === "disclosure" || seen.has(k)) return; seen.add(k);
@@ -334,7 +334,7 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   else if (Array.isArray(f.heldBy)) { for (const h of f.heldBy) { const k = String(h?.kind ?? ""), d = String(h?.detail ?? ""); if (k && k !== "review note" && !isBaseline(d)) add({ ...itemOf(k, d, rs, f.acceptance), ...(isCause(h?.cause) ? { cause: h.cause } : {}) }); } }
   else for (const l of lines) if (!isBaseline(l) && openItems({ not_proven: [l] }).length) add(itemOf("verify not proven", l, rs, f.acceptance));
   for (const i of late) if (i.kind !== "branch does not merge" || !items.some((x) => x.kind === i.kind)) add(i); // a seal that already held the conflict named its files
-  items = askedFirst(items); const held = new Set(items.map((i) => i.raw)), key = (l: string): string => keyOf(itemOf("verify not proven", l, rs));
+  const held = new Set(items.map((i) => i.raw)), key = (l: string): string => keyOf(itemOf("verify not proven", l, rs));
   const rest = lines.filter((l) => !held.has(l) && !seen.has(key(l))); // a line naming the same kind and file as a holding item is that item, not a disclosure
   const reviewerNotes = rest.filter((l) => REVIEWER_NOTE.test(l)).length, disclosures = rest.length - reviewerNotes;
   if (f.preflightStop?.shown === false && base === "PARTIAL") { const what = String(f.preflightStop.reason ?? "Loki read this as already in the code; no test shows it"); return { label: "PARTIAL", reason: null, items: [{ kind: "already there, not shown", class: "decision", what, file: null, todo: THERE_LOOK, raw: what, cause: "person" }], reviewerNotes, disclosures, rest, next: THERE_LOOK }; } // nothing was built: the one open thing is whether that reading is right
