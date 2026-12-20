@@ -1,5 +1,6 @@
 // E-15: Wall author (ENGINE.md 4). One provider session, cwd a fresh temp dir holding only task.md and repomap.txt (never sees the code), writes loki_wall_* tests, copied into the repo (never on abort/kill/timeout, E-54) and
 // sealed under <runDir>/wall/ (sha256 each); wall.sealed before Implement; clean base-tree pass short-circuits to already_satisfied. E-64: skipped outright on the small-task lean path (plan.ts logs the same decision).
+import type { ServedRun } from "../../util/mutation_proof.ts";
 import { specificPin } from "../../util/claude_model.ts";
 import { wallOnLeanOn } from "../../util/wall_knobs.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -44,11 +45,17 @@ export class RealBaseTestRunner implements BaseTestRunner {
   constructor(private readonly api?: ProjectApi | null, private readonly timeoutMs: number = baseRunTimeoutMs(), private readonly extraEnv: Record<string, string> = {}, private readonly trustSystem = false, private readonly reported: ReportedErrors = { observed: [], wanted: [] }) {} // trustSystem: the repo declares no Python environment, so the system interpreter IS its interpreter and its base result counts (seal.ts failThenPass; the Wall path never sets it). FC-01: undefined = load the repo's cached Project Model per run
   /** The same runner with `env` added to its extra env (mutation_proof.ts editableBaseEnv). */
   withEnv(env: Record<string, string>): RealBaseTestRunner { return new RealBaseTestRunner(this.api, this.timeoutMs, { ...this.extraEnv, ...env }, this.trustSystem, this.reported); }
+  private given: { status: number | null; output: string } | null = null;
+  /** run() of one file whose command somebody else ran, with the services the test needs: read exactly as run() reads its own. */
+  async runServed(repoDir: string, f: TestRef, by: ServedRun, ms: number): Promise<ReturnType<RealBaseTestRunner["run"]>> {
+    const { cmd, args, cwd } = commandFor(f, repoDir, this.api === undefined ? loadProjectApi(repoDir) : this.api);
+    this.given = await by({ cmd, args: f.runner === "pytest" ? [...args, "-rfE"] : args, cwd, env: this.extraEnv, ms }); try { return this.run(repoDir, [f]); } finally { this.given = null; }
+  }
   run(repoDir: string, files: TestRef[]): { pass: number; fail: number; not_run: number; assertFail: number } {
     this.lastNotRunFiles = []; this.lastFailLines = {}; this.lastAssertFrames = {}; this.lastDnrCases = {};
     let pass = 0, fail = 0, not_run = 0, assertFail = 0; const not_run_files: NotRunRow[] = []; const api = this.api === undefined ? loadProjectApi(repoDir) : this.api; for (const f of files) {
       const { cmd, args, interpreter, cwd } = commandFor(f, repoDir, api);
-      const r = spawnGroupSync(cmd, f.runner === "pytest" ? [...args, "-rfE"] : args, { cwd, timeoutMs: Math.max(1000, this.timeoutMs), env: { ...plainTestEnv(), ...this.extraEnv } }); // FC-69: plain env in, ANSI stripped out; group-kill launcher reaps a grandchild runner
+      const r = this.given ?? spawnGroupSync(cmd, f.runner === "pytest" ? [...args, "-rfE"] : args, { cwd, timeoutMs: Math.max(1000, this.timeoutMs), env: { ...plainTestEnv(), ...this.extraEnv } }); // FC-69: plain env in, ANSI stripped out; group-kill launcher reaps a grandchild runner
       const status = r.status, out = stripAnsi(r.output), base = classify(f, status, out, repoDir, this.trustSystem ? undefined : interpreter);
       const result = base === "not_run" && status === 0 && f.runner === "go" && interpreter !== "system" && corroborateGoPassSync(classifyCheck({ kind: "test", ok: true, out, ...goRunner(cmd, args) }), out, cmd, args.filter((a, k) => a !== "-run" && args[k - 1] !== "-run"), { cwd, env: plainTestEnv() }).result === "pass" ? "pass" : base; // same Go exit 0 corroboration as runEach, synchronous
       if (result === "pass") pass++; else if (result === "fail") { fail++; this.lastFailLines[f.path] = proofExcerpt(out, [repoDir, (() => { try { return realpathSync(repoDir); } catch { return repoDir; } })()]); if (assertionFailure(f.runner, out, this.reported, reportedNeedsSource(this.reported) || (f.runner === "go" && proofGoPanicOn()) ? (() => { /* REPORTED-KIND: an observed type alone needs the test source too (pyjwt read src "" and never counted) */ try { return readFileSync(join(repoDir, f.path), "utf8"); } catch { return ""; } })() : "")) { assertFail++; this.lastAssertFrames[f.path] = baseAssertFrames(f.runner, out, f.path); if (f.runner === "pytest" && proofDidNotRaiseOn() && pytestDidNotRaiseOnly(out)) this.lastDnrCases[f.path] = pytestFailedCaseTexts((() => { try { return readFileSync(join(repoDir, f.path), "utf8"); } catch { return ""; } })(), out); } } else { not_run++; not_run_files.push({ file: f.path, reason: notRunReason(status, interpreter), ...(interpreter === "system" ? { interpreter } : {}) }); }
