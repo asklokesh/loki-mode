@@ -1063,6 +1063,12 @@ case "$mode" in
         [ -z "$_e10_local" ] || { log_info "local origin: no commit status to set (no-op)"; exit 0; }
         _e10_gh api "repos/$_e10_repo/statuses/$1" -f "state=$2" -f "context=$_e10_ctx" \
             -f "description=$3" >/dev/null || die "gh api status failed"
+        # An older Loki set a second status on this head (loki/deep-verify). It would stay beside this one and say something else, so it follows it.
+        _e10_old="$(_e10_gh api "repos/$_e10_repo/commits/$1/status" --jq '.statuses[] | select(.context == "loki/deep-verify") | "old " + .state + " " + (.description // "")' 2>/dev/null | head -n 1)" || _e10_old=""
+        case "$_e10_old" in
+            "old $2 replaced by loki/receipt") ;;
+            "old "*) _e10_gh api "repos/$_e10_repo/statuses/$1" -f "state=$2" -f "context=loki/deep-verify" -f "description=replaced by loki/receipt" >/dev/null || log_info "the older loki/deep-verify status was left as it is" ;;
+        esac
         ;;
-    *) die "usage: engine10-push.sh push-pr|pr-ready|comment|issue-comment|pr-close|status|claim|claim-read|claim-drop|ref-tip ..." ;;
+    *) die "usage: engine10-push.sh push-pr|pr-ready|issue-comment|pr-close|status|claim|claim-read|claim-drop|ref-tip ..." ;;
 esac

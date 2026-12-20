@@ -164,6 +164,10 @@ export function runCost(events: (CostEv & { run?: string })[], lokiRoot?: string
   return addChildren(stage, lokiRoot && events[0]?.run ? sumChildLedger(lokiRoot, events[0].run) : null);
 }
 
+const MODEL_EVENTS: ReadonlySet<string> = new Set(["session.started", "cost", "judge", "nrd.completed", "review.early"]);
+/** Nothing in this run's log or ledger called a model: it cost nothing, which is a measured zero and not an unknown. */
+export const noModelUsed = (events: (CostEv & { run?: string })[], lokiRoot?: string): boolean => events.length > 0 && !events.some((e) => MODEL_EVENTS.has(e.type)) && runCost(events, lokiRoot).totalCount === 0;
+
 /** The sealed receipt's dollars: THE runCost over the run's cost events (a killed session priced from streamed usage included). With no cost event the file-summed totals stand. */
 export function sealedRunCost<T extends { usd: number | null; partialUsd: number; measuredCount: number; totalCount: number }>(files: T, events: (CostEv & { run?: string })[], lokiRoot: string): T {
   return events.some((e) => e.type === "cost") ? { ...files, ...runCost(events, lokiRoot) } : files;

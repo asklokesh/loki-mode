@@ -1,7 +1,7 @@
 // Loki 10 event log (docs/v10/ENGINE.md "Event log"): append-only JSONL at <repo>/.loki/runs/<run-id>/events.jsonl, written only by the supervisor.
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, truncateSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
-import { costUsdOf, runCost } from "../util/child_ledger.ts";
+import { costUsdOf, runCost, noModelUsed } from "../util/child_ledger.ts";
 import { createHash } from "node:crypto";
 import { CHANGE_EVENT_REQUIRED, CHANGE_ID_RE, CHANGE_STREAM_PREFIX, STANDARDS_EVENT_REQUIRED, STANDARDS_RESULTS } from "./types.ts";
 import type { ChangeEventDataOf, ChangeLinkedData, ChangeEventType, EventEnvelope, EventType, Obj, StageName, Verdict } from "./types.ts";
@@ -226,6 +226,9 @@ export function partialCost(events: EventEnvelope[], tampered = false, lokiRoot?
 
 /** THE run dollar total (run.completed, console Cost line, Slack, handoff, status, dashboard): runCost: live stage cost events plus this run's child sessions. Null when tampered or any part is unknown, never an undercount. */
 export const runCostUsd = (events: EventEnvelope[], tampered = false, lokiRoot?: string): number | null => (tampered ? null : runCost(events, lokiRoot).usd);
+
+/** runCostUsd of a run that is over: one that called no model cost $0.00. While a run works, no cost yet stays unknown. */
+export const endedCostUsd = (events: EventEnvelope[], tampered = false, lokiRoot?: string): number | null => (!tampered && noModelUsed(events, lokiRoot) ? 0 : runCostUsd(events, tampered, lokiRoot));
 
 /** The summary Cost inputs for a run's events. A run whose every cost event is the CLI invoker's unmetered marker (a recorded 0, no provider dollars) has no measured cost: usd null and zero measured sessions, so the Cost line reads "not measured", never "$0.00". A tampered log reports no trusted figure. */
 export function summaryCost(events: EventEnvelope[], tampered: boolean, lokiRoot?: string): { usd: number | null; pc: { measured: number; total: number; usd: number }; allUnmetered: boolean } {

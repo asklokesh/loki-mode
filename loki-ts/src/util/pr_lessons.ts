@@ -23,6 +23,7 @@ import { CHECKLIST_FILE, checklistProblem, readChecklist, type ChecklistItem } f
 import { GUIDE_FILES } from "../project_model/guides.ts";
 import { escapeRegex } from "./regex_escape.ts";
 import { E10_BRANCH_RE } from "./base_guard.ts";
+import { isTestFile } from "./test_file_text.ts"; import { clipWords } from "./term_width.ts"; import { DISPLAY_READY, noLocalPaths, RESULT_BEGIN, type RunResult } from "../engine10/hold_labels.ts";
 import { DEEP_COMMENT_LEAD } from "./receipt_surface.ts";
 import { AGENT_RULE_FILES } from "../project_model/gather.ts";
 import { liveLessonCandidates, stepLoop } from "../metrics/improve_loop.ts"; // used inside function bodies only: improve_loop.ts reaches this module back through metrics/improve.ts
@@ -916,8 +917,10 @@ export interface RespondDeps {
   wants?: (c: OpenComment) => Promise<"change" | "none" | null>;
   /** Where the keys of comments judged "none" are kept, so they are not judged again. Default: <address dir>/seen.json. */
   seenFile?: string;
-  /** Sets the commit status loki/receipt on a pushed head. Default: the push script, and only when `push` is the default too (an injected push owns its own publish). */
-  status?: (sha: string, state: "success" | "failure", description: string, origin: string) => void;
+  /** The start that runs this goes on with the check of the whole pull request, so the pushed head waits for that result. */
+  follows?: boolean;
+  /** Says on the pull request what is known of a pushed head. Default: resultAfterFix, and only when `push` is the default too (an injected push owns its own publish). */
+  result?: (r: FixedHead) => void | Promise<void>;
   /** Before a conflict item's run: makes the base branch readable in the checkout as refs/remotes/origin/<base>. Default: a fetch of that one ref
    *  through safeGit with allowToken (the one sanctioned credentialed fetch: repo-defined commands stay off). Throws on failure. */
   fetchBase?: (baseRef: string) => void;
@@ -1114,21 +1117,36 @@ export function parseFixRun(stdout: string): FixRun | null {
   }
   return null;
 }
-/** The accept gate, the same receipt rules as the first PR: the run ended VERIFIED, its receipt is intact and signed (verifyReceipt VERIFIED,
+/** The one change that is pushed without VERIFIED: a reviewer asked for a test of something the code already does. Read from the signed receipt: every asked line
+ *  is met, every check passed, nothing but these two kinds holds the label, and each changed file is a test file that ran as a check of its own. So product code
+ *  never goes this way. Null when any of it is not so. */
+const NO_FAIL_FIRST: ReadonlySet<string> = new Set(["no fail-then-pass test", "no agent-independent proof"]);
+export function testsOnly(rec: Record<string, unknown>, kind: string, changed: readonly string[] | null): boolean {
+  const rows = (k: string): Record<string, unknown>[] => (Array.isArray(rec[k]) ? (rec[k] as Record<string, unknown>[]) : []), held = rows("held_by"), asks = rows("issue_acceptance"), checks = rows("checks");
+  return (kind === "thread" || kind === "review" || kind === "comment") && rec["verdict"] === "PARTIAL" && held.length > 0 && held.every((h) => NO_FAIL_FIRST.has(String(h["kind"]))) && asks.length > 0 && asks.every((a) => a["status"] === "met" && a["disputed"] !== true)
+    && checks.length > 0 && checks.every((c) => c["result"] === "pass") && (changed === null || changed.length > 0 && changed.every((f) => isTestFile(f) && checks.some((c) => String(c["name"]).endsWith(`:${f}`) && Number(c["n"]) > 0)));
+}
+/** The names of the tests a diff adds, in the order they stand there. */
+export const addedTests = (diff: string): string[] => [...new Set(diff.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).flatMap((l) => {
+  const t = /\b(?:it|test)(?:\.\w+)*\(\s*(["'`])((?:\\.|(?!\1).)+)\1/.exec(l)?.[2] ?? /^\+\s*(?:async\s+)?def (test\w*)/.exec(l)?.[1] ?? /^\+func (Test\w+)/.exec(l)?.[1]; return t ? [t] : [];
+}))];
+/** The accept gate, the same receipt rules as the first PR: the run ended VERIFIED (or added only tests, testsOnly), its receipt is intact and signed (verifyReceipt VERIFIED,
  *  which is integrity only), belongs to this run and itself records the verdict VERIFIED, is the one it sealed, measures from `pre` (the
  *  branch tip before this fix), was not refused a push by its security scan, and names a head commit on the run's own branch, on top of
  *  `pre`, that changes something. The PR branch then moves to exactly that commit, never past it. run_outputs.ts signedReceiptFacts is not
  *  reused: its runStateProblem refuses any run the supervisor closed (it is the publish-resume check), so every finished fix run would hold. */
-export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre: string, vcs: (a: string[]) => string, verify: NonNullable<RespondDeps["verify"]>, item: Pick<OpenComment, "kind" | "body" | "path"> & { baseRef?: string }): Promise<{ ok: true; head: string } | { ok: false; reason: string }> {
+export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre: string, vcs: (a: string[]) => string, verify: NonNullable<RespondDeps["verify"]>, item: Pick<OpenComment, "kind" | "body" | "path"> & { baseRef?: string }): Promise<{ ok: true; head: string; tests?: { before: boolean } } | { ok: false; reason: string }> {
   if (!run) return { ok: false, reason: "the fix run did not start or printed no result" };
   if (!/^e10-[A-Za-z0-9-]+$/.test(run.runId)) return { ok: false, reason: "the fix run printed no valid run id" };
-  if (run.outcome !== "VERIFIED") return { ok: false, reason: `the fix run ended ${run.outcome.replace(/[^A-Z_]/g, "").slice(0, 30) || "without an outcome"}` };
+  const ended = `the fix run ended ${run.outcome.replace(/[^A-Z_]/g, "").slice(0, 30) || "without an outcome"}`, soft = run.outcome === "PARTIAL";
+  if (run.outcome !== "VERIFIED" && !soft) return { ok: false, reason: ended };
   const path = join(repoDir, ".loki", "runs", run.runId, "receipt.json"), v = await verify(path);
   if (v.verdict !== "VERIFIED") return { ok: false, reason: `its receipt reads ${v.verdict}${v.reasons?.[0] ? ` (${v.reasons[0].slice(0, 160)})` : ""}` };
   let rec: Record<string, unknown>;
   try { rec = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>; } catch { return { ok: false, reason: "its receipt is unreadable" }; }
   if (rec["run_id"] !== run.runId) return { ok: false, reason: `its receipt belongs to run ${String(rec["run_id"] ?? "none").replace(/[^A-Za-z0-9-]/g, "").slice(0, 60) || "none"}, not ${run.runId}` };
-  if (rec["verdict"] !== "VERIFIED") return { ok: false, reason: `its receipt records the run as ${String(rec["verdict"] ?? "no verdict").replace(/[^A-Za-z_ ]/g, "").slice(0, 30) || "no verdict"}, not VERIFIED` }; // the task verdict the receipt hash covers, never the child's stdout alone
+  if (soft && !testsOnly(rec, item.kind, null)) return { ok: false, reason: ended };
+  if (!soft && rec["verdict"] !== "VERIFIED") return { ok: false, reason: `its receipt records the run as ${String(rec["verdict"] ?? "no verdict").replace(/[^A-Za-z_ ]/g, "").slice(0, 30) || "no verdict"}, not VERIFIED` }; // the task verdict the receipt hash covers, never the child's stdout alone
   const head = String(rec["head_sha"] ?? ""), sha = String(rec["receipt_sha256"] ?? "");
   if (sha === "" || sha !== run.receiptSha256 || (v.receiptSha256 !== undefined && v.receiptSha256 !== sha)) return { ok: false, reason: "its receipt is not the one the run sealed" };
   if (rec["base_sha"] !== pre) return { ok: false, reason: `its receipt measures from ${String(rec["base_sha"] ?? "").slice(0, 12) || "no commit"}, not the branch tip ${pre.slice(0, 12)}` };
@@ -1144,7 +1162,8 @@ export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre:
   } catch { return { ok: false, reason: "the files the fix changed could not be listed" }; }
   const hold = ruleFileHold(item, changed);
   if (hold) return { ok: false, reason: hold };
-  return { ok: true, head };
+  if (soft && !testsOnly(rec, item.kind, changed.map((c) => c.path))) return { ok: false, reason: ended };
+  return { ok: true, head, ...(soft ? { tests: { before: (rec["held_by"] as { detail?: unknown }[]).some((h) => /^test fails without the fix: no\b/.test(String(h.detail))) } } : {}) };
 }
 /** RULE-FILE HOLD: the files a follow-up run never changes on its own. A rule file steers CI, review or the agents (.github/, .claude/, CODEOWNERS,
  *  REVIEW.md, AGENTS.md, CLAUDE.md and the other agent guides); a secret-named path is one the sandbox's own list names (autonomy/lib/secret-paths.json:
@@ -1180,14 +1199,32 @@ export function ruleFileHold(c: Pick<OpenComment, "kind" | "body" | "path">, cha
   }
   return null;
 }
-/** One reply. Addressed: what changed and the evidence (the run's receipt covers this item's change only). Held: why, and that nothing was pushed for it. */
-export function renderAddressReply(c: Pick<OpenComment, "kind" | "id" | "url"> & { key?: string; title?: string }, r: { ok: true; head: string; runId: string; receiptSha256: string; pre: string; stat: string; files: string[] } | { ok: false; reason: string; runId: string | null; at: string }): string {
+/** Why a comment is still open, for its reviewer: what is done, what is missing, what happens next, from the run's one result. The reason itself (which record did
+ *  not fit) is kept beside the reply, for the person who runs Loki. */
+function notDone(reason: string, res: RunResult | null): string {
+  const again = "Loki tries it again when this branch changes.", own = /^the fix changed (.+?), an? (?:rule|secret-named) file/.exec(reason);
+  if (own) return `The change for this would edit \`${fence(own[1]!)}\`, and Loki leaves that file to a person. Nothing was pushed.`;
+  if (/changed nothing/.test(reason)) return "Loki looked at this and found nothing to change. Please say what should be different.";
+  if (/security scan refused/.test(reason)) return `Loki made a change for this and did not push it. It seems to hold a secret. ${again}`;
+  if (!res || !res.left.length || !/^the fix run ended /.test(reason)) return `Loki could not finish a change for this, so nothing was pushed. ${again}`;
+  const open = `${fence(noLocalPaths(clipWords(res.left[0]!.what, 180))).replace(/\.$/, "")}${res.left.length > 1 ? ` (and ${res.left.length - 1} more)` : ""}`;
+  return res.ended === "finished" ? `Loki made a change for this and did not push it${res.done ? `: ${res.done}` : ""}. Still open: ${open}. ${again}` : `Loki did not finish this: ${open}. Nothing was pushed. ${again}`;
+}
+/** One reply, at most three short sentences in the reviewer's terms: what was done and whether it passes, or why not yet. No folder, run id or label. */
+export function renderAddressReply(c: Pick<OpenComment, "kind" | "id" | "url"> & { key?: string; title?: string }, r: { ok: true; head: string; stat: string; files: string[]; tests?: { before: boolean; added: { file: string; names: string[] }[] } } | { ok: false; reason: string; result?: RunResult | null; at: string }): string {
   const keyed = c.key !== undefined;
   const lead = keyed ? (/^https:\/\/github\.com\//.test(c.url) ? `Re: ${c.url}\n\n` : `${fence(c.title ?? "")}\n\n`) : c.kind === "review" ? `Re: ${/^https:\/\/github\.com\//.test(c.url) ? c.url : "your review"}\n\n` : "";
-  if (!r.ok) return `${lead}Not changed yet: ${fence(r.reason)}. Nothing was pushed for this comment${r.runId ? `; the run's receipt and log are kept under .loki/runs/${r.runId} where Loki ran (on a trigger server, under .loki/triggers/address/), its commits on loki/${r.runId} or in a bundle beside them` : ""}. Loki tries it again once the branch moves.\n${keyed ? heldItemMark(c.key!, r.at) : heldMark(r.at, c.kind === "review" ? c.id : undefined)}\n`;
+  if (!r.ok) return `${lead}${notDone(r.reason, r.result ?? null)}\n${keyed ? heldItemMark(c.key!, r.at) : heldMark(r.at, c.kind === "review" ? c.id : undefined)}\n`;
+  const mark = `\n${keyed ? itemMark(c.key!) : `${RESPOND_MARK}${c.kind === "review" ? `\n${reviewMark(c.id)}` : ""}`}\n`;
+  if (r.tests) {
+    const n = r.tests.added.reduce((x, f) => x + f.names.length, 0), one = n === 1, said = r.tests.added.map((f) => `${f.names.length ? f.names.slice(0, 5).map((t) => `"${fence(clipWords(t, 160))}"`).join(", ") + (f.names.length > 5 ? ` and ${f.names.length - 5} more` : "") : "tests"} in \`${fence(f.file)}\``).join("; ");
+    return `${lead}Added: ${said}. ${one ? "It passes" : "They pass"}.${r.tests.before ? ` ${one ? "It also passes" : "They also pass"} on the code before this commit, so the code already did this.` : ""}${mark}`;
+  }
   const files = r.files.slice(0, 5).map((f) => `\`${fence(f)}\``).join(", ") + (r.files.length > 5 ? ` and ${r.files.length - 5} more` : "");
-  return `${lead}Addressed in ${r.head.slice(0, 12)}: ${r.stat || "changed"}${files ? ` (${files})` : ""}.\nEvidence: Loki run ${r.runId}, receipt sha256:${r.receiptSha256}, verdict VERIFIED, measured from ${r.pre.slice(0, 12)} (this comment's change only). Check it with \`loki verify ${r.runId}\`.\n${keyed ? itemMark(c.key!) : `${RESPOND_MARK}${c.kind === "review" ? `\n${reviewMark(c.id)}` : ""}`}\n`;
+  return `${lead}Done in ${r.head.slice(0, 12)}: ${r.stat || "changed"}${files ? ` (${files})` : ""}. The checks Loki ran on it pass.${mark}`;
 }
+/** A reply as the terminal shows it: its sentences, without the link in front and the marks behind. */
+export const replyWords = (reply: string): string => reply.replace(/<!--[\s\S]*?-->/g, "").split("\n").filter((l) => l.trim() && !l.startsWith("Re: ")).join(" ").trim();
 /** Where one PR's replies are written: .loki/address/<owner>-<repo>-<N>/replies.json and replies.md. */
 export const addressDir = (repoDir: string, repo: string, num: number): string => join(repoDir, ".loki", "address", `${repo.replace("/", "-")}-${num}`);
 interface AddressState { branch: string; base: string; head: string; posted: boolean; entries: AddressEntry[] }
@@ -1219,10 +1256,25 @@ export function defaultRespondPush(repoDir: string, headRef: string, pushSh: str
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-/** RECEIPT-STATUS carried forward: the commit status loki/receipt on a head `loki address --post` just pushed, through the push script with the origin
- *  pinned as the push had it. Never throws: a status that could not be set is not a reason to lose the replies. */
-export function defaultRespondStatus(sha: string, state: "success" | "failure", description: string, origin: string, pushSh: string = DEFAULT_PUSH_SH): void {
-  try { spawnSync("bash", [pushSh, "status", sha, state, description.slice(0, 140), "loki/receipt"], { env: { ...process.env, LOKI_PR_FORK: "0", _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: origin }, encoding: "utf8", timeout: RESPOND_PUSH_TIMEOUT_MS, killSignal: "SIGKILL" }); } catch { /* best effort */ }
+/** A head that a fix for a review made: `was` is the loki/receipt state of the head before it, `start` the start of the request the pull request answers. */
+export interface FixedHead { head: string; url: string; body: string; origin: string; was: string; follows: boolean; start: string | null }
+const linkedStart = (repo: string, body: string): string | null => { const n = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+(?:${escapeRegex(repo)})?#(\\d+)\\b`, "i").exec(body)?.[1]; return n ? `loki start ${repo}#${n}` : null; };
+/** The result of a pull request whose whole request was not checked again after a fix: what ran stands, and the one thing left says what did not run. */
+export function uncheckedResult(r: FixedHead): RunResult | null {
+  const run_id = RESULT_BEGIN.exec(r.body)?.[1]; if (!run_id) return null;
+  const what = "Loki did not check the whole pull request again after the last fix";
+  return { v: 1, run_id, at: new Date().toISOString(), label: DISPLAY_READY, verdict: null, ended: "finished", cause: "loki", done: "what the review asked for is in, and the checks of that fix pass", left: [{ id: "whole-check", kind: "check not run", what, cause: "loki", raw: what }], who: "you", next: r.start ? { say: "Start it again where the first run worked: it only runs the checks", command: r.start } : { say: "Decide whether it can merge without that", command: null }, pr_url: r.url, tree: null, cost_usd: null };
+}
+/** One result for the head just pushed. A check of the whole pull request follows: its status waits, and that run writes the result. None follows: a pull request
+ *  that was ready says in every place, body, title, label and status, what was not run again; one that had something open keeps saying so. Never throws. */
+export async function resultAfterFix(repoDir: string, r: FixedHead, pushSh: string = DEFAULT_PUSH_SH): Promise<void> {
+  try {
+    const { pushEnv, publishResult } = await import("../engine10/stages/pr.ts"), env = { ...pushEnv(repoDir, r.origin), LOKI_PR_FORK: "0" } as NodeJS.ProcessEnv, status = (state: string, text: string): void => void spawnSync("bash", [pushSh, "status", r.head, state, text, "loki/receipt"], { env, encoding: "utf8", timeout: RESPOND_PUSH_TIMEOUT_MS, killSignal: "SIGKILL" });
+    if (r.follows) return status("pending", "Loki is checking the whole pull request after the last fix");
+    const left = r.was === "success" || r.was === "pending" ? uncheckedResult(r) : null;
+    if (!left) { if (r.was) status("failure", "Something was open before the last fix, and the whole pull request was not checked again"); return; }
+    const runDir = mkdtempSync(join(tmpdir(), "loki-result-")); try { await publishResult({ r: left, repoDir, runDir, headSha: r.head, pinnedOrigin: r.origin, env, scriptPath: pushSh }); } finally { rmSync(runDir, { recursive: true, force: true }); }
+  } catch { /* best effort: the replies are still posted */ }
 }
 
 /** Current headRefOid of a PR. Empty string when unreadable (callers treat that as moved). */
@@ -1254,7 +1306,7 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
   const verify = deps.verify ?? (async (p: string) => (await import("../engine10/verify_cmd.ts")).verifyReceipt(p));
   const readOrigin = () => (deps.originUrl ? deps.originUrl() : readOriginUrl(repoDir));
   const max = deps.max ?? Number(process.env["LOKI_PR_RESPOND_MAX"] ?? MAX_RESPOND), post = deps.post === true;
-  const status = deps.status ?? (deps.push ? null : (s: string, st: "success" | "failure", d: string, o: string) => defaultRespondStatus(s, st, d, o));
+  const result = deps.result ?? (deps.push ? null : (r: FixedHead) => resultAfterFix(repoDir, r));
   let headRef = "", state = "", proofHead = "", prAuthor = "", prJson: Record<string, any> = {};
   try { const j = JSON.parse(await ghText(gh, ["api", `repos/${pr.repo}/pulls/${pr.num}`])); prJson = j && typeof j === "object" ? j : {}; headRef = String(j?.head?.ref ?? ""); state = String(j?.state ?? ""); proofHead = String(j?.head?.sha ?? ""); prAuthor = String(j?.user?.login ?? ""); } catch (e) { if (e instanceof GhError) throw e; }
   if (!headRef) throw new GhError(`Cannot resolve the head branch of ${ref}; refusing to push.`);
@@ -1293,9 +1345,9 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
     }
     const items = [...found.open, ...wanted];
     const tipOf = (): string => vcs(["rev-parse", "--verify", "-q", `refs/heads/${headRef}^{commit}`]).trim();
-    // A held reply marks the tip --post pushes (N3), so Loki's own push never reopens it; it names the run dir only when it exists (B2, N7).
-    const save = (): void => {
-      for (const e of entries) if (e.status === "held" && !e.reply.includes("<!-- loki-respond-stopped:")) e.reply = renderAddressReply(e, { ok: false, reason: e.reason, runId: e.run_id !== null && existsSync(join(repoDir, ".loki", "runs", e.run_id)) ? e.run_id : null, at: landed });
+    // A held reply marks the tip --post pushes (N3), so Loki's own push never reopens it.
+    const { resultOfRun } = await import("./run_outputs.ts"), save = (): void => {
+      for (const e of entries) if (e.status === "held" && !e.reply.includes("<!-- loki-respond-stopped:")) e.reply = renderAddressReply(e, { ok: false, reason: e.reason, result: e.run_id !== null ? resultOfRun(join(repoDir, ".loki", "runs", e.run_id), e.run_id) : null, at: landed });
       writeAddressState(dir, { branch: headRef, base: stateBase, head: landed, posted: false, entries });
     };
     for (const c of items.slice(0, Number.isInteger(max) && max > 0 ? max : MAX_RESPOND)) {
@@ -1319,7 +1371,8 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
             landed = gate.head;
             let stat = "", files: string[] = [];
             try { stat = vcs(["diff", "--shortstat", pre, gate.head, "--", ".", ":(exclude).loki"]).trim(); files = vcs(["diff", "--name-only", pre, gate.head, "--", ".", ":(exclude).loki"]).split("\n").filter((f) => f !== ""); } catch { /* the reply still names the commit */ }
-            entries.push({ ...base, status: "addressed", reason: "", sha: gate.head, receipt_sha256: run!.receiptSha256, reply: renderAddressReply(c, { ok: true, head: gate.head, runId: run!.runId, receiptSha256: run!.receiptSha256 ?? "", pre, stat, files }) });
+            const tests = gate.tests && { before: gate.tests.before, added: files.map((file) => ({ file, names: addedTests(vcs(["diff", "-U0", pre, gate.head, "--", file])) })) };
+            entries.push({ ...base, status: "addressed", reason: "", sha: gate.head, receipt_sha256: run!.receiptSha256, reply: renderAddressReply(c, { ok: true, head: gate.head, stat, files, ...(tests ? { tests } : {}) }) });
           } else entries.push({ ...base, status: "held", reason: gate.reason, sha: null, receipt_sha256: null, reply: "" });
         }
       } catch (e) { stop = `Loki stopped on this comment: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 200)}`; }
@@ -1347,10 +1400,9 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
       if (scan.refusal) throw new GhError((await import("../engine10/stages/seal.ts")).secretPushLine(scan.refusal));
       if (scan.note) process.stderr.write(pushScanNoteLine(scan.note, headRef));
       push(headRef, origin!);
-      if (status) { // RECEIPT-STATUS carried forward: every pushed commit came from a VERIFIED address run, so the new head is as good as the old one was
-        let was = ""; try { const s = JSON.parse(await ghText(gh, ["api", `repos/${pr.repo}/commits/${proofHead}/status`])) as { statuses?: { context?: string; state?: string }[] }; was = String((s.statuses ?? []).find((x) => x?.context === "loki/receipt")?.state ?? ""); } catch { was = ""; }
-        if (was === "success") status(landed, "success", `Loki address: ${done.length} verified change(s) on a VERIFIED head, receipt sha256:${String(done[done.length - 1]?.receipt_sha256 ?? "").slice(0, 12)}`, origin!);
-        else if (was === "failure" || was === "error") status(landed, "failure", "Loki address: the earlier head was not VERIFIED", origin!);
+      if (result) { // the result on the pull request is of the head before this push
+        let was = ""; try { const j = JSON.parse(await ghText(gh, ["api", `repos/${pr.repo}/commits/${proofHead}/status`])) as { statuses?: { context?: string; state?: string }[] }; was = String((j.statuses ?? []).find((x) => x?.context === "loki/receipt")?.state ?? ""); } catch { was = ""; }
+        await result({ head: landed, url: `https://github.com/${pr.repo}/pull/${pr.num}`, body: String(prJson["body"] ?? ""), origin: origin!, was, follows: deps.follows === true, start: linkedStart(pr.repo, String(prJson["body"] ?? "")) });
       }
     }
     for (const e of entries) { // N1: each reply is saved as posted the moment it is, so a rerun after a failed POST posts only the rest

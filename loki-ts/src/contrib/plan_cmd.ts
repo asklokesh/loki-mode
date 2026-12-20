@@ -24,10 +24,10 @@ export async function main(args: string[], sessions?: SessionRunner): Promise<nu
   const task = words.join(" ").trim();
   if (!spec || !task) { process.stderr.write(PLAN_USAGE); return 2; }
   let repoDir: string;
-  try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { process.stderr.write("engine10: not inside a git repository\n"); return 2; }
+  try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { process.stderr.write("loki: not inside a git repository\n"); return 2; }
   const rp = resolveRunProvider(providerFlag, process.env, repoDir), provider = rp.provider; // flag, LOKI_PROVIDER, the saved project choice, else claude
   if (rp.refusal) { process.stderr.write(rp.refusal); return 2; }
-  const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`engine10: ${cap.error}\n`); return 2; }
+  const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; }
   if (cap.usd > 0) process.env.LOKI_E10_MAX_COST_USD = String(cap.usd); // the session watcher and the meter below read the one cap
   const meter = capMeter(((): void => {}) as EmitFn, process.env);
   process.stdout.write(`${capNote(cap.usd, cap.source)}\n`);
@@ -38,7 +38,7 @@ export async function main(args: string[], sessions?: SessionRunner): Promise<nu
     process.stdout.write(`Spec written: ${rel}\nEdit it, then run: loki start --spec ${rel}\n`);
     return 0;
   } catch (e) {
-    process.stderr.write(`engine10: ${(e as Error).message}\n`);
+    process.stderr.write(`loki: ${(e as Error).message}\n`);
     return /exists/.test((e as Error).message) ? 2 : 1;
   }
 }

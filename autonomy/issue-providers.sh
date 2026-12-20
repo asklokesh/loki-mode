@@ -335,17 +335,11 @@ fetch_github_issue() {
     fi
 
     local issue_json
-    if [ -n "$repo_ref" ]; then
-        issue_json=$(gh issue view "$number" --repo "$repo_ref" --json number,title,body,labels,author,createdAt,url 2>&1) || {
-            echo -e "${RED}Error fetching GitHub issue: $issue_json${NC}" >&2
-            return 1
-        }
-    else
-        issue_json=$(gh issue view "$number" --json number,title,body,labels,author,createdAt,url 2>&1) || {
-            echo -e "${RED}Error fetching GitHub issue: $issue_json${NC}" >&2
-            return 1
-        }
-    fi
+    # only stdout is the issue; gh says on stderr why it failed
+    issue_json=$(gh issue view "$number" ${repo_ref:+--repo "$repo_ref"} --json number,title,body,labels,author,createdAt,url) || {
+        echo -e "${RED}Error fetching GitHub issue (gh says why above)${NC}" >&2
+        return 1
+    }
 
     # Normalize to common format only after binding the returned identity to the
     # exact issue requested. A syntactically valid substituted response must not

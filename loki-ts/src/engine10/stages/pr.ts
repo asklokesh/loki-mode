@@ -1,5 +1,6 @@
 // E-11 (TS half): PR stage (ENGINE.md sections 4, 6, 7). Runs in the SUPERVISOR (P0), never the worker: the only stage touching GitHub credentials, only through the credentialed push child engine10-push.sh (P4); no LLM, no untrusted text read here. Supervisor calls
 // runPr after the worker exits, passing pinnedOrigin (section 6). push-pr prints a "reused" or "created" marker line before the PR URL; `existing` is true/false from it, and null when the script printed none (local origin, older script).
+import { pushByHand } from "../output.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
@@ -58,7 +59,7 @@ export function toPushShellArgs(args: PushArgs): string[] {
 export function prChildTimeoutMs(environ: NodeJS.ProcessEnv = process.env): number { const n = Number(environ.LOKI_PR_PUSH_TIMEOUT_MS); return Number.isFinite(n) && n >= 100 ? Math.floor(n) : 50_000; }
 function spawnBounded(args: string[], env: NodeJS.ProcessEnv) { return spawnSync("bash", args, { env, encoding: "utf8", timeout: prChildTimeoutMs(), killSignal: "SIGKILL" }); }
 function failReason(script: string, mode: string, r: ReturnType<typeof spawnBounded>): string { const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"; const last = timedOut ? pushErrLine(r.stderr ?? "") : ""; return timedOut ? `${script} ${mode} timed out after ${prChildTimeoutMs()}ms (hung script killed)${last ? `; its last words: ${last}` : ""}` : r.status === 4 && mode === "push-pr" && pushErrLine(r.stderr ?? "").startsWith("fork-only: ") ? pushErrLine(r.stderr ?? "") : `${script} ${mode} failed (exit ${r.status}): ${pushErrLine(r.stderr ?? "")}`; }
-function pushEnv(repoDir: string, pinnedOrigin: string): NodeJS.ProcessEnv {
+export function pushEnv(repoDir: string, pinnedOrigin: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: pinnedOrigin };
   if (resolvePrAuthor(repoDir) === "bot") {
     const botToken = process.env.LOKI_PR_BOT_TOKEN; if (botToken) env.GH_TOKEN = botToken; // child env only; never logged
@@ -151,7 +152,7 @@ export async function scanBeforePush(a: { repoDir: string; base: string | null |
   const check = { name: "security scan", cmd: "secret-scan.sh", result, duration_s: (Date.now() - t0) / 1000, before_push: true, head_sha: head, base_sha: a.base ?? null, files: files.length, ...(reason ? { reason } : {}), ...(bad.length ? { secret_matches: bad.flatMap((c) => c.secret_matches ?? []) } : {}), ...(names.size ? { secret_names: [...names] } : {}), ...(possible.size ? { possible_secrets: [...possible] } : {}) };
   const refusal = secretPushRefusal({ checks: [check] }, ""), places = [...possible];
   if (places.length && !refusal) process.stderr.write(`loki: ${places.slice(0, 10).join(", ")}${places.length > 10 ? ` and ${places.length - 10} more` : ""} may hold a secret (no known key format, so the push goes on): read ${places.length > 1 ? "those lines" : "that line"}\n`);
-  return { check, refusal: refusal && { ...refusal, command: `git push -u origin ${a.branch}` }, note: result === "not_run" ? `not run: security scan (${reason})` : result === "pass" && named ? `security scan: ${named}` : null };
+  return { check, refusal: refusal && { ...refusal, command: pushByHand(a.branch, null) }, note: result === "not_run" ? `not run: security scan (${reason})` : result === "pass" && named ? `security scan: ${named}` : null };
 }
 /** PUSH-SCAN: the one line printed when the push goes on with a note (an unfinished scan, or a secret-like file name). */
 export const pushScanNoteLine = (note: string, branch: string): string => `loki: ${note}; pushing ${branch} anyway, so check the diff for secrets before you merge\n`;
@@ -277,16 +278,21 @@ export function driftSection(receipt: Record<string, unknown> | null): string {
   const out = [...(d ? ["## Drift from the issue (report only)", ...(d.closing_table === "none" && d.contract === true ? ["The session left no closing table, so these come from the acceptance check and the scope notes only.", ""] : []), ...part("Decided on its own", list(d.decided_on_its_own)), ...part("Done differently than asked", list(d.done_differently)), ...part("Asked but missing", list(d.asked_but_missing))] : []), ...(fs.length ? ["## Existing tests the change weakened", ...fs.slice(0, 12).map((f) => `- ${String(f.file)}:${Number(f.line) || 0} ${String(f.kind).replace(/_/g, " ")}`), ...(fs.length > 12 ? [`- (+${fs.length - 12} more in the receipt)`] : []), ""] : [])];
   return out.length ? out.join("\n") + "\n" : "";
 }
-/** Puts Loki's label on the pull request and on the issue it works (created if the repository lacks it; the other label removed). Best effort: a miss is returned as a note, never a failed stage. */
+/** Puts Loki's one label on the pull request and on the issue it works: a single edit adds it and takes the earlier one away, so neither ever shows two. Labels
+ *  that cannot be read are left alone. Best effort: a miss is returned as a note, never a failed stage. */
 export function applyLokiLabel(a: { label: string; url: string; runDir: string; env: NodeJS.ProcessEnv; timeoutMs: number }): string | null {
-  const repo = /github\.com\/([^/]+\/[^/]+)\/pull\/\d+/.exec(a.url)?.[1]; if (!repo) return null; // GitHub pull requests only
-  const want = lokiLabelFor(a.label), ready = want === LOKI_LABELS.ready, drops = [LOKI_LABELS.safe, LOKI_LABELS.needs, LOKI_LABELS.ready].filter((l) => l !== want);
-  const gh = (args: string[]): boolean => { try { return spawnSync("gh", args, { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" }).status === 0; } catch { return false; } };
-  for (const l of ready ? [LOKI_LABELS.safe, LOKI_LABELS.needs, LOKI_LABELS.ready] : [LOKI_LABELS.safe, LOKI_LABELS.needs]) gh(["label", "create", l.name, "--repo", repo, "--color", l.color, "--description", l.description, "--force"]); // the third label is created only when used; every other Loki label is removed, so a continued pull request never keeps a stale one
-  const onPr = gh(["pr", "edit", a.url, "--add-label", want.name]); for (const drop of drops) gh(["pr", "edit", a.url, "--remove-label", drop.name]);
-  let issue: number | null = null; try { const i = JSON.parse(readFileSync(join(a.runDir, "issue.json"), "utf8")) as { repo?: unknown; number?: unknown }; if (i.repo === repo && Number.isInteger(i.number)) issue = i.number as number; } catch { /* a text goal has no issue */ }
-  if (issue !== null) { gh(["issue", "edit", String(issue), "--repo", repo, "--add-label", want.name]); for (const drop of drops) gh(["issue", "edit", String(issue), "--repo", repo, "--remove-label", drop.name]); }
-  return onPr ? null : `label "${want.name}" not set on the pull request`;
+  const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(a.url); if (!m) return null; // GitHub pull requests only
+  const repo = m[1]!, want = lokiLabelFor(a.label), others: string[] = Object.values(LOKI_LABELS).filter((l) => l !== want).map((l) => l.name);
+  const gh = (args: string[]): string | null => { try { const r = spawnSync("gh", args, { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" }); return r.status === 0 ? r.stdout ?? "" : null; } catch { return null; } };
+  const put = (kind: "pr" | "issue", n: string): boolean => {
+    const have = gh(["api", `repos/${repo}/issues/${n}/labels`, "--jq", ".[].name"])?.split("\n"); if (!have) return false;
+    const drops = others.filter((l) => have.includes(l)); if (have.includes(want.name) && !drops.length) return true;
+    return gh([kind, "edit", n, "--repo", repo, "--add-label", want.name, ...drops.flatMap((l) => ["--remove-label", l])]) !== null;
+  };
+  gh(["label", "create", want.name, "--repo", repo, "--color", want.color, "--description", want.description, "--force"]);
+  let issue: string | null = null; try { const i = JSON.parse(readFileSync(join(a.runDir, "issue.json"), "utf8")) as { repo?: unknown; number?: unknown }; if (i.repo === repo && Number.isInteger(i.number)) issue = String(i.number); } catch { /* a text goal has no issue */ }
+  const missed = [...(put("pr", m[2]!) ? [] : ["the pull request"]), ...(issue === null || put("issue", issue) ? [] : ["the issue"])];
+  return missed.length ? `label "${want.name}" not set on ${missed.join(" and ")}` : null;
 }
 /** The whole pull request body from what the run recorded: the result first, then each topic once, folded. */
 export function resultBody(a: { runId: string; verdict: Verdict; result: RunResult; receipt: Record<string, unknown> | null; outputs: Partial<Record<string, Record<string, unknown>>>; rest: readonly string[]; assumed: string; lead: string; links: string; evidence: string; notes: readonly string[]; sha: string | null; signed: boolean | null; route: string | null; template: string | null; marker: string | null; repoDir?: string }): string {
@@ -355,6 +361,7 @@ export function prMergeGate(repoDir: string, runDir: string, head: string, targe
     return { hold: true, notProven: sealed.includes(note) ? [] : [note], bodyLead: `**${mergeLine(ms)}.** This branch does not merge into its target; resolve the conflicts before anything else.\n\n`, line: mergeLine(ms) };
   } catch { return { hold: false, notProven: [], bodyLead: "", line: null }; }
 }
+const commitsSince = (repoDir: string, sha: string): number | null => { try { const n = Number(safeGit(repoDir, ["rev-list", "--count", `${sha}..HEAD`]).trim()); return Number.isInteger(n) ? n : null; } catch { return null; } };
 export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions = {}): Promise<StageResult> {
   if (signal.aborted) return { status: "failed", data: {}, reason: "aborted before pr started" };
   const pinnedOrigin = ctx.pinnedOrigin;
@@ -365,10 +372,10 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   // stash, the backstop commit). A scan that could not finish holds the label like a high-tier one: PARTIAL, a draft, the reason first. A file that only has
   // a secret-like name opens a draft and is one thing left for the person; the signed verdict stays.
   const sl = await import("./seal.ts"), vdone = ctx.outputs().verify as Record<string, unknown> | undefined, scanBase = (ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha ?? ctx.baseSha;
-  let refused = sl.secretPushRefusal(vdone, ctx.runId), scanNote: string | null = null, scanGap = false;
+  const intakeNow = ctx.outputs().intake as Record<string, unknown> | undefined; let refused = sl.secretPushRefusal(vdone, ctx.runId, intakeNow), scanNote: string | null = null, scanGap = false;
   if (!refused) {
     const scan = await scanBeforePush({ repoDir: ctx.repoDir, base: typeof scanBase === "string" ? scanBase : null, ref: `refs/heads/${ctx.branch}`, branch: ctx.branch, secretScanShPath: opts.secretScanShPath });
-    ctx.emit("test.result", "pr", scan.check); refused = scan.refusal; scanNote = scan.note; scanGap = scan.check.result === "not_run";
+    ctx.emit("test.result", "pr", scan.check); refused = scan.refusal && { ...scan.refusal, command: pushByHand(ctx.branch, ((intakeNow?.["continued_from"] as { branch?: string } | undefined)?.branch) ?? null) }; scanNote = scan.note; scanGap = scan.check.result === "not_run";
   }
   if (refused) return { status: "failed", data: { push_refused: refused }, reason: sl.secretPushLine(refused) };
   if (scanNote) process.stderr.write(pushScanNoteLine(scanNote, ctx.branch));
@@ -396,21 +403,18 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const cont = await import("../../commands/issues_run.ts").then((m) => m.readContinue(ctx.runDir)).catch(() => null);
   let pushBranch = ctx.branch;
   if (cont) {
-    const tipOf = (r: string): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `${r}^{commit}`]).trim(); } catch { return ""; } };
-    const runTip = tipOf(`refs/heads/${ctx.branch}`), was = tipOf(`refs/heads/${cont.branch}`);
-    let onTop = false; try { safeGit(ctx.repoDir, ["merge-base", "--is-ancestor", cont.head_sha, runTip]); onTop = runTip !== ""; } catch { onTop = false; }
-    if (was !== cont.head_sha) return { status: "failed", data: {}, reason: `continue: ${cont.branch} moved during the run (from ${cont.head_sha.slice(0, 12)} to ${was.slice(0, 12) || "gone"}); nothing pushed, this run's work is on ${ctx.branch}` };
-    if (!onTop) return { status: "failed", data: {}, reason: `continue: ${ctx.branch} is not built on the draft head ${cont.head_sha.slice(0, 12)}; nothing pushed, this run's work is on ${ctx.branch}` };
-    try { safeGit(ctx.repoDir, ["update-ref", `refs/heads/${cont.branch}`, runTip, cont.head_sha]); } catch { return { status: "failed", data: {}, reason: `continue: could not move ${cont.branch} to ${runTip.slice(0, 12)}; nothing pushed, this run's work is on ${ctx.branch}` }; }
+    // The truth is the branch on origin: this run's tip is pushed to it from the run branch, leased on the head the run started from. No local branch of that name is read or needed.
+    let onTop = false; try { safeGit(ctx.repoDir, ["merge-base", "--is-ancestor", cont.head_sha, `refs/heads/${ctx.branch}`]); onTop = true; } catch { onTop = false; }
+    if (!onTop) return { status: "failed", data: {}, reason: `continue: ${ctx.branch} is not built on the pull request's head ${cont.head_sha.slice(0, 12)}; nothing pushed, this run's work is on ${ctx.branch}` };
     pushBranch = cont.branch;
   }
   // CLAIM-FENCE (ADR-0007): a claimed run pushes its claim branch (loki/issue-<n>, or the continued draft's branch) leased on its own last pushed tip, as a
   // fast-forward; its local work branch keeps its name. A run branch that does not carry the claim commit releases the claim and publishes as before.
   const im = await import("../../commands/issues_run.ts").catch(() => null), held = im?.heldClaim(ctx.runDir) ?? null;
-  let lease: string | undefined, claim = held;
+  let lease = cont?.head_sha, claim = held;
   if (held && cont) { if (held.mode === "continue" && held.branch === cont.branch) lease = held.tip; else claim = null; }
-  const carried = cont ? `\nContinues this draft: Loki run ${ctx.runId} took the ${cont.holds.length} open hold${cont.holds.length === 1 ? "" : "s"} from ${cont.holds_from} as its task and added its commits on top of ${cont.head_sha.slice(0, 12)}. The result above covers the whole pull request, measured from ${String((ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha ?? cont.base_sha).slice(0, 12)}.\n` : ""; // #687
-  const link = issueLink(ctx.runDir, verdict) + carried;
+  const link = issueLink(ctx.runDir, verdict), added = cont ? commitsSince(ctx.repoDir, cont.head_sha) : null; // what this run did to the pull request it goes on with
+  const goesOn = added === null ? "" : `- ${added === 0 ? `This run added no commit: it checked this pull request again as it was at ${cont!.head_sha.slice(0, 12)}.` : `This run added ${added} commit${added === 1 ? "" : "s"} on top of ${cont!.head_sha.slice(0, 12)} to settle what was open.`}`;
   const bodyFile = join(ctx.runDir, "pr-body.md");
   const beforeAfter = await beforeAfterBlock(ctx.repoDir, ctx.runDir, ((ctx.outputs().verify?.["changed_files"] ?? []) as unknown[]).map(String), ctx.baseSha, { signal });
   const vo = ctx.outputs().verify as { checks?: unknown; pre_red_checks?: unknown } | undefined, failing = verdict === "FAILED" ? failedCheckNames(vo?.checks, Array.isArray(vo?.pre_red_checks) ? (vo.pre_red_checks as unknown[]).map(String) : []) : []; // FAILED-PR: the final verify's blocking failures
@@ -433,15 +437,15 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const assumed = heldRun ? "" : assumedSection((ctx.outputs().intake as { assumptions?: unknown } | undefined)?.assumptions, planEv?.data["understand"] as { outcome?: unknown; failure?: unknown } | undefined, rerun, { notProven }); // RELEASE A: never again for a choice the open items name (the same function writes HANDOFF.md); a held run asks its question instead
   const scanLead = scanNote && !scanGap ? `**Check this before you merge**: ${quoteSafe(scanNote)}. This pull request is a draft for that reason.\n\n` : scanNote ? `**The security scan did not finish before this branch was pushed** (${quoteSafe(scanNote.replace(/^not run: security scan \(|\)$/g, ""))}). Check the diff for secrets before you merge.\n\n` : "";
   const rest = displayLabel({ ...displayFactsOf(atPr, sealedReceipt, capHit ? "BUDGET_STOP" : verdict, merge), ...known }).rest;
-  writeFileSync(bodyFile, noLocalPaths(resultBody({ runId: ctx.runId, verdict, result, receipt: sealedReceipt, outputs: ctx.outputs(), rest, assumed, lead: scanLead + mg.bodyLead, links: question + link + stackSection(process.env, base, link !== "", ctx.repoDir), evidence: evidenceSection(seal.receipt_path) + beforeAfter, notes: [scopeGate.line.trim(), specPrLine(process.env).trim()],
+  writeFileSync(bodyFile, noLocalPaths(resultBody({ runId: ctx.runId, verdict, result, receipt: sealedReceipt, outputs: ctx.outputs(), rest, assumed, lead: scanLead + mg.bodyLead, links: question + link + stackSection(process.env, base, link !== "", ctx.repoDir), evidence: evidenceSection(seal.receipt_path) + beforeAfter, notes: [goesOn, scopeGate.line.trim(), specPrLine(process.env).trim()],
     sha: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, route: typeof seal.route_line === "string" ? seal.route_line : null, template: readPrTemplate(ctx.repoDir), marker: aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model }), repoDir: ctx.repoDir }), ctx.repoDir), "utf8");
   const title = prTitle(verdict === "VERIFIED" && result.label !== verdict ? "PARTIAL" : verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing, result.label); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
   const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
   const env = pushEnv(ctx.repoDir, pinnedOrigin);
-  const pushedSha = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `refs/heads/${pushBranch}^{commit}`]).trim(); } catch { return ""; } })();
-  const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}) }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
+  const pushedSha = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `refs/heads/${ctx.branch}^{commit}`]).trim(); } catch { return ""; } })();
+  const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}), ...(cont ? { src: `refs/heads/${ctx.branch}` } : {}) }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
   if (!pr.ok && pr.lost && claim) { im!.writeClaim(ctx.runDir, { ...claim, released: true }); } // lost: this run no longer holds it, so nothing releases or compares it later
-  if (!pr.ok && pr.lost && claim) return { status: "failed", data: { claim_lost: true }, reason: `claim lost: ${pr.reason.replace(/^.*?claim lost: /, "")}. This run stopped before any pull request side effect; its work is kept on ${ctx.branch}. To publish it anyway, take the issue over: loki claim --takeover ${claim.issue}` }; // the one deliberate stop (ADR-0007): the holder's branch is left as it is
+  if (!pr.ok && pr.lost && cont) return { status: "failed", data: { claim_lost: true }, reason: `continue: ${cont.branch} changed on origin while this run worked (${/is at (\S+),/.exec(pr.reason)?.[1]?.slice(0, 12) ?? "another commit"}, this run started from ${cont.head_sha.slice(0, 12)}); nothing pushed, this run's work is on ${ctx.branch}` }; // the one deliberate stop (ADR-0007): what someone else pushed is never written over
   if (!pr.ok) return { status: "failed", data: {}, reason: pr.reason + publishFallback(ctx.runDir, pushBranch, base) };
   const { url, localOk, existing } = pr;
   if (claim && lease && /^[0-9a-f]{40,64}$/.test(pushedSha)) im!.writeClaim(ctx.runDir, { ...claim, tip: pushedSha }); // the run's own last pushed tip: the lease of its next push

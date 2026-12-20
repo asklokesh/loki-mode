@@ -1888,10 +1888,19 @@ PYDASH
 
 # P12-10b: Loki 10 run control. True when the newest engine10 run has no run.completed yet. A pending request
 # ("$1" = pause) additionally requires control-request.json to hold that action.
+# Prints what a tool answered: its stdout, and only when it failed also its stderr, which says why. A hint or a notice on stderr is never part of a value.
+_loki_answer() {
+    local err rc=0
+    err="$(mktemp "${TMPDIR:-/tmp}/loki-answer.XXXXXX")" || return 1
+    "$@" 2>"$err" || { rc=$?; cat "$err"; }
+    rm -f "$err"
+    return "$rc"
+}
+
 _loki_e10_active_run() {
     local last="" d
-    # #827: a program driver records itself as .loki/runs/prog-<key>/run.pid (it has no event log); plain `loki stop` reaches it through stop-run
-    if [ -z "${1:-}" ]; then for d in "$LOKI_DIR"/runs/prog-*; do [ -f "$d/run.pid" ] && return 0; done; fi
+    # #827: a program driver records itself as .loki/runs/prog-<key>/run.pid (it has no event log), a start that answers a pull request as answer-<n>/run.pid; plain `loki stop` reaches both through stop-run
+    if [ -z "${1:-}" ]; then for d in "$LOKI_DIR"/runs/prog-* "$LOKI_DIR"/runs/answer-*; do [ -f "$d/run.pid" ] && return 0; done; fi
     for d in "$LOKI_DIR"/runs/e10-*; do [ -d "$d" ] && last="$d"; done
     [ -n "$last" ] && [ -f "$last/events.jsonl" ] || return 1
     ! grep -q '"type":"run.completed"' "$last/events.jsonl" 2>/dev/null || return 1
@@ -5971,7 +5980,7 @@ except: print(0)
             # Read the full current protection: mode is "none" (unprotected)
             # or "protected" (cur holds the JSON).
             local _pr_out _pr_rc=0 _pr_mode="protected" _pr_cur=""
-            _pr_out="$(gh api "$_pr_api" 2>&1)" || _pr_rc=$?
+            _pr_out="$(_loki_answer gh api "$_pr_api")" || _pr_rc=$?
             if [ "$_pr_rc" -eq 0 ]; then
                 _pr_cur="$_pr_out"
             elif printf '%s' "$_pr_out" | grep -qi "Branch not protected"; then
@@ -14122,10 +14131,10 @@ cmd_review() {
         local risk_diff risk_src="uncommitted changes"
         if [ -n "$review_pr" ]; then
             command -v gh &>/dev/null || { echo "Error: gh CLI required for PR risk" >&2; return 1; }
-            risk_diff=$(gh pr diff "$review_pr" 2>&1) || { echo "Error: Could not fetch PR #${review_pr}: $risk_diff" >&2; return 1; }
+            risk_diff=$(_loki_answer gh pr diff "$review_pr") || { echo "Error: Could not fetch PR #${review_pr}: $risk_diff" >&2; return 1; }
             risk_src="PR #${review_pr}"
         elif [ -n "$review_since" ]; then
-            risk_diff=$(git diff "$review_since" 2>&1) || { echo "Error: Invalid commit reference: $review_since" >&2; return 1; }
+            risk_diff=$(_loki_answer git diff "$review_since") || { echo "Error: Invalid commit reference: $review_since" >&2; return 1; }
             risk_src="changes since $review_since"
         elif [ "$review_staged" = true ]; then
             risk_diff=$(git diff --cached 2>/dev/null); risk_src="staged changes"
@@ -14171,13 +14180,13 @@ cmd_review() {
             echo -e "${RED}Error: gh CLI required for PR review. Install: https://cli.github.com${NC}"
             return 1
         fi
-        diff_content=$(gh pr diff "$review_pr" 2>&1) || {
+        diff_content=$(_loki_answer gh pr diff "$review_pr") || {
             echo -e "${RED}Error: Could not fetch PR #${review_pr}: $diff_content${NC}"
             return 1
         }
         source_desc="PR #${review_pr}"
     elif [ -n "$review_since" ]; then
-        diff_content=$(git diff "$review_since" 2>&1) || {
+        diff_content=$(_loki_answer git diff "$review_since") || {
             echo -e "${RED}Error: Invalid commit reference: $review_since${NC}"
             return 1
         }

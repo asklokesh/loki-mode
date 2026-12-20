@@ -6,6 +6,7 @@
 // the host only fetches with safe_git and reads files. No model call. Docs: docs/verify-pr.md.
 // Exit codes align with `loki verify`: 0 VERIFIED, 5 TESTED, 2 NOT PROVEN because the sandbox was blocked/usage, 3 NOT PROVEN
 // because no proof exists to run, 4 NOT PROVEN because the proof ran and failed.
+import { EXIT } from "../engine10/output.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -1583,12 +1584,13 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
   if (args.includes("--watch")) { if (args.includes("--seen")) return (err(ADDRESS_USAGE), 2); return (await import("./issues_watch.ts")).runPrWatch(args); } // before the checkout tests: the watch runs from any folder, in fresh clones
   const si = args.indexOf("--seen"), seenFile = si >= 0 ? args[si + 1] : undefined;
   if (si >= 0 && (!seenFile || seenFile.startsWith("-"))) return (err(ADDRESS_USAGE), 2);
-  const post = args.includes("--post"), rest = args.filter((a, i) => a !== "--post" && i !== si && (si < 0 || i !== si + 1));
+  const post = args.includes("--post"), follows = args.includes("--check-follows") /* a start's own flag: it goes on with the whole pull request */, rest = args.filter((a, i) => a !== "--post" && a !== "--check-follows" && i !== si && (si < 0 || i !== si + 1));
   if (rest.length !== 1 || rest[0]!.startsWith("-")) return (err(ADDRESS_USAGE), 2);
-  const { respondToReview, addressTask, parseFixRun, GhError } = await import("../util/pr_lessons.ts");
+  const { respondToReview, replyWords, addressTask, parseFixRun, GhError } = await import("../util/pr_lessons.ts");
   const cmd = (process.env["LOKI_PR_RESPOND_CMD"] ?? "").trim(), [bin, ...pre] = cmd ? cmd.split(/\s+/) : ["bash", join(REPO_ROOT, "bin", "loki")];
   const fix = async (c: Parameters<typeof addressTask>[0], headRef: string) => {
     const r = spawnSync(bin!, [...pre, addressTask(c, headRef), "--no-pr", "--json"], { stdio: ["ignore", "pipe", "inherit"], cwd: process.cwd(), env: { ...tokenFreeEnv(process.env), LOKI_PR_BASE: headRef, LOKI_NO_BROWSER: "1" }, encoding: "utf8", maxBuffer: 16 << 20 });
+    if (r.signal || r.status === EXIT.CANCELLED || r.status === 143) process.exit(EXIT.CANCELLED); // the fix was stopped, it did not fail: nothing is answered or pushed, so the next look finds the comment as open as it was
     return parseFixRun(String(r.stdout ?? ""));
   };
   const wants = async (c: Parameters<typeof addressTask>[0]): Promise<"change" | "none" | null> => { // one tool-less call: the model decides, never a keyword
@@ -1601,10 +1603,12 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
     return m ? (m[1] as "change" | "none") : null;
   };
   try {
-    const r = await respondToReview(process.cwd(), rest[0]!, { fix, post, wants, ...(seenFile ? { seenFile: resolve(seenFile) } : {}) });
-    out(`${rest[0]}: ${r.fixed} addressed, ${r.held} held, ${r.skipped} skipped (resolved, answered or empty), ${r.denied} skipped (author without write access)\n`);
-    out(r.posted ? `pushed and replied; replies saved in ${r.dir}\n` : `nothing pushed or posted; replies saved in ${r.dir}${r.fixed > 0 ? `; publish with: loki address ${rest[0]} --post` : ""}\n`);
-    if (r.unjudged > 0) return (out(`${r.unjudged} comment(s) could not be judged this time; run again to look at them\n`), 75);
+    const r = await respondToReview(process.cwd(), rest[0]!, { fix, post, wants, ...(follows ? { follows } : {}), ...(seenFile ? { seenFile: resolve(seenFile) } : {}) });
+    for (const e of r.entries) out(`loki: ${r.entries.length > 1 ? `On ${e.title ?? (e.path || "the review")}: ` : ""}${replyWords(e.reply)}\n`); // the same sentences the pull request gets
+    if (!r.entries.length) out("loki: Nothing there asks Loki for a change.\n");
+    if (r.denied > 0) out(`loki: ${r.denied} comment${r.denied === 1 ? "" : "s"} by people who cannot write to this repository ${r.denied === 1 ? "was" : "were"} left alone.\n`);
+    if (r.entries.length && !r.posted) out(`loki: Nothing was pushed or posted.${r.fixed > 0 ? ` To publish it: loki address ${rest[0]} --post` : ""}\n`);
+    if (r.unjudged > 0) return (out(`loki: ${r.unjudged} comment${r.unjudged === 1 ? "" : "s"} could not be judged this time. Next: run it again\n`), 75);
     return 0;
   } catch (e) {
     if (e instanceof GhError) return (err(`Error: ${e.message}\n`), 1);

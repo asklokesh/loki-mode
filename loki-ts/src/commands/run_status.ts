@@ -3,7 +3,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/discover.ts";
-import { fold, readEvents, runCostUsd } from "../engine10/events.ts";
+import { endedCostUsd, fold, readEvents, runCostUsd } from "../engine10/events.ts";
 import { formatDuration, plainLine } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
@@ -69,7 +69,7 @@ export function projectUsd(soFar: number | null, completedStages: number, runDon
 
 /** Pure: the status record for one run's events. */
 export function summarize(runId: string, events: EventEnvelope[], root: string, nowMs: number): Omit<ModernStatus, "control_plane_url" | "control_plane_run_url"> {
-  const f = fold(events), usdNow = runCostUsd(events, false, dirname(root));
+  const f = fold(events), usdNow = (f.run.completed ? endedCostUsd : runCostUsd)(events, false, dirname(root));
   const done = f.run.completed !== null;
   const startMs = f.run.started ? Date.parse(f.run.started.ts) : (events[0] ? Date.parse(events[0].ts) : nowMs);
   const endMs = f.run.completed ? Date.parse(f.run.completed.ts) : nowMs;
@@ -80,7 +80,7 @@ export function summarize(runId: string, events: EventEnvelope[], root: string, 
     else if (TERMINAL.has(e.type)) open.delete(e.stage);
   }
   const issue = f.run.started?.data.issue_ref;
-  const pr = events.findLast((e) => e.type === "pr.opened")?.data.url ?? f.run.completed?.data.pr_url;
+  const pr = events.findLast((e) => e.type === "pr.opened")?.data.url ?? f.run.completed?.data.pr_url ?? (events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.continued_from as { pr_url?: unknown } | undefined)?.pr_url; // a run that goes on with a pull request works on it from the start
   const sealed = events.findLast((e) => e.type === "receipt.sealed")?.data.path;
   const receipt = join(root, runId, "receipt.json");
   const state = workItemState(events, nowMs);
@@ -348,7 +348,7 @@ export async function runStopVerb(env: NodeJS.ProcessEnv = process.env, repoDir:
   if (live === null) { process.stderr.write("loki stop: no live Loki 10 run in this folder\n"); return 1; }
   const r = stopRunNow(live.dir, live.id);
   if (!r.ok) { process.stderr.write(`loki stop: run ${live.id}: ${r.reason}\n`); return 1; }
-  process.stdout.write(`Stopped run ${live.id} (SIGTERM to pid ${r.pid})\n`);
+  const pr = /^answer-(\d+)$/.exec(live.id)?.[1]; process.stdout.write(pr ? `Stopped the work on pull request #${pr}. Next: start again; it goes on with what is open there\n` : `Stopped run ${live.id} (SIGTERM to pid ${r.pid})\n`);
   return 0;
 }
 
