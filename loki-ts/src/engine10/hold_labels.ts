@@ -181,7 +181,7 @@ export interface DisplayFacts {
   verdict: string | null; outcome?: string | null; receiptRead?: boolean;
   notProven: readonly string[]; heldBy?: readonly { kind?: unknown; detail?: unknown; cause?: unknown }[] | null; baselineLine?: string | null;
   acceptance?: readonly { status?: unknown; line?: unknown; reason?: unknown; disputed?: unknown; optional?: unknown }[] | null; proofExit?: number | null; failingChecks?: readonly string[];
-  prExists?: boolean; branchMerges?: boolean | null; target?: string | null; prScopeOk?: boolean; prScopeReason?: string | null;
+  prExists?: boolean; branchMerges?: boolean | null; conflicts?: string[]; target?: string | null; prScopeOk?: boolean; prScopeReason?: string | null;
   /** DELIVER-ENG C: the recorded reason of each check that did not run (receipt checks[].reason), by check name, so its line says why. */
   checkReasons?: Readonly<Record<string, string>>;
   /** JUDGE: the end-of-run advice by item key (adviceKey), from the run's "judge" event (key end-advice) or <runDir>/advice.json. Display only: it never moves the label. */
@@ -311,7 +311,7 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
 /** A whole change the commit hook refused (stages/seal.ts refusedText): what the hook said, and that the work is there, not committed. */
 const REFUSED_WORK = /^([\s\S]*?)\. The work is staged in the run's folder and kept as (refs\/loki\/refused\/[A-Za-z0-9-]+):/;
 const targetName = (t: string | null | undefined): string => (t || "its target").replace(/^origin\//, "");
-const NO_MERGE = (target: string | null | undefined): DisplayItem => ({ kind: "branch does not merge", class: "work", what: `does not merge into ${targetName(target)}`, file: null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: `${NO_MERGE_NOTE}${targetName(target)}` });
+const NO_MERGE = (target: string | null | undefined, conflicts: readonly string[] = []): DisplayItem => ({ kind: "branch does not merge", class: "work", what: `does not merge into ${targetName(target)}`, file: conflicts.length ? `conflicts in ${conflicts.slice(0, 5).join(", ")}${conflicts.length > 5 ? ` (+${conflicts.length - 5} more)` : ""}`.slice(0, 160) : null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: `${NO_MERGE_NOTE}${targetName(target)}` });
 const REVIEWER_NOTE = /^reviewer note|^cross-review (flag|note)|^reviewer finding/i;
 /** One item per kind and file; a check that did not run is one item by its name, with or without its reason in parentheses (held_by names the check, a
  *  verify line carries "name (reason)"). */
@@ -320,7 +320,7 @@ const keyOf = (it: DisplayItem): string => `${it.kind}\n${it.kind === "check not
 const askedFirst = <T extends { kind: string }>(xs: readonly T[]): T[] => { const asked = (x: T): boolean => x.kind === "acceptance line not addressed"; return [...xs.filter(asked), ...xs.filter((x) => !asked(x))]; };
 /** The display label and its one-clause reason. Pure: the same facts always give the same label. */
 export function displayLabel(f: DisplayFacts): DisplayLabel {
-  const late = [...(f.prScopeOk === false ? [{ kind: "pull request scope", class: "work" as const, what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: f.prScopeReason ?? "pull request scope differs" }] : []), ...(f.prExists && f.branchMerges === false ? [NO_MERGE(f.target)] : []), ...(f.late ?? [])];
+  const late = [...(f.prScopeOk === false ? [{ kind: "pull request scope", class: "work" as const, what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: f.prScopeReason ?? "pull request scope differs" }] : []), ...(f.prExists && f.branchMerges === false ? [NO_MERGE(f.target, f.conflicts)] : []), ...(f.late ?? [])];
   const given = f.verdict === "VERIFIED" || f.verdict === "ALREADY_SATISFIED", base = given && late.length ? "PARTIAL" : String(f.verdict ?? ""), seg = new Set((f.baselineLine ?? "").split("; ").map((x) => x.trim()).filter(Boolean));
   const lines = collapseNotProven(f.notProven.filter((l) => typeof l === "string" && l.trim() !== ""));
   const items: DisplayItem[] = [], seen = new Set<string>(), rs = f.checkReasons, labelKeys = new Set<string>(); // labelKeys: the item keys as 11.212.0 counted them, so merging lines never moves the label (the "more than 5" bar)
@@ -361,10 +361,10 @@ const lineOf = (i: DisplayItem): string => `${i.what}${i.file ? `: ${i.file}` : 
 /** Lane F1's fact branch_merges = { state: true | false | "unknown", target, target_sha, conflicts, behind }. Read order: the run directory file
  *  merge-state.json (latest; written at start, at seal and before the pull request is opened or updated), else the receipt at pr_base.branch_merges,
  *  else unknown. Only state false demotes; absent or "unknown" never does. */
-export function branchMergesOf(mergeState: unknown, receipt: Record<string, unknown> | null): { state: boolean | null; target: string | null } {
-  const pick = (x: unknown): { state?: unknown; target?: unknown } | null => (x && typeof x === "object" ? (x as { state?: unknown; target?: unknown }) : null);
+export function branchMergesOf(mergeState: unknown, receipt: Record<string, unknown> | null): { state: boolean | null; target: string | null; conflicts: string[] } {
+  const pick = (x: unknown): { state?: unknown; target?: unknown; conflicts?: unknown } | null => (x && typeof x === "object" ? (x as { state?: unknown; target?: unknown; conflicts?: unknown }) : null);
   const bm = pick(pick(mergeState) ? (mergeState as Record<string, unknown>)["branch_merges"] : null) ?? pick((receipt?.["pr_base"] as Record<string, unknown> | undefined)?.["branch_merges"]);
-  return { state: bm?.state === true ? true : bm?.state === false ? false : null, target: typeof bm?.target === "string" ? bm.target : null };
+  return { state: bm?.state === true ? true : bm?.state === false ? false : null, target: typeof bm?.target === "string" ? bm.target : null, conflicts: Array.isArray(bm?.conflicts) ? bm.conflicts.filter((x): x is string => typeof x === "string") : [] };
 }
 /** merge-state.json of a run directory, or null when absent or unreadable. */
 export function readMergeState(runDir: string): unknown { return readReceiptJson(`${runDir}/merge-state.json`); }
@@ -395,7 +395,7 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     heldBy: receipt && Array.isArray(receipt["held_by"]) ? (receipt["held_by"] as { kind?: unknown; detail?: unknown }[]) : null,
     baselineLine: typeof v?.["baseline_line"] === "string" ? (v["baseline_line"] as string) : null,
     acceptance: acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
-    prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, target: typeof target === "string" ? target : null,
+    prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, conflicts: bm.conflicts, target: typeof target === "string" ? target : null,
     prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events),
     preflightStop: preflightStopOf(receipt, done("intake"), done("plan"), done("implement")), late: [...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
   };

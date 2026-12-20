@@ -2657,6 +2657,11 @@ f="$(prb_facts)"; set -- $f
 LOKI_E10_BASE_SYNC=0 BSY_MOVE=conflict BSY_STUB="$FIX/bin/claude" PRB_CLI="$T/bsy-claude" prb_run bsy-off main
 f="$(prb_facts)"; set -- $f
 [ "$2 $3" = "1 True" ] && [ "$(bsy_merge)" = "False pr" ] && grep -Eq "(^Left: +| {6,})does not merge into main: conflicts in calc\.ts" <<< "$OUT" && ok "BASE-SYNC off: with the setting off the run still says it does not merge and opens a draft" || bad "BASE-SYNC off: facts $f, fact $(bsy_merge) (rc $RC)"
+# the conflict first seen when the pull request opens (the receipt is sealed VERIFIED): the result names the files too, as when the seal saw it
+lc="$(bun --no-env-file --config=/dev/null -e 'const h = await import(process.argv[1]), at = "2026-12-20T00:00:00Z", pr = "https://x.invalid/pull/1";
+const r = h.runResultOf({ runId: "e10-late", events: [{ type: "run.started", ts: at, data: {} }, { type: "pr.opened", ts: at, data: { url: pr } }, { type: "run.completed", ts: at, data: { verdict: "VERIFIED", pr_url: pr, not_proven: [] } }], receipt: { verdict: "VERIFIED", not_proven: [], held_by: [] }, mergeState: { branch_merges: { state: false, target: "origin/main", conflicts: ["calc.ts"] } } });
+console.log(r.label, r.left.map((l) => l.what).join(";"));' "$ROOT/loki-ts/src/engine10/hold_labels.ts" 2>&1)"
+[ "$lc" = "PARTIAL does not merge into main: conflicts in calc.ts" ] && ok "BASE-SYNC late: a conflict first seen at the pull request takes the label down and names the files" || bad "BASE-SYNC late: $lc"
 
 # end to end: `loki <slug>#7` continuing a draft pull request whose target moved on (the founder's path). The origin is a GitHub URL rewritten to a
 # local bare repo by this leg's own GIT_CONFIG_GLOBAL (the push runs from a temp repo, so a repo-local rewrite is not enough; the real global
