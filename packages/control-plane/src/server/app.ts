@@ -1,13 +1,15 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
+import { desc, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
 import { openDb } from "../db/migrate.ts";
+import { runs } from "../db/schema.ts";
 import { ingest } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail, runFilterQuery } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
-import { actorLabel, anyToken, apiGuard, currentActor, hostGuard, tokenMatches, isLoopbackHost, openRoute, peerIsLoopback } from "./auth.ts";
+import { actorLabel, anyToken, apiGuard, currentActor, hostGuard, tokenMatches, isLoopbackHost, openRoute, peerIsLoopback, runInOrg } from "./auth.ts";
 import { orgRepos } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
 import { backfill } from "../shipper/backfill.ts";
@@ -155,11 +157,12 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   // Local discovery fills local_repos (never /v1/ingest). GET /v1/repos (names only, loopback guard) is mounted by routes/index.ts.
   syncLocalRepos(db, repoDir);
   registerRoutes({ app, act, db, repoDir, token: opts.token, tenancy: !!opts.tenancy, queue: !!opts.queue, sqlite, peerIsLoopback, local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, requestsDir: opts.requestsDir !== undefined ? opts.requestsDir : dbFile ? join(dirname(dbFile), "requests") : null, startWatchMs: opts.startWatchMs ?? (opts.spawnImpl ? 0 : START_WATCH_MS), service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled(), latest_version: opts.latestVersion?.() ?? null }) });
-  // :id is `source:run` (run ids never contain a colon)
+  // :id is `source:run` (run ids never contain a colon), or a run id alone: the newest run of that id the caller may see
   app.get("/v1/runs/:id", (c) => {
-    const id = c.req.param("id");
-    const i = id.indexOf(":");
-    return i < 0 ? c.json({ error: "id must be source:run" }, 404) : detail(c, id.slice(0, i), id.slice(i + 1));
+    const id = c.req.param("id"), i = id.indexOf(":"), actor = currentActor();
+    if (i >= 0) return detail(c, id.slice(0, i), id.slice(i + 1));
+    const named = db.select({ s: runs.sourceId }).from(runs).where(eq(runs.runId, id)).orderBy(desc(runs.startedAt)).all();
+    return detail(c, named.find((r) => !actor || actor.kind === "owner" || runInOrg(db, r.s, id, actor.orgId))?.s ?? "", id);
   });
 
   // Static UI with SPA fallback. Registered last so /v1, /health and /ready always win.

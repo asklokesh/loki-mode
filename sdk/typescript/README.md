@@ -14,7 +14,8 @@ npm install loki-mode-sdk
 import { AutonomiClient } from 'loki-mode-sdk';
 
 // Defaults: LOKI_CONTROL_URL, else http://127.0.0.1:47821 (LOKI_CONTROL_PORT);
-// token: LOKI_CONTROL_TOKEN.
+// token: LOKI_CONTROL_TOKEN, else your own (~/.loki/control/token) for the Hub you
+// started on this machine.
 const client = new AutonomiClient();
 
 // Control Plane status

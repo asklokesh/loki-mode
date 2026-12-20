@@ -20,10 +20,32 @@ function defaultBaseUrl(env = envOf()) {
     const port = (env.LOKI_CONTROL_PORT ?? '').trim();
     return /^\d+$/.test(port) && port !== '0' ? `http://127.0.0.1:${port}` : exports.DEFAULT_BASE_URL;
 }
+/** The recorded address and your token (~/.loki/control/token) when `url` is the Hub you started on this machine, else `url` alone. The token goes only to
+ *  the address recorded beside it while that process runs, so no other program on the port receives it. Outside Node it is always `url` alone. */
+async function ownHub(url) {
+    const loopback = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)$/i, port = loopback.exec(url)?.[1], proc = globalThis.process;
+    if (!port || !proc?.versions?.node)
+        return { url };
+    const load = (name) => import(name); // a name in a variable: a browser bundler leaves it alone
+    try {
+        const [fs, os] = [await load('node:fs'), await load('node:os')], read = (name) => fs.readFileSync(`${os.homedir()}/.loki/control/${name}`, 'utf8');
+        for (const name of ['instance.json', 'instance.throwaway.json']) {
+            try {
+                const rec = JSON.parse(read(name)), own = String(rec.url).replace(/\/+$/, '');
+                if (loopback.exec(own)?.[1] === port && Number.isInteger(rec.pid) && proc.kill(rec.pid, 0))
+                    return { url: own, token: read('token').trim() || undefined };
+            }
+            catch { /* no such record, or that Hub is gone */ }
+        }
+    }
+    catch { /* no file system here */ }
+    return { url };
+}
 const NO_PROJECTS = 'runs are grouped by repository, not projects; use listRuns()';
 const NO_TENANTS = 'the Control Plane serves one local user and has no tenants';
 const ONE_TOKEN = 'the Control Plane uses one bearer token, set by LOKI_CONTROL_TOKEN where it runs';
 const NO_QUEUE = 'the Control Plane has no task queue; use listRuns() for runs and GET /v1/queue/items for queued work';
+const named = (r) => ({ ...r, id: `${r.source_id}:${r.run_id}` });
 /** A rejected promise, before any request, for a method with no Control Plane equivalent. */
 function unavailable(method, instead) {
     return Promise.reject(new errors_js_1.NotAvailableOnControlPlaneError(0, method, undefined, instead));
@@ -32,6 +54,8 @@ class AutonomiClient {
     baseUrl;
     token;
     timeout;
+    /** set when no token was given: looked up once, before the first request */
+    own;
     constructor(options = {}) {
         this.baseUrl = (options.baseUrl ?? defaultBaseUrl()).replace(/\/$/, '');
         this.token = options.token ?? (envOf().LOKI_CONTROL_TOKEN || undefined);
@@ -41,6 +65,8 @@ class AutonomiClient {
     // Private request helper
     // ------------------------------------------------------------------
     async _request(method, path, body, params) {
+        if (this.token === undefined)
+            await (this.own ??= ownHub(this.baseUrl).then((h) => { this.baseUrl = h.url; this.token = h.token; }));
         let url = `${this.baseUrl}${path}`;
         if (params && Object.keys(params).length > 0) {
             const search = new URLSearchParams(params);
@@ -104,8 +130,10 @@ class AutonomiClient {
     // ------------------------------------------------------------------
     // Status
     // ------------------------------------------------------------------
+    /** The Control Plane's health and version, with status running or idle and how many runs are active. */
     async getStatus() {
-        return this._request('GET', '/api/status');
+        const { runs_running: active } = await this._request('GET', '/v1/stats');
+        return { ...(await this._request('GET', '/health')), status: active ? 'running' : 'idle', active_sessions: active };
     }
     // ------------------------------------------------------------------
     // Projects
@@ -149,18 +177,23 @@ class AutonomiClient {
     // ------------------------------------------------------------------
     // Runs
     // ------------------------------------------------------------------
-    /** Runs, newest first; status is running or completed. A projectId is refused: runs are not grouped into projects. */
+    /** The newest 50 runs, or the newest 50 with that status (running or completed). A projectId is refused: runs are not grouped into projects. */
     async listRuns(projectId, status) {
         if (projectId !== undefined)
             return unavailable('listRuns(projectId)', 'runs are not grouped into projects; omit projectId');
-        const params = {};
-        if (status !== undefined)
-            params.status = status;
-        return this._request('GET', '/api/v2/runs', undefined, params);
+        if (status !== undefined && status !== 'running' && status !== 'completed')
+            throw new errors_js_1.AutonomiError('status must be running or completed', 0);
+        const out = [];
+        for (let cursor = '0'; cursor !== null && out.length < 50;) {
+            const page = await this._request('GET', '/v1/runs', undefined, { limit: status === undefined ? '50' : '200', cursor });
+            out.push(...page.runs.filter((r) => status === undefined || r.status === status).map(named));
+            cursor = page.next_cursor;
+        }
+        return out.slice(0, 50);
     }
     /** runId: "source:run" (as listRuns returns it) or a bare run id. */
     async getRun(runId) {
-        return this._request('GET', `/api/v2/runs/${encodeURIComponent(String(runId))}`);
+        return named(await this._request('GET', `/v1/runs/${encodeURIComponent(String(runId))}`));
     }
     async cancelRun(_runId) {
         return unavailable('cancelRun', 'run `loki stop` in the run\'s repository (or POST /v1/control/stop on a loopback Control Plane)');
@@ -168,13 +201,16 @@ class AutonomiClient {
     async replayRun(_runId) {
         return unavailable('replayRun', 'start a new run with `loki start` (or POST /v1/start on a loopback Control Plane)');
     }
-    /** A run's events, oldest first (the Control Plane answers {run_id, events: [{seq, ts, type, stage}]}). */
+    /** A run's events, oldest first. */
     async getRunTimeline(runId) {
-        const r = await this._request('GET', `/api/v2/runs/${encodeURIComponent(String(runId))}/timeline`);
-        if (Array.isArray(r))
-            return r;
-        const rid = r?.run_id ?? runId;
-        return (r?.events ?? []).map((e) => ({ id: e.seq, run_id: rid, event_type: e.type, ...(e.stage ? { phase: e.stage } : {}), timestamp: e.ts }));
+        const key = String(runId).includes(':') ? String(runId) : String((await this.getRun(runId)).id), i = key.indexOf(':'), out = [];
+        const path = `/v1/runs/${encodeURIComponent(key.slice(0, i))}/${encodeURIComponent(key.slice(i + 1))}/events`;
+        for (let after = -1; after !== null;) {
+            const page = await this._request('GET', path, undefined, { limit: '500', ...(after >= 0 ? { after: String(after) } : {}) });
+            out.push(...page.events.map((e) => ({ id: e.seq, run_id: key, event_type: e.type, ...(e.stage ? { phase: e.stage } : {}), details: e.data, timestamp: e.ts })));
+            after = page.has_more ? page.next_after : null;
+        }
+        return out;
     }
     // ------------------------------------------------------------------
     // Tenants
