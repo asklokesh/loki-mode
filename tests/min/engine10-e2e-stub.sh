@@ -3141,7 +3141,7 @@ rmSync(P, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/d765.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "DEEP-765 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$out")" = 20 ] || bad "DEEP-765 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 20"
+[ "$(grep -c '^OK ' <<< "$out")" = 28 ] || bad "DEEP-765 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 28"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"

@@ -11,6 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, normalize, posix, relative, resolve } from "node:path";
+import { escapeRegex } from "../util/regex_escape.ts";
 import { parseContract } from "../features/contract.ts";
 import { hostKind } from "../e10ext/rungs.ts";
 import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_issue.ts";
@@ -682,7 +683,7 @@ export function lockEntry(dir: string, b: Built): string | null {
   if (ld === undefined) return null;
   const lock = LOCKFILES.find((l) => existsSync(join(dir, ld, l)))!, rel = ld === "." ? b.path : b.path.slice(ld.length + 1), text = readText(join(dir, ld, lock));
   if (lock.endsWith(".json")) { const e = ((readJson(join(dir, ld, lock))?.["packages"] ?? {}) as Record<string, { version?: string; integrity?: string }>)[rel]; return e?.integrity ? `${e.version} ${e.integrity}` : null; }
-  const id = `${b.name}@${b.version}`, quoted = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const id = `${b.name}@${b.version}`, quoted = escapeRegex(id);
   if (lock === "pnpm-lock.yaml") return new RegExp(`^  '?/?${quoted}'?:\\n    resolution: (.+)$`, "m").exec(text)?.[1] ?? null;
   if (lock === "bun.lock") return text.split("\n").find((l) => l.includes(`["${id}"`))?.trim() ?? null;
   if (lock !== "yarn.lock") return null;
