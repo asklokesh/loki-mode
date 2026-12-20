@@ -2,13 +2,14 @@
 // anything that needs sudo, a system package manager or a network install.
 // Safe = local, reversible, inside the user's own home or project dir.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { tokenFreeEnv } from "../util/safe_git.ts";
 import { PROVIDERS } from "../runner/types.ts";
-import { claudeAuthStatusLoggedIn, evaluateClaudeLogin } from "./doctor.ts";
+import { REPO_ROOT } from "../util/paths.ts";
+import { BUN_FIX, claudeAuthStatusLoggedIn, evaluateClaudeLogin } from "./doctor.ts";
 
 export interface FixResult {
   applied: string[];
@@ -109,6 +110,27 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
     }
   }
 
+  // 1b. The Loki skill link for Claude Code: create it, or repair a dangling one. Anything else at that path is the person's.
+  if (has("claude") || existsSync(join(home, ".claude"))) {
+    const link = join(home, ".claude", "skills", "loki-mode");
+    if (!existsSync(join(link, "SKILL.md"))) {
+      try {
+        let dangling = false;
+        try { dangling = lstatSync(link).isSymbolicLink() && !existsSync(link); } catch { /* nothing there */ }
+        if (dangling) unlinkSync(link);
+        if (existsSync(link)) {
+          manual.push(`${link} exists without SKILL.md; move it aside, then run: loki doctor --fix`);
+        } else {
+          mkdirSync(dirname(link), { recursive: true });
+          symlinkSync(REPO_ROOT, link);
+          applied.push(`linked the Loki skill at ${link}`);
+        }
+      } catch (e) {
+        manual.push(`ln -s ${REPO_ROOT} ${link}   (${(e as Error).message})`);
+      }
+    }
+  }
+
   // 2. Seed project config defaults: first installed provider CLI, claude when none is installed.
   const seedProvider = PROVIDER_CLIS.find((c) => has(c)) ?? "claude";
   const cfgDir = join(cwd, ".loki", "config");
@@ -161,8 +183,8 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
   if (!providers.some((c) => has(c))) {
     manual.push("No provider CLI found: install claude (above), or opencode, then log in. `loki setup` is optional: loki start needs no setup once one provider is logged in.");
   }
-  if (!has("bun")) {
-    manual.push("bun (optional, bundled by the npm package): see https://bun.sh");
+  if (!has("bun") && !process.versions.bun) {
+    manual.push(`bun (required): ${BUN_FIX}`);
   }
   return { applied, manual, failed };
 }

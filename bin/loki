@@ -65,21 +65,12 @@ case "${1:-}" in
         ;;
 esac
 
-# v8.1: resolve the one-switch SDK mode (LOKI_SDK_MODE=off|judges|full) into the
-# per-site LOKI_SDK_* flags HERE, in the outermost shim, so every child (bash or
-# Bun) reads the same resolved flags. Same idempotent lib all three entrypoints
-# source. No-op when the mode is unset.
 # LOKI_SDK_LOOP once routed `loki start` to a separate Bun loop; that loop is gone and every start runs
-# the default engine. Read the user's own value before the mode resolver can set it.
+# the default engine.
 if [ "${1:-}" = "start" ]; then
     case "${LOKI_SDK_LOOP:-}" in
         1|true) echo "loki: LOKI_SDK_LOOP no longer selects a separate loop; the default engine is Loki 10 (engine10)." >&2 ;;
     esac
-fi
-if [ -f "$REPO_ROOT/autonomy/lib/sdk-mode.sh" ]; then
-    # shellcheck source=../autonomy/lib/sdk-mode.sh
-    source "$REPO_ROOT/autonomy/lib/sdk-mode.sh"
-    loki_sdk_resolve_mode
 fi
 
 # v7.89.0 telemetry TTY fix (council cH_r1): resolve interactivity EXACTLY ONCE
@@ -442,7 +433,7 @@ _loki_print_autonomy() {
 # point covers all four dispositions of a start: the Bun SDK fork, the
 # needs-bash divert, LOKI_LEGACY_BASH, and the no-Bun fallthrough. An emit down
 # in autonomy/loki would be bash-route-only and would report installs climbing while
-# starts sat near zero under LOKI_SDK_MODE=full, which is exactly the blind spot
+# starts sat near zero on the key-only path, which is exactly the blind spot
 # this is meant to close. Placed after the removed-provider guard (that path exits) and
 # before the LOKI_LEGACY_BASH check (which execs).
 #
@@ -651,11 +642,16 @@ _loki_removed_suffix() {
         wt) printf '%s' 'It drove the removed legacy loop; use: loki start "<goal>"' ;;
         trust-metrics) printf '%s' 'Use: loki status --json' ;;
         open) printf '%s' 'Use: loki control serve' ;;
+        web) printf '%s' 'Use: loki control serve' ;;
+        cockpit) printf '%s' 'Use: loki control serve' ;;
+        explain) printf '%s' 'Use: loki chat' ;;
+        sentrux) printf '%s' 'Use: loki start' ;;
+        analyze) printf '%s' 'Use: loki start "<goal>"' ;;
         *) return 1 ;;
     esac
 }
 if _loki_rm_suffix="$(_loki_removed_suffix "${1:-}")"; then
-    echo "loki: 'loki $1' was removed in Loki Mode 11.130.0. ${_loki_rm_suffix}." >&2
+    echo "loki: 'loki $1' was removed. ${_loki_rm_suffix}." >&2
     exit 2
 fi
 unset _loki_rm_suffix
@@ -865,7 +861,7 @@ case "v10" in
                 done
                 unset _sa
                 ;;
-            status|verify|dashboard)
+            status|verify)
                 # `loki verify <PR url>` is verify-pr (the Bun route below); `loki verify [run] --sarif` writes the run's SARIF (export --sarif).
                 if [ "$1" = "verify" ] && declare -F _route_pr_url >/dev/null 2>&1 && [ -n "$(_route_pr_url "${2:-}")" ]; then
                     set -- verify-pr "${@:2}"
@@ -919,7 +915,7 @@ case "v10" in
         # `plan --spec` drafts the spec with a model session, so it is checked like a run.
         if [ "$_e10" = "1" ]; then
             case "${1:-}" in
-                keys|export|status|verify|dashboard)
+                keys|export|status|verify)
                     if [ -z "$(_loki_bun)" ]; then
                         if [ "$1" = "verify" ] && [ -z "${2:-}" ]; then _e10=0; else _loki_no_bun_exit; fi
                     fi
@@ -936,10 +932,10 @@ case "v10" in
             _lb=$(_loki_bun)
             [ -n "$_lb" ] || { echo "Error: the Loki 10 engine needs bun. Install bun from https://bun.sh." >&2; exit 1; }
             # Only a run prints the policy lines, and only with --verbose: the default Loki 10 output is
-            # held to 8 lines (D48). keys, export, status, verify, dashboard and plan --spec are data
+            # held to 8 lines (D48). keys, export, status, verify and plan --spec are data
             # commands whose output callers parse, so they never print them.
             case "${1:-}" in
-                keys|export|status|verify|dashboard|plan) ;;
+                keys|export|status|verify|plan) ;;
                 *)
                     for _e10_v in ${_e10_args[@]+"${_e10_args[@]}"}; do
                         [ "$_e10_v" != "--" ] || break # #759: after `--` is task text, never a flag
@@ -950,7 +946,7 @@ case "v10" in
             esac
             # FR02: strip --detach/-d (task words after a bare -- are never flags) and detach the run.
             case "${1:-}" in
-                keys|export|status|verify|dashboard|plan) ;;
+                keys|export|status|verify|plan) ;;
                 *)
                     _e10_det=0; _e10_rest=(); _e10_dd=0
                     for _e10_a in ${_e10_args[@]+"${_e10_args[@]}"}; do
@@ -1072,11 +1068,8 @@ fi
 # Commands ported in Phase 2 -- route to Bun. Everything else goes to bash.
 # Two-token routes (provider show/list, memory list/index) match on the first
 # token only; the Bun dispatcher handles subcommand routing internally.
-# ADR-0007: `loki onboard pr` (the onboarding pull request) is Bun; plain `loki onboard` stays the bash codebase tour.
-_loki_onboard_bun="__no_onboard_pr__"
-if [ "${1:-}" = "onboard" ] && [ "${2:-}" = "pr" ]; then _loki_onboard_bun="onboard"; fi
 case "${1:-}" in
-    version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|kpis|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|outbox|issues|claim|answer|address|undo|runs|verify-pr|improve|completion|__complete|"$_loki_onboard_bun")
+    version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|kpis|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|outbox|issues|claim|answer|address|undo|runs|verify-pr|improve|completion|__complete|onboard)
         # v7.5.2: rollback added (wires loki-ts/src/commands/rollback.ts).
         # v7.5.3: internal added (hidden runtime hooks for Loki's own bash commands).
         # v7.5.28: kpis added (Phase K MVP: read-only KPI snapshot).

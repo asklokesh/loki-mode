@@ -1,10 +1,10 @@
 /**
  * Loki Mode TypeScript CLI dispatcher (Bun runtime).
  *
- * Phase 2 of the bash->Bun migration. Routes the commands listed in HELP
- * (and the internal/help/version plumbing) to TypeScript ports; commands
- * that are still bash-owned are routed by name in the bin/loki shim. Keep
- * HELP in step with the dispatch() case labels (tests/commands/cli_help_routes.test.ts).
+ * Phase 2 of the bash->Bun migration. Routes the commands the registry marks
+ * Bun-native (and the internal/help/version plumbing) to TypeScript ports; commands
+ * that are still bash-owned are routed by name in the bin/loki shim. Help is
+ * generated from cli/registry.ts (renderHelp).
  *
  * See docs/architecture/ADR-001-runtime-migration.md and
  * /Users/lokesh/.claude/plans/polished-waddling-stardust.md.
@@ -13,69 +13,8 @@ import { runVersion } from "./commands/version.ts";
 import { runProvider } from "./commands/provider.ts";
 import { runKnowledge, runMemory } from "./commands/memory.ts";
 import { installCrashHandlers } from "./runner/crash.ts";
-import { resolveSdkMode } from "./runner/sdk_mode.ts";
-
-const HELP = `Loki Mode (TypeScript port, Phase 2 of bash->Bun migration)
-
-Usage: loki <command> [args...]
-
-Bun-native commands:
-  version [--json]       Print Loki Mode version (--json: version, runtime, install_path)
-  status [--json|--badge|--probe|--follow]  Show current orchestrator status
-  stats [--json] [--efficiency]   Session statistics
-  pause | resume | cancel  Ask the active Loki 10 run to pause, resume or cancel at the next stage boundary
-  intent show <run>      Print a past run's intent card and answer
-  provider show [name]   Show current provider
-  provider list          List available providers and install status
-  memory list [--json]   Cross-project learnings counts
-  memory lessons [--json] PR review lessons with their uses and outcomes
-  memory forget <prl-id> Delete one PR lesson and print its text
-  memory learn <o/r#PR>  Learn lessons from a merged PR's review comments (or --recent N, max 20)
-  memory search <text> [--json] Search runs, decisions and semantic memory (bash route also: episodic, skills, handoffs, vector)
-  memory index [rebuild] Show or rebuild memory index
-  doctor [--json]        System prerequisites health check
-  rollback <subcmd>      Restore .loki/ state from a checkpoint
-                         (subcmds: list | show <id> | to <id> | latest)
-  runs [--json]          List runs across the projects registered with: loki projects add <path>
-  undo <run-id> [--plan|--dry-run] Plan or apply (LOKI_UNDO=1) an undo of a run; verifies the receipt first
-  proof <subcmd>         Inspect/share proof-of-run artifacts
-                         (subcmds: list | show <id> | open <id> | share <id>)
-  wiki <subcmd>          Auto-generated, cited codebase wiki + Q&A
-                         (subcmds: generate | show [section] | ask "<question>")
-  queue <subcmd>         Overnight issue queue with a morning digest
-                         (subcmds: add <issue...> | list | run [--no-pr])
-  issues run [owner/repo] Triage every open issue and run the actionable ones; too-large ones become stacked PRs
-                         (flags: --label L --limit N --parallel K --draft --dry-run --json --yes --comment --triage --no-split)
-  verify-pr <url|o/r#N>  Run a PR's checks on base and head in a container (init: add the GitHub check)
-  answer [run] [text]    Answer a BLOCKED run; it continues under the same run id (text, --text, or the Control Plane answer file)
-                         On a PARTIAL run's review question: loki answer <run> --accept, or --text "<what you want>"
-  address <o/r#N> [--post] Answer review comments on a Loki PR: one verified run per comment; --post pushes and replies
-  claim list | --takeover N The issue claims on origin (loki/issue-N branches); take a stopped holder's issue over
-  control <subcmd>       Control plane (on by default; LOKI_CONTROL=0 turns it off)
-                         (subcmds: open [--no-open] | serve [--port N] [--db PATH] | backfill [DIR] | stop | status)
-  dashboard              Open the dashboard in your browser (same as: control open)
-  estimate [--json]      Cost estimate for a run (the same estimate 'loki start' prints)
-  kpis [--json]          KPI snapshot (alias of: report kpis)
-  report kpis            Canonical KPI snapshot report
-  improve [why <run>]    Why runs fail: ranked causes, one run step by step, the counted loop, marks, export
-  trust <subcmd>         Trust trajectory derived from proof-of-run history
-  crash <subcmd>         Inspect or submit scrubbed local crash reports
-  contract <spec.md>     Print the spec delivery contract and write .loki/contract.json
-  start [flags]          Run the Loki 10 engine (--attempts N, --dry-run)
-                         (--spec-first writes .loki/specs/<slug>.md and stops; --spec FILE runs against the edited spec)
-  plan <task> --spec     Write the acceptance criteria to .loki/specs/<slug>.md for you to edit
-  slack serve [--port N] [--host H]   Serve the Slack inbound handler (needs SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET)
-  engine10 <subcmd>      v10 engine router (run, status, verify, keys, dashboard, modernize)
-
-Unknown commands exit 2 with a suggestion; run 'loki help' for the full list.
-`;
 
 async function dispatch(argv: readonly string[]): Promise<number> {
-  // v8.1: resolve the one-switch SDK mode (LOKI_SDK_MODE=off|judges|full) into
-  // the per-site LOKI_SDK_* flags before any Bun SDK site reads them. Mirror of
-  // the bash resolver (bin/loki and autonomy/loki source autonomy/lib/sdk-mode.sh). No-op when the
-  // mode is unset; an explicit per-site flag always wins. See runner/sdk_mode.ts.
-  resolveSdkMode();
   const cmd = argv[0];
   const rest = argv.slice(1);
 
@@ -84,8 +23,14 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     case "help":
     case "--help":
     case "-h":
-      process.stdout.write(HELP);
+    {
+      const { renderHelp } = await import("./cli/registry.ts");
+      const { getVersion } = await import("./version.ts");
+      const text = renderHelp(getVersion(), cmd === "help" ? (rest[0] ?? "") : "");
+      if (text === null) { process.stderr.write(`loki help: no topic '${rest[0]}'. Try: loki help, loki help all, loki help renamed\n`); return 2; }
+      process.stdout.write(text);
       return 0;
+    }
 
     case "version":
     case "--version":
@@ -112,8 +57,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runModernStatus(rest);
     }
 
-    case "onboard": { // ADR-0007: bin/loki routes only `loki onboard pr` here; plain `loki onboard` is the bash codebase tour
-      if (rest[0] !== "pr") { process.stderr.write("loki onboard: the codebase tour runs in the bash CLI; the onboarding pull request is: loki onboard pr\n"); return 2; }
+    case "onboard": { // ADR-0007: bin/loki routes only `loki onboard pr` here; plain `loki onboard` was the bash codebase tour
+      if (rest[0] !== "pr") { process.stderr.write("loki onboard: the codebase tour was removed; the onboarding pull request is: loki onboard pr\n"); return 2; }
       const { runOnboardPr } = await import("./commands/onboard.ts");
       return runOnboardPr(rest.slice(1));
     }
@@ -320,6 +265,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "                  or human with a one-line reason. Driven by loki backlog.",
           "  tracker-list    List the open items of a Jira project or Linear team",
           "                  (jira:PROJ, linear:TEAM) as JSON. Driven by loki backlog.",
+          "  suggest-command The closest command to a mistyped one, or nothing. Driven by",
+          "                  the unknown-command line of the bash dispatcher.",
           "  stop-run        Stop this folder's live Loki 10 run now (SIGTERM after the",
           "                  run.pid checks). Driven by loki stop.",
           "  role-preview    Check the per-role models and print one line per role",
@@ -335,6 +282,12 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         ].join("\n");
         process.stdout.write(`${help}\n`);
         return 0;
+      }
+      if (subcmd === "suggest-command") { // the did-you-mean line of the bash dispatcher, so one registry answers for both
+        const { suggestCommand } = await import("./cli/registry.ts");
+        const hint = suggestCommand(rest[1] ?? "");
+        if (hint) process.stdout.write(`${hint}\n`);
+        return hint ? 0 : 1;
       }
       if (subcmd === "stop-run") {
         // `loki stop` (autonomy/loki cmd_stop) on a Loki 10 run: SIGTERM to this folder's live run after the run.pid checks.
@@ -475,7 +428,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         const hint = cmd === undefined ? undefined : suggestCommand(cmd);
         if (hint) process.stderr.write(`Did you mean 'loki ${hint}'?\n`);
       }
-      process.stderr.write(HELP);
+      process.stderr.write("Run 'loki help' for the core commands, 'loki help all' for every command.\n");
       return 2;
   }
 }

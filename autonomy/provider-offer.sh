@@ -138,7 +138,7 @@ sdk_binary_present() {
 # can ACTUALLY run this machine's main loop with no separate CLI install.
 #
 # FAIL CLOSED BY CONSTRUCTION. A green doctor followed by a failed first build is
-# worse than today's honest blocker, so all THREE conditions must hold:
+# worse than today's honest blocker, so both conditions must hold:
 #
 #   1. USABLE, not merely declared. @anthropic-ai/claude-agent-sdk is an
 #      optionalDependency whose own per-platform binary is itself an
@@ -151,27 +151,9 @@ sdk_binary_present() {
 #   2. CREDENTIALS present. The SDK is pure HTTPS: ANTHROPIC_API_KEY, an
 #      ANTHROPIC_AUTH_TOKEN, or an ANTHROPIC_BASE_URL gateway. Absent all three,
 #      the loop would stall exactly like a logged-out CLI.
-#   3. THE SDK LOOP IS ACTIVE. This is the condition that is easy to miss: with
-#      the SDK installed and a key set but LOKI_SDK_MODE unset, `loki start`
-#      never forks to Bun (bin/loki:255 tests LOKI_SDK_LOOP) and dies on the bash
-#      route at loki:1940. We read LOKI_SDK_LOOP because autonomy/lib/sdk-mode.sh
-#      has already resolved LOKI_SDK_MODE=full into it at bin/loki:41-46, which
-#      runs for every subcommand. Reading the resolved flag (not the mode string)
-#      also honors an explicit per-site LOKI_SDK_LOOP=1.
-#
+
 # Any doubt -> return 1 and the caller keeps today's behavior verbatim.
 detect_bundled_sdk_provider() {
-    # Only "1" and "true", the same set bin/loki matches. The separate Bun SDK
-    # loop those values once selected is gone (bin/loki now only prints that
-    # LOKI_SDK_LOOP no longer selects a loop). When it existed, accepting a
-    # wider set here was a proven fail-open: LOKI_SDK_LOOP=yes made doctor
-    # print PASS while the very next `loki start` stayed on the legacy bash
-    # loop and exited 2 at the provider gate. Doctor green, build dead.
-    case "${LOKI_SDK_LOOP:-}" in
-        1|true) : ;;
-        *) return 1 ;;
-    esac
-
     # The Bun runtime must actually exist. Without bun, bin/loki refuses
     # `loki start` (the Loki 10 engine needs bun) and sends other commands to
     # the bash CLI. Without this check a bun-less machine with the SDK + a key
@@ -455,7 +437,7 @@ render_provider_availability() {
                     printf '%s\n' "  ${_PO_S_GREEN}PASS${_PO_S_NC}  $_p - installed"
                 fi
             else
-                printf '%s\n' "  ${_PO_S_YELLOW}WARN${_PO_S_NC}  $_p - not installed"
+                printf '%s\n' "  ${_PO_S_DIM}  --  ${_PO_S_NC}  $_p - not installed (optional)"
             fi
         done
 

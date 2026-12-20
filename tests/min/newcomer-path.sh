@@ -54,12 +54,12 @@
 #   23. autonomy/route.sh: accept --engine legacy again: the --engine legacy and LOKI_ENGINE=legacy refusal route checks fail.
 #   24. retired with the legacy engine (#777).
 #   25. loki-ts/src/commands/start.ts: the PRD_MAX refusal put back: the two over-100000-byte --dry-run checks fail.
-#   First screen: in an empty folder with no git and a fresh HOME, `loki --help` exits 0, lists exactly the commands with
-#              real-run or suite evidence (start status verify verify-pr stop doctor control), points a new user at
+#   First screen: in an empty folder with no git and a fresh HOME, `loki --help` exits 0, lists exactly the 11 core commands
+#              (start chat status verify receipt stop undo deploy doctor config control), points a new user at
 #              `loki doctor --fix`, shows none of the old front-page commands as a row (edit quick setup models plan resume
 #              cost), and each of those old names still runs (--help exits 0).
-#   26. autonomy/lib/help-core.sh: add a `quick` row to help_core_commands: the first-screen rows check fails.
-#   27. autonomy/lib/help-core.sh: drop the `loki doctor --fix` hint: the first-screen hint check fails.
+#   26. registry.ts: cmd("quick", "HIDE" ...) to "KEEP": the first-screen rows check fails.
+#   27. registry.ts renderHelp: drop the "Start here: loki doctor --fix" line: the first-screen hint check fails.
 #   28. bin/loki: make `edit` exit 2: the old-names-still-run check fails.
 #   29. bin/loki (#759): drop the `--` stop from the --verbose banner scan: the start --brief=--verbose route check fails.
 # No network, no model, no real key: the fake key never leaves the machine (stubs answer every call).
@@ -176,6 +176,40 @@ grep -q 'gh auth login' "$ROOT/README.md" && grep -q 'gh auth login' "$ROOT/docs
 out="$(cd "$T" && "${doc_env[@]}" bash "$ROOT/bin/loki" doctor 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "L050 loki doctor exits 0 with only a key, no python3, no jq" || { bad "loki doctor exited $rc on a key-only host"; printf '%s\n' "$out" | grep -E 'FAIL|^  - ' | sed 's/^/    | /'; }
 has "L034 loki doctor names loki \"<goal>\" on the bundled SDK" "$out" 'loki "<goal>" needs no separate CLI'
+# First hour: a setup that never asked for an integration is not warned about it, Bun is a required tool, and the one next step is the one command.
+case "$out" in *"WARN"*"ChromaDB"*|*"WARN"*"OTEL"*|*"WARN"*"sentrux"*|*"WARN"*"LSP servers"*|*"WARN"*"MCP SDK"*|*"WARN"*"LOKI_MODEL_OVERRIDE"*|*"newer than the qualified"*) bad "doctor warns about an integration the default path does not use" ;; *) ok "doctor shows no warning row for an integration nobody turned on" ;; esac
+has "doctor lists Bun under Required" "$(printf '%s\n' "$out" | sed -n '/^Required:/,/^AI Providers:/p')" "Bun (>= 1.3)"
+has "doctor ends with one next step: loki \"<goal>\"" "$out" 'Next: loki "<goal>"'
+case "$out" in *quickstart*|*"loki demo"*) bad "doctor still names quickstart or demo" ;; *) ok "doctor names neither quickstart nor demo" ;; esac
+# A healthy default setup on the system bash prints no WARN row at all: an absent optional provider, an old bash and an unlinked skill are quiet rows.
+case "$out" in *WARN*) bad "a healthy default setup prints a WARN row: $(printf '%s\n' "$out" | grep WARN | head -3 | tr '\n' '|')" ;; *) ok "a healthy default setup prints no WARN row" ;; esac
+# Bun is the process running loki, so a plain npm install (Bun only under node_modules, none on PATH) passes doctor, with Bun as found.
+NOBUN="$T/nobun-bin"; mkdir -p "$NOBUN"; for f in "$BARE"/*; do [ "${f##*/}" = bun ] || ln -s "$(readlink "$f" || echo "$f")" "$NOBUN/${f##*/}"; done
+BUNBIN="$(command -v bun)"
+PATH="$NOBUN" command -v bun >/dev/null 2>&1 && bad "the no-Bun PATH still has bun" || ok "the no-Bun PATH has no bun"
+nb_out="$(cd "$T" && env -i HOME="$HOME" PATH="$NOBUN" TERM=dumb CI=true LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM" "$BUNBIN" "$ROOT/loki-ts/src/cli.ts" doctor 2>&1)"; nb_rc=$?
+[ "$nb_rc" -eq 0 ] && ok "doctor exits 0 when Bun runs loki but is not on PATH" || { bad "doctor exited $nb_rc with Bun off PATH"; printf '%s\n' "$nb_out" | grep -E 'FAIL|Blocking|^  - ' | sed 's/^/    | /'; }
+case "$nb_out" in *"FAIL"*Bun*|*"Bun is not installed"*) bad "doctor says Bun is missing while it is running" ;; *) ok "doctor does not call the running Bun missing" ;; esac
+nb_req="$(cd "$T" && env -i HOME="$HOME" PATH="$NOBUN" TERM=dumb ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM" "$BUNBIN" "$ROOT/loki-ts/src/cli.ts" doctor --requirements 2>&1)"
+printf '%s\n' "$nb_req" | grep -Eq '\[MISS\].*Bun' && bad "doctor --requirements calls the running Bun missing" || ok "doctor --requirements finds the running Bun"
+grep -q '"id": "bun", "path": "common", "level": "required"' "$ROOT/autonomy/lib/setup-requirements.json" && ok "the requirements table lists Bun as required" || bad "the requirements table does not list Bun as required"
+grep -q 'falls back to the slower bash' "$ROOT/autonomy/lib/setup-requirements.json" && bad "the requirements table still promises a bash fallback" || ok "the requirements table promises no bash fallback"
+grep -q 'REQUIRED.*bun\|_lsw_tool bun REQUIRED' "$ROOT/autonomy/setup-wizard.sh" && ok "the setup wizard marks Bun required" || bad "the setup wizard does not mark Bun required"
+grep -q 'bun (optional' "$ROOT/loki-ts/src/commands/doctor_fix.ts" && bad "doctor --fix still calls Bun optional" || ok "doctor --fix does not call Bun optional"
+# doctor --fix links the Loki skill: a missing link is made, a dangling one is repaired, and doctor is clean after.
+SKH="$T/skill-home"; mkdir -p "$SKH/.claude/skills" "$SKH/proj"; ln -s "$SKH/nowhere" "$SKH/.claude/skills/loki-mode"
+sk_env=(env -i HOME="$SKH" PATH="$BARE" TERM=dumb CI=true LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 LOKI_CONTROL=0 ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM")
+sk_before="$(cd "$SKH/proj" && "${sk_env[@]}" bash "$ROOT/bin/loki" doctor 2>&1)"
+has "doctor names the fix for a broken skill link" "$sk_before" "loki doctor --fix"
+(cd "$SKH/proj" && "${sk_env[@]}" bash "$ROOT/bin/loki" doctor --fix --yes >/dev/null 2>&1 </dev/null)
+[ -f "$SKH/.claude/skills/loki-mode/SKILL.md" ] && ok "loki doctor --fix repaired the broken skill link" || bad "loki doctor --fix left the skill link broken"
+sk_after="$(cd "$SKH/proj" && "${sk_env[@]}" bash "$ROOT/bin/loki" doctor 2>&1)"; sk_rc=$?
+case "$sk_after" in *"broken symlink"*) bad "doctor still reports the skill link broken after the fix" ;; *) [ "$sk_rc" -eq 0 ] && ok "doctor is clean after the fix" || bad "doctor exits $sk_rc after the fix" ;; esac
+rm -rf "$SKH/.claude"; mkdir -p "$SKH/.claude"
+(cd "$SKH/proj" && "${sk_env[@]}" bash "$ROOT/bin/loki" doctor --fix --yes >/dev/null 2>&1 </dev/null)
+[ -f "$SKH/.claude/skills/loki-mode/SKILL.md" ] && ok "loki doctor --fix links the skill into a fresh ~/.claude" || bad "loki doctor --fix made no skill link in a fresh ~/.claude"
+grep -rq 'loki setup-skill' "$ROOT/docs/INSTALLATION.md" "$ROOT/README.md" "$ROOT/docs/QUICKSTART.md" && bad "a first-hour page names the folded setup-skill" || ok "no first-hour page names setup-skill"
+grep -q 'LOKI_SDK_MODE' "$ROOT/autonomy/setup-wizard.sh" && bad "the setup wizard names LOKI_SDK_MODE" || ok "the setup wizard names no LOKI_SDK_MODE"
 
 # L034 e2e + L050: `loki "<goal>"` on the bundled SDK path, no claude, python3 or jq; and a control run with them.
 run_goal() { # run_goal <repo> <PATH> -> RC, OUT
@@ -297,8 +331,13 @@ e10_receipt "$REPO" "LOKI_PRD_FILE start"
 NR="$T/l009-norepo"; mkdir -p "$NR"
 out="$(cd "$NR" && "${l009_env[@]}" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "L009 bare start outside a repo exits 0" || bad "L009 bare start outside a repo exited $rc"
-has "L009 bare start outside a repo shows the sample receipt" "$out" "Showing a real receipt"
+has "L009 bare start outside a repo shows the sample receipt" "$out" "here is a real receipt"
+case "$out" in *"No live provider"*|*"Ready for your repo? loki start"*) bad "bare start outside a repo says no provider is live, or points back at itself" ;; *) ok "bare start outside a repo makes no false provider claim and does not point back at itself" ;; esac
+[ "$(printf '%s\n' "$out" | tail -1)" = 'To build something real, cd into a git repository and run: loki "<goal>"' ] && ok "bare start outside a repo ends with the one next step" || bad "bare start outside a repo ends with: $(printf '%s\n' "$out" | tail -1)"
 no_legacy "$NR" "bare start outside a repo"
+renamed_words="$(cd "$ROOT/loki-ts" && bun -e 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").map((c) => c.name).join(" "))' 2>&1)"
+sc_hit=""; for w in $renamed_words; do printf '%s\n' "$out" | grep -Eq "(^|[^A-Za-z-])loki $w( |$)" && sc_hit="$sc_hit $w"; done
+[ -z "$sc_hit" ] && ok "bare start outside a repo names no renamed or removed command anywhere in its output" || bad "bare start outside a repo names a renamed or removed command:$sc_hit"
 # A legacy-only flag outside a repo is refused like anywhere else; it never reaches the legacy loop.
 mkdir -p "$NR/spec"
 for fl in "--openspec $NR/spec --yes" "--bmad-project $NR/spec" "--issue 5"; do
@@ -378,7 +417,7 @@ no_legacy "$REPO" "LOKI_PROVIDER=foo"
 echo "TEST: newcomer path (one start decision: autonomy/route.sh; no separate Bun loop)"
 # bin/loki + route.sh in a copy whose bun and bash CLI print the argv they were handed, so each case shows where it went.
 RT="$T/route-root"; mkdir -p "$RT/bin" "$RT/providers" "$RT/autonomy/lib" "$RT/loki-ts/dist" "$T/route-sb"
-cp bin/loki "$RT/bin/loki"; cp autonomy/route.sh "$RT/autonomy/route.sh"; cp autonomy/lib/sdk-mode.sh "$RT/autonomy/lib/sdk-mode.sh"; cp VERSION "$RT/VERSION"; cp providers/loader.sh "$RT/providers/loader.sh"
+cp bin/loki "$RT/bin/loki"; cp autonomy/route.sh "$RT/autonomy/route.sh"; cp VERSION "$RT/VERSION"; cp providers/loader.sh "$RT/providers/loader.sh"
 printf '// stub\n' > "$RT/loki-ts/dist/loki.js"
 printf '#!/usr/bin/env bash\necho "BASH: $*"\n' > "$RT/autonomy/loki"
 printf '#!/usr/bin/env bash\n[ "${1:-}" = --version ] && { echo 1.3.13; exit 0; }\na=(); for x in "$@"; do case "$x" in --no-env-file|--config=/dev/null|*/loki-ts/dist/loki.js) ;; *) a+=("$x") ;; esac; done\necho "BUN: ${a[*]}"\n' > "$T/route-sb/bun"
@@ -473,13 +512,14 @@ out="$(cd "$REPO" && "${l009_env[@]}" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" 
 [ "$rc" -eq 0 ] && ok "--dry-run on a PRD over 100000 bytes previews it (exit 0)" || bad "--dry-run on a PRD over 100000 bytes exited $rc: $(tail -2 <<< "$out")"
 case "$out" in *"over the 100000-byte limit"*|*"legacy engine"*) bad "--dry-run on a PRD over 100000 bytes still names a size limit or the legacy engine" ;; *) ok "--dry-run on a PRD over 100000 bytes names no size limit and no legacy engine" ;; esac
 
-# First screen of a new user: empty folder, fresh HOME, no git. The front page lists the commands with real-run or suite evidence; old names still run.
+# First screen of a new user: empty folder, fresh HOME, no git. The front page is the 11 core commands from the registry; old names still run.
 FS="$T/first-screen"; mkdir -p "$FS"
 out="$(cd "$FS" && bash "$ROOT/bin/loki" --help 2>&1 </dev/null)"; rc=$?
 [ "$rc" -eq 0 ] && ok "first screen: loki --help in an empty folder exits 0" || bad "first screen: loki --help exited $rc"
 fs_rows="$(printf '%s\n' "$out" | awk '/^  [a-z]/ && $1 != "loki" { print $1 }' | sort | tr '\n' ' ')"
-[ "$fs_rows" = "control doctor start status stop verify verify-pr " ] && ok "first screen: the commands with real-run or suite evidence (the code-only core commands are in loki help all)" || bad "first screen rows: '$fs_rows'"
-has "first screen: points a new user at loki doctor --fix" "$out" "first run: loki doctor --fix"
+[ "$fs_rows" = "chat config control deploy doctor receipt start status stop undo verify " ] && ok "first screen: the 11 core commands, receipt and verify among them, no maturity commentary" || bad "first screen rows: '$fs_rows'"
+has "first screen: points a new user at loki doctor --fix, then the goal" "$out" 'Start here: loki doctor --fix, then loki "<goal>"'
+case "$out" in *"Not yet proven"*|*"Evidence:"*) bad "first screen carries maturity commentary" ;; *) ok "first screen says nothing about which commands are proven" ;; esac
 old_bad=""
 for c in edit quick setup models plan resume cost; do
     (cd "$FS" && bash "$ROOT/bin/loki" "$c" --help >/dev/null 2>&1 </dev/null) || old_bad="$old_bad $c"

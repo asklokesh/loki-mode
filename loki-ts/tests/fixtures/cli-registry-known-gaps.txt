@@ -140,7 +140,6 @@ rollback help
 rollback ls
 secrets help
 secrets status
-secrets validate
 secure list
 secure unwaive
 secure waive

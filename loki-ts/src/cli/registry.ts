@@ -3,7 +3,7 @@
 // Guard: tests/min/cli-entrypoints.sh (exactly 11 visible commands, no duplicate
 // names, front page and completions equal to this registry).
 //
-// Classes (one verdict per top-level entry, see docs/CLI-CORE-VERBS.md):
+// Classes (one verdict per top-level entry, see docs/CLI-INVENTORY.md):
 //   KEEP     the core commands, shown in `loki help all` and completions.
 //   HIDE     keeps working, never shown in help or completions (machine consumers,
 //            CI, dev and enterprise ops); listed under "Integration and maintenance"
@@ -38,7 +38,7 @@ export interface FlagSpec {
  *  has no row (or a row nothing reads) fails a leg. */
 export interface SettingSpec {
   name: string; // "LOKI_BUDGET_LIMIT"
-  config?: string; // the .loki/config.yaml key, "budgets.per_run"
+  config?: string; // the loki.yaml key, "budgets.per_run"
   flag?: string; // the `loki start` flag that sets it, "--max-cost"
   type: ValueType;
   values?: readonly string[]; // enum
@@ -65,7 +65,6 @@ export interface CmdSpec {
   migrate?: string; // FOLD: the replacement command; REMOVED: the replacement sentence
   where?: "bash" | "bun" | "both"; // top level only
   hidden?: boolean;
-  front?: boolean; // non-KEEP command that `loki --help` also lists when its evidence is beyond code (frontPageCommands)
   flags?: readonly FlagSpec[];
   positionals?: readonly PositionalSpec[];
   subcommands?: readonly CmdSpec[];
@@ -77,9 +76,7 @@ export interface CmdSpec {
 //   suite      a passing leg, named in a finished test-suite log, on a release tree (the tree is in the basis;
 //              as of 11.220.0 the only such logs are on the 11.213.0 tree, so later code under a suite row is unchecked).
 //   code-only  neither: the code exists, nothing has shown it working. Unknown is code-only, never more.
-// `loki --help` lists only commands with real-run or suite evidence (frontPageCommands) and names the code-only
-// core ones in one line pointing to `loki help all`, where they stay under EXPERIMENTAL_HEADING
-// (autonomy/lib/help-core.sh, compared to this file by tests/min/cli-entrypoints.sh); the Hub page "What is real today" reads FEATURES below.
+// Help carries no evidence commentary: the Hub page "What is real today" reads FEATURES below, and docs/CLI-INVENTORY.md shows each command's evidence.
 export type EvidenceClass = "real-run" | "suite" | "code-only";
 export interface Evidence { cls: EvidenceClass; basis: string }
 export const EVIDENCE_WORD: Record<EvidenceClass, string> = { "real-run": "real run", suite: "test suite", "code-only": "code only" };
@@ -136,7 +133,7 @@ const startFlags: FlagSpec[] = [
 export const REGISTRY: readonly CmdSpec[] = [
   // ---- Bun-native (loki-ts dispatcher) ----
   cmd("version", "HIDE", "bun", "Show version", "Bun-native, no legacy dependency", { aliases: ["--version", "-v"] }),
-  cmd("status", "KEEP", "both", "Show current run status, and what the next loki start will do with an interrupted run", "Reads both engines; fold legacy fields into the v10 view", { flags: [json, bool("--badge", "Print the verified deploy badge"), bool("--probe", "Re-probe the last deploy health URL; exit 1 on regression")], example: "loki status --json", evidence: suite("repo-record, 11.213.0 tree: status in one folder names the live run in another") }),
+  cmd("status", "KEEP", "both", "Show the current run, and what the next loki start will do with an interrupted one", "Reads both engines; fold legacy fields into the v10 view", { flags: [json, bool("--badge", "Print the verified deploy badge"), bool("--probe", "Re-probe the last deploy health URL; exit 1 on regression")], example: "loki status --json", evidence: suite("repo-record, 11.213.0 tree: status in one folder names the live run in another") }),
   cmd("stats", "HIDE", "bun", "Session statistics (alias of report session)", "Deprecated alias; use report session", { flags: [json, bool("--efficiency", "Token and cost efficiency")] }),
   cmd("doctor", "KEEP", "both", "System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes)", "Core onboarding gate", { flags: [json, bool("--fix", "Apply safe fixes; with --repo, build or refresh the repo profile"), bool("--yes", "With --fix: run the claude install and login without asking"), bool("--airgap", "Air-gapped check"), bool("--repo", "Print the repo profile and readiness score"), bool("--requirements", "Requirements per execution path")], example: "loki doctor --json", evidence: suite("cli-entrypoints and repo-record, 11.213.0 tree: doctor --json is valid JSON; doctor prints the record section") }),
   cmd("provider", "FOLD", "both", "Show, list or set the AI provider", "Provider-agnostic core", { migrate: "loki config set provider NAME",
@@ -264,7 +261,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("claim", "HIDE", "bun", "List the issue claims on origin (loki/issue-N branches) or take a stopped holder's issue over", "ADR-0007 branch claim and fence", { subcommands: [sub("list", "Claims on origin with tip, holder run, pull request and squat flags", { flags: [bool("--json", "Print the claims as a JSON array")] })], flags: [{ name: "--takeover", type: "int", placeholder: "<n>", desc: "Take issue <n> over: one fast-forward commit leased on the tip shown; the old holder's next push is refused" }, bool("--yes", "With --takeover: skip the confirmation")], example: "loki claim --takeover 42" }),
   cmd("undo", "KEEP", "bun", "Plan or apply an undo of a run", "UNDO-1/2: --plan is read-only, apply behind LOKI_UNDO=1", { flags: [bool("--plan", "Read-only plan"), bool("--list", "List runs that can be undone"), bool("--dry-run", "Report what would be undone; change nothing"), bool("--json", "JSON plan (with --plan)"), bool("--allow-unsigned", "Accept an unsigned receipt (with --plan)"), bool("--yes", "Skip the confirm prompt"), bool("--close-pr", "Also close the PR")], positionals: [{ name: "run", type: "dynamic", dynamic: "runs" }] }),
-  cmd("verify-pr", "FOLD", "bun", "Run a PR's checks on base and head in a container", "VPR-2: fail-to-pass check (VERIFIED from the issue, TESTED from the PR's own tests)", { migrate: "loki verify <PR url>", front: true, evidence: realRun("11.247.0 release notes: one real pull request, asklokesh/FireLater#115, TESTED in 175 seconds, 7 tests failed on the base commit and passed on the pull request; only the TESTED result is recorded as measured, and the reusable workflow had not run on GitHub at 11.247.0 (11.247.1 fixed a missing Bun there)"), flags: [{ name: "--out", type: "path", desc: "Result directory" }, bool("--json", "Print the verdict object on stdout")], positionals: [{ name: "pr", type: "string" }], subcommands: [sub("init", "Write .github/workflows/loki-verify.yml (the Loki verify check on every pull request)", { flags: [bool("--force", "Replace an existing file")] }), sub("respond", "Same as loki address: answer review comments on a Loki PR (--post pushes and replies)", { positionals: [{ name: "pr", type: "string" }] }), sub("explain", "Print the clause matrix in at most 60 lines", { positionals: [{ name: "pr", type: "string" }] }), sub("reseal", "Write the receipt status, or with --from turn a saved result into the Loki verify check", { flags: [{ name: "--from", type: "path", desc: "A saved verify-pr-result.json (nothing is run)" }, bool("--post", "Post the check on the head commit"), { name: "--head", type: "string", desc: "The head commit the check is for" }, bool("--require-verified", "Exit 1 unless the result is VERIFIED")], positionals: [{ name: "pr", type: "string" }] })] }),
+  cmd("verify-pr", "FOLD", "bun", "Run a PR's checks on base and head in a container", "VPR-2: fail-to-pass check (VERIFIED from the issue, TESTED from the PR's own tests)", { migrate: "loki verify <PR url>", evidence: realRun("11.247.0 release notes: one real pull request, asklokesh/FireLater#115, TESTED in 175 seconds, 7 tests failed on the base commit and passed on the pull request; only the TESTED result is recorded as measured, and the reusable workflow had not run on GitHub at 11.247.0 (11.247.1 fixed a missing Bun there)"), flags: [{ name: "--out", type: "path", desc: "Result directory" }, bool("--json", "Print the verdict object on stdout")], positionals: [{ name: "pr", type: "string" }], subcommands: [sub("init", "Write .github/workflows/loki-verify.yml (the Loki verify check on every pull request)", { flags: [bool("--force", "Replace an existing file")] }), sub("respond", "Same as loki address: answer review comments on a Loki PR (--post pushes and replies)", { positionals: [{ name: "pr", type: "string" }] }), sub("explain", "Print the clause matrix in at most 60 lines", { positionals: [{ name: "pr", type: "string" }] }), sub("reseal", "Write the receipt status, or with --from turn a saved result into the Loki verify check", { flags: [{ name: "--from", type: "path", desc: "A saved verify-pr-result.json (nothing is run)" }, bool("--post", "Post the check on the head commit"), { name: "--head", type: "string", desc: "The head commit the check is for" }, bool("--require-verified", "Exit 1 unless the result is VERIFIED")], positionals: [{ name: "pr", type: "string" }] })] }),
   cmd("address", "HIDE", "bun", "Answer review comments on a Loki pull request", "R1 PR review loop: one verified run per comment; --post pushes and replies", { flags: [bool("--post", "Push the branch and post one reply per comment"), bool("--watch", "Keep following the pull request from fresh clones until it is merged or closed (7 days at most)"), { name: "--interval", type: "int", placeholder: "<s>", desc: "With --watch: seconds between passes, 30 to 86400 (default 300)" }, bool("--once", "With --watch: one pass, then stop"), { name: "--dir", type: "path", desc: "With --watch: where the clones and kept replies go" }], positionals: [{ name: "pr", type: "string" }] }),
   cmd("answer", "FOLD", "bun", "Answer a BLOCKED run (it continues under the same run id), or a review question on a PARTIAL run", "v10 blocked-run flow; review questions on PARTIAL runs", { migrate: "loki start --answer \"<text>\"", flags: [str("--text", "<text>", "Answer text inline; on a PARTIAL run's review question it is posted on the issue and the next loki start continues the draft with it"), str("--choice", "<n>", "Pick one of the offered answers by number"), bool("--decide", "Let Loki decide from the issue and the project; the run is labelled PARTIAL until a person confirms"), bool("--accept", "On a PARTIAL run's review question: record that the change is fair as it is (the Hub's It is fair decision)")], positionals: [{ name: "run", type: "dynamic", dynamic: "runs" }] }),
   cmd("engine10", "HIDE", "bun", "v10 engine router", "The v10 engine", {
@@ -315,21 +312,21 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("try", "REMOVED", "bash", "Try Loki on a public repo in a temp clone, keep only the receipt", "Onboarding: never touches your checkout", { migrate: "Use: loki start <repo url> --no-pr from a fresh clone", flags: [bool("--dry-run", "Clone, print the clone path, task and estimate, no model call"), str("--provider", "<name>", "claude or opencode"), str("--max-cost", "<usd>", "Hard per-run cap in USD (default 2)")], positionals: [{ name: "url", type: "string" }] }),
   cmd("factory", "FOLD", "bash", "loki start with the autonomy policy printed", "propose, execute, operate unchanged", { migrate: "loki start -v" }),
   cmd("welcome", "FOLD", "bash", "First-run opener", "Onboarding", { migrate: "loki doctor" }),
-  cmd("onboard", "FOLD", "both", "Onboard to a codebase; onboard pr opens one pull request that sets up loki.yaml and CODEOWNERS for Loki", "Overlaps wiki; ADR-0007 onboarding pull request", { migrate: "loki chat", subcommands: [sub("pr", "Open one pull request adding loki.yaml (knowledge writing, receipt comment, early draft) and a CODEOWNERS line for .loki-knowledge/", { flags: [bool("--dry-run", "Print the files and the pull request text; change nothing")] })] }),
+  cmd("onboard", "HIDE", "both", "onboard pr opens one pull request that sets up loki.yaml and CODEOWNERS for Loki", "ADR-0007 onboarding pull request; the codebase tour was removed", { subcommands: [sub("pr", "Open one pull request adding loki.yaml (knowledge writing, receipt comment, early draft) and a CODEOWNERS line for .loki-knowledge/", { flags: [bool("--dry-run", "Print the files and the pull request text; change nothing")] })] }),
   cmd("setup-skill", "FOLD", "bash", "Install the skill symlinks", "Setup", { migrate: "loki doctor --fix" }),
   cmd("self-update", "HIDE", "bash", "Update Loki", "Maintenance", { aliases: ["self_update", "update"] }),
   cmd("remote", "REMOVED", "bash", "Remote session", "Engine-neutral", { migrate: "Use: loki status", aliases: ["rc"] }),
-  cmd("cockpit", "FOLD", "bash", "Live multi-repo cockpit", "Engine-neutral", { migrate: "loki control serve" }),
+  cmd("cockpit", "REMOVED", "bash", "Live multi-repo cockpit", "Engine-neutral", { migrate: "Use: loki control serve" }),
   cmd("code", "REMOVED", "bash", "Code intelligence", "Overlaps wiki", { migrate: "Use: loki chat" }),
   cmd("context", "REMOVED", "bash", "Cross-project context", "Engine-neutral", { migrate: "Use: loki chat", aliases: ["ctx"] }),
   cmd("secrets", "HIDE", "bash", "Secrets handling", "Security"),
   cmd("api", "FOLD", "bash", "Dashboard HTTP API", "Engine-neutral", { migrate: "loki control serve" }),
   cmd("sandbox", "HIDE", "bash", "Docker sandbox", "Isolation"),
   cmd("docker", "HIDE", "bash", "Docker helpers", "Isolation"),
-  cmd("web", "HIDE", "bash", "Web UI", "Overlaps Control Plane UI"),
+  cmd("web", "REMOVED", "bash", "Web UI", "Overlaps Control Plane UI", { migrate: "Use: loki control serve" }),
   cmd("preview", "FOLD", "bash", "Preview the built app", "Delivery", { migrate: "loki deploy" }),
   cmd("telemetry", "HIDE", "bash", "Telemetry controls", "Privacy surface; no config key replaces it yet", { aliases: ["otel"] }),
-  cmd("explain", "FOLD", "bash", "Explain code", "Knowledge", { migrate: "loki chat" }),
+  cmd("explain", "REMOVED", "bash", "Explain code", "Knowledge", { migrate: "Use: loki chat" }),
   cmd("docs", "FOLD", "bash", "Open docs", "Core", { migrate: "loki help" }),
   cmd("test", "HIDE", "bash", "Run project tests", "Legacy runner"),
   cmd("voice", "REMOVED", "bash", "Voice input", "Experimental", { migrate: "Use: loki start" }),
@@ -341,10 +338,10 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("audit", "HIDE", "bash", "Audit log", "Enterprise"),
   cmd("cost", "HIDE", "bash", "Cost report", "Spend so far; loki start --dry-run quotes a run, it does not report spend"),
   cmd("metrics", "HIDE", "bash", "Metrics", "Duplicates report metrics"),
-  cmd("sentrux", "FOLD", "bash", "Architecture sensor", "Legacy gate input", { migrate: "loki start" }),
+  cmd("sentrux", "REMOVED", "bash", "Architecture sensor", "Legacy gate input", { migrate: "Use: loki start" }),
   cmd("magic", "HIDE", "bash", "Magic modules", "Legacy UI generator"),
 
-  // ---- legacy-flow entries: no subtree (HIDE, FOLD or REMOVED per docs/CLI-CORE-VERBS.md) ----
+  // ---- legacy-flow entries: no subtree (HIDE, FOLD or REMOVED per docs/CLI-INVENTORY.md) ----
   cmd("estimate", "FOLD", "bash", "Cost estimate for a PRD", "Estimates the legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
   cmd("plan", "FOLD", "bash", "Dry-run PRD analysis", "Legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
   cmd("grill", "FOLD", "bash", "Spec interrogation", "Legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
@@ -375,7 +372,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("outcomes", "HIDE", "bash", "Outcome analytics: revert, survival and change-failure per receipt; canary {plan,record,evaluate,receipt,verify}", "Live: lib/outcome_ledger.py via cmd_outcomes; documented for self-hosted operators"),
   cmd("worktree", "REMOVED", "bash", "Worktree management", "Legacy parallel mode", { aliases: ["wt"], migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("checkpoint", "FOLD", "bash", "Legacy checkpoints", "Legacy engine", { aliases: ["cp"], migrate: "loki undo" }),
-  cmd("analyze", "FOLD", "bash", "Codebase analysis", "Legacy analyze flow", { migrate: "loki start \"<goal>\"" }),
+  cmd("analyze", "REMOVED", "bash", "Codebase analysis", "Legacy analyze flow", { migrate: "Use: loki start \"<goal>\"" }),
   cmd("demo", "FOLD", "bash", "Build the sample todo app", "Legacy engine demo", { migrate: "loki start outside a repo" }),
 
   // ---- deprecated aliases ----
@@ -473,6 +470,67 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("What happened to earlier Loki pull requests (merged as delivered or edited, closed, reverted, checks) is recorded and read into the next issue run's brief", "loki runs --outcomes; LOKI_OUTCOMES=off", NO_EVIDENCE),
 ];
 
+/** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page
+ *  docs/environment-variables.md is generated from this list (bun loki-ts/scripts/gen-command-lists.ts settings), and tests/min/cli-entrypoints.sh
+ *  fails when the page differs, when a name here is read by no code, or when the count of names the code reads moves without this list being looked at. */
+export const SETTINGS: readonly SettingSpec[] = [
+  { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode"], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
+  { name: "LOKI_SESSION_MODEL", flag: "--session-model", type: "enum", values: ["small", "medium", "high"], unset: "medium: a Claude run uses Sonnet", desc: "Pin every session to one tier; each provider supplies its own latest model in that class.", group: "models" },
+  { name: "LOKI_PRD_FILE", type: "path", unset: "no file", desc: "Path to a spec file, in place of the argument to loki start.", group: "run" },
+  { name: "LOKI_NO_RESUME", flag: "--fresh", type: "bool", unset: "an interrupted run is offered for continuing", desc: "Set to 1 to skip that offer and start over.", group: "run" },
+  { name: "LOKI_E10_FIX_RESUME", type: "bool", unset: "on: the plan session continues into implement", desc: "Set to 0 to start a fresh session for each step instead.", group: "run" },
+  { name: "LOKI_PR_FORK", type: "bool", unset: "on: a repo you cannot push to gets your fork", desc: "Set to 0 to stop Loki pushing to your fork when you cannot push to the repo.", group: "run" },
+  { name: "LOKI_ADDRESS_RULE_FILES", type: "bool", unset: "on: a fix that changes a rule file or a secret-named file is held", desc: "Set to 0 to let a review fix change those files (docs/git-workflow.md).", group: "safety" },
+  { name: "LOKI_AUDIT_EXPECT_KID", type: "string", unset: "none: an archive check proves only that the archive is consistent", desc: "The key id you got from the signer, which verify.sh in an --audit archive requires (docs/audit-logging.md). --expect-kid does the same.", group: "safety" },
+  { name: "LOKI_AUDIT_VERIFIER", type: "path", unset: "an installed loki", desc: "The program verify.sh in an --audit archive runs to check it.", group: "safety" },
+  { name: "LOKI_MUTATION_STRICT", type: "bool", unset: "on: a declared behavior change needs a test that fails before and passes after", desc: "Set to 0 to allow a run to reach VERIFIED without it.", group: "safety" },
+  { name: "LOKI_PROJECT_SETTINGS", type: "bool", unset: "off: the repo's own Claude settings are not loaded; its instruction files are put in the prompt", desc: "Set to 1 to load the repo's Claude settings too.", group: "safety" },
+  { name: "LOKI_BUDGET_LIMIT", config: "budgets.per_run", flag: "--max-cost", type: "string", unset: "no cap: a run stops when it is done or makes no progress", desc: "A spend cap in USD for one run. A value Loki cannot read stops the run before it spends anything.", group: "spend" },
+  { name: "LOKI_E10_CAP_S", config: "budgets.run_cap_s", flag: "--max-duration", type: "int", unset: "no cap", desc: "A run time cap in seconds.", group: "spend" },
+  { name: "LOKI_RUN_DEADLINE_S", flag: "--max-time", type: "int", unset: "no limit", desc: "An outer wall-clock limit in seconds that the run finishes inside, sealing what is done with a draft pull request.", group: "spend" },
+  { name: "LOKI_COST_PROFILE", flag: "--cost", type: "enum", values: ["lean", "off"], unset: "off", desc: "lean is the opt-in cost profile; off is the default.", group: "spend" },
+  { name: "LOKI_MODEL_ROUTE", type: "string", unset: "the Claude models", desc: "Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom.", group: "models" },
+  { name: "LOKI_MODEL_BASE_URL", type: "string", unset: "none", desc: "The base URL a custom route needs.", group: "models" },
+  { name: "LOKI_MODEL_OVERRIDE", type: "string", unset: "the provider's own choice", desc: "Use this model for every session. A route such as ollama/qwen3-coder works too.", group: "models" },
+  { name: "LOKI_OPENCODE_MODEL", flag: "--model", type: "string", unset: "opencode's own choice", desc: "The model id passed to opencode, for example openrouter/deepseek/deepseek-v3.2.", group: "models" },
+  { name: "LOKI_ALLOW_AGENT_GITHUB_TOKEN", type: "bool", unset: "off: the GitHub tokens in your environment are withheld from the agent", desc: "Set to 1 to give the agent those tokens.", group: "safety" },
+  { name: "LOKI_ENTERPRISE", type: "bool", unset: "off", desc: "Set to true for a company install: usage reports turn off (docs/PRIVACY.md).", group: "safety" },
+  { name: "LOKI_AIRGAP", type: "bool", unset: "off", desc: "Set to true where nothing may leave the machine (docs/air-gapped.md).", group: "safety" },
+  { name: "LOKI_TELEMETRY_DISABLED", type: "bool", unset: "see docs/PRIVACY.md", desc: "Set to true to send no usage reports. DO_NOT_TRACK=1 does the same.", group: "safety" },
+  { name: "LOKI_RECEIPT_SIGNING_KEY", type: "string", unset: "a key made on first run", desc: "The Ed25519 private key that signs receipts, as PEM text. LOKI_RECEIPT_SIGNING_KEY_FILE names a file instead.", group: "safety" },
+  { name: "LOKI_CONTROL", type: "bool", unset: "on", desc: "Set to 0 to turn the Control Plane off: runs are not shipped to it and loki control starts nothing.", group: "hub" },
+  { name: "LOKI_CONTROL_TOKEN", type: "string", unset: "none needed on loopback", desc: "The token a Hub that is not on loopback requires. Never printed.", group: "hub" },
+  { name: "LOKI_CONTROL_DB", flag: "--db", type: "path", unset: "~/.loki/control/control.db", desc: "The Hub's SQLite file.", group: "hub" },
+  { name: "LOKI_TENANCY", type: "bool", unset: "off", desc: "Set to 1 for organisations, roles and scoped tokens (docs/authentication.md).", group: "hub" },
+  { name: "LOKI_VPR_MEMORY", type: "string", unset: "2g, or 4g for an install", desc: "Memory for the container the verify check runs tests in, for example 2g or 1536m (docs/verify-pr.md).", group: "support" },
+  { name: "LOKI_VPR_CPUS", type: "int", unset: "2", desc: "CPUs for that container.", group: "support" },
+  { name: "LOKI_VPR_DISK", type: "string", unset: "1g", desc: "Size of that container's work folder.", group: "support" },
+  { name: "LOKI_VPR_TIMEOUT", type: "int", unset: "900", desc: "Seconds one test run in that container may take, from 1 to 3600.", group: "support" },
+  { name: "LOKI_VPR_IMAGE", type: "string", unset: "the pinned image Loki pulls once", desc: "A container image already on the machine, in place of that one.", group: "support" },
+  { name: "LOKI_NO_UPDATE_CHECK", type: "bool", unset: "on", desc: "Set to 1 to skip the check for a newer release.", group: "support" },
+  { name: "LOKI_NO_COMPLETIONS", type: "bool", unset: "completions are installed on the first terminal run", desc: "Set to 1 to skip installing shell completions.", group: "support" },
+  { name: "LOKI_TS_ENTRY", type: "path", unset: "the bundled program", desc: "Run a different built loki.js, for a custom build or a test.", group: "support" },
+];
+
+const GROUP_TITLE: Record<SettingSpec["group"], string> = { run: "Running a change", spend: "Spend and time", safety: "Safety", models: "Models and providers", hub: "The Hub", support: "Support" };
+
+/** docs/environment-variables.md, whole. `names` is how many LOKI_ names the code reads (counted by the generator, never typed). */
+export function renderSettingsPage(names: number): string {
+  const out = ["# Settings", "", "Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.", "",
+    `These ${SETTINGS.length} are the settings Loki supports. The code reads ${names} \`LOKI_\` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a \`loki.yaml\` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.`, ""];
+  for (const g of Object.keys(GROUP_TITLE) as SettingSpec["group"][]) {
+    const rows = SETTINGS.filter((s) => s.group === g);
+    if (rows.length === 0) continue;
+    out.push(`## ${GROUP_TITLE[g]}`, "", "| Variable | Also set by | When unset | What it does |", "| --- | --- | --- | --- |");
+    for (const s of rows) {
+      const also = [s.flag ? `\`${s.flag}\`` : "", s.config ? `\`${s.config}\`` : ""].filter(Boolean).join(", ") || "-";
+      out.push(`| \`${s.name}\` | ${also} | ${s.unset} | ${s.desc}${s.values ? ` One of: ${s.values.join(", ")}.` : ""} |`);
+    }
+    out.push("");
+  }
+  return out.join("\n");
+}
+
 export function classOf(c: CmdSpec): CmdClass {
   return c.cls ?? "HIDE";
 }
@@ -486,20 +544,52 @@ export function visibleCommands(): CmdSpec[] {
   return REGISTRY.filter((c) => c.cls === "KEEP").sort((a, b) => rank(a) - rank(b));
 }
 
-/** The commands the `loki --help` front page lists: KEEP (or `front`) with real-run or suite evidence, in CORE_ORDER, front extras after. */
-export function frontPageCommands(): CmdSpec[] {
-  return REGISTRY.filter((c) => (c.cls === "KEEP" || (c.front && c.cls !== "REMOVED")) && evidenceOf(c).cls !== "code-only")
-    .sort((a, b) => { const r = (c: CmdSpec): number => { const i = (CORE_ORDER as readonly string[]).indexOf(c.name); return i < 0 ? CORE_ORDER.length : i; }; return r(a) - r(b); });
+/** One short line for a command: its description up to the first semicolon or bracket. */
+export function blurb(text: string, max = 78): string {
+  const cut = text.split(/;| \(|\. /)[0]!.trim();
+  return cut.length <= max ? cut : `${cut.slice(0, max - 1).trimEnd()}...`;
 }
 
-/** The core commands the front page leaves out (one line points to `loki help all`) and `loki help all` lists under EXPERIMENTAL_HEADING: visible and code-only, in CORE_ORDER. */
-export function experimentalCoreCommands(): CmdSpec[] {
-  return visibleCommands().filter((c) => evidenceOf(c).cls === "code-only");
-}
+const TOPICS: Record<string, string> = {
+  providers: `Providers
 
-/** Commands (any class but REMOVED) with evidence beyond code, by class; `loki help all` names them. */
-export function provenCommands(cls: Exclude<EvidenceClass, "code-only">): CmdSpec[] {
-  return REGISTRY.filter((c) => c.cls !== "REMOVED" && evidenceOf(c).cls === cls);
+Supported providers: claude (Claude Code CLI, or an Anthropic API key through
+the Agent SDK) and opencode (any model, including OpenRouter; no run of it has
+been finished and priced here yet).
+  loki provider list           Providers and install status
+  loki provider set opencode   Switch provider (claude, opencode)`,
+  "exit-codes": `Exit codes
+
+  0   success
+  1   failure
+  2   usage error (unknown command, bad flag)
+  3   missing component
+
+Severity rises with the code: a bigger number is never better news.
+Per-command contracts: docs/exit-codes.md`,
+};
+
+const rows = (cmds: readonly CmdSpec[]): string[] => cmds.map((c) => `  ${c.name.padEnd(10)} ${blurb(c.desc)}`);
+
+/** `loki help`, `loki help all`, `loki help renamed` and the topics, all from this registry. Null for a word that is none of them. */
+export function renderHelp(version: string, topic = ""): string | null {
+  const head = `Loki Mode v${version}`;
+  if (topic === "") {
+    return [head, "", 'Start here: loki doctor --fix, then loki "<goal>" (a goal, a PRD file, or an issue like owner/repo#123).', "", ...rows(visibleCommands()), "",
+      "Default spend cap per run: none, the run stops when done or making no progress (--max-cost USD sets one). Exit codes: docs/exit-codes.md",
+      `loki <command> --help   |   loki help all   |   loki help <topic> (${Object.keys(TOPICS).join(", ")})`, "docs: https://www.autonomi.dev/docs"].join("\n") + "\n";
+  }
+  if (topic === "all") {
+    const hidden = REGISTRY.filter((c) => c.cls === "HIDE" && !["internal", "completion", "__complete", "help", "version"].includes(c.name)).map((c) => c.name);
+    return [head, "", ...rows(visibleCommands()), "", "Integration and maintenance (hidden from the front page; they keep working):", `  ${hidden.join(" ")}`, "",
+      "Old names and removed commands: loki help renamed. Every option of start: loki start --help.", "",
+      "Environment variables an operator would set: docs/environment-variables.md", "Cost controls: docs/cost-controls.md"].join("\n") + "\n";
+  }
+  if (topic === "renamed" || topic === "aliases") {
+    const line = (c: CmdSpec): string => `  ${c.name.padEnd(12)} ${c.migrate ?? ""}`;
+    return [head, "", "Still work for now; use the command on the right:", ...REGISTRY.filter((c) => c.cls === "FOLD").map(line), "", "Removed (exit 2 with the reason):", ...REGISTRY.filter((c) => c.cls === "REMOVED").map(line)].join("\n") + "\n";
+  }
+  return TOPICS[topic] ? `${TOPICS[topic]}\n` : null;
 }
 
 export function allNames(c: CmdSpec): string[] {
@@ -550,12 +640,15 @@ export function suggestWord(typo: string, names: readonly string[]): string | un
   return best;
 }
 
-/** Closest command that still works (not REMOVED, not plumbing) within distance 2, else undefined. */
+/** Words a person types every day that are not on the front page. */
+const EVERYDAY = ["version", "update", "help"];
+
+/** The closest live command (core, hidden or alias) within distance 2, offered only when it is a core or an everyday one: a hidden or renamed name is never suggested. */
 export function suggestCommand(typo: string): string | undefined {
-  const plumbing = ["internal", "completion", "__complete"];
-  const live = REGISTRY.filter((c) => c.cls !== "REMOVED" && !plumbing.includes(c.name));
-  // The 11 first: on a tie the core command wins.
-  return suggestWord(typo, [...visibleCommands(), ...live.filter((c) => c.cls !== "KEEP")].flatMap((c) => [...allNames(c)]));
+  const live = REGISTRY.filter((c) => c.cls === "KEEP" || c.cls === "HIDE").flatMap((c) => allNames(c)).filter((n) => !n.startsWith("-"));
+  const best = suggestWord(typo, live);
+  if (best === undefined) return undefined;
+  return visibleCommands().some((c) => allNames(c).includes(best)) || EVERYDAY.includes(best) ? best : undefined;
 }
 
 /** Words bin/loki routes before the registry is consulted (autonomy/route.sh). */

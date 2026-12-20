@@ -193,9 +193,10 @@ export async function evaluateRequirement(r: Requirement, d: EvalDeps = {}): Pro
   switch (r.kind) {
     case "command": {
       const p = await (d.commandPath ?? commandExists)(targets[0]!);
-      if (!p) return missing(`${targets[0]} not found on PATH`);
+      const self = targets[0] === "bun" && !d.commandPath ? process.versions.bun ?? null : null;
+      if (!p && !self) return missing(`${targets[0]} not found on PATH`);
       if (r.min) {
-        const v = await (d.version ?? defaultVersion)(targets[0]!);
+        const v = !p && self ? self : await (d.version ?? defaultVersion)(targets[0]!);
         if (v && !versionAtLeast(v, r.min)) return missing(`${targets[0]} ${v} is older than ${r.min}`);
       }
       return ok;
@@ -369,13 +370,20 @@ export async function checkTool(
   required: Severity,
   minVersion: string | null = null,
 ): Promise<ToolCheck> {
-  const path = await commandExists(cmd);
+  let path = await commandExists(cmd);
+  let version: string | null = null;
+  // An npm install carries Bun under node_modules, not on PATH: the process doing this check is that Bun.
+  const runningBun = cmd === "bun" ? process.versions.bun ?? null : null;
+  if (path === null && runningBun) {
+    path = process.execPath;
+    version = runningBun;
+  }
   const found = path !== null;
-  const version = found ? await probeVersion(cmd) : null;
+  if (found && version === null) version = await probeVersion(cmd);
 
   let status: Status = "pass";
   if (!found) {
-    status = required === "required" ? "fail" : "warn";
+    status = required === "required" ? "fail" : required === "optional" ? "pass" : "warn";
   } else if (minVersion && version) {
     if (cmpVersion(version, minVersion, 2) < 0) {
       status = required === "required" ? "fail" : "warn";
@@ -575,9 +583,8 @@ export async function probeIntegrations(mfUrl: string | undefined): Promise<Inte
 
 export interface ClaudeCliRange {
   min_version?: string;
-  qualified_version?: string;
 }
-export type ClaudeCliCompat = "ok" | "below_min" | "newer_unqualified" | "unknown";
+export type ClaudeCliCompat = "ok" | "below_min" | "unknown";
 
 /** Read providers.claude.cli from the compat manifest (model_catalog.json). Null when absent. */
 export function loadClaudeCliRange(root: string = REPO_ROOT): ClaudeCliRange | null {
@@ -590,11 +597,10 @@ export function loadClaudeCliRange(root: string = REPO_ROOT): ClaudeCliRange | n
   }
 }
 
-/** Pure: classify a probed claude CLI version against the qualified range. */
+/** Pure: classify a probed claude CLI version against the minimum it must meet. A newer one is fine: no hand-kept pin to chase. */
 export function evaluateClaudeCliCompat(version: string | null, range: ClaudeCliRange | null): ClaudeCliCompat {
   if (!version || !range) return "unknown";
   if (range.min_version && cmpVersion(version, range.min_version, 3) < 0) return "below_min";
-  if (range.qualified_version && cmpVersion(version, range.qualified_version, 3) > 0) return "newer_unqualified";
   return "ok";
 }
 
@@ -721,7 +727,7 @@ export function checkSkills(selected?: string | null): SkillStatus[] {
       name,
       path: shortPath,
       status: "warn" as const,
-      detail: "(not found - run 'loki setup-skill')",
+      detail: "(not linked yet: loki doctor --fix links it)",
       dangling: false,
     };
   });
@@ -752,8 +758,8 @@ export function skillsForJson(): SkillJson[] {
         : s.dangling
           // The text view can show the target interactively, but persisted JSON
           // must not disclose an absolute run root or target-derived secret.
-          ? "broken symlink. Fix: loki setup-skill"
-          : "not found - run loki setup-skill",
+          ? "broken symlink. Fix: loki doctor --fix"
+          : "not linked yet: loki doctor --fix links it",
     required: "required" as const,
   }));
 }
@@ -771,20 +777,18 @@ type ToolSpec = {
 };
 
 const NODE_MIN = (requirementMin("node") ?? "20.0").split(".")[0];
+export const BUN_FIX = "curl -fsSL https://bun.sh/install | bash (Homebrew: brew install oven-sh/bun/bun; npm: reinstall without --omit=optional)";
 const TOOL_SPECS: readonly ToolSpec[] = [
   { displayName: `Node.js (>= ${NODE_MIN})`, jsonName: "Node.js", cmd: "node", required: "required", min: `${NODE_MIN}.0` },
   // L050: measured optional for loki "<goal>" (tests/min/newcomer-path.sh runs it with neither on PATH and gets the control outcome).
-  { displayName: "Python 3 (>= 3.8, optional: deep scans, Python repos, group runs)", jsonName: "Python 3", cmd: "python3", required: "recommended", min: "3.8" },
-  { displayName: "jq (optional: loki status, bash fallback CLI)", jsonName: "jq", cmd: "jq", required: "recommended" },
+  { displayName: "Python 3 (>= 3.8, optional: deep scans, Python repos, group runs)", jsonName: "Python 3", cmd: "python3", required: "optional", min: "3.8" },
+  { displayName: "jq (optional: loki status, bash fallback CLI)", jsonName: "jq", cmd: "jq", required: "optional" },
   { displayName: "git", jsonName: "git", cmd: "git", required: "required" },
   { displayName: "curl", jsonName: "curl", cmd: "curl", required: "required" },
   { displayName: "gh (GitHub CLI: issue refs and pull requests)", jsonName: "gh", cmd: "gh", required: "recommended" },
-  { displayName: "bash (>= 4.0)", jsonName: "bash", cmd: "bash", required: "recommended", min: "4.0" },
-  // v7.4.9: Bun powers the routed commands (version, status, stats, doctor,
-  // provider show/list, memory list/index). Marked recommended -- if missing,
-  // bin/loki silently falls through to bash autonomy/loki, but users miss the
-  // ~3-5x speedup.
-  { displayName: "Bun (>= 1.3)", jsonName: "Bun", cmd: "bun", required: "recommended", min: "1.3" },
+  { displayName: "bash", jsonName: "bash", cmd: "bash", required: "optional" },
+  // Every loki start runs on Bun; without it the command exits 2.
+  { displayName: "Bun (>= 1.3)", jsonName: "Bun", cmd: "bun", required: "required", min: "1.3" },
   { displayName: "Claude CLI", jsonName: "Claude CLI", cmd: "claude", required: "optional" },
   { displayName: "opencode CLI", jsonName: "opencode CLI", cmd: "opencode", required: "optional" },
 ];
@@ -1123,7 +1127,8 @@ export async function checkModelCapabilities(env: NodeJS.ProcessEnv = process.en
     return { status: "warn", detail: `Capability mismatch on ${new Set(mismatches.map((x) => x.id)).size} model(s)`, mismatches };
   }
   if (unreachable > 0) {
-    return { status: "warn", detail: `models.retrieve unavailable for ${unreachable} of ${models.length} model(s) (offline or unknown id); not compared`, mismatches };
+    // Offline is not a fault of the setup: the comparison could not run, so nothing is flagged.
+    return { status: "pass", detail: `models.retrieve unavailable for ${unreachable} of ${models.length} model(s) (offline or unknown id); not compared`, mismatches };
   }
   return { status: "pass", detail: `Catalog matches models.retrieve for ${models.length} model(s)`, mismatches };
 }
@@ -1457,13 +1462,8 @@ function formatToolLine(c: ToolRow): string {
   // Text-mode label uses the bash-style display name (with `(>= MIN)` suffix).
   const label = c.displayName;
   if (!c.found) {
-    const note =
-      c.required === "required"
-        ? "not found"
-        : c.required === "recommended"
-          ? "not found (recommended)"
-          : "not found (optional)";
-    return `  ${badge(c.status)}  ${label} - ${note}`;
+    if (c.required === "optional") return `  ${DIM}  --  ${NC}  ${label} - not found (optional)`;
+    return `  ${badge(c.status)}  ${label} - ${c.required === "required" ? "not found" : "not found (recommended)"}`;
   }
   if (c.min_version && c.version && cmpVersion(c.version, c.min_version, 2) < 0) {
     const tag = c.required === "required" ? "requires" : "recommended";
@@ -1574,7 +1574,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
 
   // Required section
   process.stdout.write(`${CYAN}Required:${NC}\n`);
-  for (const cmd of ["node", "git", "curl"]) {
+  for (const cmd of ["node", "git", "curl", "bun"]) {
     const c = byCmd.get(cmd)!;
     process.stdout.write(formatToolLine(c) + "\n");
     bump(tally, c.status);
@@ -1582,9 +1582,9 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     // _doctor_block calls (removed from autonomy/loki).
     if (c.status === "fail") {
       if (!c.found) {
-        tally.blockers.push(`${c.name} is not installed`);
+        tally.blockers.push(`${c.name} is not installed${cmd === "bun" ? `. Fix: ${BUN_FIX}` : ""}`);
       } else if (c.min_version) {
-        tally.blockers.push(`${c.name} must be >= ${c.min_version}`);
+        tally.blockers.push(`${c.name} must be >= ${c.min_version}${cmd === "bun" ? `. Fix: ${BUN_FIX}` : ""}`);
       }
     }
   }
@@ -1620,10 +1620,6 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
         process.stdout.write(`         ${YELLOW}Fix: npm install -g @anthropic-ai/claude-code${NC}\n`);
         bump(tally, "fail");
         tally.blockers.push(`claude CLI must be >= ${range?.min_version} (found ${ver})`);
-      } else if (compat === "newer_unqualified") {
-        process.stdout.write(
-          `  ${badge("warn")}  Claude CLI ${ver} is newer than the qualified ${range?.qualified_version}; not yet qualified\n`,
-        );
       }
     }
   }
@@ -1642,17 +1638,8 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     }
     if (sdkUsable) {
       sdkOnly = true;
-      // Wording carried over from the former bash doctor. "No separate CLI needed" was true for
-      // `loki start` and false for demo/quick/quickstart, which stay on bash and
-      // require a binary on PATH -- so a green doctor was followed by exit 2.
       process.stdout.write(
         `  ${badge("pass")}  Bundled Claude Agent SDK is usable -- loki "<goal>" needs no separate CLI\n`,
-      );
-      process.stdout.write(
-        `         ${YELLOW}Note: loki demo/quick/quickstart still need a provider CLI on PATH${NC}\n`,
-      );
-      process.stdout.write(
-        `         ${YELLOW}      Install: npm install -g @anthropic-ai/claude-code${NC}\n`,
       );
       bump(tally, "pass");
     } else {
@@ -1757,10 +1744,12 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     process.stdout.write(`  ${badge("pass")}  ANTHROPIC_BASE_URL: ${url}\n`);
     bump(tally, "pass");
     if (!env["LOKI_MODEL_OVERRIDE"]) {
-      process.stdout.write(
-        `  ${badge("warn")}  LOKI_MODEL_OVERRIDE not set -- opus/sonnet/haiku aliases may not resolve on alt-provider\n`,
-      );
-      bump(tally, "warn");
+      if (!/^https?:\/\/api\.anthropic\.com(\/|$)/.test(url)) {
+        process.stdout.write(
+          `  ${badge("warn")}  LOKI_MODEL_OVERRIDE not set -- opus/sonnet/haiku aliases may not resolve on alt-provider\n`,
+        );
+        bump(tally, "warn");
+      }
     } else {
       process.stdout.write(
         `  ${badge("pass")}  LOKI_MODEL_OVERRIDE: ${env["LOKI_MODEL_OVERRIDE"]}\n`,
@@ -1798,13 +1787,13 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
       bump(tally, "pass");
     } else if (s.status === "fail") {
       process.stdout.write(`  ${badge("fail")}  ${s.name}  ${DIM}${s.detail}${NC}\n`);
-      process.stdout.write(`         ${YELLOW}Fix: loki setup-skill${NC}\n`);
+      process.stdout.write(`         ${YELLOW}Fix: loki doctor --fix${NC}\n`);
       bump(tally, "fail");
-      tally.blockers.push(`${s.name} is a broken symlink. Fix: loki setup-skill`);
+      tally.blockers.push(`${s.name} is a broken symlink. Fix: loki doctor --fix`);
     } else {
-      process.stdout.write(`  ${badge("warn")}  ${s.name}  ${DIM}${s.detail}${NC}\n`);
-      if (s.dangling) process.stdout.write(`         ${YELLOW}Fix: loki setup-skill${NC}\n`);
-      bump(tally, "warn");
+      // A skill that was never linked costs nothing on the default path; a quiet row, not a warning.
+      process.stdout.write(`  ${DIM}  --  ${NC}  ${s.name}  ${DIM}${s.detail}${NC}\n`);
+      if (s.dangling) process.stdout.write(`         ${YELLOW}Fix: loki doctor --fix${NC}\n`);
     }
   }
   process.stdout.write(`\n`);
@@ -1816,55 +1805,17 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   const mfUrl = process.env["LOKI_MIROFISH_URL"];
   const integ = await probeIntegrations(mfUrl);
   const { mcpOk, numpyOk, stOk } = integ;
-  if (mcpOk) {
-    process.stdout.write(`  ${badge("pass")}  MCP SDK (Python)\n`);
+  // Only what is on is shown: an integration that is absent is not a warning on a setup that never asked for it.
+  const on = (ok: boolean, line: string): void => {
+    if (!ok) return;
+    process.stdout.write(`  ${badge("pass")}  ${line}\n`);
     bump(tally, "pass");
-  } else {
-    process.stdout.write(`  ${badge("warn")}  MCP SDK - not installed (pip3 install mcp)\n`);
-    bump(tally, "warn");
-  }
-  if (numpyOk) {
-    process.stdout.write(`  ${badge("pass")}  numpy (vector search)\n`);
-    bump(tally, "pass");
-  } else {
-    process.stdout.write(`  ${badge("warn")}  numpy - not installed (pip3 install numpy)\n`);
-    bump(tally, "warn");
-  }
-  if (stOk) {
-    process.stdout.write(`  ${badge("pass")}  sentence-transformers (embeddings)\n`);
-    bump(tally, "pass");
-  } else {
-    process.stdout.write(
-      `  ${badge("warn")}  sentence-transformers - not installed (loki memory vectors setup)\n`,
-    );
-    bump(tally, "warn");
-  }
-  if (integ.chromaOk) {
-    process.stdout.write(`  ${badge("pass")}  ChromaDB server (port 8100)\n`);
-    bump(tally, "pass");
-  } else {
-    process.stdout.write(
-      `  ${badge("warn")}  ChromaDB - not running (docker start loki-chroma)\n`,
-    );
-    bump(tally, "warn");
-  }
-  // v7.7.0: LSP servers check (mirrors autonomy/loki cmd_doctor). The
-  // mcp.lsp_proxy auto-detects these binaries; reporting here gives users
-  // visibility into which languages get agent-side symbol grounding.
-  {
-    const found = integ.lsp;
-    if (found.length > 0) {
-      process.stdout.write(
-        `  ${badge("pass")}  LSP servers detected (${found.length}): ${found.join(", ")}\n`,
-      );
-      bump(tally, "pass");
-    } else {
-      process.stdout.write(
-        `  ${badge("warn")}  LSP servers - none on PATH (install for symbol grounding: npm i -g pyright typescript-language-server; brew install gopls)\n`,
-      );
-      bump(tally, "warn");
-    }
-  }
+  };
+  on(mcpOk, "MCP SDK (Python)");
+  on(numpyOk, "numpy (vector search)");
+  on(stOk, "sentence-transformers (embeddings)");
+  on(integ.chromaOk, "ChromaDB server (port 8100)");
+  on(integ.lsp.length > 0, `LSP servers detected (${integ.lsp.length}): ${integ.lsp.join(", ")}`);
   // MiroFish: only check if env var is set (we can't run docker inspect cheaply
   // without spawning docker; bash also gates on env var or docker inspect).
   if (mfUrl) {
@@ -1878,32 +1829,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
       bump(tally, "warn");
     }
   }
-  if (process.env["LOKI_OTEL_ENDPOINT"]) {
-    process.stdout.write(
-      `  ${badge("pass")}  OTEL endpoint: ${process.env["LOKI_OTEL_ENDPOINT"]}\n`,
-    );
-    bump(tally, "pass");
-  } else {
-    process.stdout.write(
-      `  ${badge("warn")}  OTEL - not configured (set LOKI_OTEL_ENDPOINT)\n`,
-    );
-    bump(tally, "warn");
-  }
-  // sentrux check (v7.5.14, optional architectural-drift gate). Mirrors the
-  // bash-route line at autonomy/loki:cmd_doctor so the bun-parity matrix
-  // diff stays empty.
-  if (integ.sentruxVersion !== null) {
-    const sentruxVer = integ.sentruxVersion;
-    process.stdout.write(
-      `  ${badge("pass")}  sentrux ${sentruxVer} (architectural drift gate: loki sentrux help)\n`,
-    );
-    bump(tally, "pass");
-  } else {
-    process.stdout.write(
-      `  ${badge("warn")}  sentrux - not installed (optional, brew install sentrux/tap/sentrux)\n`,
-    );
-    bump(tally, "warn");
-  }
+  on(!!process.env["LOKI_OTEL_ENDPOINT"], `OTEL endpoint: ${process.env["LOKI_OTEL_ENDPOINT"]}`);
   // Receipt signing: Ed25519, auto-generated on first run. Byte-mirrors the
   // bash-route lines in cmd_doctor. WARN only, and only when something needs
   // the user's attention.
@@ -1933,15 +1859,6 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   process.stdout.write(formatToolLine(bashCheck) + "\n");
   bump(tally, bashCheck.status);
 
-  // v7.4.10 fix: Bun probe was added to TOOL_SPECS in v7.4.9 but never
-  // wired into the text-mode System section, so doctor text-mode dropped
-  // the Bun line + the summary count was off-by-one vs bash. JSON output
-  // already included Bun via the generic loop. Restore parity here.
-  const bunCheck = byCmd.get("bun");
-  if (bunCheck) {
-    process.stdout.write(formatToolLine(bunCheck) + "\n");
-    bump(tally, bunCheck.status);
-  }
   for (const cmd of ["python3", "jq"]) { // L050: optional, a miss warns and never blocks
     const c = byCmd.get(cmd)!;
     process.stdout.write(formatToolLine(c) + "\n");
@@ -2023,13 +1940,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     const ver = verRes.stdout.trim();
     if (ver.startsWith("3.12")) {
       process.stdout.write(`  ${badge("pass")}  Python 3.12 (chromadb / sentence-transformers): ${ver} at ${py}\n`);
-    } else if (ver) {
-      process.stdout.write(`  ${badge("warn")}  Python 3.12 recommended for memory vector search (chromadb / sentence-transformers); found ${ver} at ${py}. Core memory and the rest of Loki work without it. Install: brew install python@3.12 (macOS) or apt install python3.12 (Debian/Ubuntu).\n`);
-    } else {
-      process.stdout.write(`  ${badge("warn")}  Python 3 found at ${py} but version probe failed; memory vector search (chromadb / sentence-transformers) may not work. The rest of Loki is unaffected.\n`);
     }
-  } else {
-    process.stdout.write(`  ${badge("warn")}  Python 3 not on PATH -- memory + MCP integrations disabled. The rest of Loki works without them.\n`);
   }
   process.stdout.write(`\n`);
 
@@ -2070,11 +1981,13 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
 
   // Model capabilities: catalog vs models.retrieve. Informational only (never
   // touches the tally); the only network call here, and only with an API key.
-  process.stdout.write(`${CYAN}Model capabilities:${NC}\n`);
-  const capCheck = await checkModelCapabilities();
-  process.stdout.write(`  ${badge(capCheck.status)}  ${capCheck.detail}\n`);
-  for (const mm of capCheck.mismatches) process.stdout.write(`         ${mm.id}: ${mm.detail}\n`);
-  process.stdout.write(`\n`);
+  if (process.env["ANTHROPIC_API_KEY"]) {
+    process.stdout.write(`${CYAN}Model capabilities:${NC}\n`);
+    const capCheck = await checkModelCapabilities();
+    process.stdout.write(`  ${badge(capCheck.status)}  ${capCheck.detail}\n`);
+    for (const mm of capCheck.mismatches) process.stdout.write(`         ${mm.id}: ${mm.detail}\n`);
+    process.stdout.write(`\n`);
+  }
 
   // Install integrity. The former bash doctor checked this since v8.38.0; the Bun
   // route -- the DEFAULT runtime -- did not, so the users most likely to hit
@@ -2221,19 +2134,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   // first build with a copy-paste command, so they never dead-end here. The
   // fail branch returns above, so a failing setup is never told to build.
   process.stdout.write(`\n`);
-  if (sdkOnly) {
-    // SDK-only host: quickstart and demo need a binary on PATH, so recommending
-    // them here would be a green doctor pointing at an exit 2.
-    process.stdout.write(`Next: loki "<goal>" (runs on the bundled SDK, no CLI install needed)\n`);
-    process.stdout.write(`      For loki quickstart/demo: npm install -g @anthropic-ai/claude-code\n`);
-  } else {
-    process.stdout.write(
-      `Next: loki quickstart (guided first build from your idea, no PRD needed)\n`,
-    );
-    process.stdout.write(
-      `      or loki demo (builds a sample todo app end to end) or loki start ./prd.md\n`,
-    );
-  }
+  process.stdout.write(`Next: loki "<goal>"  (or: loki start ./prd.md, loki start owner/repo#123)\n`);
   // A-123: the last stdout line. The key state is read WITHOUT creating a key, by the
   // same node:crypto signer the engine seals receipts with (L050: no python3 needed).
   const id = process.env["LOKI_PROVIDER"] || readEffectiveProvider() || "claude";

@@ -4,7 +4,7 @@
 
 ```
 SKILL.md                    # Slim core skill (~410 lines) - progressive disclosure
-providers/                  # Multi-provider support (5 providers)
+providers/                  # Providers (claude, opencode)
   claude.sh                 # Claude Code - full features (Tier 1)
   opencode.sh               # opencode - model-agnostic mode
   loader.sh                 # Provider loader utility
@@ -72,13 +72,13 @@ Line counts approximate; re-run `wc -l` for exact.
 
 | File | Lines | Role |
 |---|---|---|
-| `autonomy/loki` | ~32,700 | CLI (102 cmd_ functions, dispatch at `loki:main`) |
+| `autonomy/loki` | `wc -l` | The commands that still run in bash (dispatch at `loki:main`) |
 | `dashboard/` | library | CLI-side Python helpers (registry, migration, phases, releases); the FastAPI server was removed (#677) |
 | `memory/retrieval.py` | ~2,100 | Task-aware memory retrieval |
 | `memory/storage.py` | ~2,000 | File-based memory backend |
 | `memory/engine.py` | ~1,600 | Memory orchestrator |
 | `memory/consolidation.py` | ~1,100 | Episodic-to-semantic pipeline |
-| `mcp/server.py` | ~2,700 | MCP server (43 tools: 27 in-file + 7 magic + 1 gated managed + 8 cp; +3 resources, 2 prompts) |
+| `mcp/server.py` | `wc -l` | MCP server (43 tools: 27 in-file + 7 magic + 1 gated managed + 8 cp; +3 resources, 2 prompts) |
 | `providers/loader.sh` | ~185 | Provider loader |
 
 ### Key Function Lookup
