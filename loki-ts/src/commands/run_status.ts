@@ -3,7 +3,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/discover.ts";
-import { fold, readEvents, runCostUsd } from "../engine10/events.ts";
+import { endedCostUsd, fold, readEvents, runCostUsd } from "../engine10/events.ts";
 import { formatDuration, plainLine } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
@@ -69,7 +69,7 @@ export function projectUsd(soFar: number | null, completedStages: number, runDon
 
 /** Pure: the status record for one run's events. */
 export function summarize(runId: string, events: EventEnvelope[], root: string, nowMs: number): Omit<ModernStatus, "control_plane_url" | "control_plane_run_url"> {
-  const f = fold(events), usdNow = runCostUsd(events, false, dirname(root));
+  const f = fold(events), usdNow = (f.run.completed ? endedCostUsd : runCostUsd)(events, false, dirname(root));
   const done = f.run.completed !== null;
   const startMs = f.run.started ? Date.parse(f.run.started.ts) : (events[0] ? Date.parse(events[0].ts) : nowMs);
   const endMs = f.run.completed ? Date.parse(f.run.completed.ts) : nowMs;

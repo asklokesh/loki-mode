@@ -690,7 +690,7 @@ case "$1 $2" in
   "--version "*) echo "gh version 2.60.0 (stub)"; exit 0 ;;
   "auth status") echo "Logged in to github.com account acme (stub)"; exit 0 ;;
   "auth token") echo "stub-token-not-real"; exit 0 ;;
-  "issue view") n="${3##*/}"; case "$n" in '' | *[!0-9]*) n=7 ;; esac; printf '{"number":'"$n"',"title":"add a multiply(a, b) function to calc.ts","body":"%s","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/one/issues/'"$n"'","state":"OPEN","comments":[]}\n' "$(cat "$OW/issue.txt")"; exit 0 ;;
+  "issue view") n="${3##*/}"; case "$n" in '' | *[!0-9]*) n=7 ;; esac; printf '{"number":'"$n"',"title":"add a multiply(a, b) function to calc.ts","body":"%s","author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","labels":'"$(cat "$OW/labels.json" 2>/dev/null || echo "[]")"',"url":"https://github.com/acme/one/issues/'"$n"'","state":"OPEN","comments":[]}\n' "$(cat "$OW/issue.txt")"; exit 0 ;;
   "repo view") echo main; exit 0 ;;
   "pr list") h="$(arg --head "$@")"; if [ -n "$h" ]; then n="$(find_pr "$h")"; [ -z "$n" ] || echo "https://github.com/acme/one/pull/$n"; else echo "[$(for f in "$OW"/prs/*; do [ -f "$f" ] && [ "$(sed -n 3p "$f")" = OPEN ] && row "$(basename "$f")"; done | paste -sd, -)]"; fi; exit 0 ;;
   "pr create") n=$((8 + $(ls "$OW/prs" | wc -l))); d=false; case " $* " in *" --draft "*) d=true ;; esac; put "$n" "$(arg --head "$@")" "$d" OPEN "$(arg --body-file "$@")"; echo "https://github.com/acme/one/pull/$n"; exit 0 ;;
@@ -712,6 +712,8 @@ case "$*" in
   *check-runs*) cat "$OW/checks.json" 2>/dev/null || echo '{"check_runs":[]}'; exit 0 ;;
   "api --method GET "*"/compare/"*) echo '{"st":"ahead","a":0,"m":0,"f":0,"ad":0,"de":0,"n":[]}'; exit 0 ;;
   *"/permission") echo '{"permission":"write"}'; exit 0 ;;
+  "api repos/acme/one/commits/"*"/status --jq "*) cat "$OW/oldstatus" 2>/dev/null; exit 0 ;;
+  "api repos/acme/one/issues/"*"/labels --jq "*) cat "$OW/oldlabels" 2>/dev/null; exit 0 ;;
   "api repos/acme/one/commits/"*"/status") echo '{"statuses":[]}'; exit 0 ;;
   "api -X POST repos/acme/one/pulls/"*"/replies"*) n="${4%%/comments/*}"; python3 -I - "$OW/threads.json" "${4%/replies}" "${6#body=}" <<'PY'
 import json, sys
@@ -919,10 +921,36 @@ if os.path.exists(os.path.join(d, "result.json")): os.remove(os.path.join(d, "re
 PY
     git -C "$OWN" checkout -qf main; : > "$OW/stub.log"
 }
-ow_new 19; OWENV+=(LOKI_RISK_TIER=medium LOKI_REVIEW_PROVIDER=claude E2E_STUB_REVIEW=PASS); ow "$OWN" start acme/one#7; JW8A="$(ow_runs "$OWN")"; ow_settle "$OWN"; ow_open "check not run" "bun:calc.test.ts" "not run: bun:calc.test.ts"; sed -i.bak 's/^- \*\*Left:\*\*.*/- **Left:** OLD/' "$OW/prs/8"; rm -f "$OW/prs/8.bak"
+printf 'Add multiply(a, b) to calc.ts. The cache is at redis://:secret@host:6379.' > "$OW/issue.txt"; ow_new 19; OWENV+=(LOKI_RISK_TIER=medium LOKI_REVIEW_PROVIDER=claude E2E_STUB_REVIEW=PASS); ow "$OWN" start acme/one#7; JW8A="$(ow_runs "$OWN")"; ow_settle "$OWN"; ow_open "check not run" "bun:calc.test.ts" "not run: bun:calc.test.ts"; sed -i.bak 's/^- \*\*Left:\*\*.*/- **Left:** OLD/' "$OW/prs/8"; rm -f "$OW/prs/8.bak"
+echo "old failure 2 checks fail" > "$OW/oldstatus"; printf 'bug\nloki: ready for review\n' > "$OW/oldlabels"; : > "$OW/gh.log"
 ow "$OWN" start acme/one#7; JW8B="$(ow_runs "$OWN" | tail -1)"; JW8="$(python3 -I -c 'import json,sys; d=sys.argv[1]; r=json.load(open(d+"/receipt.json")); print(r["verdict"], any(c["name"]=="bun:calc.test.ts" and c["result"]=="pass" for c in r["checks"]), sum(json.loads(l)["type"]=="session.started" for l in open(d+"/events.jsonl")), sys.argv[2] in (r.get("review") or {}).get("ran",""))' "$OWN/.loki/runs/$JW8B" "$JW8A" 2>&1)"; OWENV+=(LOKI_RISK_TIER= LOKI_REVIEW_PROVIDER= E2E_STUB_REVIEW=); ow_settle "$OWN"
 [ "$RC" = 0 ] && [ "$JW8B" != "$JW8A" ] && [ ! -s "$OW/stub.log" ] && [ "$JW8" = "VERIFIED True 0 True" ] && [ "$(ls "$OW/prs")" = 8 ] && ! grep -q 'OLD' "$OW/prs/8" && grep -q '^loki: No open item needs a change in the code, so Loki only runs the open checks again; no build session is started\.$' <<< "$OUT" && ! grep -q 'estimate: ' <<< "$OUT" \
     && ok "joins JW8: with only a check open, going on starts no session: the check and the stored proof run, and the same pull request says VERIFIED" || { bad "joins JW8: rc $RC, receipt '$JW8' (want VERIFIED True 0 True), sessions $(tr '\n' ' ' < "$OW/stub.log"), pull requests $(ls "$OW/prs" | tr '\n' ' ')"; ow_show; }
+
+# What that run publishes, from the same two starts. A finished request stays finished when only Loki touched the issue.
+#   JW11 the red loki/deep-verify an older Loki left on the head follows loki/receipt (plant: engine10-push.sh drops it)
+#   JW12 one edit puts the new Loki label on and takes the old one off, on the pull request and on the issue (plant: pr.ts applyLokiLabel drops nothing)
+#   JW13 a run that called no model cost $0.00: the end, the receipt and the next start say so (plant: child_ledger.ts noModelUsed is never true)
+#       and the start reads that run's receipt, not the one of the run whose commit is the head (plant: issues_run.ts latestAttempt asks the commit first)
+#   JW14 Loki's label on the issue, a secret in its text and a record of an older Loki are no edit; a person's word is (plant: work_record.ts askedSha keeps the tracker's section)
+JW8H="$(git --git-dir "$OW/origin.git" rev-parse "refs/heads/$(sed -n 1p "$OW/prs/8")")"; rm -f "$OW/oldstatus"
+grep -q "^api repos/acme/one/statuses/$JW8H -f state=success -f context=loki/deep-verify -f description=replaced by loki/receipt$" "$OW/gh.log" && ok "joins JW11: an older Loki's red status on the head is replaced by the result" || { bad "joins JW11: $(grep statuses/ "$OW/gh.log" | cut -c1-200 | tr '\n' '|')"; }
+[ "$(grep -c -- '--add-label\|--remove-label' "$OW/gh.log")" = 2 ] && grep -qx 'pr edit 8 --repo acme/one --add-label loki: safe to merge --remove-label loki: ready for review' "$OW/gh.log" && grep -qx 'issue edit 7 --repo acme/one --add-label loki: safe to merge --remove-label loki: ready for review' "$OW/gh.log" \
+    && ok "joins JW12: one edit each sets Loki's one label on the pull request and the issue" || { bad "joins JW12: $(grep -- '-label' "$OW/gh.log" | tr '\n' '|')"; }
+JW13="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1]+"/receipt.json")); x=json.load(open(sys.argv[1]+"/result.json")); print(r["cost"]["usd"], x["cost_usd"], any("cost not measured" in n for n in r["not_proven"]))' "$OWN/.loki/runs/$JW8B" 2>&1)"
+printf '[{"name":"loki: safe to merge"}]' > "$OW/labels.json"; rm -f "$OW/oldlabels"; JW8O="$OUT"; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
+[ "$JW13" = "0 0 False" ] && grep -Eq '^Cost: +\$0\.00 \(no model was used\)$' <<< "$JW8O" && grep -q '^loki: This issue so far: 2 runs, \$0\.02\.$' <<< "$OUT" \
+    && ok "joins JW13: a run that called no model cost nothing, in its end, its receipt and the next start" || { bad "joins JW13: '$JW13' $(grep '^Cost' <<< "$JW8O") | $(grep 'so far' <<< "$OUT")"; }
+JW14A="$RC $(grep -c '^loki: Nothing is left for Loki to do; ' <<< "$OUT") $(wc -l < "$OW/stub.log" | tr -d ' ')"
+python3 -I - "$OW/home19/.loki/repos/github.com/acme/one/work" <<'PY'
+import json, os, sys
+for f in os.listdir(sys.argv[1]):
+    if f.endswith(".json"): p = os.path.join(sys.argv[1], f); w = json.load(open(p)); w["asked_sha256"] = "a" * 64; w["updated_at"] = "2099-01-01T00:00:00.000Z"; json.dump(w, open(p, "w"))
+PY
+ow "$OWN" start acme/one#7; JW14B="$RC $(grep -c '^loki: Nothing is left for Loki to do; ' <<< "$OUT") $(wc -l < "$OW/stub.log" | tr -d ' ')"; printf 'Add multiply(a, b) to calc.ts.' > "$OW/issue.txt"
+JW14C="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e 'const { askedSha: a, editedSince: e } = await import("./src/util/work_record.ts"), b = "Use redis://:secret@host here."; const w = { asked_sha256: a("T\n\n" + b) }; console.log(e(w, a("T\n\n" + b + "\n\n## Issue tracker context\n\nLabels: loki: safe to merge")), e(w, a("T\n\nUse redis://:other@host here.")), e({ asked_sha256: "a".repeat(64) }, a("T\n\n" + b)));' 2>&1)"
+[ "$JW14A" = "0 1 0" ] && [ "$JW14B" = "0 1 0" ] && [ "$JW14C" = "false true false" ] && ok "joins JW14: Loki's own label, a secret in the text and an older record are no edit of the request; a person's change is" || { bad "joins JW14: label '$JW14A', older record '$JW14B' (want 0 1 0), unit '$JW14C' (want false true false)"; ow_show; }
+rm -f "$OW/labels.json"
 
 ow_new 20; ow "$OWN" start acme/one#7; ow_settle "$OWN"; ow_open "spec site uncovered" "calc.ts multiply has no check of a negative number" "named spec site uncovered: calc.ts multiply has no check of a negative number"; rm -f "$OW"/p20.*; OWENV+=(E2E_STUB_PROMPT_LOG="$OW/p20"); ow "$OWN" start acme/one#7; OWENV+=(E2E_STUB_PROMPT_LOG=)
 JW9="$(cat "$OW"/p20.implement0 2>/dev/null)"; [ "$(ls "$OW/prs")" = 8 ] && grep -q 'Your task is this 1 open item and nothing else; the issue above is background' <<< "$JW9" && grep -q '^- .*no check of a negative number' <<< "$JW9" && grep -q 'things the issue asks for are proven on this tree\. Do not prove them again, do not read the whole feature again' <<< "$JW9" \
