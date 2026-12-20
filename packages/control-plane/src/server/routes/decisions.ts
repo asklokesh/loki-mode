@@ -382,7 +382,8 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
         const r = runPrReady({ repoDir: repoRow.realpath, branch, bodyFile, url: v.prUrl!, pinnedOrigin: origin, scriptPath: script, env });
         if (!r.ok) return done(502, "error", { error: `the pull request was not marked ready: ${clean(r.reason, 300)}`, code: "github_failed" });
       }
-      const who = actorLabel("local"), shown = who === "local" ? "the owner of this Loki Control Plane" : who, at = now().toISOString();
+      // The owner's name on this Hub is the computer's account name, which is nobody's business on GitHub; the comment is posted with the owner's own GitHub login anyway.
+      const who = actorLabel("owner"), a = currentActor(), shown = !a || a.kind === "owner" ? "the owner of this Loki Control Plane" : who, at = now().toISOString();
       // A retry redoes only what failed before: a comment already posted is never posted twice.
       let commented = prev?.comment_posted === 1;
       if (!commented) {

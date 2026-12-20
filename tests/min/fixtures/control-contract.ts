@@ -33,7 +33,8 @@ const leg = async (name: string, f: () => void | Promise<void>) => { try { await
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const yes = (v: unknown, w: string) => { if (!v) throw new Error(w); };
 
-const gitRepo = (d: string) => { mkdirSync(d, { recursive: true }); for (const a of [["init", "-q"], ["config", "user.name", "t"], ["config", "user.email", "t@t"], ["commit", "-q", "--allow-empty", "-m", "init"]]) spawnSync("git", a, { cwd: d }); };
+// No background maintenance: the process `git commit` leaves behind writes in .git while L8 removes that folder, and the removal then stops half way (8 of 12 runs, six at once).
+const gitRepo = (d: string) => { mkdirSync(d, { recursive: true }); for (const a of [["init", "-q"], ["config", "maintenance.auto", "false"], ["config", "gc.auto", "0"], ["config", "user.name", "t"], ["config", "user.email", "t@t"], ["commit", "-q", "--allow-empty", "-m", "init"]]) spawnSync("git", a, { cwd: d }); };
 const R = join(T, "repo"); gitRepo(R);
 
 // One app: the Start route and the contract routes on one Hono, guarded as createApp guards /v1/* (token or tenancy), plus an optional test-only
@@ -43,7 +44,7 @@ let clock = Date.parse("2026-12-09T12:00:00Z");
 const mk = (o: { token?: string; fakeOrg?: boolean; dry?: (d: Dry) => { exit: number | null; stdout: string; stderr: string; timedOut: boolean }; holdSpawn?: boolean; bin?: string; realDry?: boolean } = {}) => {
   const { db, sqlite } = openDb(":memory:");
   const h = new Hono();
-  if (o.token) h.use("/v1/*", auth.tokenGuard(o.token));
+  if (o.token) h.use("/v1/*", auth.apiGuard({ db, token: o.token, owner: "owner" }));
   if (o.fakeOrg) h.use("/v1/*", (c: { req: { header: (n: string) => string | undefined } }, next: () => Promise<void>) => { const org = c.req.header("x-test-org"); return org ? actorStore.run({ kind: "user", label: `user:t@${org}`, orgId: org, tokenId: "t", userId: "t", role: "member", scopes: ["machine"] }, next) : next(); });
   const dries: Dry[] = [], spawns: { argv: string[]; cwd: string; env: Record<string, string> }[] = [];
   const spawnImpl = async (argv: string[], cwd: string, onExit: () => void, env: Record<string, string> = {}) => { spawns.push({ argv, cwd, env }); if (!o.holdSpawn) onExit(); return { pid: 4242 }; };

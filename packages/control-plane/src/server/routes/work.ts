@@ -17,6 +17,8 @@ import { displayFactsOf, displayLabel, holdClassOf } from "../../../../../loki-t
 import { effectiveVerdict } from "../integrity.ts";
 import { runFolderOf } from "../repos.ts";
 import { DISPLAY_TYPES, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
+import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
+import { unnamedFolders } from "./workspace.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
 export const WORK_MAX_ATTEMPTS = 50, RUNNERS_MAX = 200, HIDDEN_EXAMPLES = 5;
@@ -58,9 +60,17 @@ export function hiddenRun(r: { issueRef: string | null; prUrl: string | null; ta
 }
 
 // ---- GET /v1/work ----
+/** The label pills over a list: a piece of work by the label of its newest attempt. */
+const LABELS: Record<string, (label: string) => boolean> = {
+  review: (l) => l === "READY FOR REVIEW", verified: (l) => l === "VERIFIED",
+  work: (l) => /^(PARTIAL|SPEC CONFLICT|UNVERIFIED|FAILED|TAMPERED)/.test(l) || l.includes("NOT CHECKED") || l.includes("UNATTESTED"),
+};
 /** change: only the piece of work one of whose attempts carries this change id (or whose item id is this), for GET /v1/work/:id.
- *  limit and cursor page the list (newest first); the counts, the results and the facets always cover every run in scope. */
-export interface WorkQuery extends RunFilter { bucket?: string; repo?: string; q?: string; include_hidden?: boolean; repos?: string[]; change?: string; limit?: number; cursor?: string }
+ *  limit and cursor page the list (newest first); the counts, the results and the facets always cover every run in scope.
+ *  repo: owner/name, or the name of a folder whose runs name no repository. label: one of LABELS.
+ *  goals: the long goals the caller may see. A goal's row stands for its part runs: they are left out of the list and the counts, and the goal is counted on its own
+ *  list. A runner, person, model or period picks runs, so under one of those the parts are listed as work and the goals are not. */
+export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; repos?: string[]; change?: string; limit?: number; cursor?: string }
 const changeOf = (r: Row): string => r.changeId ?? r.runId;
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
 const asEnv = (r: typeof events.$inferSelect): EventEnvelope => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope;
@@ -93,8 +103,8 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   if (a.hasPr) {
     if (a.pr === "merged") return { bucket: "delivered", waiting: null };
     if (a.pr === "closed") return { bucket: "history", waiting: null };
-    if (!a.pr) return { bucket: "needs", waiting: { on: "review", why: "Loki has not read this pull request from GitHub yet. Open the Hub from the machine that runs Loki, or look at the pull request on GitHub." } };
-    return { bucket: "needs", waiting: { on: "review", why: "The pull request is open and nobody has merged or closed it." } };
+    if (!a.pr) return { bucket: "needs", waiting: { on: "review", why: "The Hub has not read its pull request from GitHub yet. Look at it there to see whether it still needs you." } };
+    return { bucket: "needs", waiting: { on: "review", why: "Its pull request is open. Review it, then merge it or close it on GitHub." } };
   }
   if (OK_VERDICT.test(v)) return { bucket: "delivered", waiting: null };
   if (v.startsWith("PARTIAL")) return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
@@ -115,9 +125,18 @@ function afterCursor(r: Row, cursor: string): boolean {
   } catch { return false; }
 }
 
+/** The runs of one repository. Owner/Name and owner/name are one (GitHub ignores case); a run that recorded no repository is in the one its issue names, else in the
+ *  folder it was made in, which a name without a slash means (as it means any owner's repository of that name). */
+function inRepo(db: Db, repo: string) {
+  const r = repo.toLowerCase(), named = sql`(${runs.originRepo} is null and substr(lower(${runs.issueRef}), 1, ${r.length + 1}) = ${`${r}#`})`;
+  if (r.includes("/")) return sql`(lower(${runs.originRepo}) = ${r} or ${named})`;
+  const folders = Object.entries(unnamedFolders(db)).filter(([, n]) => n.toLowerCase() === r).map(([s]) => s);
+  return sql`(lower(${runs.originRepo}) = ${r} or substr(lower(${runs.originRepo}), ${-(r.length + 1)}) = ${`/${r}`} or ${folders.length ? sql`(${runs.originRepo} is null and ${inArray(runs.sourceId, folders)})` : sql`0`})`;
+}
+
 export function listWork(db: Db, q: WorkQuery) {
   const where = and(
-    q.repo ? sql`lower(${runs.originRepo}) = ${q.repo.toLowerCase()}` : undefined, // Owner/Name and owner/name are one repository (GitHub ignores case)
+    q.repo ? inRepo(db, q.repo) : undefined,
     q.repos ? (q.repos.length ? inArray(sql`lower(${runs.originRepo})`, q.repos) : sql`0`) : undefined,
   );
   // Every run in scope is read, so a count is a count of the store and never of a sample, and the newest attempt of a piece of work is the newest even when
@@ -164,27 +183,38 @@ export function listWork(db: Db, q: WorkQuery) {
     items.push({ id, list, latest, bucket, waiting, ack, hidden: list.length === 1 && hiddenRun(latest, titles.get(keyOf(latest)) ?? null, sealed.has(keyOf(latest))) });
   }
   const hiddenItems = items.filter((w) => w.hidden), shown = q.include_hidden ? items : items.filter((w) => !w.hidden);
-  const counts = { needs: 0, running: 0, delivered: 0, history: 0, all: shown.length };
-  for (const w of shown) counts[w.bucket]++;
+  // A goal and its parts are one thing on every list and in every count: the goal's row stands for the part runs, whatever list they would be on.
+  const goals = by || q.since ? [] : (q.goals ?? []).filter((g) => !q.repo || goalInRepo(g, q.repo));
+  const partOf = (w: Item, of: readonly GoalView[]): boolean => { const id = goalOfChange(w.latest.changeId); return !!id && of.some((g) => g.program_id === id); };
+  const counts = { needs: 0, running: 0, delivered: 0, history: 0, all: 0 };
+  for (const w of [...shown.filter((x) => !partOf(x, goals)), ...goals]) { counts[w.bucket]++; counts.all++; }
 
   // The one definition of "how much was verified": pieces of work whose newest attempt is plain VERIFIED, over the pieces that have ended, with what every attempt cost.
-  let spend = 0, unpriced = 0, pricedVerified = 0, verified = 0, ended = 0, pricedSpendOnVerified = 0;
+  let spend = 0, unpriced = 0, pricedVerified = 0, verified = 0, unchecked = 0, ended = 0, pricedSpendOnVerified = 0;
   for (const w of shown) {
     const costs = w.list.map((r) => r.costUsd), total = costs.every((c) => typeof c === "number") ? (costs as number[]).reduce((x, y) => x + y, 0) : null;
     if (total === null) unpriced++; else spend += total;
     if (w.bucket === "running") continue;
     ended++;
+    if (verdictOf(w.latest).startsWith("VERIFIED (")) unchecked++;
     if (verdictOf(w.latest) === "VERIFIED") { verified++; if (total !== null) { pricedVerified++; pricedSpendOnVerified += total; } }
   }
   const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
-  const results = { since: q.since ?? null, pieces: shown.length, ended, running: counts.running, verified, spend_usd: r6(spend), unpriced, cost_per_verified_usd: pricedVerified ? r6(pricedSpendOnVerified / pricedVerified) : null, cost_per_verified_n: pricedVerified };
+  const results = { since: q.since ?? null, pieces: shown.length, ended, running: shown.filter((w) => w.bucket === "running").length, verified, unchecked, spend_usd: r6(spend), unpriced, cost_per_verified_usd: pricedVerified ? r6(pricedSpendOnVerified / pricedVerified) : null, cost_per_verified_n: pricedVerified };
 
   const needle = (q.q ?? "").trim().toLowerCase();
   if (needle) readTitles(shown.flatMap((w) => w.list));
   const titleFor = (w: Item): string => w.list.map((r) => titles.get(keyOf(r)) ?? null).find((t) => !!t) ?? w.latest.issueRef ?? w.latest.runId;
-  const matched = shown
-    .filter((w) => !q.bucket || q.bucket === "all" || w.bucket === q.bucket)
+  const listed = !q.bucket || q.bucket === "all" ? null : q.bucket;
+  const goalsFound = goals.filter((g) => !needle || `${g.goal} ${g.repo} ${g.origin ?? ""}`.toLowerCase().includes(needle)); // a part is listed as work when the search finds it and not its goal
+  let matched = shown
+    .filter((w) => (!listed || w.bucket === listed) && !partOf(w, goalsFound))
     .filter((w) => !needle || [titleFor(w), w.latest.issueRef ?? "", w.latest.originRepo ?? "", w.latest.runId].some((s) => s.toLowerCase().includes(needle)));
+  const labelled = q.label ? LABELS[q.label] : undefined;
+  if (labelled) {
+    const ends = matched.map((w) => w.latest).filter((r) => r.endedAt), evs = eventsOf(db, ends.filter((r) => verdictOf(r) === "PARTIAL"), inArray(events.type, DISPLAY_TYPES));
+    matched = matched.filter((w) => w.latest.endedAt && labelled(String(verdictOf(w.latest) === "PARTIAL" ? displayFor(db, w.latest.sourceId, w.latest.runId, "PARTIAL", evs.get(keyOf(w.latest)) ?? []).display_label || "PARTIAL" : verdictOf(w.latest)).toUpperCase().replace(/_/g, " ")));
+  }
   const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.floor(q.limit!) : WORK_PAGE, 1), WORK_PAGE_MAX);
   const from = q.cursor ? matched.findIndex((w) => afterCursor(w.latest, q.cursor!)) : 0;
   const page = from < 0 ? [] : matched.slice(from, from + limit), more = from >= 0 && from + limit < matched.length;
@@ -199,7 +229,7 @@ export function listWork(db: Db, q: WorkQuery) {
   const label = (r: Row): { label: string; reason: string | null; holds: { kind: string; raw: string }[] | null } => {
     if (!r.endedAt) return { label: "RUNNING", reason: null, holds: null };
     const d = displayFor(db, r.sourceId, r.runId, verdictOf(r), displayEvs.get(keyOf(r)) ?? []);
-    return { label: d.display_label ?? verdictOf(r), reason: d.display_reason, holds: d.holds };
+    return { label: d.display_label || verdictOf(r), reason: d.display_reason, holds: d.holds };
   };
   const work = page.map((w) => {
     const latest = w.latest, lp = parseRun(latest), l = label(latest), costs = w.list.map((r) => r.costUsd), prRun = prOf(w.list), pr = prRun?.prUrl ? prs.get(prRun.prUrl) : undefined;
@@ -216,7 +246,7 @@ export function listWork(db: Db, q: WorkQuery) {
     };
   });
   return {
-    work, counts, results, total: matched.length, next_cursor: more ? asCursor(page[page.length - 1]!.latest) : null,
+    work, goals: labelled || q.cursor ? [] : goalsFound.filter((g) => !listed || g.bucket === listed), counts, results, total: matched.length, runs: matched.reduce((n, w) => n + w.list.length, 0), next_cursor: more ? asCursor(page[page.length - 1]!.latest) : null,
     hidden: { count: hiddenItems.length, examples: [...new Set(hiddenItems.map((w) => titleFor(w)))].slice(0, HIDDEN_EXAMPLES) },
     considered: rows.length,
   };
@@ -320,14 +350,19 @@ export function mount(ctx: RouteCtx): void {
     act: ctx.act === ctx.app && ctx.peerIsLoopback(c), queue: !!ctx.queue, repo_local: at ? runFolderOf(db, at.source_id, at.run_id) !== null : null,
   });
   const scopedRepos = (): string[] | undefined => { const a = currentActor(); return a && a.kind !== "owner" ? orgRepos(db, a.orgId) : undefined; };
+  // The goals GET /v1/programs read in the folders of this machine, for the person whose machine it is; a scoped token sees only runs.
+  const goalsFor = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): readonly GoalView[] => { const a = currentActor(); return ctx.act === ctx.app && ctx.peerIsLoopback(c) && (!a || a.kind === "owner") ? ctx.goals?.rows ?? [] : []; };
+  // Reading the list is what keeps its pull requests true, on a shared Hub too: no page has to ask for that on the machine that runs Loki.
+  const readPrs = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => probeAllowed(ctx, c) && !!ctx.prs?.read().checking;
   app.get("/v1/work", (c) => {
     const q = c.req.query();
+    if (q.label !== undefined && !Object.hasOwn(LABELS, q.label)) return c.json({ error: `label must be ${Object.keys(LABELS).join(", ")}` }, 400);
     if (q.bucket !== undefined && !BUCKETS.has(q.bucket)) return c.json({ error: "bucket must be needs, running, delivered, history or all" }, 400);
     if (q.include_hidden !== undefined && !["0", "1"].includes(q.include_hidden)) return c.json({ error: "include_hidden must be 0 or 1" }, 400);
     if ((q.repo ?? "").length > 200 || (q.q ?? "").length > 200) return c.json({ error: "repo and q are at most 200 characters" }, 400);
     if (q.limit !== undefined && !/^[1-9][0-9]{0,3}$/.test(q.limit)) return c.json({ error: `limit must be a whole number from 1 to ${WORK_PAGE_MAX}` }, 400);
-    const repos = scopedRepos();
-    return c.json({ ...listWork(db, { bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, repos) }), caps: capsOf(c, null) });
+    const repos = scopedRepos(), checking = !q.cursor && readPrs(c);
+    return c.json({ checking, ...listWork(db, { goals: goalsFor(c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, repos) }), caps: capsOf(c, null) });
   });
   // A person says "I have seen this" about a piece of work that waits on them. The server keeps who and when, so every browser agrees; the mark holds for the
   // attempt it was given on (the body names it, so a person never marks an attempt they have not seen), and a later attempt puts the work back in front of people. Only work that is waiting can be marked.
@@ -362,7 +397,7 @@ export function mount(ctx: RouteCtx): void {
     if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
     const w = listWork(db, { include_hidden: true, repos: scopedRepos(), change: id }).work[0];
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
-    return c.json({ work: w, caps: capsOf(c, w.latest) });
+    return c.json({ work: w, checking: readPrs(c), caps: capsOf(c, w.latest) });
   });
   // DB reads plus, for a named changed file, a git diff in the run's discovered checkout. The diff is read only for the owner on a server where the
   // bearer token is the gate or the peer is loopback (probeAllowed, as the spawning reads); a scoped token gets the items with diff null.

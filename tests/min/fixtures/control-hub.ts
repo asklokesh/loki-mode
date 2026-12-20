@@ -59,9 +59,9 @@ const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 const OWNER = "owner-test-token-hub";
 const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
 let n = 0;
-const mk = (o: { token?: string; tenancy?: boolean } = {}) => {
+const mk = (o: { token?: string; tenancy?: boolean; loopback?: boolean; gh?: unknown } = {}) => {
   const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
-  return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, token: o.token, tenancy: o.tenancy });
+  return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: o.loopback ?? true, token: o.token, tenancy: o.tenancy, ghImpl: (o.gh ?? (async () => ({ code: 1, stdout: "", stderr: "stub" }))) as never });
 };
 type App = ReturnType<typeof mk>;
 const call = async (t: App, path: string, tok?: string) => {
@@ -453,11 +453,11 @@ await leg("B3 start-issues: exact argv, cwd and env: one issue takes --isolation
   const one = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [5], where: "managed", per_run_usd: 2.5 } });
   eq([one.status, one.json.issues], [200, [{ number: 5, status: "started", reason: null, code: null }]], `one ${one.text.slice(0, 200)}`);
   const a = spawned[s0]!;
-  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#5", "--isolation", "worktree", "--max-cost", "2.5"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "2.5", LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:local" }], "one issue (HUB-ACTIONS item 3: the run reports to the Hub the click came from)");
+  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#5", "--isolation", "worktree", "--max-cost", "2.5"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "2.5", LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:owner" }], "one issue (HUB-ACTIONS item 3: the run reports to the Hub the click came from)");
   const many = await post(t, "/v1/repos/start-issues", { body: { repo: "Acme/API", numbers: [6, 7], where: "managed", per_run_usd: 3, parallel: 2 } });
   eq([many.status, many.json.issues.map((i: any) => i.status), many.json.command], [200, ["started", "started"], "start Acme/API#6 Acme/API#7 --parallel 2 --max-cost 6"], `many ${many.text.slice(0, 200)}`);
   const b = spawned[s0 + 1]!;
-  eq([b.argv, b.cwd, b.env], [[BIN, "start", "Acme/API#6", "Acme/API#7", "--parallel", "2", "--max-cost", "6"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "3", LOKI_START_PARALLEL: "2", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:local" }], "several issues: --max-cost is the shared total (per-run cap times the count)");
+  eq([b.argv, b.cwd, b.env], [[BIN, "start", "Acme/API#6", "Acme/API#7", "--parallel", "2", "--max-cost", "6"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "3", LOKI_START_PARALLEL: "2", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:owner" }], "several issues: --max-cost is the shared total (per-run cap times the count)");
   const batch = JSON.parse(readFileSync(join(rec.dir, "batches", `${many.json.batch}.json`), "utf8"));
   eq([batch.numbers, batch.per_run_usd, batch.parallel, batch.pid, batch.where, batch.checkout], [[6, 7], 3, 2, many.json.pid, "managed", null], "batch file");
   const co = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [16], where: "checkout", checkout: ship.sourceId(userCo), per_run_usd: 1 } });
@@ -728,7 +728,7 @@ await leg("HUB retry managed: a run in Loki's own copy, and one whose folder is 
   const r = await post(t, `/v1/runs/${SM}/hub-hm51/retry`);
   eq([r.status, r.json.ok, r.json.where, r.json.carried], [200, true, "managed", { from: "run", provider: "claude" }], `managed retry ${r.text.slice(0, 300)}`);
   const a = spawned[s0]!;
-  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#51", "--isolation", "worktree", "--provider", "claude"], RR.recordDir(KEY), { LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:local" }], "the repository page's plan, no cost cap (the run had none)");
+  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#51", "--isolation", "worktree", "--provider", "claude"], RR.recordDir(KEY), { LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:owner" }], "the repository page's plan, no cost cap (the run had none)");
   ok(typeof r.json.request_id === "string" && r.json.poll === `/v1/start-requests/${r.json.request_id}`, "the answer names the start request to poll");
   a.exit();
   // the folder is gone, the record is here: still retried from the record (no repo_not_local)
@@ -1323,6 +1323,56 @@ await leg("LANE 7 routes nothing called are gone: the notifications list, the in
   const t = mk();
   for (const path of ["/v1/notifications", "/v1/merge/queue", "/v1/review/risk", "/v1/integrations"]) eq([path, (await call(t, path)).status], [path, 404], "gone");
   t.close();
+});
+
+// ---- The Hub's three parts joined (12.0.0): what the pages ask of GET /v1/work instead of deciding it. Plants (each applied alone to routes/work.ts, its leg red, then
+// restored): J1 GET /v1/work no longer calls readPrs; J2 listWork ignores q.label; J3 inRepo compares the origin only; J4 counts takes every shown piece, parts too;
+// J5 goalsFor gives a scoped token the goals; J6 decisions.ts shows `who` for the owner (control-decisions.ts, the ready leg).
+await leg("JOIN shared Hub: a server open to the network reads its pull requests when the work list is read, so a merged or closed one takes PARTIAL work out of Needs you with no page open on the machine that runs Loki", async () => {
+  const calls: string[][] = [], gh = async (argv: string[]) => { calls.push(argv); return argv[1] === "list" ? { code: 0, stdout: JSON.stringify([{ number: 1, state: "MERGED", mergedAt: ts(), isDraft: false }, { number: 2, state: "CLOSED", mergedAt: null, isDraft: false }, { number: 3, state: "OPEN", mergedAt: null, isDraft: true }]), stderr: "" } : { code: 1, stdout: "", stderr: "no" }; };
+  const t = mk({ token: OWNER, loopback: false, gh }), R = { repo: "acme/api", verdict: "PARTIAL" }, FAR = { requestIP: () => ({ address: "10.0.0.9" }) };
+  for (const k of [1, 2, 3]) await put(t, "s1", `j-pr${k}`, { ...R, issue: `acme/api#${k}`, pr: PRU(k) }, OWNER);
+  await put(t, "s1", "j-pr4", { repo: "acme/api", verdict: "FAILED", issue: "acme/api#4", pr: PRU(3) }, OWNER);
+  const far = async (path: string) => (await t.app.fetch(new Request(`http://hub.example${path}`, { headers: { host: "hub.example", authorization: `Bearer ${OWNER}` } }), FAR)).json() as Promise<any>;
+  const first = await far("/v1/work"); eq([first.counts.needs, first.checking], [4, true], "nothing read yet: all wait, and the answer says GitHub is being asked");
+  for (let i = 0; i < 80 && (await far("/v1/work")).checking; i++) await new Promise((r) => setTimeout(r, 10));
+  const w = await far("/v1/work"), by = Object.fromEntries(w.work.map((x: any) => [x.issue_ref, [x.bucket, x.pr.state, x.pr.draft]]).sort());
+  eq(by, { "acme/api#1": ["delivered", "merged", false], "acme/api#2": ["history", "closed", false], "acme/api#3": ["needs", "open", true], "acme/api#4": ["needs", "open", true] }, "a failure with an open pull request waits; merged and closed do not");
+  eq([w.counts, calls.length], [{ needs: 2, running: 0, delivered: 1, history: 1, all: 4 }, 1], "counts, and one gh call for all of it");
+  eq((await t.app.fetch(new Request("http://hub.example/v1/pr-state", { headers: { host: "hub.example", authorization: `Bearer ${OWNER}` } }), FAR)).status, 404, "the loopback route is not there, and is not needed");
+  t.close();
+});
+
+await leg("JOIN label and repository: the pills and a folder's name are asked of the server, so they cover every page; a bad label is a 400", async () => {
+  const t = mk(), run = (id: string, o: Parameters<typeof runEvents>[1], src = "s1") => put(t, src, id, o);
+  await run("j-v", { repo: "acme/api", issue: "acme/api#1", verdict: "VERIFIED", sealed: true }); attest(t, "j-v");
+  await run("j-p", { repo: "acme/api", issue: "acme/api#2", verdict: "PARTIAL" }); await run("j-f", { repo: "acme/web", issue: "acme/web#3", verdict: "FAILED" });
+  await run("j-run", { repo: "acme/web", issue: "acme/web#4", running: true }); await run("j-t", { issue: "Acme/Web#5", verdict: "FAILED" });
+  await run("j-d", { title: "Tidy the notes", verdict: "PARTIAL" }, "src-folder"); t.db.insert(schema.localRepos).values({ sourceId: "src-folder", realpath: join(T, "notes"), name: "notes", discoveredAt: ts() }).run();
+  const ids = async (qs: string) => { const j = (await call(t, `/v1/work?${qs}`)).json; return [j.work.map((x: any) => x.latest.run_id).sort(), j.total]; };
+  eq([await ids("label=verified"), await ids("label=work"), await ids("label=work&limit=1")].map((x) => x[1]), [1, 4, 4], "labels, whole totals");
+  eq(await ids("label=review"), [[], 0], "none is ready for review"); eq((await call(t, "/v1/work?label=nice")).status, 400, "a bad label");
+  eq([await ids("repo=notes"), await ids("repo=web"), await ids("repo=ACME/Web"), await ids("repo=eb")], [[["j-d"], 1], [["j-f", "j-run"], 2], [["j-f", "j-run", "j-t"], 3], [[], 0]], "a folder by its name, a short name, a full name (also where only the issue names it), part of a name is none");
+  eq((await call(t, "/v1/work?repo=notes")).json.counts.all, 1, "and the counts follow"); t.close();
+});
+
+await leg("JOIN goals: a goal and its parts are one row and one count on the goal's list; a person filter or a search that finds only the part lists the part; the cost keeps every part; a scoped token sees no goal", async () => {
+  const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  const { Hono } = await import(join(ROOT, "packages/control-plane/node_modules/hono/dist/index.js")), work = await import(join(CP, "server/routes/work.ts")), { actorStore } = await import(join(CP, "server/actor.ts"));
+  const t = mk(), id = "1a2b3c4d5e6f7a8b", goals = { rows: [{ program_id: id, goal: "Add an invoice export", bucket: "running", repo: "api", origin: "acme/api" }, { program_id: "f".repeat(16), goal: "Move the settings", bucket: "needs", repo: "web", origin: null }] };
+  for (const k of [1, 2]) await put(t, "s1", `j-g${k}`, { repo: "acme/api", title: "Write the CSV", verdict: "PARTIAL", started: { change_id: `program-${id}`, actor: "ann" } });
+  await put(t, "s1", "j-own", { repo: "acme/api", issue: "acme/api#9", verdict: "PARTIAL" }); t.db.$client.query("update runs set cost_usd = 2 where run_id like 'j-%'").run();
+  const app = new Hono(); let who: unknown = { kind: "owner", label: "owner" }; app.use("*", (_c: unknown, next: () => Promise<void>) => actorStore.run(who, next));
+  work.mount({ app, act: app, db: t.db, repoDir: dir, peerIsLoopback: () => true, local: () => true, goals });
+  const get = async (qs = "") => (await app.request(`http://127.0.0.1/v1/work?${qs}`, { headers: { host: "127.0.0.1" } })).json() as Promise<any>;
+  const all = await get(); eq([all.counts, all.work.map((x: any) => x.latest.run_id), all.goals.length, all.total], [{ needs: 2, running: 1, delivered: 0, history: 0, all: 3 }, ["j-own"], 2, 1], "one row each");
+  eq([all.results.pieces, all.results.spend_usd], [2, 6], "what the parts cost stays in the totals");
+  const on = async (b: string) => { const j = await get(`bucket=${b}`); return [j.goals.map((g: any) => g.goal), j.work.length]; };
+  eq([await on("needs"), await on("running"), await on("history")], [[["Move the settings"], 1], [["Add an invoice export"], 0], [[], 0]], "each goal on its own list, its part on none");
+  const q = async (s: string) => { const j = await get(s); return [j.goals.length, j.work.map((x: any) => x.change_id)]; };
+  eq([await q("q=invoice"), await q("q=csv"), await q("actor=ann"), await q("repo=acme/web"), await q("repo=acme/api")], [[1, []], [0, [`program-${id}`]], [0, [`program-${id}`]], [1, []], [1, [(await get("q=api%239")).work[0].change_id]]], "search, person and repository");
+  eq([(await get("label=work")).goals.length, (await get("limit=1&cursor=x")).goals.length], [0, 0], "a label is a run's, and goals stand on the first page only");
+  who = { kind: "service", label: "x", orgId: "acme", tokenId: "", userId: null, role: "viewer", scopes: ["runs:read"] }; eq((await get()).goals, [], "a scoped token"); t.close();
 });
 
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
