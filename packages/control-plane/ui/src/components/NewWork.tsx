@@ -4,22 +4,19 @@
 // to POST /v1/contract, which runs `loki start --dry-run --json` and keeps its contract for 24 hours: the acceptance lines, whether the branch merges,
 // the estimate and what it cannot do. "Start with this contract" starts exactly that plan (POST /v1/contract/:id/start); "Change something" goes back.
 import { useEffect, useRef, useState } from "react";
-import { getProviders, getRepos, getWorkCaps, previewContract, startContract, startRun, type ContractView, type ProviderRow, type RoleModels, type StartAck, type WorkCaps } from "../api";
+import { getRepos, getWorkCaps, previewContract, startContract, startRun, type ContractView, type StartAck, type WorkCaps } from "../api";
 import { canDo, QUEUED_TEXT, startQueueLine } from "../lib/model";
 import { useStartWatch } from "../lib/data";
 import { choiceFor, startChoices, type RepoChoice } from "../lib/data";
 import { href } from "../lib/router";
+import { goalNotStarted, goalSetGoing } from "./Goals";
 import { Icon } from "./Icon";
+import { choiceOptions, ModelField, NO_CHOICE, pickRoles, ROLES, RunChoices, type RunChoice } from "./RunChoices";
+export { pickRoles, ROLES };
 
 const ISSUE_URL = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\/?$/;
 /** A GitHub issue URL becomes the owner/repo#N form the server accepts; anything else is sent as typed. */
 export const normalizeTarget = (s: string): string => { const m = ISSUE_URL.exec(s.trim()); return m ? `${m[1]}#${m[2]}` : s.trim(); };
-
-/** The five roles `loki start` takes a model for (--plan-model ... --advisor-model), in the order a run uses them. */
-export const ROLES: { key: keyof RoleModels; label: string }[] = [{ key: "plan", label: "Plan" }, { key: "dev", label: "Build" }, { key: "test", label: "Tests" }, { key: "review", label: "Review" }, { key: "advisor", label: "Advisor" }];
-const TIERS = ["haiku", "sonnet", "opus"];
-/** Only the roles that were set; an empty object is left out of the request so Loki keeps its own choice. */
-export const pickRoles = (r: RoleModels): RoleModels => Object.fromEntries(Object.entries(r).filter(([, v]) => typeof v === "string" && v.trim() !== "").map(([k, v]) => [k, (v as string).trim()])) as RoleModels;
 
 /** The repository the dialog opens on: the one asked for when the server accepts it, else the first accepted one. missing names a request it could not honour. */
 /** The Details line of a start's answer: the command and pid of a start on this machine, or the queue item a runner will take. */
@@ -36,20 +33,17 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
   const [repo, setRepo] = useState("");
   const [choices, setChoices] = useState<RepoChoice[] | null>(null);
   const [missing, setMissing] = useState<string | null>(null);
-  const [provider, setProvider] = useState("");
-  const [roles, setRoles] = useState<RoleModels>({});
+  const [choice, setChoice] = useState<RunChoice>(NO_CHOICE); // the provider and the models
   const [checking, setChecking] = useState(false);
   const [contract, setContract] = useState<ContractView | null>(null);
   const [budget, setBudget] = useState("");
   const [split, setSplit] = useState(false); // #815: --split, off by default
   const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts; the Goals page (#goals) follows it
-  const [providers, setProviders] = useState<ProviderRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState<{ command: string; goal?: boolean } | null>(null);
   const [caps, setCaps] = useState<WorkCaps | null>(null); // what this Hub can do (GET /v1/work caps); null from an older server: Start stays on
   const sw = useStartWatch(); // after the click answers: starting, then running, or the CLI's refusal on this screen (never "started" for a refusal)
-  useEffect(() => { getProviders().then((p) => setProviders(p.providers.filter((x) => x.installed))).catch(() => setProviders([])); }, []);
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
@@ -62,7 +56,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
     }
     if (!open && d.open) d.close();
   }, [open, defaultRepo, origins]);
-  const options = () => { const r = pickRoles(roles); return { repo, ...(provider ? { provider } : {}), ...(Object.keys(r).length ? { roles: r } : {}), ...(budget.trim() ? { budget: budget.trim() } : {}), ...(goal ? { program: true } : split ? { split: true } : {}) }; };
+  const options = () => ({ repo, ...choiceOptions(choice), ...(budget.trim() ? { budget: budget.trim() } : {}), ...(goal ? { program: true } : split ? { split: true } : {}) });
   const showContract = async (): Promise<void> => {
     setChecking(true); setErr(null); setOk(null); setContract(null);
     try {
@@ -81,15 +75,13 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
   const submit = async (): Promise<void> => {
     setBusy(true); setErr(null); setOk(null); setContract(null);
     try {
-      const r = await startRun(normalizeTarget(target), options());
-      setOk({ command: ackLine(r), goal }); setTarget(""); setGoal(false); onStarted(); void sw.run(() => Promise.resolve(r));
+      const words = normalizeTarget(target), r = await startRun(words, options());
+      setOk({ command: ackLine(r), goal }); setTarget(""); setGoal(false); onStarted();
+      const end = sw.run(() => Promise.resolve(r));
+      if (goal) { goalSetGoing(words); void end.then((v) => { if (v.phase === "refused" || v.phase === "exited") goalNotStarted(words); }); } // the Goals page looks for it until it is there
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   const asIssue = goal && /^[^\s/]+\/[^\s/]+#\d+$/.test(normalizeTarget(target)); // `--program` takes words, not an issue: said here, before anything is sent
-  const opencode = provider === "opencode";
-  const model = (k: keyof RoleModels, label: string, cls?: string) => opencode
-    ? <input className={cls} aria-label={label} value={roles[k] ?? ""} onChange={(e) => setRoles({ ...roles, [k]: e.target.value })} placeholder="Default" />
-    : <select className={cls} aria-label={label} value={roles[k] ?? ""} onChange={(e) => setRoles({ ...roles, [k]: e.target.value })}><option value="">Default</option>{TIERS.map((t) => <option key={t} value={t}>{t}</option>)}</select>;
   const idle = !busy && !checking && !!target.trim() && !!repo && !asIssue;
   const can = canDo("start", caps), queueLine = startQueueLine(caps); // Start is off with the plain reason when this Hub cannot start or queue it
   return (
@@ -109,7 +101,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
             <select value={repo} onChange={(e) => { setRepo(e.target.value); setMissing(null); }}>{choices === null ? <option value="">Loading</option> : choices.length === 0 ? <option value="">No checkout on this machine</option> : choices.map((c) => <option key={c.value} value={c.value}>{c.label === c.value ? c.label : `${c.label} (${c.value})`}</option>)}</select>
           </label>
           <label>Stop at this cost (USD)<input inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="No cap" /></label>
-          <label>Model for the build{model("dev", "Model for the build")}</label>
+          <label>Model for the build<ModelField role="dev" name="Model for the build" value={choice} onChange={setChoice} /></label>
         </div>
         <label style={{ display: "grid", gridTemplateColumns: "18px minmax(0,1fr)", gap: "2px 10px", fontSize: 14, cursor: "pointer" }}>
           <input type="checkbox" checked={goal} onChange={(e) => setGoal(e.target.checked)} aria-describedby="nw-goal" style={{ width: 16, height: 16, marginTop: 3 }} /> Work on this as a long goal, in parts
@@ -119,10 +111,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
         <details>
           <summary>More options</summary>
           <div className="fields" style={{ marginTop: 12 }}>
-            <label>Provider
-              <select value={provider} onChange={(e) => setProvider(e.target.value)}><option value="">Default</option>{providers.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}</select>
-            </label>
-            {ROLES.filter((r) => r.key !== "dev").map((r) => <label key={r.key}>{r.label} model{model(r.key, `${r.label} model`)}</label>)}
+            <RunChoices value={choice} onChange={setChoice} roles={ROLES.filter((r) => r.key !== "dev")} />
             <label><input type="checkbox" checked={split && !goal} disabled={goal} onChange={(e) => setSplit(e.target.checked)} /> Split: when Loki reads the task as several separate pieces of work, build them as ordered parts</label>
           </div>
         </details>

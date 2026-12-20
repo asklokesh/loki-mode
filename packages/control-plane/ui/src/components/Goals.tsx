@@ -12,6 +12,7 @@ import { href, useRoute, withQuery } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
 import { Icon, type IconId } from "./Icon";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
+import { choiceOptions, NO_CHOICE, RunChoices, type RunChoice } from "./RunChoices";
 import { EmptyState, Loading } from "./Shell";
 
 // ---- the routes' answers: the program object of `loki status --json` (loki-ts/src/commands/status.ts ProgramStatus) and what the Hub adds ----
@@ -24,9 +25,10 @@ export interface GoalLine { id: string; text: string; state: "open" | "proven" |
 export interface Goal {
   program_id: string; goal: string; repo: string; change_id?: string; record: string; wave: number; state: "running" | "waiting" | "stopped" | "finished" | "unknown";
   waiting_for: { reason: string; resets_at: string | null } | null; parts: GoalPart[];
-  /** lines: every promised line. Absent from a status that only counts them: the page then gives the counts and the dropped lines. */
+  /** lines: every promised line, with its words. Absent from an older Loki, which only counts them: the page then gives the counts and the dropped lines. */
   acceptance: { proven: number; total: number; open: number; dropped: { id: string; text: string; reason: string | null }[]; lines?: GoalLine[] };
-  questions: { part: string; run_id: string; question: string; answer_with: string }[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
+  /** answered: the answer given on this page, kept until the machine no longer lists the question (Goals below) */
+  questions: { part: string; run_id: string; question: string; answer_with: string; answered?: string }[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
   elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string; pull_request?: { url: string; draft: boolean | null } | null;
   held?: string | null; /** what the record says it should be doing (stopped: a person or Loki stopped it, and only a person continues it), and why it stopped or is held */ wanted?: string | null; stop_reason?: string | null;
 }
@@ -45,64 +47,84 @@ const s = (n: number): string => (n === 1 ? "" : "s");
 function stoppedLine(why: string | null | undefined): string {
   if (!why) return "Stopped: nothing is working on it now.";
   if (/^stopped by you\b/.test(why)) return "Stopped by you.";
+  if (/^stopped by a signal\b/.test(why)) return "Stopped: the program working on it was ended.";
   const rounds = /^(\d+) rounds in a row closed no goal line/.exec(why)?.[1];
   return `Stopped: ${rounds ? `${rounds} rounds in a row proved nothing new` : firstSentence(why.replace(/\s*;.*$/s, "").replace(/\s*\(.*\)\s*$/s, "")).replace(/[.\s]+$/, "")}.`;
 }
-/** What a person has to do before the goal can go on, or null. A goal whose process ended with a question open waits for the answer; one that was stopped
- *  waits for nothing: it takes an answer only after someone continues it. */
-export function waitsFor(g: Goal): string | null {
+/** What a person has to do before the goal can go on: say, the words after "Waiting for you:", and how, the step to take. */
+export interface Wait { kind: "question" | "folder" | "login" | "credit" | "limit"; say: string; how: string }
+/** The questions nobody answered yet, here or anywhere. */
+const openQuestions = (g: Goal): Goal["questions"] => g.questions.filter((q) => q.answered === undefined);
+/** What the goal waits for a person to do, or null. A goal whose process ended with a question open waits for the answer; one that was stopped waits for
+ *  nothing: it takes an answer only after someone continues it. */
+export function waitsFor(g: Goal): Wait | null {
   if (g.state === "finished" || g.wanted === "stopped") return null;
-  if (g.questions.length) return `${g.questions.length} question${s(g.questions.length)}`;
-  if (g.held) return "a decision about a repository";
-  const why = `${g.waiting_for?.reason ?? ""} ${g.stop_reason ?? ""}`;
-  if (/\blogin\b/.test(why)) return "sign in to your AI provider again";
-  if (/provider credit/.test(why)) return "add credit with your AI provider";
-  if (/the user's cap/.test(why)) return "it reached the spending limit you set";
-  return g.waiting_for?.reason === "an answer" ? "an answer" : null;
+  const qs = openQuestions(g).length, on = g.state === "stopped" ? "then continue the goal here" : "and the goal goes on", why = `${g.waiting_for?.reason ?? ""} ${g.stop_reason ?? ""}`;
+  if (qs) return { kind: "question", say: `${qs} question${s(qs)}`, how: g.state === "stopped" ? "Answer below, then continue the goal." : "Answer below. Parts that do not depend on it go on." };
+  if (g.held) return { kind: "folder", say: "a decision about a repository", how: `See below what it needs, ${on}. Finished parts are kept.` };
+  if (/\blogin\b/.test(why)) return { kind: "login", say: "sign in to your AI provider again", how: `Open a terminal on this computer and sign in to the AI tool Loki uses there (for Claude, run claude auth login), ${on}. Finished parts are kept.` };
+  if (/provider credit/.test(why)) return { kind: "credit", say: "add credit with your AI provider", how: `The account Loki uses has none left. Add some on your AI provider's billing page, ${on}. Finished parts are kept.` };
+  if (/the user's cap/.test(why)) return { kind: "limit", say: "the spending limit you set is used up", how: "Set a new limit below to go on. Finished parts are kept." };
+  return null;
 }
 /** Parts that still count: one planned again in a later round is replaced by its newer self. */
 const liveParts = (g: Goal): GoalPart[] => g.parts.filter((p) => p.state !== "superseded");
-const notProven = (g: Goal): number => g.acceptance.total - g.acceptance.proven - g.acceptance.dropped.length;
+const running = (g: Goal): number[] => liveParts(g).flatMap((p, i) => (p.state === "running" ? [i + 1] : []));
+/** Stopped by a person while Loki still works on it: no process is signalled, so the part or the planning that is under way ends first, and costs money until then. */
+export const stopping = (g: Goal): boolean => g.wanted === "stopped" && g.state !== "finished" && g.opened_by.alive === true;
+/** Stopped, with nothing at work: the only time it can be continued. */
+export const isStopped = (g: Goal): boolean => !stopping(g) && g.state !== "finished" && (g.state === "stopped" || g.wanted === "stopped");
+/** The promised lines, counted. changed: lines whose proof the Hub found changed after it was sealed; they are not counted as proven. */
+export function countOf(g: Goal): { proven: number; changed: number; open: number; dropped: number; total: number } {
+  const a = g.acceptance, dropped = a.dropped.length, changed = (a.lines ?? []).filter((l) => brokenProof(g, l)).length;
+  return { proven: a.proven - changed, changed, open: a.total - a.proven - dropped, dropped, total: a.total };
+}
+const listed = (xs: readonly (string | number)[]): string => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : String(xs[0] ?? ""));
+const partNames = (now: number[]): string => `part${s(now.length)} ${listed(now)}`;
 
 /** The one plain sentence of a goal. */
 export function sentenceOf(g: Goal): string {
-  const a = g.acceptance, dropped = a.dropped.length, parts = liveParts(g), done = parts.filter((p) => p.state === "done").length, wait = waitsFor(g);
+  const c = countOf(g), parts = liveParts(g), done = parts.filter((p) => p.state === "done").length, wait = waitsFor(g), now = running(g);
   if (g.state === "finished") {
-    if (!a.total) return "Finished. It wrote down no lines to prove.";
-    const open = notProven(g), and = dropped ? ` and ${dropped} dropped` : "";
-    return open > 0 ? `Finished with ${open} line${s(open)} not proven${and}.` : `Finished: ${a.proven} of ${a.total} line${s(a.total)} proven${and}.`;
+    if (!c.total) return "Finished. It wrote down no lines to prove.";
+    const and = c.dropped ? ` and ${c.dropped} dropped` : "", check = `${c.changed} proof${c.changed === 1 ? " was changed afterwards and needs" : "s were changed afterwards and need"} a check`;
+    if (c.open > 0) return `Finished with ${c.open} line${s(c.open)} not proven${and}.${c.changed ? ` Also, ${check}.` : ""}`;
+    return c.changed ? `Finished, but ${check}.` : `Finished: ${c.proven} of ${c.total} line${s(c.total)} proven${and}.`;
   }
-  if (wait) return `Waiting for you: ${wait}.`;
-  if (g.state === "stopped") return stoppedLine(g.stop_reason);
+  if (wait) return `Waiting for you: ${wait.say}.`;
+  if (stopping(g)) return now.length ? `Stopping. ${partNames(now).replace(/^p/, "P")} of ${parts.length} ${now.length === 1 ? "is" : "are"} still running.` : "Stopping. Loki is ending the step it is on.";
+  if (isStopped(g)) return stoppedLine(g.stop_reason);
   if (g.state === "unknown") return `Started on another computer (${g.opened_by.host}), so this page cannot tell whether it is running.`;
   if (g.state === "waiting") {
     const w = g.waiting_for, at = w?.resets_at ? Date.parse(w.resets_at) : NaN;
+    if (w?.reason === "an answer") return openQuestions(g).length || !g.questions.length ? "Waiting for an answer." : "Your answer was sent. Loki reads it before the next round of parts.";
     if (w?.reason !== "usage_limit") return `Waiting: ${w?.reason ?? "for its next step"}.`;
     return `Waiting for your AI provider's usage limit to reset${Number.isFinite(at) ? `, ${new Date(at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : ""}.`;
   }
-  const now = parts.flatMap((p, i) => (p.state === "running" ? [i + 1] : []));
-  if (now.length) return `Working on part${s(now.length)} ${now.length > 1 ? `${now.slice(0, -1).join(", ")} and ${now[now.length - 1]}` : now[0]} of ${parts.length}.`;
+  if (now.length) return `Working on ${partNames(now)} of ${parts.length}.`;
   return parts.length ? `Planning the next parts. ${done} of ${parts.length} ${parts.length === 1 ? "is" : "are"} done.` : "Planning the first parts.";
 }
 /** What to do now, with no command in it: `loki status` words its own next step for a terminal, and that text is under Details. */
 export function nextOf(g: Goal): string {
-  if (g.state === "finished") return g.pull_request ? "Nothing more will run. Review the pull request when you are ready." : "Nothing more will run. Each part below carries its own proof.";
-  if (g.questions.length && waitsFor(g)) return g.state === "stopped" ? "Answer below, then continue the goal." : "Answer below. Parts that do not depend on it go on.";
-  if (waitsFor(g)) return g.state === "stopped" ? "Put that right, then continue the goal. Finished parts are kept." : "Put that right, and the goal goes on.";
-  if (g.state === "stopped") return "Continue it when you like. Finished parts are kept.";
+  if (g.state === "finished") return countOf(g).changed ? "Nothing more will run. Look at the lines marked Check this before you rely on the result."
+    : g.pull_request ? "Nothing more will run. Review the pull request when you are ready." : "Nothing more will run. Each finished part below carries its own proof.";
+  const wait = waitsFor(g); if (wait) return wait.how;
+  if (stopping(g)) return `No new part starts. When ${running(g).length === 0 ? "that step ends" : running(g).length === 1 ? "that part ends" : "those parts end"}, you can continue the goal.`;
+  if (isStopped(g)) return "Continue it when you like. Finished parts are kept.";
   if (g.state === "unknown") return "Open the Hub on that computer to follow it.";
   return g.state === "waiting" ? "Nothing to do. It goes on by itself." : "Nothing to do now.";
 }
 type Tone = "ok" | "warn" | "run" | "idle";
 /** The chip of a goal, and the icon beside it. The colours are the one chip rule's (labelClass). */
 export function chipOf(g: Goal): { word: string; cls: string; tone: Tone; icon: IconId } {
-  if (g.state === "finished") return g.acceptance.total > 0 && g.acceptance.proven === g.acceptance.total ? { word: "Finished", cls: labelClass("VERIFIED"), tone: "ok", icon: "done" } : { word: "Finished", cls: labelClass("PARTIAL"), tone: "warn", icon: "why" };
+  if (g.state === "finished") return g.acceptance.total > 0 && countOf(g).proven === g.acceptance.total ? { word: "Finished", cls: labelClass("VERIFIED"), tone: "ok", icon: "done" } : { word: "Finished", cls: labelClass("PARTIAL"), tone: "warn", icon: "why" };
   if (waitsFor(g)) return { word: "Needs you", cls: labelClass("BLOCKED"), tone: "warn", icon: "inbox" };
+  if (stopping(g)) return { word: "Stopping", cls: labelClass(""), tone: "run", icon: "pause" };
+  if (isStopped(g)) return { word: "Stopped", cls: labelClass(""), tone: "idle", icon: "pause" };
   if (g.state === "running") return { word: "Running", cls: labelClass("RUNNING"), tone: "run", icon: "run" };
-  if (g.state === "stopped") return { word: "Stopped", cls: labelClass(""), tone: "idle", icon: "pause" };
   return g.state === "waiting" ? { word: "Waiting", cls: labelClass(""), tone: "idle", icon: "run" } : { word: "Not known", cls: labelClass(""), tone: "idle", icon: "why" };
 }
-const rank = (g: Goal): number => (waitsFor(g) ? 0 : { stopped: 1, running: 2, waiting: 2, unknown: 3, finished: 4 }[g.state]);
+const rank = (g: Goal): number => (waitsFor(g) ? 0 : isStopped(g) || stopping(g) ? 1 : { stopped: 1, running: 2, waiting: 2, unknown: 3, finished: 4 }[g.state]);
 /** The goals that wait for a person first, then the stopped, the working and the finished ones; as read among equals. */
 export const inOrder = (gs: readonly Goal[]): Goal[] => gs.map((g, i) => ({ g, i })).sort((a, b) => rank(a.g) - rank(b.g) || a.i - b.i).map((x) => x.g);
 /** What it cost so far. A run without a price is named, never counted as nothing. */
@@ -113,8 +135,9 @@ export function costOf(g: Goal): string {
 }
 /** The registry's own word on long goals: code only until a real run is recorded (loki-ts/src/cli/registry.ts, `loki start --program`). */
 export const unprovenYet = (): boolean => { const f = REGISTRY.find((c) => c.name === "start")?.flags?.find((x) => x.name === "--program"); return !f || evidenceOf(f).cls === "code-only"; };
-export const NEW_LINE = "Long goals are new: no run on a real project has been recorded yet. Every part still carries its own proof.";
+export const NEW_LINE = "Long goals are new: no run on a real project has been recorded yet. Each finished part carries its own proof.";
 export const NONE = "No long goal on this machine. Start one from New work: tick \"Work on this as a long goal, in parts\".";
+const STARTING = "Starting your goal. It shows here as soon as Loki has opened it.";
 export const NOT_HERE = "Goals are read from the folders on the machine that serves the Hub, so open the Hub there.";
 
 // ---- one goal ----
@@ -126,20 +149,22 @@ const PartName = ({ p }: { p: GoalPart }) => (p.run ? <a className="lnk" style={
 /** The label of a part's result: the Hub's own when it has the run (it checks the receipt), else the receipt's. None while it has no result, and none for a
  *  lost part, whose proof was for work that is gone. */
 const resultOf = (p: GoalPart): string | null => { const l = p.run?.label ?? p.label ?? null; return p.run_id && p.state !== "lost" && l && l.toUpperCase() !== "RUNNING" ? l : null; };
+/** A line counted as proven whose proof the Hub found changed after it was sealed. */
+const brokenProof = (g: Goal, l: GoalLine): boolean => l.state === "proven" && !!l.proven_by && tampered(partOf(g, l.proven_by.part, l.proven_by.receipt));
 const tampered = (p: GoalPart | undefined): boolean => /^TAMPERED/i.test(p ? resultOf(p) ?? "" : "");
 
 function Promises({ g }: { g: Goal }) {
-  const a = g.acceptance, lines: GoalLine[] | null = a.lines ?? null, over = g.state === "finished";
+  const a = g.acceptance, n = countOf(g), lines: GoalLine[] | null = a.lines ?? null, over = g.state === "finished";
   const say: Record<GoalLine["state"], string> = { proven: "Proven", open: over ? "Not proven" : "Not proven yet", dropped: "Dropped" };
   const rows = lines ?? a.dropped.map((d): GoalLine => ({ ...d, state: "dropped", proven_by: null }));
   return (
     <div className="card">
-      <div className="ihead"><h3>What the goal promised</h3>{a.total ? <span className="dim" style={FG2}>{a.proven} of {a.total} proven</span> : null}</div>
+      <div className="ihead"><h3>What the goal promised</h3>{a.total ? <span className="dim" style={FG2}>{n.proven} of {n.total} proven{n.changed ? `, ${n.changed} to check` : ""}</span> : null}</div>
       {a.total === 0 ? <p className="plain">{over ? "No line was written down for this goal." : "Loki writes the lines here when it plans the first parts."}</p>
-        : lines ? null : <p className="plain">{notProven(g) ? `${notProven(g)} ${notProven(g) === 1 ? "line is" : "lines are"} not proven${over ? "" : " yet"}. ` : ""}The words of each line are in the goal's own record, named under Details.</p>}
+        : lines ? null : <p className="plain">{n.open ? `${n.open} ${n.open === 1 ? "line is" : "lines are"} not proven${over ? "" : " yet"}. ` : ""}The words of each line are in the goal's own record, named under Details.</p>}
       {rows.length ? (
         <ul className="lines" style={{ listStyle: "none", padding: 0, marginBottom: 0 }}>{rows.map((l) => {
-          const by = l.proven_by ? partOf(g, l.proven_by.part, l.proven_by.receipt) : undefined, broken = l.state === "proven" && tampered(by);
+          const by = l.proven_by ? partOf(g, l.proven_by.part, l.proven_by.receipt) : undefined, broken = brokenProof(g, l);
           return (
             <li key={l.id} className="ln">
               <span className={`st ${l.state === "proven" ? (broken ? "warn" : "ok") : "idle"}`}>{l.state === "proven" ? <Icon id={broken ? "why" : "done"} /> : l.state === "dropped" ? <Icon id="x" /> : null}</span>
@@ -155,17 +180,25 @@ function Promises({ g }: { g: Goal }) {
   );
 }
 
-const GROUPS: { name: string; has: GoalPart["state"][]; tone: Tone; icon: IconId | null }[] = [
-  { name: "Running", has: ["running"], tone: "run", icon: null }, { name: "Done", has: ["done"], tone: "ok", icon: "done" },
-  { name: "Not started", has: ["not started"], tone: "idle", icon: null }, { name: "Held or lost", has: ["held", "lost"], tone: "warn", icon: "pause" },
+const GROUPS: { name: string; /** once the goal is finished */ over?: string; /** while it is stopped */ still?: string; has: GoalPart["state"][]; tone: Tone; icon: IconId | null }[] = [
+  { name: "Running", still: "Stopped midway", has: ["running"], tone: "run", icon: null }, { name: "Done", has: ["done"], tone: "ok", icon: "done" },
+  { name: "Not started", has: ["not started"], tone: "idle", icon: null }, { name: "Needs another try", over: "Left out of the result", has: ["held", "lost"], tone: "warn", icon: "pause" },
 ];
-/** Why a part stands where it stands, in plain words; a record's own note is kept, with part names in place of their ids. */
+/** Why a part stands where it stands, in plain words, worked out from its state: the record's own note is written for a terminal, and is under Details. */
 function noteOf(g: Goal, p: GoalPart): string | null {
-  const waits = /^waits on (.+)$/.exec(p.note ?? "")?.[1];
-  if (waits) return `Waits for ${waits.split(", ").map((id) => partOf(g, id)?.title ?? id).join(", ")}.`;
-  if (/its process is gone/.test(p.note ?? "")) return "It stopped with the goal, and goes on when you continue it.";
-  if (p.note) return p.note;
-  return p.state === "held" ? "Its result was not proven, so Loki plans it again." : p.state === "lost" ? "Its work is no longer on the goal's branch, so Loki plans it again." : null;
+  const note = p.note ?? "", over = g.state === "finished", waits = /^waits on (.+?)(?:, which did not land)?$/.exec(note)?.[1], names = waits && listed(waits.split(", ").map((id) => partOf(g, id)?.title ?? id));
+  if (p.state === "done") return null;
+  if (p.state === "lost") return `Its work is no longer on the goal's branch${over ? "" : ", so Loki plans it again"}.`;
+  if (p.state === "running") return /its process is gone/.test(note) || isStopped(g) ? "It stopped with the goal, and goes on when you continue it." : null;
+  if (p.state === "held") {
+    const q = over ? undefined : g.questions.find((x) => x.run_id === p.run_id), l = resultOf(p);
+    if (q) return q.answered === undefined ? "It needs your answer." : "Your answer was sent, so Loki plans it again.";
+    if (names) return over ? `It needed ${names} first.` : `It needs ${names} first, so Loki plans it again.`;
+    if (l === "VERIFIED" || /^VERIFIED on its own base/.test(note)) return `Finished and proven, but it did not fit with the other parts${over ? "" : ", so Loki builds it again"}.`;
+    return `${l ? "Its result was not proven" : "It ended without a result"}${over ? "" : ", so Loki plans it again"}.`;
+  }
+  if (names) return `Waits for ${names}.`;
+  return p.run_id && !over ? "It did not finish before the goal paused, and runs again when the goal goes on." : null;
 }
 function Parts({ g }: { g: Goal }) {
   const live = liveParts(g), done = live.filter((p) => p.state === "done").length, again = g.parts.length - live.length;
@@ -173,14 +206,14 @@ function Parts({ g }: { g: Goal }) {
     <div className="card">
       <div className="ihead"><h3>Parts</h3>{live.length ? <span className="dim" style={FG2}>{done} of {live.length} done</span> : null}</div>
       {live.length === 0 ? <p className="plain">{g.state === "finished" ? "No part was recorded." : "Loki is still planning. Each part shows here as soon as it is planned."}</p> : null}
-      {GROUPS.map(({ name, has, tone, icon }) => { const ps = live.filter((p) => has.includes(p.state)); return ps.length === 0 ? null : (
+      {GROUPS.map(({ name, over, still, has, tone, icon }) => { const ps = live.filter((p) => has.includes(p.state)); return ps.length === 0 ? null : (
         <div key={name} className="blk" style={{ marginTop: 18 }}>
-          <h4 style={{ margin: 0 }}>{name}</h4>
+          <h4 style={{ margin: 0 }}>{(g.state === "finished" ? over : isStopped(g) ? still : null) ?? name}</h4>
           <ul className="lines" style={{ listStyle: "none", padding: 0, marginBottom: 0 }}>{ps.map((p) => {
             const label = resultOf(p), note = noteOf(g, p);
             return (
               <li key={`${p.wave}-${p.id}`} className="ln">
-                <span className={`st ${tone}`}>{icon ? <Icon id={icon} /> : null}</span>
+                <span className={`st ${tone === "run" && isStopped(g) ? "idle" : tone}`}>{icon ? <Icon id={icon} /> : null}</span>
                 <span className="clip"><PartName p={p} /></span>
                 {label ? <span className={labelClass(label)}>{labelText(label)}</span> : <span />}
                 {note ? <span className="why clip">{note}</span> : null}
@@ -196,8 +229,11 @@ function Parts({ g }: { g: Goal }) {
 
 /** What waits for a person: one question at a time with its answers, the others named below it. The answer goes into the goal's own record, where the next
  *  round reads it (a part's run is never started again by hand, so this is not the run page's QuestionCard, which does that). */
-function Waiting({ g, onActed }: { g: Goal; onActed?: () => void }) {
-  const [at, setAt] = useState<string | null>(null), wait = waitsFor(g), qs = wait ? g.questions : [], q = qs.find((x) => x.run_id === at) ?? qs[0] ?? null;
+function Waiting({ g, onActed, onAnswered }: { g: Goal } & Pick<Acts, "onActed" | "onAnswered">) {
+  const [at, setAt] = useState<string | null>(null), wait = waitsFor(g), qs = wait ? g.questions : g.questions.filter((x) => x.answered !== undefined);
+  // the question on screen stays while it is open, whatever a newer read puts before it: nobody answers a question that was swapped under their hand
+  const q = qs.find((x) => x.run_id === at) ?? openQuestions(g).find((x) => qs.includes(x)) ?? null, on = q?.run_id ?? null;
+  useEffect(() => { setAt(on); }, [on]);
   const source = (q && g.parts.find((p) => p.run_id === q.run_id)?.run?.source_id) || null, id = q?.run_id ?? null;
   const [card, setCard] = useState<{ id: string; card: Card | null } | null>(null); // the run's own card: the offered answers and the whole question
   useEffect(() => {
@@ -206,32 +242,34 @@ function Waiting({ g, onActed }: { g: Goal; onActed?: () => void }) {
     getRunDetail(source, id).then((d) => { if (alive) setCard({ id, card: cardOf(d.question, (d as { blocked_question?: string | null }).blocked_question) }); }).catch(() => { if (alive) setCard({ id, card: null }); });
     return () => { alive = false; };
   }, [source, id]);
-  const [text, setText] = useState(""), [own, setOwn] = useState(false), [busy, setBusy] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null), said = useRef<HTMLParagraphElement>(null);
-  useEffect(() => { setText(""); setOwn(false); }, [id]);
+  const [drafts, setDrafts] = useState<Record<string, { text: string; own: boolean }>>({}), { text, own } = drafts[on ?? ""] ?? { text: "", own: false }; // one for each question, so moving between them loses nothing
+  const write = (d: Partial<{ text: string; own: boolean }>): void => { if (on) setDrafts((all) => ({ ...all, [on]: { ...(all[on] ?? { text: "", own: false }), ...d } })); };
+  const [busy, setBusy] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean; on: string } | null>(null), said = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (msg) said.current?.focus(); }, [msg]);
-  if (!wait && !msg) return null;
-  const note = msg ? <p ref={said} tabIndex={-1} className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null;
+  if (!msg && !q && wait?.kind !== "folder") return null; // a sign-in, credit or the limit: the card above says what to do, and the one below does it
+  const note = msg && (!msg.bad || msg.on === on) ? <p ref={said} tabIndex={-1} className={`msg${msg.bad ? " bad" : ""}`} role="status">{on && msg.on !== on ? "Your answer to the question before this one was sent." : msg.t}</p> : null;
   if (!q) {
     const [what, how] = (g.held ?? "").split(/ Tell Loki where its checkout is: /), cmd = how?.replace(/, then run loki start$/, ""), up = (x: string): string => x.charAt(0).toUpperCase() + x.slice(1);
     return (
       <div className="card lead"><h3>Waiting on you</h3>
-        {!wait ? <p className="plain">Nothing more now.</p> : <p className="plain">{up(g.held ? what! : wait)}{g.held ? "" : "."}</p>}
+        {!wait ? <p className="plain">Nothing more now.</p> : <p className="plain">{up(g.held ? what! : wait.say)}{g.held ? "" : "."}</p>}
         {cmd ? <><p className="plain">Tell Loki where that repository is. Run this in the goal's folder, with the other folder's path filled in:</p><div className="raw">{cmd}</div></> : null}
         {note}
       </div>
     );
   }
-  const part = partOf(g, q.part), rest = qs.filter((x) => x !== q), c = card?.id === q.run_id ? card.card : null, choices = c?.choices ?? [], typed = own || !(choices.length || c?.decidable);
+  const part = partOf(g, q.part), rest = openQuestions(g).filter((x) => x !== q), c = card?.id === q.run_id ? card.card : null, choices = c?.choices ?? [], typed = own || text !== "" || !(choices.length || c?.decidable);
   const send = async (body: { text: string } | { decide: true }): Promise<void> => {
     setBusy(true); setMsg(null);
-    try { const { applies } = await post(g, "answer", { run_id: q.run_id, ...body }); setMsg({ t: `${"decide" in body ? "Loki will decide, and tells you what it chose." : "Answer sent."} ${applies ?? ""}`.trim(), bad: false }); onActed?.(); }
-    catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); }
+    try { const { applies } = await post(g, "answer", { run_id: q.run_id, ...body }); setMsg({ t: `${"decide" in body ? "Loki will decide, and tells you what it chose." : "Your answer was sent."} ${applies ?? ""}`.trim(), bad: false, on: q.run_id }); onAnswered?.(g, q.run_id, "decide" in body ? "Let Loki decide" : body.text); onActed?.(); }
+    catch (e) { setMsg({ t: (e as Error).message, bad: true, on: q.run_id }); } finally { setBusy(false); }
   };
   return (
     <div className="card lead">
       <h3>Waiting on you</h3>
       {part ? <p className="sub" style={FG2}>About the part: {part.title}</p> : null}
       <p className="plain qsum" style={{ marginTop: 12, fontWeight: 600 }}>{c?.summary ?? q.question}</p>
+      {q.answered !== undefined ? <p className="plain">You answered: <b>{q.answered}</b></p> : <>
       {choices.length || c?.decidable ? (
         <div className="btns qchoices">
           {choices.map((x) => <button key={x} type="button" className="btn qbtn" disabled={busy} onClick={() => void send({ text: x })}>{x}</button>)}
@@ -241,15 +279,16 @@ function Waiting({ g, onActed }: { g: Goal; onActed?: () => void }) {
       {c?.decidable ? <p className="qhelp" style={FG2}>Let Loki decide: it picks the safest option from the goal and the project, and tells you what it chose.</p> : null}
       {typed ? (
         <form onSubmit={(e) => { e.preventDefault(); if (text.trim() && !busy) void send({ text: text.trim() }); }}>
-          <label className="f">Your answer<textarea className="inp" style={{ minHeight: 76, fontWeight: 400 }} value={text} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" /></label>
+          <label className="f">Your answer<textarea className="inp" style={{ minHeight: 76, fontWeight: 400 }} value={text} onChange={(e) => write({ text: e.target.value })} placeholder="Say it in a sentence or two" /></label>
           <div className="btns"><button type="submit" className="btn pri" disabled={busy || !text.trim()}>Send the answer</button></div>
         </form>
-      ) : <button type="button" className="linkish" disabled={busy} onClick={() => setOwn(true)}>Write your own answer</button>}
+      ) : <button type="button" className="linkish" disabled={busy} onClick={() => write({ own: true })}>Write your own answer</button>}
+      </>}
       {c && hasMore(c) ? <details className="qdetails"><summary>Details</summary><div className="raw">{c.details}</div></details> : null}
       {note}
       {rest.length ? (
         <div className="blk"><h4 style={{ margin: 0 }}>Also waiting</h4>
-          <ul className="plainlist">{rest.map((x) => <li key={x.run_id}>{x.question} <button type="button" className="linkish" style={{ marginTop: 0 }} onClick={() => setAt(x.run_id)} aria-label={`Answer this one: ${x.question}`}>Answer this one</button></li>)}</ul>
+          <ul className="plainlist">{rest.map((x) => <li key={x.run_id}>{x.question} <button type="button" className="linkish" style={{ marginTop: 0 }} disabled={busy} onClick={() => setAt(x.run_id)} aria-label={`Answer this one: ${x.question}`}>Answer this one</button></li>)}</ul>
         </div>
       ) : null}
     </div>
@@ -257,65 +296,85 @@ function Waiting({ g, onActed }: { g: Goal; onActed?: () => void }) {
 }
 
 /** An action on a goal. repo names its folder, because the same goal may be open in two. The answer's own sentence says when Loki reads it. */
-async function post(g: Goal, verb: "steer" | "answer" | "stop", body: object): Promise<{ applies?: string }> {
+async function post(g: Goal, verb: "steer" | "answer" | "stop", body: object): Promise<{ applies?: string; effect?: string }> {
   const t = authToken();
   const res = await fetch(`${(globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? ""}/v1/programs/${encodeURIComponent(g.program_id)}/${verb}`, { method: "POST", headers: { "content-type": "application/json", ...(t ? { authorization: `Bearer ${t}` } : {}) }, body: JSON.stringify({ ...body, repo: g.repo }) });
   await failIfNotOk(res);
-  return (await res.json().catch(() => ({}))) as { applies?: string };
+  return (await res.json().catch(() => ({}))) as { applies?: string; effect?: string };
 }
 
-/** What a person did, for the loader: stopped it, set it going again, or anything else worth reading the goal again for. */
-interface Acts { onStopped?: (g: Goal) => void; onContinued?: (g: Goal) => void; onActed?: () => void }
-/** Tell it something, stop it, or continue a stopped one. */
-function StepIn({ g, onStopped, onActed, onContinued }: { g: Goal } & Acts) {
-  const [text, setText] = useState(""), [busy, setBusy] = useState(false), [asking, setAsking] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
-  const sw = useStartWatch(), stop = useRef<HTMLButtonElement>(null), sure = useRef<HTMLButtonElement>(null), was = useRef(false), n = steerLength(text), over = n > STEER_MAX;
-  useEffect(() => { if (asking) sure.current?.focus(); else if (was.current) stop.current?.focus(); was.current = asking; }, [asking]);
-  if (g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host)) return null;
-  const act = async (f: () => Promise<string>): Promise<void> => {
-    setBusy(true); setMsg(null);
-    try { setMsg({ t: await f(), bad: false }); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setAsking(false); }
-  };
+/** What a person did, for the loader: stopped it, set it going again (null: that start was refused), answered a question, or anything else worth reading again for. */
+interface Acts { onStopped?: (g: Goal) => void; onContinued?: (g: Goal, going: boolean) => void; onAnswered?: (g: Goal, run: string, text: string) => void; onActed?: () => void }
+
+const AMOUNT = /^(?:[1-9][0-9]{0,5}|0)(?:\.[0-9]{1,2})?$/; // what POST /v1/start takes (server/spawn.ts BUDGET)
+/** Continue a stopped goal. The goal's record keeps its parts and its answers, not the limit, the provider or the models of the start before: they are asked
+ *  for again here, and a goal held at its limit does not go on until a person sets a new one or says there is none. */
+function Continue({ g, going, onContinued, onActed }: { g: Goal; /** set going a moment ago, and the machine has not said so yet */ going: boolean } & Acts) {
+  const sw = useStartWatch(), wait = waitsFor(g), spent = wait?.kind === "limit", left = openQuestions(g).length;
+  const [limit, setLimit] = useState(""), [none, setNone] = useState(false), [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
+  const amount = limit.trim(), wrong = amount !== "" && !(AMOUNT.test(amount) && Number(amount) > 0), busy = sw.busy || going, ready = !busy && !wrong && (!spent || none || amount !== "");
   const goOn = async (): Promise<void> => {
-    setMsg(null);
-    const o = { repo: g.repo, program: true }; // the same goal, as a program, in its own folder: Loki finds its record there and goes on
-    onContinued?.(g);
+    const o = { repo: g.repo, ...choiceOptions(choice), ...(amount && !none ? { budget: amount } : {}), program: true }; // the same goal, as a program, in its own folder: Loki finds its record there and goes on
+    onContinued?.(g, true);
     const v = await sw.run(() => startRun(g.goal, o));
-    if (v.phase !== "refused" && v.phase !== "exited") onActed?.();
+    if (v.phase === "refused" || v.phase === "exited") onContinued?.(g, false); else onActed?.();
+  };
+  const bad = sw.view?.phase === "refused" || sw.view?.phase === "exited";
+  return (
+    <form className="card" onSubmit={(e) => { e.preventDefault(); if (ready) void goOn(); }}>
+      <h3>Continue this goal</h3>
+      <p className="plain">It goes on where it stopped. {!left ? "Parts that are done are not done again." : wait ? "Answer the question first, or it stops there again." : `It left ${left} question${s(left)} open: continue it first, then answer here.`}</p>
+      <div className="fields" style={{ marginTop: 14, maxWidth: 420 }}>
+        <label>{spent ? "New limit, in USD" : "Stop at this cost (USD)"}<input inputMode="decimal" value={limit} disabled={none} onChange={(e) => setLimit(e.target.value)} placeholder={spent ? "More than before" : "No limit"} aria-describedby="goal-limit" aria-invalid={wrong || undefined} /></label>
+      </div>
+      {spent ? <label className="plain" style={{ display: "flex", gap: 10, alignItems: "center", cursor: "pointer" }}><input type="checkbox" checked={none} onChange={(e) => setNone(e.target.checked)} style={{ width: 16, height: 16 }} />Go on with no limit</label> : null}
+      <p className="note" id="goal-limit" style={FG2}>{wrong ? "Write the limit as an amount in dollars, such as 5 or 7.50." : spent ? `What was spent under the old limit counts toward the new one, so set more than that one. Cost so far: ${costOf(g)}.` : "A limit you set before is not carried over, so set it again here if you want one. What was spent under it still counts."}</p>
+      <details><summary>Provider and models</summary>
+        <p className="plain">A provider or a model you chose before is not carried over either. Default is what this folder is set up to use.</p>
+        <div className="fields" style={{ marginTop: 12 }}><RunChoices value={choice} onChange={setChoice} /></div>
+      </details>
+      <div className="btns"><button type="submit" className={`btn${wait && !spent ? "" : " pri"}`} disabled={!ready}>{busy ? "Continuing" : "Continue"}</button></div>
+      {sw.view || going ? <p className={`msg${bad ? " bad" : ""}`} role="status">{sw.view && (bad || sw.view.phase === "queued") ? sw.view.text : "Continuing. Loki reads where it stopped, and the next part shows here when it starts."}</p> : null}
+    </form>
+  );
+}
+/** Tell a goal at work something, or stop it. onStop: it was stopped, and what the route says that does. */
+function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => void } & Acts) {
+  const [text, setText] = useState(""), [busy, setBusy] = useState(false), [asking, setAsking] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
+  const stop = useRef<HTMLButtonElement>(null), sure = useRef<HTMLButtonElement>(null), was = useRef(false), n = steerLength(text), over = n > STEER_MAX;
+  useEffect(() => { if (asking) sure.current?.focus(); else if (was.current) stop.current?.focus(); was.current = asking; }, [asking]);
+  const act = async (f: () => Promise<string | null>): Promise<void> => {
+    setBusy(true); setMsg(null);
+    try { const t = await f(); setMsg(t ? { t, bad: false } : null); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setAsking(false); }
   };
   return (
     <div className="card">
-      {g.state === "stopped" ? (
-        <>
-          <h3>Continue this goal</h3>
-          <p className="plain">It goes on where it stopped. {!g.questions.length ? "Parts that are done are not done again." : waitsFor(g) ? "Answer the question first, or it stops there again." : `It left ${g.questions.length} question${s(g.questions.length)} open: continue it first, then answer here.`}</p>
-          <div className="btns"><button type="button" className={`btn${waitsFor(g) ? "" : " pri"}`} disabled={sw.busy} onClick={() => void goOn()}>{sw.busy ? "Continuing" : "Continue"}</button></div>
-          {sw.view ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.phase === "refused" || sw.view.phase === "exited" || sw.view.phase === "queued" ? sw.view.text : "Continuing. Loki reads where it stopped, and the next part shows here when it starts."}</p> : null}
-        </>
-      ) : (
-        <>
-          <h3>Step in</h3>
-          <form onSubmit={(e) => { e.preventDefault(); if (text.trim() && !over && !busy) void act(async () => { const { applies } = await post(g, "steer", { text: text.trim() }); setText(""); onActed?.(); return `Sent. ${applies ?? "Read before the next round of parts."}`; }); }}>
-            <label className="f" style={{ marginTop: 12 }}>Tell it something
-              <textarea className="inp" style={{ minHeight: 76, fontWeight: 400 }} value={text} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" aria-describedby="goal-tell" /></label>
-            <p className="note" id="goal-tell" style={FG2}>{over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : "Read before the next round of parts."}</p>
-            {asking ? null : <div className="btns"><button type="submit" className="btn" disabled={busy || over || !text.trim()}>Send</button><button type="button" ref={stop} className="btn ghost" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}><Icon id="pause" />Stop</button></div>}
-          </form>
-          {asking ? (
-            <div role="group" aria-label="Stop this goal?" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setAsking(false); } }}>
-              <p className="plain"><b>Stop this goal?</b> No new part starts. A part that is running finishes its own work first.</p>
-              <div className="btns"><button type="button" ref={sure} className="btn bad" disabled={busy} onClick={() => void act(async () => { await post(g, "stop", {}); onStopped?.(g); return "Stopped."; })}>{busy ? "Stopping" : "Stop the goal"}</button><button type="button" className="btn" onClick={() => setAsking(false)}>Keep going</button></div>
-            </div>
-          ) : null}
-        </>
-      )}
+      <h3>Step in</h3>
+      <form onSubmit={(e) => { e.preventDefault(); if (text.trim() && !over && !busy) void act(async () => { const { applies } = await post(g, "steer", { text: text.trim() }); setText(""); onActed?.(); return `Sent. ${applies ?? "Read before the next round of parts."}`; }); }}>
+        <label className="f" style={{ marginTop: 12 }}>Tell it something
+          <textarea className="inp" style={{ minHeight: 76, fontWeight: 400 }} value={text} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" aria-describedby="goal-tell" /></label>
+        <p className="note" id="goal-tell" style={FG2}>{over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : "Read before the next round of parts."}</p>
+        {asking ? null : <div className="btns"><button type="submit" className="btn" disabled={busy || over || !text.trim()}>Send</button><button type="button" ref={stop} className="btn ghost" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}><Icon id="pause" />Stop</button></div>}
+      </form>
+      {asking ? (
+        <div role="group" aria-label="Stop this goal?" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setAsking(false); } }}>
+          <p className="plain"><b>Stop this goal?</b> No new part starts. A part that is running finishes its own work first.</p>
+          <div className="btns"><button type="button" ref={sure} className="btn bad" disabled={busy} onClick={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })}>{busy ? "Stopping" : "Stop the goal"}</button><button type="button" className="btn" onClick={() => setAsking(false)}>Keep going</button></div>
+        </div>
+      ) : null}
       {msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role={msg.bad ? "alert" : "status"}>{msg.t}</p> : null}
     </div>
   );
 }
 
-function Detail({ g, prs, children, ...acts }: { g: Goal; prs: PrStates | null; children?: ReactNode } & Acts) {
-  const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), more = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, kept = g.parts.filter((p) => p.receipt);
+function Detail({ g, prs, going, children, ...acts }: { g: Goal; prs: PrStates | null; going: boolean; children?: ReactNode } & Acts) {
+  // What a stop does, in the route's words, for as long as it is true; the focus goes there, because the button that had it is gone. The same when a goal goes on.
+  const [effect, setEffect] = useState<{ t: string; ending: boolean } | null>(null), now = useRef<HTMLParagraphElement>(null), ending = stopping(g), still = isStopped(g), did = useRef<"stop" | "go" | null>(null);
+  useEffect(() => {
+    if ((did.current === "stop" || (did.current === "go" && !still)) && (!document.activeElement || document.activeElement === document.body)) now.current?.focus();
+    if (going) did.current = "go"; else if (!still || did.current === "stop") did.current = null;
+  }, [effect, still, going]);
+  const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), more = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, kept = g.parts.filter((p) => p.receipt), wrote = g.parts.filter((p) => p.note);
   return (
     <div className="in">
       <a className="back" href={href.hub("goals")}><Icon id="back" />Goals</a>
@@ -328,9 +387,10 @@ function Detail({ g, prs, children, ...acts }: { g: Goal; prs: PrStates | null; 
       <div className="card">
         <span className={chip.cls}>{chip.word}</span>
         <p className="qsum" style={{ marginTop: 12, fontWeight: 600 }} role="status">{sentenceOf(g)}</p>
-        <p className="plain">{nextOf(g)}</p>
+        <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>
       </div>
-      <Waiting g={g} onActed={acts.onActed} />
+      <Waiting g={g} onActed={acts.onActed} onAnswered={acts.onAnswered} />
+      {still ? <Continue g={g} going={going} {...acts} /> : null}
       <Promises g={g} />
       <Parts g={g} />
       {g.pull_request ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
@@ -345,11 +405,12 @@ function Detail({ g, prs, children, ...acts }: { g: Goal; prs: PrStates | null; 
           <dt>Record</dt><dd className="mono">{g.record}</dd>
           <dt>Next, from the command line</dt><dd>{g.next}</dd>
           {g.stop_reason && g.state !== "finished" ? <><dt>Recorded reason</dt><dd>{g.stop_reason}</dd></> : null}
-          {g.state === "stopped" ? <><dt>Continue it from a terminal</dt><dd><span className="cmd">loki start --program</span> with the same goal, in its folder</dd></> : null}
+          {still ? <><dt>Continue it from a terminal</dt><dd><span className="cmd">loki start --program</span> with the same goal, in its folder</dd></> : null}
         </dl>
         {kept.length ? <div className="blk"><h3>Receipts</h3><ul className="plainlist">{kept.map((p) => <li key={`${p.wave}-${p.id}`} className="clip">{p.title}: <span className="mono">{p.receipt}</span></li>)}</ul></div> : null}
+        {wrote.length ? <div className="blk"><h3>What Loki wrote about the parts</h3><ul className="plainlist">{wrote.map((p) => <li key={`${p.wave}-${p.id}`} className="clip">{p.title}: <span className="mono">{p.note}</span></li>)}</ul></div> : null}
       </details>
-      <StepIn g={g} {...acts} />
+      {still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
       {g.change_id && g.parts.some((p) => p.run) ? <p className="note"><a href={href.change(g.change_id)} style={{ ...FG2, textDecoration: "underline" }}>All of its runs, as one change</a></p> : null}
     </div>
   );
@@ -359,21 +420,21 @@ function Detail({ g, prs, children, ...acts }: { g: Goal; prs: PrStates | null; 
 export interface GoalsViewProps extends Acts {
   list: Read<GoalsAnswer>; /** the goal in the address */ id?: string | null; /** its folder, when two hold the same goal */ repo?: string | null; /** that goal, read on its own: its parts then carry their runs */ one?: Read<Goal> | null;
   /** the detail is not on screen until a row is opened (a narrow window) */ narrow?: boolean; now?: number; prs?: PrStates | null; codeOnly?: boolean;
-  onRefresh?: () => void;
+  /** a goal was started a moment ago and the machine does not list it yet */ starting?: boolean; /** the goal on screen was set going again a moment ago */ going?: boolean; onRefresh?: () => void;
 }
 const away = (r: Read<unknown> | null | undefined): boolean => r?.status === 403;
 
-export function GoalsView({ list, id = null, repo = null, one = null, narrow = false, now = Date.now(), prs = null, codeOnly = unprovenYet(), onRefresh, ...acts }: GoalsViewProps) {
+export function GoalsView({ list, id = null, repo = null, one = null, narrow = false, now = Date.now(), prs = null, codeOnly = unprovenYet(), starting = false, going = false, onRefresh, ...acts }: GoalsViewProps) {
   const goals = inOrder(list.data?.programs ?? []), skipped = list.data?.skipped ?? [], row = id ? pick(goals, id, repo) : narrow ? null : goals[0] ?? null;
   const open = one?.data && (row ? keyOf(one.data) === keyOf(row) : one.data.program_id === id) ? one.data : row;
   const fresh = codeOnly ? <p className="note info" style={{ marginTop: 4 }}>{NEW_LINE}</p> : null;
-  const again = <button type="button" className="btn" onClick={onRefresh} disabled={list.loading}>{list.loading ? "Reading" : "Try again"}</button>;
+  const again = <button type="button" className="btn" onClick={onRefresh} disabled={list.loading}>{list.loading ? "Reading" : list.data ? "Refresh" : "Try again"}</button>;
   const skips = skipped.map((k) => <div key={k.repo} className="note warn" role="status">Could not read {k.repo}. {k.why}</div>);
 
   if ((away(list) && !list.data) || (id && away(one) && !open)) return <section className="page"><div className="dwrap"><EmptyState say={NOT_HERE} /></div></section>;
   if (!open && !goals.length && !id) return (
     <section className="page" aria-label="Goals"><div className="dwrap">
-      {list.data ? <>{skips}<EmptyState say={NONE} next={skipped.length ? again : null} />{codeOnly ? <p className="note" style={{ ...FG2, textAlign: "center", margin: "0 auto" }}>{NEW_LINE}</p> : null}</>
+      {list.data ? <>{skips}<div role="status"><EmptyState say={starting ? STARTING : NONE} next={again} /></div>{codeOnly ? <p className="note" style={{ ...FG2, textAlign: "center", margin: "0 auto" }}>{NEW_LINE}</p> : null}</>
         : list.error ? <EmptyState say={list.error} next={again} /> : <Loading what="Reading the goals in this machine's folders" rows={5} />}
     </div></section>
   );
@@ -387,10 +448,11 @@ export function GoalsView({ list, id = null, repo = null, one = null, narrow = f
             <button type="button" className="btn ghost" onClick={onRefresh} disabled={list.loading}>{list.loading ? "Reading" : "Refresh"}</button>
           </div>
         </div>
+        {starting ? <div className="note info" role="status">{STARTING}</div> : null}
         {list.error ? <div className="note warn" role="status">{list.error}</div> : null}
         {skips}
         {!list.data && !list.error ? <div style={{ padding: "0 8px" }}><Loading what="Reading the goals in this machine's folders" /></div> : null}
-        {goals.map((g) => { const c = chipOf(g); return (
+        {goals.map((x) => { const g = open && keyOf(open) === keyOf(x) ? open : x, c = chipOf(g); return ( // the open goal was read with its runs: its row says the same
           <a key={keyOf(g)} className="row" href={addressOf(g, goals)} aria-current={open && keyOf(open) === keyOf(g) ? "true" : undefined} data-goal={keyOf(g)}>
             <span className="ic"><span className={`st ${c.tone}`}>{c.tone === "run" ? null : <Icon id={c.icon} />}</span></span>
             <span className="t">{firstSentence(g.goal, 110)}</span>
@@ -399,15 +461,15 @@ export function GoalsView({ list, id = null, repo = null, one = null, narrow = f
             <span className="m" style={{ ...WRAP, fontSize: 13, marginTop: 4 }}>{sentenceOf(g)}</span>
           </a>
         ); })}
-        {list.data && !goals.length ? <p className="empty" style={FG2}>{NONE}</p> : null}
-        {goals.length ? <p className="note" style={{ ...FG2, padding: "8px 8px 0" }}>Each repository shows the goal it is working on, or the last one it finished.</p> : null}
+        {list.data && !goals.length && !starting ? <p className="empty" style={FG2}>{NONE}</p> : null}
+        {goals.length ? <p className="note" style={{ ...FG2, padding: "8px 8px 0" }}>Each repository shows the goal it is working on, or the last one it stopped or finished.</p> : null}
       </section>
       <section className="detail" aria-label="The goal">
-        {open ? <Detail key={keyOf(open)} g={open} prs={prs} {...acts}>{narrow ? fresh : null}{one?.error ? <div className="note warn" role="status">Could not read this goal again. {one.error}</div> : null}</Detail>
+        {open ? <Detail key={keyOf(open)} g={open} prs={prs} going={going} {...acts}>{narrow ? fresh : null}{one?.error ? <div className="note warn" role="status">Could not read this goal again. {one.error}</div> : null}</Detail>
           : id ? (
             <div className="in"><a className="back" href={href.hub("goals")}><Icon id="back" />Goals</a>
               {!one || (one.loading && !one.error) ? <Loading what="Reading the goal" rows={5} />
-                : <EmptyState say={one.status === 404 ? "This goal is not shown on this machine now. It may have been stopped, its folder may be gone, or a newer goal took its place." : one.error ?? "The goal could not be read."} next={<div className="btns" style={{ justifyContent: "center", marginTop: 0 }}><a className="btn" href={href.hub("goals")}>See the goals here</a>{one.status === 404 ? null : again}</div>} />}
+                : <EmptyState say={one.status === 404 ? "This goal is not shown on this machine now. Its folder may be gone, or a newer goal took its place." : one.error ?? "The goal could not be read."} next={<div className="btns" style={{ justifyContent: "center", marginTop: 0 }}><a className="btn" href={href.hub("goals")}>See the goals here</a>{one.status === 404 ? null : again}</div>} />}
             </div>
           ) : null}
       </section>
@@ -419,7 +481,7 @@ export function GoalsView({ list, id = null, repo = null, one = null, narrow = f
 // is kept while the Hub is open, so coming back to the page is instant ----
 const LIST = "/v1/programs", LIST_MS = 60_000, ONE_MS = 20_000, NEVER: Read<never> = { data: null, error: null, status: 0, loading: false, at: 0 };
 const pathOf = (id: string, repo: string | null): string => `${LIST}/${encodeURIComponent(id)}${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`;
-let reads: Readonly<Record<string, Read<unknown>>> = {}, stops: Readonly<Record<string, Stop>> = {};
+let reads: Readonly<Record<string, Read<unknown>>> = {}, answered: Readonly<Record<string, string>> = {}, due: Due | null = null;
 let version = 0;
 const subs = new Set<() => void>(), queued = new Set<string>(), told = (): void => { version++; for (const f of subs) f(); };
 const onChange = (f: () => void): (() => void) => { subs.add(f); return () => { subs.delete(f); }; };
@@ -431,33 +493,42 @@ function read(path: string, every: number, force = false): void {
   const end = (r: Partial<Read<unknown>>): void => { put({ ...r, loading: false, at }); if (queued.delete(path)) read(path, every, true); };
   hubGet<unknown>(path).then((data) => end({ data, error: null, status: 200 }), (e: unknown) => end(e instanceof HttpError ? { error: e.message, status: e.status, ...(e.status === 404 || e.code === "goal_stopped" ? { data: null } : {}) } : { error: "The Hub did not answer. Check that it is running, then try again.", status: 0 }));
 }
-/** A goal stopped on this page, kept in the page's memory: a machine that no longer lists a stopped goal would otherwise take it off the screen before it
- *  can be continued. at: when; going: it was set going again, so the machine's own word on it wins as soon as there is one. */
-export interface Stop { goal: Goal; at: number; going?: boolean }
-/** A list with the goals stopped here in the place of what was read before the stop, or of nothing. */
-export function withStops(l: Read<GoalsAnswer>, kept: Readonly<Record<string, Stop>>): Read<GoalsAnswer> {
-  if (!l.data) return l;
-  const ps = l.data.programs, mine = Object.values(kept).filter((k) => !ps.some((p) => keyOf(p) === keyOf(k.goal)) || (!k.going && l.at < k.at));
-  return mine.length ? { ...l, data: { ...l.data, programs: [...ps.filter((p) => !mine.some((k) => keyOf(k.goal) === keyOf(p))), ...mine.map((k) => k.goal)] } } : l;
+/** A stop the route accepted, put into what was read before it, so the page does not say the goal is working until the next read is in. */
+function patchStopped(g: Goal): void {
+  const f = (x: Goal): Goal => (keyOf(x) === keyOf(g) ? { ...x, wanted: "stopped", stop_reason: "stopped by you in the Loki Hub" } : x);
+  reads = Object.fromEntries(Object.entries(reads).map(([k, v]) => [k, !v.data ? v : { ...v, data: k === LIST ? { ...(v.data as GoalsAnswer), programs: (v.data as GoalsAnswer).programs.map(f) } : f(v.data as Goal) }])); told();
 }
-/** The same for one goal's own read. */
-export const oneWithStop = (r: Read<Goal> | null, k: Stop | undefined): Read<Goal> | null => (r && k && (!r.data || (!k.going && r.at < k.at)) ? { ...r, data: k.goal, error: null, status: 200 } : r);
+/** The questions answered on this page say so until the machine no longer lists them: a status takes a while, and a second, different answer would be stored too. */
+const answerKey = (g: Goal, run: string): string => `${keyOf(g)} ${run}`;
+const withAnswers = (g: Goal): Goal => (g.questions.some((q) => answerKey(g, q.run_id) in answered) ? { ...g, questions: g.questions.map((q) => { const a = answered[answerKey(g, q.run_id)]; return a === undefined ? q : { ...q, answered: a }; }) } : g);
+/** A goal set going from New work (repo null: the dialog names repositories its own way) or continued here, which the machine may take some seconds to show:
+ *  the page reads every DUE_EVERY until it does, and for DUE_FOR at most. */
+interface Due { goal: string; repo: string | null; at: number }
+const DUE_EVERY = 3_000, DUE_FOR = 120_000;
+export function goalSetGoing(goal: string, repo: string | null = null): void { due = { goal: goal.trim(), repo, at: Date.now() }; told(); read(LIST, 0, true); }
+/** That start was refused, or ended before a goal was opened. */
+export function goalNotStarted(goal: string): void { if (due?.goal === goal.trim()) { due = null; told(); } }
+const isDue = (d: Due | null, g: Pick<Goal, "goal" | "repo">): boolean => !!d && d.goal === g.goal.trim() && (d.repo === null || d.repo === g.repo);
+const arrived = (d: Due, l: Read<GoalsAnswer>): boolean => l.at >= d.at && (l.data?.programs ?? []).some((g) => isDue(d, g) && !isStopped(g) && g.state !== "finished");
 
 export function Goals({ tick, id }: { tick: number; id: string | null }) {
   useSyncExternalStore(onChange, () => version);
   const [now, setNow] = useState(Date.now), [narrow, setNarrow] = useState(false), [prs, setPrs] = useState<PrStates | null>(null);
-  const repo = useRoute().query?.["repo"] ?? null, all = withStops((reads[LIST] ?? NEVER) as Read<GoalsAnswer>, stops), goals = inOrder(all.data?.programs ?? []);
+  const repo = useRoute().query?.["repo"] ?? null, raw = (reads[LIST] ?? NEVER) as Read<GoalsAnswer>, all = raw.data ? { ...raw, data: { ...raw.data, programs: raw.data.programs.map(withAnswers) } } : raw, goals = inOrder(all.data?.programs ?? []);
   const row = id ? pick(goals, id, repo) : narrow ? null : goals[0] ?? null, gid = id ?? row?.program_id ?? null, shown = gid ? pathOf(gid, repo ?? (row && twice(row, goals) ? row.repo : null)) : null;
-  const one = shown ? oneWithStop((reads[shown] ?? null) as Read<Goal> | null, row ? stops[keyOf(row)] : undefined) : null;
+  const got = shown ? ((reads[shown] ?? null) as Read<Goal> | null) : null, one = got?.data ? { ...got, data: withAnswers(got.data) } : got, coming = due && (!arrived(due, raw) || (one?.data && isDue(due, one.data) && isStopped(one.data))) ? due : null; // both reads have to say so, or the open goal would look stopped again for a moment
   const look = useCallback((force = false): void => { read(LIST, LIST_MS, force); if (shown) read(shown, ONE_MS, force); }, [shown]);
   useEffect(() => { look(); }, [tick, look]); // a run's event may mean a part changed; the waits above keep that to a read now and then
   useEffect(() => { const t = setInterval(() => { setNow(Date.now()); if (!document.hidden) look(); }, 30_000); return () => clearInterval(t); }, [look]); // a planner at work sends no run event
+  useEffect(() => { if (!coming) return; const t = setInterval(() => { if (due && Date.now() - due.at > DUE_FOR) { due = null; told(); } else look(true); }, DUE_EVERY); return () => clearInterval(t); }, [coming, look]);
+  useEffect(() => { if (due && !coming) { due = null; look(true); } }, [coming, look]); // it is there: the goal's own read follows
   useEffect(() => { setNow(Date.now()); }, [all.at]);
   const pr = one?.data?.pull_request?.url ?? null;
   useEffect(() => { if (!pr) return; let alive = true; getPrState().then((x) => { if (alive) setPrs(x); }).catch(() => undefined); return () => { alive = false; }; }, [pr, tick]);
   const acted = useCallback((): void => look(true), [look]);
-  const onStopped = useCallback((g: Goal): void => { stops = { ...stops, [keyOf(g)]: { goal: { ...g, state: "stopped", wanted: "stopped", waiting_for: null, stop_reason: "stopped by you" }, at: Date.now() } }; told(); look(true); }, [look]);
-  const onContinued = useCallback((g: Goal): void => { const k = stops[keyOf(g)]; if (k) { stops = { ...stops, [keyOf(g)]: { ...k, going: true } }; told(); } }, []);
+  const onStopped = useCallback((g: Goal): void => { patchStopped(g); look(true); }, [look]);
+  const onContinued = useCallback((g: Goal, going: boolean): void => { if (going) goalSetGoing(g.goal, g.repo); else goalNotStarted(g.goal); }, []);
+  const onAnswered = useCallback((g: Goal, run: string, text: string): void => { answered = { ...answered, [answerKey(g, run)]: text }; told(); }, []);
 
   // A narrow window shows the list or the goal, never both (styles.css), so no row may be marked as the one on screen while the goal is out of sight.
   const some = goals.length > 0;
@@ -482,5 +553,5 @@ export function Goals({ tick, id }: { tick: number; id: string | null }) {
     };
     addEventListener("keydown", on); return () => removeEventListener("keydown", on);
   }, []);
-  return <GoalsView list={all} id={id} one={one} narrow={narrow} now={now} prs={prs} repo={repo} onRefresh={acted} onStopped={onStopped} onContinued={onContinued} onActed={acted} />;
+  return <GoalsView list={all} id={id} one={one} narrow={narrow} now={now} prs={prs} repo={repo} starting={!!coming && coming.repo === null} going={!!coming && coming.repo !== null && isDue(coming, one?.data ?? row ?? { goal: "", repo: "" })} onRefresh={acted} onStopped={onStopped} onContinued={onContinued} onAnswered={onAnswered} onActed={acted} />;
 }
