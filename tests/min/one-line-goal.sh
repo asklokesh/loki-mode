@@ -1026,7 +1026,7 @@ rm -f "$OW/threads.json"
 #   JQ6 a conflict with the base beside a check: a session with the conflict as its task, at every start, and it reads as the change's (plants:
 #       base_guard.ts continueBaseSync keeps checks_only; seal.ts gives the conflict the cause "loki")
 #   JQ7 "already there" ends a start only while the target is where it was read; read alone, it says so (plant: work_record.ts stands = there)
-#   JQ8 what unittest, mocha, cargo and the others left out is a skip (plant: proof_rerun.ts PARTLY_RUN and check_result.ts skipped as before)
+#   JQ8 what unittest, mocha, jest, cargo, maven and the others left out is a skip (plant: proof_rerun.ts PARTLY_RUN and check_result.ts skipped as before)
 jq_open() { # jq_open <lines not met beside the met one> <kind> <line> [<kind> <line>...]: the newest finished run in $OWN ends PARTIAL with these open items
     python3 -I - "$OWN/.loki/runs/$(ow_runs "$OWN" | tail -1)" "$@" <<'PY'
 import json, os, sys
@@ -1101,7 +1101,7 @@ git(K, "commit", "-q", "--allow-empty", "-m", "moved"); git(K, "push", "-q", "or
 // JQ8: one step that ran a whole test file and printed this
 writeFileSync(join(K, "test_a.py"), "x\n"); writeFileSync(join(K, "a.test.js"), "x\n"); const b64 = (s: string): string => Buffer.from(s).toString("base64");
 const n = (cmd: string[], text: string): number => p.proofTestRuns(`LOKI-PROOF tok RAN 1: 0 ${b64(K)} ${b64(`${cmd.join("\0")}\0`)} ${b64(text)}`, "tok", K)[0]?.n ?? -1, py = ["python3", "-m", "unittest", "test_a.py"], mo = ["mocha", "a.test.js"], ut = (v: string): string => `....\n----\nRan 4 tests in 0.001s\n\n${v}\n`;
-console.log("JQ8", n(py, ut("OK")), n(py, ut("OK (skipped=1)")), n(py, ut("OK (expected failures=1)")), n(mo, "\n  3 passing (4ms)\n"), n(mo, "\n  3 passing (4ms)\n  1 pending\n"), c.skipped(ut("OK (skipped=1, expected failures=2)")), c.skipped("  3 passing (4ms)\n  1 pending\n"), c.skipped(ut("OK")), c.skipped("2 pending\n3 passed in 0.1s\n"));
+console.log("JQ8", n(py, ut("OK")), n(py, ut("OK (skipped=1)")), n(py, ut("OK (expected failures=1)")), n(mo, "\n  3 passing (4ms)\n"), n(mo, "\n  3 passing (4ms)\n  1 pending\n"), c.skipped(ut("OK (skipped=1, expected failures=2)")), c.skipped("  3 passing (4ms)\n  1 pending\n"), c.skipped(ut("OK")), c.skipped("2 pending\n3 passed in 0.1s\n"), ["test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out", "[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 1", "Tests:       1 todo, 3 passed, 4 total", "4 examples, 0 failures, 1 pending", "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out", "Tests:       4 passed, 4 total", "4 examples, 0 failures"].map((l) => +p.PARTLY_RUN.test(l)).join(""));
 // the rule for a carried line: raised again, read as settled the same way, settled another way, compared again
 const q = "open choice the issue does not decide, picked by the run: Open choice: a or b -> implement option 1: a. Evidence (precedent): x", cd = (a: string[], nrd?: string[], l = q): number => sl.carriedDecisions({ intake: { assumptions: a, continued_from: { for_person: [l] } }, implement: nrd ? { no_regression: { receipt: nrd } } : {} }).length, bc = "behavior change the issue does not decide: add(0) changed";
 console.log("JQ1U", cd([]), cd(["Open choice: a or b -> implement option 1: a. Evidence (maintainer): y"]), cd(["Open choice: a or b -> implement option 2: b. Evidence (maintainer): y"]), cd([], undefined, bc), cd([], ["differential: 3 calls agree"], bc), cd([], ["NOT PROVEN: did not run"], bc));
@@ -1110,7 +1110,7 @@ JQU="$(cd "$ROOT/loki-ts" && JQ_ROOT="$ROOT" JQ_DIR="$T/joins-unit" bun --no-env
 has "joins JQ3: an earlier review counts for the same bytes only: not for a moved line, a changed binary file or a base that altered a reviewed file" "$JQU" "JQ3 true false false true false false"
 has "joins JQ7: already there ends a start only while the target is where it was read, and an answer from reading alone says no test ran" "$JQU" "JQ7 0:read 0:tested start:again start:again"
 has "joins JQ7: the result of reading alone asks the person to look" "$JQU" "JQ7B ALREADY_SATISFIED you true"
-has "joins JQ8: tests that unittest and mocha left out are skips, and the file is not read as fully run" "$JQU" "JQ8 4 0 0 3 0 3 1 0 0"
+has "joins JQ8: tests that unittest, mocha and the other runners left out are skips, and the file is not read as fully run" "$JQU" "JQ8 4 0 0 3 0 3 1 0 0 1111000"
 has "joins JQ1: a carried choice is settled by the same option decided, or by a whole comparison of this run, and by nothing else" "$JQU" "JQ1U 1 0 1 1 0 1"
 # ---- LANE 3 legs (12.0.0) end ----
 
