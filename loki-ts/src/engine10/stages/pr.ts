@@ -401,18 +401,15 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const cont = await import("../../commands/issues_run.ts").then((m) => m.readContinue(ctx.runDir)).catch(() => null);
   let pushBranch = ctx.branch;
   if (cont) {
-    const tipOf = (r: string): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `${r}^{commit}`]).trim(); } catch { return ""; } };
-    const runTip = tipOf(`refs/heads/${ctx.branch}`), was = tipOf(`refs/heads/${cont.branch}`);
-    let onTop = false; try { safeGit(ctx.repoDir, ["merge-base", "--is-ancestor", cont.head_sha, runTip]); onTop = runTip !== ""; } catch { onTop = false; }
-    if (was !== cont.head_sha) return { status: "failed", data: {}, reason: `continue: ${cont.branch} moved during the run (from ${cont.head_sha.slice(0, 12)} to ${was.slice(0, 12) || "gone"}); nothing pushed, this run's work is on ${ctx.branch}` };
-    if (!onTop) return { status: "failed", data: {}, reason: `continue: ${ctx.branch} is not built on the draft head ${cont.head_sha.slice(0, 12)}; nothing pushed, this run's work is on ${ctx.branch}` };
-    try { safeGit(ctx.repoDir, ["update-ref", `refs/heads/${cont.branch}`, runTip, cont.head_sha]); } catch { return { status: "failed", data: {}, reason: `continue: could not move ${cont.branch} to ${runTip.slice(0, 12)}; nothing pushed, this run's work is on ${ctx.branch}` }; }
+    // The truth is the branch on origin: this run's tip is pushed to it from the run branch, leased on the head the run started from. No local branch of that name is read or needed.
+    let onTop = false; try { safeGit(ctx.repoDir, ["merge-base", "--is-ancestor", cont.head_sha, `refs/heads/${ctx.branch}`]); onTop = true; } catch { onTop = false; }
+    if (!onTop) return { status: "failed", data: {}, reason: `continue: ${ctx.branch} is not built on the pull request's head ${cont.head_sha.slice(0, 12)}; nothing pushed, this run's work is on ${ctx.branch}` };
     pushBranch = cont.branch;
   }
   // CLAIM-FENCE (ADR-0007): a claimed run pushes its claim branch (loki/issue-<n>, or the continued draft's branch) leased on its own last pushed tip, as a
   // fast-forward; its local work branch keeps its name. A run branch that does not carry the claim commit releases the claim and publishes as before.
   const im = await import("../../commands/issues_run.ts").catch(() => null), held = im?.heldClaim(ctx.runDir) ?? null;
-  let lease: string | undefined, claim = held;
+  let lease = cont?.head_sha, claim = held;
   if (held && cont) { if (held.mode === "continue" && held.branch === cont.branch) lease = held.tip; else claim = null; }
   const carried = cont ? `\nContinues this draft: Loki run ${ctx.runId} took the ${cont.holds.length} open hold${cont.holds.length === 1 ? "" : "s"} from ${cont.holds_from} as its task and added its commits on top of ${cont.head_sha.slice(0, 12)}. The result above covers the whole pull request, measured from ${String((ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha ?? cont.base_sha).slice(0, 12)}.\n` : ""; // #687
   const link = issueLink(ctx.runDir, verdict) + carried;
@@ -443,10 +440,10 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const title = prTitle(verdict === "VERIFIED" && result.label !== verdict ? "PARTIAL" : verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing, result.label); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
   const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
   const env = pushEnv(ctx.repoDir, pinnedOrigin);
-  const pushedSha = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `refs/heads/${pushBranch}^{commit}`]).trim(); } catch { return ""; } })();
-  const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}) }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
+  const pushedSha = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `refs/heads/${ctx.branch}^{commit}`]).trim(); } catch { return ""; } })();
+  const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}), ...(cont ? { src: `refs/heads/${ctx.branch}` } : {}) }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
   if (!pr.ok && pr.lost && claim) { im!.writeClaim(ctx.runDir, { ...claim, released: true }); } // lost: this run no longer holds it, so nothing releases or compares it later
-  if (!pr.ok && pr.lost && claim) return { status: "failed", data: { claim_lost: true }, reason: `claim lost: ${pr.reason.replace(/^.*?claim lost: /, "")}. This run stopped before any pull request side effect; its work is kept on ${ctx.branch}. To publish it anyway, take the issue over: loki claim --takeover ${claim.issue}` }; // the one deliberate stop (ADR-0007): the holder's branch is left as it is
+  if (!pr.ok && pr.lost && cont) return { status: "failed", data: { claim_lost: true }, reason: `continue: ${cont.branch} changed on origin while this run worked (${/is at (\S+),/.exec(pr.reason)?.[1]?.slice(0, 12) ?? "another commit"}, this run started from ${cont.head_sha.slice(0, 12)}); nothing pushed, this run's work is on ${ctx.branch}` }; // the one deliberate stop (ADR-0007): what someone else pushed is never written over
   if (!pr.ok) return { status: "failed", data: {}, reason: pr.reason + publishFallback(ctx.runDir, pushBranch, base) };
   const { url, localOk, existing } = pr;
   if (claim && lease && /^[0-9a-f]{40,64}$/.test(pushedSha)) im!.writeClaim(ctx.runDir, { ...claim, tip: pushedSha }); // the run's own last pushed tip: the lease of its next push

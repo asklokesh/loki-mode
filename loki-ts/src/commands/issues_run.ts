@@ -441,14 +441,13 @@ export function prepareContinue(repoDir: string, runDir: string, d: ContinueFrom
   const { branch, headSha } = d.pr, ref = `refs/heads/${branch}`;
   const tip = (r: string): string | null => { try { return git(["rev-parse", "-q", "--verify", `${r}^{commit}`]).trim() || null; } catch { return null; } };
   const no = (why: string): { ok: false; line: string } => ({ ok: false, line: `loki: could not go on with ${d.pr.url}: ${why}, so nothing was started. Next: fix that and start again, or add --fresh to start over` });
-  let local = tip(ref);
-  if (local === null) { try { git(["fetch", "--quiet", "--no-tags", "origin", `${ref}:${ref}`], true); } catch { /* reported below */ } local = tip(ref); }
-  if (local === null) return no(`its branch ${branch} is not in this checkout and could not be fetched from origin`);
-  if (local !== headSha) return no(`your local ${branch} is at ${local.slice(0, 12)} but the pull request head is ${headSha!.slice(0, 12)} (fetch it, or delete the local branch so Loki fetches it)`);
+  // only the head itself is needed: a local branch of that name may be gone, older, or never have been here (another machine, a fresh clone), and it is left as it is
+  if (!headSha || tip(headSha) === null) { try { git(["fetch", "--quiet", "--no-tags", "origin", ref], true); } catch { /* reported below */ } }
+  if (!headSha || tip(headSha) === null) return no(`the head of its branch ${branch} could not be fetched from origin`);
   const target = d.pr.baseRef ? [`refs/remotes/origin/${d.pr.baseRef}`, `refs/heads/${d.pr.baseRef}`].find((r) => tip(r) !== null) : undefined;
-  let base: string | null = null; if (target) { try { base = git(["merge-base", headSha!, target]).trim() || null; } catch { base = null; } }
+  let base: string | null = null; if (target) { try { base = git(["merge-base", headSha, target]).trim() || null; } catch { base = null; } }
   if (!base || !/^[0-9a-f]{40}$/.test(base)) return no(`the base of its pull request (${d.pr.baseRef ?? "unknown"}) is not in this checkout`);
-  const rec: ContinueRecord = { pr_url: d.pr.url, branch, head_sha: headSha!, base_sha: base, holds: d.holds, holds_from: d.holdsFrom, ...(d.continues ? { continues: d.continues } : {}), ...(d.context ? { context: d.context } : {}) };
+  const rec: ContinueRecord = { pr_url: d.pr.url, branch, head_sha: headSha, base_sha: base, holds: d.holds, holds_from: d.holdsFrom, ...(d.continues ? { continues: d.continues } : {}), ...(d.context ? { context: d.context } : {}) };
   mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, CONTINUE_FILE), `${JSON.stringify(rec, null, 2)}\n`);
   return { ok: true, rec };
 }
