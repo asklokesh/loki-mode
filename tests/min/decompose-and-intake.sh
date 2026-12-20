@@ -2334,7 +2334,7 @@ console.log(JSON.stringify([c1, c2, c3]));
     || bad "plan scope gave: $PS"
 # #765 ONE LIST: the live console (a terminal) lists the issue's acceptance lines with their state, so while it owns the terminal the supervisor
 # marks the worker (LOKI_E10_CONSOLE_ACCEPTANCE=1) and the printed card leaves the issue's own lines out; the plan's own extra Acceptance line,
-# the intent line and the stored card are unchanged, and with no mark (pipes, CI, LOKI_CONSOLE=0) the print is byte-identical to before.
+# the intent line and the stored card are unchanged, and with no mark (pipes, CI, LOKI_CONSOLE=0) the print is one count line for the issue's list.
 # Planted defect (turned the leg red, then reverted): printedCard returns the card unchanged (the marked print still has the 2 issue lines).
 CA="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const ic = await import("./src/util/intent_card.ts"), K = ic.CONSOLE_ACCEPTANCE_ENV;
@@ -2342,9 +2342,10 @@ const raw = "1. add search\nWhat I think you want: search\nAcceptance: a\nAccept
 const cap = async (mark: boolean, text: string, lines: string[]) => { if (mark) process.env[K] = "1"; else delete process.env[K]; const w = process.stderr.write.bind(process.stderr); let out = ""; (process.stderr as any).write = (x: string) => { out += x; return true; }; let r; try { r = await ic.applyIntent(text, true, "/nonexistent", () => {}, lines); } finally { (process.stderr as any).write = w; delete process.env[K]; } return { out, data: JSON.stringify(r.data) }; };
 const off = await cap(false, raw, ["a", "b"]), on = await cap(true, raw, ["a", "b"]), onlyOff = await cap(false, "", ["a", "b"]), onlyOn = await cap(true, "", ["a", "b"]), plainOn = await cap(true, raw, []), plainOff = await cap(false, raw, []);
 const n = (t: string) => (t.match(/^Acceptance: (a|b)$/gm) ?? []).length;
-console.log(JSON.stringify([n(off.out), n(on.out), on.out.includes("Acceptance: an extra line of the plan") && on.out.includes("What I think you want"), on.data === off.data, n(onlyOff.out), onlyOn.out, plainOn.out === plainOff.out]));
+const C2 = "2 things to prove, from the issue (list: loki status)";
+console.log(JSON.stringify([off.out.includes(C2) && n(off.out) === 0 && !off.out.includes("an extra line of the plan"), !on.out.includes(C2) && n(on.out) === 0, on.out.includes("What I think you want") && off.out.includes("What I think you want"), on.data === off.data && on.data.includes("an extra line of the plan"), onlyOff.out.includes(C2) && n(onlyOff.out) === 0, onlyOn.out === "", plainOn.out === plainOff.out && !plainOn.out.includes("to prove, from the issue")]));
 ' 2>&1)"
-[ "$CA" = '[2,0,true,true,2,"",true]' ] && ok "one list (#765): with the live console marked, the printed card leaves out the issue's own Acceptance lines (the console lists them) and keeps the plan's extra line; the stored card and an unmarked print are unchanged" \
+[ "$CA" = '[true,true,true,true,true,true,true]' ] && ok "one list (#765): an issue's own list is printed as one line with its count (the lines are in loki status), and not at all while the live console lists them; the plan's extra Acceptance line is no longer printed but stays in the stored card; the intent line stays; a request with no list prints as before" \
     || bad "one list (#765) gave: $CA"
 ia_run() { # ia_run <name> <line-check reply file or -> <VAR=value...>: the FireLater#24 body (or IA_BODY) as acme/search#24 on the stub, the switch on unless IA_ON is set empty; sets IAD, IARUN, IAOUT
     local name="$1" reply="$2" d="$T/ia-$1"; shift 2
@@ -2371,8 +2372,8 @@ printf '    issue acceptance, seven of nine MET: %s\n' "$IA7"
     && ok "issue acceptance e2e: a line check marking seven of FireLater#24's nine lines MET (with evidence) seals PARTIAL with the two others not addressed, verbatim; the check is on the receipt" || bad "issue acceptance seven of nine gave: $IA7"
 grep -qF "9. Optimize search performance for large datasets" <<< "$IA7P" && grep -qF "1. Implement PostgreSQL full-text search with ranking" <<< "$IA7P" && grep -qF '```diff' <<< "$IA7P" \
     && ok "issue acceptance e2e: the line check gets the issue's nine lines numbered verbatim and the diff" || bad "issue acceptance: line-check prompt lacks the numbered lines or the diff"
-grep -qF "Acceptance: Document search query syntax" <<< "$IA7OUT" && grep -qF "Acceptance: Implement PostgreSQL full-text search with ranking" <<< "$IA7OUT" \
-    && ok "issue acceptance e2e: the printed Acceptance lines are the issue's own" || bad "issue acceptance: printed Acceptance lines are not the issue's ($(grep -c 'Acceptance:' <<< "$IA7OUT"))"
+[ "$(grep -cF "9 things to prove, from the issue (list: loki status)" <<< "$IA7OUT")" = 1 ] && ! grep -qF "Acceptance: Document search query syntax" <<< "$IA7OUT" \
+    && ok "issue acceptance e2e: the issue's own nine lines are printed as one line with their count, not one by one" || bad "issue acceptance: the count line is not printed once or the lines are still printed ($(grep -c 'Acceptance:' <<< "$IA7OUT") Acceptance lines)"
 ia_run nine "$T/ia-nine.txt"
 IA9="$(ia_facts)"
 [ "$IA9" = 'VERIFIED 9 9 9 0 check []' ] && ok "issue acceptance e2e: all nine MET with evidence keeps VERIFIED" || bad "issue acceptance nine of nine gave: $IA9"
