@@ -422,9 +422,10 @@ await leg("a bind other machines can reach is refused without LOKI_CONTROL_TOKEN
 });
 // The real server (serve.ts) in a home of its own on a free port, as `loki control serve` starts it. Its PID is the only one signalled.
 // Plants (each restored): serve.ts without the keptToken line (a call with no token is 200, the old loopback rule); credential_env.ts hubToken returns the
-// file for any address (the stranger leg); auth.ts openRoute without used.set (the second use is 200); run_identity.ts hubOwner returns "local".
+// file for any address (the stranger leg); auth.ts openRoute without used.set (the second use is 200); run_identity.ts hubOwner returns "local"; keptToken without
+// the folder's chmod (the mode cell reads 755).
 const HOME = join(T, "hub-home"), bound = { pid: 0, url: "" };
-mkdirSync(HOME, { recursive: true });
+mkdirSync(join(HOME, ".loki/control"), { recursive: true, mode: 0o755 }); // as an older install could leave it: open to every user of the machine
 const henv = { PATH: process.env.PATH ?? "", HOME };
 const hub = Bun.spawn(["bun", join(CP, "server/serve.ts")], { env: { ...henv, USER: "someone-else", PORT: "0", LOKI_CONTROL_DB: join(HOME, "control.db") }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 for (const rd = hub.stdout.getReader(), dec = new TextDecoder(); !bound.url;) { const x = await rd.read(); if (x.done) break; bound.url = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(dec.decode(x.value))?.[1] ?? ""; }

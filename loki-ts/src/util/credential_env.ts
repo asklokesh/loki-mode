@@ -287,9 +287,11 @@ export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?:
 export const hubTokenFile = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "control", "token");
 /** The token in `file`, made once and then reused, so a restarted Hub keeps its open pages signed in. The file is created 0600 (temp file, then rename).
  *  A symlink or anything not a regular file is refused, never followed. Reused only when it is this user's, holds a 64 hex digit token and can be set to
- *  0600; otherwise it is replaced (a bind mount can show another owner, so that is never a hard failure). */
+ *  0600; otherwise it is replaced (a bind mount can show another owner, so that is never a hard failure). Its folder is closed to other users too: an
+ *  older install could leave it open, and the Hub's database beside the token holds every run. */
 export function keptToken(file: string): string {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  try { chmodSync(dirname(file), 0o700); } catch { /* another owner's folder: the file below is still private */ }
   let st: ReturnType<typeof lstatSync> | null = null;
   try { st = lstatSync(file); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
   if (st) {
