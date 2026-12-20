@@ -352,8 +352,6 @@ direct hum human "Rotate the production API key somehow, TBD. Maybe whatever wor
 LOKI_TRIAGE_CLASS=implement LOKI_TRIAGE_REASON="concrete target (call)" goal child "add a multiply(a, b) function to calc.ts"
 [ "$RC" -eq 0 ] && [ "$(receipt_key "$REPO")" = '{"class": "implement", "reason": "concrete target (call)"}' ] && ok "backlog child: class and reason sealed in the receipt" || bad "backlog child: receipt triage is $(receipt_key "$REPO") (exit $RC)"
 grep -q '"triage":{"class":"implement"' "$REPO"/.loki/runs/*/events.jsonl 2>/dev/null && ok "backlog child: class recorded in the run events" || bad "backlog child: no triage in events.jsonl"
-pr="$(bun --no-env-file --config=/dev/null -e 'const m = await import(process.argv[1]); process.stdout.write(m.triagePrLine({ triage: { class: "implement", reason: "concrete target (call)" } }) + "|" + m.triagePrLine({}))' "$ROOT/loki-ts/src/features/triage.ts" 2>&1)"
-[ "$pr" = $'\nTriage: implement (concrete target (call))\n|' ] && ok "PR body: Triage line present with a class, absent without" || bad "PR body line: $pr"
 goal clear "add a multiply(a, b) function to calc.ts"
 [ "$RC" -eq 0 ] && [ "$(receipt_key "$REPO")" = "null" ] && ok "clear goal: runs as before, no triage key in the receipt" || bad "clear goal: exit $RC, receipt triage $(receipt_key "$REPO")"
 

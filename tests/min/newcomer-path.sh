@@ -191,7 +191,7 @@ nb_out="$(cd "$T" && env -i HOME="$HOME" PATH="$NOBUN" TERM=dumb CI=true LOKI_TE
 [ "$nb_rc" -eq 0 ] && ok "doctor exits 0 when Bun runs loki but is not on PATH" || { bad "doctor exited $nb_rc with Bun off PATH"; printf '%s\n' "$nb_out" | grep -E 'FAIL|Blocking|^  - ' | sed 's/^/    | /'; }
 case "$nb_out" in *"FAIL"*Bun*|*"Bun is not installed"*) bad "doctor says Bun is missing while it is running" ;; *) ok "doctor does not call the running Bun missing" ;; esac
 nb_req="$(cd "$T" && env -i HOME="$HOME" PATH="$NOBUN" TERM=dumb ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM" "$BUNBIN" "$ROOT/loki-ts/src/cli.ts" doctor --requirements 2>&1)"
-printf '%s\n' "$nb_req" | grep -Eq '\[MISS\].*Bun' && bad "doctor --requirements calls the running Bun missing" || ok "doctor --requirements finds the running Bun"
+grep -Eq '\[MISS\].*Bun' <<< "$nb_req" && bad "doctor --requirements calls the running Bun missing" || ok "doctor --requirements finds the running Bun"
 grep -q '"id": "bun", "path": "common", "level": "required"' "$ROOT/autonomy/lib/setup-requirements.json" && ok "the requirements table lists Bun as required" || bad "the requirements table does not list Bun as required"
 grep -q 'falls back to the slower bash' "$ROOT/autonomy/lib/setup-requirements.json" && bad "the requirements table still promises a bash fallback" || ok "the requirements table promises no bash fallback"
 grep -q 'REQUIRED.*bun\|_lsw_tool bun REQUIRED' "$ROOT/autonomy/setup-wizard.sh" && ok "the setup wizard marks Bun required" || bad "the setup wizard does not mark Bun required"
@@ -336,7 +336,7 @@ case "$out" in *"No live provider"*|*"Ready for your repo? loki start"*) bad "ba
 [ "$(printf '%s\n' "$out" | tail -1)" = 'To build something real, cd into a git repository and run: loki "<goal>"' ] && ok "bare start outside a repo ends with the one next step" || bad "bare start outside a repo ends with: $(printf '%s\n' "$out" | tail -1)"
 no_legacy "$NR" "bare start outside a repo"
 renamed_words="$(cd "$ROOT/loki-ts" && bun -e 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").map((c) => c.name).join(" "))' 2>&1)"
-sc_hit=""; for w in $renamed_words; do printf '%s\n' "$out" | grep -Eq "(^|[^A-Za-z-])loki $w( |$)" && sc_hit="$sc_hit $w"; done
+sc_hit=""; for w in $renamed_words; do grep -Eq "(^|[^A-Za-z-])loki $w( |$)" <<< "$out" && sc_hit="$sc_hit $w"; done
 [ -z "$sc_hit" ] && ok "bare start outside a repo names no renamed or removed command anywhere in its output" || bad "bare start outside a repo names a renamed or removed command:$sc_hit"
 # A legacy-only flag outside a repo is refused like anywhere else; it never reaches the legacy loop.
 mkdir -p "$NR/spec"
