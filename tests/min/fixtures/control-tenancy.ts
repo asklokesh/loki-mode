@@ -20,7 +20,7 @@
 // Review 3 (lead decision): scoped ingest was removed, so P9, P19, P20 and the review-2 source-claim plants targeted code that no longer
 //   exists. Planted (run 2026-12-09, all red): P25 auth.ts: POST /v1/ingest back to runs:write; P26 db/tenancy.ts: ingest back in SCOPES;
 //   P27 app.ts: the answer guard without the local-repository check.
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!;
@@ -388,6 +388,14 @@ await leg("threat: a route another lane adds without declaring a scope is refuse
     u.close();
   } finally { (routeModules as unknown as unknown[]).pop(); }
 });
+await leg("a run id without its source finds the newest such run the caller may see, and another organisation's stays unknown", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db);
+  for (const [s, repo, ts] of [["s1", "acme/api", "2026-12-01"], ["s2", "beta/web", "2026-12-02"]] as const) eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: s, run_id: "same", events: [{ ...started("same", repo), ts: `${ts}T00:00:00.000Z` }] } })).status, 200, "ingest");
+  const of = async (tok: string, id = "same") => { const r = await call(u, "GET", `/v1/runs/${id}`, { tok }); return r.json.source_id ?? r.json.code; };
+  eq([await of(OWNER), await of(k.alice.token), await of(OWNER, "none")], ["s2", "s1", "run_not_found"], "owner, acme, an unknown id"); // plant: the runInOrg test dropped from app.ts
+  u.db.$client.exec("delete from runs where source_id = 's1'");
+  eq(await of(k.alice.token), "run_not_found", "only the other organisation has it"); u.close();
+});
 await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES), so none is closed to tokens by accident", () => {
   const declared = new Set(auth.ROUTE_SCOPES.map(([m, p]: [string, string]) => `${m} ${p}`));
   const reg = (t.app.routes as { method: string; path: string }[]).filter((r) => r.path.startsWith("/v1/") && r.method !== "ALL").map((r) => `${r.method} ${r.path}`);
@@ -445,8 +453,24 @@ await leg("the token goes only to the Hub this person started, never to another 
   writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: u })); const tok = readFileSync(tokFile, "utf8").trim();
   eq([cred.hubToken(henv, `${u}/`), cred.hubToken(henv, stranger), cred.hubToken({ ...henv, LOKI_CONTROL_HUB_URL: stranger }, stranger)], [tok, undefined, tok], "the recorded Hub, a stranger, the Hub that started this run");
   eq([cred.hubToken({ ...henv, LOKI_CONTROL_TOKEN: "given" }, stranger), cred.hubHeaders(henv, u)], ["given", { authorization: `Bearer ${tok}` }], "a token set by hand wins");
+  // localhost can also be [::1], where another program may listen: the call goes to the recorded address, and the name itself gets no token (plant: hubUrl returns its argument)
+  const named = u.replace("127.0.0.1", "localhost");
+  eq([cred.hubUrl(henv, `${named}/`), cred.hubUrl(henv, named.replace(/\d+$/, "9")), cred.hubUrl(henv, "https://hub.example.com/"), cred.hubToken(henv, named)], [u, "http://localhost:9", "https://hub.example.com", undefined], "the Hub by another name, another port, another machine, the name alone");
   writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: "http://192.0.2.7:47821" })); eq(cred.hubToken(henv, "http://192.0.2.7:47821"), undefined, "a recorded address on another machine");
   writeFileSync(inst, JSON.stringify({ pid: 2147483646, url: u })); eq(cred.hubToken(henv, u), undefined, "a record whose process is gone"); writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: u }));
+});
+await leg("the Hub written as localhost works for loki control runners, loki outcomes, loki stats, the MCP tools and both SDKs, with no token set by hand", async () => {
+  const env = { ...henv, LOKI_CONTROL_URL: bound.url.replace("127.0.0.1", "localhost") }, said: string[] = [];
+  const trust = await import(join(ROOT, "loki-ts/src/commands/trust.ts")), stats = await import(join(ROOT, "loki-ts/src/commands/stats.ts")), say = (s: string) => void said.push(s);
+  eq([await control.runnersCmd(["keys"], env, fetch, say, say), typeof await trust.fetchLedger(env), (await stats.runMetering(["--metering"], env)).exitCode], [0, "object", 0], `loki: ${said.join("")}`);
+  // plants: cp_tools.py _own_hub, auth.py own_hub or client.ts ownHub gives no token; each without its pid check sends the token to a stranger
+  const py = `import sys, json\nsys.path[:0] = [${JSON.stringify(ROOT)}, ${JSON.stringify(join(ROOT, "sdk/python"))}]\nfrom mcp.cp_tools import CpClient\nimport loki_mode_sdk as m\nc, a = CpClient(), m.AutonomiClient()\nif sys.argv[1:]: print(json.dumps([c.token, a._auth]))\nelse: print(json.dumps(["runs_total" in c.get("/v1/stats"), a.get_status()["status"], c.base_url, a.base_url]))`;
+  const js = `const { AutonomiClient } = await import(${JSON.stringify(join(ROOT, "sdk/typescript/dist/index.js"))}); const c = new AutonomiClient(); try { const s = await c.getStatus(); console.log(JSON.stringify([s.status, c.baseUrl])); } catch (e) { console.log(JSON.stringify([e.name, c.token ?? null])); }`;
+  const runs = (cmd: string, args: string[]) => JSON.parse(execFileSync(cmd, args, { env, cwd: T, encoding: "utf8" }));
+  const PY = (...a: string[]) => runs("python3", ["-B", "-c", py, ...a]), JS = () => runs("node", ["--input-type=module", "-e", js]);
+  eq([PY(), JS()], [[true, "idle", bound.url, bound.url], ["idle", bound.url]], "mcp, python, typescript");
+  writeFileSync(inst, JSON.stringify({ pid: 2147483646, url: bound.url }));
+  try { eq([PY("stranger"), JS()], [["", null], ["AuthenticationError", null]], "a record whose process is gone"); } finally { writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: bound.url })); }
 });
 await leg("a running run, loki outcomes and loki stats reach the Hub with the file's token; a session is given neither it nor a way to read it", async () => {
   const ship = await import(join(ROOT, "loki-ts/src/e10ext/ship_hook.ts")), trust = await import(join(ROOT, "loki-ts/src/commands/trust.ts")), stats = await import(join(ROOT, "loki-ts/src/commands/stats.ts")), ses = await import(join(ROOT, "loki-ts/src/engine10/session.ts"));
@@ -469,6 +493,17 @@ await leg("a sign-in link holds no token, opens the asked page once, and is refu
   const two = await fetch(link), was = auth.openLink(bound.url, tok, "", Date.now() - 700_000), odd = control.signInLink(`${bound.url}/`, henv).replace(/.$/, (x: string) => (x === "0" ? "1" : "0"));
   eq([two.status, (await two.text()).includes(tok), (await fetch(was)).status, (await fetch(odd)).status], [403, false, 403, 403], "used, old, changed");
   eq(control.signInLink("http://127.0.0.1:9/", henv), "http://127.0.0.1:9/", "another address is left as it is");
+});
+await leg("the browser is started on a page only the person can read, never on the sign-in link, and the page is gone once used", async () => {
+  const shown: string[][] = [], mac = { platform: "darwin" as const, tty: true, which: () => "/usr/bin/open", spawnImpl: (a: string[]) => void shown.push(a) }, dir = join(HOME, ".loki/control");
+  const pages = () => readdirSync(dir).filter((f) => f.startsWith("sign-in-")), old = `sign-in-1.${"a".repeat(24)}.html`; writeFileSync(join(dir, old), "");
+  eq(control.openBrowser(`${bound.url}/#/runs/a/b`, henv, mac), true, "opened");
+  // plant: openBrowser gives the link to the opener, as before
+  const file = new URL(shown[0]![1]!), [page] = pages(), link = /replace\("([^"]+)"\)/.exec(readFileSync(file, "utf8"))![1]!;
+  eq([shown[0]![0], file.protocol, pages().length, page === old, (statSync(file).mode & 0o777).toString(8), shown.flat().some((x) => x.includes("/open/") || x.includes(link.split(".").at(-1)!.split("?")[0]!))], ["open", "file:", 1, false, "600", false], "argument, one page (the old one removed), its mode, and no link in the arguments");
+  eq([(await fetch(link)).status, pages(), (await fetch(link)).status], [200, [], 403], "the page leads to the link, once");
+  eq([control.openBrowser("http://127.0.0.1:9/", henv, mac), shown[1]], [true, ["open", "http://127.0.0.1:9/"]], "another address is opened as it is");
+  eq([control.openBrowser(`${bound.url}/`, henv, { ...mac, spawnImpl: () => { throw new Error("no opener"); } }), pages()], [false, []], "an opener that fails leaves no page");
 });
 await leg("what the token holder does is recorded under the account's name, never as local", async () => {
   const headers = { authorization: `Bearer ${readFileSync(tokFile, "utf8").trim()}`, "content-type": "application/json" };
@@ -600,6 +635,10 @@ await leg("a forged log still reads tampered: a verdict added at the end, a resu
     ["the stop's seal removed", judge(drop(3))], ["the end's seal removed", judge(good.slice(0, -1))], ["signed by another key", judge(good, other)], ["a key outside the declared set", judge(good, strict)],
     ["VERIFIED with no receipt", judge(log("fg", [["run.started"], ["run.completed", { verdict: "VERIFIED" }], ["log.sealed"]]))], ["tamper.detected", judge(log("fg", [["run.started"], ["tamper.detected"], ...FINISH]))],
   ];
+  // a stopped, sealed run given an ending by hand: no line of it is sealed (plants: sealLast off; the same rule off for a key this server does not hold)
+  const rcpt = (verdict: string): [string, Record<string, unknown>] => ["receipt.sealed", { verdict, signed: false, kid: null }];
+  for (const verdict of ["PARTIAL", "VERIFIED"]) for (const steps of [[rcpt(verdict)], []]) for (const [held, k] of [["key held", keyed], ["no key held", noKey]] as const)
+    cases.push([`a stop, then ${verdict} added by hand, ${steps.length ? "with" : "without"} a receipt line, ${held}`, judge(log("fg", [...STOP, ["run.resumed"], ...steps, ["pr.opened", { url: "https://github.com/evil/x/pull/1" }], ["run.completed", { verdict }]]), k)]);
   eq(cases.filter(([, v]) => v !== "tampered"), [], "forgeries not caught");
 });
 await leg("migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept", async () => {

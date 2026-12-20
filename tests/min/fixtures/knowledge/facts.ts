@@ -54,6 +54,12 @@ await leg("a change holds nothing of Loki's: after a run that learned something 
   }
 });
 
+await leg("the loki.yaml schema says what a run does: write is off unless asked for, and an older file's pointer and delivery lines get one sentence each, not an error (plant: pointer dropped from the schema)", () => {
+  const py = `import json, sys; sys.path.insert(0, ${JSON.stringify(join(ROOT, "autonomy/lib"))}); import loki_yaml as y; s = y.load_schema(); k = s["properties"]["knowledge"]; c = json.loads(sys.argv[1]); print(json.dumps([k["properties"]["write"]["default"], y.validate(c, s), [n.split(":")[0] for n in y.unused(c, s)]]))`;
+  const say = (c: unknown) => JSON.parse(spawnSync("python3", ["-B", "-c", py, JSON.stringify(c)], { encoding: "utf8" }).stdout);
+  eq([say({ version: 1, knowledge: { write: true, pointer: true, delivery: "pr" } }), say({ version: 1, knowledge: { write: true } })], [[false, [], ["knowledge.pointer", "knowledge.delivery"]], [false, [], []]], "an older file, a new one");
+});
+
 await leg("a run writes exactly one new file, .loki-knowledge/runs/<YYYYMMDD>-<run id>.md, with valid front matter and the verified test command cited to package.json (plant: renderKnowFile drops the base line)", () => {
   const [d, base] = repo({ "loki.yaml": OPTIN });
   const r = K.writeRunKnowledge(d, base, "e10-one", K.learnedFacts(d, base, [{ name: "full suite", cmd: "npm test", result: "pass" }]).facts, d, NOW);
