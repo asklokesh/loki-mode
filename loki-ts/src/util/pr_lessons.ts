@@ -27,6 +27,7 @@ import { DEEP_COMMENT_LEAD } from "./receipt_surface.ts";
 import { AGENT_RULE_FILES } from "../project_model/gather.ts";
 import { liveLessonCandidates, stepLoop } from "../metrics/improve_loop.ts"; // used inside function bodies only: improve_loop.ts reaches this module back through metrics/improve.ts
 import type { AppliedItem } from "../metrics/improve.ts";
+import type { WorkRecord, WorkRef } from "./work_record.ts";
 
 export interface GhResult { code: number; stdout: string; stderr: string }
 /** Injected in tests. A spawn failure (gh not installed) must resolve with code 127, never throw. */
@@ -1207,6 +1208,15 @@ async function fetchHeadOid(gh: GhClient, repo: string, num: number): Promise<st
   try { return String(JSON.parse(await ghText(gh, ["api", `repos/${repo}/pulls/${num}`]))?.head?.sha ?? ""); } catch (e) { if (e instanceof GhError) throw e; return ""; }
 }
 
+/** Everything open on a pull request now: review threads and summaries (found), plain comments, failing checks and the conflict (more). One reader for
+ *  `loki address` and for the work record, so the two never disagree about what is left. */
+async function openItemsOf(gh: GhClient, pr: { repo: string; num: number }, prJson: Record<string, any>, issueComments: ReadonlyArray<Record<string, any>>, head: string, seen: ReadonlySet<string>) {
+  const cache = new Map<string, boolean>(), can = (l: string) => canWrite(gh, pr.repo, l, cache);
+  const found = await openReviewComments(gh, pr.repo, pr.num, { issueComments, canWrite: can, head });
+  const more = await openPrItems(gh, pr.repo, pr.num, { pr: prJson, issueComments, canWrite: can, head, seen });
+  return { found, more };
+}
+
 /** `loki address <o/r#N> [--post]`: on a Loki PR (loki/<run> head with its receipt), at most `max` open items from users with write access,
  *  one fix run each; a change lands (fast-forward) only through acceptAddressRun. The replies are always written to the address dir. With post,
  *  the first PR's push guards run, the branch is pushed once and every item gets its reply. Never merges the PR, never resolves a thread.
@@ -1248,12 +1258,9 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
     entries = saved.entries.map((e) => ({ ...e })); // a reply already posted is never posted twice
     stateBase = saved.base;
   } else {
-    const cache = new Map<string, boolean>();
-    const found = await openReviewComments(gh, pr.repo, pr.num, { issueComments, canWrite: (l) => canWrite(gh, pr.repo, l, cache), head: proofHead });
-    skipped = found.skipped; denied = found.denied;
     const seenFile = deps.seenFile ?? join(dir, "seen.json"), seen = new Set<string>((() => { try { const j = JSON.parse(readFileSync(seenFile, "utf-8")) as { none?: unknown }; return Array.isArray(j?.none) ? j.none.filter((k): k is string => typeof k === "string") : []; } catch { return []; } })());
-    const more = await openPrItems(gh, pr.repo, pr.num, { pr: prJson, issueComments, canWrite: (l) => canWrite(gh, pr.repo, l, cache), head: proofHead, seen });
-    skipped += more.skipped; denied += more.denied;
+    const { found, more } = await openItemsOf(gh, pr, prJson, issueComments, proofHead, seen);
+    skipped = found.skipped + more.skipped; denied = found.denied + more.denied;
     const wanted: OpenComment[] = [];
     for (const c of more.open) {
       if (c.kind !== "comment" || !deps.wants) { wanted.push(c); continue; }
@@ -1335,6 +1342,45 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
 }
 
 /** FR06, rule 6: the org knowledge block (memory/knowledge_graph.py: services, CODEOWNERS owners, consumers in other ingested repos, matching ADRs, each cited) reaches a brief only with LOKI_ORG_GRAPH=1. */
+/** What became of a change's pull request, read into its work record whenever Loki looks: its state (open, draft, merged, closed), the head, whether the
+ *  merge was reverted and how its checks ended (the outcome, kept per label), and what is still open on it now (review threads, failing checks, a
+ *  conflict) as items with the id prefix "pr:". Plain conversation is not counted here: a model judges it when `loki address` runs. A merged or closed
+ *  pull request has no open review items, and what its run left open stays, so the next start begins there. Nothing is written. A pull request gh
+ *  cannot answer for leaves the record as it was (pr.state stays what it was; null counts as open). Runs where gh has its token, never in a build session. */
+export async function refreshPr(w: WorkRecord, gh: GhClient = defaultGh): Promise<Pick<WorkRecord, "pr" | "items" | "outcome">> {
+  const kept = { pr: w.pr, items: w.items, outcome: w.outcome };
+  try {
+    const pr = w.pr, { prRefOf, readPrOutcome } = await import("./receipt_record.ts"), ref = pr ? prRefOf(pr.url) : null;
+    if (!pr || !ref) return kept;
+    const run = w.attempts.find((a) => a.run_id === pr.run_id), receipt = run?.folder ? (() => { try { return JSON.parse(readFileSync(join(run.folder!, "receipt.json"), "utf8")) as { head_sha?: unknown }; } catch { return null; } })() : null;
+    const delivered = typeof receipt?.head_sha === "string" ? receipt.head_sha : null;
+    const out = await readPrOutcome({ prUrl: pr.url, runId: pr.run_id ?? "", verdict: run?.verdict ?? null, delivered, gh: async (args) => { const r = await gh(args); return { ok: r.code === 0, out: r.stdout }; } });
+    if (!out) return kept;
+    const fresh = { ...pr, state: out.state, head: out.final_head, merged_at: out.merged_at, read_at: out.read_at }, own = w.items.filter((i) => !i.id.startsWith("pr:"));
+    if (out.state !== "open" && out.state !== "draft") return { pr: fresh, items: own, outcome: out };
+    const repo = ref.repo, prJson = JSON.parse(await ghText(gh, ["api", `repos/${repo}/pulls/${ref.number}`])) as Record<string, any>;
+    const issueComments = parsePages(await ghText(gh, ["api", "--paginate", `repos/${repo}/issues/${ref.number}/comments`]));
+    const { found, more } = await openItemsOf(gh, { repo, num: ref.number }, prJson, issueComments, out.final_head ?? "", new Set());
+    const open = [...found.open, ...more.open.filter((c) => c.kind !== "comment")].map((c) => ({
+      id: `pr:${c.kind}:${c.key ?? c.id}`, kind: c.kind === "check" ? "check_failed" : c.kind === "conflict" ? "merge_conflict" : "review_comment", cause: "change" as const, run_id: pr.run_id ?? "",
+      what: c.kind === "thread" ? `${c.author} asked on ${c.path || "the pull request"}: ${c.body.slice(0, 160)}` : c.kind === "review" ? `${c.author} reviewed the pull request: ${c.body.slice(0, 160)}` : c.title ?? c.kind, raw: c.url || c.title || c.kind,
+    }));
+    return { pr: fresh, items: [...own, ...open], outcome: out };
+  } catch { return kept; }
+}
+
+/** The work record of a change after one look at its pull request: loaded, refreshed from the forge, its outcome stored beside the run, and saved.
+ *  The one call a start makes before it decides what to do next, and the watch makes on every pass. Never throws. */
+export async function followPr(dir: string, ref: WorkRef, gh: GhClient = defaultGh, now: Date = new Date()): Promise<WorkRecord> {
+  const wr = await import("./work_record.ts"), w = wr.loadWorkRecord(dir, ref, now);
+  try {
+    const next = await refreshPr(w, gh);
+    const same = (a: unknown, b: unknown): boolean => JSON.stringify(a, (k, v) => (k === "read_at" ? undefined : v)) === JSON.stringify(b, (k, v) => (k === "read_at" ? undefined : v));
+    if (next.outcome && !same(next.outcome, w.outcome)) (await import("./repo_record.ts")).appendOutcome(dir, next.outcome); // a look that learns nothing adds no line
+    return wr.saveWorkRecord(dir, ref, (x) => ({ ...x, ...next }), now);
+  } catch { return w; }
+}
+
 export const orgGraphInjected = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_ORG_GRAPH"] === "1";
 const ORG_PY = 'import sys,importlib.util as u\ns=u.spec_from_file_location("knowledge_graph",sys.argv[1]);m=u.module_from_spec(s);s.loader.exec_module(m);sys.exit(m.main(sys.argv[2:]))'; // load by path: memory/__init__ imports the heavy memory engine
 /** Re-ingests this repo into the org graph, then returns the fenced "Org knowledge" block for the task ("" when the gate is off, python is missing, the script fails or nothing matches). Gate off: no spawn, no write.
