@@ -35,14 +35,14 @@ export function IssuesView(p: IssuesViewProps) {
   return (
     <div className="card" aria-labelledby="iss-h">
       <div className="ihead">
-        <h3 id="iss-h">Open issues</h3>
+        <h2 id="iss-h">Open issues</h2>
         <button className="btn ghost" onClick={p.onRefresh} disabled={st.loading}>{st.loading ? "Loading" : "Refresh"}</button>
       </div>
       <p className="note">Pick the issues Loki should work on. Each one becomes its own run.</p>
 
       {st.err ? <p className="msg bad" role="status">{st.err}</p>
         : !d ? <div className="empty">Loading the open issues from GitHub</div>
-        : d.issues.length === 0 ? <p className="plain">{p.repo} has no open issues on GitHub.</p>
+        : d.issues.length === 0 ? <p className="plain clip">{p.repo} has no open issues on GitHub.</p>
         : (
           <>
             {blocked ? <p className="note warn">{blocked}</p> : null}

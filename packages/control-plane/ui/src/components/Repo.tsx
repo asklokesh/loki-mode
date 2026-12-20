@@ -44,7 +44,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
                 <div className="card fact"><div className="k">Runs</div><div className="v">{t.runs}</div><div className="s">{t.pieces ? `${(t.runs / t.pieces).toFixed(1)} attempts per piece of work` : "none yet"}</div></div>
                 <div className="card fact"><div className="k">Spent</div><div className="v">{t.spend !== null ? usd(t.spend) : "not measured"}</div><div className="s">{spentCaption(t)}</div></div>
               </div>
-              {d.work!.length === 0 ? <div className="card"><p className="plain">Loki has no recorded work in this repository yet.</p></div> : (
+              {d.work!.length === 0 ? <div className="card"><p className="plain">This Hub has no work from this repository yet.</p></div> : (
                 <div className="card flush"><div className="tw"><table>
                   <thead><tr><th>Work</th><th>Now</th><th className="num">Attempts</th><th className="num">Spent</th><th>Last attempt</th></tr></thead>
                   <tbody>{d.work!.map((w) => (
@@ -63,12 +63,12 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
 
         {d.runners && d.runners.length ? (
           <div className="card">
-            <h3>Runners</h3>
+            <h2>Runners</h2>
             <p className="plain">{d.runners.map((r) => `${r.name}${r.where ? ` (${r.where})` : ""}, ${r.state}${r.version ? `, Loki ${r.version}` : ""}`).join("; ")}. <a href={withQuery(href.hub("runners"), { repo: name, include_gone: "1" })}>See them on Runners</a></p>
           </div>
         ) : null}
         <div className="card">
-          <h3>What Loki knows about this repository</h3>
+          <h2>What Loki knows about this repository</h2>
           {d.knowErr ? <p className="plain">{d.knowErr}</p> : !d.know ? <div className="empty">Loading</div> : (
             <>
               {d.know.instructions.length === 0 && d.know.notes.length === 0 ? <p className="plain">No instructions file and no notes were found in its checkout on this machine.</p> : null}

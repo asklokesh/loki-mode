@@ -102,7 +102,7 @@ export function splitCheck(summary: string): CheckText {
       if (/^`{3,}$/.test((p.lines[end] ?? "").trim())) end++;
     }
     const then = p.lines.findIndex((l, i) => i >= end && l.trim() !== "");
-    if (then >= 0 && / was not installed in the container\.$/.test(p.lines[then]!)) { errorSays.push(p.lines[then]!); end = then + 1; }
+    if (then >= 0 && / was not installed in the container\.$|^The pull request removes a file or folder named /.test(p.lines[then]!)) { errorSays.push(p.lines[then]!); end = then + 1; }
     return { ...p, lines: trimmed([...p.lines.slice(0, at), ...p.lines.slice(end)]) };
   });
   return { lead: trimmed(top.filter((l) => l !== commits)), commits, firstError, errorSays, parts: rest.filter((p) => p.name !== NEXT), next: rest.find((p) => p.name === NEXT)?.lines ?? [] };
@@ -387,8 +387,8 @@ export function Checks({ tick }: { tick: number }) {
   const save = (f: (o: string[]) => string[]): void => setAdded((o) => { const n = f(o); try { localStorage.setItem(ADDED, JSON.stringify(n)); } catch { /* storage blocked: kept until the page closes */ } return n; });
   const refresh = useCallback((): void => { setAgain((k) => k + 1); for (const r of askKey.split(" ").filter(Boolean)) read(r, true); }, [askKey]);
 
-  // j, k and the arrows step the rows, Escape goes back to the list. App's own handler finds the open row by aria-selected, which a link may not carry,
-  // so this page answers those keys itself, before App sees them.
+  // j, k and the arrows step the rows, Escape goes back to the list. This page answers those keys itself, before App sees them,
+  // because the open row may be under a closed filter.
   useEffect(() => {
     const on = (e: KeyboardEvent): void => {
       if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open], .app.nav-open")) return; // a dialog or the menu drawer is in front

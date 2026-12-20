@@ -16,7 +16,7 @@ import { deliverySettingsPath, loadDeliverySettings, OBSERVED_GITHUB } from "../
 import { githubActionsObserver } from "../../../../loki-ts/src/integrations/github.ts";
 import { ingest } from "./ingest.ts";
 import { discoverLocalRepos } from "../shipper/discover.ts";
-import { fitLines, initWorkflow, newFileLink } from "../../../../loki-ts/src/commands/verify_pr.ts";
+import { fitLines, initWorkflow, isBranchName, keptSettings, newFileLink } from "../../../../loki-ts/src/commands/verify_pr.ts";
 import { originSlug } from "./routes/workspace.ts";
 import { originOk } from "./routes/start.ts";
 
@@ -421,8 +421,6 @@ const CALLER_PATH = ".github/workflows/loki-verify.yml", FIT_FILES_MAX = 20_000;
 
 type VerifyRes = { status: 200 | 502; body: Record<string, unknown> };
 const execFileP = (bin: string, args: string[], o: { cwd?: string; timeout: number; maxBuffer: number }): Promise<string> => new Promise((ok, no) => { execFile(bin, args, { ...o, encoding: "utf8", shell: false }, (e, out) => (e ? no(e) : ok(String(out)))); });
-/** The branch rule of `loki verify-pr init --link` (verify_pr.ts runInit): the same names are accepted here. */
-const REAL_BRANCH = (b: string): boolean => b !== "" && b !== "HEAD" && b.length <= 255 && !/[\s~^:?*[\\\x00-\x1f\x7f]|\.\.|\/\/|^[-/]|\/$/.test(b);
 const GH_AT_ONCE = 4, MEMO_MAX = 50, FAIL_MS = 5_000, REFRESH_MIN_MS = 2_000;
 /** The folder of this machine that is a clone of github.com owner/name, found by its origin (the folder may be named anything). Null without one. */
 async function checkoutOf(db: Db, repo: string): Promise<string | null> {
@@ -486,7 +484,7 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
     });
     return c.json(res.body, res.status);
   });
-  // { repo, default_branch, installed: { version } | null, file, file_no_action, link, fit: string[] | null }. installed is read from the default branch;
+  // { repo, default_branch, installed: { version, no_action, runs_on, require_verified } | null, file, file_no_action, link, fit: string[] | null }. installed is read from the default branch;
   // a 404 there is "not set up". fit is what `loki verify-pr init` prints, from the checkout this machine has for the repository (null without one).
   act.get("/v1/verify-pr/setup", async (c) => {
     const no = refuse(c); if (no) return no;
@@ -497,12 +495,15 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
       const branch = b.stdout.trim();
       if (b.code !== 0) return { status: 502 as const, body: { error: ghTrouble(b.stderr, b.code, "this repository") } };
       if (!branch) return { status: 502 as const, body: { error: "GitHub gave no default branch for this repository. It may be empty." } };
-      if (!REAL_BRANCH(branch)) return { status: 502 as const, body: { error: "This repository's default branch has a name Loki cannot put in a link. Run loki verify-pr init in a checkout instead." } };
+      if (!isBranchName(branch)) return { status: 502 as const, body: { error: "This repository's default branch has a name Loki cannot put in a link. Run loki verify-pr init in a checkout instead." } };
       const f = await gh(["api", "--hostname", "github.com", `repos/${repo}/contents/${CALLER_PATH}?ref=${encodeURIComponent(branch)}`, "--jq", ".content"]);
-      let installed: { version: string | null } | null = null;
-      if (f.code === 0 && f.stdout.trim()) installed = { version: pinnedVersion(Buffer.from(f.stdout.replace(/\s/g, ""), "base64").toString("utf8")) };
+      let installed: { version: string | null; no_action: boolean; runs_on: string | null; require_verified: boolean } | null = null;
+      if (f.code === 0 && f.stdout.trim()) {
+        const old = Buffer.from(f.stdout.replace(/\s/g, ""), "base64").toString("utf8"), kept = keptSettings(old);
+        installed = { version: pinnedVersion(old), no_action: !/loki-verify-pr\.yml@/.test(old), runs_on: kept.runsOn ?? null, require_verified: kept.requireVerified };
+      }
       else if (f.code !== 0 && !/HTTP 404|Not Found/i.test(f.stderr)) return { status: 502 as const, body: { error: ghTrouble(f.stderr, f.code, "the workflow file") } };
-      const version = hubVersion(), file = initWorkflow(version), noAction = initWorkflow(version, { runsOn: "self-hosted" });
+      const version = hubVersion(), requireVerified = installed?.require_verified ?? false, file = initWorkflow(version, { requireVerified }), noAction = initWorkflow(version, { runsOn: installed?.runs_on ?? "ubuntu-latest", requireVerified });
       let fit: string[] | null = null;
       const dir = await checkoutOf(db, repo);
       if (dir) {

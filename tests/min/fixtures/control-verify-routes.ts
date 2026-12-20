@@ -199,7 +199,7 @@ await leg("S1 file and file_no_action equal what loki verify-pr init writes for 
   eq(r.status, 200, r.text.slice(0, 200));
   eq(Object.keys(r.json).sort(), ["default_branch", "file", "file_no_action", "fit", "installed", "link", "repo", "version"], "keys");
   eq(r.json.file, vp.initWorkflow("9.8.7"), "file");
-  eq(r.json.file_no_action, vp.initWorkflow("9.8.7", { runsOn: "self-hosted" }), "file without an action");
+  eq(r.json.file_no_action, vp.initWorkflow("9.8.7", { runsOn: "ubuntu-latest" }), "file without an action");
   ok(r.json.file.includes("loki-verify-pr.yml@v9.8.7") && !r.json.file_no_action.includes("uses: asklokesh/loki-mode"), "the two files differ the way the plan says");
   eq([r.json.repo, r.json.default_branch, r.json.version], ["acme/api", "trunk", "9.8.7"], "names");
   eq(r.json.link, vp.newFileLink("github.com", "acme/api", "trunk", vp.initWorkflow("9.8.7")), "link");
@@ -207,12 +207,14 @@ await leg("S1 file and file_no_action equal what loki verify-pr init writes for 
 });
 
 await leg("S2 installed: the pinned version of the file on the default branch; null on a 404; a gh failure is an error, never 'not set up'", async () => {
-  const caller = vp.initWorkflow("11.249.0"), server = vp.initWorkflow("11.249.0", { runsOn: "self-hosted" });
+  const caller = vp.initWorkflow("11.249.0"), server = vp.initWorkflow("11.249.0", { runsOn: "self-hosted", requireVerified: true });
   const t1 = mk(setupGh(caller)), t2 = mk(setupGh(server)), t3 = mk(setupGh(null)), t4 = mk(setupGh("name: other\n")), t5 = mk(setupGh(null, { fileErr: "HTTP 401: Bad credentials" })), t6 = mk(setupGh(null, { branchFail: true }));
-  eq((await call(t1, "/v1/verify-pr/setup?repo=acme/api")).json.installed, { version: "11.249.0" }, "caller file");
-  eq((await call(t2, "/v1/verify-pr/setup?repo=acme/api")).json.installed, { version: "11.249.0" }, "file with no action");
+  eq((await call(t1, "/v1/verify-pr/setup?repo=acme/api")).json.installed, { version: "11.249.0", no_action: false, runs_on: null, require_verified: false }, "caller file");
+  const own = (await call(t2, "/v1/verify-pr/setup?repo=acme/api")).json;
+  eq(own.installed, { version: "11.249.0", no_action: true, runs_on: "self-hosted", require_verified: true }, "file with no action");
+  eq([own.file, own.file_no_action], [vp.initWorkflow("9.8.7", { requireVerified: true }), vp.initWorkflow("9.8.7", { runsOn: "self-hosted", requireVerified: true })], "a newer file keeps the settings of the one there");
   eq((await call(t3, "/v1/verify-pr/setup?repo=acme/api")).json.installed, null, "404");
-  eq((await call(t4, "/v1/verify-pr/setup?repo=acme/api")).json.installed, { version: null }, "a file that pins nothing");
+  eq((await call(t4, "/v1/verify-pr/setup?repo=acme/api")).json.installed, { version: null, no_action: true, runs_on: null, require_verified: false }, "a file that pins nothing");
   const e = await call(t5, "/v1/verify-pr/setup?repo=acme/api");
   eq([e.status, typeof e.json.error], [502, "string"], "a failed read of the file is 502, not null");
   eq((await call(t6, "/v1/verify-pr/setup?repo=acme/api")).status, 502, "no default branch");

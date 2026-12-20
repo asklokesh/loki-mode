@@ -25,7 +25,7 @@ export function Connect() {
       <div className="dwrap">
         <p className="lede">The Hub is one small service. Runners do the work wherever the code is allowed to be, and report to it.</p>
         <section className="card" aria-labelledby="net-h">
-          <h3 id="net-h">What the Loki verify check sends, and where</h3>
+          <h2 id="net-h">What the Loki verify check sends, and where</h2>
           <ul className="plainlist">{NETWORK_LINES.map((n) => <li key={n.line}>{n.line}</li>)}</ul>
           <p className="plain">{NETWORK_NOTE}</p>
           <details><summary>Where to check each line</summary>
@@ -34,15 +34,15 @@ export function Connect() {
           </details>
         </section>
         <div className="card">
-          <h3>How the Hub fits with your runners</h3>
+          <h2>How the Hub fits with your runners</h2>
           <div className="arch">
-            <div className="col"><h4>Where work runs</h4>
+            <div className="col"><h3>Where work runs</h3>
               <Node b="A person's CLI" s="loki start, on a laptop" />
               <Node b="CI or a container" s="any job that runs loki start with the two settings" />
               <Node b="Queue workers" s="loki queue work, taking items from the Hub's queue (preview)" />
             </div>
             <div className="arrow"><Icon id="arrow" /></div>
-            <div className="col"><h4>Loki Hub</h4>
+            <div className="col"><h3>Loki Hub</h3>
               <div className="hub col">
                 <Node b="This page" s="work, runs, runners, spend" />
                 <Node b="API" s="run events in, decisions out, live streams" />
@@ -51,7 +51,7 @@ export function Connect() {
               </div>
             </div>
             <div className="arrow"><Icon id="arrow" /></div>
-            <div className="col"><h4>What runners talk to</h4>
+            <div className="col"><h3>What runners talk to</h3>
               <Node b="Source control" s="GitHub pull requests and issues" />
               <Node b="Model providers" s="called by the runner doing the work" />
             </div>
@@ -60,28 +60,28 @@ export function Connect() {
         </div>
         <div className="grid3">
           <div className="card">
-            <h3>On one machine</h3>
+            <h2>On one machine</h2>
             <p className="plain">What serves this page when you run Loki locally. It listens on this machine only.</p>
-            <pre className="cmd">loki control serve</pre>
+            <pre className="cmd" tabIndex={0}>loki control serve</pre>
             <p className="note">To let other machines report here, give it an address and a token:</p>
-            <pre className="cmd">LOKI_CONTROL_HOST=0.0.0.0 \{"\n"}LOKI_CONTROL_TOKEN=&lt;token&gt; \{"\n"}loki control serve</pre>
+            <pre className="cmd" tabIndex={0}>LOKI_CONTROL_HOST=0.0.0.0 \{"\n"}LOKI_CONTROL_TOKEN=&lt;token&gt; \{"\n"}loki control serve</pre>
           </div>
           <div className="card">
-            <h3>In a container</h3>
+            <h2>In a container</h2>
             <p className="plain">One process and one volume for the record. Built from this repository; no image is published.</p>
-            <pre className="cmd">docker build -f docker/Dockerfile.control-plane \{"\n"}  -t loki-control-plane .{"\n"}docker run -p 47821:47821 \{"\n"}  -e LOKI_CONTROL_TOKEN \{"\n"}  -v loki-control:/data \{"\n"}  loki-control-plane</pre>
+            <pre className="cmd" tabIndex={0}>docker build -f docker/Dockerfile.control-plane \{"\n"}  -t loki-control-plane .{"\n"}docker run -p 47821:47821 \{"\n"}  -e LOKI_CONTROL_TOKEN \{"\n"}  -v loki-control:/data \{"\n"}  loki-control-plane</pre>
             <p className="note">The image listens on every address, so it refuses to start without LOKI_CONTROL_TOKEN.</p>
           </div>
           <div className="card">
-            <h3>In a cluster</h3>
+            <h2>In a cluster</h2>
             <p className="plain">The chart in this repository. Not yet exercised on a real cluster.</p>
-            <pre className="cmd">kubectl create secret generic \{"\n"}  loki-control-token \{"\n"}  --from-literal=LOKI_CONTROL_TOKEN=...{"\n"}helm install loki-control \{"\n"}  deploy/helm/control-plane \{"\n"}  --set controlToken.existingSecret=loki-control-token</pre>
+            <pre className="cmd" tabIndex={0}>kubectl create secret generic \{"\n"}  loki-control-token \{"\n"}  --from-literal=LOKI_CONTROL_TOKEN=...{"\n"}helm install loki-control \{"\n"}  deploy/helm/control-plane \{"\n"}  --set controlToken.existingSecret=loki-control-token</pre>
           </div>
         </div>
         <div className="card">
-          <h3>Point a runner at it</h3>
+          <h2>Point a runner at it</h2>
           <p className="plain">On each machine that runs Loki, set the Hub's address and a token it accepts. Runs then report here as they go.</p>
-          <pre className="cmd">export LOKI_CONTROL_URL=https://your-hub:47821{"\n"}export LOKI_CONTROL_TOKEN=...</pre>
+          <pre className="cmd" tabIndex={0}>export LOKI_CONTROL_URL=https://your-hub:47821{"\n"}export LOKI_CONTROL_TOKEN=...</pre>
         </div>
       </div>
     </section>

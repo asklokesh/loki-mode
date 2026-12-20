@@ -34,12 +34,12 @@ export function GetStartedView({ d, onNew, onSearch, firstRepo = null }: { d: St
     <section className="page">
       <div className="dwrap narrow">
         <section className="card clip" aria-labelledby="gs-h">
-          <h3 id="gs-h">The fastest start: a check on your pull requests</h3>
+          <h2 id="gs-h">The fastest start: a check on your pull requests</h2>
           <p className="plain">One file of about ten lines. It uses no AI model, so there is no model bill. It runs on GitHub Actions and uses your Actions minutes, which GitHub may charge for on private repositories.</p>
           {first ? <><div className="btns"><a className="btn pri qbtn" style={{ borderRadius: 22 }} href={href.repo(first)}>Set it up on {first}</a></div><details><summary>Another repository</summary><PickRepo /></details></> : <PickRepo />}
         </section>
         <div className="card">
-          <h3>Hand work to Loki</h3>
+          <h2>Hand work to Loki</h2>
           <p className="plain">Four steps from nothing to a change you can merge. A step is ticked when this control service knows it is done.</p>
           <ol className="steps">
             <li className={done(st.machine)}><div><b>Check this machine</b>
@@ -65,13 +65,13 @@ export function GetStartedView({ d, onNew, onSearch, firstRepo = null }: { d: St
           </ol>
         </div>
         <div className="card">
-          <h3>What the labels mean</h3>
+          <h2>What the labels mean</h2>
           <div className="tw"><table><tbody>
             {GLOSSARY.map(([k, v]) => <tr key={k}><td style={{ width: 190 }}><span className={labelClass(k)}>{labelText(k)}</span></td><td>{v}</td></tr>)}
           </tbody></table></div>
         </div>
         <div className="card">
-          <h3>Everything the command line does, from here</h3>
+          <h2>Everything the command line does, from here</h2>
           <p className="plain">Press Ctrl K or Cmd K, or use Search or do anything at the top. Type what you want in your own words. Each action shows the command it runs, so nothing in the Hub is a mystery, and anything can be scripted.</p>
           {onSearch ? <div className="btns"><button className="btn" onClick={onSearch}>Open it</button></div> : null}
         </div>

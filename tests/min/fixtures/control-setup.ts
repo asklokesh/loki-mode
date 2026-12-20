@@ -108,10 +108,11 @@ await leg("N1 Deploy and connect opens with what the check sends: every line, ea
     "The pull request's code runs in containers with no network and no token.", "It writes one check on the pull request, through GitHub.", "It calls no model. It sends nothing to Loki's makers.", "This Hub reads the checks from GitHub with the login of the machine it runs on, and stores none of them."];
   has(h, "What the Loki verify check sends, and where", ...want, cn.NETWORK_NOTE); hasNot(h, "Trackers", "Chat", "Slack", "Jira");
   ok(words(h).indexOf(want[0]!) < words(h).indexOf("On one machine"), "the card is not first");
-  // docs/verify-pr.md says the same lines under the same heading: a line changed or cut in one and not the other is red. (Its lane adds the section.)
+  // docs/verify-pr.md says the same lines under the same heading: a line changed or cut in one and not the other is red.
   const docs = readFileSync(join(ROOT, "docs/verify-pr.md"), "utf8").split("\n## What the Loki verify check sends, and where\n")[1];
-  if (docs !== undefined) ok(docs.split("\n## ")[0]!.replace(/\s+/g, " ").trim().endsWith(` ${cn.NETWORK_NOTE}`), "docs/verify-pr.md does not end the section with the paragraph the page shows");
-  if (docs !== undefined) { const said = docs.split("\n## ")[0]!.split(/\n- /).slice(1).map((l) => l.split("\n\n")[0]!.replace(/\s+/g, " ").trim()), shows = cn.NETWORK_LINES.map((n: { line: string }) => n.line); ok(JSON.stringify(said) === JSON.stringify(shows), `docs/verify-pr.md says ${JSON.stringify(said)}`); }
+  if (docs === undefined) throw new Error("docs/verify-pr.md has no section on what the check sends");
+  ok(docs.split("\n## ")[0]!.replace(/\s+/g, " ").trim().endsWith(` ${cn.NETWORK_NOTE}`), "docs/verify-pr.md does not end the section with the paragraph the page shows");
+  { const said = docs.split("\n## ")[0]!.split(/\n- /).slice(1).map((l) => l.split("\n\n")[0]!.replace(/\s+/g, " ").trim().replace("If you run the Loki Hub, it reads", "This Hub reads")), shows = cn.NETWORK_LINES.map((n: { line: string }) => n.line); ok(JSON.stringify(said) === JSON.stringify(shows), `docs/verify-pr.md says ${JSON.stringify(said)}`); }
   for (const n of cn.NETWORK_LINES) ok(existsSync(join(ROOT, n.file)), `${n.file} is not in this tree`);
 });
 

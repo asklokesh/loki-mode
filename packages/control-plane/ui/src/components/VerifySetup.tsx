@@ -95,7 +95,7 @@ export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onO
   return (
     <section className="card clip" aria-labelledby="vs-h">
       <div className="ihead">
-        <h3 id="vs-h">Loki verify on pull requests</h3>
+        <h2 id="vs-h">Loki verify on pull requests</h2>
         {slug ? <button type="button" className="btn ghost" onClick={() => { if (!st.loading) onRefresh(); }} aria-disabled={st.loading} aria-busy={st.loading}>{st.loading ? "Reading" : "Refresh"}</button> : null}
       </div>
       <p className="plain" role="status">

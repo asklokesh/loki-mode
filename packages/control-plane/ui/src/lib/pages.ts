@@ -13,19 +13,10 @@ export async function hubGet<T>(path: string): Promise<T> {
 }
 export interface DoctorCheck { name: string; status: "pass" | "warn" | "fail"; detail: string }
 
-/** The kinds a "Loki verify" check carries (its external_id, loki-verify/1 <KIND>) and the word a person reads on its chip. QUEUE is a merge queue's
- *  own run and OTHER_COMMIT a result for an earlier push: neither says anything about the pull request, so both stay grey. */
-export const CHECK_WORD: Readonly<Record<string, string>> = { VERIFIED: "Verified", TESTED: "Tested", FAILED: "A test fails", NOT_PROVEN: "Not proven", NO_PROOF: "Nothing to run", BLOCKED: "Blocked", QUEUE: "In the merge queue", OTHER_COMMIT: "No result for this commit" };
-export interface CheckLike { kind: string | null; conclusion: string | null }
-/** A check that says a test fails: the red ones, which the sidebar counts and the checks page puts first. */
-export const isRedCheck = (c: CheckLike | null): boolean => !!c && (c.kind ? c.kind === "FAILED" : c.conclusion === "failure");
-/** One check's chip, class and word. A check from before kinds were written has only its conclusion, which cannot tell Verified from Tested apart from
- *  success; no check at all is grey. */
-export function checkChip(c: CheckLike | null): { cls: string; word: string } {
-  if (!c) return { cls: labelClass("NO CHECK"), word: "No check yet" };
-  const kind = c.kind && CHECK_WORD[c.kind] ? c.kind : c.conclusion === "success" ? "VERIFIED" : c.conclusion === "failure" ? "FAILED" : "";
-  return kind ? { cls: labelClass(kind), word: CHECK_WORD[kind]! } : { cls: labelClass("NOT_PROVEN"), word: "Not proven" };
-}
+export interface CheckLike { kind: string | null; conclusion: string | null; title?: string }
+/** A check that says a test fails: the red ones, which the sidebar counts. Their words and chips are in STATES (components/Checks.tsx). A check from before
+ *  kinds were written is read from its title, because Loki 11.247 and 11.248 wrote "failure" for every Not proven. */
+export const isRedCheck = (c: CheckLike | null): boolean => !!c && (c.kind ? c.kind === "FAILED" : /^Not proven: a test fails/.test(c.title?.trim() ?? ""));
 
 /** The one chip rule: the class for a run's display label (VERIFIED, READY FOR REVIEW, PARTIAL, FAILED, TAMPERED, RUNNING, ...) and for a check's kind,
  *  so a colour means the same on every page. Colour only: nothing gates on it. */

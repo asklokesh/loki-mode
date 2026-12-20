@@ -311,7 +311,7 @@ pre.cmd .c{opacity:.72}
 .steps li.did::before{content:"";background:var(--okbg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%231B9A5F' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E") center/14px no-repeat}
 .arch{display:grid;grid-template-columns:minmax(0,1fr) 44px minmax(0,1.15fr) 44px minmax(0,1fr);align-items:stretch;margin-top:16px}
 .col{display:grid;gap:10px;align-content:start}
-.col>h4{margin:0 0 2px;font-size:12px;color:var(--fg3);font-weight:600}
+.col>h3{margin:0 0 2px;font-size:12px;letter-spacing:0;color:var(--fg3);font-weight:600}
 .node{background:var(--bg);border-radius:16px;padding:11px 14px;font-size:13.5px}
 .node b{display:block;font-weight:600}.node span{color:var(--fg3);font-size:12.5px}
 .hub{border-radius:22px;padding:12px;background:var(--ink)}

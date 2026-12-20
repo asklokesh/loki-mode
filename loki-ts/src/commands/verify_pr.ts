@@ -1088,6 +1088,8 @@ jobs:
     uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v${version}
 ${o.requireVerified ? "    with: { require-verified: true }\n" : ""}`;
 }
+/** A branch name that can stand in a link (init --link, and the Hub's setup card). */
+export const isBranchName = (b: string): boolean => b !== "" && b !== "HEAD" && b.length <= 255 && !/[\s~^:?*[\\\x00-\x1f\x7f]|\.\.|\/\/|^[-/]|\/$/.test(b);
 /** The two settings of an earlier workflow file that `init --force` carries into the new one: require-verified (true, in either file's spelling) and the runner labels of a server file. A commented line does not count. */
 export function keptSettings(old: string): { requireVerified: boolean; runsOn?: string } {
   const on = /^    runs-on:[ \t]*([^#\n]+)/m.exec(old)?.[1]?.replace(/[[\]'"\s]/g, "");
@@ -1305,7 +1307,7 @@ export function runInit(args: readonly string[], cwd: string, out: (s: string) =
       try { branch = sh(["api", `repos/${repo}`, "--jq", ".default_branch"], env, host).trim(); }
       catch (e) { return usage(`could not read the default branch of ${repo} on ${host} (${redact(String((e as { stderr?: unknown }).stderr ?? e), envTokens(env)).trim().split("\n")[0]!.slice(0, 160)}). Sign in with \`gh auth login --hostname ${host}\`, or name it: --branch NAME`); }
     }
-    if (branch === "" || branch === "HEAD" || branch.length > 255 || /[\s~^:?*[\\\x00-\x1f\x7f]|\.\.|\/\/|^[-/]|\/$/.test(branch)) return usage("the branch must be the name of a real branch, such as main (HEAD is not one)");
+    if (!isBranchName(branch)) return usage("the branch must be the name of a real branch, such as main (HEAD is not one)");
     const url = newFileLink(host, repo, branch, content), then = `Read it, then choose "Create a new branch and start a pull request" on that page.\n`;
     if (url.length < LINK_MAX) return (out(`${url}\n${then}`), 0);
     out(`The file is too long for a link that fills it in, so paste it yourself. Open\n${newFileLink(host, repo, branch)}\nand paste this file. ${then}\n${content}`);

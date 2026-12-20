@@ -1181,7 +1181,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
 
     await leg("repo issues: the repository page lists open issues with a check box, labels and when each changed; covered and leased rows are disabled and say why", () => {
       const h = page(createElement(ri.IssuesView, props()));
-      for (const t of [">Open issues</h3>", "#11 Login fails on Safari", "<span class=\"lbl\">bug</span>", "<span class=\"lbl\">p1</span>", ">3h ago</time>", ">2d ago</time>", "Loki has run on it before", "Another run is working on it now", "An open Loki pull request already covers it", ">Select all</button>", ">Clear</button>"])
+      for (const t of [">Open issues</h2>", "#11 Login fails on Safari", "<span class=\"lbl\">bug</span>", "<span class=\"lbl\">p1</span>", ">3h ago</time>", ">2d ago</time>", "Loki has run on it before", "Another run is working on it now", "An open Loki pull request already covers it", ">Select all</button>", ">Clear</button>"])
         if (!h.includes(t)) throw new Error(`the page lacks: ${t}`);
       for (const raw of ["e10-run14", "e10-old15", "2026-12-10T12:10:00Z"]) if (h.includes(raw)) throw new Error(`a raw id or time is shown: ${raw}`);
       eq((h.match(/type="checkbox"/g) ?? []).length, 5, "one check box per issue");
@@ -1533,13 +1533,13 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       ok(!/@media|innerWidth|(?:min|max)-width\s*:/.test(s), `${f} sets its own breakpoint`);
     }
   });
-  await leg("frame D4: every check kind has a chip class and a word; a chip never has a word only its colour says; an older check reads from its conclusion", async () => {
+  await leg("frame D4: every check kind has a chip class and the one table of words (Checks.tsx STATES) names it; red is a failing test, never an older Not proven", async () => {
+    const { STATES } = await import(join(ui, "components/Checks.tsx"));
     const want: [string, string, string][] = [["VERIFIED", "chip ok", "Verified"], ["TESTED", "chip c-rev", "Tested"], ["FAILED", "chip bad", "A test fails"], ["NOT_PROVEN", "chip warn", "Not proven"],
-      ["NO_PROOF", "chip idle", "Nothing to run"], ["BLOCKED", "chip warn", "Blocked"], ["QUEUE", "chip idle", "In the merge queue"], ["OTHER_COMMIT", "chip idle", "No result for this commit"]];
-    for (const [k, cls, word] of want) { eq(pages.labelClass(k), cls, `${k} class`); eq(pages.checkChip({ kind: k, conclusion: "neutral" }), { cls, word }, `${k} chip`); }
-    eq(Object.keys(pages.CHECK_WORD).sort(), want.map((w) => w[0]).sort(), "kinds");
-    eq(pages.checkChip(null), { cls: "chip idle", word: "No check yet" }, "no check");
-    eq([pages.checkChip({ kind: null, conclusion: "success" }).word, pages.checkChip({ kind: null, conclusion: "failure" }).word, pages.checkChip({ kind: null, conclusion: "neutral" }).word], ["Verified", "A test fails", "Not proven"], "no kind");
+      ["NO_PROOF", "chip idle", "Nothing to run"], ["BLOCKED", "chip warn", "Blocked"]];
+    for (const [k, cls, word] of want) eq([pages.labelClass(k), STATES[k].word], [cls, word], k);
+    const red = (kind: string | null, title: string): boolean => pages.isRedCheck({ kind, conclusion: "failure", title });
+    eq([red("FAILED", ""), red("TESTED", ""), red(null, "Not proven: a test fails on this pull request"), red(null, "Not proven: the checks ran and did not hold"), pages.isRedCheck(null)], [true, false, true, false, false], "red");
     eq([pages.labelClass("PARTIAL"), pages.labelClass("READY FOR REVIEW"), pages.labelClass("SPEC_CONFLICT"), pages.labelClass("RUNNING"), pages.labelClass(null)], ["chip warn", "chip c-rev", "chip warn", "chip run", "chip idle"], "run labels unchanged");
   });
   await leg("frame D5: Changes with no run, and a period with nothing in it, are one sentence and one next step, with no tile; while loading there is no number", () => {
@@ -1575,7 +1575,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   });
   await leg("frame D10: the sidebar's red count is only what was read: red checks of owner/name repositories, ten at most, nothing when a repository failed and none was red", async () => {
     const c = (kind: string | null, conclusion = "neutral") => ({ check: { kind, conclusion } }), asked: string[] = [];
-    const read = async (r: string) => { asked.push(r); if (r === "a/down") throw new api.HttpError(502, "x"); if (r === "a/no") throw new api.HttpError(403, "x"); return { prs: r === "a/red" ? [c("FAILED", "failure"), c("NOT_PROVEN"), c(null, "failure"), { check: null }] : [c("VERIFIED", "success")] }; };
+    const read = async (r: string) => { asked.push(r); if (r === "a/down") throw new api.HttpError(502, "x"); if (r === "a/no") throw new api.HttpError(403, "x"); return { prs: r === "a/red" ? [c("FAILED", "failure"), c("NOT_PROVEN"), { check: { kind: null, conclusion: "failure", title: "Not proven: a test fails on this pull request" } }, c(null, "failure"), { check: null }] : [c("VERIFIED", "success")] }; };
     eq([await data.redChecks(["a/red", "short", "a/ok"], read), await data.redChecks(["a/ok"], read), await data.redChecks(["a/ok", "a/down"], read), await data.redChecks(["a/red", "a/down"], read), await data.redChecks(["short"], read)], [2, 0, null, 2, null], "counts");
     asked.length = 0; await data.redChecks(Array.from({ length: 14 }, (_, i) => `a/r${i}`), read); eq(asked.length, 10, "ten at most");
     asked.length = 0; await data.redChecks(["a/no", "a/ok"], read); eq(asked, ["a/no"], "not allowed: asked once");
@@ -1646,11 +1646,18 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       "/v1/providers": { providers: [{ id: "claude", installed: true, version: "2.1.0", auth_present: false, tiers: { planning: "planning-model", development: "development-model", fast: "fast-model" } }, { id: "opencode", installed: false, version: null, auth_present: false, tiers: {} }], catalog_updated: null },
       "/v1/repo/knowledge": { repo: "acme/api", instructions: [{ path: "CLAUDE.md", bytes: 900, truncated: false, text: "x" }], notes: [] },
     };
+    const vp = await import(join(ROOT, "loki-ts/src/commands/verify_pr.ts"));
+    const pull = (number: number, title: string, h: number, kind: string | null, conclusion: string, said: string, summary: string) => ({ number, title, url: `https://github.com/acme/web/pull/${number}`, author: "dev", head_sha: "a".repeat(40), updated_at: ago(h), check: kind ? { kind, conclusion, title: said, summary, url: "https://github.com/acme/web/runs/1", completed_at: ago(h) } : null });
+    const checked = [pull(5, "Show the total with tax", 4, "VERIFIED", "success", "Verified: the linked issue's check fails on the base commit and passes here", "**VERIFIED**\n\n**What ran**\n\n- `npx vitest run tests/total.test.ts`"),
+      pull(3, "Round invoice totals", 2, "FAILED", "failure", "Not proven: a test fails on this pull request", "**NOT PROVEN**\n\n**Why**\n\n- 1 test(s) fail on the pull request and not on the base commit\n\nThe first error the test runner printed (text from the pull request's own run):\n\n`expected 2.35 to be 2.4`\n\n**What ran**\n\n- `npm test --silent`"),
+      pull(4, "Add a search filter", 6, "NOT_PROVEN", "neutral", "Not proven: the tests that ran do not show that the change works", "**NOT PROVEN**\n\n**Why**\n\n- the pull request's tests also pass on the base commit\n\n**How to make it provable**\n\nAdd this line to issue #2:\n\n```\nCheck: `npx vitest run tests/search.test.ts`\n```"),
+      pull(6, "Update the readme", 9, null, "", "", "")];
     const file = (p: string): Response => new Response(Bun.file(join(dist, p === "/" ? "index.html" : p)));
     const json = (x: unknown, status = 200): Response => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
     const fixed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (q) => {
       const u = new URL(q.url);
-      if (u.pathname === "/v1/verify-pr/checks") return json({ repo: u.searchParams.get("repo"), prs: u.searchParams.get("repo") === "acme/web" ? [{ number: 3, check: { kind: "FAILED", conclusion: "failure" } }] : [] });
+      if (u.pathname === "/v1/verify-pr/checks") return json({ repo: u.searchParams.get("repo"), read_at: ago(0), truncated: false, prs: u.searchParams.get("repo") === "acme/web" ? checked : [] });
+      if (u.pathname === "/v1/verify-pr/setup") return json({ repo: u.searchParams.get("repo"), default_branch: "main", installed: u.searchParams.get("repo") === "acme/web" ? { version: "11.249.0", no_action: false, runs_on: null, require_verified: false } : null, version: "11.250.0", file: vp.initWorkflow("11.250.0"), file_no_action: vp.initWorkflow("11.250.0", { runsOn: "ubuntu-latest" }), link: vp.newFileLink("github.com", "acme/api", "main", vp.initWorkflow("11.250.0")), fit: null });
       if (u.pathname === "/v1/stream") return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(": open\n\n")) }), { headers: { "content-type": "text/event-stream" } });
       return u.pathname in answers ? json(answers[u.pathname]) : u.pathname.startsWith("/v1/") ? json({ error: "not found" }, 404) : file(u.pathname);
     } });
@@ -1721,7 +1728,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       await leg("frame D8: axe-core finds nothing on the frame's pages, at desktop and 375 px, in light and dark", async () => {
         const bad: string[] = [];
         const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["overview", `${F}#overview`, ".tile"], ["changes", `${F}#changes`, ".list .row"], ["real", `${F}#real`, ".tw td"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
-          ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".tiles .t-ac"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"]];
+          ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".tiles .t-ac"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"],
+          ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"], ["get-started", `${F}#get-started`, "#gs-h"], ["connect", `${F}#connect`, "#net-h"]];
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
           for (const [name, url, ready] of at) {
             const p = await open(url, w, theme, ready);

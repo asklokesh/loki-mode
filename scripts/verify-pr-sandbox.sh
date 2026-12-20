@@ -245,7 +245,8 @@ elif [ -n "$end_line" ]; then
     else
         [ ! -f "$RAW.report" ] || mv -f "$RAW.report" "$OUT_REAL/report.txt"
         if [ -n "$HITS" ]; then : >"$RAW.hits.ok"; [ ! -f "$RAW.hits" ] || cat "$RAW.hits" >"$RAW.hits.ok"; mv -f "$RAW.hits.ok" "$OUT_REAL/hits.txt"; fi
-        grep -av "^LOKI_VPR_END $NONCE " "$RAW.main" | head -c "$MAX_OUT" >"$OUT_REAL/.output.$$" && mv -f "$OUT_REAL/.output.$$" "$OUT_REAL/output.txt"
+        grep -av "^LOKI_VPR_END $NONCE " "$RAW.main" | head -c "$MAX_OUT" >"$OUT_REAL/.output.$$" # head stops early on long output, which pipefail reports as a failure
+        mv -f "$OUT_REAL/.output.$$" "$OUT_REAL/output.txt"
         if [ "$rc" = 137 ]; then write_result TIMEOUT 137 "$trunc" "check exceeded ${TIMEOUT}s"
         else write_result COMPLETED "$rc" "$trunc" "ok"; fi
     fi
