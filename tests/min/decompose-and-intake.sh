@@ -77,7 +77,6 @@
 #      repair assertion must fail.
 #  11. loki-ts/src/engine10/stages/pr.ts prTitle: return the old "Loki 10: <verdict> (<run id>)" title; the pr face check fails.
 #  12. loki-ts/src/commands/issues_run.ts makeWorktrees remove: remove at once whatever deep verify does; the pr face check fails.
-#  13. loki-ts/src/e10ext/reviewer_body.ts criteria: skip inlineCriteria; the pr face check fails (1 criterion listed).
 #  14. issues_epic.ts epicOutcome: drop the SPEC_CONFLICT carve-out from `failed` (the old rule); the conflict assertions fail.
 #  14. issues_epic.ts splitCost: ignore a slice's partial dollars; the partial cost assertions fail. queue.ts newestRecord: drop the partial figure;
 #      the newestRecord and partial slice row assertions fail (the row reads NOT RECORDED).
@@ -368,7 +367,7 @@ W3="$T/whole-sig"; make_repo "$W3" 0
 LOKI_E10_PROVE=0 LOKI_E10_PROVE_BY_RUNNING=0 LOKI_E10_ISSUE_ACCEPTANCE=0 E2E_STUB_MODE=done run_loki "$W3" "$T/whole-sig-stub.log" start acme/search#24 --no-pr --max-cost 5
 cp "$(dirname "$(ls "$W3"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")/implement-brief.txt" "${S1B_KEEP:-/dev/null}" 2>/dev/null # S1B_KEEP=<file>: keep the brief the hash is taken from (for a diff when the pin moves)
 W3SIG="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$(dirname "$(ls "$W3"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")" "$W3" 2>&1)"
-W3PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=9f6429b6d1b154e6"
+W3PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,ran_under,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=9f6429b6d1b154e6"
 [ "$W3SIG" = "$W3PIN" ] \
     && ok "S1b no-loss (issue run): stage order, receipt key set, implement key set and the normalized implement brief equal the base commit's" || bad "S1b no-loss (issue run) differs from the base commit: $W3SIG"
 # #722 opt-out equals the base: the same leg with LOKI_ISSUE_PREFLIGHT=0 gives the signature this leg had before the preflight existed: the brief hash
@@ -504,11 +503,18 @@ cont_run() { # cont_run <stub log> <args...>: the real bin/loki on the stub prov
         PATH="$T/bin-cont:$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$log" E2E_STUB_PROMPT_LOG="$log.prompt" E2E_STUB_MODE=done LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/search#24 --max-cost 5 "$@" 2>&1)"; RC=$?
 }
-cont_settle() { # the run's background deep verify holds the folder (.loki/run.lock) until it ends: wait for the pid it recorded, at most 180s; nothing is killed
-    local i p
+cont_settle() { # the run's background deep verify holds the folder (.loki/run.lock) until it ends: wait for the pid it recorded, then for the run's result.json, at most 180s each; nothing is killed
+    local i p r gone=0
     for i in $(seq 1 180); do
         p="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["pid"])' "$RCE/.loki/run.lock" 2>/dev/null)"
-        { [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; } && return 0
+        { [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; } && { gone=1; break; }
+        sleep 1
+    done
+    [ "$gone" = 1 ] || return 1
+    # the last check ends by settling the run's result (result.json) and editing the pull request with it: the next start must not overlap that edit
+    for i in $(seq 1 180); do
+        r="$(ls -t "$RCE/.loki/runs" | grep '^e10-' | grep -v 'bb01$' | head -1)"
+        [ -n "$r" ] && [ -s "$RCE/.loki/runs/$r/result.json" ] && return 0
         sleep 1
     done
     return 1
@@ -526,7 +532,7 @@ CVERDICT="$(printf '%s\n' "$OUT" | sed -n 's/^Outcome: *//p' | head -1)"
     && grep -qx 'loki: Going on with https://github.com/acme/search/pull/7: 1 open item. To start over instead: loki start acme/search#24 --fresh' <<< "$OUT" \
     && grep -q 'CONTINUE_HOLD_MARK acceptance 4 not proven' "$T/cont-e2e-stub.log.prompt.implement0" 2>/dev/null \
     && ! grep -q '^pr create' "$T/cont-gh-writes.log" && grep -q '^pr edit https://github.com/acme/search/pull/7 .*--body-file' "$T/cont-gh-writes.log" \
-    && grep -q 'Continues this draft: Loki run' "$T/cont-gh-writes.log" \
+    && grep -Eq "This run added [0-9]+ commits? on top of ${CHEAD:0:12} to settle what was open" "$T/cont-gh-writes.log" \
     && { [ "$CVERDICT" = VERIFIED ] || ! grep -q '^pr ready' "$T/cont-gh-writes.log"; } \
     && ok "continue e2e: a rerun of #24 whose draft has an open hold measures from the draft's base, builds on its head, gives the hold to the implement session, moves the same branch and updates the same pull request (no second one; a run that is not VERIFIED leaves it a draft)" \
     || { bad "continue e2e: rc $RC, run $CRUN, draft branch pushed at ${CTIP:0:12} (was ${CHEAD:0:12}), run branch pushed $CRUNP times, intake base ${CIBASE:0:12} (want ${CBASE:0:12}), outcome $CVERDICT, gh writes: $(grep -E '^(pr|api|issue)' "$T/cont-gh-writes.log" | cut -c1-80 | tr '\n' '|')"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
@@ -616,7 +622,10 @@ L5 findings=2 notrun=false disclosed=false head=true
 L6 issue=large fix=normal
 L7 reuse=e10-20261202T000000Z-aa02 copied=true tampered=null
 L8 null"
-[ "$CLU" = "$CLU_WANT" ] && ok "continue-latest: a continue reads the newest attempt on the draft (trailer, else chain and head), the body when that attempt ran elsewhere; a draft with every line met and only findings open is a fix run whose brief, size and proof follow the findings" \
+# 12.0.0: the continues record also names the folder of the attempt it continues (dir); it must be that attempt's own folder under .loki/runs, and is left out of the comparison below (a temp path)
+CLU_DIR_OK=no; grep -Eq '"dir":"[^"]*/\.loki/runs/e10-20261202T000000Z-aa02"' <<< "$CLU" && CLU_DIR_OK=yes
+CLU="$(printf '%s' "$CLU" | sed 's/,"dir":"[^"]*"//')"
+[ "$CLU_DIR_OK" = yes ] && [ "$CLU" = "$CLU_WANT" ] && ok "continue-latest: a continue reads the newest attempt on the draft (trailer, else chain and head), the body when that attempt ran elsewhere; a draft with every line met and only findings open is a fix run whose brief, size and proof follow the findings" \
     || bad "continue-latest gave: $(printf '%s' "$CLU" | tr '\n' '|')"
 
 # --- SEAL-FIX-CARRY (#816): the seal judge's "fixable" instruction reaches the next run's builder, as an implement-stage one does ----------------------------
@@ -699,8 +708,8 @@ bare_sig() { # bare_sig <name> <issue> <VAR=value...>: one issue run on the stub
     python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$(dirname "$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")" "$d" 2>&1
 }
 BS_THIN="$(bare_sig thin 24 LOKI_E10_THIN_WRAP=1)"; BS_PROSE="$(bare_sig prose 25 E2E_STUB_PROOF=off)"
-BS_THIN_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_check,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,contract,cost_split,diff_stat,duration_s,exit,final_reply,impacted_tests,iteration_ids,model,proof_author,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted,thin; brief=786be79908c164c8" # RELEASE A: the thin brief adds the run-the-product line, so only its hash moved (was dd2e11f07cb224ae on d4de2714f); key sets and stage order are unchanged
-BS_PROSE_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_check,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,final_reply,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=b3bab341e3271858"
+BS_THIN_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_check,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,ran_under,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,contract,cost_split,diff_stat,duration_s,exit,final_reply,impacted_tests,iteration_ids,model,proof_author,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted,thin; brief=786be79908c164c8" # RELEASE A: the thin brief adds the run-the-product line, so only its hash moved (was dd2e11f07cb224ae on d4de2714f); key sets and stage order are unchanged
+BS_PROSE_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_check,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,ran_under,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,final_reply,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=b3bab341e3271858"
 [ "$BS_THIN" = "$BS_THIN_PIN" ] && ok "BARE-SESSION D9 stage pin (thin route, issue with its own list): stage order, receipt and implement key sets equal d4de2714f's, and the implement brief its RELEASE A hash" || bad "BARE-SESSION D9 stage pin (thin route) differs from d4de2714f: $BS_THIN"
 [ "$BS_PROSE" = "$BS_PROSE_PIN" ] && ok "BARE-SESSION D9 stage pin (full route, prose issue): stage order, receipt and implement key sets and the implement brief equal d4de2714f's" || bad "BARE-SESSION D9 stage pin (full route) differs from d4de2714f: $BS_PROSE"
 # The same two runs with LOKI_SESSION=full and LOKI_SESSION=auto (the default development model) give the same signatures: the setting changes nothing unless the
@@ -811,7 +820,7 @@ const run = async (name, intake, mode) => {
   if (mode) process.env.LOKI_E10_SESSION_MODE = mode; else delete process.env.LOKI_E10_SESSION_MODE;
   const ctx = { provider: "claude", repoDir: d, runDir: `${d}/.loki/runs/r`, outputs: () => ({ intake }), emit: () => {}, tests: { impacted: () => [] }, sessions: { run: async () => { throw new Error("no session may start"); } } };
   const before = errs.length; let r; try { r = await pl.planStage.run(ctx, new AbortController().signal); } catch (e) { return String(e?.message ?? e).includes("no session may start") ? "planned" : `error:${String(e?.message ?? e).slice(0, 80)}`; }
-  return `${r.status}:${r.reason === pl.BARE_PLAN_REASON ? "BARE" : r.reason}:${errs.slice(before).join("").includes("Acceptance: multiply(2, 3) returns 6")}`;
+  return `${r.status}:${r.reason === pl.BARE_PLAN_REASON ? "BARE" : r.reason}:${(() => { const t = errs.slice(before).join(""); return t.includes("1 thing to prove, from the issue (list: loki status)") && !t.includes("Acceptance: multiply(2, 3) returns 6"); })()}`;
 };
 const prose = { source: "issue", task: "Add multiply(a, b) to calc.ts\n\nIt should sit beside add()." }, listed = { ...prose, issue_acceptance: ["multiply(2, 3) returns 6"] };
 const large = { source: "issue", task: process.env.EPIC_TITLE + "\n\n" + process.env.EPIC_BODY }; // sizes large by structure, so a full run plans it
@@ -820,7 +829,7 @@ out.push(pr.labelAsks("claude", prose, undefined, T).source, pr.labelAsks("claud
 console.log(out.join("|"));
 ' 2>&1)"
 [ "$PLB" = "skipped:BARE:false|skipped:BARE:true|skipped:normal task: implementer plans:false|skipped:the issue has its own acceptance list: the implementer plans:true|skipped:BARE:false|planned|title|plan" ] \
-    && ok "BARE-SESSION T5: a bare run skips the plan stage with the bare reason for a prose issue, one with its own list (whose lines are still shown) and a large issue a full run plans; the same inputs in full mode keep today's reasons and plan the large one, and with no plan a prose issue is judged on its title line (F3) where a plan's acceptance lines would be used" \
+    && ok "BARE-SESSION T5: a bare run skips the plan stage with the bare reason for a prose issue, one with its own list (shown as one line with its count; the lines are in loki status) and a large issue a full run plans; the same inputs in full mode keep today's reasons and plan the large one, and with no plan a prose issue is judged on its title line (F3) where a plan's acceptance lines would be used" \
     || bad "BARE-SESSION T5 gave: $PLB"
 # --- ONE SIZE: planStage.run on a fake context with a stubbed understand answer. The size the call reads is the run's size in both directions, and the variant event
 # says who decided: a short free-text task the rule sizes small that the call reads as large is planned as large; an epic the rule sizes large by structure that
@@ -994,11 +1003,11 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   writeFileSync(join(runDir, "events.jsonl"), [ev.makeEvent(id, 0, "stage.completed", "intake", { source: "text" }), ev.makeEvent(id, 1, "stage.skipped", "plan", skipped)].map((e) => JSON.stringify(e)).join("\n") + "\n");
   let shown = ""; const w = process.stdout.write.bind(process.stdout); (process.stdout as { write: unknown }).write = (c: string) => { shown += c; return true; };
   const rc = await rs.runIntentShow(["show", id], { ...process.env, LOKI_E10_REPO_DIR: repo }); (process.stdout as { write: unknown }).write = w;
-  const sec = ic.intentSection(skipped), asm = rsm.assumedSection([], skipped.understand, "loki start x");
+  const asm = rsm.assumedSection([], skipped.understand, "loki start x");
   const prSrc = readFileSync(R + "/loki-ts/src/engine10/stages/pr.ts", "utf8");
-  res("ASK7 skipped plan: loki intent and the PR Intent section show the understand card from the stage.skipped event, and an understand failure is shown in both places",
-    rc === 0 && shown.includes("Acceptance: old sessions are removed") && shown.includes("understand: failed (the understand call gave no usable answer in 2 tries)") && sec.includes("## Intent") && sec.includes("Acceptance: old sessions are removed")
-    && asm.includes("Loki could not read the request as a whole before building") && prSrc.includes("intentSection(ctx.outputs().plan ?? planEv?.data)"), { rc, shown, sec, asm });
+  res("ASK7 skipped plan: loki intent shows the understand card from the stage.skipped event, and an understand failure is shown there and in the PR's What I assumed section (the pull request has no Intent section any more)",
+    rc === 0 && shown.includes("Acceptance: old sessions are removed") && shown.includes("understand: failed (the understand call gave no usable answer in 2 tries)")
+    && asm.includes("Loki could not read the request as a whole before building") && prSrc.includes('assumedSection(') && prSrc.includes('planEv?.data["understand"]') && !prSrc.includes("intentSection("), { rc, shown, asm });
 }
 // Leg 8 (part 3): --split asks the understand call before the worker; it gets the repository and test maps from intake's caches (understandMaps), so the
 // answer the plan stage reuses saw the test runners and files it would have seen.
@@ -1082,7 +1091,7 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
 }
 // Leg 14 (What I assumed without a pull request, lead 2026-12-17): one rendering for the PR, the terminal and HANDOFF.md. A choice the surface already lists
 // under NOT PROVEN is not listed again; a failed understand call is stated; nothing assumed and no failure is no section; the terminal form is short and
-// says how many more and where; the PR's copy of the handoff leaves the section out (the PR says it once, at its top); HANDOFF.md, which clips its NOT PROVEN
+// says how many more and where; the pull request has no copy of the handoff (its result block says it once); HANDOFF.md, which clips its NOT PROVEN
 // lines, says a held choice once and whole in the section. Plants (each ASK14 red): the notProven filter dropped from assumedSection; handoffSection keeping
 // the section; renderHandoff deduping against its NOT PROVEN lines.
 { const held = 'Open choice: "Should \\"expired\\" sessions\nbe deleted?" -> implement option 1: "Delete them". Evidence (none): the request does not say.', ok2 = "dark mode follows the system setting (evidence: docs/ui.md says \"follow the system\")";
@@ -1091,19 +1100,19 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
   const term = rsm.assumedSection([held, ok2, "a third one (evidence: none)", "a fourth (evidence: none)"], { outcome: "failed", failure: "no answer" }, "", { terminal: 2 });
   const repo = join(W, "asm-handoff"); mkdirSync(join(repo, ".loki", "runs", "e10-asm"), { recursive: true });
   const evs = [{ v: 1, seq: 0, ts: "2026-12-17T00:00:00.000Z", run: "e10-asm", type: "stage.completed", stage: "intake", data: { task: "add dark mode", assumptions: [] } }, { v: 1, seq: 1, ts: "2026-12-17T00:00:01.000Z", run: "e10-asm", type: "stage.skipped", stage: "plan", data: { understand: { outcome: "answered" }, understand_assumptions: [ok2] } }] as never[];
-  const facts = { repoDir: repo, runId: "e10-asm", events: evs, outcome: "VERIFIED", usd: null, elapsedS: 1, notProven: [] }, md = rsm.writeHandoff(facts) ?? "", prCopy = rsm.handoffSection(facts);
+  const facts = { repoDir: repo, runId: "e10-asm", events: evs, outcome: "VERIFIED", usd: null, elapsedS: 1, notProven: [] }, md = rsm.writeHandoff(facts) ?? "";
   const evs2 = [{ ...(evs[0] as object), data: { task: "expire sessions", assumptions: [held] } }] as never[], md2 = rsm.renderHandoff(rsm.composeHandoff({ ...facts, events: evs2, outcome: "FAILED", notProven: np })); // HANDOFF.md clips NOT PROVEN lines, so a held choice is said once there, whole, in What I assumed
-  res("ASK14 one rendering: a choice under NOT PROVEN is not repeated, a failed understand call is stated, nothing assumed is no section, the terminal form is short with the count and HANDOFF.md, and the PR's handoff copy leaves it out",
+  res("ASK14 one rendering: a choice under NOT PROVEN is not repeated, a failed understand call is stated, nothing assumed is no section, the terminal form is short with the count and HANDOFF.md (the pull request has no handoff copy any more)",
     !both.includes("Delete them") && both.includes("dark mode follows the system setting. Why: docs/ui.md says") && alone.includes("Loki took option 1, Delete them") && fail.startsWith(rsm.ASSUMED_HEAD + "\n") && fail.includes("Loki could not read the request as a whole before building (no usable answer in 2 tries)") && none === ""
     && term.split("\n").length === 3 && term.startsWith("Assumed:    Loki could not read the request") && term.endsWith("and 3 more, each with why and how to change it: .loki/review/HANDOFF.md") && rsm.assumedSection([ok2], null, "", { terminal: 1 }).split("\n").length === 1
-    && md.includes("\n## What I assumed\n") && md.includes("- dark mode follows the system setting. Why: docs/ui.md says") && prCopy !== "" && !prCopy.includes("What I assumed") && md2.includes("Loki took option 1, Delete them") && !md2.includes("NOT PROVEN: open choice"), { both, alone, fail, none, term, md, prCopy, md2 });
+    && md.includes("\n## What I assumed\n") && md.includes("- dark mode follows the system setting. Why: docs/ui.md says") && md2.includes("Loki took option 1, Delete them") && !md2.includes("NOT PROVEN: open choice"), { both, alone, fail, none, term, md, md2 });
 }
-// Leg 15 (lead ruling 2026-12-17, replaces the withdrawn strict-only leg): seal.ts mutCap reads behavior_change only when Wall files exist, so with
-// LOKI_MUTATION_STRICT=1 and the Wall on, a normal task keeps its plan session and plan-scope.json gets behavior_change from a session that read the code; the
-// brief carries the understand call's assumptions and no second question is asked. Strict with the Wall off (the default) and the Wall without strict run no
-// session. Plant: plan.ts without strictWallPlan in the skip rule (ASK15 red: no session under strict plus Wall).
+// Leg 15 (12.0.0: a declared behavior change always needs a test that fails before and passes after, so the strict setting is gone): seal.ts mutCap reads
+// behavior_change only when Wall files exist, so with the Wall on a normal task keeps its plan session and plan-scope.json gets behavior_change from a session
+// that read the code; the brief carries the understand call's assumptions and no second question is asked. With the Wall off no session runs, and a stale
+// LOKI_MUTATION_STRICT=0 in the environment changes nothing. Plant: plan.ts without strictWallPlan in the skip rule (ASK15 red: no session with the Wall on).
 { const { execSync } = await import("node:child_process");
-  const run = async (n: string, strict: boolean, wall: boolean) => {
+  const run = async (n: string, wall: boolean, staleStrictOff = false) => {
     reply = { ...base, size: "normal", assumptions: [{ assumption: "sessions expire after 30 days", evidence: "none" }], questions: [] };
     const d = join(W, `strictwall-${n}`), rd = join(d, ".loki", "runs", "r"); mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d });
     writeFileSync(join(d, "repomap.json"), JSON.stringify({ files: ["src/app.ts"], entries: [], truncated: false }));
@@ -1111,15 +1120,15 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
     const ctx = { provider: "claude", model: "sonnet", runId: "r", repoDir: d, runDir: rd, baseSha: "", outputs: () => ({ intake }), emit: (type: string, _s: unknown, data: Record<string, unknown>) => { events.push({ type, data }); }, tests: { impacted: () => [] },
       sessions: { run: async (o: { brief: string }) => { briefs.push(o.brief); writeFileSync(join(rd, "plan-output.txt"), "1. change src/app.ts\n"); writeFileSync(join(rd, "plan-scope.json"), JSON.stringify({ files: ["src/app.ts"], behavior_change: true })); return { exit: 0, killed: false, markers: {}, durationS: 1 }; } } };
     const keep = { s: process.env["LOKI_MUTATION_STRICT"], w: process.env["LOKI_E10_WALL"] };
-    if (strict) process.env["LOKI_MUTATION_STRICT"] = "1"; else delete process.env["LOKI_MUTATION_STRICT"]; if (wall) process.env["LOKI_E10_WALL"] = "1"; else delete process.env["LOKI_E10_WALL"]; events.length = 0;
+    if (staleStrictOff) process.env["LOKI_MUTATION_STRICT"] = "0"; else delete process.env["LOKI_MUTATION_STRICT"]; if (wall) process.env["LOKI_E10_WALL"] = "1"; else delete process.env["LOKI_E10_WALL"]; events.length = 0;
     try { const r = await within(pl.planStage.run(ctx as never, new AbortController().signal)); return { r: r === "timeout" ? null : r, briefs, asks: events.filter((e) => e.data["intent_question"] === true).length }; }
     finally { for (const [k, v] of [["LOKI_MUTATION_STRICT", keep.s], ["LOKI_E10_WALL", keep.w]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
   };
-  const on = await run("on", true, true), nowall = await run("nowall", true, false), nostrict = await run("nostrict", false, true);
-  res("ASK15 strict plus the Wall keeps the plan session for a normal task: behavior_change comes from the session, the brief carries the understand assumptions, no second question; strict alone or the Wall alone runs no session",
+  const on = await run("on", true), nowall = await run("nowall", false), stale = await run("stale", true, true);
+  res("ASK15 the Wall keeps the plan session for a normal task: behavior_change comes from the session, the brief carries the understand assumptions, no second question; with the Wall off no session runs; a stale LOKI_MUTATION_STRICT=0 changes nothing",
     on.r?.status === "completed" && on.r.data["behavior_change"] === true && on.briefs.length === 1 && on.briefs[0]!.includes("behavior_change") && on.briefs[0]!.includes("sessions expire after 30 days") && on.asks === 0
-    && nowall.r?.status === "skipped" && nowall.briefs.length === 0 && nostrict.r?.status === "skipped" && nostrict.briefs.length === 0,
-    { on: { st: on.r?.status, bc: on.r?.data["behavior_change"], n: on.briefs.length, asks: on.asks }, nowall: { st: nowall.r?.status, n: nowall.briefs.length }, nostrict: { st: nostrict.r?.status, n: nostrict.briefs.length } });
+    && nowall.r?.status === "skipped" && nowall.briefs.length === 0 && stale.r?.status === "completed" && stale.r.data["behavior_change"] === true && stale.briefs.length === 1,
+    { on: { st: on.r?.status, bc: on.r?.data["behavior_change"], n: on.briefs.length, asks: on.asks }, nowall: { st: nowall.r?.status, n: nowall.briefs.length }, stale: { st: stale.r?.status, n: stale.briefs.length } });
 }
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
@@ -1226,10 +1235,11 @@ pv_run para E2E_STUB_LIST=para E2E_STUB_LIST_LOG="$T/pv-para.list"
 [ "$(grep -c '^Loki 10 prove listing' "$T/pv-para.list" 2>/dev/null)" = 2 ] && grep -q '^- Add full text search to the issues list$' "$T/pv-para.list" && case "$PVS" in "verdict=VERIFIED; asks=1=proved,2=proved; "*) true ;; *) false ;; esac \
     && ok "prove listing: a paraphrased ask is rejected and the listing retried once with that ask named; the verbatim retry is used" || bad "prove listing retry: calls $(grep -c '^Loki 10 prove listing' "$T/pv-para.list" 2>/dev/null); $PVS"
 pv_run badlist pr E2E_STUB_LIST=bad
-# #722 issue intake preflight: the pull request body of an issue run carries the preflight section. This leg's stub gh answers none of the preflight reads, so
-# the section must say prior art is UNKNOWN and never that none was found. Plant: stages/pr.ts drop preflightPrSection (rebuild dist); this leg fails.
+# #722 issue intake preflight: the pull request body of an issue run says, in one note line, that earlier pull requests could not be read. This leg's stub gh answers
+# none of the preflight reads, so the body must say so and never that none was found. Plant: stages/pr.ts resultBody drop the issue_preflight note line; this leg fails.
 PFBODY="$(cat "$PVD/pr-body.md" 2>/dev/null)"
-case "$PFBODY" in *"## Issue preflight"*"Prior art is UNKNOWN"*"Could not be read"*) case "$PFBODY" in *"No related issue or pull request was found"*) bad "preflight: the pull request body says none was found while the lookups failed" ;; *) ok "preflight: the pull request body of an issue run carries the preflight section, UNKNOWN where the lookups failed" ;; esac ;; *) bad "preflight: the pull request body lacks the preflight section ($(printf '%s' "$PFBODY" | wc -c | tr -d ' ') bytes)" ;; esac
+PFLINE="- Loki could not read every earlier pull request for this issue, so one may already cover it."
+case "$PFBODY" in *"$PFLINE"*) case "$PFBODY" in *"No related issue or pull request was found"*|*"## Issue preflight"*) bad "preflight: the pull request body says none was found, or still has a preflight section, while the lookups failed" ;; *) [ "$(grep -cF -- "$PFLINE" <<< "$PFBODY")" = 1 ] && ok "preflight: the pull request body of an issue run says once, in one note line, that earlier pull requests could not be read" || bad "preflight: the note line is not printed exactly once" ;; esac ;; *) bad "preflight: the pull request body lacks the could-not-read note line ($(printf '%s' "$PFBODY" | wc -c | tr -d ' ') bytes)" ;; esac
 case "$PVS" in "verdict=PARTIAL; asks=; "*"lines=not proved: asks could not be listed") pvbl=ok ;; *) pvbl=bad ;; esac
 [ "$pvbl" = ok ] && pv_kept && ok "prove listing: a second paraphrased list gives PARTIAL \"asks could not be listed\"; the diff and the pull request are kept" || bad "prove listing twice bad: $PVS; outcome $(grep '^Outcome:' <<< "$OUT")"
 pv_run notrun E2E_STUB_PROVE=notrun
@@ -1338,15 +1348,14 @@ const at = (p, s, env = {}) => [m.proveApplies(p, o(s), env), m.proveNotes(p, o(
 console.log([at("claude", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "text", { LOKI_E10_PROVE: "1" }), at("opencode", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "issue", { LOKI_E10_PROVE: "0" }), at("claude", "issue", {})].join(" "));' 2>&1)"
 [ "$pvsc" = "true/1/0 false/0/0 false/0/0 false/0/0 false/0/0" ] \
     && ok "prove scope: off by default; with LOKI_E10_PROVE=1 an issue run on claude needs the stage's record (no record caps it); a text goal, opencode, =0 and unset get no stage, no note and no receipt key" || bad "prove scope: $pvsc"
-# The pull request body: the existing partialHead section opens with the ask, command, result table; with no prove record it is byte-identical to before.
+# The pull request body's prove table (stages/prove.ts proveTable, written into the "What was asked, and what proved it" section by pr.ts resultBody): ask, command, result.
 pvpr="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
-const m = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/pr.ts");
+const m = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/prove.ts");
 const pv = { asks: [{ id: "1", text: "save a filter | template", command: "bash .loki/runs/r/prove/ask-1.sh", cmd_line: "curl -sf -X POST localhost:4010/v1/templates", result: "proved", reason: "exit 0" }, { id: "2", text: "search box on /issues", command: "bash x", cmd_line: "", result: "not proved", reason: "exit 1: GET /api/search 404" }] };
-const p = m.partialHead("PARTIAL", ["not proved: search box on /issues: exit 1: GET /api/search 404"], pv).split("\n"), v = m.partialHead("VERIFIED", [], { asks: [pv.asks[0]] }).split("\n");
-const old = m.partialHead("PARTIAL", ["x"]) === "## Not proven\nThis run sealed PARTIAL: 1 thing is not proven. Opened as a draft so the work is reviewable.\n- x\n\n" && m.partialHead("VERIFIED", []) === "";
-console.log([p[0], p[3], p[5].replace(/`/g, "~"), p[6].replace(/`/g, "~"), p[8].slice(0, 13), v[0], v[2], old].join(" ## "));' 2>&1)"
-[ "$pvpr" = '## Not proven ## | Ask | Command | Result | ## | save a filter \| template | ~curl -sf -X POST localhost:4010/v1/templates~ | proved | ## | search box on /issues | ~bash x~ | not proved: exit 1: GET /api/search 404 | ## - not proved: ## ## Proven by running ## | Ask | Command | Result | ## true' ] \
-    && ok "prove PR body: the Not proven section opens with the ask, command, result table (cells escaped), a VERIFIED run shows the table alone, and without a prove record the section is byte-identical" || bad "prove PR body: $pvpr"
+const t = m.proveTable(pv), v = m.proveTable({ asks: [pv.asks[0]] });
+console.log([t[0], t[1], t[2].replace(/`/g, "~"), t[3].replace(/`/g, "~"), t.length, v[0], v.length, m.proveTable(undefined).length, m.proveTable({ asks: [] }).length].join(" ## "));' 2>&1)"
+[ "$pvpr" = '| Ask | Command | Result | ## |---|---|---| ## | save a filter \| template | ~curl -sf -X POST localhost:4010/v1/templates~ | proved | ## | search box on /issues | ~bash x~ | not proved: exit 1: GET /api/search 404 | ## 5 ## | Ask | Command | Result | ## 4 ## 0 ## 0' ] \
+    && ok "prove PR table: the ask, command, result table (cells escaped, a not-proved row names why), a run with one proved ask shows the table alone, and without a prove record there is no table" || bad "prove PR table: $pvpr"
 
 # --- Q1 RUN-SCRATCH: an issue run's implement session gets its own short scratch directory as LOKI_SCRATCH and TMPDIR (plan and other stages do not), one brief
 # line, and after implement the harness stops what the session left running there and removes the directory; a text goal and the opt-out get none of it.
@@ -2260,7 +2269,7 @@ mkdir -p "$PF/wf3/.github/workflows" "$PF/wf4/.github/workflows"; printf 'on:\n 
 cp "$PF/wf/.github/workflows/ci.yml" "$PF/wf4/.github/workflows/ci.yml"; printf 'on:\n  pull_request_target:\n    branches: [main]\njobs: {}\n' > "$PF/wf4/.github/workflows/label.yml"
 G="$PF/repo"; mkdir -p "$G" && git -C "$G" init -q -b main && git -C "$G" config user.name rs && git -C "$G" config user.email rs@example.invalid && printf 'x\n' > "$G/a" && git -C "$G" add a && git -C "$G" commit -q -m base
 PFO="$(PF="$PF" G="$G" ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
-const pr = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/pr.ts"), ro = await import(process.env.ROOT + "/loki-ts/src/util/run_outputs.ts"), rb = await import(process.env.ROOT + "/loki-ts/src/e10ext/reviewer_body.ts"), ep = await import(process.env.ROOT + "/loki-ts/src/commands/issues_epic.ts"), ir = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
+const pr = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/pr.ts"), ro = await import(process.env.ROOT + "/loki-ts/src/util/run_outputs.ts"), hl = await import(process.env.ROOT + "/loki-ts/src/engine10/hold_labels.ts"), ep = await import(process.env.ROOT + "/loki-ts/src/commands/issues_epic.ts"), ir = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
 const { writeFileSync, mkdirSync, existsSync } = await import("node:fs"), { spawn, execFileSync } = await import("node:child_process"), pf = process.env.PF, run = pf + "/run", out = [];
 const slice = ep.sliceTask("asklokesh/FireLater", { number: 21, title: "Errors", body: "", labels: [] }, { id: "s2", title: "Retry utility and recovery handlers", acceptance: ["withRetry(op, opts) retries; never a write", "isTransientError(e) is false for 4xx", "npm test passes"], depends_on: ["s1"], files: [] }, 1, 4, "s1");
 out.push(pr.prTitle("PARTIAL", run, slice), pr.prTitle("VERIFIED", run, slice));
@@ -2268,9 +2277,9 @@ writeFileSync(run + "/issue.json", JSON.stringify({ provider: "github", repo: "a
 out.push(pr.prTitle("PARTIAL", run, "## Problem\nsearch is slow"));
 writeFileSync(run + "/issue.json", "{}"); out.push(pr.prTitle("VERIFIED", run, "fix the off-by-one in paginate()\nmore"), pr.prTitle("PARTIAL", run, "word ".repeat(40)).length <= 100 ? "clipped" : "long", pr.prTitle("PARTIAL", run, ""));
 const emo = pr.prTitle("VERIFIED", run, "x".repeat(96) + "\u{1F600}".repeat(6)); out.push(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(emo) ? "split pair" : "whole code points");
-const body = rb.renderReviewerBody({ verdict: "PARTIAL", draftReason: null, notProven: [], receiptPath: null, receiptSha256: null, signed: null, runId: "e10-x", outputs: { intake: { task: slice, title: slice.slice(0, 72) } } }, { LOKI_PR_FOOTER: "0" }, "0");
-const asked = body.split("## What changed")[0].split("\n").filter((l) => l.startsWith("- ")).length, why = (body.split("\n").find((l) => l.startsWith("- Why: ")) ?? "").slice(7);
-out.push(`asked ${asked}`, `why ${why}`);
+const rows = ["withRetry(op, opts) retries; never a write", "isTransientError(e) is false for 4xx", "npm test passes"].map((line) => ({ line, status: "met", evidence: "ran" })), receipt = { issue_acceptance: rows };
+const body = pr.resultBody({ runId: "e10-x", verdict: "PARTIAL", result: hl.runResultOf({ runId: "e10-x", events: [], receipt: null }), receipt, outputs: { intake: { task: slice, title: slice.slice(0, 72) } }, rest: [], assumed: "", lead: "", links: "", evidence: "", notes: [], sha: null, signed: null, route: null, template: null, marker: null });
+out.push(`asked ${body.split("\n").filter((l) => l.startsWith("| ") && rows.some((r) => l.startsWith("| " + r.line + " |"))).length}`);
 out.push(ro.prWorkflowsSkipping(pf + "/wf", "loki/e10-a").join(",") || "none", ro.prWorkflowsSkipping(pf + "/wf", "main").join(",") || "none", ro.prWorkflowsSkipping(pf + "/wf2", "loki/e10-a").join(",") || "none", ro.prWorkflowsSkipping(pf + "/wf3", "loki/e10-a").join(",") || "none", ro.prWorkflowsSkipping(pf + "/wf3", "main").join(",") || "none", ro.prWorkflowsSkipping(pf + "/wf4", "loki/e10-a").join(",") || "none");
 out.push(ro.stackSection({ LOKI_PR_REFS: "acme/search#21" }, "loki/e10-a", false, pf + "/wf").includes("(ci.yml) do not run for a pull request into `loki/e10-a`") ? "ci note" : "no ci note");
 // reaper: a worktree whose run recorded a live deep.started pid is handed to a detached reaper; remove() does not wait
@@ -2283,8 +2292,8 @@ for (let i = 0; i < 80 && (existsSync(p) || existsSync(root) || branch()); i++) 
 out.push(existsSync(p) ? "still there" : "removed after deep", branch() ? "branch left" : "branch gone", existsSync(root) ? "root left" : "root gone", existsSync(keep + "/receipts/e10-z/receipt-addendum-1.json") ? "addendum kept" : "addendum lost");
 console.log(out.join(" | "));
 ' 2>&1)"
-WPF="[PARTIAL] Retry utility and recovery handlers (#21 s2) | Retry utility and recovery handlers (#21 s2) | [PARTIAL] Implement Advanced Search and Filtering with Full-Text Search Support (#24) | fix the off-by-one in paginate() | clipped | [PARTIAL] Loki change | whole code points | asked 3 | why Retry utility and recovery handlers | ci.yml | none | none | ci.yml | none | none | ci note | returned at once, kept | removed after deep | branch gone | root gone | addendum kept"
-[ "$PFO" = "$WPF" ] && ok "pr face: titles say the slice or issue and its ref, the outcome once, never the run id; inline criteria listed; a filtered-out stacked base is named; a live deep verify hands its worktree to a reaper that keeps the addendum and removes worktree, branch and root" \
+WPF="[PARTIAL] Retry utility and recovery handlers (#21 s2) | Retry utility and recovery handlers (#21 s2) | [PARTIAL] Implement Advanced Search and Filtering with Full-Text Search Support (#24) | fix the off-by-one in paginate() | clipped | [PARTIAL] Loki change | whole code points | asked 3 | ci.yml | none | none | ci.yml | none | none | ci note | returned at once, kept | removed after deep | branch gone | root gone | addendum kept"
+[ "$PFO" = "$WPF" ] && ok "pr face: titles say the slice or issue and its ref, the outcome once, never the run id; the acceptance lines listed in the result body; a filtered-out stacked base is named; a live deep verify hands its worktree to a reaper that keeps the addendum and removes worktree, branch and root" \
     || bad "pr face gave: $PFO (want: $WPF)"
 
 # --- Q1 ISSUE-ACCEPTANCE: an issue's own acceptance list is the run's acceptance set, verbatim; seal caps VERIFIED at PARTIAL with
@@ -2325,7 +2334,7 @@ console.log(JSON.stringify([c1, c2, c3]));
     || bad "plan scope gave: $PS"
 # #765 ONE LIST: the live console (a terminal) lists the issue's acceptance lines with their state, so while it owns the terminal the supervisor
 # marks the worker (LOKI_E10_CONSOLE_ACCEPTANCE=1) and the printed card leaves the issue's own lines out; the plan's own extra Acceptance line,
-# the intent line and the stored card are unchanged, and with no mark (pipes, CI, LOKI_CONSOLE=0) the print is byte-identical to before.
+# the intent line and the stored card are unchanged, and with no mark (pipes, CI, LOKI_CONSOLE=0) the print is one count line for the issue's list.
 # Planted defect (turned the leg red, then reverted): printedCard returns the card unchanged (the marked print still has the 2 issue lines).
 CA="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const ic = await import("./src/util/intent_card.ts"), K = ic.CONSOLE_ACCEPTANCE_ENV;
@@ -2333,9 +2342,10 @@ const raw = "1. add search\nWhat I think you want: search\nAcceptance: a\nAccept
 const cap = async (mark: boolean, text: string, lines: string[]) => { if (mark) process.env[K] = "1"; else delete process.env[K]; const w = process.stderr.write.bind(process.stderr); let out = ""; (process.stderr as any).write = (x: string) => { out += x; return true; }; let r; try { r = await ic.applyIntent(text, true, "/nonexistent", () => {}, lines); } finally { (process.stderr as any).write = w; delete process.env[K]; } return { out, data: JSON.stringify(r.data) }; };
 const off = await cap(false, raw, ["a", "b"]), on = await cap(true, raw, ["a", "b"]), onlyOff = await cap(false, "", ["a", "b"]), onlyOn = await cap(true, "", ["a", "b"]), plainOn = await cap(true, raw, []), plainOff = await cap(false, raw, []);
 const n = (t: string) => (t.match(/^Acceptance: (a|b)$/gm) ?? []).length;
-console.log(JSON.stringify([n(off.out), n(on.out), on.out.includes("Acceptance: an extra line of the plan") && on.out.includes("What I think you want"), on.data === off.data, n(onlyOff.out), onlyOn.out, plainOn.out === plainOff.out]));
+const C2 = "2 things to prove, from the issue (list: loki status)";
+console.log(JSON.stringify([off.out.includes(C2) && n(off.out) === 0 && !off.out.includes("an extra line of the plan"), !on.out.includes(C2) && n(on.out) === 0, on.out.includes("What I think you want") && off.out.includes("What I think you want"), on.data === off.data && on.data.includes("an extra line of the plan"), onlyOff.out.includes(C2) && n(onlyOff.out) === 0, onlyOn.out === "", plainOn.out === plainOff.out && !plainOn.out.includes("to prove, from the issue")]));
 ' 2>&1)"
-[ "$CA" = '[2,0,true,true,2,"",true]' ] && ok "one list (#765): with the live console marked, the printed card leaves out the issue's own Acceptance lines (the console lists them) and keeps the plan's extra line; the stored card and an unmarked print are unchanged" \
+[ "$CA" = '[true,true,true,true,true,true,true]' ] && ok "one list (#765): an issue's own list is printed as one line with its count (the lines are in loki status), and not at all while the live console lists them; the plan's extra Acceptance line is no longer printed but stays in the stored card; the intent line stays; a request with no list prints as before" \
     || bad "one list (#765) gave: $CA"
 ia_run() { # ia_run <name> <line-check reply file or -> <VAR=value...>: the FireLater#24 body (or IA_BODY) as acme/search#24 on the stub, the switch on unless IA_ON is set empty; sets IAD, IARUN, IAOUT
     local name="$1" reply="$2" d="$T/ia-$1"; shift 2
@@ -2362,8 +2372,8 @@ printf '    issue acceptance, seven of nine MET: %s\n' "$IA7"
     && ok "issue acceptance e2e: a line check marking seven of FireLater#24's nine lines MET (with evidence) seals PARTIAL with the two others not addressed, verbatim; the check is on the receipt" || bad "issue acceptance seven of nine gave: $IA7"
 grep -qF "9. Optimize search performance for large datasets" <<< "$IA7P" && grep -qF "1. Implement PostgreSQL full-text search with ranking" <<< "$IA7P" && grep -qF '```diff' <<< "$IA7P" \
     && ok "issue acceptance e2e: the line check gets the issue's nine lines numbered verbatim and the diff" || bad "issue acceptance: line-check prompt lacks the numbered lines or the diff"
-grep -qF "Acceptance: Document search query syntax" <<< "$IA7OUT" && grep -qF "Acceptance: Implement PostgreSQL full-text search with ranking" <<< "$IA7OUT" \
-    && ok "issue acceptance e2e: the printed Acceptance lines are the issue's own" || bad "issue acceptance: printed Acceptance lines are not the issue's ($(grep -c 'Acceptance:' <<< "$IA7OUT"))"
+[ "$(grep -cF "9 things to prove, from the issue (list: loki status)" <<< "$IA7OUT")" = 1 ] && ! grep -qF "Acceptance: Document search query syntax" <<< "$IA7OUT" \
+    && ok "issue acceptance e2e: the issue's own nine lines are printed as one line with their count, not one by one" || bad "issue acceptance: the count line is not printed once or the lines are still printed ($(grep -c 'Acceptance:' <<< "$IA7OUT") Acceptance lines)"
 ia_run nine "$T/ia-nine.txt"
 IA9="$(ia_facts)"
 [ "$IA9" = 'VERIFIED 9 9 9 0 check []' ] && ok "issue acceptance e2e: all nine MET with evidence keeps VERIFIED" || bad "issue acceptance nine of nine gave: $IA9"
