@@ -312,21 +312,21 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("try", "REMOVED", "bash", "Try Loki on a public repo in a temp clone, keep only the receipt", "Onboarding: never touches your checkout", { migrate: "Use: loki start <repo url> --no-pr from a fresh clone", flags: [bool("--dry-run", "Clone, print the clone path, task and estimate, no model call"), str("--provider", "<name>", "claude or opencode"), str("--max-cost", "<usd>", "Hard per-run cap in USD (default 2)")], positionals: [{ name: "url", type: "string" }] }),
   cmd("factory", "FOLD", "bash", "loki start with the autonomy policy printed", "propose, execute, operate unchanged", { migrate: "loki start -v" }),
   cmd("welcome", "FOLD", "bash", "First-run opener", "Onboarding", { migrate: "loki doctor" }),
-  cmd("onboard", "FOLD", "both", "Onboard to a codebase; onboard pr opens one pull request that sets up loki.yaml and CODEOWNERS for Loki", "Overlaps wiki; ADR-0007 onboarding pull request", { migrate: "loki chat", subcommands: [sub("pr", "Open one pull request adding loki.yaml (knowledge writing, receipt comment, early draft) and a CODEOWNERS line for .loki-knowledge/", { flags: [bool("--dry-run", "Print the files and the pull request text; change nothing")] })] }),
+  cmd("onboard", "HIDE", "both", "onboard pr opens one pull request that sets up loki.yaml and CODEOWNERS for Loki", "ADR-0007 onboarding pull request; the codebase tour was removed", { subcommands: [sub("pr", "Open one pull request adding loki.yaml (knowledge writing, receipt comment, early draft) and a CODEOWNERS line for .loki-knowledge/", { flags: [bool("--dry-run", "Print the files and the pull request text; change nothing")] })] }),
   cmd("setup-skill", "FOLD", "bash", "Install the skill symlinks", "Setup", { migrate: "loki doctor --fix" }),
   cmd("self-update", "HIDE", "bash", "Update Loki", "Maintenance", { aliases: ["self_update", "update"] }),
   cmd("remote", "REMOVED", "bash", "Remote session", "Engine-neutral", { migrate: "Use: loki status", aliases: ["rc"] }),
-  cmd("cockpit", "FOLD", "bash", "Live multi-repo cockpit", "Engine-neutral", { migrate: "loki control serve" }),
+  cmd("cockpit", "REMOVED", "bash", "Live multi-repo cockpit", "Engine-neutral", { migrate: "Use: loki control serve" }),
   cmd("code", "REMOVED", "bash", "Code intelligence", "Overlaps wiki", { migrate: "Use: loki chat" }),
   cmd("context", "REMOVED", "bash", "Cross-project context", "Engine-neutral", { migrate: "Use: loki chat", aliases: ["ctx"] }),
   cmd("secrets", "HIDE", "bash", "Secrets handling", "Security"),
   cmd("api", "FOLD", "bash", "Dashboard HTTP API", "Engine-neutral", { migrate: "loki control serve" }),
   cmd("sandbox", "HIDE", "bash", "Docker sandbox", "Isolation"),
   cmd("docker", "HIDE", "bash", "Docker helpers", "Isolation"),
-  cmd("web", "HIDE", "bash", "Web UI", "Overlaps Control Plane UI"),
+  cmd("web", "REMOVED", "bash", "Web UI", "Overlaps Control Plane UI", { migrate: "Use: loki control serve" }),
   cmd("preview", "FOLD", "bash", "Preview the built app", "Delivery", { migrate: "loki deploy" }),
   cmd("telemetry", "HIDE", "bash", "Telemetry controls", "Privacy surface; no config key replaces it yet", { aliases: ["otel"] }),
-  cmd("explain", "FOLD", "bash", "Explain code", "Knowledge", { migrate: "loki chat" }),
+  cmd("explain", "REMOVED", "bash", "Explain code", "Knowledge", { migrate: "Use: loki chat" }),
   cmd("docs", "FOLD", "bash", "Open docs", "Core", { migrate: "loki help" }),
   cmd("test", "HIDE", "bash", "Run project tests", "Legacy runner"),
   cmd("voice", "REMOVED", "bash", "Voice input", "Experimental", { migrate: "Use: loki start" }),
@@ -338,7 +338,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("audit", "HIDE", "bash", "Audit log", "Enterprise"),
   cmd("cost", "HIDE", "bash", "Cost report", "Spend so far; loki start --dry-run quotes a run, it does not report spend"),
   cmd("metrics", "HIDE", "bash", "Metrics", "Duplicates report metrics"),
-  cmd("sentrux", "FOLD", "bash", "Architecture sensor", "Legacy gate input", { migrate: "loki start" }),
+  cmd("sentrux", "REMOVED", "bash", "Architecture sensor", "Legacy gate input", { migrate: "Use: loki start" }),
   cmd("magic", "HIDE", "bash", "Magic modules", "Legacy UI generator"),
 
   // ---- legacy-flow entries: no subtree (HIDE, FOLD or REMOVED per docs/CLI-INVENTORY.md) ----
@@ -372,7 +372,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("outcomes", "HIDE", "bash", "Outcome analytics: revert, survival and change-failure per receipt; canary {plan,record,evaluate,receipt,verify}", "Live: lib/outcome_ledger.py via cmd_outcomes; documented for self-hosted operators"),
   cmd("worktree", "REMOVED", "bash", "Worktree management", "Legacy parallel mode", { aliases: ["wt"], migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("checkpoint", "FOLD", "bash", "Legacy checkpoints", "Legacy engine", { aliases: ["cp"], migrate: "loki undo" }),
-  cmd("analyze", "FOLD", "bash", "Codebase analysis", "Legacy analyze flow", { migrate: "loki start \"<goal>\"" }),
+  cmd("analyze", "REMOVED", "bash", "Codebase analysis", "Legacy analyze flow", { migrate: "Use: loki start \"<goal>\"" }),
   cmd("demo", "FOLD", "bash", "Build the sample todo app", "Legacy engine demo", { migrate: "loki start outside a repo" }),
 
   // ---- deprecated aliases ----
@@ -469,6 +469,57 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Accept a held review question, or answer it in words", "loki answer <run> --accept, --text", NO_EVIDENCE),
   feat("What happened to earlier Loki pull requests (merged as delivered or edited, closed, reverted, checks) is recorded and read into the next issue run's brief", "loki runs --outcomes; LOKI_OUTCOMES=off", NO_EVIDENCE),
 ];
+
+/** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page
+ *  docs/environment-variables.md is generated from this list (bun loki-ts/scripts/gen-command-lists.ts settings), and tests/min/cli-entrypoints.sh
+ *  fails when the page differs, when a name here is read by no code, or when the count of names the code reads moves without this list being looked at. */
+export const SETTINGS: readonly SettingSpec[] = [
+  { name: "LOKI_PROVIDER", config: "provider", flag: "--provider", type: "enum", values: ["claude", "opencode"], unset: "claude", desc: "Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
+  { name: "LOKI_PRD_FILE", type: "path", unset: "no file", desc: "Path to a spec file, in place of the argument to loki start.", group: "run" },
+  { name: "LOKI_NO_RESUME", flag: "--fresh", type: "bool", unset: "an interrupted run is offered for continuing", desc: "Set to 1 to skip that offer and start over.", group: "run" },
+  { name: "LOKI_PR_FORK", type: "bool", unset: "on: a repo you cannot push to gets your fork", desc: "Set to 0 to stop Loki pushing to your fork when you cannot push to the repo.", group: "run" },
+  { name: "LOKI_MUTATION_STRICT", type: "bool", unset: "on: a declared behavior change needs a test that fails before and passes after", desc: "Set to 0 to allow a run to reach VERIFIED without it.", group: "safety" },
+  { name: "LOKI_PROJECT_SETTINGS", type: "bool", unset: "off: the repo's own Claude settings are not loaded; its instruction files are put in the prompt", desc: "Set to 1 to load the repo's Claude settings too.", group: "safety" },
+  { name: "LOKI_BUDGET_LIMIT", config: "budgets.per_run", flag: "--max-cost", type: "string", unset: "no cap: a run stops when it is done or makes no progress", desc: "A spend cap in USD for one run. A value Loki cannot read stops the run before it spends anything.", group: "spend" },
+  { name: "LOKI_E10_CAP_S", config: "budgets.run_cap_s", flag: "--max-duration", type: "int", unset: "no cap", desc: "A run time cap in seconds.", group: "spend" },
+  { name: "LOKI_RUN_DEADLINE_S", flag: "--max-time", type: "int", unset: "no limit", desc: "An outer wall-clock limit in seconds that the run finishes inside, sealing what is done with a draft pull request.", group: "spend" },
+  { name: "LOKI_COST_PROFILE", flag: "--cost", type: "enum", values: ["lean", "off"], unset: "off", desc: "lean is the opt-in cost profile; off is the default.", group: "spend" },
+  { name: "LOKI_MODEL_ROUTE", type: "string", unset: "the Claude models", desc: "Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom.", group: "models" },
+  { name: "LOKI_MODEL_BASE_URL", type: "string", unset: "none", desc: "The base URL a custom route needs.", group: "models" },
+  { name: "LOKI_MODEL_OVERRIDE", type: "string", unset: "the provider's own choice", desc: "Use this model for every session. A route such as ollama/qwen3-coder works too.", group: "models" },
+  { name: "LOKI_OPENCODE_MODEL", flag: "--model", type: "string", unset: "opencode's own choice", desc: "The model id passed to opencode, for example openrouter/deepseek/deepseek-v3.2.", group: "models" },
+  { name: "LOKI_ALLOW_AGENT_GITHUB_TOKEN", type: "bool", unset: "off: the GitHub tokens in your environment are withheld from the agent", desc: "Set to 1 to give the agent those tokens.", group: "safety" },
+  { name: "LOKI_ENTERPRISE", type: "bool", unset: "off", desc: "Set to true for a company install: usage reports turn off (docs/PRIVACY.md).", group: "safety" },
+  { name: "LOKI_AIRGAP", type: "bool", unset: "off", desc: "Set to true where nothing may leave the machine (docs/air-gapped.md).", group: "safety" },
+  { name: "LOKI_TELEMETRY_DISABLED", type: "bool", unset: "see docs/PRIVACY.md", desc: "Set to true to send no usage reports. DO_NOT_TRACK=1 does the same.", group: "safety" },
+  { name: "LOKI_RECEIPT_SIGNING_KEY", type: "string", unset: "a key made on first run", desc: "The Ed25519 private key that signs receipts, as PEM text. LOKI_RECEIPT_SIGNING_KEY_FILE names a file instead.", group: "safety" },
+  { name: "LOKI_CONTROL", type: "bool", unset: "on", desc: "Set to 0 to turn the Control Plane off: runs are not shipped to it and loki control starts nothing.", group: "hub" },
+  { name: "LOKI_CONTROL_TOKEN", type: "string", unset: "none needed on loopback", desc: "The token a Hub that is not on loopback requires. Never printed.", group: "hub" },
+  { name: "LOKI_CONTROL_DB", flag: "--db", type: "path", unset: "~/.loki/control/control.db", desc: "The Hub's SQLite file.", group: "hub" },
+  { name: "LOKI_TENANCY", type: "bool", unset: "off", desc: "Set to 1 for organisations, roles and scoped tokens (docs/authentication.md).", group: "hub" },
+  { name: "LOKI_NO_UPDATE_CHECK", type: "bool", unset: "on", desc: "Set to 1 to skip the check for a newer release.", group: "support" },
+  { name: "LOKI_NO_COMPLETIONS", type: "bool", unset: "completions are installed on the first terminal run", desc: "Set to 1 to skip installing shell completions.", group: "support" },
+  { name: "LOKI_TS_ENTRY", type: "path", unset: "the bundled program", desc: "Run a different built loki.js, for a custom build or a test.", group: "support" },
+];
+
+const GROUP_TITLE: Record<SettingSpec["group"], string> = { run: "Running a change", spend: "Spend and time", safety: "Safety", models: "Models and providers", hub: "The Hub", support: "Support" };
+
+/** docs/environment-variables.md, whole. `names` is how many LOKI_ names the code reads (counted by the generator, never typed). */
+export function renderSettingsPage(names: number): string {
+  const out = ["# Settings", "", "Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.", "",
+    `These ${SETTINGS.length} are the settings Loki supports. The code reads ${names} \`LOKI_\` names in all; the others are internal, may change in any release, and are not documented. A flag or a \`.loki/config.yaml\` key that sets the same thing is named in the row, and a flag wins over the variable.`, ""];
+  for (const g of Object.keys(GROUP_TITLE) as SettingSpec["group"][]) {
+    const rows = SETTINGS.filter((s) => s.group === g);
+    if (rows.length === 0) continue;
+    out.push(`## ${GROUP_TITLE[g]}`, "", "| Variable | Also set by | When unset | What it does |", "| --- | --- | --- | --- |");
+    for (const s of rows) {
+      const also = [s.flag ? `\`${s.flag}\`` : "", s.config ? `\`${s.config}\`` : ""].filter(Boolean).join(", ") || "-";
+      out.push(`| \`${s.name}\` | ${also} | ${s.unset} | ${s.desc}${s.values ? ` One of: ${s.values.join(", ")}.` : ""} |`);
+    }
+    out.push("");
+  }
+  return out.join("\n");
+}
 
 export function classOf(c: CmdSpec): CmdClass {
   return c.cls ?? "HIDE";

@@ -642,11 +642,16 @@ _loki_removed_suffix() {
         wt) printf '%s' 'It drove the removed legacy loop; use: loki start "<goal>"' ;;
         trust-metrics) printf '%s' 'Use: loki status --json' ;;
         open) printf '%s' 'Use: loki control serve' ;;
+        web) printf '%s' 'Use: loki control serve' ;;
+        cockpit) printf '%s' 'Use: loki control serve' ;;
+        explain) printf '%s' 'Use: loki chat' ;;
+        sentrux) printf '%s' 'Use: loki start' ;;
+        analyze) printf '%s' 'Use: loki start "<goal>"' ;;
         *) return 1 ;;
     esac
 }
 if _loki_rm_suffix="$(_loki_removed_suffix "${1:-}")"; then
-    echo "loki: 'loki $1' was removed in Loki Mode 11.130.0. ${_loki_rm_suffix}." >&2
+    echo "loki: 'loki $1' was removed. ${_loki_rm_suffix}." >&2
     exit 2
 fi
 unset _loki_rm_suffix
@@ -856,7 +861,7 @@ case "v10" in
                 done
                 unset _sa
                 ;;
-            status|verify|dashboard)
+            status|verify)
                 # `loki verify <PR url>` is verify-pr (the Bun route below); `loki verify [run] --sarif` writes the run's SARIF (export --sarif).
                 if [ "$1" = "verify" ] && declare -F _route_pr_url >/dev/null 2>&1 && [ -n "$(_route_pr_url "${2:-}")" ]; then
                     set -- verify-pr "${@:2}"
@@ -910,7 +915,7 @@ case "v10" in
         # `plan --spec` drafts the spec with a model session, so it is checked like a run.
         if [ "$_e10" = "1" ]; then
             case "${1:-}" in
-                keys|export|status|verify|dashboard)
+                keys|export|status|verify)
                     if [ -z "$(_loki_bun)" ]; then
                         if [ "$1" = "verify" ] && [ -z "${2:-}" ]; then _e10=0; else _loki_no_bun_exit; fi
                     fi
@@ -927,10 +932,10 @@ case "v10" in
             _lb=$(_loki_bun)
             [ -n "$_lb" ] || { echo "Error: the Loki 10 engine needs bun. Install bun from https://bun.sh." >&2; exit 1; }
             # Only a run prints the policy lines, and only with --verbose: the default Loki 10 output is
-            # held to 8 lines (D48). keys, export, status, verify, dashboard and plan --spec are data
+            # held to 8 lines (D48). keys, export, status, verify and plan --spec are data
             # commands whose output callers parse, so they never print them.
             case "${1:-}" in
-                keys|export|status|verify|dashboard|plan) ;;
+                keys|export|status|verify|plan) ;;
                 *)
                     for _e10_v in ${_e10_args[@]+"${_e10_args[@]}"}; do
                         [ "$_e10_v" != "--" ] || break # #759: after `--` is task text, never a flag
@@ -941,7 +946,7 @@ case "v10" in
             esac
             # FR02: strip --detach/-d (task words after a bare -- are never flags) and detach the run.
             case "${1:-}" in
-                keys|export|status|verify|dashboard|plan) ;;
+                keys|export|status|verify|plan) ;;
                 *)
                     _e10_det=0; _e10_rest=(); _e10_dd=0
                     for _e10_a in ${_e10_args[@]+"${_e10_args[@]}"}; do

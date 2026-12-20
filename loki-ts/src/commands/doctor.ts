@@ -1821,7 +1821,6 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     }
   }
   on(!!process.env["LOKI_OTEL_ENDPOINT"], `OTEL endpoint: ${process.env["LOKI_OTEL_ENDPOINT"]}`);
-  on(integ.sentruxVersion !== null, `sentrux ${integ.sentruxVersion} (architectural drift gate: loki sentrux help)`);
   // Receipt signing: Ed25519, auto-generated on first run. Byte-mirrors the
   // bash-route lines in cmd_doctor. WARN only, and only when something needs
   // the user's attention.

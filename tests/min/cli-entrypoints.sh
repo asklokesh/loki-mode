@@ -182,6 +182,19 @@ done
 case "$(run bin/loki doctr 2>&1 </dev/null)" in *"Did you mean 'loki doctor'"*) ok "did you mean still catches a typo of a core command" ;; *) bad "did you mean no longer catches doctr" ;; esac
 bash_known="$(sed -n 's/^    local known="\(.*\)"$/\1/p' "$ROOT/autonomy/loki" | words)"
 [ "$bash_known" = "$core_sorted" ] && ok "the bash suggestion list is the 11 core commands" || bad "bash suggestion list: '$bash_known'"
+# Settings: one list (SETTINGS in the registry) makes the page. The page equals what the list generates, every listed name is read by code outside the registry,
+# and the count of LOKI_ names the code reads does not grow unseen. Planted defects: hand-edit a row of docs/environment-variables.md; add a SETTINGS row for
+# LOKI_NOTHING_READS_THIS; add a new LOKI_ read to loki-ts/src.
+set_page="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings 2>&1)"
+[ "$set_page" = "$(cat "$ROOT/docs/environment-variables.md")" ] && ok "docs/environment-variables.md is exactly what SETTINGS generates" || bad "docs/environment-variables.md differs from bun loki-ts/scripts/gen-command-lists.ts settings"
+set_unread=""
+for n in $(rb 'import { SETTINGS } from "./src/cli/registry.ts"; console.log(SETTINGS.map((s) => s.name).join(" "))'); do
+    (cd "$ROOT" && git grep -lq -F "$n" -- autonomy bin loki-ts/src providers packages/control-plane/src ':!loki-ts/src/cli/registry.ts') || set_unread="$set_unread $n"
+done
+[ -z "$set_unread" ] && ok "every supported setting is read by code" || bad "settings listed but read by no code:$set_unread"
+set_count="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings-count 2>&1 | sed -n 's/^LOKI_ names read by the code: \([0-9]*\);.*/\1/p')"
+SET_CEILING=1202 # lower it when names are deleted; a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
+[ -n "$set_count" ] && [ "$set_count" -le "$SET_CEILING" ] && ok "the code reads $set_count LOKI_ names (ceiling $SET_CEILING)" || bad "the code reads ${set_count:-?} LOKI_ names, above the ceiling $SET_CEILING: register the new one in SETTINGS or lower the others"
 # The first-hour pages name no renamed or removed command, say Bun is required, and show the summary block the formatter prints.
 gone_names="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").flatMap((c) => [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]).join("|"))')"
 doc_gone="$(cd "$ROOT" && grep -noE "loki ($gone_names)([ \`.,)]|$)" README.md docs/QUICKSTART.md docs/INSTALLATION.md | head -5 | tr '\n' ' ')"
@@ -219,7 +232,7 @@ for c in $CORE; do
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "loki $c --help exits 0" || bad "loki $c --help exited $rc"
 done
-for c in quick plan proof resume steer review trigger merge workspace magic test cost explain provider backlog; do
+for c in quick plan proof resume steer review trigger merge workspace magic test cost provider backlog; do
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "hidden loki $c --help still runs" || bad "hidden loki $c --help exited $rc"
 done
@@ -234,7 +247,7 @@ rm_bad=""
 while IFS='|' read -r rn rmig; do
     [ -n "$rn" ] || continue
     rout="$(cd "$T/rm-empty" && env PATH=/usr/bin:/bin LOKI_PROVIDER=bogus bash "$ROOT/bin/loki" "$rn" 2>"$T/rm-err" </dev/null)"; rrc=$?
-    want_msg="loki: 'loki $rn' was removed in Loki Mode 11.130.0. $rmig."
+    want_msg="loki: 'loki $rn' was removed. $rmig."
     [ "$rrc" -eq 2 ] && [ -z "$rout" ] && [ "$(cat "$T/rm-err")" = "$want_msg" ] || rm_bad="$rm_bad $rn"
 done <<EOF_RM
 $rm_reg
@@ -730,7 +743,7 @@ for (const [name, r] of all) {
 }
 console.log(JSON.stringify({ routes: all.length, bad }));' | tail -1)"
 rt_n="$(sed -n 's/^{"routes":\([0-9]*\),.*/\1/p' <<< "$rt")"
-case "$rt" in *',"bad":[]}') [ "${rt_n:-0}" -ge 13 ] && ok "engine10 route table: all $rt_n routes load and resolve to an exported function" || bad "engine10 route table: $rt_n routes, fewer than the 12 entries plus the run route ($rt)" ;; *) bad "engine10 route table: $rt" ;; esac
+case "$rt" in *',"bad":[]}') [ "${rt_n:-0}" -ge 12 ] && ok "engine10 route table: all $rt_n routes load and resolve to an exported function" || bad "engine10 route table: $rt_n routes, fewer than the 11 entries plus the run route ($rt)" ;; *) bad "engine10 route table: $rt" ;; esac
 
 # SIGN-IN GUARD (#819): the suites run with the judges on, and a judge call off the CLI invoker runs the SDK's bundled Claude Code binary, so no suite may
 # be able to sign in. Under the suite environment (tests/min/lib.sh): no key or token from the caller, CLAUDE_CONFIG_DIR inside the run's temp dir (Claude

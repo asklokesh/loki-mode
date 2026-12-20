@@ -302,7 +302,9 @@ e10_receipt "$REPO" "LOKI_PRD_FILE start"
 NR="$T/l009-norepo"; mkdir -p "$NR"
 out="$(cd "$NR" && "${l009_env[@]}" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "L009 bare start outside a repo exits 0" || bad "L009 bare start outside a repo exited $rc"
-has "L009 bare start outside a repo shows the sample receipt" "$out" "Showing a real receipt"
+has "L009 bare start outside a repo shows the sample receipt" "$out" "here is a real receipt"
+case "$out" in *"No live provider"*|*"Ready for your repo? loki start"*) bad "bare start outside a repo says no provider is live, or points back at itself" ;; *) ok "bare start outside a repo makes no false provider claim and does not point back at itself" ;; esac
+[ "$(printf '%s\n' "$out" | tail -1)" = 'To build something real, cd into a git repository and run: loki "<goal>"' ] && ok "bare start outside a repo ends with the one next step" || bad "bare start outside a repo ends with: $(printf '%s\n' "$out" | tail -1)"
 no_legacy "$NR" "bare start outside a repo"
 # A legacy-only flag outside a repo is refused like anywhere else; it never reaches the legacy loop.
 mkdir -p "$NR/spec"
