@@ -1899,6 +1899,19 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await leg("frame D14: on the same pages at both widths no text runs over other text, leaves its box or is cut with no way to read it, and nothing scrolls sideways", () => { if (crooked.length) throw new Error(`${crooked.length} faults: ${[...new Set(crooked)].slice(0, 12).join(" ;; ")}`); });
         if (bad.length) throw new Error(`${bad.length} findings: ${bad.slice(0, 12).join(" ;; ")}`);
       });
+      // Plants (turned the leg red, then restored): App.tsx never sets document.title (T1); the count is left out of the title (T1); index.html is Loki Mode again (T1).
+      await leg("T1 the tab title carries the Needs you count and the page, so a background tab says when it is needed; the same number as the sidebar", async () => {
+        eq(model.tabTitle(3, "Needs you"), "(3) Needs you - Loki Hub", "with a count"); eq([model.tabTitle(0, "All work"), model.tabTitle(null, "Settings")], ["All work - Loki Hub", "Settings - Loki Hub"], "none waiting");
+        ok(readFileSync(join(dist, "index.html"), "utf8").includes("<title>Loki Hub</title>"), "the page's own title");
+        for (const [hash, page] of [["#needs", "Needs you"], ["#all", "All work"], ["#setup", "Settings"]] as const) {
+          const p = await open(`${W}${hash}`, 1280, "light", ".list a.row, .tw td, .nothing");
+          try {
+            await p.waitForFunction(() => !!document.querySelector('.nav a[href="#needs"] .n'));
+            const n = Number(await p.evaluate(() => document.querySelector('.nav a[href="#needs"] .n')!.textContent)), want = `${n ? `(${n}) ` : ""}${page} - Loki Hub`;
+            await p.waitForFunction((w: string) => document.title === w, want, { timeout: 5000 }).catch(async () => { throw new Error(`${hash}: the title reads "${await p.title()}", the sidebar says ${n}`); });
+          } finally { await p.close(); }
+        }
+      });
       await leg("frame D11: by keyboard, the first Tab offers to skip to the page; the phone drawer takes the focus, and Escape closes it and gives the focus back", async () => {
         const p = await open(`${F}#overview`, 375, "light", ".tile");
         const focus = (): Promise<string> => p.evaluate(() => { const e = document.activeElement as HTMLElement; return e.className || e.tagName; });

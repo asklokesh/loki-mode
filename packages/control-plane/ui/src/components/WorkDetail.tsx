@@ -108,7 +108,7 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
   }, [prUrl, tick]);
 
   const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
-  if (!r) return <section className="detail" aria-live="polite"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
+  if (!r) return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
   const base = workView ? (s: RunSection): string => href.work(workView.work.change_id ?? workView.work.id, s) : undefined;
   return <RunPage r={r} d={d} err={err} section={section} back={back} onGone={onGone} events={events} eventsCut={eventsCut} checks={checks} work={work} pr={pr} decisions={dec}
     caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} />;
@@ -132,7 +132,7 @@ export function WorkPage({ id, section, tick, rows, onGone, onBack, backLabel, b
   const onStartedRun = (): void => { setAgain((n) => n + 1); for (const ms of [2000, 5000]) setTimeout(() => setAgain((n) => n + 1), ms); };
   if (!w) {
     const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
-    return <section className="detail" aria-live="polite"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
+    return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
   }
   const l = w.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
   return <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} onGone={onGone} onBack={onBack} backLabel={backLabel} backHref={backHref}
@@ -250,7 +250,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const tl = stages.length > 0 || running ? <Timeline stages={timelineOf(folded, running, r.pr_url)} current={running ? now.name : null} /> : null;
 
   return (
-    <section className="detail" aria-live="polite">
+    <section className="detail">
       <div className="dhead">
         <div className="dwrap">
           {back}

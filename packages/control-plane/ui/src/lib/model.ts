@@ -8,6 +8,8 @@ export const VIEWS: Record<"needs" | "running" | "delivered" | "all", [string, s
   delivered: ["Delivered", "Finished, stopped or handed back"],
   all: ["All work", "Every run Loki has recorded"],
 };
+/** The browser tab's title: how many pieces of work wait on a person, then the page, so a tab in the background says when it is needed. */
+export const tabTitle = (needs: number | null | undefined, page: string): string => `${needs ? `(${needs}) ` : ""}${page} - Loki Hub`;
 export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", all: "All work", causes: "Why runs fail", spend: "Spend", setup: "Settings", overview: "Overview", changes: "Changes", org: "Organisation" };
 
 export const STAGES = ["Preflight", "Contract", "Build", "Verify", "Deliver"] as const;

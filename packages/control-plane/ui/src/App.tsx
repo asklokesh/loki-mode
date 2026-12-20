@@ -20,8 +20,8 @@ import { Connect } from "./components/Connect";
 import { Real } from "./components/Real";
 import { getKnowledge, getService, getWork, type WorkCounts, type WorkItem } from "./api";
 import { inFolder, useData, readGoals, useGoals, usePrState, useRedChecks, useRepoKnown, useTableLabels, useTenancy, useTheme } from "./lib/data";
-import { countsWithGoals, goalInRepo, isRunning, releaseLine, repoName, runKey, TITLES, VIEWS, workCounts, workInRepo, type GoalRow, type PrView, type View } from "./lib/model";
-import { href, parse, useRoute } from "./lib/router";
+import { countsWithGoals, goalInRepo, isRunning, releaseLine, repoName, runKey, tabTitle, TITLES, VIEWS, workCounts, workInRepo, type GoalRow, type PrView, type View } from "./lib/model";
+import { href, HUB_TITLES, parse, useRoute } from "./lib/router";
 
 type ListView = "needs" | "running" | "delivered" | "all";
 const isListView = (v: View): v is ListView => v in VIEWS;
@@ -140,6 +140,8 @@ export function App() {
   const hub = route.hub === "goals" ? null : route.hub ?? null; // a goal opens beside its list, as a piece of work does
   const isPage = !!hub || view === "spend" || view === "setup" || view === "causes" || view === "overview" || orgOn;
   const [title, sub] = VIEWS[listView];
+  const page = hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : isPage ? TITLES[view] : TITLES[listView];
+  useEffect(() => { document.title = tabTitle(counts["needs"], page); }, [counts["needs"], page]); // eslint-disable-line react-hooks/exhaustive-deps
 
   let main;
   const showWork = (r: string): void => { setRepo(r); location.hash = href.view("all"); };
@@ -178,7 +180,7 @@ export function App() {
             onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} />
         : route.goal
         ? <Goals tick={d.tick} id={route.goal} back={{ href: href.view(last), label: TITLES[last] }} />
-        : <section className="detail" aria-live="polite"><div className="empty" style={{ paddingTop: 120 }}>Pick a piece of work to see what it promised and what it proved.</div></section>}
+        : <section className="detail"><div className="empty" style={{ paddingTop: 120 }}>Pick a piece of work to see what it promised and what it proved.</div></section>}
     </div>
   );
 
