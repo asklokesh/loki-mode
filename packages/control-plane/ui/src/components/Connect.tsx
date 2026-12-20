@@ -7,7 +7,7 @@ import { Icon } from "./Icon";
  *  lines: change both together. A line that is not proven is taken out, not softened. */
 export const NETWORK_LINES: readonly { line: string; file: string }[] = [
   { line: "It runs on your GitHub runners. Your code is fetched there and stays there.", file: ".github/workflows/loki-verify-pr.yml" },
-  { line: "It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and your own dependencies from the package registries your project uses.", file: "loki-ts/src/commands/verify_pr.ts" },
+  { line: "It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and your own dependencies from the package registries your project uses. Packages your repository already lets run install scripts may download their own files.", file: "loki-ts/src/commands/verify_pr.ts" },
   { line: "The pull request's code runs in containers with no network and no token.", file: "scripts/verify-pr-sandbox.sh" },
   { line: "It writes one check on the pull request, through GitHub.", file: ".github/workflows/loki-verify-pr.yml" },
   { line: "It calls no model. It sends nothing to Loki's makers.", file: "autonomy/telemetry.sh" },

@@ -210,6 +210,8 @@ const blamed = (c: CommentCheck): boolean => c.result === "fail" && c.base_red !
 /** DEEP-BASE: a fail whose base could not be measured (deep verify tried: the run timed out, setup failed, or its dependencies could not be given to the base). */
 const unknownCause = (c: CommentCheck): boolean => c.result === "fail" && !blamed(c) && !preExisting(c);
 
+/** What a red app check means, in words. */
+const APP_WORDS: Readonly<Record<string, string>> = { "app boot": "The app does not start", "http probe": "The app does not answer its health check" };
 /** The first line and the marker of the deep verify comment. The marker lets Loki's own comment (posted under the user's login) never be read as a request (pr_lessons.ts also leaves out comments earlier releases posted without it, by DEEP_COMMENT_LEAD). */
 export const DEEP_COMMENT_LEAD = "## Loki deep verify: ", DEEP_COMMENT_MARK = "<!-- loki-deep-verify -->";
 /** What the deep comment may say beyond its checks. base: how the base reads to a person ("main (d00e244)"), null when unknown. label: the display
@@ -236,7 +238,7 @@ export function deepNotProvenOnce(checks: readonly CommentCheck[], notProven: re
 export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[], statusState: "success" | "failure" | "error", facts: DeepCommentFacts = {}): string {
   const base = facts.base && facts.base.trim() ? deepSafe(facts.base) : "the base";
   const newFail = checks.filter(blamed), unknown = checks.filter(unknownCause), preRed = checks.filter(preExisting);
-  const firstLine = unknown.length ? `Loki could not check whether this also fails without your change; run ${listOf(unknown.map((c) => `\`${deepSafe(c.cmd ?? c.name)}\``))} on your default branch before you merge.` : null;
+  const firstLine = unknown.length ? `Loki could not check whether this also fails without your change; ${unknown.every((c) => APP_WORDS[c.name]) ? "start the app" : `run ${listOf(unknown.filter((c) => !APP_WORDS[c.name]).map((c) => `\`${deepSafe(c.cmd ?? c.name)}\``))}`} on your default branch before you merge.` : null;
   const notRun = checks.filter((c) => c.result === "not_run"), onBase = checks.filter((c) => Array.isArray(c.base_matches) && c.base_matches.length > 0);
   const npOnce = deepNotProvenOnce(checks, notProven), unchecked = notRun.length + npOnce.length, already = preRed.length + onBase.length;
   const sentence = statusState === "error" && !unknown.length ? "Deep verify did not record a result for this change."
@@ -251,12 +253,13 @@ export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[]
     lines.push("", "### Fails on this change");
     for (const c of newFail) {
       if (c.name === "security scan") lines.push(`- A possible secret was added${c.secret_matches?.length ? ` at ${deepSafe(listOf(c.secret_matches))}` : ` (${deepSafe(c.reason ?? "no location recorded")})`}. Remove it, or confirm it is not a secret, before you merge.`);
+      else if (APP_WORDS[c.name]) lines.push(`- ${APP_WORDS[c.name]} with this change, and does on ${base} without it. Start the app on this branch and read its log.`);
       else lines.push(`- ${deepSafe(c.name)} fails on this change. Fix the failing tests listed under Details, or run loki start on this task again.`);
     }
   }
   if (unknown.length) {
     lines.push("", "### Fails here, not compared with the base");
-    for (const c of unknown) lines.push(`- ${deepSafe(c.name)} fails here; Loki could not check whether it also fails without this change (its run on ${base} did not complete).${c.names_changed === true ? " Its failure output names a file this change edits." : ""} Run \`${deepSafe(c.cmd ?? c.name)}\` on your default branch before you merge.`);
+    for (const c of unknown) lines.push(APP_WORDS[c.name] ? `- ${APP_WORDS[c.name]} here; Loki could not check whether it does on ${base}. Start the app on your default branch before you merge.` : `- ${deepSafe(c.name)} fails here; Loki could not check whether it also fails without this change (its run on ${base} did not complete).${c.names_changed === true ? " Its failure output names a file this change edits." : ""} Run \`${deepSafe(c.cmd ?? c.name)}\` on your default branch before you merge.`);
   }
   if (unchecked) {
     lines.push("", "### Not checked");
@@ -265,7 +268,7 @@ export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[]
   }
   if (already) {
     lines.push("", `### Already failing on ${base}`, "Not caused by this change; nothing to do for this pull request.");
-    for (const c of preRed) lines.push(`- ${deepSafe(c.name)}: already failing before this change (not caused by it); every failing test also failed on ${base}${c.base_red === true ? "" : ", some with other errors here"}.`);
+    for (const c of preRed) lines.push(APP_WORDS[c.name] ? `- ${deepSafe(c.name)}: ${deepSafe(c.reason ?? "it fails without this change too")}. Loki tried both on the machine it runs on, so a missing service or image there can be the cause.` : `- ${deepSafe(c.name)}: already failing before this change (not caused by it); every failing test also failed on ${base}${c.base_red === true ? "" : ", some with other errors here"}.`);
     for (const c of onBase) lines.push(`- security scan: secret-like lines that were already on ${base} and that this change did not add: ${deepSafe(listOf(c.base_matches!))}.`);
   }
   // A not-run check is printed once, as its item under Not checked.

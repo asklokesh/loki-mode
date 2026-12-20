@@ -103,19 +103,25 @@ person's issue or comment, and Loki does not look at who edited it.
   copied fresh into each run, so no run can change what a later run sees. Only the install container below has a network.
 - The image comes from the repository: the pull request's test files decide between Node, Python and Go, and then the
   version the repository accepts does: `.nvmrc`, `.node-version` or `engines.node` (Node 20, 22, 24 or 26; 22 when it fits),
-  `.python-version` or `requires-python` (Python 3.10 to 3.14; 3.12 when it fits), Go 1.23. Each image is the official slim
-  one, pinned by digest and pulled once. `LOKI_VPR_IMAGE` replaces the choice (that image must already be present; Loki
+  `.python-version` or `requires-python` (Python 3.10 to 3.14; 3.12 when it fits), Go 1.23. Each image is the official
+  Debian one (about 400 MB to download), with git and a compiler, pinned by digest and pulled once. `LOKI_VPR_IMAGE` replaces the choice (that image must already be present; Loki
   never pulls it).
 - Dependencies are installed once per commit, in their own container that has network but no token and none of the
-  repository's source, only its manifests, lockfiles and patch files: `npm ci`, `pnpm install`, `yarn install` or
-  `bun install` from the lockfile with install scripts off; `pip` for Python (the base commit's packages may be built from source when there is no
+  repository's source, only its manifests, lockfiles, patch files and the package archives a lockfile names: `npm ci`, `pnpm install`, `yarn install` or
+  `bun install` from the lockfile; `pip` for Python (the base commit's packages may be built from source when there is no
   wheel; packages the pull request adds or changes must have a wheel and come from the package index, because building
   one runs its code; the project itself is never installed); `go mod download`. When the whole set of Python packages cannot be
   installed, each is tried alone and the result names the missing ones. A missing lockfile and Yarn 2 or later come out
   blocked. Packages from a private npm or pip registry are not supported either, because the install gets no token: the
   result is blocked, and says so when the registry answered 401, 403 or 404 or when `.npmrc` takes a value from a
-  variable. Packages that need their install scripts (native modules such as bcrypt) or a system library are missing;
-  tests that load them fail on both commits, and Loki says it cannot tell.
+  variable.
+- Install scripts run only for packages the base commit already lets run them: the ones npm and Yarn 1 run, the ones pnpm's
+  settings allow (`allowBuilds`, `onlyBuiltDependencies`), and bun's `trustedDependencies`. They download or compile the files
+  of native modules such as bcrypt. They run in the install container of the base commit: it has a network, no token and no source. For
+  the pull request's own dependencies no script runs: Loki copies the built files of the packages that did not change.
+  Browsers are not downloaded. Tests that need a browser, a database or a system library that is not in the image fail on
+  both commits, and Loki says it cannot tell.
+- For Python, requirements files for tests in the folders above the tested one are installed too.
 - A test script may call pnpm, yarn or bun: the one that installed the dependencies is there, without a network. A Python
   project's `src` folder is on the import path, as an editable install would put it.
 - Every later run mounts those dependencies read-only.
@@ -128,7 +134,8 @@ Limits per container, each with one override: memory 2g (`LOKI_VPR_MEMORY`), 2 C
 
 - It runs on your GitHub runners. Your code is fetched there and stays there.
 - It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and
-  your own dependencies from the package registries your project uses.
+  your own dependencies from the package registries your project uses. Packages your repository already lets run install
+  scripts may download their own files.
 - The pull request's code runs in containers with no network and no token.
 - It writes one check on the pull request, through GitHub.
 - It calls no model. It sends nothing to Loki's makers.
@@ -144,11 +151,13 @@ When no independent check holds, Loki uses the test files the pull request adds 
 1. The head versions of those test files are laid over the base commit and run there: at least one test must fail.
    A failure counts only when it is a single test's own failure that passes on the pull request. A file that could not
    load, or a failure that only says a function, export or module the pull request adds is missing, does not count:
-   that shows the new code exists, not that it is right.
+   that shows the tests pass with the new code, not that they would catch it being wrong. The result says so.
 2. On the pull request the same tests must pass, with a runner report that shows a passing test.
 3. The suites of the packages the pull request touches must pass on the pull request. A suite that fails there still
    passes this rule when every failing test (by name) already fails on the base commit; the result names them. The
-   same rule applies to VERIFIED.
+   same rule applies to VERIFIED. When the suite says nothing on either commit (it runs out of time on both, or ends on both
+   with the same error code and no test report), the result stays TESTED and its title says the full suite could not be judged:
+   other tests were not checked. VERIFIED is refused then.
 4. Changed test runner configuration, deleted test files, and changed files that the runner loads before any test starts do
    not stop TESTED, because the same author wrote the tests anyway. The result names them, so a reader can look there
    first. Changed runner configuration is laid over the base commit together with the tests.

@@ -104,7 +104,7 @@ await leg("U7 a repository's page draws the setup card above Open issues", () =>
 });
 await leg("N1 Deploy and connect opens with what the check sends: every line, each with a file that exists; no Trackers or Chat box", () => {
   const h = html(createElement(cn.Connect));
-  const want = ["It runs on your GitHub runners. Your code is fetched there and stays there.", "It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and your own dependencies from the package registries your project uses.",
+  const want = ["It runs on your GitHub runners. Your code is fetched there and stays there.", "It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and your own dependencies from the package registries your project uses. Packages your repository already lets run install scripts may download their own files.",
     "The pull request's code runs in containers with no network and no token.", "It writes one check on the pull request, through GitHub.", "It calls no model. It sends nothing to Loki's makers.", "This Hub reads the checks from GitHub with the login of the machine it runs on, and stores none of them."];
   has(h, "What the Loki verify check sends, and where", ...want, cn.NETWORK_NOTE); hasNot(h, "Trackers", "Chat", "Slack", "Jira");
   ok(words(h).indexOf(want[0]!) < words(h).indexOf("On one machine"), "the card is not first");

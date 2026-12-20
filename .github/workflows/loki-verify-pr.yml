@@ -16,7 +16,7 @@
 # Rule of Two: the pull request's code is untrusted, so the job that runs it never holds a write token.
 #   verify   reads the pull request and its linked issue with a read-only token and runs `loki verify-pr`. The
 #            pull request's code runs only inside containers with no network and no token (dependencies are
-#            installed in a separate container with network but no token and install scripts off). Its only
+#            installed in a separate container with network but no token, where only packages the base commit already trusts run install scripts). Its only
 #            output is an artifact: verify-pr-result.json.
 #   report   holds checks: write, checks out nothing and runs no pull request code. It reads the result as data
 #            (`loki verify-pr reseal --from`, which rejects a file that is not a verify-pr result) and posts one

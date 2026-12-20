@@ -281,7 +281,7 @@ export function missingName(line: string, exit: number | null): string | null {
   return exit === 127 ? /(?:^|[:\s])([\w.@+-]+): (?:command )?not found$/.exec(line)?.[1] ?? null : null;
 }
 
-export type OwnOutcome = { ok: true; counted: string[] } | { ok: false; blocked: boolean; reason: string };
+export type OwnOutcome = { ok: true; counted: string[] } | { ok: false; blocked: boolean; reason: string; onlyNew?: true };
 /** Decides the pull request's own tests (TESTED, never VERIFIED): with the head test files laid over base they must fail, on head they must pass with a runner report showing a passing test. A base failure counts only when it is one test's own failure (not a file that could not load), the same test passes on head, and its text does not say a name or module the pull request adds is missing: such a failure shows the new code exists, not that it is right. */
 export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxResult, added: Added): OwnOutcome {
   for (const [side, r] of [["base", base], ["head", head]] as const) {
@@ -296,15 +296,21 @@ export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxRes
   const addedHits = new Set<string>(), counted: string[] = [];
   let load = 0;
   for (const f of b.failures) {
-    if (f.load) { load++; continue; }
     const names = addedNamesIn(f.message, added);
     if (names.length > 0) { names.forEach((n) => addedHits.add(n)); continue; }
+    if (f.load) { load++; continue; }
     if (h.passed.has(f.id)) counted.push(f.id);
   }
   if (counted.length > 0) return { ok: true, counted };
-  if (addedHits.size > 0) return { ok: false, blocked: false, reason: `the pull request's tests fail on the base commit only because something the pull request adds is missing there (${[...addedHits].slice(0, 5).map(testCode).join(", ")}), which shows the new code exists, not that it is right: ${cmd}` };
+  if (addedHits.size > 0) return { ok: false, blocked: false, onlyNew: true, reason: `the pull request's tests pass here and fail on the base commit only because ${[...addedHits].slice(0, 5).map(testCode).join(", ")} ${addedHits.size > 1 ? "are" : "is"} new there. This shows the tests pass with the new code, not that they would catch it being wrong: ${cmd}` };
   if (load > 0) return { ok: false, blocked: false, reason: `the pull request's tests fail on the base commit only because a test file could not load there, not because a test found wrong behaviour: ${cmd}` };
   return { ok: false, blocked: false, reason: `no test that fails on the base commit passes on the pull request: ${cmd}` };
+}
+
+/** Two runs of one suite that say the same nothing: both ran out of time, or both ended with the same error code and no report with a test in it. A report with tests on either side is judged by its test names instead. */
+export function sameSilence(a: SandboxResult, b: SandboxResult): boolean {
+  if ([a, b].some((r) => (parseReport(r.report)?.run ?? 0) > 0)) return false;
+  return (a.status === "TIMEOUT" && b.status === "TIMEOUT") || (a.status === "COMPLETED" && b.status === "COMPLETED" && a.exit_code !== null && a.exit_code !== 0 && a.exit_code === b.exit_code);
 }
 
 /** A package suite red on head still passes (for TESTED and for VERIFIED) when both sides wrote a readable runner report with tests in it and every test failing on head already fails on base. `already` lists those failures for the notes. */

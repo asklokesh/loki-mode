@@ -10,14 +10,14 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, posix, relative, resolve } from "node:path";
+import { basename, dirname, join, normalize, posix, relative, resolve } from "node:path";
 import { parseContract } from "../features/contract.ts";
 import { hostKind } from "../e10ext/rungs.ts";
 import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_issue.ts";
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
-import { addedByPr, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
+import { addedByPr, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
@@ -114,7 +114,7 @@ export interface VerifyPrDeps {
   packageSuites: (baseDir: string, headDir: string, changed: readonly string[]) => PackageSuites;
   /** The image for this pull request, present locally (Loki pulls its own pinned image once); `blocked` when there is none. */
   image: (headDir: string, changed: readonly string[], issue?: { checks: readonly string[]; baseDir: string }) => { image: string; kind: VprKind | null } | { blocked: string };
-  /** Installs one tree's dependencies in their own container (network on, no token, install scripts off) and returns the folder to mount read-only, or nothing when the tree needs none. `blocked` is never a verdict about the pull request. */
+  /** Installs one tree's dependencies in their own container (network on, no token, install scripts only of packages the base commit already lets run them) and returns the folder to mount read-only, or nothing when the tree needs none. `blocked` is never a verdict about the pull request. */
   install: (dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, baseDir?: string) => { deps?: string; note?: string } | { blocked: string };
   outDir: string;
   env: NodeJS.ProcessEnv;
@@ -154,6 +154,10 @@ export interface VerifyPrResult {
   notInstalled?: string;
   /** The same name when the pull request itself removes the file or folder called that. */
   removedName?: string;
+  /** TESTED only: the package's whole suite said nothing on either commit, so other tests were not checked. */
+  suiteUnjudged?: true;
+  /** NOT PROVEN only: the pull request's tests pass here and fail on the base commit only because the code they test is new there. */
+  onlyNew?: true;
   image?: string;
   /** Seconds per step: checkout, image, install, base, head, suites, total. */
   durations?: Record<string, number>;
@@ -360,16 +364,16 @@ export function defaultSandbox(dir: string, cmd: string, env: NodeJS.ProcessEnv 
   }
 }
 
-/** Pinned images, picked by the tree when LOKI_VPR_IMAGE is unset. Loki pulls only these, once, by digest. */
+/** Pinned images, picked by the tree when LOKI_VPR_IMAGE is unset. Loki pulls only these, once, by digest. The full images, not the slim ones: tests call git, and a package with no prebuilt file needs a compiler. */
 export const VPR_IMAGES: Record<VprKind, string> = {
-  node: "node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070",
-  python: "python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+  node: "node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63",
+  python: "python:3.12-bookworm@sha256:1881c05f01b230414fa4b1fc23f0ac4890a34d1ebdfddbf8e06324dc0bf02ff3",
   go: "golang:1.23-bookworm@sha256:167053a2bb901972bf2c1611f8f52c44d5fe7e762e5cab213708d82c421614db",
 };
 /** The other versions a repository may ask for, with the exact version inside each image. The default of a kind comes first, so it wins whenever the repository accepts it. */
 export const VPR_VERSIONS: { node: readonly (readonly [string, string])[]; python: readonly (readonly [string, string])[] } = {
-  node: [["22.24.0", VPR_IMAGES.node], ["24.24.0", "node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202"], ["26.15.1", "node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214"], ["20.20.2", "node:20-bookworm-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0"]],
-  python: [["3.12.16", VPR_IMAGES.python], ["3.13.18", "python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7"], ["3.14.11", "python:3.14-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85"], ["3.11.18", "python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254"], ["3.10.22", "python:3.10-slim-bookworm@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370"]],
+  node: [["22.24.0", VPR_IMAGES.node], ["24.24.0", "node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f"], ["26.15.1", "node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be"], ["20.20.2", "node:20-bookworm@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5"]],
+  python: [["3.12.16", VPR_IMAGES.python], ["3.13.18", "python:3.13-bookworm@sha256:13fd93ea124518ab0c504b2eabd13e11d22706a958c82c0091b0399f22c2f82f"], ["3.14.11", "python:3.14-bookworm@sha256:e49d39abd1c4bea92dcd5ef3fc2d7af4428bddae392507ab0e9fcca47dbe50d4"], ["3.11.18", "python:3.11-bookworm@sha256:59ce5371bb6eb927616f5882ac7a38a9230df547ef128c25f2e52327c2639fc6"], ["3.10.22", "python:3.10-bookworm@sha256:f72a86806f92fe13a49f49aeca1db0b19ea5cf4a0470b842a01b0e14314945b8"]],
 };
 const readText = (p: string): string => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
 /** The version ranges the repository states for the folders of `files`: a version file or engines field for Node, a version file or requires-python for Python. Nearest folder first. */
@@ -438,23 +442,88 @@ export function ensureImage(image: string, pinned: boolean, env: NodeJS.ProcessE
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
 const readJson = (p: string): Record<string, unknown> | null => { try { return JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>; } catch { return null; } };
 const parents = (d: string): string[] => { const out: string[] = []; for (let x = d; ; x = dirname(x)) { out.push(x === "" ? "." : x); if (x === "." || x === "/" || x === "") return out; } };
-/** Every package.json under `dir` outside node_modules (workspace members need theirs for the install to resolve), and the patch files a lockfile can name, at most 2000. */
-function packageJsons(root: string, dir: string): string[] {
-  const out: string[] = [], walk = (d: string, depth: number): void => {
+/** Every package.json under `dir` outside node_modules (workspace members need theirs for the install to resolve), the patch files a lockfile can name and the package archives kept in the repository that `lock` names, at most 2000. */
+function packageJsons(root: string, dir: string, lock: string): string[] {
+  const out: string[] = [], archive = (n: string): boolean => /\.(?:tgz|tar\.gz)$/.test(n) && lock.includes(n), walk = (d: string, depth: number): void => {
     for (const n of listDir(join(root, d))) {
       if (out.length >= 2000) return;
       const rel = d === "." ? n : `${d}/${n}`;
-      if ((n === "package.json" || n.endsWith(".patch")) && lstatOr(join(root, rel))?.isFile()) out.push(rel);
+      if ((n === "package.json" || n.endsWith(".patch") || archive(n)) && lstatOr(join(root, rel))?.isFile()) out.push(rel);
       else if (depth < 12 && n !== "node_modules" && n !== ".git") { try { if (readdirSync(join(root, rel))) walk(rel, depth + 1); } catch { /* a file */ } }
     }
   };
   walk(dir, 0);
   return out;
 }
+/** For the images without corepack (Node 25 and later). */
+const COREPACK_VERSION = "0.37.0";
+/** The place in an install command where the packages' own install scripts may run, with the lockfile's folder after it. It does nothing until defaultInstall puts BUILD_SCRIPT there, which it does for the base commit's packages only. */
+const BUILD_LINE = ": loki-build ", BUILD_FILE = ".loki-build.cjs", BUILT_FILE = ".built";
+/** The packages of one lockfile whose install scripts the repository itself lets run, read from its files: "*" is every package. npm and Yarn 1 run them all, pnpm the ones its settings allow (all before version 10), bun the ones in trustedDependencies. */
+export function allowedBuilds(dir: string, ld: string): "*" | string[] {
+  const at = (f: string): string => join(dir, ld, f), root = readJson(at("package.json")) ?? {};
+  if (/^\s*ignore-scripts\s*=\s*true/m.test(readText(at(".npmrc"))) || /^\s*ignore-scripts\s+true/m.test(readText(at(".yarnrc")))) return [];
+  if (["package-lock.json", "npm-shrinkwrap.json"].some((l) => existsSync(at(l)))) {
+    const pk = (readJson(at("package-lock.json")) ?? readJson(at("npm-shrinkwrap.json")) ?? {})["packages"] as Record<string, { hasInstallScript?: boolean; name?: string }> | undefined;
+    return pk ? [...new Set(Object.entries(pk).filter(([p, v]) => v?.hasInstallScript === true && p.includes("node_modules/")).map(([p, v]) => v.name ?? p.slice(p.lastIndexOf("node_modules/") + 13)))] : "*";
+  }
+  if (existsSync(at("pnpm-lock.yaml"))) {
+    let ws: Record<string, unknown> = {};
+    try { ws = (Bun.YAML.parse(readText(at("pnpm-workspace.yaml"))) as Record<string, unknown> | null) ?? {}; } catch { return []; }
+    const own = { ...((root["pnpm"] as Record<string, unknown> | undefined) ?? {}), ...ws }, major = Number(/^pnpm@(\d+)/.exec(String(root["packageManager"] ?? ""))?.[1] ?? NaN);
+    const list = Array.isArray(own["onlyBuiltDependencies"]) ? (own["onlyBuiltDependencies"] as unknown[]).map(String) : [], map = Object.entries((own["allowBuilds"] as Record<string, unknown> | undefined) ?? {}).filter(([, v]) => v === true).map(([k]) => k);
+    if (own["dangerouslyAllowAllBuilds"] === true || (major < 10 && list.length + map.length === 0)) return "*";
+    return [...new Set([...list, ...map].map((n) => n.replace(/(?<=.)@.*$/, "")))];
+  }
+  return existsSync(at("yarn.lock")) ? "*" : Array.isArray(root["trustedDependencies"]) ? (root["trustedDependencies"] as unknown[]).map(String) : [];
+}
+/** Runs the install scripts of the packages named in argv[2] ("*" or a JSON list) under the current folder, four at a time, as npm would, and writes each one that worked to /deps/.built. A package whose script fails is left as it is: a test that needs it fails later and says so. Browsers are not downloaded. */
+const BUILD_SCRIPT = `const fs = require("fs"), path = require("path"), { spawn } = require("child_process");
+const root = process.cwd(), allow = JSON.parse(process.argv[2]), todo = [], end = Date.now() + 240000, NM = "node_modules";
+const ls = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { return []; } };
+const pkg = (d) => {
+  let j; try { j = JSON.parse(fs.readFileSync(path.join(d, "package.json"), "utf8")); } catch { return; }
+  const s = j.scripts || {}, steps = ["preinstall", "install", "postinstall"].filter((k) => s[k] || (k === "install" && !s.preinstall && fs.existsSync(path.join(d, "binding.gyp")))).map((k) => [k, s[k] || "node-gyp rebuild"]);
+  if (steps.length && (allow === "*" || allow.includes(j.name))) todo.push({ d, name: j.name, version: j.version, steps });
+  mods(path.join(d, NM));
+};
+const mods = (m) => { for (const e of ls(m)) { const d = path.join(m, e.name); if (e.name === ".pnpm") { for (const v of ls(d)) mods(path.join(d, v.name, NM)); } else if (e.name[0] === "@") { for (const p of ls(d)) pkg(path.join(d, p.name)); } else if (e.name[0] !== ".") pkg(d); } };
+const walk = (d) => { for (const e of ls(d)) { if (e.name === NM) mods(path.join(d, NM)); else if (e.name !== ".git") walk(path.join(d, e.name)); } };
+walk(root);
+const gyp = path.join(path.dirname(fs.realpathSync(process.execPath)), "../lib/node_modules/npm/node_modules/@npmcli/run-script/lib/node-gyp-bin");
+const one = (p) => new Promise((ok) => {
+  const bins = []; for (let d = p.d; d.length >= root.length; d = path.dirname(d)) bins.push(path.join(d, NM, ".bin"));
+  const env = { ...process.env, HOME: "/deps/.cache/home", INIT_CWD: root, PATH: [...bins, gyp, process.env.PATH].join(":"), npm_config_cache: "/deps/.cache/npm", npm_config_nodedir: "/usr/local", npm_config_user_agent: "npm/10.0.0 node/" + process.version + " linux " + process.arch, npm_package_name: p.name, npm_package_version: String(p.version), npm_node_execpath: process.execPath,
+    PUPPETEER_SKIP_DOWNLOAD: "1", PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: "1", PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1", CYPRESS_INSTALL_BINARY: "0" };
+  const step = (i) => {
+    if (i === p.steps.length) return ok(true);
+    const left = Math.min(150000, end - Date.now()); if (left <= 0) return ok(false);
+    const c = spawn("sh", ["-c", p.steps[i][1]], { cwd: p.d, env: { ...env, npm_lifecycle_event: p.steps[i][0] }, stdio: "ignore", detached: true }), t = setTimeout(() => { try { process.kill(-c.pid, "SIGKILL"); } catch {} }, left);
+    c.on("error", () => { clearTimeout(t); ok(false); }); c.on("close", (rc) => { clearTimeout(t); rc === 0 ? step(i + 1) : ok(false); });
+  };
+  step(0);
+});
+(async () => {
+  fs.mkdirSync("/deps/.cache/home", { recursive: true });
+  let left = todo;
+  for (let round = 0; round < 2 && left.length; round++) { // the second round is for a package that needs another one built first
+    const q = [...left], bad = [];
+    await Promise.all([0, 1, 2, 3].map(async () => { for (let p; (p = q.shift()); ) { if (await one(p)) fs.appendFileSync("/deps/.built", JSON.stringify({ path: path.relative(root, p.d), name: p.name, version: p.version }) + "\\n"); else bad.push(p); } }));
+    left = bad;
+  }
+})();
+`;
 /** Printed by the install for each Python package that could not be installed; defaultInstall turns it into a note. */
 const NOT_INSTALLED = "loki: not installed: ";
 const PIP = "python -m pip install --no-cache-dir --disable-pip-version-check --no-input --prefer-binary --target /deps/.py";
-/** What to install for one tree, from its manifests and lockfiles read as data: the files to give the install container (only manifests, lockfiles and package manager settings, never source) and the command it runs. Install scripts are always off: npm, pnpm and yarn run with --ignore-scripts (pnpm also --ignore-pnpmfile), pip prefers wheels and builds a source package when there is no wheel (in this container: no token, none of the repository's source), and the project itself is never installed, go only downloads modules. Null when nothing needs installing. */
+/** A requirements file and the files it names with -r or -c, as paths from the repository root: pip stops at one that is not there. A path that leaves the repository is left out. */
+function requirementFiles(dir: string, file: string, seen: Set<string> = new Set()): string[] {
+  if (seen.has(file) || seen.size > 50 || file.startsWith("../") || !lstatOr(join(dir, file))?.isFile()) return [];
+  seen.add(file);
+  for (const m of readText(join(dir, file)).matchAll(/^\s*(?:-r|-c|--requirement|--constraint)[ \t=]*([^\s#]+)/gm)) requirementFiles(dir, normalize(join(dirname(file), m[1]!)), seen);
+  return [...seen];
+}
+/** What to install for one tree, from its manifests and lockfiles read as data: the files to give the install container (only manifests, lockfiles and package manager settings, never source) and the command it runs. The package managers run no install script: npm, pnpm and yarn run with --ignore-scripts (pnpm also --ignore-pnpmfile), pip prefers wheels and builds a source package when there is no wheel (in this container: no token, none of the repository's source), and the project itself is never installed, go only downloads modules. Null when nothing needs installing. */
 export function installPlan(dir: string, changed: readonly string[], kind: VprKind | null): { files: string[]; cmd: string; what: string } | { blocked: string } | null {
   const files = new Set<string>(), steps: string[] = [], what: string[] = [];
   const add = (f: string): void => { if (existsSync(join(dir, f))) files.add(f); };
@@ -482,18 +551,21 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
       } else if (lock === "pnpm-lock.yaml") inst = "COREPACK_HOME=/deps/.corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --store-dir /deps/.cache/pnpm";
       else inst = "npm ci --ignore-scripts --no-audit --no-fund --cache /deps/.cache/npm";
       for (const f of [lock, ".npmrc", ".yarnrc", "pnpm-workspace.yaml", "bunfig.toml"]) add(at(f));
-      for (const f of packageJsons(dir, ld)) files.add(f);
+      for (const f of packageJsons(dir, ld, readText(join(dir, at(lock))))) files.add(f);
       const pm = lock === "yarn.lock" ? "yarn" : lock === "pnpm-lock.yaml" ? "pnpm" : ""; // a test script may call it, and a check run has no network: it stays in /deps/.corepack with its shim (verify-pr-sandbox.sh puts that on PATH)
-      if (pm) steps.push(`mkdir -p /deps/.corepack/bin && corepack enable --install-directory /deps/.corepack/bin ${pm}`);
-      steps.push(`rm -rf /deps/.src && mkdir /deps/.src && cp -R /repo/. /deps/.src/ && cd ${shq(`/deps/.src/${ld}`)} && ${inst} && cd /deps/.src && find . -name node_modules -prune -type d | while IFS= read -r n; do mkdir -p "/deps/$(dirname "$n")" && rm -rf "/deps/$n" && mv "$n" "/deps/$n" || exit 1; done && cd /deps && rm -rf /deps/.src`);
+      if (pm) steps.push(`command -v corepack >/dev/null || { npm install --prefix /deps/.corepack/npm --ignore-scripts --no-audit --no-fund --cache /deps/.cache/npm corepack@${COREPACK_VERSION}; export PATH="$PATH:/deps/.corepack/npm/node_modules/.bin"; }\nmkdir -p /deps/.corepack/bin && corepack enable --install-directory /deps/.corepack/bin ${pm}`);
+      // "|| exit 1": set -e does not stop at a command that fails inside a && list, and a failed install must never read as a finished one.
+      steps.push(`{ rm -rf /deps/.src && mkdir /deps/.src && cp -R /repo/. /deps/.src/ && cd ${shq(`/deps/.src/${ld}`)} && ${inst} && cd /deps/.src; } || exit 1\n${BUILD_LINE}${shq(ld)}\n{ find . -name node_modules -prune -type d | while IFS= read -r n; do mkdir -p "/deps/$(dirname "$n")" && rm -rf "/deps/$n" && mv "$n" "/deps/$n" || exit 1; done && cd /deps && rm -rf /deps/.src; } || exit 1`);
       what.push(`${at(lock)} (${lock.startsWith("bun.") ? "bun install" : inst.split(" --")[0]!.replace(/^COREPACK\S+ COREPACK\S+ /, "")})`);
     }
   } else if (kind === "python") {
     const py = changed.filter((f) => f.endsWith(".py"));
     const pd = (py.length ? py : ["x.py"]).map((f) => parents(dirname(f)).find((d) => listDir(join(dir, d)).some((n) => /^(?:pyproject\.toml|setup\.py|requirements[\w.-]*\.txt)$/.test(n)))).find((d) => d !== undefined);
-    if (pd === undefined) return null;
+    if (pd === undefined) return { files: [], cmd: `set -e\nmkdir -p /deps/.cache/tmp\nexport TMPDIR=/deps/.cache/tmp\n${PIP} 'pytest'\nrm -rf /deps/.cache`, what: "no manifest, so only pytest (pip)" };
     const at = (f: string): string => (pd === "." ? f : `${pd}/${f}`), reqs = [...listDir(join(dir, pd)).filter((n) => /^requirements[\w.-]*\.txt$/.test(n)), ...listDir(join(dir, pd, "requirements")).filter((n) => /^(?:base|main|tests?|testing|ci|dev)[\w.-]*\.txt$/.test(n)).map((n) => `requirements/${n}`)].sort(), pkgs: string[] = [];
-    reqs.forEach((r) => add(at(r)));
+    // A folder inside a larger repository is often tested with the requirements of the folders above it: those that say they are for everything or for tests.
+    const above = parents(pd).slice(1).flatMap((d) => listDir(join(dir, d)).filter((n) => /^requirements(?:[-_.]?(?:tests?|testing|dev|develop|ci))?\.txt$/.test(n)).sort().map((n) => (d === "." ? n : `${d}/${n}`)));
+    for (const r of [...reqs.map(at), ...above]) for (const f of requirementFiles(dir, r)) add(f);
     if (existsSync(join(dir, at("pyproject.toml")))) {
       try {
         const t = Bun.TOML.parse(readFileSync(join(dir, at("pyproject.toml")), "utf8")) as { project?: { dependencies?: unknown; "optional-dependencies"?: Record<string, unknown> }; "dependency-groups"?: Record<string, unknown> };
@@ -503,13 +575,13 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
         for (const g of ["test", "tests", "testing", "unit", "ci", "dev", "develop", "development"]) pkgs.push(...strs(t.project?.["optional-dependencies"]?.[g]), ...group(g));
       } catch { return { blocked: `${at("pyproject.toml")} could not be read as TOML` }; }
     }
-    const all = [...new Set(pkgs)], mentionsPytest = all.some((p) => /^pytest\b/i.test(p)) || reqs.some((r) => /^\s*pytest\b/im.test((() => { try { return readFileSync(join(dir, at(r)), "utf8"); } catch { return ""; } })()));
+    const all = [...new Set(pkgs)], mentionsPytest = all.some((p) => /^pytest\b/i.test(p)) || [...files].some((f) => f.endsWith(".txt") && /^\s*pytest\b/im.test(readText(join(dir, f))));
     if (!mentionsPytest) all.push("pytest");
     // Only a requirements file is read relative to its folder; with none, the folder is not staged at all.
     // One package that cannot be installed here (no wheel and no compiler, a tool for another system) must not block tests that never load it: then each is tried alone and the missing ones are named.
-    const items = [...reqs.map((r) => `-r ${shq(r)}`), ...all.map(shq)], alone = items.map((x) => `${PIP} ${x} || echo ${shq(`${NOT_INSTALLED}${x.replace(/'/g, "")}`)}`);
-    steps.push(`${reqs.length ? `cd ${shq(`/repo/${pd}`)}\n` : ""}${PIP} ${items.join(" ")} || {\n${alone.join("\n")}\n[ -d /deps/.py/pytest ]\n}`);
-    what.push(`${reqs.length ? reqs.map(at).join(", ") : "no requirements file"}${all.length ? ` and ${all.length} package(s) from pyproject.toml${mentionsPytest ? "" : " plus pytest"}` : ""} (pip)`);
+    const items = [...reqs.map((r) => `-r ${shq(r)}`), ...above.map((r) => `-r ${shq(`/repo/${r}`)}`), ...all.map(shq)], alone = items.map((x) => `${PIP} ${x} || echo ${shq(`${NOT_INSTALLED}${x.replace(/'/g, "")}`)}`);
+    steps.push(`${reqs.length + above.length ? `cd ${shq(`/repo/${pd}`)}\n` : ""}${PIP} ${items.join(" ")} || {\n${alone.join("\n")}\n[ -d /deps/.py/pytest ]\n}`);
+    what.push(`${reqs.length + above.length ? [...reqs.map(at), ...above].join(", ") : "no requirements file"}${all.length ? ` and ${all.length} package(s) from pyproject.toml${mentionsPytest ? "" : " plus pytest"}` : ""} (pip)`);
   } else if (kind === "go") {
     const gd = changed.map((f) => parents(dirname(f)).find((d) => existsSync(join(dir, d, "go.mod")))).find((d) => d !== undefined) ?? (existsSync(join(dir, "go.mod")) ? "." : undefined);
     if (gd === undefined) return null;
@@ -528,6 +600,19 @@ function privatePackages(output: string, npmrcs: readonly string[]): string {
   if (!refused && unset.length === 0) return "";
   return `. ${unset.length ? `.npmrc uses ${unset.slice(0, 3).join(", ")}, which is not set there` : "A package registry refused the request"}: packages from a private registry are not supported, because the install gets no token (docs/verify-pr.md)`;
 }
+type Built = { path: string; name: string; version: string };
+/** The packages whose install scripts ran in one install. The file was written where packages' scripts run, so every path is checked before it is used. */
+function builtIn(deps: string): Built[] {
+  return readText(join(deps, BUILT_FILE)).split("\n").flatMap((l) => { try { const j = JSON.parse(l) as Built; return typeof j.path === "string" && typeof j.name === "string" && /^(?:@[\w.-]+\/)?[\w.-]+$/.test(j.name) && !j.path.startsWith("/") && !j.path.split("/").some((p) => p === ".." || p === "" || p === ".") && j.path.includes("node_modules/") ? [j] : []; } catch { return []; } }).slice(0, 500);
+}
+/** Gives head's install the built files of the packages it has in the same version at the same place as base: nothing the pull request brings runs where there is a network. */
+function takeBuilt(from: string, to: string): Built[] {
+  return builtIn(from).filter((b) => {
+    const src = join(from, b.path), dst = join(to, b.path), real = (root: string, p: string): boolean => blockedParent(root, p) === null && lstatOr(join(root, p))?.isDirectory() === true;
+    if (!real(from, b.path) || !real(to, b.path) || readJson(join(src, "package.json"))?.["version"] !== readJson(join(dst, "package.json"))?.["version"]) return false;
+    try { rmSync(dst, { recursive: true, force: true }); cpSync(src, dst, { recursive: true, verbatimSymlinks: true }); return true; } catch { return false; }
+  });
+}
 /** One tree's install, in its own container: only manifests and lockfiles go in, the dependencies come out into a per-run folder that every later run of this tree mounts read-only. */
 export function defaultInstall(dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, run: (dir: string, cmd: string, opts?: SandboxOpts) => SandboxResult, baseDir?: string): { deps?: string; note?: string } | { blocked: string } {
   const full = installPlan(dir, changed, kind);
@@ -541,18 +626,23 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
     const had = new Set(old !== null && !("blocked" in old) ? lines(baseDir!, old) : []), odd = kind === "python" ? lines(dir, full).filter((l) => !had.has(l) && !l.startsWith("#") && (/[a-z][a-z0-9+.-]*:\/\//i.test(l) || /^(?:git\+|file:|\.{0,2}\/(?!deps|repo))|@\s*file:/i.test(l) || (/^-/.test(l) && !/^(?:-r|-c|--requirement|--constraint)(?:\s|=)|^--hash=/.test(l)))) : [];
     if (odd.length > 0) return { blocked: `the pull request adds a dependency that is not from the package index, or an option for pip, and Loki does not install either: ${odd.slice(0, 3).map((x) => x.slice(0, 80)).join(", ")}` };
   }
-  const plan = same ? full : { ...full, cmd: full.cmd.replaceAll("--prefer-binary", "--only-binary=:all:") };
+  // The install scripts of the packages the base commit already lets run are run here, for base's packages alone: they download or compile the files a native package needs.
+  type Plan = { files: string[]; cmd: string; what: string };
+  const builds = (d: string, p: Plan): Plan => ({ ...p, cmd: p.cmd.split("\n").map((l) => { const m = l.startsWith(BUILD_LINE) ? /^'(.*)'$/.exec(l.slice(BUILD_LINE.length)) : null, allow = m ? allowedBuilds(d, m[1]!.replace(/'\\''/g, "'")) : []; return allow.length ? `node /repo/${BUILD_FILE} ${shq(JSON.stringify(allow))} || true` : l; }).join("\n") });
   // Keyed by the image, the command and every staged byte: a head commit that stages the same manifests and lockfiles as base mounts base's install (read-only either way).
-  const h = createHash("sha256").update(`${image}\0${plan.cmd}\0`);
-  for (const f of [...plan.files].sort()) h.update(`${f}\0`).update(readFileSync(join(dir, f))).update("\0");
-  const key = h.digest("hex").slice(0, 16), stage = join(workDir, `stage-${key}`), deps = join(workDir, `deps-${key}`), done = join(workDir, `deps-${key}.ok`);
+  const keyOf = (d: string, p: Plan): string => { const h = createHash("sha256").update(`${image}\0${BUILD_SCRIPT}\0${p.cmd}\0`); for (const f of [...p.files].sort()) h.update(`${f}\0`).update(readFileSync(join(d, f))).update("\0"); return h.digest("hex").slice(0, 16); };
+  const basePlan = old !== null && !("blocked" in old) ? builds(side === "base" ? dir : baseDir ?? dir, old) : null;
+  const plan = same && basePlan ? basePlan : { ...full, cmd: full.cmd.replaceAll("--prefer-binary", "--only-binary=:all:") };
+  const key = keyOf(dir, plan), stage = join(workDir, `stage-${key}`), deps = join(workDir, `deps-${key}`), done = join(workDir, `deps-${key}.ok`);
   if (existsSync(done)) return { deps, note: `the ${side} commit has the same manifests and lockfiles (${plan.what}), so it uses the same install` };
   for (const f of plan.files) { mkdirSync(dirname(join(stage, f)), { recursive: true }); copyFileSync(join(dir, f), join(stage, f)); }
+  if (plan.cmd.includes(`/repo/${BUILD_FILE} `)) { mkdirSync(stage, { recursive: true }); writeFileSync(join(stage, BUILD_FILE), BUILD_SCRIPT); }
   mkdirSync(stage, { recursive: true }); mkdirSync(deps, { recursive: true }); chmodSync(deps, 0o777); // the install runs as nobody
   const r = run(stage, plan.cmd, { image, deps, install: true });
   if (r.status === "COMPLETED" && r.exit_code === 0) {
     const missing = (r.output ?? "").split("\n").filter((l) => l.startsWith(NOT_INSTALLED)).map((l) => l.slice(NOT_INSTALLED.length).trim());
-    writeFileSync(done, ""); return { deps, note: `dependencies installed for the ${side} commit from ${plan.what}, install scripts off${missing.length ? `; could not be installed here, so a test that needs one fails: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}` : ""}` };
+    const built = same ? builtIn(deps) : basePlan && baseDir !== undefined ? takeBuilt(join(workDir, `deps-${keyOf(baseDir, basePlan)}`), deps) : [], names = [...new Set(built.map((b) => b.name))];
+    writeFileSync(done, ""); return { deps, note: `dependencies installed for the ${side} commit from ${plan.what}, install scripts ${names.length ? `run only for packages the base commit already lets run them${same ? "" : " (their files were copied from the base commit's install)"}: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ` and ${names.length - 8} more` : ""}` : "off"}${missing.length ? `; could not be installed here, so a test that needs one fails: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}` : ""}` };
   }
   const tail = (r.output ?? "").trim().split("\n").slice(-3).join(" | ").replace(/\s+/g, " ").slice(0, 300);
   return { blocked: `installing the ${side} commit's dependencies failed (${r.status}${r.exit_code !== null ? ` exit ${r.exit_code}` : ""}${r.detail && r.detail !== "ok" ? `: ${r.detail}` : ""})${tail ? `: ${tail}` : ""}${r.status === "COMPLETED" ? privatePackages(r.output ?? "", plan.files.filter((f) => basename(f) === ".npmrc").map((f) => readFileSync(join(stage, f), "utf8"))) : ""}` };
@@ -831,7 +921,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   };
 
   /** One suite rule for both paths: a package suite passes when it exits 0 on head, or when it is red on head, both sides wrote a readable runner report with tests in it, and every test failing on head already fails on base. The note names those tests and the files that could not load. Null when every suite passes. */
-  const runSuites = (prep: Prep): VerifyPrResult | null => {
+  /** `unjudged`: only the pull request's own tests give this; a suite that says nothing on either commit is then named there instead of ending in NOT PROVEN. VERIFIED passes none, and refuses it. */
+  const runSuites = (prep: Prep, unjudged?: string[]): VerifyPrResult | null => {
     const ps = deps.packageSuites(co.baseDir, co.headDir, mine);
     if (ps.removed.length > 0) {
       // Red only for a package whose own package.json is in the pull request and still there on head; a deleted package or an out-of-date branch is not the pull request switching its suite off.
@@ -842,6 +933,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     // Package suites are Node's. In another language's container they can only fail, which says nothing: they matter when the pull request touches what they cover.
     if (prep.kind !== null && prep.kind !== "node" && ps.suites.length > 0 && !deps.env["LOKI_VPR_IMAGE"]) {
       const web = deps.packageSuites(co.baseDir, co.headDir, mine.filter((f) => !/\.(?:pyi?|go|md|rst|txt|toml|cfg|ini)$|(?:^|\/)go\.(?:mod|sum)$/i.test(f))).suites;
+      const code = mine.some((f) => /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i.test(f) || DEPS_FILE.test(f));
+      if (web.length > 0 && unjudged && !code) { unjudged.push(`the package suite ${few(web).replace(/`/g, "'")} was not run: the pull request changes no JavaScript or TypeScript file and that suite tests the Node package, so other tests were not checked`); return null; }
       if (web.length > 0) return np(`the pull request also changes files of a Node package, and its suite cannot run beside ${prep.kind} tests in one container, so Loki cannot tell whether it still passes: ${few(web)}`);
       res.notes.push(`package suites not run, because the pull request changes no file they cover and they need Node: ${few(ps.suites)}`);
       return null;
@@ -851,9 +944,17 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       const r = timed("suites_s", () => deps.sandbox(co.headDir, rep ?? s, { image: prep.image, deps: prep.head }));
       if (r.status === "BLOCKED") return { ...np(`sandbox blocked on package suite: ${s}`), blocked: true };
       if (r.status === "COMPLETED" && r.exit_code === 0) { res.notes.push(`package suite passed on the pull request: ${s}`); continue; }
+      const onBase = (): SandboxResult => timed("suites_s", () => deps.sandbox(co.baseDir, rep ?? s, { image: prep.image, deps: prep.base }));
+      let b: SandboxResult | null = null;
+      if (unjudged) {
+        b = onBase();
+        if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
+        if ((!rep || r.status !== "COMPLETED") && b.status === "COMPLETED" && b.exit_code === 0) return withError(np(`the package suite passes on the base commit and does not pass on the pull request (${r.status === "COMPLETED" ? `exit ${r.exit_code}` : r.status}), and it left no test report that names a test, so Loki cannot tell which test is the cause: ${s}`), r);
+      }
+      if (b && unjudged && sameSilence(r, b)) { unjudged.push(`the package suite could not be judged: it ${r.status === "COMPLETED" ? `exits ${r.exit_code} with no test report` : `does not finish in ${vprTimeout(deps.env)} seconds`} on the base commit and on the pull request alike (${s.replace(/`/g, "'")}), so Loki did not check whether the change breaks other tests`); continue; }
       if (r.status !== "COMPLETED") return np(`package suite did not pass (${r.status} ${r.exit_code}): ${s}`);
       if (!rep) return withError(np(`the package suite fails on the pull request (exit ${r.exit_code}) and its test script is not one vitest or jest call, so Loki cannot tell whether the change caused it: ${s}`), r);
-      const b = timed("suites_s", () => deps.sandbox(co.baseDir, rep, { image: prep.image, deps: prep.base }));
+      b ??= onBase();
       if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
       const sub = suiteAlreadyFailing(r, b);
       const plain = s.replace(/`/g, "'"); // a folder name with a backtick would pair with the ones around the test names
@@ -895,16 +996,16 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       const lh = loadHit(!!rc.boot, head, mine);
       for (const f of lh.hit ?? []) bootHit.add(f);
       const o = judgeOwnTests(g.cmd, base, head, added);
-      if (!o.ok) return withError({ ...np(o.reason), blocked: o.blocked }, head);
+      if (!o.ok) return withError({ ...np(o.reason), blocked: o.blocked, ...(o.onlyNew ? { onlyNew: true as const } : {}) }, head);
       if (lh.rec?.reason) also.push(`Loki could not record everything the test runner loaded (${lh.rec.reason})`);
       res.notes.push(`${o.counted.length} test(s) in ${g.files.join(", ")} fail on the base commit and pass on the pull request`);
       const telling = g === own.groups[0] ? g.files.find((f) => o.counted.some((id) => id.startsWith(`${f} > `))) : undefined;
       if (telling) suggest(g, telling); // a file whose test really failed on base makes the better check
     }
-    const sr = runSuites(prep);
+    const unjudged: string[] = [], sr = runSuites(prep, unjudged);
     if (sr) return sr;
-    const look = [cfg.length ? `The pull request changes files that decide how the tests run, so read them with the tests: ${few(cfg)}` : "", bootHit.size ? `The pull request changes files the test runner, a plugin or a conftest loads before any test starts, so read them with the tests: ${few([...bootHit])}` : "", ...new Set(also), own.deleted.length ? `The pull request deletes test files: ${few(own.deleted)}` : ""].filter(Boolean);
-    return { ...res, verdict: "TESTED", reasons: [first, TESTED_TEXT, ...look] };
+    const look = [...unjudged, cfg.length ? `The pull request changes files that decide how the tests run, so read them with the tests: ${few(cfg)}` : "", bootHit.size ? `The pull request changes files the test runner, a plugin or a conftest loads before any test starts, so read them with the tests: ${few([...bootHit])}` : "", ...new Set(also), own.deleted.length ? `The pull request deletes test files: ${few(own.deleted)}` : ""].filter(Boolean);
+    return { ...res, verdict: "TESTED", reasons: [first, TESTED_TEXT, ...look], ...(unjudged.length ? { suiteUnjudged: true as const } : {}) };
   };
 
   if (why !== null) return ownTestsPath(`no trusted issue check: ${why}`);
@@ -1004,10 +1105,10 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
   const issueFails = reasons.some((r) => /^check still fails on head/.test(r)), newFails = reasons.some((r) => /test\(s\) fail on the pull request and not on the base commit/.test(r));
   const title = {
     VERIFIED: `Verified${res.limit === undefined ? "" : ", but not against the default branch"}: the linked issue's check fails on the base commit and passes here`,
-    TESTED: "Tested: the pull request's own tests fail on the base commit and pass here",
+    TESTED: `Tested: the pull request's own tests fail on the base commit and pass here${res.suiteUnjudged ? "; the full suite could not be judged" : ""}`,
     BLOCKED: "Blocked: Loki could not run the checks (this says nothing about the code)",
     "NO PROOF": "No proof: there was nothing Loki could run",
-    "NOT PROVEN": res.failed === true ? "Not proven: a test fails on this pull request" : issueFails ? "Not proven: the linked issue's check still fails on this pull request" : "Not proven: the tests that ran do not show that the change works",
+    "NOT PROVEN": res.failed === true ? "Not proven: a test fails on this pull request" : issueFails ? "Not proven: the linked issue's check still fails on this pull request" : res.onlyNew ? "Not proven: the tests pass with the new code, and there was nothing on the base commit to compare with" : "Not proven: the tests that ran do not show that the change works",
   }[kind];
   const line = (s: string, max = 400): string => { const t = s.replace(/\s+/g, " ").slice(0, max); return t.split("`").length % 2 ? t : `${t}\``; }; // a cut inside a test's name must not leave its text outside the code
   const issue = res.issues.find((i) => i.trusted) ?? res.issues[0];
@@ -1043,7 +1144,7 @@ export function readResultFile(text: string): VerifyPrResult | null {
   const firstError = typeof j["firstError"] === "string" ? cleanLine(j["firstError"]) : "", firstErrorTest = firstError && typeof j["firstErrorTest"] === "string" ? testName(j["firstErrorTest"]) : "";
   const nameOr = (v: unknown): string => (firstError && typeof v === "string" && /^[\w@./+-]{1,200}$/.test(v) ? v : ""), notInstalled = nameOr(j["notInstalled"]), removedName = nameOr(j["removedName"]);
   return { verdict: j["verdict"] as VerifyPrResult["verdict"], reasons: strs(j["reasons"]), pr: { repo: pr.repo, number: pr.number as number, ...(pr.host === undefined || pr.host === GITHUB ? {} : { host: pr.host as string }) }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
-    blocked: j["blocked"] === true, noProof: j["noProof"] === true, ...(j["failed"] === true ? { failed: true as const } : {}), ...(firstError ? { firstError } : {}), ...(firstErrorTest ? { firstErrorTest } : {}), ...(notInstalled ? { notInstalled } : {}), ...(removedName ? { removedName } : {}), issues, notes: strs(j["notes"]), limit: j["limit"] === undefined ? undefined : String(j["limit"]).slice(0, 300), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
+    blocked: j["blocked"] === true, noProof: j["noProof"] === true, ...(j["failed"] === true ? { failed: true as const } : {}), ...(j["suiteUnjudged"] === true ? { suiteUnjudged: true as const } : {}), ...(j["onlyNew"] === true ? { onlyNew: true as const } : {}), ...(firstError ? { firstError } : {}), ...(firstErrorTest ? { firstErrorTest } : {}), ...(notInstalled ? { notInstalled } : {}), ...(removedName ? { removedName } : {}), issues, notes: strs(j["notes"]), limit: j["limit"] === undefined ? undefined : String(j["limit"]).slice(0, 300), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
     suggestedCheck: typeof j["suggestedCheck"] === "string" ? j["suggestedCheck"].slice(0, 500) : undefined,
     suggestedTest: (() => { const t = j["suggestedTest"] as { path?: unknown; content?: unknown } | undefined; return t && typeof t.path === "string" && typeof t.content === "string" && PASTE_PATH.test(t.path) && Buffer.byteLength(t.content) <= FENCE_FILE_BYTES ? { path: t.path, content: t.content } : undefined; })(), image: typeof j["image"] === "string" ? j["image"].slice(0, 200) : undefined, durations };
 }
@@ -1258,7 +1359,7 @@ export function fitLines(top: string, files: readonly string[] | null, cut = fal
       if (plan === null) continue;
       installs.add(g.dir);
       if ("blocked" in plan) { refused.set(plan.blocked, [...(refused.get(plan.blocked) ?? []), g.dir]); continue; }
-      said.add(`${plan.what}${k === "node" ? ", install scripts off" : ""}`);
+      said.add(`${plan.what}${k === "node" ? ", install scripts only of packages it already lets run them" : ""}`);
       const unset = [...new Set(plan.files.filter((f) => basename(f) === ".npmrc").flatMap((f) => { try { return readFileSync(join(top, f), "utf8").split("\n").filter((l) => !/^\s*[#;]/.test(l)).join("\n").match(/\$\{\w+\}/g) ?? []; } catch { return []; } }))];
       if (unset.length > 0) notes.add(`.npmrc uses ${unset.slice(0, 3).join(", ")}, which is not set in the container: a pull request that touches ${g.dir === "." ? "the repository" : g.dir} may be blocked if a package needs it (packages from a private registry are not supported)`);
     }
@@ -1266,7 +1367,7 @@ export function fitLines(top: string, files: readonly string[] | null, cut = fal
     const blocked = [...refused].map(([why, dirs]) => `${why}. ${everyone || (dirs.includes(".") && installs.size === 1) ? "Until that changes, every pull request comes out blocked." : `Until that changes, pull requests that touch ${more([...new Set(dirs)].map((d) => (d === "." ? "the repository root" : d)), 4)} come out blocked.`} This says nothing about your code.`);
     const parts = [...blocked, ...said, ...notes];
     if (parts.length > 0) out.push(row("install", parts.join("; ")));
-    out.push(row("not checked", "whether the tests need a network, a database or install scripts: those fail in the container"));
+    out.push(row("not checked", "whether the tests need a network or a database: those fail in the container"));
   }
   if (cut) out.push(`  Only the first ${FIT_MAX_FILES} files of the repository were read.`);
   return [out[0]!, ...out.slice(1).map(clean)];
@@ -1343,7 +1444,8 @@ Runs the pull request's checks on its base commit and on its head, each in a fre
   TESTED    no such proof, and the pull request's own tests fail on base and pass on head. Not independent proof:
             the same author wrote the change and the tests.
 Docker is the only requirement: the image is picked from the repository (Node, Python or Go, pinned by digest, pulled once;
-LOKI_VPR_IMAGE overrides it) and dependencies are installed per commit with install scripts off.
+LOKI_VPR_IMAGE overrides it) and dependencies are installed per commit; install scripts run only for packages
+the base commit already lets run them.
 --json prints the verify-pr-result.json verdict object on stdout instead of the text summary.
 Exit: 0 verified, 5 tested, 2 usage or blocked (no verdict), 3 no proof to run, 4 the proof ran and did not hold.
 A private repository needs a token that can read its contents: GH_TOKEN, GITHUB_TOKEN or gh's own login. Only the fetch of the

@@ -300,13 +300,9 @@ export async function measureSuiteBases(ctx: RunContext, signal: AbortSignal, ch
   try { specs = fullSuiteSpecs(ctx.repoDir, (await ctx.tests.detect(ctx.repoDir)).runners); } catch { return; }
   const todo = red.flatMap((c) => { const sp = specs.find((x) => x.name === c.name && x.cmd === c.cmd); return sp ? [{ c, sp }] : []; });
   if (!todo.length) return;
-  const dir = mkdtempSync(join(tmpdir(), "e10-deepbase-")), git = (args: string[]): void => { safeGit(ctx.repoDir, args, { stdio: "ignore", repoDrivers: true }); };
   const memo = baseMemo(ctx.runDir, ctx.baseSha);
-  try {
-    git(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", dir, ctx.baseSha]);
-    const g0 = zeroGate((ctx.outputs().intake as { zero_baseline?: unknown } | undefined)?.zero_baseline), gate = { ...g0, ignored: [] as string[] };
-    const linker = baseDepsLinker(dir, ctx.repoDir, gate), view = baseDepsView(dir, ctx.repoDir, gate);
-    const link = (cwd: string): boolean => !manifestBlocksBaseLink(changed, relative(dir, cwd) || ".", (f) => MANIFESTS.test(f)) && (linker(cwd) || view(cwd));
+  // no base worktree: every red suite stays not_measured
+  await withDeepBase(ctx, changed, async (dir, link) => {
     for (const { sp } of todo) {
       if (signal.aborted) break;
       const cwd = join(dir, sp.cwd), linked = link(cwd) && (cwd === dir || link(dir));
@@ -316,7 +312,36 @@ export async function measureSuiteBases(ctx: RunContext, signal: AbortSignal, ch
       await baselineSuiteOnDemand(ctx.repoDir, ctx.baseSha, sp, dir, rec, Number.isFinite(timeoutMs) ? Math.floor(timeoutMs / 1000) : Infinity, () => signal.aborted);
     }
     memo.save();
-  } catch { /* no base worktree: every red suite stays not_measured */ } finally {
+  });
+}
+/** #765: a red app start or health check is compared with the base, like a red suite (verify.ts bootOutcome has the same rule): the change is blamed only when
+ *  the same probe passes on the base commit. Both start nothing at the same time: appProbe stopped the app of the change before it returned. */
+export async function compareAppWithBase(ctx: RunContext, signal: AbortSignal, checks: DeepCheck[], changed: readonly string[], opts: DeepOptions = {}): Promise<void> {
+  const red = checks.filter((c) => APP_CHECKS.has(c.name) && c.result === "fail");
+  if (!red.length) return;
+  for (const c of red) c.base_compare = "not_measured";
+  if (opts.noBaseMeasure || signal.aborted) return;
+  await withDeepBase(ctx, changed, async (dir, link) => {
+    const dirs = [".", ...listDirs(ctx.repoDir).filter((d) => existsSync(join(dir, d)))].filter((d) => DEP_DIRS.some((x) => existsSync(join(ctx.repoDir, d, x))));
+    if (!dirs.every((d) => link(join(dir, d)))) return; // the base cannot get its dependencies: a failure there would say nothing
+    const on = (await (opts.appProbe ?? appProbe)(dir, join(dir, ".loki"))).checks, of = (n: string): string | undefined => on.find((c) => c.name === n)?.result;
+    for (const c of red) {
+      if (of(c.name) === "pass") { delete c.base_compare; c.attributed = true; }
+      else if (of(c.name) === "fail" || of("app boot") === "fail") { delete c.base_compare; c.base_red = true; c.reason = of("app boot") === "fail" ? "the app does not start without this change either" : "the app's health check fails without this change too"; }
+    }
+  });
+}
+const APP_CHECKS: ReadonlySet<string> = new Set(["app boot", "http probe"]), DEP_DIRS = ["node_modules", ".venv"];
+const listDirs = (d: string): string[] => { try { return readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules").map((e) => e.name); } catch { return []; } };
+/** Runs `use` in a throwaway checkout of the base commit, with `link` giving a folder of it the dependencies of the run's own checkout. Does nothing when the checkout cannot be made, and always removes it. */
+async function withDeepBase(ctx: RunContext, changed: readonly string[], use: (dir: string, link: (cwd: string) => boolean) => Promise<void>): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "e10-deepbase-")), git = (args: string[]): void => { safeGit(ctx.repoDir, args, { stdio: "ignore", repoDrivers: true }); };
+  try {
+    git(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", dir, ctx.baseSha]);
+    const g0 = zeroGate((ctx.outputs().intake as { zero_baseline?: unknown } | undefined)?.zero_baseline), gate = { ...g0, ignored: [] as string[] };
+    const linker = baseDepsLinker(dir, ctx.repoDir, gate), view = baseDepsView(dir, ctx.repoDir, gate);
+    await use(dir, (cwd) => !manifestBlocksBaseLink(changed, relative(dir, cwd) || ".", (f) => MANIFESTS.test(f)) && (linker(cwd) || view(cwd)));
+  } catch { /* the base stays not measured */ } finally {
     try { git(["worktree", "remove", "--force", dir]); } catch { /* pruned below */ }
     rmSync(dir, { recursive: true, force: true });
     try { git(["worktree", "prune"]); } catch { /* best effort */ }
@@ -341,11 +366,11 @@ export function suiteBlame(repoDir: string, baseSha: string, c: Pick<DeepCheck, 
   return { base_compare: "differs" };
 }
 /** DEEP-BLAME: marks each failing check with what was measured and returns the commit status state. A full-suite fail not already red on base goes through
- *  suiteBlame; any other fail (the secret scan reads only lines the change added; app boot) is measured on the change itself. Only an attributed fail is
+ *  suiteBlame, a red app start or health check was compared in compareAppWithBase; the secret scan reads only lines the change added, so its fail is the change's. Only an attributed fail is
  *  "failure": a fail whose cause is not known is success with a description that names it (GitHub statuses have no neutral, "error" is a red X too, and a
  *  "pending" nothing resolves is the DEEP-POST bug). */
 export function blameDeepChecks(repoDir: string, baseSha: string, checks: DeepCheck[], suiteNames: ReadonlySet<string>): "success" | "failure" | "error" {
-  for (const c of checks) if (c.result === "fail" && !c.base_red) Object.assign(c, suiteNames.has(c.name) ? suiteBlame(repoDir, baseSha, c) : { attributed: true });
+  for (const c of checks) if (c.result === "fail" && !c.base_red && !APP_CHECKS.has(c.name)) Object.assign(c, suiteNames.has(c.name) ? suiteBlame(repoDir, baseSha, c) : { attributed: true });
   if (checks.some((c) => c.result === "fail" && c.attributed === true)) return "failure";
   const open = checks.filter((c) => c.result === "fail" && c.base_compare === "not_measured");
   if (!open.length) return "success";
@@ -364,6 +389,7 @@ export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepO
   await attributeDeep(ctx, signal, checks, changed, opts);
   const suiteNames = new Set(checks.map((c) => c.name)); // the full-suite checks: the only ones compared with a base run
   await runAppBoot(ctx, opts, checks, notProven);
+  await compareAppWithBase(ctx, signal, checks, changed, opts);
   await runSecretScan(ctx, changed, { ...opts, scanAddedSince: ctx.baseSha, attributeBase: true }, checks, notProven); // #765: only lines the change added or modified can fail; a match already on the base is base_matches
   const statusState = blameDeepChecks(ctx.repoDir, ctx.baseSha, checks, suiteNames);
   const notProvenList = [...notProven].filter((n) => !naNote(n)), notApplicable = [...notProven].filter(naNote).map(naText);

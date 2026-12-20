@@ -186,9 +186,9 @@ fitrepo() { local d="$T/fit/$1"; mkdir -p "$d" && git -C "$d" init -q; (cd "$d" 
 VT='{"name":"a","scripts":{"test":"vitest run"},"devDependencies":{"vitest":"^2"}}'
 mk() { mkdir -p "$(dirname "$1")"; printf '%s\n' "${2:-x}" > "$1"; }
 f1="$(fitrepo w1 "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.test.ts; mk e2e/login.spec.ts; mk b_test.go")"
-case "$f1" in *"tests it can run     2 files: vitest in ."*"tests it cannot run  1 file needs another runner, for example b_test.go"*"package-lock.json (npm ci), install scripts off"*"not checked          whether the tests need a network"*) ok "FIT1 vitest with a package-lock.json: the runner and folder, the install command, the Go test that cannot run, and what is not checked" ;; *) bad "FIT1 $f1" ;; esac
+case "$f1" in *"tests it can run     2 files: vitest in ."*"tests it cannot run  1 file needs another runner, for example b_test.go"*"package-lock.json (npm ci), install scripts only of packages it already lets run them"*"not checked          whether the tests need a network"*) ok "FIT1 vitest with a package-lock.json: the runner and folder, the install command, the Go test that cannot run, and what is not checked" ;; *) bad "FIT1 $f1" ;; esac
 f2="$(fitrepo w2 "mk package.json '$VT'; mk bun.lock '{}'; mk tests/a.test.ts")"
-case "$f2" in *"bun.lock (bun install), install scripts off"*) ok "FIT2 a bun lockfile: the install command" ;; *) bad "FIT2 $f2" ;; esac
+case "$f2" in *"bun.lock (bun install), install scripts only of packages it already lets run them"*) ok "FIT2 a bun lockfile: the install command" ;; *) bad "FIT2 $f2" ;; esac
 f3="$(fitrepo w3 "mk package.json '$VT'; mk yarn.lock; mk .yarnrc.yml; mk tests/a.test.ts")"
 case "$f3" in *"yarn.lock: Yarn 2 or later can run repository code during install"*"every pull request comes out blocked"*) ok "FIT3 Yarn 2 with .yarnrc.yml: refused with installPlan's own words" ;; *) bad "FIT3 $f3" ;; esac
 f4="$(fitrepo w4 "mk package.json '$VT'; mk tests/a.test.ts")"
