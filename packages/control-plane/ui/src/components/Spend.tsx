@@ -1,4 +1,4 @@
-// Spend and results (#spend): what was spent, how much of the finished work is verified and what a verified piece of work cost (the results of GET /v1/work, the one
+// Spend and results (#spend): what was spent, how much of the finished work is verified and the cost per verified piece of work (the results of GET /v1/work, the one
 // count every page uses), one row per piece of work, and the per-week table of the recorded runs. Work with no full price is counted apart, never as $0. Merge
 // columns come from the pull request state GitHub reported (GET /v1/pr-state, on the machine that runs Loki): a run with no pull request is "No PR" and is not in the
 // rate; a pull request whose state could not be read is unknown, never "not merged".
@@ -32,12 +32,12 @@ export function SpendView({ work: w, err, runs, prs, onMore, bar = null }: { wor
         <div className="grid3">
           <div className="card fact"><div className="k">Spent</div><div className="v">{spentText(res)}</div><div className="s">{spentCaption(res)}</div></div>
           <div className="card fact"><div className="k">Verified</div><div className="v">{res ? `${res.verified} of ${res.ended}` : "..."}</div><div className="s">finished pieces of work{res?.unchecked ? `; ${res.unchecked} more say verified, but nobody checked their signature` : ""}</div></div>
-          <div className="card fact"><div className="k">Cost of a verified piece</div><div className="v">{perVerifiedText(res)}</div><div className="s">{perVerifiedCaption(res)}</div></div>
+          <div className="card fact"><div className="k">Cost per verified piece</div><div className="v">{perVerifiedText(res)}</div><div className="s">{perVerifiedCaption(res)}</div></div>
         </div>
 
         <div className="card">
           <h2>Where it went</h2>
-          <p className="plain">A piece of work is one issue or one task, with every attempt at it. What it cost is the sum of those attempts, the failed ones too. Work that never became verified is in Spent and not in the cost of a verified piece.</p>
+          <p className="plain">A piece of work is one issue or one task, with every attempt at it. What it cost is the sum of those attempts, the failed ones too. The cost per verified piece divides everything spent on finished work by the pieces that were verified, so work that failed counts against it.</p>
           {err ? <div className="err">{err}</div>
             : !w ? <div className="empty">Loading</div>
             : w.work.length === 0 ? <div className="empty">No work recorded yet.</div>

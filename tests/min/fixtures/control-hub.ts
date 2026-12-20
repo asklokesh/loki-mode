@@ -1145,7 +1145,7 @@ await leg("LANE 7 one unit: every spelling of one issue is one piece of work, wi
   t.close();
 });
 
-// Plant L7-5: results counts a VERIFIED run's own attempt only (or divides by runs): the number differs from the list's pieces.
+// Plant L7-5: results counts a VERIFIED run's own attempt only, divides by runs, or leaves out what the failed work cost: the number differs.
 await leg("LANE 7 one verified number: pieces of work, verified among the ended ones, what every attempt cost, and the period", async () => {
   const t = mk(), R = { repo: "acme/api" };
   await put(t, "s1", "l7-v1", { ...R, issue: "acme/api#40", verdict: "FAILED" });
@@ -1155,7 +1155,7 @@ await leg("LANE 7 one verified number: pieces of work, verified among the ended 
   await put(t, "s1", "l7-v5", { ...R, issue: "acme/api#43", running: true });
   t.db.$client.query("update runs set cost_usd = case run_id when 'l7-v1' then 2 when 'l7-v2' then 3 when 'l7-v3' then 1 when 'l7-v4' then 4 else null end where run_id like 'l7-v%'").run();
   const r = (await call(t, "/v1/work")).json.results;
-  eq([r.pieces, r.ended, r.running, r.verified, r.spend_usd, r.unpriced, r.cost_per_verified_usd, r.cost_per_verified_n, r.since], [4, 3, 1, 2, 10, 1, 3, 2, null], "results");
+  eq([r.pieces, r.ended, r.running, r.verified, r.spend_usd, r.unpriced, r.cost_per_verified_usd, r.cost_per_verified_n, r.since], [4, 3, 1, 2, 10, 1, 5, 2, null], "results: the $4 of the work that failed counts against the two that were verified");
   eq((await call(t, "/v1/work?since=2999-01-01")).json.results.pieces, 0, "the period filters it, and says which period");
   t.close();
 });

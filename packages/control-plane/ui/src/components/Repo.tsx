@@ -41,7 +41,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, onMore }: { na
               <div className="grid3">
                 <div className="card fact"><div className="k">Pieces of work</div><div className="v">{w.total}</div><div className="s">{piecesCaption(w)}{w.total ? `, ${(runs / w.total).toFixed(1)} attempts each` : ""}</div></div>
                 <div className="card fact"><div className="k">Spent</div><div className="v">{spentText(res)}</div><div className="s">{spentCaption(res)}</div></div>
-                <div className="card fact"><div className="k">Cost of a verified piece</div><div className="v">{perVerifiedText(res)}</div><div className="s">{perVerifiedCaption(res)}</div></div>
+                <div className="card fact"><div className="k">Cost per verified piece</div><div className="v">{perVerifiedText(res)}</div><div className="s">{perVerifiedCaption(res)}</div></div>
               </div>
               {w.work.length === 0 ? <div className="card"><p className="plain">This Hub has no work from this repository yet.</p></div> : (
                 <div className="card flush"><div className="tw"><table>

@@ -18,6 +18,7 @@ import { effectiveVerdict } from "../integrity.ts";
 import { runFolderOf } from "../repos.ts";
 import { DISPLAY_TYPES, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
+import { costPerVerified, outcomeClass } from "./stats.ts";
 import { unnamedFolders } from "./workspace.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
@@ -189,18 +190,14 @@ export function listWork(db: Db, q: WorkQuery) {
   const counts = { needs: 0, running: 0, delivered: 0, history: 0, all: 0 };
   for (const w of [...shown.filter((x) => !partOf(x, goals)), ...goals]) { counts[w.bucket]++; counts.all++; }
 
-  // The one definition of "how much was verified": pieces of work whose newest attempt is plain VERIFIED, over the pieces that have ended, with what every attempt cost.
-  let spend = 0, unpriced = 0, pricedVerified = 0, verified = 0, unchecked = 0, ended = 0, pricedSpendOnVerified = 0;
-  for (const w of shown) {
-    const costs = w.list.map((r) => r.costUsd), total = costs.every((c) => typeof c === "number") ? (costs as number[]).reduce((x, y) => x + y, 0) : null;
-    if (total === null) unpriced++; else spend += total;
-    if (w.bucket === "running") continue;
-    ended++;
-    if (verdictOf(w.latest).startsWith("VERIFIED (")) unchecked++;
-    if (verdictOf(w.latest) === "VERIFIED") { verified++; if (total !== null) { pricedVerified++; pricedSpendOnVerified += total; } }
-  }
-  const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
-  const results = { since: q.since ?? null, pieces: shown.length, ended, running: shown.filter((w) => w.bucket === "running").length, verified, unchecked, spend_usd: r6(spend), unpriced, cost_per_verified_usd: pricedVerified ? r6(pricedSpendOnVerified / pricedVerified) : null, cost_per_verified_n: pricedVerified };
+  // How much was verified, and what that cost: stats.ts outcomeClass and costPerVerified, the ones every report uses, over pieces of work instead of runs. A piece is its
+  // newest attempt with the cost of all of them, so work that never became verified counts against the cost of what did.
+  const priced = shown.map((w) => ({ ...w.latest, costUsd: w.list.every((r) => typeof r.costUsd === "number") ? w.list.reduce((n, r) => n + r.costUsd!, 0) : null }));
+  const done = priced.filter((r) => r.endedAt), per = costPerVerified(done), r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
+  const results = {
+    since: q.since ?? null, pieces: shown.length, ended: done.length, running: shown.length - done.length, verified: per.verified_runs, unchecked: done.filter((r) => outcomeClass(r) === "unchecked").length,
+    spend_usd: r6(priced.reduce((n, r) => n + (r.costUsd ?? 0), 0)), unpriced: priced.filter((r) => r.costUsd === null).length, cost_per_verified_usd: per.value, cost_per_verified_n: per.n,
+  };
 
   const needle = (q.q ?? "").trim().toLowerCase();
   if (needle) readTitles(shown.flatMap((w) => w.list));

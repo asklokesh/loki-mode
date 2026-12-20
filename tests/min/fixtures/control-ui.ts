@@ -17,9 +17,9 @@ const none = new Set<string>();
 const ok0 = (c: unknown, w: string): void => { if (!c) throw new Error(w); };
 const { readFileSync } = await import("node:fs");
 
-// Where a piece of work is listed is the server's answer (control-hub.ts, the LANE 7 and JOIN legs); these hold the browser to drawing it. Plants (each turned its leg red, then
-// restored): readWork stops after the first page (S1), or asks from the start again (S1); a rule that reads a label or a pull request to pick a list comes back in ui/src (S2);
-// Seen sends no run id, or says nothing about a newer attempt (S3); prWords calls an unread pull request open (S4); SignIn names no command (S5).
+// Where a piece of work is listed is the server's answer (control-hub.ts, the LANE 7 and JOIN legs); these hold the browser to drawing it. Plants (run 2026-12-20 in a copy of
+// the tree; each turned its leg red): readWork stops after the first page (S1); a name of the old rule comes back in ui/src (S2); ackWork sends no run id (S3); prWords calls an
+// unread pull request open (S4); Spend.tsx leaves out the unchecked ones (the spend leg); FilterBar.tsx choicesOf drops the runners (the filter choices leg).
 await leg("S1: a list reads as many pieces as it shows, page by page through the server's cursor, and keeps the server's counts; a piece that moved pages is one row", async () => {
   const data = await import(join(ui, "lib/data.ts")), all = Array.from({ length: 250 }, (_, i) => ({ id: `w${i}` })), asked: [number, string | undefined][] = [];
   const get = async (q: { limit?: number; cursor?: string }) => { asked.push([q.limit!, q.cursor]); const at = Number(q.cursor ?? 0), n = at + q.limit!; return { work: at ? [all[at - 1], ...all.slice(at, n)] : all.slice(0, n), total: 250, counts: { all: 250 }, next_cursor: n < 250 ? String(n) : null }; };
@@ -789,8 +789,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   await leg("spend: the three numbers are the server's one count of pieces of work; unpriced work is said, and a signature nobody checked is never counted as verified", () => {
     const res = (o: Record<string, unknown>) => ({ since: null, pieces: 9, ended: 8, running: 1, verified: 2, unchecked: 0, spend_usd: 12.5, unpriced: 3, cost_per_verified_usd: 3.25, cost_per_verified_n: 2, ...o });
     const page = (o: Record<string, unknown>): string => draw(sp.SpendView, { work: { work: [], total: 0, next_cursor: null, counts: {}, hidden: { count: 0, examples: [] }, results: res(o) }, err: null, runs: [], prs: null }).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
-    const a = page({}); for (const t of ["Spent $12.50 6 of 9 pieces of work priced, the rest left out", "Verified 2 of 8 finished pieces of work", "Cost of a verified piece $3.25 over 2 verified pieces of work, every attempt counted"]) if (!a.includes(t)) throw new Error(`lacks "${t}": ${a.slice(0, 500)}`);
-    const b = page({ verified: 0, unchecked: 3, cost_per_verified_usd: null, cost_per_verified_n: 0, unpriced: 9, spend_usd: 0 }); for (const t of ["Spent not measured", "3 more say verified, but nobody checked their signature", "Cost of a verified piece not measured nothing verified yet"]) if (!b.includes(t)) throw new Error(`lacks "${t}": ${b.slice(0, 500)}`);
+    const a = page({}); for (const t of ["Spent $12.50 6 of 9 pieces of work priced, the rest left out", "Verified 2 of 8 finished pieces of work", "Cost per verified piece $3.25 all finished work, over the 2 verified"]) if (!a.includes(t)) throw new Error(`lacks "${t}": ${a.slice(0, 500)}`);
+    const b = page({ verified: 0, unchecked: 3, cost_per_verified_usd: null, cost_per_verified_n: 0, unpriced: 9, spend_usd: 0 }); for (const t of ["Spent not measured", "3 more say verified, but nobody checked their signature", "Cost per verified piece not measured nothing verified yet"]) if (!b.includes(t)) throw new Error(`lacks "${t}": ${b.slice(0, 500)}`);
   });
   await leg("record (E2, review): an entry the server did not count is unsigned even when it says it is in a signed log; the run page links only an https pull request", () => {
     const d = detail({ approval_count: 0, unsigned_approval_count: 1, approvals: [{ ...fact("2026-12-01T01:00:00Z", { action: "merge", decision: "approved", approver: "uncounted" }, true), counted: false }] });
@@ -1928,8 +1928,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await leg("frame D14: on the same pages at both widths no text runs over other text, leaves its box or is cut with no way to read it, and nothing scrolls sideways", () => { if (crooked.length) throw new Error(`${crooked.length} faults: ${[...new Set(crooked)].slice(0, 12).join(" ;; ")}`); });
         if (bad.length) throw new Error(`${bad.length} findings: ${bad.slice(0, 12).join(" ;; ")}`);
       });
-      // Plants (each turned its leg red, then restored): App.tsx draws the lists in a tab with no sign-in (J1); the page forgets the token on its calls, or openRoute keeps it under another name (J1);
-      // Seen swallows newer_attempt (J2); the sidebar count is not read again after a mark (J2).
+      // Plants (run 2026-12-20 in a copy of the tree; each turned its leg red): App.tsx draws the lists in a tab with no sign-in (J1); the page looks for the token under another name
+      // than openRoute keeps it (J1); Seen swallows newer_attempt (J2); ackWork sends no run id (J2).
       await leg("join J1: a Hub with a token: a tab opened from a plain link says one sentence and the one command that signs in, at both widths; the link that command opens signs a tab in, and every part of the page then calls with the token", async () => {
         const auth = await import(join(ROOT, "packages/control-plane/src/server/auth.ts")), kept = createApp({ dbPath: ":memory:", uiDir: dist, repoDir: plain, loopbackOnly: true, token: "t".repeat(40), owner: "ana", ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
         const no: string[] = [], srv = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: async (q, s) => { const a = await kept.app.fetch(q, { requestIP: s.requestIP.bind(s) }); if (a.status === 401) no.push(new URL(q.url).pathname); return a; } }), base = `http://127.0.0.1:${srv.port}`;

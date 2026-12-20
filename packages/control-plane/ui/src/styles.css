@@ -98,7 +98,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .page{animation:in .2s ease}
 .main:focus{outline:0}
 .page:focus-visible{outline-offset:-3px}
-.body,.split{flex:1;min-height:0;display:grid;grid-template-columns:clamp(300px,32vw,480px) minmax(0,1fr)}
+.body,.split{flex:1;min-height:0;display:grid;grid-template-columns:clamp(300px,32vw,440px) minmax(0,1fr)}
 .page{overflow:auto;min-width:0;grid-column:1/-1}
 .page>.dwrap,.page>.in{padding:6px 26px 60px;max-width:1160px;width:100%;margin:0 auto}
 .dwrap.narrow,.page>.dwrap.narrow{max-width:900px}

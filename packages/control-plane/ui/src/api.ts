@@ -385,7 +385,7 @@ export interface WorkItem {
   bucket: Exclude<WorkBucket, "all">; waiting?: { on: string; why: string } | null; ack?: { by: string; at: string } | null; pr?: WorkPr | null; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
 }
 export type WorkCounts = Record<WorkBucket, number>;
-/** The pieces of work of a period and what they came to: the one count of what was verified. cost_per_verified_usd divides only fully priced work, cost_per_verified_n says how many. */
+/** The pieces of work of a period and what they came to: the one count of what was verified. cost_per_verified_usd is what all finished, fully priced work cost over the pieces of it that were verified, cost_per_verified_n says how many. */
 export interface WorkResults { since: string | null; pieces: number; ended: number; running: number; verified: number; /** say VERIFIED, with a signature this Hub did not check: not counted as verified */ unchecked: number; spend_usd: number; unpriced: number; cost_per_verified_usd: number | null; cost_per_verified_n: number }
 /** Every person, model, runner and repository the store holds (more: the store holds more than it lists). */
 export interface Facet { values: { value: string; n: number; name?: string | null }[]; more: boolean }

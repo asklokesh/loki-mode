@@ -41,9 +41,9 @@ export function piecesCaption(w: Pick<WorkResponse, "counts" | "results">): stri
 /** Spent, and its caption: work with no full price is counted apart, never as $0. */
 export const spentText = (r: WorkResults | undefined): string => (!r ? "..." : r.pieces > r.unpriced ? usd(r.spend_usd) : "not measured");
 export const spentCaption = (r: WorkResults | undefined): string => (!r || r.pieces === 0 ? "" : r.unpriced ? `${r.pieces - r.unpriced} of ${r.pieces} pieces of work priced, the rest left out` : "every attempt priced");
-/** What one verified piece of work cost, with every attempt it took; "not measured" when none is both verified and priced. */
+/** Everything spent on finished work divided by the pieces that were verified, so failed work counts against it; "not measured" when none is both verified and priced. */
 export const perVerifiedText = (r: WorkResults | undefined): string => (!r ? "..." : r.cost_per_verified_usd === null ? "not measured" : usd(r.cost_per_verified_usd));
-export const perVerifiedCaption = (r: WorkResults | undefined): string => (!r ? "" : r.verified === 0 ? "nothing verified yet" : r.cost_per_verified_n === 0 ? "no verified work is fully priced" : `over ${r.cost_per_verified_n} verified piece${r.cost_per_verified_n === 1 ? "" : "s"} of work, every attempt counted`);
+export const perVerifiedCaption = (r: WorkResults | undefined): string => (!r ? "" : r.verified === 0 ? "nothing verified yet" : r.cost_per_verified_n === 0 ? "no verified work is fully priced" : `all finished work, over the ${r.cost_per_verified_n} verified`);
 /** A piece of work's money: its priced total, or "unpriced". */
 export const workMoney = (w: Pick<WorkItem, "cost_usd_total">): string => (typeof w.cost_usd_total === "number" ? usd(w.cost_usd_total) : "unpriced");
 /** The latest attempt's money. */
