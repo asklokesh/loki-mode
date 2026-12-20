@@ -721,8 +721,8 @@ const n = got.length, off = await withTrackedRestored(d, async () => { writeFile
 console.log([...first, off, rd("config.json"), got.length - n].join(" | "));' 2>&1)"
 [ "$HRO" = '7 | config.json,sub/gone.txt,tool.sh | {"a":1} | keep | x | x | true | theirs | 1 | off | 0' ] && ok "HARNESS-RESTORE: a Loki-run command leaves tracked files as it found them; created and untracked files are not touched; =0 restores nothing" || bad "HARNESS-RESTORE gave: $HRO"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
-# RERUN-REUSE (proof_rerun.ts saveRerun, cachedRerun): a green result is reused only on the same tree and script; a changed tracked file, a changed
-# script or a red result is not; sealStepLines prints steps of 5 s or more and reused ones.
+# RERUN-REUSE (proof_rerun.ts saveRerun, cachedRerun): a result, green or red, is the one result of its tree and script; a changed tracked file or a
+# changed script has none; sealStepLines prints steps of 5 s or more and reused ones.
 RR="$T/rerun-reuse"; mkdir -p "$RR/.loki/runs/r1"; printf 'a\n' > "$RR/app.txt"
 git -C "$RR" init -q -b main; git -C "$RR" config user.name e2e; git -C "$RR" config user.email e2e@example.invalid; git -C "$RR" add app.txt; git -C "$RR" commit -q -m base
 printf '#!/bin/bash\ntrue\n' > "$RR/.loki/runs/r1/loki-proof.sh"
@@ -734,8 +734,8 @@ saveRerun(d, rd, green); const a = cachedRerun(d, rd)?.reused === true;
 writeFileSync(d + "/app.txt", "b\n"); const b = cachedRerun(d, rd);
 writeFileSync(d + "/app.txt", "a\n"); writeFileSync(rd + "/loki-proof.sh", "#!/bin/bash\nfalse\n"); const c = cachedRerun(d, rd);
 saveRerun(d, rd, { ...green, exit: 1, failed: 1 }); const e = cachedRerun(d, rd);
-console.log([a, String(b), String(c), String(e), sealStepLines({ seal_steps: [{ step: "proof script on the change", seconds: 0, reused: true }, { step: "copies", seconds: 346.2 }, { step: "small", seconds: 2 }] })[0]].join(" | "));' 2>&1)"
-[ "$RRO" = "true | null | null | null | - Seal reran: proof script on the change (reused, tree and script unchanged); copies 346 s" ] && ok "RERUN-REUSE: only a green result on the same tree and script is reused, and the PR names what seal reran" || bad "RERUN-REUSE gave: $RRO"
+console.log([a, String(b), String(c), e?.reused + ":" + e?.failed, sealStepLines({ seal_steps: [{ step: "proof script on the change", seconds: 0, reused: true }, { step: "copies", seconds: 346.2 }, { step: "small", seconds: 2 }] })[0]].join(" | "));' 2>&1)"
+[ "$RRO" = "true | null | null | true:1 | - Seal reran: proof script on the change (reused, tree and script unchanged); copies 346 s" ] && ok "RERUN-REUSE: a tree and script have one result, green or red, and a change of either has none, and the PR names what seal reran" || bad "RERUN-REUSE gave: $RRO"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # RESUME-BRANCH (e10ext/stop_restore.ts resumeOrigBranch): on the run branch the recorded start branch wins; elsewhere the current branch; a recorded
 # branch that is gone, a missing record, or a record naming the run branch gives null (the run end detaches at the base commit).

@@ -526,7 +526,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     }
     if (judged.size) { // the receipt says, per item, what the model decided and whether a round closed it; plain words, never a hold by themselves
       const still = new Set(sealKept ? fir.openItemsOf(sealKept.reasons).map((i) => `${i.kind}\n${i.detail}`) : []);
-      for (const [k, j] of judged) note(fir.outcomeLine(j, j.outcome === "fix" ? !still.has(k) : null));
+      for (const [k, j] of judged) if (j.outcome === "fix" || still.has(k)) note(fir.outcomeLine(j, j.outcome === "fix" ? !still.has(k) : null));
       note(`fix in run: ${roundsRun} round${roundsRun === 1 ? "" : "s"} run, ${roundsKept} kept; the first reading was ${firstVerdict}, the published one is ${sealKept?.verdict ?? "read again at seal"} (disclosed, not blocking)`);
     }
     return roundsKept > 0;

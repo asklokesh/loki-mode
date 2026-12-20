@@ -582,7 +582,7 @@ export async function rerunProof(repoDir: string, runDir: string, signal?: Abort
 const RERUN_CACHE = "proof-rerun.json";
 const scriptSha = (runDir: string): string => createHash("sha256").update(readFileSync(join(runDir, PROOF_SCRIPT))).digest("hex");
 /** Loki's last own run of the kept script, with the tree and the script it was measured on, and one check record per test file a step of it ran. */
-function saveRerun(repoDir: string, runDir: string, r: ProofRerun, tests: readonly ProofTestRun[]): void {
+export function saveRerun(repoDir: string, runDir: string, r: ProofRerun, tests: readonly ProofTestRun[] = []): void {
   try {
     const tree = resultTree(repoDir), at = new Date().toISOString(); if (!tree || r.exit === null || r.refused) return;
     writeFileSync(join(runDir, RERUN_CACHE), JSON.stringify({ tree, script: scriptSha(runDir), at, result: r }));
