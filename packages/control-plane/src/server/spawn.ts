@@ -81,7 +81,7 @@ export function registryRepos(env: NodeJS.ProcessEnv = process.env): string[] {
 
 /** Validate a start request. The repo must be one the server already knows (registry or cwd), never an arbitrary path. */
 export function planStart(body: unknown, known: string[], bin = "loki", env: NodeJS.ProcessEnv = process.env): StartPlan {
-  const b = (body && typeof body === "object" ? body : {}) as { target?: unknown; repo?: unknown; model?: unknown; provider?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown; split?: unknown };
+  const b = (body && typeof body === "object" ? body : {}) as { target?: unknown; repo?: unknown; model?: unknown; provider?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown; split?: unknown; program?: unknown };
   if (typeof b.target !== "string") return { ok: false, error: "target must be a string" };
   const target = b.target.trim();
   const issue = ISSUE.test(target);
@@ -104,7 +104,9 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   if (refusal) return { ok: false, error: refusal };
   const f = runFlags(b, env);
   if (!f.ok) return f;
+  if (b.program === true && issue) return { ok: false, error: GOAL_NOT_ISSUE };
   const { workspace } = f;
+  if (workspace !== undefined && b.program === true) return { ok: false, error: "a workspace run cannot be worked as a long goal; start the goal in one repository" };
   if (workspace !== undefined && (f.provider !== undefined || f.budget !== undefined)) return { ok: false, error: "workspace runs do not take provider or budget; set them per repo in loki.yaml" };
   if (workspace !== undefined && f.roleArgs.length > 0) return { ok: false, error: "workspace runs do not take role models; set them per repo in loki.yaml" };
   // A workspace run is `loki workspace run <name> <ref>` (the existing multi-repo path). Otherwise free text goes as an explicit brief, never auto-detected as a PRD path.
@@ -115,7 +117,9 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
 /** The run options a start carries (provider, model, budget, workspace, per-role models), each validated against its allowlist. flags holds
  *  --provider, --budget and the --<role>-model pairs; env holds the model variable (opencode reads its model only from LOKI_OPENCODE_MODEL). planStart
  *  uses it for a new run and the retry route (routes/control.ts) for the options it carries from the run it retries. */
-export type RunOpts = { provider?: unknown; model?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown; split?: unknown /* #815: true adds --split */ };
+export type RunOpts = { provider?: unknown; model?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown; split?: unknown /* #815: true adds --split */; program?: unknown /* a long goal: true adds --program */ };
+/** An issue as a long goal, refused here at once and in a page's words: the CLI refuses it too, in its flags' names and only after reading the issue from GitHub. */
+export const GOAL_NOT_ISSUE = "A long goal starts from a sentence, not from an issue. Write what you want done, or untick the long goal box. Nothing was started.";
 export function runFlags(b: RunOpts, env: NodeJS.ProcessEnv = process.env): { ok: true; flags: string[]; roleArgs: string[]; env: Record<string, string>; provider?: string; model?: string; budget?: string; workspace?: string } | { ok: false; error: string } {
   const opt = (v: unknown): string | undefined => (v === undefined || v === null || v === "" ? undefined : typeof v === "number" && Number.isFinite(v) ? String(v) : typeof v === "string" ? v : "\0bad");
   const provider = opt(b.provider), model = opt(b.model), budget = opt(b.budget), workspace = opt(b.workspace);
@@ -125,6 +129,8 @@ export function runFlags(b: RunOpts, env: NodeJS.ProcessEnv = process.env): { ok
   if (budget !== undefined && (!BUDGET.test(budget) || Number(budget) <= 0)) return { ok: false, error: "budget must be a positive USD amount such as 5 or 5.00" };
   if (workspace !== undefined && !WORKSPACE.test(workspace)) return { ok: false, error: "workspace must be a workspace name from loki.yaml (letters, digits, _ -)" };
   if (b.split !== undefined && b.split !== null && typeof b.split !== "boolean") return { ok: false, error: "split must be true or false" };
+  if (b.program !== undefined && b.program !== null && typeof b.program !== "boolean") return { ok: false, error: "program must be true or false" };
+  if (b.program === true && b.split === true) return { ok: false, error: "choose one: a long goal is already worked in parts, so it does not take split" };
   // Per-role models: one fixed `--<role>-model V` pair each, validated like `model`. An unknown role key is refused, never passed on.
   const roleArgs: string[] = [];
   if (b.roles !== undefined && b.roles !== null) {
@@ -138,7 +144,7 @@ export function runFlags(b: RunOpts, env: NodeJS.ProcessEnv = process.env): { ok
     }
   }
   const runEnv: Record<string, string> = model === undefined ? {} : opencode ? { LOKI_OPENCODE_MODEL: model } : { LOKI_SESSION_MODEL: model };
-  const flags = [...(provider !== undefined ? ["--provider", provider] : []), ...(budget !== undefined ? ["--budget", budget] : []), ...roleArgs, ...(b.split === true ? ["--split"] : [])];
+  const flags = [...(provider !== undefined ? ["--provider", provider] : []), ...(budget !== undefined ? ["--budget", budget] : []), ...roleArgs, ...(b.split === true ? ["--split"] : []), ...(b.program === true ? ["--program"] : [])];
   return { ok: true, flags, roleArgs, env: runEnv, ...(provider !== undefined ? { provider } : {}), ...(model !== undefined ? { model } : {}), ...(budget !== undefined ? { budget } : {}), ...(workspace !== undefined ? { workspace } : {}) };
 }
 

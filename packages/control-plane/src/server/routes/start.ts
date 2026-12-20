@@ -11,6 +11,7 @@ import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { checkMany, hubEnv, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, type RunOpts } from "../spawn.ts";
 import { defaultGh, issueKey, liveLease, openLokiPrs, repoPathsByName, resolveRepo } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
+import { goalFolder } from "./programs.ts";
 import { hubStart, hubStartIssues, type QueueResult } from "./queue.ts";
 
 const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
@@ -75,7 +76,9 @@ export function mount(ctx: RouteCtx): void {
     const target = typeof (body as { target?: unknown } | null)?.target === "string" ? (body as { target: string }).target : undefined;
     // The dashboard sends the repository's name as it shows it (the GitHub name). When no known folder has that name, the name is resolved through the
     // checkouts Loki has seen and the origins their runs recorded; one match becomes the path, several stay ambiguous, none is refused as before.
-    const b = body as { repo?: unknown } | null, known = [repoDir, ...registryRepos()];
+    const b = body as { repo?: unknown; program?: unknown } | null, known = [repoDir, ...registryRepos()];
+    // a goal that is continued goes on in the folder that holds its record, also when two folders share that name (the Goals page then sends x/good) or the Hub has not listed it yet
+    if (b?.program === true && typeof b.repo === "string" && b.repo !== "" && target) { const at = goalFolder(db, repoDir, b.repo, target); if (at) { known.push(at); b.repo = at; } }
     if (b && typeof b.repo === "string" && b.repo !== "" && !b.repo.includes("/") && !known.some((k) => basename(resolve(k)) === b.repo)) {
       const hits = repoPathsByName(db, b.repo);
       if (hits.length === 1) { known.push(hits[0]!); b.repo = hits[0]!; }
@@ -86,7 +89,7 @@ export function mount(ctx: RouteCtx): void {
     return { plan, target, body };
   };
   const handler = async (c: Context) => {
-    const q = await queued(c, "run.start", (b) => hubStart(ctx, b)); // HUB-QUEUE: a start for the work queue (routes/queue.ts); null: spawn here
+    const q = await queued(c, "run.start", (b) => ((b as RunOpts | null)?.program === true ? null : hubStart(ctx, b))); // HUB-QUEUE: a start for the work queue (routes/queue.ts); null: spawn here. A queue item is one run, so a long goal never goes there
     if (q) return q;
     const p = await prepare(c, "run.start");
     if (p instanceof Response) return p;
@@ -110,9 +113,10 @@ export function mount(ctx: RouteCtx): void {
     if (p instanceof Response) return p;
     const { plan, target } = p;
     if (plan.argv[1] === "workspace") return c.json({ error: "Check first is not available for workspace runs" }, 400);
-    const r = await (ctx.checkImpl ?? runCheck)([...plan.argv, "--dry-run"], plan.cwd, plan.env);
+    const goal = plan.argv.at(-1) === "--program"; // the CLI's dry run has no goal preview and refuses the flag: the other options are checked, and the answer says so
+    const r = await (ctx.checkImpl ?? runCheck)([...(goal ? plan.argv.slice(0, -1) : plan.argv), "--dry-run"], plan.cwd, plan.env);
     audit(db, { kind: "run.check", target, result: r.exit === 0 ? "ok" : "failed", detail: `exit ${r.exit}` });
-    return c.json({ ok: r.exit === 0, exit: r.exit, output: r.output });
+    return c.json({ ok: r.exit === 0, exit: r.exit, output: goal ? `${r.output}\nA long goal has no preview: Loki plans its parts after you start it. Only the options above were checked.` : r.output });
   });
   act.post("/v1/runs", handler);
   act.post("/v1/start", handler);
