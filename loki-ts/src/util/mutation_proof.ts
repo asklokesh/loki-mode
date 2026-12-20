@@ -61,7 +61,6 @@ function insideWorktree(wt: string, rel: string): boolean {
 /** One rule, with no setting: a change to code whose own proof was tried and showed nothing is never VERIFIED (seal.ts needsChangeProof, proofTried), nor is a
  *  declared behavior change whose Wall tests pass without it. Kept as a function only for stages/plan.ts. */
 export const mutationStrict = (): boolean => true;
-export const mutationEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => (env["LOKI_MUTATION_PROOF"] ?? "").trim() !== "0";
 /** The extra environment of every proof run in a base worktree. The base version of an edited test runs first and would leave a compiled cache; the head bytes written next can be the same length in the same second, and the interpreter then runs the stale cache in place of the new source. */
 export const PROOF_RUN_ENV: Record<string, string> = { PYTHONDONTWRITEBYTECODE: "1" };
 const LABEL = "test fails without the fix: ";

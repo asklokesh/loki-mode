@@ -99,7 +99,7 @@ round.
   change, or, failing that, the kept proof script passes on the change and
   fails with the non-test files put back to the base commit
   (`LOKI_E10_OWN_PROOF`, on by default). `LOKI_EXOGENOUS_PROOF=0` accepts any
-  executed pass; `LOKI_MUTATION_PROOF=0` turns the base-commit runs off.
+  executed pass, and the receipt says so.
 - **Mutation proof**: after a VERIFIED with Wall tests, Loki checks they fail
   without the fix. With a "no" and a plan that declared a behavior change the
   label is PARTIAL.
