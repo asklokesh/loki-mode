@@ -934,7 +934,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     if (prep.kind !== null && prep.kind !== "node" && ps.suites.length > 0 && !deps.env["LOKI_VPR_IMAGE"]) {
       const web = deps.packageSuites(co.baseDir, co.headDir, mine.filter((f) => !/\.(?:pyi?|go|md|rst|txt|toml|cfg|ini)$|(?:^|\/)go\.(?:mod|sum)$/i.test(f))).suites;
       const code = mine.some((f) => /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i.test(f) || DEPS_FILE.test(f));
-      if (web.length > 0 && unjudged && !code) { unjudged.push(`the package suite ${few(web).replace(/`/g, "'")} was not run: the pull request changes no JavaScript or TypeScript file and that suite tests the Node package, so other tests were not checked`); return null; }
+      if (web.length > 0 && unjudged && !code) { unjudged.push(`other tests were not checked: the pull request changes no JavaScript or TypeScript file, so the Node package's suite was not run beside the Python tests (${few(web).replace(/`/g, "'")})`); return null; }
       if (web.length > 0) return np(`the pull request also changes files of a Node package, and its suite cannot run beside ${prep.kind} tests in one container, so Loki cannot tell whether it still passes: ${few(web)}`);
       res.notes.push(`package suites not run, because the pull request changes no file they cover and they need Node: ${few(ps.suites)}`);
       return null;
@@ -951,7 +951,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
         if (b.status === "BLOCKED") return { ...np(`sandbox blocked on package suite (base): ${s}`), blocked: true };
         if ((!rep || r.status !== "COMPLETED") && b.status === "COMPLETED" && b.exit_code === 0) return withError(np(`the package suite passes on the base commit and does not pass on the pull request (${r.status === "COMPLETED" ? `exit ${r.exit_code}` : r.status}), and it left no test report that names a test, so Loki cannot tell which test is the cause: ${s}`), r);
       }
-      if (b && unjudged && sameSilence(r, b)) { unjudged.push(`the package suite could not be judged: it ${r.status === "COMPLETED" ? `exits ${r.exit_code} with no test report` : `does not finish in ${vprTimeout(deps.env)} seconds`} on the base commit and on the pull request alike (${s.replace(/`/g, "'")}), so Loki did not check whether the change breaks other tests`); continue; }
+      if (b && unjudged && sameSilence(r, b)) { unjudged.push(`other tests were not checked, so Loki does not know whether the change breaks one: the package suite ${r.status === "COMPLETED" ? `exits ${r.exit_code} with no test report` : `does not finish in ${vprTimeout(deps.env)} seconds`} on the base commit and on the pull request alike (${s.replace(/`/g, "'")})`); continue; }
       if (r.status !== "COMPLETED") return np(`package suite did not pass (${r.status} ${r.exit_code}): ${s}`);
       if (!rep) return withError(np(`the package suite fails on the pull request (exit ${r.exit_code}) and its test script is not one vitest or jest call, so Loki cannot tell whether the change caused it: ${s}`), r);
       b ??= onBase();

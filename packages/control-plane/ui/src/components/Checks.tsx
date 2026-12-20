@@ -167,6 +167,8 @@ function nextLine(r: CheckRow, t: CheckText, checked: boolean): ReactNode {
 
 function Detail({ r, checked, now }: { r: CheckRow; checked: boolean; now: number }) {
   const { pr, state } = r, t = splitCheck(pr.check?.summary ?? ""), line = nextLine(r, t, checked), github = web(pr.url), aside = state === "FAILED" || state === "BLOCKED";
+  // A Tested result whose package suite could not be judged says so in view, not only under Details: other tests were not checked.
+  const unchecked = state === "TESTED" ? reasonsOf(t).filter((r) => /^other tests were not checked/.test(r)) : [];
   const why = state === "FAILED" || state === "NOT_PROVEN" || state === "NO_PROOF" ? reasonsOf(t) : []; // Blocked says its reason under What to do next
   return (
     <div className="in">
@@ -179,6 +181,7 @@ function Detail({ r, checked, now }: { r: CheckRow; checked: boolean; now: numbe
         <Chip state={state} />
         <p className="qsum" style={{ marginTop: 12, fontWeight: 600 }}>{sentenceOf(pr.check)}</p>
         {t.lead.map((l, i) => (l.trim() ? <p key={i} className="plain"><Text s={why.length ? l.replace(/ The reason is under Why\.$/, "") : l} /></p> : null))}
+        {unchecked.map((r, i) => <p key={`u${i}`} className="plain"><Text s={withoutCommand(`O${r.slice(1)}`, t)} /></p>)}
         {why.length ? <p className="plain"><b>Why:</b> <Text s={withoutCommand(why[0]!, t)} />{why.length > 1 ? ` (${why.length - 1} more under Details)` : ""}</p> : null}
         {t.firstError ? (
           <div className="blk">

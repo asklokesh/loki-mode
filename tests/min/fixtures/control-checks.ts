@@ -168,6 +168,12 @@ await leg("K4c the plain reason leaves out the command, which stays under What r
   const h = draw({ known: ["acme/web"], reads: { "acme/web": read(answer("acme/web", [pr("acme/web", 1, "t", { ...check("NOT_PROVEN", 5), summary: run.output.summary })])) }, query: { pr: "acme/web#1" } }), outside = words(h.slice(h.indexOf('<section class="detail"')).replace(/<details[\s\S]*?<\/details>/g, ""));
   ok(!outside.includes("node_modules") && words(h).includes("node_modules"), `the command is only under Details: ${outside}`); ok(h.includes('<span class="cmd">tests/a.test.ts</span>') && !outside.includes("`tests"), "the test's name");
 });
+await leg("K4d a Tested result whose package suite could not be judged says in view that other tests were not checked; an ordinary one does not", () => {
+  const not = "other tests were not checked, so Loki does not know whether the change breaks one: the package suite exits 1 with no test report on the base commit and on the pull request alike (npm test)";
+  const at4 = (res: object): string => { const o = vp.checkRunFor(res).output, h = draw({ known: ["acme/web"], reads: { "acme/web": read(answer("acme/web", [pr("acme/web", 1, "t", { ...check("TESTED", 5), title: o.title, summary: o.summary })])) }, query: { pr: "acme/web#1" } }); return words(h.slice(h.indexOf('<section class="detail"')).replace(/<details[\s\S]*?<\/details>/g, "")); };
+  const limited = at4({ ...RES["TESTED"]!, suiteUnjudged: true, reasons: [...(RES["TESTED"]!["reasons"] as string[]), not] });
+  ok(limited.includes("the full suite could not be judged") && limited.includes(`O${not.slice(1)}`), limited); ok(!at4(RES["TESTED"]!).includes("ther tests were not checked"), "an ordinary result");
+});
 await leg("K4b the first error is shown as text above what to do next, in each form the check can write it; a pull request cannot draw markup or a link of its own", () => {
   for (const form of [(e: string) => `\n\n    ${e}`, (e: string) => ` \`${e}\``, (e: string) => `\n\n\`${e}\``, (e: string) => `\n\n\`\`\`text\n${e}\n\`\`\``]) {
     const t = ck.splitCheck((withError(form) as { summary: string }).summary); eq(t.firstError, ERR, "the error"); const why = t.parts.find((p: { name: string }) => p.name === "Why").lines.join("\n"); ok(why.includes("fail on the pull request and not on the base") && !why.includes("```"), `Why keeps its reason and no stray fence: ${why}`);
