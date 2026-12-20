@@ -17,8 +17,6 @@ export function onboardYaml(): string {
     "receipts:",
     "  pr_comment: true   # one comment per run on its pull request with the signed receipt; its summary shows cost only on a private repository (the signed envelope includes it)",
     "  trusted_keys: []   # public keys from `loki keys export` whose receipts count as verified; add them by reviewed pull request",
-    "pr:",
-    "  draft_early: true  # open the run's draft pull request at its first push and update that same pull request at the end",
     "",
   ].join("\n");
 }
@@ -29,14 +27,14 @@ export function onboardBody(repo: string, owner: string, codeownersPath: string)
     "",
     "What it adds:",
     "",
-    "- `loki.yaml` with knowledge pull requests on, the receipt comment on, and the early draft on. Each setting has a comment saying what it does.",
+    "- `loki.yaml` with knowledge pull requests on and the receipt comment on. Each setting has a comment saying what it does.",
     `- A line in \`${codeownersPath}\` so changes to \`.loki-knowledge/\` need a review from @${owner}. Change the owner to a team if you prefer.`,
     "",
     "Recommended, not applied by Loki: a ruleset on `refs/heads/loki/**` with Restrict creations, Restrict updates and Restrict deletions, with the Loki GitHub App as the bypass actor. It stops anyone else from taking over a Loki work branch. Skip it if people run Loki from their own machines with their own login, because the ruleset would block them.",
     "",
     `Settings, then Rules, then Rulesets in ${repo}.`,
     "",
-    "To turn something off later, set `knowledge.write: false`, `receipts.pr_comment: false` or `pr.draft_early: false` in `loki.yaml`.",
+    "To turn something off later, set `knowledge.write: false` or `receipts.pr_comment: false` in `loki.yaml`.",
     "",
   ].join("\n");
 }

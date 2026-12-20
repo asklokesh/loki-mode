@@ -26,7 +26,7 @@ import { resolveRunProvider } from "../runner/state.ts";
 import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { issueAcceptance } from "../util/intent_card.ts"; import { cmdSilenceS, defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
 import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
-import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { causeOfKind, DISPLAY_READY, holdItemId, LABELS, plainHold } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
+import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { asksPerson, causeOfLine, DISPLAY_READY, holdItemId, LABELS, plainHold } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
 import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { stopRunNow, writeRunControl } from "../util/run_control.ts";
 import { askedSha, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, parseRemote, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
@@ -195,6 +195,8 @@ export interface OpenPrRead { pr: OpenLokiPr; holds: string[]; from: string; ver
 const HELD_HEADS = /^## (What is open|Not proven|Failing checks)\s*$/i; // CONTINUE-ANYWHERE: the body writes "## NOT PROVEN" (stages/pr.ts); a case-sensitive match read no hold from it
 /** Whether a receipt's not proven line holds its label: a disclosed note (what the cost was not measured by, one reviewer) is never a next run's task. */
 const holding = (line: string): boolean => plainHold(line, { verdict: null, heldByKinds: [] }).holds !== "no";
+/** Not a line only a person can settle: those are carried beside the task (ContinueRecord.for_person), never handed to a session as work. */
+const forLoki = (line: string): boolean => causeOfLine(line) !== "person";
 /** CONTINUE-ANYWHERE: the newest receipt comment on the pull request (stages/pr.ts postReceiptComment, keyed by its run marker): its run id, and its
  *  receipt when the envelope is verified or unchecked (util/receipt_record.ts receiptOfComment); an unverified one carries no receipt. */
 interface CommentReceipt { runId: string; receipt: Record<string, unknown> | null; trust: string; reason: string; outcome: string | null }
@@ -224,15 +226,15 @@ export function draftHolds(repoDir: string, pr: Pick<OpenLokiPr, "runId" | "body
       const r = JSON.parse(readFileSync(join(at.dir, "receipt.json"), "utf8")) as Record<string, unknown>;
       const np0 = notProven(r, uncutFinding(at.dir));
       const answered = ((): string => { try { const t = (JSON.parse(readFileSync(join(at.dir!, "review-answer.json"), "utf8")) as { text?: unknown }).text; return typeof t === "string" ? t.trim() : ""; } catch { return ""; } })(); // `loki answer <run> --text`: the person's words on the review question
-      const np = answered ? keep([`the person answered the review question: ${answered}`, ...np0.filter((h) => !h.includes("QUESTION: "))]) : np0;
+      const np = answered ? keep([`the person answered the review question: ${answered}`, ...np0.filter(forLoki)]) : np0;
       const rec = at.dir.startsWith(join(repoDir, ".loki", "runs") + sep) ? "" : " (this machine's record copy)";
       const from = at.runId === pr.runId ? `the receipt of ${at.runId}${rec}` : `the receipt of ${at.runId}${rec}, the latest of ${at.chain} attempts on this pull request`;
-      return { holds: np, from, verdict: typeof r["verdict"] === "string" ? r["verdict"] : null, runId: at.runId, dir: at.dir, fix: fixRunOf(r, np) };
+      return { holds: np, from, verdict: typeof r["verdict"] === "string" ? r["verdict"] : null, runId: at.runId, dir: at.dir, fix: fixRunOf(r, np.filter(forLoki)) };
     } catch { /* unreadable: the comment, then the pull request body below */ }
   }
   if (cm?.receipt) {
     const np = notProven(cm.receipt), signed = cm.trust === "verified" ? "signature checked against receipts.trusted_keys" : "signed by a key that is not in receipts.trusted_keys";
-    return { holds: np, from: withAdviceNote(`the signed receipt comment of ${cm.runId} on the pull request (${signed}; that run's folder is not on this machine)`, np, null), verdict: typeof cm.receipt["verdict"] === "string" ? cm.receipt["verdict"] : null, runId: cm.runId, dir: null, fix: fixRunOf(cm.receipt, np), receipt: cm.receipt };
+    return { holds: np, from: withAdviceNote(`the signed receipt comment of ${cm.runId} on the pull request (${signed}; that run's folder is not on this machine)`, np, null), verdict: typeof cm.receipt["verdict"] === "string" ? cm.receipt["verdict"] : null, runId: cm.runId, dir: null, fix: fixRunOf(cm.receipt, np.filter(forLoki)), receipt: cm.receipt };
   }
   const out: string[] = []; let on = "";
   for (const l of pr.body.split(/\r?\n/)) { if (/^## /.test(l)) on = HELD_HEADS.exec(l)?.[1]?.toLowerCase() ?? ""; else if (on && /^- /.test(l) && (on === "failing checks" || holding(l.slice(2)))) out.push(l.slice(2)); }
@@ -378,7 +380,6 @@ export function readOpenPr(o: { repoDir: string; slug: string; number: number; k
 }
 /** The work record with the open pull request as the forge shows it now: its state, and what its latest attempt left open (from this machine's own runs
  *  when they hold that attempt, else as the pull request states it). */
-const checkCause = (hold: string): "environment" | "loki" | null => { const c = causeOfKind(plainHold(hold, { verdict: null, heldByKinds: [] }).kind); return c === "environment" || c === "loki" ? c : null; };
 /** A pull request has one result, for its head, about its whole request. After a fix for a review (its own run, with its own small task) moved the head, that result
  *  is of an older head until the kept proof and the checks ran on this one: an open item like any other, which needs no change in the code. */
 const WHOLE_CHECK = "not run: the whole pull request after the last fix";
@@ -395,7 +396,7 @@ export function withOpenPr(w0: WorkRecord, o: OpenPrRead): WorkRecord {
 }
 function openPrRecord(w: WorkRecord, o: OpenPrRead): WorkRecord {
   const last = w.attempts.findLast((a) => a.ended === "finished"), own = !!last && last.run_id === o.runId && w.pr?.url === o.pr.url, unread = o.verdict === null && !o.holds.length;
-  const stated = (unread ? [UNREAD] : o.holds).map((h) => ({ id: holdItemId(h), kind: "open hold", what: h, cause: unread ? "person" as const : checkCause(h), raw: h, run_id: o.runId ?? "" }));
+  const stated = (unread ? [UNREAD] : o.holds).map((h) => ({ id: holdItemId(h), kind: "open hold", what: h, cause: unread ? "person" as const : causeOfLine(h), raw: h, run_id: o.runId ?? "" }));
   const question = own ? w.question : o.verdict === "SPEC_CONFLICT" && o.runId ? { run_id: o.runId, text: o.holds[0] ?? "see the pull request" } : null;
   return { ...w, branch: o.pr.branch, question,
     items: question ? [] : own && (w.items.length || !o.context) ? w.items : [...stated, ...w.items.filter((i) => i.id.startsWith("pr:"))],
@@ -429,9 +430,9 @@ export function bodyRunId(body: string): string | null {
     ?? /^- File: \.loki\/runs\/(e10-[A-Za-z0-9-]{1,80})\/receipt\.json$/m.exec(body)?.[1] ?? /^(?:Loki is working on this\. )?Run (e10-[A-Za-z0-9-]{1,80})[,;]/m.exec(body)?.[1] ?? null; // CONTINUE-ANYWHERE: the receipt block's file line, the handoff "Run <id>;" line and the early draft "Run <id>, started"
 }
 /** What a run that goes on with an open pull request starts from (takeStep). */
-export interface ContinueFrom { pr: OpenLokiPr; holds: string[]; holdsFrom: string; continues?: ContinuesAttempt; context?: string }
+export interface ContinueFrom { pr: OpenLokiPr; holds: string[]; for_person?: string[] /* what a person was asked and has not answered, as the receipt words it: seal.ts carriedDecisions holds the label on each */; holdsFrom: string; continues?: ContinuesAttempt; context?: string }
 /** #687 continue: what a continued run carries from the supervisor to intake (the start and the holds) and to the pr stage (the branch to update). */
-export interface ContinueRecord { pr_url: string; branch: string; head_sha: string; base_sha: string; holds: string[]; holds_from: string; continues?: ContinuesAttempt; context?: string; base_merge?: import("../util/base_guard.ts").BaseMerge } // BASE-SYNC (#762): set when the draft is merged with its moved target before the build
+export interface ContinueRecord { pr_url: string; branch: string; head_sha: string; base_sha: string; holds: string[]; for_person?: string[]; holds_from: string; continues?: ContinuesAttempt; context?: string; base_merge?: import("../util/base_guard.ts").BaseMerge } // BASE-SYNC (#762): set when the draft is merged with its moved target before the build
 export const CONTINUE_FILE = "continue.json";
 /** A `continues` block that is not well formed is dropped (the run then continues as before, never as a fix run). */
 function withContinues(c: ContinueRecord): ContinueRecord {
@@ -446,7 +447,7 @@ export function readContinue(runDir: string): ContinueRecord | null {
     const c = JSON.parse(readFileSync(join(runDir, CONTINUE_FILE), "utf8")) as Partial<ContinueRecord>;
     const sha = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{40}$/.test(x);
     return typeof c.pr_url === "string" && typeof c.branch === "string" && /^loki\/[A-Za-z0-9._\/-]+$/.test(c.branch) && !c.branch.includes("..") && sha(c.head_sha) && sha(c.base_sha)
-      && Array.isArray(c.holds) && c.holds.every((h) => typeof h === "string") && typeof c.holds_from === "string" ? withContinues(c as ContinueRecord) : null;
+      && Array.isArray(c.holds) && c.holds.every((h) => typeof h === "string") && (c.for_person === undefined || (Array.isArray(c.for_person) && c.for_person.every((h) => typeof h === "string"))) && typeof c.holds_from === "string" ? withContinues(c as ContinueRecord) : null;
   } catch { return null; }
 }
 /** The supervisor's side of a continue, before any model call: the draft's head is the local branch tip (fetched once when the branch is not here), and the
@@ -462,7 +463,7 @@ export function prepareContinue(repoDir: string, runDir: string, d: ContinueFrom
   const target = d.pr.baseRef ? [`refs/remotes/origin/${d.pr.baseRef}`, `refs/heads/${d.pr.baseRef}`].find((r) => tip(r) !== null) : undefined;
   let base: string | null = null; if (target) { try { base = git(["merge-base", headSha, target]).trim() || null; } catch { base = null; } }
   if (!base || !/^[0-9a-f]{40}$/.test(base)) return no(`the base of its pull request (${d.pr.baseRef ?? "unknown"}) is not in this checkout`);
-  const rec: ContinueRecord = { pr_url: d.pr.url, branch, head_sha: headSha, base_sha: base, holds: d.holds, holds_from: d.holdsFrom, ...(d.continues ? { continues: d.continues } : {}), ...(d.context ? { context: d.context } : {}) };
+  const rec: ContinueRecord = { pr_url: d.pr.url, branch, head_sha: headSha, base_sha: base, holds: d.holds, ...(d.for_person?.length ? { for_person: d.for_person } : {}), holds_from: d.holdsFrom, ...(d.continues ? { continues: d.continues } : {}), ...(d.context ? { context: d.context } : {}) };
   mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, CONTINUE_FILE), `${JSON.stringify(rec, null, 2)}\n`);
   return { ok: true, rec };
 }
@@ -470,13 +471,13 @@ export function prepareContinue(repoDir: string, runDir: string, d: ContinueFrom
  *  fix_run: that attempt met every acceptance line and left only reviewer findings, so the findings are the task. proof: that attempt's kept proof script
  *  and the sha256 its proof re-run recorded (proof-rerun.json `script`), for implement to run again in place of a new prover session. reasons: what that
  *  attempt's builder said about a finding it judged wrong, when its events record one. */
-export interface ContinuesAttempt { run_id: string; lines_met: number; lines_total: number; findings: number; fix_run: boolean; proof?: { path: string; sha256: string }; reasons?: string[]; proof_elsewhere?: boolean; dir?: string /* that attempt's folder on this machine: its plan record and review are carried (continuedWork) */; checks_only?: boolean /* no open item needs a change in the code */; failed_here?: boolean /* its stored proof fails on this tree (failedCheckIsWork) */ } // proof_elsewhere: a fix run whose attempt's folder is on no copy here (read from its receipt comment), so its proof is written anew
+export interface ContinuesAttempt { run_id: string; lines_met: number; lines_total: number; findings: number; fix_run: boolean; proof?: { path: string; sha256: string }; reasons?: string[]; proof_elsewhere?: boolean; dir?: string /* that attempt's folder on this machine: its plan record and review are carried (continuedWork) */; checks_only?: boolean /* no open item needs a change in the code */; whole?: boolean /* with checks_only: the check of the whole pull request after a fix */; failed_here?: boolean /* its stored proof fails on this tree (failedCheckIsWork) */ } // proof_elsewhere: a fix run whose attempt's folder is on no copy here (read from its receipt comment), so its proof is written anew
 export function continuesOf(h: DraftHolds, env: NodeJS.ProcessEnv = process.env): ContinuesAttempt | undefined {
   if (!h.runId || (!h.dir && !h.receipt)) return undefined;
   let rows: unknown[] = []; try { const r = (h.receipt ?? JSON.parse(readFileSync(join(h.dir!, "receipt.json"), "utf8"))) as { issue_acceptance?: unknown }; rows = Array.isArray(r.issue_acceptance) ? r.issue_acceptance : []; } catch { /* counted as none */ }
   const met = rows.filter((x) => (x as { status?: unknown } | null)?.status === "met").length, fix = h.fix ?? null;
   const proof = h.dir ? priorProof(h.dir) : null, reasons = fix && h.dir ? builderReasons(h.dir) : []; // the proof script is looked for where the receipt was read (checkout run folder, then the record copy); a comment has none
-  return { run_id: h.runId, lines_met: met, lines_total: rows.length, findings: h.holds.filter((x) => x.startsWith(FINDING_LEAD)).length, fix_run: fix !== null, ...(h.dir ? { dir: h.dir } : {}), ...(proof ? { proof } : {}), ...(reasons.length ? { reasons } : {}), ...(fix && !h.dir ? { proof_elsewhere: true } : {}) };
+  return { run_id: h.runId, lines_met: met, lines_total: rows.length, findings: h.holds.filter((x) => x.startsWith(FINDING_LEAD) && forLoki(x)).length, fix_run: fix !== null, ...(h.dir ? { dir: h.dir } : {}), ...(proof ? { proof } : {}), ...(reasons.length ? { reasons } : {}), ...(fix && !h.dir ? { proof_elsewhere: true } : {}) };
 }
 /** The start line of a fix run (CONTINUE-FIX); the same words reach intake's event through continue.json. */
 export const continuesLine = (c: ContinuesAttempt): string =>
@@ -2608,11 +2609,14 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
     const r = forge.slug ? readOpenPr({ repoDir: o.repoDir, slug: m[1]!, number: Number(m[2]), known: w.pr?.url ?? null, ...(o.gh ? { gh: o.gh } : {}), ...(o.fixed ? { fixed: o.fixed } : {}) }) : null;
     if (r && "error" in r) { say(r.error); return 2; }
     for (const n of r?.notes ?? []) say(n);
-    if (r && !r.empty) { open = r; w = withOpenPr(w, r); if (o.fixed) w = { ...w, items: w.items.filter((i) => i.raw === WHOLE_CHECK) }; } // what else came in on it is for the next start
+    if (r && !r.empty) { open = r; w = withOpenPr(w, r); if (o.fixed) w = { ...w, items: w.items.filter((i) => i.raw === WHOLE_CHECK || asksPerson(i)) }; } // what a person was asked is carried; what else came in on it is for the next start
     else if (w.pr && !readNow(w.pr)) { say(`could not read what became of ${w.pr.url}, so nothing was started. Next: gh auth status, then start again`); return 2; } // not among the open ones and not read just now: merged work is never built again on a guess
     if (r?.empty) none.closes = r.pr.url;
   }
-  const decide = (asked: string | null = null): NextStep => nextStep(w, { fresh: o.fresh, no_pr: o.noPr, asked_sha256: asked });
+  w = { ...w, items: await (await import("../features/blocked_answer.ts")).withAnswers(w.items, (id) => w.attempts.find((a) => a.run_id === id)?.folder ?? null) };
+  const was = w.attempts.findLast((a) => a.ended === "finished"), at = was?.verdict === "ALREADY_SATISFIED" ? was.there : undefined; let moved: boolean | null = null;
+  if (at?.base && !o.fresh) { const bg = await import("../util/base_guard.ts"), target = at.target ?? bg.prTargetRef(o.repoDir, undefined); moved = target ? bg.baseMoved(o.repoDir, at.base, target) : null; } // "already there" is only as old as the code it read
+  const decide = (asked: string | null = null): NextStep => nextStep(w, { fresh: o.fresh, no_pr: o.noPr, asked_sha256: asked, there_moved: moved });
   const now = decide(), asked = o.isIssue && ["wait", "already_done", "continue_attempt", "continue_pr"].includes(now.kind) ? (o.asked ?? (() => askedNow(key)))() : null; let s = asked ? decide(asked) : now; // an issue edited since is new work
   const spent = spentSay(w); if (spent && !o.json && !o.said) say(`${spent}.`);
   const gone = (r: { code: number; began: boolean }, a: WorkAttempt): boolean => !r.began && (r.code === 4 || (r.code === 3 && findInterrupted(a.checkout!, a.run_id, true) === null)); // the run can never go on; any other refusal (a budget that says no ends with 3 too) is one a person or a later try clears, so it ends this start
@@ -2633,11 +2637,12 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   if (s.kind === "already_done") return end(0, s, s.pr && s.pr.state !== "merged" ? `review and merge ${s.pr.url}, or ${again}` : `nothing, or ${again}`, s.pr?.url ?? null);
   if (s.kind === "continue_pr" && open && workItems(s.items).length && workItems(s.items).some((i) => i.id.startsWith("pr:")) && workItems(s.items).every((i) => i.id.startsWith("pr:") || i.raw === WHOLE_CHECK)) { const head = await answerReview(o, s, m!, ref, say, again, proofHere(open.continues) ? { branch: open.pr.branch, was: open.pr.headSha } : null); return typeof head === "number" ? head : takeStep({ ...o, said: true, fixed: head.pushed }); } // the run's own work is done: each comment, red check or conflict gets its own fix and its reply
   if (s.kind === "continue_pr" && open) {
-    const extra = s.items.filter((i) => i.id.startsWith("pr:") && i.kind !== "unread").map((i) => i.what), edited = editedSince(w, asked), holds = [...open.holds, ...extra, ...(edited ? ["the issue was edited after this pull request was opened: build what its text asks for now and the change does not do yet"] : [])];
-    const c = open.continues, checks = proofHere(c) && !edited && s.items.length > 0 && codeItems(s.items).length === 0;
-    if (o.fixed) say("Now the whole pull request is checked again after that fix; no build session is started");
-    else if (!o.said) { say(`${s.say}. To ${again}`); if (c?.fix_run) say(continuesLine(c)); else if (checks) say("No open item needs a change in the code, so Loki only runs the open checks again; no build session is started."); }
-    return { ...none, work, cont: { pr: open.pr, holds: holds.length ? holds : [OPEN_TASK], holdsFrom: open.from, ...(c ? { continues: { ...c, ...(checks ? { checks_only: true, ...(s.items.every((i) => i.raw === WHOLE_CHECK) ? { whole: true } : {}) } : {}) } } : {}), ...(open.context ? { context: open.context } : {}) } };
+    const asks = s.items.filter((i) => asksPerson(i) && i.raw !== UNREAD), theirs = new Set(asks.map((i) => i.raw)), extra = s.items.filter((i) => i.raw === WHOLE_CHECK || i.id.startsWith("pr:") && i.kind !== "unread").map((i) => i.what), edited = editedSince(w, asked), holds = [...open.holds.filter((h) => forLoki(h) && !theirs.has(h)), ...extra, ...(edited ? ["the issue was edited after this pull request was opened: build what its text asks for now and the change does not do yet"] : [])];
+    const c = open.continues, checks = proofHere(c) && s.items.length > 0 && codeItems(s.items).length === 0, whole = checks && workItems(s.items).every((i) => i.raw === WHOLE_CHECK);
+    if (o.fixed) say("Now the whole pull request is checked again after that fix");
+    else if (!o.said) { say(`${s.say}. To ${again}`); if (c?.fix_run) say(continuesLine(c)); }
+    if (o.fixed || !o.said) for (const i of asks) say(`It still waits for your answer, and holds the label until then: ${i.what}`);
+    return { ...none, work, cont: { pr: open.pr, holds: holds.length ? holds : [OPEN_TASK], ...(asks.length ? { for_person: [...theirs] } : {}), holdsFrom: open.from, ...(c ? { continues: { ...c, ...(checks ? { checks_only: true } : {}), ...(whole ? { whole } : {}) } } : {}), ...(open.context ? { context: open.context } : {}) } };
   }
   if (s.kind === "start" && w.attempts.length + (s.closes ? 1 : 0) && !o.said) say(s.say);
   return { ...none, work, closes: s.kind === "start" && s.closes ? s.closes.url : none.closes, left: s.kind === "start" && s.items.length && w.pr ? { url: w.pr.url, items: s.items.map((i) => i.what) } : null };
@@ -2670,11 +2675,11 @@ async function answerReview(o: StartAsk, s: Extract<NextStep, { kind: "continue_
     if (code === PASS_STOPPED) { say(`Stopped. What is open on ${s.pr.url} is still open. Next: start again; it goes on with that`); return code; }
     if (code !== 0) for (const x of notes) say(x);
     const origin = code === 0 && whole ? readOriginUrl(o.repoDir) : null, tip = origin ? /^tip ([0-9a-f]{40})$/m.exec((o.sh ?? claimSh(o.repoDir, origin))(["ref-tip", whole!.branch]).stdout)?.[1] ?? null : null, pushed = tip !== null && tip !== whole!.was;
-    const w = o.record ? await (await import("../util/pr_lessons.ts")).followPr(o.record, ref) : null, left = (w?.items ?? []).filter((i) => i.id.startsWith("pr:") && i.kind !== "unread");
-    const line = code !== 0 ? `${s.pr.url} could not be worked on to the end (the lines above say why). Next: start again` : left.length ? `${left.length} of them still need${left.length === 1 ? "s" : ""} you on ${s.pr.url}. Next: read the reply on ${left.length === 1 ? "it" : "each one"}` : `Every open item on ${s.pr.url} is answered${pushed ? "" : ". Next: review and merge it"}`;
+    const w = o.record ? await (await import("../util/pr_lessons.ts")).followPr(o.record, ref) : null, left = (w?.items ?? []).filter((i) => i.id.startsWith("pr:") && i.kind !== "unread"), asks = s.items.filter(asksPerson);
+    const line = code !== 0 ? `${s.pr.url} could not be worked on to the end (the lines above say why). Next: start again` : left.length ? `${left.length} of them still need${left.length === 1 ? "s" : ""} you on ${s.pr.url}. Next: read the reply on ${left.length === 1 ? "it" : "each one"}` : asks.length && !pushed ? `What came in on ${s.pr.url} is answered, and it still waits for your own answer: ${asks[0]!.what}${asks.length > 1 ? ` (and ${asks.length - 1} more)` : ""}. Next: decide that, then merge it` : `${asks.length ? "What came in" : "Every open item"} on ${s.pr.url} is answered${pushed ? "" : ". Next: review and merge it"}`;
     if (pushed) { say(line); return { pushed: tip }; }
-    if (o.json) process.stdout.write(`${JSON.stringify({ ok: code === 0 && !left.length, step: s.kind, say: line, pr_url: s.pr.url, left: left.length })}\n`); else say(line);
-    return code !== 0 ? code : left.length ? 6 : 0;
+    if (o.json) process.stdout.write(`${JSON.stringify({ ok: code === 0 && !left.length && !asks.length, step: s.kind, say: line, pr_url: s.pr.url, left: left.length + asks.length })}\n`); else say(line);
+    return code !== 0 ? code : left.length || asks.length ? 6 : 0;
   } finally { dropPid(); rmSync(here, { recursive: true, force: true }); held?.release(); }
 }
 /** `loki start` or `loki resume` with nothing named: goes on with the newest stopped run of this repository, wherever it ran. For an issue's run the

@@ -15,7 +15,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { conflictReasonOf, DECIDE_ANSWER, questionOf, readEvents, type QuestionCard } from "../engine10/events.ts";
 import { clipWords } from "../util/term_width.ts";
-import { DISPLAY_READY, displayFactsOf, displayLabel, holdItemId } from "../engine10/hold_labels.ts";
+import { asksPerson, causeOfKind, DISPLAY_READY, displayFactsOf, displayLabel, holdItemId, type LeftItem } from "../engine10/hold_labels.ts";
 import { eventsPath, latestRunId, listRunIds, runsRoot } from "../commands/run_status.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { tenancyOn } from "../../../packages/control-plane/src/db/tenancy.ts";
@@ -93,7 +93,7 @@ export function cardLines(runId: string, card: QuestionCard | null, question: st
   return [`Loki needs a decision: ${c.summary}`, ...c.choices.map((x, i) => `  ${i + 1}  ${x}`), ...(c.decidable ? ["  d  Let Loki decide (it picks the safest option and says what it chose)"] : []),
     ...(c.choices.length ? [`Answer: loki answer ${runId} --choice <n>`] : []), ...(c.decidable ? [`        loki answer ${runId} --decide`] : []), `        loki answer ${runId} --text "<your decision>"`];
 }
-/** The items of a finished PARTIAL run that are review questions, read from its local events as the Hub reads them (no receipt, outcome PARTIAL),
+/** The items of a finished PARTIAL run that only a person can settle (a review question, a choice the issue leaves open), read from its local events as the Hub reads them (no receipt, outcome PARTIAL),
  *  with the receipt sha the Hub keys decisions on. A string says why the run takes no review answer. */
 export interface ReviewRun { runId: string; runDir: string; receipt: string; items: { id: string; kind: string; file: string | null; raw: string; what: string }[]; /** the display label the Hub shows for the run (control-plane runs.ts displayFor reads it the same way) */ label: string; reason: string | null }
 export function readReviewQuestions(repoDir: string, runId: string): ReviewRun | string {
@@ -105,7 +105,7 @@ export function readReviewQuestions(repoDir: string, runId: string): ReviewRun |
   const sealed = evs.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined, receipt = typeof sealed?.["receipt_sha256"] === "string" && /^[0-9a-f]{64}$/.test(sealed["receipt_sha256"] as string) ? sealed["receipt_sha256"] as string : "";
   if (!receipt) return `run ${runId} has no sealed receipt`;
   let items: ReviewRun["items"] = [], label = "PARTIAL", reason: string | null = null;
-  try { const dl = displayLabel(displayFactsOf(evs, null, "PARTIAL")); label = dl.label; reason = dl.reason; items = dl.items.filter((i) => i.kind === "review question").map((i) => ({ id: holdItemId(i.raw), kind: i.kind, file: i.file, raw: i.raw, what: i.what })); } catch { items = []; }
+  try { const dl = displayLabel(displayFactsOf(evs, null, "PARTIAL")); label = dl.label; reason = dl.reason; items = dl.items.filter((i) => (i.cause ?? causeOfKind(i.kind)) === "person").map((i) => ({ id: holdItemId(i.raw), kind: i.kind, file: i.file, raw: i.raw, what: i.what })); } catch { items = []; }
   if (!items.length) return `run ${runId} holds no review question`;
   return { runId, runDir: p.slice(0, -"/events.jsonl".length), receipt, items, label, reason };
 }
@@ -136,15 +136,26 @@ export async function recordFair(dbPath: string, repoDir: string, r: ReviewRun, 
 }
 /** The person's own words on a review question, kept in the run folder; the next `loki start` of the issue continues the draft with them as its open item. */
 export const REVIEW_ANSWER_FILE = "review-answer.json";
+const ACCEPT_FILE = "review-accept.json";
+/** The open items with what the person answered since: one they accepted (`loki answer <run> --accept`, or "It is fair" on the Hub) is settled, and their own
+ *  words (`--text`) are the work of the next run in place of what was asked. `folder`: where a run's own files are. An answer that cannot be read settles nothing. */
+export async function withAnswers<T extends LeftItem & { run_id: string }>(items: readonly T[], folder: (runId: string) => string | null, dbPath?: string): Promise<T[]> {
+  const asked = items.filter(asksPerson); if (!asked.length) return [...items];
+  const run = asked[0]!.run_id, dir = folder(run), read = (f: string): Record<string, unknown> => { try { return (JSON.parse(readFileSync(join(dir ?? "", f), "utf8")) ?? {}) as Record<string, unknown>; } catch { return {}; } };
+  const said = dir ? read(REVIEW_ANSWER_FILE)["text"] : null, ids = dir ? read(ACCEPT_FILE)["items"] : null, fair = new Set<unknown>(Array.isArray(ids) ? ids : []), db = dbPath ?? (await import("../commands/control.ts")).controlDb(process.env);
+  if (existsSync(db)) { try { const { Database } = await import("bun:sqlite"), d = new Database(db, { readonly: true }); try { for (const r of d.query("select item_id, decision from run_decisions where run_id = ? order by id").all(run) as { item_id: string; decision: string }[]) if (r.decision === "fair") fair.add(r.item_id); else fair.delete(r.item_id); } finally { d.close(); } } catch { /* no decisions to read */ } }
+  const text = typeof said === "string" ? said.trim() : "", open = items.filter((i) => !asksPerson(i) || (!text && !fair.has(i.id))), raw = `the person answered the review question: ${text}`;
+  return text ? [{ ...asked[0]!, id: holdItemId(raw), kind: "answer", cause: "change" as const, what: `you answered: ${text}`, raw }, ...open] : open;
+}
 /** `loki answer <run> --accept | --text "..."` for a run held by a review question. Never resumes the run. */
 async function answerReview(r: ReviewRun, o: { accept: boolean; text?: string }, d: AnswerDeps): Promise<number> {
-  if (o.accept) {
+  if (o.accept) { // the answer is kept with the run whatever the Hub says, so the next start reads it (withAnswers)
     // the Hub's rule (control-plane routes/decisions.ts: only a run labelled READY FOR REVIEW takes decisions), read from the same display label
     if (r.label !== DISPLAY_READY) { d.err(`loki answer: run ${r.runId} reads ${r.label}${r.reason ? ` (${r.reason})` : ""}, not ${DISPLAY_READY}, so --accept cannot decide it; finish or answer what else holds it first.`); return 2; }
+    writeFileSync(join(r.runDir, ACCEPT_FILE), `${JSON.stringify({ decision: "fair", items: r.items.map((i) => i.id), receipt_sha256: r.receipt, at: new Date().toISOString() })}\n`);
     const res = await (d.recordFair ?? recordFair)(d.dbPath ?? (await import("../commands/control.ts")).controlDb(d.env), d.repoDir, r);
     if (typeof res === "string") {
-      writeFileSync(join(r.runDir, "review-accept.json"), `${JSON.stringify({ decision: "fair", items: r.items.map((i) => i.id), receipt_sha256: r.receipt, at: new Date().toISOString() })}\n`);
-      d.err(`loki answer: your decision is saved in ${join(r.runDir, "review-accept.json")}, but it is not in the Hub: ${res}. Rerun loki answer ${r.runId} --accept once the Hub shows the run, or decide it there.`);
+      d.err(`loki answer: your decision is saved in ${join(r.runDir, ACCEPT_FILE)}, but it is not in the Hub: ${res}. Rerun loki answer ${r.runId} --accept once the Hub shows the run, or decide it there.`);
       return 1;
     }
     d.out(`Recorded in the Hub that the change in ${r.runId} is fair as it is, for ${r.items.length} review question${r.items.length === 1 ? "" : "s"}${res.existing ? ` (${res.existing} already recorded)` : ""}.`);

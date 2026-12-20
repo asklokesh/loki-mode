@@ -88,7 +88,8 @@ export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
   "implement stopped at its limit": "harness",
   // tool (3)
   "suite or check timed out": "tool", "suite aborted": "tool", "check not run": "tool",
-  // model
+  // model: a conflict with the target is solved in the change, by the next start's first task (util/base_guard.ts continueBaseSync)
+  "branch does not merge": "model",
   "no fail-then-pass test": "model", "only agent-authored tests": "model", "no agent-independent proof": "model", "no tests executed": "model", "runner config": "model", "shared test setup changed": "model", "shared test stand-in changed": "model", "test runner settings changed": "model", "test settings changed": "model",
   "link added": "model", "named file elsewhere": "model", "ignore rules changed": "model", "commit hook refused": "model",
   "no check references a changed symbol": "model", "changed symbol not referenced": "model", "added public function not exercised": "model", "public function not exercised": "model",
@@ -111,6 +112,11 @@ const CAUSE_OF_LAYER: Readonly<Record<BlameLayer, Cause | null>> = { model: "cha
 /** The cause of a hold kind. null: the records do not say, which a surface prints as it is and never as the change's fault. */
 export const causeOfKind = (kind: string): Cause | null => CAUSE_OF_LAYER[LAYER_BY_KIND[kind] ?? "unknown"];
 
+/** The cause of one open line that has no recorded one (a receipt comment, a pull request body). */
+export const causeOfLine = (line: string): Cause | null => causeOfKind(itemOf("verify not proven", line).kind);
+/** An item a person was asked to decide, which stays open until they answer it (util/work_record.ts). What ended a run early is theirs too, but the next start settles it. */
+const ENDED_BY: ReadonlySet<string> = new Set(["stopped", "cost limit", "time limit", "spec conflict", "policy"]);
+export const asksPerson = (i: Pick<LeftItem, "id" | "kind" | "cause">): boolean => i.cause === "person" && i.kind !== "unread" && !ENDED_BY.has(i.kind) && !i.id.startsWith("pr:");
 /** holds: "yes" the line holds the label, "no" for your information (the run was labelled VERIFIED or ALREADY_SATISFIED, or the line is a
  *  disclosure), "unknown" a line no rule knows on a run below VERIFIED (shown with no tag). */
 export interface PlainHold { kind: string; plain: string; holds: "yes" | "no" | "unknown"; raw: string }
@@ -181,17 +187,19 @@ export interface DisplayFacts {
   advice?: Readonly<Record<string, ItemAdvice>> | null;
   /** The issue intake preflight's stop (features/issue_preflight.ts PreflightStop, receipt issue_preflight.stop): the run made no change because prior art
    *  already covers the issue. null when the run was not stopped. */
-  preflightStop?: { kind?: unknown; pr?: unknown; reason?: unknown; evidence?: unknown } | null;
+  preflightStop?: { kind?: unknown; pr?: unknown; reason?: unknown; evidence?: unknown; tested?: unknown } | null;
   /** What was found after the receipt was sealed and holds the label whatever the receipt says: the pull request step's own scan, and the last check (lastCheckItems). */
   late?: readonly DisplayItem[];
 }
+/** The next step when Loki only read that the work is there: no test of it ran, so a person looks before they rely on it. */
+export const THERE_UNTESTED = "No test ran to show it, so look at the code named here; if it does not do what you asked, start over";
 /** A run that built nothing because the work was there already: what is there, the pull request that did it when it is known, and the evidence. Its label says
  *  the work was there (never that a change failed, never VERIFIED); what the signed record says is decided by what ran (stages/seal.ts). Pure. */
 export function preflightStopText(stop: NonNullable<DisplayFacts["preflightStop"]>): { reason: string; next: string } {
   const one = (v: unknown, n: number): string => String(v ?? "").replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
   const reason = one(stop.reason, 400) || (stop.kind === "merged_pr" && Number.isInteger(stop.pr) ? `merged pull request #${stop.pr as number} covers it already` : "the work is there already");
   const ev = (Array.isArray(stop.evidence) ? stop.evidence : []).map((e) => one(e, 160)).filter(Boolean).slice(0, 2);
-  return { reason: `${reason}${ev.length ? `. Evidence: ${ev.join("; ")}` : ""}`, next: "Nothing to do. If you want it built anyway, start over" };
+  return { reason: `${reason}${ev.length ? `. Evidence: ${ev.join("; ")}` : ""}`, next: stop.tested === false ? THERE_UNTESTED : "Nothing to do. If you want it built anyway, start over" };
 }
 /** JUDGE END-OF-RUN ADVICE (features/opus_consult.ts endOfRunAdvice): per held item of class work or decision, whether another run can help, the one next
  *  step in plain words and why. It replaces the fixed todo sentence for that item only; the fixed sentences stay the fallback. Never signed: it lives on the
@@ -286,6 +294,7 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
   if (detail.startsWith(NO_MERGE_NOTE)) return { kind: "branch does not merge", class: "work", what: detail.slice(0, detail.indexOf(":") > 0 ? detail.indexOf(":") : undefined).trim(), file: detail.includes(": ") ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: detail };
   if (PR_SCOPE_NOTE.test(detail)) return { kind: "pull request scope", class: "work", what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: detail };
   const refused = REFUSED_WORK.exec(detail); if (refused) return { kind: "commit hook refused", class: "work", what: lower1(BY_KIND.get("commit hook refused")!.plain), file: firstSentence(refused[1]!, 200), todo: `The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout, git cherry-pick -n ${refused[2]!} brings it back`, raw: detail };
+  if (detail.startsWith("spec conflict the run settled itself")) kind0 = "open note"; // features/opus_consult.ts neverStopNotes: an open choice also where only the line is read, not the receipt's kind for it
   const rule = openItems({ not_proven: [detail] })[0], ruled = rule && !rule.kind.startsWith("other: ") ? rule.kind : null;
   const exact = BY_KIND.get(detail.trim())?.kinds[0], kind = ruled ?? exact ?? (kind0 === "verify not proven" ? "other" : BY_KIND.get(kind0)?.kinds[0] ?? kind0), cls = holdClassOf(kind);
   const moved = /^task names (.+) but it exists only at (.+)$/.exec(detail), name = moved ? `${moved[1]} is at ${moved[2]}` : ruled && /^runner setup file changed: |^runner config changed: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).replace(/ \([^()]*(?:\([^()]*\)[^()]*)*\)$/, "") : ruled && /: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : !ruled && NAME_DETAIL.has(kind0) ? detail.trim().slice(0, 160) : null;
@@ -469,7 +478,7 @@ const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = 
 function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; prBranch: string | null /* the branch of the pull request this run goes on with */; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; say?: string }): Pick<RunResult, "who" | "next"> {
   const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
   const start = o.ref ? `loki start ${o.ref}` : null, same = start ? "" : " with the same words";
-  if (o.say) return { who: "nobody", next: { say: o.say, command: o.ref ? `loki start ${o.ref} --fresh` : null } };
+  if (o.say) return { who: o.say === THERE_UNTESTED ? "you" : "nobody", next: { say: o.say, command: o.ref ? `loki start ${o.ref} --fresh` : null } };
   if (o.waiting) return loki("Wait: Loki is running the whole test suite and starting the app, and updates this result when it is done");
   if (o.stop === "spec conflict") return you("Answer the question, and the run goes on", `loki answer ${o.runId}`);
   if (o.stop === "log changed") return you(`Do not use this result; start it again${same}`, start);
@@ -488,7 +497,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.signIn && !o.pr && o.branch && (o.label === "VERIFIED" || o.label === DISPLAY_READY)) return you("Sign in to GitHub, push the work and open its pull request", `gh auth login && git push -u origin ${o.branch} && gh pr create --fill`);
   if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
-  const work = o.items.find((i) => i.class === "work");
+  const work = o.items.find((i) => i.class === "work" && (i.cause ?? causeOfKind(i.kind)) !== "person");
   if (work && work.advice?.can_another_run_help !== false && !o.items.every((i) => (i.cause ?? causeOfKind(i.kind)) === "environment")) return loki(`Start it again${same}; it works on what is left`, start);
   const one = o.items.length === 1 ? o.items[0]! : null, then = o.pr ? ", then merge the pull request" : "";
   return you(one?.todo ? one.todo : o.items.length ? `Decide the ${o.items.length} things left${then}` : o.pr ? "Read the pull request and decide whether it is good enough" : "Read the change and decide whether it is good enough");

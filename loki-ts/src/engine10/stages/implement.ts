@@ -314,6 +314,7 @@ async function measureProof(ctx: RunContext, signal: AbortSignal, rounds: ThinPr
  *  tree, and verify then runs the checks, the open one included. null: a check of the proof fails here, so it is the work of an ordinary build session, which
  *  is told only that. A script that cannot start is written anew by the prover alone (sealExistingThin). */
 async function checksOnly(ctx: RunContext, signal: AbortSignal, from: { dir: string; run_id: string; whole?: boolean /* the check of the whole pull request after a fix: what fails is its result, and the next start works on it */ }): Promise<StageResult | null> {
+  if (baseMergeBriefBlock(ctx.outputs().intake)) return null; // git itself stopped on a conflict while intake merged the base: a session solves it
   const o = ctx.outputs(), rounds: ThinProofDeps["proofRounds"] = [], applied: StageResult = { status: "completed", data: { exit: "done", checks_only: true, impacted_tests: impactedTests(ctx), iteration_ids: [] } };
   const sd = createSessionScratch(ctx.runDir); process.once("exit", () => { if (existsSync(sd.dir)) writeExitCleanup(ctx.runDir, cleanupSessionScratch(sd)); });
   writeProofKit(sd.dir, labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks);

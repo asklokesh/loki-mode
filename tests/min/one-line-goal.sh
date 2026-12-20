@@ -1042,7 +1042,7 @@ ow_new 27; ow "$OWN" start acme/one#7; ow_settle "$OWN"; JWB="$(sed -n 1p "$OW/p
 ow_ask 701 zero; OW_MODE=apply ow "$OWN" start acme/one#7; JW23R="$RC"; ow_settle "$OWN"; JW23T="$(ow_tip "$JWB")"; JW23S="$(ow_said "$JW23T")"; JW23N="$(ow_runs "$OWN" | tail -1)"
 [ "$JW23R" = 0 ] && [ "$JW23T" != "$JW23A" ] && [ "$(ls "$OW/prs")" = 8 ] && [ "$(head -1 <<< "$JW23S")" = "pending Loki is checking the whole pull request after the last fix" ] && grep -q '^success VERIFIED: ' <<< "$(tail -1 <<< "$JW23S")" \
     && grep -q "<!-- loki-result $JW23N -->" "$OW/prs/8" && grep -q '^## Loki: VERIFIED$' "$OW/prs/8" && grep -q -- 'pr edit 8 .*--add-label loki: safe to merge' "$OW/gh.log" && [ "$(grep -c implement "$OW/stub.log")" = 2 ] \
-    && grep -q '^loki: Added: "multiply zero" in `calc.test.ts`\. It passes\. It also passes on the code before this commit, so the code already did this\.$' <<< "$OUT" && grep -q '^loki: Now the whole pull request is checked again after that fix; no build session is started$' <<< "$OUT" \
+    && grep -q '^loki: Added: "multiply zero" in `calc.test.ts`\. It passes\. It also passes on the code before this commit, so the code already did this\.$' <<< "$OUT" && grep -q '^loki: Now the whole pull request is checked again after that fix$' <<< "$OUT" && grep -q '^loki: No open item needs a change in the code, so Loki only runs the open checks again; no build session is started\.$' <<< "$OUT" \
     && ok "joins JW23: after a review fix the same start checks the whole pull request on the new head, and body, label and status are that one result" || { bad "joins JW23: rc $JW23R, head ${JW23A:0:12} to ${JW23T:0:12}, sessions $(tr '\n' ' ' < "$OW/stub.log"), states $(tr '\n' '|' <<< "$JW23S")"; ow_show; }
 python3 -I - "$OWN/.loki/runs/$JW23N" <<'PY'
 import hashlib, json, os, sys
@@ -1060,6 +1060,119 @@ rm -f "$OW/threads.json"; OWENV+=(E2E_STUB_PROOF= E2E_STUB_APPLY_PATCH= E2E_STUB
 # ---- LANE 2 legs (12.0.0) end ----
 
 # ---- LANE 3 legs (12.0.0) begin ----
+# WHAT STAYS TRUE WHEN A RUN GOES ON (release 12.0.0 review of the joins). Each plant makes the named leg fail:
+#   JQ1 a question to the person beside a check that did not run: the check runs with no session, and the question holds the label, in the receipt, the
+#       result and the pull request, until it is answered; a question is no finding to fix (plant: seal.ts drops carriedDecisions)
+#   JQ2 the same beside an item that needs code: the session is told the code item, not the question (plant: issues_run.ts takeStep: for_person left out)
+#   JQ3 an earlier review counts only for the content it read: a line moved to a like function, a changed binary file, a base that altered one of the
+#       files (plant: xreview.ts sameChange returns true)
+#   JQ4 an edited issue with only a check open gets a build session (plant: issues_run.ts continuedWork: drop the edited test)
+#   JQ5 a line not met with only a check open gets a build session (plant: takeStep checks: drop lines_met === lines_total)
+#   JQ6 a conflict with the base beside a check: a session with the conflict as its task, at every start, and it reads as the change's (plants:
+#       base_guard.ts continueBaseSync keeps checks_only; seal.ts gives the conflict the cause "loki")
+#   JQ7 "already there" ends a start only while the target is where it was read; read alone, it says so (plant: work_record.ts stands = there)
+#   JQ8 what unittest, mocha, jest, cargo, maven and the others left out is a skip (plant: proof_rerun.ts PARTLY_RUN and check_result.ts skipped as before)
+jq_open() { # jq_open <lines not met beside the met one> <kind> <line> [<kind> <line>...]: the newest finished run in $OWN ends PARTIAL with these open items
+    python3 -I - "$OWN/.loki/runs/$(ow_runs "$OWN" | tail -1)" "$@" <<'PY'
+import json, os, sys
+d, unmet, *xs = sys.argv[1:]; p = os.path.join(d, "receipt.json"); r = json.load(open(p)); r["verdict"] = "PARTIAL"; r["not_proven"] = xs[1::2]
+r["held_by"] = [{"kind": k, "detail": l[len("not run: "):] if k == "check not run" else l} for k, l in zip(xs[::2], xs[1::2])]
+rows = r.get("issue_acceptance") or []; r["issue_acceptance"] = rows + [{**rows[0], "line": f"one more thing {i + 1}", "status": "unmet"} for i in range(int(unmet))]
+json.dump(r, open(p, "w")); e = os.path.join(d, "events.jsonl"); t = open(e).read().replace('"verdict":"VERIFIED"', '"verdict":"PARTIAL"'); open(e, "w").write(t)
+if os.path.exists(os.path.join(d, "result.json")): os.remove(os.path.join(d, "result.json"))
+PY
+    git -C "$OWN" checkout -qf main; : > "$OW/stub.log"; rm -f "$OW"/jq.*
+}
+jq_run() { # jq_run <words of an item>: verdict, label, then how often the newest run's receipt, its holds by a person and its result name the item, and whose turn it is
+    python3 -I - "$OWN/.loki/runs/$(ow_runs "$OWN" | tail -1)" "$1" <<'PY' 2>&1
+import json, sys
+d, q = sys.argv[1:]; r = json.load(open(d + "/receipt.json")); x = json.load(open(d + "/result.json"))
+print(r["verdict"], x["label"].replace(" ", "_"), sum(q in n for n in r["not_proven"]), sum(q in h["detail"] and h.get("cause") == "person" for h in r.get("held_by") or []), sum(q in i["raw"] for i in x["left"]), x["who"])
+PY
+}
+jq_start() { OWENV+=(E2E_STUB_PROMPT_LOG="$OW/jq"); ow "$OWN" start acme/one#7; OWENV+=(E2E_STUB_PROMPT_LOG=); JQP="$(cat "$OW"/jq.implement0 2>/dev/null)"; }
+JQC="not run: bun:calc.test.ts"; JQN="^loki: No open item needs a change in the code"
+jq1() { # jq1 <home> <name> <kind> <line> <words of it>
+    local id f; ow_new "$1"; ow "$OWN" start acme/one#7; ow_settle "$OWN"; jq_open 0 "$3" "$4" "check not run" "$JQC"; jq_start; ow_settle "$OWN"
+    id="$(ow_runs "$OWN" | tail -1)"; f="$RC $(jq_run "$5") $(wc -l < "$OW/stub.log" | tr -d ' ') $(tail -n +4 "$OW/prs/8" | grep -q "$5" && echo body)"
+    [ "$f" = "6 PARTIAL READY_FOR_REVIEW 1 1 1 you 0 body" ] && grep -q "$JQN" <<< "$OUT" && grep -q '^loki: It still waits for your answer, and holds the label until then: ' <<< "$OUT" && ! grep -q 'finding.* to fix' <<< "$OUT" \
+        && ok "joins JQ1 $2: only the check runs, and the question still holds the label, in the receipt, the result and the pull request" || { bad "joins JQ1 $2: '$f' (want 6 PARTIAL READY_FOR_REVIEW 1 1 1 you 0 body)"; ow_show; }
+    git -C "$OWN" checkout -qf main; ow "$OWN" start acme/one#7; f="$RC $(grep -c '^loki: https://github.com/acme/one/pull/8 waits for you: ' <<< "$OUT")"; ow "$OWN" answer "$id" --accept; ow "$OWN" start acme/one#7
+    [ "$f" = "2 1" ] && [ "$RC" = 0 ] && grep -q '^loki: Nothing is left for Loki to do; ' <<< "$OUT" && ok "joins JQ1 $2: the next start waits for the person, and their answer settles it" || { bad "joins JQ1 $2 answer: before '$f' (want 2 1), after rc $RC"; ow_show; }
+}
+jq1 30 "a conflict the run settled" "open note" "spec conflict the run settled itself instead of stopping (implement): the issue says round and also truncate -> implemented the most likely intent: round" "says round and also truncate"
+jq1 31 "a reviewer's question" "review open" "reviewer finding still open after the fix: QUESTION: should negative numbers be refused?" "should negative numbers be refused"
+
+ow_new 32; ow "$OWN" start acme/one#7; ow_settle "$OWN"; jq_open 0 "open note" "open choice the issue does not decide, picked by the run: Open choice: round or truncate -> no evidence picks one" "spec site uncovered" "named spec site uncovered: calc.ts multiply has no check of a negative number"; jq_start; ow_settle "$OWN"; JQ2="$(jq_run "round or truncate" | cut -d' ' -f3-5)"
+[ "$JQ2" = "1 1 1" ] && grep -q '^- .*no check of a negative number' <<< "$JQP" && ! grep -q '^- .*round or truncate' <<< "$JQP" && ! grep -Eq '^Outcome: +VERIFIED' <<< "$OUT" && ok "joins JQ2: a build session gets the item that needs code, and the choice asked of the person stays open beside it" || { bad "joins JQ2: '$JQ2' (want 1 1 1), prompt end $(tail -c 500 <<< "$JQP" | tr '\n' '|')"; ow_show; }
+
+ow_new 33; ow "$OWN" start acme/one#7; ow_settle "$OWN"; jq_open 0 "check not run" "$JQC"; printf 'Add multiply(a, b) to calc.ts, for whole numbers only.' > "$OW/issue.txt"; jq_start; printf 'Add multiply(a, b) to calc.ts.' > "$OW/issue.txt"; ow_settle "$OWN"
+grep -qx implement "$OW/stub.log" && ! grep -q "$JQN" <<< "$OUT" && grep -q 'the issue was edited after this pull request was opened' <<< "$JQP" && ok "joins JQ4: an issue edited while only a check was open is built, not only checked" || { bad "joins JQ4: sessions $(tr '\n' ' ' < "$OW/stub.log")"; ow_show; }
+ow_new 34; ow "$OWN" start acme/one#7; ow_settle "$OWN"; jq_open 1 "check not run" "$JQC"; jq_start; ow_settle "$OWN"
+grep -qx implement "$OW/stub.log" && ! grep -q "$JQN" <<< "$OUT" && ok "joins JQ5: with a line of the issue not met, a check that did not run is not all there is to do" || { bad "joins JQ5: sessions $(tr '\n' ' ' < "$OW/stub.log")"; ow_show; }
+
+ow_new 35; ow "$OWN" start acme/one#7; ow_settle "$OWN"; jq_open 0 "check not run" "$JQC"; JQM="$(git --git-dir "$OW/origin.git" rev-parse main)"; git clone -q "$OW/origin.git" "$OW/jqmover"; printf 'export function power(a: number, b: number): number {\n  return a ** b;\n}\n' >> "$OW/jqmover/calc.ts"; git -C "$OW/jqmover" -c user.name=e2e -c user.email=e2e@example.invalid commit -qam "main adds power"; git -C "$OW/jqmover" push -q origin main
+jq_start; ow_settle "$OWN"; JQ6="$(grep -qx implement "$OW/stub.log" && echo session) $(grep -c "$JQN" <<< "$OUT") $(grep -q 'FIRST TASK, before anything else: this branch is being merged with main' <<< "$JQP" && echo first) $(grep -q '^- does not merge into main: conflicts in calc.ts' <<< "$JQP" && echo item) $(grep -c "Loki's own limit" <<< "$OUT")"
+JQ6L="$(python3 -I -c 'import json,sys; print([h["cause"] for h in json.load(open(sys.argv[1]))["held_by"] if h["detail"].startswith("does not merge into main")])' "$OWN/.loki/runs/$(ow_runs "$OWN" | tail -1)/receipt.json" 2>&1)"; JQ6O="$OUT"
+git -C "$OWN" checkout -qf main; : > "$OW/stub.log"; jq_start; JQ6B="$(grep -qx implement "$OW/stub.log" && echo session)"; ow_settle "$OWN"; git --git-dir "$OW/origin.git" update-ref refs/heads/main "$JQM"
+[ "$JQ6" = "session 0 first item 0" ] && [ "$JQ6L" = "['change']" ] && [ "$JQ6B" = session ] && ok "joins JQ6: a conflict with the base starts a build session that has it as its first task, and so does the next start while it is there" || { bad "joins JQ6: '$JQ6' (want session 0 first item 0), cause $JQ6L, next start '$JQ6B'"; OUT="$JQ6O"; ow_show; }
+
+cat > "$T/joins-unit.ts" <<'TS'
+import { mkdirSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process"; import { join } from "node:path";
+const S = `${process.env.JQ_ROOT}/loki-ts/src`, D = process.env.JQ_DIR!, git = (d: string, ...a: string[]): string => execFileSync("git", ["-C", d, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+const x = await import(`${S}/engine10/stages/xreview.ts`), w = await import(`${S}/util/work_record.ts`), p = await import(`${S}/engine10/proof_rerun.ts`), c = await import(`${S}/util/check_result.ts`), ir = await import(`${S}/commands/issues_run.ts`), h = await import(`${S}/engine10/hold_labels.ts`), sl = await import(`${S}/engine10/stages/seal.ts`), ev = await import(`${S}/engine10/events.ts`);
+const R = join(D, "r"), put = (f: string, t: string | Buffer): void => writeFileSync(join(R, f), t), save = (m: string): string => { git(R, "add", "-A"); git(R, "commit", "-qm", m); return git(R, "rev-parse", "HEAD"); };
+mkdirSync(R, { recursive: true }); git(R, "init", "-q", "-b", "main");
+// JQ3
+const fn = (n: string, g: boolean): string => `export function ${n}(u, id) {\n  const d = docs.get(id);\n${g ? '  if (!u.admin) throw new Error("no");\n' : ""}  return d;\n}\n`, fns = (a: boolean, b: boolean): string => fn("readDoc", a) + fn("deleteDoc", b);
+put("a.ts", fns(false, false)); put("b.ts", "one\n\n\n\n\n\n\ntwo\n"); put("other.ts", "x\n"); const base = save("base");
+put("a.ts", fns(true, false)); put("b.ts", "ONE\n\n\n\n\n\n\ntwo\n"); put("l.bin", Buffer.from([0, 1, 2])); const head = save("change"), cc = { run_id: "e10-a", base_sha: base, head_sha: head };
+const same = (b: string, t: string): boolean => x.sameChange(R, cc, b, t);
+put("a.ts", fns(false, true)); const moved = save("moved"); git(R, "checkout", "-q", head); put("l.bin", Buffer.from([0, 1, 3])); const bin = save("bin");
+const onBase = (f: string, t: string): [string, string] => { git(R, "checkout", "-q", base); put(f, t); const b = save(`base ${f}`); git(R, "checkout", "-q", head); git(R, "merge", "-q", "--no-edit", b); return [b, git(R, "rev-parse", "HEAD")]; };
+console.log("JQ3", same(base, head), same(base, moved), same(base, bin), same(...onBase("other.ts", "y\n")), same(...onBase("b.ts", "one\n\n\n\n\n\n\nTWO\n")), x.sameChange(R, { ...cc, head_sha: "f".repeat(40) }, base, head));
+// JQ7: a finished run that read "already there" at the tip of origin/main, then the tip moves
+const O = join(D, "o.git"), K = join(D, "k"); execFileSync("git", ["init", "-q", "--bare", "-b", "main", O]); mkdirSync(K, { recursive: true }); git(K, "init", "-q", "-b", "main"); writeFileSync(join(K, "m.ts"), "export const multiply = 1;\n"); git(K, "add", "-A"); git(K, "commit", "-qm", "base"); git(K, "remote", "add", "origin", O); git(K, "push", "-q", "origin", "main"); git(K, "fetch", "-q");
+const id = "e10-20261201T000000Z-0001", run = join(K, ".loki", "runs", id), at = git(K, "rev-parse", "HEAD"), stop = { kind: "already_there", pr: null, reason: "the code does it; no test of it ran here", evidence: ["m.ts:1"], tested: false };
+const write = (checks: object[], b: string | null): void => {
+  mkdirSync(run, { recursive: true }); const evs: [string, string | null, object][] = [["run.started", null, { change_id: w.workRefOf({ issueRef: "acme/one#7" }).id, issue_ref: "acme/one#7" }], ["stage.completed", "intake", { title: "t", pr_base: { target: "origin/main" } }], ["run.completed", null, { verdict: "ALREADY_SATISFIED", cost_usd: 0 }]];
+  writeFileSync(join(run, "events.jsonl"), evs.map(([type, stage, data], i) => JSON.stringify({ v: 1, seq: i + 1, ts: "2026-12-01T00:00:00Z", run: id, type, stage, data })).join("\n") + "\n");
+  writeFileSync(join(run, "receipt.json"), JSON.stringify({ run_id: id, verdict: "ALREADY_SATISFIED", base_sha: b, checks, not_proven: [], issue_preflight: { stop } }));
+};
+const start = async (): Promise<string> => { const o: string[] = [], r = await ir.takeStep({ record: null, repoDir: K, task: "acme/one#7", isIssue: true, noPr: false, fresh: false, asked: () => null, out: (s: string) => o.push(s) }), t = o.join(" "); return `${typeof r === "number" ? r : r.work.step}:${/no test ran/.test(t) ? "read" : /already does this/.test(t) ? "tested" : /asked again/.test(t) ? "again" : "?"}`; };
+const out: string[] = []; write([], at); out.push(await start()); write([{ name: "bun:m.test.ts", result: "pass", n: 1 }], at); out.push(await start()); write([], null); out.push(await start()); write([], at);
+const res = h.runResultOf({ runId: id, events: ev.readEvents(join(run, "events.jsonl")), receipt: h.readReceiptJson(join(run, "receipt.json")) });
+git(K, "commit", "-q", "--allow-empty", "-m", "moved"); git(K, "push", "-q", "origin", "main"); out.push(await start()); console.log("JQ7", out.join(" ")); console.log("JQ7B", res.label, res.who, /No test ran/.test(res.next.say));
+// JQ8: one step that ran a whole test file and printed this
+writeFileSync(join(K, "test_a.py"), "x\n"); writeFileSync(join(K, "a.test.js"), "x\n"); const b64 = (s: string): string => Buffer.from(s).toString("base64");
+const n = (cmd: string[], text: string): number => p.proofTestRuns(`LOKI-PROOF tok RAN 1: 0 ${b64(K)} ${b64(`${cmd.join("\0")}\0`)} ${b64(text)}`, "tok", K)[0]?.n ?? -1, py = ["python3", "-m", "unittest", "test_a.py"], mo = ["mocha", "a.test.js"], ut = (v: string): string => `....\n----\nRan 4 tests in 0.001s\n\n${v}\n`;
+console.log("JQ8", n(py, ut("OK")), n(py, ut("OK (skipped=1)")), n(py, ut("OK (expected failures=1)")), n(mo, "\n  3 passing (4ms)\n"), n(mo, "\n  3 passing (4ms)\n  1 pending\n"), c.skipped(ut("OK (skipped=1, expected failures=2)")), c.skipped("  3 passing (4ms)\n  1 pending\n"), c.skipped(ut("OK")), c.skipped("2 pending\n3 passed in 0.1s\n"), ["test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out", "[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 1", "Tests:       1 todo, 3 passed, 4 total", "4 examples, 0 failures, 1 pending", "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out", "Tests:       4 passed, 4 total", "4 examples, 0 failures"].map((l) => +p.PARTLY_RUN.test(l)).join(""));
+// the rule for a carried line: raised again, read as settled the same way, settled another way, compared again
+const q = "open choice the issue does not decide, picked by the run: Open choice: a or b -> implement option 1: a. Evidence (precedent): x", cd = (a: string[], nrd?: string[], l = q): number => sl.carriedDecisions({ intake: { assumptions: a, continued_from: { for_person: [l] } }, implement: nrd ? { no_regression: { receipt: nrd } } : {} }).length, bc = "behavior change the issue does not decide: add(0) changed";
+console.log("JQ1U", cd([]), cd(["Open choice: a or b -> implement option 1: a. Evidence (maintainer): y"]), cd(["Open choice: a or b -> implement option 2: b. Evidence (maintainer): y"]), cd([], undefined, bc), cd([], ["differential: 3 calls agree"], bc), cd([], ["NOT PROVEN: did not run"], bc));
+TS
+JQU="$(cd "$ROOT/loki-ts" && JQ_ROOT="$ROOT" JQ_DIR="$T/joins-unit" bun --no-env-file --config=/dev/null "$T/joins-unit.ts" 2>&1)"
+has "joins JQ3: an earlier review counts for the same bytes only: not for a moved line, a changed binary file or a base that altered a reviewed file" "$JQU" "JQ3 true false false true false false"
+has "joins JQ7: already there ends a start only while the target is where it was read, and an answer from reading alone says no test ran" "$JQU" "JQ7 0:read 0:tested start:again start:again"
+has "joins JQ7: the result of reading alone asks the person to look" "$JQU" "JQ7B ALREADY_SATISFIED you true"
+has "joins JQ8: tests that unittest, mocha and the other runners left out are skips, and the file is not read as fully run" "$JQU" "JQ8 4 0 0 3 0 3 1 0 0 1111000"
+has "joins JQ1: a carried choice is settled by the same option decided, or by a whole comparison of this run, and by nothing else" "$JQU" "JQ1U 1 0 1 1 0 1"
+
+# The same rules where a fix for a review was pushed and the whole pull request is checked after it.
+#   JW25 a question a person has not answered is carried: it still holds the label, in the receipt and the result, and the status is not green (plant: takeStep
+#        keeps only the check after a fix)
+#   JW26 a conflict with the base starts a build session with the conflict as its task (plant: base_guard.ts continueBaseSync keeps checks_only)
+OWENV+=(LOKI_PR_RESPOND_CMD= LOKI_WATCH_DIR="$OW/watch36" E2E_STUB_PROOF=multiply)
+ow_new 36; ow "$OWN" start acme/one#7; ow_settle "$OWN"; JWB="$(sed -n 1p "$OW/prs/8")"; jq_open 0 "open note" "open choice the issue does not decide, picked by the run: Open choice: round or truncate -> no evidence picks one"
+ow_ask 711 again; OW_MODE=apply ow "$OWN" start acme/one#7; JW25R="$RC"; ow_settle "$OWN"; JW25="$JW25R $(jq_run "round or truncate") $(grep -c implement "$OW/stub.log")"; JW25S="$(ow_said "$(ow_tip "$JWB")" | tail -1)"
+[ "$JW25" = "6 PARTIAL READY_FOR_REVIEW 1 1 1 you 2" ] && grep -q '^loki: Now the whole pull request is checked again after that fix$' <<< "$OUT" && grep -q '^loki: It still waits for your answer, and holds the label until then: ' <<< "$OUT" && [ -n "$JW25S" ] && ! grep -q '^success' <<< "$JW25S" \
+    && ok "joins JW25: a question nobody answered still holds the label after a review fix and the check of the whole pull request" || { bad "joins JW25: '$JW25' (want 6 PARTIAL READY_FOR_REVIEW 1 1 1 you 2), state '$JW25S'"; ow_show; }
+ow_new 37; ow "$OWN" start acme/one#7; ow_settle "$OWN"; JWB="$(sed -n 1p "$OW/prs/8")"; ow_ask 712 once; JW26M="$(git --git-dir "$OW/origin.git" rev-parse main)"
+rm -rf "$OW/jwmover"; git clone -q "$OW/origin.git" "$OW/jwmover"; printf 'export function power(a: number, b: number): number {\n  return a ** b;\n}\n' >> "$OW/jwmover/calc.ts"; git -C "$OW/jwmover" -c user.name=e2e -c user.email=e2e@example.invalid commit -qam "main adds power"; git -C "$OW/jwmover" push -q origin main
+rm -f "$OW"/jw26.*; OWENV+=(E2E_STUB_PROMPT_LOG="$OW/jw26"); OW_MODE=apply ow "$OWN" start acme/one#7; OWENV+=(E2E_STUB_PROMPT_LOG=); ow_settle "$OWN"; git --git-dir "$OW/origin.git" update-ref refs/heads/main "$JW26M"
+grep -q '^loki: Now the whole pull request is checked again after that fix$' <<< "$OUT" && ! grep -q "$JQN" <<< "$OUT" && cat "$OW"/jw26.implement* 2>/dev/null | grep -q 'FIRST TASK, before anything else: this branch is being merged with main' \
+    && ok "joins JW26: a conflict with the base after a review fix starts a build session that has it as its first task" || { bad "joins JW26: rc $RC, sessions $(tr '\n' ' ' < "$OW/stub.log")"; ow_show; }
+rm -f "$OW/threads.json"; OWENV+=(E2E_STUB_PROOF= E2E_STUB_APPLY_PATCH= E2E_STUB_APPLY_MARK=)
 # ---- LANE 3 legs (12.0.0) end ----
 
 # ---- LANE 4 legs (12.0.0) begin ----

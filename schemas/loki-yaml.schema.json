@@ -112,7 +112,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "draft_early": { "type": "boolean", "default": true, "description": "true: the run's draft pull request is opened at its first push and that same pull request is updated at the end; a run that ends with nothing to deliver closes it with one sentence. false: a reused pull request keeps its body." }
+        "draft_early": { "type": "boolean", "deprecated": true, "description": "not used any more, Loki opens one pull request when its work is done; you can delete this line." }
       }
     },
     "workspaces": {
