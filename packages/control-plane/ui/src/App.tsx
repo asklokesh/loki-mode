@@ -11,6 +11,7 @@ import { ChangesArea, ChangesEmpty, Overview, type ListState } from "./component
 import { Org } from "./components/Org";
 import { Palette, paletteActions } from "./components/Palette";
 import { Checks } from "./components/Checks";
+import { Goals } from "./components/Goals";
 import { VerifySetup } from "./components/VerifySetup";
 import { Repo, RepoView, type RepoData } from "./components/Repo";
 import { Runners } from "./components/Runners";
@@ -155,6 +156,7 @@ export function App() {
   else if (hub === "get-started") main = <div className="body"><GetStarted onNew={() => setNewOpen(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={repos.find((r) => r.includes("/")) ?? repos[0] ?? null} /></div>;
   else if (hub === "connect") main = <div className="body"><Connect /></div>;
   else if (hub === "real") main = <div className="body"><Real /></div>;
+  else if (hub === "goals") main = <div className="body"><Goals tick={d.tick} id={route.goal ?? null} /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="body"><section className="page"><div className="dwrap"><div className="err" role="alert">{d.error}</div><div className="btns"><button className="btn" onClick={d.reload}>Try again</button></div></div></section></div>;
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} prs={prs} /></div>;

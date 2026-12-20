@@ -20,6 +20,7 @@ export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => 
     { group: "Go to", label: "Delivered", cli: "", go: to(href.view("delivered")), words: "done finished" },
     { group: "Go to", label: "All work", cli: "", go: to(href.view("all")), words: "runs list" },
     { group: "Go to", label: "Pull request checks", cli: "loki verify-pr", go: to(href.hub("checks")), words: "pull request verify check github merge" },
+    { group: "Go to", label: "Goals", cli: "loki status", go: to(href.hub("goals")), words: "goal long program parts plan" },
     { group: "Go to", label: "Changes", cli: "", go: to(href.view("overview")), words: "changes overview deployed approvals decisions" },
     { group: "Go to", label: "Runners", cli: "", go: to(href.hub("runners")), words: "machines fleet" },
     { group: "Go to", label: "Spend and results", cli: "loki cost", go: to(href.view("spend")), words: "money cost budget" },

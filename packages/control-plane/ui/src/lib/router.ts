@@ -4,11 +4,11 @@
 import { useEffect, useState } from "react";
 import { isChangeSection, isOrgTab, isSection, type ChangeSection, type OrgTab, type RunSection, type View } from "./model";
 
-export type HubPage = "repo" | "runners" | "get-started" | "connect" | "real" | "checks";
-export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", "get-started": "Get started", connect: "Deploy and connect", real: "What is real today", checks: "Pull request checks" };
-const HUB_SET = new Set<string>(["runners", "get-started", "connect", "real", "checks"]);
+export type HubPage = "repo" | "runners" | "get-started" | "connect" | "real" | "checks" | "goals";
+export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", "get-started": "Get started", connect: "Deploy and connect", real: "What is real today", checks: "Pull request checks", goals: "Goals" };
+const HUB_SET = new Set<string>(["runners", "get-started", "connect", "real", "checks", "goals"]);
 
-export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; change?: { id: string; section: ChangeSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string;
+export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; change?: { id: string; section: ChangeSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string; /** #goal/<id>: one goal; hub is "goals" too */ goal?: string;
   /** RELEASE C: list filters after the path, #all?repo=a%2Fb&runner=rn_x, so a filtered list can be linked. Absent when the hash has no "?". */
   query?: Record<string, string> };
 const VIEW_SET = new Set<string>(["needs", "running", "delivered", "all", "causes", "spend", "setup", "overview", "changes"]);
@@ -37,6 +37,7 @@ function parsePath(hash: string): Route {
   if (p[0] === "org") return { view: "org", run: null, org: isOrgTab(p[1]) ? p[1] : "members" };
   // A repository name may hold a slash (owner/name): href.repo encodes it as one segment, and a hand-typed #repo/owner/name joins the rest.
   if (p[0] === "repo" && p[1]) return { view: "all", run: null, hub: "repo", repo: p.slice(1).join("/") };
+  if (p[0] === "goal" && p[1]) return { view: "all", run: null, hub: "goals", goal: p[1] };
   if (HUB_SET.has(p[0] ?? "")) return { view: "all", run: null, hub: p[0] as HubPage };
   return { view: VIEW_SET.has(p[0] ?? "") ? (p[0] as View) : "needs", run: null };
 }
@@ -48,6 +49,7 @@ export const href = {
   org: (tab: OrgTab = "members"): string => `#org/${tab}`,
   repo: (name: string): string => `#repo/${encodeURIComponent(name)}`,
   hub: (page: Exclude<HubPage, "repo">): string => `#${page}`,
+  goal: (id: string): string => `#goal/${encodeURIComponent(id)}`,
 };
 /** Rewrites the current hash's filters, keeping its path (a list's filter bar calls this). */
 export function setQuery(q: Readonly<Record<string, string | null | undefined>>): void { location.hash = withQuery(location.hash || "#", q); }
