@@ -3,7 +3,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { and, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
-import { actorStore, type Actor } from "./actor.ts";
+import { actorStore, currentActor, type Actor } from "./actor.ts";
 import { apiTokens, runs } from "../db/schema.ts";
 import { orgRepos, ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
@@ -256,7 +256,8 @@ function scopeRefusal(c: Context, actor: ScopedActor): Response | null {
 export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: boolean; now?: () => Date }): MiddlewareHandler {
   const ownerSha = ownerTokenSha256(o.token), owner: Actor = { kind: "owner", label: o.owner };
   const actorOf = (header: string | undefined): Actor | null => {
-    if (o.token ? tokenMatches(header, o.token) : !o.tenancy) return owner;
+    if (!o.token && !o.tenancy) return currentActor() ?? owner;
+    if (o.token && tokenMatches(header, o.token)) return owner;
     const bearer = /^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "", at = o.now?.() ?? new Date();
     return runActorOf(bearer, ownerSha, at) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at) : null);
   };
