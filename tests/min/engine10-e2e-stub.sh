@@ -6155,6 +6155,7 @@ cat > "$T/l4/bin/gh" <<'SH'
 #!/bin/sh
 printf 'gh %s\n' "$*" >> "$L4_LOG"
 case "$1 $2" in "pr view") cat "$L4_PR" ;; esac
+case "$1" in api) [ -f "$L4_LABELS" ] && cat "$L4_LABELS" ;; esac
 exit 0
 SH
 cat > "$T/l4/push.sh" <<'SH'
@@ -6206,7 +6207,7 @@ for (const [name, { label, r }] of Object.entries(runs)) {
 }
 res("same: eight ways a run ends read word for word the same on the terminal, loki status, the pull request, the issue and Slack", bad.length === 0, bad.join(", "));
 const row = (k: string, n: string): string => (h.fourLines(runs[k]!.r) as [string, string][]).find(([x]) => x === n)![1];
-res("next: each ending has its own one step and says whose turn it is", JSON.stringify(Object.keys(runs).map((k) => [runs[k]!.r.who, runs[k]!.r.next.command])) === JSON.stringify([["you", null], ["you", null], ["loki", `loki start ${ISSUE}`], ["loki", `loki start ${ISSUE}`], ["you", `loki answer ${ID}`], ["loki", `loki start ${ISSUE}`], ["you", `loki start ${ISSUE} --max-cost <higher>`], ["nobody", null]]) && row("capped", "Left") === "it reached the cost limit you set ($5.00)" && row("stopped", "Left") === "you stopped it before it finished" && row("blocked", "Left").startsWith("one question for you: Should the total round up or down?"), Object.keys(runs).map((k) => `${k}: ${row(k, "Left")} / ${row(k, "Next")}`).join(" ; "));
+res("next: each ending has its own one step and says whose turn it is", JSON.stringify(Object.keys(runs).map((k) => [runs[k]!.r.who, runs[k]!.r.next.command])) === JSON.stringify([["you", null], ["you", null], ["loki", `loki start ${ISSUE}`], ["loki", `loki start ${ISSUE}`], ["you", `loki answer ${ID}`], ["you", `loki start ${ISSUE}`], ["you", `loki start ${ISSUE} --max-cost <higher>`], ["nobody", null]]) && row("capped", "Left") === "it reached the cost limit you set ($5.00)" && row("stopped", "Left") === "you stopped it before it finished" && row("blocked", "Left").startsWith("one question for you: Should the total round up or down?"), Object.keys(runs).map((k) => `${k}: ${row(k, "Left")} / ${row(k, "Next")}`).join(" ; "));
 const time = of(run({ verdict: "FAILED", pr_url: null }, [ev("cap.hit", "implement", { elapsed_s: 2950 })], { max_cost_usd: 5 }), null);
 const draft = of(run({ verdict: "VERIFIED" }, [ev("pr.opened", "pr", { url: PR, draft: true })]), { verdict: "VERIFIED" });
 res("next: a pull request that is still a draft says so", draft.next.say === "Review the pull request, mark it ready and merge it: it is a draft" && (o.endOfRun(draft, { draft: true }) as string[]).includes(`PR:         ${PR} (draft)`), draft);
@@ -6259,9 +6260,11 @@ const late = of(run({ verdict: "VERIFIED" }), { verdict: "VERIFIED", issue_accep
   const miss = await p.publishResult({ r, notes: h.lastCheckNotes(lastBad), repoDir: join(D, "repo"), runDir: rd, headSha: "c".repeat(40), pinnedOrigin: "https://github.com/acme/calc.git", env: process.env, scriptPath: join(D, "push.sh") });
   let b = ""; try { b = readFileSync(process.env.L4_BODY!, "utf8"); } catch { /* not written */ } return { miss, log: readFileSync(log, "utf8"), body: b };
 };
+writeFileSync(process.env.L4_LABELS!, "loki: safe to merge\n"); // the label the earlier, hopeful result put on the pull request and the issue
 const L = await settle(`Ann's note above.\n\n${first}\nAnn's note below.`);
 res("late: a failure found after the pull request opened takes its place in the body; what a person wrote stays", L.miss.length === 0 && first.includes("- **Next:** Wait: Loki is running the whole test suite") && L.body.includes("## Loki: PARTIAL\n") && !L.body.includes("Wait: ") && L.body.split("<!-- loki-result ").length === 2 && L.body.startsWith("Ann's note above.") && L.body.trimEnd().endsWith("Ann's note below.") && L.body.includes("a check fails with this change and passes without it: full suite: api") && L.body.includes("already failing without this change: full suite: web"), L);
-res("late: the title, the label, the status and the issue follow the same result, and no second comment or status says another", L.log.includes("--title [PARTIAL] Add multiply (#7)") && L.log.includes(`push status ${"c".repeat(40)} failure PARTIAL: left: a check fails with this change`) && L.log.includes("--add-label loki: needs you") && L.log.includes("--remove-label loki: safe to merge") && readFileSync(join(rd, "status-comment.md"), "utf8").includes("## Loki: PARTIAL") && !/push comment|deep-verify/.test(L.log) && (L.log.match(/push status/g) ?? []).length === 1, L.log);
+res("late: the title, the label, the status and the issue follow the same result, and no second comment or status says another", L.log.includes("--title [PARTIAL] Add multiply (#7)") && L.log.includes(`push status ${"c".repeat(40)} failure PARTIAL: left: a check fails with this change`) && L.log.includes("gh pr edit 9 --repo acme/calc --add-label loki: needs you --remove-label loki: safe to merge") && L.log.includes("gh issue edit 7 --repo acme/calc --add-label loki: needs you --remove-label loki: safe to merge") && readFileSync(join(rd, "status-comment.md"), "utf8").includes("## Loki: PARTIAL") && !/push comment|deep-verify/.test(L.log) && (L.log.match(/push status/g) ?? []).length === 1, L.log);
+rmSync(process.env.L4_LABELS!, { force: true });
 const B = "e10-20261221T000000Z-bb22", bodyB = `Ann's note.\n\n${h.resultBlock({ ...late, run_id: B, label: "VERIFIED", left: [] })}\nCheck it with loki verify ${B}`; writeFileSync(join(rd, "status-comment.md"), "B's");
 const other = await settle(bodyB); process.env.L4_FENCE = "1"; const fenced = await settle(first); delete process.env.L4_FENCE;
 res("late: an earlier run leaves the body, the title, the label and the issue of a later run's pull request alone", other.body === "" && !/pr-ready|--add-label|issue-comment/.test(other.log) && other.log.includes("push status") && other.miss.some((m) => m.includes(B)) && readFileSync(join(rd, "status-comment.md"), "utf8") === "B's", other);
@@ -6308,7 +6311,7 @@ const beat = (usd: number | null | undefined): string => o.formatHeartbeatLine({
 res("live: the heartbeat says the dollars so far, or that they are not measured yet, and never a time left", beat(0.42) === "[01:05] implement   waiting on claude session  1m00s  $0.42 so far" && beat(null).endsWith("spend not measured yet") && beat(undefined).endsWith("1m00s") && !("estimateEtaS" in o), beat(0.42));
 void xe;
 TS
-L4U="$(cd "$ROOT/loki-ts" && HOME=/Users/ann L4_LOG="$T/l4/log" L4_PR="$T/l4/pr.json" L4_BODY="$T/l4/body.md" PATH="$T/l4/bin:$PATH" bun "$T/l4/unit.ts" "$ROOT" "$T/l4" 2>&1; echo "EXIT $?")"
+L4U="$(cd "$ROOT/loki-ts" && HOME=/Users/ann L4_LOG="$T/l4/log" L4_LABELS="$T/l4/labels" L4_PR="$T/l4/pr.json" L4_BODY="$T/l4/body.md" PATH="$T/l4/bin:$PATH" bun "$T/l4/unit.ts" "$ROOT" "$T/l4" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$L4U" || { bad "one result: the unit script crashed"; tail -6 <<< "$L4U" | sed 's/^/    | /'; }
 while IFS= read -r line; do case "$line" in "OK "*) ok "one result, ${line#OK }" ;; "NO "*) bad "one result, ${line#NO }" ;; esac; done <<< "$L4U"
 [ "$(grep -c '^OK ' <<< "$L4U")" = 33 ] || bad "one result: $(grep -c '^OK ' <<< "$L4U") of 33 legs passed"

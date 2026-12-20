@@ -889,7 +889,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     let k = 0; const log = new ev.EventLog(join(dir, "events.jsonl"), s.id, () => new Date(Date.parse(s.at) + 1000 * k++).toISOString());
     log.append("run.started", null, { change_id: s.change ?? ref.id, branch: `loki/${s.id}`, ...(s.issue === null ? {} : { issue_ref: s.issue ?? ISSUE }) });
     if (s.session !== false) log.append("session.started", "implement", { session_id: "x" });
-    for (const st of s.settled ?? ["intake", "implement", "verify", "commit", "seal"]) log.append("stage.completed", st as never, st === "intake" ? { title: "Add paging", task: "t", task_sha256: "aa", source: "issue" } : {});
+    for (const st of s.settled ?? ["intake", "implement", "verify", "commit", "seal"]) log.append("stage.completed", st as never, st === "intake" ? { title: "Add paging", task: "t", task_sha256: "aa", asked_sha256: wr.askedSha("t"), source: "issue" } : {});
     if (s.pr) log.append("pr.opened", "pr", { url: PR });
     const v = s.end === null ? null : (s.end ?? { verdict: "VERIFIED", cost_usd: 1 });
     if (v) log.append("run.completed", null, { ...v, pr_url: s.pr ? PR : null });
