@@ -739,8 +739,13 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const says = (id: number, body: string) => ({ id, in_reply_to_id: 5, body, user: { login: "alice" } });
     const read = async (threads: object[]) => { const m = await pl.refreshPr(workWith(null, []), forge({ state: "open", merged_at: null, head: H }, { threads }).gh); return [m.items.map((i: { cause: string }) => i.cause), wk.nextStep({ ...workWith(null, []), ...m }).kind, m.items.some((i: { what: string; raw: string }) => /yes, do it/.test(`${i.what} ${i.raw}`))]; };
     eq(await read([thread, held, says(7, "yes, do it")]), [["change"], "continue_pr", true], "answered by a person");
-    eq(await read([thread, says(6, "yes, do it"), { ...held, id: 8 }]), [["person"], "wait", false], "the answer came before Loki's last try");
+    eq(await read([thread, says(6, "yes, do it"), { ...held, id: 8 }]), [["person"], "wait", true], "the answer came before Loki's last try");
     eq(await read([thread, held, says(7, "noted <!-- loki-receipt -->")]), [["person"], "wait", false], "Loki's own text");
+    // Words written while Loki worked (id 6, its reply 8 had read up to 5) open it too; once the branch moved they still go with the comment; a bot's words are never read.
+    const worked = { ...held, id: 8, body: held.body + pl.readMark(5) };
+    eq(await read([thread, says(6, "yes, do it"), worked]), [["change"], "continue_pr", true], "written while the attempt ran");
+    eq(await read([thread, { ...held, body: pl.heldMark("f".repeat(40)) }, says(7, "yes, do it")]), [["change"], "continue_pr", true], "the branch moved since");
+    eq(await read([thread, held, { ...says(7, "yes, do it"), user: { login: "helper[bot]", type: "Bot" } }]), [["person"], "wait", false], "a bot");
   });
   await leg("O14 followPr stores what it read: the record knows the pull request merged, one outcome line is added, and a look that learns nothing adds none", async () => {
     const { dir } = rr.repoRecord(mkRepo("o14", true, "https://github.com/acme/o12.git"));
