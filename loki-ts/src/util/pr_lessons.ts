@@ -1001,9 +1001,15 @@ export async function openReviewComments(gh: GhClient, repo: string, num: number
   const heldAt = (b: string, reviewId?: number): boolean => o.head !== undefined && b.includes(heldMark(o.head, reviewId));
   const settles = (b: string, reviewId?: number): boolean => addressed(b, reviewId) || heldAt(b, reviewId); // an addressed reply, or a held reply at this head
   const repliesTo = (test: (b: string) => boolean) => new Set(all.filter((c) => c.in_reply_to_id && test(String(c.body ?? ""))).map((c) => Number(c.in_reply_to_id)));
-  const answered = repliesTo((b) => settles(b)), fixed = repliesTo((b) => addressed(b));
+  const fixed = repliesTo((b) => addressed(b)), answered = repliesTo((b) => settles(b)), again = new Map<number, string[]>();
+  // A person who writes in the thread after Loki could not finish it asks again: their words are read with the comment, and it is open again.
+  for (const root of answered) if (!fixed.has(root)) {
+    const thread = all.filter((c) => Number(c.in_reply_to_id) === root), last = Math.max(...thread.filter((c) => heldAt(String(c.body ?? ""))).map((c) => Number(c.id)));
+    for (const c of thread) { const b = String(c.body ?? ""); if (Number(c.id) > last && b.trim() !== "" && !b.includes(LOKI_TEXT) && (!o.canWrite || await o.canWrite(String(c.user?.login ?? "")))) again.set(root, [...(again.get(root) ?? []), b]); }
+    if (again.has(root)) answered.delete(root);
+  }
   const roots = all.filter((c) => !c.in_reply_to_id && Number.isInteger(c.id));
-  const asItem = (c: Record<string, any>) => ({ id: c.id as number, body: String(c.body), path: String(c.path ?? ""), line: Number.isInteger(c.line) ? (c.line as number) : null, url: String(c.html_url ?? ""), author: String(c.user?.login ?? ""), kind: "thread" as const, hunk: String(c.diff_hunk ?? "").slice(-1500) });
+  const asItem = (c: Record<string, any>) => ({ id: c.id as number, body: [String(c.body), ...(again.get(c.id as number) ?? []).map((b) => `Later in the same thread: ${b}`)].join("\n\n"), path: String(c.path ?? ""), line: Number.isInteger(c.line) ? (c.line as number) : null, url: String(c.html_url ?? ""), author: String(c.user?.login ?? ""), kind: "thread" as const, hunk: String(c.diff_hunk ?? "").slice(-1500) });
   const live = roots.filter((c) => { const b = String(c.body ?? ""); return b.trim() !== "" && !b.includes(LOKI_TEXT) && !resolved.has(c.id); });
   const items: OpenComment[] = live.filter((c) => !answered.has(c.id)).map(asItem);
   const held: OpenComment[] = live.filter((c) => answered.has(c.id) && !fixed.has(c.id)).map(asItem); // Loki tried and the request is still undone at this head

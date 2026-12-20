@@ -735,6 +735,12 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
       const m = await pl.refreshPr(workWith(null, []), forge({ state: "open", merged_at: null, head: H }, o).gh), st = wk.nextStep({ ...workWith(null, []), ...m });
       eq([what, m.items.map((i: { cause: string }) => i.cause), m.items.every((i: { kind: string }) => id.endsWith(i.kind)), st.kind, /^https:\/\/\S+ waits for you: \S/.test(st.say)], [what, ["person"], true, "wait", true], what);
     }
+    // A person's answer in that thread opens it again, and their words go with it; Loki's own later text does not, nor does an answer under a thread Loki finished.
+    const says = (id: number, body: string) => ({ id, in_reply_to_id: 5, body, user: { login: "alice" } });
+    const read = async (threads: object[]) => { const m = await pl.refreshPr(workWith(null, []), forge({ state: "open", merged_at: null, head: H }, { threads }).gh); return [m.items.map((i: { cause: string }) => i.cause), wk.nextStep({ ...workWith(null, []), ...m }).kind, m.items.some((i: { what: string; raw: string }) => /yes, do it/.test(`${i.what} ${i.raw}`))]; };
+    eq(await read([thread, held, says(7, "yes, do it")]), [["change"], "continue_pr", true], "answered by a person");
+    eq(await read([thread, says(6, "yes, do it"), { ...held, id: 8 }]), [["person"], "wait", false], "the answer came before Loki's last try");
+    eq(await read([thread, held, says(7, "noted <!-- loki-receipt -->")]), [["person"], "wait", false], "Loki's own text");
   });
   await leg("O14 followPr stores what it read: the record knows the pull request merged, one outcome line is added, and a look that learns nothing adds none", async () => {
     const { dir } = rr.repoRecord(mkRepo("o14", true, "https://github.com/acme/o12.git"));
