@@ -19,6 +19,7 @@ import type { RunnerName, TestRef } from "../engine10/types.ts"; import { armTim
 import { declaresPythonDep } from "./lock_ecosystems.ts";
 import { UNITTEST_DISCOVER_ARGS } from "./python_build_check.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "./safe_git.ts";
+import { CONNECTION_ENV } from "../engine10/session.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "./redact.ts";
 import { clauseGapOf, extractClauses, weakAssertionNote } from "./spec_file.ts";
 import { langOf, maskCode, symbolSpans } from "./context_pack.ts";
@@ -26,10 +27,12 @@ import { escapeRegex } from "./regex_escape.ts";
 
 /** FC-69: the ONE child env for every harness-run test or verify command. A user's FORCE_COLOR=3 makes node:test, pytest, jest and
  *  friends emit ANSI that defeats line-anchored result parsers; FORCE_COLOR=0 + NO_COLOR=1 keeps the output plain. CI is left as is.
- *  FC-87: the base is token-filtered (GH_TOKEN family and SSH_AUTH_SOCK dropped), so a test command never carries credentials whatever the parent. */
+ *  FC-87: the base is token-filtered (GH_TOKEN family and SSH_AUTH_SOCK dropped), so a test command never carries credentials whatever the parent.
+ *  The person's own database and cache settings are left out, as they are for a session and the proof: a test must never reach the database of the shell
+ *  Loki was started from. */
 export function plainTestEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const e: Record<string, string> = {};
-  for (const [k, v] of Object.entries(tokenFreeEnv(base))) if (typeof v === "string") e[k] = v;
+  for (const [k, v] of Object.entries(tokenFreeEnv(base))) if (typeof v === "string" && !CONNECTION_ENV.test(k)) e[k] = v;
   e["FORCE_COLOR"] = "0"; e["NO_COLOR"] = "1";
   e["CI"] = "1"; // SAME-ENV-AS-BASE: the base runs (repo_profile.ts shellRunner, asyncShellRunner) set CI=1, and pytest prints its short summary untruncated only under CI; a head run without it read "FAILED id - Mod..." where base read the whole error, so a failure identical on base looked different (realpr 10 on 11.200.0)
   e["NX_DAEMON"] = "false"; // an Nx daemon outlives the check and keeps rewriting files (pnpm-lock.yaml) after the commit stage
@@ -2718,14 +2721,7 @@ export function firstFileLineAnchor(desc: string): string | null {
 // ---------- one result per check, per tree ----------
 /** What a check result belongs to. tree: util/safe_git.ts resultTree. cwd: relative to the repository, "." for its root. command: the line with its leading
  *  VAR=value words taken out. vars: the NAMES of the variables set for it, sorted, never a value.
- *  How verify gets a check's variables and services today: it does not. Every verify check runs with plainTestEnv(): the caller's own environment less the
- *  GitHub tokens, so a DATABASE_URL in the operator's shell reaches the test, while a session and the proof have those names blanked (session.ts
- *  CONNECTION_ENV). verify reads no env card, so a Postgres off PATH is not found, and it starts no service. The proof does both: the kit (loki-check.sh)
- *  starts a database and a Redis and exports their addresses, and the session's script passes them under the name the test reads. In run
- *  e10-20261220T010059Z-afed that name was ONCALL_IT_DATABASE_URL, which no list of Loki's holds: the test skipped itself in verify ("not run") and passed in
- *  the proof on the same files. So a result the proof has for the same tree and command is read first; else the names come from the proof's command line or
- *  the test file, and the services from stack_tools.ts readEnvCardFile. Note that the kit prints a command cut at 200 characters (proof_rerun.ts
- *  PROOF_HELPER), which in that run cut off the test file's name: the writer of a proof record needs the whole command. */
+ *  A test file's record carries its path as `name`: the proof runs it with another command than verify would, on the same tree (proof_rerun.ts testFileResult). */
 export interface CheckKey { tree: string; cwd: string; command: string; vars: string[] }
 export interface CheckRecord extends CheckKey { v: 1; name: string; by: "proof" | "verify" | "seal"; result: "pass" | "fail" | "not_run"; n: number | null; seconds: number | null /* measured for this check alone, else null */; reason?: string; at: string }
 const INLINE_VAR = /^([A-Za-z_]\w*)=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*\s+/;

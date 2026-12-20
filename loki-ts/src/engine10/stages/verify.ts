@@ -16,7 +16,7 @@ import { LINE_FALLBACK_COUNT, lineVerdict, UNMEASURED_REASON, failureLines, venv
 import { WALL_COMPILE_REASON, wallOwnedFailure } from "../../util/wall_owned.ts"; import { isHoldoutCheck, recordHoldoutTriage, stageHoldout } from "../../util/holdout.ts";
 import { defaultBudgetsOn, cmdSilenceS, type ImplementExit, type RunContext, type RunnerName, type Stage, type StageResult, type TestRef, STAGE_BUDGETS } from "../types.ts";
 import type { ProjectApi } from "../../project_model/api.ts"; import { groupByPackage, loadProjectApi } from "../../project_model/resolve.ts";
-import { readReport, reportArgs, reportSource, structuredResultsMode } from "../../util/test_report.ts"; import { pruneQuarantine, readQuarantine, writeQuarantine } from "../../util/failure_memory.ts"; import { addedLines, checklistCmdOn, checklistMode, firedItems, readChecklist, runChecklist, type ChecklistResult } from "../../features/checklist.ts"; import { repoCacheDir, repoKey } from "../cache.ts"; import { ruleMode } from "../closure.ts"; import { safeGit } from "../../util/safe_git.ts"; import { testFileWeakened } from "../../util/test_guard.ts"; import { baseDepsLinker, baseDepsView, depsListing, linkWorkspaceMembers, envChangedSince, depsGoneSince, manifestBlocksBaseLink, zeroGate, zeroOnBase, type ZeroGate, guardEnv, harnessCmdBegin } from "../../util/base_guard.ts"; import { fullSuiteSpecs, type SuiteSpec } from "../../project_model/package_suite.ts"; import { asyncShellRunner, baseTscRecorded, recordBaseTsc, changedForLines, baseRedIds, headRerunOn, passedOnRerun, baseOnDemandOn, baselineSuiteOnDemand, writeBaselineRecord, TOUCHED_RED, collateralOnBaseline, collateralSameOnRerun, COLLATERAL_RERUN_LINE, touchedRedOnBase, attribute, attributeFullSuite, holdsPartial, exogenousHeldLine, couldNotRun, couldNotRunIfProved, missingTool, unrunnableCheckOn, unrunnableExternalOn, unrunnableSuites, exogenousRedOn, exogenousState, type ExogenousAttribution, baseRedById, baseUnstarted, staticPreExisting, whyFullSuiteNotExcused, type StaticTool } from "../../runner/repo_profile.ts"; import { lokiEnvNotes } from "../../util/check_result.ts"; import { lokiVenvNotes } from "../../project_model/install.ts";
+import { ranNoTest, settleCheck, testFileResult } from "../proof_rerun.ts"; import { resultTree } from "../../util/safe_git.ts"; import { readReport, reportArgs, reportSource, structuredResultsMode } from "../../util/test_report.ts"; import { pruneQuarantine, readQuarantine, writeQuarantine } from "../../util/failure_memory.ts"; import { addedLines, checklistCmdOn, checklistMode, firedItems, readChecklist, runChecklist, type ChecklistResult } from "../../features/checklist.ts"; import { repoCacheDir, repoKey } from "../cache.ts"; import { ruleMode } from "../closure.ts"; import { safeGit } from "../../util/safe_git.ts"; import { testFileWeakened } from "../../util/test_guard.ts"; import { baseDepsLinker, baseDepsView, depsListing, linkWorkspaceMembers, envChangedSince, depsGoneSince, manifestBlocksBaseLink, zeroGate, zeroOnBase, type ZeroGate, guardEnv, harnessCmdBegin } from "../../util/base_guard.ts"; import { fullSuiteSpecs, type SuiteSpec } from "../../project_model/package_suite.ts"; import { asyncShellRunner, baseTscRecorded, recordBaseTsc, changedForLines, baseRedIds, headRerunOn, passedOnRerun, baseOnDemandOn, baselineSuiteOnDemand, writeBaselineRecord, TOUCHED_RED, collateralOnBaseline, collateralSameOnRerun, COLLATERAL_RERUN_LINE, touchedRedOnBase, attribute, attributeFullSuite, holdsPartial, exogenousHeldLine, couldNotRun, couldNotRunIfProved, missingTool, unrunnableCheckOn, unrunnableExternalOn, unrunnableSuites, exogenousRedOn, exogenousState, type ExogenousAttribution, baseRedById, baseUnstarted, staticPreExisting, whyFullSuiteNotExcused, type StaticTool } from "../../runner/repo_profile.ts"; import { lokiEnvNotes } from "../../util/check_result.ts"; import { lokiVenvNotes } from "../../project_model/install.ts";
 export const timeoutCarryOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_TIMEOUT_CARRY"] ?? "").trim());
 export const TIMEOUT_CARRY_NOTE = "carried from an earlier verify of this run, not rerun (untouched file)";
 /** TIMEOUT-WAIT: after a check's timeout (or abort) fires, a process still alive this long later is SIGKILLed, so a test that ignores SIGTERM costs its limit, not minutes more. */
@@ -26,7 +26,7 @@ export const KILL_AFTER_MS = 5_000;
 export function carriedTimeouts(prev: readonly VerifyCheck[], tests: readonly TestRef[], changed: readonly string[], keep: ReadonlySet<string>, env: NodeJS.ProcessEnv = process.env): VerifyCheck[] {
   if (!timeoutCarryOn(env)) return [];
   const timedOut = new Map(prev.filter((c) => c.result === "not_run" && /^timed out after /.test(c.reason ?? "")).map((c) => [c.name, c] as const));
-  return tests.flatMap((t) => { const n = testCheckName(t), p = timedOut.get(n); if (!p || changed.includes(t.path) || keep.has(n) || isHoldoutCheck(n)) return []; return [{ name: n, cmd: p.cmd, result: "not_run" as const, duration_s: 0, reason: `${String(p.reason).replace(/; carried from an earlier verify.*$/, "")}; ${TIMEOUT_CARRY_NOTE}` }]; });
+  return tests.flatMap((t) => { const n = testCheckName(t), p = timedOut.get(n); if (!p || changed.includes(t.path) || keep.has(n) || isHoldoutCheck(n)) return []; return [{ name: n, cmd: p.cmd, result: "not_run" as const, reason: `${String(p.reason).replace(/; carried from an earlier verify.*$/, "")}; ${TIMEOUT_CARRY_NOTE}` }]; });
 }
 /** RW-01 NO-ID (LOKI_E10_BASE_ON_DEMAND, default on, =0 opts out): a test check that fails with no parsed test id (the command stops before it reports a
  *  test: hermes-agent#147745, 33 files each failing in 0.06 s with ".venv/bin/python: No module named pytest"; opencode#63152 plugin-migrations) is run
@@ -71,7 +71,7 @@ export interface VerifyCheck {
   name: string;
   cmd: string;
   result: "pass" | "fail" | "not_run" | "flaky"; // ENGINE.md section 5 test.result enum
-  duration_s: number;
+  duration_s?: number; // measured for this check alone; a file run in a batch has none
   reason?: string; n?: number; count?: string; sk?: number; ids?: string[]; first_error?: string; anchor?: string; /* file:line of the first failure, council anchor grammar */ // A-112: failing test ids; A-113: first failing output line, normalized; feeds the stall signature
   interpreter?: Interpreter; // E-98a: which python/ruff this check actually ran on
   secret_matches?: string[]; // SECRET-PUSH: the security scan's secret hits, "<file>:<head line>" (deep.ts runSecretScan); seal and the supervisor refuse the push on them
@@ -161,7 +161,7 @@ export function writeWallFailureTail(runDir: string, failed: { name: string; out
   } catch { return undefined; } // diagnostics only: never alters a verdict
 }
 const isHold = (c: { name: string }): boolean => isHoldoutCheck(c.name); // C-C4b-c: pubHold is the one public shape of a held-out check: result and counts only
-const pubHold = (c: VerifyCheck): VerifyCheck => ({ name: "holdout", cmd: "holdout", result: c.result, duration_s: c.duration_s, ...(c.n !== undefined ? { n: c.n } : {}), ...(c.sk !== undefined ? { sk: c.sk } : {}), ...(c.owner ? { owner: c.owner, reason: "holdout infrastructure failure" } : {}) });
+const pubHold = (c: VerifyCheck): VerifyCheck => ({ name: "holdout", cmd: "holdout", result: c.result, ...(c.duration_s !== undefined ? { duration_s: c.duration_s } : {}), ...(c.n !== undefined ? { n: c.n } : {}), ...(c.sk !== undefined ? { sk: c.sk } : {}), ...(c.owner ? { owner: c.owner, reason: "holdout infrastructure failure" } : {}) });
 /** The one check name a test run gets: runner:path. Provenance (check_result.ts) parses this shape. */
 export const testCheckName = (t: { runner: string; path: string }): string => `${t.runner}:${t.path}`;
 /** FireLater#21: the relevant tests (impacted by a task-named file) that are not the task's own: neither a named test file nor one whose covered stem is a named
@@ -447,14 +447,13 @@ async function runVitestBatches(ctx: RunContext, tests: TestRef[], api: ProjectA
     const classify = (f: FileRun): ReturnType<typeof classifyCheck> => classifyCheck({ kind: "test", ok: f.ok, cut: false, missing: false, out: f.out });
     const failing = g.filter((x) => { const f = first.get(rel(x)); return f !== undefined && classify(f).result === "fail" && classifyRunnerOutput(f.out).kind !== "load_error"; });
     const second = failing.length && !signal.aborted ? await vitestBatch(cwd, failing.map(rel), signal) : null;
-    const share = (Date.now() - t0) / 1000 / g.length;
     for (const x of g) {
       const a = first.get(rel(x)); if (!a) continue;
       const ca = classify(a), b = ca.result === "fail" && failing.includes(x) ? second?.get(rel(x)) : undefined, cb = b ? classify(b) : null;
       const result: VerifyCheck["result"] | null = ca.result === "pass" && (ca.n ?? 0) > 0 ? "pass" : cb?.result === "pass" ? "flaky" : cb?.result === "fail" ? "fail" : null;
       if (!result) continue; // not vouched for: runCheck runs it alone
       const outText = b?.out ?? a.out, anchor = result === "fail" ? firstFileLineAnchor(outText) : null;
-      const check: VerifyCheck = { name: testCheckName(x.t), cmd: x.tc.argv.join(" "), result, duration_s: share, ...(result === "fail" ? { first_error: firstError(outText), ids: failIds(outText), ...(anchor ? { anchor } : {}) } : result === "pass" ? { n: ca.n ?? 0, sk: skipped(a.out) } : {}) };
+      const check: VerifyCheck = { name: testCheckName(x.t), cmd: x.tc.argv.join(" "), result, ...(result === "fail" ? { first_error: firstError(outText), ids: failIds(outText), ...(anchor ? { anchor } : {}) } : result === "pass" ? { n: ca.n ?? 0, sk: skipped(a.out) } : {}) };
       if (result === "fail") { { const cs = crashSignature(outText); if (cs) crashSigs.set(check, cs); const us = unstartedSignature(outText); if (us) unstartedSigs.set(check, us); } excerpts.set(check, failureExcerpt(outText, ctx.repoDir)); failOuts.set(check, outText); failTails.set(check, wallTailOf(outText, ctx.repoDir)); headErrors.set(check, errorsById(outText)); }
       got.set(check.name, check); ctx.emit("test.result", "verify", { ...check }); onCheck(check);
     }
@@ -491,7 +490,7 @@ export async function runGoBatches(ctx: RunContext, tests: TestRef[], api: Proje
     for (const x of g) {
       const own = goFileStream(a.out, new Set(x.names)), cf = classifyCheck({ kind: "test", ok: true, out: own, runner: "go" });
       if (cf.result !== "pass" || (cf.n ?? 0) === 0) continue; // a file whose tests did not all run and pass in the corroborated batch runs alone
-      const check: VerifyCheck = { name: testCheckName(x.t), cmd: x.tc.argv.join(" "), result: "pass", duration_s: share, n: cf.n ?? 0, sk: skipped(own) };
+      const check: VerifyCheck = { name: testCheckName(x.t), cmd: x.tc.argv.join(" "), result: "pass", n: cf.n ?? 0, sk: skipped(own) };
       got.set(check.name, check); ctx.emit("test.result", "verify", { ...check }); onCheck(check);
     }
   }
@@ -1061,12 +1060,21 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const decisive = qs !== null && checks.some((c) => c.result === "fail" && !touchedRed.has(c.name) && !quickReused.includes(c.name) && (keep.has(c.name) || changed.includes(c.name.slice(c.name.indexOf(":") + 1)))); // a blocking, Wall, task-named or touched test is never excused as pre-existing red
     if (!decisive) { await runTests(split.rest); quickReused = reuseNow(); } // QUICK-PRE-RED-REUSE second pass: a check excused earlier is not in keep, so it runs here
     vs?.lap("other selected tests");
+    // A TEST FILE'S OWN RESULT (proof_rerun.ts testFileResult): a file that ran no test because nobody gave it its database or cache. The proof's result for
+    // it on this tree counts here; with none, Loki starts what the file asks for and runs it once, for the files the change itself touches.
+    const unrun = checks.filter((c) => ranNoTest(c) && !wallNames0.has(c.name) && !isHold(c)), tree = unrun.length ? resultTree(ctx.repoDir) : null;
+    for (const c of unrun) {
+      const t = tests.find((x) => testCheckName(x) === c.name); if (!t || !changed.includes(t.path) || signal.aborted) continue;
+      const tc = commandFor(t, ctx.repoDir, api), r = await testFileResult(ctx.repoDir, ctx.runDir, tree, { path: t.path, cmd: tc.cmd, args: tc.args, cwd: tc.cwd }, signal);
+      settleCheck(ctx, "verify", c, r);
+    }
+    vs?.lap("test files that asked for a service");
     const complete = !decisive; // L025: the full suite and the secret scan run in every complete verify, never in a quick one
     const pg = ((ctx.outputs().verify?.failures_grouped ?? []) as { signature: string }[]).map((g) => g.signature), fs = (x: string): boolean => x.startsWith("full suite") || x.startsWith("lint:"), failSigs = (l: { name: string; result: string; first_error?: string; ids?: string[] }[]): string[] => [...new Set(l.filter((c) => c.result === "fail" && !fs(c.name) && !isHoldoutCheck(c.name)).map((c) => failureSignature(c)))].sort(), same = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
     const settle = decisive && pg.some((x) => x.startsWith("full suite")) && same(failSigs(((ctx.outputs().verify?.checks ?? []) as { name: string; result: string; first_error?: string; ids?: string[]; carried?: string }[]).filter((c) => !c.carried)), failSigs(checks.filter((c) => !isHold(c)))); /* compared on every failing check of the last verify, not only those it fed to the fix round: a base-red check excused then still fails now, and must not keep the full suite from rerunning (FireLater#21: a dynamic-import test the change broke was lost from the final verify) */ // L025: the same targeted failures as last time decide a stall only once the suite is known: rerun it (no model session) rather than carry it
     const hold = wall.holdout_dir ? stageHoldout(wall.holdout_dir, ctx.repoDir) : null; if (hold && !hold.missing.length) holdN = hold.tests.length; // P12-05: held-out Wall tests, copied in under neutral names for this run only, blocking (protect), named holdout:N internally and "holdout" in every record that leaves this stage
     try { for (const [i, h] of (hold?.tests ?? []).entries()) { if (signal.aborted) break; const t = h as TestRef, tc = commandFor(t, ctx.repoDir, api); await runCheck(ctx, `holdout:${i + 1}`, tc.cmd, tc.args, signal, checks, { ...(tc.interpreter ? { interpreter: tc.interpreter } : {}), protect: true, opaque: true, ...(tc.pkgRoot !== "." ? { cwd: tc.cwd } : {}) }); publish(); } } finally { hold?.cleanup(); }
-    if (hold?.missing.length) { for (const m of hold.missing) recordHoldoutTriage(ctx.runDir, { check: "holdout:store", result: "not_run", reason: m }); const k: VerifyCheck = { name: "holdout:store", cmd: "holdout", result: "not_run", duration_s: 0, reason: "holdout store unavailable", owner: "harness" }; checks.push(k); ctx.emit("test.result", "verify", { ...pubHold(k) }); } // C-C4b-c: a store failure is a harness/infrastructure failure (not_run, no fix round), never a test failure the fixer sees; the missing-file text stays out of the log
+    if (hold?.missing.length) { for (const m of hold.missing) recordHoldoutTriage(ctx.runDir, { check: "holdout:store", result: "not_run", reason: m }); const k: VerifyCheck = { name: "holdout:store", cmd: "holdout", result: "not_run", reason: "holdout store unavailable", owner: "harness" }; checks.push(k); ctx.emit("test.result", "verify", { ...pubHold(k) }); } // C-C4b-c: a store failure is a harness/infrastructure failure (not_run, no fix round), never a test failure the fixer sees; the missing-file text stays out of the log
     vs?.lap("held-out wall tests");
     const targetNames = new Set([...[...wallTests, ...own].map(testCheckName), ...checks.filter(isHold).map((c) => c.name)]); // FC-21b: Wall and task-named tests, the proof a limit-stopped run needs
     const cfgChanged = [...new Set([...testConfigChanged(ctx.repoDir, ctx.baseSha, changed), ...hiddenConfigChanged(ctx.repoDir, ctx.outputs().intake?.hidden_cfg)])]; // FC-21b: also feeds uncovered_changed; SEAL-CONFTEST-01: ignored configs added or changed since intake count too
@@ -1193,7 +1201,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       const fired = firedItems(rc.items, changed, (f) => addedOf(f).lines);
       if (fired.length) cl = await runChecklist(fired, (f) => addedOf(f).lines, { cmdOn: checklistCmdOn(), changed, lineNo: (f, i) => addedOf(f).nos[i], run: (cmd) => runOnce("bash", ["-c", cmd], ctx.repoDir, signal, {}),
         runBase: async (cmd) => { if (signal.aborted || (deadline !== undefined && Date.now() > deadline - SUITE_MARGIN_MS)) return null; const dir = bt.get(changed, zg0); if (!dir) return null; bt.link(dir); return runOnce("bash", ["-c", cmd], dir, signal, {}); } });
-      if (checklistMode() === "enforce") for (const r of cl.filter((x) => x.result === "fail")) { const k: VerifyCheck = { name: "checklist", cmd: ".loki-checklist.json", result: "fail", duration_s: 0, reason: `${r.id}: ${r.detail}` }; checks.push(k); }
+      if (checklistMode() === "enforce") for (const r of cl.filter((x) => x.result === "fail")) { const k: VerifyCheck = { name: "checklist", cmd: ".loki-checklist.json", result: "fail", reason: `${r.id}: ${r.detail}` }; checks.push(k); }
     }
     vs?.lap("checklist");
     // VERIFY-PLAN V4 (LOKI_E10_E2E_BOOT, off by default): boot the app on the change and on the base tree before the seal (the post-seal app runner, deep.ts runAppBoot).

@@ -6006,6 +6006,61 @@ else bad "RELEASE A What I assumed without a PR gave: $(sed -n '/^Outcome:/,$p' 
 # ---- LANE 2 legs (12.0.0) end ----
 
 # ---- LANE 3 legs (12.0.0) begin ----
+# ONE RESULT PER TREE (proof_rerun.ts testFileResult, cachedRerun). A test that skips itself when nobody gives it a database ran no test in verify while
+# Loki's own run of the proof had run it for real on the same files, and the person was told to run it by hand. The kit, the proof run and bun test are the
+# real ones; initdb, pg_ctl and redis-server are stand-ins on PATH. Plants (each makes the named leg fail):
+#  P1. testFileResult: drop `r.tree === tree &&` (OP2: a result of other files is copied).
+#  P2. cachedRerun: compare with "" in place of resultTree (OP3: the proof runs again on an unchanged tree).
+#  P3. proofTestRuns: drop the failedCount test (OP4: a run whose tests failed behind a pipe counts).
+#  P4. check_result.ts plainTestEnv: drop the CONNECTION_ENV test (OP6: the person's database address reaches a test).
+OPD="$T/oneproof"; mkdir -p "$OPD/bin" "$OPD/run" "$OPD/repo/api/tests"
+printf '#!/bin/sh\necho "$@" >> "%s/svc.log"\nexit 0\n' "$OPD" | tee "$OPD/bin/initdb" "$OPD/bin/pg_ctl" > "$OPD/bin/redis-server"; chmod +x "$OPD/bin/"*
+cat > "$OPD/repo/api/tests/alerts.test.ts" <<'TS'
+import { expect, test } from "bun:test";
+const url = process.env.ALERTS_IT_DATABASE_URL;
+test.skipIf(!url)("stores an alert", () => { expect(url).toStartWith("postgres://"); });
+TS
+printf '{"name":"op","private":true}\n' > "$OPD/repo/package.json"
+printf 'import { test } from "bun:test";\ntest("x", () => { throw new Error("no"); });\n' > "$OPD/repo/api/tests/bad.test.ts"
+git -C "$OPD/repo" init -q -b main; git -C "$OPD/repo" config user.name e2e; git -C "$OPD/repo" config user.email e2e@example.invalid
+git -C "$OPD/repo" add -A; git -C "$OPD/repo" commit -q -m base
+cat > "$OPD/run/loki-proof.sh" <<'SH'
+. "$LOKI_SCRATCH/loki-check.sh"
+echo ran >> "$OP_COUNT"
+API="$PWD/api"
+loki_cmd 1 "an alert is stored in a real database" bash -c "cd '$API' && env -u REDIS_URL ALERTS_IT_DATABASE_URL='postgres://x@127.0.0.1:1/y' bun test ./tests/alerts.test.ts 2>&1 | tail -25"
+loki_cmd 2 "behind a pipe" bash -c "cd '$API' && bun test ./tests/bad.test.ts 2>&1 | tail -25"
+SH
+cat > "$T/oneproof.ts" <<'TS'
+import { appendFileSync, readFileSync, existsSync } from "node:fs";
+const S = process.env.OP_SRC!, D = process.env.OPD!, R = `${D}/repo`, RUN = `${D}/run`;
+const pr = await import(`${S}/engine10/proof_rerun.ts`), cr = await import(`${S}/util/check_result.ts`), sg = await import(`${S}/util/safe_git.ts`);
+const t = { path: "api/tests/alerts.test.ts", cmd: "bun", args: ["test", "./tests/alerts.test.ts"], cwd: `${R}/api` }, env = process.env; process.env.PATH = `${D}/bin:${process.env.PATH}`;
+const out: Record<string, unknown> = {}, runs = (): number => readFileSync(process.env.OP_COUNT!, "utf8").split("\n").filter(Boolean).length;
+const first = await pr.rerunProof(R, RUN), tree = sg.resultTree(R);
+const a = await pr.testFileResult(R, RUN, tree, t, undefined, env);
+out.op1 = `${first.proved},${a.ran?.by},${a.ran?.n},${a.ran?.cwd},${a.ran?.vars.join("+")},${a.ran?.command}`;
+const e: unknown[] = [], c = { name: `bun:${t.path}`, result: "not_run", n: 0, reason: cr.NO_TESTS_REASON + " (ran 0 tests, empty or all skipped)" };
+pr.settleCheck({ emit: (ty: string, st: string, d: Record<string, unknown>) => e.push([ty, st, d.settled, d.by]) }, "verify", c, a); out.op1b = `${c.result},${c.n},${"reason" in c},${JSON.stringify(e)}`;
+const again = pr.cachedRerun(R, RUN); out.op3 = `${again?.reused},${again?.proved},${runs()}`;
+out.op4 = cr.readChecks(RUN).filter((r: { name: string }) => r.name.endsWith("bad.test.ts")).length;
+appendFileSync(`${R}/package.json`, "\n"); const t2 = sg.resultTree(R), n0 = cr.readChecks(RUN).length;
+const b = await pr.testFileResult(R, RUN, t2, t, undefined, env); // other files: the proof's result is not theirs; Loki starts the database the file asks for
+out.op2 = `${tree !== t2},${b.ran?.by},${b.ran?.n},${b.ran?.vars.join("+")},${cr.readChecks(RUN).length - n0},${existsSync(`${D}/svc.log`)},${pr.cachedRerun(R, RUN) === null}`;
+appendFileSync(`${R}/package.json`, "\n"); const f = await pr.testFileResult(R, RUN, sg.resultTree(R), { ...t, cmd: "/usr/bin/false" }, undefined, env);
+out.op5 = `${f.ran},${f.why}`;
+process.env.DATABASE_URL = "postgres://prod"; process.env.APP_MODE = "x"; const pe = cr.plainTestEnv(); out.op6 = `${"DATABASE_URL" in pe},${pe.APP_MODE}`;
+console.log(JSON.stringify(out));
+TS
+OP="$(cd "$ROOT/loki-ts" && OP_SRC="$ROOT/loki-ts/src" OPD="$OPD" OP_COUNT="$OPD/count" bun "$T/oneproof.ts" 2>"$OPD/err" | tail -1)"
+opv() { python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.argv[2]))' "$OP" "$1" 2>/dev/null || tail -3 "$OPD/err"; }
+case "$(opv op1)" in "2,proof,1,api,ALERTS_IT_DATABASE_URL,bun test ./tests/alerts.test.ts") ok "one proof OP1: a test file the proof ran on this tree has its real result, with its own command, folder and variable names" ;; *) bad "OP1: got $(opv op1)" ;; esac
+[ "$(opv op1b)" = 'pass,1,False,[["item.settled","verify",true,"check"]]' ] || [ "$(opv op1b)" = 'pass,1,false,[["item.settled","verify",true,"check"]]' ] && ok "one proof OP1: the check reads pass with its count, and the log says which check settled it" || bad "OP1b: got $(opv op1b)"
+[ "$(opv op2)" = "true,verify,1,ALERTS_IT_DATABASE_URL,1,true,true" ] && ok "one proof OP2: on other files the proof's result is not used; Loki starts the database the test asks for and runs it once" || bad "OP2: got $(opv op2)"
+[ "$(opv op3)" = "true,2,1" ] && ok "one proof OP3: the proof runs once per tree; the second reader gets the stored result" || bad "OP3: got $(opv op3)"
+[ "$(opv op4)" = 0 ] && ok "one proof OP4: a failing run behind a pipe that exits 0 is no result for the test file" || bad "OP4: got $(opv op4)"
+case "$(opv op5)" in "null,Loki started an empty PostgreSQL for it (ALERTS_IT_DATABASE_URL) and it "*) ok "one proof OP5: a test that still cannot run says what was started for it, never a guess" ;; *) bad "OP5: got $(opv op5)" ;; esac
+[ "$(opv op6)" = "false,x" ] && ok "one proof OP6: the person's own database address never reaches a test Loki runs" || bad "OP6: got $(opv op6)"
 # ---- LANE 3 legs (12.0.0) end ----
 
 # ---- LANE 4 legs (12.0.0) begin ----
