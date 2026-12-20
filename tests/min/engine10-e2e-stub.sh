@@ -706,11 +706,11 @@ seal = next((e["seq"] for e in ev if e["type"] == "log.sealed"), None)
 st = next((e["seq"] for e in ev if e["type"] == "run.started"), None)
 ls = [e for e in ev if e["type"] == "change.linked"]
 print(len(ls), json.dumps(ls[0]["data"], sort_keys=True) if ls else "-", "before-seal" if ls and seal is not None and all(e["seq"] < seal for e in ls) else "no-seal-order",
-      "after-started" if ls and st is not None and ls[0]["seq"] == st + 1 else "not-next")' "$RUNDIR/events.jsonl" 2>/dev/null || echo "no-log"; }
+      "after-started" if ls and st is not None and all(e["type"] == "work.step" for e in ev if st < e["seq"] < ls[0]["seq"]) else "not-next")' "$RUNDIR/events.jsonl" 2>/dev/null || echo "no-log"; }
 LOKI_CHANGE_LINK='{"rel":"request","ref":"pagerduty:Q1ABC","url":"https://acme.pagerduty.com/incidents/Q1ABC"}' run_engine done
 lk="$(links)"; vr="$(verify_run)"
 [ "$lk" = '1 {"ref": "pagerduty:Q1ABC", "rel": "request", "url": "https://acme.pagerduty.com/incidents/Q1ABC"} before-seal after-started' ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && [ "${vr%% *}" = 0 ] \
-    && ok "D2: LOKI_CHANGE_LINK is recorded once as change.linked right after run.started, before the seal; the run seals VERIFIED and verifies" || bad "D2: valid LOKI_CHANGE_LINK gave '$lk', verify '$vr'"
+    && ok "D2: LOKI_CHANGE_LINK is recorded once as change.linked right after run.started (only the work.step line may sit between), before the seal; the run seals VERIFIED and verifies" || bad "D2: valid LOKI_CHANGE_LINK gave '$lk', verify '$vr'"
 LOKI_CHANGE_LINK='{"rel":"merge-now","ref":"pagerduty:Q1ABC"}' run_engine done
 lk="$(links)"
 [ "${lk%% *}" = 0 ] && grep -q 'ignoring LOKI_CHANGE_LINK (rel must be one of' <<< "$OUT" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" \
@@ -917,8 +917,8 @@ if [ -n "$CAP" ]; then
     E2E_STUB_USAGE=10 run_engine done --max-cost "$CAP"
     [ "$RC" -eq 6 ] && ok "capped run: cap \$$CAP, exit 6" || { bad "capped run: exit $RC (want 6) with cap $CAP"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
     grep -Eq '^Outcome:[[:space:]]+PARTIAL' <<< "$OUT" && ok "capped run prints Outcome: PARTIAL, never VERIFIED" || bad "capped run did not print Outcome: PARTIAL"
-    grep -Eq '^Reason:[[:space:]]+cost/time cap reached' <<< "$OUT" && ok "capped run names the cap as the reason" || bad "capped run does not name the cap as the reason"
     CAPTXT="$(python3 -I -c 'import sys; print("%.2f" % float(sys.argv[1]))' "$CAP")"
+    grep -Fxq "Left:       it reached the cost limit you set (\$$CAPTXT)" <<< "$OUT" && ! grep -Eq '^Reason:' <<< "$OUT" && ok "capped run names the cost limit it reached on the Left row, with the amount set" || bad "capped run does not name the cost limit on the Left row: $(grep -E '^(Left|Reason):' <<< "$OUT")"
     grep -q 'estimate: no history here' <<< "$(grep -F "cap \$$CAPTXT (--max-cost)" <<< "$OUT")" && ok "start line states the cap and says what is known of the cost before spending" || bad "start line lacks 'cap \$$CAPTXT (--max-cost)' and the quote: $(head -1 <<< "$OUT")"
     git -C "$REPO" show main:calc.ts | grep -q multiply && bad "capped run changed main" || ok "capped run leaves main untouched"
     capid="$(basename "$RUNDIR")"
@@ -1821,7 +1821,6 @@ console.log("hunks=" + JSON.stringify(sr.addedLineNumbers("diff --git a/x b/x\n-
 const fail = (m) => ({ checks: [{ name: "security scan", result: "fail", ...(m === undefined ? {} : { secret_matches: m }) }] });
 console.log("refuse=" + JSON.stringify(s.secretPushRefusal(fail(["a.ts:3"]), "e10-x")) + " high_only=" + JSON.stringify(s.secretPushRefusal(fail([]), "e10-x")) + " unrecorded=" + JSON.stringify(s.secretPushRefusal(fail(undefined), "e10-x")?.matches) + " pass=" + JSON.stringify(s.secretPushRefusal({ checks: [{ name: "security scan", result: "pass" }] }, "e10-x")));
 console.log("title=" + p.prTitle("FAILED", root, "add search", ["security scan"]) + " | " + p.prTitle("FAILED", root, "add search", ["vitest:frontend/src/app/applications/page.test.tsx", "security scan", "lint"]) + " | " + p.prTitle("FAILED", root, "add search") + " | " + p.prTitle("PARTIAL", root, "add search", ["x"]));
-console.log("head=" + JSON.stringify(p.failedHead("FAILED", ["security scan"], ["one reviewer"]).split("\n").slice(0, 3)) + " other=" + JSON.stringify(p.failedHead("PARTIAL", ["x"], ["y"])));
 console.log("wb=" + JSON.stringify(w.commentText({ phase: "failed", verdict: "FAILED", prUrl: "https://github.com/o/r/pull/9", receiptSha256: null, task: "", reason: "failing: security scan" })));
 ' 2>&1)"
 has "unit: bisection finds the flagged config line (a quoted apiKey literal, line 8 here), not the schema lines" "$U" "lines=[7]"
@@ -1831,7 +1830,6 @@ has "unit: a scan failed only by a secure-scan HIGH finding does not refuse" "$U
 has "unit: a failed scan that recorded no matches refuses (fail-safe)" "$U" 'unrecorded=["(where it matched was not recorded)"]'
 has "unit: a passing scan never refuses" "$U" "pass=null"
 has "unit: the FAILED title names the failing check, then how many more" "$U" "title=[FAILED: security scan] add search | [FAILED: vitest:frontend/src/app/applications/... +2] add search | [FAILED] add search | [PARTIAL] add search"
-has "unit: the FAILED body leads with the failing checks; other verdicts get none" "$U" 'head=["## Failing checks","This run sealed FAILED: 1 blocking check still fails. Opened as a draft so the committed work is visible; it is not ready to merge until these pass.","- security scan"] other=""'
 has "unit: the failed writeback names the draft PR" "$U" 'wb="Loki run failed; its committed work is in draft PR https://github.com/o/r/pull/9.\nReason: failing: security scan"'
 # F1 (oc58562, 5 of 5 seeds refused their push): in a source file whose language quotes its string literals, an unquoted tier-2 value that is a dotted
 # chain of identifiers with no digit (record.finish.tokens) is a member expression, not a literal; every other unquoted value still counts (Fable's review). Both scanners (autonomy/lib/secret-scan.sh and autonomy/verify.sh, kept in lockstep) read every case; the values are assembled here.
@@ -2418,8 +2416,7 @@ prb_run() {
     PRB_AFTER="$(prb_state "$REPO")"
 }
 # prb_facts -> "<receipt verdict> <pr.opened count> <draft> <receipt base is origin main: yes|no> <pr_base.mode> <pr_base.target> <pr_files>/<measured_files> <commits pushed past the target> <other.txt pushed: yes|no> <sessions> <files in the pull request, sorted, comma separated; the run's own knowledge file reads RUNFILE>"
-# Knowledge is on by default for a run that opens a pull request (eda8e79c9): the run's one commit also holds .loki-knowledge/KNOWLEDGE.md, its
-# .loki-knowledge/runs/<YYYYMMDD>-<run id>.md and the AGENTS.md pointer, and the receipt measures them, so the counts below include those three files.
+# A run's one commit holds the change alone (the knowledge write is gone): the receipt's files in the pull request and the files it measured are both calc.ts, 1/1.
 prb_facts() {
     python3 -I - "$REPO" "$RUNDIR" "$D" "${1:-main}" <<'PY'
 import json, os, subprocess, sys
@@ -2439,7 +2436,7 @@ print(rec.get("verdict", "none"), len(pr), bool(pr and pr[0]["data"].get("draft"
       "yes" if "other.txt" in files else "no", sum(1 for _ in open(stub)) if os.path.exists(stub) else 0, ",".join(sorted("RUNFILE" if f == runf else f for f in files)) or "none")
 PY
 }
-PRB_OWN=".loki-knowledge/KNOWLEDGE.md,AGENTS.md,RUNFILE,calc.ts" # the run's own files in its pull request: the change and the default knowledge write
+PRB_OWN="calc.ts" # the run's own files in its pull request: the change alone (a run writes no knowledge file into its commit)
 prb_same() { [ "$PRB_BEFORE" = "$PRB_AFTER" ] && ok "$1: the user's branch, its commits, main, the checked-out ref and the untracked file are identical before and after" || { bad "$1: the user's checkout changed"; printf '    | before %s\n    | after  %s\n' "$PRB_BEFORE" "$PRB_AFTER"; }; }
 PRB_LINE="starting from origin/main, not from your branch feature/x, so the pull request holds only this change (use --base-current to build on your branch)"
 
@@ -2452,7 +2449,7 @@ f="$(prb_facts)"; set -- $f
 has "PR-BASE a: the header names the target as the base" "$OUT" "Loki 10 engine, PR target: origin/main, base: origin/main"
 [ "$1 $2 $3" = "VERIFIED 1 False" ] && ok "PR-BASE a: the run is VERIFIED and its pull request opens ready" || { bad "PR-BASE a: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$4 $5 $6" = "yes target-tip origin/main" ] && ok "PR-BASE a: the receipt's base is the origin/main tip and it records the target and the mode" || bad "PR-BASE a: receipt base facts: $f"
-[ "$8" = 1 ] && [ "$9" = no ] && [ "$7" = "4/4" ] && [ "${11}" = "$PRB_OWN" ] && ok "PR-BASE a: the pushed branch holds one commit past main and only the run's own files (calc.ts and the knowledge write), the same count the receipt measured; other.txt is not in it" || bad "PR-BASE a: pushed $8 commit(s), other.txt pushed: $9, files pr/measured $7, files ${11}"
+[ "$8" = 1 ] && [ "$9" = no ] && [ "$7" = "1/1" ] && [ "${11}" = "$PRB_OWN" ] && ok "PR-BASE a: the pushed branch holds one commit past main and only the run's own file (calc.ts), the same count the receipt measured; other.txt is not in it" || bad "PR-BASE a: pushed $8 commit(s), other.txt pushed: $9, files pr/measured $7, files ${11}"
 grep -q '^Base and target: built from ' "$RUNDIR/pr-body.md" 2>/dev/null && ok "PR-BASE a: the pull request body states the base and the target in one line" || bad "PR-BASE a: no 'Base and target:' line in the pull request body"
 prb_same "PR-BASE a"
 
@@ -2462,7 +2459,7 @@ f="$(prb_facts feature/x)"; set -- $f
 has "PR-BASE b: the run says it builds on the branch and targets it" "$OUT" "building on your branch feature/x: the pull request targets feature/x, not main (stacked pull request)"
 has "PR-BASE b: the header names the branch as target and base" "$OUT" "Loki 10 engine, PR target: origin/feature/x, base: feature/x"
 grep -qF 'Stacked on `feature/x`' "$RUNDIR/pr-body.md" 2>/dev/null && ok "PR-BASE b: the push is asked to open the pull request into feature/x (the body's stacked line)" || bad "PR-BASE b: the body has no 'Stacked on feature/x' line"
-[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$5 $6" = "current-branch origin/feature/x" ] && [ "$8" = 1 ] && [ "$7" = "4/4" ] && [ "${11}" = "$PRB_OWN" ] \
+[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$5 $6" = "current-branch origin/feature/x" ] && [ "$8" = 1 ] && [ "$7" = "1/1" ] && [ "${11}" = "$PRB_OWN" ] \
     && ok "PR-BASE b: VERIFIED, and against feature/x the pushed branch holds one commit and only the run's own files, as measured" || { bad "PR-BASE b: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$(grep -cF "$PRB_LINE" <<< "$OUT")" = 0 ] && ok "PR-BASE b: no start-from-main sentence with --base-current" || bad "PR-BASE b: the start-from-main sentence printed with --base-current"
 prb_same "PR-BASE b"
@@ -2499,7 +2496,7 @@ PRB_WHY="the pull request would merge 2 files the label did not measure"
 has "PR-BASE d: the run says before any session that the label will be held" "$OUT" "is not in origin/main: the pull request would carry 1 other commit, so the label is held at PARTIAL and the pull request opens as a draft"
 [ "$1" = PARTIAL ] && grep -qF "$PRB_WHY" "$RUNDIR/receipt.json" && ok "PR-BASE d: the receipt is sealed PARTIAL with the reason" || { bad "PR-BASE d: verdict $1, reason in receipt: $(grep -cF "$PRB_WHY" "$RUNDIR/receipt.json" 2>/dev/null)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$2 $3" = "1 True" ] && ok "PR-BASE d: the pull request opens as a draft" || bad "PR-BASE d: pr.opened $2, draft $3"
-[ "$7" = "6/4" ] && [ "$4" = no ] && [ "${11}" = ".loki-knowledge/KNOWLEDGE.md,AGENTS.md,RUNFILE,calc.ts,extra/notes.md,other.txt" ] && ok "PR-BASE d: the receipt records 6 files in the pull request against 4 measured (the other commit's 2 files are the difference)" || bad "PR-BASE d: files pr/measured $7, base is main: $4, files ${11}"
+[ "$7" = "3/1" ] && [ "$4" = no ] && [ "${11}" = "calc.ts,extra/notes.md,other.txt" ] && ok "PR-BASE d: the receipt records 3 files in the pull request against 1 measured (the other commit's 2 files are the difference)" || bad "PR-BASE d: files pr/measured $7, base is main: $4, files ${11}"
 grep -qF "$PRB_WHY" "$RUNDIR/pr-body.md" && grep -Eq '^## (Not proven|Loki: PARTIAL)' "$RUNDIR/pr-body.md" && ok "PR-BASE d: the pull request body leads with the reason (F2: under the display label head)" || bad "PR-BASE d: the body does not carry the reason under Not proven or the display label head"
 grep -Eq '^Outcome:[[:space:]]+PARTIAL' <<< "$OUT" && ok "PR-BASE d: the console outcome is PARTIAL, the same as the receipt" || bad "PR-BASE d: console outcome: $(grep -m1 '^Outcome:' <<< "$OUT")"
 prb_same "PR-BASE d" # a detached start returns to its commit, detached, after the background deep verify too (branch.json start_sha)
@@ -2530,11 +2527,11 @@ console.log([`forward=${s1.ok}:${s1.pr_files}/${s1.measured_files}:${s1.pr_commi
 prb_run e main
 f="$(prb_facts)"; set -- $f
 grep -qE 'starting from |building on your branch|is not in origin/main' <<< "$OUT" && bad "PR-BASE e: a run from main printed a base sentence" || ok "PR-BASE e: a run from main prints no base sentence"
-[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$4 $5 $6" = "yes head origin/main" ] && [ "$7" = "4/4" ] && [ "$8" = 1 ] && [ "${11}" = "$PRB_OWN" ] \
+[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$4 $5 $6" = "yes head origin/main" ] && [ "$7" = "1/1" ] && [ "$8" = 1 ] && [ "${11}" = "$PRB_OWN" ] \
     && ok "PR-BASE e: VERIFIED, a ready pull request of one commit and only the run's own files, the receipt records base and target with equal counts" || { bad "PR-BASE e: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 PRB_STAGES="$(python3 -I -c 'import json,sys; print(",".join(json.loads(l)["stage"] for l in open(sys.argv[1]) if "\"stage.completed\"" in l))' "$RUNDIR/events.jsonl" 2>/dev/null)"
 [ "$PRB_STAGES" = "intake,plan,implement,verify,commit,seal" ] && ok "PR-BASE e: the stages are the ones a run from main always had ($PRB_STAGES)" || bad "PR-BASE e: stages: $PRB_STAGES"
-grep -q '^## Reviewer brief' "$RUNDIR/pr-body.md" && grep -q '^## What changed and why' "$RUNDIR/pr-body.md" && grep -q '^## Receipt' "$RUNDIR/pr-body.md" && ! grep -q 'Stacked on\|sealed before' "$RUNDIR/pr-body.md" && ok "PR-BASE e: the pull request body keeps its sections and gains no stacked or sealed-before line" || bad "PR-BASE e: pull request body changed shape"
+grep -q '^<!-- loki-result -->' "$RUNDIR/pr-body.md" && grep -q '^## Loki: VERIFIED$' "$RUNDIR/pr-body.md" && grep -q '^- \*\*Left:\*\* nothing$' "$RUNDIR/pr-body.md" && grep -q '^<!-- /loki-result -->' "$RUNDIR/pr-body.md" && ! grep -q '^## Reviewer brief\|^## What changed and why\|^## Receipt' "$RUNDIR/pr-body.md" && ! grep -q 'Stacked on\|sealed before' "$RUNDIR/pr-body.md" && ok "PR-BASE e: the pull request body is the result block alone for a plain VERIFIED run, and gains no stacked or sealed-before line" || bad "PR-BASE e: pull request body changed shape"
 PRB_HEAD="$(awk '/^(Loki 10 engine|model |cap |estimate:)/ && !done { print; next } { done = 1 }' <<< "$OUT")"
 [ "$(grep -c '' <<< "$PRB_HEAD")" -le 3 ] && [ "$(head -1 <<< "$PRB_HEAD")" = "Loki 10 engine, PR target: origin/main, base: main" ] && [ "$(sed -n 2p <<< "$PRB_HEAD" | cut -c1-6)" = "model " ] && ! grep -q 'no dollar cap\|downgrade:' <<< "$PRB_HEAD" \
     && ok "PR-BASE e: the header is at most three lines: target and base, then the model; the no-cap note and downgrades are not in it" || { bad "PR-BASE e: header:"; printf '%s\n' "$PRB_HEAD" | sed 's/^/    | /'; }
@@ -2655,8 +2652,8 @@ except Exception: print("none")' "$RUNDIR/receipt.json"; }
 prb_run bsy-up main
 f="$(prb_facts)"; set -- $f
 [ "$1 $2 $3" = "VERIFIED 1 False" ] && ok "BASE-SYNC up: VERIFIED and a ready pull request, as before" || { bad "BASE-SYNC up: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
-# #765: the result is its own line right under the PR line (engine10/output.ts), no longer folded into the Next line.
-[ "$(grep -cF 'Merges into main: yes' <<< "$OUT")" = 1 ] && [ "$(awk 'p { print; exit } /^PR:/ { p = 1 }' <<< "$OUT")" = "Merges into main: yes" ] && ok "BASE-SYNC up: the result says once, on its own line under the PR line: Merges into main: yes" || bad "BASE-SYNC up: 'Merges into main: yes' is not said once on the line under the PR line"
+# 12.0.0: the result says nothing about the merge when nothing is wrong (a branch that merges is the normal case); only a conflict is said, as the Left row.
+! grep -q 'Merges into main' <<< "$OUT" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && grep -Eq '^Left:[[:space:]]+nothing$' <<< "$OUT" && ok "BASE-SYNC up: the result is VERIFIED with nothing left and says nothing about the merge" || bad "BASE-SYNC up: the result carries a merge line or is not VERIFIED with nothing left: $(grep -E '^(Outcome|Left):|Merges into' <<< "$OUT" | tr '\n' '|')"
 grep -qE '^(base: |conflicts with )' <<< "$OUT" && bad "BASE-SYNC up: a sync start line printed for an up-to-date run" || ok "BASE-SYNC up: no sync start line"
 [ "$(bsy_merge) $(bsy_rec)" = "True pr True" ] && ok "BASE-SYNC up: merge-state.json reads true at the pull request, the receipt's pr_base.branch_merges reads true" || bad "BASE-SYNC up: fact $(bsy_merge), receipt $(bsy_rec)"
 ! grep -q 'does not merge into\|Merges into main: no' "$RUNDIR/pr-body.md" && ok "BASE-SYNC up: the pull request body has no merge line" || bad "BASE-SYNC up: the body carries a merge line"
@@ -2674,7 +2671,7 @@ grep -qE '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && bad "BASE-SYNC moved: the
 # leg clean: the target moves on cleanly: it still merges, so the label stands
 BSY_MOVE=clean BSY_STUB="$FIX/bin/claude" PRB_CLI="$T/bsy-claude" prb_run bsy-clean main
 f="$(prb_facts)"; set -- $f
-[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$(bsy_merge)" = "True pr" ] && has "BASE-SYNC clean: Merges into main: yes" "$OUT" "Merges into main: yes" && ok "BASE-SYNC clean: a clean move keeps VERIFIED and a ready pull request" || bad "BASE-SYNC clean: facts $f, fact $(bsy_merge) (rc $RC)"
+[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$(bsy_merge)" = "True pr" ] && ! grep -q 'Merges into main' <<< "$OUT" && ok "BASE-SYNC clean: a clean move keeps VERIFIED and a ready pull request, and the result says nothing about the merge" || bad "BASE-SYNC clean: facts $f, fact $(bsy_merge) (rc $RC)"
 
 # leg off: LOKI_E10_BASE_SYNC=0 still says the branch does not merge and still holds
 LOKI_E10_BASE_SYNC=0 BSY_MOVE=conflict BSY_STUB="$FIX/bin/claude" PRB_CLI="$T/bsy-claude" prb_run bsy-off main
@@ -2770,7 +2767,7 @@ PY
 # leg resolved: the conflict is the session's first task; resolved, merged by Loki, verified on the merged tree, pushed onto the same draft
 bsy_cont cres conflict 1
 f="$(bsy_cfacts)"; set -- $f
-has "BASE-SYNC continue resolved: the run says the draft is continued" "$OUT" "loki: continuing the draft https://github.com/acme/fixture/pull/9"
+has "BASE-SYNC continue resolved: the run says it goes on with the draft" "$OUT" "loki: Going on with https://github.com/acme/fixture/pull/9: "
 has "BASE-SYNC continue resolved: one start line names the conflict and the first task" "$OUT" "conflicts with main in 1 file; resolving them is the first task"
 [ "$1 $2 $3 $4 $5 $6 $7" = "VERIFIED T True True no merged yes" ] && [ "$8" -ge 1 ] && ok "BASE-SYNC continue resolved: VERIFIED, measured from the target tip, the brief led with the conflict, and the draft branch moved to a merge of the draft head and main (pull request edited, not opened)" || { bad "BASE-SYNC continue resolved: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -10 | sed 's/^/    | /'; }
 [ "$(git -C "$D/origin.git" log --format=%B -1 "$(git -C "$D/origin.git" rev-list --merges -n 1 loki/e10-20261201T000000Z-abcd)" | grep -c '^Loki-Run: e10-')" = 1 ] && ok "BASE-SYNC continue resolved: the merge commit carries the run's trailer" || bad "BASE-SYNC continue resolved: no merge commit with a Loki-Run trailer on the draft branch"
@@ -2800,46 +2797,18 @@ f="$(bsy_cfacts)"; set -- $f
 has "BASE-SYNC continue off: the start line says the conflict is not merged in" "$OUT" "conflicts with main in 1 file; not merged in (LOKI_E10_BASE_SYNC=0)"
 [ "$1 $2 $5 $7" = "PARTIAL B0 yes no" ] && has "BASE-SYNC continue off: the result line still names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts" && ok "BASE-SYNC continue off: measured from the draft base as before, held PARTIAL with the hold, no conflict task" || bad "BASE-SYNC continue off: facts $f (rc $RC)"
 # ---------------------------------------------------------------- BASE-SYNC end
-# ---------------------------------------------------------------- DEEP-POST (FireLater#24 PRs #40 to #43): the poster, not the credential-less worker, posts the deep-verify status
+# ---------------------------------------------------------------- DEEP-POST (FireLater#24 PRs #40 to #43): the poster, not the credential-less worker, settles the end of the last check
+# Its deepPost cases (waits for the worker, posts the comment and the status, trusts only the run's own addendum, the wait cap, bad arguments) are the
+# 'end of the last check' legs of the result unit script above; the comment it used to post is gone, so only the argv and the spawn cases stay here.
 cat > "$T/fl24-deeppost.ts" <<'TS'
-import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 const root = process.argv[2]!, T = process.argv[3]!;
-const dp = await import(root + "/loki-ts/src/engine10/stages/deep.ts"), sup = await import(root + "/loki-ts/src/engine10/supervisor.ts");
+const sup = await import(root + "/loki-ts/src/engine10/supervisor.ts");
 const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") + name);
 const R = join(T, "dpost"); rmSync(R, { recursive: true, force: true });
 const id = "e10-20261114T215737Z-c8f5", run = join(R, ".loki/runs", id); mkdirSync(run, { recursive: true });
-const stub = join(R, "push.sh"), log = join(R, "push.log");
-writeFileSync(stub, '#!/bin/bash\nprintf "%s|" "$@" >> "$STUB_LOG"; printf "pinned=%s\\n" "$_LOKI_PINNED_ORIGIN" >> "$STUB_LOG"\n');
-const sha = "c1be166dcccfd3cf1f425a54f8115599a837a24a";
-writeFileSync(join(run, "receipt.json"), JSON.stringify({ run_id: id, head_sha: sha }));
 writeFileSync(join(run, "events.jsonl"), JSON.stringify({ type: "pr.opened", data: { url: "https://github.com/o/r/pull/40" } }) + "\n");
-const cwd0 = process.cwd(); process.chdir(R);
-const sleeper = (s: number) => spawn("sleep", [String(s)], { stdio: "ignore" });
-try {
-  // the worker is still running: the poster waits for it, then reads the addendum it wrote
-  const w = sleeper(1); setTimeout(() => writeFileSync(join(run, "receipt-addendum-1.json"), JSON.stringify({ run_id: id, status_state: "success", checks: [{ name: "full suite: api", result: "pass" }], not_proven: [] })), 300);
-  const t0 = Date.now(), rc = await dp.deepPost([id, String(w.pid), "https://github.com/o/r.git"], { pushScriptPath: stub, pushExtraEnv: { STUB_LOG: log }, pollMs: 100 });
-  const l = readFileSync(log, "utf8");
-  res("DEEP-POST waits for the worker pid before posting", Date.now() - t0 >= 800);
-  res("DEEP-POST posts the comment to the PR from the pr.opened event", l.includes("comment|--update|40|") && existsSync(join(run, "deep-comment.md")) && readFileSync(join(run, "deep-comment.md"), "utf8").includes("deep verify: success"));
-  res("DEEP-POST posts the final status for the sealed head sha with the addendum's state", l.includes(`status|${sha}|success|`) && rc === 0);
-  res("DEEP-POST passes the pinned origin to the push script", l.includes("pinned=https://github.com/o/r.git"));
-  // the worker died without an addendum: the status is error, never left pending
-  rmSync(join(run, "receipt-addendum-1.json")); writeFileSync(log, "");
-  const w2 = sleeper(0); await new Promise((r) => w2.on("exit", r));
-  await dp.deepPost([id, String(w2.pid), "https://github.com/o/r.git"], { pushScriptPath: stub, pushExtraEnv: { STUB_LOG: log }, pollMs: 50 });
-  res("DEEP-POST a worker that wrote no addendum gets status error, not pending", readFileSync(log, "utf8").includes(`status|${sha}|error|`));
-  writeFileSync(join(run, "receipt-addendum-1.json"), JSON.stringify({ run_id: "e10-other", status_state: "success", checks: [] })); writeFileSync(log, "");
-  await dp.deepPost([id, String(w2.pid), "https://github.com/o/r.git"], { pushScriptPath: stub, pushExtraEnv: { STUB_LOG: log }, pollMs: 50 });
-  res("DEEP-POST an addendum of another run is never trusted (error)", readFileSync(log, "utf8").includes(`status|${sha}|error|`));
-  res("DEEP-POST bad arguments exit 2 and post nothing", (await dp.deepPost(["../x", "1", ""], {})) === 2);
-  // NO-DEFAULT-BUDGET (fable-planner review): with no cap the wait still ends. An unrelated long-lived process on the pid, with the worker's addendum written, posts after the grace.
-  writeFileSync(join(run, "receipt-addendum-1.json"), JSON.stringify({ run_id: id, status_state: "success", checks: [], not_proven: [] })); writeFileSync(log, "");
-  const other = sleeper(60), tq = Date.now(); await dp.deepPost([id, String(other.pid), "https://github.com/o/r.git"], { pushScriptPath: stub, pushExtraEnv: { STUB_LOG: log }, pollMs: 50, waitCapMs: Infinity, addendumGraceMs: 300 }); other.kill();
-  res("DEEP-POST with no wait cap a pid that never exits is left once the addendum has existed for the grace, and the status is posted", Date.now() - tq < 10_000 && readFileSync(log, "utf8").includes(`status|${sha}|success|`));
-} finally { process.chdir(cwd0); }
 const a = sup.deepPostArgv(["/bun", "--smol", "/cli.ts", "engine10", "deep-worker", id, "claude", "sonnet"], "https://github.com/o/r.git", 4242);
 res("DEEP-POST argv reuses the runtime and CLI with run id, worker pid and origin", JSON.stringify(a) === JSON.stringify(["/bun", "--smol", "/cli.ts", "engine10", "deep-post", id, "4242", "https://github.com/o/r.git"]));
 { const calls: { cmd: string; args: string[]; env: NodeJS.ProcessEnv }[] = [], ev: { type: string; data: Record<string, unknown> }[] = [];
@@ -2858,7 +2827,7 @@ rmSync(R, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/fl24-deeppost.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "fl24-deeppost unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 13 ] || bad "fl24-deeppost unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 13"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 5 ] || bad "fl24-deeppost unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 5"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
