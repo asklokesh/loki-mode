@@ -312,7 +312,7 @@ const mk = (i: number, size: string, verdict: string, usd: (number | null)[], s:
   if (o.receipt !== false) writeFileSync(join(d, "receipt.json"), JSON.stringify({ verdict, cost: { usd: usd.includes(null) ? null : usd.reduce<number>((a, u) => a + u!, 0) }, time: { total_s: s } }));
 };
 const none = cp.estimateFor(repo);
-leg("Q5 no finished run: the line says there is no history here, names the flag that sets a limit, and quotes no dollars", cp.startText(none) === "estimate: no history here: no run has finished a build in this repository yet, so the cost is not known; --max-cost <usd> sets a limit" && !cp.startText(none, 5).includes("--max-cost") && cp.quoteAfterSizing({}, runs) === false, cp.startText(none));
+leg("Q5 no finished run: the line says there is no history here, names the flag that sets a limit, and quotes no dollars", cp.startText(none) === "estimate: no history here: no run has finished a build yet, so the cost is not known; --max-cost <usd> sets a limit" && !cp.startText(none, 5).includes("--max-cost") && cp.quoteAfterSizing({}, runs) === false, cp.startText(none));
 mk(1, "large", "VERIFIED", [2], 600); mk(2, "large", "FAILED", [40, 16], 7200); mk(3, "large", "FAILED", [0.6], 120, { receipt: false, child: 0.4 }); mk(4, "small", "PARTIAL", [0.5], 60);
 const est = cp.estimateFor(repo), text = (size?: string, cap = 0) => cp.startText({ ...est, ...(size ? { size } : {}) }, cap);
 leg("Q1 a failed run is in the band, so the quote shows the worst case", text("large") === "estimate: large runs here cost $1.00 to $56.00, typically $2.00, in 2 to 120 min, typically 10 (3 finished runs, failed and stopped ones included)", text("large"));

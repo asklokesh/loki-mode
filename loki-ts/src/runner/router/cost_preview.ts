@@ -47,7 +47,7 @@ export function bandOf(runs: readonly FinishedRun[]): Estimate | null {
   return { runs: usd.length, usd: [Math.min(...usd), Math.max(...usd)], usd_mid: median(usd), wall_s: wall.length ? [Math.min(...wall), Math.max(...wall)] : null, wall_mid_s: wall.length ? median(wall) : null };
 }
 export function estimateFrom(runs: readonly FinishedRun[]): EstimateResult {
-  const est = bandOf(runs); if (!est) return { ok: false, reason: runs.length ? "no finished run here has a measured cost yet" : "no run has finished a build in this repository yet" };
+  const est = bandOf(runs); if (!est) return { ok: false, reason: runs.length ? "no finished run here has a measured cost yet" : "no run has finished a build yet" };
   const by_size: Record<string, Estimate> = {}; for (const size of new Set(runs.flatMap((r) => r.size ?? []))) { const b = bandOf(runs.filter((r) => r.size === size)); if (b) by_size[size] = b; }
   return { ok: true, est, by_size };
 }
