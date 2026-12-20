@@ -1077,6 +1077,21 @@ export function baseMoved(repoDir: string, measuredOn: string, target: string, e
   if (!tip || !SHA40.test(tip)) return null;
   return tip !== measuredOn ? true : stale ? null : false;
 }
+/** Before a stopped or blocked run goes on, its checkout on the run's branch: has the target moved since the run started? Then the target is merged in first and
+ *  the run is measured from there (run_outputs.ts runBaseOverride reads `base_sha` from the run.resumed event), so its label never rests on a base that is gone.
+ *  A conflict is left for the pull request to say and the run goes on where it was. `line`: what to tell the person, when there is something. */
+export function resumeBaseSync(repoDir: string, runId: string, measuredOn: string | null, target: string | null, env: NodeJS.ProcessEnv = process.env): { base_sha: string | null; line: string | null } {
+  if (!measuredOn || !target) return { base_sha: null, line: null };
+  const moved = baseMoved(repoDir, measuredOn, target, env), t = tname(target), branch = `loki/${runId}`;
+  if (moved !== true) return { base_sha: null, line: moved === null && target.startsWith("origin/") && env.LOKI_E10_NO_FETCH !== "1" ? `could not read whether ${t} moved since this run started, so it goes on from the ${t} it started on` : null };
+  const tip = git(repoDir, ["rev-parse", "--verify", "-q", `${target}^{commit}`]), head = git(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]);
+  if (!tip || !head || ok(repoDir, ["merge-base", "--is-ancestor", tip, head])) return { base_sha: tip && head ? tip : null, line: null }; // already in the branch
+  if (!baseSyncOn(env)) return { base_sha: null, line: `${t} moved since this run started; not merged in (LOKI_E10_BASE_SYNC=0)` };
+  const r = intakeBaseMerge(repoDir, runId, branch, head, { target, target_sha: tip, orig_base: measuredOn, conflicts: [] });
+  if (r.ok && r.state === "merged") return { base_sha: tip, line: `${t} moved since this run started; merged in, and everything is checked again on it` };
+  if (r.ok) safeGitSpawn(repoDir, ["merge", "--abort"], { encoding: "utf8", timeout: 120000, repoDrivers: true });
+  return { base_sha: null, line: r.ok ? `${t} moved since this run started and changed the same lines (${fileList(r.conflicts)}), so the run goes on from the ${t} it started on` : `${t} moved since this run started; ${r.why}` };
+}
 /** Intake, after the baseline on the target tip: put the run branch on the draft head and merge the target into it (first parent the draft head, so an
  *  abort lands back on it and the push stays a fast-forward). Clean: one merge commit with the run's trailer. Conflicts: the merge is left in progress with
  *  its markers for the build session. Any other failure: the merge is undone and the run measures from the draft's own base, as before. */

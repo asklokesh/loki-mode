@@ -557,7 +557,14 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     return roundsKept > 0;
   };
   try {
-    let jumped = false, resized = false, stopped: string | null = null;
+    /** ALREADY THERE (stages/plan.ts): the run builds nothing. Its evidence joins intake's record, which the commit, the seal and the result read, and the
+     *  tests that ran on this code are the run's checks. True when the plan found it, on a first run and on one that goes on after a stop alike. */
+    const foundThere = (): boolean => {
+      const p = outputs.plan, stop = p?.stop as import("./already_done.ts").AlreadyStop | undefined; if (p?.already_satisfied !== true || !stop || !outputs.intake) return false;
+      outputs.intake = { ...outputs.intake, already_satisfied: true, evidence: stop.evidence, issue_preflight: { ...(outputs.intake.issue_preflight as Obj | undefined), stop } };
+      outputs.verify = { checks: p.checks ?? [], flaky: [], failures_grouped: [], changed_files: [] }; return true;
+    };
+    let jumped = foundThere(), resized = false, stopped: string | null = null;
     const sigs: string[] = [];
     const sigOf = (d: Obj | undefined, r?: StageResult | null): string => r && r.status !== "completed" ? `verify-crashed-${sigs.length}` : JSON.stringify([...((d?.failures_grouped ?? []) as { signature?: string; carried?: boolean }[]).filter((g) => !g.carried).map((g) => stallSignature(String(g.signature))).sort(), `holdout_failed=${d?.holdout_failed ?? 0}`]); // a crashed or timed-out verify leaves outputs.verify stale: record a marker that never matches (A-113b)
     for (const step of opts.flow ?? FLOW) {
@@ -598,7 +605,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         jumped = true; continue;
       }
       if (outputs.plan?.intent_declined === true) return { outputs, capHit, stopped: "intent declined" }; // T3: user answered n at the intent card
-      if (todo.some((n, i) => mustJump(n, results[i] ?? null))) { jumped = true; continue; }
+      if ((todo.includes("plan") && foundThere()) || todo.some((n, i) => mustJump(n, results[i] ?? null))) { jumped = true; continue; }
       if (todo[0] === "verify") {
         sigs.push(sigOf(outputs.verify, results[0]));
         let attemptsRan = false;

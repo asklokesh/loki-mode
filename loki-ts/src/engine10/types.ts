@@ -311,7 +311,7 @@ export interface ReceiptCheck {
   cmd: string;
   result: "pass" | "fail" | "not_run";
   owner?: "harness"; // additive: a non-pass check the harness (not the code) owns
-  duration_s: number; provenance?: import("../util/check_result.ts").CheckProvenance; n?: number; count?: string /* FC-FULL-SUITE-EXIT-CODED-SCRIPT */; pre_red?: true; repo_skipped?: true; /* FC-REPO-SKIPPED-TEST-DOWNGRADES: not_run, zero tests on base and head, file untouched; additive */ // FC-PR-BODY-PUBLIC-HYGIENE pre_red: a fail that also fails on base, additive; TEN-GATES-02 provenance, TEN-GATES-03-F1 n (executed test count): additive; absent on older receipts, which still verify byte-stable
+  duration_s?: number /* measured for this check; absent when it was not */; provenance?: import("../util/check_result.ts").CheckProvenance; n?: number; count?: string /* FC-FULL-SUITE-EXIT-CODED-SCRIPT */; pre_red?: true; repo_skipped?: true; /* FC-REPO-SKIPPED-TEST-DOWNGRADES: not_run, zero tests on base and head, file untouched; additive */ // FC-PR-BODY-PUBLIC-HYGIENE pre_red: a fail that also fails on base, additive; TEN-GATES-02 provenance, TEN-GATES-03-F1 n (executed test count): additive; absent on older receipts, which still verify byte-stable
   /** SCAN-WHY: a failed security scan's secret hits ("<file>:<line>", never the matched text; [] when only a secure-scan HIGH finding failed it) and its reason. */
   secret_matches?: string[];
   reason?: string;
@@ -322,6 +322,7 @@ export interface PushRefusal { check: string; matches: string[]; command: string
 export interface Receipt {
   schema: "loki.v10.receipt/1";
   run_id: string;
+  ran_under?: import("../util/run_outputs.ts").RanUnder; // who the run acted for, the policy it was under and what confined its sessions; absent on a receipt of a run that was refused
   task: { source: "text" | "issue"; sha256: string };
   repo: string;
   base_sha: string;
@@ -335,9 +336,8 @@ export interface Receipt {
   models_by_role?: Partial<Record<import("../util/claude_model.ts").Role, string[]>>; tool_calls_skipped?: { call: string; reason: string }[]; fable_raw_api?: string; // ROLE-MODELS: present only when a role is set: the model each role started, in call order
   implement?: { exit: "external"; patch_sha256: string }; // CW-12 B3: present only when no Loki session wrote the code; the receipt names no implementing model
   push_refused?: PushRefusal; // SECRET-PUSH: the security scan matched a secret in an added line, so the run's work must not leave the machine unreviewed
-  not_proven: string[]; not_applicable?: string[]; held_by?: { kind: string; detail: string }[]; // F0: seal's reasons, present only below VERIFIED; // FC-SEAL-NA-AS-UNPROVEN: informational notes (package without tests, no app to boot, not selected by risk tier); never part of any verdict
+  not_proven: string[]; not_applicable?: string[]; held_by?: { kind: string; detail: string; cause: import("./hold_labels.ts").Cause }[]; // F0: seal's reasons, present only below VERIFIED; // FC-SEAL-NA-AS-UNPROVEN: informational notes (package without tests, no app to boot, not selected by risk tier); never part of any verdict
   verified_by?: import("./closure.ts").VerificationStamp; // VERIFY-PLAN V7: always written by seal; optional so older receipts still type
-  observe?: import("./closure.ts").ObservedRule[]; // VERIFY-PLAN V7: observe-mode rules that would have changed the label; absent when none
   failure_classes?: { introduced: string[]; pre_existing: string[]; unknown: { name: string; why: string }[] }; // VERIFY-PLAN V2: absent with LOKI_E10_INTRODUCED=0 or no failing check
   unit_spec?: { sha256: string }; // #317b: present only for a unit run; the sha256 of its canonical spec (id, items, acceptance, writeSet, base)
   spec?: { path: string; sha256: string }; triage?: { class: "implement" | "spec" | "human"; reason: string }; intent_revisions?: { rev: number; source: string | null; actor: string | null; sha: string }[]; // P12-02 (omitted when none); SPEC-FIRST-INTENT: present only when a user spec file drove the run

@@ -38,7 +38,6 @@ export type PrContext = RunContext & {
 };
 export interface PrOptions {
   /** Injectable for tests; defaults to the real script next to this checkout. */
-  onSpawnEnv?: (env: NodeJS.ProcessEnv) => void; // GAME10-05a: receives the exact env object the push script is spawned with
   pushScriptPath?: string; gitlabPushScriptPath?: string; // the GitLab twin (TEN-ADOPTION-09), same injection rule
   secretScanShPath?: string; // PUSH-SCAN: secret-scan.sh override, tests only
 }
@@ -440,7 +439,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
     sha: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, route: typeof seal.route_line === "string" ? seal.route_line : null, template: readPrTemplate(ctx.repoDir), marker: aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model }) }), ctx.repoDir), "utf8");
   const title = prTitle(verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing, result.label); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
   const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
-  const env = pushEnv(ctx.repoDir, pinnedOrigin); opts.onSpawnEnv?.(env);
+  const env = pushEnv(ctx.repoDir, pinnedOrigin);
   const pushedSha = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `${src ?? `refs/heads/${pushBranch}`}^{commit}`]).trim(); } catch { return ""; } })();
   const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}), ...(src ? { src } : {}) }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
   if (!pr.ok && pr.lost && claim) { im!.writeClaim(ctx.runDir, { ...claim, released: true }); } // lost: this run no longer holds it, so nothing releases or compares it later

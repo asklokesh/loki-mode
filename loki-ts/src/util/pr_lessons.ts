@@ -1378,7 +1378,8 @@ export async function refreshPr(w: WorkRecord, gh: GhClient = defaultGh): Promis
     const run_id = pr.run_id ?? "";
     if (out.state !== "open" && out.state !== "draft") return { pr: fresh, items: [...own, ...(out.reverted ? [{ id: `pr:reverted:${out.reverted.sha.slice(0, 12)}`, kind: "reverted", cause: "change" as const, run_id, what: `the merge was reverted on the base branch (${out.reverted.sha.slice(0, 12)}), so this work is not there now`, raw: out.reverted.sha }] : [])], outcome: out };
     if (ref.host !== "github.com") return { pr: fresh, items: w.items, outcome: out };
-    const repo = ref.repo, prJson = JSON.parse(await ghText(gh, ["api", `repos/${repo}/pulls/${ref.number}`])) as Record<string, any>;
+    const repo = ref.repo, look = async (): Promise<Record<string, any>> => JSON.parse(await ghText(gh, ["api", `repos/${repo}/pulls/${ref.number}`])); let prJson = await look();
+    if (prJson["mergeable"] === null) { await new Promise((r) => setTimeout(r, 1500)); prJson = await look(); } // GitHub works the merge state out when it is first asked
     const issueComments = parsePages(await ghText(gh, ["api", "--paginate", `repos/${repo}/issues/${ref.number}/comments`]));
     const { found, more } = await openItemsOf(gh, { repo, num: ref.number }, prJson, issueComments, out.final_head ?? "", new Set());
     const item = (c: OpenComment, cause: "change" | "person") => ({

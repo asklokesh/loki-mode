@@ -262,12 +262,13 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
 }
 
 /** Supervisor entry: reads the fetched issue.json, collects the report and writes <runDir>/issue-preflight.json. GitHub issues only. Never throws; off or unusable input writes nothing. */
-export function runIssuePreflight(a: { repoDir: string; runDir: string }, d: PreflightDeps = {}): PreflightReport | null {
+export function runIssuePreflight(a: { repoDir: string; runDir: string; anyway?: boolean /* --fresh: a merged pull request that covers the issue is reported, and the run builds */ }, d: PreflightDeps = {}): PreflightReport | null {
   if (!issuePreflightOn(d.env ?? process.env)) return null;
   try {
     const i = JSON.parse(readFileSync(join(a.runDir, "issue.json"), "utf8")) as { provider?: unknown; repo?: unknown; number?: unknown; title?: unknown; body?: unknown; created_at?: unknown; comments?: unknown; comments_excluded?: unknown; state?: unknown };
     if (i.provider !== "github" || typeof i.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(i.repo) || typeof i.number !== "number") return null;
     const rep = collectPreflight({ repoDir: a.repoDir, slug: i.repo, number: i.number, title: String(i.title ?? ""), body: String(i.body ?? ""), createdAt: typeof i.created_at === "string" ? i.created_at : "", trustedComments: Array.isArray(i.comments) ? i.comments.length : 0, excludedComments: typeof i.comments_excluded === "number" ? i.comments_excluded : 0, state: typeof i.state === "string" ? i.state : null }, d); // base is HEAD here: the supervisor has not planned the start commit yet; intake re-checks the stop against the real base (confirmPreflightStop)
+    if (a.anyway) delete rep.stop;
     writeFileSync(join(a.runDir, PREFLIGHT_FILE), JSON.stringify(rep, null, 1) + "\n");
     return rep;
   } catch { return null; }
@@ -286,7 +287,7 @@ export function preflightOverturnLine(before: PreflightReport | null, after: Pre
 /** One line for the terminal before any stage runs: the stop, or the open pull requests that say they close the issue. null when there is neither. */
 export function preflightStartLine(r: PreflightReport | null): string | null {
   if (!r) return null;
-  if (r.stop) return `loki: ${r.issue} is already covered: merged pull request #${r.stop.pr} closes it and is on this base; no change is made (LOKI_ISSUE_PREFLIGHT=0 runs anyway)`;
+  if (r.stop) return `loki: ${r.issue} is already covered: merged pull request #${r.stop.pr} closes it and is on this base, so nothing is built`;
   const open = r.prior_art.filter((p) => p.kind === "pr" && p.state === "OPEN" && p.closes === "yes").map((p) => `#${p.number}`);
   return open.length ? `loki: open pull request(s) ${open.join(", ")} say they close ${r.issue}; they are not merged, so the run goes on and names them in its brief, receipt and pull request body (LOKI_ISSUE_PREFLIGHT=0 skips this read)` : null;
 }

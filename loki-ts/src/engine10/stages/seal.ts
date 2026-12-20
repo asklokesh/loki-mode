@@ -5,7 +5,7 @@ import { isOff } from "../../council/role_agents.ts";
 import { roleModelsReceiptBlock } from "../../util/claude_model.ts";
 import { capFenceVerdict, fencedInCommit, fenceNotes, fenceTask, readFenceRecord } from "../../util/config_fence.ts";
 import { maskOutbound, redactSecrets, sanitizeReason } from "../../util/redact.ts";
-import { driftOf, driftOn, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, issueAcceptanceStatus, notAddressedNotes } from "../../util/intent_card.ts"; import { specReceiptBlock } from "../../util/spec_file.ts"; import { triageReceiptBlock } from "../../features/triage.ts"; import { staleAtSeal, staleReason } from "../../util/steer.ts"; import { seededCorpusBlock, intentRevisionsBlock, sealAccuracyBlock } from "../../util/run_outputs.ts"; import { contextCoverageBlock } from "../../util/context_pack.ts";
+import { driftOf, driftOn, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, issueAcceptanceStatus, notAddressedNotes } from "../../util/intent_card.ts"; import { specReceiptBlock } from "../../util/spec_file.ts"; import { ranUnder } from "../../util/run_outputs.ts"; import { triageReceiptBlock } from "../../features/triage.ts"; import { staleAtSeal, staleReason } from "../../util/steer.ts"; import { seededCorpusBlock, intentRevisionsBlock, sealAccuracyBlock } from "../../util/run_outputs.ts"; import { contextCoverageBlock } from "../../util/context_pack.ts";
 import { createHash } from "node:crypto"; import { execFileSync } from "node:child_process"; import { unitSpecReceiptBlock } from "../../features/speed/unit_mode.ts";
 import { existsSync, readdirSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path"; import { aiTrailers } from "../pr_body.ts";
@@ -901,7 +901,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       ...(vLift.length > 0 ? { could_not_run: vLift } : {}),
       ...(ownP ? { own_proof: ((m) => ({ ok: m.ok, steps: m.steps.slice(0, 20), seconds: ownP.seconds, checks_control: ownP.checks_control, checks_without: ownP.checks_without, ...(ownP.built ? { built: true as const } : {}), ...(m.why ? { why: m.why } : {}), ...(ownP.by_item ? { by_item: ownP.by_item } : {}), ...(m.without_checks?.length ? { without_checks: m.without_checks } : {}), ...(m.before?.length ? { before: m.before } : {}),
         ...(ownP.hidden_start ? { hidden_start: ownP.hidden_start } : {}) /* HIDDEN-START (#742): how many steps it took out of the count; the step text it was read from is never on the receipt */ }))(maskOwnProof(ownP)) } : {}), ...(sealSteps.some((s) => s.seconds >= 1 || s.reused) ? { seal_steps: sealSteps.filter((s) => s.seconds >= 1 || s.reused) } : {}), // OWN-PROOF: Loki's run of the proof script in a copy of the checkout without the change
-      run_id: ctx.runId,
+      run_id: ctx.runId, ran_under: ranUnder(ctx.repoDir, ctx.provider),
       task: { source: source === "issue" ? "issue" : "text", sha256: str(o.intake?.task_sha256) ?? "" },
       repo: repo ?? "",
       base_sha: ctx.baseSha,

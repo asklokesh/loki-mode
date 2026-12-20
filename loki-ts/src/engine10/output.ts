@@ -61,6 +61,9 @@ export function outcomeOf(verdict: Verdict, capHit: boolean, stop: string | null
   if (verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED") return verdict;
   return capHit && !sealed ? "BUDGET_STOP" : verdict === "SPEC_CONFLICT" ? "BLOCKED" : stop === "stalled" ? "STALLED" : verdict === "PARTIAL" ? "PARTIAL" : "FAILED"; // FC-21 (d): the Outcome line names the receipt verdict; BUDGET_STOP/STALLED/BLOCKED stay the explicit stop reasons
 }
+/** The outcome a result ends with. `raw` is what the receipt and the stop reason say; what the result itself found goes before it: work that was there already,
+ *  and a label something after the receipt took down (a conflict, a scan that did not finish). */
+export const shownOutcome = (r: RunResult, raw: Outcome): Outcome => r.label === "ALREADY_SATISFIED" ? r.label : raw === "VERIFIED" && r.label !== "VERIFIED" ? "PARTIAL" : raw;
 /** The events of this attempt only: from the last run.started or run.resumed on, so a resumed run never reads a stop an earlier attempt recorded. */
 export const currentAttempt = (ev: readonly EventEnvelope[]): EventEnvelope[] => ev.slice(Math.max(0, ev.findLastIndex((e) => e.type === "run.started" || e.type === "run.resumed")));
 /** USAGE-LIMIT: the provider usage limit this attempt stopped on (the worker's escalated usage_limit stop, machine.ts USAGE_LIMIT_STOP), or null. */

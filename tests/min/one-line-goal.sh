@@ -682,7 +682,7 @@ cat > "$OW/ghbin/gh" <<'SH'
 printf '%s\n' "$*" >> "$OW/gh.log"
 row() { local n="$1" b d s; { read -r b; read -r d; read -r s; } < "$OW/prs/$n"; tail -n +4 "$OW/prs/$n" | B="$b" D="$d" S="$s" N="$n" H="$(git --git-dir "$OW/origin.git" rev-parse "refs/heads/$b" 2>/dev/null)" python3 -I -c '
 import json, os, sys
-e = os.environ; print(json.dumps({"number": int(e["N"]), "title": "t", "headRefName": e["B"], "body": sys.stdin.read(), "url": "https://github.com/acme/one/pull/" + e["N"], "headRepositoryOwner": {"login": "acme"}, "isDraft": e["D"] == "true", "headRefOid": e["H"], "baseRefName": "main", "state": e["S"], "mergedAt": None}))'; }
+e = os.environ; print(json.dumps({"labels": [], "isCrossRepository": False, "updatedAt": "2026-12-02T00:00:00Z", "mergeable": "MERGEABLE", "statusCheckRollup": [], "number": int(e["N"]), "title": "t", "headRefName": e["B"], "body": sys.stdin.read(), "url": "https://github.com/acme/one/pull/" + e["N"], "headRepositoryOwner": {"login": "acme"}, "isDraft": e["D"] == "true", "headRefOid": e["H"], "baseRefName": "main", "state": e["S"], "mergedAt": None}))'; }
 arg() { local want="$1" prev="" a; shift; for a in "$@"; do [ "$prev" = "$want" ] && { printf '%s' "$a"; return; }; prev="$a"; done; }
 find_pr() { local f; for f in "$OW"/prs/*; do [ -f "$f" ] && [ "$(sed -n 1p "$f")" = "$1" ] && [ "$(sed -n 3p "$f")" = OPEN ] && basename "$f"; done; }
 put() { local n="$1" b="$2" d="$3" s="$4" f="$5" t; t="$(cat "$f" 2>/dev/null)"; printf '%s\n%s\n%s\n%s\n' "$b" "$d" "$s" "$t" > "$OW/prs/$n"; }
@@ -703,7 +703,25 @@ esac
 case "$*" in
   "api repos/acme/one --jq .permissions.push") echo true; exit 0 ;;
   "api user"*) echo acme; exit 0 ;;
-  "api repos/acme/one/pulls/"*) n="${2##*/}"; printf 'open\t%s\tacme\n' "$(sed -n 2p "$OW/prs/$n")"; exit 0 ;;
+  "api graphql"*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'; exit 0 ;;
+  "api --method GET "*"/pulls/"*merged_at*) n="${6##*/}"; [ -f "$OW/prs/$n" ] && [ ! -f "$OW/noread" ] || exit 1; row "$n" | python3 -I -c 'import json,sys; r=json.load(sys.stdin); print(json.dumps({"s": "open" if r["state"]=="OPEN" else "closed", "d": r["isDraft"], "m": "2099-01-02T00:00:00Z" if r["state"]=="MERGED" else None, "c": None, "h": r["headRefOid"] or "0"*40, "b": "main"}))'; exit 0 ;;
+  "api --paginate repos/acme/one/pulls/"*"/comments") cat "$OW/threads.json" 2>/dev/null || echo '[]'; exit 0 ;;
+  "api --paginate "*) echo '[]'; exit 0 ;;
+  "api --method GET "*"/commits?"*) echo '[]'; exit 0 ;;
+  *check-runs*--jq*) echo '[]'; exit 0 ;;
+  *check-runs*) cat "$OW/checks.json" 2>/dev/null || echo '{"check_runs":[]}'; exit 0 ;;
+  "api --method GET "*"/compare/"*) echo '{"st":"ahead","a":0,"m":0,"f":0,"ad":0,"de":0,"n":[]}'; exit 0 ;;
+  *"/permission") echo '{"permission":"write"}'; exit 0 ;;
+  "api repos/acme/one/commits/"*"/status") echo '{"statuses":[]}'; exit 0 ;;
+  "api -X POST repos/acme/one/pulls/"*"/replies"*) n="${4%%/comments/*}"; python3 -I - "$OW/threads.json" "${4%/replies}" "${6#body=}" <<'PY'
+import json, sys
+p = sys.argv[1]; c = json.load(open(p)); c.append({"id": 900 + len(c), "in_reply_to_id": int(sys.argv[2].rsplit("/", 1)[1]), "body": sys.argv[3], "user": {"login": "acme"}}); json.dump(c, open(p, "w"))
+PY
+    exit 0 ;;
+  "api -X POST "*) exit 0 ;;
+  "repo clone acme/one "*) git clone -q "$OW/origin.git" "$4" --branch "${*: -1}" && git -C "$4" remote set-url origin https://github.com/acme/one.git; exit $? ;;
+  "api repos/acme/one/pulls/"*"@tsv"*) n="${2##*/}"; printf 'open\t%s\tacme\n' "$(sed -n 2p "$OW/prs/$n")"; exit 0 ;;
+  "api repos/acme/one/pulls/"*) n="${2##*/}"; row "$n" | python3 -I -c 'import json,sys; r=json.load(sys.stdin); print(json.dumps({"number": r["number"], "state": "open" if r["state"]=="OPEN" else "closed", "draft": r["isDraft"], "head": {"ref": r["headRefName"], "sha": r["headRefOid"]}, "base": {"ref": "main"}, "user": {"login": "acme"}, "mergeable": True, "body": r["body"], "created_at": "2026-12-01T00:00:00Z"}))'; exit 0 ;;
   *statuses*) echo '{}'; exit 0 ;;
 esac
 exit 1
@@ -743,7 +761,7 @@ ow "$OWR" start acme/one#7; OW9B="$RC $(grep -c 'could not be reserved on origin
 ow "$OWR" start acme/one#7
 OW1E="$(python3 -I -c 'import json,sys; e=[json.loads(l) for l in open(sys.argv[1])]; print(sum(1 for x in e if x["type"]=="stage.completed" and x["stage"]=="intake"), [x["data"]["step"] for x in e if x["type"]=="work.step"], [x["data"]["ended"] for x in e if x["type"]=="outcome"])' "$OWR/.loki/runs/$OW1/events.jsonl" 2>&1)"
 [ "$RC" = 0 ] && [ "$(ls "$OWR/.loki/runs" | grep '^e10-')" = "$OW1" ] && [ "$OW1E" = "1 ['start'] ['stopped', 'finished']" ] && [ "$(ls "$OW/prs")" = 8 ] && [ "$(sed -n 1p "$OW/prs/8")" = "loki/$OW1" ] && [ "$(ow_rec)" = "finished https://github.com/acme/one/pull/8" ] \
-    && grep -q '^loki: This issue so far: 1 run, ' <<< "$OUT" && grep -q "^loki: Going on with run $OW1 after its [0-9]* settled steps\. To start over instead: loki start acme/one#7 --fresh$" <<< "$OUT" && grep -q '^PR: https://github.com/acme/one/pull/8$' <<< "$OUT" \
+    && grep -q '^loki: This issue so far: 1 run, ' <<< "$OUT" && grep -q "^loki: Going on with run $OW1 after its [0-9]* settled steps\. To start over instead: loki start acme/one#7 --fresh$" <<< "$OUT" && grep -q '^PR: *https://github.com/acme/one/pull/8' <<< "$OUT" \
     && ok "one way in OW1: the next start goes on with the same run, its intake not done again, opens the pull request and says what the issue has cost" \
     || { bad "one way in OW1: rc $RC, runs $(ls "$OWR/.loki/runs" | tr '\n' ' '), events $OW1E, pull requests $(ls "$OW/prs" | tr '\n' ' '), record '$(ow_rec)'"; ow_show; }
 [ "$(git --git-dir "$OW/origin.git" log --format=%an "main..loki/$OW1" 2>/dev/null | sort -u)" = e2e ] && [ -z "$(git --git-dir "$OW/origin.git" for-each-ref refs/loki/)" ] \
@@ -756,8 +774,8 @@ ow_settle "$OWR"
     && ok "one way in OW2: with its pull request open and nothing left, a start ends with 0, one sentence and one next step, and starts no session" || { bad "one way in OW2: rc $RC, sessions $(wc -l < "$OW/stub.log")"; ow_show; }
 
 # OW8
-mv "$OW/prs/8" "$OW/pr8"; : > "$OW/stub.log"; ow "$OWR" start acme/one#7; OW8_OUT="$OUT"; OW8_RC="$RC"; mv "$OW/pr8" "$OW/prs/8"; sed -i.bak '3s/OPEN/MERGED/' "$OW/prs/8" && mv "$OW/prs/8.bak" "$OW/pr8.open"; ow "$OWR" start acme/one#7
-[ "$OW8_RC" = 2 ] && grep -q '^loki: could not read what became of https://github.com/acme/one/pull/8 ' <<< "$OW8_OUT" && [ "$RC" = 0 ] && grep -q '^loki: https://github.com/acme/one/pull/8 already merged this\.$' <<< "$OUT" && [ ! -s "$OW/stub.log" ] && [ "$(ls "$OWR/.loki/runs" | grep -c '^e10-')" = 1 ] \
+sed -i.bak '3s/OPEN/CLOSED/' "$OW/prs/8"; mv "$OW/prs/8.bak" "$OW/pr8"; : > "$OW/noread"; : > "$OW/stub.log"; ow "$OWR" start acme/one#7; OW8_OUT="$OUT"; OW8_RC="$RC"; rm -f "$OW/noread"; mv "$OW/pr8" "$OW/prs/8"; sed -i.bak '3s/OPEN/MERGED/' "$OW/prs/8" && mv "$OW/prs/8.bak" "$OW/pr8.open"; ow "$OWR" start acme/one#7
+[ "$OW8_RC" = 2 ] && grep -q '^loki: could not read what became of https://github.com/acme/one/pull/8, so nothing was started\. ' <<< "$OW8_OUT" && [ "$RC" = 0 ] && grep -q '^loki: https://github.com/acme/one/pull/8 already merged this on 2099-01-02\.$' <<< "$OUT" && [ ! -s "$OW/stub.log" ] && [ "$(ls "$OWR/.loki/runs" | grep -c '^e10-')" = 1 ] \
     && ok "one way in OW8: a merged pull request ends the start with 0, and one whose state cannot be read stops it; neither builds again" || { bad "one way in OW8: unread rc $OW8_RC, merged rc $RC, sessions $(wc -l < "$OW/stub.log")"; printf '%s\n' "$OW8_OUT" | tail -3 | cut -c1-240 | sed 's/^/    | /'; ow_show; }
 mv "$OW/pr8.open" "$OW/prs/8"
 
@@ -774,6 +792,7 @@ for f in os.listdir(sys.argv[1]): os.remove(os.path.join(sys.argv[1], f))
 for d in sys.argv[2:]:  # the stored result of the last attempt: one check that did not run
     p = os.path.join(d, "receipt.json"); r = json.load(open(p)); r["verdict"] = "PARTIAL"; r["not_proven"] = ["not run: bun:calc.test.ts"]; r["held_by"] = [{"kind": "check not run", "detail": "bun:calc.test.ts"}]; json.dump(r, open(p, "w"))
     e = os.path.join(d, "events.jsonl"); t = open(e).read().replace('"verdict":"VERIFIED"', '"verdict":"PARTIAL"'); open(e, "w").write(t)
+    if os.path.exists(os.path.join(d, "result.json")): os.remove(os.path.join(d, "result.json"))  # worked out again from the receipt
 PY
 OW5_WAS="$(git --git-dir "$OW/origin.git" rev-parse "refs/heads/loki/$OW3")"; ow "$OWR" start acme/one#7; OW5="$(ls "$OWR/.loki/runs" | grep '^e10-' | tail -1)"
 [ "$OW5" != "$OW3" ] && [ "$(ls "$OW/prs" | sort -n | tr '\n' ' ')" = "8 9 " ] && grep -q "^loki: Going on with https://github.com/acme/one/pull/9: 1 open item\. To start over instead: " <<< "$OUT" \
@@ -792,7 +811,7 @@ ow "$OW/nowhere" start acme/one#7; for i in $(seq 1 900); do [ -e "$OWREC4/workt
 rm -f "$OW"/prs/*; mkdir -p "$OW/home6"; OWENV+=(HOME="$OW/home6"); git clone -q "$OW/origin.git" "$OW/repo6"; git -C "$OW/repo6" remote set-url origin https://github.com/acme/one.git
 ow6() { OUT="$(cd "$OW/repo6" && "${OWENV[@]}" E2E_STUB_MODE=done ${TO[@]+"${TO[@]}"} bun "$ROOT/loki-ts/dist/loki.js" engine10 resume "$@" </dev/null 2>&1)"; RC=$?; }
 ow6; OW6N="$RC"; ow_stop "$OW/repo6" "$OW/repo6/calc.ts" start acme/one#7; OW6="$(ls "$OW/repo6/.loki/runs" | grep '^e10-')"; ow6
-[ "$OW6N" != 0 ] && [ "$RC" = 0 ] && grep -q "^loki: Going on with run $OW6 after its [0-9]* settled steps\. To start over instead: loki start acme/one#7 --fresh$" <<< "$OUT" && grep -q '^PR: https://github.com/acme/one/pull/8$' <<< "$OUT" && [ "$(ls "$OW/repo6/.loki/runs" | grep '^e10-')" = "$OW6" ] \
+[ "$OW6N" != 0 ] && [ "$RC" = 0 ] && grep -q "^loki: Going on with run $OW6 after its [0-9]* settled steps\. To start over instead: loki start acme/one#7 --fresh$" <<< "$OUT" && grep -q '^PR: *https://github.com/acme/one/pull/8' <<< "$OUT" && [ "$(ls "$OW/repo6/.loki/runs" | grep '^e10-')" = "$OW6" ] \
     && ok "one way in OW6: loki resume goes on with the stopped run; with none it does not end with 0" || { bad "one way in OW6: with none rc $OW6N, then rc $RC, run $OW6"; ow_show; }
 ow_settle "$OW/repo6"
 
@@ -815,7 +834,7 @@ ow_runs() { ls "$1/.loki/runs" 2>/dev/null | grep '^e10-'; }
 # OW10
 ow_new 10; OUT="$(cd "$OWN" && "${OWENV[@]}" E2E_STUB_MODE=wrong E2E_STUB_FIX=conflict LOKI_E10_MEASURED_LABELS=0 ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/one#7 </dev/null 2>&1)"; OW10_RC=$?; OW10="$(ow_runs "$OWN")"; ow "$OWN" start acme/one#7; OW10W="$OW10_RC $RC $(grep -c "^loki: Run $OW10 waits for your answer: " <<< "$OUT")"
 ow "$OWN" answer "$OW10" --text "do not round"; OW10A="$RC $(sed -n 2p "$OW/prs/8") $(git --git-dir "$OW/origin.git" show "loki/$OW10:calc.ts" | grep -c 'return a \* b')"; OW10_OUT="$OUT"; ow_settle "$OWN"; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
-[ "$OW10W" = "4 2 1" ] && [ "$OW10A" = "0 false 1" ] && grep -q '^PR: https://github.com/acme/one/pull/8$' <<< "$OW10_OUT" && [ "$RC" = 0 ] && [ ! -s "$OW/stub.log" ] && [ "$(ow_runs "$OWN")" = "$OW10" ] && grep -q '^loki: Nothing is left for Loki to do; https://github.com/acme/one/pull/8 waits for your review\.$' <<< "$OUT" \
+[ "$OW10W" = "4 2 1" ] && [ "$OW10A" = "0 false 1" ] && grep -q '^PR: *https://github.com/acme/one/pull/8' <<< "$OW10_OUT" && [ "$RC" = 0 ] && [ ! -s "$OW/stub.log" ] && [ "$(ow_runs "$OWN")" = "$OW10" ] && grep -q '^loki: Nothing is left for Loki to do; https://github.com/acme/one/pull/8 waits for your review\.$' <<< "$OUT" \
     && ok "one way in OW10: a blocked run waits for its answer, and once it was answered its pull request holds the answered work, ready for review, and the next start reads its result" || { bad "one way in OW10: waited '$OW10W', answered '$OW10A', then rc $RC, runs $(ow_runs "$OWN" | tr '\n' ' ')"; printf '%s\n' "$OW10_OUT" | tail -8 | cut -c1-240 | sed 's/^/    | /'; ow_show; }
 
 # OW11
@@ -835,6 +854,39 @@ ow_new 13; ow_take() { OW13_T="$(cd "$OWN" && "${OWENV[@]}" bash "$ROOT/bin/loki
 [ "$OW13_RC" = 0 ] && grep -q '^Issue #7 is free\. Next: loki start acme/one#7$' <<< "$OW13_T" && [ -z "$OW13R" ] && [ "$RC" = 0 ] && [ "$(ow_runs "$OWN")" = "$OW13" ] && grep -q "^loki: Going on with run $OW13 after its " <<< "$OUT" && [ "$(sed -n 1p "$OW/prs/8" 2>/dev/null)" = "loki/$OW13" ] \
     && ok "one way in OW13: loki claim --takeover stops the run on this machine, says the issue is free once it is, and the next start goes on from what that run did" || { bad "one way in OW13: takeover rc $OW13_RC '$OW13_T', claims '$OW13R', then rc $RC"; ow_show; }
 ow_settle "$OWN"
+
+# The joins: the pull request is read before anything is decided, what came in on it is worked on by the same start, and a moved base is measured.
+#   JW1 a check that still runs: the start says so, ends with 2 and starts nothing (plant: work_record.ts workItems keeps "unread")
+#   JW2 a review comment and a red check on a pull request whose own work is done: the same start works on both and answers them; what is left needs a
+#       person, so it ends with 6 and the next start waits for that person (plant: takeStep reads loadWorkRecord in place of followPr)
+#   JW3 main moved while the run was stopped: it is merged in before the run goes on, and the receipt and the pull request rest on the new base (plant:
+#       supervisor.ts goOnHere drops resumeBaseSync: the receipt names the old base)
+#   JW4 a blocked run whose pull request was merged meanwhile: the answer builds nothing (plant: goOnHere drops followed)
+ow_new 14; ow "$OWN" start acme/one#7; JW_RUN="$(ow_runs "$OWN")"; ow_settle "$OWN"; : > "$OW/stub.log"
+echo '{"check_runs":[{"id":1,"name":"ci","status":"in_progress","conclusion":null}]}' > "$OW/checks.json"; ow "$OWN" start acme/one#7
+[ "$RC" = 2 ] && grep -q '^loki: Loki could not tell yet what is open on the pull request: a check is still running (https://github.com/acme/one/pull/8), so nothing was started\.$' <<< "$OUT" && grep -q '^  Next: start again when its checks have ended$' <<< "$OUT" && [ ! -s "$OW/stub.log" ] && [ "$(ow_runs "$OWN")" = "$JW_RUN" ] \
+    && ok "joins JW1: with a check still running on the pull request, a start says so and starts nothing" || { bad "joins JW1: rc $RC, sessions $(wc -l < "$OW/stub.log")"; ow_show; }
+echo '{"check_runs":[{"id":1,"name":"ci","status":"completed","conclusion":"failure","output":{"title":"2 tests fail"}}]}' > "$OW/checks.json"
+echo '[{"id":501,"body":"Please round the result.","path":"calc.ts","line":5,"user":{"login":"ann"},"html_url":"https://github.com/acme/one/pull/8#r501"}]' > "$OW/threads.json"
+printf '#!/bin/sh\necho "$1" >> "%s/fixes.log"\necho "{\\"run_id\\":\\"e10-20260101T000000Z-0000\\",\\"outcome\\":\\"PARTIAL\\"}"\n' "$OW" > "$OW/fixer.sh"; chmod +x "$OW/fixer.sh"; OWENV+=(LOKI_PR_RESPOND_CMD="$OW/fixer.sh" LOKI_WATCH_DIR="$OW/watch"); : > "$OW/gh.log"
+ow "$OWN" start acme/one#7; JW2="$RC $(grep -c 'Please round the result' "$OW/fixes.log") $(grep -c 'A check fails on the head commit' "$OW/fixes.log") $(grep -c 'pulls/8/comments/501/replies' "$OW/gh.log")"; JW2_OUT="$OUT"; JW2_RUNS="$(ow_runs "$OWN")"
+[ "$JW2" = "6 1 1 1" ] && [ "$JW2_RUNS" = "$JW_RUN" ] && grep -q '^loki: Going on with https://github.com/acme/one/pull/8: 2 open items\. ' <<< "$JW2_OUT" && grep -q '^loki:   ann asked on calc.ts: Please round the result\.$' <<< "$JW2_OUT" && [ "$(ls "$OW/prs")" = 8 ] \
+    && ok "joins JW2: the same start works on a review comment and a red check, one fix each, and answers on the pull request" || { bad "joins JW2: '$JW2' (want 6 1 1 1), runs $(tr '\n' ' ' <<< "$JW2_RUNS")"; printf '%s\n' "$JW2_OUT" | tail -14 | cut -c1-260 | sed 's/^/    | /'; }
+rm -f "$OW/checks.json"; rm -f "$OW/fixes.log"; ow "$OWN" start acme/one#7
+[ "$RC" = 2 ] && grep -q '^loki: https://github.com/acme/one/pull/8 waits for you: ann asked on calc.ts: Please round the result\. (Loki tried and could not fix it)' <<< "$OUT" && [ ! -f "$OW/fixes.log" ] \
+    && ok "joins JW2: what Loki could not fix there waits for the person at the next start, and is not tried again" || { bad "joins JW2 next start: rc $RC, fixes $(cat "$OW/fixes.log" 2>/dev/null | wc -l)"; ow_show; }
+rm -f "$OW/threads.json"
+
+ow_new 15; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; JW3="$(ow_runs "$OWN")"; git clone -q "$OW/origin.git" "$OW/mover"; echo moved > "$OW/mover/NEWS.txt"; git -C "$OW/mover" add NEWS.txt; git -C "$OW/mover" commit -q -m "news"; git -C "$OW/mover" push -q origin main; JW3_TIP="$(git --git-dir "$OW/origin.git" rev-parse main)"
+ow "$OWN" start acme/one#7
+[ "$RC" = 0 ] && [ "$(ow_runs "$OWN")" = "$JW3" ] && grep -q '^loki: main moved since this run started; merged in, and everything is checked again on it$' <<< "$OUT" && [ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["base_sha"], r["verdict"])' "$OWN/.loki/runs/$JW3/receipt.json" 2>&1)" = "$JW3_TIP VERIFIED" ] \
+    && [ "$(git --git-dir "$OW/origin.git" diff --name-only "main...loki/$JW3" | sort | tr '\n' ' ')" = "calc.test.ts calc.ts " ] && ok "joins JW3: main moved while a run was stopped, so it is merged in first, and the label and the pull request rest on the new base" \
+    || { bad "joins JW3: rc $RC, base and verdict $(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["base_sha"][:12], r["verdict"])' "$OWN/.loki/runs/$JW3/receipt.json" 2>&1), main ${JW3_TIP:0:12}, files $(git --git-dir "$OW/origin.git" diff --name-only "main...loki/$JW3" 2>&1 | tr '\n' ' ')"; ow_show; }
+ow_settle "$OWN"
+
+ow_new 16; OUT="$(cd "$OWN" && "${OWENV[@]}" E2E_STUB_MODE=wrong E2E_STUB_FIX=conflict LOKI_E10_MEASURED_LABELS=0 ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/one#7 </dev/null 2>&1)"; JW4="$(ow_runs "$OWN")"; sed -i.bak '3s/OPEN/MERGED/' "$OW/prs/8"; rm -f "$OW/prs/8.bak"; : > "$OW/stub.log"; ow "$OWN" answer "$JW4" --text "do not round"
+grep -q '^loki: https://github.com/acme/one/pull/8 was merged on 2099-01-02 while this run waited, so nothing is left to go on with\. ' <<< "$OUT" && [ ! -s "$OW/stub.log" ] && [ "$(ls "$OW/prs")" = 8 ] \
+    && ok "joins JW4: an answer to a run whose pull request was merged meanwhile builds nothing and opens no second one" || { bad "joins JW4: rc $RC, sessions $(wc -l < "$OW/stub.log")"; ow_show; }
 # ---- LANE 1 legs (12.0.0) end ----
 
 # ---- LANE 2 legs (12.0.0) begin ----

@@ -150,7 +150,7 @@ export const holdClassOf = (kind: string): HoldClass => HOLD_CLASS[kind] ?? "wor
 export const DISPLAY_READY = "READY FOR REVIEW", MAX_READY_ITEMS = 5;
 /** One item that holds the label, for a person: what it is, the file or check it names (null when it names none), and the one thing to do. */
 export interface DisplayItem { advice?: ItemAdvice /* JUDGE: the end-of-run advice for this item, display only */; kind: string; class: HoldClass; what: string; file: string | null; todo: string; raw: string; n?: number /* DELIVER-ENG C: how many held_by entries read as this same line (printed "x2"); absent is 1 */; name?: string /* the file before a recorded reason was added to it */; cause?: Cause | null /* the cause the receipt recorded for it (held_by[].cause); absent: causeOfKind */ }
-export interface DisplayLabel { label: string; reason: string | null; items: DisplayItem[]; reviewerNotes: number; disclosures: number; rest: string[]; /** set only when the issue preflight stopped the run: the one Next step, which replaces every "run loki start again" (another run only stops again) */ next?: string }
+export interface DisplayLabel { label: string; reason: string | null; items: DisplayItem[]; reviewerNotes: number; disclosures: number; rest: string[]; /** set only when the run built nothing because the work was there: its one next step */ next?: string }
 /** What the receipt and the run already hold. heldBy is receipt.json held_by (null when the receipt could not be read or predates it: then notProven
  *  is classified line by line). baselineLine is verify's baseline_line, which seal lists whole and never holds. prScopeOk false: the pull request
  *  stage found the branch would merge something the run did not measure (a hold the receipt cannot name). branchMerges: lane F1's fact, null unknown. */
@@ -165,17 +165,17 @@ export interface DisplayFacts {
   advice?: Readonly<Record<string, ItemAdvice>> | null;
   /** The issue intake preflight's stop (features/issue_preflight.ts PreflightStop, receipt issue_preflight.stop): the run made no change because prior art
    *  already covers the issue. null when the run was not stopped. */
-  preflightStop?: { kind?: unknown; pr?: unknown; reason?: unknown } | null;
+  preflightStop?: { kind?: unknown; pr?: unknown; reason?: unknown; evidence?: unknown } | null;
   /** What was found after the receipt was sealed and holds the label whatever the receipt says: the pull request step's own scan, and the last check (lastCheckItems). */
   late?: readonly DisplayItem[];
 }
-/** TRIAGE: the reason and the Next step of a run the issue preflight stopped. Running again only stops again, so neither names work or a rerun. The only
- *  stop kind today is merged_pr; another kind says its own reason. Display only: the sealed verdict and the exit code are decided elsewhere. Pure. */
-export const PREFLIGHT_MERGED_NEXT = "Nothing to do: the merged pull request already covers this issue. Reopen the issue with what is still missing if that is wrong.";
+/** A run that built nothing because the work was there already: what is there, the pull request that did it when it is known, and the evidence. Its label says
+ *  the work was there (never that a change failed, never VERIFIED); what the signed record says is decided by what ran (stages/seal.ts). Pure. */
 export function preflightStopText(stop: NonNullable<DisplayFacts["preflightStop"]>): { reason: string; next: string } {
-  if (stop.kind === "merged_pr" && Number.isInteger(stop.pr)) return { reason: `already covered by merged pull request #${stop.pr as number}`, next: PREFLIGHT_MERGED_NEXT };
-  const own = typeof stop.reason === "string" && stop.reason.trim() ? stop.reason.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 200) : "the issue preflight stopped the run before any change";
-  return { reason: own, next: `Nothing to do: ${own.replace(/\.$/, "")}. Reopen the issue with what is still missing if that is wrong.` };
+  const one = (v: unknown, n: number): string => String(v ?? "").replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+  const reason = one(stop.reason, 400) || (stop.kind === "merged_pr" && Number.isInteger(stop.pr) ? `merged pull request #${stop.pr as number} covers it already` : "the work is there already");
+  const ev = (Array.isArray(stop.evidence) ? stop.evidence : []).map((e) => one(e, 160)).filter(Boolean).slice(0, 2);
+  return { reason: `${reason}${ev.length ? `. Evidence: ${ev.join("; ")}` : ""}`, next: "Nothing to do. If you want it built anyway, start over" };
 }
 /** JUDGE END-OF-RUN ADVICE (features/opus_consult.ts endOfRunAdvice): per held item of class work or decision, whether another run can help, the one next
  *  step in plain words and why. It replaces the fixed todo sentence for that item only; the fixed sentences stay the fallback. Never signed: it lives on the
@@ -299,8 +299,8 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   const held = new Set(items.map((i) => i.raw)), key = (l: string): string => keyOf(itemOf("verify not proven", l, rs));
   const rest = lines.filter((l) => !held.has(l) && !seen.has(key(l))); // a line naming the same kind and file as a holding item is that item, not a disclosure
   const reviewerNotes = rest.filter((l) => REVIEWER_NOTE.test(l)).length, disclosures = rest.length - reviewerNotes;
+  if (f.preflightStop && typeof f.preflightStop === "object" && (base === "PARTIAL" || base === "ALREADY_SATISFIED")) { const t = preflightStopText(f.preflightStop); return { label: "ALREADY_SATISFIED", reason: t.reason, items: [], reviewerNotes, disclosures, rest, next: t.next }; } // no change was made, so nothing is work and nothing failed
   if (base !== "PARTIAL") return applyAdvice({ label: base, reason: null, items, reviewerNotes, disclosures, rest }, f.advice);
-  if (f.preflightStop && typeof f.preflightStop === "object") { const t = preflightStopText(f.preflightStop); return { label: "PARTIAL", reason: t.reason, items: [], reviewerNotes, disclosures, rest, next: t.next }; } // TRIAGE: no change was made, so nothing is work and no line says run again
   const acc = f.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, failing = f.failingChecks ?? [];
   const work = items.filter((i) => i.class === "work").length;
   const why = given ? (f.prScopeOk === false || !(f.prExists && f.branchMerges === false) ? (work ? `${work} left to finish${items.length > work ? `, ${items.length - work} to check` : ""}` : null) : `does not merge into ${targetName(f.target)}`)
@@ -359,13 +359,13 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     acceptance: acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
     prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, target: typeof target === "string" ? target : null,
     prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events),
-    preflightStop: preflightStopOf(receipt, done("intake")), late: [...scanGapItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
+    preflightStop: preflightStopOf(receipt, done("intake"), done("plan")), late: [...scanGapItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
   };
 }
-/** The preflight stop a run recorded: the receipt's issue_preflight.stop, else intake's (the Hub reads events only). null when there is none. */
-function preflightStopOf(receipt: Record<string, unknown> | null, intake: Record<string, unknown> | undefined): DisplayFacts["preflightStop"] {
+/** The stop a run recorded because the work was there: the receipt's issue_preflight.stop, else the plan's or intake's (the Hub reads events only). null when there is none. */
+function preflightStopOf(receipt: Record<string, unknown> | null, intake: Record<string, unknown> | undefined, plan: Record<string, unknown> | undefined): DisplayFacts["preflightStop"] {
   const stopOf = (x: unknown): DisplayFacts["preflightStop"] => { const s = (x as { stop?: unknown } | null | undefined)?.stop; return s && typeof s === "object" && !Array.isArray(s) ? (s as NonNullable<DisplayFacts["preflightStop"]>) : null; };
-  return stopOf(receipt?.["issue_preflight"]) ?? stopOf(intake?.["issue_preflight"]);
+  return stopOf(receipt?.["issue_preflight"]) ?? stopOf(plan) ?? stopOf(intake?.["issue_preflight"]);
 }
 /** receipt.json at a sealed path, or null when there is none or it does not parse (the label then falls back to the events, never to READY on less). */
 export function readReceiptJson(path: unknown): Record<string, unknown> | null {
@@ -450,7 +450,7 @@ const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = 
 function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; say?: string }): Pick<RunResult, "who" | "next"> {
   const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
   const start = o.ref ? `loki start ${o.ref}` : null, same = start ? "" : " with the same words";
-  if (o.say) return { who: "nobody", next: { say: o.say, command: null } };
+  if (o.say) return { who: "nobody", next: { say: o.say, command: o.ref ? `loki start ${o.ref} --fresh` : null } };
   if (o.waiting) return loki("Wait: Loki is running the whole test suite and starting the app, and updates this result when it is done");
   if (o.stop === "spec conflict") return you("Answer the question, and the run goes on", `loki answer ${o.runId}`);
   if (o.stop === "log changed") return you(`Do not use this result; start it again${same}`, start);

@@ -129,15 +129,10 @@ export function quoteAccuracy(runsDir: string, last = 50): QuoteAccuracy {
   return res;
 }
 
-/** ONE estimate per run (#694): with finished runs here the start line holds it back and the run quotes once it knows its size (sizedQuoteLine). LOKI_COST_CONFIRM=1
- *  keeps the start-line quote, since its question needs a number before any spend. */
-export const quoteAfterSizing = (env: Env, runsDir: string): boolean => previewOn(env) && env["LOKI_COST_CONFIRM"] !== "1" && bandOf(finishedRuns(resolve(runsDir, "../.."), env)) !== null;
-/** The estimate of a run that reached its first build stage without a size, so it never goes on with none at all. */
-export function carriedQuoteLine(env: Env, json: boolean, carriedRaw?: string, capUsd = 0): string { const r = carriedEstimate(carriedRaw); return previewOn(env) && !json && r ? startText(r, capUsd) : ""; }
-/** The line to print when a worker event is a `variant` carrying a size: once per run, only with the preview on and not under --json. */
-export function sizedQuoteLine(env: Env, json: boolean, alreadyPrinted: boolean, eventType: unknown, size: unknown, _runsDir: string, carriedRaw?: string, capUsd = 0): string {
-  const r = carriedEstimate(carriedRaw);
-  return !previewOn(env) || json || alreadyPrinted || eventType !== "variant" || typeof size !== "string" || size === "" || !r ? "" : startText({ ...r, size }, capUsd);
+/** The second line of a quote, once the run knows its size: what the runs of that size cost, when enough of them finished; else the start line stands. */
+export function sizedQuoteLine(carriedRaw: string | undefined, size: unknown, capUsd = 0): string | null {
+  const r = carriedEstimate(carriedRaw), sized = r && typeof size === "string" && size !== "" ? { ...r, size } : null;
+  return sized && bandFor(sized)?.size ? startText(sized, capUsd) : null;
 }
 
 export const ESTIMATE_HELP = `loki estimate - Show what a run is likely to cost

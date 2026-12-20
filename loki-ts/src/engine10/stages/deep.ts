@@ -25,7 +25,7 @@ export type DeepContext = RunContext & {
   pinnedOrigin?: string;
 };
 /** ReceiptCheck (types.ts) plus a `reason` field the contract does not carry,  the same disclosed-extra-field pattern testmap.ts's EngineTestMap and  verify.ts's VerifyCheck already use. */
-export interface DeepCheck extends ReceiptCheck {
+export interface DeepCheck extends ReceiptCheck { duration_s: number;
   base_matches?: string[]; // #765 (deep only, attributeBase): "<file>:<head line>" of secret-like lines already on the base that the change did not add; a disclosure, never a failure
   secret_matches?: string[]; // SECRET-PUSH: set on every security scan fail: "<file>:<head line>" per secret hit ([] when only a secure-scan HIGH finding failed it); never the matched text
   secret_names?: string[]; // PUSH-SCAN (pushScan): new files whose name alone looks like a secret file, with no secret found in them
@@ -468,6 +468,21 @@ export async function deepWorker(args: string[], deps: { opts?: DeepOptions } = 
   return 0;
 }
 
+/** Notes that the last check of a run gave no result (it could not start, or it died), so the result stops waiting for one. */
+export const noLastCheck = (runDir: string, runId: string, why: string): void => writeFileSync(join(runDir, LAST_CHECK_FILE), `${JSON.stringify({ schema: "loki.v10.receipt-addendum/1", run_id: runId, checks: [], not_proven: [why], status_state: "error" }, null, 2)}\n`);
+/** The end of a run that opened a pull request, once nothing can change its result any more: the one result is written (result.json) and put where the pull
+ *  request, the issue, Slack and the webhook show it. Returns what could not be done; null when the run has no events. */
+export async function endLastCheck(a: { repoDir: string; runDir: string; runId: string; origin: string; env: NodeJS.ProcessEnv; scriptPath?: string }): Promise<string[] | null> {
+  const ro = await import("../../util/run_outputs.ts"), r = ro.settleResult(a.runDir, a.runId); if (!r) return null;
+  const head = ((): string => { try { return String((JSON.parse(readFileSync(join(a.runDir, "receipt.json"), "utf8")) as { head_sha?: unknown }).head_sha ?? ""); } catch { return ""; } })();
+  const claim = (await import("../../commands/issues_run.ts").catch(() => null))?.heldClaim(a.runDir); // the pull request is changed only while its branch is still where this run left it
+  const env = { ...a.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: a.origin, ...(claim ? { _LOKI_CLAIM_FENCE: `${claim.branch} ${claim.tip}` } : {}) };
+  const add = ((): Record<string, unknown> | null => { try { return JSON.parse(readFileSync(join(a.runDir, LAST_CHECK_FILE), "utf8")) as Record<string, unknown>; } catch { return null; } })();
+  const out = a.origin ? await publishResult({ r, notes: lastCheckNotes(add), repoDir: a.repoDir, runDir: a.runDir, headSha: SHA_RE.test(head) ? head : "", pinnedOrigin: a.origin, env, ...(a.scriptPath ? { scriptPath: a.scriptPath } : {}) }) : ["no pinned origin: nothing was posted"];
+  await (await import("../../util/slack_events.ts")).notifyEvent(a.env, "finished", ro.noticeOf(a.repoDir, a.runDir, r));
+  return out;
+}
+
 /** `engine10 deep-post <run-id> <deep-pid> <origin>`: the end of the last check. The deep worker runs the repository's own suites, so it holds no GitHub
  *  credential; this process runs no repository code. It waits for the worker's pid and for the run's own last event, reads the addendum, writes the run's one
  *  result (result.json) and puts it where the pull request and the issue show it. A worker that died without an addendum settles the result all the same, so
@@ -486,12 +501,8 @@ export async function deepPost(args: string[], deps: { pushScriptPath?: string; 
   const { readEvents } = await import("../events.ts"), { runOwnerAlive } = await import("../../util/run_pid.ts"), ended = (): boolean => readEvents(join(runDir, "events.jsonl")).some((e) => e.type === "run.completed");
   while (!ended() && runOwnerAlive(runDir)) await sleep(); // a short check can end before the run that started it has written its last event
   const mine = ((): boolean => { try { return (JSON.parse(readFileSync(addPath, "utf8")) as { run_id?: unknown }).run_id === runId; } catch { return false; } })(); // none, torn or another run's: this check ended without a result
-  if (!mine) writeFileSync(addPath, `${JSON.stringify({ schema: "loki.v10.receipt-addendum/1", run_id: runId, checks: [], not_proven: ["the last check ended without a result"], status_state: "error" }, null, 2)}\n`);
-  const r = (await import("../../util/run_outputs.ts")).settleResult(runDir, runId); if (!r) { process.stderr.write(`engine10 deep-post: run ${runId} has no events\n`); return 1; }
-  const head = ((): string => { try { return String((JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")) as { head_sha?: unknown }).head_sha ?? ""); } catch { return ""; } })();
-  const claim = (await import("../../commands/issues_run.ts").catch(() => null))?.heldClaim(runDir); // CLAIM-FENCE (ADR-0007 item 2): the pull request is changed only while the claim is still this run's
-  const env = { ...process.env, ...deps.pushExtraEnv, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: origin, ...(claim ? { _LOKI_CLAIM_FENCE: `${claim.branch} ${claim.tip}` } : {}) };
-  const out = origin ? await publishResult({ r, notes: lastCheckNotes(JSON.parse(readFileSync(addPath, "utf8")) as Record<string, unknown>), repoDir, runDir, headSha: SHA_RE.test(head) ? head : "", pinnedOrigin: origin, env, ...(deps.pushScriptPath ? { scriptPath: deps.pushScriptPath } : {}) }) : ["no pinned origin: nothing was posted"];
+  if (!mine) noLastCheck(runDir, runId, "the last check ended without a result");
+  const out = await endLastCheck({ repoDir, runDir, runId, origin, env: { ...process.env, ...deps.pushExtraEnv }, ...(deps.pushScriptPath ? { scriptPath: deps.pushScriptPath } : {}) }); if (!out) { process.stderr.write(`engine10 deep-post: run ${runId} has no events\n`); return 1; }
   for (const n of out) process.stderr.write(`engine10 deep-post: ${n}\n`);
   return out.some((n) => n.startsWith("commit status") || n.startsWith("no pinned origin")) ? 1 : 0;
 }
