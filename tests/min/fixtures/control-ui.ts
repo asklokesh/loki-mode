@@ -962,6 +962,13 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   const dec = (o: Record<string, unknown> = {}) => ({ source_id: "s", run_id: "r", display_label: "READY FOR REVIEW", decidable: true, receipt_sha256: "f".repeat(64), pr_url: "https://github.com/o/r/pull/7", items: [item()], all_fair: false, decisions: [], ready: null, ...o });
   const view = (d: unknown, extra: Record<string, unknown> = {}) => html(createElement(ci.DecisionsView, { dec: d, checks: [], busy: false, msg: null, retry: {}, onDecide: () => {}, onReady: () => {}, onSendBack: () => {}, ...extra }));
 
+  // Plants (each turned its leg red, then restored): the button is drawn for one item; it is drawn on a run that takes no decisions; it counts items already decided.
+  await leg("B1 two or more undecided items get one Mark all fair button; one item, a run that takes no decisions, and every item decided do not", () => {
+    const three = dec({ items: [item({ id: "a1" }), item({ id: "a2" }), item({ id: "a3", decision: "fair" })] });
+    ok0(view(three, { onAll: () => {} }).includes(">Mark all 2 fair</button>"), "no Mark all 2 fair for two undecided items");
+    for (const [w, d, extra] of [["one item", dec(), { onAll: () => {} }], ["not decidable", dec({ decidable: false, items: [item({ id: "a1" }), item({ id: "a2" })] }), { onAll: () => {} }], ["all decided", dec({ items: [item({ id: "a1", decision: "fair" }), item({ id: "a2", decision: "fair" })] }), { onAll: () => {} }], ["no handler", three, {}]] as const)
+      ok0(!view(d, extra).includes("Mark all"), `${w}: a Mark all button`);
+  });
   await leg("hub wiring: To check calls GET and POST decisions, ready and the returned retry request with the server's paths and bodies", async () => {
     sent = []; answer = (s) => json(s.path.endsWith("/decisions") && s.method === "POST" ? { ok: true, existing: false, decision: {}, all_fair: false, retry: { method: "POST", path: "/v1/runs/s%201/r/retry", headers: {}, body: {}, note: "n", note_carried: false } } : s.method === "GET" ? dec() : { ok: true });
     await api.getDecisions("s 1", "r");

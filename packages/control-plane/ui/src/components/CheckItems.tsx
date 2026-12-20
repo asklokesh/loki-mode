@@ -219,6 +219,7 @@ export function decisionLine(it: DecisionItem, history: readonly DecisionRecord[
 export interface DecisionsProps {
   dec: RunDecisions; checks: readonly CheckItem[]; busy: boolean; msg: { t: string; bad: boolean } | null;
   onDecide: (id: string, d: Decision) => void; onReady: () => void; onSendBack: (id: string) => void;
+  /** decide every item not yet decided, fair, in one press (drawn when two or more wait) */ onAll?: () => void;
   /** the one fix button under "Loki can fix" (optional: without it the groups draw no fix button) and its start's state */
   fix?: FixAction | null; primaryFix?: boolean; start?: { phase: StartPhase; text: string } | null;
 }
@@ -227,7 +228,7 @@ export interface DecisionsProps {
  *  fix" (with the one fix button when given), "Needs your decision", and "Notes" (collapsed, opened while any note is undecided). Every item keeps its
  *  decision buttons whichever group it is in, because marking the pull request ready needs every item decided fair. Buttons render only while the
  *  server says the run is decidable. */
-export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSendBack, fix = null, primaryFix = false, start = null }: DecisionsProps) {
+export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSendBack, onAll, fix = null, primaryFix = false, start = null }: DecisionsProps) {
   const diffOf = (it: DecisionItem): CheckItem | null => checks.find((c) => c.id === it.id) ?? (it.file ? checks.find((c) => c.file === it.file) ?? null : null);
   const fair = dec.items.filter((i) => i.decision === "fair").length;
   const canReady = dec.decidable && dec.all_fair && dec.ready === null;
@@ -260,9 +261,10 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
       </div>
     );
   };
-  const openNotes = g.notes.filter((x) => x.row.it.decision === null).length;
+  const openNotes = g.notes.filter((x) => x.row.it.decision === null).length, undecided = dec.items.filter((i) => i.decision === null).length;
   return (
     <div className="dec">
+      {dec.decidable && onAll && undecided > 1 ? <div className="btns"><button className="btn" disabled={busy} onClick={onAll}>Mark all {undecided} fair</button></div> : null}
       {g.fix.length > 0 ? (
         <div className="blk">
           <h4>Loki can fix <span>{g.fix.length}</span></h4>
@@ -313,6 +315,7 @@ export function Decisions({ source, run, checks, initial, onAbsent, fix = null, 
   };
   return <DecisionsView dec={dec} checks={checks} busy={busy} msg={msg} fix={fix} primaryFix={primaryFix} start={start}
     onDecide={(id, d) => void act(async () => { const r = await postDecision(source, run, id, d); if (r.retry) setRetry((o) => ({ ...o, [id]: r.retry! })); return d === "fair" ? "Recorded: it is fair." : "Recorded: not fair. You can send the work back."; })}
+    onAll={() => void act(async () => { const todo = dec.items.filter((i) => i.decision === null); for (const it of todo) await postDecision(source, run, it.id, "fair"); return `Recorded: ${todo.length} items are fair.`; })}
     onReady={() => void act(async () => { const r = await markReady(source, run); return r.existing ? "This pull request was already marked ready on this receipt." : `The pull request is marked ready for review.${r.comment_posted ? " A comment on it names the accepted items." : ""}`; })}
     onSendBack={(id) => void act(async () => {
       // The retry request comes with a not_fair decision; after a reload it is asked for again by re-sending the same decision (a no-op on the server).
