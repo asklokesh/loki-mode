@@ -347,7 +347,7 @@ export async function compareAppWithBase(ctx: RunContext, signal: AbortSignal, c
 }
 /** True when the compose file names a volume outside its own project (external, or with a fixed name), or cannot be read: an older app started beside it could change the user's data. */
 export function sharedVolumes(repoDir: string): boolean {
-  const f = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"].map((n) => join(repoDir, n)).filter((p) => existsSync(p));
+  const f = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", "compose.override.yaml", "compose.override.yml", "docker-compose.override.yaml", "docker-compose.override.yml"].map((n) => join(repoDir, n)).filter((p) => existsSync(p));
   try { return f.some((p) => Object.values(((Bun.YAML.parse(readFileSync(p, "utf8")) as { volumes?: Record<string, { external?: unknown; name?: unknown } | null> } | null)?.volumes ?? {})).some((v) => v !== null && typeof v === "object" && (v.external !== undefined || v.name !== undefined))); } catch { return true; }
 }
 /** Copies what git does not track from the checkout into the base copy (which only this user can read, and which is removed right after). Dependency folders are linked instead, and caches are left out. False when something could not be copied whole: the base would then start with less. */
