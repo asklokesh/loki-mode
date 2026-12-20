@@ -477,7 +477,7 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode"], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
   { name: "LOKI_SESSION_MODEL", flag: "--session-model", type: "enum", values: ["small", "medium", "high"], unset: "medium: a Claude run uses Sonnet", desc: "Pin every session to one tier; each provider supplies its own latest model in that class.", group: "models" },
   { name: "LOKI_PRD_FILE", type: "path", unset: "no file", desc: "Path to a spec file, in place of the argument to loki start.", group: "run" },
-  { name: "LOKI_NO_RESUME", flag: "--fresh", type: "bool", unset: "an interrupted run is offered for continuing", desc: "Set to 1 to skip that offer and start over.", group: "run" },
+  { name: "LOKI_NO_RESUME", flag: "--fresh", type: "bool", unset: "a stopped run goes on from where it stopped", desc: "Set to 1 to start a new run instead.", group: "run" },
   { name: "LOKI_E10_FIX_RESUME", type: "bool", unset: "on: the plan session continues into implement", desc: "Set to 0 to start a fresh session for each step instead.", group: "run" },
   { name: "LOKI_PR_FORK", type: "bool", unset: "on: a repo you cannot push to gets your fork", desc: "Set to 0 to stop Loki pushing to your fork when you cannot push to the repo.", group: "run" },
   { name: "LOKI_ADDRESS_RULE_FILES", type: "bool", unset: "on: a fix that changes a rule file or a secret-named file is held", desc: "Set to 0 to let a review fix change those files (docs/git-workflow.md).", group: "safety" },

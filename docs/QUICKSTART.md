@@ -44,16 +44,18 @@ Every run ends with one block:
 
 <!-- generated:summary -->
 ```
-Result:   verified
-Files:    3 changed (+42 -5)
-Cost:     $0.42
-Elapsed:  4m12s
-Receipt:  .loki/runs/<run-id>/receipt.json
-next:     loki status  (or: loki chat --attach)
+Outcome:    VERIFIED
+Done:       all 3 things asked for are proven
+Left:       nothing
+Who:        you
+Next:       Review and merge the pull request
+PR:         https://github.com/you/repo/pull/12
+Cost:       $0.42
+Details:    .loki/review/HANDOFF.md
 ```
 <!-- /generated -->
 
-`Cost` reads `(estimated)` when the provider did not report it and `not measured` when unknown. The `next:` line names the one command to run now.
+`Left` names what is still open and why, `Who` says whose turn it is, and `Next` is the one thing to do now. `Cost` reads `not measured` when the provider reported none.
 
 ## 5. Verify
 
