@@ -34,7 +34,7 @@ import { commandFor, suiteSkipHolds, SUITE_FIX_SKIP_NOTE, sealedWallDir, checkPr
 import { type ContractSnapshot, sealContract } from "../../features/contract.ts";
 import { capGroupVerdict, sealGroup } from "../../features/speed/seal_group.ts"; import { readChecklist } from "../../features/checklist.ts";
 import { readDeclared, supplyGuard, supplyVerdict } from "../../supply/supply_guard.ts";
-import { hooks } from "../hooks.ts"; import { readEvents } from "../events.ts"; import { type Cause, causeOfKind, QUESTION_OPEN } from "../hold_labels.ts"; import { partialCostText } from "../output.ts"; import { COULD_NOT_RUN_LEAD, LOKI_OWN_LEAD, verifiedReceiptBlock, type CapReason, ruleOf, notesCapped, reviewHoldsAfter, reviewNoteBody, reviewReread, verificationStamp, failureClasses, fileOfCheck, wallCheckNames } from "../closure.ts";
+import { hooks } from "../hooks.ts"; import { readEvents } from "../events.ts"; import { type Cause, causeOfKind, NO_MERGE_NOTE, QUESTION_OPEN } from "../hold_labels.ts"; import { partialCostText } from "../output.ts"; import { COULD_NOT_RUN_LEAD, LOKI_OWN_LEAD, verifiedReceiptBlock, type CapReason, ruleOf, notesCapped, reviewHoldsAfter, reviewNoteBody, reviewReread, verificationStamp, failureClasses, fileOfCheck, wallCheckNames } from "../closure.ts";
 import { atomicWriteText } from "../../util/atomic.ts";
 import { patchReceipt } from "../../features/patch_protocol.ts";
 import { collapseNotProven } from "../../util/term_width.ts";
@@ -519,6 +519,18 @@ export function openDecisionNotes(o: Partial<Record<StageName, Obj>>, env: NodeJ
     ...lines.filter((l) => l.startsWith("NOT PROVEN:"))];
 }
 
+/** What an earlier attempt on this pull request asked a person, and nobody answered: each line holds this run's label too, until this run measured that it is
+ *  settled. That is only so for a choice this run's intake now reads as settled the way the change has it (the same option), and for what a no-regression
+ *  comparison found when this run made a whole comparison of its own. A line this run raised again itself is not listed twice. */
+export function carriedDecisions(o: Partial<Record<StageName, Obj>>): string[] {
+  const own = new Set([...neverStopNotes(o.implement), ...openDecisionNotes(o)]), nrd = (o.implement?.no_regression as { receipt?: unknown } | undefined)?.receipt, compared = Array.isArray(nrd) && nrd.length > 0 && !nrd.some((l) => String(l).startsWith("NOT PROVEN:"));
+  const choice = (l: string): { of: string; option: string } | null => { const m = /Open choice: (.*?) -> implement (option \d+):/s.exec(l); return m ? { of: m[1]!, option: m[2]! } : null; };
+  const settled = strs(o.intake?.assumptions).filter((a) => !runPickedChoice(a)).map(choice);
+  return strs((o.intake?.continued_from as Obj | undefined)?.["for_person"]).filter((l) => {
+    if (own.has(l) || (compared && /^(?:behavior change the issue does not decide: |NOT PROVEN:)/.test(l))) return false;
+    const c = choice(l); return !c || !settled.some((x) => x?.of === c.of && x.option === c.option);
+  });
+}
 /** FC-21b: verify's target_checks (Wall and task-named relevant tests) names a test that ran n>0 and passed; read from verify's raw checks, never from prose. */
 export function targetProofOf(v: Obj | undefined): boolean {
   const names = new Set(strs(v?.target_checks)), raw = Array.isArray(v?.checks) ? (v.checks as Obj[]) : [];
@@ -776,10 +788,10 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const unusedNotes = issueAsks.length ? (await unusedNewFiles(ctx.repoDir, ctx.baseSha, head)).map(unusedNewFileNote) : []; // an issue run only: a new source file nothing names is work a user cannot reach, whatever its own tests say
     const prScopeSeal = sealPrScope(ctx.repoDir, o.intake, ctx.baseSha, head); // PR-BASE (util/base_guard.ts): what a pull request into the recorded target would hold against what this receipt measured; one open note, a cap toward PARTIAL only
     const because = (cause: Cause, xs: readonly string[]): { note: string; cause: Cause }[] => xs.map((note) => ({ note, cause }));
-    const open = [...because("loki", prScopeSeal.notes), ...because("environment", unreadBaseNotes(readEvents(join(ctx.runDir, "events.jsonl")))), ...because(byRule ? "change" : lineCheck?.not_reviewed ? "loki" : "change", issueNotes), ...because(proofRun?.exit === null ? "loki" : "change", proofNotes), ...because("loki", ownProofNotes), ...because("person", neverStopNotes(o.implement)),
+    const open = [...prScopeSeal.notes.map((note) => ({ note, cause: (note.startsWith(NO_MERGE_NOTE) ? "change" : "loki") as Cause })), ...because("environment", unreadBaseNotes(readEvents(join(ctx.runDir, "events.jsonl")))), ...because(byRule ? "change" : lineCheck?.not_reviewed ? "loki" : "change", issueNotes), ...because(proofRun?.exit === null ? "loki" : "change", proofNotes), ...because("loki", ownProofNotes), ...because("person", neverStopNotes(o.implement)),
       ...because("change", allLinesMet && proverWroteProof(o.implement) ? [] : unfinished), ...proveNotes(ctx.provider, o, process.env, ctx.runDir).map((note) => ({ note, cause: (/: not run here: /.test(note) ? "environment" : /^not proved: the prove stage /.test(note) ? "loki" : "change") as Cause })),
       ...because("change", allLinesMet && proofRun?.exit === 0 ? twoReaders : (xr?.notes ?? []).filter(isUnmetNote)), /* one judge for the acceptance lines: when every line is met on evidence from Loki's own passing re-run, a reviewer UNMET (it reads the diff only and cannot see that run) is disclosed on the receipt, not a cap */
-      ...because("person", openDecisionNotes(o)), ...revHolds.map((note) => ({ note, cause: reviewCause(note) })), ...because("change", namedOpen.filter((s) => s.why === null).map(namedUnchangedNote))];
+      ...because("person", [...openDecisionNotes(o), ...carriedDecisions(o).filter((l) => !revHolds.includes(l))]), ...revHolds.map((note) => ({ note, cause: reviewCause(note) })), ...because("change", namedOpen.filter((s) => s.why === null).map(namedUnchangedNote))];
     const openNotes = open.map((x) => x.note), verdict3: Verdict = openNotes.length > 0 && verdict3a === "VERIFIED" ? "PARTIAL" : verdict3a; // FALSEVER-OPEN-DECISION: an open either/or the run picked itself, or a behavior change or regression check the run could not settle, is never VERIFIED
     const deepG = deepGaps(o.verify?.risk, vraw, Array.isArray(o.deep?.checks) ? (o.deep.checks as Obj[]) : [], modelReviewRan(xr)), notProven = new Set<string>([...(sealOnlyPass() ? [TIME_RAN_OUT_NOTE] : []), ...deepG.notProven, ...supply.notProven, ...grp.notProven, ...flagSplit.held, ...flagSplit.disclosed, ...reviewReceipt(ctx.provider, xr).notProven, ...openNotes]);
     for (const n of vLift) notProven.add(`${COULD_NOT_RUN_LEAD}${n}`); // UNRUNNABLE-CHECK: one line per check that stayed failed or not run and did not hold the label

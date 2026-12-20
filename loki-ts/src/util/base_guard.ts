@@ -1060,6 +1060,8 @@ export function continueBaseSync(repoDir: string, runDir: string, rec: { head_sh
   writeMergeFact(runDir, m, "start");
   const t = tname(target), n = m.behind, ahead = `${t} is ${n} commit${n === 1 ? "" : "s"} ahead of this branch`;
   const unread = target.startsWith("origin/") && fetched !== true;
+  // A conflict is the first open item of the work, whatever else is open: only a build session can solve it, so a run that was to do checks alone does not.
+  if (m.state === false) { const f = join(runDir, "continue.json"), hold = mergeHoldNote(m); try { const c = JSON.parse(readFileSync(f, "utf8")) as { holds: string[]; continues?: Record<string, unknown> }, { checks_only: _was, ...rest } = c.continues ?? {}; writeFileSync(f, `${JSON.stringify({ ...c, holds: [hold, ...c.holds.filter((h) => !h.startsWith("does not merge into "))], ...(c.continues ? { continues: rest } : {}) }, null, 2)}\n`); } catch { /* unreadable: intake refuses it */ } }
   if (m.state === "unknown" || (m.state === true && n === 0)) return { line: null, merge: null, state: m, unread };
   if (!baseSyncOn(env)) return { line: m.state === true ? `base: ${ahead}; not merged in (LOKI_E10_BASE_SYNC=0)` : `conflicts with ${t} in ${m.conflicts.length} file${m.conflicts.length === 1 ? "" : "s"}; not merged in (LOKI_E10_BASE_SYNC=0)`, merge: null, state: m };
   const merge: BaseMerge = { target, target_sha: m.target_sha!, orig_base: rec.base_sha, conflicts: m.state === false ? m.conflicts : [] };

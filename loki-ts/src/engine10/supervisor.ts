@@ -799,6 +799,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (!json) process.stdout.write(`${headLines.join("\n")}\n${isoTier.line}\n`); if (verbose && !json && cap.source === "subscription") process.stdout.write(`${SUBSCRIPTION_NOTE}\n`); // D48: the start lines name the engine; provider, model and run id are in the receipt
   if (!json && buildMode.mode === "bare") process.stdout.write(`${BARE_START_LINE}\n`); else if (!json && buildMode.set) process.stdout.write(`Build session: full (${buildMode.why}).\n`); // BARE-SESSION D8: nothing when LOKI_SESSION is unset and the mode is full, so the default header is unchanged
   if (prPlan?.line) (json ? process.stderr : process.stdout).write(`${prPlan.line}\n`); // said once, in plain words, before any session
+  if (from.cont && irm.continuedWork(runDir)?.checks_only) (json ? process.stderr : process.stdout).write("loki: No open item needs a change in the code, so Loki only runs the open checks again; no build session is started.\n"); // said here, once the base was read: a conflict with it needs a session
   if (syncLine) (json ? process.stderr : process.stdout).write(`${syncLine}\n`); // BASE-SYNC (#762): one line, only when the target moved
   // PR-BASE end (2 of 2)
   if (costEst && process.env.LOKI_COST_CONFIRM === "1" && process.stdin.isTTY && !json && !(await (await import("../commands/issues_run.ts")).askYesNo("Proceed with this run? [y/N] "))) { process.stdout.write("Run cancelled before start (LOKI_COST_CONFIRM).\n"); return 1; }
