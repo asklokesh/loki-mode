@@ -63,7 +63,13 @@
 #   'collection failure' kept as the error -> E1b; the first output line -> E2; no cleaning -> E1b, E2-E4, E8; a quoted "No module named" counts, or
 #   the pull request's own files not looked at -> E4; FAILED dropped -> E5, E7; the check's words read from the error text -> E6; a suite error that
 #   is also on base -> E7; a saved first error trusted -> E8; LOKI_TELEMETRY_DISABLED removed from the reusable workflow -> NET3; CI no longer turns
-#   reports off in autonomy/telemetry.sh -> NET2; the queue's external_id dropped in one file -> Q5. NET1 is the control; NET4 was not planted.
+#   reports off in autonomy/telemetry.sh -> NET2; the queue's external_id dropped in one file -> Q5. NET1 is the control.
+#   Its review, the same day, each planted alone and seen red: only the matcher's name shown -> E1c, E1e, E2b; values read from the stack -> E1c;
+#   pytest's first "E" line, or jest's "unexpected token" line, kept -> E1d; bun's first error, or another test's -> E1e; a usage banner, a package
+#   manager's closing line, tsc or "program: error:" read wrongly -> E2b; cut output read -> E2c; the end of the output called the first error -> E2;
+#   a removed module blamed on the container, or a behind branch -> E4b; the red test not preferred -> E7, E7b; a test's name raw in Why or Notes, or a
+#   cut line that leaves its code open -> E7c (T6c); a saved test name trusted -> E8; no --max-output, or the cut not passed on -> S5b; "This Hub" back in
+#   the docs -> NET4.
 source "$(dirname "$0")/lib.sh"
 need bun
 need git
