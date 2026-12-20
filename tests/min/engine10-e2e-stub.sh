@@ -2656,7 +2656,7 @@ f="$(prb_facts)"; set -- $f
 # leg off: LOKI_E10_BASE_SYNC=0 still says the branch does not merge and still holds
 LOKI_E10_BASE_SYNC=0 BSY_MOVE=conflict BSY_STUB="$FIX/bin/claude" PRB_CLI="$T/bsy-claude" prb_run bsy-off main
 f="$(prb_facts)"; set -- $f
-[ "$2 $3" = "1 True" ] && [ "$(bsy_merge)" = "False pr" ] && grep -Eq "^Left: +does not merge into main: conflicts in calc\.ts" <<< "$OUT" && ok "BASE-SYNC off: with the setting off the run still says it does not merge and opens a draft" || bad "BASE-SYNC off: facts $f, fact $(bsy_merge) (rc $RC)"
+[ "$2 $3" = "1 True" ] && [ "$(bsy_merge)" = "False pr" ] && grep -Eq "(^Left: +| {6,})does not merge into main: conflicts in calc\.ts" <<< "$OUT" && ok "BASE-SYNC off: with the setting off the run still says it does not merge and opens a draft" || bad "BASE-SYNC off: facts $f, fact $(bsy_merge) (rc $RC)"
 
 # end to end: `loki <slug>#7` continuing a draft pull request whose target moved on (the founder's path). The origin is a GitHub URL rewritten to a
 # local bare repo by this leg's own GIT_CONFIG_GLOBAL (the push runs from a temp repo, so a repo-local rewrite is not enough; the real global
@@ -2993,7 +2993,7 @@ const fs = await import("node:fs"), sh = fs.readFileSync("../autonomy/lib/engine
 const ev = (v) => [{ type: "session.started", data: {} }, { type: "run.completed", ts: "t", data: { verdict: v, pr_url: "https://github.com/o/r/pull/9" } }], acc = [{ line: "a", status: "met" }];
 const of = (v, held, last) => runResultOf({ runId: "e10-x", events: ev(v), receipt: { verdict: v, issue_acceptance: acc, held_by: held }, last }), say = (r, by) => { const s = receiptStatusOf(r, by); return `${s.state}: ${s.description}`; };
 const ready = of("PARTIAL", [{ kind: "check not run", detail: "vitest:a.test.ts", cause: "environment" }]);
-console.log([pushArgv({ cmd: "status", sha: S, state: "success", description: "d", context: "loki/receipt" }).join(" ") === `status ${S} success d loki/receipt` && sh.includes("loki/deep-verify | loki/receipt) ;;"),
+console.log([pushArgv({ cmd: "status", sha: S, state: "success", description: "d", context: "loki/receipt" }).join(" ") === `status ${S} success d loki/receipt` && sh.includes("= loki/receipt ] || die \"bad context") && !sh.includes("loki/deep-verify | loki/receipt) ;;"),
   say(of("VERIFIED", [], "running")), say(of("VERIFIED", [])), say(ready), say(ready, "maria"), say(of("FAILED", [{ kind: "check fails", detail: "bun:a.test.ts" }])), say(of("FAILED", []), "maria").split(":")[0]].join("\n"));' 2>&1)"
 [ "$RS" = "true
 pending: Loki is running the whole test suite and starting the app
@@ -3022,16 +3022,16 @@ const open = C(fx.receipt); open.held_by.push({ kind: "verify not proven", detai
 console.log("real=" + line(real));
 console.log("unmet=" + line(dlOf(unmet)) + " fails=" + line(dlOf(fails)) + " six=" + line(dlOf(six)));
 console.log("merge=" + line(dlOf(fx.receipt, fx.events, { branchMerges: false })) + " unknown=" + line(dlOf(fx.receipt, fx.events, { branchMerges: null })) + " scope=" + line(dlOf(fx.receipt, fx.events, { prScopeOk: false })));
-const ot = o.formatSummary({ ...base, display: dlOf(open) });
-console.log("open=" + line(dlOf(open)) + " listed=" + ot.split("\n").some((l) => /^ {12}a reviewer finding is still open: the escalation timer can fire twice\. Fix it in the pull request/.test(l)) + " notOnCount=" + !ot.split("\n").some((l) => l.includes("hold nothing") && l.includes("escalation timer")));
-const ver = { ...base, verdict: "VERIFIED", outcome: "VERIFIED", pr: { url: base.pr.url, draft: false }, notProven: ["one reviewer"] };
-console.log("verified=" + (o.formatSummary(ver) === o.formatSummary({ ...ver, display: real })) + " title=" + p.prTitle("VERIFIED", "/nonexistent", "add search", [], "VERIFIED") + " label=" + p.lokiLabelFor("VERIFIED").name);
+const ot = o.endOfRun(h.runResultOf({ runId: "e10-f2", events: done, receipt: open }));
+console.log("open=" + line(dlOf(open)) + " listed=" + ot.some((l) => /^ {12}a reviewer finding is still open: the escalation timer can fire twice$/.test(l)) + " notOnCount=" + !ot.some((l) => l.includes("hold nothing") && l.includes("escalation timer")));
+const verR = h.runResultOf({ runId: "e10-f2v", events: [{ type: "session.started", data: {} }, { type: "run.completed", ts: "t", data: { verdict: "VERIFIED", pr_url: base.pr.url } }], receipt: { verdict: "VERIFIED", run_id: "e10-f2v", issue_acceptance: [{ line: "a", status: "met" }] } });
+console.log("verified=" + (o.endOfRun(verR)[0] === "Outcome:    VERIFIED" && verR.left.length === 0) + " title=" + p.prTitle("VERIFIED", "/nonexistent", "add search", [], "VERIFIED") + " label=" + p.lokiLabelFor("VERIFIED").name);
 const rn = "reviewer note, not handed back and not a hold: the README example is long (disclosed, does not cap: INFO)";
-const fl = o.formatSummary({ ...base, verdict: "FAILED", outcome: "FAILED", notProven: ["not run: vitest:a.test.ts", rn] });
-console.log("failed=" + JSON.stringify(fl.split("\n").filter((l) => /NOT PROVEN|also:/.test(l))));
+const fl = o.endOfRun(h.runResultOf({ runId: "e10-f2f", events: [{ type: "session.started", data: {} }, { type: "run.completed", ts: "t", data: { verdict: "FAILED", not_proven: ["not run: vitest:a.test.ts", rn] } }], receipt: { verdict: "FAILED", run_id: "e10-f2f", not_proven: ["not run: vitest:a.test.ts", rn], checks: [] } }));
+console.log("failed=" + JSON.stringify(fl.filter((l) => /vitest|reviewer note|README/.test(l)).map((l) => l.trim())));
 console.log("titles=" + [p.prTitle("PARTIAL", "/nonexistent", "add search", [], "READY FOR REVIEW"), p.prTitle("PARTIAL", "/nonexistent", "add search", [], "PARTIAL"), p.prTitle("PARTIAL", "/nonexistent", "add search")].join(" | ") + " labels=" + ["READY FOR REVIEW", "PARTIAL", "never heard of"].map((l) => p.lokiLabelFor(l).name).join(","));
 console.log("BODY<<" + h.resultBlock(r101) + ">>BODY");
-console.log("draft=" + o.formatSummary({ ...base, display: null }).split("\n").find((l) => l.startsWith("PR:")));
+console.log("draft=" + o.endOfRun(r101, { draft: true }).find((l) => l.startsWith("PR:")));
 const ms = JSON.parse(require("node:fs").readFileSync(process.env.FX.replace("display-label-run.json", "display-label-merge-state.json"), "utf8"));
 const rcFalse = C(fx.receipt); rcFalse.pr_base = { target: "origin/main", branch_merges: { state: false, target: "origin/main" } };
 const msUnknown = { branch_merges: { state: "unknown", target: "origin/main" } }, msTrue = { branch_merges: { state: true, target: "origin/main" } };
@@ -3061,8 +3061,8 @@ has "F2: the FireLater#101 run reads READY FOR REVIEW with one item" "$F2" "real
 has "F2: an unmet acceptance line, a check failing on the change and more than five items each stay PARTIAL with the reason" "$F2" "unmet=PARTIAL|1 of 17 acceptance lines not met|1 fails=PARTIAL|1 check fails on the change|1 six=PARTIAL|6 items to check, more than 5|6"
 has "F2: a branch that does not merge stays PARTIAL and is itself an item; unknown (no F1 fact) does not demote; a post-seal scope difference stays PARTIAL" "$F2" "merge=PARTIAL|does not merge into main|2 unknown=READY FOR REVIEW|1 item to check|1 scope=PARTIAL|1 left to finish, 1 to check|2"
 has "F2 (#760 f): a not-proven line no rule knows that holds the label is listed with the holding items, never on the count line" "$F2" "open=PARTIAL|1 left to finish, 1 to check|2 listed=true notOnCount=true"
-has "F2: a VERIFIED summary, title and label are unchanged whatever display label is passed" "$F2" "verified=true title=add search label=loki: safe to merge"
-has "F2: a FAILED run counts its reviewer notes and keeps every other line" "$F2" 'failed=["NOT PROVEN: not run: vitest:a.test.ts","            also: 1 reviewer note: see .loki/review/HANDOFF.md"]'
+has "F2: a VERIFIED result, title and label read the same whatever the receipt's display facts say" "$F2" "verified=true title=add search label=loki: safe to merge"
+has "F2: a FAILED run lists the check that did not run on its Left row, and its reviewer note is no row of its own" "$F2" 'failed=["Left:       a check did not run: vitest:a.test.ts (this machine, not the change)"]'
 has "F2: the title prefix is the display label and READY FOR REVIEW gets its own GitHub label" "$F2" "titles=[READY FOR REVIEW] add search | [PARTIAL] add search | [PARTIAL] add search labels=loki: ready for review,loki: needs you,loki: needs you"
 has "F2 (#760 b): a draft with no reason reads (draft), never (draft: draft)" "$F2" "draft=PR:         https://github.com/o/r/pull/106 (draft)"
 has "F2 (F1 fact): merge-state.json says false: PARTIAL, does not merge into main" "$F2" "mfile=PARTIAL|does not merge into main|2"
@@ -3084,11 +3084,8 @@ F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_REA
 # ---- #765 OUTPUT: what Loki prints and posts ----------------------------------------------------------------------------------------------
 # Unit, from source (no dist needed), except the words legs, which run bin/loki on the stub (route.sh and the committed bundle):
 #   layout:     the end of a run gains one row for its page in the dashboard when one is running, and nothing else.
-#   count:      the FireLater#101 run with 88 "pre red:" lines: the terminal's "N disclosures hold nothing" equals what the same list gives from the
-#               events alone (hold_labels.ts holdsNothingLines over displayLabel(displayFactsOf(events only)), the reading the Control Plane's
-#               runs.ts can use; its tile does not read it yet), never the raw line count.
-#   capped:     supervisor.ts runDisplay (one computation for the terminal, the PR-body handoff, HANDOFF.md and Slack) reads a sealed run that hit its
-#               cap as BUDGET_STOP whatever outcome the caller passes.
+#   count:      the FireLater#101 run with 88 "pre red:" lines reads as the same run without them: no row, no item.
+#   capped:     a sealed run that hit its cap names the limit it reached among what is left (hold_labels.ts runResultOf).
 #   slack:      with a result the message is the label, the four lines and the link, word for word, and the webhook names the run, its label and the one command.
 #   handoff:    HANDOFF.md opens with the display label and its reason, names the receipt verdict, lists the item and the holds-nothing count;
 #               a VERIFIED (no display label) handoff is byte-identical with or without the field.
@@ -3114,9 +3111,8 @@ res("layout: the dashboard is one row of its own under the Cost row; with none r
 const pre = Array.from({ length: 88 }, (_, i) => `pre red: oncall escalation ${i}`), rc = C(fx.receipt), ev = C(fx.events);
 rc.not_proven = [...rc.not_proven, ...pre]; for (const e of ev) if (Array.isArray(e.data?.not_proven)) e.data.not_proven = [...e.data.not_proven, ...pre];
 ev.findLast((e: { type: string; stage?: string }) => e.type === "stage.completed" && e.stage === "verify").data.flaky = ["bun:flaky.test.ts"];
-const dlT = h.displayLabel(h.displayFactsOf(ev, rc, "PARTIAL")), term = o.formatSummary({ pr: null, verdict: "PARTIAL", outcome: "PARTIAL", receipt: { sha: "ab".repeat(32), signed: true }, notProven: rc.not_proven, flaky: h.flakyOf(ev), display: dlT, cost: { usd: 1, provider: "claude", tokens: 1 }, wallS: 1, stages: [] });
-const cpN = h.holdsNothingLines(h.displayLabel(h.displayFactsOf(ev, null, "PARTIAL")), h.flakyOf(ev)).length, termLine = term.split("\n").find((l: string) => l.includes("hold nothing")) ?? "", termN = (termLine.match(/(\d+) disclosures?/) ?? [])[1];
-res("count: the terminal's holds-nothing count equals the same list read from the events alone (the Control Plane's reading), and is not the raw line count", termN !== undefined && Number(termN) === cpN && cpN < rc.not_proven.length - 50, `terminal '${termLine}', control plane ${cpN}, raw ${rc.not_proven.length}`);
+const fin = (events: unknown[]) => [...events, { type: "session.started", data: {} }, { type: "run.completed", ts: "2026-12-09T20:00:00Z", data: { verdict: "PARTIAL", pr_url: "https://github.com/o/r/pull/106" } }] as never[], r88 = h.runResultOf({ runId: "e10-cnt", events: fin(ev), receipt: rc }), r0 = h.runResultOf({ runId: "e10-cnt", events: fin(fx.events), receipt: fx.receipt });
+res("count: 88 disclosure lines on the FireLater#101 run add no row and no item to the result: it reads as the same run without them", JSON.stringify(r88.left.map((i: { id: string }) => i.id)) === JSON.stringify(r0.left.map((i: { id: string }) => i.id)) && r88.left.length === 1 && !o.endOfRun(r88).some((l: string) => /pre red|disclos/i.test(l)) && JSON.stringify(h.fourLines(r88)) === JSON.stringify(h.fourLines(r0)), `${r88.left.length} items, ${o.endOfRun(r88).length} rows`);
 // capped: a sealed PARTIAL run with a cap.hit event reads the same whatever outcome the caller holds
 const capEv = [...C(fx.events), { v: 1, seq: 98, ts: "2026-12-09T19:39:00Z", run: "r", type: "cap.hit", stage: "implement", data: {} }, { v: 1, seq: 99, ts: "2026-12-09T19:39:01Z", run: "r", type: "run.completed", stage: null, data: { verdict: "PARTIAL" } }];
 const capR = h.runResultOf({ runId: "e10-x", events: capEv, receipt: fx.receipt }), capV = h.runResultOf({ runId: "e10-x", events: capEv.map((e: { type: string; data: Record<string, unknown> }) => (e.type === "run.completed" ? { ...e, data: { verdict: "VERIFIED" } } : e)), receipt: { ...fx.receipt, verdict: "VERIFIED" } });
