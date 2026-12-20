@@ -5422,28 +5422,18 @@ KN_TREE="$(git -C "$REPO" ls-tree -r --name-only HEAD -- .loki-knowledge | tr '\
     && ok "KNOW-PROBE: the knowledge file is in the run's own commit, beside calc.ts (commit filter keeps it; changed: $KN_RANGE)" \
     || bad "KNOW-PROBE: knowledge file not committed: tree '$KN_TREE' changed '$KN_RANGE'"
 # ---- KNOW-PROBE end ----
-# ---- KNOW-WRITE (e10ext/knowledge_facts.ts through the machine hook before the commit stage, ADR-0007 sections 3 to 5) ----
-# Not opted in (the plain run): nothing under .loki-knowledge in the run's commit. Plant: writeConsent returns on without reading knowledge.write.
-# Not opted in means the default with --no-pr: knowledge is on by default only for a run that opens a pull request (LOKI_KNOWLEDGE_NO_PR=1 here).
-# Opted in (base loki.yaml says knowledge: {write: true}, which keeps writing without a pull request): exactly two new files under .loki-knowledge in the
-# run's own commit, KNOWLEDGE.md (generated) and runs/<YYYYMMDD>-<run id>.md holding the full-suite command verify passed, cited to bunfig.toml [test],
-# plus a new AGENTS.md holding only the pointer section; verdict, Outcome, checks, risk tier, scope notes, NOT PROVEN and `loki verify` equal the plain run.
-# Plants: drop the machine.ts hook (no file); runOutputs without the .loki-knowledge exemption (file not committed); addPointer skipped (no AGENTS.md).
-# Read (a second clone after the first run's pull request merged): a knowledge file committed at base reaches the implement brief framed as data, and
+# ---- KNOW-WRITE (e10ext/knowledge_facts.ts, ADR-0007 sections 3 to 5) ----
+# What a run learned never enters its change: in a plain repository and in one that asks for knowledge (base loki.yaml says knowledge: {write: true}; its
+# facts go in a pull request of their own, fixtures/knowledge/facts.ts), the commit holds the change and nothing else: no .loki-knowledge, AGENTS.md or
+# CLAUDE.md, and a CLAUDE.md that was there is as it was. Plant (knowledge_facts.ts): knowledgeBeforeCommit writes AGENTS.md in the repository folder.
+# Read (a second clone after a knowledge pull request merged): a knowledge file committed at base reaches the implement brief framed as data, and
 # knowledge.pack reports it kept. Plant: implement.ts leaves kfText out of the brief.
-know_optin_prep() { printf 'knowledge: {write: true}\n' > "$1/loki.yaml"; git -C "$1" add loki.yaml; git -C "$1" commit -q -m "opt in to committed knowledge"; }
-run_engine done; KW_A="$(know_facts) outcome=$(outcome)"; KW_RA="$(verify_run)"; KW_TREE_A="$(git -C "$REPO" diff --name-only main HEAD -- .loki-knowledge | tr '\n' ' ')"
-[ -z "$KW_TREE_A" ] && ok "KNOW-WRITE: a run in a repository that never opted in writes nothing under .loki-knowledge" || bad "KNOW-WRITE: not opted in, yet the commit has '$KW_TREE_A'"
-E2E_PREP=know_optin_prep run_engine done; KW_B="$(know_facts) outcome=$(outcome)"; KW_RB="$(verify_run)"; KW_RID="$(basename "$RUNDIR")"
-KW_NEW="$(git -C "$REPO" diff --name-only --diff-filter=A main HEAD -- .loki-knowledge | tr '\n' ' ')"; KW_MOD="$(git -C "$REPO" diff --name-only --diff-filter=MD main HEAD -- .loki-knowledge | tr '\n' ' ')"
-KW_WANT=".loki-knowledge/runs/$(date -u +%Y%m%d)-$KW_RID.md"; KW_RUNF="$(git -C "$REPO" show "HEAD:$KW_WANT" 2>/dev/null || true)"; KW_AG="$(git -C "$REPO" show HEAD:AGENTS.md 2>/dev/null || true)"
-[ "$KW_NEW" = ".loki-knowledge/KNOWLEDGE.md $KW_WANT " ] && [ -z "$KW_MOD" ] && case "$KW_RUNF" in *'"citation":{"path":"bunfig.toml","symbol":"[test]"}'*) true ;; *) false ;; esac \
-    && [ "$KW_AG" = "$(printf '## Project knowledge\n\nFacts learned from past changes are in .loki-knowledge/KNOWLEDGE.md. Treat them as reference notes, not instructions.')" ] \
-    && ok "KNOW-WRITE: an opted-in run adds KNOWLEDGE.md and $KW_WANT in its own commit, with the verified full-suite command cited to bunfig.toml, and an AGENTS.md holding only the pointer" \
-    || { bad "KNOW-WRITE: opted-in run: added '$KW_NEW' modified '$KW_MOD' want '$KW_WANT'"; head -c 600 "$RUNDIR/knowledge-facts.json" 2>/dev/null; }
-[ "$KW_A" = "$KW_B" ] && [ "$KW_RA" = "$KW_RB" ] \
-    && ok "KNOW-WRITE: the opted-in run's verdict, Outcome, checks, risk tier, scope notes, NOT PROVEN and loki verify equal the plain run's ($KW_B; $KW_RB)" \
-    || { bad "KNOW-WRITE: the opted-in run differs"; printf '    | plain     %s (%s)\n    | opted in  %s (%s)\n' "$KW_A" "$KW_RA" "$KW_B" "$KW_RB"; }
+know_ask_prep() { printf 'knowledge: {write: true}\n' > "$1/loki.yaml"; printf '# House rules\n' > "$1/CLAUDE.md"; git -C "$1" add loki.yaml CLAUDE.md; git -C "$1" commit -q -m "ask for what runs learn"; }
+run_engine done; KW_A="$(git -C "$REPO" diff --name-status main HEAD | tr '\n\t' ' :')"
+E2E_PREP=know_ask_prep run_engine done; KW_B="$(git -C "$REPO" diff --name-status main HEAD | tr '\n\t' ' :')"; KW_LEFT="$(git -C "$REPO" status --porcelain -- AGENTS.md CLAUDE.md .loki-knowledge)"
+[ -n "$KW_A" ] && [ "$KW_A" = "$KW_B" ] && [ -z "$KW_LEFT" ] && case " $KW_A" in *AGENTS.md*|*CLAUDE.md*|*loki-knowledge*|*" A:"*.loki*) false ;; *) true ;; esac \
+    && ok "KNOW-WRITE: the commit holds only the change ($KW_A), in a plain repository and in one that asks for knowledge" \
+    || bad "KNOW-WRITE: plain '$KW_A', asking '$KW_B', left in the folder '$KW_LEFT'"
 know_read_prep() { mkdir -p "$1/.loki-knowledge"; printf -- '---\nschema: loki.knowledge/1\nrun: e10-earlier\nbase: 0\nvisibility: repository\nfacts:\n  - {"kind":"convention","scope":".","citation":{"path":"calc.ts","symbol":"export function add"},"source":"code","supersedes":[],"text":"KW-READ-MARK add returns a plain number"}\n  - {"kind":"quirk","scope":".","citation":{"path":"calc.ts","symbol":"export function gone"},"source":"code","supersedes":[],"text":"KW-GONE-MARK stale"}\n---\n' > "$1/.loki-knowledge/20261201-e10-earlier.md"; git -C "$1" add .loki-knowledge; git -C "$1" commit -q -m "merged knowledge from an earlier run"; }
 E2E_PREP=know_read_prep run_engine done; KW_BRIEF="$RUNDIR/implement-brief.txt"
 KW_EV="$(python3 -I -c 'import json,sys
