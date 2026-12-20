@@ -100,7 +100,8 @@ iargv="$(bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps" --install -
 case "$iargv" in *"--network"*|*"/deps:ro"*) bad "S2 install argv: $(tr '\n' ' ' <<< "$iargv")" ;;
     *"$T/deps:/deps
 "*"--user
-65534:65534"*) ok "S2 an install run: network on, the dependency folder writable, still as nobody" ;;
+65534:65534"*"--memory
+4g"*) ok "S2 an install run: network on, the dependency folder writable, 4g of memory, still as nobody" ;;
     *) bad "S2 install argv: $(tr '\n' ' ' <<< "$iargv")" ;; esac
 lim="$(LOKI_VPR_MEMORY=4g LOKI_VPR_CPUS=1.5 LOKI_VPR_DISK=768m bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --print-argv | tr '\n' ' ')"
 bad_lim="$(LOKI_VPR_MEMORY='2g --privileged' bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --print-argv 2>&1; echo "rc=$?")"

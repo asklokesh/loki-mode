@@ -12,7 +12,7 @@
 # /work and no run changes what a later run sees), DIR/.py goes on PYTHONPATH and DIR/.gomod is the Go module cache.
 # --install runs CMD (a command Loki composed, never the pull request's) to fill --deps DIR: network on, DIR writable,
 # /repo read-only, no copy to /work; still no token or secret in its environment and still as nobody.
-# Limits (one override each): LOKI_VPR_MEMORY (default 2g), LOKI_VPR_CPUS (default 2), LOKI_VPR_DISK (the /work tmpfs,
+# Limits (one override each): LOKI_VPR_MEMORY (default 2g, 4g for an install), LOKI_VPR_CPUS (default 2), LOKI_VPR_DISK (the /work tmpfs,
 # default 1g; /tmp is 512m). The check's time limit is --timeout (verify-pr passes LOKI_VPR_TIMEOUT, default 900).
 # BLOCKED is never a verdict about the PR. Writes OUT/result.json, OUT/output.txt (the capped check output) and, when --report
 # names a file the check wrote, OUT/report.txt (that file, capped at 16 MiB: a 6304-test junit report is 1.3 MB; carried outside the output cap) only.
@@ -61,6 +61,8 @@ TIMEOUT=$((10#$TIMEOUT)) MAX_OUT=$((10#$MAX_OUT))
 grep -Eq '^[1-9][0-9]{0,5}[mg]$' <<< "$MEMORY" || die "LOKI_VPR_MEMORY must look like 2g or 1536m"
 grep -Eq '^[1-9][0-9]{0,5}[mg]$' <<< "$DISK" || die "LOKI_VPR_DISK must look like 1g or 768m"
 grep -Eq '^[0-9]{1,2}(\.[0-9]{1,2})?$' <<< "$CPUS" && [ "$CPUS" != 0 ] || die "LOKI_VPR_CPUS must be a number such as 2 or 1.5"
+# A package manager that fetches a few thousand packages passes 2g; it is then killed with no message of its own.
+[ -z "$INSTALL" ] || MEMORY="${LOKI_VPR_MEMORY:-4g}"
 if [ -n "$INSTALL" ]; then [ -n "$DEPS" ] || die "--install needs --deps"; [ -z "$REPORT$HITS" ] || die "--install takes no --report or --hits"; fi
 if [ -n "$DEPS" ]; then mkdir -p "$DEPS" || die "cannot create --deps"; fi
 

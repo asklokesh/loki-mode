@@ -130,7 +130,7 @@ person's issue or comment, and Loki does not look at who edited it.
   project's `src` folder is on the import path, as an editable install would put it.
 - Every later run mounts those dependencies read-only.
 
-Limits per container, each with one override: memory 2g (`LOKI_VPR_MEMORY`), 2 CPUs (`LOKI_VPR_CPUS`), a 1g work folder
+Limits per container, each with one override: memory 2g, or 4g for an install (`LOKI_VPR_MEMORY`), 2 CPUs (`LOKI_VPR_CPUS`), a 1g work folder
 (`LOKI_VPR_DISK`), 900 seconds per run (`LOKI_VPR_TIMEOUT`). They were sized on a 6304-test vitest suite, which peaked at
 370 MB of memory and 50 processes and took about 60 seconds on one CPU.
 
