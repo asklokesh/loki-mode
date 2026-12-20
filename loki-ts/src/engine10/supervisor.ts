@@ -492,7 +492,7 @@ export async function goOnHere(named: string | undefined, o: { noPr: boolean; js
     const rc = await resume({ supervise: async (s) => {
       view = liveView({ repoDir, eventsPath: path, provider, json: o.json, verbose: o.verbose }); const pr = s.pr;
       if (cap.source === "budget") s.env = { ...s.env, LOKI_E10_MAX_COST_USD: String(cap.usd) };
-      s.env = { ...s.env, ...quoteOf(readEvents(path)) };
+      s.env = { ...s.env, ...quoteOf(readEvents(path)) }; const many = o.json || o.quiet ? null : multiAgentLine(s.env); if (many) process.stdout.write(`${many}\n`);
       const now = readEvents(path), intake = now.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data, was = runBaseOverride(now) ?? intake?.["base_sha"], target = (intake?.["pr_base"] as { target?: unknown } | undefined)?.target;
       const base = (await import("../util/base_guard.ts")).resumeBaseSync(repoDir, runId, typeof was === "string" ? was : null, typeof target === "string" && target !== "unresolved" ? target : null); if (base.line) process.stderr.write(`loki: ${base.line}\n`);
       if (base.base_sha) s.started = { ...s.started, base_sha: base.base_sha };

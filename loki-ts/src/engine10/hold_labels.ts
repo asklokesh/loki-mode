@@ -47,6 +47,7 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
   { kinds: ["system interpreter"], plain: "The tests ran on the machine's own Python, not the project's." },
   { kinds: ["Wall test not executed or discarded", "Wall copy or clause", "Wall test fails at its committed path"], plain: "One of Loki's own tests for this task did not run or was thrown out." },
   { kinds: ["review did not run"], plain: "The reviewer did not run." },
+  { kinds: ["commit hook refused"], plain: "The repository's own commit hook refused this change." },
   { kinds: ["secret match"], plain: "The branch was not pushed because something that looks like a secret is in it." },
   { kinds: ["check not run"], plain: "A check did not run." },
   { kinds: ["a check fails", "check fails"], plain: "A check failed." },
@@ -68,22 +69,22 @@ const BY_KIND = new Map<string, { kinds: readonly string[]; plain: string }>(HOL
 /** The layer of each hold kind HOLD_LABELS names (the closure.ts RULES names and their seal.ts held_by aliases). A convention that starts from the
  *  classes closure.ts assigns, not a measurement: every step read from this table says `mapped`. The kinds that never hold a label are NO_STEP_KINDS. */
 export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
-  // harness (13)
+  // harness (14)
   "Loki could not finish checking": "harness", "verify stopped at its time limit": "harness", "quick re-verify only": "harness", "reverse-dependent tests dropped": "harness",
   "base not measured": "harness", "holdout not executed": "harness", "acceptance check did not answer": "harness", "harness-owned failure": "harness",
-  "Wall test not executed or discarded": "harness", "Wall copy or clause": "harness", "Wall test fails at its committed path": "harness", "review did not run": "harness",
+  "Wall test not executed or discarded": "harness", "Wall copy or clause": "harness", "Wall test fails at its committed path": "harness", "review did not run": "harness", "Wall green on base": "harness",
   "implement stopped at its limit": "harness",
   // tool (3)
   "suite or check timed out": "tool", "suite aborted": "tool", "check not run": "tool",
-  // model (25)
-  "no fail-then-pass test": "model", "only agent-authored tests": "model", "no agent-independent proof": "model", "no tests executed": "model", "Wall green on base": "model",
+  // model (26)
+  "no fail-then-pass test": "model", "only agent-authored tests": "model", "no agent-independent proof": "model", "no tests executed": "model", "runner config": "model", "commit hook refused": "model",
   "no check references a changed symbol": "model", "changed symbol not referenced": "model", "added public function not exercised": "model", "public function not exercised": "model",
   "named spec site uncovered": "model", "spec site uncovered": "model", "acceptance line not addressed": "model", "proof re-run did not pass": "model",
   "named site unchanged without a reason": "model", "review block or UNMET": "model", "review block": "model", "weakened or changed tests": "model", "weakened test": "model",
   "hidden or ignored files changed during the run": "model", "unfinished session": "model", "fix round skipped, suite failures unproven": "model", "a check fails": "model",
   "check fails": "model", "config in commit": "model", "review open": "model",
-  // environment (6)
-  "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "runner config": "environment", "system interpreter": "environment",
+  // environment (5)
+  "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "system interpreter": "environment",
   "verify stopped at the run cap": "environment", "time ran out": "environment",
   // task (3): REVIEW-CONVERGE "review question" is a reviewer and builder disagreement on what the issue means
   "open choice the issue does not decide": "task", "spec conflict": "task", "review question": "task",
@@ -264,6 +265,7 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
     : { kind: "review open", class: "work", what: lower1(BY_KIND.get("review open")!.plain), file: null, todo: "Run loki start on this task again to finish it", raw: detail };
   if (detail.startsWith(NO_MERGE_NOTE)) return { kind: "branch does not merge", class: "work", what: detail.slice(0, detail.indexOf(":") > 0 ? detail.indexOf(":") : undefined).trim(), file: detail.includes(": ") ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: detail };
   if (PR_SCOPE_NOTE.test(detail)) return { kind: "pull request scope", class: "work", what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: detail };
+  const refused = REFUSED_WORK.exec(detail); if (refused) return { kind: "commit hook refused", class: "work", what: lower1(BY_KIND.get("commit hook refused")!.plain), file: firstSentence(refused[1]!, 200), todo: `The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout, git cherry-pick -n ${refused[2]!} brings it back`, raw: detail };
   const rule = openItems({ not_proven: [detail] })[0], ruled = rule && !rule.kind.startsWith("other: ") ? rule.kind : null;
   const exact = BY_KIND.get(detail.trim())?.kinds[0], kind = ruled ?? exact ?? (kind0 === "verify not proven" ? "other" : BY_KIND.get(kind0)?.kinds[0] ?? kind0), cls = holdClassOf(kind);
   const name = ruled && /: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : !ruled && NAME_DETAIL.has(kind0) ? detail.trim().slice(0, 160) : null;
@@ -275,6 +277,8 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
   const m = kind === "acceptance line not addressed" && name && acceptance ? measuredAcceptance(acceptance.find((r) => typeof r?.line === "string" && (r.line === name || r.line.slice(0, 160) === name || r.line.trim().slice(0, 160) === name))) : null;
   return { kind, class: m?.class ?? cls, what: m?.what ?? what, file, todo: m?.todo ?? todo, raw: detail, ...(name && file !== name ? { name } : {}) };
 }
+/** A whole change the commit hook refused (stages/seal.ts refusedText): what the hook said, and that the work is there, not committed. */
+const REFUSED_WORK = /^([\s\S]*?)\. The work is staged in the run's folder and kept as (refs\/loki\/refused\/[A-Za-z0-9-]+):/;
 const targetName = (t: string | null | undefined): string => (t || "its target").replace(/^origin\//, "");
 const NO_MERGE = (target: string | null | undefined): DisplayItem => ({ kind: "branch does not merge", class: "work", what: `does not merge into ${targetName(target)}`, file: null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: `${NO_MERGE_NOTE}${targetName(target)}` });
 const REVIEWER_NOTE = /^reviewer note|^cross-review (flag|note)|^reviewer finding/i;
@@ -474,6 +478,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.unopened?.kind === "secret") return you(`Take the secret out of the change on ${o.unopened.branch} before you push it; nothing has left this machine`);
   if (o.unopened) return o.unopened.publish ? you(`The work is safe on ${o.unopened.branch}; open its pull request`, o.unopened.publish) : you(`The work is safe on ${o.unopened.branch}; read why, then push it yourself`, `git push -u origin ${o.unopened.branch}`);
   if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
+  const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
   const work = o.items.find((i) => i.class === "work");
   if (work && work.advice?.can_another_run_help !== false && !o.items.every((i) => (i.cause ?? causeOfKind(i.kind)) === "environment")) return loki(`Start it again${same}; it works on what is left`, start);
   const one = o.items.length === 1 ? o.items[0]! : null, then = o.pr ? ", then merge the pull request" : "";
