@@ -95,14 +95,17 @@ export function ultracodeEnded(nested: { started: number; done: number } | undef
   return { ultracode: used ? "used" : "requested", ...(nested ? { nested_tasks: { started: nested.started, done: nested.done } } : {}), ...(used && !reportedTotal ? { cost_note: ULTRACODE_COST_NOTE } : {}) };
 }
 /** The longest commands a session waited on, one row per call, from what each heartbeat saw running. A call is told apart by when it began: the same command
- *  seen at 30 s and again at 60 s is one call with 60 s, and the same command run twice is two. Pure. */
-export function longestCommands(seen: readonly { at: number; tool: string; elapsed_s: number; what?: string }[], n = 5): RunningCommand[] {
+ *  seen at 30 s and again at 60 s is one call with 60 s, and the same command run twice is two. `recorded` is the stream parser's list, which holds a row per
+ *  progress frame: it only lengthens a call's time to the one the session reported, and adds a command too short for a heartbeat to see, once. Pure. */
+export function longestCommands(seen: readonly { at: number; tool: string; elapsed_s: number; what?: string }[], recorded: readonly RunningCommand[] = [], n = 5): RunningCommand[] {
   const calls: (RunningCommand & { began: number })[] = [];
   for (const s of seen) {
     const began = s.at - s.elapsed_s * 1000, last = calls.at(-1);
-    if (last && last.tool === s.tool && Math.abs(last.began - began) < 10_000) { last.seconds = Math.max(last.seconds, s.elapsed_s); if (s.what) last.what = s.what; }
+    if (last && last.tool === s.tool && Math.abs(last.began - began) < 10_000) { last.seconds = Math.max(last.seconds, s.elapsed_s); last.began = began; if (s.what) last.what = s.what; }
     else calls.push({ tool: s.tool, seconds: s.elapsed_s, ...(s.what ? { what: s.what } : {}), began });
   }
+  calls.sort((a, b) => b.seconds - a.seconds);
+  for (const c of recorded) { const call = calls.find((x) => x.tool === c.tool && x.what === c.what); if (call) call.seconds = Math.max(call.seconds, c.seconds); else calls.push({ ...c, began: 0 }); }
   return calls.sort((a, b) => b.seconds - a.seconds).slice(0, n).map(({ began: _b, ...c }) => c);
 }
 /** Sessions running now in this process, by id, with the .loki folder each streams its usage to: their dollars so far join the run's total. */
@@ -471,7 +474,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
           cfg.emit?.("session.ended", opts.stage, {
             session_id: sessionId, exit: exitKind(guard.ok ? code : 1, killed, markers), cause: classifyExitCause(code, killed, killCause ?? undefined), ...(authCause !== null ? { provider_error: authCause } : {}), duration_s: durationS, ...(killCause === "stalled" ? { reason: "stalled" } : {}), ...(ultra ? ultracodeEnded(readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.nested, existsSync(resultCostPath(join(opts.cwd ?? process.cwd(), ".loki"), opts.iterationId))) : {}),
           });
-          const longest = longestCommands(ranNow); if (longest.length > 0) cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest });
+          const longest = longestCommands(ranNow, readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands); if (longest.length > 0) cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest });
           const psid = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId), ran = sessionEffortFor(opts).effort; if (psid && ran) rememberSessionEffort(psid, ran); // ER-05: what the next resume of this session must keep
           recordCost(cfg, opts, killed ? "killed" : code === 0 ? "completed" : "failed", durationS, stdout + logText);
           untrack();
