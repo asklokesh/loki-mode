@@ -72,11 +72,15 @@ export function checkedChange(r: Record<string, unknown> | null): CheckedChange 
   const read = v && (v.level === "pass" || v.level === "flag") && String(v.ran ?? "").startsWith("reviewer");
   return { run_id: String(r["run_id"]), base_sha: r["base_sha"], head_sha: r["head_sha"], ...(read ? { review: { provider: String(v.provider ?? "claude"), level: v.level as "pass" | "flag", ...(typeof v.reviewer_model === "string" ? { reviewer_model: v.reviewer_model } : {}), findings: Array.isArray(v.findings) ? v.findings.filter((f): f is string => typeof f === "string") : [] } } : {}) };
 }
-/** Is the change of this run the one that run was about: the same lines added and removed, wherever the base is now? Unreadable is no. */
+/** Did that run's review and acceptance check read what this run seals? The files the change touches are the same ones, and each is byte for byte what it was at the
+ *  reviewed head (also a deleted one, and its mode), wherever the base is now: a merge of the base that altered one of them is read again. Unreadable is no. */
 export function sameChange(repoDir: string, c: CheckedChange | undefined, base: string, head: string): boolean {
   if (!c) return false;
-  const lines = (a: string, b: string): string => safeGit(repoDir, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", a, b], { maxBuffer: 64 << 20 }).replace(/^index .*$/gm, "").replace(/^@@ .*? @@.*$/gm, "@@");
-  try { return lines(c.base_sha, c.head_sha) === lines(base, head); } catch { return false; }
+  const files = (a: string, b: string): string => { // one ":<old mode> <mode> <old blob> <blob> <status>" and a path per file: what the base held before is left out
+    const x = safeGit(repoDir, ["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", a, b], { maxBuffer: 64 << 20 }).split("\0").filter(Boolean);
+    return x.flatMap((m, i) => { if (i % 2) return []; const [, mode, , blob] = m.split(" "); return [`${mode} ${blob} ${x[i + 1]}`]; }).sort().join("\0");
+  };
+  try { return files(c.base_sha, c.head_sha) === files(base, head); } catch { return false; }
 }
 /** That run's review as this run's own; null when no model read the change there, so this run's own rule decides about one. */
 export const reviewOfChange = (c: CheckedChange): CrossReview | null => (c.review ? { provider: c.review.provider as ReviewProvider, level: c.review.level, notes: [], reasons: c.review.findings, reviewed_by: "model", carried_from: c.run_id, ...(c.review.reviewer_model ? { reviewer_model: c.review.reviewer_model } : {}) } : null);
