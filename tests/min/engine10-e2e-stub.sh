@@ -3630,7 +3630,7 @@ rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function 
 rw_engine resume "$RWD/list.md" E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/rw-resume.mark"; RWCUT="$(grep -E '^Outcome:' <<< "$RWOUT" | tr -s ' ')"
 RW_REUSE="$RWDIR" rw_engine resume2 "$RWD/list.md" E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/rw-resume.mark"; RWF="$(rw_facts)"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22. R2-5: the proof script only reads calc.ts (a change to code), so the run reads PARTIAL.
-[ "$RWCUT" = "Outcome: CANCELLED" ] && [ "$(ls "$RWDIR"/repo/.loki/runs | wc -l | tr -d ' ')" = 1 ] && [ "$RWF" = "PARTIAL road=work source=text lines=2 receipt=met,met own=2 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
+[ "$RWCUT" = "Outcome: Stopped" ] && [ "$(ls "$RWDIR"/repo/.loki/runs | wc -l | tr -d ' ')" = 1 ] && [ "$RWF" = "PARTIAL road=work source=text lines=2 receipt=met,met own=2 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
     && ok "RW-02 resume: a road run cut in implement and started again resumes the same run on the road and is PARTIAL on Loki's own count (the script only reads calc.ts)" || bad "RW-02 resume gave: cut '$RWCUT', runs $(ls "$RWDIR"/repo/.loki/runs 2>/dev/null | wc -l | tr -d ' '), $RWF ($(grep -E '^(Outcome|Reason|engine10:)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-500))"
 rw_proof -
 # ---- end RW-02 ----
@@ -3818,7 +3818,7 @@ case "$DTF" in "VERIFIED "* | "ALREADY_SATISFIED "*) bad "DT cut: a run whose pr
 # is VERIFIED on its checks. Plant DT-3 turns it red.
 dt_engine resume E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/dt-resume.mark"; DTCUT="$(grep -E '^Outcome:' <<< "$DTOUT" | tr -s ' ')"
 DT_REUSE="$DTDIR" dt_engine resume2 E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/dt-resume.mark"; DTF="$(dt_facts)"
-[ "$DTCUT" = "Outcome: CANCELLED" ] && [ "$(ls "$DTDIR"/repo/.loki/runs | wc -l | tr -d ' ')" = 1 ] && [ "$DTF" = "VERIFIED thin=true pa=script rounds=1 reruns=1 receipt=met,met own=no noscript=no open=no" ] \
+[ "$DTCUT" = "Outcome: Stopped" ] && [ "$(ls "$DTDIR"/repo/.loki/runs | wc -l | tr -d ' ')" = 1 ] && [ "$DTF" = "VERIFIED thin=true pa=script rounds=1 reruns=1 receipt=met,met own=no noscript=no open=no" ] \
     && ok "DT resume: a default-route run cut in the author's session and started again resumes the same run on the thin route, its prover runs, and it is VERIFIED on Loki's own run" || bad "DT resume gave: cut '$DTCUT', runs $(ls "$DTDIR"/repo/.loki/runs 2>/dev/null | wc -l | tr -d ' '), $DTF ($(grep -E '^(Outcome|Reason|engine10:)' <<< "$DTOUT" | tr '\n' ' ' | cut -c1-400))"
 # DT reviewholds: the reviewer flags two findings and every follow-up says they are still open; the author's fix turn adds only a comment line, so the
 # review reads it again. The prover's checks pass, and the run is still held by review open, never VERIFIED. Plant DT-4 turns it red. (A fix turn that
@@ -6062,7 +6062,7 @@ console.log("MASK", ["DB_PASS=abc1234", "PASSWORD=ab;cdEFgh12345", "machine api.
 const ev = f.checkEvidence({ checks: [{ name: "bun:a.test.ts", result: "fail", ids: ["a > b"], first_error: "expected 5 to be 6" }, { name: "lint:x", result: "pass" }, { name: "bun:c.test.ts", result: "not_run", reason: "no tests executed" }], pre_red_checks: [] }, { lines: { "2": { proved: 1, failed: 1, first_failed: "the export has 3 rows | exit 1" } } } as never);
 const it = f.openItemsOf([{ kind: "check fails", detail: "bun:a.test.ts", cause: "change" }]), ask = f.openItemsAsk("t", it, ev, []), v = f.judgmentsOf({ items: [{ n: 1, outcome: "fix", reason: "r", instruction: "i", confidence: 1 }] }, it)!;
 console.log("HC5", ev.length, ask.evidence.join(" ").includes("expected 5 to be 6"), ask.evidence.join(" ").includes("the export has 3 rows"), JSON.stringify(ask.eventData(v).read));
-process.env.LOKI_MUTATION_STRICT = "0"; console.log("HC6", m.mutationStrict(), s.needsChangeProof(true, "VERIFIED", 1), s.needsChangeProof(true, "VERIFIED", 0));
+process.env.LOKI_MUTATION_STRICT = "0"; console.log("HC6", typeof m.mutationStrict, s.needsChangeProof(true, "VERIFIED", 1), s.needsChangeProof(true, "VERIFIED", 0));
 console.log("HC7", s.typedSubject("Add a search box."), "|", s.typedSubject("Fixes crash on login"), "|", s.typedSubject("API key page"));
 ' 2>&1)"
 RU="$(cd "$ROOT/loki-ts" && bun -e '
@@ -6074,7 +6074,7 @@ has "hold cause HC-3: a block holds on its findings; what the reviewer says abou
 has "hold cause HC-4: a failed scan shows the line it matched with the value masked" "$HCU" 'HC4 secret match: a.ts:1 (const first = ***), a.ts:12 (const twelfth = ***); secure-scan: eval: b.ts:4'
 has "hold cause HC-4: a short password, the text after it and a second secret on the line never show" "$HCU" 'MASK DB_PASS=*** ~ PASSWORD=*** ~ machine api.example.com login bot password *** ~ API_KEY=*** ~ login bot:*** ~ mysql *** ~ Authorization: ***'
 has "hold cause HC-5: the judge reads the failing tests, the first error and the failed proof step, and the log names what it read" "$HCU" 'HC5 3 true true ["bun:a.test.ts: fails on the change","bun:c.test.ts: did not run","proof, requirement 2: 1 step(s) failed in Loki'"'"'s own run"]'
-has "hold cause HC-6: what VERIFIED asks of a change is the same whatever the environment says" "$HCU" "HC6 true true false"
+has "hold cause HC-6: what VERIFIED asks of a change is the same whatever the environment says" "$HCU" "HC6 undefined true false"
 has "commit hook: the typed form of Loki's subject" "$HCU" "HC7 feat: add a search box | fix: fixes crash on login | feat: API key page"
 # FRESH INSTALL: the line Loki adds in a repository with a database does not judge a change that touches only tests or text. Plants: seal.ts `freshCan = true`; drop installText from freshCan.
 fi_prep() { printf '{"name":"calc","private":true,"dependencies":{"pg":"8.0.0"}}\n' > "$1/package.json"; printf 'services:\n  db:\n    image: postgres:16\n' > "$1/docker-compose.yml"; printf 'psycopg2==2.9.9\n' > "$1/requirements.txt"; git -C "$1" add -A; git -C "$1" commit -q -m db; }

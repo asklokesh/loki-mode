@@ -314,7 +314,8 @@ check_case() { # check_case <name> <expected outcome regex>
 run_case failed wrong ""
 check_case failed 'FAILED|STALLED'
 run_case sigterm done TERM
-check_case sigterm CANCELLED
+check_case sigterm Stopped
+grep -Eq '^Who:[[:space:]]+you$' <<< "$OUT" && grep -Eq '^Left:[[:space:]]+you stopped it before it finished$' <<< "$OUT" && [ "$RC" = 130 ] && ok "sigterm: the screen says Stopped, whose turn it is and what is left; the exit code stays 130" || bad "sigterm: rows or exit code: rc $RC $(grep -E '^(Outcome|Left|Who):' <<< "$OUT" | tr '\n' '|')"
 has "sigterm: the summary names the branch holding the run's work" "$OUT" "the run's work is on branch loki/"
 }
 
@@ -370,7 +371,7 @@ console.log("reruns=" + reruns);
         OUT="$(cd "$R" && E2E_STUB_MODE="$mode" E2E_STUB_FIX=fixit E2E_STUB_LIMIT="$stage" E2E_STUB_LIMIT_MARK="$T/ul-$name.mark" LOKI_E10_CAP_S=1800 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"; RC=$?
         ev="$(ls "$R"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
         [ -f "$T/ul-$name.mark" ] && ok "usage limit ($name): the stub's $stage session hit the limit" || { bad "usage limit ($name): the $stage session never ran"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; continue; }
-        grep -Eq '^Outcome:[[:space:]]+CANCELLED' <<< "$OUT" && ok "usage limit ($name): the run stops as a resumable stop (rc $RC), never FAILED or STALLED" || { bad "usage limit ($name): outcome is not CANCELLED (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
+        grep -Eq '^Outcome:[[:space:]]+Stopped$' <<< "$OUT" && ok "usage limit ($name): the run stops as a resumable stop (rc $RC), never FAILED or STALLED" || { bad "usage limit ($name): outcome is not CANCELLED (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
         has "usage limit ($name): the Left row names the provider's usage limit and its reset" "$OUT" "Left:       your AI provider's usage limit stopped it; it resets Nov 18 at 12pm (America/New_York) (this machine, not the change)"
         grep -Eq "^Next:[[:space:]]+Start it again after the reset; it goes on from where it stopped: loki start --resume e10-[0-9TZ]+-[0-9a-f]+\$" <<< "$OUT" && ok "usage limit ($name): the Next row says to start again after the reset and gives the one resume command" || bad "usage limit ($name): the Next row: $(grep -E '^Next:' <<< "$OUT")"
         grep -Eq '^Who:[[:space:]]+Loki$' <<< "$OUT" && ! grep -Eq '^Reason:' <<< "$OUT" && ok "usage limit ($name): the stop is Loki's and there is no second Reason line" || bad "usage limit ($name): Who/Reason rows: $(grep -E '^(Who|Reason):' <<< "$OUT")"
