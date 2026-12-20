@@ -7,7 +7,7 @@ import { continueRun, deleteRun, getDecisions, getPrState, getRunChecks, getRunD
 import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, statusSentence, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
-import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
+import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Chip } from "./WorkList";
 import { PartOfGoal } from "./Shell";
 import { Icon } from "./Icon";
@@ -260,7 +260,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
           <h2 className="h-title">{r.title_full ?? runTitle(r)}</h2>
           <div className="meta">
             {running ? <span className="chip run">{now.name}</span> : <Chip r={r} />}
-            {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span title={unpricedWhy(r) ?? undefined}>{spentPhrase(r)}</span>{r.last_event_at ? <span>last heard from {ago(r.last_event_at)}</span> : null}</>
+            {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span title={unpricedWhy(r) ?? undefined}>{liveSpend(events)?.now.replace(/ so far\.$/, " spent").replace(/\.$/, "") ?? spentPhrase(r)}</span>{r.last_event_at ? <span>last heard from {ago(r.last_event_at)}</span> : null}</>
               : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
             {r.pr_url && (running || !d) ? (prSafe ? <a href={prSafe} target="_blank" rel="noopener noreferrer">{r.pr_draft ? "draft pull request" : "pull request"}{prNum ? ` #${prNum}` : ""} on {hostOf(prSafe)}</a> : <span className="clip">{r.pr_draft ? "draft pull request" : "pull request"}: {r.pr_url.slice(0, 200)}</span>) : null}
             {d?.merge?.state === true && d.merge.target ? <span>merges into {d.merge.target}</span> : null}
@@ -291,7 +291,8 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
                   {d?.split_note ? <p className="sub">{d.split_note}</p> : null}
                   <p className="plain">{contLine ?? (acc.length ? <><b>{acc.length} line{acc.length === 1 ? "" : "s"} to prove.</b> {proven ? `${proven} proven so far.` : "None is checked yet, which is normal: checking happens in Verify."}</> : promise ? <><b>{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"} promised before the build.</b> {PROMISE_NOT_PROVED}</> : promiseNone ? `No promise list was written: ${promiseNone}.` : "The promise list is set before the build starts. It is not recorded yet.")}</p></div>
                 <div className="card"><h3>Spend so far</h3>
-                  <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "No dollar price."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p></div>
+                  {(() => { const live = liveSpend(events); return live ? <p className="plain"><b>{live.now}</b>{live.quote ? ` ${live.quote}` : ""}{earlierRange(work, r.run_id)}</p>
+                    : <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "No dollar price."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p>; })()}</div>
               </div>
             </div>
             <Actions r={r} d={d} running reason={null} items={[]} why={[]} onGone={onGone} steer={<Steer source={r.source_id} run={r.run_id} events={events} />} caps={caps} sw={sw} onRetry={retry} />

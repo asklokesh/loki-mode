@@ -912,6 +912,20 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq([router.parse("#work/chg-1/proof").work, router.parse("#work/chg-1/history").work, router.parse("#run/s/r/proof").run, router.href.work("chg-1", "history")], [{ id: "chg-1", section: "proof" }, { id: "chg-1", section: "history" }, { source: "s", run: "r", section: "proof" }, "#work/chg-1/history"], "routes");
     ok0(onWork("proof").includes("aria-current=\"page\"") && /href="#work\/chg-1\/proof"[^>]*aria-current="page"/.test(onWork("proof")), "the open tab is not marked");
   });
+  // Plants (each turned its leg red, then restored): liveSpend reads the first spend.now and not the newest (L1); a null usd reads as $0.00 (L1); the over-the-quote line stops at 1x (L1); spend.now is not kept (L1).
+  await leg("L1 a running work page shows the dollars so far from the newest spend.now, says not measured for null, and only says it when the spend passes twice the quote", async () => {
+    const at = (seq: number, data: Record<string, unknown>) => ({ seq, ts: "2026-12-20T10:00:00Z", type: "spend.now", stage: null, data });
+    const det = await import(join(ui, "lib/detail.ts"));
+    eq(det.liveSpend([]), null, "none arrived: nothing new is drawn");
+    eq(det.liveSpend([at(1, { usd: 0.4, quoted_usd: 3, sessions: 1 }), at(2, { usd: 2.5, quoted_usd: 3, sessions: 2 })]), { now: "$2.50 so far.", quote: null }, "the newest one, under the quote");
+    eq(det.liveSpend([at(1, { usd: 6.5, quoted_usd: 3, sessions: 2 })]), { now: "$6.50 so far.", quote: "That is more than twice the $3.00 the start quoted. It goes on until it ends or you stop it." }, "over twice the quote: said, never stopped");
+    eq(det.liveSpend([at(1, { usd: 6, quoted_usd: 3, sessions: 2 })])?.quote, null, "exactly twice is not more");
+    eq(det.liveSpend([at(1, { usd: null, quoted_usd: null, sessions: 0 })]), { now: "Nothing is measured yet.", quote: null }, "null is not measured, never $0.00");
+    ok0(det.keepEvent(at(1, {})), "spend.now is not kept by the page");
+    const live = { status: "running", verdict: null, effective_verdict: null, ended_at: null, current_stage: "implement", cost_usd: null, partial_usd: null };
+    const runPage = renderToStaticMarkup(createElement(wd.RunPage, { r: { ...d, ...live }, d: { ...d, ...live }, err: null, section: "overview", back: null, onGone: () => {}, events: [at(1, { usd: 6.5, quoted_usd: 3, sessions: 2 })] }));
+    ok0(text(runPage).includes("$6.50 so far.") && text(runPage).includes("more than twice the $3.00 the start quoted") && text(runPage).includes("$6.50 spent"), "the running page does not show the live dollars");
+  });
   await leg("W4 the arrow keys scroll: j and k step the lists, no page answers an arrow to change the open work", () => {
     for (const f of ["App.tsx", "components/Checks.tsx", "components/Goals.tsx", "components/WorkList.tsx"]) ok0(!/Arrow(Up|Down)/.test(readFileSync(join(ui, f), "utf8")), `${f} answers an arrow`);
   });
