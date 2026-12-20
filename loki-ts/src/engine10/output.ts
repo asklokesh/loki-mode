@@ -192,5 +192,6 @@ export const NO_MODEL_COST = "$0.00 (no model was used)";
 /** What the run cost, in the words of the Cost row. */
 export function costText(c: SummaryInput["cost"]): string {
   return c.usd != null ? `$${c.usd.toFixed(2)} (${c.provider}, ${c.tokens != null ? `${formatTokens(c.tokens)} tokens` : "tokens not measured"}${cacheText(c)}${c.note ? `; ${c.note}` : ""}${c.capUsd ? `; ${Math.round((c.usd / c.capUsd) * 100)}% of cap $${c.capUsd.toFixed(2)}` : ""})`
+    : c.measuredSessions && c.measuredSessions === c.totalSessions ? `$${(c.partialUsd ?? 0).toFixed(2)}`
     : c.measuredSessions ? `partial: $${(c.partialUsd ?? 0).toFixed(2)} for ${c.measuredSessions} of ${c.totalSessions ?? c.measuredSessions} sessions` : `not measured${c.note ? ` (${c.note})` : ""}`;
 }

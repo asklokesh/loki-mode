@@ -273,7 +273,7 @@ const FINDING_OPEN = "reviewer finding still open after the fix: ";
  *  `loki answer --accept` writes the same key. */
 export const holdItemId = (raw: string): string => createHash("sha256").update(raw).digest("hex").slice(0, 16);
 export const QUESTION_OPEN = `${FINDING_OPEN}QUESTION: `;
-export const QUESTION_TODO = "Answer it: accept the change as it is (decide it fair on the Hub, or mark the pull request ready), or write what you want into the issue, then run loki start on it again";
+export const QUESTION_TODO = "Answer it: accept the change as it is (decide it fair on the Hub, or mark the pull request ready), or say what you want with loki answer, then run loki start on it again";
 /** MEASURED-WORDING (e10-20261210T173128Z-1a40): an "acceptance line not addressed" item says what Loki measured for its line (the receipt's
  *  issue_acceptance row): a failed step names the failure and stays work; a line with no step reads "no check was written for this requirement" (class
  *  proof: never sent to the end judge, never "run again so it makes it do this"); a line whose steps passed but a rule held names the rule's reason. A line

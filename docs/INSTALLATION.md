@@ -10,7 +10,29 @@ Loki Mode, by [Autonomi](https://www.autonomi.dev/), turns a spec or an issue in
 
 ## Upgrading to 12.0.0
 
-Six things change for a person. Each has one thing to do.
+What changes for a person, and the one thing to do for each.
+
+Starting work:
+
+- Starting an issue again goes on with the stopped run or the open pull request by itself. To begin from nothing, add `--fresh`; it closes the pull request it replaces, once the new one is open.
+- Starting an issue with nothing left to do ends with exit code 0. It was 2. Change a script that tests for 2.
+- An issue whose work is already on the branch ends without a build. To build it anyway, use `--fresh`.
+- Large issues no longer start many agents by themselves. Set `LOKI_E10_ULTRACODE=1` when you want that.
+- A start stops when Loki cannot reserve the issue on GitHub. Add `--no-pr` to keep the work on your machine.
+- `loki resume` really goes on with the run, and its exit code is the run's.
+
+What Loki publishes:
+
+- A commit hook that refuses Loki's commit is obeyed. If Loki cannot satisfy it, the work stays in your folder and the end says so. `LOKI_E10_COMMIT_HOOK_BYPASS=1` commits past the hook.
+- The pull request opens when the work is done, not as an empty draft at the start. Its branch is `loki/<run id>`.
+- `loki/receipt` is the one status Loki sets. If your branch rules require `loki/deep-verify`, require `loki/receipt` instead.
+- Loki no longer adds `.loki-knowledge` files or lines in `AGENTS.md` and `CLAUDE.md` to your pull requests.
+- Tests that Loki runs do not see your shell's `DATABASE_URL` or `REDIS_URL`. Loki starts a throwaway PostgreSQL or Redis when a test asks for one and the program is installed.
+- A code change whose proof showed nothing is never VERIFIED. `LOKI_MUTATION_STRICT` and `LOKI_MUTATION_PROOF` do nothing any more.
+
+The Hub and the command line:
+
+- Needs you lists only work that waits for a person. A failed run with no pull request is under History.
 
 - The dashboard asks for a token. Loki keeps its own in `~/.loki/control/token`, and `loki control open` opens a private page that signs your browser in. An old bookmark of the dashboard address asks you to sign in: open it with `loki control open` instead.
 - A script that calls the Hub with curl now gets 401 without the token. Send `Authorization: Bearer $(cat ~/.loki/control/token)`. `loki`, `loki mcp` and the SDKs do this for you.
