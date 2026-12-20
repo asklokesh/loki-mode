@@ -94,7 +94,6 @@ export function sealAccuracyLine(changed: readonly string[], checks: readonly { 
 }
 /** GAME10-03c: the signed accuracy line as a receipt carries it, for the PR body and `loki verify`. A missing or malformed field, or the "not measured" line older receipts signed, gives null and no line is shown; nothing is recomputed. */
 export const receiptSealAccuracy = (r: unknown): string | null => { const v = (r as { seal_accuracy?: unknown } | null)?.seal_accuracy; return typeof v === "string" && /^Seal accuracy for [^\x00-\x1f\x7f]{0,300}$/.test(v) ? v : null; };
-export const sealAccuracyOfFile = (path: string | null): string | null => { try { return receiptSealAccuracy(JSON.parse(readFileSync(path ?? "", "utf8"))); } catch { return null; } };
 export function sealAccuracyBlock(changed: readonly string[], checks: readonly { cmd: string; result: string }[], model: string, env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): { seal_accuracy?: string } {
   const line = sealAccuracyLine(changed, checks, model, env, nowMs);
   return line === null ? {} : { seal_accuracy: line };
