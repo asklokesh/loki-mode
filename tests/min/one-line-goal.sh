@@ -389,9 +389,10 @@ console.log([on.followUp, off.followUp, t.work.map((w) => w.number).join("+"), t
 # good one 0; 9 the same print twice runs one pass; 10 the 7-day cap ends a loop that never sees merged; 11 a second live watch on the PR is refused
 # and the watch root is not the service's; 12 the hand-off names the watch for a github.com pull request only; 13 the dispatcher routes --watch
 # before the checkout tests and the registry lists --watch.
+# 14 a watch that ends on a merged or closed pull request notes how it ended once, for the work record; one that never ends notes nothing at its end.
 # Planted defects (each turns its field red): prWatchView no longer ends on MERGED/CLOSED (3, 7, 10); parsePrWatchArgs posts by default (1, 3);
 # the first unreadable read retries instead of exiting (5); --interval accepts 5 (1); the steward test dropped (7); --once ignores a failed pass (8);
-# the lock never refuses (11); decisionCommands names a gitlab URL (12).
+# the lock never refuses (11); decisionCommands names a gitlab URL (12); the ended branch no longer notes (14).
 PW="$(cd "$ROOT/loki-ts" && PW_DIR="$T/pw" bun -e '
 import { parsePrWatchArgs, prWatchView, runPrWatch, lockPrWatch, prWatchRoot, addressArgv, STEWARD_LABEL } from "./src/commands/issues_watch.ts";
 import { decisionCommands } from "./src/util/run_summary.ts";
@@ -401,10 +402,10 @@ const pv = (r, code = 0) => prWatchView({ slug: "acme/calc", number: 7 }, () => 
 const w = (print) => ({ kind: "work", pr: { number: 7, head: "loki/e10-abc", oid: O, print } });
 async function drive(args, views, passCodes = [0], step = 0) {
   // view: the 100-read cap only stops a broken loop from hanging the suite
-  let i = 0, t = 0, passes = 0; const posts = [], errs = [];
+  let i = 0, t = 0, passes = 0; const posts = [], errs = [], notes = [];
   const code = await runPrWatch(["acme/calc#7", "--watch", "--dir", dir, ...args], { view: () => i >= 100 ? { kind: "ended", state: "merged" } : views[Math.min(i++, views.length - 1)], pass: async (a, work, st, post) => { posts.push(post); st.lastPrint.set(7, work[0].print); return passCodes[passes++] ?? 0; },
-    sleep: async () => {}, now: () => (t += step), say: () => {}, err: (s) => errs.push(s) });
-  return { code, passes, posts, views: i, errs };
+    sleep: async () => {}, now: () => (t += step), say: () => {}, err: (s) => errs.push(s), note: async (slug, n) => { notes.push(`${slug}#${n}`); } });
+  return { code, passes, posts, views: i, errs, notes };
 }
 const p1 = parsePrWatchArgs(["acme/calc#7", "--watch"]), p2 = parsePrWatchArgs(["acme/calc#7", "--watch", "--post"]), p3 = parsePrWatchArgs(["acme/calc#7", "--interval", "5"]), p4 = parsePrWatchArgs(["https://github.com/acme/calc/pull/9"]);
 const f1 = [p1.post, p2.post, typeof p3, p4.number, p1.intervalS].join("|");
@@ -425,8 +426,9 @@ const f11 = [held === process.ppid, r11.code, r11.passes, root.endsWith("acme__c
 const f12 = [decisionCommands({ prUrl: "https://github.com/acme/calc/pull/7", branch: null, baseSha: null, outcome: "VERIFIED" }).follow, String(decisionCommands({ prUrl: "https://gitlab.com/acme/calc/-/merge_requests/7", branch: null, baseSha: null, outcome: "VERIFIED" }).follow), String(decisionCommands({ prUrl: null, branch: "loki/x", baseSha: null, outcome: "VERIFIED" }).follow)].join("|");
 const vp = fs.readFileSync("./src/commands/verify_pr.ts", "utf8"), rg = fs.readFileSync("./src/cli/registry.ts", "utf8");
 const f13 = [vp.indexOf("if (args.includes(\"--watch\"))") > 0 && vp.indexOf("if (args.includes(\"--watch\"))") < vp.indexOf("const si = args.indexOf(\"--seen\")"), /cmd\("address"[^\n]*bool\("--watch"/.test(rg)].join("|");
-console.log([f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13].join(","));' 2>&1)"
-PW_WANT="false|true|string|9|300,ended|ended|work|refused|steward|unreadable,0|1|false,true,1|0|true,2|0,0|0,1|0|1|1,0|2,0|true|true,true|2|0|true|false,loki address acme/calc#7 --watch --post|undefined|undefined,true|true"
+const f14 = [r3.notes.join("+"), r5.notes.length, r7.notes.join("+"), r8a.notes.length].join("|");
+console.log([f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14].join(","));' 2>&1)"
+PW_WANT="false|true|string|9|300,ended|ended|work|refused|steward|unreadable,0|1|false,true,1|0|true,2|0,0|0,1|0|1|1,0|2,0|true|true,true|2|0|true|false,loki address acme/calc#7 --watch --post|undefined|undefined,true|true,acme/calc#7|0|acme/calc#7|0"
 [ "$PW" = "$PW_WANT" ] \
     && ok "one-PR watch: --watch alone pushes and posts nothing and --post does; merged or closed ends it, an unreadable first read exits 1, a pull request Loki did not open exits 2, PR Steward's label steps aside, --once reports a failed pass, one state is answered once, 7 days end it, a second live watch is refused in its own root; the hand-off names it for a github.com pull request only" \
     || { bad "one-PR watch gave: $PW"; printf '    want: %s\n' "$PW_WANT"; }

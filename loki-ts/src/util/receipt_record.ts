@@ -236,16 +236,14 @@ export function closeRunDraft(a: { runDir: string; scriptPath: string; env: Node
 // that host, and only for pull requests of the record's own repository. gh is injected (OutcomeGh) so tests use fixtures and never the network.
 
 /** One gh call: arguments in, exit status and stdout out. */
-export type OutcomeGh = (args: string[]) => { ok: boolean; out: string };
+export type OutcomeGh = (args: string[]) => { ok: boolean; out: string } | Promise<{ ok: boolean; out: string }>;
 export const realOutcomeGh = (env: NodeJS.ProcessEnv, timeoutMs = 15_000): OutcomeGh => (args) => {
   const r = spawnSync("gh", args, { env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
   return { ok: r.status === 0, out: r.stdout ?? "" };
 };
 const SHA_RE = /^[0-9a-f]{40,64}$/;
-/** gh signed in to this host: `gh auth status --hostname <host>` exits 0. No other call is made when it does not. */
-export const ghSignedIn = (host: string, gh: OutcomeGh): boolean => /^[a-z0-9.-]+$/.test(host) && gh(["auth", "status", "--hostname", host]).ok;
-const getJson = (gh: OutcomeGh, host: string, path: string, jq: string): unknown => {
-  const r = gh(["api", "--method", "GET", "--hostname", host, path, "--jq", jq]);
+const getJson = async (gh: OutcomeGh, host: string, path: string, jq: string): Promise<unknown> => {
+  const r = await gh(["api", "--method", "GET", "--hostname", host, path, "--jq", jq]);
   if (!r.ok) return undefined;
   try { return JSON.parse(r.out.trim()); } catch { return undefined; }
 };
@@ -259,33 +257,33 @@ const REVERT_WINDOW_MS = 14 * 86_400_000;
 /** One pull request's outcome: state, whether the head moved after the delivered commit (files and line counts), a revert on the base branch since the
  *  merge, and the check runs on the delivered commit (the first 100; commit statuses are not read). null when the pull request itself cannot be read.
  *  The delivered commit is the sealed receipt's head_sha, the commit the pr stage pushes. Never throws. */
-export function readPrOutcome(a: { prUrl: string; runId: string; verdict: string | null; delivered: string | null; gh: OutcomeGh; now?: Date }): import("./repo_record.ts").RunOutcome | null {
+export async function readPrOutcome(a: { prUrl: string; runId: string; verdict: string | null; delivered: string | null; gh: OutcomeGh; now?: Date }): Promise<import("./repo_record.ts").RunOutcome | null> {
   try {
     const ref = prRefOf(a.prUrl);
     if (!ref) return null;
     const { host, repo, number } = ref, base = `repos/${repo}`;
-    const pr = getJson(a.gh, host, `${base}/pulls/${number}`, "{s: .state, d: (.draft // false), m: .merged_at, c: .merge_commit_sha, h: .head.sha, b: .base.ref}") as { s?: unknown; d?: unknown; m?: unknown; c?: unknown; h?: unknown; b?: unknown } | undefined;
+    const pr = await getJson(a.gh, host, `${base}/pulls/${number}`, "{s: .state, d: (.draft // false), m: .merged_at, c: .merge_commit_sha, h: .head.sha, b: .base.ref}") as { s?: unknown; d?: unknown; m?: unknown; c?: unknown; h?: unknown; b?: unknown } | undefined;
     if (!pr || typeof pr.h !== "string" || !SHA_RE.test(pr.h)) return null;
     const merged = typeof pr.m === "string" && pr.m !== "", state = merged ? "merged" : pr.s === "closed" ? "closed" : pr.d === true ? "draft" : "open";
     const delivered = a.delivered && SHA_RE.test(a.delivered) ? a.delivered : null, head = pr.h;
     let edit: import("./repo_record.ts").RunOutcome["edit"] = { kind: "unknown", commits: null, base_merges: null, files: null, added: null, deleted: null, names: [] };
     if (delivered && delivered === head) edit = { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] };
     else if (delivered) {
-      const c = getJson(a.gh, host, `${base}/compare/${delivered}...${head}`, "{st: .status, a: .ahead_by, m: ([.commits[]? | select((.parents | length) > 1)] | length), f: ((.files // []) | length), ad: ([.files[]?.additions] | add // 0), de: ([.files[]?.deletions] | add // 0), n: ([.files[]?.filename][0:20])}") as { st?: unknown; a?: unknown; m?: unknown; f?: unknown; ad?: unknown; de?: unknown; n?: unknown } | undefined;
+      const c = await getJson(a.gh, host, `${base}/compare/${delivered}...${head}`, "{st: .status, a: .ahead_by, m: ([.commits[]? | select((.parents | length) > 1)] | length), f: ((.files // []) | length), ad: ([.files[]?.additions] | add // 0), de: ([.files[]?.deletions] | add // 0), n: ([.files[]?.filename][0:20])}") as { st?: unknown; a?: unknown; m?: unknown; f?: unknown; ad?: unknown; de?: unknown; n?: unknown } | undefined;
       const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
       // only a head that descends from the delivered commit is measured: a rewritten branch (diverged, or behind it) would count base commits as edits
       if (c && num(c.a) !== null && (c.st === "ahead" || c.st === "identical")) edit = { kind: num(c.a) === 0 ? "as-delivered" : "edited", commits: num(c.a), base_merges: num(c.m), files: num(c.f), added: num(c.ad), deleted: num(c.de), names: Array.isArray(c.n) ? c.n.filter((x): x is string => typeof x === "string").map((x) => stripInvisible(x).replace(/[\r\n\t]/g, " ").slice(0, 200)) : [] };
     }
     let reverted: import("./repo_record.ts").RunOutcome["reverted"] = null;
     if (merged && typeof pr.b === "string" && /^[A-Za-z0-9._/-]{1,200}$/.test(pr.b)) {
-      const since = encodeURIComponent(String(pr.m)), list = getJson(a.gh, host, `${base}/commits?sha=${encodeURIComponent(pr.b)}&since=${since}&per_page=100`, "[.[] | {s: .sha, m: (.commit.message[0:600])}]");
+      const since = encodeURIComponent(String(pr.m)), list = await getJson(a.gh, host, `${base}/commits?sha=${encodeURIComponent(pr.b)}&since=${since}&per_page=100`, "[.[] | {s: .sha, m: (.commit.message[0:600])}]");
       if (Array.isArray(list)) {
         const mc = typeof pr.c === "string" && SHA_RE.test(pr.c) ? pr.c : null, title = new RegExp(`^Revert "[^\\n]*\\(#${number}\\)"`), body = new RegExp(`Reverts ${repo.replace(/[.]/g, "\\.")}#${number}\\b`, "i");
         const hit = list.find((x: { s?: unknown; m?: unknown }) => typeof x?.m === "string" && typeof x.s === "string" && ((mc !== null && new RegExp(`This reverts commit ${mc.slice(0, 7)}`).test(x.m)) || title.test(x.m) || body.test(x.m))) as { s: string } | undefined;
         reverted = hit ? { sha: hit.s } : list.length >= 100 ? null : false; // a full page may hide an older revert: not read, never "no"
       }
     }
-    const on = delivered ?? head, runs = getJson(a.gh, host, `${base}/commits/${on}/check-runs?per_page=100`, "[.check_runs[]? | (.conclusion // \"pending\")]");
+    const on = delivered ?? head, runs = await getJson(a.gh, host, `${base}/commits/${on}/check-runs?per_page=100`, "[.check_runs[]? | (.conclusion // \"pending\")]");
     let checks: import("./repo_record.ts").RunOutcome["checks"] = null;
     if (Array.isArray(runs)) {
       checks = { sha: on, passed: 0, failed: 0, pending: 0, other: 0 };
@@ -323,36 +321,40 @@ export async function outcomeRows(repoDir: string, env: NodeJS.ProcessEnv = proc
 
 /** Reads the outcome of this repository's recent Loki pull requests and appends each to the record's outcomes.jsonl. Skips a pull request whose
  *  stored outcome is final (closed unmerged, or merged and read more than 14 days after the merge, past the revert window). At most `max` pull
- *  requests within `deadlineMs` in all: once the deadline passes no further gh call is made (each real call's timeout is held to the time left),
- *  and a pull request whose reads were cut by it is not stored (its earlier stored outcome stays) and counts in skipped_for_time, with every one
- *  not reached; `loki runs --outcomes` or the next run reads them. { skipped } in one plain line when nothing may be read: no record, or gh not
- *  signed in to the record's host (then no call at all beyond `gh auth status`). Never throws. */
-export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?: NodeJS.ProcessEnv; now?: Date; max?: number; deadlineMs?: number; exceptRun?: string; clock?: () => number } = {}): Promise<{ read: number; skipped_for_time: number; skipped?: string }> {
-  const env = o.env ?? process.env, clock = o.clock ?? Date.now, rec = await outcomeRows(repoDir, env);
-  if (!rec) return { read: 0, skipped_for_time: 0, skipped: "this folder's repository has no Loki run record yet" };
-  if (!rec.rows.length) return { read: 0, skipped_for_time: 0 };
-  const until = clock() + (o.deadlineMs ?? 60_000);
-  let cut = false;
-  const gh: OutcomeGh = (args) => {
-    const left = until - clock();
-    if (left <= 0) { cut = true; return { ok: false, out: "" }; }
-    return (o.gh ?? realOutcomeGh(env, Math.min(15_000, left)))(args);
-  };
-  if (!ghSignedIn(rec.host, gh)) return { read: 0, skipped_for_time: 0, skipped: cut ? "no time was left to ask gh whether it is signed in" : `gh is not signed in to ${rec.host}, so no pull request was read` };
-  const rr = await import("./repo_record.ts"), now = o.now ?? new Date();
-  let read = 0, late = 0;
+ *  requests. A pull request gh cannot answer for is passed over and `failed` names it; when the first two in a row cannot be read gh itself is not
+ *  answering, and the rest are not tried. It runs where gh has its token (the supervisor before a build session starts, `loki runs --outcomes`),
+ *  never in a build session. { skipped } when this folder has no record. Never throws. */
+export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?: NodeJS.ProcessEnv; now?: Date; max?: number } = {}): Promise<{ read: number; failed?: string; skipped?: string }> {
+  const env = o.env ?? process.env, rec = await outcomeRows(repoDir, env);
+  if (!rec) return { read: 0, skipped: "this folder's repository has no Loki run record yet" };
+  const rr = await import("./repo_record.ts"), gh = o.gh ?? realOutcomeGh(env), now = o.now ?? new Date();
+  let read = 0, tried = 0;
+  const failed: number[] = [];
   for (const row of rec.rows.slice(0, o.max ?? 8)) {
-    if (row.run_id === o.exceptRun) continue;
     const s = row.outcome;
     if (s && (s.state === "closed" || (s.state === "merged" && s.merged_at && Date.parse(s.read_at) - Date.parse(s.merged_at) > REVERT_WINDOW_MS))) continue;
-    if (cut || clock() >= until) { late++; continue; }
     const run = rec.runs.find((p) => p.start.run_id === row.run_id)!;
-    const out = readPrOutcome({ prUrl: run.end!.pr_url!, runId: row.run_id, verdict: run.end!.verdict, delivered: deliveredHeadOf(rec.dir, run), gh, now });
-    if (cut) { late++; continue; } // its reads were cut short: a partial outcome is never stored over a complete one
-    if (!out) continue;
+    const out = await readPrOutcome({ prUrl: run.end!.pr_url!, runId: row.run_id, verdict: run.end!.verdict, delivered: deliveredHeadOf(rec.dir, run), gh, now });
+    tried++;
+    if (!out) { failed.push(row.pr); if (tried === 2 && failed.length === 2) break; continue; }
     try { rr.appendOutcome(rec.dir, out); read++; row.outcome = out; } catch { /* an unwritable record: the run goes on without it */ }
   }
-  return { read, skipped_for_time: late };
+  if (!failed.length) return { read };
+  return { read, failed: `pull request${failed.length === 1 ? "" : "s"} ${failed.map((n) => `#${n}`).join(", ")} could not be read (gh gave no answer)${tried === 2 && failed.length === 2 && read === 0 ? ", so the ones after were not tried" : ""}` };
+}
+
+/** Per label, how many pull requests (not runs) merged, were closed unmerged, were reverted, or are still open: what lets a label be shown to hold. Rows with no stored outcome are counted apart. */
+export function outcomesByLabel(rows: readonly OutcomeRow[]): { labels: Record<string, { prs: number; merged: number; closed: number; open: number; reverted: number }>; unread: number } {
+  const labels: Record<string, { prs: number; merged: number; closed: number; open: number; reverted: number }> = {};
+  let unread = 0;
+  for (const r of rows) {
+    if (!r.outcome) { unread++; continue; }
+    const l = labels[r.outcome.verdict ?? "no label"] ??= { prs: 0, merged: 0, closed: 0, open: 0, reverted: 0 }, o = r.outcome;
+    l.prs++;
+    if (o.state === "merged") l.merged++; else if (o.state === "closed") l.closed++; else l.open++;
+    if (o.reverted) l.reverted++;
+  }
+  return { labels, unread };
 }
 
 /** One plain line per outcome, for the table and the brief. */
@@ -368,35 +370,34 @@ export function outcomeWords(o: import("./repo_record.ts").RunOutcome): { state:
  *  (and only when gh is signed in), then prints the stored table. Exit 0 always: the table is information. */
 export async function runOutcomes(json: boolean, refresh: boolean, o: { repoDir?: string; env?: NodeJS.ProcessEnv; gh?: OutcomeGh; out?: (s: string) => void } = {}): Promise<number> {
   const repoDir = o.repoDir ?? process.cwd(), env = o.env ?? process.env, out = o.out ?? ((s: string) => { process.stdout.write(s); });
-  const r: { read: number; skipped_for_time: number; skipped?: string } = refresh ? await refreshOutcomes(repoDir, { env, ...(o.gh ? { gh: o.gh } : {}) }) : { read: 0, skipped_for_time: 0 };
-  const rec = await outcomeRows(repoDir, env);
-  if (json) { out(`${JSON.stringify({ repo: rec ? `${rec.host}/${rec.repo}` : null, read: r.read, skipped: r.skipped ?? null, rows: rec?.rows ?? [] })}\n`); return 0; }
-  if (!rec) { out(`No outcomes: ${r.skipped ?? "this folder's repository has no Loki run record yet"}.\n`); return 0; }
-  if (r.skipped) out(`${r.skipped}; showing what is stored.\n`);
+  const r: { read: number; failed?: string; skipped?: string } = refresh ? await refreshOutcomes(repoDir, { env, ...(o.gh ? { gh: o.gh } : {}) }) : { read: 0 };
+  const rec = await outcomeRows(repoDir, env), why = r.skipped ?? r.failed;
+  if (json) { out(`${JSON.stringify({ repo: rec ? `${rec.host}/${rec.repo}` : null, read: r.read, skipped: why ?? null, rows: rec?.rows ?? [], ...(rec ? outcomesByLabel(rec.rows) : {}) })}\n`); return 0; }
+  if (!rec) { out(`No outcomes: ${why ?? "this folder's repository has no Loki run record yet"}.\n`); return 0; }
+  if (why) out(`${why}; showing what is stored.\n`);
   if (!rec.rows.length) { out(`No Loki pull requests recorded for ${rec.host}/${rec.repo}.\n`); return 0; }
   for (const row of rec.rows) {
     if (!row.outcome) { out(`${row.run_id}  #${row.pr}  not read yet\n`); continue; }
     const w = outcomeWords(row.outcome);
     out(`${row.run_id}  #${row.pr}  ${w.state}  edits: ${w.edit}  reverted: ${w.reverted}  checks: ${w.checks}  (read ${row.outcome.read_at.slice(0, 16).replace("T", " ")})\n`);
   }
+  const by = outcomesByLabel(rec.rows);
+  for (const [label, c] of Object.entries(by.labels)) out(`${label}: ${c.prs} pull request${c.prs === 1 ? "" : "s"}, ${c.merged} merged, ${c.closed} closed unmerged, ${c.open} open, ${c.reverted} reverted\n`);
   return 0;
 }
 
-/** #772 brief block: on an issue run, the outcomes of this repository's earlier Loki pull requests (refreshed first, reads only), read by the judge
- *  (features/opus_consult.ts judge, key "outcomes"). Advice only: it changes no label, gate or exit code. The evidence rows are shown under the
- *  advice. null when there is nothing to show, the judge did not answer, or LOKI_OUTCOMES=off. The refresh is held to OUTCOMES_RUN_DEADLINE_MS; the block
- *  uses what outcomes.jsonl already holds plus what arrived in time. The block, its inputs and the refreshed and skipped-for-time counts go to
- *  <runDir>/outcomes-brief.json. */
-export const OUTCOMES_RUN_DEADLINE_MS = 10_000;
-export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runId: string }, task: string, o: { env?: NodeJS.ProcessEnv; gh?: OutcomeGh; clock?: () => number } = {}): Promise<string | null> {
+/** #772 brief block: on an issue run, the outcomes of this repository's earlier Loki pull requests as the supervisor stored them (this runs in the
+ *  build session, whose gh has no token, so it reads outcomes.jsonl and asks the forge nothing), read by the judge (features/opus_consult.ts judge,
+ *  key "outcomes"). Advice only: it changes no label, gate or exit code. The evidence rows are shown under the advice. null when there is nothing
+ *  to show, the judge did not answer, or LOKI_OUTCOMES=off. The block and its inputs go to <runDir>/outcomes-brief.json. */
+export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runId: string }, task: string, o: { env?: NodeJS.ProcessEnv } = {}): Promise<string | null> {
   const env = o.env ?? process.env;
   try {
     const cmp = (await import("../metrics/compare_arms.ts")).comparisonId(env); // #773: a with/without pair shares it
     if (/^(0|off|false|no)$/i.test((env["LOKI_OUTCOMES"] ?? "").trim())) { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ off: true, bytes: 0, comparison_id: cmp })}\n`, "utf8"); } catch { /* evidence only */ } return null; }
-    const fresh = await refreshOutcomes(ctx.repoDir, { env, exceptRun: ctx.runId, deadlineMs: OUTCOMES_RUN_DEADLINE_MS, ...(o.gh ? { gh: o.gh } : {}), ...(o.clock ? { clock: o.clock } : {}) }); // an issue run waits at most ~10 s: the rest is read by loki runs --outcomes or the next run
     const rec = await outcomeRows(ctx.repoDir, env), rows = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && r.outcome).slice(0, 8);
-    const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ refreshed: fresh.read, skipped_for_time: fresh.skipped_for_time, comparison_id: cmp, ...(fresh.skipped ? { refresh_skipped: fresh.skipped } : {}), ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
-    if (!rows.length) { note({ rows: [], relevant: null, advice: null, bytes: 0 }); return null; }
+    const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ comparison_id: cmp, ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
+    if (!rows.length) { const unread = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && !r.outcome).length; note({ rows: [], relevant: null, advice: null, bytes: 0, ...(unread ? { unread, why: `${unread} earlier pull request${unread === 1 ? " is" : "s are"} recorded but nothing was read from them: no outcome is stored yet` } : {}) }); return null; }
     const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${r.outcome!.verdict ?? "unknown"}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}`; });
     const { judge } = await import("../features/opus_consult.ts");
     const ans = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement" }, {

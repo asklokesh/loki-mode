@@ -20,14 +20,14 @@
 #             push and the side effects stops every side effect; K3 no rewrite (non fast-forward refused, no rebase, amend or force in the claim
 #             code); K4 continuing a draft is a leased takeover; K5 old loki/e10-* drafts and no-claim runs read as before; K6 rung L0 and runs
 #             with no claim; K7 stale claims released only when safe; K8 release at a run end with no pull request; K9 merges pass the head sha
-#   outcomes  O1-O8 (#772, util/receipt_record.ts and repo_record.ts outcomes.jsonl; gh is a fixture function, every call checked to be a GET to the
+#   outcomes  O1-O11 (#772, util/receipt_record.ts and repo_record.ts outcomes.jsonl; gh is a fixture function, every call checked to be a GET to the
 #             record's host): O1 merged as delivered with check counts; O2 edited after delivery (files and line counts, base merges apart); O3 revert
-#             found by the merge sha or "Reverts owner/repo#N", an unrelated one not; O4 gh not signed in: only auth status, nothing stored; O5 delivered
+#             found by the merge sha or "Reverts owner/repo#N", an unrelated one not; O4 gh cannot answer: the reading names the pull request it stopped at, nothing stored; O5 delivered
 #             commit from the record's run copy, one row per pull request, another repository or host never read, outcomes.jsonl 0600; O6 final
-#             outcomes not re-read; O7 loki runs --outcomes table, --json, --no-refresh makes no call; O8 the implement brief block from the judge,
+#             outcomes not re-read; O7 loki runs --outcomes table, --json, --no-refresh makes no call; O8 the implement brief block from the stored outcomes and the judge,
 #             none when not relevant, failed or LOKI_OUTCOMES=off; O9 a rewritten branch reads unknown, a full page of base commits with no
-#             revert reads not read, hidden Unicode stripped from file names; O10 the in-run refresh stops at its 10 s deadline: no gh call
-#             after it, a pull request cut mid-read not stored, the rest counted as skipped for time in outcomes-brief.json
+#             revert reads not read, hidden Unicode stripped from file names; O10 an unreadable pull request stops the reading there, the ones before it
+#             kept and the ones after it not tried; O11 per label, pull requests counted not runs (merged, closed, open, reverted, unread apart)
 #   earned    ES1 (trust.ts computePathSeals): a VERIFIED receipt counts for earned merge only when its run's pull request is merged in outcomes.jsonl; open, closed, unread and no-pull-request runs are left out and the refusal says how many
 #   compare   CM1-CM4 (#773/#772, metrics/compare_arms.ts over run copies written through EventLog): CM1 too few runs said plainly with the minimum
 #             and why (an older run's knowledge.pack with kept facts counts as with); CM2 finish rate, median cost with unpriced apart, median time,
@@ -76,7 +76,6 @@
 #   P33 replay.ts: the function gets the real run folder           -> RP1 red
 #   P34 replay.ts: the network is left open                        -> RP1 red
 # Outcomes (2026-12-10, written, not yet run in this suite; each planted alone in receipt_record.ts against the O legs run directly, restored, cmp):
-#   Q1 ghSignedIn: always true                                     -> O4 red
 #   Q2 outcomeRows: no own-repository and own-host check           -> O5 red
 #   Q3 refreshOutcomes: final outcomes read again                  -> O6 red
 #   Q4 readPrOutcome: delivered == head not taken as as-delivered  -> O1, O5 red
@@ -85,8 +84,15 @@
 #   Q7 readPrOutcome: a diverged or behind head measured as edits   -> O9 red
 #   Q8 readPrOutcome: a full page with no revert read as "no"      -> O9 red
 #   Q9 readPrOutcome: file names kept with hidden Unicode          -> O9 red
-#   Q10 refreshOutcomes: a pull request cut mid-read still stored  -> O10 red
-#   Q11 outcomesBrief: the refresh without the 10 s deadline       -> O10 red
+# After the pull request (2026-12-20, each planted alone and the legs run, restored):
+#   Q10 refreshOutcomes: stops at the first unreadable pull request  -> O10 red
+#   Q11 refreshPr: an unfinished look read as complete               -> O16 red
+#   Q12 refreshPr: held and stopped items left out                   -> O17 red
+#   Q13 followPr: the look applied over a newer pull request         -> O19 red
+#   Q14 baseMoved: equal with fetching off read as false             -> O15 red
+#   Q15 refreshPr: a reverted merge not an item                      -> O12 red
+#   Q16 noteEnded: no look at a number that left the open list       -> O20 red
+#   Q17 outcomesBrief: the note without how many were unread         -> O18 red
 # Compare (2026-12-11, written, not yet run in this suite; each planted alone in compare_arms.ts against the legs run directly, restored, cmp):
 #   C1 MIN_PER_ARM and MIN_PAIRS 1                                 -> CM1, CM4 red
 #   C2 a pair's better side inverted                               -> CM3 red
