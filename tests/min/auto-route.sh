@@ -673,10 +673,10 @@ EXTRA_ARGS=(--plan-model opus); run_engine "$TASK" E2E_STUB_MODE=done LOKI_ROUTE
 has "roles under a route: a Claude role with LOKI_MODEL_ROUTE exits before any session, naming the role" "$OUT" "role plan names opus, but LOKI_MODEL_ROUTE=openrouter/x/y serves every call of the run"
 [ ! -s "$ROUTES" ] && ok "roles under a route: no session started" || { bad "roles under a route: sessions ran"; dump; }
 EXTRA_ARGS=(--dev-model "so net"); run_engine "$TASK" E2E_STUB_MODE=done LOKI_ROUTER=; EXTRA_ARGS=()
-has "roles refused: a bad role value exits before any session" "$OUT" "engine10: bad model 'so net' for role dev"
+has "roles refused: a bad role value exits before any session" "$OUT" "loki: bad model 'so net' for role dev"
 [ ! -s "$ROUTES" ] && ok "roles refused: no session started" || { bad "roles refused: sessions ran"; dump; }
 EXTRA_ARGS=(--dev-model sonet); run_engine "$TASK" E2E_STUB_MODE=done LOKI_ROUTER=; EXTRA_ARGS=()
-has "roles typo on a real run: --dev-model sonet exits before any session, naming the nearest id" "$OUT" "engine10: role dev: unknown model 'sonet' on the claude provider; use haiku, sonnet, opus or fable, or a model id from the catalog (nearest: sonnet)"
+has "roles typo on a real run: --dev-model sonet exits before any session, naming the nearest id" "$OUT" "loki: role dev: unknown model 'sonet' on the claude provider; use haiku, sonnet, opus or fable, or a model id from the catalog (nearest: sonnet)"
 [ ! -s "$ROUTES" ] && ok "roles typo on a real run: no session started" || { bad "roles typo on a real run: sessions ran"; dump; }
 
 # ALREADY THERE: before anything is built a reader opens the files of an issue that look done, and the understand call says what is missing. Nothing missing ends
