@@ -8,7 +8,7 @@ import { dotnetBuildFailedBeforeAnyTest, dotnetFullCmd, dotnetSummary, dotnetTes
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { killGroup, SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { siteFor } from "../project_model/resolve.ts";
@@ -2713,4 +2713,40 @@ export function firstFileLineAnchor(desc: string): string | null {
     if (/\.[A-Za-z][A-Za-z0-9]*$/.test(tok) || tok.includes("/") || EXTENSIONLESS.test(tok)) return `${tok}:${m[2]}`;
   }
   return null;
+}
+
+// ---------- one result per check, per tree ----------
+/** What a check result belongs to. tree: util/safe_git.ts resultTree. cwd: relative to the repository, "." for its root. command: the line with its leading
+ *  VAR=value words taken out. vars: the NAMES of the variables set for it, sorted, never a value.
+ *  How verify gets a check's variables and services today: it does not. Every verify check runs with plainTestEnv(): the caller's own environment less the
+ *  GitHub tokens, so a DATABASE_URL in the operator's shell reaches the test, while a session and the proof have those names blanked (session.ts
+ *  CONNECTION_ENV). verify reads no env card, so a Postgres off PATH is not found, and it starts no service. The proof does both: the kit (loki-check.sh)
+ *  starts a database and a Redis and exports their addresses, and the session's script passes them under the name the test reads. In run
+ *  e10-20261220T010059Z-afed that name was ONCALL_IT_DATABASE_URL, which no list of Loki's holds: the test skipped itself in verify ("not run") and passed in
+ *  the proof on the same files. So a result the proof has for the same tree and command is read first; else the names come from the proof's command line or
+ *  the test file, and the services from stack_tools.ts readEnvCardFile. Note that the kit prints a command cut at 200 characters (proof_rerun.ts
+ *  PROOF_HELPER), which in that run cut off the test file's name: the writer of a proof record needs the whole command. */
+export interface CheckKey { tree: string; cwd: string; command: string; vars: string[] }
+export interface CheckRecord extends CheckKey { v: 1; name: string; by: "proof" | "verify" | "seal"; result: "pass" | "fail" | "not_run"; n: number | null; seconds: number | null /* measured for this check alone, else null */; reason?: string; at: string }
+const INLINE_VAR = /^([A-Za-z_]\w*)=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*\s+/;
+/** The key of a command line on a tree: `env A=1 B=2 npm test` and `npm test` with vars A and B are one key. */
+export function checkKey(tree: string, command: string, cwd = ".", vars: readonly string[] = []): CheckKey {
+  const names = new Set(vars); let c = command.trim().replace(/^env\s+(?=[A-Za-z_]\w*=)/, "");
+  for (let m = INLINE_VAR.exec(c); m; m = INLINE_VAR.exec(c)) { names.add(m[1]!); c = c.slice(m[0].length); }
+  return { tree, cwd: normalize(cwd || ".").replace(/\/+$/, "") || ".", command: redactSecrets(c), vars: [...names].sort() };
+}
+export const CHECK_RECORDS_FILE = "check-records.jsonl";
+/** One line in the run folder; throws when it cannot be written, so a caller never believes a result was kept that was not. */
+export const saveCheck = (runDir: string, r: CheckRecord): void => appendFileSync(join(runDir, CHECK_RECORDS_FILE), `${JSON.stringify(r)}\n`, { mode: 0o600 });
+export function readChecks(runDir: string): CheckRecord[] {
+  let text = ""; try { text = readFileSync(join(runDir, CHECK_RECORDS_FILE), "utf8"); } catch { return []; }
+  return text.split("\n").flatMap((l) => { try { const r = JSON.parse(l) as CheckRecord; return r && r.v === 1 && typeof r.tree === "string" && r.tree !== "" && typeof r.command === "string" && typeof r.cwd === "string" && Array.isArray(r.vars) && ["pass", "fail", "not_run"].includes(r.result) ? [r] : []; } catch { return []; } });
+}
+/** THE lookup: did this command run on this tree, and what came out. null: no record for that tree. With k.vars, only a run under exactly those names
+ *  answers. Without it every set of names counts, each by its latest record: one that ran beats one that did not, then a fail beats a pass. */
+export function findCheck(runDir: string, k: Omit<CheckKey, "vars"> & { vars?: readonly string[] }): CheckRecord | null {
+  const want = checkKey(k.tree, k.command, k.cwd, k.vars ?? []), latest = new Map<string, CheckRecord>();
+  for (const r of readChecks(runDir)) if (k.tree !== "" && r.tree === k.tree && r.command === want.command && r.cwd === want.cwd && (!k.vars || r.vars.join() === want.vars.join())) latest.set(r.vars.join(), r);
+  const rank = { fail: 2, pass: 1, not_run: 0 };
+  return [...latest.values()].sort((a, b) => rank[b.result] - rank[a.result])[0] ?? null;
 }

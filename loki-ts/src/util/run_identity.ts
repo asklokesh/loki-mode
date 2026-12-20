@@ -6,6 +6,19 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modelRouteEnv } from "../providers/model_routes.ts";
+import { redactSecrets } from "./redact.ts";
+import { safeGit } from "./safe_git.ts";
+
+/** Who acted, how that is known, and the policy it ran under: on every Hub row and in the receipt. who null: nobody is named, which is printed as it is and
+ *  never as "local". proof: token (the per-user token file), github (the signed-in login), and the two today gives, neither of them proof: named
+ *  (LOKI_ACTOR says so) and git (the repository's user.name). policy_revision: sha256 of the policies file, null when none was set. */
+export interface Actor { who: string | null; proof: "token" | "github" | "named" | "git" | "none"; policy_revision: string | null }
+export function actorOf(repoDir: string, policyRevision: string | null, env: NodeJS.ProcessEnv = process.env): Actor {
+  const named = (env["LOKI_ACTOR"] ?? "").trim(); let git = "";
+  if (!named) { try { git = safeGit(repoDir, ["config", "user.name"]).trim(); } catch { /* no identity configured */ } }
+  const who = named || git;
+  return { who: who ? redactSecrets(who).slice(0, 200) : null, proof: named ? "named" : git ? "git" : "none", policy_revision: policyRevision };
+}
 
 export interface RunIdentity { cli_version: string | null; endpoint: string | null; config_digest: string | null; requested_model: string; run_kind: "user" | "eval" | "test" }
 /** loki improve: what kind of run this is, for the training export. LOKI_RUN_KIND=eval or bench is "eval", test is "test", anything else (unset included) is "user". */

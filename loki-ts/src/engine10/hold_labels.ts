@@ -4,6 +4,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { openItems } from "./closure.ts";
+import type { BlameLayer } from "../metrics/blame.ts";
+import { atomicWriteJson } from "../util/atomic.ts";
 import { collapseNotProven, firstSentence } from "../util/term_width.ts";
 
 /** Each row: the kind names that mean it (the closure.ts RULES name, its seal.ts held_by name, a deep check item), and the plain sentence. */
@@ -58,6 +60,38 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
   { kinds: ["security scan"], plain: "The security scan did not run." },
 ];
 const BY_KIND = new Map<string, { kinds: readonly string[]; plain: string }>(HOLD_LABELS.flatMap((r) => r.kinds.map((k) => [k, r] as const)));
+
+/** The layer of each hold kind HOLD_LABELS names (the closure.ts RULES names and their seal.ts held_by aliases). A convention that starts from the
+ *  classes closure.ts assigns, not a measurement: every step read from this table says `mapped`. The kinds that never hold a label are NO_STEP_KINDS. */
+export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
+  // harness (13)
+  "Loki could not finish checking": "harness", "verify stopped at its time limit": "harness", "quick re-verify only": "harness", "reverse-dependent tests dropped": "harness",
+  "base not measured": "harness", "holdout not executed": "harness", "acceptance check did not answer": "harness", "harness-owned failure": "harness",
+  "Wall test not executed or discarded": "harness", "Wall copy or clause": "harness", "Wall test fails at its committed path": "harness", "review did not run": "harness",
+  "implement stopped at its limit": "harness",
+  // tool (3)
+  "suite or check timed out": "tool", "suite aborted": "tool", "check not run": "tool",
+  // model (25)
+  "no fail-then-pass test": "model", "only agent-authored tests": "model", "no agent-independent proof": "model", "no tests executed": "model", "Wall green on base": "model",
+  "no check references a changed symbol": "model", "changed symbol not referenced": "model", "added public function not exercised": "model", "public function not exercised": "model",
+  "named spec site uncovered": "model", "spec site uncovered": "model", "acceptance line not addressed": "model", "proof re-run did not pass": "model",
+  "named site unchanged without a reason": "model", "review block or UNMET": "model", "review block": "model", "weakened or changed tests": "model", "weakened test": "model",
+  "hidden or ignored files changed during the run": "model", "unfinished session": "model", "fix round skipped, suite failures unproven": "model", "a check fails": "model",
+  "check fails": "model", "config in commit": "model", "review open": "model",
+  // environment (6)
+  "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "runner config": "environment", "system interpreter": "environment",
+  "verify stopped at the run cap": "environment", "time ran out": "environment",
+  // task (3): REVIEW-CONVERGE "review question" is a reviewer and builder disagreement on what the issue means
+  "open choice the issue does not decide": "task", "spec conflict": "task", "review question": "task",
+  // unknown (3): each is a mixed bag in seal.ts; the detail is resolved first, and what is left names no owner
+  "open note": "unknown", "verify not proven": "unknown", "secret match": "unknown",
+};
+/** Why an item is open, or why a run ended early. change: the change itself. environment: this machine, a tool or service a check needed, or the provider
+ *  account. loki: Loki's own limit or fault. person: only a person can settle it, or a person chose it (a stop, an open choice). */
+export type Cause = "change" | "environment" | "loki" | "person";
+const CAUSE_OF_LAYER: Readonly<Record<BlameLayer, Cause | null>> = { model: "change", harness: "loki", tool: "environment", environment: "environment", routing: "environment", task: "person", unknown: null };
+/** The cause of a hold kind. null: the records do not say, which a surface prints as it is and never as the change's fault. */
+export const causeOfKind = (kind: string): Cause | null => CAUSE_OF_LAYER[LAYER_BY_KIND[kind] ?? "unknown"];
 
 /** holds: "yes" the line holds the label, "no" for your information (the run was labelled VERIFIED or ALREADY_SATISFIED, or the line is a
  *  disclosure), "unknown" a line no rule knows on a run below VERIFIED (shown with no tag). */
@@ -290,7 +324,7 @@ export function readMergeState(runDir: string): unknown { return readReceiptJson
 export const NO_MERGE_NOTE = "does not merge into ";
 /** The pull-request-scope reasons seal holds as open notes (util/base_guard.ts prScope): the same item displayLabel adds from the pr_scope fact, matched before the open-note rule. */
 export const PR_SCOPE_NOTE = /^the (pull request would merge \d+ files? the label did not measure|pull request into \S+ would not hold what the label measured|pull request target \S+ could not be read|run recorded no base commit, so what the pull request would merge)/;
-type Ev = { type: string; stage?: string | null; data: Record<string, unknown> };
+type Ev = { type: string; stage?: string | null; ts?: string; data: Record<string, unknown> };
 /** The display facts of a run from its events and, when it could be read, its receipt.json (held_by, checks, acceptance, proof). One reader for
  *  the terminal, the pull request and the dashboard, so they cannot disagree. The receipt's verdict wins over the events' when both exist. */
 export function displayFactsOf(events: readonly Ev[], receipt: Record<string, unknown> | null, outcome: string | null, mergeState: unknown = null): DisplayFacts {
@@ -339,4 +373,49 @@ export const holdsNothingLines = (dl: Pick<DisplayLabel, "rest">, flaky: readonl
 export function holdsNothingText(lines: readonly string[]): string {
   const n = lines.filter((l) => REVIEWER_NOTE.test(l)).length, m = lines.length - n;
   return [n ? `${n} reviewer note${n === 1 ? "" : "s"}` : "", m ? `${m} disclosure${m === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
+}
+
+// ---------- the result of a run ----------
+/** How a run ended. stopped: the person stopped it. not_started: it failed before any model session. unfinished: no end is recorded (it crashed, or it runs). */
+export type RunEnded = "finished" | "stopped" | "not_started" | "unfinished";
+export function runEndedOf(events: readonly Ev[]): RunEnded {
+  const end = events.findLastIndex((e) => e.type === "run.completed"), d = events[end]?.data;
+  if (!d || events.slice(end).some((e) => e.type === "run.resumed")) return "unfinished";
+  if (d["cancelled"] === true || d["outcome"] === "CANCELLED") return "stopped";
+  return d["verdict"] === "FAILED" && !events.some((e) => e.type === "session.started") ? "not_started" : "finished";
+}
+/** One thing the run left open. id: holdItemId, the key the Hub and `loki answer --accept` decide it by. raw: the receipt's own line. */
+export interface LeftItem { id: string; kind: string; what: string; cause: Cause | null; raw: string }
+/** How the run ended, for every surface. It never decides the label: label is what displayLabel gives, and verdict is the signed receipt's. `ended` says a
+ *  stop is a stop even where the label still reads FAILED. who: whose turn it is. done: null when the run recorded no acceptance line. */
+export interface RunResult {
+  v: 1; run_id: string; at: string; label: string; verdict: string | null; ended: RunEnded; cause: Cause | null;
+  done: string | null; left: LeftItem[]; who: "you" | "loki" | "nobody"; next: { say: string; command: string | null };
+  pr_url: string | null; tree: string | null; cost_usd: number | null;
+}
+/** The result from what the run stored: today's display label and items, with the cause of each. Pure. */
+export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: Record<string, unknown> | null; mergeState?: unknown }): RunResult {
+  const s = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null);
+  const last = o.events.findLast((e) => e.type === "run.completed"), end = last?.data ?? {}, started = o.events.find((e) => e.type === "run.started")?.data ?? {};
+  const ended = runEndedOf(o.events), facts = displayFactsOf(o.events, o.receipt, s(end["outcome"]) ?? s(end["verdict"]), o.mergeState ?? null), dl = displayLabel(facts);
+  const given = facts.verdict === "VERIFIED" || facts.verdict === "ALREADY_SATISFIED", items = given ? [] : dl.items; // a line on a run that got its label holds nothing (plainHold)
+  const left = items.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: `${i.what}${i.file ? `: ${i.file}` : ""}`, cause: causeOfKind(i.kind), raw: i.raw }));
+  const acc = facts.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, pr = s(end["pr_url"]) ?? s(o.events.findLast((e) => e.type === "pr.opened")?.data["url"]);
+  const again = ended === "unfinished" || ended === "stopped" || ended === "not_started" || items.some((i) => i.class === "work"), ref = s(started["issue_ref"]);
+  return {
+    v: 1, run_id: o.runId, at: last && "ts" in last ? String(last.ts) : "", label: dl.label || (facts.outcome ?? (ended === "unfinished" ? "UNFINISHED" : "FAILED")), verdict: facts.verdict, ended,
+    cause: ended === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
+    done: acc.length ? `${met} of ${acc.length} things asked for are proven` : null, left,
+    who: again ? "loki" : pr || left.length ? "you" : "nobody",
+    next: { say: dl.next ?? items[0]?.todo ?? (again ? "Start it again to go on" : pr ? "Review and merge the pull request" : "Nothing to do"), command: again && ref ? `loki start ${ref}` : null },
+    pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" ? end["cost_usd"] : null,
+  };
+}
+/** Beside receipt.json, unsigned: written once, after the last step that can change how the run ended (the deep verify). No gate reads it. */
+export const RESULT_FILE = "result.json";
+export const writeRunResult = (runDir: string, r: RunResult): void => atomicWriteJson(`${runDir}/${RESULT_FILE}`, r);
+/** The stored result, or null when there is none, it does not parse, or it is another run's. */
+export function readRunResult(runDir: string, runId: string): RunResult | null {
+  const r = readReceiptJson(`${runDir}/${RESULT_FILE}`) as unknown as RunResult | null;
+  return r && r.v === 1 && r.run_id === runId && typeof r.label === "string" && Array.isArray(r.left) && typeof r.next?.say === "string" ? r : null;
 }

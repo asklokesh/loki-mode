@@ -4,7 +4,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 const [, self, a1, a2, a3, a4, a5] = process.argv;
 const ROOT = a1 === "--child-lease" || a1 === "--child-append" || a1 === "--child-claim" ? join(self!, "../../../..") : a1!;
@@ -838,6 +838,99 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const bad = ca.runCompare("nonsense", false, { repoDir: d, out: () => {} });
     eq([c.with.n, c.with.merged_as_delivered, c.with.outcomes_read, c.without_off, c.without_none, rc0, bad], [1, 1, 1, 1, 1, 0, 1], "outcomes arm");
     yes(lines.join("").startsWith("Earlier-outcomes block in github.com/acme/cm4:\n  with     runs   1  finished 100% (1)") && lines.join("").includes("Too few runs to say anything about the earlier-outcomes block"), lines.join(""));
+  });
+}
+
+// ---------- the 12.0.0 contracts: work record (W), one tree (TR), one check lookup (CK), run result (RR), replay (RP) ----------
+{
+  const wr = await import(join(ROOT, "loki-ts/src/util/work_record.ts")), hl = await import(join(ROOT, "loki-ts/src/engine10/hold_labels.ts")), cr = await import(join(ROOT, "loki-ts/src/util/check_result.ts"));
+  const ev = await import(join(ROOT, "loki-ts/src/engine10/events.ts")), sg = await import(join(ROOT, "loki-ts/src/util/safe_git.ts")), rg = await import(join(ROOT, "loki-ts/src/features/speed/run_group.ts"));
+  const ISSUE = "acme/app#7", PR = "https://github.com/acme/app/pull/9", ref = wr.workRefOf({ issueRef: ISSUE })!;
+  type Seed = { id: string; at: string; settled?: string[]; end?: Record<string, unknown> | null; pr?: boolean; held?: { kind: string; detail: string }[]; session?: boolean; change?: string; issue?: string | null };
+  const seedRun = (root: string, s: Seed): string => { // one run folder written through the engine's own event log
+    const dir = join(root, s.id); mkdirSync(dir, { recursive: true });
+    let k = 0; const log = new ev.EventLog(join(dir, "events.jsonl"), s.id, () => new Date(Date.parse(s.at) + 1000 * k++).toISOString());
+    log.append("run.started", null, { change_id: s.change ?? ref.id, branch: `loki/${s.id}`, ...(s.issue === null ? {} : { issue_ref: s.issue ?? ISSUE }) });
+    if (s.session !== false) log.append("session.started", "implement", { session_id: "x" });
+    for (const st of s.settled ?? ["intake", "implement", "verify", "commit", "seal"]) log.append("stage.completed", st as never, st === "intake" ? { title: "Add paging", task: "t", task_sha256: "aa", source: "issue" } : {});
+    if (s.pr) log.append("pr.opened", "pr", { url: PR });
+    const v = s.end === null ? null : (s.end ?? { verdict: "VERIFIED", cost_usd: 1 });
+    if (v) log.append("run.completed", null, { ...v, pr_url: s.pr ? PR : null });
+    if (v && !v["cancelled"] && v["verdict"] !== "FAILED") writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: v["verdict"], tree: "f".repeat(40), held_by: s.held ?? [], not_proven: (s.held ?? []).map((h) => h.detail), issue_acceptance: [{ line: "a", status: "met" }] }));
+    return dir;
+  };
+  const work = (name: string, runs: Seed[], oc: [string, Record<string, unknown>][] = []) => { const root = join(T, "work", name); return wr.workOf(ref, runs.map((s) => ({ folder: seedRun(root, s) })), new Map(oc as never)); };
+  const stopped: Seed = { id: "e10-a", at: "2026-12-01T00:00:00Z", settled: ["intake", "implement"], end: { verdict: "FAILED", outcome: "CANCELLED", cancelled: true, cost_usd: 2 } };
+  const partial: Seed = { id: "e10-b", at: "2026-12-02T00:00:00Z", pr: true, end: { verdict: "PARTIAL", cost_usd: 3 }, held: [{ kind: "check not run", detail: "vitest:a.test.ts" }] };
+  const became = (id: string, state: string) => [id, { state, merged_at: state === "merged" ? "2026-12-03T00:00:00Z" : null, final_head: "c".repeat(40), read_at: "2026-12-04T00:00:00Z" }] as [string, Record<string, unknown>];
+  const kind = (w: unknown, q: Record<string, unknown> = {}) => wr.nextStep(w, q).kind;
+
+  await leg("W1 a change has one key however it is named: the issue's is the change id its runs carry, a goal's is its program id", () => {
+    eq(wr.workRefOf({ issueRef: "https://github.com/Acme/App/issues/7" }), ref, "url and short form"); eq(ref.id, ev.changeIdFor({ issueRef: ISSUE, runId: "r" }), "change id");
+    eq(wr.workRefOf({ issueRef: "#7" }), null, "a bare number names no repository"); eq(wr.workRefOf({ goal: " build it \n" })!.id, `program-${rg.programKey("build it").slice(0, 16)}`, "goal"); eq(wr.workRefOf({ goal: " " }), null, "no text");
+  });
+  await leg("W2 a stopped run of the issue is continued from its settled stages, whatever text its issue had, and an older one is found behind a run that never started", () => {
+    const w = work("w2", [stopped, { id: "e10-z", at: "2026-12-02T00:00:00Z", settled: [], session: false, end: { verdict: "FAILED" } }, { ...partial, id: "e10-other", change: "chg-other" }]);
+    eq(w.attempts.map((a: { run_id: string; ended: string }) => [a.run_id, a.ended]), [["e10-a", "stopped"], ["e10-z", "not_started"]], "attempts, another change's run left out");
+    eq([w.cost, w.title], [{ usd: 2, unmeasured: 1 }, "Add paging"], "cost"); const s = wr.nextStep(w, { asked_sha256: "edited" }); eq([s.kind, s.run_id, s.settled], ["continue_attempt", "e10-a", ["intake", "implement"]], "step");
+  });
+  await leg("W3 a run that crashed is continued; one that finished after it ends that", () => {
+    eq(kind(work("w3a", [{ ...stopped, end: null }])), "continue_attempt", "crashed"); eq(kind(work("w3b", [stopped, { ...partial, pr: false, end: { verdict: "FAILED", cost_usd: 1 } }])), "start", "finished since");
+  });
+  await leg("W4 an open pull request with an open item is continued, ready or draft or not read yet; with none it waits for review; --fresh closes it", () => {
+    for (const st of ["open", "draft"]) { const s = wr.nextStep(work(`w4${st}`, [partial], [became("e10-b", st)])); eq([s.kind, s.items.length, s.items[0].cause], ["continue_pr", 1, "environment"], st); }
+    const w = work("w4", [partial]); eq(kind(w), "continue_pr", "state not read"); const f = wr.nextStep(w, { fresh: true }); eq([f.kind, f.closes.url], ["start", PR], "fresh names what it closes"); eq(wr.nextStep(w, { fresh: true, no_pr: true }).closes, null, "--no-pr closes nothing");
+    const done = work("w4d", [{ ...partial, held: [], end: { verdict: "VERIFIED", cost_usd: 1 } }], [became("e10-b", "open")]); eq(kind(done), "already_done", "nothing left"); eq(kind(done, { asked_sha256: "bb" }), "continue_pr", "the issue was edited");
+  });
+  await leg("W5 a merged pull request is done, or where the next start begins when it left items; a closed one is not continued", () => {
+    const s = wr.nextStep(work("w5", [partial], [became("e10-b", "merged")])); eq([s.kind, s.closes, s.items.length], ["start", null, 1], "merged with an item");
+    const d = wr.nextStep(work("w5d", [{ ...partial, held: [], end: { verdict: "VERIFIED" } }], [became("e10-b", "merged")])); eq([d.kind, d.say], ["already_done", `${PR} already merged this on 2026-12-03`], "merged clean"); eq(kind(work("w5c", [partial], [became("e10-b", "closed")])), "start", "closed");
+    eq(kind(work("w5o", [stopped, partial], [became("e10-b", "merged")])), "start", "a run stopped before the merge is not continued");
+  });
+  await leg("W6 what only a person can settle waits for the person, and an answer goes on with the run that asked", () => {
+    eq(kind(work("w6", [{ ...partial, held: [{ kind: "open choice the issue does not decide", detail: "open choice: which page size" }] }])), "wait", "a person's item");
+    const q = work("w6q", [{ ...partial, pr: false, end: { verdict: "SPEC_CONFLICT" } }]); eq(kind(q), "wait", "a question"); const a = wr.nextStep(q, { answer: true }); eq([a.kind, a.run_id], ["continue_attempt", "e10-b"], "the answer");
+  });
+  await leg("W7 a live claim refuses and names its holder, --fresh included; a dead holder's claim does not; the holder itself goes on", () => {
+    const { dir } = rr.repoRecord(mkRepo("w7", true, "https://github.com/acme/app.git")); mkdirSync(join(dir, "runs"), { recursive: true });
+    yes(rr.takeLease(dir, 7, "e10-live", "/x/run").ok, "lease"); const w = wr.loadWorkRecord(dir, ref); const s = wr.nextStep(w, { fresh: true }); eq([s.kind, s.holder.run_id], ["refuse", "e10-live"], "live"); yes(s.say.includes("e10-live"), s.say); eq(kind(w, { run_id: "e10-live" }), "start", "its own");
+    const lf = join(dir, "issues", "7.lease"), l = JSON.parse(readFileSync(lf, "utf8")); writeFileSync(lf, JSON.stringify({ ...l, host_id: "other", heartbeat_at: "2026-01-01T00:00:00Z", expires_at: "2026-01-01T00:10:00Z" }));
+    eq(kind(wr.loadWorkRecord(dir, ref)), "start", "heartbeat stopped");
+  });
+  await leg("W8 the record is stored 0600 without its claim, changed one writer at a time, and rebuilt from the runs when it is gone", () => {
+    const { dir } = rr.repoRecord(mkRepo("w8", true, "https://github.com/acme/app.git")); seedRun(join(dir, "runs"), partial);
+    rr.appendRun(dir, { ev: "start", run_id: "e10-b", host_id: "h", source_id: "0123456789abcdef", path: "/gone", kind: "user", issue: 7, branch: "loki/e10-b", started_at: partial.at });
+    const a = wr.saveWorkRecord(dir, ref, (w: { title: string }) => ({ ...w, title: "changed" })), f = join(dir, "work", `${ref.id}.json`); eq([a.title, a.pr.url, a.attempts[0].checkout], ["changed", PR, "/gone"], "saved"); eq(statSync(f).mode & 0o777, 0o600, "mode");
+    rr.takeLease(dir, 7, "e10-live", "/x"); wr.saveWorkRecord(dir, ref, (w: object) => w); eq(JSON.parse(readFileSync(f, "utf8")).claim, null, "claim not stored"); eq(wr.loadWorkRecord(dir, ref).title, "changed", "read back");
+    writeFileSync(f, "{"); const b = wr.loadWorkRecord(dir, ref); eq([b.title, b.items.length, b.cost.usd], ["Add paging", 1, 3], "rebuilt");
+  });
+  await leg("TR1 the tree of a result is the tree the commit records, with .loki files the repository tracks and Loki's own run files beside them", () => {
+    const d = mkRepo("tr1"); mkdirSync(join(d, ".loki", "runs"), { recursive: true }); writeFileSync(join(d, ".loki", "STATUS.txt"), "s"); g(d, "add", "-A"); g(d, "commit", "-qm", "tracked"); writeFileSync(join(d, "new.txt"), "n"); writeFileSync(join(d, ".loki", "runs", "x"), "r"); writeFileSync(join(d, ".loki", "STATUS.txt"), "changed");
+    const before = sg.resultTree(d), old = sg.treeSnapshot(d); g(d, "add", "new.txt"); g(d, "commit", "-qm", "work"); eq([before, sg.resultTree(d)], [g(d, "rev-parse", "HEAD^{tree}"), before], "same id before and after the commit"); yes(old !== before, "treeSnapshot is another id here"); yes(g(d, "status", "--porcelain").includes(".loki/STATUS.txt"), "the folder is untouched");
+  });
+  await leg("CK1 a check result is found by its tree and command, however its variables were written, and never on another tree", () => {
+    const d = join(T, "ck1"); mkdirSync(d); const A = "a".repeat(40), B = "b".repeat(40), cmd = "npx --no-install vitest run t/x.test.ts";
+    const rec = (tree: string, line: string, result: string, vars: string[] = []) => cr.saveCheck(d, { ...cr.checkKey(tree, line, "backend/", vars), v: 1, name: "x", by: "proof", result, n: 1, seconds: null, at: "2026-12-01T00:00:00Z" });
+    eq(cr.findCheck(d, { tree: A, cwd: "backend", command: cmd }), null, "nothing stored"); rec(A, cmd, "not_run"); rec(A, `env IT_DATABASE_URL='postgres://u:pw@h/db' IT_REDIS_URL=redis://h ${cmd}`, "pass");
+    const hit = cr.findCheck(d, { tree: A, cwd: "backend", command: cmd }); eq([hit.result, hit.vars], ["pass", ["IT_DATABASE_URL", "IT_REDIS_URL"]], "the run with the service answers"); yes(!readFileSync(join(d, cr.CHECK_RECORDS_FILE), "utf8").includes("postgres://"), "no value stored");
+    eq(cr.findCheck(d, { tree: B, cwd: "backend", command: cmd }), null, "another tree"); eq(cr.findCheck(d, { tree: A, cwd: ".", command: cmd }), null, "another folder"); eq(cr.findCheck(d, { tree: A, cwd: "backend", command: cmd, vars: [] }).result, "not_run", "exact names asked");
+    rec(A, cmd, "fail"); eq(cr.findCheck(d, { tree: A, cwd: "backend", command: cmd }).result, "fail", "a fail is never hidden by a pass"); writeFileSync(join(d, cr.CHECK_RECORDS_FILE), "{torn\n", { flag: "a" }); eq(cr.readChecks(d).length, 3, "a torn line is skipped");
+  });
+  await leg("RR1 the result says how a run ended and why each item is open; every hold kind has a cause or says it is not known", () => {
+    const root = join(T, "work", "rr1"), res = (s: Seed) => { const dir = seedRun(root, s); return hl.runResultOf({ runId: s.id, events: ev.readEvents(join(dir, "events.jsonl")), receipt: hl.readReceiptJson(join(dir, "receipt.json")) }); };
+    const p = res(partial), s = res(stopped), n = res({ ...stopped, id: "e10-n", settled: ["intake"], session: false, end: { verdict: "FAILED" } }), v = res({ ...partial, id: "e10-v", end: { verdict: "VERIFIED" } });
+    eq([p.label, p.ended, p.cause, p.done, p.left.length, p.who, p.pr_url], ["READY FOR REVIEW", "finished", "environment", "1 of 1 things asked for are proven", 1, "you", PR], "partial"); eq([s.ended, s.cause, s.next.command], ["stopped", "person", `loki start ${ISSUE}`], "a stop is a stop"); eq(n.ended, "not_started", "no model session"); eq([v.left, v.verdict], [[], "VERIFIED"], "a given label holds nothing");
+    for (const r of hl.HOLD_LABELS) for (const k of r.kinds) yes([null, "change", "environment", "loki", "person"].includes(hl.causeOfKind(k)), k); eq([hl.causeOfKind("check fails"), hl.causeOfKind("review did not run"), hl.causeOfKind("spec conflict"), hl.causeOfKind("never heard of")], ["change", "loki", "person", null], "causes");
+    const dir = join(root, "e10-b"); eq(hl.readRunResult(dir, "e10-b"), null, "none yet"); hl.writeRunResult(dir, p); eq(hl.readRunResult(dir, "e10-b"), p, "read back"); eq(hl.readRunResult(dir, "e10-v"), null, "another run's is not read");
+  });
+  await leg("RP1 the replay prints what a function returns, reaches no network and leaves the run folder as it was", () => {
+    const root = join(T, "work", "rp1"), a = seedRun(root, stopped), b = seedRun(root, partial), list = () => readdirSync(b).sort().join();
+    const run = (...x: string[]) => spawnSync("bun", [join(ROOT, "loki-ts/scripts/replay.ts"), ...x], { encoding: "utf8", env: { ...process.env, ANTHROPIC_API_KEY: "k-secret" } }), was = list();
+    const s = run("util/work_record.ts#nextStep", a, b, "--args", "work,json:{}"); eq([s.status, JSON.parse(s.stdout).kind], [0, "continue_pr"], s.stderr); eq(JSON.parse(run("engine10/hold_labels.ts#runResultOf", b).stdout).label, "READY FOR REVIEW", "default argument");
+    const w = run("engine10/hold_labels.ts#writeRunResult", b, "--args", "dir,receipt"); eq([w.status, list()], [0, was], "a writer writes to the copy");
+    writeFileSync(join(T, "probe.ts"), `import { connect } from "node:net";\nconst tried = async (f: () => unknown) => { try { await f(); return "reached"; } catch (e) { return (e as Error).message; } };\nexport const probe = async () => [await tried(() => fetch("http://127.0.0.1:9")), await tried(() => connect(9, "127.0.0.1")), process.env["ANTHROPIC_API_KEY"] ?? null, Bun.which("claude"), Bun.which("gh")];\n`);
+    eq(JSON.parse(run(`${relative(join(ROOT, "loki-ts", "src"), join(T, "probe.ts"))}#probe`, b).stdout), ["replay: no network in a replay", "replay: no network in a replay", null, null, null], "no network, key, model or gh");
+    const n = run("util/claude_model.ts#nope", b); eq(n.status, 2, "an unknown function is refused"); eq(run("engine10/hold_labels.ts#runResultOf", T).status, 2, "not a run folder");
   });
 }
 

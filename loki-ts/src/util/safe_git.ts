@@ -310,14 +310,23 @@ export async function ignoredPaths(repoDir: string, paths: string[], timeoutMs =
 /** COMMIT-HOOK-BYPASS (LOKI_E10_COMMIT_HOOK_BYPASS, default on, =0 opts out): Loki's internal commit is retried with hooks off when the repo's own hook rejects it, and a failed commit still gets a receipt (engine10/stages/seal.ts commitStage, machine.ts). */
 export const commitHookBypassOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_COMMIT_HOOK_BYPASS"] ?? "").trim());
 /** Tree hash of the working tree (tracked, modified and untracked, minus .loki) through a throwaway index, so the repo index is never touched. Null when unreadable. */
-export function treeSnapshot(repoDir: string): string | null {
+export function treeSnapshot(repoDir: string): string | null { return snapshotOf(repoDir, "drop"); }
+/** THE TREE a result belongs to: the git tree id a commit of the folder as it stands would record, so after the commit it equals HEAD^{tree}, the receipt's
+ *  `tree`. Files under .loki count as HEAD has them: Loki's own run files never move the id, and files the repository tracks there stay in it.
+ *  Why treeSnapshot is not that id (run e10-20261220T010059Z-afed): it drops .loki whole, the commit keeps the four files that repository tracks under .loki, so
+ *  proof-rerun.json said 9d8806b6 and the receipt 478e0260 for the same files. Measured: the receipt's root tree with its .loki entry taken out hashes to
+ *  9d8806b6. Two limits. A file the commit stage leaves out (seal.ts dropSet) is in the id before the commit and not after, and the knowledge page is
+ *  written between the proof and the commit (machine.ts knowledgeBeforeCommit), so a result is looked up by the id of the tree it ran on, never carried
+ *  across a change of id. */
+export function resultTree(repoDir: string): string | null { return snapshotOf(repoDir, "head"); }
+function snapshotOf(repoDir: string, loki: "drop" | "head"): string | null {
   let dir: string | null = null;
   try {
     dir = mkdtempSync(join(tmpdir(), "loki-snap-"));
     const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
     safeGit(repoDir, ["read-tree", "HEAD"], { env });
     safeGit(repoDir, ["add", "-A", "--", "."], { env }); // no ":(exclude).loki" pathspec: git 2.55 exits 1 when an exclude names an ignored path, which nulled every diff_stat
-    safeGit(repoDir, ["rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", ".loki"], { env }); // .loki out of the snapshot whether or not it is ignored
+    safeGit(repoDir, loki === "head" ? ["reset", "-q", "HEAD", "--", ".loki"] : ["rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", ".loki"], { env }); // .loki as HEAD has it, or out of the snapshot whether or not it is ignored
     return safeGit(repoDir, ["write-tree"], { env }).trim() || null;
   } catch { return null; } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
 }

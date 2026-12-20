@@ -5,7 +5,8 @@
 import { createHash } from "node:crypto";
 import { failureClasses, openItems, V2_NO_RECORD } from "../engine10/closure.ts";
 import { conflictReasonOf } from "../engine10/events.ts";
-import { HOLD_LABELS } from "../engine10/hold_labels.ts";
+import { HOLD_LABELS, LAYER_BY_KIND } from "../engine10/hold_labels.ts";
+export { LAYER_BY_KIND };
 import { currentAttempt, usageLimitOfRun } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { isBlockingFail } from "../util/failure_memory.ts";
@@ -47,31 +48,6 @@ export const LAYER_PLAIN: Readonly<Record<BlameLayer, string>> = {
   unknown: "not known: Loki's records do not say",
 };
 
-/** The layer of each hold kind HOLD_LABELS names (the closure.ts RULES names and their seal.ts held_by aliases). A convention that starts from the
- *  classes closure.ts assigns, not a measurement: every step read from this table says `mapped`. The kinds that never hold a label are NO_STEP_KINDS. */
-export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
-  // harness (13)
-  "Loki could not finish checking": "harness", "verify stopped at its time limit": "harness", "quick re-verify only": "harness", "reverse-dependent tests dropped": "harness",
-  "base not measured": "harness", "holdout not executed": "harness", "acceptance check did not answer": "harness", "harness-owned failure": "harness",
-  "Wall test not executed or discarded": "harness", "Wall copy or clause": "harness", "Wall test fails at its committed path": "harness", "review did not run": "harness",
-  "implement stopped at its limit": "harness",
-  // tool (3)
-  "suite or check timed out": "tool", "suite aborted": "tool", "check not run": "tool",
-  // model (25)
-  "no fail-then-pass test": "model", "only agent-authored tests": "model", "no agent-independent proof": "model", "no tests executed": "model", "Wall green on base": "model",
-  "no check references a changed symbol": "model", "changed symbol not referenced": "model", "added public function not exercised": "model", "public function not exercised": "model",
-  "named spec site uncovered": "model", "spec site uncovered": "model", "acceptance line not addressed": "model", "proof re-run did not pass": "model",
-  "named site unchanged without a reason": "model", "review block or UNMET": "model", "review block": "model", "weakened or changed tests": "model", "weakened test": "model",
-  "hidden or ignored files changed during the run": "model", "unfinished session": "model", "fix round skipped, suite failures unproven": "model", "a check fails": "model",
-  "check fails": "model", "config in commit": "model", "review open": "model",
-  // environment (6)
-  "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "runner config": "environment", "system interpreter": "environment",
-  "verify stopped at the run cap": "environment", "time ran out": "environment",
-  // task (3): REVIEW-CONVERGE "review question" is a reviewer and builder disagreement on what the issue means
-  "open choice the issue does not decide": "task", "spec conflict": "task", "review question": "task",
-  // unknown (3): each is a mixed bag in seal.ts; the detail is resolved first, and what is left names no owner
-  "open note": "unknown", "verify not proven": "unknown", "secret match": "unknown",
-};
 /** Hold kinds that never hold the label: a reviewer note (closure.ts closurePlan skips it) and the deep-check lines seal never puts in held_by. */
 export const NO_STEP_KINDS: ReadonlySet<string> = new Set(["review note", "full suite", "full test command", "app boot", "security scan", "one reviewer", "reviewer"]);
 

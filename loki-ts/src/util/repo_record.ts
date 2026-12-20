@@ -109,7 +109,7 @@ export function recordDir(id: RepoId | string, env: NodeJS.ProcessEnv = process.
 
 let tmpSeq = 0;
 /** Temp file in the same directory, mode 0600, then rename over the target. */
-function writeAtomic(path: string, text: string | Buffer): void {
+export function writeAtomic(path: string, text: string | Buffer): void {
   const tmp = `${path}.${process.pid}.${++tmpSeq}.tmp`;
   try {
     writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
@@ -155,7 +155,7 @@ export function ensureRecordTree(env: NodeJS.ProcessEnv, key: string): string {
   for (const s of key.split("/")) { cur = join(cur, s); mkOwned(cur, false); }
   return cur;
 }
-const ensureSub = (dir: string, name: string): string => { const p = join(dir, name); mkOwned(p, false); return p; };
+export const ensureSub = (dir: string, name: string): string => { const p = join(dir, name); mkOwned(p, false); return p; };
 
 // ---------- record.json ----------
 
@@ -419,7 +419,7 @@ export function readIssue(dir: string, n: number): IssueRecord | null {
 }
 
 /** A gate FILE (exclusive create, removed by unlink): one process at a time in a read-modify-write. A gate older than GATE_STALE_MS is a crashed holder's. */
-function withGate<T>(gate: string, f: () => T): T {
+export function withGate<T>(gate: string, f: () => T): T {
   const me = `${process.pid} ${Date.now()} ${Math.random().toString(16).slice(2)}\n`;
   for (let i = 0; ; i++) {
     let got = false;

@@ -34,6 +34,20 @@ export interface FlagSpec {
   evidence?: Evidence; // unset: code only (see evidenceOf)
 }
 
+/** One setting a person can set. The settings page, `loki config schema` and doctor's advice are generated from a list of these, and a name code reads that
+ *  has no row (or a row nothing reads) fails a leg. */
+export interface SettingSpec {
+  name: string; // "LOKI_BUDGET_LIMIT"
+  config?: string; // the .loki/config.yaml key, "budgets.per_run"
+  flag?: string; // the `loki start` flag that sets it, "--max-cost"
+  type: ValueType;
+  values?: readonly string[]; // enum
+  unset: string; // what happens when it is not set, in plain words
+  desc: string;
+  group: "run" | "spend" | "safety" | "models" | "hub" | "support"; // the section of the page
+  in_receipt?: boolean; // it can change what a label means, so the receipt records its value
+}
+
 export interface PositionalSpec {
   name: string;
   type: "string" | "path" | "dynamic" | "enum";

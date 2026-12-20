@@ -1,0 +1,137 @@
+// The work record (release 12.0.0): one record per change, keyed by its issue or by its goal's text, and the one decision every start, continue and
+// answer takes over it (nextStep). New file: repo_record.ts keeps the runs, outcomes and leases of a repository; no module owned a change across runs.
+// It holds pointers and outcomes only. Everything in it is rebuilt from the run folders, runs.jsonl and outcomes.jsonl (workOf), so losing it loses nothing.
+//   ~/.loki/repos/<repo>/work/<id>.json   (0600, written under a gate). The claim is never in the file: it is read live from the lease.
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { canonicalIssueRef, changeIdFor, fold, questionOf, readEvents } from "../engine10/events.ts";
+import { readReceiptJson, runEndedOf, runResultOf, type LeftItem, type RunEnded } from "../engine10/hold_labels.ts";
+import type { EventEnvelope } from "../engine10/types.ts";
+import { ensureSub, listRuns, readLease, readOutcomes, withGate, writeAtomic, type RunOutcome } from "./repo_record.ts";
+
+/** id is the change id the run's log already carries (events.ts changeIdFor for an issue, program-<hash> for a goal), so the Hub's rows join on it. */
+export interface WorkRef { id: string; kind: "issue" | "goal"; key: string /* "owner/repo#12", "jira:ABC-1", or the sha256 of the goal's text */ }
+/** The ref of an issue, or of a goal's text; null when the issue names no repository anyone else can share. */
+export function workRefOf(o: { issueRef?: string | null; originRepo?: string | null; goal?: string | null }): WorkRef | null {
+  if (o.issueRef) { const key = canonicalIssueRef(o.issueRef, o.originRepo ?? null); return key ? { id: changeIdFor({ issueRef: key, runId: "" }), kind: "issue", key } : null; }
+  const goal = (o.goal ?? "").trim(); if (!goal) return null;
+  const key = createHash("sha256").update(goal).digest("hex"); // run_group.ts programKey
+  return { id: `program-${key.slice(0, 16)}`, kind: "goal", key };
+}
+
+/** The ref a run's own log names; null for a run from before logs had a change id. */
+export function workRefOfRun(ev: readonly EventEnvelope[]): WorkRef | null {
+  const d = ev.find((e) => e.type === "run.started")?.data, id = str(d?.["change_id"]), issue = str(d?.["issue_ref"]);
+  return id ? { id, kind: issue ? "issue" : "goal", key: (issue && canonicalIssueRef(issue)) ?? id } : null;
+}
+
+export interface WorkAttempt {
+  run_id: string; started_at: string; ended_at: string | null; ended: RunEnded; verdict: string | null;
+  folder: string | null; // where its events and receipt can be read: the record's copy, else the run folder in its checkout
+  checkout: string | null; // the folder it ran in, where its branch and its uncommitted work are
+  branch: string | null; settled: string[]; // the stages with a stage.completed, in order: none of them is paid for twice
+  usd: number | null; // null: not measured
+}
+/** state null: nobody has read it from the forge yet, so it is treated as open (a second pull request is never opened on a guess). */
+export interface WorkPr { url: string; state: "open" | "draft" | "merged" | "closed" | null; head: string | null; run_id: string | null; merged_at: string | null; read_at: string | null }
+export interface WorkClaim { run_id: string; host_id: string; where: string; heartbeat_at: string; live: boolean /* judged when it was read, never stored */ }
+export interface WorkRecord extends WorkRef {
+  v: 1; title: string; attempts: WorkAttempt[]; // oldest first
+  branch: string | null; pr: WorkPr | null;
+  items: (LeftItem & { run_id: string })[]; // what is still open, from the newest attempt that finished; lane 5 adds review comments and red CI
+  question: { run_id: string; text: string } | null; // a run that waits for an answer
+  asked_sha256: string | null; // the text the newest attempt was given, so an edited issue is seen
+  cost: { usd: number; unmeasured: number /* attempts whose cost is not known */ };
+  outcome: RunOutcome | null; // what became of the pull request
+  claim: WorkClaim | null; updated_at: string;
+}
+export const emptyWork = (ref: WorkRef): WorkRecord => ({ v: 1, ...ref, title: "", attempts: [], branch: null, pr: null, items: [], question: null, asked_sha256: null, cost: { usd: 0, unmeasured: 0 }, outcome: null, claim: null, updated_at: "" });
+
+// ---------- the decision ----------
+export interface WorkRequest {
+  run_id?: string | null; // the caller's own run: its claim never refuses it
+  fresh?: boolean; // --fresh
+  no_pr?: boolean; // --no-pr: no pull request is continued or closed
+  answer?: boolean; // the caller brings the answer the work waits for
+  asked_sha256?: string | null; // the text asked now
+}
+/** say: the one plain sentence the start prints and work.step records. */
+export type NextStep = { say: string } & (
+  | { kind: "refuse"; holder: WorkClaim }
+  | { kind: "wait"; run_id: string; items: WorkRecord["items"] } // a person has to answer first
+  | { kind: "continue_attempt"; run_id: string; settled: string[] }
+  | { kind: "continue_pr"; pr: WorkPr; items: WorkRecord["items"] }
+  | { kind: "already_done"; pr: WorkPr | null; run_id: string }
+  | { kind: "start"; closes: WorkPr | null; items: WorkRecord["items"] }); // closes: the open pull request a start over replaces; items: what a merged one left open
+const stages = (n: number): string => `${n} settled step${n === 1 ? "" : "s"}`, things = (n: number): string => `${n} open item${n === 1 ? "" : "s"}`;
+/** The stopped attempt to go on with: the newest one with a settled stage since the last that finished. One that never started is passed over. */
+function unfinishedAttempt(r: WorkRecord): WorkAttempt | null {
+  for (const a of [...r.attempts].reverse()) { if (a.ended === "finished") return null; if (a.ended !== "not_started" && a.settled.length) return a; }
+  return null;
+}
+/** What to do next on this change. Pure: the same record and request always give the same step. */
+export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
+  if (r.claim?.live && r.claim.run_id !== q.run_id) return { kind: "refuse", holder: r.claim, say: `Run ${r.claim.run_id} is working on this now (${r.claim.where}, last seen ${r.claim.heartbeat_at}), so nothing was started` };
+  const open = r.pr && r.pr.state !== "merged" && r.pr.state !== "closed" && !q.no_pr ? r.pr : null, merged = r.pr?.state === "merged" ? r.pr : null;
+  const edited = !!q.asked_sha256 && !!r.asked_sha256 && q.asked_sha256 !== r.asked_sha256, last = r.attempts.findLast((a) => a.ended === "finished");
+  if (q.fresh) return { kind: "start", closes: open, items: [], say: open ? `Starting over; this replaces ${open.url}, which will be closed` : "Starting over" };
+  if (r.question && q.answer) return { kind: "continue_attempt", run_id: r.question.run_id, settled: r.attempts.find((a) => a.run_id === r.question!.run_id)?.settled ?? [], say: `Going on with run ${r.question.run_id} with your answer` };
+  if (r.question) return { kind: "wait", run_id: r.question.run_id, items: [], say: `Run ${r.question.run_id} waits for your answer: ${r.question.text}` };
+  const a = unfinishedAttempt(r);
+  if (a && !(merged?.merged_at && Date.parse(merged.merged_at) > Date.parse(a.started_at))) return { kind: "continue_attempt", run_id: a.run_id, settled: a.settled, say: `Going on with run ${a.run_id} after its ${stages(a.settled.length)}` };
+  if (open && r.items.length && !edited && r.items.every((i) => i.cause === "person")) return { kind: "wait", run_id: r.items[0]!.run_id, items: r.items, say: `${open.url} has ${things(r.items.length)} only you can decide` };
+  if (open && (r.items.length || edited)) return { kind: "continue_pr", pr: open, items: r.items, say: `Going on with ${open.url}: ${r.items.length ? things(r.items.length) : "the request was edited since"}` };
+  if (open) return { kind: "already_done", pr: open, run_id: open.run_id ?? last?.run_id ?? "", say: `Nothing is left for Loki to do; ${open.url} waits for your review` };
+  if (merged && r.items.length) return { kind: "start", closes: null, items: r.items, say: `${merged.url} was merged with ${things(r.items.length)}; starting from there` };
+  if (!edited && (merged || last?.verdict === "ALREADY_SATISFIED")) return { kind: "already_done", pr: merged, run_id: merged?.run_id ?? last?.run_id ?? "", say: merged ? `${merged.url} already merged this${merged.merged_at ? ` on ${merged.merged_at.slice(0, 10)}` : ""}` : `Run ${last!.run_id} found that the code already does this` };
+  return { kind: "start", closes: null, items: [], say: r.attempts.length ? "Starting again; no earlier work is open" : "Starting" };
+}
+
+// ---------- reading and writing ----------
+export interface RunSource { folder: string; run_id?: string; checkout?: string | null; branch?: string | null; started_at?: string; ended_at?: string | null }
+const str = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null);
+/** The ref a run's log says it worked for: its change id, or the goal text's when it ran before goals had one. */
+const belongs = (ref: WorkRef, ev: readonly EventEnvelope[]): boolean => {
+  if (ev.find((e) => e.type === "run.started")?.data["change_id"] === ref.id) return true;
+  const task = ev.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data;
+  return ref.kind === "goal" && task?.["source"] === "text" && workRefOf({ goal: str(task["task"]) })?.id === ref.id;
+};
+/** The record built from stored run folders (runs of other work are left out) and what the forge said of their pull requests. */
+export function workOf(ref: WorkRef, runs: readonly RunSource[], outcomes: ReadonlyMap<string, RunOutcome> = new Map()): WorkRecord {
+  const w = emptyWork(ref), read = runs.map((s) => ({ s, ev: readEvents(join(s.folder, "events.jsonl")) })).filter((x) => x.ev.length > 0 && belongs(ref, x.ev))
+    .sort((a, b) => (a.ev[0]!.ts < b.ev[0]!.ts ? -1 : 1));
+  for (const { s, ev } of read) {
+    const run_id = s.run_id ?? ev[0]!.run ?? basename(s.folder), intake = ev.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data, end = ev.findLast((e) => e.type === "run.completed");
+    const res = runResultOf({ runId: run_id, events: ev, receipt: readReceiptJson(join(s.folder, "receipt.json")) }), ended = runEndedOf(ev);
+    const branch = s.branch ?? str(ev.find((e) => e.type === "run.started")?.data["branch"]);
+    w.attempts.push({ run_id, started_at: s.started_at ?? ev[0]!.ts, ended_at: s.ended_at ?? end?.ts ?? null, ended, verdict: res.verdict ?? str(end?.data["verdict"]), folder: s.folder, checkout: s.checkout ?? null, branch, settled: fold(ev).completed, usd: res.cost_usd });
+    if (res.cost_usd === null) w.cost.unmeasured++; else w.cost.usd += res.cost_usd;
+    w.title = str(intake?.["title"]) ?? w.title; w.asked_sha256 = str(intake?.["task_sha256"]) ?? w.asked_sha256; w.branch = branch ?? w.branch;
+    if (res.pr_url) { const o = outcomes.get(run_id) ?? null; w.outcome = o; w.pr = { url: res.pr_url, state: o?.state ?? null, head: o?.final_head ?? null, run_id, merged_at: o?.merged_at ?? null, read_at: o?.read_at ?? null }; }
+    if (ended !== "finished") continue;
+    const blocked = str(end?.data["verdict"]) === "SPEC_CONFLICT";
+    w.question = blocked ? { run_id, text: questionOf(ev)?.summary ?? res.next.say } : null; w.items = blocked ? [] : res.left.map((i) => ({ ...i, run_id }));
+  }
+  return w;
+}
+const workPath = (dir: string, id: string): string => join(dir, "work", `${id}.json`);
+const stored = (dir: string, ref: WorkRef): WorkRecord | null => { try { const j = JSON.parse(readFileSync(workPath(dir, ref.id), "utf8")) as WorkRecord; return j?.v === 1 && j.id === ref.id && Array.isArray(j.attempts) && Array.isArray(j.items) ? { ...emptyWork(ref), ...j } : null; } catch { return null; } };
+/** The claim on an issue now. Today it is this machine's lease; another machine's claim is still a branch (issues_run.ts readHolder) until lane 1 makes it a ref. */
+function claimOf(dir: string, ref: WorkRef, now: Date): WorkClaim | null {
+  const n = ref.kind === "issue" ? /#(\d+)$/.exec(ref.key)?.[1] : undefined, l = n ? readLease(dir, Number(n), now) : null;
+  return l ? { run_id: l.lease.run_id, host_id: l.lease.host_id, where: l.lease.run_dir, heartbeat_at: l.lease.heartbeat_at, live: l.live } : null;
+}
+/** The record of a change in a repository's record folder (repo_record.ts repoRecord().dir): the stored one, else built from the runs. Never null: work nobody began has no attempts. */
+export function loadWorkRecord(dir: string, ref: WorkRef, now: Date = new Date()): WorkRecord {
+  const w = stored(dir, ref) ?? workOf(ref, listRuns(dir).flatMap(({ start: s, end }) => {
+    const folder = [join(dir, "runs", s.run_id), join(s.path, ".loki", "runs", s.run_id)].find((d) => existsSync(join(d, "events.jsonl")));
+    return folder ? [{ folder, run_id: s.run_id, checkout: s.path, branch: s.branch, started_at: s.started_at, ended_at: end?.ended_at ?? null }] : [];
+  }), readOutcomes(dir));
+  return { ...w, claim: claimOf(dir, ref, now) };
+}
+/** Changes the record: reads it, applies f and writes it, one process at a time, so a start and a pull request watcher never overwrite each other. */
+export function saveWorkRecord(dir: string, ref: WorkRef, f: (w: WorkRecord) => WorkRecord, now: Date = new Date()): WorkRecord {
+  ensureSub(dir, "work"); const path = workPath(dir, ref.id);
+  return withGate(`${path}.gate`, () => { const w: WorkRecord = { ...f(loadWorkRecord(dir, ref, now)), ...ref, v: 1, updated_at: now.toISOString() }; writeAtomic(path, `${JSON.stringify({ ...w, claim: null }, null, 2)}\n`); return w; });
+}

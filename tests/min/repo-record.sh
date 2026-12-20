@@ -33,6 +33,10 @@
 #             and why (an older run's knowledge.pack with kept facts counts as with); CM2 finish rate, median cost with unpriced apart, median time,
 #             mean fix rounds, without = off + nothing to read, unknown and no-copy counted apart; CM3 LOKI_COMPARE_ID pairs; CM4 the outcomes arm
 #             from outcomes-brief.json with merged as delivered from outcomes.jsonl, loki runs --compare table, a bad name exits 1
+#   contracts W1-W8 (util/work_record.ts): one key per change, a stopped, crashed, older or behind-a-refusal run continued, an open pull request continued
+#             ready or draft, merged with items, closed, --fresh, a person's items, a live and a dead claim, stored 0600 and rebuilt; TR1 (safe_git.ts
+#             resultTree) one tree id before and after the commit; CK1 (check_result.ts findCheck) a result by tree and command, no value stored; RR1
+#             (hold_labels.ts runResultOf) how a run ended and the cause of each item; RP1 loki-ts/scripts/replay.ts (no network, key or write)
 #
 # Planted defects used to prove this suite can fail (2026-12-09, each planted alone in repo_record.ts, run, restored, rerun green):
 #   P1 parseRemote: host not lower-cased                         -> A1 red
@@ -58,6 +62,19 @@
 #   P20 pushedBranchOf: always the run branch                      -> K2a red
 #   P21 staleClaim: no age limit for another machine's bare claim  -> K11 red (written 2026-12-10, not yet run)
 #   P22 releaseClaim: claim_sha not compared with the tip          -> K12 red (written 2026-12-10, not yet run)
+# Contracts (2026-12-20, each planted alone in a copy of the tree; the copy with no plant is green):
+#   P23 nextStep: an edited issue text ends the match             -> W2 red
+#   P24 unfinishedAttempt: only the newest attempt is read         -> W2 red
+#   P25 nextStep: a claim never expires                            -> W7 red
+#   P26 nextStep: a ready pull request is not continued            -> W4 red
+#   P27 nextStep: a closed pull request is continued               -> W5 red
+#   P28 nextStep: what a merged pull request left open is ignored  -> W5 red
+#   P29 findCheck: the tree is not compared                        -> CK1 red
+#   P30 findCheck: a pass hides a fail                             -> CK1 red
+#   P31 resultTree: .loki dropped, as treeSnapshot does            -> TR1 red
+#   P32 runEndedOf: a stop reads finished                          -> W2, RR1 red
+#   P33 replay.ts: the function gets the real run folder           -> RP1 red
+#   P34 replay.ts: the network is left open                        -> RP1 red
 # Outcomes (2026-12-10, written, not yet run in this suite; each planted alone in receipt_record.ts against the O legs run directly, restored, cmp):
 #   Q1 ghSignedIn: always true                                     -> O4 red
 #   Q2 outcomeRows: no own-repository and own-host check           -> O5 red

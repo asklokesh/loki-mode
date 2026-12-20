@@ -117,8 +117,20 @@ export const EVENT_TYPES = [
   "policy.decided", "approval.recorded", "deploy.recorded", "change.linked",
   "standards.brief", "standards.check", "standards.checked", // D1 standards packs: reported only (STANDARDS_EVENT_REQUIRED below)
   "receipt.unsigned", // pr stage: the receipt comment carries no signed envelope; data.reason says why
+  "work.step", "item.settled", "spend.now", "outcome", // WorkEventDataOf below
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+/* THE WORK EVENTS. The supervisor writes work.step and outcome (a worker's copy is dropped); the worker writes item.settled and spend.now. All four go in
+ * before the run's last log.sealed, and none carries a `verdict` key: after a seal, a verdict-bearing line marks the run as tampered. */
+/** work.step: what this start decided on the work record (util/work_record.ts nextStep), once, before any spend. usd: what the work cost before this run. */
+export interface WorkStepData { work_id: string; step: import("../util/work_record.ts").NextStep["kind"]; say: string; attempts: number; usd: number | null }
+/** item.settled: one open item closed or shown to stay, by a check that ran (key names it) or by a person. */
+export interface ItemSettledData { item: string; what: string; by: "check" | "person"; settled: boolean; key?: import("../util/check_result.ts").CheckKey | null }
+/** spend.now: dollars so far, with each heartbeat. usd null: not measured yet, never 0. quoted_usd: the top of the quote the start gave, null when it gave none. */
+export interface SpendNowData { usd: number | null; quoted_usd: number | null; sessions: number }
+/** outcome: the RunResult in short, for readers that have only the log. */
+export interface OutcomeData { label: string; ended: import("./hold_labels.ts").RunEnded; cause: import("./hold_labels.ts").Cause | null; left: number; next: string; command: string | null }
+export interface WorkEventDataOf { "work.step": WorkStepData; "item.settled": ItemSettledData; "spend.now": SpendNowData; "outcome": OutcomeData }
 
 /* CHANGE GRAPH (A1): the four event types that record what is not a run. This block is the one definition of their data; every emitter builds
  * exactly these shapes and appends through events.ts recordChangeEvent, which never throws (a bad shape is reported on stderr and dropped).
