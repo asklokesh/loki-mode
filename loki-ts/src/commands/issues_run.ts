@@ -390,8 +390,8 @@ const OPEN_TASK = "finish what this pull request left open";
 const PR_CONTEXT_MAX = 8000;
 const UNREAD = "Loki could not read how its last run ended", DONE: ReadonlySet<string> = new Set(["VERIFIED", "ALREADY_SATISFIED"]);
 /** How a run ended as its pull request states it: the words of LABELS, which the title and the result at the top of the body are written with, and the two
- *  headings of a pull request an older Loki opened. */
-const STATED: ReadonlyMap<string, string> = new Map([["safe to merge", "VERIFIED"], ["needs you", "PARTIAL"], ...Object.entries(LABELS).map(([label, l]): [string, string] => [l.words, l.words === "NEEDS ANSWER" ? "SPEC_CONFLICT" : l.words === "STOPPED" ? "FAILED" : label === DISPLAY_READY ? "PARTIAL" : label === "STALLED" ? "FAILED" : label])]);
+ *  headings of a pull request an older Loki opened. READY FOR REVIEW is how a result is shown, not how a run ended, so it states nothing here. */
+const STATED: ReadonlyMap<string, string> = new Map([["safe to merge", "VERIFIED"], ["needs you", "PARTIAL"], ...Object.entries(LABELS).filter(([label]) => label !== DISPLAY_READY).map(([label, l]): [string, string] => [l.words, l.words === "NEEDS ANSWER" ? "SPEC_CONFLICT" : l.words === "STOPPED" ? "FAILED" : label === "STALLED" ? "FAILED" : label])]);
 const statedVerdict = (title: string, body: string): string | null => /^- Verdict: ([A-Z_]+)\b/m.exec(body)?.[1] ?? STATED.get(/^## Loki: (.+?)\s*$/m.exec(body)?.[1] ?? "") ?? STATED.get(/^\[([A-Z ]+)/.exec(title.trim())?.[1] ?? "") ?? null;
 function newestCommentRunId(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { const id = runIdOfComment(b); if (id && ATTEMPT_ID.test(id)) return id; } return null; }
 function newestOutcome(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { if (!runIdOfComment(b)) continue; return /^- Outcome: ([A-Z_]+)\b/m.exec(b.replace(/\r\n?/g, "\n"))?.[1] ?? null; } return null; }
