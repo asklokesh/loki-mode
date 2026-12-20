@@ -13,10 +13,10 @@ import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
-import { displayFactsOf, displayLabel, holdClassOf } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { displayLabel, holdClassOf } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { effectiveVerdict } from "../integrity.ts";
 import { runFolderOf } from "../repos.ts";
-import { DISPLAY_TYPES, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
+import { DISPLAY_TYPES, displayFacts, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
 import { costPerVerified, outcomeClass } from "./stats.ts";
 import { unnamedFolders } from "./workspace.ts";
@@ -302,7 +302,7 @@ export function runChecks(db: Db, source: string, run: string, withDiff: boolean
   // The same holding items the decisions route and GET /v1/work read (runs.ts holdingItems): what the run's own label counts, nothing else.
   let dlItems: ReturnType<typeof displayLabel>["items"] = [];
   const evs = loadEvents(db, source, run);
-  if (d.effective_verdict === "PARTIAL") { try { dlItems = displayLabel(displayFactsOf(evs, null, "PARTIAL")).items; } catch { dlItems = []; } }
+  if (d.effective_verdict === "PARTIAL") { try { dlItems = displayLabel(displayFacts(evs)).items; } catch { dlItems = []; } }
   const hold = holdingItems(d.not_proven_plain, dlItems), held = new Set(hold.map((h) => h.raw));
   const results = new Map<string, Record<string, unknown>>();
   for (const e of evs) if (e.type === "test.result" && typeof e.data?.["name"] === "string") results.set(e.data["name"] as string, e.data as Record<string, unknown>);

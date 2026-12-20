@@ -5,7 +5,7 @@ import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
-import { displayFactsOf, displayLabel, holdItemId, plainHold, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, mergeFor, readRunJson, runDirFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
@@ -37,7 +37,7 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
   const pc = partialCost(evs, tampered);
   const sd = f.run.started?.data ?? {};
   const done = f.run.completed?.data ?? {};
-  const pr = evs.find((e) => e.type === "pr.opened")?.data;
+  const pr = sealed.find((e) => e.type === "pr.opened")?.data; // a line added after the run's end names no pull request
   // The finished run's dollar total is the one the supervisor wrote on run.completed (runCostUsd with the repo's .loki: the stage sessions plus this
   // run's child sessions, the reviewer among them, from .loki/metrics/child-sessions.jsonl). The events alone hold only the stage sessions, and this
   // server cannot read the repo's ledger, so a finished run reads the recorded total and a live run the events. A tampered log keeps the old reading.
@@ -151,7 +151,9 @@ export function fullTitleOf(d: Record<string, unknown> | undefined | null): stri
 }
 // A run with no run.completed yet is running: add its live fields (stage, files) from the stored events.
 /** #760 F2: the event types the display label reads (hold_labels.ts displayFactsOf). */
-export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened"];
+export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened", "run.completed", "run.resumed", "log.sealed"];
+/** What the display label is read from: the run's lines up to the seal of its end, so a line added afterwards never lifts a label. The advice on an item moves no label. */
+export const displayFacts = (evs: readonly EventEnvelope[]): ReturnType<typeof displayFactsOf> => ({ ...displayFactsOf(sealedPrefix(evs), null, "PARTIAL"), advice: adviceFromEvents(evs) });
 /** #760 F2: the display label of a finished run, from its events only (this server never reads a receipt by a path an event names). Only a PARTIAL
  *  verdict is looked at: one indexed query per PARTIAL row of a page (at most 200 a request, whatever the total). Display only: no filter, bucket or
  *  gate reads it. A failure gives the verdict itself, never an error. */
@@ -160,10 +162,10 @@ export function displayFor(db: Db, sourceId: string, runId: string, verdict: str
   try {
     const list = evs ?? db.select().from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), inArray(events.type, DISPLAY_TYPES))).orderBy(asc(events.seq)).all()
       .map((r) => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope);
-    const facts = displayFactsOf(list, null, "PARTIAL"), d = displayLabel(facts);
+    const facts = displayFacts(list), d = displayLabel(facts);
     // Hub: the items that hold the label, read the way the decisions and checks routes read them (holdingItems), so the work list and the run page
     // group and count the same items. Kind and raw line only (the raw line capped), the list needs nothing else.
-    const sealed = list.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined;
+    const sealed = sealedPrefix(list).findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined;
     const plain = facts.notProven.map((l) => plainHold(l, { verdict: "PARTIAL", heldByKinds: heldByKindsOf(sealed) }));
     return { display_label: d.label, display_reason: d.reason, holds: holdingItems(plain, d.items).map((i) => ({ kind: i.kind, raw: i.raw.slice(0, 400) })) };
   } catch (e) { process.stderr.write(`control-plane: display label for ${runId} not computed: ${(e as Error).message}\n`); return { display_label: verdict, display_reason: null, holds: null }; }

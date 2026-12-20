@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
-import { DISPLAY_READY, displayFactsOf, displayLabel } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { DISPLAY_READY, displayLabel } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { DEFAULT_PUSH_SH, runPrReady, runReceiptStatus } from "../../../../../loki-ts/src/engine10/stages/pr.ts";
 import { computeReceiptHash } from "../../../../../loki-ts/src/engine10/verify_cmd.ts";
 import { wallChild } from "../../../../../loki-ts/src/util/check_result.ts";
@@ -31,7 +31,7 @@ import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
 import { defaultGh, notLocalSentence, runFolderOf, type GhRunner } from "../repos.ts";
-import { holdingItems, loadEvents, runDetail, type HoldingItem } from "../runs.ts";
+import { holdingItems, loadEvents, runDetail, type HoldingItem, displayFacts } from "../runs.ts";
 import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -86,7 +86,7 @@ export function runView(db: RouteCtx["db"], source: string, run: string): RunVie
   const lastSeal = evs.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined;
   const receipt = typeof lastSeal?.["receipt_sha256"] === "string" && SHA256.test(lastSeal["receipt_sha256"] as string) ? (lastSeal["receipt_sha256"] as string) : null;
   let dl: ReturnType<typeof displayLabel> | null = null;
-  try { dl = displayLabel(displayFactsOf(evs, null, "PARTIAL")); } catch { dl = null; }
+  try { dl = displayLabel(displayFacts(evs)); } catch { dl = null; }
   const items = holdingItems(d.not_proven_plain, dl?.items ?? []);
   return { source, run, label: d.display_label ?? null, receipt, ended: !!d.ended_at, prUrl: d.pr_url ?? null, prDraft: d.pr_draft ?? null, originRepo: d.origin_repo ?? null, items };
 }
