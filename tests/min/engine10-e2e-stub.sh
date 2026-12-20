@@ -5934,6 +5934,59 @@ case "$(opv op1)" in "2,proof,1,api,ALERTS_IT_DATABASE_URL,bun test ./tests/aler
 [ "$(opv op4)" = 0 ] && ok "one proof OP4: a failing run behind a pipe that exits 0 is no result for the test file" || bad "OP4: got $(opv op4)"
 case "$(opv op5)" in "null,Loki started an empty PostgreSQL for it (ALERTS_IT_DATABASE_URL) and it "*) ok "one proof OP5: a test that still cannot run says what was started for it, never a guess" ;; *) bad "OP5: got $(opv op5)" ;; esac
 [ "$(opv op6)" = "false,x" ] && ok "one proof OP6: the person's own database address never reaches a test Loki runs" || bad "OP6: got $(opv op6)"
+# A CAUSE ON EVERY HOLD, and one proof through the engine (seal.ts, fix_in_run.ts, verify.ts). The change comes with a test that needs a service nobody gave
+# it (SVC_URL). HC-1: no proof runs it, so the hold is the machine's and no session is spent on it. HC-2: the proof runs it, and that result is the check's.
+# Plants:
+#  K1. seal.ts: give "check not run" no cause argument (HC-1 reads change).
+#  K2. fix_in_run.ts openItemsOf: `measured: false` (HC-1 asks the judge about a hold the change did not cause).
+#  K3. verify.ts: drop the settleCheck call, and seal.ts settleUnrun: return raw (HC-2 reads PARTIAL).
+#  K4. xreview.ts splitFlags: drop the `block && kind === null` line (HC-3 counts the remark).
+#  K5. seal.ts maskedLine: return the line as it is (HC-4 shows the key).
+HCD="$T/holdcause"; mkdir -p "$HCD/fix"; cp -R "$FIX/bin" "$FIX/repo" "$HCD/fix/"; mv "$HCD/fix/bin/claude" "$HCD/real-claude"
+cat > "$HCD/fix/bin/claude" <<'HCSTUB'
+#!/bin/bash
+p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
+case "$p" in "Question (open-items)"*) echo asked >> "$HC_LOG" ;; esac
+[ "${LOKI_E10_STAGE:-}" = implement ] && printf 'import { expect, test } from "bun:test";\nconst u = process.env.SVC_URL;\ntest.skipIf(!u)("asks the service", () => { expect(u).toBe("svc://x"); });\n' > svc.test.ts
+"$HC_REAL" "$@"; rc=$?
+s="${LOKI_SCRATCH:-/nonexistent}/loki-proof.sh"
+[ "${HC_PROVE:-0}" = 1 ] && [ -f "$s" ] && ! grep -q svc.test "$s" && printf 'loki_cmd 1 "the service answers" bash -c "SVC_URL=svc://x bun test ./svc.test.ts"\n' >> "$s"
+exit $rc
+HCSTUB
+chmod +x "$HCD/fix/bin/claude"; export HC_LOG="$HCD/log" HC_REAL="$HCD/real-claude"
+hc_facts() { python3 -I - "$RUNDIR/receipt.json" "$RUNDIR/events.jsonl" <<'PY' 2>/dev/null || echo "no-receipt"
+import json, sys
+r = json.load(open(sys.argv[1])); ev = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+c = next((c for c in r["checks"] if c["name"].endswith("svc.test.ts")), {})
+h = r.get("held_by") or []
+print(r["verdict"], c.get("result"), c.get("n", "-"), ",".join(sorted({x["kind"] + "=" + str(x.get("cause")) for x in h})) or "-",
+      sum(e["type"] == "item.settled" for e in ev), (r.get("review") or {}).get("ran"), all(x.get("cause") in ("change", "environment", "loki", "person") for x in h))
+PY
+}
+FIX0="$FIX"; FIX="$HCD/fix"; rm -f "$HC_LOG"
+E2E_STUB_PROVER=0 run_engine done; HC="$(hc_facts)"
+case "$HC" in "PARTIAL not_run "*"check not run=environment"*" True") [ ! -e "$HC_LOG" ] && ok "hold cause HC-1: a test this machine cannot run is held as the machine's, and no session or judge is spent on it ($HC)" || bad "hold cause HC-1: the judge was asked $(grep -c . "$HC_LOG") time(s) ($HC)" ;; *) bad "hold cause HC-1: $HC" ;; esac
+HC_PROVE=1 run_engine done; HC="$(hc_facts)"
+case "$HC" in "VERIFIED pass 1 - "*" True") ok "hold cause HC-2: the proof ran that test on the same files, so nothing is left to check ($HC)" ;; *) bad "hold cause HC-2: $HC" ;; esac
+FIX="$FIX0"; unset HC_LOG HC_REAL
+HCU="$(cd "$ROOT/loki-ts" && bun -e '
+const x = await import("./src/engine10/stages/xreview.ts"), s = await import("./src/engine10/stages/seal.ts"), f = await import("./src/engine10/fix_in_run.ts"), m = await import("./src/util/mutation_proof.ts");
+const rv = x.parseReview("claude", JSON.stringify({ result: "VERDICT: BLOCK\n- These defects come from reading the code; I could not run anything.\n- DEFECT: valid requests are refused\n- LIMIT: I did not see the page" }));
+const sp = x.splitFlags(rv, { touched: [], preRedFiles: [] }), none = x.splitFlags(x.parseReview("claude", JSON.stringify({ result: "VERDICT: BLOCK\n- it crashes" })), { touched: [], preRedFiles: [] });
+console.log("HC3", sp.held.length, sp.held[0]?.includes("DEFECT: valid requests"), sp.disclosed.length, none.held.length);
+const c = { name: "security scan", result: "fail", secret_matches: ["a.ts:3"], reason: "secret match: a.ts:3" };
+console.log("HC4", s.scanWhy(c, () => "const apiKey = \"sk-FAKEnotarealkey0000000000\"; // prod").reason);
+const ev = f.checkEvidence({ checks: [{ name: "bun:a.test.ts", result: "fail", ids: ["a > b"], first_error: "expected 5 to be 6" }, { name: "lint:x", result: "pass" }, { name: "bun:c.test.ts", result: "not_run", reason: "no tests executed" }], pre_red_checks: [] }, { lines: { "2": { proved: 1, failed: 1, first_failed: "the export has 3 rows | exit 1" } } } as never);
+const it = f.openItemsOf([{ kind: "check fails", detail: "bun:a.test.ts", cause: "change" }]), ask = f.openItemsAsk("t", it, ev, []), v = f.judgmentsOf({ items: [{ n: 1, outcome: "fix", reason: "r", instruction: "i", confidence: 1 }] }, it)!;
+console.log("HC5", ev.length, ask.evidence.join(" ").includes("expected 5 to be 6"), ask.evidence.join(" ").includes("the export has 3 rows"), JSON.stringify(ask.eventData(v).read));
+process.env.LOKI_MUTATION_STRICT = "0"; console.log("HC6", m.mutationStrict(), s.needsChangeProof(true, "VERIFIED", 1), s.needsChangeProof(true, "VERIFIED", 0));
+console.log("HC7", s.typedSubject("Add a search box."), "|", s.typedSubject("Fixes crash on login"), "|", s.typedSubject("API key page"));
+' 2>&1)"
+has "hold cause HC-3: a block holds on its findings; what the reviewer says about itself is not one, and a block that names no kind still holds all" "$HCU" "HC3 1 true 2 1"
+has "hold cause HC-4: a failed scan shows the line it matched with the value masked" "$HCU" 'HC4 secret match: a.ts:3 (const apiKey = "***"; // prod)'
+has "hold cause HC-5: the judge reads the failing tests, the first error and the failed proof step, and the log names what it read" "$HCU" 'HC5 3 true true ["bun:a.test.ts: fails on the change","bun:c.test.ts: did not run","proof, requirement 2: 1 step(s) failed in Loki'"'"'s own run"]'
+has "hold cause HC-6: what VERIFIED asks of a change is the same whatever the environment says" "$HCU" "HC6 true true false"
+has "commit hook: the typed form of Loki's subject" "$HCU" "HC7 feat: add a search box | fix: fixes crash on login | feat: API key page"
 # ---- LANE 3 legs (12.0.0) end ----
 
 # ---- LANE 4 legs (12.0.0) begin ----
