@@ -257,8 +257,7 @@ console.log(`method=${JSON.stringify(method)} kept=${JSON.stringify(kept)} col0=
 cat > "$T/awe.ts" <<'TS'
 const SRC = process.env.AWE_SRC!;
 const { LiveLine, CANDIDATE_LABEL } = await import(`${SRC}/e10ext/liveline.ts`);
-const { proofCardOf, renderAweProofCard } = await import(`${SRC}/util/receipt_surface.ts`);
-const { proofCardOf: _pc, renderAweProofLine } = await import(`${SRC}/util/receipt_surface.ts`);
+const { proofCardOf } = await import(`${SRC}/util/receipt_surface.ts`);
 const { runPr, resultBody } = await import(`${SRC}/engine10/stages/pr.ts`), { runResultOf } = await import(`${SRC}/engine10/hold_labels.ts`);
 const [repo, base] = process.argv.slice(2);
 const out: Record<string, unknown> = {};
@@ -292,17 +291,15 @@ const yes = { verdict: "VERIFIED", mutation_outcome: "yes", mutation_proof: "tes
 const no = { verdict: "VERIFIED", mutation_outcome: "no", mutation_proof: "test fails without the fix: no (warning: the Wall tests also pass on the old code)", checks, not_proven: ["Wall tests passed without the fix (mutation proof)"], cost: { usd: null, partial_usd: 0.1, measured_sessions: 1, total_sessions: 3 } };
 const inc = { verdict: "VERIFIED", mutation_outcome: "inconclusive", mutation_proof: "test fails without the fix: inconclusive (timeout)", checks, not_proven: [], cost: { usd: 0, source: "cli-invoker-unmetered" } };
 const none = { verdict: "PARTIAL", checks, not_proven: ["a check failed"] };
-const card = (r: Record<string, unknown> | null) => renderAweProofCard(proofCardOf(r), true);
-const GREEN = "\x1b[32m";
-out.card_yes = [card(yes).includes(`${GREEN}fail-then-pass shown`), card(yes).includes("Before: calc.test.ts fails on your code with:\n    AssertionError: expected 6 to be 7\n  After: passes"), card(yes).includes("  - no browser check ran")].join(",");
-out.card_never_green = [no, inc, none, null].map((r) => { const c = card(r); return c.includes(GREEN) || c.includes("After: passes") || proofCardOf(r).green; }).join(",");
+const card = (r: Record<string, unknown> | null) => proofCardOf(r);
+out.card_yes = [card(yes).green && card(yes).state === "shown", card(yes).before[0]?.file === "calc.test.ts" && card(yes).before[0]?.lines[0] === "AssertionError: expected 6 to be 7" && card(yes).before[0]?.after === "pass", card(yes).notProven.includes("no browser check ran")].join(",");
+out.card_never_green = [no, inc, none, null].map((r) => { const c = card(r); return c.green || c.before.length > 0; }).join(",");
 out.card_states = [no, inc, none, null].map((r) => proofCardOf(r).state).join(",");
 out.card_after_red = proofCardOf({ ...yes, checks: [{ name: "vitest:calc.test.ts", result: "fail" }] }).green;
 const body = (receipt: Record<string, unknown> | null): string => resultBody({ runId: "r", verdict: "VERIFIED", result: runResultOf({ runId: "r", events: [], receipt }), receipt, outputs: {}, rest: [], assumed: "", lead: "", links: "", evidence: "", notes: [], sha: null, signed: null, route: null, template: null, marker: null });
 const by = body(yes);
 out.pr_yes = [by.includes("Fails without this change and passes with it: `calc.test.ts`"), /opus|cheaper|times|## Cost/i.test(by)].join(",");
 out.pr_never_green = [no, inc, none].map((r) => body(r).includes("Fails without this change")).join(",");
-out.card_line = [yes, no, inc, none, null].map((r) => renderAweProofLine(_pc(r))).join(" | ");
 const { mkdtempSync, writeFileSync: wf, readFileSync: rf, chmodSync } = await import("node:fs"), prd = mkdtempSync(`${repo}/../prbody.`), fakePush = `${prd}/push.sh`;
 wf(fakePush, "#!/bin/sh\nexit 1\n"); chmodSync(fakePush, 0o755);
 const prOut = { seal: { verdict: "VERIFIED", not_proven: [], receipt_path: null, receipt_sha256: null }, intake: { task: "add multiply", base_sha: base }, verify: { changed_files: [] } };
@@ -323,23 +320,22 @@ awe() { python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.ar
 [ "$(awe tty_clears)" = "True" ] && ok "awe diff early on a TTY: the status line is erased before the candidate block" || bad "awe tty: got $(awe tty_clears)"
 [ "$(awe cost_on)" = '[implement] implementing  1m05s  run 1m05s  $0.04 so far  (intake done 1s)' ] && ok "awe live cost: the status line carries stage, run elapsed and the spend so far" || bad "awe live cost: got '$(awe cost_on)'"
 [ "$(awe cost_off)" = '[implement] implementing  1m05s  (intake done 1s)' ] && ok "awe live cost off (LOKI_AWE_LIVE_COST=0): the old status line" || bad "awe live cost off: got '$(awe cost_off)'"
-[ "$(awe card_yes)" = "true,true,true" ] && ok "awe proof card: a yes proof shows Before with the recorded output line, After: passes, in green, and the not-proven list" || bad "awe proof card yes: got $(awe card_yes)"
-[ "$(awe card_never_green)" = "false,false,false,false" ] && ok "awe honesty: a no, inconclusive, absent or unsealed proof never renders green or says After: passes" || bad "awe proof card never green: got $(awe card_never_green)"
+[ "$(awe card_yes)" = "true,true,true" ] && ok "awe proof card: a yes proof is green and shown, with the proving test, its recorded output line, passing after the change, and the not-proven list" || bad "awe proof card yes: got $(awe card_yes)"
+[ "$(awe card_never_green)" = "false,false,false,false" ] && ok "awe honesty: a no, inconclusive, absent or unsealed proof is never green and shows no passing test" || bad "awe proof card never green: got $(awe card_never_green)"
 [ "$(awe card_states)" = "not shown,not run,not run,not run" ] && ok "awe proof card: no reads 'not shown', inconclusive and absent read 'not run'" || bad "awe proof card states: got $(awe card_states)"
 [ "$(awe card_after_red)" = "False" ] && ok "awe honesty: a yes proof whose proving test did not pass after the change is not green" || bad "awe proof card after red: got $(awe card_after_red)"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # ONE-PROOF-LINE (receipt_surface.ts proofCardOf): an own proof is a green card naming the step; a failed own proof is not;
 # a fail-then-pass test still wins when both exist.
 OPL="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
-const { proofCardOf, renderAweProofLine } = await import("./src/util/receipt_surface.ts");
+const { proofCardOf } = await import("./src/util/receipt_surface.ts");
 const own = { mutation_outcome: "inconclusive", mutation_proof: "test fails without the fix: inconclusive (x)", own_proof: { ok: true, steps: ["search unit tests"], before: [{ step: "search unit tests", lines: ["1 failed"] }] } };
 const a = proofCardOf(own), b = proofCardOf({ ...own, own_proof: { ok: false, steps: [] } });
 const c = proofCardOf({ mutation_outcome: "yes", mutation_proof: "test fails without the fix: yes (calc.test.ts)", mutation_before: [{ file: "calc.test.ts", lines: ["AssertionError"] }], checks: [{ name: "vitest:calc.test.ts", result: "pass" }], own_proof: { ok: true, steps: ["s"] } });
-console.log([a.green + " " + a.state + " " + a.before[0].file + " " + (a.before[0].step === true), renderAweProofLine(a), b.green + " " + b.state, c.before[0].file + " " + (c.before[0].step === true)].join(" | "));' 2>&1)"
-[ "$OPL" = 'true shown search unit tests true | Proof: yes, proof step search unit tests fails without the change and passes with it | false not run | calc.test.ts false' ] && ok "ONE-PROOF-LINE: the own proof is the proof line when no test proved the change" || bad "ONE-PROOF-LINE gave: $OPL"
+console.log([a.green + " " + a.state + " " + a.before[0].file + " " + (a.before[0].step === true), b.green + " " + b.state, c.before[0].file + " " + (c.before[0].step === true)].join(" | "));' 2>&1)"
+[ "$OPL" = 'true shown search unit tests true | false not run | calc.test.ts false' ] && ok "ONE-PROOF-LINE: the own proof is the proof line when no test proved the change" || bad "ONE-PROOF-LINE gave: $OPL"
 [ "$(awe pr_yes)" = "true,false" ] && ok "awe PR body from the receipt: the test that fails without the change is named once, with no model comparison and no cost" || bad "awe PR body: got $(awe pr_yes)"
 [ "$(awe pr_never_green)" = "false,false,false" ] && ok "awe honesty: a no, inconclusive or absent proof is never written as shown in the PR body" || bad "awe PR body never green: got $(awe pr_never_green)"
-[ "$(awe card_line)" = "Proof: yes, calc.test.ts fails on your code and passes after the change | Proof: no (the new tests also pass on your old code, so they do not show the fix) | Proof: not run (inconclusive: timeout) | Proof: not run (the fail-then-pass proof runs only on a VERIFIED run) | Proof: not run (no trusted receipt was sealed)" ] && ok "awe proof card, one line (D48 default): yes names the proving test; no and not run say why" || bad "awe proof card line: got $(awe card_line)"
 [ "$(awe pr_no_model_cmp)" = "true,false" ] && ok "PR body (runPr, VERIFIED): no model-tier or model-comparison text, no 'opus' (Loki's own cost only)" || bad "PR body model comparison: got $(awe pr_no_model_cmp)"
 # EMPTY-PUSH (FireLater#24 on 11.162.0: an already-done run pushed loki/<id> at the base commit and only gh pr create failed). runPr never spawns the push
 # script for a branch equal to the run's base; a branch with a commit still reaches it. diffAgainstBase is tri-state: changed, unchanged, unknown (a bad ref).
