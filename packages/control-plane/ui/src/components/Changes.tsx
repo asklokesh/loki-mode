@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { getChange, getStats, HttpError, listChanges, type ViewFilter, type ChangeDetail, type ChangeRow, type ChangesResponse, type StatsReport } from "../api";
 import {
-  accessText, ago, CHANGE_SECTIONS, CHANGE_STATUSES, changeChip, changeCost, changeMatches, changeStatusText, changeTitle, changeTone, factFields,
+  accessText, ago, CHANGE_SECTIONS, goalIdOf, CHANGE_STATUSES, changeChip, changeCost, changeMatches, changeStatusText, changeTitle, changeTone, factFields,
   money, PERIODS, safePrHref, signedLine, sinceOf, splitFacts, tone, UNSIGNED_KIND, type ChangeSection, type KindFact,
 } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
@@ -13,7 +13,7 @@ import { FilterBar, filterValues, viewSpecs } from "./FilterBar";
 import { useFilterChoices } from "../lib/data";
 import { Chip, Dot } from "./WorkList";
 import { Icon } from "./Icon";
-import { EmptyState, Loading } from "./Shell";
+import { EmptyState, Loading, PartOfGoal } from "./Shell";
 
 const PAGE = 50, GROUP_PAGE = 25;
 const OWNER_ONLY = "the owner of this Control Plane (its LOKI_CONTROL_TOKEN) only";
@@ -69,7 +69,7 @@ export function ChangeList({ page, err, loading, st, set, repos, selected, bar =
           <span className="ic"><Dot t={changeTone(c)} /></span>
           <span className="t">{changeTitle(c)}</span>
           <span className="r"><ChangeChip c={c} /><small>{changeCost(c)}</small></span>
-          <span className="s">{c.repo ?? "unknown repository"} · {changeStatusText(c.status)} · {c.run_count} run{c.run_count === 1 ? "" : "s"} · {ago(c.last_seen)}</span>
+          <span className="s">{c.repo ?? "unknown repository"} · {changeStatusText(c.status)} · {c.run_count} run{c.run_count === 1 ? "" : "s"} · {ago(c.last_seen)}{goalIdOf(c.change_id) ? " · Part of a long goal" : ""}</span>
         </a>
       ))}
       {page && total > 0 ? (
@@ -136,6 +136,7 @@ export function ChangePage({ c, err, section, back }: { c: ChangeDetail | null; 
             <div className="meta">
               <span>{c.repo ?? "unknown repository"}</span><span className="mono">{c.change_id}</span><span>{ago(c.last_seen)}</span>
               <PrRef url={c.pr_url} label={c.pr_state ? `pull request (${c.pr_state.state})` : "pull request"} />
+              <PartOfGoal changeId={c.change_id} />
             </div>
           </div>
           <nav className="tabs" aria-label="Sections of this change">

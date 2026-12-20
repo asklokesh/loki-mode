@@ -224,6 +224,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 button.card,a.card{display:block;width:100%;color:inherit;text-align:left;transition:transform .15s}button.card:hover,a.card:hover{transform:translateY(-2px)}
 .verdict{font:700 22px/1.2 var(--disp);letter-spacing:-.025em;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .plain{color:var(--fg2);margin-top:8px;max-width:66ch}
+.partof{font-size:13px;font-weight:500}
 .item{display:grid;grid-template-columns:26px minmax(0,1fr);gap:12px;padding:14px 0;border-top:1px solid var(--line)}
 .item:first-of-type{border-top:0}
 .item .num{width:26px;height:26px;border-radius:50%;background:var(--ink);color:var(--onink);display:grid;place-items:center;font:600 12px var(--sans)}

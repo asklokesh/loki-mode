@@ -19,8 +19,8 @@ import { GetStarted } from "./components/GetStarted";
 import { Connect } from "./components/Connect";
 import { Real } from "./components/Real";
 import { getKnowledge, getService, getWork, notServed, type RunRow, type WorkCounts, type WorkItem } from "./api";
-import { inFolder, repoList, useData, usePrState, useRedChecks, useRepoKnown, useSeen, useTableLabels, useTenancy, useTheme } from "./lib/data";
-import { bucket, bucketByLatest, isRunning, releaseLine, repoName, runKey, TITLES, VIEWS, workCountsSeen, workInRepo, type View } from "./lib/model";
+import { inFolder, repoList, useData, useGoals, usePrState, useRedChecks, useRepoKnown, useSeen, useTableLabels, useTenancy, useTheme } from "./lib/data";
+import { bucket, bucketByLatest, countsWithGoals, isRunning, releaseLine, repoName, runKey, TITLES, VIEWS, workCountsSeen, workInRepo, type View } from "./lib/model";
 import { href, parse, useRoute } from "./lib/router";
 
 const PAGE = 100;
@@ -126,7 +126,10 @@ export function App() {
     delivered: bucketed.filter((x) => x.b === "delivered").length, all: bucketed.length,
   }), [bucketed]);
   const workCounts = useWorkCounts(d.tick, repo, seen, d.folders);
-  const counts: Record<string, number> = workCounts ? { ...workCounts } : runCounts;
+  // Goals that wait on a person join Needs you: counted here and listed first there. They are read apart (lib/data.ts useGoals) and never held up for.
+  const allGoals = useGoals(d.tick).data?.programs;
+  const goals = useMemo(() => (repo && allGoals ? allGoals.filter((g) => !!g.repo && (g.repo === repo || g.repo.endsWith(`/${repo}`) || repo.endsWith(`/${g.repo}`))) : allGoals), [allGoals, repo]); // a repository filter narrows goals too
+  const counts: Record<string, number> = countsWithGoals(workCounts ? { ...workCounts } : runCounts, goals);
   const repos = d.repos;
   const red = useRedChecks(repos, d.tick);
   const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
@@ -173,7 +176,7 @@ export function App() {
   );
   else main = (
     <div className="body" id="body">
-      <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={rows.slice(0, shown)} selected={sel} selectedWork={route.work?.id ?? null} filter={repo} folders={d.folders} seen={seen} onClearFilter={() => setRepo(null)} prs={listView === "delivered" ? prs : undefined}
+      <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={rows.slice(0, shown)} selected={sel} selectedWork={route.work?.id ?? null} filter={repo} folders={d.folders} seen={seen} onClearFilter={() => setRepo(null)} prs={listView === "delivered" ? prs : undefined} goals={goals}
         empty={d.loading ? "Loading" : listView === "needs" ? "Nothing waiting on you. New work starts from the button on the left." : "Nothing here yet."} more={Math.max(0, rows.length - shown)} onMore={() => setShown((n) => n + PAGE)} />
       {route.run
         ? <WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick} bucket={selRow ? bucket(selRow, d.blocked, seen, prs) : null} onDismiss={markSeen}

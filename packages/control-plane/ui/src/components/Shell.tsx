@@ -5,7 +5,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import type { WhoAmI } from "../api";
 import { href, HUB_TITLES, type HubPage } from "../lib/router";
-import { SERVICE_DOWN, TITLES, type View } from "../lib/model";
+import { goalIdOf, SERVICE_DOWN, TITLES, type View } from "../lib/model";
 import type { Theme } from "../lib/data";
 import { Icon, Sprite, type IconId } from "./Icon";
 /** The palette key as this computer names it: Cmd K on a Mac, Ctrl K elsewhere (a lower-case k steps the list, so the hint never shows K alone). */
@@ -25,6 +25,12 @@ export function EmptyState({ say, next = null }: { say: string; next?: ReactNode
 /** A page still loading: the words say what it is reading, the bars keep its place. */
 export function Loading({ what, rows = 3 }: { what: string; rows?: number }) {
   return <div className="load" role="status"><span>{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
+}
+/** A change whose id is program-<16 hex> is one part of a long goal: the words, and the link to that goal (a link only when asked for one: a row of a list is itself a link). */
+export function PartOfGoal({ changeId, link = true }: { changeId: string | null | undefined; link?: boolean }) {
+  const id = goalIdOf(changeId);
+  if (!id) return null;
+  return link ? <a className="partof" href={href.goal(id)}>Part of a long goal</a> : <span className="partof">Part of a long goal</span>;
 }
 /** A sentence that names a command between backticks: the command is drawn as one. */
 export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i) => (i % 2 ? <span key={i} className="cmd">{s}</span> : s))}</>;

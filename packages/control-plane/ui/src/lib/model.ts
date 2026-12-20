@@ -674,3 +674,34 @@ export function bucketByLatest(rows: readonly RunRow[], b: (r: RunRow) => Bucket
   for (const g of groupRuns(rows)) { const x = b(g.latest); out.set(runKey(g.latest), x); for (const r of g.earlier) out.set(runKey(r), x); }
   return out;
 }
+
+// ---- Goals (a long goal run as a program): what the frame needs of one, read from GET /v1/programs (lib/data.ts readGoals). The Goals page draws the rest. ----
+/** One goal as GET /v1/programs sends it: `loki status --json`'s program object, plus the repository it was read in and its change id. Only what the frame reads is typed. */
+export interface GoalRow {
+  program_id: string; goal: string; state: "running" | "waiting" | "stopped" | "finished" | "unknown";
+  waiting_for: { reason: string; resets_at: string | null } | null;
+  questions: { part: string; run_id: string; question: string; answer_with: string }[];
+  repo?: string; change_id?: string;
+}
+/** The goal a change belongs to: its change id is program-<first 16 characters of the program id> (the id every part run is tagged with), else null. */
+export const goalIdOf = (changeId: string | null | undefined): string | null => /^program-([0-9a-f]{16})$/.exec(changeId ?? "")?.[1] ?? null;
+/** A goal that waits on a person: it has a question that is not answered, or its provider login or an answer is what it waits for. A finished goal and a stopped
+ *  one wait on nobody; a usage limit is the provider's wait, not a person's. */
+export const goalNeedsYou = (g: Pick<GoalRow, "state" | "waiting_for" | "questions">): boolean =>
+  (g.state === "running" || g.state === "waiting" || g.state === "unknown") && ((g.questions?.length ?? 0) > 0 || g.waiting_for?.reason === "login" || g.waiting_for?.reason === "an answer");
+/** The goals that wait on a person, in the order they were read. */
+export const goalsNeedingYou = <T extends Pick<GoalRow, "state" | "waiting_for" | "questions">>(goals: readonly T[] | null | undefined): T[] => (goals ?? []).filter(goalNeedsYou);
+/** The sidebar counts with the waiting goals added to Needs you: one for each goal, beside the runs and pieces of work already counted. */
+export const countsWithGoals = <C extends Record<string, number>>(counts: C, goals: readonly Pick<GoalRow, "state" | "waiting_for" | "questions">[] | null | undefined): C =>
+  ({ ...counts, needs: (counts["needs"] ?? 0) + goalsNeedingYou(goals).length });
+/** The first sentence of a goal, cut at a word when it is long: the row's title. */
+export function goalTitle(goal: string): string {
+  const one = goal.replace(/\s+/g, " ").trim(), end = /[.!?](\s|$)/.exec(one), s = end ? one.slice(0, end.index + 1) : one;
+  return s.length > 110 ? `${s.slice(0, 110).replace(/\s+\S*$/, "")}...` : s;
+}
+/** The one plain sentence of a goal that waits on a person. */
+export function goalWaitLine(g: Pick<GoalRow, "questions" | "waiting_for">): string {
+  const n = g.questions?.length ?? 0;
+  if (n > 0) return `Waiting for you: ${n} question${n === 1 ? "" : "s"}.`;
+  return g.waiting_for?.reason === "login" ? "Waiting for you: sign in to your provider again." : "Waiting for you: an answer.";
+}
