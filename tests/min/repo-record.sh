@@ -18,7 +18,7 @@
 #             claim one issue, exactly one wins (three rounds), and the claim is in no branch; K2 the pull request holds no commit of Loki's; K4 going
 #             on with a pull request is leased on its head and never written over; K5 any pull request names its run; K6 a claim that cannot be
 #             taken stops the start, a user with no write access goes on towards a fork; K7 a claim lives by its heartbeat; K8 it goes away with
-#             its run; K11 loki claim list and --takeover, and the run that was taken over opens no pull request; K13 a fresh start closes the pull
+#             its run; K11 loki claim list and --takeover: the run opens no pull request, and the issue is free only once it is gone; K13 a fresh start closes the pull
 #             request it replaces; K14 the heartbeat runs beside the run; K9 merges pass the head sha
 #   outcomes  O1-O8 (#772, util/receipt_record.ts and repo_record.ts outcomes.jsonl; gh is a fixture function, every call checked to be a GET to the
 #             record's host): O1 merged as delivered with check counts; O2 edited after delivery (files and line counts, base merges apart); O3 revert
@@ -33,7 +33,7 @@
 #             and why (an older run's knowledge.pack with kept facts counts as with); CM2 finish rate, median cost with unpriced apart, median time,
 #             mean fix rounds, without = off + nothing to read, unknown and no-copy counted apart; CM3 LOKI_COMPARE_ID pairs; CM4 the outcomes arm
 #             from outcomes-brief.json with merged as delivered from outcomes.jsonl, loki runs --compare table, a bad name exits 1
-#   contracts W1-W8 (util/work_record.ts): one key per change, a stopped, crashed, older or behind-a-refusal run continued, an open pull request continued
+#   contracts W1-W12 (util/work_record.ts): one key per change, a stopped, crashed, older or behind-a-refusal run continued, an open pull request continued
 #             ready or draft, merged with items, closed, --fresh, a person's items, a live and a dead claim, stored 0600 and rebuilt; W9 W10 a crash
 #             after it was stored is seen, the same request reads as the same text; TR1 (safe_git.ts
 #             resultTree) one tree id before and after the commit; CK1 (check_result.ts findCheck) a result by tree and command, no value stored; RR1
@@ -69,7 +69,14 @@
 #   P36 listRuns: the first end line of a run is kept              -> E1 red
 #   P19 autonomy/loki: the merge call without --match-head-commit  -> K9 red
 # Contracts (2026-12-20, each planted alone in a copy of the tree; the copy with no plant is green):
-#   P23 nextStep: an edited issue text ends the match             -> W2 red
+#   P23 nextStep: an edited issue still goes on with its stopped run -> W2 red
+#   P40 nextStep: movedOn always false                             -> W11 red
+#   P41 nextStep: the question asked before the stopped run        -> W12 red
+#   P42 loadWorkRecord: events.jsonl not among the files looked at -> W9, W12 red
+#   P43 runClaim: free said without asking for the lease           -> K11 red
+#   P44 readOpenPr: statedVerdict not read                         -> CA9 red
+#   P45 draftHolds: every line under Not proven is a hold          -> CA4 red
+#   P46 withOpenPr: no item for an unread result                   -> CA6 red
 #   P24 unfinishedAttempt: only the newest attempt is read         -> W2 red
 #   P25 nextStep: a claim never expires                            -> W7 red
 #   P26 nextStep: a ready pull request is not continued            -> W4 red

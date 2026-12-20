@@ -27,9 +27,9 @@ import { resolveRunProvider } from "../runner/state.ts";
 import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { issueAcceptance } from "../util/intent_card.ts"; import { cmdSilenceS, defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
 import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
-import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { holdItemId } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
-import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { writeRunControl } from "../util/run_control.ts";
-import { askedSha, CONTINUE_HEAD, emptyWork, LEFT_HEAD, loadWorkRecord, nextStep, saveWorkRecord, spentSay, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkRecord, type WorkRef } from "../util/work_record.ts";
+import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { holdItemId, plainHold } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
+import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { stopRunNow, writeRunControl } from "../util/run_control.ts";
+import { askedSha, CONTINUE_HEAD, emptyWork, leaseClaim, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkRecord, type WorkRef } from "../util/work_record.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
 import { rawHostId } from "../util/outbox.ts"; import { RUN_OWNER_ENV } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
@@ -193,7 +193,9 @@ function githubSlug(url: string): string | null {
  *  util/work_record.ts nextStep. */
 export interface OpenLokiPr { url: string; branch: string; runId: string | null; draft: boolean; headSha: string | null; baseRef: string | null; body: string }
 export interface OpenPrRead { pr: OpenLokiPr; holds: string[]; from: string; verdict: string | null; runId: string | null; continues?: ContinuesAttempt; context?: string; empty: boolean /* opened by an older Loki before any work: holds nothing */; notes: string[] }
-const HELD_HEADS = /^## (?:What is open|Not proven|Failing checks)\s*$/i; // CONTINUE-ANYWHERE: the body writes "## NOT PROVEN" (stages/pr.ts); a case-sensitive match read no hold from it
+const HELD_HEADS = /^## (What is open|Not proven|Failing checks)\s*$/i; // CONTINUE-ANYWHERE: the body writes "## NOT PROVEN" (stages/pr.ts); a case-sensitive match read no hold from it
+/** Whether a receipt's not proven line holds its label: a disclosed note (what the cost was not measured by, one reviewer) is never a next run's task. */
+const holding = (line: string): boolean => plainHold(line, { verdict: null, heldByKinds: [] }).holds !== "no";
 /** CONTINUE-ANYWHERE: the newest receipt comment on the pull request (stages/pr.ts postReceiptComment, keyed by its run marker): its run id, and its
  *  receipt when the envelope is verified or unchecked (util/receipt_record.ts receiptOfComment); an unverified one carries no receipt. */
 interface CommentReceipt { runId: string; receipt: Record<string, unknown> | null; trust: string; reason: string; outcome: string | null }
@@ -233,8 +235,8 @@ export function draftHolds(repoDir: string, pr: Pick<OpenLokiPr, "runId" | "body
     const np = notProven(cm.receipt), signed = cm.trust === "verified" ? "signature checked against receipts.trusted_keys" : "signed by a key that is not in receipts.trusted_keys";
     return { holds: np, from: withAdviceNote(`the signed receipt comment of ${cm.runId} on the pull request (${signed}; that run's folder is not on this machine)`, np, null), verdict: typeof cm.receipt["verdict"] === "string" ? cm.receipt["verdict"] : null, runId: cm.runId, dir: null, fix: fixRunOf(cm.receipt, np), receipt: cm.receipt };
   }
-  const out: string[] = []; let on = false;
-  for (const l of pr.body.split(/\r?\n/)) { if (/^## /.test(l)) on = HELD_HEADS.test(l); else if (on && /^- /.test(l)) out.push(l.slice(2)); }
+  const out: string[] = []; let on = "";
+  for (const l of pr.body.split(/\r?\n/)) { if (/^## /.test(l)) on = HELD_HEADS.exec(l)?.[1]?.toLowerCase() ?? ""; else if (on && /^- /.test(l) && (on === "failing checks" || holding(l.slice(2)))) out.push(l.slice(2)); }
   const runId = cm && commentNewer ? cm.runId : at.runId, why = cm && commentNewer && !cm.receipt ? `the receipt comment of ${cm.runId} is not trusted: ${cm.reason}` : at.elsewhere && at.runId ? `the latest attempt, ${at.runId}, did not run on this machine` : "";
   const bodyHolds = keep(out);
   return { holds: bodyHolds, from: withAdviceNote(why ? `the pull request body (${why})` : "the pull request body", bodyHolds, null), verdict: null, runId, dir: null, fix: null };
@@ -365,27 +367,31 @@ export function readOpenPr(o: { repoDir: string; slug: string; number: number; k
   const branch = hit.headRefName ?? "", runId = /^loki\/(e10-[A-Za-z0-9-]+)$/.exec(branch)?.[1] ?? tipRunId(o.repoDir, headSha) ?? newestCommentRunId(comments()) ?? bodyRunId(hit.body ?? "");
   const pr: OpenLokiPr = { url: hit.url ?? branch, branch, runId, draft: hit.isDraft === true, headSha, baseRef: typeof hit.baseRefName === "string" && hit.baseRefName !== "" ? hit.baseRefName : null, body: hit.body ?? "" };
   if (pr.body.includes(EARLY_DRAFT_MARK)) return { pr, holds: [], from: "", verdict: null, runId, empty: true, notes };
-  const h = draftHolds(o.repoDir, pr, undefined, comments), verdict = h.verdict ?? newestOutcome(comments()), base = { pr, verdict, runId: h.runId ?? runId, empty: false, notes: [...new Set(notes)] };
-  // a pull request labelled PARTIAL is unfinished even when no source here lists its holds
-  if (h.holds.length === 0 && verdict !== "VERIFIED" && partialLabelled(hit.title ?? "", pr.body)) return { ...base, holds: [OPEN_TASK], from: `the pull request itself (labelled PARTIAL; no open hold could be read from ${h.from})`, context: pr.body.slice(0, PR_CONTEXT_MAX) };
-  const cs = continuesOf(h);
-  return { ...base, holds: verdict === "VERIFIED" ? [] : h.holds, from: h.from, ...(cs ? { continues: cs } : {}) };
+  const h = draftHolds(o.repoDir, pr, undefined, comments), verdict = h.verdict ?? newestOutcome(comments()) ?? statedVerdict(hit.title ?? "", pr.body), base = { pr, verdict, runId: h.runId ?? runId, empty: false, notes: [...new Set(notes)] };
+  const holds = DONE.has(verdict ?? "") ? [] : h.dir || h.receipt ? h.holds.filter(holding) : h.holds, cs = continuesOf(h);
+  // a pull request that is not finished is gone on with even when no source here lists its holds
+  if (!holds.length && verdict !== null && !DONE.has(verdict) && verdict !== "SPEC_CONFLICT") return { ...base, holds: [OPEN_TASK], from: `the pull request itself (its run ended ${verdict}; no open hold could be read from ${h.from})`, context: pr.body.slice(0, PR_CONTEXT_MAX) };
+  return { ...base, holds, from: h.from, ...(cs ? { continues: cs } : {}) };
 }
 /** The work record with the open pull request as the forge shows it now: its state, and what its latest attempt left open (from this machine's own runs
  *  when they hold that attempt, else as the pull request states it). */
 export function withOpenPr(w: WorkRecord, o: OpenPrRead): WorkRecord {
-  const last = w.attempts.findLast((a) => a.ended === "finished"), own = !!last && last.run_id === o.runId && w.pr?.url === o.pr.url;
-  const stated = o.holds.map((h) => ({ id: holdItemId(h), kind: "open hold", what: h, cause: null, raw: h, run_id: o.runId ?? "" }));
+  const last = w.attempts.findLast((a) => a.ended === "finished"), own = !!last && last.run_id === o.runId && w.pr?.url === o.pr.url, unread = o.verdict === null && !o.holds.length;
+  const stated = (unread ? [UNREAD] : o.holds).map((h) => ({ id: holdItemId(h), kind: "open hold", what: h, cause: unread ? "person" as const : null, raw: h, run_id: o.runId ?? "" }));
   const question = own ? w.question : o.verdict === "SPEC_CONFLICT" && o.runId ? { run_id: o.runId, text: o.holds[0] ?? "see the pull request" } : null;
   return { ...w, branch: o.pr.branch, question,
     items: question ? [] : own && (w.items.length || !o.context) ? w.items : [...stated, ...w.items.filter((i) => i.id.startsWith("pr:"))],
     pr: { url: o.pr.url, state: o.pr.draft ? "draft" : "open", head: o.pr.headSha, run_id: o.runId, merged_at: null, read_at: new Date().toISOString() } };
 }
 
-/** CONTINUE-ANYWHERE helpers: the task of a PARTIAL draft whose holds no source here lists, how much of its body rides along, and how it is labelled. */
+/** CONTINUE-ANYWHERE helpers: the task of an unfinished pull request whose holds no source here lists, how much of its body rides along, what a person
+ *  is told when nothing says how its run ended, and how it ended as the pull request itself states it. */
 const OPEN_TASK = "finish what this pull request left open";
 const PR_CONTEXT_MAX = 8000;
-const partialLabelled = (title: string, body: string): boolean => /^\[PARTIAL\]/.test(title.trim()) || /^## Loki: PARTIAL\b/m.test(body);
+const UNREAD = "Loki could not read how its last run ended", DONE: ReadonlySet<string> = new Set(["VERIFIED", "ALREADY_SATISFIED"]);
+const STATED: Readonly<Record<string, string>> = { PARTIAL: "PARTIAL", "READY FOR REVIEW": "PARTIAL", "needs you": "PARTIAL", FAILED: "FAILED", "NEEDS ANSWER": "SPEC_CONFLICT", "safe to merge": "VERIFIED" };
+const statedVerdict = (title: string, body: string): string | null => /^- Verdict: ([A-Z_]+)\b/m.exec(body)?.[1]
+  ?? STATED[/^\[(PARTIAL|READY FOR REVIEW|FAILED|NEEDS ANSWER)\b/.exec(title.trim())?.[1] ?? /^## Loki: (PARTIAL|READY FOR REVIEW|FAILED|needs you|safe to merge)\b/m.exec(body)?.[1] ?? ""] ?? null;
 function newestCommentRunId(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { const id = runIdOfComment(b); if (id && ATTEMPT_ID.test(id)) return id; } return null; }
 function newestOutcome(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { if (!runIdOfComment(b)) continue; return /^- Outcome: ([A-Z_]+)\b/m.exec(b.replace(/\r\n?/g, "\n"))?.[1] ?? null; } return null; }
 /** The Loki-Run trailer of the pull request's head commit, when that commit is in this checkout. */
@@ -594,47 +600,62 @@ export function claimOrigin(repoDir: string, issueRepo: string): { origin: strin
 export function runIssue(runDir: string): { repo: string; number: number } | null {
   try { const i = JSON.parse(readFileSync(join(runDir, "issue.json"), "utf8")) as { provider?: unknown; repo?: unknown; number?: unknown }; return i.provider === "github" && typeof i.repo === "string" && SLUG_RE.test(i.repo) && Number.isInteger(i.number) && (i.number as number) > 0 ? { repo: i.repo, number: i.number as number } : null; } catch { return null; }
 }
-/** A fresh start replaced an open pull request: it is closed with one sentence that links the new one. Only the user's own is closed. Returns the line to say. */
-export function closeReplaced(o: { repoDir: string; runDir: string; old: string; now: string; sh?: ClaimSh }): string {
-  const num = /\/pull\/(\d+)$/.exec(o.old)?.[1], origin = readOriginUrl(o.repoDir), body = join(o.runDir, "pr-replaced.md");
-  if (!num || !origin) return `${o.old} is still open. Next: close it there`;
+/** The open pull request a run that started over replaces, kept in the run's folder: it is closed when that run's own opens, whether the run ends at
+ *  once, goes on after a stop or is published later. */
+const REPLACES_FILE = "replaces-pr.txt";
+export function noteReplaces(runDir: string, url: string): void { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, REPLACES_FILE), `${url}\n`); }
+/** Closes it with one sentence that links the new one; only the user's own is closed. The line to say, or null when there is nothing to close. */
+export function closeReplaced(o: { repoDir: string; runDir: string; now: string | null; sh?: ClaimSh }): string | null {
+  const file = join(o.runDir, REPLACES_FILE), old = existsSync(file) ? readFileSync(file, "utf8").trim() : ""; if (!old || !o.now || old === o.now) return null;
+  const num = /\/pull\/(\d+)$/.exec(old)?.[1], origin = readOriginUrl(o.repoDir), body = join(o.runDir, "pr-replaced.md");
+  if (!num || !origin) return `${old} is still open. Next: close it there`;
   writeFileSync(body, `${o.now} replaces this pull request: the issue was started over.\n`);
-  const r = (o.sh ?? claimSh(o.repoDir, origin))(["pr-close", "--ready", num, body]);
-  return r.status === 0 && /^closed$/m.test(r.stdout) ? `Closed ${o.old}; ${o.now} replaces it` : `${o.old} is still open (${r.status === 0 ? "someone else opened it" : shWhy(r)}). Next: close it there`;
+  const r = (o.sh ?? claimSh(o.repoDir, origin))(["pr-close", "--ready", num, body]), closed = r.status === 0 && /^closed$/m.test(r.stdout); if (closed) rmSync(file, { force: true });
+  return closed ? `Closed ${old}; ${o.now} replaces it` : `${old} is still open (${r.status === 0 ? "someone else opened it" : shWhy(r)}). Next: close it there`;
 }
 
 export const CLAIM_USAGE = `usage: loki claim list [--json]
        loki claim --takeover <issue number> [--yes]
   list        who works on an issue now: the run, the person, and when it was last seen
-  --takeover  take issue <n> from a run that should not go on: that run opens no pull request and stops at its next step.
-              Then run: loki start <owner/repo>#<n>
+  --takeover  take issue <n> from a run that should not go on. A run on this machine is stopped now and its work is kept; one on another
+              machine opens no pull request and stops at its next step. Then run: loki start <owner/repo>#<n>
 `;
 /** `loki claim list` and `loki claim --takeover <n>` (ADR-0007 item 1). Runs in a checkout of the repository with the user's own git and gh
- *  credentials; the only write is the removal of the claim that was shown. Injectable for tests. */
-export async function runClaim(args: readonly string[], o: { repoDir?: string; out?: (s: string) => void; ask?: (q: string) => Promise<boolean>; scriptPath?: string; env?: NodeJS.ProcessEnv } = {}): Promise<number> {
+ *  credentials; it stops only the run that was shown, and only when it runs on this machine, and removes only its claim. Injectable for tests. */
+export async function runClaim(args: readonly string[], o: { waitMs?: number /* for the stopped run to end */; repoDir?: string; out?: (s: string) => void; ask?: (q: string) => Promise<boolean>; scriptPath?: string; env?: NodeJS.ProcessEnv } = {}): Promise<number> {
   const out = o.out ?? ((x: string) => { process.stdout.write(x); }), repoDir = o.repoDir ?? process.cwd(), env = o.env ?? process.env;
   if (args.includes("--help") || args.includes("-h") || args.length === 0) { out(CLAIM_USAGE); return args.length === 0 ? 2 : 0; }
   const origin = readOriginUrl(repoDir), slug = origin ? githubSlug(origin) : null;
   if (!origin || (!slug && !(origin.startsWith("/") && !origin.includes(":")))) { out(`loki claim: this checkout's origin is ${origin ? "not a GitHub repository or a local path" : "not set"}; claims live on a GitHub origin or a plain git path\n`); return 2; }
-  const sh = claimSh(repoDir, origin, { ...(o.scriptPath ? { scriptPath: o.scriptPath } : {}), env }), say = (n: number, c: ClaimRef): string => { const w = asClaim(c, new Date()); return `#${n}  run ${w.run_id}  ${w.where}  last seen ${w.heartbeat_at}${w.live ? "" : "  stopped: the next start takes it"}`; };
+  const sh = claimSh(repoDir, origin, { ...(o.scriptPath ? { scriptPath: o.scriptPath } : {}), env }), record = ((): string | null => { try { return recordDir(repoId(repoDir), env); } catch { return null; } })();
+  const here = (n: number): WorkClaim | null => { const l = record ? leaseClaim(record, n) : null; return l?.live ? l : null; }; // a run on this machine holds the lease, with --no-pr without a claim
+  const holder = (n: number, c: ClaimRef | null): WorkClaim | null => { const l = here(n); return !c ? l && { ...l, where: `this machine, in ${l.where}` } : c.machine === machineId() ? { ...asClaim(c, new Date()), live: l !== null } : asClaim(c, new Date()); };
+  const say = (n: number, w: WorkClaim): string => `#${n}  run ${w.run_id}  ${w.where}  last seen ${w.heartbeat_at}${w.live ? "" : "  stopped: the next start takes it"}`;
   if (args[0] === "list") {
     const ls = ((): string | null => { try { return safeGit(repoDir, ["ls-remote", "origin", "refs/loki/claims/*"], { allowToken: true, timeout: 60_000, env }); } catch { return null; } })();
     if (ls === null) { out("loki claim: could not read the claims on origin. Next: gh auth status\n"); return 1; }
-    const rows = [...ls.matchAll(/refs\/loki\/claims\/issue-(\d+)$/gm)].map((m) => Number(m[1])).sort((a, b) => a - b).flatMap((n) => { const c = readClaimRef(n, sh); return c && !("error" in c) ? [{ n, c }] : []; });
-    out(args.includes("--json") ? `${JSON.stringify(rows.map(({ n, c }) => ({ issue: n, ...c, live: asClaim(c, new Date()).live })), null, 2)}\n` : rows.length ? rows.map(({ n, c }) => `${say(n, c)}\n`).join("") : "Nobody is working on an issue now.\n");
+    let leases: string[] = []; try { leases = readdirSync(join(record ?? "", "issues")); } catch { /* none here */ }
+    const ns = new Set([...ls.matchAll(/refs\/loki\/claims\/issue-(\d+)$/gm), ...leases.flatMap((f) => { const m = /^(\d+)\.lease$/.exec(f); return m ? [m] : []; })].map((m) => Number(m[1])));
+    const rows = [...ns].sort((a, b) => a - b).flatMap((n) => { const c = readClaimRef(n, sh), ref = c && !("error" in c) ? c : null, w = holder(n, ref); return w ? [{ n, ref, w }] : []; });
+    out(args.includes("--json") ? `${JSON.stringify(rows.map(({ n, ref, w }) => ({ issue: n, ...(ref ?? { tip: null, run: w.run_id, who: null, machine: machineId(), at: w.heartbeat_at }), live: w.live })), null, 2)}\n` : rows.length ? rows.map(({ n, w }) => `${say(n, w)}\n`).join("") : "Nobody is working on an issue now.\n");
     return 0;
   }
   const ti = args.indexOf("--takeover"), n = Number(/^#?([1-9]\d*)$/.exec(ti >= 0 ? args[ti + 1] ?? "" : "")?.[1]), next = `loki start ${slug ?? "<owner/repo>"}#${n}`;
   if (ti < 0 || !Number.isInteger(n)) { out(CLAIM_USAGE); return 2; }
   const c = readClaimRef(n, sh);
   if (c && "error" in c) { out(`loki claim: could not read the claim of issue #${n} (${c.error}). Next: gh auth status\n`); return 1; }
-  if (!c) { out(`Nobody is working on issue #${n}. Next: ${next}\n`); return 0; }
-  out(`${say(n, c)}\n`);
-  const q = `Take issue #${n}? That run opens no pull request and stops at its next step. [y/N] `, yes = args.includes("--yes") || (o.ask ? await o.ask(q) : process.stdin.isTTY ? await askYesNo(q) : false);
+  const w = holder(n, c), mine = here(n); if (!w) { out(`Nobody is working on issue #${n}. Next: ${next}\n`); return 0; }
+  out(`${say(n, w)}\n`);
+  const q = `Take issue #${n}? ${mine ? "That run is stopped now and its work is kept." : "That run opens no pull request and stops at its next step."} [y/N] `, yes = args.includes("--yes") || (o.ask ? await o.ask(q) : process.stdin.isTTY ? await askYesNo(q) : false);
   if (!yes) { out("loki claim: not taken (confirm with --yes when there is no terminal)\n"); return 1; }
-  const r = sh(["claim-drop", String(n), c.tip]); // only the claim that was shown
-  out(r.status === 0 ? `Issue #${n} is free. Next: ${next}\n` : r.status === 6 ? `Issue #${n} changed while you looked, so it was not taken. Next: loki claim list\n` : `loki claim: not taken (${shWhy(r)})\n`);
-  return r.status === 0 ? 0 : 1;
+  if (mine) {
+    if (!stopRunNow(mine.where, mine.run_id).ok) try { writeRunControl(mine.where, "cancel"); } catch { /* it loses its claim below all the same */ }
+    for (const until = Date.now() + (o.waitMs ?? 60_000); here(n)?.run_id === mine.run_id && Date.now() < until;) await new Promise((r) => setTimeout(r, 200));
+  }
+  const left = mine && c ? readClaimRef(n, sh) : c, r = left && !("error" in left) && left.run === c!.run ? sh(["claim-drop", String(n), left.tip]) : null; // only the claim that was shown; a run that ended took its own away
+  if (r && r.status !== 0) { out(r.status === 6 ? `Issue #${n} changed while you looked, so it was not taken. Next: loki claim list\n` : `loki claim: not taken (${shWhy(r)})\n`); return 1; }
+  if (here(n)) { out(`Run ${here(n)!.run_id} was asked to stop and is still running in ${here(n)!.where}, so issue #${n} is not free yet. Next: loki claim list, and start once it is gone from there\n`); return 1; }
+  out(`Issue #${n} is free. Next: ${next}\n`); return 0;
 }
 
 function originSlug(repoDir: string): string | null {
@@ -2399,8 +2420,8 @@ export function managedIdentity(b: ManagedBase, gh: (args: string[]) => { code: 
 
 /** A live lease on issue n in this record, in plain words naming the holder, or null (no lease, or a dead holder's: the run's own takeLease replaces it). */
 export function leaseHolderLine(record: string, n: number, now: Date = new Date()): string | null {
-  const l = readLease(record, n, now);
-  return l?.live ? nextStep({ ...emptyWork({ id: "", kind: "issue", key: "" }), claim: { run_id: l.lease.run_id, host_id: l.lease.host_id, where: l.lease.run_dir, heartbeat_at: l.lease.heartbeat_at, live: true } }).say : null;
+  const claim = leaseClaim(record, n, now);
+  return claim?.live ? nextStep({ ...emptyWork({ id: "", kind: "issue", key: "" }), claim }).say : null;
 }
 
 /** The issue a task names, when it is a GitHub issue of the record's own repository (the key or one of its aliases): its number, else null. */
@@ -2506,7 +2527,7 @@ const runsIn = (checkout: string, runId: string): string => join(checkout, ".lok
 export function canGoOn(a: WorkAttempt): boolean {
   if (!a.checkout || !existsSync(join(runsIn(a.checkout, a.run_id), "events.jsonl"))) return false;
   try {
-    const it = findInterrupted(a.checkout, a.run_id, true), change = String(it?.events.find((e) => e.type === "run.started")?.data["change_id"] ?? ""); if (!it || change.startsWith("program-")) return false;
+    const it = findInterrupted(a.checkout, a.run_id, true), change = String(it?.events.find((e) => e.type === "run.started")?.data["change_id"] ?? ""); if (!it || change.startsWith("program-") || it.events.some((e) => e.type === "cap.hit")) return false;
     const rp = resumePoint(it.events); safeGit(a.checkout, ["rev-parse", "--verify", "-q", `refs/heads/loki/${a.run_id}`]);
     return rp.ok ? rp.skip.length > 0 : false;
   } catch { return false; }
@@ -2569,17 +2590,18 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
     if (r?.empty) none.closes = r.pr.url;
   }
   const decide = (asked: string | null = null): NextStep => nextStep(w, { fresh: o.fresh, no_pr: o.noPr, asked_sha256: asked });
-  let s = decide(); if (s.kind === "wait" || s.kind === "already_done") s = decide((o.asked ?? (() => askedNow(key)))()); // an issue edited since is new work
+  const now = decide(), asked = o.isIssue && ["wait", "already_done", "continue_attempt"].includes(now.kind) ? (o.asked ?? (() => askedNow(key)))() : null; let s = asked ? decide(asked) : now; // an issue edited since is new work
   const spent = spentSay(w); if (spent && !o.json && !o.said) say(`${spent}.`);
-  const last = w.attempts.at(-1);
-  if (s.kind === "start" && !o.fresh && !o.noPr && unpublished(last)) {
+  const gone = (r: { code: number; began: boolean }): boolean => !r.began && (r.code === 3 || r.code === 4); // the run says it can never go on; any other refusal is one a person or a later try clears, so it ends this start
+  const last = w.attempts.findLast((a) => a.ended !== "not_started");
+  if (s.kind !== "refuse" && !o.fresh && !o.noPr && unpublished(last) && last.verdict !== "SPEC_CONFLICT" && !movedOn(last, w.pr)) {
     say(`Run ${last.run_id} is finished, only its pull request could not be opened, so that is done now. To ${again}`);
-    const r = await goOn(o.record, last, o.flags ?? [], say); if (r.code !== 2 && r.code !== 3) return r.code; // 2 and 3: there was nothing it could publish
+    const r = await goOn(o.record, last, o.flags ?? [], say); if (!gone(r)) return r.code;
   }
   if (s.kind === "continue_attempt") {
     const a = w.attempts.find((x) => x.run_id === (s as { run_id: string }).run_id)!; say(`${s.say}. To ${again}`);
-    const r = await goOn(o.record, a, [...(o.noPr ? ["--no-pr"] : []), ...(o.flags ?? [])], say); if (r.began) return r.code;
-    only(() => false); s = decide(); say(`Run ${a.run_id} could not go on, so a new run starts`);
+    const r = await goOn(o.record, a, [...(o.noPr ? ["--no-pr"] : []), ...(o.flags ?? [])], say); if (!gone(r)) return r.code;
+    only(() => false); s = decide(asked); say(`Run ${a.run_id} could not go on, so this start goes on without it`);
   }
   const work: WorkStepData = { work_id: w.id, step: s.kind, say: s.say, attempts: w.attempts.length, usd: w.attempts.length > w.cost.unmeasured ? w.cost.usd : null };
   if (!o.isIssue) return { ...none, work: { ...work, step: "start" } };
@@ -2590,11 +2612,12 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
     const extra = s.items.filter((i) => i.id.startsWith("pr:")).map((i) => i.what), holds = [...open.holds, ...extra]; if (!o.said) { say(`${s.say}. To ${again}`); if (open.continues?.fix_run) say(continuesLine(open.continues)); }
     return { ...none, work, cont: { pr: open.pr, holds: holds.length ? holds : ["the issue was edited after this pull request was opened: build what its text asks for now and the change does not do yet"], holdsFrom: open.from, ...(open.continues ? { continues: open.continues } : {}), ...(open.context ? { context: open.context } : {}) } };
   }
-  if (s.kind === "start" && (s.closes || s.items.length) && !o.said) say(s.say);
+  if (s.kind === "start" && w.attempts.length + (s.closes ? 1 : 0) && !o.said) say(s.say);
   return { ...none, work, closes: s.kind === "start" && s.closes ? s.closes.url : none.closes, left: s.kind === "start" && s.items.length && w.pr ? { url: w.pr.url, items: s.items.map((i) => i.what) } : null };
 }
-/** `loki start` or `loki resume` with nothing named: goes on with the newest stopped run of this repository, wherever it ran. null: there is none. */
-export async function goOnWithNewest(repoDir: string, noPr: boolean, flags: readonly string[] = []): Promise<number | null> {
+/** `loki start` or `loki resume` with nothing named: goes on with the newest stopped run of this repository, wherever it ran. For an issue's run the
+ *  issue itself, which the start then takes its step on as if it was named: a later pull request or an edit counts here too. null: there is none. */
+export async function goOnWithNewest(repoDir: string, noPr: boolean, flags: readonly string[] = []): Promise<number | string | null> {
   let record: string | null = null; try { record = recordDir(repoId(repoDir)); } catch { /* no record: this folder only */ }
   const root = join(repoDir, ".loki", "runs"), at = new Map<string, string>(); try { for (const d of readdirSync(root)) if (ATTEMPT_ID.test(d)) at.set(d, repoDir); } catch { /* none here */ }
   for (const r of record ? listRuns(record) : []) if (!at.has(r.start.run_id)) at.set(r.start.run_id, r.start.path);
@@ -2603,6 +2626,7 @@ export async function goOnWithNewest(repoDir: string, noPr: boolean, flags: read
     const ref = workRefOfLog(ev); if (!ref) continue;
     const w = withLocalRuns(record ? loadWorkRecord(record, ref) : emptyWork(ref), ref, repoDir), s = nextStep({ ...w, claim: null, pr: null, question: null, items: [] }), a = s.kind === "continue_attempt" ? w.attempts.find((x) => x.run_id === s.run_id) : undefined;
     if (!a || a.run_id !== run_id || !canGoOn(a)) continue;
+    if (ref.kind === "issue" && /^[^#\s]+\/[^#\s]+#\d+$/.test(ref.key)) return ref.key;
     const say = (x: string): void => { process.stdout.write(`loki: ${x}\n`); }, spent = spentSay(w); if (spent) say(`${spent}.`); say(`${s.say}${w.title ? ` (${clip(w.title, 80)})` : ""}`);
     return (await goOn(record, a, [...(noPr ? ["--no-pr"] : []), ...flags], say)).code;
   }

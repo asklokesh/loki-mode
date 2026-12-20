@@ -23,6 +23,7 @@ import { resolveRunProvider } from "../runner/state.ts";
 import { budgetNext, budgetStart, capNote, groupEnv, parseCapUsd, priorSpend, resolveCap, SUBSCRIPTION_NOTE, unenforceableNote, writeBudgetStop } from "../e10ext/budget_cap.ts";
 import { fetchIssueToFile } from "./fetch_issue.ts";
 import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_intake.ts";
+import { clearRunControl } from "../util/run_control.ts";
 import { formatHeartbeatLine, formatStageLine, spendSoFar, failedNoPrLine, formatSummary, prFailureOf, heldByKindsOf, notProvenForDisplay, preModelTiming, EXIT, exitCodeOf, outcomeOf, reasonOf, currentAttempt, usageLimitOfRun, type Outcome } from "./output.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, holdConsoles, LiveConsole } from "../e10ext/console.ts";
 import { SAFE_BUN_FLAGS, envWithPwd, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
@@ -496,22 +497,24 @@ async function runInManaged(o: { base: import("../commands/issues_run.ts").Manag
   say(ir.finishManaged(o.base, wt, runId).line);
   return rc;
 }
-/** A stopped run goes on in this folder (`loki start --resume [run]`, and the child of a start that found one): under the run's own lease, claim and
- *  budget, with the live line, and with its record written again at the end. */
-async function goOnHere(named: string | undefined, o: { noPr: boolean; json: boolean; verbose: boolean; quiet: boolean }): Promise<number> {
+/** A stopped run goes on in this folder (`loki start --resume [run]`, and the child of a start that found one), and so does a blocked one with its answer
+ *  (`loki answer`): under the run's own lease, claim and budget, with the live line, and with its record written again at the end. */
+export async function goOnHere(named: string | undefined, o: { noPr: boolean; json: boolean; verbose: boolean; quiet: boolean; answer?: { text: string; decide?: boolean; card?: import("./events.ts").QuestionCard | null } }): Promise<number> {
   const ro = await import("../util/run_outputs.ts"), ir = await import("../commands/issues_run.ts"), parentEnds = process.env[ir.RECORD_END_ENV] === "parent"; delete process.env[ir.RECORD_END_ENV];
   let repoDir: string; try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { return ro.resumeFlag(named, o.noPr); }
   const runId = ro.findInterrupted(repoDir, named, true)?.runId ?? named, runDir = join(repoDir, ".loki", "runs", runId ?? ""), path = join(runDir, "events.jsonl"), started = runId ? readEvents(path).find((e) => e.type === "run.started")?.data : undefined;
-  if (!runId || !started) return ro.resumeFlag(named, o.noPr); // says why there is nothing to go on with
+  const resume = (deps: import("../util/run_outputs.ts").ResumeDeps = {}): Promise<number> => ro.resumeFlag(runId, noPr, { ...deps, ...(o.answer ? { out: (l: string) => { process.stdout.write(l); } } : {}) }, o.answer?.text, o.answer); let noPr = o.noPr;
+  if (!runId || !started) return resume(); // says why there is nothing to go on with
+  if (o.answer && !noPr) { const olg = await import("../util/one_line_goal.ts"), pp = await olg.publishPlan(readOriginUrl(repoDir), () => import("./preflight.ts").then((m) => m.ghReady(process.env as Record<string, string>))), note = olg.publishNote(pp.reason); noPr = pp.noPr; if (note) process.stderr.write(`${note}\n`); } // as a start reads it: an answer takes no flag of its own
   const issue = typeof started["issue_ref"] === "string" && started["issue_ref"] ? started["issue_ref"] : null, max = Number(started["max_cost_usd"]);
   const cap = resolveCap(max > 0 ? String(max) : null, repoDir); if ("error" in cap) { process.stderr.write(`engine10: ${cap.error}\n`); return 2; } const bs = await budgetStart(repoDir, runId, cap); if (bs !== null) return bs;
-  const rec = ir.recordSession({ repoDir, runId, runDir, task: issue ?? "", isIssue: issue !== null, parentEnds, claim: !o.noPr });
+  const rec = ir.recordSession({ repoDir, runId, runDir, task: issue ?? "", isIssue: issue !== null, parentEnds, claim: !noPr });
   if (rec && "refused" in rec) { process.stdout.write(`loki: ${rec.refused}\n`); noteRefusal("other"); return 2; }
   if (rec?.note) process.stderr.write(`loki: ${rec.note}\n`);
-  rec?.start(`loki/${runId}`); const seen = readEvents(path).length;
+  rec?.start(`loki/${runId}`); clearRunControl(runDir); const seen = readEvents(path).length;
   let view = (): void => {}; const provider = String(started["provider"] ?? "claude"), model = String(started["model"] ?? "");
   try {
-    const rc = await ro.resumeFlag(runId, o.noPr, { supervise: async (s) => {
+    const rc = await resume({ supervise: async (s) => {
       view = liveView({ repoDir, eventsPath: path, provider, json: o.json, verbose: o.verbose }); const pr = s.pr;
       if (cap.source === "budget") s.env = { ...s.env, LOKI_E10_MAX_COST_USD: String(cap.usd) };
       return runSupervisor({ ...s, notProvenShown: !o.json && !o.quiet, ...(pr ? { pr: heldPr(pr, rec), deepArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model] } : {}) });
@@ -519,7 +522,9 @@ async function goOnHere(named: string | undefined, o: { noPr: boolean; json: boo
     await new Promise((x) => setTimeout(x, 300)); view(); view = () => {};
     const h = await import("./hold_labels.ts"), events = readEvents(path), res = h.runResultOf({ runId, events, receipt: h.readReceiptJson(join(runDir, "receipt.json")), mergeState: h.readMergeState(runDir) });
     if (events.length > seen) process.stdout.write(o.json ? `${JSON.stringify({ ok: rc === 0, run_id: runId, label: res.label, pr_url: res.pr_url, next: res.next })}\n` : `${res.label}${res.done ? `: ${res.done}` : ""}\n${res.pr_url ? `PR: ${res.pr_url}\n` : ""}Next: ${res.next.say}${res.next.command ? ` (${res.next.command})` : ""}\n`);
-    rec?.end({ ...ir.runEndFacts(runDir) });
+    else if (rc === 2) process.stderr.write(`loki: nothing was started. Next: clear what the line above names, then ${o.answer ? `loki answer ${runId}` : `loki start ${issue ?? "<the same goal>"}`} again${o.answer ? "" : ", or add --fresh to start over"}\n`);
+    const end = ir.runEndFacts(runDir); rec?.end(end);
+    const closed = ir.closeReplaced({ repoDir, runDir, now: end.prUrl }); if (closed) (o.json ? process.stderr : process.stdout).write(`loki: ${closed}\n`);
     return rc;
   } finally { view(); rec?.release(); }
 }
@@ -613,7 +618,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     const open = rd && existsSync(join(rd, ".loki", "milestones")) ? (await import("../features/speed/run_group.ts")).openProgramFor(rd) : null;
     if (open) { const iso = await settleIsolation(isoFlag, provider); if (typeof iso === "number") return iso; // #828: the resumed program's parts keep an asked-for container
       const cap = resolveCap(maxCost, rd); if ("error" in cap) { process.stderr.write(`engine10: ${cap.error}\n`); return 2; } return (await import("../commands/issues_run.ts")).startProgram({ repoDir: rd, noPr, provider, capUsd: cap.usd, goal: open.rec.goal }); }
-    const went = rd ? await (await import("../commands/issues_run.ts")).goOnWithNewest(rd, noPr, [...(json ? ["--json"] : []), ...(verbose ? ["--verbose"] : []), ...(quiet ? ["--quiet"] : [])]) : null; if (went !== null) return went;
+    const went = rd ? await (await import("../commands/issues_run.ts")).goOnWithNewest(rd, noPr, [...(json ? ["--json"] : []), ...(verbose ? ["--verbose"] : []), ...(quiet ? ["--quiet"] : [])]) : null; if (typeof went === "number") return went; if (went !== null) { task = went; args = [...args, went]; }
   }
   if (!task) { process.stderr.write('loki: no goal given.\nusage: loki "<goal>"   (or: loki start <prd.md | owner/repo#N>)\n'); noteRefusal("prd_missing"); return 64; } // L009: a bare `loki start` or `loki quick` ends here (with no stopped run to go on with), never in the legacy loop
   if (spec === null) { const r = (await import("../util/one_line_goal.ts")).refuseCommandGoal(task); if (r !== null) return r; } // run safety: "status --help" passed as one argument is a command typed in quotes, never a run
@@ -733,6 +738,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       process.stderr.write(`engine10: issue fetch failed: ${(err as Error).message.split("\n")[0]}\n`);
       return 2;
     }
+    if (from.closes) irm.noteReplaces(runDir, from.closes);
     if (from.left) { const f = join(runDir, "issue.json"), j = JSON.parse(readFileSync(f, "utf8")) as { body?: unknown }; writeFileSync(f, JSON.stringify({ ...j, body: `${typeof j.body === "string" ? j.body : ""}${irm.leftTaskBlock(from.left)}` })); }
     if (!trackerRef && sealPatch === null) {
       if (from.cont) { // the open pull request is gone on with: its branch, what it left open as the task, its own base
@@ -860,7 +866,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   viewDone();
   const events = readEvents(eventsPath), f = fold(events); noteRefusalFromEvents(events); // AN-08: an intake refusal (dirty tracked tree) is named by the failed intake event
   recS?.end({ verdict: res.verdict ?? null, prUrl: res.prUrl ?? null }); // Builder 2: the end line (or, under a managed parent, only the lease release) and the copy to <record>/runs
-  if (from.closes && res.prUrl && res.prUrl !== from.closes) (json ? process.stderr : process.stdout).write(`loki: ${irm.closeReplaced({ repoDir, runDir, old: from.closes, now: res.prUrl })}\n`);
+  { const closed = irm.closeReplaced({ repoDir, runDir, now: res.prUrl ?? null }); if (closed) (json ? process.stderr : process.stdout).write(`loki: ${closed}\n`); }
   const sawCost = events.some((e) => e.type === "cost"), cli = process.env.LOKI_E10_INVOKER === "cli";
   const { usd, pc } = runSummaryCost(events, res.tampered, repoDir); // E-69: same tamper guard as costUsd elsewhere -- a TAMPERED run never prints a trusted dollar figure
   const display = await runDisplay(events, res.verdict, res.outcome, runDir, res.tampered, true); // #760 F2: display only, never read by a gate

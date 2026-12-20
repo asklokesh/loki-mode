@@ -1,5 +1,5 @@
-// `loki answer [<run-id>] ["<text>" | --text "..."]` closes the BLOCKED loop: the run resumes under the same run id
-// (util/run_outputs.ts resumeFlag), the answer joins its task text, and settled stages are not re-run. The answer comes
+// `loki answer [<run-id>] ["<text>" | --text "..."]` closes the BLOCKED loop: the run resumes under the same run id, as a start goes on with a stopped one
+// (engine10/supervisor.ts goOnHere), the answer joins its task text, and settled stages are not re-run. The answer comes
 // from the argument, --text, or the Control Plane answer file (<answerDir>/<source>/<run>.answer.txt). The resume is injected for tests.
 // A PARTIAL run held by a review question (review_state.questions[], display kind "review question") is answered without a resume:
 // `--accept` writes the Hub's own "It is fair" record (a run_decisions row in control.db, the table routes/decisions.ts writes) for each such item;
@@ -280,7 +280,7 @@ export function runAnswerCli(args: string[]): Promise<number> {
   return runAnswer(args, {
     repoDir: process.cwd(), env: process.env,
     answerDir: process.env.LOKI_CONTROL_ANSWER_DIR || join(process.env.HOME || homedir(), ".loki", "control", "answers"),
-    resume: async (runId, answer, o) => (await import("../util/run_outputs.ts")).resumeFlag(runId, false, { out: (l) => process.stdout.write(l) }, answer, o),
+    resume: async (runId, answer, o) => (await import("../engine10/supervisor.ts")).goOnHere(runId, { noPr: false, json: false, verbose: false, quiet: false, answer: { text: answer, ...o } }),
     ...(process.stdin.isTTY && process.stdout.isTTY ? { ask: async (q: string) => { const rl = (await import("node:readline")).createInterface({ input: process.stdin, output: process.stdout }); try { return await new Promise<string>((r) => rl.question(q, r)); } finally { rl.close(); } } } : {}),
     out: (l) => process.stdout.write(l + "\n"), err: (l) => process.stderr.write(l + "\n"),
   });

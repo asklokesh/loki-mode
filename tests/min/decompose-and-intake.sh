@@ -392,6 +392,7 @@ const pr = (owner, head, body, url) => ({ number: 7, headRefName: head, body, ur
 const wk = await import(process.env.ROOT + "/loki-ts/src/util/work_record.ts"), ref = wk.workRefOf({ issueRef: "acme/search#24" });
 const at = (list, extra = {}, rc = 0) => { const g = m.readOpenPr({ repoDir: process.env.RG, slug: "acme/search", number: 24, env: {}, gh: gh(list, rc), ...extra }); if (!g) return "go"; if (g.error) return "stop:" + g.error; const s = wk.nextStep(m.withOpenPr(wk.emptyWork(ref), g)); return s.kind + ":" + s.say; };
 const out = [
+  at([pr("acme", "loki/e10-20261115T000000Z-ab12", "Closes acme/search#24\n- Verdict: VERIFIED", "https://github.com/acme/search/pull/7")]),
   at([pr("acme", "loki/e10-20261115T000000Z-ab12", "Closes acme/search#24", "https://github.com/acme/search/pull/7")]),
   at([pr("someone", "loki/e10-x", "Closes acme/search#24", "https://github.com/acme/search/pull/8")]),
   at([pr("acme", "feature/search", "Closes #24", "https://github.com/acme/search/pull/9")]),
@@ -404,20 +405,21 @@ console.log(out.join("\n"));
 ' 2>&1)"
 printf '%s\n' "$RGU" | sed 's/^/    rerun guard: /'
 [ "$RGU" = "already_done:Nothing is left for Loki to do; https://github.com/acme/search/pull/7 waits for your review
+wait:https://github.com/acme/search/pull/7 waits for you: Loki could not read how its last run ended
 go
 go
 go
 stop:could not read the open pull requests of acme/search (gh pr list ended with 1), so nothing was started. Next: gh auth status, then start again
 go
 gh calls after skips: 0" ] \
-    && ok "rerun guard: an open Loki PR from the origin's owner covering the issue is found; a fork's PR, a non-Loki branch and another issue's PR are not; an unreadable list stops the start; a local origin makes no gh call" \
+    && ok "rerun guard: an open Loki PR from the origin's owner covering the issue is found, and called finished only when its result can be read; a fork's PR, a non-Loki branch and another issue's PR are not; an unreadable list stops the start; a local origin makes no gh call" \
     || bad "rerun guard unit gave: $(printf '%s' "$RGU" | tr '\n' '|')"
 mkdir -p "$T/bin-rg"
 cat > "$T/bin-rg/gh" <<GH
 #!/usr/bin/env bash
 [ "\${1:-}" = "--version" ] && { echo "gh version 2.80.0 (stub)"; exit 0; } # preflight ghReady: PR mode stays on
 case "\${1:-} \${2:-}" in
-  "pr list") echo '[{"number":7,"headRefName":"loki/e10-20261115T000000Z-ab12","body":"Closes acme/search#24","url":"https://github.com/acme/search/pull/7","headRepositoryOwner":{"login":"acme"}}]'; exit 0 ;;
+  "pr list") echo '[{"number":7,"headRefName":"loki/e10-20261115T000000Z-ab12","body":"Closes acme/search#24\\n- Verdict: VERIFIED","url":"https://github.com/acme/search/pull/7","headRepositoryOwner":{"login":"acme"}}]'; exit 0 ;;
   "pr create"|"pr edit"|"pr close"|"pr comment"|"issue comment") echo "\$*" >> "$T/rerun-gh-writes.log"; exit 1 ;;
 esac
 exec "$T/bin/gh" "\$@"
@@ -455,10 +457,10 @@ console.log([
 printf '%s\n' "$RCU" | sed 's/^/    continue unit: /'
 [ "$RCU" = "continue_pr[acceptance 2 not proven: the search box shows ranked results] from the receipt of e10-20261201T000000Z-aa01:Going on with https://github.com/acme/search/pull/7: 1 open item
 continue_pr[failing when the run stopped: calc.test.ts] from the pull request body:Going on with https://github.com/acme/search/pull/7: 1 open item
-already_done:Nothing is left for Loki to do; https://github.com/acme/search/pull/7 waits for your review
+continue_pr[finish what this pull request left open] from the pull request itself (its run ended PARTIAL; no open hold could be read from the receipt of e10-20261201T000000Z-aa02):Going on with https://github.com/acme/search/pull/7: 1 open item
 wait[blocked: which ranking] from the receipt of e10-20261201T000000Z-aa03:Run e10-20261201T000000Z-aa03 waits for your answer: blocked: which ranking
 start[acceptance 2 not proven: the search box shows ranked results] from the receipt of e10-20261201T000000Z-aa01:Starting over; this replaces https://github.com/acme/search/pull/7, which will be closed" ] \
-    && ok "continue decision: what a pull request left open comes from its run's local receipt (deduped), else the held lines of its body; one with nothing open waits for review, a blocked one for the answer; --fresh names the pull request it closes" \
+    && ok "continue decision: what a pull request left open comes from its run's local receipt (deduped), else the held lines of its body; an unfinished one that lists nothing is gone on with, a blocked one for the answer; --fresh names the pull request it closes" \
     || bad "continue decision unit gave: $(printf '%s' "$RCU" | tr '\n' '|')"
 
 # The e2e legs: https://github.com/acme/search is a local bare origin (insteadOf) and the stub gh reads its branches from there, so the claim, the push

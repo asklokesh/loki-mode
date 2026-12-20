@@ -738,7 +738,7 @@ export async function runStart(args: readonly string[]): Promise<number> {
     const errs: string[] = [], probe = parseStartArgs(args, (e) => { errs.push(e); }, () => {}, () => {});
     if (probe === 2 && errs.some((e) => e.startsWith("start: a spec source")) && process.env["LOKI_NO_RESUME"] !== "1" && !args.includes("--fresh")) {
       let repoDir = ""; try { repoDir = (await import("../util/safe_git.ts")).safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { /* not a repo: the missing-spec message below */ }
-      const rc = repoDir ? await (await import("./issues_run.ts")).goOnWithNewest(repoDir, args.includes("--no-pr")) : null; if (rc !== null) return rc;
+      const rc = repoDir ? await (await import("./issues_run.ts")).goOnWithNewest(repoDir, args.includes("--no-pr")) : null; if (typeof rc === "number") return rc; if (rc !== null) args = [...args, rc]; // an issue: started as if it was named
     }
   }
   const parsed = parseStartArgs(args);

@@ -654,15 +654,26 @@ console.log(f.join(","));' 2>&1)"
 #   OW4 a run stopped in Loki's own worktree is found from a folder that is not a checkout, goes on there, and its worktree is removed at the end
 #   OW5 a ready pull request with something open is gone on with: the same branch moves, no second pull request
 #   OW6 loki resume goes on with the stopped run; with none it says so and does not end with 0
-#   OW7 a finished run whose pull request could not be opened is published by the next start, never built again
+#   OW7 a finished run whose pull request could not be opened is published by the next start, never built again, also with an older one open, which it closes
+#   OW9 a stopped run that cannot go on right now (an untracked file, a claim that origin refused once) ends the start with the reason and one next step;
+#       no second run begins. The stop was a `loki cancel` request, which does not stop the run again once it goes on
+#   OW10 a blocked run that was answered is not waited for: the next start reads its result
+#   OW11 a colleague's pull request, read with no receipt comment, ends the start of a person whose own run was stopped before it: no second one opens
+#   OW12 an issue edited while its run was stopped is built to its new text, in a new run, and the start says so
+#   OW13 loki claim --takeover stops the run on this machine, says the issue is free when it is, and the next start goes on with that run
 # Plants: work_record.ts belongs: compare the request's text (OW1, OW4 red); run_outputs.ts findInterrupted for the newest folder only in issues_run.ts
 #   canGoOn (OW4 red); work_record.ts nextStep: continue only a draft (OW5 red); supervisor.ts: no closeReplaced (OW3 red); takeStep: already_done
 #   returns StartFrom (OW2 red); engine10/cli.ts resume back on run_outputs.ts resumeMain (OW6 red); takeStep: no unpublished
-#   test (OW7 red); takeStep: a pull request that cannot be read counts as closed (OW8 red).
+#   test (OW7 red); takeStep: a pull request that cannot be read counts as closed (OW8 red); takeStep: gone() true for every refusal (OW9 red);
+#   supervisor.ts goOnHere: no clearRunControl (OW9 red); blocked_answer.ts: resumeFlag called directly and work_record.ts: no look at events.jsonl
+#   (OW10 red); work_record.ts movedOn: always false (OW11 red); takeStep: the text asked not read for a stopped run (OW12 red); issues_run.ts
+#   runClaim: no stopRunNow and no look at the lease (OW13 red); supervisor.ts goOnHere: no closeReplaced (OW3, OW7 red).
 OW="$T/ow"; mkdir -p "$OW/home" "$OW/nowhere" "$OW/ghbin" "$OW/prs"
 git init -q --bare -b main "$OW/origin.git"; mkrepo ow-repo "$OW/origin.git"; OWR="$REPO"; git -C "$OWR" push -q origin main; git -C "$OWR" remote set-url origin https://github.com/acme/one.git
 git config --file "$OW/gitconfig" "url.$OW/origin.git.insteadOf" https://github.com/acme/one.git; git config --file "$OW/gitconfig" user.name e2e; git config --file "$OW/gitconfig" user.email e2e@example.invalid
-printf 'MET 1: multiply is defined and tested\n' > "$OW/linecheck.txt"
+printf 'MET 1: multiply is defined and tested\n' > "$OW/linecheck.txt"; printf 'Add multiply(a, b) to calc.ts.' > "$OW/issue.txt"
+# origin refuses run branches while $OW/reject is there, and claims while $OW/noclaim is
+printf '#!/bin/sh\nwhile read o n r; do case "$r" in refs/heads/loki/*) [ -f "%s/reject" ] && { echo "the test origin rejects loki branches today" >&2; exit 1; } ;; refs/loki/*) [ -f "%s/noclaim" ] && { echo "the test origin takes no claim today" >&2; exit 1; } ;; esac; done\nexit 0\n' "$OW" "$OW" > "$OW/origin.git/hooks/pre-receive"; chmod +x "$OW/origin.git/hooks/pre-receive"
 cat > "$OW/ghbin/gh" <<'SH'
 #!/usr/bin/env bash
 # pull requests are files $OW/prs/<n>: branch, draft, state, body (one per line, the body last)
@@ -677,14 +688,15 @@ case "$1 $2" in
   "--version "*) echo "gh version 2.60.0 (stub)"; exit 0 ;;
   "auth status") echo "Logged in to github.com account acme (stub)"; exit 0 ;;
   "auth token") echo "stub-token-not-real"; exit 0 ;;
-  "issue view") printf '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/one/issues/7","state":"OPEN","comments":[]}\n'; exit 0 ;;
+  "issue view") printf '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"%s","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/one/issues/7","state":"OPEN","comments":[]}\n' "$(cat "$OW/issue.txt")"; exit 0 ;;
   "repo view") echo main; exit 0 ;;
   "pr list") h="$(arg --head "$@")"; if [ -n "$h" ]; then n="$(find_pr "$h")"; [ -z "$n" ] || echo "https://github.com/acme/one/pull/$n"; else echo "[$(for f in "$OW"/prs/*; do [ -f "$f" ] && [ "$(sed -n 3p "$f")" = OPEN ] && row "$(basename "$f")"; done | paste -sd, -)]"; fi; exit 0 ;;
   "pr create") n=$((8 + $(ls "$OW/prs" | wc -l))); d=false; case " $* " in *" --draft "*) d=true ;; esac; put "$n" "$(arg --head "$@")" "$d" OPEN "$(arg --body-file "$@")"; echo "https://github.com/acme/one/pull/$n"; exit 0 ;;
   "pr edit") n="${3##*/}"; [ -z "$(arg --body-file "$@")" ] || put "$n" "$(sed -n 1p "$OW/prs/$n")" "$(sed -n 2p "$OW/prs/$n")" OPEN "$(arg --body-file "$@")"; exit 0 ;;
   "pr close") put "$3" "$(sed -n 1p "$OW/prs/$3")" false CLOSED /dev/null; exit 0 ;;
   "pr view") [ -f "$OW/prs/${3##*/}" ] || exit 1; row "${3##*/}"; exit 0 ;;
-  "pr ready"|"pr comment"|"issue comment") exit 0 ;;
+  "pr ready") n="${3##*/}"; put "$n" "$(sed -n 1p "$OW/prs/$n")" false OPEN <(tail -n +4 "$OW/prs/$n"); exit 0 ;;
+  "pr comment"|"issue comment") exit 0 ;;
 esac
 case "$*" in
   "api repos/acme/one --jq .permissions.push") echo true; exit 0 ;;
@@ -701,11 +713,11 @@ OWREC="$OW/home/.loki/repos/github.com/acme/one"
 ow() { # ow <folder> <loki args...> -> OUT, RC: one start to its end
     local d="$1"; shift; OUT="$(cd "$d" && "${OWENV[@]}" E2E_STUB_MODE="${OW_MODE:-done}" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$@" </dev/null 2>&1)"; RC=$?
 }
-ow_stop() { # ow_stop <folder> <glob of calc.ts> <loki args...>: a start that is stopped (SIGTERM) once its session wrote the change -> OUT, RC
+ow_stop() { # ow_stop <folder> <glob of calc.ts> <loki args...>: a start that is stopped once its session wrote the change, by SIGTERM or by OW_STOP -> OUT, RC
     local d="$1" seen="$2" p i; shift 2
     (cd "$d" && exec "${OWENV[@]}" E2E_STUB_MODE=done E2E_STUB_SLEEP=60 bash "$ROOT/bin/loki" "$@" </dev/null > "$OW/stop.out" 2>&1) & p=$!
     for i in $(seq 1 600); do grep -qs 'export function multiply' $seen && break; kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
-    kill -TERM "$p" 2>/dev/null; for i in $(seq 1 300); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    ${OW_STOP:-kill -TERM "$p"} 2>/dev/null; for i in $(seq 1 300); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
     kill -0 "$p" 2>/dev/null && { kill -KILL "$p" 2>/dev/null; bad "one way in: the stopped start did not end within 30s"; }
     wait "$p"; RC=$?; OUT="$(cat "$OW/stop.out")"
 }
@@ -720,6 +732,12 @@ ow_show() { printf '%s\n' "$OUT" | tail -14 | cut -c1-260 | sed 's/^/    | /'; }
 # OW1
 ow_stop "$OWR" "$OWR/calc.ts" start acme/one#7; OW1="$(ls "$OWR/.loki/runs" | grep '^e10-')"; OW1_RC="$RC"; [ "$OW1_RC" != 0 ] && [ "$(ow_rec)" = "stopped none" ] && [ -z "$(git --git-dir "$OW/origin.git" for-each-ref refs/loki/ refs/heads/loki/)" ] \
     && ok "one way in OW1: a stopped start leaves its record (stopped), no claim and no branch on origin" || { bad "one way in OW1 stop: rc $OW1_RC, record '$(ow_rec)', refs $(git --git-dir "$OW/origin.git" for-each-ref | tr '\n' ' ')"; ow_show; }
+# OW9: the same stopped run, first with what keeps it from going on now
+printf '{"action":"cancel","ts":1}' > "$OWR/.loki/runs/$OW1/control-request.json"; : > "$OWR/notes.txt"; : > "$OW/stub.log"
+ow "$OWR" start acme/one#7; OW9A="$RC $(grep -c '1 uncommitted or untracked file(s)' <<< "$OUT") $(grep -c 'Next: ' <<< "$OUT")"; rm -f "$OWR/notes.txt"; : > "$OW/noclaim"; OW9_OUT="$OUT"
+ow "$OWR" start acme/one#7; OW9B="$RC $(grep -c 'could not be reserved on origin' <<< "$OUT") $(grep -c 'Next: ' <<< "$OUT")"; rm -f "$OW/noclaim"
+[ "$OW9A" = "2 1 1" ] && [ "$OW9B" = "2 1 1" ] && grep -q 'Next: clear what the line above names, then loki start acme/one#7 again' <<< "$OW9_OUT" && [ ! -s "$OW/stub.log" ] && [ "$(ls "$OWR/.loki/runs" | grep '^e10-')" = "$OW1" ] \
+    && ok "one way in OW9: a stopped run that cannot go on right now ends the start with the reason and one next step, and no new run begins" || { bad "one way in OW9: untracked file '$OW9A', refused claim '$OW9B', sessions $(wc -l < "$OW/stub.log"), runs $(ls "$OWR/.loki/runs" | tr '\n' ' ')"; printf '%s\n' "$OW9_OUT" | tail -6 | cut -c1-240 | sed 's/^/    | /'; ow_show; }
 ow "$OWR" start acme/one#7
 OW1E="$(python3 -I -c 'import json,sys; e=[json.loads(l) for l in open(sys.argv[1])]; print(sum(1 for x in e if x["type"]=="stage.completed" and x["stage"]=="intake"), [x["data"]["step"] for x in e if x["type"]=="work.step"], [x["data"]["ended"] for x in e if x["type"]=="outcome"])' "$OWR/.loki/runs/$OW1/events.jsonl" 2>&1)"
 [ "$RC" = 0 ] && [ "$(ls "$OWR/.loki/runs" | grep '^e10-')" = "$OW1" ] && [ "$OW1E" = "1 ['start'] ['stopped', 'finished']" ] && [ "$(ls "$OW/prs")" = 8 ] && [ "$(sed -n 1p "$OW/prs/8")" = "loki/$OW1" ] && [ "$(ow_rec)" = "finished https://github.com/acme/one/pull/8" ] \
@@ -741,10 +759,10 @@ mv "$OW/prs/8" "$OW/pr8"; : > "$OW/stub.log"; ow "$OWR" start acme/one#7; OW8_OU
     && ok "one way in OW8: a merged pull request ends the start with 0, and one whose state cannot be read stops it; neither builds again" || { bad "one way in OW8: unread rc $OW8_RC, merged rc $RC, sessions $(wc -l < "$OW/stub.log")"; printf '%s\n' "$OW8_OUT" | tail -3 | cut -c1-240 | sed 's/^/    | /'; ow_show; }
 mv "$OW/pr8.open" "$OW/prs/8"
 
-# OW3
-ow "$OWR" start acme/one#7 --fresh; OW3="$(ls "$OWR/.loki/runs" | grep '^e10-' | tail -1)"
-[ "$RC" = 0 ] && [ "$OW3" != "$OW1" ] && [ "$(sed -n 3p "$OW/prs/8")" = CLOSED ] && [ "$(sed -n 1p "$OW/prs/9")" = "loki/$OW3" ] && grep -q '^loki: Closed https://github.com/acme/one/pull/8; https://github.com/acme/one/pull/9 replaces it$' <<< "$OUT" \
-    && ok "one way in OW3: --fresh builds anew and closes the pull request it replaces" || { bad "one way in OW3: rc $RC, run $OW3, states $(sed -n 3p "$OW"/prs/* | tr '\n' ' ')"; ow_show; }
+# OW3: stopped in the middle, and gone on with by a plain start
+git -C "$OWR" checkout -q main; ow_stop "$OWR" "$OWR/calc.ts" start acme/one#7 --fresh; OW3="$(ls "$OWR/.loki/runs" | grep '^e10-' | tail -1)"; OW3S="$(sed -n 3p "$OW/prs/8") $(grep -c 'this replaces https://github.com/acme/one/pull/8, which will be closed' <<< "$OUT")"; ow "$OWR" start acme/one#7
+[ "$RC" = 0 ] && [ "$OW3" != "$OW1" ] && [ "$OW3S" = "OPEN 1" ] && [ "$(ls "$OWR/.loki/runs" | grep '^e10-' | tail -1)" = "$OW3" ] && [ "$(sed -n 3p "$OW/prs/8")" = CLOSED ] && [ "$(sed -n 1p "$OW/prs/9")" = "loki/$OW3" ] && grep -q '^loki: Closed https://github.com/acme/one/pull/8; https://github.com/acme/one/pull/9 replaces it$' <<< "$OUT" \
+    && ok "one way in OW3: --fresh builds anew and closes the pull request it replaces, also when it was stopped and gone on with in between" || { bad "one way in OW3: rc $RC, run $OW3, at the stop '$OW3S', states $(sed -n 3p "$OW"/prs/* | tr '\n' ' ')"; ow_show; }
 ow_settle "$OWR"
 
 # OW5: what the last attempt left open is in its receipt on this machine; the stored work record is taken away, so it is built again from the runs
@@ -772,17 +790,49 @@ ow "$OW/nowhere" start acme/one#7; for i in $(seq 1 900); do [ -e "$OWREC4/workt
 rm -f "$OW"/prs/*; mkdir -p "$OW/home6"; OWENV+=(HOME="$OW/home6"); git clone -q "$OW/origin.git" "$OW/repo6"; git -C "$OW/repo6" remote set-url origin https://github.com/acme/one.git
 ow6() { OUT="$(cd "$OW/repo6" && "${OWENV[@]}" E2E_STUB_MODE=done ${TO[@]+"${TO[@]}"} bun "$ROOT/loki-ts/dist/loki.js" engine10 resume "$@" </dev/null 2>&1)"; RC=$?; }
 ow6; OW6N="$RC"; ow_stop "$OW/repo6" "$OW/repo6/calc.ts" start acme/one#7; OW6="$(ls "$OW/repo6/.loki/runs" | grep '^e10-')"; ow6
-[ "$OW6N" != 0 ] && [ "$RC" = 0 ] && grep -q "^loki: Going on with run $OW6 after its [0-9]* settled steps (add a multiply" <<< "$OUT" && grep -q '^PR: https://github.com/acme/one/pull/8$' <<< "$OUT" && [ "$(ls "$OW/repo6/.loki/runs" | grep '^e10-')" = "$OW6" ] \
+[ "$OW6N" != 0 ] && [ "$RC" = 0 ] && grep -q "^loki: Going on with run $OW6 after its [0-9]* settled steps\. To start over instead: loki start acme/one#7 --fresh$" <<< "$OUT" && grep -q '^PR: https://github.com/acme/one/pull/8$' <<< "$OUT" && [ "$(ls "$OW/repo6/.loki/runs" | grep '^e10-')" = "$OW6" ] \
     && ok "one way in OW6: loki resume goes on with the stopped run; with none it does not end with 0" || { bad "one way in OW6: with none rc $OW6N, then rc $RC, run $OW6"; ow_show; }
 ow_settle "$OW/repo6"
 
 # OW7: origin refuses the branch, so a finished run has no pull request; the next start opens it from the same run, with no session
 OWENV+=(HOME="$OW/home7"); mkdir -p "$OW/home7"; rm -f "$OW"/prs/*; git clone -q "$OW/origin.git" "$OW/repo7"; git -C "$OW/repo7" remote set-url origin https://github.com/acme/one.git
-printf '#!/bin/sh\nwhile read o n r; do case "$r" in refs/heads/loki/*) [ -f "%s/reject" ] && { echo "the test origin rejects loki branches today" >&2; exit 1; } ;; esac; done\nexit 0\n' "$OW" > "$OW/origin.git/hooks/pre-receive"; chmod +x "$OW/origin.git/hooks/pre-receive"; : > "$OW/reject"
+: > "$OW/reject"
 ow "$OW/repo7" start acme/one#7; OW7="$(ls "$OW/repo7/.loki/runs" | grep '^e10-')"; OW7_PRS="$(ls "$OW/prs" | wc -l | tr -d ' ')"; rm -f "$OW/reject"; : > "$OW/stub.log"; ow "$OW/repo7" start acme/one#7
 [ "$OW7_PRS" = 0 ] && [ "$RC" = 0 ] && [ ! -s "$OW/stub.log" ] && [ "$(ls "$OW/repo7/.loki/runs" | grep '^e10-')" = "$OW7" ] && [ "$(sed -n 1p "$OW/prs/8" 2>/dev/null)" = "loki/$OW7" ] && [ "$(OWREC="$OW/home7/.loki/repos/github.com/acme/one" ow_rec "$OW/home7")" = "finished https://github.com/acme/one/pull/8" ] \
     && ok "one way in OW7: a finished run whose pull request could not be opened is not built again: the next start opens it, with no session, and the record has it" || { bad "one way in OW7: first $OW7_PRS pull requests, then rc $RC, sessions $(wc -l < "$OW/stub.log"), runs $(ls "$OW/repo7/.loki/runs" | tr '\n' ' '), record '$(OWREC="$OW/home7/.loki/repos/github.com/acme/one" ow_rec "$OW/home7")'"; ow_show; }
 ow_settle "$OW/repo7"
+: > "$OW/reject"; git -C "$OW/repo7" checkout -q main; ow "$OW/repo7" start acme/one#7 --fresh; OW7B="$(ls "$OW/repo7/.loki/runs" | grep '^e10-' | tail -1)"; rm -f "$OW/reject"; : > "$OW/stub.log"; ow "$OW/repo7" start acme/one#7
+[ "$RC" = 0 ] && [ ! -s "$OW/stub.log" ] && [ "$(ls "$OW/repo7/.loki/runs" | grep '^e10-' | tail -1)" = "$OW7B" ] && [ "$(sed -n 1p "$OW/prs/9" 2>/dev/null)" = "loki/$OW7B" ] && [ "$(sed -n 3p "$OW/prs/8")" = CLOSED ] && grep -q '^loki: Closed https://github.com/acme/one/pull/8; https://github.com/acme/one/pull/9 replaces it$' <<< "$OUT" \
+    && ok "one way in OW7: with an older pull request open, the newer finished run is published all the same, and the one it replaces is closed" || { bad "one way in OW7 with an older one open: rc $RC, sessions $(wc -l < "$OW/stub.log"), states $(sed -n 3p "$OW"/prs/* | tr '\n' ' ')"; ow_show; }
+ow_settle "$OW/repo7"
+
+ow_new() { # ow_new <n>: a home and a checkout of its own, and no pull request yet -> OWN
+    rm -f "$OW"/prs/*; mkdir -p "$OW/home$1"; OWENV+=(HOME="$OW/home$1"); OWN="$OW/repo$1"; git clone -q "$OW/origin.git" "$OWN"; git -C "$OWN" remote set-url origin https://github.com/acme/one.git
+}
+ow_runs() { ls "$1/.loki/runs" 2>/dev/null | grep '^e10-'; }
+# OW10
+ow_new 10; OUT="$(cd "$OWN" && "${OWENV[@]}" E2E_STUB_MODE=wrong E2E_STUB_FIX=conflict LOKI_E10_MEASURED_LABELS=0 ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/one#7 </dev/null 2>&1)"; OW10_RC="$RC"; OW10="$(ow_runs "$OWN")"; ow "$OWN" start acme/one#7; OW10W="$RC $(grep -c "^loki: Run $OW10 waits for your answer: " <<< "$OUT")"
+ow "$OWN" answer "$OW10" --text "do not round"; OW10A="$RC $(sed -n 2p "$OW/prs/8")"; OW10_OUT="$OUT"; ow_settle "$OWN"; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
+[ "$OW10W" = "2 1" ] && [ "$OW10A" = "0 false" ] && grep -q '^PR: https://github.com/acme/one/pull/8$' <<< "$OW10_OUT" && [ "$RC" = 0 ] && [ ! -s "$OW/stub.log" ] && [ "$(ow_runs "$OWN")" = "$OW10" ] && grep -q '^loki: Nothing is left for Loki to do; https://github.com/acme/one/pull/8 waits for your review\.$' <<< "$OUT" \
+    && ok "one way in OW10: a blocked run waits for its answer, and once it was answered the next start reads its result" || { bad "one way in OW10: waited '$OW10W', answered '$OW10A', then rc $RC, runs $(ow_runs "$OWN" | tr '\n' ' ')"; printf '%s\n' "$OW10_OUT" | tail -8 | cut -c1-240 | sed 's/^/    | /'; ow_show; }
+
+# OW11
+ow_new 11; OW11A="$OWN"; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; OW11="$(ow_runs "$OWN")"; ow_new 11b; ow "$OWN" start acme/one#7; OW11B="$RC $(sed -n 3p "$OW/prs/8" 2>/dev/null)"; ow_settle "$OWN"
+OWENV+=(HOME="$OW/home11"); : > "$OW/stub.log"; ow "$OW11A" start acme/one#7
+[ "$OW11B" = "0 OPEN" ] && [ "$RC" = 0 ] && [ "$(ls "$OW/prs")" = 8 ] && [ ! -s "$OW/stub.log" ] && [ "$(ow_runs "$OW11A")" = "$OW11" ] && grep -q '^loki: Nothing is left for Loki to do; https://github.com/acme/one/pull/8 waits for your review\.$' <<< "$OUT" \
+    && ok "one way in OW11: a verified pull request that a colleague opened since, read with no receipt comment, ends the start; the older stopped run opens no second one and nothing is spent" || { bad "one way in OW11: colleague '$OW11B', then rc $RC, pull requests $(ls "$OW/prs" | tr '\n' ' '), sessions $(wc -l < "$OW/stub.log")"; ow_show; }
+
+# OW12
+ow_new 12; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; OW12="$(ow_runs "$OWN")"; printf 'Add multiply(a, b) to calc.ts, for whole numbers only.' > "$OW/issue.txt"; git -C "$OWN" checkout -qf main; ow "$OWN" start acme/one#7; OW12B="$(ow_runs "$OWN" | tail -1)"; printf 'Add multiply(a, b) to calc.ts.' > "$OW/issue.txt"
+[ "$OW12B" != "$OW12" ] && grep -q "^loki: The issue changed after run $OW12 read it, so a new run starts from what it asks now$" <<< "$OUT" && grep -q 'for whole numbers only' "$OWN/.loki/runs/$OW12B/events.jsonl" && [ "$(sed -n 1p "$OW/prs/8" 2>/dev/null)" = "loki/$OW12B" ] \
+    && ok "one way in OW12: an issue edited while its run was stopped is built to its new text, in a new run, and the start says so" || { bad "one way in OW12: rc $RC, runs $(ow_runs "$OWN" | tr '\n' ' ')"; ow_show; }
+ow_settle "$OWN"
+
+# OW13
+ow_new 13; ow_take() { OW13_T="$(cd "$OWN" && "${OWENV[@]}" bash "$ROOT/bin/loki" claim --takeover 7 --yes </dev/null 2>&1)"; OW13_RC=$?; }; OW_STOP=ow_take ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; OW13="$(ow_runs "$OWN")"; OW13R="$(git --git-dir "$OW/origin.git" for-each-ref refs/loki/)"; ow "$OWN" start acme/one#7
+[ "$OW13_RC" = 0 ] && grep -q '^Issue #7 is free\. Next: loki start acme/one#7$' <<< "$OW13_T" && [ -z "$OW13R" ] && [ "$RC" = 0 ] && [ "$(ow_runs "$OWN")" = "$OW13" ] && grep -q "^loki: Going on with run $OW13 after its " <<< "$OUT" && [ "$(sed -n 1p "$OW/prs/8" 2>/dev/null)" = "loki/$OW13" ] \
+    && ok "one way in OW13: loki claim --takeover stops the run on this machine, says the issue is free once it is, and the next start goes on from what that run did" || { bad "one way in OW13: takeover rc $OW13_RC '$OW13_T', claims '$OW13R', then rc $RC"; ow_show; }
+ow_settle "$OWN"
 # ---- LANE 1 legs (12.0.0) end ----
 
 # ---- LANE 2 legs (12.0.0) begin ----
