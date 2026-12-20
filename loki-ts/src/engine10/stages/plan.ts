@@ -14,7 +14,7 @@ import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, d
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 import { assumptionsBlock, CHOICE_PREFIX } from "../../features/spec_ambiguity.ts";
-import { loadTaskText } from "./wall.ts";
+import { loadTaskText } from "./wall.ts"; import { sizeEstimate } from "../../runner/router/cost_preview.ts"; import { ALREADY_ASK, alreadyEvidence, alreadySay, alreadyThere, type AlreadyThere } from "../already_done.ts"; import { settleAlreadyCheck, type AlreadyCheck } from "../../features/speed/already_done_async.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { planFallbackModel, planRoute, PRESET_PLAN_INSTRUCTION, ROUTER_UNITS_INSTRUCTION } from "../../runner/router/plan_route.ts";
 import { applyIntent, assumptionLines, understoodAssumptions, attended, CONSOLE_ACCEPTANCE_ENV, confirmedBasis, confirmRequested, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm } from "../../util/intent_card.ts";
@@ -77,8 +77,11 @@ export function buildPlanBrief(task: string, relevantFiles: string[], outputPath
  *  closes the issue). Stored in <runDir>/understand.json keyed by sha256 of the task this stage reads, so an answer given through `loki answer` (which joins
  *  the task) asks again. Never throws. */
 export const UNDERSTAND_FILE = "understand.json";
+/** The understand answer, with its "already there" part when that was asked (already_done.ts ALREADY_ASK). */
+type Answer = Understanding & { already?: AlreadyThere };
+const answerOf = (v: unknown): Answer | null => { const u = understandOf(v); return u && (v as { already?: unknown }).already ? { ...u, already: alreadyThere(v) } : u; };
 export interface UnderstandRecord {
-  v: 1; task_sha256: string; outcome: "answered" | "failed" | "off"; tries: number; failure?: string; answer: Understanding | null;
+  v: 1; task_sha256: string; outcome: "answered" | "failed" | "off"; tries: number; failure?: string; answer: Answer | null;
   files: string[]; // the paths the files evidence showed, best first (for cap sizing and the brief)
   asked?: { attended: boolean; answers: { question: string; choice: number | null; by: "person" | "default" | "none"; basis: DecisionBasis; evidence: string }[] };
 }
@@ -91,7 +94,7 @@ export function splitComments(task: string): { text: string; comments: string } 
   return { text: `${task.slice(0, at).trimEnd()}${task.slice(end)}`, comments: task.slice(at, end).trim() };
 }
 export function readUnderstand(runDir: string): UnderstandRecord | null {
-  try { const o = JSON.parse(readFileSync(join(runDir, UNDERSTAND_FILE), "utf8")) as UnderstandRecord; return o?.v === 1 && typeof o.task_sha256 === "string" ? { ...o, answer: understandOf(o.answer) } : null; } catch { return null; }
+  try { const o = JSON.parse(readFileSync(join(runDir, UNDERSTAND_FILE), "utf8")) as UnderstandRecord; return o?.v === 1 && typeof o.task_sha256 === "string" ? { ...o, answer: answerOf(o.answer) } : null; } catch { return null; }
 }
 const writeUnderstand = (runDir: string, r: UnderstandRecord): void => { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, UNDERSTAND_FILE), JSON.stringify(r), "utf8"); } catch { /* the stage event still carries the outcome */ } };
 /** The evidence blocks, in the tested order, then the linked items. */
@@ -126,13 +129,13 @@ export function understandMaps(repoDir: string): { map: RepoMap | null; tests: T
 }
 /** The understand answer for `task`: the recorded one when its task_sha256 matches, else one call (LOKI_E10_DEFAULT_BUDGETS=1: one try at 45 s; otherwise
  *  60 s and one retry). A null or invalid reply twice is recorded as failed, with the reason, and the run goes on on the request's own words (no lines invented). */
-export async function understandAnswer(o: { runDir: string; repoDir: string; baseSha?: string; emit?: JudgeCtx["emit"] }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null): Promise<UnderstandRecord> {
+export async function understandAnswer(o: { runDir: string; repoDir: string; baseSha?: string; emit?: JudgeCtx["emit"] }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null, found: AlreadyCheck["hit"] | null = null): Promise<UnderstandRecord> {
   const sha = taskSha(task), cached = readUnderstand(o.runDir);
   if (cached && cached.task_sha256 === sha) return cached;
   if (judgeOff() || !judgeModel()) { const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: "off", tries: 0, answer: null, files: [] }; writeUnderstand(o.runDir, r); return r; }
   const ev = understandEvidence(o, task, intake, map, tests), budgets = defaultBudgetsOn(), tries = budgets ? 1 : 2;
-  let answer: Understanding | null = null, n = 0;
-  for (; n < tries && !answer; ) { n++; answer = await judge({ runDir: o.runDir, repoDir: o.repoDir, stage: "plan", ...(o.emit ? { emit: o.emit } : {}) }, { key: UNDERSTAND_KEY, schema: understandOf, question: UNDERSTAND_QUESTION, evidence: ev.blocks, timeoutMs: budgets ? 45_000 : 60_000, maxTokens: 6000, eventData: (u) => ({ size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, lines: u.acceptance.length, questions: u.questions.length, blocking: u.questions.filter((q) => q.blocks).length, not_here: u.not_here !== null, ...(issueAcceptanceOf(intake).length ? {} : { promise: u.acceptance.filter((a) => a.source === "stated").map((a) => ({ line: promiseLineOf(a.line).line, check: "unclassified" })).filter((l) => l.line) }) }) }); } // RELEASE A: the stated lines ride on the judge event, so the Hub shows the promise of a run cut before the plan stage ended (control-plane runs.ts promiseView)
+  let answer: Answer | null = null, n = 0;
+  for (; n < tries && !answer; ) { n++; answer = await judge({ runDir: o.runDir, repoDir: o.repoDir, stage: "plan", ...(o.emit ? { emit: o.emit } : {}) }, { key: UNDERSTAND_KEY, schema: answerOf, question: found ? `${UNDERSTAND_QUESTION}\n\n${ALREADY_ASK}` : UNDERSTAND_QUESTION, evidence: found ? [...ev.blocks, alreadyEvidence(found, intake?.["issue_preflight"])] : ev.blocks, timeoutMs: budgets ? 45_000 : 60_000, maxTokens: 6000, eventData: (u) => ({ size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, lines: u.acceptance.length, questions: u.questions.length, blocking: u.questions.filter((q) => q.blocks).length, not_here: u.not_here !== null, ...(u.already ? { already: u.already.missing, left: u.already.left.length } : {}), ...(issueAcceptanceOf(intake).length ? {} : { promise: u.acceptance.filter((a) => a.source === "stated").map((a) => ({ line: promiseLineOf(a.line).line, check: "unclassified" })).filter((l) => l.line) }) }) }); } // RELEASE A: the stated lines ride on the judge event, so the Hub shows the promise of a run cut before the plan stage ended (control-plane runs.ts promiseView)
   const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: answer ? "answered" : "failed", tries: n, answer, files: ev.files, ...(answer ? {} : { failure: `the understand call gave no usable answer in ${n} ${n === 1 ? "try" : "tries"}; the run goes on on the request's own words, with no acceptance lines added` }) };
   writeUnderstand(o.runDir, r); return r;
 }
@@ -146,10 +149,10 @@ function evidenceSources(runDir: string, repoDir: string, task: string, baseSha:
 /** What the plan stage does with the answer: the promise (stated lines only decide the label; implied and added lines are kept beside them for the brief and
  *  the pull request), the size, the printed card, the questions (asked when a person is present, else their defaults taken and recorded), consent, and the
  *  two stops (not in this repository, a question no default can settle). Returns the stage data and whether the run stops here. Never throws. */
-export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit" | "holdClock">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, signal?: AbortSignal): Promise<{ data: Record<string, unknown>; judged: JudgedSize | null; stop: boolean }> {
+export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit" | "holdClock">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, signal?: AbortSignal, found: AlreadyCheck["hit"] | null = null): Promise<{ data: Record<string, unknown>; judged: JudgedSize | null; stop: boolean; already?: AlreadyThere }> {
   try {
-    const rec = await understandAnswer({ runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: ctx.baseSha, emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, task, intake, map, tests), u = rec.answer, own = issueAcceptanceOf(intake);
-    const summary = { outcome: rec.outcome, tries: rec.tries, ...(rec.failure ? { failure: rec.failure } : {}), ...(u ? { size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, implied: u.acceptance.filter((a) => a.source === "implied").length, added: u.acceptance.filter((a) => a.source === "added").length, assumptions: u.assumptions.length, contradictions: u.contradictions, questions: u.questions.length, not_here: u.not_here } : {}) };
+    const rec = await understandAnswer({ runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: ctx.baseSha, emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, task, intake, map, tests, found), u = rec.answer, own = issueAcceptanceOf(intake);
+    const summary = { outcome: rec.outcome, tries: rec.tries, ...(rec.failure ? { failure: rec.failure } : {}), ...(u ? { size: u.size, title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, implied: u.acceptance.filter((a) => a.source === "implied").length, added: u.acceptance.filter((a) => a.source === "added").length, assumptions: u.assumptions.length, contradictions: u.contradictions, questions: u.questions.length, not_here: u.not_here, ...(u.already ? { already: u.already } : {}) } : {}) };
     for (const f of [PROMISE_FILE, JUDGED_SIZE_FILE]) { try { rmSync(join(ctx.runDir, f), { force: true }); } catch { /* rewritten below or absent */ } } // a file from an earlier task text never outlives it
     if (rec.outcome === "failed") process.stderr.write(`loki: ${rec.failure}\n`);
     if (!u) return { data: { understand: summary, ...(rec.outcome === "off" ? { promise_none: "LOKI_JUDGE is off, so no model wrote the list" } : own.length ? {} : { promise_none: rec.failure ?? "no answer" }) }, judged: null, stop: false };
@@ -162,6 +165,7 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     const cardOn = intentCardEnabled(process.env), card = understandCard(u, own), consoleOwns = process.env[CONSOLE_ACCEPTANCE_ENV] === "1";
     if (cardOn) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${(consoleOwns ? card.filter((l) => !own.some((x) => l === `Acceptance: ${x}`)) : card).join("\n")}\n`);
     const base = { understand: summary, ...(promise ? { promise } : own.length ? {} : { promise_none: "the understand answer has no line the request states" }), ...(shown.length ? { understand_shown: shown } : {}), ...(cardOn ? { intent_enabled: true, intent_card: card } : {}), understand_assumptions: assumptionLines(u) };
+    if (found && u.already?.missing === "nothing") return { data: base, judged, stop: true, already: u.already }; // the code is there: no question about how to build it is worth asking
     if (u.not_here) return { data: { ...base, out_of_repo: true, spec_conflict_reason: `out-of-repo: ${u.not_here.reason}${u.not_here.evidence ? ` (evidence: ${u.not_here.evidence})` : ""}` }, judged, stop: true }; // FC-OUT-OF-REPO: the same BLOCKED path the plan session's scope file used
     // ASK ONCE: with a person present every question is asked (numbered choices, Enter takes the default, no timeout); without one each default is taken and recorded,
     // and the run stops only on a question that blocks (no default can be defended) unless LOKI_E10_ASSUME=1 (the resume choice that proceeds on defaults).
@@ -204,9 +208,9 @@ export const planStage: Stage = {
     const testMap = (prior.intake?.testmap as TestMap | undefined) ?? null;
 
     const rule = sizeTask(task, loaded, testMap); // E-45: a small task skips this session and the implementer plans
-    // RELEASE A UNDERSTAND: one call reads the request before any session (understandFor); its size is used when larger than the rule's (sizing.ts effectiveSize)
-    const und = await understandFor(ctx, prior.intake, task, loaded, testMap, signal), judged = und.judged;
-    const sz = effectiveSize(rule, judged, task);
+    // RELEASE A UNDERSTAND: one call reads the request before any session (understandFor), and its size is the run's size (sizing.ts effectiveSize)
+    const check = await settleAlreadyCheck(ctx.runDir), und = await understandFor(ctx, prior.intake, task, loaded, testMap, signal, check?.hit), judged = und.judged;
+    const sz = effectiveSize(rule, judged);
     const mode = planMode();
     const pr = await planRoute(ctx.runDir, ctx.provider, process.env, ctx.repoDir); // R1-10 (runner/router/plan_route.ts): flag off adds nothing
     // FC-35: with the router on a task still plans (Opus must route it); only an explicit LOKI_E10_PLAN=0 skips, and records why. A large task keeps the plan session; small and normal fold the plan into the implement brief.
@@ -219,10 +223,17 @@ export const planStage: Stage = {
     // reads behavior_change only when Wall files exist and only this session writes it. The Wall is off by default, so a default run is unchanged.
     const strictWallPlan = mutationStrict() && wallEnabled() && sz.size === "normal" && path === "wall";
     const skip = und.stop || bare || mode === "never" || ownList || (mode === "auto" && sz.size !== "large" && !routedPlan && !strictWallPlan);
-    ctx.emit("variant", null, { size: sz.size, reasons: sz.reasons, ...(judged ? { judged: { ...judged, used: sz.size === judged.size && rule.size !== judged.size } } : {}), plan_mode: mode, plan_skipped: skip, wall_model: wallEnabled() ? wallFirstModel(sz.size) : null, wall_model_reauthor: wallEnabled() ? wallModel() : null, small_task_path: path, cascade: cascadeEnabled() });
+    sizeEstimate(process.env, sz.size); ctx.emit("variant", null, { size: sz.size, size_by: judged ? "model" : "rule", reasons: sz.reasons, ...(judged ? { judged: { ...judged, used: true } } : {}), plan_mode: mode, plan_skipped: skip, wall_model: wallEnabled() ? wallFirstModel(sz.size) : null, wall_model_reauthor: wallEnabled() ? wallModel() : null, small_task_path: path, cascade: cascadeEnabled() });
     const split = prior.intake?.source !== "issue" && judged?.size === "large" && !textSplitOn(process.env) && !process.env[SPLIT_PART_ENV] ? splitSuggestion(judged) : null; // #815: the split sentence for a text goal read as several pieces (the Hub's Promised card reads it)
     if (split) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${split}\n`); // the worker's stdout is the event stream: a person reads stderr
     const pm = { ...und.data, size: sz.size, ...(split ? { split_note: split } : splitNoteData(ctx.runDir)) };
+    if (check && und.already) { // ALREADY THERE: the run ends here with its evidence. machine.ts jumps to the tail on already_satisfied; intake's record carries it to the seal
+      const pf = prior.intake?.issue_preflight, say = alreadySay(und.already, pf, (pf as { issue?: string } | undefined)?.issue ?? null);
+      pr.record({ planModel: "none", skipReason: "already there: no session was started" }); check.apply([...check.hit.evidence.slice(0, 1), ...und.already.evidence]);
+      ctx.emit("already.satisfied", "plan", { already_satisfied: true, evidence: und.already.evidence, missing: "nothing" });
+      process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${say.join("\n")}\n`);
+      return { status: "completed", data: { plan: "", relevant_files: [], iteration_ids: [], ...pm, already_satisfied: true, already: und.already } };
+    }
     if (und.stop) { pr.record({ planModel: "none", skipReason: "the understand call stopped the run before any session" }); return { status: "completed", data: { plan: "", relevant_files: [], iteration_ids: [], ...pm } }; } // a stop must reach outputs.plan (machine.ts reads out_of_repo, question_blocked and intent_declined there)
     if (skip) pr.record({ planModel: "none", skipReason: bare ? BARE_PLAN_REASON : ownList ? OWN_LIST_REASON : mode === "never" || !pr.preset ? "plan stage skipped (LOKI_E10_PLAN=0)" : `no plan session: task sized ${sz.size} and not hard` });
     if (skip && mode === "auto") seedPlanScope(ctx.runDir, namedFiles(fullTask, loaded)); // the scope guard reads plan-scope.json

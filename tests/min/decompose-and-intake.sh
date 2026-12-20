@@ -251,7 +251,7 @@ const cases = [
 for (const [k, t] of cases) { const s = sizeTask(t, map, tests); console.log(k + " " + s.size + " | " + s.reasons.join("; ")); }
 ' 2>&1)"
 printf '%s\n' "$SIZES" | sed 's/^/    sizing: /'
-grep -Eq '^epic large \| structure: 8 solution part\(s\), 5 acceptance criteria, backend and frontend' <<< "$SIZES" \
+grep -Eq '^epic large \| structure: 8 solution part\(s\), 5 acceptance criteria' <<< "$SIZES" \
     && ok "multi-part epic sizes large by structure" || bad "multi-part epic did not size large by structure"
 grep -q '^bugfix small ' <<< "$SIZES" && ok "one-line bug fix sizes small" || bad "one-line bug fix did not size small"
 grep -Eq '^structured (small|normal) ' <<< "$SIZES" && ok "structured single-deliverable issue (3 parts, 3 criteria) is not large" || bad "structured single-deliverable issue sized large"
@@ -304,7 +304,7 @@ rl="$(bun --no-env-file --config=/dev/null -e 'const m = await import(process.ar
 impl_budget="$(grep '^implement ' "$T/epic-budget.log" 2>/dev/null | sed 's/^implement //' | sort -u)"
 [ "$(grep -c '^implement ' "$T/epic-budget.log" 2>/dev/null)" -ge 2 ] && [ "$(printf '%s\n' "$impl_budget" | grep -c .)" = 1 ] && grep -Eq '^limit=5 ledger=/.+' <<< "$impl_budget" \
     && ok "--max-cost 5 is one cap for the whole issue: every slice sees limit 5 and one shared ledger" || bad "slices do not share one cap and ledger: $(tr '\n' ';' < "$T/epic-budget.log" 2>/dev/null)"
-has "epic sizes large by structure at start" "$OUT" "acme/search#24 sizes large (structure: 8 solution part(s), 5 acceptance criteria, backend and frontend"
+has "epic sizes large by structure at start" "$OUT" "acme/search#24 sizes large (structure: 8 solution part(s), 5 acceptance criteria"
 has "epic takes the decompose path (model split used)" "$OUT" "#24 split into 2 slices: s1, s2<-s1"
 # fl24: the split session may write the file its brief names (HARNESS-OUTPUTS); the stub refuses the Write as the real CLI does when a deny covers it.
 dec_src="$(cat "$E"/.loki/issues-run/decompose/issue-24-*.json.outcome.json 2>/dev/null | python3 -I -c 'import json,sys; print(",".join(json.loads(l)["source"] for l in sys.stdin if l.strip()))')"
@@ -818,13 +818,10 @@ console.log(out.join("|"));
 [ "$PLB" = "skipped:BARE:false|skipped:BARE:true|skipped:normal task: implementer plans:false|skipped:the issue has its own acceptance list: the implementer plans:true|skipped:BARE:false|planned|title|plan" ] \
     && ok "BARE-SESSION T5: a bare run skips the plan stage with the bare reason for a prose issue, one with its own list (whose lines are still shown) and a large issue a full run plans; the same inputs in full mode keep today's reasons and plan the large one, and with no plan a prose issue is judged on its title line (F3) where a plan's acceptance lines would be used" \
     || bad "BARE-SESSION T5 gave: $PLB"
-# --- JUDGE INTAKE up, RELEASE A form: planStage.run on a fake context with a stubbed understand answer (the size judge is gone; the understand call sizes).
-# A free-text task the rule sizes small by its character count (names 0 files) that the understand call reads as large runs as large and is planned; with
-# the judge off the same task skips the plan. A smaller answer never lowers a task the rule sized large by structure (not a file count, not a fix run): it is
-# still planned and the answer unused. Rewritten: the "plan" row (a judged "plan" kept a session the size rule would skip) pinned JUDGE INTAKE A2, which
-# release A deletes with the separate size call: small and normal tasks never keep a plan session now, under the router preset too.
-# Plants: (1) sizing.ts effectiveSize: drop "|| larger" (the up row reads skipped:small:true:false); (2) widen larger to any disagreement,
-# judged.size !== rule.size (the down row reads skipped:small:true:true); (3) plan.ts: drop "&& sz.size !== \"large\"" from skip (the up row reads skipped).
+# --- ONE SIZE: planStage.run on a fake context with a stubbed understand answer. The size the call reads is the run's size in both directions, and the variant event
+# says who decided: a short free-text task the rule sizes small that the call reads as large is planned as large; an epic the rule sizes large by structure that
+# the call reads as small runs small, with no plan session. With the judge off the rule decides. The router preset changes nothing here.
+# Plants: sizing.ts effectiveSize keeps the rule when the judged size is smaller (the down row reads planned:large); effectiveSize returns the rule always (both).
 JUP="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process");
 for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_INTENT_CARD = "0"; // no card on stderr: this leg reads stdout
@@ -837,7 +834,7 @@ const run = async (name, task, judged) => {
   const evs = [], intake = { source: "text", task, repomap_ref: d + "/repomap.json", testmap: { runners: ["bun"], tests: [] } };
   const ctx = { provider: "claude", repoDir: d, runDir: rd, baseSha: "", outputs: () => ({ intake }), emit: (t, _s, data) => { if (t === "variant") evs.push(data); }, tests: { impacted: () => [] }, sessions: { run: async () => { throw new Error("no session may start"); } } };
   let st; try { const r = await pl.planStage.run(ctx, new AbortController().signal); st = r.status; } catch (e) { st = String(e?.message ?? e).includes("no session may start") ? "planned" : "error:" + String(e?.message ?? e).slice(0, 80); }
-  const v = evs[0] ?? {}; return [st, v.size, v.plan_skipped, v.judged ? v.judged.used : "none", (v.reasons ?? []).some((x) => x.startsWith("judged large instead: the understand call read the request as large"))].join(":");
+  const v = evs[0] ?? {}; return [st, v.size, v.plan_skipped, v.size_by, (v.reasons ?? []).some((x) => x === "the understand call read the request as " + v.size)].join(":");
 };
 const text = "Redesign the whole user interface of this application so every page follows one consistent modern design with a shared layout, navigation, typography and colour scheme, and add an AI chat assistant that can talk to several model providers and carry out every action the backend offers on behalf of the signed-in user, asking before anything destructive. Keep the existing behaviour working while both of these land, and make the assistant easy to switch between providers from a settings page.";
 const epic = process.env.EPIC_TITLE + "\n\n" + process.env.EPIC_BODY;
@@ -848,9 +845,9 @@ console.log([text.length < sz.smallMaxChars() ? "short" : "long",
   await (async () => { process.env.LOKI_ROUTER = "auto"; try { return await run("preset", text, "small"); } finally { delete process.env.LOKI_ROUTER; } })(),
   await run("down", epic, "small")].join("|"));
 ' 2>&1 | grep -v '^Loki reads this as ')" # the up row says the split sentence on stdout first
-[ "$JUP" = "short|skipped:small:true:none:false|planned:large:false:true:true|skipped:small:true:false:false|skipped:small:true:false:false|planned:large:false:false:false" ] \
-    && ok "JUDGE INTAKE up: a short free-text task the rule sizes small (0 named files) is planned as large when the understand call reads it as large, with that reason on the size; a small answer skips the plan (router preset too); a small answer does not lower a task the rule sized large by structure" \
-    || bad "JUDGE INTAKE up gave: $JUP"
+[ "$JUP" = "short|skipped:small:true:rule:false|planned:large:false:model:true|skipped:small:true:model:true|skipped:small:true:model:true|skipped:small:true:model:true" ] \
+    && ok "one size: the understand call's size is the run's, larger or smaller than the rule's, and the record says the model decided; with the judge off the rule does" \
+    || bad "one size gave: $JUP"
 # --- RELEASE B promise list, RELEASE A form: the understand call writes it. A run with no acceptance list of its own gets one before implement: planStage.run on
 # the skip path with a stubbed understand answer records only the stated lines as the promise (unclassified: the call tags source, not check) and says so in the
 # skip reason, with the implied and added lines kept beside them; an issue with its own list gets no promise (its list stands); judge off records why. Rewritten:
@@ -1101,7 +1098,7 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
 // LOKI_MUTATION_STRICT=1 and the Wall on, a normal task keeps its plan session and plan-scope.json gets behavior_change from a session that read the code; the
 // brief carries the understand call's assumptions and no second question is asked. Strict with the Wall off (the default) and the Wall without strict run no
 // session. Plant: plan.ts without strictWallPlan in the skip rule (ASK15 red: no session under strict plus Wall).
-{ const { execSync } = await import("node:child_process"), ad = await import(R + "/loki-ts/src/features/speed/already_done_async.ts");
+{ const { execSync } = await import("node:child_process");
   const run = async (n: string, strict: boolean, wall: boolean) => {
     reply = { ...base, size: "normal", assumptions: [{ assumption: "sessions expire after 30 days", evidence: "none" }], questions: [] };
     const d = join(W, `strictwall-${n}`), rd = join(d, ".loki", "runs", "r"); mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d });
@@ -1111,14 +1108,14 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
       sessions: { run: async (o: { brief: string }) => { briefs.push(o.brief); writeFileSync(join(rd, "plan-output.txt"), "1. change src/app.ts\n"); writeFileSync(join(rd, "plan-scope.json"), JSON.stringify({ files: ["src/app.ts"], behavior_change: true })); return { exit: 0, killed: false, markers: {}, durationS: 1 }; } } };
     const keep = { s: process.env["LOKI_MUTATION_STRICT"], w: process.env["LOKI_E10_WALL"] };
     if (strict) process.env["LOKI_MUTATION_STRICT"] = "1"; else delete process.env["LOKI_MUTATION_STRICT"]; if (wall) process.env["LOKI_E10_WALL"] = "1"; else delete process.env["LOKI_E10_WALL"]; events.length = 0;
-    try { const r = await within(pl.planStage.run(ctx as never, new AbortController().signal)); return { r: r === "timeout" ? null : r, briefs, veto: ad.planFoundWork(rd), asks: events.filter((e) => e.data["intent_question"] === true).length }; }
+    try { const r = await within(pl.planStage.run(ctx as never, new AbortController().signal)); return { r: r === "timeout" ? null : r, briefs, asks: events.filter((e) => e.data["intent_question"] === true).length }; }
     finally { for (const [k, v] of [["LOKI_MUTATION_STRICT", keep.s], ["LOKI_E10_WALL", keep.w]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
   };
   const on = await run("on", true, true), nowall = await run("nowall", true, false), nostrict = await run("nostrict", false, true);
   res("ASK15 strict plus the Wall keeps the plan session for a normal task: behavior_change comes from the session, the brief carries the understand assumptions, no second question; strict alone or the Wall alone runs no session",
-    on.r?.status === "completed" && on.r.data["behavior_change"] === true && on.veto === true && on.briefs.length === 1 && on.briefs[0]!.includes("behavior_change") && on.briefs[0]!.includes("sessions expire after 30 days") && on.asks === 0
+    on.r?.status === "completed" && on.r.data["behavior_change"] === true && on.briefs.length === 1 && on.briefs[0]!.includes("behavior_change") && on.briefs[0]!.includes("sessions expire after 30 days") && on.asks === 0
     && nowall.r?.status === "skipped" && nowall.briefs.length === 0 && nostrict.r?.status === "skipped" && nostrict.briefs.length === 0,
-    { on: { st: on.r?.status, bc: on.r?.data["behavior_change"], veto: on.veto, n: on.briefs.length, asks: on.asks }, nowall: { st: nowall.r?.status, n: nowall.briefs.length }, nostrict: { st: nostrict.r?.status, n: nostrict.briefs.length } });
+    { on: { st: on.r?.status, bc: on.r?.data["behavior_change"], n: on.briefs.length, asks: on.asks }, nowall: { st: nowall.r?.status, n: nowall.briefs.length }, nostrict: { st: nostrict.r?.status, n: nostrict.briefs.length } });
 }
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));

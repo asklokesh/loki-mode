@@ -327,7 +327,7 @@ for (const i of items) { const t = triageItem({ title: i.title, body: i.body, la
 printf '%s\n' "$LIN" | sed 's/^/    linear: /'
 has "linear: lists one team's open items" "$LIN" 'request https://api.linear.app/graphql auth=lin_fixture filter={"team":{"key":{"eq":"ENG"}},"state":{"type":{"nin":["completed","canceled"]}}}'
 [ "$(printf '%s\n' "$LIN" | grep -E '^ENG-[0-9]+ ' | cut -d' ' -f1-2 | tr '\n' ' ')" = "ENG-4 implement ENG-5 spec ENG-7 implement " ] && ok "linear: items ordered by number and triaged (ENG-4 implement, ENG-5 spec, ENG-7 implement)" || bad "linear: triage gave: $(printf '%s\n' "$LIN" | grep -E '^ENG-' | tr '\n' ';')"
-grep -q '^ENG-7 implement | large (structure: 4 solution part(s), 4 acceptance criteria, backend and frontend); runs as one run, Jira and Linear items do not split yet$' <<< "$LIN" \
+grep -q '^ENG-7 implement | large (structure: 4 solution part(s), 4 acceptance criteria); runs as one run, Jira and Linear items do not split yet$' <<< "$LIN" \
     && ok "linear: the multi-part ENG-7 is large by the same rule and runs as one run" || bad "linear: ENG-7 not large by structure"
 lnokey="$(cd "$REPO" && env -u LINEAR_API_KEY ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" backlog linear:ENG --all --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 1 ] && has "linear backlog without LINEAR_API_KEY: exit 1 naming the variable" "$lnokey" "LINEAR_API_KEY is not set" || bad "linear backlog without LINEAR_API_KEY: exit $rc: $lnokey"
