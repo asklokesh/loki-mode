@@ -1348,7 +1348,7 @@ export function recordedCwd(name: string, cmd: string): string {
 }
 /** The goal lines a planner names in round 1 by its own labels ("A3" for the line it wrote as "A3: ..."), as the ids the record gave them. An id of the record stands for itself. */
 export function goalLineIds(named: readonly string[], known: ReadonlySet<string>, written: readonly { id: string; text: string }[]): { ids: string[]; unknown: string[] } {
-  const label = new Map(written.flatMap((w) => { const m = /^\s*\[?([A-Za-z]{1,4}-?\d+(?:\.\d+)?)\]?\s*[:.)-]/.exec(w.text); return m ? [[m[1]!.toUpperCase(), w.id] as const] : []; })), ids: string[] = [], unknown: string[] = [];
+  const label = new Map(written.flatMap((w) => { const m = /^\s*(?:\[([A-Za-z]{1,4}-?\d+(?:\.\d+)?)\]|([A-Za-z]{1,4}-?\d+(?:\.\d+)?)\s*[:.)-])/.exec(w.text); return m ? [[(m[1] ?? m[2]!).toUpperCase(), w.id] as const] : []; })), ids: string[] = [], unknown: string[] = [];
   for (const n of named) { const id = label.get(n.trim().toUpperCase()) ?? (known.has(n) ? n : written.find((w) => w.text === n.trim())?.id); if (id) ids.push(id); else unknown.push(n); }
   return { ids: [...new Set(ids)], unknown };
 }

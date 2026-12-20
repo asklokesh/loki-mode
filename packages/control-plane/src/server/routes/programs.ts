@@ -38,6 +38,7 @@ import { displayFor, parseRun } from "../runs.ts";
 import { childEnv, registryRepos } from "../spawn.ts";
 import { sameOrigin } from "./session_control.ts";
 import { cleanSteerText, directiveHeader, hubSource, inboxState, STEER_BODY_MAX, writeDirective, type Clean } from "./steer.ts";
+import { originSlug } from "./workspace.ts";
 import type { RouteCtx } from "./index.ts";
 
 // STATUS_WAIT_MS is how long a page waits for a folder: under the 10 s after which Bun.serve drops a request that has not answered (serve.ts).
@@ -209,7 +210,7 @@ export function registerPrograms(ctx: RouteCtx): void {
   /** The status object as it came, with the folder's name, the goal's change id, and what its record says it should be doing and why it stopped. */
   const goalOf = (c: Checkout, p: Rec): Rec => {
     let rec: Rec = {}; try { rec = JSON.parse(readFileSync(join(c.dir, ".loki", "milestones", `${String(p.program_id)}.json`), "utf8")) as Rec; } catch { /* only the status is known */ }
-    return { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, ...p, repo: c.name, change_id: `program-${String(p.program_id)}` };
+    return { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, ...p, repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` };
   };
 
   act.get("/v1/programs", async (c) => {

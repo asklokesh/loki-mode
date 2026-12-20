@@ -526,7 +526,7 @@ function WorkSummary({ work }: { work: WorkItem }) {
       {earlier.length > 0 ? (
         <details>
           <summary>{earlier.length} earlier attempt{earlier.length === 1 ? "" : "s"}</summary>
-          <ul className="checks">
+          <ul className="runlist">
             {earlier.map((a) => (
               <li key={`${a.source_id}/${a.run_id}`}>
                 <span className={workChipClass(a.label)}>{a.label.replace(/_/g, " ")}</span>

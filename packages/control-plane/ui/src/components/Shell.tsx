@@ -113,7 +113,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
       <main className="main" ref={main} tabIndex={-1}>
         <header className="bar">
           <button className="iconbtn menubtn" ref={menu} onClick={() => setNavOpen(true)} aria-label="Open navigation" aria-expanded={navOpen}><Icon id="menu" /></button>
-          <h1>{heading}</h1>
+          <h1 title={typeof heading === "string" && heading.length > 20 ? heading : undefined}>{heading}</h1>
           {onSearch ? <button className="gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="Shift+K Control+K Meta+K"><Icon id="search" /><span>Search or do anything</span><kbd>{MOD} K</kbd></button> : null}
           <button className="pill" onClick={onNew} aria-label="New work"><Icon id="plus" /><span>New work</span></button>
         </header>

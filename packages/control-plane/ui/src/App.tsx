@@ -108,8 +108,8 @@ export function App() {
         e.preventDefault();
         if (links[n]) {
           rowAt.current = n; links[n]!.scrollIntoView({ block: "nearest" });
-          // A goal row opens a page of its own, so stepping onto it only moves focus (Enter opens it); the next step goes on to the first piece of work.
-          if (links[n]!.hasAttribute("data-goal")) links[n]!.focus({ preventScroll: true }); else { location.hash = to(links[n]!); }
+          // Beside pieces of work a goal row opens a page of its own, so stepping onto it only moves focus (Enter opens it); the next step goes on to the first piece of work.
+          if (links[n]!.hasAttribute("data-goal") && at.hub !== "goals") links[n]!.focus({ preventScroll: true }); else { location.hash = to(links[n]!); }
         }
       } else if (cur && /^[1-9]$/.test(e.key)) {
         const tab = document.querySelectorAll<HTMLAnchorElement>(".tabs:not(.views) a")[Number(e.key) - 1];

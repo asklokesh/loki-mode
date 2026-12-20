@@ -457,7 +457,7 @@ export interface ProgramStatus {
   waiting_for: { reason: string; resets_at: string | null } | null;
   counts: Record<ProgramPartRow["state"], number>; parts: ProgramPartRow[];
   /** lines: every goal line in the record's order, whole, with the part and receipt that proved it or the reason it was dropped. */
-  acceptance: { proven: number; total: number; open: number; dropped: { id: string; text: string; reason: string | null }[]; lines: Pick<import("../features/speed/run_group.ts").AcceptanceLine, "id" | "text" | "state" | "proven_by" | "reason">[] };
+  acceptance: { proven: number; total: number; open: number; dropped: { id: string; text: string; reason: string | null }[]; lines: Pick<import("../features/speed/run_group.ts").AcceptanceLine, "id" | "text" | "state" | "proven_by" | "reason">[]; /** Checks the parts added for themselves, counted apart from the goal's own lines. Absent when there are none. */ part_checks?: { proven: number; total: number } };
   questions: ProgramQuestion[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
   elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string;
   /** The record's own words: what the program should be doing (stopped: only `loki start --program` with its goal goes on with it) and why it stopped or is held. `state`
@@ -532,7 +532,8 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
     }
     const counts = { done: 0, running: 0, held: 0, lost: 0, superseded: 0, "not started": 0 } as ProgramStatus["counts"];
     for (const r of rows) counts[r.state]++;
-    const acc = rec.acceptance, proven = acc.filter((l) => l.state === "proven").length, open = acc.filter((l) => l.state === "open").length;
+    // The goal's own lines are what the person asked for. A check a part added for itself (AcceptanceLine.part) is counted apart, so a short goal never reads as dozens of promises.
+    const all = rec.acceptance, checks = all.filter((l) => l.part), acc = checks.length < all.length ? all.filter((l) => !l.part) : all, proven = acc.filter((l) => l.state === "proven").length, open = acc.filter((l) => l.state === "open").length;
     const goalLines = acc.map((l) => ({ id: l.id, text: l.text.replace(/\s+/g, " "), state: l.state, proven_by: l.proven_by ? { part: l.proven_by.part, receipt: l.proven_by.receipt } : null, reason: l.reason ?? null }));
     const dropped = acc.filter((l) => l.state === "dropped").map((l) => ({ id: l.id, text: l.text.replace(/\s+/g, " ").slice(0, 160), reason: l.reason }));
     const ob = rec.opened_by ?? { host: "unknown", pid: 0, pid_start: null, at: "" }, here = ob.host === hostname(), live = processStartTime(ob.pid), alive = here ? live !== null && (ob.pid_start === null || live === ob.pid_start) : null;
@@ -552,7 +553,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       : state === "running" ? "Nothing to do. To steer it: loki answer --text \"<your direction>\" (the next round's planner reads it)."
       : state === "unknown" ? `It was opened on host ${ob.host}; check it there, or run loki start here to continue it on this machine.`
       : "Run loki start here: it continues the program.";
-    const status: ProgramStatus = { program_id: id, goal: rec.goal, record: relative(repoDir, p.path), wave: rec.waves.length, state, waiting_for, counts, parts: rows, acceptance: { proven, total: acc.length, open, dropped, lines: goalLines }, questions, answers: answers.length,
+    const status: ProgramStatus = { program_id: id, goal: rec.goal, record: relative(repoDir, p.path), wave: rec.waves.length, state, waiting_for, counts, parts: rows, acceptance: { proven, total: acc.length, open, dropped, lines: goalLines, ...(acc !== all && checks.length ? { part_checks: { proven: checks.filter((l) => l.state === "proven").length, total: checks.length } } : {}) }, questions, answers: answers.length,
       usd_so_far: measured ? usd : null, cost_measured: measured, cost_runs: costRuns, elapsed_s: elapsed, opened_by: { host: ob.host, pid: ob.pid, this_host: here, alive }, next, wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null,
       pull_request: rec.publish?.url ? { url: rec.publish.url, draft: rec.publish.draft !== false } : null }; // not recorded as ready: a draft, as programPublish reads it
     if (rec.repos && Object.keys(rec.repos).length) { // fleet lane 10: each repository's own state
@@ -578,6 +579,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       ...(status.repos ? [`  Repositories: ${status.repos.length} (each has its own program branch and pull request; no merge across them is atomic)`, ...status.repos.map((r) => `    ${r.name === "." ? "this folder" : r.name}: ${r.branch ?? "no branch yet"}${r.tip ? ` at ${r.tip.slice(0, 12)}` : ""}${r.name === "." ? "" : ` in ${r.path}`}; ${r.parts_done} of ${r.parts} parts done; ${r.label_on ? `labelled on ${r.label_on.slice(0, 12)}` : "not labelled yet"}; ${r.pull_request ? `pull request ${r.pull_request}${r.draft ? " (draft)" : ""}` : "no pull request yet"}`)] : []),
       ...(status.held ? [`  Held: ${status.held}`] : []),
       `  Goal lines: ${proven} of ${acc.length} proven, ${open} open, ${dropped.length} dropped`,
+      ...(acc !== all && checks.length ? [`  Checks the parts added for themselves: ${checks.filter((l) => l.state === "proven").length} of ${checks.length} proven`] : []),
       ...goalLines.map((l) => `    ${l.state} ${l.id}: ${l.text}${l.state === "dropped" ? ` (reason: ${l.reason ?? "none written"})` : l.proven_by ? ` (by part ${l.proven_by.part}, receipt ${l.proven_by.receipt})` : ""}`),
       ...(questions.length ? [`  Open questions (nobody has answered them; ${halted ? "start the goal again first, then answer" : "other parts go on"}):`, ...questions.map((q) => `    part ${q.part}: ${q.question}  Answer: ${q.answer_with}`)] : []),
       ...(answers.length ? [`  Answers and directions given: ${answers.length} (the next round's planner reads them)`] : []),

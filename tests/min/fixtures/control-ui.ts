@@ -1585,7 +1585,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   // ---- Release 11.252.0, lane E: goals in the frame (H1 to H7). Plants run 2026-12-19, each turned its leg red and was restored: goalNeedsYou counts a finished goal (H1);
   // goalIdOf links every change (H2); readGoals drops its one-minute wait (H7). ----
   const gid = "1a2b3c4d5e6f7a8b", goal = (o: Record<string, unknown> = {}) => ({ program_id: gid, goal: "Add an invoice export. It should write a CSV and a PDF.", state: "waiting", waiting_for: { reason: "an answer", resets_at: null },
-    questions: [{ part: "p1", run_id: "e10-1", question: "Which columns?", answer_with: 'loki answer e10-1 --text "<your answer>"' }], repo: "acme/api", change_id: `program-${gid}`, ...o });
+    questions: [{ part: "p1", run_id: "e10-1", question: "Which columns?", answer_with: 'loki answer e10-1 --text "<your answer>"' }], repo: "acme/api", change_id: `program-${gid}`,
+    record: ".loki/milestones/x.json", wave: 1, parts: [{ id: "p1", wave: 1, title: "Write the CSV", state: "held", run_id: "e10-1", receipt: null, note: null }], acceptance: { proven: 0, total: 1, open: 1, dropped: [], lines: [{ id: "L1", text: "The export writes a CSV", state: "open", proven_by: null, reason: null }] },
+    answers: 0, usd_so_far: null, cost_measured: 0, cost_runs: 1, elapsed_s: 60, opened_by: { host: "h", pid: 1, this_host: true, alive: true }, next: "Answer the open question.", pull_request: null, ...o });
   await leg("goals H1: a goal that waits on a person raises Needs you by one and is drawn as a row that opens it; a finished, stopped or limit-waiting goal is not counted", async () => {
     const fin = goal({ program_id: "f".repeat(16), state: "finished", waiting_for: null, questions: [] }), stop = goal({ program_id: "e".repeat(16), state: "stopped", waiting_for: null, wanted: "stopped", stop_reason: "stopped by you in the Loki Hub" }), lim = goal({ program_id: "d".repeat(16), questions: [], waiting_for: { reason: "usage_limit", resets_at: null } });
     const login = goal({ program_id: "c".repeat(16), questions: [], waiting_for: { reason: "login", resets_at: null } });
@@ -1681,6 +1683,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     await work("src-api", "r-b", 4, { origin_repo: "acme/api", issue_ref: "acme/api#3" }, "Another piece of work", "VERIFIED");
     await work("src-api", "r-a3", 5, { origin_repo: "acme/api", issue_ref: "acme/api#4", change_id: "chg-one" }, "Third part of one change", "VERIFIED");
     await work("src-api", "r-c", 6, { origin_repo: "acme/api", issue_ref: "acme/api#5" }, "The last piece of work", "FAILED");
+    for (const [n, v] of [[30, "PARTIAL"], [50, "FAILED"], [70, "SPEC_CONFLICT"]] as const) await work("src-api", `e10-20261209T19331${n}Z-3a49`, n, { origin_repo: "acme/api", issue_ref: "acme/api#1", change_id: "chg-one" }, "First part of one change", v); // earlier attempts, folded into the first piece of work
     const w = await ask("/v1/workspace"); eq([w.folders, JSON.stringify(w).includes(box)], [{ [folderSource]: "plain-folder" }, false], "folder name, never its path");
   });
 
@@ -1747,6 +1750,29 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const withPart = answers["/v1/work"] as { work: Record<string, any>[] };
     const partRun = { ...withPart.work[1], id: `change:program-${gid}`, change_id: `program-${gid}`, issue_ref: null, title: "Write the CSV", origin_repo: "acme/api", label: "SPEC_CONFLICT", bucket: "needs", latest: { ...withPart.work[1]!.latest, run_id: "e10-1" } };
     const parted = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: (q) => (new URL(q.url).pathname === "/v1/work" ? json({ ...withPart, counts: { needs: 2, running: 0, delivered: 1, all: 3 }, work: [...withPart.work, partRun] }) : fixed.fetch(q)) });
+    // Layout faults on the page as drawn, with every fold open: text over text, text outside its chip, card or button, text cut with no way to read it, sideways scroll.
+    // The owner saw it first on real data (a chip squeezed into a 22 px icon column over the text beside it), so the pages below hold real-length words.
+    const look = (): { kind: string; sig: string; text: string }[] => {
+      const out: { kind: string; sig: string; text: string }[] = [];
+      const sig = (el: Element | null): string => { const p: string[] = []; for (let x = el, i = 0; x && x !== document.body && i < 4; x = x.parentElement, i++) p.unshift(x.tagName.toLowerCase() + (typeof x.className === "string" && x.className ? "." + x.className.trim().split(/\s+/).slice(0, 2).join(".") : "")); return p.join(">"); };
+      const layer = (el: Element): Element | null => { for (let x: Element | null = el; x; x = x.parentElement) { const p = getComputedStyle(x).position; if (p === "fixed" || p === "sticky") return x; } return null; };
+      const T: { r: DOMRect; el: Element; t: string; l: Element | null }[] = [], w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const t = (n.textContent ?? "").trim(), el = n.parentElement!; if (!t || !el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) || el.closest("svg,script,style,option,.sr,.skip")) continue;
+        let clip: DOMRect | null = null; for (let x: Element | null = el; x && x !== document.documentElement; x = x.parentElement) { const c = getComputedStyle(x); if (c.overflowX !== "visible" || c.overflowY !== "visible") { const q = x.getBoundingClientRect(); clip = clip ? new DOMRect(Math.max(clip.x, q.x), Math.max(clip.y, q.y), Math.max(0, Math.min(clip.right, q.right) - Math.max(clip.x, q.x)), Math.max(0, Math.min(clip.bottom, q.bottom) - Math.max(clip.y, q.y))) : q; } }
+        const rg = document.createRange(); rg.selectNodeContents(n);
+        for (const r0 of rg.getClientRects()) { const x = clip ? Math.max(r0.x, clip.x) : r0.x, y = clip ? Math.max(r0.y, clip.y) : r0.y, r = clip ? Math.min(r0.right, clip.right) : r0.right, bt = clip ? Math.min(r0.bottom, clip.bottom) : r0.bottom; if (r - x > 1 && bt - y > 3) T.push({ r: new DOMRect(x, y, r - x, bt - y), el, t, l: layer(el) }); }
+        // text that leaves the nearest box with a background of its own
+        const box = el.closest(".chip,.btn,.lchip,.card,.cmd,.st,.n,button"); const scroller = (x: Element | null): boolean => { for (; x && x !== box; x = x.parentElement) if (getComputedStyle(x).overflowX !== "visible") return true; return false; }; if (box && !scroller(el)) { const q = box.getBoundingClientRect(), o = getComputedStyle(box); for (const r of rg.getClientRects()) if (r.width > 1 && o.overflowX === "visible" && (r.right > q.right + 1.5 || r.x < q.x - 1.5)) { out.push({ kind: "leaves its box", sig: sig(el), text: t.slice(0, 60) }); break; } }
+      }
+      T.sort((p, q) => p.r.y - q.r.y);
+      for (let i = 0; i < T.length; i++) for (let k = i + 1; k < T.length && T[k]!.r.y < T[i]!.r.bottom; k++) { const p = T[i]!, q = T[k]!; if (p.el === q.el || p.l !== q.l) continue; const ox = Math.min(p.r.right, q.r.right) - Math.max(p.r.x, q.r.x), oy = Math.min(p.r.bottom, q.r.bottom) - Math.max(p.r.y, q.r.y); if (ox > 2 && oy > 5) out.push({ kind: "overlap", sig: `${sig(p.el)} / ${sig(q.el)}`, text: `${p.t.slice(0, 30)} / ${q.t.slice(0, 30)}` }); }
+      for (const el of document.querySelectorAll<HTMLElement>("body *")) { if (!el.checkVisibility?.() || el.closest("svg,.sr,.skip") || !el.textContent?.trim()) continue; const c = getComputedStyle(el); const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim());
+        if (own && el.scrollWidth > el.clientWidth + 1 && c.overflowX === "hidden" && el.clientWidth > 0) out.push({ kind: c.textOverflow === "ellipsis" ? (el.title || el.closest("[title]") || el.closest("a,button") ? "" : "cut, no way to read it") : "cut without dots", sig: sig(el), text: el.textContent.trim().slice(0, 70) }); }
+      if (document.documentElement.scrollWidth > innerWidth + 1) out.push({ kind: "page scrolls sideways", sig: "html", text: String(document.documentElement.scrollWidth - innerWidth) });
+      for (const el of document.querySelectorAll<HTMLElement>(".page,.body,.detail,.list,.split,.dwrap")) if (el.checkVisibility?.() && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== "visible") out.push({ kind: "section scrolls sideways", sig: sig(el), text: String(el.scrollWidth - el.clientWidth) });
+      return out.filter((x) => x.kind);
+    };
     const b = await chromium.launch({ executablePath: browser });
     const P = `http://127.0.0.1:${parted.port}/`;
     const F = `http://127.0.0.1:${fixed.port}/`, E = `http://127.0.0.1:${real.port}/`, W = `http://127.0.0.1:${busy.port}/`, S = `http://127.0.0.1:${slow.port}/`;
@@ -1845,16 +1871,20 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         }
       });
       await leg("frame D8 (goals H6): axe-core finds nothing on the frame's pages, with goals in them, at desktop and 375 px, in light and dark", async () => {
-        const bad: string[] = [], goalsPage = !/Stand-in for the Goals page/.test((await import("node:fs")).readFileSync(join(ui, "components/Goals.tsx"), "utf8"));
+        const bad: string[] = [], crooked: string[] = [], goalsPage = !/Stand-in for the Goals page/.test((await import("node:fs")).readFileSync(join(ui, "components/Goals.tsx"), "utf8"));
         const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["overview", `${F}#overview`, ".tile"], ["changes", `${F}#changes`, ".list .row"], ["real", `${F}#real`, ".tw td"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
-          ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".tiles .t-ac"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"],
+          ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".tiles .t-ac"], ["attempts", `${W}#work/chg-one/attempts`, ".dwrap summary:has-text(\"3 earlier attempts\")"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"],
           ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"], ["get-started", `${F}#get-started`, "#gs-h"], ["connect", `${F}#connect`, "#net-h"],
           ["needs-goal", `${F}#needs`, ".list a.row[data-goal]"], ["change-of-goal", `${F}#change/program-${gid}`, ".partof"], ["goals", `${F}#goals`, goalsPage ? ".list a.row[data-goal]" : ".body > *"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
           for (const [name, url, ready] of at) {
-            const p = await open(url, w, theme, ready);
+            const p = await open(url, w, theme, ready).catch((x: Error) => { throw new Error(`${name}: ${ready}: ${x.message.slice(0, 80)}`); });
             const check = async (what: string): Promise<void> => {
               await snap(p, `${what}-${w}-${theme}`);
+              if (theme === "light" && what !== "drawer") { // the layout is the same in both themes
+                await p.evaluate(() => document.querySelectorAll("details").forEach((d) => { d.open = true; }));
+                for (const x of (await p.evaluate(look)) as { kind: string; sig: string; text: string }[]) crooked.push(`${what} ${w}: ${x.kind} ${x.sig} "${x.text}"`);
+              }
               await p.setViewportSize({ width: w, height: 3600 }); // axe-core does not judge the contrast of text that is scrolled out of view
               await p.evaluate(axe);
               const v = await p.evaluate(async () => (await (globalThis as any).axe.run(document, { resultTypes: ["violations"] })).violations.map((x: any) => `${x.id}: ${x.nodes.slice(0, 3).map((n: any) => `${n.target.join(" ")} ${(n.any[0] ?? n.all[0] ?? n.none[0])?.message ?? ""}`).join(" | ")}`));
@@ -1865,6 +1895,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             await p.close();
           }
         }));
+        await leg("frame D14: on the same pages at both widths no text runs over other text, leaves its box or is cut with no way to read it, and nothing scrolls sideways", () => { if (crooked.length) throw new Error(`${crooked.length} faults: ${[...new Set(crooked)].slice(0, 12).join(" ;; ")}`); });
         if (bad.length) throw new Error(`${bad.length} findings: ${bad.slice(0, 12).join(" ;; ")}`);
       });
       await leg("frame D11: by keyboard, the first Tab offers to skip to the page; the phone drawer takes the focus, and Escape closes it and gives the focus back", async () => {

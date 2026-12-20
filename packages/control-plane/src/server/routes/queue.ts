@@ -652,6 +652,7 @@ export function hubStart(ctx: RouteCtx, body: unknown, loopback = true): QueueRe
   const target = typeof b.target === "string" ? b.target.trim() : "", m = HUB_ISSUE.exec(target);
   const localFolder = (typeof b.repo === "string" && b.repo !== "") || (!!m && !!resolveRepo(ctx.db, m[1]!)?.dir);
   if (!hubQueues(ctx, localFolder)) return null;
+  if ((b as { program?: unknown }).program === true) return { status: 400, body: { error: "A long goal runs only in a folder on the machine that serves the Hub. This Hub sends its work to other machines, so start the goal there with loki start --program.", code: "program_not_queued" } };
   // GAP-PODS: a brief (text) start is queued for the GitHub repository it names (body.repo as owner/name, or a known folder's GitHub name); with
   // none, a loopback Hub spawns it here as before and any other Hub refuses it as before.
   if (!m && target !== "") {
