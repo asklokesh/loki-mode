@@ -232,6 +232,12 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/runs/:source/:run/steer", "machine"],
   ["GET", "/v1/runs/:source/:run/steer", "machine"],
   ["POST", "/v1/runs/:source/:run/stop-after-step", "machine"],
+  // long goals (routes/programs.ts): read from, and written in, the folders of this machine, so the owner's
+  ["GET", "/v1/programs", "machine"],
+  ["GET", "/v1/programs/:id", "machine"],
+  ["POST", "/v1/programs/:id/steer", "machine"],
+  ["POST", "/v1/programs/:id/answer", "machine"],
+  ["POST", "/v1/programs/:id/stop", "machine"],
   // HUB-ACTIONS (routes/start.ts): what became of a start this Hub spawned; its output tail is this machine's, so the owner's, as the start is
   ["GET", "/v1/start-requests/:id", "machine"],
 ];
