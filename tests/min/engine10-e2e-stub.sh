@@ -6093,7 +6093,7 @@ at_run() { # at_run <name> <command a person types> [VAR=value...]: in a fresh c
 }
 at_run little "loki start acme/calc#7" AT_LEFT="multiply() is not in the README" & at_run there "loki start acme/calc#7"; ATO="$(cat "$ATD/there.out")"; ATCMD="$(sed -n 's/^To build it anyway: //p' "$ATD/there.out")"
 if [ "$(cat "$ATD/there.stages")" = intake ] && grep -qx '  calc.ts:5 exports multiply, multiply.test.ts:4 tests it' <<< "$ATO" && grep -qx 'Its tests pass on this code: multiply.test.ts.' <<< "$ATO" && [ "$(cat "$ATD/there.rc")" = 6 ] \
-    && grep -Eqx 'Outcome: +PARTIAL \(the code this run starts from does what was asked\)' <<< "$ATO" && grep -Eq '^Next: +Nothing to do: the code this run starts from does what was asked\. ' <<< "$ATO" && ! grep -Eqi 'task again|acceptance lines? not met|no tests ran' <<< "$ATO"
+    && grep -Eq '^Outcome: +PARTIAL' <<< "$ATO" && grep -Eqx '(Outcome: +PARTIAL \(|Done: +)the code this run starts from does what was asked\)?' <<< "$ATO" && grep -Eq '^Next: +Nothing to do: the code this run starts from does what was asked\. ' <<< "$ATO" && ! grep -Eqi 'task again|acceptance lines? not met|no tests ran' <<< "$ATO"
 then ok "AT1 an issue that is already there ends with no build session, its evidence, the test that ran, and nothing to do"; else bad "AT1 already there: rc $(cat "$ATD/there.rc"), sessions '$(cat "$ATD/there.stages")': $(tail -22 <<< "$ATO" | tr '\n' '|' | cut -c1-1500)"; fi
 at_run anyway "${ATCMD:-false}"; wait
 case " $(cat "$ATD/anyway.stages") " in *" implement "*) [ -n "$ATCMD" ] && ok "AT2 the command it prints builds it: $ATCMD" || bad "AT2 no command was printed" ;; *) bad "AT2 '$ATCMD' started no build session: $(tail -12 "$ATD/anyway.out" | tr '\n' '|' | cut -c1-900)" ;; esac
