@@ -273,7 +273,7 @@ const down = rr.listRemoteRuns("o/r", k1, () => ({ ok: false, out: "" }));
 say("down", "error" in down);
 const pa = await b.buildPassport(`${pp}/bad/.loki/runs/e10-fr08-r1`, process.env, { anyVerdict: true });
 say("anyVerdict", "missing" in pa ? `missing:${pa.missing}` : `ok:${pa.verdict}`);
-if (!("missing" in pa)) say("recordHead", s.renderReceiptComment({ ...base, verdict: "PARTIAL", passport: pa }).includes("## Signed run record"));
+if (!("missing" in pa)) say("recordHead", s.renderReceiptComment({ ...base, verdict: "PARTIAL", passport: pa }).includes("It shows what the run reported, not that the change works."));
 // A public repository: the summary leaves cost out, the signed envelope keeps it, and the comment says so in one line naming receipts.pr_comment: false.
 if (!("missing" in pa)) say("envelopeCostNote", [true, false, null].map((pr) => s.renderReceiptComment({ ...base, costUsd: 1.5, publicRepo: pr, passport: pa }).includes("includes this run's cost figures")).join(","));
 say("noEnvelopeNoNote", c1.includes("cost figures"));
@@ -328,7 +328,7 @@ r="$(cd "$ROOT/loki-ts" && RC_DIR="$PP/canary" bun -e 'const { readFileSync } = 
 # that classifyReceiptComment reads as unchecked (key not listed) and verified (key listed). Plain verify of that log stays UNCHECKED.
 #   IF1a verify_cmd.ts checkLogSeal: drop the `done >= 0 &&` guard; every IF1 verdict reads "passport not issued: undefined is not an object".
 #   IF1b verify_cmd.ts checkLogSeal: drop the in-flight return; every IF1 verdict reads "receipt is UNCHECKED locally".
-#   IF1c receipt_surface.ts passportLines: print the missing reason under "## Proof passport" again; the IF1 not-signed leg fails.
+#   IF1c receipt_surface.ts passportLines: say "not signed" for a comment that carries no copy; the IF1 signed leg fails.
 #   IF1d stages/pr.ts: drop the notProvenOut.push(unsigned); the IF1 pr-stage wiring leg fails.
 cat > "$PP/inflight.ts" <<'TS'
 // inflight.ts <out> <verdict>: a run directory as the pr stage sees it, then the comment built from it, checked as a reader would.
@@ -373,8 +373,8 @@ for V in VERIFIED PARTIAL FAILED; do
         && ok "IF1 $V run at the pr stage (checkpoint sealed, no run.completed yet): the comment carries an envelope that verifies; unchecked unlisted, verified listed" \
         || bad "IF1 $V in-flight comment gave: $r"
 done
-r="$(cd "$ROOT/loki-ts" && bun -e 'const s = await import("./src/util/receipt_surface.ts"); const c = s.renderReceiptComment({ verdict: "VERIFIED", draft: false, draftReason: null, notProven: [], receiptSha256: null, runId: "e10-if1", passport: { missing: "no receipt signing key on this machine; passport not issued" } }); console.log([c.includes("## Not signed"), c.includes("This receipt is not signed, so anyone checking it reads it as unverified. Why: no receipt signing key"), c.includes("Proof passport"), s.unsignedReceiptNote({ missing: "why" }), s.unsignedReceiptNote({ envelope: "e", jwk: "j", kid: "k", head: "h" })].join(","));' 2>&1 | tail -1)"
-[ "$r" = "true,true,false,receipt comment not signed: why," ] && ok "IF1 not signed: the comment says in plain words that the receipt is not signed and why; the not-proven line names it" || bad "IF1 not-signed comment gave: $r"
+r="$(cd "$ROOT/loki-ts" && bun -e 'const s = await import("./src/util/receipt_surface.ts"); const c = (signed, missing) => s.renderReceiptComment({ verdict: "VERIFIED", draft: false, draftReason: null, notProven: [], receiptSha256: "ab".repeat(32), runId: "e10-if1", signed, passport: { missing } }); const no = c(false, "no receipt signing key on this machine; passport not issued"), yes = c(true, "receipt holds local paths; passport not published"); console.log([no.includes("The record of this run is not signed (no signing key was found where it ran)"), yes.includes("The record of this run is signed"), yes.includes("not signed"), yes.includes("it names folders of the machine the run worked on, and those stay there"), s.unsignedReceiptNote({ missing: "why" }), s.unsignedReceiptNote({ envelope: "e", jwk: "j", kid: "k", head: "h" })].join(","));' 2>&1 | tail -1)"
+[ "$r" = "true,true,false,true,the receipt comment carries no copy of the signed record: why," ] && ok "IF1 signed: the comment says not signed only for a record with no signature; a signed record whose copy stays home is said to be signed, with why the copy is missing" || bad "IF1 signed comment gave: $r"
 # The pr stage puts that line in the run's not-proven list and a receipt.unsigned event whenever a comment is posted to a pull request (static: runPr needs a forge).
 PRS="$ROOT/loki-ts/src/engine10/stages/pr.ts"
 grep -qF 'const unsigned = commentOn && !localOk ? unsignedReceiptNote(passport) : null;' "$PRS" && grep -qF 'if (unsigned) { notProvenOut.push(unsigned); ctx.emit("receipt.unsigned", "pr", { reason: unsigned }); }' "$PRS" && grep -qF 'buildPassport(ctx.runDir, process.env, { anyVerdict: true, inFlight: true })' "$PRS" && grep -qF '"receipt.unsigned",' "$ROOT/loki-ts/src/engine10/types.ts" \

@@ -287,9 +287,7 @@ const legs = {
     }
     return null;
   },
-  // #765: the final summary carries `Dashboard: <url>` on a line of its own when a dashboard is running (never folded onto the Spend or Time line), with
-  // the link alone on that line; with none running nothing changes. The default tail (withNextBlock) keeps the risk line, the handoff pointer and the
-  // proof line, and puts next, review and proof on one Next: line.
+  // #765: the end of a run carries `Dashboard: <url>` on a row of its own when a dashboard is running, with the link alone on it; with none running nothing changes.
   "summary-dashboard-line": async () => {
     const s = await import(new URL("../util/run_summary.ts", `file://${process.argv[2]}`).pathname);
     const U = "http://127.0.0.1:5999/#/runs/abcdef0123456789/e10-test-run", i = { result: "verified", filesChanged: 2, insertions: 5, deletions: 1, costUsd: 0.12, elapsedS: 61, receiptPath: "/r/receipt.json", next: "loki status" };
@@ -297,16 +295,8 @@ const legs = {
     if (full.filter((l) => l === `Dashboard: ${U}`).length !== 1 || full.indexOf(`Dashboard: ${U}`) !== full.findIndex((l) => l.startsWith("next:")) - 1) return `the summary block: ${full.join(" | ")}`;
     if (s.formatRunSummary({ ...i, dashboardUrl: null }) !== plain || plain.includes("Dashboard")) return "the summary block changed with no dashboard running";
     if (s.summaryObject({ ...i, dashboardUrl: U }).dashboard !== U || "dashboard" in s.summaryObject(i)) return "the JSON summary: dashboard key wrong";
-    for (const n of [3, 5, 7, 9]) for (const risk of [null, "Risk: low tier; 2 checks deferred (not run)"]) for (const card of [null, "Proof: yes"]) {
-      const out = `${Array.from({ length: n - 2 }, (_, k) => `Line${k}:   value ${k}`).join("\n")}\nSpend:      implement 80%\nTime:       1m01s (implement 50s)\n`, tag = `${n} lines, risk ${risk ? "on" : "off"}, proof ${card ? "on" : "off"}`;
-      const t = { review: "review: .loki/review/HANDOFF.md", risk, proof: card }, was = s.withNextBlock(out, i, t).replace(/\n$/, "").split("\n"), now = s.withNextBlock(out, { ...i, dashboardUrl: U }, t).replace(/\n$/, "").split("\n");
-      if (now.length !== was.length + 1) return `${tag}: the link did not take exactly one line of its own (${was.length} -> ${now.length})`;
-      if (now.filter((l) => l.endsWith(U)).length !== 1 || now.join("\n").split(U).length !== 2 || !now.includes(`Dashboard:  ${U}`)) return `${tag}: the link is not alone on one line: ${now.join(" | ")}`;
-      if (now.some((l) => /^(Spend|Time):/.test(l) && l.includes("Dashboard"))) return `${tag}: the link was folded onto the Spend or Time line`;
-      if (!!risk !== now.includes(risk ?? "\u0000")) return `${tag}: the risk line ${risk ? "was lost" : "appeared"}`;
-      const nx = now.at(-1);
-      if (!nx.startsWith("Next:       loki status  (2 files changed (+5 -1)); review: .loki/review/HANDOFF.md") || (card && !nx.endsWith("; proof: yes"))) return `${tag}: the Next: line is "${nx}"`;
-    }
+    const end = "Outcome:    VERIFIED\nCost:       $0.12\n";
+    if (s.withNextBlock(end, { dashboardUrl: U }) !== `${end}Dashboard:  ${U}\n` || s.withNextBlock(end, { dashboardUrl: null }) !== end) return "the end of the run: the link is not one row of its own";
     const known = async (u) => new Response("{}", { status: String(u).includes("/v1/runs/") ? 200 : 404 }), unknown = async () => new Response("{}", { status: 404 });
     const base = "http://127.0.0.1:5999", env = { HOME: process.env.HOME, LOKI_CONTROL_URL: base };
     if ((await s.dashboardLink("/nonexistent-repo", "e10-test-run", { ...env, LOKI_CONTROL: "0" }, { fetchImpl: known })) !== null) return "LOKI_CONTROL=0 still gives a link";

@@ -433,15 +433,15 @@ export interface RunResult {
   pr_url: string | null; tree: string | null; cost_usd: number | null;
 }
 /** Why a run ended early, as the one thing that is left; null when it ran to its end. */
-function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; end: Record<string, unknown>; started: Record<string, unknown>; outcome: Outcome; tampered: boolean }): (DisplayItem & { cause: Cause | null }) | null {
+function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; started: Record<string, unknown>; outcome: Outcome; tampered: boolean; sealed: boolean }): (DisplayItem & { cause: Cause | null }) | null {
   const item = (kind: string, what: string, cause: Cause | null, file: string | null = null): DisplayItem & { cause: Cause | null } => ({ kind, class: "work", what, file, todo: "", raw: `${kind}: ${what}`, cause });
   if (o.tampered) return item("log changed", "something other than Loki changed this run's log, so nothing in it can be trusted", "environment");
   if (o.ended === "unfinished") return item("no end recorded", "the run ended without saying why", "loki");
   if (o.ended === "stopped") { const u = usageLimitOfRun(o.events); return u ? item("usage limit", `your AI provider's usage limit stopped it${u.resets ? `; it resets ${u.resets}` : ""}`, "environment") : item("stopped", "you stopped it before it finished", "person"); }
   if (o.outcome === "BLOCKED") return item("spec conflict", "one question for you", "person", firstSentence(questionOf(o.events)?.summary ?? conflictReasonOf(o.events) ?? "see the pull request", 400));
-  const cap = o.events.findLast((e) => e.type === "cap.hit")?.data;
-  if (cap && o.outcome !== "VERIFIED") { const usd = Number(o.started["max_cost_usd"]), spent = Number(o.end["cost_usd"]), money = usd > 0 && spent >= usd * 0.9; return item(money ? "cost limit" : "time limit", `it reached the ${money ? `cost limit you set ($${usd.toFixed(2)})` : "time limit set for it"}`, "person"); }
-  const why = o.ended === "not_started" || !o.events.some((e) => e.type === "receipt.sealed") ? withoutOwnLead(reasonOf([...o.events], false, stopOf(o.events), o.outcome) ?? "") : "";
+  const cap = o.events.findLast((e) => e.type === "cap.hit")?.data; // the event names no limit: it was the money one unless the time one was near
+  if (cap && o.outcome !== "VERIFIED") { const usd = Number(o.started["max_cost_usd"]), time = Number(o.started["cap_s"]), money = usd > 0 && !(time > 0 && Number(cap["elapsed_s"]) >= time * 0.8); return item(money ? "cost limit" : "time limit", `it reached the ${money ? `cost limit you set ($${usd.toFixed(2)})` : "time limit set for it"}`, "person"); }
+  const why = o.ended === "not_started" || !o.sealed ? withoutOwnLead(reasonOf([...o.events], false, stopOf(o.events), o.outcome) ?? "") : "";
   if (why.startsWith("provider ")) return item("provider", why.startsWith("provider credit") ? "your AI provider account has no credit left" : "your AI provider refused the sign-in", "environment");
   return why ? item(o.ended === "not_started" ? "not started" : "stopped early", o.ended === "not_started" ? "it stopped before any work began" : "it stopped before it finished", "environment", firstSentence(why, 200)) : null;
 }
@@ -473,10 +473,10 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const s = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null), ev = o.events as readonly EventEnvelope[], last = o.last ?? null;
   const done = o.events.findLast((e) => e.type === "run.completed"), end = done?.data ?? {}, started = o.events.find((e) => e.type === "run.started")?.data ?? {};
   const ended = runEndedOf(o.events), tampered = o.events.some((e) => e.type === "tamper.detected");
-  const facts = { ...displayFactsOf(o.events, o.receipt, s(end["outcome"]) ?? s(end["verdict"]), o.mergeState ?? null, last), ...o.facts }, dl = displayLabel(facts);
+  const facts = { ...displayFactsOf(o.events, o.receipt, o.events.some((e) => e.type === "cap.hit") ? "BUDGET_STOP" : s(end["outcome"]) ?? s(end["verdict"]), o.mergeState ?? null, last), ...o.facts }, dl = displayLabel(facts);
   const outcome: Outcome = ended === "stopped" ? "CANCELLED" : outcomeOf((facts.verdict ?? s(end["verdict"]) ?? "FAILED") as Verdict, o.events.some((e) => e.type === "cap.hit"), stopOf(ev), tampered, o.receipt !== null || facts.verdict !== null);
-  const good = !tampered && (dl.label === "VERIFIED" || dl.label === "ALREADY_SATISFIED"), why = good || dl.next ? null : endItem({ events: ev, ended, end, started, outcome, tampered });
-  const failing = facts.verdict === "FAILED" && !dl.items.some((i) => i.kind === "a check fails") ? (facts.failingChecks ?? []).map((n): DisplayItem => ({ kind: "a check fails", class: "work", what: "a check fails", file: n, todo: "", raw: n })) : [];
+  const good = !tampered && (dl.label === "VERIFIED" || dl.label === "ALREADY_SATISFIED"), why = good || dl.next ? null : endItem({ events: ev, ended, started, outcome, tampered, sealed: o.receipt !== null || o.events.some((e) => e.type === "receipt.sealed") });
+  const failing = facts.verdict === "FAILED" && !dl.items.some((i) => i.kind === "a check fails") ? (facts.failingChecks ?? []).map((n): DisplayItem => ({ kind: "a check fails", class: "work", what: "a check failed", file: n, todo: "", raw: n })) : [];
   const pr = s(end["pr_url"]) ?? s(o.events.findLast((e) => e.type === "pr.opened")?.data["url"]), np = Array.isArray(end["not_proven"]) ? (end["not_proven"] as unknown[]).filter((n): n is string => typeof n === "string") : [];
   const unopened = pr || facts.prExists ? null : prFailureOf(np, o.runId), notOpen: DisplayItem[] = unopened ? [{ kind: "pull request not opened", class: "decision", what: "the pull request could not be opened", file: firstSentence(unopened.why, 200), todo: "", raw: unopened.why, cause: "environment" }] : [];
   const items = [...notOpen, ...(good || tampered ? [] : [...failing, ...dl.items])], all = why ? [why, ...items] : items;
