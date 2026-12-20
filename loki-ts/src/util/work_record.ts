@@ -3,13 +3,14 @@
 // It holds pointers and outcomes only. Everything in it is rebuilt from the run folders, runs.jsonl and outcomes.jsonl (workOf), so losing it loses nothing.
 //   ~/.loki/repos/<repo>/work/<id>.json   (0600, written under a gate). The claim is never in the file: it is read live from the lease.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { canonicalIssueRef, changeIdFor, fold, questionOf, readEvents } from "../engine10/events.ts";
 import { FIX_RUN_HEAD } from "../engine10/sizing.ts";
-import { readReceiptJson, runEndedOf, runResultOf, type LeftItem, type RunEnded } from "../engine10/hold_labels.ts";
+import { readReceiptJson, readRunResult, RESULT_FILE, runEndedOf, runResultOf, type LeftItem, type RunEnded } from "../engine10/hold_labels.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { redactEventData } from "./redact.ts";
+import { readPublished } from "./run_outputs.ts";
 import { ensureSub, listRuns, readLease, readOutcomes, withGate, writeAtomic, type RunOutcome } from "./repo_record.ts";
 
 /** id is the change id the run's log already carries (events.ts changeIdFor for an issue, program-<hash> for a goal), so the Hub's rows join on it. */
@@ -119,12 +120,12 @@ export function workOf(ref: WorkRef, runs: readonly RunSource[], outcomes: Reado
     .sort((a, b) => (a.ev[0]!.ts < b.ev[0]!.ts ? -1 : 1));
   for (const { s, ev } of read) {
     const run_id = s.run_id ?? ev[0]!.run ?? basename(s.folder), intake = ev.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data, end = ev.findLast((e) => e.type === "run.completed");
-    const res = runResultOf({ runId: run_id, events: ev, receipt: readReceiptJson(join(s.folder, "receipt.json")) }), ended = runEndedOf(ev);
+    const res = readRunResult(s.folder, run_id) ?? runResultOf({ runId: run_id, events: ev, receipt: readReceiptJson(join(s.folder, "receipt.json")) }), ended = runEndedOf(ev), pr_url = res.pr_url ?? readPublished(s.folder)?.url ?? null;
     const branch = s.branch ?? str(ev.find((e) => e.type === "run.started")?.data["branch"]);
     w.attempts.push({ run_id, started_at: s.started_at ?? ev[0]!.ts, ended_at: s.ended_at ?? end?.ts ?? null, ended, verdict: res.verdict ?? str(end?.data["verdict"]), folder: s.folder, checkout: s.checkout ?? null, branch, settled: fold(ev).completed, usd: res.cost_usd });
     if (res.cost_usd === null) w.cost.unmeasured++; else w.cost.usd += res.cost_usd;
     w.title = str(intake?.["title"]) ?? w.title; { const t = str(intake?.["task"]); if (t) w.asked_sha256 = askedSha(t); } w.branch = branch ?? w.branch;
-    if (res.pr_url) { const o = outcomes.get(run_id) ?? null; w.outcome = o; w.pr = { url: res.pr_url, state: o?.state ?? null, head: o?.final_head ?? null, run_id, merged_at: o?.merged_at ?? null, read_at: o?.read_at ?? null }; }
+    if (pr_url) { const o = outcomes.get(run_id) ?? null; w.outcome = o; w.pr = { url: pr_url, state: o?.state ?? null, head: o?.final_head ?? null, run_id, merged_at: o?.merged_at ?? null, read_at: o?.read_at ?? null }; }
     if (ended !== "finished") continue;
     const blocked = str(end?.data["verdict"]) === "SPEC_CONFLICT";
     w.question = blocked ? { run_id, text: questionOf(ev)?.summary ?? res.next.say } : null; w.items = blocked ? [] : res.left.map((i) => ({ ...i, run_id }));
@@ -138,12 +139,14 @@ function claimOf(dir: string, ref: WorkRef, now: Date): WorkClaim | null {
   const n = ref.kind === "issue" ? /#(\d+)$/.exec(ref.key)?.[1] : undefined, l = n ? readLease(dir, Number(n), now) : null;
   return l ? { run_id: l.lease.run_id, host_id: l.lease.host_id, where: l.lease.run_dir, heartbeat_at: l.lease.heartbeat_at, live: l.live } : null;
 }
-/** The record of a change in a repository's record folder (repo_record.ts repoRecord().dir): the stored one, else built from the runs. A run that began or
- *  ended after it was stored means it is built again, so a run that crashed is in it. Never null: work nobody began has no attempts. */
+/** The record of a change in a repository's record folder (repo_record.ts repoRecord().dir): the stored one, else built from the runs. A run that began,
+ *  ended or got its result after it was stored means it is built again, so a run that crashed is in it. Never null: work nobody began has no attempts. */
 export function loadWorkRecord(dir: string, ref: WorkRef, now: Date = new Date()): WorkRecord {
   const runs = listRuns(dir), kept = stored(dir, ref), since = (t: string | null | undefined): boolean => !!t && !!kept && t > kept.updated_at;
-  const w = kept && !runs.some((r) => since(r.start.started_at) || since(r.end?.ended_at)) ? kept : workOf(ref, runs.flatMap(({ start: s, end }) => {
-    const folder = [join(s.path, ".loki", "runs", s.run_id), join(dir, "runs", s.run_id)].find((d) => existsSync(join(d, "events.jsonl"))); // where it ran comes first: a stopped run that went on wrote there
+  const folderOf = (r: (typeof runs)[number]): string | undefined => [join(r.start.path, ".loki", "runs", r.start.run_id), join(dir, "runs", r.start.run_id)].find((d) => existsSync(join(d, "events.jsonl"))); // where it ran comes first: a stopped run that went on wrote there
+  const resultAt = (r: (typeof runs)[number]): string | null => { try { return statSync(join(folderOf(r) ?? "", RESULT_FILE)).mtime.toISOString(); } catch { return null; } };
+  const w = kept && !runs.some((r) => since(r.start.started_at) || since(r.end?.ended_at) || since(resultAt(r))) ? kept : workOf(ref, runs.flatMap((r) => {
+    const { start: s, end } = r, folder = folderOf(r);
     return folder ? [{ folder, run_id: s.run_id, checkout: s.path, branch: s.branch, started_at: s.started_at, ended_at: end?.ended_at ?? null }] : [];
   }), readOutcomes(dir));
   return { ...w, claim: claimOf(dir, ref, now) };

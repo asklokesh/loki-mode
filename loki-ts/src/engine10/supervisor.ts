@@ -509,16 +509,17 @@ async function goOnHere(named: string | undefined, o: { noPr: boolean; json: boo
   const rec = ir.recordSession({ repoDir, runId, runDir, task: issue ?? "", isIssue: issue !== null, parentEnds, claim: !o.noPr });
   if (rec && "refused" in rec) { process.stdout.write(`loki: ${rec.refused}\n`); noteRefusal("other"); return 2; }
   if (rec?.note) process.stderr.write(`loki: ${rec.note}\n`);
+  rec?.start(`loki/${runId}`); const seen = readEvents(path).length;
   let view = (): void => {}; const provider = String(started["provider"] ?? "claude"), model = String(started["model"] ?? "");
   try {
     const rc = await ro.resumeFlag(runId, o.noPr, { supervise: async (s) => {
-      rec?.start(`loki/${runId}`); view = liveView({ repoDir, eventsPath: path, provider, json: o.json, verbose: o.verbose }); const pr = s.pr;
+      view = liveView({ repoDir, eventsPath: path, provider, json: o.json, verbose: o.verbose }); const pr = s.pr;
       if (cap.source === "budget") s.env = { ...s.env, LOKI_E10_MAX_COST_USD: String(cap.usd) };
       return runSupervisor({ ...s, notProvenShown: !o.json && !o.quiet, ...(pr ? { pr: heldPr(pr, rec), deepArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model] } : {}) });
     } });
     await new Promise((x) => setTimeout(x, 300)); view(); view = () => {};
-    const h = await import("./hold_labels.ts"), res = h.runResultOf({ runId, events: readEvents(path), receipt: h.readReceiptJson(join(runDir, "receipt.json")), mergeState: h.readMergeState(runDir) });
-    process.stdout.write(o.json ? `${JSON.stringify({ ok: rc === 0, run_id: runId, label: res.label, pr_url: res.pr_url, next: res.next })}\n` : `${res.label}${res.done ? `: ${res.done}` : ""}\n${res.pr_url ? `PR: ${res.pr_url}\n` : ""}Next: ${res.next.say}${res.next.command ? ` (${res.next.command})` : ""}\n`);
+    const h = await import("./hold_labels.ts"), events = readEvents(path), res = h.runResultOf({ runId, events, receipt: h.readReceiptJson(join(runDir, "receipt.json")), mergeState: h.readMergeState(runDir) });
+    if (events.length > seen) process.stdout.write(o.json ? `${JSON.stringify({ ok: rc === 0, run_id: runId, label: res.label, pr_url: res.pr_url, next: res.next })}\n` : `${res.label}${res.done ? `: ${res.done}` : ""}\n${res.pr_url ? `PR: ${res.pr_url}\n` : ""}Next: ${res.next.say}${res.next.command ? ` (${res.next.command})` : ""}\n`);
     rec?.end({ ...ir.runEndFacts(runDir) });
     return rc;
   } finally { view(); rec?.release(); }
@@ -608,7 +609,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     if (!task) task = spec.task;
   }
   if (repos.length && !program) { process.stderr.write("loki: --repo names another repository a program may change; give it with --program\n"); noteRefusal("unsupported_flag"); return 2; } // fleet lane 10 (#828)
-  if (!task && !fresh && process.env.LOKI_NO_RESUME !== "1" && !process.env[SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { // #827: a bare `loki start` continues the open program in this checkout ; else its newest stopped run
+  if (!task && !fresh && process.env.LOKI_NO_RESUME !== "1" && !process.env[SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { // #827: a bare `loki start` continues the open program in this checkout, else the repository's newest stopped run
     let rd = ""; try { rd = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { /* not a repo */ }
     const open = rd && existsSync(join(rd, ".loki", "milestones")) ? (await import("../features/speed/run_group.ts")).openProgramFor(rd) : null;
     if (open) { const iso = await settleIsolation(isoFlag, provider); if (typeof iso === "number") return iso; // #828: the resumed program's parts keep an asked-for container
@@ -685,7 +686,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (!noPr && sealPatch === null) { const pp = await olg.publishPlan(readOriginUrl(repoDir), () => import("./preflight.ts").then((m) => m.ghReady(process.env as Record<string, string>))); localReason = pp.reason; noPr = pp.noPr; const note = olg.publishNote(pp.reason); if (note) process.stderr.write(`${note}\n`); }
   const irm = await import("../commands/issues_run.ts"), parentEnds = process.env[irm.RECORD_END_ENV] === "parent";
   let from: import("../commands/issues_run.ts").StartFrom = { work: null, cont: null, closes: null, left: null };
-  if (sealPatch === null) { // the one decision of a start, before any spend: go on with the stopped attempt or the open pull request, say there is nothing to do, or start (over)
+  if (sealPatch === null && !program) { // the one decision of a start, before any spend: go on with the stopped attempt or the open pull request, say there is nothing to do, or start (over)
     let record: string | null = null; if (!irm.subRun(repoDir, process.env)) try { const rr = await import("../util/repo_record.ts"); record = rr.recordDir(rr.repoId(repoDir)); } catch { /* no record: this folder's own runs only */ }
     const d = await irm.takeStep({ record, repoDir, task, isIssue: spec === null && !briefWords && isIssueTask(task), noPr, fresh, json, said: parentEnds, flags: [...(json ? ["--json"] : []), ...(verbose ? ["--verbose"] : []), ...(quiet ? ["--quiet"] : [])] });
     if (typeof d === "number") { if (d === 2) noteRefusal("other"); return d; } from = d;

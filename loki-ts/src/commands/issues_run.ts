@@ -16,7 +16,7 @@ import { homedir, hostname as osHostname, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline"; import { createHash } from "node:crypto";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
-import { partialCostText } from "../engine10/output.ts";
+import { partialCostText, publishableNote } from "../engine10/output.ts";
 import { estimateFor, issuesEstimate, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
 import { clearOutcome, epicOutcome, epicTag, invalidSplitNote, lastOutcome, makeSessionDecompose, NO_JSON_REASON, splitCost, splitCostText, overCapNote, parseDecomposition, planComment, progressLine, renderEpicTree, runEpicSlices, sliceTask, stacksOn, type Decomposition, type Slice, type SliceResult } from "./issues_epic.ts";
 import { combineSlices, defaultCombineIo, onePrEnabled, type CombineIo, type CombineResult } from "./issues_combine.ts"; import { readOriginUrl } from "../util/engine_origin.ts";
@@ -28,7 +28,7 @@ import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, 
 import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { holdItemId } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
-import { findInterrupted, resumePoint } from "../util/run_outputs.ts"; import { writeRunControl } from "../util/run_control.ts";
+import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { writeRunControl } from "../util/run_control.ts";
 import { askedSha, CONTINUE_HEAD, emptyWork, LEFT_HEAD, loadWorkRecord, nextStep, saveWorkRecord, spentSay, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkRecord, type WorkRef } from "../util/work_record.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
 import { rawHostId } from "../util/outbox.ts"; import { RUN_OWNER_ENV } from "../util/run_pid.ts";
@@ -328,15 +328,15 @@ export function uncutFinding(runDir: string): (line: string) => string { // expo
   };
 }
 const ghOf = (repoDir: string, env: NodeJS.ProcessEnv) => (args: readonly string[]): GhResult => { const r = spawnSync("gh", [...args], { cwd: repoDir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: ghTimeoutMs(), killSignal: "SIGKILL" }); return { rc: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; };
-/** Reads it: a head loki/* on a branch of the origin's owner, or a body that links the issue (coveredIssues). null: none is open, or origin is not on
+/** Reads it: one on the origin owner's own branch that the work record knows by its address (known), or whose loki/* head or body names the issue (coveredIssues). null: none is open, or origin is not on
  *  GitHub. error: the list could not be read, so nothing may start (a second pull request is never opened on a guess). */
-export function readOpenPr(o: { repoDir: string; slug: string; number: number; env?: NodeJS.ProcessEnv; gh?: (args: readonly string[]) => GhResult }): OpenPrRead | { error: string } | null {
+export function readOpenPr(o: { repoDir: string; slug: string; number: number; known?: string | null; env?: NodeJS.ProcessEnv; gh?: (args: readonly string[]) => GhResult }): OpenPrRead | { error: string } | null {
   const origin = originSlug(o.repoDir); if (!origin) return null;
   const gh = o.gh ?? ghOf(o.repoDir, o.env ?? process.env), notes: string[] = [];
   const r = gh(["pr", "list", "--repo", o.slug, "--state", "open", "--json", "number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName,title", "--limit", "500"]);
   const list = r.rc === 0 ? parseJson<{ number?: number; title?: string; headRefName?: string; body?: string; url?: string; headRepositoryOwner?: { login?: string }; isDraft?: boolean; headRefOid?: string; baseRefName?: string }[]>(r.stdout) : null;
   if (!Array.isArray(list)) return { error: `could not read the open pull requests of ${o.slug} (gh pr list ended with ${r.rc}), so nothing was started. Next: gh auth status, then start again` };
-  const owner = origin.split("/")[0]!.toLowerCase(), hit = list.find((p) => (p.headRepositoryOwner?.login ?? "").toLowerCase() === owner && coveredIssues(o.slug, [p]).has(o.number));
+  const owner = origin.split("/")[0]!.toLowerCase(), hit = list.find((p) => (p.headRepositoryOwner?.login ?? "").toLowerCase() === owner && ((!!o.known && p.url === o.known) || coveredIssues(o.slug, [p]).has(o.number)));
   if (!hit) return null;
   // CONTINUE-ANYWHERE: the receipt comments, read once and only when needed (a fresh checkout or another machine has no run folder to read). Anyone can
   // post a comment with the run marker, and its holds become the next run's task, so a comment counts only when the pull request's author or the
@@ -2418,7 +2418,7 @@ export function recordEnd(record: string, runId: string, e: Omit<RunEnd, "ev" | 
     const host = rawHostId(), p = listRuns(record).find((x) => x.start.run_id === runId && x.start.host_id === host);
     if (!p) return;
     const at = [join(p.start.path, ".loki", "runs", runId), join(record, "runs", runId)].find((d) => existsSync(join(d, "events.jsonl"))), ev = at ? readEvents(join(at, "events.jsonl")) : [];
-    if (p.end && (ev.at(-1)?.ts ?? "") <= p.end.ended_at) return; // its log holds nothing newer than its end line
+    if (p.end && (ev.at(-1)?.ts ?? "") <= p.end.ended_at && p.end.pr_url === e.pr_url) return; // its log holds nothing newer than its end line
     appendRun(record, { ev: "end", run_id: runId, host_id: host, ended_at: new Date().toISOString(), ...e });
     const ref = workRefOfLog(ev); if (ref) saveWorkRecord(record, ref, (w) => w); // the work record, built again with this run in it
     const n = p.start.issue;
@@ -2501,11 +2501,12 @@ export async function runThere(dir: string, args: readonly string[], env: NodeJS
   gl[own] = was; return rc;
 }
 const runsIn = (checkout: string, runId: string): string => join(checkout, ".loki", "runs", runId);
-/** Whether a stopped attempt can go on where it ran: its folder, its branch and an intact log with a settled stage are there, and nothing runs it now. */
+/** Whether a stopped attempt can go on where it ran: its folder, its branch and an intact log with a settled stage are there, and nothing runs it now. A
+ *  part of a program never does by itself (only its log carries a program's change id): the program starts it again. */
 export function canGoOn(a: WorkAttempt): boolean {
   if (!a.checkout || !existsSync(join(runsIn(a.checkout, a.run_id), "events.jsonl"))) return false;
   try {
-    const it = findInterrupted(a.checkout, a.run_id, true); if (!it) return false;
+    const it = findInterrupted(a.checkout, a.run_id, true), change = String(it?.events.find((e) => e.type === "run.started")?.data["change_id"] ?? ""); if (!it || change.startsWith("program-")) return false;
     const rp = resumePoint(it.events); safeGit(a.checkout, ["rev-parse", "--verify", "-q", `refs/heads/loki/${a.run_id}`]);
     return rp.ok ? rp.skip.length > 0 : false;
   } catch { return false; }
@@ -2518,8 +2519,13 @@ async function goOn(record: string | null, a: WorkAttempt, flags: readonly strin
   if (id && !id.ok) { say(id.error); return { code: 2, began: false }; }
   const code = await runThere(dir, ["--resume", a.run_id, ...flags], base ? { ...(id as { env: NodeJS.ProcessEnv }).env, [ISOLATED]: dir, LOKI_KEEP_RUN_BRANCH: "1", [RECORD_END_ENV]: "parent" } : {});
   const began = statSync(log).size !== was;
-  if (base && began) say(finishManaged(base, dir, a.run_id).line);
+  if (base && (began || code === 0)) process.stderr.write(`${finishManaged(base, dir, a.run_id).line}\n`);
   return { code, began };
+}
+/** Whether an attempt finished and only its pull request could not be opened (the push failed): it is published, never built again. */
+function unpublished(a: WorkAttempt | undefined): a is WorkAttempt {
+  if (a?.ended !== "finished" || !a.checkout) return false; const dir = runsIn(a.checkout, a.run_id), np = readEvents(join(dir, "events.jsonl")).findLast((e) => e.type === "run.completed")?.data["not_proven"];
+  return Array.isArray(np) && np.some(publishableNote) && !readPublished(dir);
 }
 /** The attempts of a goal or an issue that only this folder knows (no record could be made, or they are older than it) join the record's own. */
 function withLocalRuns(w: WorkRecord, ref: WorkRef, repoDir: string): WorkRecord {
@@ -2551,7 +2557,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   else if (!forge?.slug) w = { ...w, pr: null, items: [] };
   if (forge && m) {
     if (!w.claim?.live) { const c = readClaimRef(Number(m[2]), o.sh ?? claimSh(o.repoDir, forge.origin)); if (c && !("error" in c) && c.machine !== machineId()) w = { ...w, claim: asClaim(c, new Date()) }; } // this machine's own is judged by its lease
-    const r = forge.slug ? readOpenPr({ repoDir: o.repoDir, slug: m[1]!, number: Number(m[2]), ...(o.gh ? { gh: o.gh } : {}) }) : null;
+    const r = forge.slug ? readOpenPr({ repoDir: o.repoDir, slug: m[1]!, number: Number(m[2]), known: w.pr?.url ?? null, ...(o.gh ? { gh: o.gh } : {}) }) : null;
     if (r && "error" in r) { say(r.error); return 2; }
     for (const n of r?.notes ?? []) say(n);
     if (r && !r.empty) { open = r; w = withOpenPr(w, r); }
@@ -2564,6 +2570,11 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   const decide = (asked: string | null = null): NextStep => nextStep(w, { fresh: o.fresh, no_pr: o.noPr, asked_sha256: asked });
   let s = decide(); if (s.kind === "wait" || s.kind === "already_done") s = decide((o.asked ?? (() => askedNow(key)))()); // an issue edited since is new work
   const spent = spentSay(w); if (spent && !o.json && !o.said) say(`${spent}.`);
+  const last = w.attempts.at(-1);
+  if (s.kind === "start" && !o.fresh && !o.noPr && unpublished(last)) {
+    say(`Run ${last.run_id} is finished, only its pull request could not be opened, so that is done now. To ${again}`);
+    const r = await goOn(o.record, last, o.flags ?? [], say); if (r.code !== 2 && r.code !== 3) return r.code; // 2 and 3: there was nothing it could publish
+  }
   if (s.kind === "continue_attempt") {
     const a = w.attempts.find((x) => x.run_id === (s as { run_id: string }).run_id)!; say(`${s.say}. To ${again}`);
     const r = await goOn(o.record, a, [...(o.noPr ? ["--no-pr"] : []), ...(o.flags ?? [])], say); if (r.began) return r.code;
@@ -2612,7 +2623,7 @@ export function runEndFacts(runDir: string): { verdict: string | null; prUrl: st
       if (e.type === "run.completed") { if (typeof e.data?.["verdict"] === "string") verdict = e.data["verdict"] as string; if (typeof e.data?.["pr_url"] === "string" && e.data["pr_url"]) prUrl = e.data["pr_url"] as string; }
     }
   } catch { /* no events: nothing ran */ }
-  return { verdict, prUrl, baseSha };
+  return { verdict, prUrl: prUrl ?? readPublished(runDir)?.url ?? null, baseSha };
 }
 
 /** The base a managed worktree may be removed through: the record's own mirror.git, or a user checkout registered in the record. Never whatever

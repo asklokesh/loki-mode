@@ -34,7 +34,8 @@
 #             mean fix rounds, without = off + nothing to read, unknown and no-copy counted apart; CM3 LOKI_COMPARE_ID pairs; CM4 the outcomes arm
 #             from outcomes-brief.json with merged as delivered from outcomes.jsonl, loki runs --compare table, a bad name exits 1
 #   contracts W1-W8 (util/work_record.ts): one key per change, a stopped, crashed, older or behind-a-refusal run continued, an open pull request continued
-#             ready or draft, merged with items, closed, --fresh, a person's items, a live and a dead claim, stored 0600 and rebuilt; TR1 (safe_git.ts
+#             ready or draft, merged with items, closed, --fresh, a person's items, a live and a dead claim, stored 0600 and rebuilt; W9 W10 a crash
+#             after it was stored is seen, the same request reads as the same text; TR1 (safe_git.ts
 #             resultTree) one tree id before and after the commit; CK1 (check_result.ts findCheck) a result by tree and command, no value stored; RR1
 #             (hold_labels.ts runResultOf) how a run ended and the cause of each item; RP1 loki-ts/scripts/replay.ts (no network, key or write)
 #
@@ -58,6 +59,11 @@
 #   P16 claimKeeper held: always true                              -> K11 red
 #   P17 dropClaim: the claim that a late heartbeat wrote is left   -> K8 red
 #   P18 engine10-push.sh pr-close --ready: drafts only             -> K13 red
+#   P20 loadWorkRecord: a stored record is never built again       -> W9 red
+#   P21 nextStep: an edited issue still waits for the answer       -> W6 red
+#   P22 workOf: the request compared by the issue file's bytes     -> W10 red
+#   P35 readOpenPr: only the issue's number is looked for          -> CA8 red
+#   P36 listRuns: the first end line of a run is kept              -> E1 red
 #   P19 autonomy/loki: the merge call without --match-head-commit  -> K9 red
 # Contracts (2026-12-20, each planted alone in a copy of the tree; the copy with no plant is green):
 #   P23 nextStep: an edited issue text ends the match             -> W2 red
