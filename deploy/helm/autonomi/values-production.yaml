@@ -21,7 +21,7 @@ controlplane:
   podAnnotations:
     prometheus.io/scrape: "true"
     prometheus.io/port: "47821"
-    prometheus.io/path: "/metrics"
+    prometheus.io/path: "/v1/metrics" # needs the owner token as a bearer token: give it to the scrape job
 
 # The worker is a run-to-completion Job (one build per release). replicas /
 # autoscaling do not apply and are intentionally omitted. Concurrent builds =

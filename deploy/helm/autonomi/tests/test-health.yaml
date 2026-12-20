@@ -17,7 +17,7 @@ spec:
         - "-c"
         - |
           response=$(curl --fail --silent --show-error --max-time 10 \
-            "http://{{ include "autonomi.fullname" . }}-controlplane:{{ .Values.service.port }}/api/status")
+            "http://{{ include "autonomi.fullname" . }}-controlplane:{{ .Values.service.port }}/health")
           echo "$response"
           # Verify response looks like valid JSON (starts with '{' and ends with '}')
           echo "$response" | grep -q '^{.*}$' || exit 1

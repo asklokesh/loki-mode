@@ -208,7 +208,7 @@ For production deployments, use certificates from a trusted CA:
 2. Configure network policies or iptables rules
 3. Use a reverse proxy (nginx, Envoy) for additional security headers
 4. Review the Hub's actions (`GET /v1/audit`) and each run's event log (`.loki/runs/<id>/events.jsonl`)
-5. Monitor `/metrics` endpoint for unexpected traffic patterns
+5. Monitor the `/v1/metrics` endpoint for unexpected traffic patterns
 
 ## Troubleshooting
 

@@ -34,7 +34,7 @@ loki dashboard start --port 8080
 loki dashboard open
 ```
 
-Default URL: `http://localhost:47821`
+Default URL: `http://127.0.0.1:47821`
 
 The Control Plane (`loki dashboard` with no flags, port 47821) also comes up with `loki start`, restarts itself after a crash, and stays down after `loki dashboard stop` until the next `loki start`. Its Settings page has Restart and Stop. See [docs/control-plane-migration.md](https://github.com/asklokesh/loki-mode/blob/main/docs/control-plane-migration.md).
 
@@ -114,11 +114,11 @@ Keyboard shortcut: `Cmd+0`
 
 ### Prometheus Metrics
 
-The dashboard exposes a `/metrics` endpoint compatible with Prometheus, Grafana, and other monitoring systems. 9 metrics are available covering session status, iterations, tasks, agents, cost, events, and uptime.
+The dashboard exposes a `/v1/metrics` endpoint compatible with Prometheus, Grafana, and other monitoring systems. 9 metrics are available covering session status, iterations, tasks, agents, cost, events, and uptime.
 
 ```bash
 # Fetch metrics
-curl http://localhost:47821/v1/metrics
+curl -H "Authorization: Bearer $(cat ~/.loki/control/token)" http://127.0.0.1:47821/v1/metrics
 
 # Or via CLI
 loki metrics prometheus
@@ -190,7 +190,7 @@ loki dashboard open
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LOKI_CONTROL_HOST` | 127.0.0.1 | Bind address of the Control Plane (needs `LOKI_CONTROL_TOKEN` when not loopback) |
-| `LOKI_CONTROL_TOKEN` | - | Owner token; with it set every `/v1/*` request needs `Authorization: Bearer <token>` |
+| `LOKI_CONTROL_TOKEN` | the token in `~/.loki/control/token` | Owner token; every `/v1/*` request needs `Authorization: Bearer <token>` |
 
 `LOKI_TLS_CERT`, `LOKI_TLS_KEY` and `LOKI_DASHBOARD_CORS` belonged to the removed classic server and are not read. The Control Plane has no TLS of its own; put a TLS proxy in front of it.
 
@@ -198,10 +198,11 @@ loki dashboard open
 
 ## API Integration
 
-The dashboard reads the Control Plane's `/v1/*` API on the same port (47821 by default):
+The dashboard reads the Control Plane's `/v1/*` API on the same port (47821 by default). Every call needs your token, which is in `~/.loki/control/token`:
 
 ```javascript
-const runs = await fetch('http://localhost:47821/v1/runs').then(r => r.json());
+const token = (await readFile(`${homedir()}/.loki/control/token`, 'utf8')).trim(); // node:fs/promises, node:os
+const runs = await fetch('http://127.0.0.1:47821/v1/runs', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json());
 ```
 
 Live updates come over Server-Sent Events at `GET /v1/stream`; the old WebSocket at `/ws` answers 410.
@@ -233,7 +234,7 @@ loki dashboard status
 loki dashboard start
 
 # Check status endpoint
-curl http://localhost:47821/v1/runs
+curl -H "Authorization: Bearer $(cat ~/.loki/control/token)" http://127.0.0.1:47821/v1/runs
 ```
 
 ### Connection Refused

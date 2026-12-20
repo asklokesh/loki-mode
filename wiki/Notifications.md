@@ -36,7 +36,7 @@ In addition to external webhooks, Loki Mode includes a built-in notification tri
 Triggers were stored in `.loki/notifications/triggers.json`; nothing reads that file now (the checker that read it was removed). The HTTP routes for triggers and acknowledgements belonged to the removed classic server and answer 410 on the Control Plane. Notifications derived from run events are at `GET /v1/notifications`:
 
 ```bash
-curl http://localhost:47821/v1/notifications
+curl -H "Authorization: Bearer $(cat ~/.loki/control/token)" http://127.0.0.1:47821/v1/notifications
 ```
 
 ### Dashboard UI

@@ -2,7 +2,7 @@
 
 Complete REST API documentation for Loki Mode.
 
-**#677:** the classic FastAPI server this page documents was removed. The Control Plane is the only API server (`/v1/*`, see docs/control-plane-migration.md); it answers the legacy `/api/*` paths listed here itself, mapping, 410 or 501 per route. The list below is kept as a record of the removed server (audited against its source on 2026-04-26).
+**#677:** the classic FastAPI server this page documents was removed. The Control Plane is the only API server (`/v1/*`, see docs/control-plane-migration.md). The `/api/*` and `/metrics` paths listed here are no longer answered. The list below is kept as a record of the removed server (audited against its source on 2026-04-26).
 
 ---
 
