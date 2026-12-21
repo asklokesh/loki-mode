@@ -466,6 +466,8 @@ loki verify --url https://todo.example.com
 
 - `loki start` runs first. Only a start that exits 0 reaches the deploy; a non-zero start prints `not deploying` and returns its own code.
 - `--deploy` runs `loki deploy --execute` with `--destination`, `--canary`, `--env-file`, `--domain`, `--health-url`, `--health-match` and `--auto-rollback` passed through. The deploy still refuses without a VERIFIED receipt for this exact HEAD.
+- The deploy is its own step in TypeScript (`loki-ts/src/ship`). It starts after the build and every check session has ended. Provider logins in the environment (`VERCEL_TOKEN`, `FLY_API_TOKEN`, `NETLIFY_AUTH_TOKEN`, `CLOUDFLARE_API_TOKEN`, `WRANGLER_*` tokens and the like) are taken out of the environment before the build starts, so no model session and no check command of the run can read them, and they come back only in the environment of the provider command the deploy step starts. They are not written to any record. Loki does not mint a short-lived token for the provider; if you want one, set it for the one command (`FLY_API_TOKEN=$(fly tokens create deploy -x 1h) loki start ... --deploy`).
+- `--workspace` and `--deploy` can be combined: see `docs/WORKSPACES.md`.
 - With `--deploy`, `--env-file` is the deploy env file (key names are recorded, values are not), not a config file.
 - `--github` runs `loki github publish` after a deploy that exited 0. A failed deploy skips it.
 - A flag value that starts with `-` exits 2. The deploy-only flags without `--deploy` exit 2.

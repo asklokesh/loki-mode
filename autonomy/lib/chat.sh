@@ -428,7 +428,7 @@ _chat_workspace_run() {
     return 0
 }
 
-# /deploy: loki deploy --execute after an explicit y. The gates (VERIFIED HEAD-anchored receipt, clean tree, policy) stay in cmd_deploy.
+# /deploy: loki deploy --execute after an explicit y. The gates (VERIFIED HEAD-anchored receipt, clean tree, policy) stay in the deploy step (loki-ts/src/ship/gate.ts).
 _chat_deploy() {
     local loki="$1"; shift
     local ans=""

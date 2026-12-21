@@ -8,7 +8,7 @@
 # that gets appended into a PR body. It is sourced by autonomy/loki (cmd_github
 # and its other PR sites; the removed autonomy/run.sh PR sites were the other
 # caller) so every PR surface renders a byte-identical, correct receipt.
-# Mirrors the contract of git-pr-advisory.sh.
+# Print-only: it never pushes and never creates a pull request.
 #
 # HONESTY GATE (R-HON-1): the ONLY input that may produce a green/VERIFIED claim
 # is honesty.headline == "VERIFIED" read from the redacted proof.json. The

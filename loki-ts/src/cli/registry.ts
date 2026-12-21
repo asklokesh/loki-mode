@@ -297,7 +297,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("next", "FOLD", "bash", "Run the right next step", "Guided flow", { migrate: "loki status" }),
   cmd("logs", "FOLD", "bash", "Tail recent log output", "Engine-neutral", { migrate: "loki status" }),
   cmd("ship", "REMOVED", "bash", "Ship the verified result", "Delivery", { migrate: "Use: loki deploy" }),
-  cmd("deploy", "KEEP", "bash", "Deploy the built product", "Delivery"),
+  cmd("deploy", "KEEP", "bun", "Deploy the built product", "Delivery"),
   cmd("import", "REMOVED", "bash", "Import issues or specs", "Spec intake", { migrate: "Use: loki start <ref or file>" }),
   cmd("github", "HIDE", "bash", "GitHub integration", "Integration"),
   cmd("issue", "REMOVED", "bash", "Work an issue", "Issue-mode", { migrate: "Use: loki start owner/repo#N", positionals: [{ name: "ref", type: "dynamic", dynamic: "issues" }] }),
