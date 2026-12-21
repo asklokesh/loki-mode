@@ -18,7 +18,7 @@ import { effectiveVerdict } from "../integrity.ts";
 import { runFolderOf } from "../repos.ts";
 import { DISPLAY_TYPES, displayFacts, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
-import { costPerVerified, outcomeClass } from "./stats.ts";
+import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { unnamedFolders } from "./workspace.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
@@ -193,9 +193,9 @@ export function listWork(db: Db, q: WorkQuery) {
   // How much was verified, and what that cost: stats.ts outcomeClass and costPerVerified, the ones every report uses, over pieces of work instead of runs. A piece is its
   // newest attempt with the cost of all of them, so work that never became verified counts against the cost of what did.
   const priced = shown.map((w) => ({ ...w.latest, costUsd: w.list.every((r) => typeof r.costUsd === "number") ? w.list.reduce((n, r) => n + r.costUsd!, 0) : null }));
-  const done = priced.filter((r) => r.endedAt), per = costPerVerified(done), r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
+  const done = priced.filter((r) => r.endedAt), per = costPerVerified(labelVersions(db, done)), r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
   const results = {
-    since: q.since ?? null, pieces: shown.length, ended: done.length, running: shown.length - done.length, verified: per.verified_runs, unchecked: done.filter((r) => outcomeClass(r) === "unchecked").length,
+    since: q.since ?? null, pieces: shown.length, ended: done.length, running: shown.length - done.length, verified: done.filter((r) => outcomeClass(r) === "verified").length, unchecked: done.filter((r) => outcomeClass(r) === "unchecked").length,
     spend_usd: r6(priced.reduce((n, r) => n + (r.costUsd ?? 0), 0)), unpriced: priced.filter((r) => r.costUsd === null).length, cost_per_verified_usd: per.value, cost_per_verified_n: per.n,
   };
 

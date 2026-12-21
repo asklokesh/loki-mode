@@ -27,6 +27,7 @@ import { dirname, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { lokiDir as defaultLokiDir } from "../util/paths.ts";
 import { readOutcomes, recordDir, repoId } from "../util/repo_record.ts";
+import { byLabelVersion, labelVersionOf } from "../engine10/types.ts";
 
 // Read-only: the current autonomy level from .loki/policies.json (JSON only).
 // Missing, unparseable or unknown level is null (no level set), never a guess.
@@ -138,13 +139,15 @@ export function computePathSeals(lokiDir: string, repoDir: string = dirname(loki
   } catch {
     return [];
   }
-  for (const id of ids) {
-    let d: { verdict?: unknown; base_sha?: unknown; head_sha?: unknown };
+  const read = ids.flatMap((id) => {
     try {
-      d = JSON.parse(readFileSync(join(dir, id, "receipt.json"), "utf8"));
+      return [{ id, d: JSON.parse(readFileSync(join(dir, id, "receipt.json"), "utf8")) as { verdict?: unknown; base_sha?: unknown; head_sha?: unknown } }];
     } catch {
-      continue;
+      return [];
     }
+  });
+  // A label counts only beside labels of the same definition (#939): the newest one there is.
+  for (const { id, d } of byLabelVersion(read, (r) => labelVersionOf(r.d))[0]?.rows ?? []) {
     const base = typeof d.base_sha === "string" ? d.base_sha.trim() : "", head = typeof d.head_sha === "string" ? d.head_sha.trim() : "";
     if (!SHA.test(base) || !SHA.test(head) || base === head) continue;
     let names: string;

@@ -25,7 +25,7 @@
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { currentLabel } from "../engine10/types.ts";
+import { byLabelVersion, currentLabel, labelVersionOf, labelVersionWords } from "../engine10/types.ts";
 
 export const SCHEMA_VERSION = 2 as const;
 
@@ -65,6 +65,8 @@ export type TrustRun = {
   started_at: string | null;
   /** receipt.verdict as sealed, or null when the receipt carries none. */
   verdict: string | null;
+  /** The definition that verdict was decided under; 0 for a receipt from before the labels had a version. */
+  label_definition_version: number;
   checks_passed: number;
   checks_failed: number;
   checks_not_run: number;
@@ -105,6 +107,8 @@ export type TrustTrajectory = {
   improving_axes: AxisKey[];
   regressing_axes: AxisKey[];
   series: TrustRun[];
+  /** Receipts of older label definitions, each counted by itself; absent when every receipt has the same one. Nothing above includes them. */
+  older_label_versions?: { label_definition_version: number; runs: number; labels: LabelCounts }[];
   notes: string[];
   outcome_effort: OutcomeEffort;
   /** Advisory earned-autonomy verdict. Never written to the policy file. */
@@ -174,6 +178,7 @@ function runFromReceipt(name: string, r: Record<string, unknown>): TrustRun {
     run_id: runId,
     started_at: startedAt(runId),
     verdict: v ? v : null,
+    label_definition_version: labelVersionOf(r),
     checks_passed: passed,
     checks_failed: failed,
     checks_not_run: notRun,
@@ -314,7 +319,10 @@ export function outcomeEffort(series: TrustRun[]): OutcomeEffort {
 }
 
 export function computeTrajectory(lokiDir: string, currentLevel: AutonomyLevel | null = null): TrustTrajectory {
-  const { runs, without } = loadRuns(lokiDir);
+  const { runs: every, without } = loadRuns(lokiDir);
+  const versions = byLabelVersion(every, (r) => r.label_definition_version);
+  const runs = versions[0]?.rows ?? [];
+  const older = versions.slice(1).map((g) => ({ label_definition_version: g.version, runs: g.rows.length, labels: countLabels(g.rows) }));
   const axes = {} as Record<AxisKey, AxisDirection>;
   for (const axis of AXIS_ORDER) axes[axis] = directionForAxis(axis, runs.map((r) => axisValue(axis, r)));
   const insufficient = runs.length < 2;
@@ -323,8 +331,10 @@ export function computeTrajectory(lokiDir: string, currentLevel: AutonomyLevel |
   const notes: string[] = [];
   if (insufficient) notes.push(`not enough history yet: ${runs.length} receipt(s), need 2+ to show a trend`);
   if (without > 0) notes.push(`${without} run folder(s) have no readable receipt.json (stopped before seal) and are not counted`);
+  for (const o of older) notes.push(`${o.runs} receipt(s) ${labelVersionWords(o.label_definition_version)} are counted apart: ${fmtLabels(o.labels)}`);
   return {
     schema_version: SCHEMA_VERSION,
+    ...(older.length > 0 ? { older_label_versions: older } : {}),
     generated_at: new Date().toISOString(),
     loki_dir: lokiDir,
     source: join(lokiDir, "runs", "*", "receipt.json"),

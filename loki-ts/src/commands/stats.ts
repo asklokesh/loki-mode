@@ -17,6 +17,7 @@ import { lokiDir } from "../util/paths.ts";
 import { isGroupCostRecord } from "../metrics/kpis.ts";
 import { BOLD, YELLOW, NC } from "../util/colors.ts";
 import { readEvents } from "../engine10/events.ts";
+import { labelVersionOf, labelVersionWords } from "../engine10/types.ts";
 import { contextRecallMedian } from "../util/context_pack.ts";
 import { quoteAccuracy } from "../runner/router/cost_preview.ts";
 import { projectRun } from "../../../packages/control-plane/src/server/runs.ts";
@@ -471,7 +472,7 @@ function renderText(a: Aggregated, showEfficiency: boolean): string {
 // GET /v1/stats/outcomes reports for the same runs.
 
 type Outcome = ReturnType<typeof computeOutcomes>;
-type LocalRun = ReturnType<typeof projectRun>;
+type LocalRun = ReturnType<typeof projectRun> & { labelVersion: number };
 
 function localRuns(loki: string, since: string | null): LocalRun[] {
   const dir = join(loki, "runs");
@@ -481,7 +482,7 @@ function localRuns(loki: string, since: string | null): LocalRun[] {
     const evs = readEvents(join(dir, id, "events.jsonl"));
     if (evs.length === 0) continue;
     const row = projectRun(evs, "local", id);
-    if (since === null || (row.startedAt !== null && row.startedAt >= since)) out.push(row);
+    if (since === null || (row.startedAt !== null && row.startedAt >= since)) out.push({ ...row, labelVersion: labelVersionOf(evs.find((e) => e.type === "run.started")?.data) });
   }
   return out;
 }
@@ -525,6 +526,8 @@ function renderOutcomes(rows: LocalRun[], json: boolean, loki: string): string {
   lines.push(...outcomeLines(report, "  "));
   lines.push(`  ${padRight("Context recall (median)", 24)}${padRight(cr.median === null ? nm : `${(cr.median * 100).toFixed(1)}%`, 22)}n=${cr.n} of the last ${cr.runs_considered} sealed runs`);
   lines.push(`  ${padRight("Quote accuracy", 24)}${padRight(qa.n === 0 ? nm : `${qa.within_range} of ${qa.n} in range, median error ${Math.round((qa.median_abs_pct_error ?? 0) * 100)}%`, 22)}n=${qa.n} of the last 50 sealed runs`);
+  const apart = "by_label_version" in report ? Object.entries(report.by_label_version ?? {}).sort(([a], [b]) => Number(b) - Number(a)).slice(1) : [];
+  for (const [v, o] of apart) lines.push(`  Counted apart, ${labelVersionWords(Number(v))}: ${o.runs_finished} finished, cost per VERIFIED run ${o.cost_per_verified_usd.value === null ? nm : `$${o.cost_per_verified_usd.value}`}`);
   const repos = Object.entries(report.by_repo);
   if (repos.length > 1) for (const [repo, o] of repos) lines.push("", `${BOLD}${repo}${NC}`, ...outcomeLines(o, "  "));
   return lines.join("\n");

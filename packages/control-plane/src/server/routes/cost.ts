@@ -6,7 +6,7 @@ import type { Db } from "../../db/migrate.ts";
 import { projectRepos, runs, teamRepos } from "../../db/schema.ts";
 import { orgRepos, teamRepoList } from "../../db/tenancy.ts";
 import type { RouteCtx } from "./index.ts";
-import { costPerVerified } from "./stats.ts";
+import { costPerVerified, labelVersions } from "./stats.ts";
 
 // B3 BUDGETS AND METERING. Period usage for a budget check (GET /v1/cost/usage) and a metering statement (GET /v1/cost/metering), both from the
 // runs table by SQL aggregates over a started_at range (index runs_started), never by loading the rows: at 5000 runs in a period, one range scan
@@ -163,7 +163,7 @@ export function mount(ctx: RouteCtx): void {
   // L002: verified_runs and usd_per_verified come from stats.ts costPerVerified, the one cost-per-VERIFIED definition (plain VERIFIED only, finished priced runs).
   ctx.app.get("/v1/cost/repos", (c) => {
     const g = new Map<string, Run[]>();
-    for (const r of ctx.db.select().from(runs).all()) {
+    for (const r of labelVersions(ctx.db, ctx.db.select().from(runs).all())) {
       const k = r.originRepo ?? "(unknown)";
       g.set(k, [...(g.get(k) ?? []), r]);
     }
