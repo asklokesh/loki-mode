@@ -425,4 +425,14 @@ for m in $(grep -ohE '(from|import) dashboard\.[a-z_]+' "$ROOT"/autonomy/loki "$
 done
 [ -z "$imp_bad" ] && ok "every dashboard module the bash CLI imports exists" || bad "the bash CLI imports a module that is not in the tree:$imp_bad"
 
+# #922 incident runbook for a reported false VERIFIED: the runbook names the 48 hour step and the calibration set, the report template exists and links to
+# it, the README links to both, and the dry run is recorded. Plant: delete the README line that links docs/INCIDENT-RUNBOOK.md, or change "48" in the runbook.
+rb_bad=""
+[ -f "$ROOT/docs/INCIDENT-RUNBOOK.md" ] || rb_bad="$rb_bad [no runbook]"
+grep -q 'Hour 48' "$ROOT/docs/INCIDENT-RUNBOOK.md" 2>/dev/null && grep -q 'tests/min/false-verified.sh' "$ROOT/docs/INCIDENT-RUNBOOK.md" && grep -q 'Where the public note goes' "$ROOT/docs/INCIDENT-RUNBOOK.md" || rb_bad="$rb_bad [runbook lacks the 48 hour step, the calibration row or the public note place]"
+grep -q 'docs/INCIDENT-RUNBOOK.md' "$ROOT/.github/ISSUE_TEMPLATE/false_verified.md" 2>/dev/null || rb_bad="$rb_bad [report template missing or does not link the runbook]"
+grep -q 'docs/INCIDENT-RUNBOOK.md' "$ROOT/README.md" && grep -q 'template=false_verified.md' "$ROOT/README.md" || rb_bad="$rb_bad [README does not link the runbook and the report template]"
+[ -s "$ROOT/docs/dev/incident-dry-run.md" ] || rb_bad="$rb_bad [dry run not recorded]"
+[ -z "$rb_bad" ] && ok "false VERIFIED runbook: the 48 hour step, the report template, the README link and the dry run record are all there" || bad "false VERIFIED runbook:$rb_bad"
+
 finish
