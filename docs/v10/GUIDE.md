@@ -561,7 +561,7 @@ receipt with no signing key configured (or a key that failed to load) reads
 | Provider | Cost measured | Spend cap enforced | Guardrail scan | Kill blocking enforced |
 |----------|---------------|--------------------|----------------|------------------------|
 | claude   | yes (provider-reported) | yes | native | yes |
-| opencode | no | no (cost not measured); wall clock limit still applies | yes | no |
+| opencode | estimated from the tokens it reports | no; wall clock limit still applies | yes | no |
 
 Claude Code is the default and the only Tier-1 provider. It runs through the
 `claude` CLI, or, for API-key users, through the Anthropic Agent SDK
@@ -580,7 +580,9 @@ new git hooks, and symlinks or paths outside the project (a `guard.violation`
 event). opencode has no sandbox flag. The scan is post-hoc rather than
 inline, so receipts still list `kill blocking not enforced` for opencode.
 
-For opencode, a run's Cost line reads `not measured` and the NOT PROVEN line
+For opencode, a run's cost comes from the tokens opencode reports for each step:
+opencode's own dollars when it gives them, else the tokens at Loki's price table
+(marked estimated), else `not measured` for a model with no known price. The NOT PROVEN line
 adds the literal entry `kill blocking not enforced`
 (`loki-ts/src/engine10/stages/seal.ts`). opencode is a supported
 engine10 provider (`loki-ts/src/runner/provider_opencode.ts`): install it with
@@ -598,7 +600,7 @@ with `opencode auth login`, choosing OpenRouter). With the key set,
 `opencode models openrouter` lists the OpenRouter models as
 `openrouter/<vendor>/<model>`; without it opencode reports
 `Provider not found: openrouter`. Loki passes the key through unchanged and
-runs `opencode run --auto -m <model> <prompt>`:
+runs `opencode run --auto -m <model> --format json <prompt>`:
 
 ```
 export OPENROUTER_API_KEY=sk-or-...

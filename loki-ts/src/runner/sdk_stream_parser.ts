@@ -34,6 +34,7 @@ import { recordAdvisorError } from "./router/advisor_probe.ts";
 import { lokiDirFor } from "../util/paths.ts";
 import { CONTINUED_AFTER_LIMIT_MARKER, neutralizeEngineMarkers } from "./retry_class.ts";
 import { redactSecrets } from "../util/redact.ts";
+import type { AdapterEvent } from "./types.ts";
 
 // A structural subset of the Agent SDK's SDKMessage union -- only the fields the
 // parser reads. Kept local (not imported from the SDK) so the parser is pure and
@@ -64,6 +65,7 @@ export interface StreamMsg {
   usage?: Record<string, unknown>;
   session_id?: string;
   result?: string; // SDKResultMessage.result (final assistant text summary)
+  structured_output?: unknown; // SDKResultSuccess.structured_output: the answer to Options.outputFormat
   permission_denials?: unknown; // SDKResultMessage.permission_denials: [{ tool_name, tool_use_id, tool_input }] refused by the permission layer
   // SDKAssistantMessage.error: 'rate_limit' | 'overloaded' | ... (structural
   // rate-limit signal). SDKRateLimitEvent carries rate_limit_info.
@@ -132,7 +134,7 @@ export interface ParserContext {
   hookEventsEnabled: boolean; // LOKI_HOOK_EVENTS != "off"
   requestedModel?: string; // the model the runner resolved for this call (P12-23); absent = no requested/downgrade fields
   // Live-output sink. The caller tees the same text to the terminal +
-  // iterationOutputPath + captured log (mirroring the bash `tee`). Default: stdout.
+  // the captured log (mirroring the bash `tee`). Default: stdout.
   write?: (s: string) => void;
   /** Called once, at the first frame carrying a session id, so a SIGKILL before stream end still leaves a resumable id (FC-IMPLEMENT-RESUME-STARTS-OVER). */
   onSessionId?: (id: string) => void;
@@ -644,6 +646,35 @@ export async function consumeSdkStream(
   }
 
   return { exitCode, sessionId: sessionId ?? seenSessionId, totalCostUsd, capturedText: captured, rateLimit, sawResult, truncated: guard.truncated || !sawResult, refused, refusedNoFallback, maxTurns, ...(stopped ? { stopped } : {}) };
+}
+/** One stream frame as the events of the agent contract (runner/types.ts AdapterEvent): the assistant's text, its tool calls, a question it asks through
+ *  AskUserQuestion, and the session's token totals from the result frame. Limits, file changes and the end of the turn come from agent_adapter.ts. Pure. */
+export function adapterEventsOf(m: StreamMsg): AdapterEvent[] {
+  const out: AdapterEvent[] = [];
+  if (m.type === "assistant") {
+    for (const b of m.message?.content ?? []) {
+      if (b["type"] === "text" && typeof b["text"] === "string" && b["text"].trim() !== "") out.push({ type: "message", text: b["text"] });
+      if (b["type"] !== "tool_use") continue;
+      const tool = String(b["name"] ?? ""), input = (b["input"] ?? {}) as Record<string, unknown>;
+      const what = redactSecrets(toolDesc(tool, input)).slice(0, 200);
+      out.push({ type: "tool_call", tool, ...(what ? { what } : {}) });
+      const asked = tool === "AskUserQuestion" ? (input["questions"] as Array<{ question?: unknown }> | undefined)?.[0]?.question : undefined;
+      if (typeof asked === "string") out.push({ type: "question", text: asked });
+    }
+  }
+  if (m.type === "result" && m.usage) {
+    const u = m.usage, model = Object.entries(m.modelUsage ?? {}).sort((a, b) => num(b[1]["outputTokens"]) - num(a[1]["outputTokens"]))[0]?.[0];
+    out.push({
+      type: "usage",
+      input_tokens: num(u["input_tokens"]),
+      output_tokens: num(u["output_tokens"]),
+      cache_read_tokens: num(u["cache_read_input_tokens"]),
+      cache_creation_tokens: num(u["cache_creation_input_tokens"]),
+      ...(model ? { model } : {}),
+      ...(typeof m.total_cost_usd === "number" ? { usd: m.total_cost_usd } : {}),
+    });
+  }
+  return out;
 }
 const BASH_WRITES = /\bsed\s+(?:-[A-Za-z]*i|--in-place)|(?:^|[^>&0-9])>>?\s*(?!\/dev\/null)[^\s&|]|\btee\b|\bpatch\b|\bgit\s+apply\b|\bperl\s+-[A-Za-z]*i/;
 

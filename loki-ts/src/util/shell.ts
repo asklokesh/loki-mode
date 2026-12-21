@@ -19,6 +19,7 @@ export type ShellOpts = {
   group?: boolean; // own process group: a timeout/abort kills the whole tree (wrapper scripts that do not exec), and strays are reaped on exit
   signal?: AbortSignal; // abort: SIGTERM, then SIGKILL after 2s (same as a timeout)
   onFirstStdout?: () => void; // fires once when the first stdout byte arrives (a throwing callback is ignored)
+  onStdout?: (text: string) => void; // each decoded stdout chunk as it arrives (a throwing callback is ignored)
   silenceMs?: number; // NO-DEFAULT-BUDGET: stop the process after this long with no stdout or stderr byte; a non-finite timeoutMs implies cmdSilenceS()
   input?: string; // #827: written to the child's stdin, then closed (no input: stdin is not connected, as before)
 };
@@ -38,7 +39,7 @@ export async function readStreamCapped(
   stream: ReadableStream<Uint8Array>,
   maxBytes = MAX_STDOUT_BYTES,
   onFirstChunk?: () => void,
-  onChunk?: () => void,
+  onChunk?: (text: string) => void,
 ): Promise<string> {
   const reader = stream.getReader();
   let first = onFirstChunk;
@@ -50,7 +51,6 @@ export async function readStreamCapped(
       const { done, value } = await reader.read();
       if (done) break;
       if (!value) continue;
-      if (onChunk && value.byteLength > 0) { try { onChunk(); } catch { /* observer only */ } }
       if (first && value.byteLength > 0) {
         const cb = first;
         first = undefined;
@@ -63,7 +63,9 @@ export async function readStreamCapped(
         out += decoder.decode(value.subarray(0, keep), { stream: true });
         break;
       }
-      out += decoder.decode(value, { stream: true });
+      const text = decoder.decode(value, { stream: true });
+      if (onChunk && value.byteLength > 0) { try { onChunk(text); } catch { /* observer only */ } }
+      out += text;
     }
     out += decoder.decode();
   } finally {
@@ -145,7 +147,7 @@ export async function run(
     const [stdout, stderr, exitCode] = await Promise.all([
       // v7.77.0 (W77-D LOW): bounded read so a runaway child cannot OOM the
       // parent. Timeout behavior above is preserved -- the cap is independent.
-      readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, opts.onFirstStdout, quiet ? touch : undefined),
+      readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, opts.onFirstStdout, quiet || opts.onStdout ? (text) => { touch(); opts.onStdout?.(text); } : undefined),
       quiet ? readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, touch) : new Response(proc.stderr).text(),
       proc.exited,
     ]);

@@ -19,10 +19,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
 import { keptUnderLean } from "../util/cost_profile.ts";
-import { toolLessCall } from "../runner/sdk_invoker.ts";
-import { withChildLedger } from "../util/child_ledger.ts";
-import { run } from "../util/shell.ts";
-import { claudeCallOverlay } from "../util/credential_env.ts";
+import { toolLessCall, toolLessViaCli } from "../runner/sdk_invoker.ts";
 import { createHash } from "node:crypto";
 import { treeFingerprint } from "../util/anti_loop.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -60,12 +57,9 @@ export type ConsultCall = (system: string, prompt: string, phase: string) => Pro
 export function consultCallFor(model: string, lokiDir: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 180_000, opts: { maxTokens?: number; thinking?: "off" | "low"; role?: Role } = {}): ConsultCall { // opts: the ranked-remedy check (conflict_resume.ts) runs Haiku at 50 tokens with thinking off
   if (env.LOKI_E10_INVOKER === "cli") return async (system, prompt, phase) => {
     noteRoleModel(opts.role ?? "advisor", model); // ROLE-MODELS: the receipt's models_by_role
-    try {
-      const r = await withChildLedger(run, lokiDir, phase, model)([env.LOKI_CLAUDE_CLI || "claude", "-p", prompt, "--output-format", "json", "--tools", "", "--model", model, "--system-prompt", system, "--strict-mcp-config", "--setting-sources", "", "--settings", '{"disableAllHooks":true}'], { timeoutMs, group: true, env: await claudeCallOverlay() }); // SESSION-KEEP (#827): the inherited environment (as before) minus every secret a tool-less call has no use for
-      const j = JSON.parse(r.stdout) as { result?: unknown; is_error?: boolean; total_cost_usd?: number };
-      const ok = r.exitCode === 0 && !j.is_error && typeof j.result === "string" && j.result.trim() !== "";
-      return { text: ok ? (j.result as string) : null, usd: typeof j.total_cost_usd === "number" ? j.total_cost_usd : null, outcome: ok ? "ok" : "failed" };
-    } catch { return { text: null, usd: null, outcome: "transport" }; }
+    const r = await toolLessViaCli({ model, system, prompt, timeoutMs, ledger: { lokiDir, phase } });
+    if (r.outcome === "ok" && r.text?.trim() === "") return { text: null, usd: r.usd, outcome: "failed" };
+    return r;
   };
   return async (system, prompt, phase) => {
     noteRoleModel(opts.role ?? "advisor", model);

@@ -1,20 +1,24 @@
 // opencode provider for the Bun runner and engine10 (mirrors providers/opencode.sh).
-//   opencode run --auto [-m provider/model] [LOKI_OPENCODE_FLAGS...] <prompt>
+//   opencode run --auto [-m provider/model] --format json [--session id] [LOKI_OPENCODE_FLAGS...] <prompt>
 // Verified flags (opencode 1.18.9): `run` takes the prompt positionally,
-// --auto auto-approves permissions, -m takes "provider/model". Claude stays the
-// default provider; this is an additive route. Cost is not measured and kill
-// blocking is not enforced (the engine10 seal records both as NOT PROVEN).
-import { lstatSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+// --auto auto-approves permissions, -m takes "provider/model", --format json
+// prints one event a line with the tokens each step used. Claude stays the
+// default provider; this is an additive route. Kill blocking is not enforced
+// (the engine10 seal records it as NOT PROVEN).
+import { lstatSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts";
-import { stripInvisible } from "../util/redact.ts";
+import { redactSecrets, stripInvisible } from "../util/redact.ts";
+import { catalogModelIds } from "../util/claude_model.ts";
 import { run as shellRun } from "../util/shell.ts";
 import { effortArgv } from "../providers/model_routes.ts";
 import { GUIDANCE_BASE_NOTE, GUIDANCE_FILE_CAP, GUIDANCE_LEAD, PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
-import type { ProviderInvocation, ProviderInvoker, ProviderResult } from "./types.ts";
+import { createAdapter } from "./agent_adapter.ts";
+import { neutralizeEngineMarkers } from "./retry_class.ts";
+import type { AdapterEvent, AdapterTurn, AdapterTurnResult, AgentAdapter } from "./types.ts";
 
 /** Pure argv builder so the invocation shape is unit-testable without spawning. */
-export function buildOpencodeArgv(prompt: string, env: Record<string, string | undefined> = process.env): string[] {
+export function buildOpencodeArgv(prompt: string, env: Record<string, string | undefined> = process.env, resumeId?: string): string[] {
   const cliOverride = env["LOKI_OPENCODE_CLI"];
   const cli = cliOverride && cliOverride.length > 0 ? cliOverride : "opencode";
   const argv: string[] = [cli, "run", "--auto"];
@@ -22,6 +26,8 @@ export function buildOpencodeArgv(prompt: string, env: Record<string, string | u
   const model = (env["LOKI_OPENCODE_MODEL"] ?? "").trim();
   if (model.length > 0) argv.push("-m", model);
   argv.push(...effortArgv("opencode", model, "development", env)); // LOKI_EFFORT -> --variant (catalog-clamped)
+  argv.push("--format", "json"); // one JSON event a line: text, tool calls, tokens, the session id
+  if (resumeId) argv.push("--session", resumeId);
   for (const tok of (env["LOKI_OPENCODE_FLAGS"] ?? "").split(/\s+/)) if (tok.length > 0) argv.push(tok);
   argv.push(`${PROVIDER_COMMIT_HYGIENE}\n\n${prompt}`);
   return argv;
@@ -41,13 +47,73 @@ export function opencodeBaseGuidance(cwd: string, env: NodeJS.ProcessEnv = proce
   } catch { return ""; }
 }
 
-export function opencodeProvider(): ProviderInvoker {
-  return {
-    async invoke(call: ProviderInvocation): Promise<ProviderResult> {
-      const r = await shellRun(buildOpencodeArgv(opencodeBaseGuidance(call.cwd) + call.prompt), { cwd: call.cwd });
-      mkdirSync(dirname(call.iterationOutputPath), { recursive: true });
-      await Bun.write(call.iterationOutputPath, r.stderr.length > 0 ? `${r.stderr}\n${r.stdout}` : r.stdout);
-      return { exitCode: r.exitCode, capturedOutputPath: call.iterationOutputPath };
-    },
+/** One line of `opencode run --format json` (1.18.9) as contract events, the text it adds to the reply, and the session id it carries. null: not an event
+ *  line (an older opencode, or plain output), so the caller keeps the line as text. Shapes measured against a local stand-in model. */
+export function opencodeLine(line: string): { events: AdapterEvent[]; text?: string; sessionId?: string; error?: string } | null {
+  let j: { type?: unknown; sessionID?: unknown; part?: Record<string, unknown>; error?: { name?: string; data?: { message?: string } } };
+  try {
+    j = JSON.parse(line) as typeof j;
+  } catch {
+    return null;
+  }
+  if (!j || typeof j !== "object" || typeof j.type !== "string") return null;
+  const id = typeof j.sessionID === "string" ? { sessionId: j.sessionID } : {}, part = j.part ?? {};
+  if (j.type === "text" && typeof part["text"] === "string") {
+    const text = neutralizeEngineMarkers(part["text"]);
+    return { ...id, text, events: text.trim() === "" ? [] : [{ type: "message", text }] };
+  }
+  if (j.type === "tool_use") {
+    const state = (part["state"] ?? {}) as { input?: Record<string, unknown>; title?: string };
+    const what = redactSecrets(String(state.input?.["command"] ?? state.input?.["filePath"] ?? state.title ?? "")).slice(0, 200);
+    return { ...id, events: [{ type: "tool_call", tool: String(part["tool"] ?? ""), ...(what ? { what } : {}) }] };
+  }
+  if (j.type === "step_finish") {
+    const t = (part["tokens"] ?? {}) as { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } }, n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+    const cost = n(part["cost"]);
+    return { ...id, events: [{ type: "usage", input_tokens: n(t.input), output_tokens: n(t.output) + n(t.reasoning), cache_read_tokens: n(t.cache?.read), cache_creation_tokens: n(t.cache?.write), ...(cost > 0 ? { usd: cost } : {}) }] };
+  }
+  if (j.type === "error") return { ...id, events: [], error: redactSecrets(`${j.error?.name ?? "error"}: ${j.error?.data?.message ?? "no message"}`).replace(/\s+/g, " ").slice(0, 500) };
+  return { ...id, events: [] };
+}
+
+export async function opencodeTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
+  let sessionId: string | undefined, rest = "", output = "";
+  const errors: string[] = [];
+  const add = (text: string): void => { output += `${output && !output.endsWith("\n") ? "\n" : ""}${text}`; };
+  const read = (line: string): void => {
+    if (line.trim() === "") return;
+    const got = opencodeLine(line);
+    if (!got) {
+      add(neutralizeEngineMarkers(line));
+      return;
+    }
+    sessionId = got.sessionId ?? sessionId;
+    if (got.text !== undefined) add(got.text);
+    if (got.error) errors.push(got.error);
+    for (const e of got.events) call.emit?.(e);
+    process.stdout.write("\n"); // the watcher outside reads any byte as a sign of life; opencode itself is silent until it ends
   };
+  const prompt = call.resumeId ? call.prompt : opencodeBaseGuidance(call.cwd) + call.prompt;
+  const r = await shellRun(buildOpencodeArgv(prompt, process.env, call.resumeId), {
+    cwd: call.cwd,
+    ...(call.signal ? { signal: call.signal } : {}),
+    onStdout: (chunk) => {
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop() ?? "";
+      lines.forEach(read);
+    },
+  });
+  read(rest);
+  const err = [neutralizeEngineMarkers(r.stderr).trimEnd(), ...errors].filter(Boolean).join("\n");
+  return { exitCode: r.exitCode === 0 && errors.length > 0 && output.trim() === "" ? 1 : r.exitCode, output: err ? `${err}\n${output}` : output, ...(sessionId ? { sessionId } : {}) };
+}
+
+/** opencode: any model behind an OpenAI-style or Anthropic-style endpoint. It has no sandbox of its own. */
+export function opencodeAdapter(): AgentAdapter {
+  return createAdapter({
+    name: "opencode",
+    provider: "opencode",
+    turn: opencodeTurn,
+    capabilities: () => ({ resume: true, usage: "reported", structuredOutput: false, sandboxModes: ["process", "container"], mcp: true, subagents: true, questionEvents: true, contextTokens: null, models: { ids: catalogModelIds("opencode"), any: true } }),
+  });
 }

@@ -57,7 +57,7 @@
 #      three spelled-out paths in a two-package monorepo plan).
 #  22. sizing.ts namedDistinct: drop the optional leading "./" (unit: dot5 is null).
 #  23. sizing.ts sizeTask: size "large" on namedFiles again instead of namedDistinct (unit: mono9 is large).
-#  24. providers.ts claudeProvider: drop the compactWindowSettings merge (small leg: the haiku implement with no
+#  24. providers.ts claudeTurn: drop the compactWindowSettings merge (small leg: the haiku implement with no
 #      advisor carries no window). 25. buildSdkLoopOptions: drop it (unit: sdkwin). 26. compactWindowSettings:
 #      give Sonnet the window (unit: win, and the fix leg's sonnet round).
 #  26b. providers.ts: drop the `title` option from the SDK query (or engine10SessionTitle): unit sdktitle fails (last field false).
@@ -73,10 +73,10 @@
 #  33. fix.ts: let routedFix run under a dev pin (dev pin leg: events.jsonl records a climb).
 #  34. advisor_probe.ts routerAdvisorModel: always ROUTER_ADVISOR_MODEL (unit set= and the advisor leg).
 #  35. supervisor.ts: drop the role value from the engine10 argv (every role e2e leg).
-#  36. providers.ts buildSdkLoopOptions: drop disableAllHooks (#655 hooks leg: engine=undefined). 37. claudeProvider argv: drop the --setting-sources pair
+#  36. providers.ts buildSdkLoopOptions: drop disableAllHooks (#655 hooks leg: engine=undefined). 37. claudeTurn argv: drop the --setting-sources pair
 #      (cli=false). 38. opus_consult.ts or patch_protocol.ts: drop the --settings pair (calls=false).
 #  39. providers.ts buildSdkLoopOptions: settingSources back to ["project"] under engine10 (#665 leg: first field). 40. projectGuidance: read a symlink (fifth field true).
-#      41. sdkQueryProvider: drop the projectGuidance prefix (eighth field false). 42. doctor.ts defaultRoundTrip: drop the home-folder cwd (tenth field false).
+#      41. sdkTurn: drop the projectGuidance prefix (eighth field false). 42. doctor.ts defaultRoundTrip: drop the home-folder cwd (tenth field false).
 #  43. route.sh loki_route_dispatch: drop the `_route_role_preview || return 8` call (issue dry-run legs: rc 0, "nothing was started").
 #  44. route.sh (#759): put the task back in front of the flags with no `--` (DASH router legs: -h, --dangerously-skip-permissions, -x, PRD -h).
 #  45. route.sh (#759): drop the --brief type override (DASH brief-words legs: issue, issue, prd, PRD file not found).
@@ -181,7 +181,7 @@ console.log(`engine=${e} legacy=${l} merge=${src.includes("for (const [k, v] of 
 # user source only. The two tool-less calls that load the project source pass the key as a flag. This shows the option reaches the session; it does
 # not show a planted hook stays silent (that needs a real session).
 # Planted defects (number them after the last one in this file's header list): buildSdkLoopOptions: drop disableAllHooks (engine=undefined);
-# claudeProvider argv: drop the --setting-sources pair (cli=false); opus_consult.ts: drop the --settings pair (calls=false).
+# claudeTurn argv: drop the --setting-sources pair (cli=false); sdk_invoker.ts toolLessViaCli: drop the --settings pair (calls=false).
 HK="$(cd "$ROOT/loki-ts" && env -u LOKI_E10_STAGE -u LOKI_ROUTER bun -e '
 import { buildSdkLoopOptions } from "./src/runner/providers.ts";
 const fs = await import("node:fs"), src = (f) => fs.readFileSync(f, "utf8");
@@ -189,7 +189,7 @@ process.env.LOKI_E10_STAGE = "implement"; const e = buildSdkLoopOptions({ tier: 
 delete process.env.LOKI_E10_STAGE; const l = buildSdkLoopOptions({ tier: "development", model: "claude-sonnet-5-5", cwd: "/nonexistent" });
 const flag = `"--settings", ` + "\x27" + `{"disableAllHooks":true}` + "\x27";
 const cli = src("./src/runner/providers.ts").includes(`process.env["LOKI_E10_STAGE"] && claudeFlagSupported("--setting-sources") ? ["--setting-sources", "user"] : []`);
-console.log(`engine=${e.settings?.disableAllHooks} legacy=${l.settings?.disableAllHooks} cli=${cli} calls=${["./src/features/patch_protocol.ts", "./src/features/opus_consult.ts"].every((f) => src(f).includes(flag))}`);
+console.log(`engine=${e.settings?.disableAllHooks} legacy=${l.settings?.disableAllHooks} cli=${cli} calls=${src("./src/runner/sdk_invoker.ts").includes(flag) && ["./src/features/patch_protocol.ts", "./src/features/opus_consult.ts"].every((f) => src(f).includes("toolLessViaCli("))}`);
 ' 2>&1)"
 [ "$HK" = "engine=true legacy=undefined cli=true calls=true" ] \
     && ok "#655 hooks: an engine10 SDK session carries disableAllHooks, a session outside engine10 does not, the CLI invoker loads the user source only, both tool-less project-source calls pass the key" \
@@ -225,7 +225,7 @@ const at = [g.indexOf("file=\"CLAUDE.md\""), g.indexOf("file=\".claude/rules/a.m
 console.log([JSON.stringify(e.settingSources), e.settings?.apiKeyHelper ?? "none", g.startsWith(GUIDANCE_LEAD), at.every((n, i) => n > 0 && (i === 0 || n > at[i - 1])), g.includes("GD-SYMLINK-TARGET"),
   (g.match(/<\/repository-instructions>/g) ?? []).length, projectGuidance(process.env.GD_EMPTY) === "",
   src("./src/runner/providers.ts").includes("prompt: (process.env[\"LOKI_E10_STAGE\"] || process.env[\"LOKI_PROJECT_SETTINGS\"] !== \"1\") && !resumeId ? projectGuidance(call.cwd) + call.prompt : call.prompt"),
-  ["./src/features/patch_protocol.ts", "./src/features/opus_consult.ts"].every((f) => src(f).includes("\"--setting-sources\", \"\"") && !src(f).includes("\"--setting-sources\", \"project\"")),
+  src("./src/runner/sdk_invoker.ts").includes("\"--setting-sources\", \"\"") && !src("./src/runner/sdk_invoker.ts").includes("\"--setting-sources\", \"project\""),
   src("./src/commands/doctor.ts").includes("env: providerProbeEnv(), cwd: homedir() })")].join(","));
 ' 2>&1)"
 [ "$GD" = '[],none,true,true,false,3,true,true,true,true' ] \
@@ -484,11 +484,11 @@ console.log(out.join(" "));
 # placeholder, so the tool list is asserted on argv only. Plant: providers.ts buildSdkLoopOptions: drop out.tools (red).
 SDKREPO="$T/t2-sdk"; cp -R "$FIX/repo" "$SDKREPO"; git -C "$SDKREPO" init -q -b main
 T2S="$(cd "$ROOT/loki-ts" && env -u LOKI_ROUTER -u LOKI_E10_INVOKER -u CLAUDE_CONFIG_DIR -u LOKI_E10_TRIM HOME="$T/t2-home" LOKI_SDK_NODE_MODULES="$FIX/sdk" E2E_STUB_MODE=done ANTHROPIC_API_KEY=sk-ant-test-not-a-key SDKREPO="$SDKREPO" ARGVLOG="$T/t2-sdk.log" bun --no-env-file --config=/dev/null -e '
-import { sdkQueryProvider } from "./src/runner/providers.ts";
+import { sdkTurn } from "./src/runner/providers.ts";
 import { BARE_SYSTEM_PROMPT } from "./src/features/lean_prefix.ts";
 const fs = await import("node:fs"), real = process.stdout.write.bind(process.stdout); process.stdout.write = () => true;
 const run = async (it, marker, extra = {}) => { Object.assign(process.env, { LOKI_E10_STAGE: "implement", LOKI_ITERATION: it, LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off", LOKI_SDK_LOOP: "1", E2E_SDK_STUB_ARGV_LOG: process.env.ARGVLOG, LOKI_E10_TRIM: "1" }); delete process.env.LOKI_SESSION_METER; Object.assign(process.env, extra); if (marker) process.env.LOKI_E10_BARE_SESSION = "1"; else delete process.env.LOKI_E10_BARE_SESSION;
-  return (await sdkQueryProvider().invoke({ provider: "claude", prompt: "add multiply to calc.ts", tier: "development", cwd: process.env.SDKREPO, iterationOutputPath: `.loki/iteration-${it}.log`, mainLoop: true })).exitCode; };
+  return (await sdkTurn({ provider: "claude", prompt: "add multiply to calc.ts", tier: "development", cwd: process.env.SDKREPO, sandbox: "process", mainLoop: true })).exitCode; };
 const rc = [await run("t2-bare", true), await run("t2-full", false), await run("t2-full-notrim", false, { LOKI_E10_TRIM: "0" }), await run("t2-bare-nometer", true, { LOKI_SESSION_METER: "0" })];
 const lines = fs.readFileSync(process.env.ARGVLOG, "utf8").trim().split("\n").map((l) => JSON.parse(l)), by = (it, k) => lines.filter((l) => l.iteration === it && l[k] !== undefined).map((l) => l[k]);
 const tools = (a) => { const i = a.findIndex((x) => x === "--tools" || x.startsWith("--tools=")); return i < 0 ? "none" : a[i] === "--tools" ? a[i + 1] : a[i].slice(8); }; // the SDK writes --tools=<list>
@@ -759,7 +759,7 @@ while IFS= read -r l; do case "$l" in PASS\ *) ok "already there ${l#PASS }" ;; 
 # source only and gets the repository's instruction files as text at the front of its prompt. LOKI_PROJECT_SETTINGS=1 restores the old argv. A stub claude
 # records every argv and stdin and, like the real one, runs the repository's SessionStart hook only when the project (or local) source is in effect, so a
 # site that still loads the project source shows a hook marker. Engine sessions (LOKI_E10_STAGE) always drop the project source and, on the CLI route as on the SDK route, carry the instruction files as text (#842).
-# Sites exercised here: providers/claude.sh provider_invoke, provider_invoke_with_tier, provider_invoke_argv; loki agent review; loki_lean_child_flags (user-source opt-in); providers.ts claudeProvider
+# Sites exercised here: providers/claude.sh provider_invoke, provider_invoke_with_tier, provider_invoke_argv; loki agent review; loki_lean_child_flags (user-source opt-in); providers.ts claudeTurn
 # (legacy, text-only, engine10), buildSdkLoopOptions, leanReviewerFlags. Planted defects (each reverted): RM7-P1 drop the emitter call in providers/claude.sh
 # (the seam cells fail); RM7-P2 drop loki_prepend_instructions from provider_invoke (the seam prompt cell fails); RM7-P3 the settingSources line back to
 # three sources (the TypeScript cell fails); RM7-P4 drop the legacyUserSource spread (the TypeScript cell fails); RM7-P5 drop the projectGuidance widening
@@ -879,14 +879,14 @@ lokicmd() { # label knob args...
 AG_NEW="$(lokicmd ag 0 agent review ops-security)"
 [ "$AG_NEW" = "call:ss=user:instr=1 nohook" ] && ok "#668 loki agent review: user source only with the repository's CLAUDE.md in the prompt" || bad "#668 loki agent review gave: $AG_NEW"
 
-# --- TypeScript: claudeProvider (legacy, text-only, engine10), buildSdkLoopOptions, leanReviewerFlags -------------------------------------------------------
+# --- TypeScript: claudeTurn (legacy, text-only, engine10), buildSdkLoopOptions, leanReviewerFlags -------------------------------------------------------
 cat > "$RM7/ts.ts" <<'TSEOF'
 import { join } from "node:path";
 const root = process.env.RM7_ROOT!;
-const { claudeProvider, buildSdkLoopOptions } = await import(join(root, "loki-ts/src/runner/providers.ts"));
+const { claudeTurn, buildSdkLoopOptions } = await import(join(root, "loki-ts/src/runner/providers.ts"));
 const { leanReviewerFlags } = await import(join(root, "loki-ts/src/providers/claude_flags.ts"));
-const repo = process.env.RM7_REPO!, inv = claudeProvider();
-const call = (extra: object) => inv.invoke({ provider: "claude", prompt: "RM7 TASK", tier: "development", cwd: repo, iterationOutputPath: join(repo, ".it-out"), mainLoop: true, ...extra } as never);
+const repo = process.env.RM7_REPO!;
+const call = (extra: object) => claudeTurn({ provider: "claude", prompt: "RM7 TASK", tier: "development", cwd: repo, sandbox: "process", mainLoop: true, ...extra } as never);
 await call({}); await call({ textOnly: true });
 process.env.LOKI_E10_STAGE = "implement"; await call({}); const e = buildSdkLoopOptions({ tier: "development", model: "claude-sonnet-5-5", cwd: repo }); delete process.env.LOKI_E10_STAGE;
 const l = buildSdkLoopOptions({ tier: "development", model: "claude-sonnet-5-5", cwd: repo });

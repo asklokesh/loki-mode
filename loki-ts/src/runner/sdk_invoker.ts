@@ -17,7 +17,8 @@
 
 import { isClaudeModel, noteRoleSkip, providerOf, roleNamesModel } from "../util/claude_model.ts"; import { redactSecrets } from "../util/redact.ts";
 import { inferenceGeoParam } from "../providers/model_routes.ts";
-import { claudeCallEnv } from "../util/credential_env.ts";
+import { claudeCallEnv, claudeCallOverlay } from "../util/credential_env.ts";
+import { run } from "../util/shell.ts";
 import { assertStaticSchema, normalizeEnumValue } from "../council/finding_schema.ts";
 import { tmpdir } from "node:os";
 import type Anthropic from "@anthropic-ai/sdk";
@@ -39,7 +40,7 @@ async function loadSchemaTransform(): Promise<SchemaTransform | null> {
 }
 void loadSdk(); // eager, as the static import was: sync callers (sdkJudgeAvailable) see a client once the module settles
 import { estimateTokens } from "../providers/price_table.ts";
-import { appendChildLedger, type LedgerRecord, recordFromClaudeResult, recordFromUsage, sumChildLedger, unmeasuredRecord } from "../util/child_ledger.ts";
+import { appendChildLedger, type LedgerRecord, recordFromClaudeResult, recordFromUsage, sumChildLedger, unmeasuredRecord, withChildLedger } from "../util/child_ledger.ts";
 import { parseCapUsd } from "../e10ext/budget_cap.ts";
 import { clampThinkingForEffort } from "../providers/claude_flags.ts";
 import { oauthDevEnabled, readFreshOauthToken, OAUTH_BETA_HEADER } from "./oauth_dev.js";
@@ -611,6 +612,20 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
     if (rec && ledger) appendChildLedger(ledger.lokiDir, { ...rec, outcome: describeJudgeOutcome(outcome), max_tokens: p.maxTokens, ...(thinkingTokens !== null ? { thinking_tokens: thinkingTokens } : {}) });
     return { outcome, route: "agent-sdk", usd: rec && typeof rec.usd === "number" ? rec.usd : null, thinkingTokens };
   } catch (e) { return fail(e); }
+}
+
+/** The same completion on the installed Claude Code CLI (LOKI_E10_INVOKER=cli: the tests' stub, legacy installs): `claude -p` with no tools and no settings
+ *  source, priced into the child ledger from its JSON answer. SESSION-KEEP (#827): the inherited environment minus every secret such a call has no use for. */
+export async function toolLessViaCli(p: { model: string; system: string; prompt: string; timeoutMs: number; signal?: AbortSignal; ledger: { lokiDir: string; phase: string } }): Promise<{ text: string | null; usd: number | null; outcome: "ok" | "failed" | "transport" }> {
+  try {
+    const r = await withChildLedger(run, p.ledger.lokiDir, p.ledger.phase, p.model)([process.env["LOKI_CLAUDE_CLI"] || "claude", "-p", p.prompt, "--output-format", "json", "--tools", "", "--model", p.model, "--system-prompt", p.system,
+      "--strict-mcp-config", "--setting-sources", "", "--settings", '{"disableAllHooks":true}'], { timeoutMs: p.timeoutMs, group: true, ...(p.signal ? { signal: p.signal } : {}), env: await claudeCallOverlay() });
+    const j = JSON.parse(r.stdout) as { result?: unknown; is_error?: boolean; total_cost_usd?: number };
+    const ok = r.exitCode === 0 && !j.is_error && typeof j.result === "string";
+    return { text: ok ? (j.result as string) : null, usd: typeof j.total_cost_usd === "number" ? j.total_cost_usd : null, outcome: ok ? "ok" : "failed" };
+  } catch {
+    return { text: null, usd: null, outcome: "transport" };
+  }
 }
 
 /** One tool-less completion: no tools, no agent loop, thinking off or low, priced into the child ledger (so the receipt and the run's dollar cap count it). Never throws. */

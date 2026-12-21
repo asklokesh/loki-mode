@@ -8,18 +8,19 @@ import { diffShortstat, diffSignature, untrackedList } from "../util/anti_loop.t
 import { cancelSessions, sessionsCancelled, trackSession } from "../util/run_pid.ts"; export { cancelSessions }; // one registry covers every provider child (docs/cost-controls.md)
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path"; import { tmpdir } from "node:os"; import { randomUUID } from "node:crypto";
-import { archivePriorCosts, writeProviderCost, stageMedianGapMs } from "../providers/provider_cost.ts";
+import { archivePriorCosts, readProviderCost, writeProviderCost, writeReportedCost, stageMedianGapMs, type UsageEvent } from "../providers/provider_cost.ts";
 import { MODEL_ROUTES, modelRouteModel, routeSpecFromEnv } from "../providers/model_routes.ts";
 import { providerAuthName, withholdSessionSecrets, sessionSecretsOf, takeKeepHint, userKeepsName, secretShapedName } from "../util/credential_env.ts";
 import { claudeEffortLevels, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel, stageRole } from "../util/claude_model.ts";
 import { passedTwice, recordSessionCost, resultCostPath, spendNow, tokensUnmeasured, UNMETERED } from "./cost.ts"; import { readEvents } from "./events.ts"; import { runIsolation } from "../providers/claude_flags.ts"; import { quotedUsd } from "../runner/router/cost_preview.ts";
 import { hooks } from "./hooks.ts";
-import { readSessionId } from "../runner/session_resume.ts";
+import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
+import type { AdapterEvent, AdapterSandbox } from "../runner/types.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers, routerSessionPin } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions, SpendNowData } from "./types.ts";
 import { ARGV_PROMPT_MAX, armTimer, SESSION_MODE_ENV } from "./types.ts";
-import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerAsked, engine10StaticPrefix, sandboxHardeningFlags, sandboxImage, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
+import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerAsked, engine10StaticPrefix, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
@@ -180,7 +181,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   const deny = writerDenyList(opts.stage, opts.disallowedTools); if (deny) env["LOKI_E10_DISALLOWED_TOOLS"] = deny; else delete env["LOKI_E10_DISALLOWED_TOOLS"];
   if (opts.outputs?.length) env[HARNESS_OUTPUTS_ENV] = JSON.stringify(opts.outputs.map((p) => resolve(opts.cwd ?? process.cwd(), p))); else delete env[HARNESS_OUTPUTS_ENV]; // HARNESS-OUTPUTS: only the per-call option sets it
   if (opts.suiteCmds?.length) env["LOKI_E10_SUITE_CMDS"] = JSON.stringify(opts.suiteCmds); else delete env["LOKI_E10_SUITE_CMDS"]; if (opts.resumeSessionId) env["LOKI_E10_RESUME_SESSION"] = opts.resumeSessionId; else delete env["LOKI_E10_RESUME_SESSION"]; // MW-2: only the per-call option sets it
-  // Only ever ADD variables here; never blank an inherited var for a non-claude provider (LOKI_HOST_GUARD gates resolveProvider's fail-closed throw, providers.ts:63).
+  // Only ever ADD variables here; never blank an inherited var for a non-claude provider (LOKI_HOST_GUARD gates resolveAdapter's fail-closed throw).
   if (cfg.provider === "claude") {
     // LOKI_E10_INVOKER=cli selects the claude CLI invoker (falls back to "legacy" when LOKI_SDK_LOOP is unset).
     if (process.env["LOKI_E10_INVOKER"] === "cli") delete env["LOKI_SDK_LOOP"];
@@ -339,7 +340,7 @@ export function recordCost(cfg: SessionRunnerConfig, opts: SessionRunOptions, st
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, JSON.stringify({ total_cost_usd: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, model, source: UNMETERED }));
   }
-  const pcost = existsSync(dest) ? null : writeProviderCost(dest, cfg.provider, model, opts.brief, outText); // PARITY-COST: opencode priced from prompt/response sizes, estimated=true; feeds the same cap path
+  const pcost = existsSync(dest) ? readProviderCost(dest) : writeProviderCost(dest, cfg.provider, model, opts.brief, outText); // PARITY-COST: opencode priced from prompt/response sizes, estimated=true; feeds the same cap path
   const effort = sessionEffortFor(opts).effort;
   // #306: hash the whole cached prefix (system text, tool list incl. per-session denials, thinking, effort, brief), from the function providers.ts builds it with.
   const penv = { ...process.env, ...(cfg.provider === "claude" && process.env["LOKI_E10_PREFIX"] === undefined ? { LOKI_E10_PREFIX: "lean" } : {}),
@@ -486,18 +487,30 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
 }
 // Child role: the real provider call, inside the own-process-group child.
 export async function sessionChildMain(): Promise<never> {
-  const { resolveProvider } = await import("../runner/providers.ts");
-  const provider = (process.env["LOKI_E10_PROVIDER"] ?? "claude") as Parameters<typeof resolveProvider>[0];
-  const invoker = await resolveProvider(provider);
-  const result = await invoker.invoke({
-    provider,
-    prompt: process.env["LOKI_E10_BRIEF_FILE"] ? readFileSync(process.env["LOKI_E10_BRIEF_FILE"], "utf8") : process.env["LOKI_E10_BRIEF"] ?? "",
-    tier: process.env["LOKI_E10_TIER"] ?? "development",
-    cwd: process.cwd(),
-    iterationOutputPath: `.loki/iteration-${process.env["LOKI_ITERATION"] ?? "0"}.log`,
-    mainLoop: true,
-  });
-  if (result.stderr) writeSync(2, neutralizeEngineMarkers(result.stderr)); process.exit(result.exitCode); // the CLI invoker's own in-memory stderr, never a file the agent can write
+  const { resolveAdapter } = await import("../runner/providers.ts");
+  const provider = (process.env["LOKI_E10_PROVIDER"] ?? "claude") as Parameters<typeof resolveAdapter>[0];
+  const iteration = process.env["LOKI_ITERATION"] ?? "0", cwd = process.cwd();
+  const adapter = resolveAdapter(provider);
+  const brief = process.env["LOKI_E10_BRIEF_FILE"] ? readFileSync(process.env["LOKI_E10_BRIEF_FILE"], "utf8") : process.env["LOKI_E10_BRIEF"] ?? "";
+  const session = await adapter.start(cwd, brief, [], { tier: process.env["LOKI_E10_TIER"] ?? "development", mainLoop: true }, sandboxOfThisProcess());
+  let end: Extract<AdapterEvent, { type: "ended" }> | null = null;
+  const used: UsageEvent[] = [];
+  for await (const e of adapter.events(session)) {
+    if (e.type === "usage") used.push(e);
+    if (e.type === "ended") end = e;
+  }
+  const log = join(cwd, ".loki", `iteration-${iteration}.log`);
+  mkdirSync(dirname(log), { recursive: true });
+  writeFileSync(log, end?.output ?? "");
+  if (session.id) writeSessionId(cwd, iteration, { sessionId: session.id });
+  if (used.length > 0) writeReportedCost(resultCostPath(join(cwd, ".loki"), iteration), provider, resolveModel(provider), used);
+  if (end?.stderr) writeSync(2, neutralizeEngineMarkers(end.stderr)); // the CLI turn's own in-memory stderr, never a file the agent can write
+  process.exit(end?.exitCode ?? 1);
+}
+/** The boundary this session process is in, as its adapter's start() is told it. */
+function sandboxOfThisProcess(env: NodeJS.ProcessEnv = process.env): AdapterSandbox {
+  const tier = sessionIsolationTier(env["LOKI_E10_PROVIDER"] ?? "claude", env);
+  return tier.startsWith("container") ? "container" : tier === "process with OS sandbox" ? "os-sandbox" : "process";
 }
 // cli.ts routes `engine10 session` here (section 11); it exits the process itself.
 export const main = sessionChildMain;

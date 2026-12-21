@@ -19,6 +19,9 @@
 #             opencode saved run every session on opencode; `start --dry-run` names the saved provider, and LOKI_PROVIDER
 #             still wins over it; a bare `loki "task"` with a removed name saved gets the migration line and the hint
 #             (exit 2); a CRLF-saved name reads as the name; `loki failover --chain claude,bogus` names bogus.
+#   adapters: the agent contract (#894). No file outside the three adapter files starts an agent or builds a model call's argv; on stub agents,
+#             the Claude Code CLI, the Agent SDK and opencode give one event stream that ends with a cause, resume and stop through it, and the
+#             files a turn changed come from git, never from what the agent says it changed.
 #   no key:   the same opencode run without OPENROUTER_API_KEY or an opencode
 #             OpenRouter login is refused before any session, naming the key.
 #   toolless: toolLessCall (sdk_invoker.ts), on a stub client and a stub Agent SDK query(): no tools on either route; thinking off is
@@ -61,6 +64,9 @@
 #  22. providers.ts osSandboxSettings: return undefined for every mode (the ossandbox leg reads sdk:on=none), send failIfUnavailable
 #      false under auto (auto:yes reads false), drop denyRead (sdk:on ends false), or drop
 #      `...(extra.sandbox ? { sandbox: extra.sandbox } : {})` from the query() options (the wiring grep fails).
+#  23. agent_adapter.ts runTurn: push a file_change for a path the agent names in its tool call (the adapters leg's claimed file appears);
+#      drop the treeChanges loop (the same leg loses calc.ts). 24. add `spawnSync("claude", ["-p", prompt])` to any file under loki-ts/src
+#      outside the adapters (the direct-call grep names it).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -284,6 +290,98 @@ console.log([kind({}), kind({ OPENCODE_CONFIG_CONTENT: "{\"provider\":{\"openrou
 [ "$srcs" = "fatal ok ok ok warn fatal noleak" ] \
     && ok "OpenRouter sources: none refuses; OPENCODE_CONFIG_CONTENT, OPENCODE_CONFIG and project opencode.json pass; an unparseable config warns; no value printed" \
     || bad "OpenRouter sources (none content config project unparseable other-provider leak): $srcs"
+
+# --- adapters: the agent contract (#894) ------------------------------------------------------------------------------
+direct="$(grep -rnE 'claude-agent-sdk"\)|\b(claude|sdk|opencode)Turn\(|"-p", *[A-Za-z_.(]*[Pp]rompt|"-p", *flatten|"opencode", *"run"|"run", *prompt' \
+    "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" --include='*.ts' | grep -vE '/runner/(providers|provider_opencode|sdk_invoker)\.ts:' || true)"
+[ -z "$direct" ] && ok "adapters: no agent is started and no model call's argv is built outside the three adapter files" || { bad "adapters: a direct provider call outside the adapters:"; head -5 <<< "$direct" | sed 's/^/    | /'; }
+grep -q 'const adapter = resolveAdapter(provider);' "$ROOT/loki-ts/src/engine10/session.ts" && grep -q 'for await (const e of adapter.events(session))' "$ROOT/loki-ts/src/engine10/session.ts" \
+    && ok "adapters: the engine's session child runs its turn through AgentAdapter start and events" || bad "adapters: engine10/session.ts does not use the contract"
+AD="$T/adapters"; mkdir -p "$AD/bin" "$AD/home"
+cat > "$AD/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+# A stand-in Claude Code CLI: text only, one session id per run, resumes by it.
+if [ "${1:-}" = "--help" ]; then echo "  --session-id <uuid>  --resume [value]  --settings <json>  --setting-sources <s>"; exit 0; fi
+if [ "${1:-}" = "--version" ]; then echo "2.1.336 (Claude Code)"; exit 0; fi
+all="$*"; while [ $# -gt 1 ]; do case "$1" in --session-id|--resume) echo "$1 $2" >> "$AD_LOG" ;; esac; shift; done
+case "$1" in
+    *HANG*) sleep 60 & echo $! > "$AD_PID"; wait ;;
+    *LIMIT*) echo "You've hit your weekly limit, resets Nov 18 at 12pm" >&2; exit 1 ;;
+    *BLUE*) echo "blue it is"; echo LOKI_DONE ;;
+    *) echo "// one more" >> calc.ts; rm -f old.txt; echo new > made.txt; echo "I changed claimed.ts"; echo "LOKI_QUESTION: red or blue?" ;;
+esac
+EOF
+cat > "$AD/bin/opencode" <<'EOF'
+#!/usr/bin/env bash
+# A stand-in opencode 1.18.9 printing the JSON lines measured from the real one. It names claimed.ts and changes calc.ts.
+if [ "${1:-}" = "--version" ]; then echo 1.18.9; exit 0; fi
+echo "$*" | tr '\n' ' ' >> "$AD_LOG"; echo >> "$AD_LOG"
+for last; do :; done
+ev() { printf '{"type":"%s","sessionID":"ses_1","part":%s}\n' "$1" "$2"; }
+case "$last" in
+    *HANG*) ev step_start '{}'; sleep 60 & echo $! > "$AD_PID"; wait ;;
+    *LIMIT*) echo '{"type":"error","sessionID":"ses_1","error":{"name":"APIError","data":{"message":"AI usage limit reached, resets at 12pm"}}}'; exit 1 ;;
+    *BLUE*) ev text '{"type":"text","text":"blue it is\nLOKI_DONE"}' ;;
+    *) echo "// one more" >> calc.ts; rm -f old.txt; echo new > made.txt
+       ev tool_use '{"tool":"write","state":{"input":{"filePath":"claimed.ts"}}}'
+       ev step_finish '{"tokens":{"input":100,"output":10,"reasoning":0,"cache":{"read":7,"write":0}},"cost":0}'
+       ev text '{"type":"text","text":"I changed claimed.ts\nLOKI_QUESTION: red or blue?"}' ;;
+esac
+EOF
+chmod +x "$AD/bin/claude" "$AD/bin/opencode"
+cat > "$AD/run.ts" <<'EOF'
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { claudeCliAdapter } from "./src/runner/providers.ts";
+import { opencodeAdapter } from "./src/runner/provider_opencode.ts";
+import { ensureClaudeHelpCache } from "./src/providers/claude_flags.ts";
+const D = process.env.AD_DIR!, real = process.stdout.write.bind(process.stdout);
+process.stdout.write = () => true;
+await ensureClaudeHelpCache();
+const alive = (f: string) => { try { process.kill(Number(readFileSync(f, "utf8")), 0); return true; } catch { return false; } };
+for (const make of [claudeCliAdapter, opencodeAdapter]) {
+  const a = make(), repo = `${D}/repo-${a.name}`, box = a.capabilities().sandboxModes.at(-1)!;
+  cpSync(process.env.AD_FIX!, repo, { recursive: true });
+  writeFileSync(`${repo}/old.txt`, "old\n");
+  const git = (...x: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...x], { stdio: "ignore" });
+  git("init", "-q"); git("add", "-A"); git("commit", "-q", "-m", "base");
+  process.env.AD_LOG = `${D}/${a.name}.log`;
+  process.env.AD_PID = `${D}/${a.name}.pid`;
+  const drain = async (s: any) => { const out: any[] = []; for await (const e of a.events(s)) out.push(e); return out; };
+  const line = (es: any[]) => es.map((e) => e.type === "file_change" ? `${e.change}:${e.path}` : e.type === "ended" ? `ended:${e.cause}:${e.exitCode}` : e.type === "question" ? `question:${e.text}` : e.type === "usage" ? `usage:${e.input_tokens}/${e.output_tokens}/${e.cache_read_tokens}` : e.type).join(" ");
+  const s = await a.start(repo, "change calc.ts", ["README.md"], { tier: "development", mainLoop: true }, box);
+  real(`${a.name} first: ${line(await drain(s))}\n`);
+  await a.continue(s, "BLUE");
+  real(`${a.name} again: ${line(await drain(s))}\n`);
+  const l = await a.start(repo, "LIMIT", [], { tier: "development", mainLoop: true }, box);
+  real(`${a.name} limit: ${line(await drain(l))}\n`);
+  const h = await a.start(repo, "HANG", [], { tier: "development", mainLoop: true }, box), t0 = Date.now();
+  while (!existsSync(process.env.AD_PID!) && Date.now() - t0 < 10000) await new Promise((r) => setTimeout(r, 50));
+  const was = alive(process.env.AD_PID!);
+  const busy = await a.continue(h, "x").then(() => "taken", () => "refused");
+  await a.stop(h);
+  real(`${a.name} stop: ${line(await drain(h))} child ${was}->${alive(process.env.AD_PID!)} busy ${busy} fast ${Date.now() - t0 < 9000}\n`);
+  real(`${a.name} caps: resume ${a.capabilities().resume} usage ${a.capabilities().usage} schema ${a.capabilities().structuredOutput}\n`);
+}
+EOF
+cp "$AD/run.ts" "$ROOT/loki-ts/.adapters-leg-$$.ts"
+ad="$(cd "$ROOT/loki-ts" && AD_DIR="$AD" AD_FIX="$FIX/repo" HOME="$AD/home" PATH="$AD/bin:$PATH" env -u LOKI_E10_STAGE -u LOKI_CLAUDE_CLI bun "./.adapters-leg-$$.ts" 2>&1)"
+rm -f "$ROOT/loki-ts/.adapters-leg-$$.ts"
+want_ad='claude-cli first: message question:red or blue? modified:calc.ts added:made.txt deleted:old.txt ended:completed:0
+claude-cli again: message ended:completed:0
+claude-cli limit: limit_hit ended:limit:1
+claude-cli stop: ended:stopped:143 child true->false busy refused fast true
+claude-cli caps: resume true usage absent schema false
+opencode first: tool_call usage:100/10/7 message question:red or blue? modified:calc.ts added:made.txt deleted:old.txt ended:completed:0
+opencode again: message ended:completed:0
+opencode limit: limit_hit ended:limit:1
+opencode stop: ended:stopped:143 child true->false busy refused fast true
+opencode caps: resume true usage reported schema false'
+[ "$ad" = "$want_ad" ] && ok "adapters: Claude Code CLI and opencode give one stream (message, tool call, tokens, question, limit, ended with a cause); a second message goes to the same session; stop ends the agent and its child; the changed files are the ones git shows, never the one the agent named" \
+    || { bad "adapters: the contract on stub agents gave:"; diff <(printf '%s\n' "$want_ad") <(printf '%s\n' "$ad") | sed 's/^/    | /'; }
+sid="$(sed -n 's/^--session-id //p' "$AD/claude-cli.log" 2>/dev/null | head -1)"
+[ -n "$sid" ] && grep -qx -- "--resume $sid" "$AD/claude-cli.log" && grep -q -- '--session ses_1 .*BLUE' "$AD/opencode.log" \
+    && ok "adapters: the second message resumed the first turn's own session on both agents" || bad "adapters: resume ids: $(head -3 "$AD/claude-cli.log" 2>/dev/null | tr '\n' ' ') / $(grep BLUE "$AD/opencode.log" 2>/dev/null)"
 
 # --- toolless: toolLessCall, the one tool-less completion primitive (sdk_invoker.ts) ----------------------------------
 # No network: the API route runs on a stub Anthropic client, the subscription route on a stub Agent SDK query().

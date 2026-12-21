@@ -1,4 +1,4 @@
-// Shared provider types: the invocation contract providers.ts and provider_opencode.ts implement,
+// Shared provider types: the agent contract providers.ts and provider_opencode.ts implement,
 // and the provider and tier names start.ts and engine10 read.
 
 // The one provider list (selection order: providers/loader.sh SUPPORTED_PROVIDERS and auto_detect_provider). Dependency-free so any
@@ -20,38 +20,96 @@ export const unsupportedProviderMessage = (cmd: string, flag: string, name: stri
 
 export type SessionTier = "planning" | "development" | "fast" | string;
 
-// Provider invocation contract, implemented by providers.ts and provider_opencode.ts.
-export type ProviderInvocation = {
-  provider: ProviderName;
-  prompt: string;
-  tier: SessionTier;
-  cwd: string;
-  // When set, provider implementations should tee into this file in addition
-  // to writing the captured stream.
-  iterationOutputPath: string;
-  // true ONLY for the main session call (Loki 10 sets it in the session
-  // child); subcalls leave it false.
-  mainLoop?: boolean;
-  // Text-only call: the model gets no tools and cannot edit anything, and no
-  // project settings load. Mirrors the bash text-only roles in
-  // autonomy/lib/claude-flags.sh loki_lean_child_flags (--tools=). Honoured by
-  // the claude provider; other providers are cwd-bound only (the caller passes
-  // an empty directory), which the walled check author reports as such.
-  textOnly?: boolean;
-};
+// --- The agent contract -----------------------------------------------------------------------------------------------------
+// Every coding agent Loki can run is reached through this one interface. The core (engine10, the checker, the record, deploy) calls nothing else, so a
+// new agent is a new adapter and no change anywhere else. Implemented in providers.ts (Claude Code CLI, Claude Agent SDK) and provider_opencode.ts,
+// over the session mechanics they share (agent_adapter.ts).
 
-export interface ProviderInvoker {
-  invoke(call: ProviderInvocation): Promise<ProviderResult>;
+/** Where a session runs, as its adapter needs to know it. */
+export type AdapterSandbox = "process" | "os-sandbox" | "container";
+
+export interface AdapterCapabilities {
+  /** A stopped or finished session can take another message with its context intact. */
+  resume: boolean;
+  /** "reported": the agent gives token counts, so usage events carry them. "absent": it gives none and no usage event is sent. */
+  usage: "reported" | "absent";
+  /** The agent itself holds an answer to ModelPolicy.schema. */
+  structuredOutput: boolean;
+  sandboxModes: readonly AdapterSandbox[];
+  mcp: boolean;
+  subagents: boolean;
+  questionEvents: boolean;
+  /** The context window of the model a session would run, or null when the catalog does not say. */
+  contextTokens: number | null;
+  /** The model ids the catalog lists for this agent; any: true when it also takes ids the catalog does not list. */
+  models: { ids: readonly string[]; any: boolean };
 }
 
-export type ProviderResult = {
+/** Which model answers and how. The run's own model settings (role pins, tiers, routes) still decide where a field here is absent. */
+export interface ModelPolicy {
+  tier: SessionTier;
+  /** true ONLY for the main session call (the session child sets it). */
+  mainLoop?: boolean;
+  /** The model gets no tools, cannot edit anything, and no project settings load. */
+  textOnly?: boolean;
+  /** JSON schema of the answer; only for an adapter whose capabilities say structuredOutput. */
+  schema?: Record<string, unknown>;
+}
+
+export type AdapterEndCause = "completed" | "failed" | "limit" | "turn_cap" | "stopped";
+/** The one stream every adapter gives, whatever its agent prints. */
+export type AdapterEvent =
+  | { type: "message"; text: string }
+  | { type: "tool_call"; tool: string; what?: string }
+  /** Read from the worktree's git state before and after the turn (agent_adapter.ts), never from what the agent says it changed. */
+  | { type: "file_change"; path: string; change: "added" | "modified" | "deleted" }
+  | { type: "usage"; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; model?: string; usd?: number }
+  | { type: "question"; text: string }
+  | { type: "limit_hit"; text: string; reset_s?: number }
+  /** Always the last event of a turn. output: the text the turn captured; stderr: the agent's own error text, when the adapter has it. */
+  | { type: "ended"; cause: AdapterEndCause; exitCode: number; output: string; stderr?: string };
+
+export interface AdapterSession {
+  readonly provider: ProviderName;
+  readonly workdir: string;
+  /** The agent's own session id once it has given one; continue() needs it. */
+  readonly id: string | null;
+}
+
+export interface AgentAdapter {
+  /** "claude-cli", "claude-sdk", "opencode": the name records and result files use. */
+  readonly name: string;
+  readonly provider: ProviderName;
+  capabilities(): AdapterCapabilities;
+  /** Starts the first turn. Rejects, with nothing run, when the adapter may not run in this sandbox. */
+  start(workdir: string, brief: string, contextFiles: readonly string[], modelPolicy: ModelPolicy, sandbox: AdapterSandbox): Promise<AdapterSession>;
+  /** The events of the running (or just finished) turn, up to and including its "ended". */
+  events(session: AdapterSession): AsyncIterable<AdapterEvent>;
+  /** Another message to the same session. Rejects while a turn is running, or when the adapter cannot resume. */
+  continue(session: AdapterSession, message: string): Promise<void>;
+  /** Ends the running turn and every process it started. */
+  stop(session: AdapterSession): Promise<void>;
+}
+
+/** One turn as an adapter's own code gets it from agent_adapter.ts. */
+export interface AdapterTurn extends ModelPolicy {
+  provider: ProviderName;
+  prompt: string;
+  cwd: string;
+  sandbox: AdapterSandbox;
+  /** The agent session to go on with; absent on a first turn. */
+  resumeId?: string;
+  signal?: AbortSignal;
+  emit?: (e: AdapterEvent) => void;
+}
+
+export interface AdapterTurnResult {
   exitCode: number;
-  // Path to the per-iteration captured output (used for completion-promise
-  // detection and rate-limit detection -- see the former run.sh BUG-RUN-001/002).
-  capturedOutputPath: string;
-  // The provider's own stderr, in memory (never a file the agent can write); only the claude CLI invoker sets it (A-113b).
+  /** The text the turn captured (finish line and limit detection read it). */
+  output: string;
+  /** The agent's own stderr, in memory (never a file the agent can write); only the claude CLI turn sets it (A-113b). */
   stderr?: string;
-  // Optional structured signal -- providers that detect a rate-limit cap
-  // can pre-populate this so the loop skips re-parsing the log.
+  sessionId?: string;
+  /** Seconds until the limit the agent named clears, when it named one. */
   rateLimitWaitSeconds?: number;
-};
+}
