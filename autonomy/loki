@@ -1527,6 +1527,8 @@ cmd_stop() {
                 echo "                     Other folders keep running. Marks this"
                 echo "                     project stopped in the dashboard registry."
                 echo "  loki stop 52       Stop only session #52 in this folder."
+                echo "  loki stop <run id> Stop that run, here or on the runner it is on (within 45"
+                echo "                     seconds; its record says who stopped it)."
                 echo "  loki stop --all    The kill switch (same as loki control stop --all): mark every"
                 echo "                     registered open program stopped and stop every live Loki 10 run"
                 echo "                     in this folder, the registered checkouts and Loki's own checkouts"
