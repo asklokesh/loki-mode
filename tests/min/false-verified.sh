@@ -376,6 +376,15 @@ if [ -z "${FV_ONLY:-}" ] || [ "${FV_ONLY:-}" = unit ]; then
     while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) fv_fail "${l#  FAIL: }" ;; esac; done < "$T/rules.out"
     grep -qx RULES-DONE "$T/rules.out" || fv_fail "the unit rows did not finish: $(tail -3 "$T/rules.out" | tr '\n' ' ' | cut -c1-300)"
 fi
+# Label version 2 (#935 to #938), measured beside version 1: a test that passes regardless, a change written for one example, and flaky tests, each through the
+# real blind-test, revert and three-run code. They have their own rows because a run's own label is version 1's. Plant: in engine10/label_v2.ts lineStates, drop
+# the line that reads `broken_by === null`; FV2-3 then reads VERIFIED and FAILs.
+if [ -z "${FV_ONLY:-}" ] || [ "${FV_ONLY:-}" = label2 ]; then
+    mkdir -p "$T/label2"
+    HOME="$T/label2" LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/label-v2.ts" "$ROOT" "$T/label2" > "$T/label2.out" 2>&1 || true
+    while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) fv_fail "${l#  FAIL: }" ;; esac; done < "$T/label2.out"
+    grep -qx LABEL-V2-DONE "$T/label2.out" || fv_fail "the label version 2 rows did not finish: $(tail -3 "$T/label2.out" | tr '\n' ' ' | cut -c1-300)"
+fi
 # The held kinds named for a gap row are the rule it targets: they take effect only when the row leaves GAPS.
 fv_row C1 T apply control
 fv_row C2 L apply control
