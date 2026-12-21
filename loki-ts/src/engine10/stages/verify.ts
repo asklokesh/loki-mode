@@ -924,7 +924,7 @@ export function looseCommit(repoDir: string, tree: string, parents: readonly str
 const VALUE = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|(?<![\w.])(-?\d+(?:\.\d+)?)(?![\w.])/g;
 /** Whether the task itself asks for what an edited base test now expects: it names the test, the edit only replaces the wrong value the issue reports, or
  *  the issue's own acceptance lines hold every value the edit brings in. */
-function taskAsksFor(ctx: RunContext, f: string, task: string, lines: readonly string[]): boolean {
+export function taskAsksFor(ctx: Pick<RunContext, "repoDir" | "baseSha">, f: string, task: string, lines: readonly string[]): boolean {
   if (weakenExcuse(ctx.repoDir, ctx.baseSha, null, f, task) !== null) return true;
   let diff = "";
   try { diff = safeGit(ctx.repoDir, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", ctx.baseSha, "--", f], { timeout: 20000 }); } catch { return false; }

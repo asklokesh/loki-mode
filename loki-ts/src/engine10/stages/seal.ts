@@ -974,7 +974,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       wall: { files: wallFiles.map((f) => ({ path: String(f.path), sha256: String(f.sha256) })), passed: wallPassed, ...(typeof o.wall?.manifest_sha256 === "string" && /^[0-9a-f]{64}$/.test(o.wall.manifest_sha256) ? { manifest_sha256: o.wall.manifest_sha256 } : {}) },
       checks,
       not_proven: [],
-      ...(Array.isArray(o.verify?.protected_files) && o.verify.protected_files.length > 0 ? { protected_files: { files: o.verify.protected_files as { path: string; class: string; renamed_to?: string }[], accepted_by: null } } : {}), // #888: a person has to accept them
+      ...(Array.isArray(o.verify?.protected_files) && o.verify.protected_files.length > 0 ? { protected_files: { files: o.verify.protected_files as { path: string; class: string; renamed_to?: string; diff?: string }[], accepted_by: null } } : {}), // #888: a person has to accept them
       ...(mergeRes ? { merge_check: mergeRes.check } : {}), // #889: both commit ids, the merged tree, and what voids the label
       ...(ftpRes?.fail_before?.length ? { fail_before: ftpRes.fail_before } : {}), // #890: the class of each of the change's tests on the base commit
       ...(verdict !== "VERIFIED" && reasons.length ? { held_by: reasons.map((r) => ({ ...r })) } : {}), // F0: the structured holds that kept the verdict below VERIFIED, as evaluateSeal computed them (absent on a VERIFIED receipt)

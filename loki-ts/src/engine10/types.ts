@@ -341,7 +341,7 @@ export interface Receipt {
   /** #890: why each of the change's tests failed on the base commit, what it did there with stand-ins for the added names, and whether it counts. */
   fail_before?: import("../util/mutation_proof.ts").FailBefore[];
   /** #888: files the change edits that decide how the tests run. `accepted_by` stays null: only a person accepts them. */
-  protected_files?: { files: { path: string; class: string; renamed_to?: string }[]; accepted_by: null };
+  protected_files?: { files: { path: string; class: string; renamed_to?: string; diff?: string }[]; accepted_by: null };
   not_proven: string[]; not_applicable?: string[]; held_by?: { kind: string; detail: string; cause: import("./hold_labels.ts").Cause }[]; // F0: seal's reasons, present only below VERIFIED; // FC-SEAL-NA-AS-UNPROVEN: informational notes (package without tests, no app to boot, not selected by risk tier); never part of any verdict
   verified_by?: import("./closure.ts").VerificationStamp; // VERIFY-PLAN V7: always written by seal; optional so older receipts still type
   failure_classes?: { introduced: string[]; pre_existing: string[]; unknown: { name: string; why: string }[] }; // VERIFY-PLAN V2: absent with LOKI_E10_INTRODUCED=0 or no failing check

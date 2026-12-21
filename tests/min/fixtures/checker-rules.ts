@@ -119,4 +119,20 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   expect("UE1 an edited file nothing connects to the change is named; one that shares an importer with it, and a file the change adds, are not", ask("Fix pager") === "src/clock.ts", ask("Fix pager"));
   expect("UE2 controls: the task names the file or its changed symbol, the plan lists it, a passing check runs it, or it is the only code file", [ask("Fix pager and clock"), ask("Fix pager, set MODE"), ask("Fix pager", all, ["src/clock.ts"]), ask("Fix pager", ["src/pager.ts"]), ask("Fix pager", all, [], ["src/clock.ts"])].join("") === "", [ask("Fix pager and clock"), ask("Fix pager, set MODE")]);
 }
+// PF: what the receipt says of a protected file, and when an edited base test is what the task asked for (#888). Plant: taskAsksFor returns false.
+{
+  const rc = await src("features/runner_config.ts");
+  const { taskAsksFor } = await src("engine10/stages/verify.ts");
+  const sides = (b: Record<string, string>, h: Record<string, string>) => ({ base: (f: string) => b[f] ?? null, head: (f: string) => h[f] ?? null });
+  const got = rc.protectedChanges(["Makefile", ".env.test", "tests/x.snap"], sides({ Makefile: "test:\n\trun\n", ".env.test": "A=1\n", "tests/x.snap": "1" }, { Makefile: "test:\n\ttrue\n", ".env.test": "A=2\n", "tests/x.snap": "2" }));
+  expect("PF5 the receipt shows what changed in a settings file, never in an .env file or a snapshot", got.length === 3 && got[0].diff === "-\trun\n+\ttrue" && got[1].diff === undefined && got[2].diff === undefined, got);
+  const mixin = "class M:\n    def test_a(self):\n        pass\n";
+  const more = rc.protectedChanges(["tests/__init__.py"], sides({ "tests/__init__.py": mixin }, { "tests/__init__.py": `${mixin}\n    def test_b(self):\n        pass\n` }));
+  const less = rc.protectedChanges(["tests/__init__.py"], sides({ "tests/__init__.py": mixin }, { "tests/__init__.py": mixin.replace("pass", "return") }));
+  expect("PF6 a shared test file that only gains cases is no protected edit; one that loses a line is", more.length === 0 && less.length === 1 && less[0].class === "test helper", [more, less]);
+  const test = (n: string) => `import { expect, test } from "bun:test";\ntest("add", () => expect(add(2, 3)).toBe(${n}));\n`;
+  const r = repo({ "a.test.ts": test("5") }, { "a.test.ts": test("61") });
+  const ctx = { repoDir: r.dir, baseSha: r.base };
+  expect("PF7 an acceptance line that holds the new value accepts the edited test; no line, or a line with another value, does not", taskAsksFor(ctx, "a.test.ts", "change add", ["add(2, 3) returns 61"]) && !taskAsksFor(ctx, "a.test.ts", "change add", []) && !taskAsksFor(ctx, "a.test.ts", "change add", ["add(2, 3) returns 610"]), "");
+}
 console.log("RULES-DONE");

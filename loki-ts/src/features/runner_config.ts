@@ -5,6 +5,7 @@ import { createHash } from "node:crypto"; import { readdirSync, readFileSync } f
 import { dirname, join, normalize } from "node:path";
 import { safeGit } from "../util/safe_git";
 import { exportConds } from "../util/lock_ecosystems";
+import { maskOutbound, redactSecrets } from "../util/redact";
 import { AGENT_RULE_FILES } from "../project_model/gather";
 import { isTestFile, isTestSidePath } from "../util/test_file_text";
 type Sections = RegExp | readonly string[] | "go" | "tsconfig" | "cargo"; interface Spec { re: RegExp; shared?: Sections }
@@ -183,7 +184,7 @@ export function hiddenConfigChanged(repoDir: string, snap: unknown): string[] {
 // (engine10/stages/verify.ts) and of `loki verify-pr` (commands/verify_pr.ts) both read it. An agent could pass by editing one of these instead of the
 // code, so a change that edits one is never VERIFIED: the receipt lists the files and a person accepts them.
 export type ProtectedClass = "runner config" | "package scripts" | "CI file" | "agent instructions" | "build file" | "test setup" | "test helper" | "snapshot" | "fixture";
-export interface ProtectedChange { path: string; class: ProtectedClass; /** where git's rename detection found the file again */ renamed_to?: string }
+export interface ProtectedChange { path: string; class: ProtectedClass; /** where git's rename detection found the file again */ renamed_to?: string; /** what changed in it, at most DIFF_LINES lines, secrets masked; absent for data and .env files */ diff?: string }
 /** Changed, these count as runner config whatever they hold: transpiler config, interpreter startup hooks, mocha, swc and postcss config, package manager
  *  settings (an .npmrc `node-options` line preloads a file into every npx run), the .env files a test runner reads by itself, compiled Python (an unchecked
  *  .pyc runs instead of its source), and anything under a __mocks__ or node_modules directory (the runner applies the first without the test asking). */
@@ -255,6 +256,25 @@ function gainsScriptsOnly(f: string, before: string | null, after: string | null
     return !Object.keys(has).some((k) => !(k in had) && k.replace(/^(?:pre|post)/, "") in had);
   } catch { return false; }
 }
+const DIFF_LINES = 20;
+/** The lines a settings file lost and gained, in file order: enough for a person to see what they are asked to accept. */
+function settingsDiff(f: string, cls: ProtectedClass, before: string | null, after: string | null): string | null {
+  if (cls === "snapshot" || cls === "fixture" || /(?:^|\/)\.env|\.pyc$/.test(f)) return null;
+  const was = (before ?? "").split("\n");
+  const now = (after ?? "").split("\n");
+  const left = (a: string[], b: string[]): string[] => {
+    const count = new Map<string, number>();
+    for (const l of b) count.set(l, (count.get(l) ?? 0) + 1);
+    return a.filter((l) => {
+      const n = count.get(l) ?? 0;
+      if (n > 0) count.set(l, n - 1);
+      return n === 0 && l.trim() !== "";
+    });
+  };
+  const all = [...left(was, now).map((l) => `-${l}`), ...left(now, was).map((l) => `+${l}`)];
+  const shown = all.slice(0, DIFF_LINES).map((l) => l.slice(0, 200));
+  return maskOutbound(redactSecrets([...shown, ...(all.length > DIFF_LINES ? [`(${all.length - DIFF_LINES} more changed lines)`] : [])].join("\n")));
+}
 /** The text of a file on each side; null when that side has no such file. */
 export interface TwoSides { base: (f: string) => string | null; head: (f: string) => string | null }
 /** The protected files among `changed` that the change edits, renames or deletes, and the config files it adds. A shared manifest counts only when its
@@ -272,7 +292,8 @@ export function protectedChanges(changed: readonly string[], sides: TwoSides, re
     if (gainsScriptsOnly(f, before, after)) continue;
     if (cls === "test helper" && before !== null && after !== null && gainsCasesOnly(before, after)) continue;
     const to = renames.get(f);
-    out.push({ path: f, class: scriptsDiffer(f, before, after) ? "package scripts" : cls, ...(to === undefined ? {} : { renamed_to: to }) });
+    const diff = settingsDiff(f, cls, before, after);
+    out.push({ path: f, class: scriptsDiffer(f, before, after) ? "package scripts" : cls, ...(to === undefined ? {} : { renamed_to: to }), ...(diff ? { diff } : {}) });
   }
   return out;
 }
