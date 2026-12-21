@@ -6,10 +6,11 @@
 // Planted defects (each applied alone and reverted; the legs that went red):
 //   RW1. commands/queue.ts takeBack: return [] at once: restart (the item waits for its lease to end).
 //   RW2. util/runner_work.ts endLeftover: return false at once: survivor (the run the killed runner left is still there, so the second start is refused).
-//   RW3. util/runner_work.ts shipPending: return [] at once: restart and give (the Hub lacks the last events).
+//   RW3. util/runner_work.ts shipPending: return [] at once: away (the Hub lacks the last events).
 //   RW4. util/runner_work.ts takeOver: do not write the source file: give (two records of one run on the Hub).
 //   RW5. commands/queue.ts: heartbeat every third of the lease again (drop STOP_HEAR_S): the stop legs (not within the bound).
 //   RW6. engine10/supervisor.ts: drop stopped_by and stopped_from: the stop legs.
+//   RW8. commands/queue.ts: do not keep the end (drop `end:` from the writeHeld before the end is sent): away (the finished work is started again).
 //   RW7. util/runner_work.ts runEnvOf: return env: restart (a deploy credential reaches a session and a check).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHmac } from "node:crypto";
@@ -84,14 +85,14 @@ const loki = (args: string[], cwd: string, env: Record<string, string>, log: str
   return p;
 };
 
-interface Hub { url: string; api: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }> }
-async function hub(dir: string, env: Record<string, string> = {}): Promise<Hub> {
+interface Hub { url: string; proc: ChildProcess; api: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }> }
+async function hub(dir: string, env: Record<string, string> = {}, port = 0): Promise<Hub> {
   mkdirSync(dir, { recursive: true });
-  const log = join(dir, "hub.log"), out = openSync(log, "a");
-  const p = spawn("bun", [join(ROOT, "packages/control-plane/src/server/serve.ts")], { cwd: dir, env: { ...process.env, PORT: "0", LOKI_CONTROL_DB: join(dir, "control.db"), LOKI_CONTROL_TOKEN: TOKEN, LOKI_QUEUE: "control", LOKI_HUB_WORK: "queue", LOKI_CONTROL_ALLOW_TEMP_SOURCES: "1", LOKI_CONTROL_ANSWER_DIR: join(dir, "answers"), ...env }, stdio: ["ignore", out, out] });
+  const log = join(dir, `hub-${port}.log`), out = openSync(log, "a");
+  const p = spawn("bun", [join(ROOT, "packages/control-plane/src/server/serve.ts")], { cwd: dir, env: { ...process.env, PORT: String(port), LOKI_CONTROL_DB: join(dir, "control.db"), LOKI_CONTROL_TOKEN: TOKEN, LOKI_QUEUE: "control", LOKI_HUB_WORK: "queue", LOKI_CONTROL_ALLOW_TEMP_SOURCES: "1", LOKI_CONTROL_ANSWER_DIR: join(dir, "answers"), ...env }, stdio: ["ignore", out, out] });
   kids.push(p);
   const url = (await until("Hub", () => /listening on (http:\S+?)\/?$/m.exec(readFileSync(log, "utf8"))?.[1])).replace("localhost", "127.0.0.1");
-  return { url, api: async (method, path, body) => {
+  return { url, proc: p, api: async (method, path, body) => {
     const r = await fetch(url + path, { method, headers: { authorization: `Bearer ${TOKEN}`, ...(body !== undefined || method === "POST" ? { "content-type": "application/json" } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
     return { status: r.status, body: await r.json().catch(() => ({})) };
   } };
@@ -190,6 +191,23 @@ const legs: Record<string, () => Promise<void>> = {
     const item = await until("finished item", async () => { const i = (await w.h.api("GET", `/v1/queue/items/${q.body.item_id}`)).body.item; return ["done", "failed"].includes(i.state) ? i : null; }, 90);
     const all = await runs(w.h);
     eq([item.state, all.length, all[0].verdict], ["done", 1, "VERIFIED"], "one run, finished");
+  },
+  // The Hub is away when the work ends and the runner is stopped before it is back: the end and the events are kept, so the next start tells the Hub both and
+  // the finished work is not done again.
+  async away() {
+    const w = await world("away"), first = w.start(), q = await w.h.api("POST", "/v1/start", brief(GOAL));
+    await working(w);
+    const run = await until("run on the Hub", async () => (await runs(w.h))[0] ?? null), port = Number(new URL(w.h.url).port);
+    killTree(w.h.proc.pid!);
+    writeFileSync(`${w.mark}.go`, "");
+    await until("kept end", () => /the Hub does not answer/.test(readFileSync(w.log, "utf8")), 60);
+    first.kill("SIGTERM");
+    await new Promise((r) => first.on("exit", r));
+    const h = await hub(join(w.dir, "hub"), {}, port); w.start();
+    const item = await until("finished item", async () => { const i = (await h.api("GET", `/v1/queue/items/${q.body.item_id}`)).body.item; return i.state === "done" ? i : null; }, 30);
+    const log = logOf(w.dir, run.run_id).length, seen = await until("every event on the Hub", async () => { const e = await events(h, run); return e.length === log ? e.length : null; }, 20);
+    await wait(1500);
+    eq([item.attempts, item.result.verdict, seen, (await runs(h)).length, readFileSync(w.env.RW_ENV_LOG!, "utf8").split("\n").filter(Boolean).length > 0], [0, "VERIFIED", log, 1, true], "told once, built once");
   },
   // A run started on the laptop is handed over while it works: it stops there, goes on on the runner under the same id and change, and the Hub holds one
   // record of it with every event in order. The laptop's own start of the same goal says where it is instead of starting it twice.

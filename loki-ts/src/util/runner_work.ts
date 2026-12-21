@@ -29,12 +29,14 @@ export interface Held<T = Record<string, unknown>> {
   start: string | null;
   host: string;
   group: { pid: number; start: string | null } | null;
+  /** Set once the work has ended and the Hub has not been told yet. */
+  end?: { how: "complete" | "fail"; body: Record<string, unknown> };
 }
 const HELD_STALE_MS = 60_000; // a live worker touches its held file with every heartbeat (10 s or less)
 
-export function writeHeld<T>(lokiDir: string, h: { item: T & { id: string }; lease_token: string; group?: number }): void {
+export function writeHeld<T>(lokiDir: string, h: { item: T & { id: string }; lease_token: string; group?: number; end?: Held["end"] }): void {
   const group = h.group ? { pid: h.group, start: processStartTime(h.group) } : null;
-  const rec: Held<T> = { item: h.item, lease_token: h.lease_token, pid: process.pid, start: processStartTime(process.pid), host: rawHostId(), group };
+  const rec: Held<T> = { item: h.item, lease_token: h.lease_token, pid: process.pid, start: processStartTime(process.pid), host: rawHostId(), group, ...(h.end ? { end: h.end } : {}) };
   try {
     mkdirSync(runnerDir(lokiDir), { recursive: true, mode: 0o700 });
     const path = heldFile(lokiDir, h.item.id), tmp = `${path}.${process.pid}.tmp`;

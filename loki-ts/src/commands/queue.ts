@@ -956,6 +956,11 @@ function answeredByEnv(item: { kind: string; request: Record<string, unknown> | 
 async function takeBack(cp: Cp, d: QueueDeps, leaseSec: number, graceMs: number): Promise<{ item: CpItem; lease_token: string }[]> {
   const out: { item: CpItem; lease_token: string }[] = [];
   for (const h of work.abandoned<CpItem>(d.lokiDir)) {
+    if (h.end) { // finished before the restart: only its end was still to be told
+      const r = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(h.item.id)}/${h.end.how}`, h.end.body).catch(() => ({ status: 0 }));
+      if (r.status !== 0 && r.status < 500) work.dropHeld(d.lokiDir, h.item.id);
+      continue;
+    }
     if (await work.endLeftover(h, graceMs)) d.err(`loki queue work: ended the run the last worker left running for ${h.item.ref} (${h.item.id})\n`);
     let r: { status: number; body: Record<string, unknown> } = { status: 0, body: {} };
     try { r = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(h.item.id)}/heartbeat`, { lease_token: h.lease_token, lease_seconds: leaseSec }); } catch { /* the Hub did not answer: kept for the next start */ }
@@ -1316,10 +1321,19 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       const verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
       const result = { rc: res.rc, verdict, pr: prUrl, cost_usd: typeof res.costUsd === "number" ? res.costUsd : null, run_id: res.runId ?? null };
       let fin = { status: 0, body: {} as Record<string, unknown> };
-      for (let k = 0; k < 3 && fin.status !== 200 && fin.status !== 409; k++) {
-        try { fin = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/${res.rc === 0 ? "complete" : "fail"}`, { lease_token: token, result, ...(res.rc === 0 ? {} : { error: res.verdict ? verdict : `${verdict}: ${res.output.replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").pop() ?? ""}` }) }); }
-        catch { await sleep(1000); }
+      const why = res.output.replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").pop() ?? "";
+      const how = res.rc === 0 ? "complete" : "fail", ending = { lease_token: token, result, ...(res.rc === 0 ? {} : { error: res.verdict ? verdict : `${verdict}: ${why}` }) };
+      // #828: a Hub that is away when the work ends is told when it is back, however long that takes; until then the end is kept beside the item, so a restart
+      // tells it too and the finished work is never done a second time. `--once` and the older queue modes stop asking after three times, as before.
+      const patient = !o.task && !o.drain && !once;
+      if (patient) work.writeHeld(d.lokiDir, { item, lease_token: token, end: { how, body: ending } });
+      const settled = (): boolean => fin.status !== 0 && fin.status < 500;
+      for (let k = 0; !settled() && (k < 3 || patient) && !stop.signal.aborted; k++) {
+        try { fin = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/${how}`, ending); } catch { /* no answer yet */ }
+        if (k === 3) d.err(`loki queue ${name}: the Hub does not answer; the end of ${item.ref} is kept and sent when it does\n`);
+        if (!settled()) await Promise.race([sleep(k < 3 ? 1000 : backoffMs(1000, k - 2)), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
       }
+      if (patient && !settled()) break; // stopped while the Hub was away: the kept end goes out at the next start
       if (fin.status !== 200) d.err(`loki queue ${name}: could not record the end of ${item.ref} (${item.id}): ${fin.status === 0 ? "no answer" : `HTTP ${fin.status}`}; its lease will expire and the item may run again\n`);
       free();
       last = res.rc;
