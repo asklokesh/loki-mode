@@ -468,14 +468,23 @@ await leg("#992 retention of logs and facts: a finished run's log goes whole whi
   tenants(u.db); const body = (run: string, at: string) => ({ source: "s", run_id: run, events: [{ ...started(run, "acme/api"), ts: at }, { ...ev(run, 1, "cost", { usd: 1.5, input_tokens: 10, output_tokens: 1 }), ts: at }, { ...ev(run, 2, "run.completed", { verdict: "PARTIAL", cost_usd: 1.5 }), ts: at }] });
   await call(u, "POST", "/v1/ingest", { tok: OWNER, body: body("old", old) }); await call(u, "POST", "/v1/ingest", { tok: OWNER, body: body("new", new Date().toISOString()) });
   const row = () => sq.query("select verdict, cost_usd, tampered from runs where run_id = 'old'").get(), was = row();
-  sq.exec("create table knowledge_items (tenant text not null, id text not null, at text not null)"); for (const [t0, at] of [["acme", old], ["acme", new Date().toISOString()], ["beta", old]] as const) sq.query("insert into knowledge_items values (?, 'f', ?)").run(t0, at);
-  if (sq instanceof Database) sq.exec("create table fact_words (w text); create trigger fact_gone after delete on knowledge_items begin insert into fact_words values ('a'), ('b'); end"); // a search index follows the facts
+  for (const [t0, id, at] of [["acme", "f1", old], ["acme", "f2", new Date().toISOString()], ["beta", "f1", old]] as const) sq.query("insert into knowledge_items (tenant, id, source_id, kind, title, body, at, state, access_key) values (?, ?, 'src', 'page', 'a fact', 'some words', ?, 'current', 'source')").run(t0, id, at); // on SQLite a search index follows these rows
   eq([ten.runTenancyCommand(u.db, ["retention", "acme", "--events", "10", "--facts", "10"], io), ten.runTenancyCommand(u.db, ["retention", "acme", "--events", "ten"], io), ten.runTenancyCommand(u.db, ["retention", "nobody"], io)], [0, 1, 1], "set from the command line");
   eq(applyRetention(sq).map((d: { kind: string; removed: object }) => [d.kind, d.removed]), [["events", { events: 3, logs: 1 }], ["facts", { facts: 1 }]], "what went");
   eq([row(), sq.query("select run_id, count(*) n from events group by run_id").all(), sq.query("select tenant from knowledge_items order by tenant").all().map((r: { tenant: string }) => r.tenant)], [was, [{ run_id: "new", n: 3 }], ["acme", "beta"]], "the row as it was, the other log whole, beta's fact there");
   ok(/^removed 1 facts:/.test((sq.query("select detail d from actions where kind = 'retention.prune' and target = 'facts'").get() as { d: string }).d), "the audit row counts the facts, not what followed from them");
   const again = await call(u, "POST", "/v1/ingest", { tok: OWNER, body: body("old", old) }); eq([again.status, again.json.accepted, again.json.expired, sq.query("select count(*) n from events where run_id = 'old'").get().n], [200, 0, 3, 0], "sent again: taken and dropped, so the runner stops sending it");
   ten.runTenancyCommand(u.db, ["retention", "acme", "--events", "keep"], io); eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: body("old", old) })).json.accepted, 3, "kept again: it is taken again"); u.close();
+});
+// Plant: tenancy.ts ensureOwnerTenant without the KNOWLEDGE_TABLES loop (the owner's store reads nothing).
+await leg("a source connected on this machine before the Hub had an organisation is the owner's after its start, with its items, its readers and its audit rows", async () => {
+  const { KnowledgeStore } = await import(join(ROOT, "loki-ts/src/knowledge/store.ts")), dir = join(T, "facts-first"); mkdirSync(dir, { recursive: true });
+  const o = openDb(join(dir, "control.db")), first = new KnowledgeStore(o.sqlite, dir), s = first.addSource({ kind: "tracker", name: "jira:SHOP", location: "jira:SHOP" });
+  first.replace(s.id, { readers: ["local"], items: [{ id: "SHOP-1", kind: "ticket", title: "round half up", body: "the total rounds half up", at: "2026-12-01T00:00:00.000Z" }] });
+  first.setIdentity("local", s.id, ["jira:dana"]); first.audit("local", "knowledge.sync", "jira:SHOP", "ok", "1 items");
+  const { org } = ten.ensureOwnerTenant(o.db, "dana"), mine = new KnowledgeStore(o.sqlite, dir, org);
+  eq([first.sources().length, mine.sources().map((x: { name: string }) => x.name), !!mine.snapshot(s.id), mine.principalsOf("local").has("jira:dana"), mine.search([{ source: s.id, keys: ["source"] }], ["rounds"], ["current"], 5).length], [0, ["jira:SHOP"], true, true, 1], "all of it moved");
+  eq(o.sqlite.query("select org_id from actions where kind = 'knowledge.sync'").all(), [{ org_id: org }], "its audit rows too"); o.sqlite.close();
 });
 await leg("a run id without its source finds the newest such run the caller may see, and another organisation's stays unknown", async () => {
   const u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db);

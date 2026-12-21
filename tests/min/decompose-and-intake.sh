@@ -3782,7 +3782,10 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const layer = await kl.openLayer(home, { create: true }); layer.k.connect(alone.L, { traces }); layer.close(); fs.writeFileSync(traces, "{ damaged");
   const still = await co.programCalls(alone.A, [{ name: "web", path: alone.W2 }, { name: "lib", path: alone.L }], home).catch((e) => String(e));
   const out = ok.cdir + "/outside.json", { composite_sha256: _h, verification: _v, ...body } = ok.st, moved = { ...body, steps: body.steps.map((s) => ({ ...s, proofs: s.proofs.map((q) => ({ ...q, receipt: "../" + q.receipt })) })) }; fs.writeFileSync(out, JSON.stringify({ ...moved, composite_sha256: cs.compositeHash(moved), verification: _v }));
-  f.push("CHO8 " + [turned.waits.map((w) => w.id + ":" + /makes m wait for it/.test(w.why)).join(","), Array.isArray(still) && still.some((e) => e.from === "web" && e.to === "lib"), co.joinCalls(uses, [...uses, { ...uses[0], to: "api" }]).length, (await vc.verifyReceipt(out)).reasons[0]].join(" ")); }
+  f.push("CHO8 " + [turned.waits.map((w) => w.id + ":" + /makes m wait for it/.test(w.why)).join(","), Array.isArray(still) && still.some((e) => e.from === "web" && e.to === "lib"), co.joinCalls(uses, [...uses, { ...uses[0], to: "api" }]).length, (await vc.verifyReceipt(out)).reasons[0]].join(" "));
+  const says = JSON.stringify({ ...JSON.parse(fs.readFileSync(one, "utf8")), verdict: "FAILED" }), other = { ...body, steps: body.steps.map((s) => ({ ...s, proofs: s.proofs.map((q) => (q.part === "w" ? { ...q, receipt_sha256: require("node:crypto").createHash("sha256").update(says).digest("hex") } : q)) })) };
+  fs.writeFileSync(one, says); fs.writeFileSync(out, JSON.stringify({ ...other, composite_sha256: cs.compositeHash(other), verification: { jwt: null } }));
+  f.push("CHO9 " + (await vc.verifyReceipt(out)).reasons[0]); }
 
 for (const l of f) console.log(l);
 process.exit(0);
@@ -3837,7 +3840,7 @@ mp2is() { grep -qxF "$1" <<< "$MP2" && ok "$2" || bad "${1%% *}: $(grep "^${1%% 
 # Plants, each seen red and put back: change_order.ts orderParts returns the parts as given (CHO1); plan/integrate.ts closeOnFinal checks a caller only with the
 # old interface still there (CHO2, CHO4); composite_seal.ts verifyProgramComposite skips the receipt hashes (CHO3); programHolds ignores the interface tests
 # (CHO4) or the calls no check covers (CHO6); orderParts never holds a contract part (CHO5); plan/driver.ts programAccount leaves joint_holds out (CHO7);
-# orderParts without the early check, tracesIn without its catch, programShapeOk without relOk (CHO8).
+# orderParts without the early check, tracesIn without its catch, programShapeOk without relOk (CHO8); verifyProgramComposite never reads the receipt's own label (CHO9).
 mp2is 'CHO1 0 x+w+m+c true true lib71>web71>.>lib71~contract lib71~contract>.>web71>lib71' "change order CHO1: a library and two callers planned backwards run expand, migrate (the caller others call first), contract; the planner was told the calls and owners; the old interface goes on a branch of its own; the rollback order is the deploy order turned around"
 mp2is 'CHO2 VERIFIED true L2:true,L3:true,L4:true,L5:true,L6:true,L7:true true 4 true true' "change order CHO2: each step has its own proof and owner, each caller passed with and without the old interface, one pull request per repository and a draft for the contract step"
 mp2is 'CHO3 VERIFIED TAMPERED TAMPERED true' "change order CHO3: one signed statement covers every pull request and is in each body; a changed label or a swapped receipt is found"
@@ -3846,6 +3849,7 @@ mp2is 'CHO5 x+m held true NOT_PROVEN true' "change order CHO5: the old interface
 mp2is 'CHO6 NOT_PROVEN VERIFIED VERIFIED NOT_PROVEN' "change order CHO6: a call between two changed repositories that no check covers holds the statement, and so does a proof that is not VERIFIED"
 mp2is 'CHO7 6 NOT_PROVEN true true true 4' "change order CHO7: what holds the statement holds the outcome of the goal, its exit code and its pull requests"
 mp2is 'CHO8 c:true true 2 composite: body malformed' "change order CHO8: a plan that makes a caller wait for the removal holds the removal; a damaged traces file hides no manifest call; a receipt path outside the folder is refused"
+mp2is 'CHO9 composite: the receipt of part w does not say VERIFIED' "change order CHO9: a statement cannot give a receipt a better label than its own"
 grep -q 'else if (a === "--repo" || a.startsWith("--repo="))' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q 'give it with --program' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && grep -qF -- '--repo) passthru+=(--repo "$val")' "$ROOT/autonomy/route.sh" && grep -q ' --limit --repo "' "$ROOT/autonomy/route.sh" && grep -q 'str("--repo", "<dir>", "Experimental. With --program' "$ROOT/loki-ts/src/cli/registry.ts" \
     && ok "program MPR8: --repo crosses the shell router (with its value), the registry (experimental) and the supervisor, which refuses it without --program" || bad "program MPR8: --repo wiring missing"
