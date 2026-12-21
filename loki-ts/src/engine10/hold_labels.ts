@@ -452,11 +452,13 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     preflightStop: preflightStopOf(receipt, done("intake"), done("plan"), done("implement")), late: [...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
   };
 }
-/** True when the last decision of this attempt was to stop after work that moved nothing (fix_in_run.ts, the next.decided event). */
+/** True when this attempt ended because no step was left that could move the work: a stop after rounds that moved nothing, a model that read the evidence and
+ *  said nothing in this run can fix it, or a stronger model that nobody allowed (fix_in_run.ts, the next.decided event). */
 export function workRanOut(events: readonly Ev[]): boolean {
   const from = events.findLastIndex((e) => e.type === "run.started" || e.type === "run.resumed");
   const last = events.slice(Math.max(0, from)).findLast((e) => e.type === "next.decided")?.data;
-  return last?.["next"] === "hold" && Number(last["round"] ?? 0) > 0 && typeof last["signal"] === "string";
+  if (last?.["next"] === "change_model") return last["next_model"] === null;
+  return last?.["next"] === "hold" && (last["by"] === "model" || (Number(last["round"] ?? 0) > 0 && typeof last["signal"] === "string"));
 }
 /** The stop a run recorded because the work was there: the receipt's issue_preflight.stop, else the plan's or intake's (the Hub reads events only). null when there is none. */
 function preflightStopOf(receipt: Record<string, unknown> | null, intake: Record<string, unknown> | undefined, plan: Record<string, unknown> | undefined, implement?: Record<string, unknown>): DisplayFacts["preflightStop"] {
@@ -560,15 +562,15 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.signIn && !o.pr && o.branch && (o.label === "VERIFIED" || o.label === DISPLAY_READY)) return you("Sign in to GitHub, push the work and open its pull request", `gh auth login && git push -u origin ${o.branch} && gh pr create --fill`);
   if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
-  // The run's own steps ran out: the same start would end the same way, so it is never the advice. One thing blocks it, and it is named.
-  if (o.ranOut && o.label !== DISPLAY_READY) {
+  // TESTED is the person's to read. Else Loki goes on with whatever is open that is not a person's to decide and not for want of something on this machine.
+  if (o.label !== DISPLAY_READY && o.items.some((i) => { const c = i.cause ?? causeOfKind(i.kind); return c !== "person" && c !== "environment"; })) {
+    if (!o.ranOut) return loki(`Start it again${same}; it works on what is left`, start);
+    // The run's own steps ran out: the same start would end the same way, so it is never the advice. One thing blocks it, and it is named.
     const asks = o.items.find((i) => i.kind === "review question");
     if (asks) return you(asks.todo);
     if (o.items.some((i) => i.kind === "no stronger model allowed")) return you("Allow a stronger model and start it again, or finish the rest in the change yourself", start ? `${start} --escalate-model <model>` : null);
     return you(NO_RERUN_NEXT);
   }
-  // TESTED is the person's to read. Else Loki goes on with whatever is open that is not a person's to decide and not for want of something on this machine.
-  if (o.label !== DISPLAY_READY && o.items.some((i) => { const c = i.cause ?? causeOfKind(i.kind); return c !== "person" && c !== "environment"; })) return loki(`Start it again${same}; it works on what is left`, start);
   const one = o.items.length === 1 ? o.items[0]! : null, then = o.pr ? ", then merge the pull request" : "";
   return you(one?.todo ? one.todo : o.items.length ? `Decide the ${o.items.length} things left${then}` : o.pr ? "Read the pull request and decide whether it is good enough" : "Read the change and decide whether it is good enough");
 }

@@ -514,8 +514,9 @@ rm -f "$M/.loki/CONTINUITY.md" "$M/.loki/STATUS.txt" "$M/.loki/autonomy-state.js
 git -C "$M" checkout -q -b loki/e10-20261101T000000Z-dead # a cancelled run's branch, no commits of its own
 BEFORE="$(git -C "$M" status --porcelain)"
 cp -R "$M" "$T/mono2" # the same start, for the run whose fix round moves the Wall
+# LOKI_SESSION_MODEL=sonnet on the runs that count fix rounds: a named model is the only one allowed, so a stalled round is not followed by one on a stronger model.
 # LOKI_E10_ONE_ROAD=0 on every E2E_STUB_MODE=stack run in this suite: stack leg: tests the stack's checks, the stub writes no proof for this language (frontend and packages TypeScript files, not calc.ts)
-OUT="$(cd "$M" && LOKI_E10_ONE_ROAD=0 PATH="$FIX/vitest-bin:$PATH" FAKE_VITEST_LOG="$T/vitest.log" E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/hooks/useApi.ts \
+OUT="$(cd "$M" && LOKI_SESSION_MODEL=sonnet LOKI_E10_ONE_ROAD=0 PATH="$FIX/vitest-bin:$PATH" FAKE_VITEST_LOG="$T/vitest.log" E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/hooks/useApi.ts \
     E2E_STUB_SNIPPET='export function useSearch(q: string): string { return api.get(`/search?q=${q}`); }' E2E_STUB_WALL=vitestred LOKI_E10_WALL=1 E2E_STUB_PROJECT="$PROJ" \
     LOKI_E10_PLAN=1 LOKI_E10_NO_FETCH=1 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "add a useSearch(q) hook that calls GET /search through the api client" --no-pr </dev/null 2>&1)"; RC=$?
 EV="$(ls "$M"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
@@ -902,7 +903,7 @@ console.log(out.join(" | "));
 # The same monorepo, but the fix round moves the Wall (E2E_STUB_FIX=rank makes C2 pass, C3 still fails): that round made progress on the Wall, so
 # the next round runs; round 2 changes nothing on the Wall, and only then is the work delivered NOT PROVEN.
 M2="$T/mono2"
-OUT2="$(cd "$M2" && LOKI_E10_ONE_ROAD=0 PATH="$FIX/vitest-bin:$PATH" E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/hooks/useApi.ts E2E_STUB_FIX=rank \
+OUT2="$(cd "$M2" && LOKI_SESSION_MODEL=sonnet LOKI_E10_ONE_ROAD=0 PATH="$FIX/vitest-bin:$PATH" E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/hooks/useApi.ts E2E_STUB_FIX=rank \
     E2E_STUB_SNIPPET='export function useSearch(q: string): string { return api.get(`/search?q=${q}`); }' E2E_STUB_WALL=vitestred LOKI_E10_WALL=1 E2E_STUB_PROJECT="$PROJ" \
     LOKI_E10_PLAN=1 LOKI_E10_NO_FETCH=1 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "add a useSearch(q) hook that calls GET /search through the api client" --no-pr </dev/null 2>&1)"; RC2=$?
 EV2="$(ls "$M2"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
@@ -935,7 +936,7 @@ for leg in same same0 conflict changed unnamed; do cp -R "$M3" "$T/mono3-$leg"; 
 m3() { # m3 <leg> <task> <snippet> [VAR=value...]: one run, then one summary line per fact
     local leg="$1" task="$2" snip="$3"; shift 3
     local d="$T/mono3-$leg"
-    M3OUT="$(cd "$d" && env LOKI_E10_ONE_ROAD=0 PATH="$FIX/vitest-bin:$PATH" E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/lib/api.ts E2E_STUB_SNIPPET="$snip" E2E_STUB_PROJECT="$PROJ" \
+    M3OUT="$(cd "$d" && env LOKI_SESSION_MODEL=sonnet LOKI_E10_ONE_ROAD=0 PATH="$FIX/vitest-bin:$PATH" E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/lib/api.ts E2E_STUB_SNIPPET="$snip" E2E_STUB_PROJECT="$PROJ" \
         LOKI_E10_NO_FETCH=1 "$@" ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$task" --no-pr </dev/null 2>&1)"; M3RC=$?
     local ev; ev="$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
     M3S="$( [ -n "$ev" ] && python3 -I - "$ev" <<'PY'
@@ -1809,7 +1810,7 @@ rv_fixture() { # rv_fixture <dir> <0: p1 and p2 red | 1: only p8 red | 2: only p
 }
 rv_run() { # rv_run <dir> <replace text or ""> <snippet> [target task]
     local d="$1" rep="$2" snip="$3" tgt="${4:-frontend/src/lib/api.ts}" task="${5:-$NAMED}" ev
-    RVOUT="$(cd "$d" && env LOKI_E10_ONE_ROAD=0 E2E_STUB_MODE=stack E2E_STUB_TARGET="$tgt" E2E_STUB_SNIPPET="$snip" ${rep:+E2E_STUB_REPLACE="$rep"} E2E_STUB_PROJECT="$PROJ" E2E_STUB_RM="${RVRM:-}" \
+    RVOUT="$(cd "$d" && env LOKI_SESSION_MODEL=sonnet LOKI_E10_ONE_ROAD=0 E2E_STUB_MODE=stack E2E_STUB_TARGET="$tgt" E2E_STUB_SNIPPET="$snip" ${rep:+E2E_STUB_REPLACE="$rep"} E2E_STUB_PROJECT="$PROJ" E2E_STUB_RM="${RVRM:-}" \
         LOKI_RISK_TIER=medium LOKI_E10_NO_FETCH=1 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$task" --no-pr </dev/null 2>&1)"; RVRC=$?
     ev="$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
     RVS="$( [ -n "$ev" ] && python3 -I - "$ev" <<'PY'

@@ -194,7 +194,7 @@ export const noStrongerLine = (s: Pick<NextState, "model">, reason: string): str
 
 const OUTCOME_WORDS: Record<ItemOutcome, string> = { fix: "Loki tried to fix it in this run", not_this_change: "not caused by this change", cannot: "cannot be done in this run" };
 /** One plain receipt line per judged item, worded as a disclosure (closure.ts NO_CAP reads "disclosed, not blocking", so it never holds the label itself). */
-export function outcomeLine(j: ItemJudgment, closed: boolean | null): string {
-  const what = j.outcome === "fix" ? (closed === true ? "fixed in this run" : closed === false ? `${OUTCOME_WORDS.fix}, still open` : OUTCOME_WORDS.fix) : OUTCOME_WORDS[j.outcome];
+export function outcomeLine(j: ItemJudgment, closed: boolean | null | "asked"): string {
+  const what = closed === "asked" ? "the builder disagrees with it, so it is a question for you" : j.outcome === "fix" ? (closed === true ? "fixed in this run" : closed === false ? `${OUTCOME_WORDS.fix}, still open` : OUTCOME_WORDS.fix) : OUTCOME_WORDS[j.outcome];
   return `open item ${j.n} (${j.kind}): ${what}: ${j.reason} (disclosed, not blocking)`;
 }

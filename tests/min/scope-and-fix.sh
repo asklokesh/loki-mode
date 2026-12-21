@@ -806,7 +806,7 @@ run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=consultfix LOKI_E10_OPUS_CON
 run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NS_CONFLICT=wrong E2E_STUB_FIX=consultfix LOKI_E10_OPUS_CONSULT=1 LOKI_E10_CONSULT_MAX=1
 [ "$(consults)" = 1 ] && [ "$(ctrig)" = "stop" ] && ok "consult cap 1: the stop consult spends the run's one consult; the later red verify gets none" || { bad "consult cap 1: $(consults) consults, triggers '$(ctrig)'"; dump; }
 
-run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CONSULT=0 LOKI_E10_DEFAULT_BUDGETS=1 # the stall rule alone under budgets; with the consult on, round 2 gets the red-verify consult first (legs above)
+run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CONSULT=0 LOKI_E10_DEFAULT_BUDGETS=1 LOKI_SESSION_MODEL=sonnet # a named model is the only one allowed, so nothing moves; the stall rule alone under budgets; with the consult on, round 2 gets the red-verify consult first (legs above)
 n="$(fix_sessions)"
 [ "$n" = "1" ] && ok "no progress: one fix round, then fixing stops" || { bad "no progress: $n fix sessions (want 1)"; dump; }
 [ "$(ev 'sum(1 for e in E if e["type"]=="fix.round")')" = "1" ] && ok "no progress: one fix.round event" || bad "no progress: fix.round events: $(ev 'sum(1 for e in E if e["type"]=="fix.round")')"
@@ -819,10 +819,80 @@ run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CON
 # RELEASE D2 (written, not run: suites deferred to the final pass): a fix round whose session changed no file ends the fix loop at once, with no re-verify of
 # the same tree, and its items are held with that reason (E2E_STUB_FIX=stepback changes nothing without a STEP BACK brief). Plant: machine.ts: drop the
 # one-no-op stop (verify runs 3 times, two fix sessions, and no hold line).
-run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=stepback LOKI_E10_OPUS_CONSULT=0
+run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=stepback LOKI_E10_OPUS_CONSULT=0 LOKI_SESSION_MODEL=sonnet # one model allowed
 d2v="$(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")')"; d2h="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(any(str(l).startswith("fix round 1 changed nothing for") for l in r.get("not_proven", [])))' "$RUNDIR/receipt.json" 2>/dev/null)"
 [ "$(fix_sessions)" = 1 ] && [ "$d2v" = 1 ] && [ "$(outcome)" = "STALLED" ] && [ "$d2h" = True ] \
     && ok "D2 no-op fix round: one fix session, no re-verify of the unchanged tree, STALLED, and the item is held as 'fix round 1 changed nothing for'" || { bad "D2 no-op fix round: $(fix_sessions) fix sessions, $d2v verifies, outcome '$(outcome)', hold '$d2h'"; dump; }
+# WHAT NEXT (#931, #933; engine10/fix_in_run.ts, machine.ts nextStep): after each check that did not pass a model picks the next step; the stub answers from
+# E2E_STUB_NEXT_FILE, one line per question, and gives no opinion when the file is empty, so the rule decides. Each leg reads the next.decided and
+# route.escalated events and the receipt. Plants (written with the legs, not yet run): machine.ts nextStep: ignore the model's answer (ND1 to ND5 read rule);
+# fix_in_run.ts ruleStep: hold at a stall that has a next model (ND6, ND9); nextStepOf: accept a step that was not offered (ND7); machine.ts: hold with no
+# noStrongerLine (ND8); blindChecks returns an empty set (ND10); offeredSteps: keep offering send_back after a stall (the unit cell).
+nd_run() { # nd_run <answers, one JSON object per line, or ""> <env...>
+    local answers="$1"; shift
+    printf '%s' "$answers" > "$T/nd.next"; : > "$T/nd.asked"; rm -f "$T"/nd.prompt*
+    run_engine "$TASK" E2E_STUB_NEXT_FILE="$T/nd.next" E2E_STUB_NEXT_PROMPTS="$T/nd.asked" E2E_STUB_PROMPT_LOG="$T/nd.prompt" LOKI_E10_OPUS_CONSULT=0 "$@"
+}
+nd_steps() { ev '" ".join("%s/%s%s" % (e["data"]["next"], e["data"]["by"], "/fallback" if e["data"]["fallback"] else "") for e in E if e["type"]=="next.decided" and e["stage"]=="fix")'; }
+nd_moves() { ev '" ".join("%s>%s" % (e["data"]["from"], e["data"]["to"]) for e in E if e["type"]=="route.escalated")'; }
+nd_receipt() { python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print("; ".join("%s to %s (%s, before %s, after %s)" % (e["from"], e["to"], e["reason"], e["usd_before"] is not None, e["usd_after"] is not None) for e in r["model_policy"]["escalations"]))' "$RUNDIR/receipt.json" 2>/dev/null; }
+nd_check() { # nd_check <label> <want steps> <want moves> <want outcome>
+    local got; got="$(nd_steps)|$(nd_moves)|$(outcome)"
+    [ "$got" = "$2|$3|$4" ] && ok "$1 ($got)" || { bad "$1 gave: $got (want $2|$3|$4)"; dump; }
+}
+nd_run $'{"next":"send_back","reason":"the sum is a one-line mistake"}\n' E2E_STUB_MODE=wrong E2E_STUB_FIX=fixit
+nd_check "what next ND1 send back: the same builder gets the failures and the run is VERIFIED" "send_back/model" "" "VERIFIED"
+has "what next ND1: the reason is on the event" "$(ev '[e["data"]["reason"] for e in E if e["type"]=="next.decided"]')" "the sum is a one-line mistake"
+has "what next ND1: loki status shows the decision" "$(cd "$REPO" && bash "$ROOT/bin/loki" status 2>&1)" "what next: send it back to the builder: the sum is a one-line mistake"
+nd_run $'{"next":"send_back","reason":"a small mistake"}\n{"next":"another_approach","reason":"adding is the wrong idea"}\n' E2E_STUB_MODE=wrong E2E_STUB_FIX=stepback
+nd_check "what next ND2 another approach: a fresh round on the same model starts from the evidence" "send_back/model another_approach/model" "" "VERIFIED"
+has "what next ND2: that round's brief carries what was tried" "$(cat "$T"/nd.prompt* 2>/dev/null)" "stub fix: kept the add approach"
+nd_run $'{"next":"send_back","reason":"a small mistake"}\n{"next":"change_model","reason":"this model keeps adding"}\n' E2E_STUB_MODE=wrong E2E_STUB_FIX=stronger
+nd_check "what next ND3 change model: the next allowed model does the work" "send_back/model change_model/model" "sonnet>opus" "VERIFIED"
+has "what next ND3: the receipt lists the move, its reason and the cost on each side" "$(nd_receipt)" "sonnet to opus (this model keeps adding, before True, after True)"
+nd_run $'{"next":"ask_person","reason":"the request can be read two ways","question":"Should multiply round the result?","choices":["Yes","No"]}\n' E2E_STUB_MODE=wrong
+nd_check "what next ND4 ask the person: no fix session, and the run waits for the answer" "ask_person/model" "" "BLOCKED"
+[ "$(fix_sessions)" = 0 ] && has "what next ND4: the result asks the question" "$OUT" "Should multiply round the result?" || bad "what next ND4: $(fix_sessions) fix sessions"
+nd_run $'{"next":"hold","reason":"the test needs an account that is not here"}\n' E2E_STUB_MODE=wrong E2E_STUB_FIX=fixit
+nd_check "what next ND5 hold: nothing is spent on it and the work is reported as it stands" "hold/model" "" "FAILED"
+[ "$(fix_sessions)" = 0 ] && ok "what next ND5: no fix session ran" || bad "what next ND5: $(fix_sessions) fix sessions"
+! grep -q "Start it again with the same words" <<< "$OUT" && ok "what next ND5: the advice is not to start it again" || { bad "what next ND5: it tells the person to start again"; dump; }
+nd_run "" E2E_STUB_MODE=wrong E2E_STUB_FIX=stronger
+nd_check "what next ND6 fallback: with no usable answer the rule decides, moves the stalled work to the next model, and the record says so" "send_back/rule/fallback change_model/rule/fallback" "sonnet>opus" "VERIFIED"
+nd_run $'{"next":"start_over","reason":"x"}\n{"next":"send_back","reason":"try the same again"}\n' E2E_STUB_MODE=wrong E2E_STUB_FIX=stronger
+nd_check "what next ND7: an unknown step, and a step that was not offered after a stall, are no answer: the rule decides" "send_back/rule/fallback change_model/rule/fallback" "sonnet>opus" "VERIFIED"
+nd_run $'{"next":"send_back","reason":"a small mistake"}\n{"next":"change_model","reason":"this model cannot do it"}\n' E2E_STUB_MODE=wrong E2E_STUB_FIX=stronger LOKI_SESSION_MODEL=sonnet
+nd_check "what next ND8 no stronger model: the run stops instead of trying the same again" "send_back/model change_model/model" "" "STALLED"
+has "what next ND8: the result says a stronger model is not allowed and which one stalled" "$(rnp)" "no stronger model is allowed: sonnet, the last one allowed, made no progress"
+has "what next ND8: the advice is to allow one, not to run it again" "$OUT" "Allow a stronger model and start it again, or finish the rest in the change yourself"
+nd_run "" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_ROUTER=auto LOKI_SESSION_MODEL=
+nd_check "what next ND9: a move that also stalls goes on to the next model, and stops after the last" "send_back/rule/fallback change_model/rule/fallback change_model/rule/fallback hold/rule/fallback" "haiku>sonnet sonnet>opus" "STALLED"
+[ "$(nd_receipt | tr ';' '\n' | grep -c ' to ')" = 2 ] && ok "what next ND9: the receipt lists both moves" || bad "what next ND9: receipt moves '$(nd_receipt)'"
+nd_run "" E2E_STUB_MODE=wrong E2E_STUB_FIX=fixit E2E_STUB_WALL=multiply
+ND_FIX="$(cat "$T"/nd.prompt.fix* 2>/dev/null)"; [ -n "$ND_FIX" ] || ND_FIX="$(python3 -I -c 'import glob,sys; print("\n".join(t for t in (open(f).read() for f in glob.glob(sys.argv[1] + "*")) if "previous Fast verify run failed" in t))' "$T/nd.prompt")"
+[ -n "$ND_FIX" ] && [ -s "$T/nd.asked" ] && ! grep -q "loki_wall" <<< "$ND_FIX" && ! grep -q "loki_wall" "$T/nd.asked" && ok "what next ND10: neither the builder nor the question names a test written without seeing the change" || { bad "what next ND10: a blind test reached the builder or the question"; dump; }
+[ "$(outcome)" = VERIFIED ] && [ "$(ev '[e["data"]["result"] for e in E if e["type"]=="test.result" and e["data"].get("name")=="bun:loki_wall_multiply.test.ts"][-1]')" = pass ] && ok "what next ND10: the blind test is back in the tree for the next check, which passes it" || { bad "what next ND10: the blind test did not run after the fix round"; dump; }
+has "what next ND10: the builder is told an independent check failed, without what it runs" "$ND_FIX" "withheld"
+NDU="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+import { blindChecks, builderWords, decisionLine, nextStepOf, offeredSteps, ruleStep } from "./src/engine10/fix_in_run.ts";
+import { linesNotShown } from "./src/engine10/stages/implement.ts";
+const s = (o) => ({ signal: null, stalled: false, grace: false, round: 1, tried: new Set(), canAsk: true, nextModel: "opus", ...o });
+console.log("offered", offeredSteps(s({})).length, offeredSteps(s({ signal: "x" })).join(","), offeredSteps(s({ signal: "x", canAsk: false, tried: new Set(["another_approach"]) })).join(","));
+console.log("rule", [s({}), s({ signal: "x", stalled: true }), s({ signal: "x", stalled: true, nextModel: null }), s({ signal: "x", stalled: true, nextModel: null, grace: true })].map((x) => ruleStep(x).next).join(","));
+console.log("answer", nextStepOf({ next: "ask_person", reason: "r" }, ["ask_person"]), nextStepOf({ next: "hold" }, ["hold"]), nextStepOf("hold", ["hold"]), JSON.stringify(nextStepOf({ next: "hold", reason: " r\n" }, ["hold"])));
+const blind = blindChecks({ wall: { files: [{ path: "loki_wall_x.test.ts" }] }, verify: { blind_checks: ["bun:secret.test.ts"] } });
+console.log("words", builderWords("check fails", "bun:secret.test.ts", blind).includes("secret"), builderWords("check fails", "bun:own.test.ts", blind));
+const lines = linesNotShown([{ item: "2", what: "opens the vault", ok: false, out: "vault says no" }, { item: "1", what: "a", ok: true }], ["first line", "second line"]);
+console.log("lines", lines.includes("- item 2: second line"), lines.includes("vault"), lines.includes("first line"));
+console.log(decisionLine({ type: "next.decided", data: { next: "hold", reason: "r", fallback: true } })); console.log(decisionLine({ type: "route.escalated", data: { from: "haiku", to: "sonnet", reason: "stuck" } }), decisionLine({ type: "cost", data: {} }));
+' 2>&1)"
+has "what next unit: every step is offered while the work moves; after a stall going on as before is not, nor a step already tried, nor a question nobody can answer" "$NDU" "offered 5 another_approach,change_model,ask_person,hold change_model,hold"
+has "what next unit: the rule goes on, moves up at a stall, holds with no next model, and keeps its one more round" "$NDU" "rule send_back,change_model,hold,send_back"
+has "what next unit: a question with no text, a step with no reason and a bare word are no answer" "$NDU" 'answer null null null {"next":"hold","reason":"r"}'
+has "what next unit: a blind check's name never reaches the builder; its own test does" "$NDU" "words false bun:own.test.ts"
+has "what next unit: a proof that failed reaches the builder as the text of the line only" "$NDU" "lines true false false"
+has "what next unit: the run view says when the rule decided" "$NDU" "what next: stop here: r (the rule decided: no model gave a usable answer)"
+has "what next unit: the run view shows a move, and nothing for other events" "$NDU" "moved from haiku to sonnet: stuck null"
 # RELEASE D1 (corrected, written, not run): a failing check whose base could not be measured is attributed by structure: in a touched package, or one
 # depending on a touched one, it goes to the fix round; in an untouched package that depends on no touched one it is held; unknown structure (no package,
 # or unknown edges for an untouched one) goes to the judge; the root package "." is attributable. The judge's answer is schema-checked.
@@ -1993,7 +2063,7 @@ qv_held="$(python3 -I -c 'import json,sys; print(";".join(h.get("kind","") for h
 sig="$(ev '[g["signature"] for e in E if e["type"]=="fix.round" for g in e["data"]["groups"] if g["signature"].startswith("full suite")][0]')"
 case "$sig" in "full suite: bun "?*) ok "full suite signature carries its first failing line: $sig" ;; *) bad "full suite signature is only the check name: '$sig'" ;; esac
 
-run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_RISK_TIER=medium LOKI_E10_OPUS_CONSULT=0 LOKI_E10_DEFAULT_BUDGETS=1 # the stall rule alone under budgets, as the no-progress leg
+run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_RISK_TIER=medium LOKI_E10_OPUS_CONSULT=0 LOKI_E10_DEFAULT_BUDGETS=1 LOKI_SESSION_MODEL=sonnet # the stall rule alone under budgets, as the no-progress leg
 last="$(ev '[e["data"] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"][-1]')"
 has "quick-only end: the last verify is quick" "$last" "'verify_scope': 'quick'"
 has "quick-only end: verify lists the missing complete verify as NOT PROVEN" "$last" "quick re-verify only"
@@ -3570,7 +3640,7 @@ if [ ! -x "$FL_VT_NM/.bin/vitest" ]; then mkdir -p "$T/vt-fl"; printf '{"name":"
 if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     VT_NM="$FL_VT_NM"; export VT_NM
     FL_ALL='[id]/page.test.ts;charts/issue-trends-chart.test.ts;issues/page.test.ts;layout/Sidebar.test.ts;login/page.test.ts'
-    FL_OFF="LOKI_E10_NAMED_EXACT=0 LOKI_E10_OWN_BY_PATH=0 LOKI_E10_TOUCHED_BASE_RED=0 LOKI_E10_COLLATERAL_BASELINE=0 LOKI_E10_ID_PKG_RELATIVE=0 LOKI_E10_PROOF_PROJECT_API=0 LOKI_E10_DEFAULT_BUDGETS=1" # the FireLater#24 run had budgets (one stall round)
+    FL_OFF="LOKI_E10_NAMED_EXACT=0 LOKI_E10_OWN_BY_PATH=0 LOKI_E10_TOUCHED_BASE_RED=0 LOKI_E10_COLLATERAL_BASELINE=0 LOKI_E10_ID_PKG_RELATIVE=0 LOKI_E10_PROOF_PROJECT_API=0 LOKI_E10_DEFAULT_BUDGETS=1 LOKI_SESSION_MODEL=sonnet" # the FireLater#24 run had budgets (one stall round)
     # shellcheck disable=SC2086
     fl_run $FL_OFF; FL_BEFORE="$(fl_sig)"
     case "$FL_BEFORE" in STALLED*"|fix=1|quick"|FAILED*"|quick") ok "fl24 monorepo before (every acc-154 knob off): reproduces FireLater#24: base-red page, chart and edited tests block, a fix round chases them, the verify stays quick ($FL_BEFORE)" ;; *) bad "fl24 monorepo before: $FL_BEFORE"; dump ;; esac
@@ -7008,6 +7078,17 @@ res("L5 review: a diff under the bound is one part, byte for byte", xr.diffParts
   const asks = Array.from({ length: 90 }, (_, i) => `ask ${i}`), groups = [0, 40, 80].map((s) => ({ from: s + 1, asks: asks.slice(s, s + 40) }));
   const r3 = await xr.lineCheckInParts(grp, "m", asks, [{ text: "diff A", files: ["a.ts"] }], groups, ["a.ts"], [], "", [], []);
   res("L5 line check in groups: 90 lines in groups of 40 are each answered, numbered back to the whole list", r3.marks?.met.length === 90 && r3.line_groups === 3); }
+{ // #934: each reading gets the lines in its own order under their own numbers, and the majority decides. Plants (written, not yet run): lineOrder returns 0..n (the order row); majorityOf needs one vote (the split row).
+  const o0 = xr.lineOrder(12, "head", 0), o1 = xr.lineOrder(12, "head", 1), all = (o: number[]) => [...o].sort((a, b) => a - b).join() === Array.from({ length: 12 }, (_, i) => i).join();
+  res("line check votes: each reading has every line, in another order, and the same check always gives the same order", all(o0) && all(o1) && o0.join() !== o1.join() && o0.join() === xr.lineOrder(12, "head", 0).join());
+  const shown = xr.lineCheckPrompt(["first ask", "second ask", "third ask"], "diff", ["a.ts"], [], "", [], undefined, [2, 0, 1]);
+  res("line check votes: a line shown out of order keeps its own number", shown.indexOf("3. third ask") > 0 && shown.indexOf("3. third ask") < shown.indexOf("1. first ask") && shown.indexOf("1. first ask") < shown.indexOf("2. second ask"));
+  const rd = (met: number[], unmet: number[], more: Record<string, unknown> = {}) => ({ model: "m", outcome: "ok", usd: 0.01, calls: 1, input_chars: 1, diff_cut: [], diff_truncated: false, marks: { met, unmet }, evidence: Object.fromEntries(met.map((n) => [String(n), `e${n}`])), reasons: Object.fromEntries(unmet.map((n) => [String(n), `r${n}`])), ...more });
+  const dead = { model: "m", outcome: "timeout", usd: null, calls: 1, input_chars: 1, diff_cut: [], diff_truncated: false, not_reviewed: "the check call did not complete (timeout)" };
+  const m = xr.majorityOf([rd([1, 2], [3]), rd([1], [2, 3]), rd([1, 2, 3], [])], 4);
+  res("line check votes: two of three decide each line, a line nobody answered stays open, and the record counts the readings", JSON.stringify(m.marks) === JSON.stringify({ met: [1, 2], unmet: [3] }) && m.evidence["2"] === "e2" && m.reasons["3"] === "r3" && m.votes === 3 && m.calls === 3);
+  const split = xr.majorityOf([rd([1], []), rd([], [1]), dead], 1), one = xr.majorityOf([rd([1], []), dead, dead], 1);
+  res("line check votes: two readings that disagree with no third leave the line unmet; one reading alone is no check", JSON.stringify(split.marks) === JSON.stringify({ met: [], unmet: [1] }) && !!one.not_reviewed && !one.marks); }
 const rv = (level: string, notes: string[], extra: Record<string, unknown> = {}) => ({ provider: "claude", level, notes, ...extra });
 res("L5 review merge: a part that did not run is never a pass; a block in any part blocks; every note is kept with its kind", xr.mergeReviews("claude", [rv("pass", []), rv("not_run", ["cross-review not run: claude exited 1 (part 2 of 2)"])], null).level === "not_run" && (() => { const m = xr.mergeReviews("claude", [rv("flag", ["cross-review flag (claude): DEFECT: a"], { kinds: ["DEFECT"] }), rv("block", ["cross-review block (claude): b"])], null); return m.level === "block" && m.notes.length === 2 && m.kinds?.[0] === "DEFECT" && m.kinds?.[1] === null && m.parts === 2; })());
 res("L5 review merge: STILL OPEN is the union of the parts, and unknown when one part gave none", JSON.stringify(xr.mergeReviews("claude", [rv("flag", [], { still_open: [1] }), rv("flag", [], { still_open: [3] })], 3).still_open) === "[1,3]" && xr.mergeReviews("claude", [rv("flag", [], { still_open: [1] }), rv("flag", [])], 3).still_open === null);

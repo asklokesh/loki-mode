@@ -456,7 +456,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     outputs.fix ??= {}; // the holder every reading's snapshot shares: lines added to it below reach whichever reading is published
     const holder: Obj = outputs.fix;
     const note = (line: string): void => { const f = outputs.fix ?? holder; f.not_proven = [...((f.not_proven as string[] | undefined) ?? []), line]; };
-    const judged = new Map<string, import("./fix_in_run.ts").ItemJudgment>(); let roundsRun = 0, roundsKept = 0, firstVerdict = "";
+    const judged = new Map<string, import("./fix_in_run.ts").ItemJudgment>(), asked = new Set<string>(); let roundsRun = 0, roundsKept = 0, firstVerdict = "";
     const tried = new Set<NextStep>(), earlier: string[] = []; let again: NextDecision | null = null; // the step decided after a round that was undone
     let ev = await evaluateSeal(sctx, capCtl.signal);
     for (let round = 1; ; round++) {
@@ -473,7 +473,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         const blind = blindChecks(outputs as Parameters<typeof blindChecks>[0]);
         work = js.filter((j) => j.outcome === "fix" && j.confidence >= ADJUDICATE_MIN_CONFIDENCE).map((j) => ({ kind: j.kind, detail: j.detail, why: `${builderWords(j.kind, j.detail, blind)}\nInstruction: ${j.instruction}` }));
         const why = js.find((j) => (j.outcome === "fix") === work.length > 0)?.reason ?? "no open item can be closed by a change here";
-        if (!again) ctx.emit("next.decided", "seal", { round: round - 1, next: work.length ? "send_back" : "hold", reason: why, by: "model", fallback: false, model: buildModelNow(sctx), next_model: nextBuildModel(sctx) });
+        if (!again) ctx.emit("next.decided", "seal", { round: round - 1, next: work.length ? "send_back" : "hold", reason: why, by: open.every((i) => i.measured) ? "rule" : "model" /* nothing but measured holds: no model was asked */, fallback: false, model: buildModelNow(sctx), next_model: nextBuildModel(sctx) });
         if (!work.length) { recordClosureRound({ round, open_before: kinds, session: false, open_after: kinds, verdict_after: ev.verdict, kept: false, seconds: 0, stop: "the model found nothing this run can fix" }); break; }
       } else if (verified && ev.verdict === "NOT_PROVEN") { // the rule table, as before the judge (also the fallback when the judge gives no usable answer)
         legacy = closurePlan(ev.reasons);
@@ -501,7 +501,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         await runStage("fix", true);
       }
       const builderSaid = String(outputs.fix?.diagnosis ?? "nothing").slice(0, 400);
-      const disputed = putToPerson(work, declinedLines(String(outputs.fix?.diagnosis ?? ""))); // a reviewer finding the builder answered with a reason is the person's to settle
+      const disputed = putToPerson(work, declinedLines(String(outputs.fix?.diagnosis ?? ""))); for (const d of disputed) asked.add(d); // a reviewer finding the builder answered with a reason is the person's to settle
       // D2: a round whose session changed nothing is not measured again: nothing to verify, it ends the loop
       const untouched = work.length > 0 && (() => { try { return safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim() === head0 && safeGit(ctx.repoDir, ["status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).loki"]).trim() === ""; } catch { return false; } })();
       let measured = false; // true only when this round's own complete verify ran to its end: the label is never read again from an older measurement
@@ -562,7 +562,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       recordClosureRound({ round, open_before: kinds, session: work.length > 0, open_after: read ? fir.openItemsOf(read.reasons).map((i) => i.kind) : kinds, verdict_after: verdictAfter, kept: moved, seconds: Math.round((ctx.clock.now() - r0) / 1000), ...(moved ? {} : { stop: untouched ? "the builder changed nothing" : words !== null ? "the commit hook refused the round's change" : commitFail ? "the round's commit failed" : measured ? "the round closed nothing" : "the round's verify did not finish" }) });
       if (moved && read) { ev = read; outputs.fix ??= holder; tried.clear(); again = null; continue; }
       // The round is undone, so the same reading stands. Whether a different idea or a stronger model gets the same items is one decision; without a judge the rule stops here.
-      if (disputed) { sealKept = null; break; } // read once more, with the question in place of the finding
+      if (disputed.length) { sealKept = null; break; } // read once more, with the question in place of the finding
       if (!sealKept || words !== null || commitFail || !work.length || capReached() || fatal || limited) break;
       const signal = untouched ? "the round changed no file" : measured ? "the round closed none of the open items and was undone" : "the round's checks did not finish and it was undone";
       if (again?.next === "change_model") tried.clear(); else tried.add(again?.next ?? "send_back");
@@ -573,8 +573,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (again.next === "change_model" && nextBuildModel(sctx) === null) { needsStronger(again.reason); sealKept = null; break; }
     }
     if (judged.size) { // the receipt says, per item, what the model decided and whether a round closed it; plain words, never a hold by themselves
-      const still = new Set(sealKept ? fir.openItemsOf(sealKept.reasons).map((i) => `${i.kind}\n${i.detail}`) : []);
-      for (const [k, j] of judged) if (j.outcome === "fix" || still.has(k)) note(fir.outcomeLine(j, j.outcome === "fix" ? !still.has(k) : null));
+      const last = sealKept ?? ("failed" in ev ? null : ev), still = new Set(last ? fir.openItemsOf(last.reasons).map((i) => `${i.kind}\n${i.detail}`) : []); // with no kept reading the last one stands for it: an item is called fixed only when a reading no longer has it
+      for (const [k, j] of judged) if (j.outcome === "fix" || still.has(k)) note(fir.outcomeLine(j, asked.has(j.detail) ? "asked" : j.outcome === "fix" ? !still.has(k) : null));
       note(`fix in run: ${roundsRun} round${roundsRun === 1 ? "" : "s"} run, ${roundsKept} kept; the first reading was ${firstVerdict}, the published one is ${sealKept?.verdict ?? "read again at seal"} (disclosed, not blocking)`);
     }
     return roundsKept > 0;
@@ -606,16 +606,16 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const rs = (outputs.implement?.review_state ?? {}) as Obj, open = (Array.isArray(rs.still_open) ? (rs.still_open as string[]) : []).filter((x) => x !== inPlaceOf);
     outputs.implement = { ...outputs.implement, review_state: { ...rs, still_open: [...open, `${QUESTION_HOLD_LEAD}${question}`.slice(0, 300)] } };
   };
-  /** Reviewer findings the builder answered with a written reason become questions for the person, and the next review is told so. False when there is none. */
-  const putToPerson = (work: readonly { kind: string; detail: string }[], answers: ReadonlyMap<number, string>): boolean => {
-    const asks = issueAcceptanceOf(outputs.intake), found = work.flatMap((w, i) => (answers.has(i + 1) && /^review /.test(w.kind) && !w.detail.includes(QUESTION_HOLD_LEAD) ? [{ finding: w.detail.replace(/^reviewer finding still open after the fix: /, "").replace(/^cross-review \w+ \([^)]*\):\s*/, ""), answer: answers.get(i + 1)! }] : []));
+  /** Reviewer findings the builder answered with a written reason become questions for the person, and the next review is told so. The findings it moved. */
+  const putToPerson = (work: readonly { kind: string; detail: string }[], answers: ReadonlyMap<number, string>): string[] => {
+    const asks = issueAcceptanceOf(outputs.intake), found = work.flatMap((w, i) => (answers.has(i + 1) && /^review /.test(w.kind) && !w.detail.includes(QUESTION_HOLD_LEAD) ? [{ detail: w.detail, finding: w.detail.replace(/^reviewer finding still open after the fix: /, "").replace(/^cross-review \w+ \([^)]*\):\s*/, ""), answer: answers.get(i + 1)! }] : []));
     for (const f of found) {
       const question = questionSentence(f.finding, f.answer, null);
       holdQuestion(question, f.finding);
       const rs = outputs.implement!.review_state as Obj;
       rs.questions = [...(Array.isArray(rs.questions) ? rs.questions : []), { finding: f.finding, answer: f.answer, question, lines: linesNamed(f.finding, asks) }];
     }
-    return found.length > 0;
+    return found.map((f) => f.detail);
   };
   /** Records that the work stalled and nobody allowed a stronger model: the person decides whether one may be used. */
   const needsStronger = (reason: string): void => {
