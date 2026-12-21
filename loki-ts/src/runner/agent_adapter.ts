@@ -71,17 +71,22 @@ export function treeChanges(before: TreeState | null, after: TreeState | null): 
 }
 
 // ---- stopping ----------------------------------------------------------------------------------------------------------------
-/** Every process below `root`, deepest last, from one process listing. */
+/** Every process below `root`, deepest last: from one process listing, or asked for level by level where ps may not run (some sandboxes refuse it). */
 export function processesBelow(root: number): number[] {
   const r = spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 8000 });
-  const kids = new Map<number, number[]>();
-  for (const line of (r.stdout ?? "").split("\n")) {
+  const kids = new Map<number, number[]>(), listed = r.status === 0 && (r.stdout ?? "") !== "";
+  for (const line of listed ? r.stdout.split("\n") : []) {
     const [pid, ppid] = line.trim().split(/\s+/).map(Number);
     if (pid && ppid !== undefined && pid !== r.pid) kids.set(ppid, [...(kids.get(ppid) ?? []), pid]);
   }
+  const below = (p: number): number[] => {
+    if (listed) return kids.get(p) ?? [];
+    const g = spawnSync("pgrep", ["-P", String(p)], { encoding: "utf8", timeout: 8000 });
+    return (g.stdout ?? "").split("\n").map(Number).filter((x) => x > 0 && x !== g.pid);
+  };
   const out: number[] = [];
   for (let at = [root]; at.length > 0; ) {
-    const next = at.flatMap((p) => kids.get(p) ?? []).filter((p) => !out.includes(p));
+    const next = at.flatMap(below).filter((p) => !out.includes(p));
     out.push(...next);
     at = next;
   }

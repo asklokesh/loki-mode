@@ -1094,10 +1094,16 @@ _sandbox_egress_hosts() {
 # tests can exercise it with an injected resolver; no network needed.
 _sandbox_egress_proxy_source() {
     cat <<'PYEOF'
-import ipaddress, os, socket, sys, threading
+import ipaddress, json, os, socket, ssl, sys, threading
 
 ALLOW = {h.strip().lower() for h in os.environ.get("ALLOW_HOSTS", "").split(",") if h.strip()}
 BLOCKED = [ipaddress.ip_network(c) for c in os.environ.get("BLOCKED_CIDRS", "").split()]
+# "host:port" the person named as their model endpoint: that one port, a private address included.
+ENDPOINT = os.environ.get("LOKI_EGRESS_ENDPOINT", "").strip().lower()
+# Registries the person has a login for: {name: {"url": ..., "auth": ...}}. A session asks for http://<this proxy>/_loki/<name>/<path>; the login is
+# added here and never enters the session. Reads only, so a login that could publish cannot be used to publish.
+UPSTREAMS = json.loads(os.environ.get("LOKI_EGRESS_UPSTREAMS") or "{}")
+GATEWAY = "/_loki/"
 
 
 def ip_blocked(ip):
@@ -1109,7 +1115,12 @@ def ip_blocked(ip):
 
 
 def check_target(host, resolve=None, port=443):
-    """Return (ok, reason). Allowed only if host is listed, port is 80 or 443 and every resolved IP is global."""
+    """Return (ok, reason). Allowed only if host is listed, port is 80 or 443 and every resolved IP is global, or host:port is the model endpoint."""
+    if ENDPOINT and "%s:%s" % (host.strip().lower().rstrip("."), port) == ENDPOINT:
+        try:
+            return True, (resolve(host)[0] if resolve else socket.getaddrinfo(host, port, socket.AF_INET)[0][4][0])
+        except Exception:
+            return False, "resolution failed"
     if port not in (80, 443):
         return False, "port not allowed"
     host = host.strip().lower().rstrip(".")
@@ -1126,6 +1137,40 @@ def check_target(host, resolve=None, port=443):
         if ip_blocked(ip):
             return False, "resolves to blocked range " + ip
     return True, ips[0]
+
+
+def gateway_request(method, path):
+    """(host, port, use TLS, request bytes) for one read of a registry the person has a login for, or None when it is not one."""
+    name, _, rest = path[len(GATEWAY):].partition("/")
+    up = UPSTREAMS.get(name)
+    if up is None or method.upper() not in ("GET", "HEAD"):
+        return None
+    scheme, _, tail = up["url"].partition("://")
+    netloc, _, base = tail.partition("/")
+    host, _, port = netloc.partition(":")
+    full = "/" + "/".join(x for x in (base.strip("/"), rest) if x)
+    if "\r" in full or "\n" in full:
+        return None
+    head = "%s %s HTTP/1.1\r\nHost: %s\r\nAuthorization: %s\r\nAccept: */*\r\nUser-Agent: loki-egress\r\nConnection: close\r\n\r\n" % (method, full, netloc, up["auth"])
+    return host, int(port or (443 if scheme == "https" else 80)), scheme == "https", head.encode("latin1")
+
+
+def gateway(c, method, path):
+    req = gateway_request(method, path)
+    if req is None:
+        print("refused registry request %s" % method, flush=True)
+        c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+        return
+    host, port, tls, data = req
+    up = socket.create_connection((host, port), timeout=20)
+    if tls:
+        up = ssl.create_default_context().wrap_socket(up, server_hostname=host)
+    up.sendall(data)
+    while True:
+        d = up.recv(65536)
+        if not d:
+            break
+        c.sendall(d)
 
 
 def pipe(a, b):
@@ -1163,12 +1208,16 @@ def handle(c):
             port = int(port or 443)
             rest_out = b""
         else:
-            u = target.split("://", 1)[-1].split("/", 1)[0]
+            u, _, path = target.split("://", 1)[-1].partition("/")
+            if target.startswith(GATEWAY) or ("/" + path).startswith(GATEWAY):
+                gateway(c, method, target if target.startswith(GATEWAY) else "/" + path)
+                return
             host, _, port = u.partition(":")
             port = int(port or 80)
             rest_out = buf
         ok, info = check_target(host, port=port)
         if not ok:
+            print("refused %s:%s" % (host, port), flush=True)
             c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             return
         up = socket.create_connection((info, port), timeout=20)
@@ -1224,7 +1273,7 @@ _sandbox_egress_container_args() {
     for v in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; do
         printf '%s\n' "--env" "$v=$proxy"
     done
-    printf '%s\n' "--env" "NO_PROXY=localhost,127.0.0.1"
+    printf '%s\n' "--env" "NO_PROXY=localhost,127.0.0.1,${CONTAINER_NAME}-egress"
 }
 
 # Echo the docker run argv for the proxy sidecar (test-visible, no side effects).
@@ -1234,7 +1283,8 @@ _sandbox_egress_proxy_args() {
         --network=bridge --cap-drop=ALL --security-opt=no-new-privileges:true \
         --read-only --pids-limit=128 --memory=256m \
         --env "ALLOW_HOSTS=$hosts" --env "BLOCKED_CIDRS=$EGRESS_BLOCKED_CIDRS" \
-        --env "PROXY_PORT=$EGRESS_PROXY_PORT" \
+        --env "PROXY_PORT=$EGRESS_PROXY_PORT" --env LOKI_EGRESS_ENDPOINT --env LOKI_EGRESS_UPSTREAMS \
+        --add-host host.docker.internal:host-gateway \
         --volume "$script:/egress-proxy.py:ro" \
         --entrypoint python3 "$SANDBOX_IMAGE" /egress-proxy.py
 }
@@ -1284,6 +1334,26 @@ _sandbox_egress_down() {
     fi
     docker rm -f "${CONTAINER_NAME}-egress" >/dev/null 2>&1 || true
     docker network rm "${CONTAINER_NAME}-internal" >/dev/null 2>&1 || true
+}
+
+# One container session's way out (loki-ts runner/container_network.ts): its own internal network and filtering proxy, named after the session.
+# session-egress-up NAME prints the docker run fragments of _sandbox_egress_container_args; the hosts come from LOKI_SANDBOX_ALLOW_HOSTS, the model
+# endpoint and the registry logins from LOKI_EGRESS_ENDPOINT and LOKI_EGRESS_UPSTREAMS (environment only, never an argument).
+# session-egress-down NAME prints each host:port the proxy refused, then removes both.
+_session_egress() {
+    local way="$1" name="$2" hosts net
+    [[ "$name" =~ ^loki-session-[A-Za-z0-9_.-]+$ ]] || { log_error "session egress: not a session name: $name"; return 2; }
+    CONTAINER_NAME="$name"
+    unset LOKI_RUN_TMP # each session has its own directory, removed with its proxy
+    if [[ "$way" == down ]]; then
+        docker logs "${CONTAINER_NAME}-egress" 2>/dev/null | sed -n 's/^refused //p' | sort -u | head -50
+        _sandbox_egress_down
+        return 0
+    fi
+    export LOKI_EGRESS_ENDPOINT="${LOKI_EGRESS_ENDPOINT:-}" LOKI_EGRESS_UPSTREAMS="${LOKI_EGRESS_UPSTREAMS:-}"
+    hosts=$(_sandbox_egress_hosts) || return 1
+    net=$(_sandbox_egress_up "$hosts") || { _sandbox_egress_down; return 1; }
+    _sandbox_egress_container_args "$net"
 }
 
 start_sandbox() {
@@ -2272,6 +2342,9 @@ main() {
             ;;
         hardening-flags) # the container session tier (#828) reads the shared flag list here; prints only, starts nothing
             _sandbox_hardening_args
+            ;;
+        session-egress-up | session-egress-down)
+            _session_egress "${command##*-}" "${args[0]:-}"
             ;;
         help|--help|-h)
             show_help

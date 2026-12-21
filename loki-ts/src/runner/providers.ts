@@ -63,7 +63,7 @@ import type {
 import { createAdapter } from "./agent_adapter.ts";
 import { PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
-import { opencodeAdapter } from "./provider_opencode.ts";
+import { opencodeAccess, opencodeAdapter } from "./provider_opencode.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import { cacheTtlFor } from "../util/cost_breakdown.ts";
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { stripInvisible } from "../util/redact.ts";
@@ -515,6 +515,10 @@ export function parseIsolation(raw: string): { worktree: boolean; container: boo
 /** True when the run asked for container sessions. The supervisor writes the run's normalized value back into LOKI_ISOLATION once, so every child
  *  run and session reads the same answer the run printed. */
 export const containerAsked = (env: Readonly<Record<string, string | undefined>>): boolean => { const p = parseIsolation((env["LOKI_ISOLATION"] ?? "").trim()); return !("error" in p) && p.container; };
+/** #897: Claude Code has its own sandbox, credential rules and write fence. No other agent has any, so its sessions run only in a container, asked for or not. */
+export const containerNeeded = (provider: string, env: Readonly<Record<string, string | undefined>>): boolean => provider !== "claude" || containerAsked(env);
+/** Set by the container executor on the session process inside, and on no other (engine10/session.ts containerRunArgv; childEnv drops an inherited one). */
+export const IN_SESSION_CONTAINER_ENV = "LOKI_IN_SESSION_CONTAINER";
 export type ContainerProbe = (image: string) => { ok: true; runtime: string; imageVersion: string } | { ok: false; why: string; imageMissing?: boolean };
 /** Whether a container runtime answers here and the image is on this machine: `docker info` (the daemon, not only the client) and `docker image
  *  inspect` (the Loki version the image was built from, its org.opencontainers.image.version label). run: the docker call (tests replace it). */
@@ -567,21 +571,23 @@ export function containerLogin(env: Readonly<Record<string, string | undefined>>
   if (truthy(all["CLAUDE_CODE_USE_BEDROCK"]) && ((all["AWS_BEARER_TOKEN_BEDROCK"] ?? "") !== "" || ((all["AWS_ACCESS_KEY_ID"] ?? "") !== "" && (all["AWS_SECRET_ACCESS_KEY"] ?? "") !== ""))) return "CLAUDE_CODE_USE_BEDROCK";
   return null;
 }
-/** The container tier, or the refusal: never a process run when a container was asked for. Sessions run in the container; Loki's own checks
- *  (verify, proof reruns, the closing check) still run on this machine, and the line says so. */
+/** The container tier, or the refusal: never a process run when a container was asked for or the agent needs one. Sessions run in the container; Loki's
+ *  own checks (verify, proof reruns, the closing check) still run on this machine, and the line says so. */
 function containerTier(provider: string, env: Readonly<Record<string, string | undefined>>, ctr: ContainerProbe, flags: () => string[] | string = () => sandboxHardeningFlags()): { tier: IsolationTier; asked: "off" | "auto" | "on"; line: string; refuse?: string } {
-  const none: IsolationTier = "process, no OS sandbox", asked = sandboxMode(env), image = sandboxImage(env);
-  const refuse = (why: string) => ({ tier: none, asked, line: `isolation: ${none}`, refuse: `--isolation container runs each session in a container, but ${why}. Nothing was run.` });
-  if (provider !== "claude") return refuse(`${provider} sessions cannot run there yet (the container tier runs claude sessions only); drop container or use --provider claude`);
-  if (asked === "on") return refuse("LOKI_OS_SANDBOX=on also asks for Claude Code's OS sandbox, which does not run inside the container; set LOKI_OS_SANDBOX=off (the container is the boundary) or drop container");
-  const c = ctr(image);
-  if (!c.ok) return refuse(c.imageMissing ? `${c.why}; build it with \`loki sandbox build\` and run again` : `${c.why}; start Docker and run again, or drop container`);
+  const none: IsolationTier = "process, no OS sandbox", asked = sandboxMode(env), image = sandboxImage(env), claude = provider === "claude";
+  const lead = claude ? "--isolation container runs each session in a container" : `${provider} sessions run only in a container`;
+  const refuse = (why: string) => ({ tier: none, asked, line: `isolation: ${none}`, refuse: `${lead}, but ${why}. Nothing was run.` });
+  if (asked === "on") return refuse(claude ? "LOKI_OS_SANDBOX=on also asks for Claude Code's OS sandbox, which does not run inside the container; set LOKI_OS_SANDBOX=off (the container is the boundary) or drop container" : `LOKI_OS_SANDBOX=on asks for Claude Code's OS sandbox and ${provider} sessions have none; set LOKI_OS_SANDBOX=off (the container is the boundary)`);
+  const c = ctr(image), other = claude ? "drop container" : "use --provider claude";
+  if (!c.ok) return refuse(c.imageMissing ? `${c.why}; build it with \`loki sandbox build\` and run again` : `${c.why}; start Docker and run again, or ${other}`);
   const want = getVersion();
   if (c.imageVersion !== want) return refuse(`the image ${image} was built for Loki ${c.imageVersion || "(no version label)"} and this is Loki ${want}; rebuild it with \`loki sandbox build\``);
   const h = flags(); if (typeof h === "string") return refuse(`${h}; reinstall Loki so autonomy/sandbox.sh and autonomy/seccomp-sandbox.json are whole`);
-  if (!containerLogin(env)) return refuse("no Claude login reaches a container: the CLI keeps its login in the macOS Keychain or ~/.claude, which the container cannot read. Run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY, then run again");
+  if (claude && !containerLogin(env)) return refuse("no Claude login reaches a container: the CLI keeps its login in the macOS Keychain or ~/.claude, which the container cannot read. Run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY, then run again");
+  const access = claude ? null : opencodeAccess(env as NodeJS.ProcessEnv);
+  if (access && "why" in access) return refuse(access.why);
   const tier: IsolationTier = `container (${c.runtime} ${image})`;
-  return { tier, asked, line: `isolation: ${tier}; sessions in container, checks on host` };
+  return { tier, asked, line: `isolation: ${tier}; sessions in container, checks on host${access ? `; network: ${access.endpoint} and the package registries only` : ""}` };
 }
 export type SandboxProbe = () => { ok: true } | { ok: false; why: string };
 /** Whether Claude Code's own Bash sandbox can run on this host: macOS needs /usr/bin/sandbox-exec, Linux needs bubblewrap (bwrap) and socat on PATH
@@ -609,14 +615,14 @@ const sandboxMode = (env: Readonly<Record<string, string | undefined>>): "off" |
   return m === "" || m === "off" || m === "0" || m === "false" || m === "no" ? "off" : m === "auto" ? "auto" : "on"; // any other value counts as on
 };
 /** The tier a run's sessions work at, from LOKI_OS_SANDBOX (off, auto or on; default off) and the provider. off: no OS sandbox. on: the sandbox, or
- *  refuse (the sandbox is Claude Code's, so an opencode session or a host without it is refused with the reason). auto: the sandbox when this host
+ *  refuse (a host without it is refused with the reason). auto: the sandbox when this host
  *  has it, else no OS sandbox with the reason in the line; never a silent fallback. line: what the run prints and records. */
 export function isolationTier(provider: string, env: Readonly<Record<string, string | undefined>> = process.env, avail: SandboxProbe = osSandboxAvailableOnce, ctr: ContainerProbe = containerAvailableOnce):
   { tier: IsolationTier; asked: "off" | "auto" | "on"; line: string; refuse?: string } {
-  if (containerAsked(env)) return containerTier(provider, env, ctr); // #828: the container tier is decided on its own, never mixed with the OS sandbox
+  if (containerNeeded(provider, env)) return containerTier(provider, env, ctr); // #828, #897: the container tier is decided on its own, never mixed with the OS sandbox
   const asked = sandboxMode(env), none: IsolationTier = "process, no OS sandbox", boxed: IsolationTier = "process with OS sandbox";
   if (asked === "off") return { tier: none, asked, line: `isolation: ${none}` };
-  const a = provider === "claude" ? avail() : { ok: false as const, why: `the OS sandbox is Claude Code's own and ${provider} sessions have none` };
+  const a = avail();
   if (a.ok) return { tier: boxed, asked, line: `isolation: ${boxed} (private-registry installs and SSH git inside a session will not work at this tier: their credential files are unreadable in the sandbox)` };
   if (asked === "on") return { tier: none, asked, line: `isolation: ${none}`, refuse: `LOKI_OS_SANDBOX=on asks for the OS sandbox, but ${a.why}. Nothing was run. Set LOKI_OS_SANDBOX=off to run with no OS sandbox, or use \`loki sandbox start\` to run inside a Docker container.` };
   return { tier: none, asked, line: `isolation: ${none} (LOKI_OS_SANDBOX=auto: ${a.why})` };
@@ -624,8 +630,11 @@ export function isolationTier(provider: string, env: Readonly<Record<string, str
 /** The tier one session runs at, for session.started: "process with OS sandbox" exactly when osSandboxSettings sends a sandbox (a claude session with
  *  LOKI_OS_SANDBOX on, or auto with the host probe passing; the run start turns auto into on or off once), else "process, no OS sandbox". */
 export function sessionIsolationTier(provider: string, env: Readonly<Record<string, string | undefined>> = process.env, avail?: SandboxProbe): IsolationTier {
-  if (containerAsked(env)) return isolationTier(provider, env).tier; // #828: the run start refused anything but a ready container, so this is the container line
-  return provider === "claude" && osSandboxSettings(env, undefined, undefined, avail) !== undefined ? "process with OS sandbox" : "process, no OS sandbox";
+  if (containerNeeded(provider, env)) { // #828: the run start refused anything but a ready container, so this names it
+    const c = containerAvailableOnce(sandboxImage(env));
+    return c.ok ? `container (${c.runtime} ${sandboxImage(env)})` : "process, no OS sandbox";
+  }
+  return osSandboxSettings(env, undefined, undefined, avail) !== undefined ? "process with OS sandbox" : "process, no OS sandbox";
 }
 /** #291: Claude Code's native Bash sandbox for a worker session, from isolationTier. off, or auto on a host without it: undefined, so nothing is sent.
  *  Otherwise enabled, failIfUnavailable always true (a session that cannot be sandboxed is refused, never run unconfined: auto already fell back

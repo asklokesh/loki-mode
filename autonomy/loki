@@ -7623,6 +7623,7 @@ _LOKI_AIRGAP_EGRESS_NOT=(
     "LOKI_SLACK_WEBHOOK_ENV|the name of another env var, not a host"
     "LOKI_SENTRY_WEBHOOK_SECRET|a secret, not a host"
     "LOKI_SANDBOX_ALLOW_HOSTS|the sandbox's own allowlist, not a destination"
+    "LOKI_EGRESS_ENDPOINT|set per session from the model's own address, never configuration"
     "LOKI_DEPLOYED_URL|a link written into a proof page, never contacted"
     "LOKI_PROOF_AUTHZ_DETAIL_URL_TEMPLATE|a path template for the app under test"
     "LOKI_TELEM_ENDPOINT|internal copy of LOKI_OTEL_ENDPOINT"

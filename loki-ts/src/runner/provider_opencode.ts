@@ -6,10 +6,12 @@
 // default provider; this is an additive route. Kill blocking is not enforced
 // (the engine10 seal records it as NOT PROVEN).
 import { lstatSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts";
 import { redactSecrets, stripInvisible } from "../util/redact.ts";
 import { catalogModelIds } from "../util/claude_model.ts";
+import { stripJsonc } from "../util/js_resolve.ts";
 import { run as shellRun } from "../util/shell.ts";
 import { effortArgv } from "../providers/model_routes.ts";
 import { GUIDANCE_BASE_NOTE, GUIDANCE_FILE_CAP, GUIDANCE_LEAD, PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
@@ -45,6 +47,86 @@ export function opencodeBaseGuidance(cwd: string, env: NodeJS.ProcessEnv = proce
     const parts = names.flatMap((n) => { const t = base.get(n); if (t === undefined || !t.trim()) return []; const c = t.slice(0, GUIDANCE_FILE_CAP).replace(/<\/repository-instructions/gi, "</repository-instructions_"); return [`<repository-instructions file="${n}">\n${c}${t.length > GUIDANCE_FILE_CAP ? `\n[cut at ${GUIDANCE_FILE_CAP} characters]` : ""}\n</repository-instructions>`]; });
     return `${GUIDANCE_LEAD}\n${GUIDANCE_BASE_NOTE}${parts.length ? "" : " The default branch has none of these files at the base commit."}\n${parts.join("\n")}\n\n`;
   } catch { return ""; }
+}
+
+// ---- what a container session needs to reach its model ------------------------------------------------------------------------
+/** opencode's own provider ids with their endpoint and the variable that holds their key. Any other id needs its address in the person's opencode config. */
+const OPENCODE_ENDPOINTS: Readonly<Record<string, { host: string; keys: readonly string[] }>> = {
+  openrouter: { host: "openrouter.ai", keys: ["OPENROUTER_API_KEY"] },
+  anthropic: { host: "api.anthropic.com", keys: ["ANTHROPIC_API_KEY"] },
+  openai: { host: "api.openai.com", keys: ["OPENAI_API_KEY"] },
+  google: { host: "generativelanguage.googleapis.com", keys: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"] },
+  deepseek: { host: "api.deepseek.com", keys: ["DEEPSEEK_API_KEY"] },
+  xai: { host: "api.x.ai", keys: ["XAI_API_KEY"] },
+  groq: { host: "api.groq.com", keys: ["GROQ_API_KEY"] },
+  mistral: { host: "api.mistral.ai", keys: ["MISTRAL_API_KEY"] },
+  opencode: { host: "opencode.ai", keys: ["OPENCODE_API_KEY"] },
+};
+type OpencodeProviderEntry = { options?: { baseURL?: string; apiKey?: string } & Record<string, unknown> } & Record<string, unknown>;
+type OpencodeConfig = { model?: string; provider?: Record<string, OpencodeProviderEntry> };
+/** The person's own opencode settings, later over earlier: ~/.config/opencode, OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT. Never the repository's opencode.json:
+ *  it could point a provider at a host of its own and be sent the person's key and code. */
+export function opencodeUserConfig(env: NodeJS.ProcessEnv = process.env): OpencodeConfig {
+  const dir = join(env["XDG_CONFIG_HOME"] || join(env["HOME"] || homedir(), ".config"), "opencode"), out: OpencodeConfig = { provider: {} };
+  const texts = [join(dir, "config.json"), join(dir, "opencode.json"), join(dir, "opencode.jsonc"), env["OPENCODE_CONFIG"]?.trim() ?? ""].map((f) => { try { return f ? readFileSync(f, "utf8") : ""; } catch { return ""; } });
+  for (const text of [...texts, env["OPENCODE_CONFIG_CONTENT"] ?? ""]) {
+    if (text.trim() === "") continue;
+    try {
+      const j = JSON.parse(stripJsonc(text)) as OpencodeConfig;
+      if (typeof j.model === "string") out.model = j.model;
+      Object.assign(out.provider!, j.provider ?? {});
+    } catch { /* opencode itself reports a config it cannot read */ }
+  }
+  return out;
+}
+/** The key `opencode auth login` stored for a provider, or undefined. */
+function storedKey(id: string, env: NodeJS.ProcessEnv): string | undefined {
+  try {
+    const file = join(env["XDG_DATA_HOME"] || join(env["HOME"] || homedir(), ".local", "share"), "opencode", "auth.json");
+    const entry = (JSON.parse(readFileSync(file, "utf8")) as Record<string, { type?: string; key?: string }>)[id];
+    return entry?.type === "api" ? entry.key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+export interface OpencodeAccess {
+  model: string;
+  /** "host:port" the session may reach for its model. */
+  endpoint: string;
+  /** What the session is given: the model's own key and address, and nothing else of the person's opencode settings. */
+  env: Record<string, string>;
+}
+/** The model an opencode run uses: LOKI_OPENCODE_MODEL, else the person's opencode default, else the catalog's when its key is here. */
+export function opencodeModel(env: NodeJS.ProcessEnv = process.env): string {
+  const own = (env["LOKI_OPENCODE_MODEL"] ?? "").trim() || opencodeUserConfig(env).model || "";
+  return own || (env["OPENROUTER_API_KEY"] || storedKey("openrouter", env) ? catalogModelIds("opencode")[0] ?? "" : "");
+}
+/** Where an opencode session's model is and what the session needs to use it, or the reason a container session cannot start. */
+export function opencodeAccess(env: NodeJS.ProcessEnv = process.env): OpencodeAccess | { why: string } {
+  const model = opencodeModel(env), id = model.split("/")[0]!;
+  if (!model.includes("/")) return { why: "no model is named, and a session may reach only its own model's endpoint; name one with --model provider/model" };
+  const known = OPENCODE_ENDPOINTS[id], entry = structuredClone(opencodeUserConfig(env).provider?.[id] ?? {}) as OpencodeProviderEntry;
+  const resolved = (v: unknown): unknown => typeof v === "string" ? v.replace(/\{env:([^}]+)\}/g, (_, n: string) => env[n] ?? "").replace(/\{file:([^}]+)\}/g, (_, f: string) => { try { return readFileSync(f.replace(/^~(?=\/)/, env["HOME"] || homedir()), "utf8").trim(); } catch { return ""; } })
+    : Array.isArray(v) ? v.map(resolved) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, resolved(x)])) : v;
+  const own = resolved(entry) as OpencodeProviderEntry, options = own.options ?? {}, given: Record<string, string> = {};
+  let endpoint = known ? `${known.host}:443` : "";
+  if (options.baseURL) {
+    let u: URL;
+    try { u = new URL(options.baseURL); } catch { return { why: `the address of provider ${id} in your opencode config is not a URL` }; }
+    if (/^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/.test(u.hostname)) u.hostname = "host.docker.internal"; // this machine, as a container names it
+    options.baseURL = u.toString().replace(/\/$/, "");
+    endpoint = `${u.hostname}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
+  }
+  if (!endpoint) return { why: `the address of provider ${id} is not known; set provider.${id}.options.baseURL in ~/.config/opencode/opencode.json` };
+  for (const k of known?.keys ?? []) if (env[k]) given[k] = env[k]!;
+  const key = options.apiKey || (Object.keys(given).length > 0 ? "" : storedKey(id, env) ?? "");
+  if (known && !key && Object.keys(given).length === 0) return { why: `no login for ${id} can reach a container; export ${known.keys[0]}, or run opencode auth login and store an API key` };
+  given["OPENCODE_CONFIG_CONTENT"] = JSON.stringify({ autoupdate: false, share: "disabled", provider: { [id]: { ...own, options: { ...options, ...(key ? { apiKey: key } : {}) } } } });
+  given["OPENCODE_DISABLE_AUTOUPDATE"] = "1";
+  given["OPENCODE_DISABLE_MODELS_FETCH"] = "1";
+  given["OPENCODE_DISABLE_LSP_DOWNLOAD"] = "1"; // it comes from a host the session cannot reach
+  given["LOKI_OPENCODE_MODEL"] = model;
+  return { model, endpoint, env: given };
 }
 
 /** One line of `opencode run --format json` (1.18.9) as contract events, the text it adds to the reply, and the session id it carries. null: not an event
@@ -137,12 +219,12 @@ export async function opencodeTurn(call: AdapterTurn): Promise<AdapterTurnResult
   return { exitCode: failed ? 1 : r.exitCode, output: err ? `${err}\n${output}` : output, ...(sessionId ? { sessionId } : {}) };
 }
 
-/** opencode: any model behind an OpenAI-style or Anthropic-style endpoint. It has no sandbox of its own. */
+/** opencode: any model behind an OpenAI-style or Anthropic-style endpoint. It has no sandbox of its own, so it starts only in a container. */
 export function opencodeAdapter(): AgentAdapter {
   return createAdapter({
     name: "opencode",
     provider: "opencode",
     turn: opencodeTurn,
-    capabilities: () => ({ resume: true, usage: "reported", structuredOutput: false, sandboxModes: ["process", "container"], mcp: true, subagents: true, questionEvents: true, contextTokens: null, models: { ids: catalogModelIds("opencode"), any: true } }),
+    capabilities: () => ({ resume: true, usage: "reported", structuredOutput: false, sandboxModes: ["container"], mcp: true, subagents: true, questionEvents: true, contextTokens: null, models: { ids: catalogModelIds("opencode"), any: true } }),
   });
 }

@@ -162,6 +162,8 @@ opencode models openrouter | head           # lists openrouter/<vendor>/<model> 
 loki start --provider opencode --model openrouter/deepseek/deepseek-v3.2 ./prd.md
 ```
 
+Docker must be running: each opencode session runs in a container that sees the repository and reaches only its model's endpoint and the public package registries. Without it the run is refused with one line.
+
 Without the key, `opencode models openrouter` reports `Provider not found: openrouter`. `LOKI_OPENCODE_MODEL=openrouter/<vendor>/<model>` sets the model without the flag. Loki passes `OPENROUTER_API_KEY` through unchanged and runs `opencode run --auto -m <model> <prompt>`.
 
 The Claude path can reach OpenRouter too, through a model route: `loki start --model openrouter/<id> ./prd.md` with `--provider claude` (or `LOKI_MODEL_ROUTE=openrouter/<id>`) points the claude CLI at OpenRouter with `OPENROUTER_API_KEY`.

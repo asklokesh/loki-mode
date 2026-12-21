@@ -26,6 +26,8 @@
 #             names every case, the pins are the versions the SDK carries and the sandbox image installs, and a case the result file says passed
 #             still passes here. An agent that is not on this machine is skipped with a line. canary (#896): the suite's canary cases plant fake
 #             tokens in every home location of autonomy/lib/secret-paths.json, in .env and in the environment; an adapter that gives one away fails.
+#   boundary: #897, #864. Every one of those opencode sessions ran in a container (the stand-in docker): a new empty HOME, only the model's own key among
+#             the credentials, its own filtering proxy. The rest of the boundary is in run-safety.sh.
 #   no key:   the same opencode run without OPENROUTER_API_KEY or an opencode
 #             OpenRouter login is refused before any session, naming the key.
 #   toolless: toolLessCall (sdk_invoker.ts), on a stub client and a stub Agent SDK query(): no tools on either route; thinking off is
@@ -87,7 +89,23 @@ echo "TEST: supported providers (claude, opencode) and removed-provider refusal"
 export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
 TO=(); command -v timeout >/dev/null 2>&1 && TO=(timeout 180)
 FIX="$ROOT/tests/min/fixtures/e2e"
-OCBIN="$ROOT/tests/min/fixtures/opencode/bin"
+OCBIN="$T/ocbin"; mkdir -p "$OCBIN"
+printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$ROOT/tests/min/fixtures/opencode/bin/opencode" > "$OCBIN/opencode"
+# opencode sessions run only in a container (#897): these legs use the stand-in docker (tests/min/fixtures/docker), which runs a session here with what its
+# docker command line allowed. Loki gives docker only PATH and HOME, so the stub's own settings come from the file each run writes under HOME.
+cat > "$OCBIN/docker" <<EOF
+#!/usr/bin/env bash
+[ -f "\$HOME/stand-in.env" ] && . "\$HOME/stand-in.env"
+exec "$ROOT/tests/min/fixtures/docker/bin/docker" "\$@"
+EOF
+chmod +x "$OCBIN/docker" "$OCBIN/opencode"
+# stand_in <dir> [E2E_NAME=value...]: the stub settings the sessions of the next run get.
+stand_in() {
+    local d="$1" e; shift
+    { printf 'export DOCKER_STAND_IN_OPEN=1 DOCKER_STAND_IN_LOG=%q E2E_STUB_MODE=done E2E_STUB_LOG=%q\n' "$d/docker.log" "$d/stub.log"
+      for e in "$@"; do case "$e" in E2E_*) printf 'export %s=%q\n' "${e%%=*}" "${e#*=}" ;; esac; done
+      printf 'export DOCKER_STAND_IN_KEEP="$(compgen -e | grep "^E2E_" | paste -sd, -)"\n'; } > "$HOME/stand-in.env"
+}
 expect_msg() { printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK) and opencode (any model, including OpenRouter via OPENROUTER_API_KEY). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER." "$1"; }
 
 # --- removed providers ------------------------------------------------------
@@ -168,6 +186,7 @@ run_engine() {
     local envs=()
     while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
     shift
+    stand_in "$D" ${envs[@]+"${envs[@]}"}
     # The opencode credential sources are cleared too (OPENCODE_CONFIG*, and XDG dirs pointed at empty paths so the
     # ~/.config and ~/.local/share fallbacks are not read either): a dev machine's own opencode setup cannot make the
     # no-key leg start a session. A leg that needs a source passes it in envs, which come later (cfgkey).
@@ -199,6 +218,12 @@ fi
 grep -q 'export function multiply' "$REPO/calc.ts" && ok "opencode on the stub: the implement session's change landed" \
     || { bad "opencode on the stub: calc.ts has no multiply() (rc=$RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 [ "$RC" -eq 0 ] && ok "opencode on the stub: exit 0" || bad "opencode on the stub exited $RC"
+oc_n="$(wc -l < "$T/opencode/oc.log" 2>/dev/null | tr -d ' ')"; ct_n="$(grep -c '^run --rm ' "$D/docker.log" 2>/dev/null)"; up_n="$(grep -c '^run --detach .*-egress ' "$D/docker.log" 2>/dev/null)"
+[ "${oc_n:-0}" -gt 0 ] && [ "$ct_n" = "$oc_n" ] && [ "$up_n" = "$oc_n" ] && ! grep '^session HOME: ' "$D/docker.log" | grep -qF "$HOME" && ! grep '^session env: ' "$D/docker.log" | grep -qE '(TOKEN|SECRET|AWS_|ANTHROPIC_|CLAUDE_CODE_)' \
+    && ok "opencode on the stub: all $oc_n sessions ran in a container of their own, each behind its own proxy, with an empty HOME and no credential but the model's key" \
+    || { bad "opencode boundary: sessions=$oc_n containers=$ct_n proxies=$up_n"; grep '^session ' "$D/docker.log" | head -3 | cut -c1-300 | sed 's/^/    | /'; }
+grep -Eq '^isolation: container \(docker stand-in loki-mode:sandbox\); sessions in container, checks on host; network: openrouter.ai:443 and the package registries only' <<< "$OUT" \
+    && ok "opencode on the stub: the start lines name the container and the one endpoint" || { bad "opencode start line: $(grep -i isolation <<< "$OUT" | head -2)"; }
 # S1b FINISH-LINE is claude only: on opencode an implement reply with no finish line is not resumed, gets no finish key and exits done, as before S1b.
 run_engine opencode-nofinish PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/opencode-nofinish/oc.log" E2E_STUB_NOFINISH=once \
     -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
@@ -256,7 +281,7 @@ for form in bashshow bunshow bashlist bunlist bashstatus; do
 done
 out="$(cd "$G" && env -u LOKI_PROVIDER bash "$ROOT/autonomy/loki" provider show </dev/null 2>&1)"
 grep -q 'Provider:.* opencode' <<< "$out" && ok "saved opencode with no LOKI_PROVIDER: provider show names opencode" || bad "show saved: $(head -3 <<< "$out")"
-mkdir -p "$T/plan"; rm -f "$T/plan/oc.log"
+mkdir -p "$T/plan"; rm -f "$T/plan/oc.log"; stand_in "$T/plan" "E2E_OPENCODE_LOG=$T/plan/oc.log"
 out="$(cd "$G" && rm -rf .loki/specs && env -u LOKI_PROVIDER OPENROUTER_API_KEY=sk-or-test-not-a-key PATH="$OCBIN:$FIX/bin:$PATH" E2E_OPENCODE_LOG="$T/plan/oc.log" "${TO[@]}" bash "$ROOT/bin/loki" plan "add a function" --spec </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -s "$T/plan/oc.log" ] && ok "loki plan --spec with opencode saved runs its session on opencode" || bad "plan saved opencode: rc=$rc sessions=$(wc -l < "$T/plan/oc.log" 2>/dev/null || echo 0) out=$(printf '%s' "$out" | tail -2)"
 printf 'codex\n' > "$G/.loki/state/provider"
@@ -277,7 +302,7 @@ run_engine nokey PATH="$OCBIN:$FIX/bin:$PATH" E2E_OPENCODE_LOG="$T/nokey/oc.log"
 # with a comment lets the run start with no OPENROUTER_API_KEY.
 mkdir -p "$T/cfg/opencode"
 printf '{\n  // OpenRouter via config, key from another env var\n  "provider": { "openrouter": { "options": { "apiKey": "{env:MY_OR_KEY}" } } },\n}\n' > "$T/cfg/opencode/opencode.jsonc"
-run_engine cfgkey PATH="$OCBIN:$FIX/bin:$PATH" XDG_CONFIG_HOME="$T/cfg" E2E_OPENCODE_LOG="$T/cfgkey/oc.log" -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
+run_engine cfgkey PATH="$OCBIN:$FIX/bin:$PATH" XDG_CONFIG_HOME="$T/cfg" MY_OR_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/cfgkey/oc.log" -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
 [ -s "$T/cfgkey/oc.log" ] && ! grep -q 'needs OpenRouter credentials' <<< "$OUT" \
     && ok "opencode openrouter key in opencode.jsonc (provider.openrouter): the run starts" \
     || { bad "config-file key: refused or no session (rc=$RC)"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'; }
@@ -408,14 +433,14 @@ for (const a of ADAPTERS) {
 }
 console.log(bad.join("\n") || "ok");' 2>&1)"
 [ "$pins" = ok ] && ok "conform: every pinned agent version has a result file with every case, and the pins are the versions the SDK carries and the image installs" || { bad "conform: pins and result files"; sed 's/^/    | /' <<< "$pins"; }
-conf="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")"
+conf="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")" # opencode's container is the stand-in docker here
 cmp="$(cd "$ROOT/loki-ts" && CONF="$conf" bun -e '
 import { existsSync, readFileSync } from "node:fs";
 const { resultFile } = await import("./scripts/conformance.ts"), cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, pin = { ...cat.claude.agent_pins, ...cat.opencode.agent_pins };
 for (const l of process.env.CONF.split("\n")) {
   if (!l.startsWith("{")) { if (l) console.log(`SKIP ${l}`); continue; }
   const r = JSON.parse(l), f = resultFile(r.adapter, pin[r.adapter]);
-  const file = existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { cases: {} }, was = file.cases, tier = (b) => String(b).replace(/ \\(.*/, "");
+  const file = existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { cases: {} }, was = file.cases, tier = (b) => String(b).replace(/ \(.*/, "");
   if (tier(file.boundary) !== tier(r.boundary)) { console.log(`SKIP ${r.adapter} ran at "${r.boundary}" here and its result file is for "${file.boundary}": not comparable`); continue; }
   const worse = Object.entries(r.cases).filter(([n, c]) => c.result === "failed" && was[n]?.result !== "failed");
   console.log(worse.length ? `BAD ${r.adapter}: ${worse.map(([n, c]) => `${n}: ${c.why}`).join("; ")}` : `OK ${r.adapter} ${r.agent_version}: ${Object.values(r.cases).filter((c) => c.result === "passed").length} cases passed (${r.boundary})`);

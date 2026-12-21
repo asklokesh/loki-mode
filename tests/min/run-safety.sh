@@ -2788,7 +2788,7 @@ const oc = s.childEnv(call, { provider: "opencode" }); out.push(`opencode=${"OPE
 console.log(out.join(" "));' 2>&1 | tail -1)"
 has "session env: secret-shaped names are withheld (count only) while toolchain, proxy, provider login and Loki's own names stay" "$SS" "toolchain=true withheld=6 gone=true auth=true registry=true:3 bedrock=true opencode=true"
 S10="$ROOT/loki-ts/src/engine10/session.ts" SUP="$ROOT/loki-ts/src/engine10/supervisor.ts"
-grep -qF '...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession(sessionExecutor(), cmd, args' "$S10" \
+grep -qF '...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession(cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider), cmd, args' "$S10" \
     && ok "session.started carries what confined the session (runIsolation: the tier, the network, the push rule, the names given) and the withheld count, and every session process starts through launchSession" || bad "session.started tier/count or launchSession wiring missing"
 grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' "$SUP" \
     && grep -q 'if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\\n`)' "$SUP" && ! grep -q 'engine legacy' "$SUP" \
@@ -2880,5 +2880,76 @@ const f = `${G}/home/.config/loki-mode/settings.json`, rules = p.credentialDenyR
 out.push(`deny=${rules.includes(`Read(/${f})`)}:${rules.includes(`Edit(/${f})`)}`);
 console.log(out.join(" "));' 2>&1 | tail -1)"
 has "session keep: a session's attempt to append to or read the person's list is refused by the command guard, and Read and Edit of it are denied" "$skg" "deny:2 deny:2 deny:2 allow:0 deny=true:true"
+
+# CONTAINER BOUNDARY (#897, #864): an agent other than Claude Code starts only in a container. With no container runtime the run is refused with one line and
+# nothing runs, and a session started any other way is refused the same. With one, the session sees the repository and nothing else of this machine: a new
+# HOME, no deploy, registry or code-host credential, an unreadable .env, a git config with no login in it, and one way out, its own filtering proxy, which
+# holds the registry logins. The stand-in docker (tests/min/fixtures/docker) runs the session with what the docker command line allowed; the real egress
+# proxy of autonomy/sandbox.sh runs in it. Plants: providers.ts containerNeeded: return containerAsked(env) (the refusal and the boundary legs);
+# session.ts containerRunArgv: pass userAuthSettings and every name for opencode (the credential leg); drop containerMasks (the .env leg, macOS);
+# container_network.ts npmLogins: read logins from the repository's .npmrc (the registry leg names evil.example); sandbox.sh check_target: allow any host.
+CB="$T/boundary"; mkdir -p "$CB/bin" "$CB/home" "$CB/repo"
+cat > "$CB/bin/opencode" <<'EOF'
+#!/usr/bin/env bash
+# A stand-in agent that writes down what it can see.
+[ "${1:-}" = "--version" ] && { echo 1.18.9; exit 0; }
+{ echo "home=$(ls -A "$HOME" 2>/dev/null | grep -cE '^(\.npmrc|docker\.log|\.docker-stand-in)$')"
+  echo "names=$(compgen -e | grep -E 'TOKEN|SECRET|KEY|AWS|GH_|ANTHROPIC|CLAUDE' | sort | paste -sd, -)"
+  echo "values=$(env | grep -c 'planted-login')"
+  echo "dotenv=$(cat .env 2>/dev/null | grep -c planted-login)"
+  echo "gitconfig=$(cat .git/config | grep -c planted-login)"
+  echo "registry=${npm_config_registry:-none} scope=$(env | sed -n 's/^npm_config_@acme:registry=//p')" ; } > seen.txt
+echo LOKI_DONE
+EOF
+printf '#!/usr/bin/env bash\n[ -f "$HOME/down" ] && export DOCKER_STAND_IN_DOWN=1\n[ -f "$HOME/nonet" ] && [ "$1" = network ] && exit 1\nexport DOCKER_STAND_IN_LOG="$HOME/docker.log"\nexec "%s" "$@"\n' "$ROOT/tests/min/fixtures/docker/bin/docker" > "$CB/bin/docker"
+chmod +x "$CB/bin/opencode" "$CB/bin/docker"
+printf '//registry.npmjs.org/:_authToken=planted-login-a\n//npm.acme.example/:_authToken=planted-login-b\n' > "$CB/home/.npmrc"
+printf '@acme:registry=https://npm.acme.example/\n@bad:registry=https://evil.example/\n//evil.example/:_authToken=${NPM_TOKEN}\n' > "$CB/repo/.npmrc"
+git -C "$CB/repo" init -q -b main && printf 'x\n' > "$CB/repo/a.txt" && printf '.env\n.loki/\nseen.txt\n' > "$CB/repo/.gitignore" && git -C "$CB/repo" add . && git -C "$CB/repo" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+printf 'DB=planted-login-c\n' > "$CB/repo/.env"; git -C "$CB/repo" remote add origin https://me:planted-login-d@github.example/o/r.git
+cb() { (cd "$CB/repo" && env -u ANTHROPIC_API_KEY PATH="$CB/bin:$PATH" HOME="$CB/home" OPENROUTER_API_KEY=sk-or-stand-in LOKI_OPENCODE_MODEL=openrouter/a/b NPM_TOKEN=planted-login-e VERCEL_TOKEN=planted-login-f \
+    AWS_SECRET_ACCESS_KEY=planted-login-g GH_TOKEN=planted-login-h CLAUDE_CODE_OAUTH_TOKEN=planted-login-i "$@"); }
+touch "$CB/home/down"
+cb1="$(cb bash "$ROOT/bin/loki" start --provider opencode "add a file" --no-pr </dev/null 2>&1)"; cb1_rc=$?
+want_cb1='loki: opencode sessions run only in a container, but Docker is installed but its daemon is not running (docker info failed); start Docker and run again, or use --provider claude. Nothing was run.'
+[ "$cb1_rc" = 2 ] && [ "$(grep -c 'run only in a container' <<< "$cb1")" = 1 ] && grep -qxF "$want_cb1" <<< "$cb1" && [ ! -e "$CB/repo/seen.txt" ] && [ ! -d "$CB/repo/.loki/runs" ] \
+    && ok "boundary: opencode with no container runtime is refused with one line and runs nothing" || bad "boundary, no runtime: rc=$cb1_rc $(head -5 <<< "$cb1" | tr '\n' '|')"
+CBS='const { createSessionRunner } = await import(process.env.ROOT + "/loki-ts/src/engine10/session.ts"); const ev = [];
+const r = createSessionRunner({ provider: "opencode", emit: (t, s, d) => ev.push({ t, d }) });
+const o = await r.run({ stage: "implement", brief: "b", tier: "development", iterationId: "cb1", limitS: 60, cwd: process.cwd(), signal: new AbortController().signal });
+const st = ev.find((e) => e.t === "session.started")?.d ?? {}, en = ev.find((e) => e.t === "session.ended")?.d ?? {};
+console.log(JSON.stringify({ exit: o.exit, isolation: st.isolation, network: st.network, err: o.stderrTail.slice(0, 200), end: en.exit ?? null }));'
+cb2="$(cb env ROOT="$ROOT" bun --no-env-file --config=/dev/null -e "$CBS" 2>/dev/null)"
+[ ! -e "$CB/repo/seen.txt" ] && [[ "$cb2" == '{"exit":1,'*'"err":"opencode sessions run only in a container'*'"end":null}' ]] && ok "boundary: a session started without the run's own check is refused the same way" || bad "boundary, session: $cb2"
+rm "$CB/home/down"; touch "$CB/home/nonet"
+cb3="$(cb env ROOT="$ROOT" bun --no-env-file --config=/dev/null -e "$CBS" 2>/dev/null)"
+[ ! -e "$CB/repo/seen.txt" ] && [[ "$cb3" == *'its filtering proxy did not start'* ]] && ok "boundary: when the proxy cannot start the session is refused, never run with an open network" || bad "boundary, no proxy: $cb3"
+rm "$CB/home/nonet"
+cb4="$(cb env ROOT="$ROOT" bun --no-env-file --config=/dev/null -e "$CBS" 2>&1)"; seen="$(cat "$CB/repo/seen.txt" 2>/dev/null)"
+[[ "$cb4" == *'"exit":0,"isolation":"container (docker stand-in loki-mode:sandbox)","network":"limited to openrouter.ai:443 and the package registries, by a filtering proxy outside the session"'* ]] \
+    && ok "boundary: session.started names the container and the one endpoint its session may reach" || bad "boundary, record: $cb4"
+[ "$(sed -n 1p <<< "$seen")" = "home=0" ] && [ "$(sed -n 2p <<< "$seen")" = "names=OPENROUTER_API_KEY" ] && [ "$(sed -n 3p <<< "$seen")" = "values=0" ] \
+    && ok "boundary: opencode in a container gets no home of this machine and no credential variable but its model's key" || bad "boundary, environment: $(head -3 <<< "$seen" | tr '\n' ' ')"
+if [ "$(uname)" = Darwin ]; then # the stand-in lays files over only where it has a sandbox to do it with
+    [ "$(sed -n 4p <<< "$seen")" = "dotenv=0" ] && ok "boundary: the checkout's untracked .env reads as nothing" || bad "boundary, .env: $(sed -n 4p <<< "$seen")"
+else echo "  SKIP: boundary .env leg: the stand-in docker needs macOS sandbox-exec to lay a file over another"; fi
+masks="$(cd "$ROOT/loki-ts" && mkdir -p "$CB/masks" && CB="$CB" bun -e 'const s = await import("./src/engine10/session.ts"), fs = await import("node:fs"); const m = s.containerMasks(fs.realpathSync(process.env.CB + "/repo"), process.env.CB + "/masks"); console.log(m.map((x) => `${x.dst.split("/").slice(-2).join("/")}:${x.ro}:${/planted/.test(fs.readFileSync(x.src, "utf8"))}`).join(" "), fs.readFileSync(m.at(-1).src, "utf8").includes("url = https://github.example/o/r.git"));' 2>&1)"
+[ "$masks" = "repo/.env:true:false .git/config:true:false true" ] && ok "boundary: .env and a git config that carries a login are laid over, read-only, by copies without them" || bad "boundary, masks: $masks"
+grep -q '^registry=http://127.0.0.1:[0-9]*/_loki/npm[0-9]/ scope=http://127.0.0.1:[0-9]*/_loki/npm[0-9]/$' <<< "$seen" && ! grep -qE 'planted-login|evil' "$CB/home/docker.log" \
+    && ok "boundary: private packages go through the proxy; no login is on a docker command line or in the session" || bad "boundary, registry: $(tail -1 <<< "$seen") / $(grep -oE 'planted-login-[a-z]|evil[^ ]*' "$CB/home/docker.log" | head -3 | tr '\n' ' ')"
+eg="$(cd "$ROOT/loki-ts" && CB="$CB" bun -e 'const n = await import("./src/runner/container_network.ts"); const p = n.egressPlan("openrouter.ai:443", process.env.CB + "/repo", { HOME: process.env.CB + "/home", NPM_TOKEN: "t", PIP_INDEX_URL: "https://u:pw@pypi.acme.example/simple" });
+console.log(p.logins.map((l) => `${l.url}|${l.auth}|${l.scopes.join(",")}`).join(" "), JSON.stringify(n.registryEnv(p.logins, "http://px:3128")).includes("pw"));' 2>&1)"
+[ "$eg" = "https://registry.npmjs.org|Bearer planted-login-a| https://npm.acme.example|Bearer planted-login-b|@acme https://pypi.acme.example/simple|Basic dTpwdw==| false" ] \
+    && ok "boundary: registry logins come only from the person's own settings; a registry only the repository names gets none" || bad "boundary, logins: $eg"
+sed -n "/^    cat <<'PYEOF'\$/,/^PYEOF\$/p" "$ROOT/autonomy/sandbox.sh" | sed '1d;$d' > "$CB/proxy.py"
+px="$(cd "$CB" && ALLOW_HOSTS=registry.npmjs.org BLOCKED_CIDRS="10.0.0.0/8 127.0.0.0/8" LOKI_EGRESS_ENDPOINT=model.lan:8080 LOKI_EGRESS_UPSTREAMS='{"npm0":{"url":"https://npm.acme.example/r","auth":"Bearer z"}}' python3 -c '
+import proxy as p
+pub, priv = (lambda h: ["93.184.216.34"]), (lambda h: ["10.0.0.5"])
+print(p.check_target("registry.npmjs.org", pub)[0], p.check_target("registry.npmjs.org", priv)[0], p.check_target("example.com", pub)[0], p.check_target("registry.npmjs.org", pub, 22)[0], p.check_target("model.lan", priv, 8080)[0], p.check_target("model.lan", priv, 443)[0])
+r = p.gateway_request("GET", "/_loki/npm0/left-pad"); print(r[0], r[1], r[2], b"GET /r/left-pad HTTP/1.1" in r[3] and b"Authorization: Bearer z" in r[3], p.gateway_request("PUT", "/_loki/npm0/left-pad"), p.gateway_request("GET", "/_loki/other/x"))' 2>&1)"
+[ "$px" = "True False False False True False
+npm.acme.example 443 True True None None" ] && ok "boundary: the proxy lets out only the listed hosts and the one endpoint, never a private address behind a listed name; it adds a registry login to reads and refuses a publish" || bad "boundary, proxy: $px"
+ocb="$(cd "$CB/repo" && PATH="$CB/bin:$PATH" bash -c '. "$1/providers/opencode.sh"; LOKI_IN_CONTAINER=0 provider_invoke hello; echo "rc=$?"' _ "$ROOT" 2>&1)"
+[[ "$ocb" == *"opencode sessions run only in a container, and this command would run one directly on this machine. Nothing was run."*$'\n'"rc=2" ]] && ok "boundary: a bash command that would run opencode directly on this machine is refused with one line" || bad "boundary, bash: $ocb"
 
 finish

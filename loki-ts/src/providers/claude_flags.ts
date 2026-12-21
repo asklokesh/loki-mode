@@ -13,6 +13,7 @@
 // Side-effect free: reads env + filesystem only. Returns flags as an array of
 // alternating ["--flag", "value", ...] that the caller appends to its CLI argv.
 import { sessionIsolationTier } from "../runner/providers.ts";
+import { opencodeAccess } from "../runner/provider_opencode.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve as resolvePath, dirname } from "node:path";
@@ -802,11 +803,11 @@ export interface RunIsolation { isolation: string; network: string; push: string
 /** What confines the sessions of a run and what they hold, read from the environment a session is started with (engine10/session.ts childEnv): each field is
  *  what Loki itself put in place, in words a person can read, and never "unknown". given: the names of the variables passed, never a value. */
 export function runIsolation(env: NodeJS.ProcessEnv): RunIsolation {
-  const isolation = sessionIsolationTier(env["LOKI_PROVIDER"] || "claude", env), box = isolation.startsWith("container"), sandbox = isolation === "process with OS sandbox";
+  const provider = env["LOKI_PROVIDER"] || "claude", access = provider === "claude" ? null : opencodeAccess(env), isolation = sessionIsolationTier(provider, env), box = isolation.startsWith("container"), sandbox = isolation === "process with OS sandbox";
   const token = GITHUB_TOKEN_VARS.filter((k) => env[k] && !env[k]!.startsWith(SENTINEL_PREFIX));
   return {
     isolation,
-    network: box ? "open: the container can reach the internet" : sandbox ? "Loki sets no limit; Claude Code's sandbox applies its own to shell commands" : "open: a session can reach every host this machine can",
+    network: box && access ? `limited to ${"endpoint" in access ? access.endpoint : "the model's endpoint"} and the package registries, by a filtering proxy outside the session` : box ? "open: the container can reach the internet" : sandbox ? "Loki sets no limit; Claude Code's sandbox applies its own to shell commands" : "open: a session can reach every host this machine can",
     push: token.length ? `allowed: sessions were given ${token.join(" and ")}` : box ? "no GitHub login or key is given to the container" : sandbox ? "no GitHub login is given, and this account's key files cannot be read" : "no GitHub login is given; a key this account can use over SSH would still work",
     given: Object.keys(env).filter((k) => env[k] !== undefined).sort(),
   };

@@ -19,6 +19,8 @@ COPY loki-ts/src/ /src/loki-ts/src/
 COPY loki-ts/data/ /src/loki-ts/data/
 # routes/config.ts imports ../../../../../schemas/loki-yaml.schema.json (10.8.0 docker build failed without it)
 COPY schemas/ /src/schemas/
+# loki-ts/src imports ../../../autonomy/lib/secret-paths.json (the one list of where secrets live)
+COPY autonomy/lib/secret-paths.json /src/autonomy/lib/secret-paths.json
 RUN bun run build:all
 
 FROM ubuntu:24.04

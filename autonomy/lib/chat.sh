@@ -351,7 +351,7 @@ _chat_send() {
         source "${_LOKI_SCRIPT_DIR:-.}/../providers/loader.sh" 2>/dev/null || exit 1
         load_provider "$_CHAT_PROVIDER" >/dev/null 2>&1 || { _chat_load_fail "$_CHAT_PROVIDER"; exit 1; }
         case "$_CHAT_PROVIDER" in
-            opencode) opencode run --agent plan --model "$PROVIDER_MODEL_DEVELOPMENT" "$prompt" < /dev/null ;;
+            opencode) loki_opencode_boundary && opencode run --agent plan --model "$PROVIDER_MODEL_DEVELOPMENT" "$prompt" < /dev/null ;;
             *) provider_invoke "$prompt" ;;
         esac
     ) || rc=$?

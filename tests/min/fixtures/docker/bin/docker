@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""A stand-in docker for the hermetic suites: no daemon, no image. It understands the few commands Loki's container sessions use and runs them on this
+machine, keeping what the docker command line asked for: only the environment names it passed, a new empty HOME, the filtering proxy it was told to start,
+and, on macOS (sandbox-exec), only the mounted folders (read-only ones read-only, files laid over with an empty one unreadable) and only the proxy as a way
+out. What it cannot show is the image itself; a run in a real container is a release check. State sits under $HOME/.docker-stand-in.
+DOCKER_STAND_IN_DOWN=1: no daemon answers. DOCKER_STAND_IN_LOG: every command line. DOCKER_STAND_IN_KEEP: a comma list of names a suite's own stub agent
+needs inside the session. DOCKER_STAND_IN_OPEN=1: no file or network rules (a stub agent whose files sit outside the repository). Loki gives docker only
+PATH and HOME, so a suite that sets these calls this through a wrapper of its own."""
+import json, os, shutil, signal, subprocess, sys, tempfile, time
+
+args = sys.argv[1:]
+root = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "..", ".."))
+state = os.path.join(os.environ.get("HOME", "/tmp"), ".docker-stand-in")
+IMAGE_LOKI = "/opt/loki-mode"
+
+
+def log(line):
+    if os.environ.get("DOCKER_STAND_IN_LOG"):
+        with open(os.environ["DOCKER_STAND_IN_LOG"], "a") as f:
+            f.write(line + "\n")
+
+
+def path(name, ext):
+    os.makedirs(state, exist_ok=True)
+    return os.path.join(state, name + ext)
+
+
+def options(a, flags):
+    """(options by name, image, command) of a docker run line; flags take no value."""
+    out, i = [], 1
+    while i < len(a) and a[i].startswith("--"):
+        if "=" in a[i] or a[i] in flags:
+            k, _, v = a[i].partition("=")
+            out.append((k, v))
+            i += 1
+        else:
+            out.append((a[i], a[i + 1]))
+            i += 2
+    return out, a[i] if i < len(a) else "", a[i + 1:]
+
+
+def start_proxy(opts):
+    name = dict(opts)["--name"]
+    script = [v for k, v in opts if k == "--volume"][0].split(":")[0]
+    env = {"PATH": os.environ["PATH"]}
+    for k, v in opts:
+        if k == "--env":
+            n, eq, val = v.partition("=")
+            env[n] = val if eq else os.environ.get(n, "")
+    s = __import__("socket").socket()
+    s.bind(("127.0.0.1", 0))
+    env["PROXY_PORT"] = str(s.getsockname()[1])
+    s.close()
+    # the container's name for this machine means this machine here too
+    code = ("import socket\n_real = socket.getaddrinfo\nsocket.getaddrinfo = lambda h, *a, **k: _real('127.0.0.1' if h == 'host.docker.internal' else h, *a, **k)\n"
+            "exec(compile(open(%r).read(), 'egress-proxy.py', 'exec'))\n" % script)
+    keep = path(name, ".py")
+    with open(keep, "w") as f:
+        f.write(code.replace(repr(script), repr(path(name, ".src.py"))))
+    shutil.copy(script, path(name, ".src.py"))
+    p = subprocess.Popen([sys.executable, keep], env=env, stdin=subprocess.DEVNULL, stdout=open(path(name, ".log"), "w"), stderr=subprocess.STDOUT, start_new_session=True)
+    with open(path(name, ".json"), "w") as f:
+        json.dump({"pid": p.pid, "port": env["PROXY_PORT"]}, f)
+    time.sleep(0.3)
+
+
+def profile(mounts, home, proxy_port):
+    q = json.dumps
+    outside = os.environ.get("DOCKER_STAND_IN_HIDE") or os.environ.get("HOME", "")
+    rules = ["(version 1)", "(allow default)", "(deny file-write*)", "(deny file-read-data (subpath %s))" % q(os.path.realpath(outside))]
+    rw = [m for m in mounts if not m[2]] + [(home, home, False)]
+    rules += ["(allow file-read-data (subpath %s))" % q(m[0]) for m in rw]
+    rules += ["(allow file-write* (subpath %s) (literal \"/dev/null\") (literal \"/dev/tty\"))" % q(m[0]) for m in rw]
+    for src, dst, ro in mounts:
+        if ro:
+            rules.append("(deny file-write* (subpath %s))" % q(dst))
+            if src != dst and os.path.basename(src) == "empty":
+                rules.append("(deny file-read-data (literal %s))" % q(dst))
+    if proxy_port:
+        rules += ["(deny network-outbound)", "(allow network-outbound (remote tcp \"localhost:%s\"))" % proxy_port, "(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))", "(allow network-outbound (remote unix-socket))"]
+    return "\n".join(rules)
+
+
+def run_session(opts, command):
+    home = os.path.realpath(tempfile.mkdtemp(prefix="loki-standin-home."))
+    name = dict(opts).get("--name", "")
+    mounts, env, proxy = [], {"PATH": os.environ["PATH"], "HOME": home, "TMPDIR": home, "LC_ALL": "C"}, None
+    try:
+        proxy = json.load(open(path(name + "-egress", ".json")))["port"]
+    except OSError:
+        pass
+    for k, v in opts:
+        if k == "--mount":
+            m = dict(x.partition("=")[::2] for x in v.split(","))
+            mounts.append((m["src"], m["dst"], "readonly" in m))
+        if k == "--env":
+            n, eq, val = v.partition("=")
+            val = val if eq else os.environ.get(n, "")
+            val = home if val == "/tmp" else val.replace("http://%s-egress:3128" % name, "http://127.0.0.1:%s" % proxy)
+            env[n] = val
+    env["NO_PROXY"] = ""  # the proxy itself is on 127.0.0.1 here
+    env["BUN_OPTIONS"] = "--no-env-file"  # a file laid over with an empty one is unreadable here, and bun stops at a .env it may not read
+    for n in filter(None, os.environ.get("DOCKER_STAND_IN_KEEP", "").split(",")):
+        if n in os.environ:
+            env[n] = os.environ[n]
+    cwd = dict(opts)["--workdir"]
+    laid = {dst: src for src, dst, _ in mounts if src != dst}
+    command = [laid.get(c, c).replace(IMAGE_LOKI + "/loki-ts", root + "/loki-ts") for c in command]
+    argv = [shutil.which("bun") or "bun"] + command
+    if sys.platform == "darwin" and os.environ.get("DOCKER_STAND_IN_OPEN") != "1":
+        argv = ["/usr/bin/sandbox-exec", "-p", profile(mounts, home, proxy)] + argv
+    log("session env: " + " ".join(sorted(env)))
+    log("session HOME: " + home)
+    p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, start_new_session=True)  # as a container: only rm ends it for certain
+    with open(path(name, ".json"), "w") as f:
+        json.dump({"pid": p.pid, "home": home}, f)
+    signal.signal(signal.SIGTERM, lambda *_: p.send_signal(signal.SIGTERM))
+    try:
+        return p.wait()
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+log(" ".join(args))
+if os.environ.get("DOCKER_STAND_IN_DOWN") == "1":
+    sys.exit("Cannot connect to the Docker daemon")
+if args[:1] == ["info"]:
+    print("stand-in")
+elif args[:2] == ["image", "inspect"]:
+    print(open(os.path.join(root, "VERSION")).read().strip())
+elif args[:1] == ["network"]:
+    pass
+elif args[:1] == ["logs"]:
+    print(open(path(args[1], ".log")).read(), end="")
+elif args[:1] == ["rm"]:
+    for n in [a for a in args[1:] if not a.startswith("-")]:
+        try:
+            os.killpg(json.load(open(path(n, ".json")))["pid"], signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+        for ext in (".json", ".log", ".py", ".src.py"):
+            if os.path.exists(path(n, ext)):
+                os.unlink(path(n, ext))
+elif args[:1] == ["run"]:
+    opts, image, command = options(args, {"--detach", "--rm", "--init", "--read-only"})
+    if ("--detach", "") in opts:
+        start_proxy(opts)
+    else:
+        sys.exit(run_session(opts, command))
+else:
+    sys.exit("stand-in docker: not a command it knows: " + " ".join(args[:3]))
