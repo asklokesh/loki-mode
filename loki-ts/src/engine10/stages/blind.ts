@@ -1,0 +1,219 @@
+// The blind test writer (#935), the checker's side of label definition version 2. New file: stages/wall.ts writes tests before the build, on the builder's
+// side, and guesses the names the code will have; this session starts after the build has ended and is told those names, so neither can hold the other's rules.
+// It gets the request, the frozen acceptance lines, the base commit's files and the names and signatures of what the change added or changed. It never gets a
+// diff, a body of changed code, the author's tests or the author's words. engine10/label_v2.ts runs what it writes; nothing here decides a label.
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { basename, dirname, join, relative } from "node:path";
+import { dotenvFileRead, outOfRepoTarget, vacuousCheck } from "../../project_model/conventions.ts";
+import { changedSymbols } from "../../util/check_result.ts";
+import { langOf } from "../../util/context_pack.ts";
+import type { FileChange } from "../../util/mutation_proof.ts";
+import { safeGit } from "../../util/safe_git.ts";
+import { signaturesOf } from "../../util/ts_signatures.ts";
+import { labelSessionModel, roleModel } from "../../util/claude_model.ts";
+import { ISSUE_CONTEXT_HEAD } from "../fetch_issue.ts";
+import { FIX_RUN_HEAD } from "../sizing.ts";
+import { CONTINUE_HEAD, LEFT_HEAD } from "../../util/work_record.ts";
+import { taskBlock, type SessionRunner } from "../types.ts";
+
+export type Writer = 1 | 2;
+export const BLIND_NAME = /^(?:test_)?loki_?blind_?(\d+)(?!\d)/i;
+/** What the change added or changed in one file, by name and signature. */
+export interface Surface {
+  path: string;
+  added: boolean;
+  signatures: string[];
+  names: string[];
+  entry: string[];
+}
+/** One test the writer left: the acceptance line it is for (1-based) and its place in the repository. */
+export interface BlindFile {
+  writer: Writer;
+  line: number;
+  path: string;
+  text: string;
+  sha256: string;
+}
+export interface BlindWritten {
+  files: BlindFile[];
+  /** Files the writer left that are not run, with the reason. */
+  dropped: { path: string; line: number | null; why: string }[];
+  /** Set when the session itself did not end well. */
+  failed: string | null;
+  model: string;
+  seconds: number;
+}
+
+/** The request as its author wrote it: what Loki or an earlier run's author added below it is cut off. */
+export function requestOnly(task: string): string {
+  const heads = [`## ${LEFT_HEAD}`, `## ${CONTINUE_HEAD}`, `## ${FIX_RUN_HEAD}`, ISSUE_CONTEXT_HEAD];
+  const cuts = heads.map((h) => task.lastIndexOf(`\n\n${h}\n`)).filter((i) => i >= 0);
+  return cuts.length > 0 ? task.slice(0, Math.min(...cuts)) : task;
+}
+
+const ROUTE_CALL = /(?:^|[^\w$])(?:[\w$]+\.)(get|post|put|patch|delete|head|options)\(\s*(["'`])(\/[^"'`\n]*)\2/gi;
+const ROUTE_MARK = /@(?:[\w.]+\.)?(get|post|put|patch|delete|route|Get|Post|Put|Patch|Delete|RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping)\(\s*(?:value\s*=\s*)?(["'])(\/[^"'\n]*)\2/g;
+const COMMAND_CALL = /\.command\(\s*(["'`])([\w:-]+)[^"'`\n]*\1|add_parser\(\s*(["'])([\w:-]+)\3|@(?:[\w.]+\.)?command\(\s*(?:name\s*=\s*)?(["'])([\w:-]+)\5/g;
+/** The routes and commands declared on the lines the change added: the way in for a test that is no function call. */
+function entryPoints(lines: readonly string[]): string[] {
+  const text = lines.join("\n");
+  const routes = [...text.matchAll(ROUTE_CALL), ...text.matchAll(ROUTE_MARK)].map((m) => `route ${m[1]!.replace(/Mapping$/i, "").toUpperCase()} ${m[3]}`);
+  const commands = [...text.matchAll(COMMAND_CALL)].map((m) => `command ${m[2] ?? m[4] ?? m[6]}`);
+  return [...new Set([...routes, ...commands])];
+}
+/** A signature without the body a one-line definition carries on the same line (Kotlin and C#). */
+const headOnly = (signature: string, path: string): string => {
+  if (path.endsWith(".cs")) return signature.replace(/\s*=>.*$/, "");
+  return /\.kts?$/.test(path) ? signature.replace(/(\)\s*(?::\s*[\w<>?., ]+?)?)\s*=.*$/, "$1") : signature;
+};
+/** The names and signatures of what the change added or changed. A body, a value and a test never reach it. */
+export function changedSurface(changes: readonly FileChange[]): Surface[] {
+  const out: Surface[] = [];
+  for (const c of changes) {
+    if (c.head === null) continue;
+    const lines = c.head.split("\n");
+    const added = c.hunks.flatMap((h) => lines.slice(h.at, h.at + h.count));
+    const diff = c.hunks.map((h) => [`@@ -1,${h.was.length} +${h.count === 0 ? h.at : h.at + 1},${h.count} @@`, ...h.was.map((l) => `-${l}`), ...lines.slice(h.at, h.at + h.count).map((l) => `+${l}`)].join("\n")).join("\n");
+    const names = langOf(c.path) === null ? [] : changedSymbols(`+++ b/${c.path}\n${diff}`, () => c.head);
+    const has = (s: string): boolean => names.some((n) => new RegExp(`(?<![\\w$])${n.replace(/\$/g, "\\$")}(?![\\w$])`).test(s));
+    const known = new Set(c.base === null ? [] : signaturesOf(c.path, c.base));
+    const signatures = signaturesOf(c.path, c.head).filter((s) => !known.has(s) || has(s)).map((s) => headOnly(s, c.path)).filter((s) => /\w/.test(s));
+    out.push({ path: c.path, added: c.base === null, signatures: signatures.slice(0, 80), names: names.filter((n) => !signatures.some((s) => s.includes(n))), entry: entryPoints(added) });
+  }
+  return out;
+}
+export function surfaceText(surface: readonly Surface[]): string {
+  return surface.flatMap((s) => [`${s.path} (${s.added ? "new file" : "changed"})`, ...s.signatures.map((x) => `  ${x.trimEnd()}`), ...(s.names.length > 0 ? [`  names: ${s.names.join(", ")}`] : []), ...s.entry.map((x) => `  ${x}`)]).join("\n");
+}
+
+const ROLE = "You write tests for a change somebody else made. You did not see the change and you will not: you get the request, the code as it was before the change, and the names and signatures of what the change added or changed. Loki runs your tests on the code before the change and on the code after it.";
+/** The two briefs differ in how a test is found, so one misreading of the request is less likely to be in both. */
+const ANGLE: Record<Writer, string> = {
+  1: "For each line, ask what a person who made the request would look at to see that it is done, and check exactly that: the values, messages, statuses or files the line names, reached the way a user of this code reaches them.",
+  2: "For each line, ask how a change could look finished and still not do what the line says: a value fixed for one example, a case the line covers that is easy to miss, a boundary the line names, an order or a type that is wrong. Check the line with inputs its own words cover but its example does not use, and prefer another way in than the most obvious one. Stay inside what the line says.",
+};
+export function blindBrief(o: { writer: Writer; request: string; lines: readonly string[]; surface: readonly Surface[]; runners: readonly string[] }): string {
+  return [
+    ROLE,
+    ...taskBlock(o.request),
+    `The acceptance lines, by number:\n${o.lines.map((l, k) => `${k + 1}. ${l}`).join("\n")}`,
+    `What the change added or changed, names and signatures only:\n${surfaceText(o.surface) || "(no named code)"}`,
+    "Your working directory holds the code as it was before the change. Read it to learn how the parts are imported and how this repository writes its tests. The names above that you do not find there are new.",
+    ANGLE[o.writer],
+    [
+      "Rules:",
+      "- One test file for each line, one test in it. The file name starts with loki_blind_<line number> and has the ending this repository's test runner needs, for example loki_blind_1.test.ts, loki_blind_1.py, loki_blind_1_test.go or LokiBlind1Test.java. Put it where the repository keeps tests of that code, so that relative imports work.",
+      "- Assert only what the line says. Where the line leaves something open, do not decide it.",
+      "- Compare a result with a value. A test that only asks whether a name exists, or that catches an error and passes, does not count.",
+      "- The test must fail on the code before the change because the result is wrong, and it must pass every time: no clock, no random value, no network, no order of files.",
+      "- No skipped test and no change to any other file.",
+      "- When a line cannot be checked by a test, write no file for it.",
+    ].join("\n"),
+    `Test runner of this repository: ${o.runners.join(", ") || "not found; use the one its files show"}.`,
+    "Finish with exactly one line: LOKI_DONE.",
+  ].join("\n\n");
+}
+
+/** The base commit's files in a plain folder: no .git and no link to the checkout, so the change cannot be read from it. */
+export function baseFiles(repoDir: string, baseSha: string, dir: string): void {
+  const index = join(dirname(dir), `${basename(dir)}.index`);
+  const env = { ...process.env, GIT_INDEX_FILE: index };
+  mkdirSync(dir, { recursive: true });
+  try {
+    safeGit(repoDir, ["read-tree", baseSha], { env });
+    safeGit(repoDir, ["checkout-index", "-a", "-q", `--prefix=${dir}/`], { env });
+  } finally {
+    rmSync(index, { force: true });
+  }
+  rmSync(join(dir, ".loki"), { recursive: true, force: true });
+}
+const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+  if (e.isDirectory()) return e.name === "node_modules" || e.name === ".loki" ? [] : walk(join(dir, e.name));
+  return e.isFile() ? [join(dir, e.name)] : [];
+});
+const SKIPPED = /\b(?:it|test|describe)\.(?:skip|todo)\s*\(|@(?:pytest\.mark\.skip|unittest\.skip|Disabled|Ignore)|\bpytest\.skip\(|\bt\.Skip\w*\(|#\[ignore\]/;
+/** The reason a test the writer left is not run, or null. */
+function refuse(name: string, text: string, repoDir: string): string | null {
+  if (text.trim() === "") return "the file is empty";
+  if (SKIPPED.test(text)) return "it skips its own test";
+  if (text.includes(repoDir)) return "it names the checkout of the change";
+  return vacuousCheck(name, text) ?? outOfRepoTarget(text) ?? dotenvFileRead(text);
+}
+/** The tests in `dir` that were not in the base commit: one for each line, the first by path. */
+export function collectBlind(dir: string, writer: Writer, lineCount: number, repoDir: string, known: (rel: string) => boolean): Pick<BlindWritten, "files" | "dropped"> {
+  const files: BlindFile[] = [];
+  const dropped: BlindWritten["dropped"] = [];
+  for (const abs of walk(dir).sort()) {
+    const path = relative(dir, abs);
+    const m = BLIND_NAME.exec(basename(abs));
+    if (!m || known(path)) continue;
+    const line = Number(m[1]);
+    const text = readFileSync(abs, "utf8");
+    if (line < 1 || line > lineCount) dropped.push({ path, line: null, why: "no acceptance line has that number" });
+    else if (files.some((f) => f.line === line)) dropped.push({ path, line, why: "a second test for the same line" });
+    else {
+      const why = refuse(basename(abs), text, repoDir);
+      if (why !== null) dropped.push({ path, line, why });
+      else files.push({ writer, line, path, text, sha256: createHash("sha256").update(text).digest("hex") });
+    }
+  }
+  return { files, dropped };
+}
+
+/** The model the writer runs on. It is the checker's own: a pinned model that does not follow the builder's, unless the person set the test role. */
+export function blindModel(provider: string, env: NodeJS.ProcessEnv = process.env): { model: string | undefined; source: "pinned" | "set by the person" | "the provider's" } {
+  const own = roleModel("test", env, provider);
+  if (own) return { model: own, source: "set by the person" };
+  return provider === "claude" ? { model: labelSessionModel("sonnet", env), source: "pinned" } : { model: undefined, source: "the provider's" };
+}
+/** Tools the writer does not get: a shell or a sub-session could go and read the change. */
+export const BLIND_NO_TOOLS = "Bash,WebFetch,WebSearch,Task,Agent";
+export interface BlindInput {
+  repoDir: string;
+  baseSha: string;
+  id: string;
+  writer: Writer;
+  request: string;
+  lines: readonly string[];
+  surface: readonly Surface[];
+  runners: readonly string[];
+  provider: string;
+  sessions: SessionRunner;
+  signal: AbortSignal;
+}
+/** One writer session. Its folder is made for it and removed afterwards; the tests come back as text. */
+export async function writeBlind(o: BlindInput): Promise<BlindWritten> {
+  const parent = mkdtempSync(join(tmpdir(), "loki-blind-"));
+  const cwd = join(parent, "code");
+  const pick = blindModel(o.provider);
+  try {
+    baseFiles(o.repoDir, o.baseSha, cwd);
+    const before = new Set(walk(cwd).map((f) => relative(cwd, f)));
+    const r = await o.sessions.run({
+      stage: "wall", // the test role: its model setting and its events are the writer's
+      brief: blindBrief(o),
+      tier: "development",
+      iterationId: `${o.id}-blind${o.writer}`,
+      limitS: Infinity,
+      signal: o.signal,
+      cwd,
+      disallowedTools: BLIND_NO_TOOLS,
+      ...(pick.model ? { model: pick.model } : {}),
+    });
+    const got = existsSync(cwd) ? collectBlind(cwd, o.writer, o.lines.length, o.repoDir, (p) => before.has(p)) : { files: [], dropped: [] };
+    const failed = r.killed || r.exit === null ? "the session was stopped" : r.exit !== 0 ? `the session ended with exit ${r.exit}` : null;
+    return { ...got, failed, model: pick.model ?? `${o.provider} default`, seconds: Math.round(r.durationS) };
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+}
+/** Writes the tests where no build session looks: `dir` is in the repository's record under the home folder, never in the checkout. */
+export function keepBlind(dir: string, files: readonly BlindFile[]): void {
+  for (const f of files) {
+    const to = join(dir, `writer-${f.writer}`, f.path);
+    mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+    writeFileSync(to, f.text, { mode: 0o600 });
+  }
+}
