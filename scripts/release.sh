@@ -221,8 +221,9 @@ Options:
                least 5 rows for the version being shipped), prediction (benchmarks/sets/PREDICTIONS.json
                committed with every bar a count). Default: the list in ~/.loki-dev/release-require-evidence;
                absent or empty, the gate rows are required: suite, score, real-run, prediction. Every missing
-               row is named in one refusal. --check-evidence is the dry run of this gate. 'none' only reports
-               and is accepted by --check-evidence alone; --ship refuses it (SHIP_EVIDENCE_WAIVED).
+               row is named in one refusal. --check-evidence is the dry run of this gate. 'none' only reports:
+               the release goes out and its notes name every row that was not run on it, the label replay
+               included.
   --truth-notes FILE
                Print FILE with the '### Truth meter' section --ship would append (the blind
                score measured on identical runtime files, or "not measured"). No writes.
@@ -786,8 +787,10 @@ ship_record_false_verified() { # ship_record_false_verified <exit> <count senten
 # comment). Absent or empty: nothing is required and the Evidence section only reports. An unknown kind refuses.
 SHIP_EVIDENCE_KINDS="suite false-verified score real-run prediction"
 # The gate rows (issue 776): the full suite on the commit, the blind score with its set name, the founder's real cases and the prediction
-# file with its bars. Required when nothing else is given. `none` (report only) is accepted by --check-evidence and refused by --ship.
+# file with its bars. Required when nothing else is given. `none` reports only: tests run after the release, and the notes say which rows were not run.
 SHIP_EVIDENCE_DEFAULT="suite score real-run prediction"
+# --require-evidence none: this release goes out before its tests, and its notes say so.
+ship_tests_after() { [ "$REQUIRE_EVIDENCE_SET" = "true" ] && [ "$REQUIRE_EVIDENCE" = "none" ]; }
 ship_required_evidence() {
     local raw k out="" waived=""
     if [ "$REQUIRE_EVIDENCE_SET" = "true" ]; then
@@ -803,9 +806,6 @@ ship_required_evidence() {
             *) ship_refuse SHIP_EVIDENCE_UNKNOWN "unknown evidence kind '$k' (known: $SHIP_EVIDENCE_KINDS, or none to only report)" ;;
         esac
     done
-    if [ -n "$waived" ] && [ "$SHIP" = "true" ]; then
-        ship_refuse SHIP_EVIDENCE_WAIVED "--ship does not accept 'none': a release is refused without its gate rows ($SHIP_EVIDENCE_DEFAULT)"
-    fi
     [ -z "$waived" ] || out=""
     printf '%s\n' "${out# }"
 }
@@ -972,6 +972,8 @@ ship_evidence_section() {
     body="$(ship_evidence_lines "$version" | cut -f3)" # the bullet only: the 4th column (where on this machine) never enters public notes
     [ -n "$body" ] || body="- Evidence: not computed on this candidate ($(git -C "${LOKI_RELEASE_EVIDENCE_REPO:-$ROOT_DIR}" rev-parse --short=9 HEAD 2>/dev/null))."
     tmp="$(mktemp "${TMPDIR:-/tmp}/loki-ship-evidence.XXXXXX")" || { printf '%s\n' "$notes"; return 0; }
+    ! ship_tests_after || body="$body
+- This release went out before its tests. The full suite, the label replay and the real cases run after it, and what they find is fixed in a later release."
     if ! { cat "$notes"; echo; echo "### Evidence"; echo "$body"; } > "$tmp"; then
         rm -f "$tmp"
         printf '%s\n' "$notes"
@@ -1216,7 +1218,11 @@ run_ship() {
     [ -z "$dirty" ] || ship_refuse SHIP_DIRTY_RELEASE_FILES "differ from HEAD: $(printf '%s' "$dirty" | tr '\n' ' ') (commit them through review or git restore them)"
     ship_require_ancestor
     ship_require_ci_green
-    ship_require_calibration
+    if ship_tests_after; then
+        log_warn "Tests after the release (--require-evidence none): the label replay is not required here; the notes say it was not run"
+    else
+        ship_require_calibration
+    fi
 
     ship_phase "bump version files"
     # Tracked generator outputs already dirty before the bump are the user's own

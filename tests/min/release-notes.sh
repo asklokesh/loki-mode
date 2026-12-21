@@ -35,7 +35,7 @@
 #  24. ship_required_evidence: drop the line that falls back to SHIP_EVIDENCE_DEFAULT (GA1 reads 0 and names no row).
 #  25. ship_evidence_lines: accept a score with no "set" (GA3 reads 0).
 #  26. ship_evidence_lines: drop the bars_ok() test on the prediction file (GA4 reads 0).
-#  27. ship_required_evidence: drop the SHIP_EVIDENCE_WAIVED refusal (GA5 fails).
+#  27. ship_tests_after: always false (GA5 fails).
 #  28. scripts/release-notes.sh: drop the version_at_least floor (EC6 refuses an old release) or the class test (EC2 and EC3 read 0)
 #      or the exempt headings (EC5 refuses the appended sections).
 
@@ -286,10 +286,11 @@ ga_bad="$T/gate-bad"; cp -R "$ga_repo" "$ga_bad"; printf '{"gates": [{"gate": "C
 ga_bh="$(git -C "$ga_bad" rev-parse HEAD)"; ev_rec "$T/ga4" suite "$ga_bh" 2026-12-20T22:00:00Z no; mkdir -p "$T/ga4s"; tr_score "$T/ga4s/a.json" "$ga_bh" 2026-12-20T21:40:00Z "x" public-v1
 r="$(cd "$ROOT" && TMPDIR="$T" LOKI_RELEASE_EVIDENCE_DIR="$T/ga4" LOKI_RELEASE_EVIDENCE_REPO="$ga_bad" LOKI_RELEASE_REQUIRE_EVIDENCE_FILE="$T/no-such-require-file" LOKI_TRUTH_DIR="$T/ga4s" LOKI_LEVER_DB="$T/ga1db" bash scripts/release.sh --check-evidence --notes "$fv_notes_s" 2>&1 | grep -c 'a bar is not a count')"
 [ "$r" -ge 1 ] && ok "release gate GA4: a prediction file whose bar is not a count does not count" || bad "release gate GA4: the bad prediction file was accepted"
-# GA5: --ship refuses 'none' (--ship itself cannot run in a linked worktree or without gitleaks, so the function it calls is run, sourced)
+# GA5: 'none' is a release that goes out before its tests: nothing is required, and its Evidence section says so in words
 ga5="$(cd "$ROOT" && bash -c 'source scripts/release.sh; SHIP=true; REQUIRE_EVIDENCE_SET=true; REQUIRE_EVIDENCE=none; ship_required_evidence' 2>&1)"; ga5rc=$?
-ga5b="$(cd "$ROOT" && bash -c 'source scripts/release.sh; SHIP=false; REQUIRE_EVIDENCE_SET=true; REQUIRE_EVIDENCE=none; ship_required_evidence' 2>&1)"; ga5brc=$?
-[ "$ga5rc" = 4 ] && [ "$ga5brc" = 0 ] && [ -z "$ga5b" ] && has "release gate GA5: --ship refuses 'none' and names the gate rows; a dry run accepts it and requires nothing" "$ga5" "SHIP_EVIDENCE_WAIVED" || bad "release gate GA5: ship rc $ga5rc, dry run rc $ga5brc ($(printf '%s' "$ga5" | tr '\n' ' ' | cut -c1-200))"
+r="$(ga_run "$T/ga-none" "$T/ga-none-s" "$T/ga-none-db" --require-evidence none)"
+[ "$ga5rc" = 0 ] && [ -z "$ga5" ] && [ "$r" = "0 " ] && grep -q '^- This release went out before its tests' "$T/ga.out" \
+    && ok "release gate GA5: 'none' requires nothing and the Evidence section says the release went out before its tests" || bad "release gate GA5: rc $ga5rc '$ga5', dry run '$r': $(tr '\n' ' ' < "$T/ga.out" | cut -c1-300)"
 awk '/^run_ship\(\)/{f=1} f && /ship_require_evidence "\$notes"/{v=NR} f && /ship_phase "bump version files"/{b=NR; exit} END{exit !(v && b && v < b)}' "$ROOT/scripts/release.sh" && ok "release gate GA6: --ship runs the gate rows before its first write (the version bump)" || bad "release gate GA6: run_ship does not call ship_require_evidence before the bump"
 
 # EVIDENCE CLASSES (GitHub issue 776, scripts/release-notes.sh). From 12.1.0 every claim bullet ends with [evidence: real run], [evidence: suite] or

@@ -209,7 +209,6 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/lib/config-map.sh` | 1,160 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/lib/engine10-push-gitlab.sh` | 120 | ported | 12.1 Base | proposed: with engine10-push.sh |
 | `autonomy/lib/engine10-push.sh` | 1,074 | ported | 12.1 Base | proposed: the push child belongs with deploy and integrate |
-| `autonomy/lib/git-pr-advisory.sh` | 111 | ported | 12.2 Launch | proposed: with proof-pr.sh |
 | `autonomy/lib/json-output.sh` | 38 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/lib/mcp-config.sh` | 220 | ported | 13.0 Core | proposed: adapter contract |
 | `autonomy/lib/proof-pr.sh` | 380 | ported | 12.2 Launch | proposed: the proof text of a pull request is part of the launch surface |

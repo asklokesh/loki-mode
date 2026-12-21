@@ -31,7 +31,7 @@ the Claude Code CLI installed on that CLI with nothing fetched.
 ## 12.1 Base: the retired label words
 
 Owed. The set of retired words is fixed by the label-words change of the same release, which is not in this lane. Words in the code today, read from
-`loki-ts/src/engine10/output.ts` and `benchmarks/h2h/h2h.py` (`LOKI_EXIT`): VERIFIED, PARTIAL, FAILED, ALREADY_SATISFIED, BUDGET_STOP, BLOCKED, STALLED,
+`loki-ts/src/engine10/output.ts` and `benchmarks/h2h/h2h.py` (`LOKI_EXIT`): VERIFIED, NOT_PROVEN, FAILED, ALREADY_SATISFIED, BUDGET_STOP, BLOCKED, STALLED,
 CANCELLED; and from `loki verify` and `loki verify-pr`: TAMPERED, UNSIGNED, UNCHECKED, TESTED, NOT PROVEN. This list is completed from the final retired
 set, with where each word is printed (CLI, receipt, pull request comment, the plugin's strings), before the deletion merges.
 
@@ -71,7 +71,7 @@ to be run, so it is not done here.
 | `claim` | HIDE | bun | List the issue claims on origin (loki/issue-N branches) or take a stopped holder's issue over | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `verify-pr` | FOLD | bun | Run a PR's checks on base and head in a container | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `address` | HIDE | bun | Answer review comments on a Loki pull request | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
-| `answer` | FOLD | bun | Answer a BLOCKED run (it continues under the same run id), or a review question on a PARTIAL run | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `answer` | FOLD | bun | Answer a BLOCKED run (it continues under the same run id), or a review question on a NOT_PROVEN run | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `engine10` | HIDE | bun | v10 engine router | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `internal` | HIDE | bun | Internal plumbing for the bash CLI | kept: infrastructure, not a command a person runs |
 | `completion` | HIDE | bun | Generate shell completions | kept: infrastructure, not a command a person runs |

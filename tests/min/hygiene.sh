@@ -290,6 +290,7 @@ import re, subprocess
 OLD = re.compile(r"(?<![-\w])PARTIAL(?![-\w])|READY[ _]FOR[ _]REVIEW|Not [Vv]erified by Loki|Verified by Loki|base-test (?:route|rule)")
 SKIP = re.compile(r"^(CHANGELOG\.md$|benchmarks/|tests/|\.gitleaksignore$)|(^|/)(package-lock\.json|bun\.lock)$")
 READER = "loki-ts/src/engine10/types.ts"
+HUB = "packages/control-plane/ui/src/lib/model.ts" # the Hub page's copy of the reader (labelWord): the browser bundle does not import the engine
 # a run outcome of the learning store, spelled as a Python or TypeScript constant; its value is lower case and it is no label
 OTHER = {"learning/emitter.py", "learning/signals.py", "learning/signals.ts"}
 files = [f for f in subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]).decode().split("\0") if f and not SKIP.search(f)]
@@ -308,6 +309,8 @@ for f in files:
             continue
         if f == READER and ("RETIRED_LABELS" in line or line.startswith(" *")):
             reader += 1
+            continue
+        if f == HUB and (line.startswith(" *") or line.startswith("/**") or "return" in line):
             continue
         hits.append("%s:%d (%s)" % (f, n, m.group()))
 if reader == 0:

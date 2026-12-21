@@ -126,7 +126,7 @@ rm8_cell knob-haiku 'null'
 rm8_cell small-catalog 'null'
 rm8_cell small-alias 'null'
 # Both routes read the one helper: the CLI route folds it into its --settings JSON, the SDK route into Options.settings.
-n="$(grep -cE '^      const window = compactWindowSettings\(model\);|const sessionSettings = routed\?\.settings \|\| window \|\| memory \? \{ \.\.\.window,' loki-ts/src/runner/providers.ts)"
+n="$(grep -cE '^ +const window = compactWindowSettings\(model\);|const sessionSettings = routed\?\.settings \|\| window \|\| memory \? \{ \.\.\.window,' loki-ts/src/runner/providers.ts)"
 [ "$n" = 2 ] && ok "RM8 the CLI route builds its --settings JSON from compactWindowSettings" || bad "RM8 the CLI route no longer folds compactWindowSettings into --settings ($n of 2 lines)"
 n="$(grep -cE '^  const window = compactWindowSettings\(out\.model \?\? args\.model\);|^  if \(window\) out\.settings = \{ \.\.\.window, \.\.\.out\.settings \};' loki-ts/src/runner/providers.ts)"
 [ "$n" = 2 ] && ok "RM8 the SDK route builds Options.settings from compactWindowSettings" || bad "RM8 the SDK route no longer folds compactWindowSettings into Options.settings ($n of 2 lines)"
