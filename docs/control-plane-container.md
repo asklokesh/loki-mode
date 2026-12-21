@@ -36,7 +36,8 @@ loki control serve
 - The Hub makes its tables itself, and two Hubs that start at once take turns. The database must be its own; give the user the right to create in it.
 - It connects or does not start: one line says which host and database, never the password.
 - Every Hub on one database needs the same `LOKI_CONTROL_TOKEN` and the same trusted receipt keys, so each judges a run the same way.
-- With Helm: `--set database.existingSecret=<secret with LOKI_CONTROL_DB> --set replicas=2`.
+- With Helm: `--set database.existingSecret=<secret with LOKI_CONTROL_DB> --set replicas=2`. No pod then mounts the volume claim; add
+  `--set persistence.enabled=false` on a new install, and on an older one only once the file is copied, since Helm then deletes the claim and the file in it.
 - What stays with one Hub: a checkout belongs to the machine it is on, so stop, retry and steer of a run work on the Hub of that machine or through the work
   queue. Ask Loki reads the file store only and answers 501 on Postgres.
 - Back it up as you do your other databases.

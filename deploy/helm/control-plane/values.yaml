@@ -32,6 +32,7 @@ ingress:
   host: loki-control.example.com
   tls: []
 
+# With replicas above 1 no pod mounts the claim: the records are in the database, and a claim serves one node.
 persistence:
   enabled: true
   size: 1Gi

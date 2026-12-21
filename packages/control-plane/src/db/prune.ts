@@ -158,7 +158,9 @@ export function pastRetention(sqlite: Database, org: string | null, lastEventAt:
 export interface Pruned { org: string; kind: RetentionKind; before: string; removed: Record<string, number> }
 /** Applies every organisation's retention. One transaction and one audit row for each kind that had something to remove; the audit row says what. */
 export function applyRetention(sqlite: Database, now = new Date()): Pruned[] {
-  const out: Pruned[] = [], drop = (q: string, ...a: string[]): number => sqlite.query(q).run(...a).changes;
+  const out: Pruned[] = [];
+  // counted by the rows given back: SQLite's own count adds what a table's triggers wrote (the search index of the facts)
+  const drop = (q: string, ...a: string[]): number => sqlite.query(`${q} returning 1 x`).all(...a).length;
   const doomed = (q: string, ...a: string[]): Key[] => sqlite.query(q).all(...a) as Key[];
   for (const { org_id: org, kind, days } of sqlite.query("select org_id, kind, days from retention order by org_id, kind").all() as { org_id: string; kind: RetentionKind; days: number }[]) {
     const before = cutoff(days, now);
