@@ -281,6 +281,59 @@ open, or else the last one that finished or was stopped.
 - `pull_request` is `{ "url", "draft" }`, or `null` until one is open. With several repositories (`--repo`) it is the one of the
   folder you started in, and `repos[]` lists each repository's own.
 
+## What Loki knows across repositories
+
+Connect what your work touches, once. Nothing is read until you do, and
+everything stays on this machine.
+
+```
+loki knowledge add ~/code/api                 a checkout: symbols, references, text, owners, decision records
+loki knowledge add github:acme/api            its issues, pull requests and review comments
+loki knowledge add jira:SHOP                  or linear:TEAM: tickets and comments
+loki knowledge add confluence:ENG             the pages of one space
+loki knowledge sources                        what is connected, how fresh it is, who calls whom
+loki knowledge find references findCustomer   who uses a symbol, in every repository
+loki knowledge find facts "why integer cents" what issues, tickets, documents and rules say
+```
+
+Symbols need the indexer of the language on your PATH, and fast text search
+needs zoekt; `loki knowledge sources` prints the install command for each one
+that is missing. Without them the same question is answered from git and marked
+as a text match. A symbol index your own build made is read with
+`--scip index.scip`. The GitHub connector uses your `gh` sign-in; Jira, Linear
+and Confluence use the settings of the ticket intake (`JIRA_BASE_URL`,
+`JIRA_EMAIL`, `JIRA_API_TOKEN`, `LINEAR_API_KEY`).
+
+**Facts go stale.** `loki knowledge fact "rate doubles its input" --at
+src/rate.ts#rate` ties a sentence to code. When that file changes the fact is
+stale, before it is used again; `loki knowledge sync` reads it again, and it is
+current only if the cited code is the same or you say so with `loki knowledge
+confirm`. A rule with `--check "<command>"` is retired when the command fails.
+`loki knowledge drift` lists documents that name code that is gone or newer
+than the document.
+
+**Rights come from the source.** Each source keeps a snapshot of who can read
+it, from the source's own permission calls, good for 24 hours (`--ttl`). A
+question is refused while a snapshot is older than that; `loki knowledge sync`
+takes a new one and `loki knowledge report` lists what changed. When a source
+will not say who else can read something, only your own account can. Every
+question is in the Hub's audit log. `--as github:someone` shows what that
+account would be told.
+
+**In a run.** An implement brief on a connected repository gets at most 1,500
+bytes: who calls this repository, who owns the files the task names, and the
+current facts that match, each with its source, marked as data.
+`LOKI_KNOWLEDGE=0` turns it off. Any agent on this machine can ask the same
+questions over MCP while the Hub runs:
+
+```
+claude mcp add loki-knowledge -- loki knowledge mcp
+```
+
+`loki knowledge check` counts the two ways this could go wrong, on planted
+cases: a stale fact served as true, and an item served to someone who may not
+read it. On this release: 0 of 8 and 0 of 12.
+
 ## Small changes: loki edit
 
 `loki edit` is the lightest path: one Claude pass on the current repo with no

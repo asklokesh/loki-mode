@@ -16207,11 +16207,6 @@ except Exception as e:
             echo "  loki memory ingest --from-claude-transcript <path>"
             echo "  loki memory ingest --from-stdin"
             echo "  loki memory replay <episode-id> [--json]"
-            echo "  loki memory crossproject --for 'build api'"
-            echo "  loki memory graph --export graph.json"
-            echo "  loki memory graph rebuild"
-            echo "  loki memory graph ingest [<path>...]"
-            echo "  loki memory graph ask \"who owns billing\" [--repo <dir>]"
             echo "  loki memory enable-hook"
             echo "  loki memory disable-hook"
             echo ""
@@ -16328,120 +16323,9 @@ sys.exit(0 if report.get('found') else 1)
 " "$_replay_id" "$_replay_mem"
             ;;
 
-        crossproject)
-            # v7.7.20: surface cross-project knowledge-graph patterns
-            # (wakes the previously-dead memory/knowledge_graph.py).
-            # Usage: loki memory crossproject [--for <goal text>]
-            shift  # drop "crossproject"
-            local _cp_query="general"
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    --for) _cp_query="${2:-general}"; if [ $# -ge 2 ]; then shift 2; else shift; fi ;;
-                    -h|--help) echo "Usage: loki memory crossproject [--for <goal>]"; return 0 ;;
-                    *) shift ;;
-                esac
-            done
-            PYTHONPATH="${SKILL_DIR:-$(pwd)}" python3 -c "
-import sys, json
-try:
-    from memory.knowledge_graph import OrganizationKnowledgeGraph
-    kg = OrganizationKnowledgeGraph()
-    patterns = kg.query_patterns(sys.argv[1], max_results=10)
-    if not patterns:
-        print('No cross-project patterns found. Run sessions in multiple projects to build the graph.')
-    else:
-        for i, p in enumerate(patterns, 1):
-            desc = p.get('description', p.get('pattern', p)) if isinstance(p, dict) else p
-            print(f'{i}. {str(desc)[:160]}')
-except ImportError:
-    print('knowledge_graph module not available')
-except Exception as e:
-    print(f'Error: {e}')
-" "$_cp_query"
-            ;;
-
-        graph)
-            # v7.7.20: export OR rebuild the cross-project knowledge graph.
-            # Usage: loki memory graph [--export <path>]
-            #        loki memory graph rebuild   # populate from semantic patterns
-            shift  # drop "graph"
-            # v7.7.20 council fix (Opus 1): the read side (query_patterns)
-            # was woken but the WRITE side had no caller, so the graph
-            # stayed empty forever. `graph rebuild` mines .loki/memory/
-            # semantic/*.json across discovered projects and persists them
-            # to the org knowledge graph -- the population path that makes
-            # crossproject augmentation non-inert.
-            # FR06: `ingest [<path>...]` reads services, CODEOWNERS and decision docs from repos into the
-            # org graph (~/.loki/knowledge/graph.json); `ask "<question>"` prints the cited facts.
-            if [ "${1:-}" = "ingest" ] || [ "${1:-}" = "ask" ]; then
-                local _kg_args=("$@")
-                if [ "${_kg_args[0]}" = "ingest" ] && [ "${#_kg_args[@]}" -eq 1 ]; then _kg_args+=("."); fi
-                PYTHONPATH="${SKILL_DIR:-$(pwd)}" python3 "${SKILL_DIR:-$(pwd)}/memory/knowledge_graph.py" "${_kg_args[@]}"
-                return $?
-            fi
-            if [ "${1:-}" = "rebuild" ]; then
-                shift
-                PYTHONPATH="${SKILL_DIR:-$(pwd)}" python3 -c "
-import sys, os
-try:
-    from memory.knowledge_graph import OrganizationKnowledgeGraph
-    from memory.cross_project import CrossProjectIndex
-    cpi = CrossProjectIndex()
-    cpi.discover_projects()
-    project_dirs = cpi.get_project_dirs()
-    kg = OrganizationKnowledgeGraph()
-    # v7.7.20 council fix (Opus 1): save_patterns appends, so a naive
-    # rebuild would accumulate duplicates across runs. Dedup the UNION of
-    # existing + freshly-extracted, then truncate-rewrite so rebuild is
-    # idempotent.
-    existing = kg.load_patterns(limit=100000)
-    fresh = kg.extract_patterns(project_dirs)
-    merged = kg.deduplicate_patterns(list(existing) + list(fresh))
-    # Truncate then write the deduped union (save_patterns appends).
-    try:
-        if os.path.exists(kg.patterns_file):
-            open(kg.patterns_file, 'w').close()
-    except OSError:
-        pass
-    if merged:
-        kg.save_patterns(merged)
-        print(f'Rebuilt knowledge graph: {len(merged)} unique patterns from {len(project_dirs)} project(s)')
-    else:
-        print(f'No semantic patterns found across {len(project_dirs)} project(s). Run sessions + consolidation first.')
-except ImportError as e:
-    print(f'knowledge_graph/cross_project module not available: {e}')
-except Exception as e:
-    print(f'Error: {e}')
-"
-                return 0
-            fi
-            local _graph_export=""
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    --export) _graph_export="${2:-}"; if [ $# -ge 2 ]; then shift 2; else shift; fi ;;
-                    -h|--help) echo "Usage: loki memory graph [--export <path>] | loki memory graph rebuild | loki memory graph ingest [<path>...] | loki memory graph ask \"<question>\" [--repo <dir>]"; return 0 ;;
-                    *) shift ;;
-                esac
-            done
-            PYTHONPATH="${SKILL_DIR:-$(pwd)}" _LOKI_GRAPH_EXPORT="$_graph_export" python3 -c "
-import sys, os, json
-export_path = os.environ.get('_LOKI_GRAPH_EXPORT', '')
-try:
-    from memory.knowledge_graph import OrganizationKnowledgeGraph
-    kg = OrganizationKnowledgeGraph()
-    patterns = kg.load_patterns(limit=100)
-    summary = {'pattern_count': len(patterns), 'patterns': patterns[:100]}
-    if export_path:
-        with open(export_path, 'w') as f:
-            json.dump(summary, f, indent=2, default=str)
-        print(f'Exported {len(patterns)} patterns to {export_path}')
-    else:
-        print(json.dumps(summary, indent=2, default=str)[:4000])
-except ImportError:
-    print('knowledge_graph module not available')
-except Exception as e:
-    print(f'Error: {e}')
-"
+        crossproject|graph)
+            echo "loki memory $1 was removed. What Loki knows across repositories is: loki knowledge sources, loki knowledge find (connect a repository with: loki knowledge add <folder>)" >&2
+            return 2
             ;;
 
         enable-hook)

@@ -189,8 +189,6 @@ memory/                    Memory system (Python package, ~19 modules)
   consolidation.py         Episodic-to-semantic pipeline
   embeddings.py            Vector embeddings (optional)
   vector_index.py          Vector search index
-  cross_project.py         Cross-project knowledge transfer
-  knowledge_graph.py       Knowledge graph over memories
   layers/                  Progressive-disclosure loading
 
 mcp/                       Model Context Protocol server
@@ -249,13 +247,25 @@ Python), on one Apple laptop, one process at a time:
 
 **Why these.** Every licence above allows shipping, changing and selling. The
 index format is one file with one schema, so a language is added by naming its
-indexer, never by writing a parser. zoekt needs no service and answered faster
-than Loki could notice. The indexers are not bundled: they run when they are on
+indexer, never by writing a parser. zoekt needs no service. The indexers are not bundled: they run when they are on
 the PATH, and `loki knowledge sources` prints the one install command for each
 that is missing. Without them the answer still comes, from `git grep`, and says
 that it is a text match and not a symbol index. The weak point is memory: the
 TypeScript indexer holds a whole project, so a server that indexes large
 TypeScript projects needs 2 GB free for it.
+
+A sync of all of this repository, with both indexers and zoekt, took 33.5 s; a
+reference question then took 0.09 s. The vector search in `tools/` is not part
+of this layer and is off unless asked for (`--semantic`): nothing has shown that
+it finds more.
+
+**Facts and rights.** A fact is one row with a source, a date and a commit; it is
+stale from the moment its file changes (`facts.ts`). Who can read a source is a
+snapshot with a time to live (`access.ts`): the asker, and the account a run
+acts as, must both be in it, and an old one refuses. `knowledge.ts` is the only
+way in for the command line, the Hub's routes, its MCP service and a run's
+brief, so each read is checked, marked and put on record in one place. There is
+one tenant until people sign in, and the service answers this machine only.
 
 **A company that already runs a context product over MCP** does not need this
 layer. Its server goes in `~/.claude/mcp.json`, which Loki already hands to every
