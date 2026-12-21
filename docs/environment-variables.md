@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 38 are the settings Loki supports. The code reads 1227 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 44 are the settings Loki supports. The code reads 1230 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -31,6 +31,12 @@ These 38 are the settings Loki supports. The code reads 1227 `LOKI_` names in al
 | `LOKI_ADDRESS_RULE_FILES` | - | on: a fix that changes a rule file or a secret-named file is held | Set to 0 to let a review fix change those files (docs/git-workflow.md). |
 | `LOKI_AUDIT_EXPECT_KID` | - | none: an archive check proves only that the archive is consistent | The key id you got from the signer, which verify.sh in an --audit archive requires (docs/audit-logging.md). --expect-kid does the same. |
 | `LOKI_AUDIT_VERIFIER` | - | an installed loki | The program verify.sh in an --audit archive runs to check it. |
+| `LOKI_ISOLATION` | `--isolation` | worktree, with sessions and checks in containers where this machine can give one | Where a run works (worktree or checkout) and where its sessions and checks run (container or host), one or both, as worktree,host. none is checkout,host. |
+| `LOKI_SANDBOX_IMAGE` | - | loki-mode:sandbox, built once for each version of Loki | The image those containers start from, when your project needs a tool that one does not have. Build it on loki-mode:sandbox. |
+| `LOKI_SANDBOX_ALLOW_HOSTS` | - | the model's endpoint and the package registries only | More hosts a session in a container may reach, separated by commas. |
+| `LOKI_SANDBOX_MEMORY` | - | 4g | Memory for each of those containers. |
+| `LOKI_SANDBOX_CPUS` | - | 2 | CPUs for each of those containers. |
+| `LOKI_SANDBOX_PIDS` | - | 256 | How many processes each of those containers may hold. |
 | `LOKI_PROJECT_SETTINGS` | - | off: the repo's own Claude settings are not loaded; its instruction files are put in the prompt | Set to 1 to load the repo's Claude settings too. |
 | `LOKI_E10_COMMIT_HOOK_BYPASS` | - | off: a commit hook that refuses is obeyed | Set to 1 to commit past a hook that refuses Loki's commit. |
 | `LOKI_ALLOW_AGENT_GITHUB_TOKEN` | - | off: the GitHub tokens in your environment are withheld from the agent | Set to 1 to give the agent those tokens. |

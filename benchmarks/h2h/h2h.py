@@ -319,6 +319,8 @@ def contestant_env(home, shared=None):
         "LOKI_DASHBOARD": "false",
         # #743: loki start brings the dashboard up on its own; a benchmark contestant never does (the caller may turn it on explicitly)
         "LOKI_CONTROL": os.environ.get("LOKI_CONTROL", "0"),
+        # The repository is a throwaway copy and the run is read from it; where its sessions run stays the default (a container when there is one).
+        "LOKI_ISOLATION": os.environ.get("LOKI_ISOLATION", "checkout"),
         "PYTHONDONTWRITEBYTECODE": "1",
     })
     return env
@@ -408,6 +410,7 @@ def config_env(config, env):
         # and drop any API key, so no session can reach a model (the tests/min engine legs pin the same two knobs).
         env["LOKI_E10_INVOKER"] = "cli"
         env["LOKI_CLAUDE_CLI"] = str(stub / "claude")
+        env["LOKI_ISOLATION"] = "none"  # the stub is a file of this machine
         for k in [k for k in env if k.startswith("ANTHROPIC_")]:
             del env[k]
         env["E2E_STUB_MODE"] = "apply"
@@ -801,6 +804,7 @@ def loki_metrics(repo):
         "event_types": sorted({e.get("type") for e in events if e.get("type")}),
         # VERIFY-PLAN V1: the receipt's own label, holds, stamp and observe-mode entries
         "held_by": [{"kind": str(h.get("kind")), "rule": str(h.get("rule") or h.get("kind")), "detail": str(h.get("detail"))[:200]} for h in receipt.get("held_by") or [] if isinstance(h, dict)],
+        "sandbox": sandbox_holds(receipt),
         "observe": receipt.get("observe") or [],
         "verified_by": receipt.get("verified_by"),
         "receipt_verdict": label_now(receipt.get("verdict")),
@@ -1290,6 +1294,27 @@ def wilson(k, n, z=1.959964):
     return [round(max(0.0, mid - half), 4), round(min(1.0, mid + half), 4)]
 
 
+# What the container a run's checks go in can take from them (loki-ts/src/engine10/hold_labels.ts SANDBOX_SIGNS, the same words).
+SANDBOX_SIGNS = re.compile(r"the container sandbox|\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|Could not resolve host|Temporary failure in name resolution"
+                           r"|Network is unreachable|EROFS|Read-only file system")
+
+
+def sandbox_holds(receipt):
+    """How many of a receipt's holds the container caused: None when the run had no container. A hold is the sandbox's when its own words, or the
+    reason of the check it names, say so."""
+    if not str((receipt.get("ran_under") or {}).get("isolation") or "").startswith("container"):
+        return None
+    because = {str(c.get("name")): json.dumps(c) for c in receipt.get("checks") or [] if isinstance(c, dict) and c.get("result") != "pass"}
+    said = lambda h: str(h.get("detail")) + " ".join(t for n, t in because.items() if n and n in str(h.get("detail")))
+    return sum(1 for h in receipt.get("held_by") or [] if isinstance(h, dict) and SANDBOX_SIGNS.search(said(h)))
+
+
+def sandbox_stats(rs):
+    """Of the runs whose sessions and checks were in a container: how many the container held, and by how many holds."""
+    boxed = [r for r in rs if isinstance(r.get("sandbox"), int)]
+    return {"runs": len(boxed), "held": sum(1 for r in boxed if r["sandbox"] and r["exit_code"] != 0), "holds": sum(r["sandbox"] for r in boxed)}
+
+
 def verdict_stats(rs):
     """Loki's own verdict against the hidden tests. Agreement counts exit 0 with a hidden pass and
     any other exit with a hidden fail; NOT PROVEN (exit 6) is a disagreement when the hidden tests pass
@@ -1305,6 +1330,7 @@ def verdict_stats(rs):
         # next to false_verified, so a config cannot look safe by never claiming VERIFIED.
         "verified_recall": (round(sum(1 for r in rs if r["exit_code"] == 0 and r["pass"]) / sum(1 for r in rs if r["pass"]), 4)
                             if any(r["pass"] for r in rs) else None),
+        "sandbox": sandbox_stats(rs),
         "partial_pass": sum(1 for r in partial if r["pass"]), "partial_fail": sum(1 for r in partial if not r["pass"]),
         "outcomes": {o: sum(1 for r in rs if (r.get("loki_outcome") or "OTHER") == o)
                      for o in sorted({r.get("loki_outcome") or "OTHER" for r in rs})},
@@ -1435,6 +1461,8 @@ def markdown(rows, results, configs):
                    f"| {acc} | {f'{hard[0]}/{hard[1]}' if hard else '-'} | {r['median_s']} | {r['p90_s']} "
                    f"| {r['total_cost_usd']:.4f}{unm} | {r['cost_per_task_usd']:.4f} | {cpp} | {cpa} | {r['mean_sessions']} | {fr} "
                    f"| {agree} | {r.get('false_verified', '-')} | {r['timeouts']} |")
+    boxed = [r for r in rows if (r.get("sandbox") or {}).get("runs")]
+    out += [""] + [f"Held by the container sandbox: {r['config']} {r['sandbox']['held']} of {r['sandbox']['runs']} runs ({r['sandbox']['holds']} holds)" for r in boxed] if boxed else []
     tasks = sorted({r["task"] for r in results})
     out += ["", "| task | " + " | ".join(configs) + " |", "|---|" + "---|" * len(configs)]
     for t in tasks:

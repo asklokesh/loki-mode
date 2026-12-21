@@ -224,11 +224,11 @@ fi
 grep -q 'export function multiply' "$REPO/calc.ts" && ok "opencode on the stub: the implement session's change landed" \
     || { bad "opencode on the stub: calc.ts has no multiply() (rc=$RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 [ "$RC" -eq 0 ] && ok "opencode on the stub: exit 0" || bad "opencode on the stub exited $RC"
-oc_n="$(wc -l < "$T/opencode/oc.log" 2>/dev/null | tr -d ' ')"; ct_n="$(grep -c '^run --rm ' "$D/docker.log" 2>/dev/null)"; up_n="$(grep -c '^run --detach .*-egress ' "$D/docker.log" 2>/dev/null)"
+oc_n="$(wc -l < "$T/opencode/oc.log" 2>/dev/null | tr -d ' ')"; ct_n="$(grep -c '^run --rm .* --name loki-session-' "$D/docker.log" 2>/dev/null)"; up_n="$(grep -c '^run --detach .*-egress ' "$D/docker.log" 2>/dev/null)"
 [ "${oc_n:-0}" -gt 0 ] && [ "$ct_n" = "$oc_n" ] && [ "$up_n" = "$oc_n" ] && ! grep '^session HOME: ' "$D/docker.log" | grep -qF "$HOME" && ! grep '^session env: ' "$D/docker.log" | grep -qE '(TOKEN|SECRET|AWS_|ANTHROPIC_|CLAUDE_CODE_)' \
     && ok "opencode on the stub: all $oc_n sessions ran in a container of their own, each behind its own proxy, with an empty HOME and no credential but the model's key" \
     || { bad "opencode boundary: sessions=$oc_n containers=$ct_n proxies=$up_n"; grep '^session ' "$D/docker.log" | head -3 | cut -c1-300 | sed 's/^/    | /'; }
-grep -Eq '^isolation: container \(docker stand-in loki-mode:sandbox\); sessions in container, checks on host; network: openrouter.ai:443 and the package registries only' <<< "$OUT" \
+grep -Eq '^isolation: container \(docker stand-in loki-mode:sandbox\); sessions and checks in containers; network: openrouter.ai:443 and the package registries only; model login: held outside the session by the proxy' <<< "$OUT" \
     && ok "opencode on the stub: the start lines name the container and the one endpoint" || { bad "opencode start line: $(grep -i isolation <<< "$OUT" | head -2)"; }
 # S1b FINISH-LINE is claude only: on opencode an implement reply with no finish line is not resumed, gets no finish key and exits done, as before S1b.
 run_engine opencode-nofinish PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/opencode-nofinish/oc.log" E2E_STUB_NOFINISH=once \
@@ -695,7 +695,7 @@ console.log([
   `auto:yes=${JSON.stringify(p.osSandboxSettings({ LOKI_OS_SANDBOX: "auto", HOME: process.env.HOME }, undefined, undefined, yes)?.failIfUnavailable)}`,
   `auto:no=${p.osSandboxSettings({ LOKI_OS_SANDBOX: "auto" }, undefined, undefined, no) === undefined}`,
   `offword=${p.osSandboxSettings({ LOKI_OS_SANDBOX: "off" }) === undefined}`,
-  `tier:off=${p.isolationTier("claude", {}, no).line}`,
+  `tier:off=${p.isolationTier("claude", { LOKI_ISOLATION: "none" }, no).line}`,
   `tier:auto=${p.isolationTier("claude", { LOKI_OS_SANDBOX: "auto" }, no).line}`,
   `tier:on=${p.isolationTier("claude", { LOKI_OS_SANDBOX: "on" }, yes).tier}`,
   `refuse:on=${/^LOKI_OS_SANDBOX=on asks for the OS sandbox, but bwrap not found\. Nothing was run\./.test(p.isolationTier("claude", { LOKI_OS_SANDBOX: "on" }, no).refuse ?? "")}`,
@@ -709,8 +709,8 @@ sdk:on=true,true,false,["/s"],true
 auto:yes=true
 auto:no=true
 offword=true
-tier:off=isolation: process, no OS sandbox
-tier:auto=isolation: process, no OS sandbox (LOKI_OS_SANDBOX=auto: bwrap not found)
+tier:off=isolation: process, no sandbox
+tier:auto=isolation: process, no sandbox (LOKI_OS_SANDBOX=auto: bwrap not found)
 tier:on=process with OS sandbox
 refuse:on=true
 refuse:opencode=true

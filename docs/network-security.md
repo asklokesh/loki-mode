@@ -6,14 +6,19 @@ Network egress control and isolation for Loki Mode deployments.
 
 This guide covers network-level security controls for restricting outbound network access from Loki Mode containers and pods to only the AI API endpoints required for operation.
 
-Loki Mode has no application-level egress setting: no runtime code restricts
-outbound hosts. Network security is enforced entirely at the infrastructure
-level, using the Docker network and Kubernetes NetworkPolicy recipes below.
+By default a run's sessions are in containers whose one way out is a filtering
+proxy: the model's endpoint and the package registries, and any host you list in
+`LOKI_SANDBOX_ALLOW_HOSTS`. Loki's own checks are in containers with no network.
+The model's login stays with the proxy where it is a header (an API key or a
+setup token), so the session never holds it. Where Claude Code runs on the
+machine itself (no Docker, no login a container can use, or `--isolation host`)
+nothing of Loki's restricts outbound hosts, and the recipes below do it at the
+infrastructure level.
 
 A run's record says what its sessions could reach and do, in plain words: the
-isolation they ran in, the network (by default open: a session can reach every
-host the machine can), whether a GitHub login was given, and the names of the
-variables passed. It never says "unknown", and it never holds a value.
+isolation they ran in, the network, where the model's login was, whether a
+GitHub login was given, and the names of the variables passed. It never says
+"unknown", and it never holds a value.
 
 ## Docker Network Isolation
 

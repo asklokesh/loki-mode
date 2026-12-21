@@ -1268,7 +1268,7 @@ print("|".join(str(ru.get(k)) for k in keys), [k for k in keys if st.get(k) != r
 PY
 }
 b1="$(built_by claude LOKI_SESSION_MODEL=sonnet --)"
-[ "$b1" = "claude-cli|2.1.316|sonnet|api.anthropic.com|process, no OS sandbox|1 same True True" ] && ok "built by: a Claude Code run's receipt, run.started and start lines name adapter, version, model, endpoint, isolation tier and label definition" || bad "built by, claude: $b1 / $(tail -3 "$WB/claude.out" | tr '\n' '|')"
+[ "$b1" = "claude-cli|2.1.316|sonnet|api.anthropic.com|process, no sandbox|1 same True True" ] && ok "built by: a Claude Code run's receipt, run.started and start lines name adapter, version, model, endpoint, isolation tier and label definition" || bad "built by, claude: $b1 / $(tail -3 "$WB/claude.out" | tr '\n' '|')"
 b2="$(built_by opencode OPENROUTER_API_KEY=sk-or-test-not-a-key -- --provider opencode --model openrouter/deepseek/deepseek-v3.2)"
 [ "$b2" = "opencode|1.18.9|openrouter/deepseek/deepseek-v3.2|openrouter.ai|container (docker stand-in loki-mode:sandbox)|1 same True True" ] && ok "built by: an opencode run's receipt, run.started and start lines name the same six facts" || bad "built by, opencode: $b2 / $(tail -3 "$WB/opencode.out" | tr '\n' '|')"
 b3="$(built_by unknown LOKI_SESSION_MODEL=sonnet ANTHROPIC_BASE_URL=not-a-url --)"
