@@ -584,6 +584,7 @@ while IFS= read -r t; do
         "loki control open") ht_probe "$t" '"$L" control open --help' ;;
         "loki deploy") ht_probe "$t" '"$L" deploy --help' ;;
         "loki help") ht_probe "$t" '"$L" help' ;;
+        "loki report scorecard") ht_probe "$t" '"$L" report scorecard --help' "report scorecard" ;;
         "loki receipt key") ht_probe "$t" '"$L" receipt key --help' "loki receipt key" ;;
         "loki receipt share") ht_probe "$t" '"$L" receipt share --help' "receipt share" ;;
         "loki stop --graceful") ht_probe "$t" '"$L" stop --graceful --help' "--graceful" ;;

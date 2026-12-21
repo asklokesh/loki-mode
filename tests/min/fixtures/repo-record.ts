@@ -575,17 +575,6 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const open = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o21/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ pr: { state: "open", merged_at: null, head: D }, checks: ["success"] }).gh });
     eq([open?.merge_sha, open?.merge_checks], [null, null], "an open pull request");
   });
-  await leg("O22 a rollback linked after the last read is recorded with no call to the forge, and shown by loki runs --outcomes", async () => {
-    const { d, dir } = seedRecord("o22", [{ id: "e10-o22", url: "https://github.com/acme/o22/pull/1", verdict: "VERIFIED" }]);
-    const sha = g(d, "rev-parse", "HEAD");
-    rr.appendOutcome(dir, { v: 1, run_id: "e10-o22", pr_url: "https://github.com/acme/o22/pull/1", read_at: "2026-12-20T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: "2026-12-01T00:00:00Z", delivered_head: sha, final_head: sha, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: false, checks: null, merge_sha: sha, merge_checks: null, after_deploy: [] });
-    const ship = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
-    ship.appendShip(dir, { id: "ship-22", kind: "deploy", at: "2026-12-21T00:00:00Z", target: "web", environment: "production", commit: sha, by: null, data: { end: "rolled back", now: { commit: null, state: "held", healthy: false, url: null } } });
-    const { gh, calls } = fakeGh({}), said: string[] = [];
-    await rc.runOutcomes(false, true, { repoDir: d, gh, out: (s: string) => said.push(s) });
-    eq([calls.length, rr.readOutcomes(dir).get("e10-o22")?.after_deploy.map((e: { kind: string; id: string }) => [e.kind, e.id])], [0, [["rollback", "ship-22"]]], "recorded");
-    yes(said.join("").includes("after deploy: rollback 2026-12-21"), said.join(""));
-  });
   await leg("O9 a rewritten branch (the head diverged from or is behind the delivered commit) reads unknown, never edited; a full page of base commits with no revert reads not read, never no; hidden Unicode is stripped from file names", async () => {
     const div = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "diverged", a: 4, m: 0, f: 9, ad: 90, de: 9, n: ["base.ts"] } }).gh });
     const behind = await rc.readPrOutcome({ prUrl: "https://github.com/acme/o9/pull/1", runId: "x", verdict: null, delivered: D, gh: fakeGh({ compare: { st: "behind", a: 0, m: 0, f: 1, ad: 1, de: 1, n: ["x"] } }).gh });
@@ -602,6 +591,17 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     }
     return { d, dir: r.dir };
   };
+  await leg("O22 a rollback linked after the last read is recorded with no call to the forge, and shown by loki runs --outcomes", async () => {
+    const { d, dir } = seedRecord("o22", [{ id: "e10-o22", url: "https://github.com/acme/o22/pull/1", verdict: "VERIFIED" }]);
+    const sha = g(d, "rev-parse", "HEAD");
+    rr.appendOutcome(dir, { v: 1, run_id: "e10-o22", pr_url: "https://github.com/acme/o22/pull/1", read_at: "2026-12-20T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: "2026-12-01T00:00:00Z", delivered_head: sha, final_head: sha, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: false, checks: null, merge_sha: sha, merge_checks: null, after_deploy: [] });
+    const ship = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+    ship.appendShip(dir, { id: "ship-22", kind: "deploy", at: "2026-12-21T00:00:00Z", target: "web", environment: "production", commit: sha, by: null, data: { end: "rolled back", now: { commit: null, state: "held", healthy: false, url: null } } });
+    const { gh, calls } = fakeGh({}), said: string[] = [];
+    await rc.runOutcomes(false, true, { repoDir: d, gh, out: (s: string) => said.push(s) });
+    eq([calls.length, rr.readOutcomes(dir).get("e10-o22")?.after_deploy.map((e: { kind: string; id: string }) => [e.kind, e.id])], [0, [["rollback", "ship-22"]]], "recorded");
+    yes(said.join("").includes("after deploy: rollback 2026-12-21"), said.join(""));
+  });
   await leg("O4 gh cannot answer: the reading names the pull request it stopped at and tries no other, nothing is stored, the table says why; no sign-in call is made first", async () => {
     const { d, dir } = seedRecord("o4", [{ id: "e10-o4", url: "https://github.com/acme/o4/pull/3", verdict: "VERIFIED" }]);
     const { gh, calls } = fakeGh({ down: true }), lines: string[] = [];
