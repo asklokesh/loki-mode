@@ -1000,7 +1000,15 @@ case "$KP" in *'yamllist=[["a/*.md","b c.md"],["a.md","b.md"],[],["./docs","x.md
 # access.ts snapshotStale always false (a_stale_snapshot_refuses_the_query); heldKeys without the source's own readers (planted_cases_leak_nothing);
 # store.ts clean() without redactSecrets (a_token_in_an_issue_is_removed_at_ingest); store.ts search() without its tenant (planted_cases_leak_nothing); connect_github.ts readers public for a private repository
 # (a_private_item_reaches_only_who_can_read_it); store.ts knowledgeConnected asks for the folder (an_older_version's_folder_is_not_a_connected_source); connect_tracker.ts drops the security level (tracker_rights_hold_for_each_ticket_and_comment);
-# connect_documents.ts reads a page with no word on its limits as open (a_page_follows_its_own_limits_and_its_parents).
+# connect_documents.ts reads a page with no word on its limits as open (a_page_follows_its_own_limits_and_its_parents);
+# facts.ts markStale leaves an unchecked rule current (a_rule_is_not_called_current_at_a_commit_its_check_never_ran_on) and citedBlock stops at the first
+# mention (a_change_below_the_first_mention_or_an_open_brace_keeps_the_fact_stale), each also planted_cases_serve_no_stale_fact; code_index.ts shown()
+# without redactSecrets (a_token_in_code_is_not_in_the_answer); knowledge.ts syncRemote asks for changes after a lost source
+# (a_repository_given_back_is_read_whole_again) and brief() without mainCheckout (a_run_in_a_linked_worktree_gets_the_same_brief); connect_tracker.ts reads
+# an error answer as an empty one (an_error_answer_from_the_tracker_removes_nothing); connect_documents.ts takes any character number
+# (documents_have_a_source_a_date_and_rights); drift.ts judges every document (a_document_about_code_nobody_connected_is_not_called_wrong); edges.ts reads
+# docs/* as the whole folder (a_star_in_a_folder_owns_only_its_own_files); mcp_config.ts without knowledgeOn (the_brief_can_be_turned_off); the Hub route
+# keeps an index file that was removed (the probe stops) or syncs in its own process (a_sync_from_the_hub_runs_apart_and_the_hub_still_answers).
 KL="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/knowledge/layer.ts" "$ROOT/loki-ts/src" "$T/layer" 2>&1)"
 KL_WANT="$(grep -c '^  *cell("' "$ROOT/tests/min/fixtures/knowledge/layer.ts")"; KL_N=0
 while IFS= read -r l; do
