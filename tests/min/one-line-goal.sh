@@ -515,7 +515,7 @@ grep -q "^loki: this folder is not a checkout of acme/fixture; the run works in 
 # sealProgramOracle skips the receipt check (6); inventoryAccount counts a dropped line (7); addAcceptance drops covers on the same text (7);
 # openProgramFor returns a complete record (10); runMilestonesLocal no longer stops a plain milestone record (11).
 PG="$(cd "$ROOT/loki-ts" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE PG_DIR="$T/pg" GIT_CONFIG_GLOBAL=/dev/null bun -e '
-const rg = await import("./src/plan/record.ts");
+const rg = await import("./src/plan/record.ts"), ml = await import("./src/features/speed/run_group.ts");
 const fs = require("node:fs"), cp = require("node:child_process"), D = process.env.PG_DIR, f = [];
 const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const R = D + "/repo"; fs.mkdirSync(R, { recursive: true }); g(R, "init", "-q", "-b", "main"); g(R, "config", "user.name", "t"); g(R, "config", "user.email", "t@example.invalid");
@@ -526,7 +526,7 @@ rg.addProgramWave(p, [{ id: "p1", title: "one", slice: "s1" }, { id: "p2", title
 rg.startPart(p, "p1", { run_id: null, worktree: null }); rg.finishPart(R, p, "p1", { run_id: null, verdict: "VERIFIED", rc: 0, head_sha: base, receipt: null }, "HEAD");
 p = rg.readProgram(R, G1); const seen = [], tasks = {};
 const ms = ["one", "two", "three", "four"].map((t, i) => ({ n: i + 1, title: t, body: t }));
-const code = await rg.runMilestonesLocal(ms, { repoDir: R, env: {}, provider: "claude", spec: "wave 1", specPath: null, say: () => {}, out: () => {}, program: { prog: p, ids: ["p1", "p2", "p3", "p4"] },
+const code = await ml.runMilestonesLocal(ms, { repoDir: R, env: {}, provider: "claude", spec: "wave 1", specPath: null, say: () => {}, out: () => {}, program: { prog: p, ids: ["p1", "p2", "p3", "p4"] },
   run: async (task, o) => { seen.push(o.part); tasks[o.part] = task; return o.part === 2 ? { rc: 1, verdict: "FAILED" } : { rc: 0, verdict: "VERIFIED" }; } });
 let q = rg.readProgram(R, G1).rec; const st = (r, id) => rg.findPart(r, id).state;
 f.push([seen.join("+"), st(q, "p1"), st(q, "p2"), st(q, "p3"), st(q, "p4"), code !== 0, tasks[3].includes("1. one") && !tasks[3].includes("2. two")].join(":"));
@@ -575,8 +575,8 @@ f.push([typeof p1?.rec.goal, p2?.rec.goal, rg.openProgramFor(R)].join(":"));
 const R2 = D + "/legacy"; fs.mkdirSync(R2); g(R2, "init", "-q", "-b", "main"); g(R2, "config", "user.name", "t"); g(R2, "config", "user.email", "t@example.invalid"); g(R2, "commit", "-q", "--allow-empty", "-m", "base");
 const lc = [], outL = [], lm = ["a", "b", "c"].map((t, i) => ({ n: i + 1, title: t, body: t })), runL = (failAt) => async (task, o) => { lc.push(o.part); return o.part === failAt ? { rc: 0, verdict: "PARTIAL" } : { rc: 0, verdict: "VERIFIED" }; };
 const lctx = (failAt) => ({ repoDir: R2, env: {}, provider: "claude", spec: "legacy prd", specPath: null, say: () => {}, out: (s) => outL.push(s), run: runL(failAt) });
-const c1 = await rg.runMilestonesLocal(lm, lctx(2)), first = lc.splice(0).join("+"), c2 = await rg.runMilestonesLocal(lm, lctx(0));
-f.push([first, c1 === rg.NOT_PROVEN, /^Stopped at milestone 2; /m.test(outL[0]), lc.join("+"), c2].join(":"));
+const c1 = await ml.runMilestonesLocal(lm, lctx(2)), first = lc.splice(0).join("+"), c2 = await ml.runMilestonesLocal(lm, lctx(0));
+f.push([first, c1 === ml.NOT_PROVEN, /^Stopped at milestone 2; /m.test(outL[0]), lc.join("+"), c2].join(":"));
 console.log(f.join(","));' 2>&1)"
 [ "$PG" = "2+3:done:held:done:held:true:true,x1:x2:x3@e10-x3@true:x2+x4:open:false,true:false:y1,false:true:false,thrown,refused-true:Ar:AR:Ar:Ar:ar:ar:ar,a.cbl+b.cbl:false:a.cbl+b.cbl:true:true:a.cbl,use python 3.12:2=use python 3.12:false,done:true,string:goal two:,1+2:true:true:2+3:0" ] \
     && ok "program record: parts keyed by id and a held part holds only its dependents; one landed test for local and origin (lost, never VERIFIED; its lines reopen); progress counts only lines that existed before the wave; a failed write throws; the oracle is available only by its ref, blob hashes and sealing receipt and ran only on measured evidence; the inventory is measured and accounted; steer goes into answers; old milestone records are found; a bare start names the open program" \
