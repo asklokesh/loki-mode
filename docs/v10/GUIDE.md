@@ -281,6 +281,27 @@ open, or else the last one that finished or was stopped.
 - `pull_request` is `{ "url", "draft" }`, or `null` until one is open. With several repositories (`--repo`) it is the one of the
   folder you started in, and `repos[]` lists each repository's own.
 
+### One goal across several repositories
+
+`loki start "<goal>" --program --repo ../web --repo ../lib` plans one goal over
+this checkout and the others, with one pull request per repository. When a part
+changes an interface another repository uses, the work follows a fixed order:
+expand (add the new interface beside the old one), migrate each caller, contract
+(remove the old one). Which repository calls which is read from package
+manifests, OpenAPI and protobuf contracts, `catalog-info.yaml`, and a traces
+file connected with `loki knowledge add <folder> --traces <file>`; owners come
+from CODEOWNERS or the catalogue. The contract step gets a branch and a draft
+pull request of its own, because merging it before the callers are deployed
+would break them, and it waits while any caller has not migrated.
+
+Each repository keeps its own proof. A caller's lines are checked with the other
+repositories beside it, once with the old interface still there and once without
+it. One signed statement covers every pull request: the order to merge and
+deploy in, the order to roll back in, each step's label and receipts, and what
+holds it. It is printed at the end, is in every pull request, and is checked
+with `loki verify .loki/milestones/<id>.composite/composite.json`. Loki does not
+deploy the set for you: run `loki deploy` in each repository, in that order.
+
 ## What Loki knows across repositories
 
 Connect what your work touches, once. Nothing is read until you do, and

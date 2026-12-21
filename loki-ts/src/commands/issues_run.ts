@@ -9,6 +9,9 @@
 // MASS-2: a too-large issue is split by the model into stacked slices (commands/issues_epic.ts) unless --no-split.
 // MANY: `loki start owner/repo#12 owner/repo#15` and `loki start owner/repo --label L` (startMany) run several whole issues at once through steps 4 and 5.
 // Every external effect (gh, triage, runner, worktrees, prompt) is injectable so tests never call a provider.
+import * as co from "../knowledge/change_order.ts";
+import { ownersOf } from "../knowledge/edges.ts";
+import { programCompositeLines, sealProgramComposite } from "../util/composite_seal.ts";
 import { groupEnv, parseCapUsd } from "../e10ext/budget_cap.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -1512,9 +1515,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const ctxOf = async (name: string | null | undefined): Promise<Ctx | { question: string }> => {
       if (!name || name === ".") return home;
       const have = ctxs.get(name); if (have) return have;
-      const f = await findRepo(name); if ("question" in f) return f;
-      const st0: import("../features/speed/run_group.ts").ProgramRepo = p!.rec.repos?.[name] ?? { path: f.dir, branch: null, base_branch: null, integration: null, label_on: null };
-      const b2 = programBranch(f.dir, st0, progId); if ("error" in b2) return { question: `repository ${name} (${f.dir}): ${b2.error}` };
+      const of = co.contractOf(name), main = of === null ? null : await ctxOf(of); if (main && "question" in main) return main; // the contract step of a repository: a branch of its own, made from the program branch there
+      const f = main ? { dir: main.dir } : await findRepo(name); if ("question" in f) return f;
+      const st0: import("../features/speed/run_group.ts").ProgramRepo = p!.rec.repos?.[name] ?? { path: f.dir, branch: main?.branch ?? null, base_branch: main?.branch ?? null, integration: null, label_on: null };
+      const b2 = programBranch(f.dir, st0, main ? `${progId}-contract` : progId); if ("error" in b2) return { question: `repository ${name} (${f.dir}): ${b2.error}` };
       st0.branch = b2.branch;
       if (!o.noPr && !st0.publish) { const og = readOriginUrl(f.dir); if (og) st0.publish = { origin: og }; }
       p!.rec.repos = { ...(p!.rec.repos ?? {}), [name]: st0 }; rg.writeProgram(p!.path, p!.rec);
@@ -1528,7 +1532,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     };
     /** Where a part's landing is measured without joining anything: its repository's program branch, or the home one. */
     const landWhere = (x: import("../features/speed/run_group.ts").ProgramPart): { repoDir: string; target: string } => { const r = x.repo ? p!.rec.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: progRef }; };
-    const known = (): { name: string; path: string }[] => { const m = new Map<string, string>(Object.entries(p!.rec.repos ?? {}).map(([k, v]) => [k, v.path])); for (const x of named) { const nm = basename(x); if (![...m.values()].includes(x) && !m.has(nm)) m.set(nm, x); } return [...m].map(([name, path]) => ({ name, path })); };
+    const known = (): { name: string; path: string }[] => { const m = new Map<string, string>(Object.entries(p!.rec.repos ?? {}).filter(([k]) => co.contractOf(k) === null).map(([k, v]) => [k, v.path])); for (const x of named) { const nm = basename(x); if (![...m.values()].includes(x) && !m.has(nm)) m.set(nm, x); } return [...m].map(([name, path]) => ({ name, path })); };
     const partsDir = p.path.replace(/\.json$/, ".parts"); // each part's issue file (its goal lines, word for word), named by part id, beside the record
     const par = o.parallel ?? (((n) => (Number.isInteger(n) && n >= 1 ? n : 1))(Number(env["LOKI_EPIC_PARALLEL"]))); // one part at a time unless --parallel N or LOKI_EPIC_PARALLEL asks for more (side by side has not been measured through the real engine yet)
     // Stop ends the program's work, not only its driver: the driver's own run.pid (so `loki stop` here finds it), a SIGTERM handler that stops every live
@@ -1761,8 +1765,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const n = p.rec.waves.length + 1;
         if (rg.takeSteer(o.repoDir, p, n, env) !== null) d.out(`loki: program ${progId}: operator direction recorded for round ${n}\n`);
         d.out(`loki: program ${progId}: planning round ${n}; a model reads the repository${n === 1 ? " and writes down what the goal promises" : " and what the last round left open"}, which can take several minutes\n`);
+        const calls = await co.programCalls(o.repoDir, known(), env).catch((): import("../knowledge/edges.ts").Edge[] => []);
+        if (known().length) p.rec.calls = calls;
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, slug: "", goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
-          program: { wave: n, recordPath: p.path, ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(known().length ? { repos: known() } : {}) },
+          program: { wave: n, recordPath: p.path, ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(known().length ? { repos: known(), order: co.orderBrief(calls, [{ name: ".", path: o.repoDir }, ...known()].map((r) => ({ repo: r.name, owners: ownersOf(r.path).map((w) => w.owner) })).filter((r) => r.owners.length > 0)) } : {}) },
           onCost: (usd) => { p!.rec.plan_usd = [...(p!.rec.plan_usd ?? []), usd]; if (cap > 0 && typeof usd === "number" && usd > 0) { try { writeFileSync(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger, JSON.stringify({ pid: process.pid, usd }) + "\n", { flag: "a" }); } catch { /* the parts' own ledger lines still count */ } } } });
         rg.writeProgram(p.path, p.rec);
         if (plan.kind === "not_now") { // never a whole-goal run, and not a round without progress
@@ -1812,6 +1818,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           d.out(`loki: program ${progId}: the planner answers complete; the closing check re-ran each proving part's proof on the final tree ${tip.slice(0, 12)}${baseTip ? ` (with ${p.rec.base_branch} at ${baseTip.slice(0, 12)})` : ""}${all.length > 1 ? ` and on ${all.slice(1).map((c) => `${c.name}'s at ${c.tipOf().slice(0, 12)}`).join(", ")}` : ""}: ${p.rec.acceptance.filter((l) => l.state === "proven").length} of ${rows} goal line${rows === 1 ? "" : "s"} green (${cx.result?.receipt})\n`);
         } else {
           const used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts))), ids = new Map<string, string>(); // B9: part ids are unique across rounds
+          const slicesOf = plan.slices, ordered = co.orderParts(slicesOf.map((s) => ({ id: s.id, repo: s.repo ?? co.HOME_REPO, phase: s.phase ?? null, depends_on: s.depends_on })), p.rec.calls ?? [],
+            p.rec.waves.flatMap((w) => Object.values(w.parts)).map((x) => ({ repo: x.repo ?? co.HOME_REPO, phase: x.phase ?? null, landed: x.state === "done" })));
+          for (const s of slicesOf) s.depends_on = ordered.parts.find((x) => x.id === s.id)!.depends_on;
           for (const s of plan.slices) { let id = /^[A-Za-z0-9]/.test(s.id) ? s.id : `p${s.id}`; for (let k = 1; used.has(id); k++) id = `w${n}-${s.id}${k > 1 ? `-${k}` : ""}`; used.add(id); ids.set(s.id, id); }
           wave = rg.addProgramWave(p, plan.slices.map((s) => ({ id: ids.get(s.id)!, title: s.title, depends_on: s.depends_on.map((x) => ids.get(x)!),
             slice: [`This is part ${ids.get(s.id)} of round ${n} of a larger goal delivered in parts; earlier parts are already built in this folder. Implement only this part.`, `Part: ${s.title}`, s.files.length ? `Write only these files (the part's scope; other parts are built at the same time): ${s.files.join(", ")}` : "", `Whole goal: ${oneLineText(goal).slice(0, 2000)}`].filter(Boolean).join("\n\n") })));
@@ -1826,6 +1835,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
             x.write_scope = s.files.length && !s.files_dropped ? [...s.files] : []; // a part with no (or a cut) file list overlaps everything: it runs alone
             if (s.seals?.length) x.seals = s.seals;
             if (s.repo && s.repo !== ".") x.repo = s.repo; // fleet lane 10: the repository this part changes
+            if (s.phase) x.phase = s.phase;
+            if (s.phase === "contract") { x.repo = co.contractStep(s.repo ?? co.HOME_REPO); s.needs = s.needs?.filter((r) => r !== (s.repo ?? co.HOME_REPO)); }
+            const waits = ordered.waits.find((w) => w.id === s.id);
+            if (waits) { Object.assign(x, { state: "held", note: `the change order holds it: ${waits.why}` }); d.out(`loki: program ${progId}: part ${id} does not run yet: ${waits.why}\n`); }
             if (s.needs?.length) { const nd = [...new Set([...s.needs, x.repo ?? "."])].sort(); if (nd.length > 1) for (const lid of x.lines) { const l = p.rec.acceptance.find((a) => a.id === lid); if (l) l.needs = [...new Set([...(l.needs ?? []), ...nd])].sort(); } } // lines that need several repositories together
           }
           rg.writeProgram(p.path, p.rec);
@@ -1919,10 +1932,12 @@ async function closeOnFinal(repoDir: string, treeDir: string, p: import("../feat
   // part's repository as the working folder. A repository the line needs that has no final tree here leaves it open: proven in one is not proven.
   const sha = (dir: string, rev: string): string => { try { return safeGit(dir, ["rev-parse", rev]).trim(); } catch { return ""; } };
   const spans: string[] = [], made: { from: string; wt: string }[] = [];
-  const workspace = (l: import("../features/speed/run_group.ts").AcceptanceLine, own: string): { dir: string; trees: Record<string, string> } | { why: string } => {
-    const need = [...new Set([...(l.needs ?? []), own])], missing = need.filter((x) => !multi?.trees[x]);
+  // A repository with a contract step has two final states: with the old interface still there, which callers meet until that step is deployed, and
+  // without it. A caller has to work in both, so its lines are checked in both (`last`: with the contract step).
+  const workspace = (l: import("../features/speed/run_group.ts").AcceptanceLine, own: string, last: boolean): { dir: string; trees: Record<string, string> } | { why: string } => {
+    const need = [...new Set([...(l.needs ?? []).filter((x) => x !== co.contractOf(own)).map((x) => (last && multi?.trees[co.contractStep(x)] ? co.contractStep(x) : x)), own])], missing = need.filter((x) => !multi?.trees[x]);
     if (missing.length) return { why: `it needs ${missing.join(", ")} built with ${own === "." ? "this repository" : own}, and ${missing.length === 1 ? "that repository has" : "those repositories have"} no final tree in this program` };
-    const root = join(rg.programWorktreeRoot(p), `span-${n}-${l.id}`), folder = (x: string): string => basename(x === "." ? repoDir : p.rec.repos?.[x]?.path ?? x), trees: Record<string, string> = {};
+    const root = join(rg.programWorktreeRoot(p), `span-${n}-${l.id}${last ? "-contract" : ""}`), folder = (x: string): string => basename(x === "." ? repoDir : p.rec.repos?.[x]?.path ?? x), trees: Record<string, string> = {};
     if (new Set(need.map(folder)).size !== need.length) return { why: `two of the repositories it needs (${need.join(", ")}) share a folder name, so they cannot sit side by side` };
     try {
       rmSync(root, { recursive: true, force: true }); mkdirSync(root, { recursive: true });
@@ -1937,14 +1952,15 @@ async function closeOnFinal(repoDir: string, treeDir: string, p: import("../feat
   for (const l of lines) {
     if (l.state !== "proven" || !l.proven_by) { rows.push({ line: l.id, green: false, why: "no part proved it" }); continue; }
     const by = l.proven_by, rp = resolve(repoDir, by.receipt), runDir = dirname(rp), bx = multi ? rg.findPart(p.rec, by.part) : null;
-    const own = bx ? multi!.nameOf(bx) : ".", spanning = !!multi && (l.needs ?? []).some((x) => x !== own), ws = spanning ? workspace(l, own) : null;
+    const own = bx ? multi!.nameOf(bx) : ".", spanning = !!multi && (l.needs ?? []).some((x) => x !== own), states = spanning && (l.needs ?? []).some((x) => multi!.trees[co.contractStep(x)]) ? [false, true] : [false], wss = spanning ? states.map((last) => workspace(l, own, last)) : [null], ws = wss.find((w) => w && "why" in w) ?? wss.at(-1) ?? null;
     if (ws && "why" in ws) { rows.push({ line: l.id, part: by.part, receipt: by.receipt, green: false, needs: l.needs, why: ws.why }); Object.assign(l, { state: "open", proven_by: null, proven_on: null, proven_across: null }); continue; }
-    const td = ws ? ws.dir : bx ? multi!.treeOf(bx) : treeDir, ck = `${td}\u0000${runDir}`;
+    const dirs = ws ? wss.map((w) => (w as { dir: string }).dir) : [bx ? multi!.treeOf(bx) : treeDir], td = dirs.at(-1)!, across = ws ? Object.assign({}, ...wss.map((w) => (w as { trees: Record<string, string> }).trees)) as Record<string, string> : null, keyOf = (dir: string): string => `${dir}\u0000${runDir}`;
     let item = 0; try { const j = JSON.parse(readFileSync(rp, "utf8")) as { issue_acceptance?: unknown }; item = (Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown }[] : []).findIndex((r) => typeof r.line === "string" && r.line.startsWith(`[${l.id}] `)) + 1; } catch { /* no receipt: reopens */ }
-    if (!cache.has(ck) && item) { let r: import("../engine10/proof_rerun.ts").ProofRerun | null = null; try { r = await reprove(td, runDir); } catch { r = null; } cache.set(ck, r); }
-    const rr = item ? cache.get(ck) ?? null : null, e = rr && !rr.refused ? rr.lines[String(item)] : undefined, green = !!e && e.proved > 0 && e.failed === 0;
-    rows.push({ line: l.id, part: by.part, receipt: by.receipt, item, proved: e?.proved ?? 0, failed: e?.failed ?? 0, green, ...(multi ? { repo: own } : {}), ...(ws ? { needs: l.needs, across: ws.trees } : {}), ...(green ? {} : { why: !item ? "its receipt lists no row for it" : !rr ? "the part kept no proof script to re-run" : rr.refused ? `the kept script was not run: ${rr.refused}` : ws ? "its check did not pass with the repositories it needs side by side" : "its check did not pass on the final tree" }) });
-    if (!green) Object.assign(l, { state: "open", proven_by: null, proven_on: null, ...(multi ? { proven_across: null } : {}) }); else { l.proven_on = { tree: bx ? sha(td, "HEAD^{tree}") : tree, base: null }; if (ws) l.proven_across = ws.trees; }
+    for (const dir of dirs) if (!cache.has(keyOf(dir)) && item) { let r: import("../engine10/proof_rerun.ts").ProofRerun | null = null; try { r = await reprove(dir, runDir); } catch { r = null; } cache.set(keyOf(dir), r); }
+    const greenIn = (dir: string): boolean => { const r = cache.get(keyOf(dir)) ?? null, x = r && !r.refused ? r.lines[String(item)] : undefined; return !!x && x.proved > 0 && x.failed === 0; };
+    const green = item > 0 && dirs.every(greenIn), rr = item ? cache.get(keyOf(dirs.find((dir) => !greenIn(dir)) ?? td)) ?? null : null, e = rr && !rr.refused ? rr.lines[String(item)] : undefined;
+    rows.push({ line: l.id, part: by.part, receipt: by.receipt, item, proved: e?.proved ?? 0, failed: e?.failed ?? 0, green, ...(multi ? { repo: own } : {}), ...(across ? { needs: l.needs, across } : {}), ...(green ? {} : { why: !item ? "its receipt lists no row for it" : !rr ? "the part kept no proof script to re-run" : rr.refused ? `the kept script was not run: ${rr.refused}` : ws ? "its check did not pass with the repositories it needs side by side" : "its check did not pass on the final tree" }) });
+    if (!green) Object.assign(l, { state: "open", proven_by: null, proven_on: null, ...(multi ? { proven_across: null } : {}) }); else { l.proven_on = { tree: bx ? sha(td, "HEAD^{tree}") : tree, base: null }; if (across) l.proven_across = across; }
   }
   for (const m of made) { try { safeGit(m.from, ["worktree", "remove", "--force", m.wt]); } catch { /* removed with its folder below */ } }
   for (const r of spans) rmSync(r, { recursive: true, force: true });
@@ -1985,10 +2001,13 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   // tree) plus the overall Outcome above, and the account says in what order the pull requests should be merged (a repository another depends on first).
   const others = Object.entries(rec.repos ?? {}), multi = others.length > 0 ? repoAccount(o.repoDir, rec, res.outcome) : null;
   if (multi) L.push(...multi.lines);
+  const joint = multi ? programStatement(o.repoDir, p, a.progId, o.goal, multi) : null;
+  if (joint) L.push(...joint.lines, `  Signed: ${relPath(o.repoDir, joint.file)} (check it with: loki verify ${shq(relPath(o.repoDir, joint.file))})`);
+  const inBody = joint ? ["### Composite statement", "", "One statement covers every pull request of this goal.", "", ...joint.lines.map((l) => `- ${l.trim()}`), "", "<details><summary>The signed statement</summary>", "", "```json", JSON.stringify(joint.statement, null, 2), "```", "", "</details>", ""].join("\n") : "";
   // Fleet lane 10: the program's one pull request (programPublish). With no origin pinned (none at the start, or --no-pr) nothing is pushed, as before.
   const target = baseOf(o.repoDir, rec.base_branch), commands = `git push -u origin ${shq(rec.branch ?? "<branch>")} && gh pr create --head ${shq(rec.branch ?? "<branch>")} --base ${shq(target)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".pr-body.md")))}`;
   const body = programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target, baseNow, tipNow, ...(multi ? { multi: repoAccount(o.repoDir, rec, res.outcome, false).lines } : {}) });
-  try { writeFileSync(p.path.replace(/\.json$/, ".pr-body.md"), body); } catch { /* the push below says it has no body file */ }
+  try { writeFileSync(p.path.replace(/\.json$/, ".pr-body.md"), `${body}${inBody && `\n${inBody}`}`); } catch { /* the push below says it has no body file */ }
   if (rec.publish && !o.noPr) {
     const pub = await programPublish(o.repoDir, p, { target, tipNow, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile: p.path.replace(/\.json$/, ".pr-body.md") });
     L.push(pub.ok ? `Pull request: ${pub.url} (${pub.draft ? "draft" : "ready for review"}; ${pub.existing === true ? "the open pull request for this branch, its body updated" : pub.existing === false ? "opened" : "pushed"})${pub.note ? `; ${pub.note}` : ""}` : `Pull request: not opened: ${pub.why}; push the branch and open one yourself: ${commands}`);
@@ -1997,10 +2016,10 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     if (o.noPr) break;
     const gr = (x: string[]): string => { try { return safeGit(rp.path, x).trim(); } catch { return ""; } }, tgt = baseOf(rp.path, rp.base_branch), tip2 = rp.branch ? gr(["rev-parse", "--verify", "-q", `refs/heads/${rp.branch}`]) : "";
     const bodyFile = p.path.replace(/\.json$/, `.pr-body-${nm.replace(/[^A-Za-z0-9_.-]/g, "-")}.md`), base2 = rp.base_branch ? gr(["rev-parse", "--verify", "-q", `refs/heads/${rp.base_branch}^{commit}`]) : "";
-    try { writeFileSync(bodyFile, programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target: tgt, baseNow: base2, tipNow: tip2, multi: repoAccount(o.repoDir, rec, res.outcome, false).lines, repoName: nm, st: rp })); } catch { /* the push says it has no body file */ }
+    try { writeFileSync(bodyFile, `${programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target: tgt, baseNow: base2, tipNow: tip2, multi: repoAccount(o.repoDir, rec, res.outcome, false).lines, repoName: co.contractOf(nm) === null ? nm : co.stepWords(nm, basename(o.repoDir)), st: rp })}\n${inBody}`); } catch { /* the push says it has no body file */ }
     const cmd2 = `git -C ${shq(rp.path)} push -u origin ${shq(rp.branch ?? "<branch>")} && gh pr create --head ${shq(rp.branch ?? "<branch>")} --base ${shq(tgt)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, bodyFile))}`;
     if (!rp.publish) { L.push(`Pull request (${nm}): not opened: that checkout had no origin when it joined the program; push the branch and open one: ${cmd2}`); continue; }
-    const pub = await programPublish(rp.path, p, { target: tgt, tipNow: tip2, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile, st: rp });
+    const pub = await programPublish(rp.path, p, { target: tgt, tipNow: tip2, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile, st: rp, hold: co.contractOf(nm) !== null });
     L.push(pub.ok ? `Pull request (${nm}): ${pub.url} (${pub.draft ? "draft" : "ready for review"}; ${pub.existing === true ? "the open pull request for this branch, its body updated" : pub.existing === false ? "opened" : "pushed"})${pub.note ? `; ${pub.note}` : ""}` : `Pull request (${nm}): not opened: ${pub.why}; push the branch and open one yourself: ${cmd2}`);
   }
   if (a.completing) { Object.assign(p.rec, { complete: true, wanted: "stopped", stop_reason: "complete: every goal line was proven on the final tree" }); rg.writeProgram(p.path, p.rec); } // last: after every url above
@@ -2012,24 +2031,52 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
 /** Fleet lane 10: one line per repository of a program (its branch and tip, the (base, tree) its label was computed on, and its own label: the goal lines
  *  its parts carry, proven on its own final tree), the order to merge them in (a repository a part depends on before the repository of that part), and
  *  the overall line. Never one label for all: a repository's VERIFIED says nothing about the others, and no cross-repository merge is atomic. */
-function repoAccount(repoDir: string, rec: import("../features/speed/run_group.ts").ProgramRecord, overall: string, paths = true): { lines: string[]; order: string[] } {
+function repoAccount(repoDir: string, rec: import("../features/speed/run_group.ts").ProgramRecord, overall: string, paths = true): { lines: string[]; order: string[]; labels: Record<string, string> } {
   const parts = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing), repoOf = (x: { repo?: string }): string => (x.repo && x.repo !== "." ? x.repo : ".");
   const names = [".", ...Object.keys(rec.repos ?? {})], after = new Map<string, Set<string>>(names.map((n) => [n, new Set<string>()]));
   for (const x of parts) for (const dd of x.depends_on) { const y = parts.find((z) => z.id === dd); if (y && repoOf(y) !== repoOf(x)) after.get(repoOf(x))?.add(repoOf(y)); }
-  const order: string[] = [], left = [...names];
-  while (left.length) { const i = left.findIndex((n) => [...after.get(n)!].every((m) => order.includes(m) || !names.includes(m))); const k = i < 0 ? 0 : i; order.push(left[k]!); left.splice(k, 1); } // a cycle keeps the listed order
+  const order = co.stepOrder(names, rec.calls ?? [], after), labels: Record<string, string> = {};
   const label = (n: string, onTip: boolean): string => {
     const ids = [...new Set(parts.filter((x) => repoOf(x) === n && !x.superseded_by).flatMap((x) => x.lines ?? []))], ls = rec.acceptance.filter((l) => ids.includes(l.id) && l.state !== "dropped"), proven = ls.filter(lineProven);
     return !ls.length ? "no goal line of its own" : proven.length === ls.length && !onTip ? `PARTIAL (its lines were proven, but not on its current tip: ${rec.label_on || rec.repos?.[n]?.label_on ? "its branch moved after the label" : "no closing check ran"})` : proven.length === ls.length ? `VERIFIED (${ls.length} of its goal lines proven on its final tree)` : proven.length ? `PARTIAL (${proven.length} of ${ls.length} of its goal lines proven; open: ${ls.filter((l) => l.state !== "proven").map((l) => l.id).join(", ")})` : `FAILED (none of its ${ls.length} goal lines proven)`;
   };
-  const show = (n: string): string => (n === "." ? `${basename(repoDir)} (this checkout)` : n);
+  const show = (n: string): string => co.stepWords(n, basename(repoDir));
   const lines = ["Repositories:", ...names.map((n) => {
     const r = n === "." ? { path: repoDir, branch: rec.branch ?? null, base_branch: rec.base_branch ?? null, label_on: rec.label_on ?? null } : rec.repos![n]!;
     const tip = (() => { try { return r.branch ? safeGit(r.path, ["rev-parse", "--verify", "-q", `refs/heads/${r.branch}`]).trim() : ""; } catch { return ""; } })(), lb = r.label_on;
-    return `  ${show(n)}: ${r.branch ?? "(no branch)"}${tip ? ` at ${tip.slice(0, 12)}` : ""}${n === "." || !paths ? "" : ` in ${r.path}`}; ${lb ? `label on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${r.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}` : "not labelled"}: ${label(n, !!lb && !!tip && lb.tree === tip)}`;
-  }), `Merge order: ${order.map(show).join(", then ")} (no merge across repositories is atomic; merge each pull request only after the ones before it)`,
+    return `  ${show(n)}: ${r.branch ?? "(no branch)"}${tip ? ` at ${tip.slice(0, 12)}` : ""}${n === "." || !paths ? "" : ` in ${r.path}`}; ${lb ? `label on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${r.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}` : "not labelled"}: ${labels[n] = label(n, !!lb && !!tip && lb.tree === tip)}`;
+  }), `Merge order: ${order.map(show).join(", then ")} (no merge across repositories is atomic; merge and deploy each pull request only after the ones before it; roll back in the other direction)`,
     `Overall: ${overall}${overall === "VERIFIED" ? " (every repository's lines proven on its final tree, and every line that needs several repositories proven with them side by side)" : ""}`];
-  return { lines, order };
+  return { lines, order, labels };
+}
+/** The signed composite statement of a program over several repositories (util/composite_seal.ts), in a folder of its own beside the record with a copy of
+ *  each receipt it names, so the folder can be checked anywhere: loki verify <record>.composite/composite.json. */
+function programStatement(repoDir: string, p: import("../features/speed/run_group.ts").Program, progId: string, goal: string, acc: ReturnType<typeof repoAccount>): { file: string; statement: import("../util/composite_seal.ts").ProgramComposite & Record<string, unknown>; lines: string[] } {
+  const rec = p.rec, dir = p.path.replace(/\.json$/, ".composite"), all = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(join(dir, "receipts"), { recursive: true });
+  const changed = acc.order.filter((n) => all.some((x) => (x.repo ?? ".") === n && !x.superseded_by));
+  const steps = changed.map((name): import("../util/composite_seal.ts").ProgramStep => {
+    const r = name === "." ? { path: repoDir, branch: rec.branch ?? "", base_branch: rec.base_branch ?? null } : rec.repos?.[name] ?? null;
+    const at = r?.path ?? repoDir, landed = all.filter((x) => (x.repo ?? ".") === name && x.state === "done" && x.result?.receipt);
+    const head = (() => { try { return safeGit(at, ["rev-parse", "--verify", "-q", `refs/heads/${r?.branch ?? ""}^{commit}`]).trim(); } catch { return ""; } })();
+    const proofs = landed.flatMap((x) => {
+      try {
+        const bytes = readFileSync(resolve(repoDir, x.result!.receipt!)), receipt = `receipts/${x.id}.json`;
+        writeFileSync(join(dir, receipt), bytes);
+        return [{ part: x.id, phase: x.phase ?? null, verdict: x.result!.verdict, receipt, receipt_sha256: createHash("sha256").update(bytes).digest("hex") }];
+      } catch { return []; } // a receipt that is gone proves nothing: the step is held for it
+    });
+    const label = /^(VERIFIED|FAILED)\b/.exec(acc.labels[name] ?? "")?.[1] as "VERIFIED" | "FAILED" | undefined;
+    const touched = [...new Set(landed.flatMap((x) => x.touched ?? []))], owners = [...new Set((touched.length ? touched : [null]).flatMap((f) => ownersOf(at, f)).map((w) => w.owner))].sort();
+    return { name, title: co.stepWords(name, basename(repoDir)), origin: originSlug(at) ?? null, branch: r?.branch ?? "", base: r?.base_branch ?? null, head, label: label ?? "PARTIAL", owners, proofs };
+  });
+  const interface_tests = rec.acceptance.filter((l) => l.state !== "dropped" && (l.needs ?? []).length > 0).map((l) => ({ line: l.id, needs: [...l.needs!], passed: lineProven(l) }));
+  const calls = (rec.calls ?? []).map((c) => ({ from: c.from, to: c.to, kind: c.kind, name: c.name, path: c.path, line: c.line }));
+  const statement = sealProgramComposite({ run_id: progId, goal_sha256: createHash("sha256").update(goal).digest("hex"), steps, rollback_order: [...changed].reverse(), calls, interface_tests });
+  const file = join(dir, "composite.json");
+  writeFileSync(file, `${JSON.stringify(statement, null, 2)}\n`);
+  return { file, statement, lines: programCompositeLines(statement) };
 }
 /** A receipt named without this machine's paths: its run folder name and the sha256 of its bytes (a repository-relative path is kept as it is). */
 function receiptRef(repoDir: string, path: string | null | undefined): string {
@@ -2061,7 +2108,7 @@ function programPrBody(repoDir: string, progId: string, goal: string, rec: impor
  *  run's own pull request uses (engine10/stages/pr.ts runPushPr, runPrReady): the pinned origin, the default-branch refusal, the open-pull-request lookup
  *  before a create (safe to repeat after a crash). A draft unless the label is VERIFIED and was computed on the tip being pushed. Never pushes a branch
  *  that changes nothing against the target. The result is written to the record. */
-async function programPublish(repoDir: string, p: import("../features/speed/run_group.ts").Program, a: { target: string; tipNow: string; outcome: string; title: string; bodyFile: string; st?: { branch?: string | null; label_on?: { tree: string } | null; publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } } }):
+async function programPublish(repoDir: string, p: import("../features/speed/run_group.ts").Program, a: { target: string; tipNow: string; outcome: string; title: string; bodyFile: string; /** always a draft: merging it before the callers are deployed breaks them */ hold?: boolean; st?: { branch?: string | null; label_on?: { tree: string } | null; publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } } }):
   Promise<{ ok: true; url: string; draft: boolean; existing: boolean | null; note: string | null } | { ok: false; why: string }> {
   const rec = a.st ?? p.rec, pub = rec.publish!, branch = rec.branch ?? "", g = (x: string[]): string => { try { return safeGit(repoDir, x).trim(); } catch { return ""; } };
   if (!branch.startsWith("loki/prog-") || branch === a.target) return { ok: false, why: `the program branch ${branch || "(none)"} is not a Loki program branch, and Loki never pushes to the target ${a.target}` };
@@ -2071,7 +2118,7 @@ async function programPublish(repoDir: string, p: import("../features/speed/run_
   if (!existsSync(a.bodyFile)) return { ok: false, why: "the pull request body could not be written" };
   const pr = await import("../engine10/stages/pr.ts");
   const onOrigin = g(["rev-parse", "--verify", "-q", `refs/remotes/origin/${a.target}`]) !== "" && !pr.isGitlabOrigin(pub.origin); // --base only for a target the origin is known to have (fork mode and GitLab refuse it); else the origin's default
-  const r = await pr.runScannedPushPr({ repoDir, branch, title: a.title, bodyFile: a.bodyFile, draft: a.outcome !== "VERIFIED" || !rec.label_on || rec.label_on.tree !== a.tipNow, pinnedOrigin: pub.origin, ...(onOrigin ? { base: a.target } : {}), scanBase: g(["merge-base", `refs/heads/${a.target}`, a.tipNow]) });
+  const r = await pr.runScannedPushPr({ repoDir, branch, title: a.title, bodyFile: a.bodyFile, draft: a.outcome !== "VERIFIED" || !rec.label_on || rec.label_on.tree !== a.tipNow || a.hold === true, pinnedOrigin: pub.origin, ...(onOrigin ? { base: a.target } : {}), scanBase: g(["merge-base", `refs/heads/${a.target}`, a.tipNow]) });
   if (!r.ok) return { ok: false, why: r.reason };
   const draft = r.draft !== false;
   let note: string | null = null;

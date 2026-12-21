@@ -3492,7 +3492,7 @@ const mkRunner = () => { const fn = async (task, o) => { const issue = JSON.pars
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; }; fn.calls = []; return fn; };
 // a goal line "... needs FILE in FOLDER" passes only when FOLDER/FILE sits beside the tree it runs in (the workspace); every other line passes
 const reprove = async (tree, runDir) => { const rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance; const lines = {};
-  rows.forEach((r, i) => { const m = / needs (\S+) in (\S+)$/.exec(r.line); const ok = !m || fs.existsSync(path.join(tree, "..", m[2], m[1])); lines[String(i + 1)] = ok ? { proved: 1, failed: 0 } : { proved: 0, failed: 1 }; });
+  rows.forEach((r, i) => { const m = / needs (\S+) in (\S+)$/.exec(r.line); const w = / without (\S+) in (\S+)$/.exec(r.line), ok = (!m || fs.existsSync(path.join(tree, "..", m[2], m[1]))) && (!w || !fs.existsSync(path.join(tree, "..", w[2], w[1]))); lines[String(i + 1)] = ok ? { proved: 1, failed: 0 } : { proved: 0, failed: 1 }; });
   return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
 const go = async (R, goal, plan, runner, more = {}) => { const out = []; const rc = await ir.startProgram({ repoDir: R, noPr: more.noPr ?? false, provider: "claude", goal, explicit: more.explicit ?? true, ...(more.repos ? { repos: more.repos } : {}), ...(more.cap ? { capUsd: more.cap } : {}),
   env: { ...process.env, HOME: process.env.MP_HOME || process.env.HOME, LOKI_E10_NO_PROGRESS_ROUNDS: "2", LOKI_EPIC_PARALLEL: "1" },
@@ -3563,6 +3563,34 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const bad = ep.parseDecomposition(JSON.stringify({ slices: [{ id: "a", title: "a", acceptance: ["x"], repo: "../lib" }] }), {}, { program: true });
   f.push("MPR9 " + [ok1, /the others are "lib" \(\/x\/lib\)/.test(withRepo) && /"needs"/.test(withRepo), pd.ok && pd.slices[0].repo, pd.ok && JSON.stringify(pd.slices[0].needs), bad.ok === false && /repo must be the name of one repository/.test(bad.reason)].join(" ")); }
 
+// CHO a change across a library and its two callers (#985, #865): the plan names the three kinds of part in the wrong order and the manifests give the
+// right one. One pull request per repository, one more (a draft) for the contract step, one signed statement over them all; its label is held by one caller
+// that breaks once the old interface is gone, by a caller nobody migrated, and by a call no check ran both sides of.
+{ const pkg = (R, name, deps) => { fs.writeFileSync(R + "/package.json", JSON.stringify({ name, dependencies: Object.fromEntries(deps.map((x) => [x, "1"])) })); fs.writeFileSync(R + "/CODEOWNERS", "* @acme/" + name.split("/").pop() + "\n"); g(R, "add", "-A"); g(R, "commit", "-q", "-m", "manifest"); g(R, "push", "-q", "origin", "main"); g(R, "fetch", "-q", "origin"); };
+  const vc = await import(ROOT + "/loki-ts/src/engine10/verify_cmd.ts");
+  const run3 = async (n, lines, more = {}) => { const A = repo("app" + n), W2 = repo("web" + n), L = repo("lib" + n); pkg(L, "@acme/lib", []); pkg(W2, "@acme/web", ["@acme/lib"]); pkg(A, "@acme/app", ["@acme/lib", "@acme/web"]);
+    const goal = "replace the old lookup " + n, web = "web" + n, lib = "lib" + n, r3 = mkRunner();
+    const slices = [S("c", { repo: lib, phase: "contract", lines: ["L4"], needs: [web, ".", lib] }), S("m", { phase: "migrate", lines: ["L3"], needs: [".", lib, ...(more.noweb ? [] : [web])] }), ...(more.noweb ? [] : [S("w", { repo: web, phase: "migrate", lines: ["L2"], needs: [web, lib] })]), S("x", { repo: lib, phase: "expand", lines: ["L1"], depends_on: ["m"] })];
+    const plan = mkPlan([W(slices, { goal_lines: lines(lib) }), DONE, DONE, DONE, DONE]);
+    const r = await go(A, goal, plan, r3, { repos: [W2, L] }), q = rec(A, goal), cdir = rg.programRecordPath(A, goal).replace(/\.json$/, ".composite"), st = JSON.parse(fs.readFileSync(cdir + "/composite.json", "utf8"));
+    return { A, W2, L, r, q, r3, plan, st, cdir, web, lib }; };
+  const ok = await run3("71", (lib) => ["the new lookup is there", "web uses it needs x.txt in " + lib, "app uses it needs x.txt in " + lib, "the old lookup is gone"]), br = ok.q.branch;
+  f.push("CHO1 " + [ok.r.rc, ok.r3.calls.map((c) => c.id).join("+"), ok.plan.calls[0].order[0].includes('"web71" uses @acme/lib of "lib71" (package.json:1)') && ok.plan.calls[0].order[1].includes('"lib71" @acme/lib') && /"phase": "expand" adds/.test(ok.plan.calls[0].order[2]),
+    gok(ok.L, "cat-file", "-e", br + ":x.txt") && !gok(ok.L, "cat-file", "-e", br + ":c.txt") && gok(ok.L, "cat-file", "-e", br + "-contract:x.txt") && gok(ok.L, "cat-file", "-e", br + "-contract:c.txt"),
+    ok.st.steps.map((s) => s.name).join(">"), ok.st.rollback_order.join(">")].join(" "));
+  f.push("CHO2 " + [ok.st.verdict, ok.st.steps.every((s) => s.label === "VERIFIED" && s.proofs.length === 1 && s.owners.length === 1), ok.st.interface_tests.map((t) => t.line + ":" + t.passed).join(","), JSON.parse(fs.readFileSync(rg.programRecordPath(ok.A, "replace the old lookup 71").replace(/\.json$/, ".close-2.json"), "utf8")).lines.find((l) => l.line === "L2").across["lib71~contract"] !== undefined,
+    (ok.r.out.match(/^Pull request.*: local:\/\//gm) || []).length, /^Pull request \(lib71~contract\): .* \(draft; pushed\)$/m.test(ok.r.out), /^Merge order: lib71, then web71, then app71 \(this checkout\), then lib71, the contract step /m.test(ok.r.out)].join(" "));
+  const v = await vc.verifyReceipt(ok.cdir + "/composite.json"), again = ok.cdir + "/changed.json"; fs.writeFileSync(again, JSON.stringify({ ...ok.st, verdict: "PARTIAL" }));
+  const one = ok.cdir + "/receipts/w.json", kept = fs.readFileSync(one); fs.writeFileSync(one, kept + " "); const swapped = await vc.verifyReceipt(ok.cdir + "/composite.json"); fs.writeFileSync(one, kept);
+  const pr = fs.readFileSync(rg.programRecordPath(ok.A, "replace the old lookup 71").replace(/\.json$/, ".pr-body-web71.md"), "utf8");
+  f.push("CHO3 " + [v.verdict, (await vc.verifyReceipt(again)).verdict, swapped.verdict, /^- Composite statement: VERIFIED over 4 pull requests, in merge and deploy order$/m.test(pr) && pr.includes(ok.st.composite_sha256) && !pr.includes(D)].join(" "));
+  const bad = await run3("72", (lib) => ["the new lookup is there", "web still needs the old one without c.txt in " + lib, "app uses it needs x.txt in " + lib, "the old lookup is gone"]);
+  f.push("CHO4 " + [bad.r.rc, bad.st.verdict, bad.st.steps.map((s) => s.name + "=" + s.label).join(","), /^  Held: L2 did not pass with lib72 and web72 side by side$/m.test(bad.r.out), /^Outcome: +PARTIAL/m.test(bad.r.out)].join(" "));
+  const left = await run3("73", (lib) => ["the new lookup is there", "nobody migrates web", "app uses it needs x.txt in " + lib, "the old lookup is gone"], { noweb: true });
+  f.push("CHO5 " + [left.r3.calls.map((c) => c.id).join("+"), part(left.q, "c").state, /it removes an interface that web73 \(package\.json:1\) still uses; no part has migrated it$/.test(part(left.q, "c").note), left.st.verdict, left.q.repos["lib73~contract"] === undefined].join(" "));
+  const cs = await import(ROOT + "/loki-ts/src/util/composite_seal.ts"), step = (name) => ({ name, title: name, label: "VERIFIED", proofs: [{}] }), call = [{ from: "web", to: "lib", name: "@acme/lib" }];
+  f.push("CHO6 " + [cs.programVerdict({ steps: [step("lib"), step("web")], calls: call, interface_tests: [] }), cs.programVerdict({ steps: [step("lib"), step("web")], calls: call, interface_tests: [{ line: "L1", needs: ["web", "lib"], passed: true }] }), cs.programVerdict({ steps: [step("lib")], calls: call, interface_tests: [] })].join(" ")); }
+
 for (const l of f) console.log(l);
 process.exit(0);
 MP2JS
@@ -3612,6 +3640,16 @@ grep -qxF 'MPR7 2 true 2 true true' <<< "$MP2" \
     && ok "program MPR7: --repo naming a linked worktree or a missing folder is refused before any record is written" || bad "MPR7: $(grep '^MPR7 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
 grep -qxF 'MPR9 true true lib [".","lib"] true' <<< "$MP2" \
     && ok "program MPR9: a single-repository planner brief is the pinned one (both rounds); with another repository it names it; the parser keeps repo and needs and refuses a repo that is not a name" || bad "MPR9: $(grep '^MPR9 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
+mp2is() { grep -qxF "$1" <<< "$MP2" && ok "$2" || bad "${1%% *}: $(grep "^${1%% *} " <<< "$MP2" || printf '%s' "$MP2" | tail -5)"; }
+# Plants, each seen red and put back: change_order.ts orderParts returns the parts as given (CHO1); issues_run.ts closeOnFinal checks a caller only with the
+# old interface still there (CHO2, CHO4); composite_seal.ts verifyProgramComposite skips the receipt hashes (CHO3); programHolds ignores the interface tests
+# (CHO4) or the calls no check covers (CHO6); orderParts never holds a contract part (CHO5).
+mp2is 'CHO1 0 x+w+m+c true true lib71>web71>.>lib71~contract lib71~contract>.>web71>lib71' "change order CHO1: a library and two callers planned backwards run expand, migrate (the caller others call first), contract; the planner was told the calls and owners; the old interface goes on a branch of its own; the rollback order is the deploy order turned around"
+mp2is 'CHO2 VERIFIED true L2:true,L3:true,L4:true,L5:true,L6:true,L7:true true 4 true true' "change order CHO2: each step has its own proof and owner, each caller passed with and without the old interface, one pull request per repository and a draft for the contract step"
+mp2is 'CHO3 VERIFIED TAMPERED TAMPERED true' "change order CHO3: one signed statement covers every pull request and is in each body; a changed label or a swapped receipt is found"
+mp2is 'CHO4 6 PARTIAL lib72=VERIFIED,web72=PARTIAL,.=VERIFIED,lib72~contract=VERIFIED true true' "change order CHO4: one caller that breaks once the old interface is gone holds the statement"
+mp2is 'CHO5 x+m held true PARTIAL true' "change order CHO5: the old interface is not removed while a repository that uses it has not migrated"
+mp2is 'CHO6 PARTIAL VERIFIED VERIFIED' "change order CHO6: a call between two changed repositories that no check covers holds the statement"
 grep -q 'else if (a === "--repo" || a.startsWith("--repo="))' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q 'give it with --program' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && grep -qF -- '--repo) passthru+=(--repo "$val")' "$ROOT/autonomy/route.sh" && grep -q ' --limit --repo "' "$ROOT/autonomy/route.sh" && grep -q 'str("--repo", "<dir>", "Experimental. With --program' "$ROOT/loki-ts/src/cli/registry.ts" \
     && ok "program MPR8: --repo crosses the shell router (with its value), the registry (experimental) and the supervisor, which refuses it without --program" || bad "program MPR8: --repo wiring missing"
