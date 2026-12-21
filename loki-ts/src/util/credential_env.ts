@@ -263,7 +263,7 @@ export async function claudeCallOverlay(): Promise<Record<string, string>> {
 // Claude routes and the OS sandbox's denyRead (runner/providers.ts), and the command guard's credential rule (validate-bash.sh, through the guard
 // config file runner/host_guard.ts writes). Home-anchored on purpose: a repository's own .npmrc or .docker folder stays readable.
 export const HOME_CREDENTIAL_STORES = [".ssh", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
-  ".docker/config.json", ".cargo/credentials", ".cargo/credentials.toml", ".claude/.credentials.json", ".loki/keys", ".loki/credentials", ".loki/control",
+  ".docker/config.json", ".cargo/credentials", ".cargo/credentials.toml", ".claude/.credentials.json", ".loki/keys", ".loki/secrets", ".loki/credentials", ".loki/control",
   ".config/loki-mode/settings.json"] as const; // the last: the person's session.keep_env list (SESSION-KEEP), so a session can neither read nor widen it
 /** The credential paths for this env (HOME, the receipt key file, the Claude config dir, the Hub database) plus the run's own Hub token file under cwd.
  *  Each path also by its real path when that differs, since a deny rule does not follow links. */
