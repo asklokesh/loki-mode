@@ -569,7 +569,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       earlier.push(`round ${round} (${(again?.next ?? "send_back").replace(/_/g, " ")}): ${signal}. The builder said: ${builderSaid}`);
       again = await nextStep("seal", { round: roundsRun, failing: work.map((w) => `${w.kind}\n${w.why}`), earlier, signal, stalled: true, grace: false, tried });
       if (again.next === "ask_person") { holdQuestion(`${LOKI_ASKS}${again.question}${again.choices ? ` Choices: ${again.choices.join("; ")}.` : ""}`); sealKept = null; break; } // the work stands; the question goes on the result, and the reading is made again with it
-      if (again.next === "hold") break;
+      if (again.next === "hold") { if (again.by === "rule" && nextBuildModel(sctx) === null) note(`${noStrongerLine({ model: buildModelNow(sctx) }, again.reason)} (disclosed, not blocking)`); break; }
       if (again.next === "change_model" && nextBuildModel(sctx) === null) { needsStronger(again.reason); sealKept = null; break; }
     }
     if (judged.size) { // the receipt says, per item, what the model decided and whether a round closed it; plain words, never a hold by themselves

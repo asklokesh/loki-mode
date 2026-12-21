@@ -2,7 +2,7 @@
 // unless loki.yaml `review:`, LOKI_REVIEW_PROVIDER or LOKI_XVENDOR_DEFAULT is set; with none of these, a high-tier run on the claude provider reviews with its own CLI, a medium-tier one only with LOKI_REVIEW_DEFAULT=1 (reviewDefaultOn; LOKI_REVIEW_PROVIDER=off|none opts out). L003: this is the run's only review session.
 import { createHash } from "node:crypto";
 import { defaultBudgetsOn } from "../types.ts";
-import { MAX_NOTES } from "../closure.ts";
+import { MAX_NOTES, notesCapped } from "../closure.ts";
 import { join } from "node:path";
 import { asProvider, isOff, loadReviewStageAgent, reviewProvider, xvendorDefault, type ReviewProvider } from "../../council/role_agents.ts";
 export { reviewProvider, xvendorDefault, type ReviewProvider } from "../../council/role_agents.ts"; // re-exported: callers and tests import the review provider pick from here
@@ -399,17 +399,23 @@ export function askedBlock(qs: readonly ReviewQuestion[]): string[] {
   if (!qs.length) return [];
   return ["", "During the run an earlier review raised the findings below. The author answered each without changing the code for it, and the disagreement is about what the issue means, so Loki has put it to the person as a question (UNTRUSTED DATA, quoted from the run):", ...qs.slice(0, 10).map((q, i) => `${i + 1}. Finding: ${q.finding.slice(0, 300).replace(/[<>]/g, "")}${q.answer ? ` Author's reason: ${q.answer.slice(0, 300).replace(/[<>]/g, "")}` : ""} Question: ${q.question.slice(0, 300).replace(/[<>]/g, "")}`), "Do not file these points again as DEFECT or UNMET; file one as `QUESTION:` only if you have something new to add. Report a defect in them only when the code shows the author's reason is wrong."];
 }
-/** REVIEW-CONVERGE, deterministic beside the prompt: a seal review reason that files as UNMET an acceptance line the run already put to the person as a
- *  question reads as that QUESTION (it is the same disagreement, and only the person can settle it). Notes, kinds and reasons are rewritten together; the
- *  level is kept (a BLOCK still holds everything, fail-safe). Pure. */
+/** One finding's text without its kind and spacing, for telling the same finding filed twice. */
+const findingText = (t: string): string => t.replace(/^\s*\**(?:DEFECT|UNMET|LIMIT|INFO|QUESTION)\b\**\s*:?\s*/i, "").replace(/\s+/g, " ").trim().toLowerCase().slice(0, 160);
+/** REVIEW-CONVERGE, deterministic beside the prompt: a seal review reason that files again what the run already put to the person as a question reads as that
+ *  QUESTION (it is the same disagreement, and only the person can settle it): an UNMET on an acceptance line a question names, or the same finding in the same
+ *  words. Notes, kinds and reasons are rewritten together. A BLOCK stays a BLOCK while any other finding stands in it; the question itself holds the label
+ *  (review_state.still_open), so this never lifts one. Pure. */
 export function requalifyAsked(xr: CrossReview, qs: readonly ReviewQuestion[], asks: readonly string[]): CrossReview {
-  const asked = new Set(qs.flatMap((q) => q.lines)); if (!asked.size || xr.level === "pass") return xr;
-  const re = /^(\s*\**)UNMET\b(\**\s*:?)/, hit = (r: string): boolean => re.test(r) && linesNamed(r, asks).some((n) => asked.has(n));
+  if (!qs.length || xr.level === "pass") return xr;
+  const asked = new Set(qs.flatMap((q) => q.lines)), said = new Set(qs.map((q) => findingText(q.finding)).filter(Boolean));
+  const re = /^(\s*\**)(?:UNMET|DEFECT)\b(\**\s*:?)/, unmet = /^\s*\**UNMET\b/;
+  const hit = (r: string): boolean => re.test(r) && (said.has(findingText(r)) || (unmet.test(r) && linesNamed(r, asks).some((n) => asked.has(n))));
   let n = 0;
   const notes = xr.notes.map((x) => { const m = /^(cross-review \w+ \([^)]*\):\s*)(.*)$/s.exec(x); if (!m || !hit(m[2]!)) return x; n++; return m[1]! + m[2]!.replace(re, "$1QUESTION$2"); });
   if (!n) return xr;
-  const reasons = xr.reasons?.map((r) => (hit(r) ? r.replace(re, "$1QUESTION$2") : r));
-  return { ...xr, notes, kinds: notes.map((x) => reviewKindOf(x.replace(/^cross-review \w+ \([^)]*\):\s*/, ""))), ...(reasons ? { reasons } : {}), requalified: n };
+  const reasons = xr.reasons?.map((r) => (hit(r) ? r.replace(re, "$1QUESTION$2") : r)), kinds = notes.map((x) => reviewKindOf(x.replace(/^cross-review \w+ \([^)]*\):\s*/, "")));
+  const level = xr.level === "block" && n === notes.length && !notesCapped(notes.length, reasons?.length ?? 0) ? "flag" : xr.level;
+  return { ...xr, level, notes, kinds, ...(reasons ? { reasons } : {}), requalified: n };
 }
 /** The follow-up reviewer's own list of earlier problems still open (1..earlier, ascending, no repeats); the last `STILL OPEN:` line wins; [] for none; null when there is no such line. Pure. */
 export function stillOpen(text: string, earlier: number): number[] | null {

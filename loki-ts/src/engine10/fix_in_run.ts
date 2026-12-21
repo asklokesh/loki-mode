@@ -9,6 +9,8 @@ import { type CapReason, ruleOf, wallCheckNames } from "./closure.ts";
 import { type Cause, NO_MERGE_NOTE } from "./hold_labels.ts";
 import type { ProofRerun } from "./proof_rerun.ts";
 
+/** The lead of the line that says the work stalled and the person allowed no stronger model (noStrongerLine). */
+const NO_STRONGER_LEAD = "no stronger model is allowed: ";
 export type ItemOutcome = "fix" | "not_this_change" | "cannot";
 /** `measured`: the cause is on record and it is not the change (the machine, Loki itself, or a person's choice), so no session is spent on it. */
 export interface OpenItemIn { n: number; kind: string; detail: string; measured: boolean; cause: Cause }
@@ -18,7 +20,7 @@ export interface ItemJudgment { n: number; kind: string; detail: string; outcome
 export function openItemsOf(reasons: readonly CapReason[]): OpenItemIn[] {
   const out: OpenItemIn[] = [], seen = new Set<string>();
   for (const r of reasons) {
-    if (r.kind === "review note") continue;
+    if (r.kind === "review note" || r.detail.startsWith(NO_STRONGER_LEAD)) continue; // the second is why the work stopped, never something a round can close
     const id = `${r.kind}\n${r.detail}`;
     if (seen.has(id)) continue;
     seen.add(id); out.push({ n: out.length + 1, kind: r.kind, detail: r.detail, measured: r.cause !== "change" || r.detail.startsWith(NO_MERGE_NOTE), cause: r.cause });
@@ -188,7 +190,7 @@ export function decisionLine(e: { type: string; data?: Record<string, unknown> }
 /** The event of one decision, as the run view shows it. */
 export const nextEvent = (s: NextState, d: NextDecision): Record<string, unknown> => ({ round: s.round, next: d.next, reason: d.reason, by: d.by, fallback: d.by === "rule", model: s.model, next_model: s.nextModel, ...(s.signal ? { signal: s.signal } : {}), ...(d.question ? { question: d.question } : {}) });
 /** The line of a run that stopped because its model could not do the work and the person allowed no stronger one. closure.ts and hold_labels.ts know its lead. */
-export const noStrongerLine = (s: Pick<NextState, "model">, reason: string): string => `no stronger model is allowed: ${s.model}, the last one allowed, made no progress (${reason.replace(/[.\s]+$/, "")})`;
+export const noStrongerLine = (s: Pick<NextState, "model">, reason: string): string => `${NO_STRONGER_LEAD}${s.model}, the last one allowed, made no progress (${reason.replace(/[.\s]+$/, "")})`;
 
 const OUTCOME_WORDS: Record<ItemOutcome, string> = { fix: "Loki tried to fix it in this run", not_this_change: "not caused by this change", cannot: "cannot be done in this run" };
 /** One plain receipt line per judged item, worded as a disclosure (closure.ts NO_CAP reads "disclosed, not blocking", so it never holds the label itself). */
