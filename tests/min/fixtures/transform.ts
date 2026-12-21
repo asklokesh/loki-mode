@@ -97,17 +97,19 @@ try { rec.readPlan(R, id); } catch (e) { refusedPlan = String(e); }
 res("TF2 an edited plan is not read as the planned one", /not the plan the log records/.test(refusedPlan), refusedPlan);
 
 const twins = makeRepo({ "report.pl": '#!/usr/bin/perl\nprint "pl @ARGV\\n";\n', "report.sh": '#!/bin/sh\necho "sh $*"\n' });
+let twinRuns = 0;
 const twinRun = await quiet(() => run.runTransform({ repoDir: twins, to: "x", resume: null, until: "build", only: null, casesFile: null, budgetUsd: null, provider: null, pr: false }, {
   propose: (s: any) => async (a: any) => (a.round > 1 ? [] : cap.readInputs(s, ["a", "b", "c", "d", "e"].map((x) => JSON.stringify({ args: [x] })).join("\n"))),
   build: async (o: any) => {
+    const name = `${o.name}-${++twinRuns}`;
     const file = /write (\S+)/.exec(o.task)![1]!;
-    git(o.cwd, "checkout", "-q", "-b", `loki/${o.name}`);
+    git(o.cwd, "checkout", "-q", "-b", `loki/${name}`);
     put(o.cwd, { [file]: `#!/bin/sh\necho "${file.includes("_pl") ? "pl" : "sh"} $*"\n` });
     git(o.cwd, "add", "-A");
     git(o.cwd, "commit", "-q", "--allow-empty", "-m", "x");
-    mkdirSync(join(o.cwd, ".loki/runs", o.name), { recursive: true });
-    writeFileSync(join(o.cwd, ".loki/runs", o.name, "receipt.json"), '{"receipt_sha256":"0"}');
-    return { verdict: "VERIFIED", runId: o.name, usd: 0 };
+    mkdirSync(join(o.cwd, ".loki/runs", name), { recursive: true });
+    writeFileSync(join(o.cwd, ".loki/runs", name, "receipt.json"), '{"receipt_sha256":"0"}');
+    return { verdict: "VERIFIED", runId: name, usd: 0 };
   },
 }));
 res("TF2 two programs that differ only in their extension are two slices, and both can be moved", twinRun.r === 0 && rec.readStatus(twins, rec.newestTransform(twins)).slices.length === 2, twinRun.out);
@@ -165,8 +167,9 @@ res("TF3 recorded tests are never replaced", /never replaced/.test(sealAgain(S, 
 const elsewhere = makeRepo();
 const fewer = join(WORK, "fewer.jsonl");
 writeFileSync(fewer, CASES.filter((c) => (c as { args: unknown[] }).args[0] !== 99.99).map((c) => JSON.stringify(c)).join("\n"));
+const reads = (dir: string): unknown => { const c = rec.readStatus(dir, sid).slices.find((s: any) => s.slice === "billing_tax").captured; try { return cap.sealedTests(sid, c).length; } catch (e) { return String(e); } };
 const sentAgain = await quiet(() => run.runTransform(opts(elsewhere, { until: "capture", casesFile: fewer }), { ...noModel, id: sid }));
-res("TF12 a slice recorded again under the same id in another checkout (a unit job sent again) is recorded there, and the first tests stay as they were", sentAgain.r === 0 && cap.sealedTests(sid, sealed("billing_tax")).length === sealed("billing_tax").tests, sentAgain.out);
+res("TF12 a slice recorded again under the same id in another checkout (a unit job sent again) is recorded there, and the first tests stay as they were", sentAgain.r === 0 && cap.sealedTests(sid, sealed("billing_tax")).length === sealed("billing_tax").tests && reads(elsewhere) === sealed("billing_tax").tests - 1, [reads(elsewhere), sentAgain.out]);
 const E = makeRepo({ "m.py": "def f(x):\n    return x\n", "m__new.py": "def f(x):\n    return x\n" });
 await quiet(() => run.runTransform(opts(E, { until: "plan" })));
 const eid = rec.newestTransform(E);
