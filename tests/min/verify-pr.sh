@@ -22,6 +22,8 @@
 #             for a private server: a planted token is in the fetch's header and nowhere else, refusals in plain words, GH_HOST; N1-N3 the server
 #             workflow (self-contained, two jobs and the queue job, the hand-over without artifacts); N4-N6 init --runs-on on github.com;
 #             I1-I4 init --link
+#   history   HIST1-HIST6 (#917) the replay of merged pull requests: which are picked, one result each, the wrong-hold and NOT PROVEN counts, no
+#             number for a wrong VERIFIED, the expected time before the start, one replay at a time
 #   first error E1-E8 (E1b-E1e, E2b, E2c, E4b, E7b, E7c: 2026-12-19 review) the first error of a run that failed on the pull request (whose, cleaned, labelled, never a verdict) and external_id; NET1-NET4 what
 #             the check sends to Loki's makers: nothing (plan 11.250.0 item 4, its N2 and N3; N1-N6 here are the server files)
 #   github    W1-W5 the reusable workflow: workflow_call only, no pull_request_target, read-only verify job, report job with checks: write
