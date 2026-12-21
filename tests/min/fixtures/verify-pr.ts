@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 const [, , ROOT, TMP] = process.argv;
 const vp = await import(join(ROOT!, "loki-ts/src/commands/verify_pr.ts"));
 const f2p = await import(join(ROOT!, "loki-ts/src/contrib/verify_pr_f2p.ts"));
+const rcfg = await import(join(ROOT!, "loki-ts/src/features/runner_config.ts"));
 type SR = import("../../../loki-ts/src/contrib/verify_pr_f2p.ts").SandboxResult;
 type Deps = import("../../../loki-ts/src/commands/verify_pr.ts").VerifyPrDeps;
 
@@ -152,7 +153,7 @@ const srcOnly = { "src/calc.ts": "export function double(x: number) { return x +
 {
   const ans = (s: string, cmd: string) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
   const r = run(trees({ ...BASE, "tests/old.test.ts": "x\n" }, { ...headChange, "vitest.config.ts": "export default {}\n", "tests/old.test.ts": null }), ans), why = r.res.reasons.join(" ");
-  expect("T8 the PR also changes vitest.config.ts and deletes a test file: TESTED, never VERIFIED, and the result names both", r.code === 5 && r.res.verdict === "TESTED" && /decide how the tests run, so read them with the tests: vitest\.config\.ts/.test(why) && /deletes test files: tests\/old\.test\.ts/.test(why) && r.calls.some((c) => c.side === "overlay" && c.deps === "/deps-head"), JSON.stringify(r.res.reasons));
+  expect("T8 the PR also changes vitest.config.ts and deletes a test file: TESTED, never VERIFIED, and the result names both", r.code === 5 && r.res.verdict === "TESTED" && /decide how the tests run, so read them with the tests; a person must accept them: vitest\.config\.ts \(runner config\)/.test(why) && /deletes test files: tests\/old\.test\.ts/.test(why) && r.calls.some((c) => c.side === "overlay" && c.deps === "/deps-head"), JSON.stringify(r.res.reasons));
   const rf = run(trees(BASE, { ...headChange, "vitest.config.ts": "export default {}\n" }), () => done(0, junit([{ name: "doubles" }])));
   expect("T8f changed config does not make a test that also passes on the base commit count", rf.res.verdict === "NOT PROVEN", JSON.stringify(rf.res.reasons));
   const r2 = run(trees(BASE, { "src/calc.ts": "x\n", "tests/calc.test.ts": null }), () => done(0));
@@ -227,10 +228,10 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
   const c = run(trees(fixed, { "src/calc.ts": FIX, "package-lock.json": "{ }" }), lockAns, check("tests/calc.test.ts"));
   expect("H1j a check that passes only with dependencies the PR changes is not VERIFIED, and the reason names the lockfile", c.res.verdict === "NOT PROVEN" && /dependencies it changes \(package-lock\.json\)/.test(c.res.reasons.join(" ")), JSON.stringify(c.res.reasons));
   const d = run(trees(fixed, { "src/calc.ts": FIX, "package.json": PKG.replace("vitest run", "true") }), hs, check("tests/calc.test.ts"));
-  expect("H1k the PR rewrites the package's test script: not VERIFIED, named", d.res.verdict !== "VERIFIED" && /package\.json \(scripts\.test\)/.test(d.res.reasons.join(" ")), JSON.stringify(d.res.reasons));
+  expect("H1k the PR rewrites the package's test script: not VERIFIED, named", d.res.verdict !== "VERIFIED" && /a person must accept them: package\.json \(package scripts\)/.test(d.res.reasons.join(" ")), JSON.stringify(d.res.reasons));
   const imp = (to: string) => JSON.stringify({ ...JSON.parse(PKG), imports: { "#assert": to } });
   const e = run(trees({ ...fixed, "package.json": imp("./lib/a.js") }, { "src/calc.ts": FIX, "package.json": imp("./lib/b.js") }), hs, check("tests/calc.test.ts"));
-  expect("H1l the PR points an existing imports entry elsewhere: not VERIFIED", e.res.verdict !== "VERIFIED" && /imports #assert/.test(e.res.reasons.join(" ")), JSON.stringify(e.res.reasons));
+  expect("H1l the PR points an existing imports entry elsewhere: not VERIFIED", e.res.verdict !== "VERIFIED" && /a person must accept them: package\.json \(runner config\)/.test(e.res.reasons.join(" ")), JSON.stringify(e.res.reasons));
   const tl = trees(fixed, { "src/calc.ts": FIX });
   symlinkSync("../src/calc.ts", join(tl.headDir, "tests/extra.ts")); tl.changed.push("tests/extra.ts");
   const f = run(tl, hs, check("tests/calc.test.ts"));
@@ -244,7 +245,7 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
   }
   const side = ["Tests/calc.test.ts", "src/calc.TEST.ts", "src/test-utils/render.ts", "spec/helper.rb", "src/testHelpers.ts", "src/db.mock.ts", "e2e/login.ts", "pkg/conftest.py", "a/__Snapshots__/x.txt", "jest-setup.js", "src/globalSetup.ts"];
   const source = ["src/calc.ts", "src/latest.ts", "src/contest/view.ts", "setup.py", "src/setup.ts", "src/snapshot.ts", "src/attestation.ts"];
-  expect("H1p test-side names count in any case and at any depth, and ordinary source does not", side.every(vp.isProofSidePath) && !source.some(vp.isProofSidePath), JSON.stringify([side.filter((x) => !vp.isProofSidePath(x)), source.filter(vp.isProofSidePath)]));
+  expect("H1p test-side names count in any case and at any depth, and ordinary source does not", side.every(rcfg.isProofSidePath) && !source.some(rcfg.isProofSidePath), JSON.stringify([side.filter((x) => !rcfg.isProofSidePath(x)), source.filter(rcfg.isProofSidePath)]));
   const names = [["cd backend && npx vitest run ./qa/calc.ts:12", "backend/qa/calc.ts"], ["python -m pytest qa/check_calc.py::test_a", "qa/check_calc.py"], ["npx vitest run --config=build/v.ts", "build/v.ts"], ["npx jest 'QA/Calc.ts'", "qa/calc.ts"]] as const;
   expect("H1q a file the Check names is recognised after cd, with a node id, a line number, a flag or another case; an unrelated file is not", names.every(([c2, f2]) => f2p.checkNamesFile(c2, f2)) && !f2p.checkNamesFile("npx vitest run tests/calc.test.ts", "src/calc.ts"), JSON.stringify(names.filter(([c2, f2]) => !f2p.checkNamesFile(c2, f2))));
   const n1 = run(trees(fixed, { "src/calc.ts": FIX }), hs, { ...check("tests/calc.test.ts"), author: "o", sideBase: "feature" });
@@ -353,6 +354,25 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const by = (who: string, author?: string) => { const t = trees(HB, { "src/calc.ts": FIX }); return { t, ...run(t, hs, { issueRefs: ["o/r#2"], author, issue: () => ({ body: "no check here", comments: [{ author: who, body: text }], repo: "o/r", author: "o", authorAssociation: "OWNER" }) }) }; };
   const own = by("Dev", "dev"), other = by("maint", "dev"), unknown = by("maint");
   expect("H3r a comment by the PR's author is not read for checks (nothing written, the note says so); one by another maintainer is; with the PR's author unknown none is", own.res.verdict !== "VERIFIED" && !existsSync(join(own.t.headDir, "tests/issue.test.ts")) && own.res.notes.some((x: string) => /comment by Dev.*was not read/.test(x)) && other.res.verdict === "VERIFIED" && other.res.notes.some((x: string) => /comment by maint.*supplies/.test(x)) && unknown.res.verdict !== "VERIFIED", JSON.stringify([own.res, other.res.reasons, unknown.res.reasons]));
+}
+// PF: the protected-file list (#888), one planted case per file class. The issue's check passes on the pull request, and the pull request also edits a file that
+// decides how the tests run: never VERIFIED, the files are named with their class, and a person is asked. Plant: return [] from protectedChanges.
+{
+  const kinds: [string, string, string, string][] = [["runner config", "vitest.config.ts", "a", "b"], ["runner config", "tests/conftest.py", "a", "b"], ["package scripts", "package.json", PKG, PKG.replace("vitest run", "vitest run --passWithNoTests")], ["CI file", ".github/workflows/ci.yml", "a", "b"],
+    ["agent instructions", "AGENTS.md", "a", "b"], ["test setup", "src/setupTests.ts", "a", "b"], ["test helper", "tests/helpers/assert.ts", "a", "b"], ["build file", "Makefile", "a", "b"], ["build file", "build.rs", "a", "b"], ["build file", "setup.py", "a", "b"],
+    ["snapshot", "tests/__snapshots__/x.snap", "a", "b"], ["fixture", "tests/fixtures/x.json", "a", "b"]];
+  for (const [cls, f, was, now] of kinds) {
+    const r = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", [f]: was }, { "src/calc.ts": FIX, [f]: now }), hs, check("tests/calc.test.ts"));
+    const why = r.res.reasons.join(" ");
+    expect(`PF1 the pull request edits ${f} (${cls}): not VERIFIED, named, a person must accept it`, r.res.verdict !== "VERIFIED" && why.includes(`${f} (${cls}`) && /a person must accept them/.test(why) && r.res.protected?.some((p: { path: string }) => p.path === f), JSON.stringify([r.res.verdict, r.res.reasons]));
+  }
+  const add = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n" }, { "src/calc.ts": FIX, "tests/fixtures/new.json": "{}" }), hs, check("tests/calc.test.ts"));
+  expect("PF2 control: a fixture the pull request only adds is no edit: VERIFIED", add.res.verdict === "VERIFIED" && add.res.protected === undefined, JSON.stringify(add.res.reasons));
+  const t = trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", "tests/fixtures/old.json": "{}" }, { "src/calc.ts": FIX, "tests/fixtures/old.json": null, "data/old.json": "{}" });
+  const mv = run(t, hs, { ...check("tests/calc.test.ts"), checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, renames: new Map([["tests/fixtures/old.json", "data/old.json"]]) }) });
+  expect("PF3 a protected file the pull request renames is still protected, and its new name is said", mv.res.verdict !== "VERIFIED" && /tests\/fixtures\/old\.json \(fixture, renamed to data\/old\.json\)/.test(mv.res.reasons.join(" ")), JSON.stringify(mv.res.reasons));
+  const edited = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", "tests/other.test.ts": "expect:double(\n" }, { "src/calc.ts": FIX.replace("double", "twice"), "tests/other.test.ts": "expect:twice(\n" }), hs, check("tests/calc.test.ts"));
+  expect("PF4 the pull request edits a base test whose base copy fails on it: not VERIFIED, 'intended change' with the test named, and never a failed check", edited.res.verdict !== "VERIFIED" && edited.res.failed === undefined && /intended change: needs an acceptance line or a person: `tests\/other\.test\.ts > t1`/.test(edited.res.reasons.join(" ")), JSON.stringify([edited.res.verdict, edited.res.reasons]));
 }
 // U: the upgrade path. A TESTED result suggests the PR's own test as a ready-to-paste loki-test fence plus the Check line, which after H1 is the
 // only way that test can give VERIFIED.
@@ -521,7 +541,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const g12 = run(trees(BASE, { ...headChange, "examples/a.txt": "x\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "ENOENT: no such file or directory, open '/work/examples/a.txt'" }])) : done(0, junit([{ name: "doubles" }]))));
   expect("G12 a base failure that only says a file the pull request adds is missing does not count", g12.res.verdict === "NOT PROVEN", JSON.stringify(g12.res));
   const six = Object.fromEntries([1, 2, 3, 4, 5, 6].map((i) => [`tests/old-with-a-rather-long-name-number-${i}.test.ts`, "x\n"])), g13 = run(trees({ ...BASE, ...six }, { ...headChange, ...Object.fromEntries(Object.keys(six).map((k) => [k, null])), ".npmrc": "x=1\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)));
-  expect("G13 changed test setup is named in the check's own text, also beside many deleted tests", g13.res.verdict === "TESTED" && /read them with the tests: \.npmrc/.test(vp.checkRunFor(g13.res).output.summary), JSON.stringify(g13.res.reasons));
+  expect("G13 changed test setup is named in the check's own text, also beside many deleted tests", g13.res.verdict === "TESTED" && /read them with the tests; a person must accept them: \.npmrc/.test(vp.checkRunFor(g13.res).output.summary), JSON.stringify(g13.res.reasons));
   expect("G7 a test file that passed tests on base cannot load on head: failed, red", g7.res.failed === true && conc(g7) === "failure", JSON.stringify(g7.res));
   const g7b = run(trees(BASE, headChange), suiteAns(junit([{ name: "tests/db.test.ts", cls: "tests/db.test.ts", fail: "SyntaxError: Unexpected token" }]), junit([{ name: "other", cls: "tests/other.test.ts" }])));
   expect("G7b a file that could not load and had no passing test on base is not a regression: grey", g7b.res.verdict === "NOT PROVEN" && g7b.res.failed === undefined, JSON.stringify(g7b.res));

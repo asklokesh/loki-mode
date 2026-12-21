@@ -18,6 +18,7 @@ import { hostKind } from "../e10ext/rungs.ts";
 import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_issue.ts";
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
+import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween } from "../features/runner_config.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { addedByPr, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
@@ -29,8 +30,6 @@ function textMatchesOrUnreadable(path: string, test: (txt: string) => boolean): 
   try { return test(readFileSync(path, "utf8")); } catch { return true; }
 }
 
-/** Changed in a PR, these always count as runner config whatever they hold: transpiler config (babel), interpreter startup hooks (sitecustomize.py, usercustomize.py, *.pth), mocha, swc and postcss config, package manager settings (an .npmrc `node-options` line preloads a file into every npx run), the .env files a test runner reads by itself, compiled Python (an unchecked .pyc runs instead of its source), and anything under a __mocks__ or node_modules directory (the runner applies the first without the test asking; a committed node_modules entry can stand in for the runner itself). */
-const ALWAYS_CONFIG = /(?:^|\/)(?:babel\.config\.[\w.]+|\.babelrc(?:\.[\w.]+)?|(?:site|user)customize\.py|[^/]+\.pth|[^/]+\.pyc|\.mocharc(?:\.[\w.]+)?|\.swcrc|(?:postcss\.config|\.postcssrc)(?:\.[\w.]+)?|\.npmrc|\.yarnrc(?:\.yml)?|\.pnpmfile\.[cm]?js|\.pnp\.[\w.]+|\.env(?:\.(?:test|local|test\.local))?)$|(?:^|\/)(?:__mocks__|node_modules)\//i;
 /** Repo paths named by a JS or TS runner config at the root or in an ancestor dir of a changed file, at either side: quoted paths in a REPORT_RUNNERS config (setup files, global setup, module mapper targets, preload; a target with a capture such as `<rootDir>/src/$1` yields its directory prefix, kept with a trailing slash so every file under it counts, only when that prefix names a substitute module such as `mocks/` or `stubs/` (an alias to real source like `src/$1`, a bare or `./` prefix and a Windows-separator target are ignored); only the runner's `key` of a shared manifest). Editing such a file changes what the runner loads even when the config itself is unchanged. Python plugin loading is not read from text: the sandbox records what the runner, its plugins and its conftests load (the runner's `boot` recorder). */
 const SUBSTITUTE_DIR = /(^|\/)(__mocks__|mocks?|stubs?|fakes?|fixtures?)(\/|$)/i;
 function configRefs(changed: readonly string[], roots: readonly string[]): Set<string> {
@@ -47,19 +46,24 @@ function configRefs(changed: readonly string[], roots: readonly string[]): Set<s
   }
   return out;
 }
-/** Keys of package.json that hold what ALWAYS_CONFIG covers as files; only a key whose value differs between base and head counts. */
-const PKG_CONFIG_KEYS = ["babel", "postcss", "swc", "ts-node", "mocha", "ava", "tap", "nyc", "c8", "vitest"];
-function pkgConfigChanged(f: string, baseDir: string, headDir: string): boolean {
-  const [b, h] = [baseDir, headDir].map((d) => readJson(join(d, f)) ?? {});
-  return PKG_CONFIG_KEYS.some((k) => JSON.stringify(b![k]) !== JSON.stringify(h![k]));
+/** Reads one side of a change for the protected-file list: a file's text, a symlink as the words it points at, null for a path that is not there. */
+function sideText(root: string): (f: string) => string | null {
+  return (f) => {
+    const st = blockedParent(root, f) === null ? lstatOr(join(root, f)) : null;
+    if (!st || st.isDirectory()) return null;
+    try {
+      return st.isSymbolicLink() ? `symlink to ${readlinkSync(join(root, f))}` : readFileSync(join(root, f), "latin1");
+    } catch { return ""; }
+  };
 }
 /** Files the PR added, changed, renamed or deleted that configure or preload the test runner: each REPORT_RUNNERS entry's config file, and any ini, cfg or toml file with a section header naming a test runner (`[...test...]`). Both the base and the head version are judged, so a runner section or key removed from a file that stays (a shared ini, cfg or json config) counts like a deleted file. A config file named for its runner is always config; the `key` check applies only to a shared manifest such as the project manifest. A read failure or a path missing at both sides counts as config (fail closed). The PR's own code could end the run early or redirect which tests run, so the check cannot be trusted. */
 export function runnerConfigChanged(changed: readonly string[], headDir: string, baseDir: string = headDir): string[] {
   const refs = configRefs(changed, [headDir, baseDir]);
+  const sides = { base: sideText(baseDir), head: sideText(headDir) };
   return changed.filter((f) => {
     const b = basename(f), r = REPORT_RUNNERS.find((x) => x.config.test(b));
     if (ALWAYS_CONFIG.test(f) || refs.has(f) || [...refs].some((x) => x.endsWith("/") && f.startsWith(x)) || refs.has(f.replace(/\.[^./]+$/, "")) || refs.has(f.replace(/\/__init__\.py$/, ""))) return true;
-    if (b === "package.json" && pkgConfigChanged(f, baseDir, headDir)) return true;
+    if (b === "package.json" && protectedChanges([f], sides).length > 0) return true;
     const at = [headDir, baseDir].filter((d, i, a) => a.indexOf(d) === i && existsSync(join(d, f)));
     if (/^tsconfig[\w.-]*\.json$/.test(b)) return at.length === 0 || at.some((d) => textMatchesOrUnreadable(join(d, f), (txt) => /"(?:paths|baseUrl|rootDirs|extends)"\s*:/.test(txt)));
     if (at.length === 0 || (r && !r.key)) return !!r || at.length > 0;
@@ -99,7 +103,8 @@ export function bootRecord(hits: string | undefined): { files: Set<string>; reas
 export interface PrRef { repo: string; number: number; host?: string }
 /** `files`: the files the pull request itself changes as GitHub lists them (against the merge base, renames with their old path); undefined when they could not be read. `author`: who opened it. `sideBase`: the branch it targets when that is not the repository's default branch, null when that could not be read. */
 export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string | null }
-export interface Checkout { baseDir: string; headDir: string; changed: string[] }
+/** `renames`: old path to new path, as git's rename detection sees the two commits. */
+export interface Checkout { baseDir: string; headDir: string; changed: string[]; renames?: ReadonlyMap<string, string> }
 /** `body`: the issue's own text. `comments`: the comments by owners, members and collaborators, each with its author, because a comment by the pull request's author is not read for checks. */
 export interface IssueInfo { body: string; comments?: Pick<IssueComment, "author" | "body">[]; repo?: string; author?: string; authorAssociation?: string; updatedAt?: string; lookupFailed?: boolean }
 /** `reported` maps a suite command to the same suite asked to write a runner report (REPORT_TOKEN), when its test script is one recognised runner invocation. */
@@ -158,6 +163,8 @@ export interface VerifyPrResult {
   removedName?: string;
   /** TESTED only: the package's whole suite said nothing on either commit, so other tests were not checked. */
   suiteUnjudged?: true;
+  /** Files that decide how the tests run and that the pull request edits (features/runner_config.ts): never VERIFIED, a person accepts them. */
+  protected?: ProtectedChange[];
   /** NOT PROVEN only: the pull request's tests pass here and fail on the base commit only because the code they test is new there. */
   onlyNew?: true;
   image?: string;
@@ -336,7 +343,7 @@ export function defaultCheckout(ref: PrRef, meta: PrMeta, workDir: string, env: 
     rmSync(tar, { force: true });
   }
   const changed = safeGit(repo, ["diff", "--name-only", "--no-renames", "-z", meta.baseSha, meta.headSha]).split("\0").filter(Boolean);
-  return { ...dirs, changed };
+  return { ...dirs, changed, renames: renamesBetween(repo, meta.baseSha, meta.headSha) };
 }
 
 /** Seconds one sandbox run may take: LOKI_VPR_TIMEOUT, default 900 (a 6304-test vitest suite took 60s on 1 CPU). */
@@ -869,25 +876,6 @@ function treeWith(tree: string, source: string, files: readonly string[], dir: s
   return dir;
 }
 
-/** Folder names whose files belong to the tests, and file names that do wherever they are: helpers, fixtures, mocks, snapshots, setup files. Wider than isTestSidePath and blind to case on purpose: a file wrongly counted here costs a VERIFIED (the check then fails without it and the result says why), one missed could give a false VERIFIED. */
-const PROOF_DIR = /^(?:tests?|specs?|testing|e2e|cypress|playwright|mocks?|fakes?|stubs?|fixtures?|snapshots?|testdata|testutils?|testhelpers?|testlib|testkit|__(?:tests?|specs?|mocks?|fixtures?|snapshots?|stubs?|pycache)__|tests?[-_.][\w-]+|[\w-]+[-_]tests?)$/i;
-const PROOF_FILE = /^(?:conftest\.py|.+\.(?:snap|pyc)|setup[-_.]?(?:tests?|vitest|jest|mocha|files)\b.*|global[-_.]?(?:setup|teardown)\b.*|(?:vitest|jest|mocha|pytest|playwright|cypress)[-_.](?:global[-_.]?)?(?:setup|teardown|env\w*|utils?|helpers?)\b.*|tests?[-_.]?(?:utils?|helpers?|support|setup|teardown|fixtures?|data|lib|kit|env|base)\b.*|.+[-_.](?:mocks?|stubs?|fakes?|fixtures?|specs?|tests?)\.\w+)$/i;
-/** Files whose change can make a test pass while the source stays wrong. The linked issue's check runs on head with every such file the pull request adds or changes set back to the base commit, so it proves the change, not the pull request's own tests (different hands). */
-export const isProofSidePath = (f: string): boolean =>
-  isTestSidePath(f) || isTestSidePath(f.toLowerCase()) || PROOF_FILE.test(basename(f)) || f.split("/").slice(0, -1).some((d) => PROOF_DIR.test(d));
-/** What a package.json change does to the proof, each as `<file> (<entry>)`: a rewritten test, pretest or posttest script decides what the package suite runs, and a remapped `imports` entry decides what a test imports. Entries that only appear are not counted, except a script that now runs around an existing test script: whatever else the file says (bin, name, exports, a script named after the runner), the issue's check runs with the base commit's package.json. */
-function manifestProofChanges(baseDir: string, headDir: string, changed: readonly string[]): string[] {
-  const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? v as Record<string, unknown> : {}), out: string[] = [];
-  for (const f of changed) {
-    if (basename(f) !== "package.json") continue;
-    const b = readJson(join(baseDir, f)), h = readJson(join(headDir, f));
-    if (!b || !h) continue;
-    const bs = obj(b["scripts"]), hs = obj(h["scripts"]), bi = obj(b["imports"]), hi = obj(h["imports"]);
-    if (bs["test"] !== undefined) for (const k of ["pretest", "test", "posttest"]) if (hs[k] !== undefined ? bs[k] !== hs[k] : k !== "test" && bs[k] !== undefined) out.push(`${f} (scripts.${k})`);
-    for (const k of Object.keys(bi)) if (JSON.stringify(bi[k]) !== JSON.stringify(hi[k])) out.push(`${f} (imports ${k})`);
-  }
-  return out;
-}
 /** Files that decide which dependencies are installed and which program a command such as npx, yarn or pnpm starts. The issue's check runs with the base commit's version of each. */
 const DEPS_FILE = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|bun\.lockb?|pyproject\.toml|setup\.(?:py|cfg)|requirements[\w.-]*\.txt|go\.(?:mod|sum))$/;
 
@@ -1006,6 +994,34 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     return out;
   };
   const isPrep = (p: Prep | VerifyPrResult): p is Prep => !("verdict" in p);
+  // PROTECTED FILES (#888): what the pull request edits of the files that decide how the tests run. `cfg` are the ones a runner reads; the test setup of the head goes with them.
+  const cfg = runnerConfigChanged(mine, co.headDir, co.baseDir);
+  const guarded = protectedChanges(mine, { base: sideText(co.baseDir), head: sideText(co.headDir) }, co.renames);
+  const guardedNames = [...guarded.map((p) => `${p.path} (${p.class}${p.renamed_to ? `, renamed to ${p.renamed_to}` : ""})`), ...cfg.filter((f) => !guarded.some((p) => p.path === f))];
+  if (guardedNames.length > 0) res.protected = [...guarded, ...cfg.filter((f) => !guarded.some((p) => p.path === f)).map((path): ProtectedChange => ({ path, class: "runner config" }))];
+  /** Every existing test file the pull request edits, as the base commit has it, run on the pull request's code. A test that passes on the base commit and
+   *  fails there is a change of behaviour somebody has to have asked for: its names come back in one sentence. Null when there is none. */
+  let copies: string | null | undefined;
+  const intendedChange = (prep: Prep): string | null => (copies === undefined ? (copies = intendedChangeOnce(prep)) : copies);
+  const intendedChangeOnce = (prep: Prep): string | null => {
+    const edited = mine.filter((f) => isTestFile(f) && existsSync(join(co.baseDir, f)));
+    if (edited.length === 0) return null;
+    const tree = treeWith(co.headDir, co.baseDir, diff.filter(isProofSidePath), join(workDir, "head-base-copies"));
+    const red: string[] = [];
+    for (const g of ownTestGroups(co.baseDir, tree, edited).groups) {
+      const rc = reportedCheck(g.cmd);
+      if ("reason" in rc) continue;
+      const now = timed("head_s", () => deps.sandbox(tree, rc.cmd, { image: prep.image, deps: prep.head }));
+      if (now.status === "COMPLETED" && now.exit_code === 0) continue;
+      const before = timed("base_s", () => deps.sandbox(co.baseDir, rc.cmd, { image: prep.image, deps: prep.base }));
+      const passed = parseReport(before.report)?.passed ?? new Set<string>();
+      const failures = parseReport(now.report)?.failures ?? [];
+      const own = failures.filter((f) => (f.load ? passed.size > 0 : passed.has(f.id)));
+      red.push(...own.map((f) => testCode(f.id)));
+      if (own.length === 0 && failures.length === 0 && passed.size > 0) red.push(...g.files);
+    }
+    return red.length === 0 ? null : `${INTENDED_CHANGE}: ${few([...new Set(red)])} ${red.length === 1 ? "passes" : "pass"} on the base commit and ${red.length === 1 ? "fails" : "fail"} on the pull request when the base commit's copy of the test runs`;
+  };
   /** `own`: the changed files that carry the pull request's bytes in the tree that ran. */
   const loadHit = (cmdBooted: boolean, head: SandboxResult, own: readonly string[]): { stop?: string; hit?: string[]; rec: ReturnType<typeof bootRecord> | null } => {
     const rec = cmdBooted && head.status === "COMPLETED" ? bootRecord(head.hits) : null, hit = rec ? own.filter((f) => rec.files.has(f)) : [];
@@ -1077,7 +1093,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     if (own.groups.length === 0) return (ran ? np : missing)(`${first}; and the pull request adds or changes no test file Loki can run (a vitest or jest test in a package that uses that runner, or a pytest test)${own.skipped.length ? `: ${own.skipped.slice(0, 5).join(", ")} need another runner` : ""}`);
     res.source = "pr-tests";
     // TESTED already says the author wrote both the change and the tests, and it is never an approval: what else the author could have used to make the tests pass is named for the reader. VERIFIED keeps refusing all of it (below).
-    const cfg = runnerConfigChanged(mine, co.headDir, co.baseDir), also: string[] = [], bootHit = new Set<string>();
+    const also: string[] = [], bootHit = new Set<string>();
     const prep = prepare();
     if (!isPrep(prep)) return prep;
     const overlay = treeWith(co.baseDir, co.headDir, mine.filter((f) => isTestSidePath(f) || cfg.includes(f)), join(workDir, "overlay")), added = addedByPr(co.baseDir, co.headDir, mine, isTestSidePath);
@@ -1097,7 +1113,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     }
     const unjudged: string[] = [], sr = runSuites(prep, unjudged);
     if (sr) return sr;
-    const look = [...unjudged, cfg.length ? `The pull request changes files that decide how the tests run, so read them with the tests: ${few(cfg)}` : "", bootHit.size ? `The pull request changes files the test runner, a plugin or a conftest loads before any test starts, so read them with the tests: ${few([...bootHit])}` : "", ...new Set(also), own.deleted.length ? `The pull request deletes test files: ${few(own.deleted)}` : ""].filter(Boolean);
+    const intended = intendedChange(prep);
+    const look = [...unjudged, guardedNames.length ? `The pull request changes files that decide how the tests run, so read them with the tests; a person must accept them: ${few(guardedNames)}` : "", intended ? `${intended}.` : "", bootHit.size ? `The pull request changes files the test runner, a plugin or a conftest loads before any test starts, so read them with the tests: ${few([...bootHit])}` : "", ...new Set(also), own.deleted.length ? `The pull request deletes test files: ${few(own.deleted)}` : ""].filter(Boolean);
     return { ...res, verdict: "TESTED", reasons: [first, TESTED_TEXT, ...look], ...(unjudged.length ? { suiteUnjudged: true as const } : {}) };
   };
 
@@ -1115,13 +1132,10 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     if (rc.boot) booted.add(c);
     reported.set(c, rc.boot ? rc.boot(rc.cmd) : rc.cmd);
   }
-  const cfg = runnerConfigChanged(mine, co.headDir, co.baseDir);
-  if (cfg.length > 0) return ownTestsPath(`no independent check: the pull request changes files that decide how the tests run, so a passing check is not proof: ${few(cfg)}`);
-  // Different hands: what the pull request can reach that would decide its own check. A symlink it adds or changes can stand in for any test file, and a rewritten test script or import map changes what runs, so neither leaves an independent check.
+  if (guardedNames.length > 0) return ownTestsPath(`no independent check: the pull request changes files that decide how the tests run, so a passing check is not proof and a person must accept them: ${few(guardedNames)}`);
+  // Different hands: what the pull request can reach that would decide its own check. A symlink it adds or changes can stand in for any test file, so it leaves no independent check.
   const isLink = (f: string): boolean => [co.baseDir, co.headDir].some((d) => blockedParent(d, f) === null && lstatOr(join(d, f))?.isSymbolicLink()), linked = mine.filter(isLink);
   if (linked.length > 0) return ownTestsPath(`no independent check: the pull request adds or changes symlinks, which can stand in for a test file: ${few(linked)}`);
-  const rewired = manifestProofChanges(co.baseDir, co.headDir, mine);
-  if (rewired.length > 0) return ownTestsPath(`no independent check: the pull request changes what the tests run or import: ${few(rewired)}`);
   const prep = prepare();
   if (!isPrep(prep)) return prep;
   // The check runs on head with these set back to base (added ones removed), so a pass comes from the change: every test-side file that differs, the files it names and those a test-side symlink leads to; the package manifests and lockfiles, with base's dependencies mounted (they pick the program a command starts); and runner config and symlinks that differ only because the branch is behind.
@@ -1151,6 +1165,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   }
   const sr = runSuites(prep);
   if (sr) return sr;
+  const intended = intendedChange(prep);
+  if (intended) return ownTestsPath(`no independent check: ${intended}`, true);
   const same = res.issues.filter((i) => i.trusted && i.author !== null && i.author === meta.author).map((i) => i.ref);
   if (same.length > 0) res.notes.push(`${meta.author} opened both this pull request and ${same.join(", ")}: the check comes from the issue, not from the pull request, but not from another person`);
   if (meta.sideBase !== undefined) {

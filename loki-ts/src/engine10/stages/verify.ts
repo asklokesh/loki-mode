@@ -8,7 +8,12 @@ import { scopedOutOf } from "../../project_model/scope.ts";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs"; import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts"; import { classifyRunnerOutput } from "../../runner/runner_errors.ts";
-import { hiddenConfigChanged, RUNNER_CONFIGS, testConfigChanged } from "../../features/runner_config.ts"; import { assertDeltaNotes } from "../../e10ext/assert_delta.ts"; import { failCount, failIds } from "../failures.ts";
+import { hiddenConfigChanged, INTENDED_CHANGE, protectedChanges, type ProtectedChange, protectedNote, renamesBetween, RUNNER_CONFIGS, testConfigChanged } from "../../features/runner_config.ts";
+import { linkDeps } from "../../util/mutation_proof.ts";
+import { pointerEdit } from "../../e10ext/knowledge_facts.ts";
+import { issueAcceptanceOf } from "../../util/intent_card.ts";
+import { defectPinEdits, weakenExcuse } from "../../util/test_guard.ts";
+ import { assertDeltaNotes } from "../../e10ext/assert_delta.ts"; import { failCount, failIds } from "../failures.ts";
 import { carriedChecks, failedFirst, QUICK_ONLY_NOTE, QUICK_PRE_RED_LINE, quickPreRedReuse, quickScope, quickSplit } from "../../e10ext/select.ts"; import { dependentNotes, dependentTests } from "../../features/dependents.ts"; import { harnessLoad } from "../../runner/load_owner.ts";
 import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, guessRunner, isTestFile, mochaTargets } from "../testmap.ts"; import { coveredStem } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameFailures, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
 import { LINE_FALLBACK_COUNT, lineVerdict, UNMEASURED_REASON, failureLines, venvSkipNotes, goJsonStream, GO_JSON_KEEP, withoutStaleWall, failureExcerpt, EXCERPT_TOTAL_CAP, changedFiles, hiddenEdits, ignoreRuleChanges, classifyCheck, unmeasuredTail, corroboratePass, classifyRisk, mapPool, verifyJobs, diffFiles, markExecuted, recordRisk, plainTestEnv, stripAnsi, goRunner, hasExecutedProof, ran, skipped, summaryPassFailCount, SECURITY_SCAN, fileHashes, briefGroups, failureSignature } from "../../util/check_result.ts";
@@ -836,7 +841,8 @@ export async function runLintChecks(
  *  and always removed. `link` links the head's dependency dirs into a directory of it under baseDepsLinker's guards, or builds baseDepsView's node_modules when the only objection is a workspace's own member links (false: nothing linked, fail closed);
  *  no link at all when the change edits a dependency manifest. */
 interface BaseTree { get(changed: readonly string[], gate: ZeroGate): string | null; link(cwd: string): boolean; members(): { members: number; refused: string[] }; dispose(): void }
-function baseTree(ctx: RunContext): BaseTree {
+/** `rev`: the commit the worktree holds, the base commit unless a caller names another (runOnTree). */
+function baseTree(ctx: RunContext, rev: string = ctx.baseSha): BaseTree {
   let dir: string | null | undefined, linker: ((cwd: string) => boolean) | null = null, view: ((cwd: string) => boolean) | null = null, scopeBlocked: (cwd: string) => boolean = () => true;
   let mem: { members: number; refused: string[] } | null = null; // BASE-TREE-MEMBERS: settled once per base tree
   const git = (args: string[]): void => { safeGit(ctx.repoDir, args, { stdio: "ignore", repoDrivers: true }); };
@@ -847,7 +853,7 @@ function baseTree(ctx: RunContext): BaseTree {
       // The gate here asks about the dependency dirs alone (as depsAsIntake does), not every ignored file: this worktree holds the base commit's tracked files and
       // nothing ignored, whatever happened to an ignored file in the checkout since intake, so only a changed node_modules or .venv can make its run not a base run.
       gate = gate.ignored ? { ...gate, ignored: [] } : gate;
-      try { git(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", d, ctx.baseSha]); dir = d; linker = baseDepsLinker(d, ctx.repoDir, gate); view = baseDepsView(d, ctx.repoDir, gate); scopeBlocked = (cwd: string): boolean => manifestBlocksBaseLink(changed, relative(d, cwd) || ".", (f) => MANIFESTS.test(f)); } catch { rmSync(d, { recursive: true, force: true }); dir = null; }
+      try { git(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", d, rev]); dir = d; linker = baseDepsLinker(d, ctx.repoDir, gate); view = baseDepsView(d, ctx.repoDir, gate); scopeBlocked = (cwd: string): boolean => manifestBlocksBaseLink(changed, relative(d, cwd) || ".", (f) => MANIFESTS.test(f)); } catch { rmSync(d, { recursive: true, force: true }); dir = null; }
       return dir;
     },
     link: (cwd) => (linker && view && !scopeBlocked(cwd) ? linker(cwd) || view(cwd) : false), // a workspace whose packages link to each other gets a node_modules view whose member links point at base (baseDepsView)
@@ -867,6 +873,96 @@ function baseTree(ctx: RunContext): BaseTree {
       dir = null;
     },
   };
+}
+/** One test file's result on a tree that is not the checkout. `ids`: the failing tests it printed; `why`: its first error line. */
+export interface TreeResult { name: string; path: string; result: "pass" | "fail" | "not_run"; ids: string[]; why: string }
+/** Runs test files on the commit `rev` in a worktree of its own: the base commit's tests on the change (#888), the change merged with its target (#889).
+ *  `deps`: "checkout" links the checkout's dependencies as they are (the tree holds the checkout's own code), "guarded" links them only where nothing in
+ *  them can lead back to the checkout (baseDepsLinker). `prepare` edits the worktree before the first run. Null when the worktree could not be made. */
+export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: string; tests: readonly TestRef[]; deps: "checkout" | "guarded"; changed?: readonly string[]; prepare?: (dir: string) => void }): Promise<TreeResult[] | null> {
+  const tree = baseTree(ctx, o.rev);
+  try {
+    const dir = tree.get(o.changed ?? [], zeroGate(null));
+    if (!dir) return null;
+    o.prepare?.(dir);
+    if (o.deps === "checkout") linkDeps(ctx.repoDir, dir, o.tests.map((t) => t.path));
+    const api = loadProjectApi(ctx.repoDir);
+    const out: TreeResult[] = [];
+    for (const t of o.tests) {
+      if (signal.aborted) break;
+      if (o.deps === "guarded") {
+        tree.link(dir);
+        tree.link(commandFor(t, dir, api).cwd);
+      }
+      const c = commandFor(t, dir, api);
+      const r = await runOnce(c.cmd, c.args, c.cwd, signal, {});
+      const read = classifyCheck({ kind: "test", ok: r.ok, cut: r.cut, missing: r.missing, out: r.out, ...goRunner(c.cmd, c.args) });
+      const ranNothing = read.result === "not_run" && (r.cut || r.missing || (read.reason ?? "").startsWith(NO_TESTS_REASON));
+      const result = ranNothing ? "not_run" : r.ok ? "pass" : "fail";
+      out.push({ name: testCheckName(t), path: t.path, result, ids: result === "fail" ? failIds(r.out) : [], why: result === "pass" ? "" : firstError(r.out) || (read.reason ?? "") });
+    }
+    return out;
+  } catch { return null; } finally { tree.dispose(); }
+}
+/** A commit of `tree` on top of `parents`, held by no ref: what a worktree of a tree needs. Null when git cannot write it. */
+export function looseCommit(repoDir: string, tree: string, parents: readonly string[], message: string): string | null {
+  try {
+    const who = { GIT_AUTHOR_NAME: "loki", GIT_AUTHOR_EMAIL: "loki@localhost", GIT_COMMITTER_NAME: "loki", GIT_COMMITTER_EMAIL: "loki@localhost" };
+    return safeGit(repoDir, ["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", message], { env: { ...process.env, ...who } }).trim() || null;
+  } catch { return null; }
+}
+const VALUE = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|(?<![\w.])(-?\d+(?:\.\d+)?)(?![\w.])/g;
+/** Whether the task itself asks for what an edited base test now expects: it names the test, the edit only replaces the wrong value the issue reports, or
+ *  the issue's own acceptance lines hold every value the edit brings in. */
+function taskAsksFor(ctx: RunContext, f: string, task: string, lines: readonly string[]): boolean {
+  if (weakenExcuse(ctx.repoDir, ctx.baseSha, null, f, task) !== null) return true;
+  let diff = "";
+  try { diff = safeGit(ctx.repoDir, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", ctx.baseSha, "--", f], { timeout: 20000 }); } catch { return false; }
+  const body = diff.split("\n").filter((l) => !/^(?:---|\+\+\+) /.test(l));
+  const gone = body.filter((l) => l.startsWith("-"));
+  const pins = defectPinEdits(ctx.repoDir, ctx.baseSha, null, f, task);
+  if (pins.length > 0 && pins.length === gone.length) return true;
+  const valuesIn = (ls: string[]): string[] => ls.flatMap((l) => [...l.slice(1).matchAll(VALUE)].map((m) => m[1] ?? m[2] ?? m[3] ?? "")).filter((v) => v !== "");
+  const had = new Set(valuesIn(gone));
+  const fresh = valuesIn(body.filter((l) => l.startsWith("+"))).filter((v) => !had.has(v));
+  const said = (v: string): boolean => lines.some((l) => new RegExp(`(?<![\\w.])${escapeRegex(v)}(?![\\w])`).test(l));
+  return gone.length > 0 && fresh.length > 0 && fresh.every(said);
+}
+/** #888: the base commit's tests on the change, with the base commit's copy of every protected file. The edited test files run with their base copy, and,
+ *  when a protected file changed, so does every other selected test of the base commit. A test that passes on the base commit and fails here is either a
+ *  change of behaviour the task asks for (disclosed) or one a person has to accept (it holds the label, and is never a failed check). */
+async function baseTestsOnChange(ctx: RunContext, signal: AbortSignal, o: { changed: readonly string[]; guarded: readonly ProtectedChange[]; tests: readonly TestRef[]; task: string; accept: readonly string[] }): Promise<string[]> {
+  const inBase = (f: string): boolean => {
+    try { safeGit(ctx.repoDir, ["cat-file", "-e", `${ctx.baseSha}:${f}`], { stdio: "ignore" }); return true; } catch { return false; }
+  };
+  const old = o.tests.filter((t) => inBase(t.path) && existsSync(join(ctx.repoDir, t.path)));
+  const run = old.filter((t) => o.guarded.length > 0 || o.changed.includes(t.path));
+  if (run.length === 0) return [];
+  const tree = resultTree(ctx.repoDir);
+  const rev = tree ? looseCommit(ctx.repoDir, tree, [ctx.baseSha], "loki: the change, for the base commit's tests") : null;
+  if (!rev) return [`${INTENDED_CHANGE}: Loki could not run the base commit's copy of ${run.map((t) => t.path).slice(0, 5).join(", ")} on the change`];
+  const put = [...new Set([...o.guarded.map((p) => p.path), ...o.changed.filter((f) => isTestFile(f))])];
+  const prepare = (dir: string): void => {
+    for (const f of put) {
+      if (inBase(f)) safeGit(dir, ["checkout", "-q", ctx.baseSha, "--", f], { repoDrivers: true });
+      else rmSync(join(dir, f), { force: true });
+    }
+  };
+  const now = await runOnTree(ctx, signal, { rev, tests: run, deps: "checkout", prepare });
+  const red = (now ?? []).filter((r) => r.result === "fail");
+  if (now !== null && red.length === 0) return [];
+  const before = new Map((await runOnTree(ctx, signal, { rev: ctx.baseSha, tests: run.filter((t) => now === null || red.some((r) => r.path === t.path)), deps: "guarded" }) ?? []).map((r) => [r.path, r] as const));
+  const notes: string[] = [];
+  for (const r of red) {
+    const b = before.get(r.path);
+    const fresh = b?.result === "fail" ? r.ids.filter((i) => !b.ids.includes(i)) : r.ids;
+    if (b?.result === "fail" && (fresh.length === 0 || b.ids.length === 0)) continue;
+    const which = `${r.path}${fresh.length ? ` (${fresh.slice(0, 3).join(", ")}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ""})` : ""}`;
+    if (!o.changed.includes(r.path)) notes.push(`${INTENDED_CHANGE}: ${which} fails on the change when the files that decide how the tests run are the base commit's`);
+    else if (taskAsksFor(ctx, r.path, o.task, o.accept)) notes.push(`the base commit's copy of ${which} fails on the change, and the task asks for the new behavior (disclosed, does not cap)`);
+    else notes.push(`${INTENDED_CHANGE}: the base commit's copy of ${which} fails on the change`);
+  }
+  return notes;
 }
 /** SUITE-CARRY: a quick re-verify (after a fix round) runs no full suite, so a suite the earlier complete verify named "not run: full suite: <name> (...)" is still
  *  unproven. Without the carry the receipt kept only the bare deferred "full suite" and lost which suite never ran (run-safety scope limit, failing under load when
@@ -1269,7 +1365,15 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     // E-98a/E-115: a check that ran (not_run has its own NOT PROVEN entry at seal) on a system interpreter/ruff. A-115: test configuration edits and relevant checks with more skips than base are listed, which makes the verdict PARTIAL at seal.
     const inBase = (f: string): boolean => { try { safeGit(ctx.repoDir, ["cat-file", "-e", `${ctx.baseSha}:${f}`], { stdio: "ignore" }); return true; } catch { return false; } };
     const testCounts: Record<string, unknown> = {}; const modifiedRel = relevant.filter((t) => changed.includes(t.path) && inBase(t.path)).flatMap((t) => { const k = preRed.cnt[testCheckName(t)]; if (k) testCounts[t.path] = k; return [...(testFileWeakened(ctx.repoDir, ctx.baseSha, null, t.path, "M", intake?.task ?? "") ? [`weakened test: ${t.path}`] : []), ...(assertDeltaNotes(ctx.repoDir, ctx.baseSha, null, t.path, intake?.task ?? "", k?.b, k?.h) ?? [])]; }); // a relevant test file edited: listed as weakened only when it loses an assertion or case or gains a skip (EXP-0001: an added case is kept); a changed assertion value is always listed
-    const weakened = [...modifiedRel, ...cfgChanged.map((f) => `test configuration changed: ${f}`), ...preRed.weak.map((n) => `skipped or fewer tests than base: ${n}`), ...collateralRed.map((n) => `${COLLATERAL_RED}: ${n}`), ...preRed.quiet.filter((n) => preRed.names.includes(n)).map((n) => `${QUIET_RED}: ${n}`)];
+    // PROTECTED FILES (#888): what the change edits of the files that decide how the tests run, less Loki's own pointer line in a guide file.
+    const sides = { base: (f: string): string | null => { try { return safeGit(ctx.repoDir, ["show", `${ctx.baseSha}:${f}`], { maxBuffer: 64 << 20 }); } catch { return null; } }, head: (f: string): string | null => { try { return readFileSync(join(ctx.repoDir, f), "utf8"); } catch { return null; } } };
+    const nowTree = resultTree(ctx.repoDir);
+    const guarded = protectedChanges(changed.filter((f) => !wallPaths.has(f) && !(ctx.runDir && pointerEdit(ctx.repoDir, ctx.runDir, f))), sides, nowTree ? renamesBetween(ctx.repoDir, ctx.baseSha, nowTree) : undefined);
+    const guardedNotes = guarded.filter((p) => !cfgChanged.includes(p.path)).map(protectedNote);
+    const greenSoFar = complete && !signal.aborted && !checks.some((c) => c.result === "fail" && !preRed.names.includes(c.name));
+    const copyNotes = greenSoFar ? await baseTestsOnChange(ctx, signal, { changed, guarded, tests, task: intake?.task ?? "", accept: issueAcceptanceOf(ctx.outputs().intake) }) : [];
+    vs?.lap("base commit's tests on the change");
+    const weakened = [...modifiedRel, ...cfgChanged.map((f) => `test configuration changed: ${f}`), ...guardedNotes, ...copyNotes.filter((n) => n.startsWith(INTENDED_CHANGE)), ...preRed.weak.map((n) => `skipped or fewer tests than base: ${n}`), ...collateralRed.map((n) => `${COLLATERAL_RED}: ${n}`), ...preRed.quiet.filter((n) => preRed.names.includes(n)).map((n) => `${QUIET_RED}: ${n}`)];
     const fullChecks = checks.filter((c) => c.name.startsWith("full suite")), fullSuiteRan = fullChecks.length > 0 && fullChecks.every((c) => c.result === "pass" || c.result === "fail") && ![...fullNotProven].some((n) => n.includes(" not run: no changed file is in this package")); // the importers of a changed file that the 20-file cap left out still ran when the whole suite ran: its failures are compared with base per id, so the dropped-files note no longer caps the label (a Haiku run with every acceptance line met was PARTIAL on it alone)
     const depsNotes0 = withGuideNotes(unusedInstallNotes(intake?.deps_not_proven ?? [], api, changed, checks.map((c) => c.name), ctx.repoDir, checks), ctx.repoDir); // an install failure no check or changed file depends on is disclosed (n/a), never a cap
     const depsNotes = { ...depsNotes0, na: [...depsNotes0.na, ...lokiVenvNotes(intake), ...lokiEnvNotes(ctx.repoDir)] }; // G2: what Loki's own commands did to the environment, informational
@@ -1294,6 +1398,8 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       ...(Object.keys(preMeasured).length ? { pre_red_measured: preMeasured } : {}), // QUICK-PRE-RED-REUSE: read by the next verify of this run
       ...(quickReused.length ? { quick_pre_red_reused: quickReused } : {}), // QUICK-PRE-RED-REUSE fire marker
       ...(cl.length || clProblem ? { checklist: cl, ...(clProblem ? { checklist_problem: clProblem } : {}) } : {}), // VERIFY-PLAN V10
+      ...(guarded.length ? { protected_files: guarded } : {}), // #888: the statement lists them and seal copies them to the receipt
+      ...(copyNotes.length ? { base_copies: copyNotes } : {}),
       ...(deferSuite ? { full_suite_deferred: true } : {}), // FULL-SUITE-FINAL-ONLY
       ...(reuseOn ? { full_suite_runs: nextSuiteRuns(prevRuns, ranRuns) } : {}), // FULL-SUITE-REUSE: carried forward through a verify that ran no suite
     } };

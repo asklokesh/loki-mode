@@ -70,6 +70,26 @@ const MAX_TOTAL_S = 40; // B2: seal stage limit is 60s; the whole proof (worktre
 /** Only a positive finite number of seconds is accepted from the env; anything else (negative, zero, NaN, Infinity, junk) falls back to 30. */
 const envTimeoutS = (raw: string | undefined): number => { const n = Number(raw ?? 30); return Number.isFinite(n) && n > 0 ? n : 30; };
 export const DEP_DIRS = ["node_modules", ".venv", "venv"];
+/** Links each dependency dir the repo has, at the root and above every one of `files`, into the worktree `wt`. Returns the virtual environments it linked. */
+export function linkDeps(repoDir: string, wt: string, files: readonly string[]): string[] {
+  const venvs: string[] = [];
+  for (const rel of files) {
+    const parts = rel.split("/").slice(0, -1);
+    for (let n = 0; n <= parts.length; n++) {
+      const anc = parts.slice(0, n).join("/");
+      for (const d of DEP_DIRS) {
+        const src = join(repoDir, anc, d);
+        const dst = join(wt, anc, d);
+        if (!existsSync(src) || existsSync(dst)) continue;
+        try {
+          symlinkSync(src, dst);
+          if (d !== "node_modules") venvs.push(src);
+        } catch { /* the run decides */ }
+      }
+    }
+  }
+  return venvs;
+}
 /** BASE-SEES-HEAD: a linked .venv whose editable install (a .pth path line, or a path in a setuptools __editable__ finder) points into the live repo
  *  makes the base worktree import the HEAD sources, so a test that fails on the real base passes there and reads "no". The worktree's own copy of each
  *  such source dir goes first on PYTHONPATH, so the base run imports base code. {} when no linked venv names the repo. */
@@ -138,8 +158,7 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
         if (e.mode === "120000") symlinkSync(e.buf.toString("utf8"), dst); else { writeFileSync(dst, e.buf); if (e.mode === "100755") chmodSync(dst, 0o755); } // a symlink's blob is its target; the exec bit as at the head
       } };
     // B1: the bare worktree has no installed dependencies; link each one that exists in the repo (root and every test file ancestor) so a missing package is never read as a failing test.
-    const venvs: string[] = [];
-    for (const rel of rels) { const parts = rel.split("/").slice(0, -1); for (let n = 0; n <= parts.length; n++) { const anc = parts.slice(0, n).join("/"); for (const d of DEP_DIRS) { const src = join(i.repoDir, anc, d), dst = join(wt, anc, d); if (existsSync(src) && !existsSync(dst)) { try { symlinkSync(src, dst); if (d !== "node_modules") venvs.push(src); } catch { /* the run decides */ } } } } }
+    const venvs = linkDeps(i.repoDir, wt, rels);
     const baseEnv = editableBaseEnv(i.repoDir, wt, venvs, i.env ?? process.env), envd = (r: MutationRunner): MutationRunner => (r.withEnv && Object.keys(baseEnv).length ? r.withEnv(baseEnv) : r); // BASE-SEES-HEAD
     if (compiled) warmGoBuild(wt, tests, remaining); // PROOF-COMPILED-BUDGET: compile the base worktree's go packages once, inside the same deadline, so the timed per-file runs reuse the build cache
     const runIn = async (r: MutationRunner, t: MutationTest): Promise<ReturnType<MutationRunner["run"]>> => { const by = i.served?.(t.path); return by && r.runServed ? r.runServed(wt as string, t, by, remaining()) : r.run(wt as string, [t]); };

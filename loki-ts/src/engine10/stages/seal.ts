@@ -879,6 +879,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     for (const id of strs(o.verify?.pre_red)) notProven.add(`pre red: ${id}`); // A-112: listed, never downgrades (not via verifyNotProven)
     if (typeof o.verify?.baseline_line === "string" && strs(o.verify?.pre_red).length) notProven.add(o.verify.baseline_line); // REPOMEM: the one-line pre-existing vs introduced split; listed only when a baseline failure was excused, never downgrades
     for (const n of checklistNotes) notProven.add(n); // VERIFY-PLAN V10
+    for (const n of strs(o.verify?.base_copies)) notProven.add(n); // #888: the base commit's tests on the change
     for (const n of [...lintOpenNotes, ...scanNotes]) notProven.add(n); // LINT-OWN, SCAN-WHY
     for (const n of strs(o.verify?.lint_untouched)) notProven.add(`lint red only in files the change did not touch (disclosed, not blocking): ${n}`); // LINT-UNTOUCHED: never silent
     for (const n of strs(o.verify?.not_excused)) notProven.add(n); // why a failing full-suite check was not excused as pre-existing; the check already blocks, this only names the rule
@@ -941,6 +942,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       wall: { files: wallFiles.map((f) => ({ path: String(f.path), sha256: String(f.sha256) })), passed: wallPassed, ...(typeof o.wall?.manifest_sha256 === "string" && /^[0-9a-f]{64}$/.test(o.wall.manifest_sha256) ? { manifest_sha256: o.wall.manifest_sha256 } : {}) },
       checks,
       not_proven: [],
+      ...(Array.isArray(o.verify?.protected_files) && o.verify.protected_files.length > 0 ? { protected_files: { files: o.verify.protected_files as { path: string; class: string; renamed_to?: string }[], accepted_by: null } } : {}), // #888: a person has to accept them
       ...(verdict !== "VERIFIED" && reasons.length ? { held_by: reasons.map((r) => ({ ...r })) } : {}), // F0: the structured holds that kept the verdict below VERIFIED, as evaluateSeal computed them (absent on a VERIFIED receipt)
       verified_by: verificationStamp({ review: modelReviewRan(xr) ? `review by ${xr.provider}${xr.reviewer_model ? ` (${xr.reviewer_model})` : ""}` : covered ? `review by ${built!.provider}${built!.reviewer_model ? ` (${built!.reviewer_model})` : ""} while the change was built` : "no review", checks: checks.map((c) => ({ name: c.name, result: c.result, ...(typeof c.n === "number" ? { n: c.n } : {}) })), wallFiles: wallFiles.length, proofRun: proofRun ? { exit: proofRun.exit, proved: proofRun.proved, failed: proofRun.failed } : null, ownProof: ownP ? { ok: ownP.ok, steps: ownP.steps.length } : null, ftp: ftpRes ? { ok: ftpRes.ok, files: ftpRes.files } : null, alreadyOk, exoProof, noWall, strictProof, executed, proof, wallPassed: o.verify?.wall_passed === true }), // VERIFY-PLAN V7
       ...((fc.introduced.length || fc.pre_existing.length || fc.unknown.length) ? { failure_classes: fc } : {}), // VERIFY-PLAN V2

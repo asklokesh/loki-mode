@@ -76,12 +76,18 @@ code. When a pull request comes out TESTED, the result shows its own test as a f
 - It runs with the base commit's dependencies, `package.json` files and lockfiles: they decide which program `npx`, `yarn`
   or `pnpm` starts (a `bin` entry or a script can stand in for the test runner).
 - If the check then fails but passes with the pull request's own files or dependencies, the result says so and falls to
-  the pull request's own tests: TESTED at best. The same happens when the pull request adds or changes a symlink, the
-  package's test script or an existing `imports` entry, or when the runner's report shows the check ran tests in a file
+  the pull request's own tests: TESTED at best. The same happens when the pull request adds or changes a symlink, or when the runner's report shows the check ran tests in a file
   the pull request changed. A check that fails either way is NOT PROVEN.
-- A pull request that changes test runner configuration cannot be VERIFIED: it falls to the pull request's own tests, TESTED
-  at best. That includes `.npmrc`, `.env.test`, compiled
-  Python files, anything under `node_modules/` or `__mocks__/`, and keys of `package.json` such as `babel` or `mocha`.
+- A pull request that edits a file that decides how the tests run cannot be VERIFIED: the result lists the files with their
+  kind, says that a person must accept them, and falls to the pull request's own tests, TESTED at best. The list is the
+  same one `loki start` uses: runner configuration (also `.npmrc`, `.env.test`, compiled Python files, anything under
+  `node_modules/` or `__mocks__/`, and keys of `package.json` such as `babel`, `mocha` or an existing script), CI files,
+  agent instructions (`AGENTS.md`, `CLAUDE.md` and the like), `conftest.py`, test setup files and helpers, `Makefile`,
+  `build.rs`, `setup.py`, snapshots and fixtures. A renamed file counts under its old name. A helper, fixture or snapshot
+  the pull request only adds does not count.
+- When the pull request edits a test the base commit has, Loki also runs the base commit's copy of it on the pull request. A
+  test that passes on the base commit and fails there reads "intended change: needs an acceptance line or a person", and the
+  result is TESTED at best. It is never called a failed check.
 - When the branch is behind its base, the check takes the base commit's version of the files above that only the base branch
   changed, and the result says so.
 
