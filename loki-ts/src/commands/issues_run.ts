@@ -11,7 +11,7 @@
 // Every external effect (gh, triage, runner, worktrees, prompt) is injectable so tests never call a provider.
 import * as co from "../knowledge/change_order.ts";
 import { ownersOf } from "../knowledge/edges.ts";
-import { programCompositeLines, sealProgramComposite } from "../util/composite_seal.ts";
+import { programCompositeLines, programHolds, sealProgramComposite } from "../util/composite_seal.ts";
 import { groupEnv, parseCapUsd } from "../e10ext/budget_cap.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -1811,6 +1811,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           for (const c of all) { const t = c.tipOf(); if (g(c.intWt, ["reset", "-q", "--hard", t]) === "" && g(c.intWt, ["rev-parse", "HEAD"]) !== t) throw new Error(`the integration worktree${c.name ? ` of ${c.name}` : ""} cannot be put at ${t.slice(0, 12)}`); }
           const tip = tipOf(), baseTip = bases.get(home) ?? "";
           wave = await closeOnFinal(o.repoDir, intWt, p, n, env, d, all.length > 1 || p.rec.acceptance.some((l) => (l.needs ?? []).length) ? { treeOf: (x) => cOf(x).intWt, nameOf: (x) => cOf(x).name ?? ".", trees: Object.fromEntries(all.map((c) => [c.name ?? ".", c.intWt])) } : undefined);
+          if (all.length > 1) p.rec.calls = co.joinCalls(p.rec.calls ?? [], await co.programCalls(intWt, all.flatMap((c) => (c.name && co.contractOf(c.name) === null ? [{ name: c.name, path: c.intWt }] : [])), env).catch(() => []));
           const at = new Date().toISOString();
           for (const c of all) { const st = c.st(), b0 = bases.get(c) ?? ""; st.label_on = { base: b0 || null, tree: c.tipOf(), at }; }
           rg.writeProgram(p.path, p.rec);
@@ -1977,7 +1978,9 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   // The program reads complete on disk only after every pull request url was written: each push writes its url (complete still false), and complete
   // is written last, below. A crash between leaves a running program that a bare start continues; push-pr then finds the open pull requests.
   const { state, oracleNote } = await programStateOf(o.repoDir, progRef, p.rec, { stopped: a.stopped, verifyReceipt: a.verifyReceipt, ...(a.where ? { where: a.where } : {}), ...(a.completing ? { complete: true } : {}) });
-  const res = ep.programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec), rec = p.rec;
+  const rec = p.rec, others = Object.entries(rec.repos ?? {}), joint = others.length > 0 ? programStatement(o.repoDir, p, a.progId, o.goal, repoAccount(o.repoDir, rec, "")) : null;
+  if (joint) state.joint_holds = programHolds(joint.statement);
+  const res = ep.programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec);
   const secsSince = rec.first_opened ? (Date.now() - Date.parse(rec.first_opened)) / 1000 : 0;
   const origin = readOriginUrl(o.repoDir), g = (a: string[]): string => { try { return safeGit(o.repoDir, a).trim(); } catch { return ""; } };
   const lb = rec.label_on ?? null, baseNow = rec.base_branch ? g(["rev-parse", "--verify", "-q", `refs/heads/${rec.base_branch}^{commit}`]) : "", tipNow = g(["rev-parse", "--verify", "-q", progRef]);
@@ -1999,9 +2002,8 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   ];
   // Fleet lane 10: several repositories. No merge across repositories is atomic, so the label is one line per repository (its own lines on its own final
   // tree) plus the overall Outcome above, and the account says in what order the pull requests should be merged (a repository another depends on first).
-  const others = Object.entries(rec.repos ?? {}), multi = others.length > 0 ? repoAccount(o.repoDir, rec, res.outcome) : null;
+  const multi = joint ? repoAccount(o.repoDir, rec, res.outcome) : null;
   if (multi) L.push(...multi.lines);
-  const joint = multi ? programStatement(o.repoDir, p, a.progId, o.goal, multi) : null;
   if (joint) L.push(...joint.lines, `  Signed: ${relPath(o.repoDir, joint.file)} (check it with: loki verify ${shq(relPath(o.repoDir, joint.file))})`);
   const inBody = joint ? ["### Composite statement", "", "One statement covers every pull request of this goal.", "", ...joint.lines.map((l) => `- ${l.trim()}`), "", "<details><summary>The signed statement</summary>", "", "```json", JSON.stringify(joint.statement, null, 2), "```", "", "</details>", ""].join("\n") : "";
   // Fleet lane 10: the program's one pull request (programPublish). With no origin pinned (none at the start, or --no-pr) nothing is pushed, as before.
