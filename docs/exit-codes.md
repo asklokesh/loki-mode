@@ -200,6 +200,9 @@ the run outcome table above does not apply). Details: [verify-pr.md](verify-pr.m
 | 3 | NOT PROVEN, no proof | Nothing to run: no trusted Check line and no test file the pull request adds or changes |
 | 4 | NOT PROVEN | The checks ran and did not hold |
 
+`loki verify FILE --repo OWNER/NAME --branch DEFAULT_BRANCH --commit SHA` checks a signed statement of a pull request check:
+0 it holds and its label is VERIFIED, 1 it does not hold (`NOT ATTESTED`), 2 it was not checked, 4 it holds and the label is
+another one. `loki verify-pr attest` (the sign job) exits 0 when it signed or there was no label to sign, 1 when it refused, 2 on usage.
 `loki verify-pr reseal --from FILE` exits 0 (1 with `--require-verified` when the result is not VERIFIED or the
 pull request does not target the default branch, 2 for a file that
 is not a verify-pr result).
