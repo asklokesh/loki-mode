@@ -25,8 +25,8 @@ export const stopWords = (s: StopOrder): string => `run stopped by ${s.by} from 
 /** How long a runner may take to end a run it is told to stop: it asks the Hub every STOP_HEAR_S, gives the run STOP_STEP_S to reach the end of its current
  *  step, then ends it (commands/queue.ts). STOP_BOUND_S is what a person is told, with the time the run's own processes need to close. */
 export const STOP_HEAR_S = 10;
-export const STOP_STEP_S = 30;
-export const STOP_BOUND_S = 60;
+export const STOP_STEP_S = 15;
+export const STOP_BOUND_S = 45;
 
 /** A second place for the same request, named by whoever started the run: a queue worker does not know the folder a run it started works in. */
 export const RUN_CONTROL_ENV = "LOKI_RUN_CONTROL_FILE";

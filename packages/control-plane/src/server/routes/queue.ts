@@ -613,15 +613,17 @@ const HUB_ISSUE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1
 /** F5 (#828): the newest stage a heartbeat reported for an item, or null. */
 export const stageOf = (sqlite: Database, id: string): string | null => (sqlite.query("select result from actions where kind = 'queue.stage' and target = ? order by id desc limit 1").get(id) as { result: string } | null)?.result ?? null;
 /** What the UI shows for one item: state, place in line (queued only, 1 = next), age in seconds, the worker holding it, the run it made and the stage its worker reported. */
-export function itemView(sqlite: Database, r: Row, now: Date = new Date()): { state: string; position: number | null; age_s: number; runner: string | null; run_id: string | null; stage: string | null } {
+export function itemView(sqlite: Database, r: Row, now: Date = new Date()): { state: string; position: number | null; age_s: number; runner: string | null; run_id: string | null; source_id: string | null; stage: string | null } {
   let position: number | null = null;
   if (r.state === "queued") {
     const ahead = sqlite.query(`select count(*) n from queue_items where state = 'queued' and kind = ? and (priority > ? or (priority = ? and (created_at < ? or (created_at = ? and rowid < (select rowid from queue_items where id = ?)))))`)
       .get(r.kind, r.priority, r.priority, r.created_at, r.created_at, r.id) as { n: number };
     position = ahead.n + 1;
   }
-  const res = parseJson(r.result) as { run_id?: unknown } | null;
-  return { state: r.state, position, age_s: Math.max(0, Math.round((now.getTime() - Date.parse(r.created_at)) / 1000)), runner: r.lease_owner, run_id: typeof res?.run_id === "string" ? res.run_id : null, stage: r.state === "leased" ? stageOf(sqlite, r.id) : null };
+  const res = parseJson(r.result) as { run_id?: unknown } | null, given = (parseJson(r.request) as { resume?: { run_id?: unknown } } | null)?.resume?.run_id;
+  // while it works: the run that says this item started it, or the run that was handed over in it
+  const at = sqlite.query("select source_id, run_id from runs where started_by = ? or run_id = ? order by started_at desc limit 1").get(`queue:${r.id}`, typeof given === "string" ? given : null) as { source_id: string; run_id: string } | null;
+  return { state: r.state, position, age_s: Math.max(0, Math.round((now.getTime() - Date.parse(r.created_at)) / 1000)), runner: r.lease_owner, run_id: typeof res?.run_id === "string" ? res.run_id : at?.run_id ?? null, source_id: at?.source_id ?? null, stage: r.state === "leased" ? stageOf(sqlite, r.id) : null };
 }
 
 /** The runners table's newest queue worker report: when it was, and a plain sentence once none came in LOKI_HUB_RUNNER_QUIET_MIN minutes (10). */

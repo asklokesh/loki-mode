@@ -110,7 +110,7 @@ interface JiraComment { author?: { accountId?: string; displayName?: string }; b
 interface LinearComment { body?: string; createdAt?: string; user?: { id?: string; name?: string } | null }
 async function fetchLinear(ref: Extract<TrackerRef, { source: "linear" }>, f: FetchFn, env: NodeJS.ProcessEnv): Promise<TrackerIssue> {
   const key = need(env, "LINEAR_API_KEY", "; Linear intake needs LINEAR_API_KEY");
-  const res = await f("https://api.linear.app/graphql", {
+  const res = await f(env.LOKI_LINEAR_URL || "https://api.linear.app/graphql", {
     method: "POST",
     headers: { Authorization: key, "Content-Type": "application/json" },
     body: JSON.stringify({ query: "query($id: String!) { issue(id: $id) { identifier title description url labels { nodes { name } } comments(first: 100) { nodes { body createdAt user { id name } } } } }", variables: { id: ref.key } }),
@@ -192,7 +192,7 @@ async function listLinear(p: TrackerProject, sel: TrackerSelector, f: FetchFn, e
   const out: TrackerListItem[] = [];
   let after: string | null = null;
   do {
-    const res = await f("https://api.linear.app/graphql", { method: "POST", headers: { Authorization: key, "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { filter, after } }) });
+    const res = await f(env.LOKI_LINEAR_URL || "https://api.linear.app/graphql", { method: "POST", headers: { Authorization: key, "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { filter, after } }) });
     if (res.status === 401) throw new Error(`Linear rejected the credentials (HTTP 401); check LINEAR_API_KEY`);
     if (!res.ok) throw new Error(`Linear returned HTTP ${res.status} listing ${p.project}`);
     const j = (await res.json()) as { data?: { issues?: { nodes?: Node[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } } | null }; errors?: { message?: string }[] };
