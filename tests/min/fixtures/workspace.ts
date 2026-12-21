@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFile
 import { join } from "node:path";
 
 const T = process.env["T"]!, ROOT = process.env["ROOT"]!;
+// a run that never ends (a repo whose predecessor can never pass) is a failure of this test, not a hang of the suite
+setTimeout(() => { console.log("FAIL: the workspace fixture did not finish in 150 s (a workspace run that never ends)"); process.exit(1); }, 150_000).unref();
 const W = (n: string): Promise<any> => import(join(ROOT, "loki-ts/src/workspace", n));
 const ws = await W("config.ts"), sel = await W("select.ts"), run = await W("run.ts"), cli = await W("index.ts"), cm = await W("comment.ts");
 const chk = (desc: string, cond: boolean, detail: unknown = ""): void => { console.log(`${cond ? "PASS" : "FAIL"}: ${desc}${cond ? "" : ` (${JSON.stringify(detail)})`}`); };

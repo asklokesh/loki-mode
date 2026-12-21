@@ -46,7 +46,7 @@ echo "TEST: delivery stage (deploy on its Change, pipeline watch)"
 [ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "delivery: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
 # every Bun entry the deploy block makes is logged, so "nothing configured" can show it never asks for the delivery writer
 export LOKI_TS_ENTRY="$T/entry.mjs" C2_ENTRY_LOG="$T/entry.log"
-printf 'require("fs").appendFileSync(process.env.C2_ENTRY_LOG, process.argv.slice(2).join(" ") + (process.env.VERCEL_TOKEN ? " [VERCEL_TOKEN]" : "") + "\\n");\nawait import(%s);\n' "\"$ROOT/loki-ts/dist/loki.js\"" > "$LOKI_TS_ENTRY"
+printf 'require("fs").appendFileSync(process.env.C2_ENTRY_LOG, process.argv.slice(2).join(" ") + (process.env.VERCEL_TOKEN ? " [VERCEL_TOKEN]" : "") + "\\n");\nif (process.env.C2_PID_LOG) require("fs").appendFileSync(process.env.C2_PID_LOG, process.pid + " " + process.argv.slice(2).join(" ") + "\\n");\nif (process.env.C2_IGNORE_TERM) process.on("SIGTERM", () => {});\nawait import(%s);\n' "\"$ROOT/loki-ts/dist/loki.js\"" > "$LOKI_TS_ENTRY"
 : > "$C2_ENTRY_LOG"
 mkdir -p "$HOME/.loki/keys" && chmod 700 "$HOME/.loki/keys"
 node -e 'const c=require("crypto");require("fs").writeFileSync(process.argv[1],c.generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8",format:"pem"}),{mode:0o600})' "$HOME/.loki/keys/receipt-ed25519.pem"
@@ -276,6 +276,10 @@ l_exit="$(grep -n 'Deploy command exited 3' <<< "$d4err" | cut -d: -f1)"; l_rec=
 R="$(mkrepo d4l)"; mkdir -p "$R/.loki/delivery"; : > "$R/.loki/delivery/events.jsonl.lock"
 sealrun "$R" chg-d4l; t0=$(date +%s); run "$R" LOKI_DELIVERY_RECORD_TICKS=5; t1=$(date +%s)
 [ "$RC" = 0 ] && [ "$(grep -c 'took too long' <<< "$ERR")" = 1 ] && ! grep -q 'locked by another writer' <<< "$ERR" && [ $((t1 - t0)) -lt 10 ] && [ ! -s "$R/.loki/delivery/events.jsonl" ] && ok "D4 a stuck writer is stopped at the bound: exit 0, one stderr line, $((t1 - t0)) s" || bad "D4 stuck: rc $RC $((t1 - t0)) s err $ERR"
+
+R="$(mkrepo d4k)"; mkdir -p "$R/.loki/delivery"; : > "$R/.loki/delivery/events.jsonl.lock"; : > "$T/pids"
+sealrun "$R" chg-d4k; run "$R" LOKI_DELIVERY_RECORD_TICKS=5 C2_PID_LOG="$T/pids" C2_IGNORE_TERM=1; wpid="$(sed -n 's/^\([0-9]*\) internal delivery-record.*/\1/p' "$T/pids" | sed -n 1p)"; sleep 0.5
+[ -n "$wpid" ] && ! kill -0 "$wpid" 2>/dev/null && [ "$RC" = 0 ] && ok "D4 a stuck writer that ignores SIGTERM is killed at the bound, not left running" || bad "D4 writer pid '$wpid' alive or rc $RC: $ERR"
 
 # ---- D5. the pipeline watch (observed) ----
 R="$(mkrepo d5)"; git -C "$R" remote add origin https://github.com/acme/web.git
