@@ -772,9 +772,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       if (open) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: open.rec.goal, ...(repos.length ? { repos } : {}), ...(fresh ? { fresh: true } : {}), ...(remote ? { remote: true } : {}) });
       if (program) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: task, explicit: true, ...(repos.length ? { repos } : {}), ...(fresh ? { fresh: true } : {}), ...(many.parallel !== undefined ? { parallel: many.parallel } : {}), ...(remote ? { remote: true } : {}) }); // #827: --program, the one way in for a new program (and the one way to restart a stopped one)
       if (sz.textSplitOn(process.env)) { // --split (opt-in): the understand call is asked here, before the worker, so the parts can be planned; the plan stage then reads the recorded answer (same task, same hash) and makes no second call
-        const prevRun = process.env["LOKI_E10_RUN_ID"]; process.env["LOKI_E10_RUN_ID"] = runId; // the call's ledger line carries this run's id (util/child_ledger.ts), as the worker's would
-        let rec: import("./stages/plan.ts").UnderstandRecord | null = null;
-        try { mkdirSync(runDir, { recursive: true }); const pl = await import("./stages/plan.ts"), mp = pl.understandMaps(repoDir); rec = await pl.understandAnswer({ runDir, repoDir }, task, undefined, mp.map, mp.tests); } catch { rec = null; } finally { if (prevRun === undefined) delete process.env["LOKI_E10_RUN_ID"]; else process.env["LOKI_E10_RUN_ID"] = prevRun; }
+        const rec = await (await import("./stages/plan.ts")).understandAtStart({ runDir, repoDir, runId }, task);
         modelTitle = rec?.answer?.title;
         if (rec?.answer?.size === "large") { const ep = await irm.startTextEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd, task, reason: rec.answer.title }); if (ep !== null) return ep; }
       }

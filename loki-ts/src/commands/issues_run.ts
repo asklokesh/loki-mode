@@ -1080,11 +1080,11 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
 }
 
 /**
- * `loki start owner/repo#N` (or a `loki backlog` child) on an issue that is large by features/decompose.ts deliverables (its structure, or an epic label;
- * the same rule engine10/sizing.ts and the backlog triage router use):
+ * `loki start owner/repo#N` (or a `loki backlog` child) on an issue the understand call reads as large (#971; with no answer, features/decompose.ts
+ * deliverables stands in: its structure, or an epic label):
  * the issue goes down the existing MASS-2 path instead of one whole-issue run, so each slice runs as its own small run, in dependency order,
- * independent slices at the same time (epicParallel; LOKI_EPIC_PARALLEL=1 runs them one at a time); a slice that is not VERIFIED, PARTIAL or ALREADY_SATISFIED skips only its dependents. Engine Law L0 reconciliation, as in `loki issues run`: the size rule is deterministic and free (the E-45 cost path makes no model
- * call) and only decides whether to ask for a split; the split itself is the model's (one Opus planning session, schema-checked here). A refused split,
+ * independent slices at the same time (epicParallel; LOKI_EPIC_PARALLEL=1 runs them one at a time); a slice that is not VERIFIED, PARTIAL or ALREADY_SATISFIED skips only its dependents. Engine Law L0 reconciliation, as in `loki issues run`: the size only decides
+ * whether to ask for a split; the split itself is the model's (one Opus planning session, schema-checked here). A refused split,
  * a non-GitHub issue, LOKI_SPEED=0 or a unit/slice child returns null and the caller runs the single path, which still sizes large (plan kept).
  * Slice receipts are copied to <runDir>/slices/ and the epic record to <runDir>/epic.json. The exit code and the Outcome, PR and Cost lines are the
  * whole split's (issues_epic.ts epicOutcome): FAILED 1, BUDGET_STOP 3, PARTIAL 6 (a slice stopped on its own SPEC_CONFLICT while another opened a PR counts), VERIFIED 0. A refused split prints the planning cost as a
@@ -1098,9 +1098,14 @@ export async function startIssueEpic(o: { repoDir: string; runDir: string; noPr:
   try { raw = JSON.parse(readFileSync(join(o.runDir, "issue.json"), "utf8")) as typeof raw; } catch { return null; }
   if (raw.provider !== "github" || typeof raw.repo !== "string" || !SLUG_RE.test(raw.repo) || typeof raw.number !== "number") return null;
   const issue: GhIssue = { number: raw.number, title: typeof raw.title === "string" ? raw.title : "", body: typeof raw.body === "string" ? raw.body : "", labels: Array.isArray(raw.labels) ? raw.labels.filter((l): l is string => typeof l === "string") : [] };
-  const st = deliverables([issue.title, issue.body].filter(Boolean).join("\n\n"), issue.labels);
-  if (!st.large) return null;
-  const why = `${st.reason}: decompose`;
+  const text = [issue.title, issue.body].filter(Boolean).join("\n\n");
+  // #971: the size is the model's reading of the request and the repository; the word rule stands in only when no model could be asked or it gave no usable answer.
+  const { understandAtStart } = await import("../engine10/stages/plan.ts");
+  const { judgeOff } = await import("../features/opus_consult.ts");
+  const read = judgeOff(env) ? null : (await understandAtStart({ runDir: o.runDir, repoDir: o.repoDir, runId: basename(o.runDir) }, text))?.answer ?? null;
+  const rule = read ? null : deliverables(text, issue.labels);
+  if (read ? read.size !== "large" : !rule!.large) return null;
+  const why = `${read ? read.job?.reason ?? read.title : rule!.reason}: decompose`;
   return runEpicCore({ ...o, env, parallel, slug: raw.repo, issue, why, announce: `loki: ${raw.repo}#${issue.number} sizes large (${why}); asking for a split into slices that each run on their own\n` });
 }
 
@@ -1200,7 +1205,7 @@ async function runEpicCore(o: EpicCoreIn): Promise<number | null> {
   // ONE-PR: the base every root slice starts on and the origin, both read before any provider session runs (Rule of Two: a slice cannot redirect the push)
   const one = !o.noPr && onePrEnabled(env), baseSha = one ? (() => { try { return safeGit(o.repoDir, ["rev-parse", "HEAD"]).trim(); } catch { return ""; } })() : "", pinnedOrigin = one ? readOriginUrl(o.repoDir) : null;
   d.out(o.announce);
-  const plan = await splitWithReask(d, o.slug, issue, n > 0 ? `deterministic sizing: ${why}` : why);
+  const plan = await splitWithReask(d, o.slug, issue, why);
   if (!plan.ok && plan.blocked) { // the planner could not answer now: the whole task would meet the same limit or login, so nothing runs and the same start is the way on
     d.out(`loki: ${plan.reason}; nothing was run. ${plan.blocked === "auth" ? "Log in again, then run" : plan.blocked === "quota_exhausted" ? "Add provider credit, then run" : "When the usage limit resets, run"} the same loki start again.\n`);
     if (planUsd.length) d.out(`Split planning: ${splitCostText(splitCost([], planUsd))}\n`);
