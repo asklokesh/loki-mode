@@ -428,6 +428,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Editing a contract's acceptance lines in the Hub", "none", "not built; the engine reads them from the issue or task, so edit the issue and preview again", NOT_BUILT),
   hub("A note carried by Send back", "none", "not built; the retry route starts the same issue or task and reads no note", NOT_BUILT),
   hub("Repository rules edited from the Hub", "none", "not built", NOT_BUILT),
+  hub("How long runs, logs, audit rows and facts are kept, set by an organisation's admin (kept until then)", "live", "loki enterprise retention <org>; GET and PUT /v1/org/retention", codeOnly("Tested on made-up records at the exact boundary. No team has set it on its own Hub yet.")),
   hub("Sign-in through an identity provider (OIDC or SAML), roles from its groups, and SCIM provisioning", "live", "loki enterprise sign-in set <org> oidc|saml; /auth/login; /scim/v2", codeOnly("Tested against two made-up providers that sign real tokens and assertions. No real identity provider has been connected yet.")),
   hub("A Postgres store for a team: several Hubs and runners write to one database at once", "live", "LOKI_CONTROL_DB=postgres://user@host/database; loki control copy moves a local file there", codeOnly("Tested on a Postgres 15 of the test's own: two Hubs written to at once lost no event. No team runs on it yet.")),
   // ---- Documented features (release notes 11.213.0 to 11.216.1, and 11.250.0) ----

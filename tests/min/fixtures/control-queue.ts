@@ -255,14 +255,14 @@ await leg("Q9 bounds: enqueue past LOKI_QUEUE_MAX_OPEN is 429 queue_full; finish
   eq(Q.enqueue(db, { kind: "start", ref: "#4", repo: "checkout.local/t" }, { now: at(3), limits: lim }).status, 201, "room again");
   Q.enqueue(db, { kind: "start", ref: "#5", repo: "checkout.local/t" }, { now: at(2 * 86_400), limits: { ...lim, maxOpen: 10 } });
   ok(!db.query("select 1 from queue_items where id = ?").get(l.body.item.id), "the 2-day-old finished item was removed");
-  // review N1: a refused enqueue still runs the retention, and the queue's actions rows past it go too
+  // review N1: a refused enqueue still runs the retention; the queue's audit rows stay (#992: an admin sets how long those are kept)
   const db2 = store(), l2 = { ...lim, maxOpen: 1 };
   Q.enqueue(db2, { kind: "start", ref: "#1", repo: "checkout.local/t" }, { now: at(0), limits: l2 });
   const k = Q.lease(db2, { owner: "w" }, { now: at(1), limits: l2 }); Q.finish(db2, k.body.item.id, "complete", { lease_token: k.body.lease_token }, { now: at(2) });
   Q.enqueue(db2, { kind: "start", ref: "#2", repo: "checkout.local/t" }, { now: at(3), limits: l2 });
   eq(Q.enqueue(db2, { kind: "start", ref: "#3", repo: "checkout.local/t" }, { now: at(3 * 86_400), limits: l2 }).body.code, "queue_full", "refused");
   ok(!db2.query("select 1 from queue_items where id = ?").get(k.body.item.id), "the old finished item went with a refused enqueue");
-  eq((db2.query("select count(*) n from actions where kind like 'queue.%' and ts < ?").get(at(86_400).toISOString()) as { n: number }).n, 0, "old queue actions rows pruned");
+  eq((db2.query("select count(*) n from actions where kind like 'queue.%' and ts < ?").get(at(86_400).toISOString()) as { n: number }).n, 4, "the audit rows of the queue are all kept");
   eq(Q.queueLimits({ LOKI_QUEUE_MAX_ACTIVE: "0", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "x" }), { maxActive: 4, maxActivePerRepo: 1, maxOpen: 10000, retentionDays: 30, maxReleases: 20 }, "bad env keeps defaults (one run per repository: review S4)");
 });
 await leg("Q10 cost at 5000 queued and 5000 finished items: lease in a saturated repository with one eligible item at the end, list, enqueue, key lookup; each uses its index", () => {

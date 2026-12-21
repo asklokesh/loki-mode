@@ -14,8 +14,9 @@ import type { Db } from "../../db/migrate.ts";
 import { getProvider, providerOrgs, readSecret, removeProvider, setProvider, signIn, type Assertion, type Provider, type ProviderIn } from "../../db/people.ts";
 import { ssoRequests } from "../../db/schema.ts";
 import { ownerOrg, removeMembership, setMembership, TenancyError } from "../../db/tenancy.ts";
+import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
-import { currentActor, signedInPage } from "../auth.ts";
+import { actorLabel, currentActor, signedInPage } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
 
 const COOKIE = "loki_sign_in", REQUEST_MS = 600_000, MAX_ANSWER = 512_000;
@@ -130,6 +131,12 @@ export function mount(ctx: RouteCtx): void {
   app.delete("/v1/org/members/:user", (c) => {
     const org = orgAsked(c), user = c.req.param("user");
     return change(c, "member.remove", org, user, () => { ownersOnly(org, user, null); if (!removeMembership(db, { orgId: org, userId: user })) throw new TenancyError(`${user} is not a member of ${org}`); });
+  });
+  // ---- retention (#992) ----
+  app.get("/v1/org/retention", (c) => { const org = orgAsked(c); return c.json({ org, retention: getRetention(ctx.sqlite!, org) }); });
+  app.put("/v1/org/retention", async (c) => {
+    const b = await json(c), org = orgAsked(c);
+    return b ? change(c, "retention.set", org, JSON.stringify(b).slice(0, 300), () => { const no = setRetention(ctx.sqlite!, org, b, actorLabel()); if (no) throw new TenancyError(no); return { retention: getRetention(ctx.sqlite!, org) }; }) : c.json({ error: "a JSON object is required" }, 400);
   });
   // Signing out: the token this request carries stops working. The owner's token is not a session.
   app.delete("/v1/session", (c) => {

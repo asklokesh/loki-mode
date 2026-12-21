@@ -1,7 +1,7 @@
 // Removal of runs from the control DB: shared by `loki control prune` (direct DB) and DELETE /v1/runs/:source/:run (server).
 // One transaction deletes the runs, their events, and any source left with neither. An audit row is written first, inside the same transaction.
 import type { Database } from "bun:sqlite";
-import { dbOf } from "./migrate.ts";
+import { dbOf, hasTable } from "./migrate.ts";
 import { CHANGE_TYPES, refoldSafely } from "../server/changes.ts";
 
 export interface PruneFilter { repo?: string; before?: string }
@@ -73,6 +73,18 @@ const changeIdsOf = (sqlite: Database, keys: Key[]): Set<string> => {
 /** A1: re-folds those Changes after the delete, inside the same transaction: a Change left with no run disappears, a smaller one is re-summed. */
 const refoldChanges = (sqlite: Database, ids: Set<string>): void => { const db = dbOf(sqlite); for (const id of ids) refoldSafely(db, id); };
 
+/** Deletes these runs with everything that hangs on them. The caller has counted, audited and opened the transaction. */
+function dropRuns(sqlite: Database, keys: Key[]): void {
+  const ids = changeIdsOf(sqlite, keys);
+  for (const k of keys) {
+    sqlite.query("delete from events where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
+    sqlite.query("delete from runs where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
+    dropRunSide(sqlite, k);
+  }
+  refoldChanges(sqlite, ids);
+  dropOrphanSources(sqlite, new Set(keys.map((k) => k.source_id)));
+}
+
 /** Removes the matching runs. dryRun counts only and writes nothing. At least one filter is required. */
 export function pruneRuns(sqlite: Database, f: PruneFilter, opts: { dryRun?: boolean; actor?: string } = {}): PruneCounts {
   if (f.repo === undefined && f.before === undefined) throw new Error("prune needs --repo or --before");
@@ -85,14 +97,7 @@ export function pruneRuns(sqlite: Database, f: PruneFilter, opts: { dryRun?: boo
     if (keys.length === 0) return;
     out = countFor(sqlite, keys);
     audit(sqlite, "prune", opts.actor ?? "service:prune", { filter: f, counts: out });
-    const ids = changeIdsOf(sqlite, keys);
-    for (const k of keys) {
-      sqlite.query("delete from events where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
-      sqlite.query("delete from runs where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
-      dropRunSide(sqlite, k);
-    }
-    refoldChanges(sqlite, ids);
-    dropOrphanSources(sqlite, new Set(keys.map((k) => k.source_id)));
+    dropRuns(sqlite, keys);
   }).immediate();
   return out;
 }
@@ -103,14 +108,80 @@ export function removeRun(sqlite: Database, source: string, run: string, actor =
   sqlite.transaction(() => {
     const row = sqlite.query("select org_id from runs where source_id = ? and run_id = ?").get(source, run) as { org_id: string | null } | null;
     if (!row) return;
-    out = countFor(sqlite, [{ source_id: source, run_id: run }]);
-    audit(sqlite, "run.remove", actor, { source_id: source, run_id: run, counts: out }, row.org_id);
-    const ids = changeIdsOf(sqlite, [{ source_id: source, run_id: run }]);
-    sqlite.query("delete from events where source_id = ? and run_id = ?").run(source, run);
-    sqlite.query("delete from runs where source_id = ? and run_id = ?").run(source, run);
-    dropRunSide(sqlite, { source_id: source, run_id: run });
-    refoldChanges(sqlite, ids);
-    dropOrphanSources(sqlite, [source]);
+    const key = { source_id: source, run_id: run };
+    out = countFor(sqlite, [key]);
+    audit(sqlite, "run.remove", actor, { ...key, counts: out }, row.org_id);
+    dropRuns(sqlite, [key]);
   }).immediate();
+  return out;
+}
+
+// ---- Retention (#992): an organisation's admin says for how many days each kind of record is kept. Nothing said: it is kept. ----
+/** A run's age counts from its last event, so a run taken up again is young again. runs: a run and all that belongs to it. events: a finished run's log, whole, while its row, verdict and cost stay (part of a log would read as tampered
+ *  with). audit: what people and services did. facts: what the Hub knows about the organisation's code and documents. */
+export const RETENTION_KINDS = ["runs", "events", "audit", "facts"] as const;
+export type RetentionKind = (typeof RETENTION_KINDS)[number];
+export type Retention = Record<RetentionKind, number | null>;
+const DAY_MS = 86_400_000;
+/** Rows that are settings or marks kept as audit rows, and the record of the retention itself: never pruned. */
+const KEPT_ACTIONS = "kind != 'hub.queue_settings' and kind not like 'retention.%'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
+
+export function getRetention(sqlite: Database, org: string): Retention {
+  const rows = sqlite.query("select kind, days from retention where org_id = ?").all(org) as { kind: RetentionKind; days: number }[];
+  return Object.fromEntries(RETENTION_KINDS.map((k) => [k, rows.find((r) => r.kind === k)?.days ?? null])) as Retention;
+}
+/** Sets some kinds (a whole number of days from 1 to 36500, or null to keep); a kind left out stays as it is. Returns why not, or null. */
+export function setRetention(sqlite: Database, org: string, b: Record<string, unknown>, by: string, at = new Date()): string | null {
+  const given = Object.entries(b);
+  const unknown = given.find(([k]) => !(RETENTION_KINDS as readonly string[]).includes(k));
+  if (unknown) return `${unknown[0]} is not one of ${RETENTION_KINDS.join(", ")}`;
+  if (given.length === 0) return `name at least one of ${RETENTION_KINDS.join(", ")}`;
+  const wrong = given.find(([, v]) => v !== null && !(Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 36_500));
+  if (wrong) return `${wrong[0]} must be a whole number of days from 1 to 36500, or null to keep`;
+  sqlite.transaction(() => {
+    for (const [kind, days] of given) {
+      sqlite.query("delete from retention where org_id = ? and kind = ?").run(org, kind);
+      if (days !== null) sqlite.query("insert into retention (org_id, kind, days, set_by, set_at) values (?, ?, ?, ?, ?)").run(org, kind, days as number, by, at.toISOString());
+    }
+  }).immediate();
+  return null;
+}
+/** The moment before which a kind is removed: `days` days ago. A record exactly that old is kept. */
+const cutoff = (days: number, now: Date): string => new Date(now.getTime() - days * DAY_MS).toISOString();
+/** True when the events of this finished run would be removed again at once, so a runner that still has the log does not bring it back (server/ingest.ts). */
+export function pastRetention(sqlite: Database, org: string | null, lastEventAt: string, now = new Date()): boolean {
+  if (!org) return false;
+  const { runs, events } = getRetention(sqlite, org), days = Math.min(runs ?? Infinity, events ?? Infinity);
+  return Number.isFinite(days) && Date.parse(lastEventAt) < now.getTime() - days * DAY_MS;
+}
+
+export interface Pruned { org: string; kind: RetentionKind; before: string; removed: Record<string, number> }
+/** Applies every organisation's retention. One transaction and one audit row for each kind that had something to remove; the audit row says what. */
+export function applyRetention(sqlite: Database, now = new Date()): Pruned[] {
+  const out: Pruned[] = [], drop = (q: string, ...a: string[]): number => sqlite.query(q).run(...a).changes;
+  const doomed = (q: string, ...a: string[]): Key[] => sqlite.query(q).all(...a) as Key[];
+  for (const { org_id: org, kind, days } of sqlite.query("select org_id, kind, days from retention order by org_id, kind").all() as { org_id: string; kind: RetentionKind; days: number }[]) {
+    const before = cutoff(days, now);
+    sqlite.transaction(() => {
+      let removed: Record<string, number> = {};
+      if (kind === "runs") { // a run still going is left alone, however long it has run
+        const keys = doomed("select source_id, run_id from runs where org_id = ? and ended_at is not null and julianday(coalesce(last_event_at, ended_at)) < julianday(?)", org, before);
+        if (keys.length) { const c = countFor(sqlite, keys); removed = { runs: c.runs, events: c.events }; dropRuns(sqlite, keys); }
+      } else if (kind === "events") {
+        const keys = doomed("select source_id, run_id from runs r where org_id = ? and ended_at is not null and julianday(last_event_at) < julianday(?) and exists (select 1 from events e where e.source_id = r.source_id and e.run_id = r.run_id)", org, before);
+        for (const k of keys) removed.events = (removed.events ?? 0) + drop("delete from events where source_id = ? and run_id = ?", k.source_id, k.run_id);
+        if (keys.length) removed.logs = keys.length;
+      } else if (kind === "audit") {
+        removed = { actions: drop(`delete from actions where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_ACTIONS}`, org, before), audit: drop(`delete from audit where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_AUDIT}`, org, before) };
+      } else if (hasTable(sqlite, "knowledge_items")) {
+        const owner = !!sqlite.query("select 1 x from orgs where id = ? and owner = 1").get(org); // the owner's facts carry no tenant name
+        removed = { facts: drop(`delete from knowledge_items where tenant in (?, ?) and julianday(at) < julianday(?)`, org, owner ? "" : org, before) };
+      }
+      if (!Object.values(removed).some((x) => x > 0)) return;
+      out.push({ org, kind, before, removed });
+      const said = Object.entries(removed).filter(([, x]) => x > 0).map(([k, x]) => `${x} ${k}`).join(", ");
+      sqlite.query("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, 'service:retention', 'retention.prune', ?, 'ok', ?, ?)").run(now.toISOString(), kind, `removed ${said}: older than ${days} days (before ${before})`, org);
+    }).immediate();
+  }
   return out;
 }

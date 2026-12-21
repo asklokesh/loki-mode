@@ -14,7 +14,7 @@ import { providerOrgs } from "../db/people.ts";
 import { ensureOwnerTenant, tenantMoveLine } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
 import { backfill } from "../shipper/backfill.ts";
-import { removeRun } from "../db/prune.ts";
+import { applyRetention, removeRun } from "../db/prune.ts";
 import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
 import { reconcileDeadRuns } from "./reconcile.ts";
 import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
@@ -42,7 +42,16 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   // runs on this machine, as /v1/pr-state does). Off: no pass, no gh call, nothing written to pr_outcomes.
   const accState = opts.accuracy && opts.loopbackOnly ? accuracyState() : null;
   const accTick = (): Promise<AccuracyPass | null> => (accState ? accuracyTick(db, opts.ghImpl ?? defaultGh, accState) : Promise.resolve(null));
+  // #992: retention is applied at the start and once an hour; a failure is one line and the next hour tries again
+  let keptAt = 0;
+  const keep = (): void => {
+    if (!opts.tenancy || Date.now() - keptAt < 3_600_000) return;
+    keptAt = Date.now();
+    try { for (const p of applyRetention(sqlite)) process.stdout.write(`loki-control: retention removed ${Object.entries(p.removed).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ")} of ${p.org} from before ${p.before}\n`); } catch (err) { process.stderr.write(`loki-control: retention not applied: ${err instanceof Error ? err.message : String(err)}\n`); }
+  };
+  keep();
   const reconciler = setInterval(() => {
+    keep();
     try { reconcileDeadRuns(db); } catch { /* best effort */ }
     void accTick();
   }, 60_000);

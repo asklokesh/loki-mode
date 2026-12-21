@@ -300,6 +300,15 @@ export const teamRepos = sqliteTable("team_repos", {
   repo: text("repo").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.teamId, t.repo] }), index("team_repos_repo").on(t.orgId, t.repo)]);
 
+// How long an organisation keeps a kind of record (#992, db/prune.ts RETENTION_KINDS), set by its admin. No row: kept.
+export const retention = sqliteTable("retention", {
+  orgId: text("org_id").notNull(),
+  kind: text("kind").notNull(),
+  days: integer("days").notNull(),
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.kind] })]);
+
 // ---- Sign-in through an identity provider (#860, db/people.ts). One provider per organisation: OIDC or SAML. secret_ref names where the client secret is
 // (env:NAME or file:/path), never the secret. group_roles: JSON {group: role}; default_role null: a person in none of those groups is refused.
 export const ssoProviders = sqliteTable("sso_providers", {

@@ -242,11 +242,11 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   }
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
-    // Retention first, so a refused enqueue (a replay, a conflict, a full queue) still removes old rows (review N1): finished items and the queue's
-    // own actions rows older than LOKI_QUEUE_RETENTION_DAYS, 100 of each per enqueue (indexed on state and finished_at, and on ts).
+    // Retention first, so a refused enqueue (a replay, a conflict, a full queue) still removes old rows (review N1): finished items
+    // older than LOKI_QUEUE_RETENTION_DAYS, 100 per enqueue (indexed on state and finished_at). The audit rows of the queue are the admin's to keep or
+    // prune like every other (#992, db/prune.ts applyRetention).
     const cutoff = new Date(Date.parse(now) - lim.retentionDays * 86_400_000).toISOString();
     sqlite.query(`delete from queue_items where id in (select id from queue_items where state in ${TERMINAL} and finished_at < ? limit 100)`).run(cutoff);
-    sqlite.query("delete from actions where id in (select id from actions where ts < ? and kind like 'queue.%' limit 100)").run(cutoff);
     // review M3: the dedupe key is the caller's idempotency key for one item. It is remembered for finished items too, for as long as the row is
     // kept (LOKI_QUEUE_RETENTION_DAYS), so a replayed enqueue of an item that already ran answers with that item and creates nothing.
     if (key) {

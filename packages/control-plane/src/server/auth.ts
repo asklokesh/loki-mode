@@ -78,6 +78,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["PUT", "/v1/org/members/:user", "org:admin"],
   ["DELETE", "/v1/org/members/:user", "org:admin"],
   ["GET", "/v1/org/sign-in", "org:admin"],
+  ["GET", "/v1/org/retention", "org:admin"], // #992
+  ["PUT", "/v1/org/retention", "org:admin"],
   ["PUT", "/v1/org/sign-in", "machine"],
   ["DELETE", "/v1/org/sign-in", "machine"],
   ["DELETE", "/v1/session", "org:read"], // sign out: this token only

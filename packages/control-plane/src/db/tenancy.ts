@@ -9,6 +9,7 @@ import type { Db } from "./migrate.ts";
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { getProvider, removeProvider, setProvider } from "./people.ts";
+import { getRetention, RETENTION_KINDS, setRetention } from "./prune.ts";
 import { actions, apiTokens, askThreads, audit, campaigns, changes, memberships, orgs, projectRepos, projects, queueItems, runs, teamMembers, teamRepos, teams, users } from "./schema.ts";
 
 /** Tenancy is on unless LOKI_TENANCY turns it off (server and CLI). Off: only the owner token is answered and `loki control tenancy` refuses to write. */
@@ -391,6 +392,9 @@ export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH] 
                                                 People of the organisation sign in to the Hub at URL through their identity
                                                 provider; their groups can give them a role. The secret itself is never stored
   sign-in show <org> | remove <org>             What is set, with the addresses the provider asks for
+  retention <org> [--runs DAYS|keep] [--events DAYS|keep] [--audit DAYS|keep] [--facts DAYS|keep]
+                                                For how many days each kind of record is kept (counted from a run's last event); with no
+                                                option, what is set. Everything is kept until you say otherwise
   token create <name> --org ORG (--user USER | --role ROLE) [--scopes a,b] [--expires DAYS]
                                                 Create a token; it is printed once and stored only as a hash
   token list [--org ORG] [--all] [--json]       List tokens (never the token or its hash)
@@ -408,7 +412,7 @@ function positional(args: string[], valued: string[]): string[] {
 }
 
 // review 4 item 7: the commands that change the store, each recorded as one actions row (GET /v1/audit). Lists are not recorded.
-const CHANGING = new Set(["org create", "org repos", "team create", "team add", "team repos", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke", "sign-in set", "sign-in remove"]);
+const CHANGING = new Set(["org create", "org repos", "team create", "team add", "team repos", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke", "sign-in set", "sign-in remove", "retention"]);
 const osUser = (): string => { try { return userInfo().username || "unknown"; } catch { return "unknown"; } };
 
 /** Runs one tenancy command against an open store. Returns the exit code; writes only to out and err. A command that changes the store
@@ -417,12 +421,12 @@ const osUser = (): string => { try { return userInfo().username || "unknown"; } 
 export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string) => void; err: (s: string) => void }, at?: Date): number {
   let errText = "";
   const code = runTenancyInner(db, args, { out: io.out, err: (s) => { errText += s; io.err(s); } }, at);
-  const key = `${args[0] ?? ""} ${args[1] ?? ""}`;
+  const key = args[0] === "retention" ? (args.some((a) => a.startsWith("--") && a !== "--db") ? "retention" : "") : `${args[0] ?? ""} ${args[1] ?? ""}`;
   if (CHANGING.has(key) && (code === 0 || code === 1)) {
     const target = args.slice(2).filter((a, i, all) => !a.startsWith("--") && !all[i - 1]?.startsWith("--")).join("/").slice(0, 500);
     try {
-      const named = ["org", "team", "member", "sign-in"].includes(args[0]!) ? args[2] : opt(args, "--org"), org = named && db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, named)).get()?.id;
-      db.insert(actions).values({ orgId: org || ownerOrg(db), ts: (at ?? new Date()).toISOString(), actor: `cli:${osUser()}`, kind: `tenancy.${key.replace(/ (generate|new)$/, " create").replace(" ", ".")}`, target, result: code === 0 ? "ok" : "refused",
+      const named = args[0] === "retention" ? args[1] : ["org", "team", "member", "sign-in"].includes(args[0]!) ? args[2] : opt(args, "--org"), org = named && db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, named)).get()?.id;
+      db.insert(actions).values({ orgId: org || ownerOrg(db), ts: (at ?? new Date()).toISOString(), actor: `cli:${osUser()}`, kind: key === "retention" ? "retention.set" : `tenancy.${key.replace(/ (generate|new)$/, " create").replace(" ", ".")}`, target, result: code === 0 ? "ok" : "refused",
         detail: (code === 0 ? args.join(" ") : errText.trim()).slice(0, 2000) }).run();
     } catch { /* an audit failure never changes the command's result */ }
   }
@@ -445,6 +449,21 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
   for (const v of valued) { const i = rest.indexOf(v); if (i >= 0 && (rest[i + 1] === undefined || rest[i + 1]!.startsWith("--"))) { io.err(`loki tenancy: ${v} needs a value\n`); return 2; } }
   const pos = positional(rest, valued);
   try {
+    if (group === "retention" && verb) {
+      needOrg(db, verb);
+      const set: Record<string, unknown> = {};
+      for (let i = 0; i < rest.length; i += 2) {
+        const kind = rest[i]!.replace(/^--/, ""), v = rest[i + 1] ?? "";
+        if (rest[i] === "--db") continue;
+        if (!rest[i]!.startsWith("--") || !/^(keep|\d+)$/.test(v)) fail(`${rest[i]} needs a whole number of days, or keep`);
+        set[kind] = v === "keep" ? null : Number(v);
+      }
+      const no = Object.keys(set).length ? setRetention(db.$client, verb, set, `cli:${osUser()}`, at) : null;
+      if (no) fail(no);
+      const now = getRetention(db.$client, verb);
+      io.out(`${verb}: ${RETENTION_KINDS.map((k) => `${k} ${now[k] === null ? "kept" : `${now[k]} days`}`).join(", ")}\n`);
+      return 0;
+    }
     switch (`${group ?? ""} ${verb ?? ""}`) {
       case "org create": if (!pos[0]) break; createOrg(db, { id: pos[0], name: opt(rest, "--name"), at }); io.out(`Created organisation ${pos[0]}\n`); return 0;
       case "org list": {

@@ -443,6 +443,38 @@ await leg("#991 upgrade: a 12.0.0 store keeps every row, each one gets a tenant,
   eq([(await call(u, "GET", "/v1/runs", { tok: OWNER })).json.total, (await call(u, "GET", "/v1/whoami", { tok: OWNER })).json], [3, { kind: "owner", actor: "ana", org: "main" }], "the owner is let in, by name, and sees every run");
   u.close(); const again = captured.length; open().close(); eq(captured.slice(again).some((x) => x.includes("organisations are on")), false, "said once");
 });
+// #992. Plants (each alone, its leg red, then restored): prune.ts applyRetention with `<=` in place of `<` for each kind (the boundary); without org_id in
+// the runs query; KEPT_ACTIONS dropped; without its actions row; ingest.ts without the pastRetention line; events deleted for one run in part (last seq kept).
+await leg("#992 retention: kept by default; an admin sets days per kind; a record exactly that old stays and one a second older goes; another organisation's stays; each prune is an audit row", async () => {
+  const { applyRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db), sq = u.db.$client;
+  const NOW = new Date("2027-06-30T12:00:00.000Z"), ago = (days: number, more = 0) => new Date(NOW.getTime() - days * 86_400_000 - more).toISOString();
+  const ship = (source: string, run: string, repo: string, at: string, end = true) => call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source, run_id: run, events: [{ ...started(run, repo), ts: at }, ...(end ? [{ ...ev(run, 1, "run.completed", { verdict: "FAILED" }), ts: at }] : [])] } });
+  const act = (at: string, org: string, kind = "run.answer") => sq.query("insert into actions (ts, actor, kind, target, result, org_id) values (?, 'x', ?, ?, 'ok', ?)").run(at, kind, at, org);
+  for (const [src, repo] of [["sa", "acme/api"], ["sb", "beta/web"]] as const) { await ship(src, `${src}-exact`, repo, ago(90)); await ship(src, `${src}-older`, repo, ago(90, 1000)); await ship(src, `${src}-going`, repo, ago(400), false); }
+  for (const org of ["acme", "beta"]) { act(ago(30), org); act(ago(30, 1000), org); act(ago(300), org, "hub.queue_settings"); }
+  const left = () => [sq.query("select run_id from runs order by run_id").all().map((r: { run_id: string }) => r.run_id), sq.query("select count(*) n from actions where kind = 'run.answer'").get().n, sq.query("select count(*) n from actions where kind = 'hub.queue_settings'").get().n];
+  const all = left(); eq([applyRetention(sq, NOW), left()], [[], all], "nothing set: nothing goes");
+  eq([(await call(u, "GET", "/v1/org/retention", { tok: k.ada.token })).json, (await call(u, "PUT", "/v1/org/retention", { tok: k.alice.token, body: { runs: 1 } })).json.code], [{ org: "acme", retention: { runs: null, events: null, audit: null, facts: null } }, "scope_missing"], "read by an admin; a member sets nothing");
+  for (const bad of [{ runs: 0 }, { runs: 1.5 }, { logs: 3 }, {}]) eq((await call(u, "PUT", "/v1/org/retention", { tok: k.ada.token, body: bad })).status, 400, JSON.stringify(bad));
+  eq((await call(u, "PUT", "/v1/org/retention", { tok: k.ada.token, body: { runs: 90, audit: 30 } })).json.retention, { runs: 90, events: null, audit: 30, facts: null }, "set");
+  const done = applyRetention(sq, NOW); eq(done.map((d: { org: string; kind: string; removed: object }) => [d.org, d.kind, d.removed]), [["acme", "audit", { actions: 1, audit: 0 }], ["acme", "runs", { runs: 1, events: 2 }]], "what went");
+  eq(left(), [["sa-exact", "sa-going", "sb-exact", "sb-going", "sb-older"], 3, 2], "the exact ones, the run still going, the settings and beta's are all there");
+  const rows = sq.query("select actor, target, detail, org_id from actions where kind = 'retention.prune' order by id").all() as { actor: string; target: string; detail: string; org_id: string }[];
+  eq(rows.map((r) => [r.actor, r.target, r.org_id, r.detail]), [["service:retention", "audit", "acme", `removed 1 actions: older than 30 days (before ${ago(30)})`], ["service:retention", "runs", "acme", `removed 1 runs, 2 events: older than 90 days (before ${ago(90)})`]], "one audit row per prune");
+  eq([applyRetention(sq, NOW), sq.query("select count(*) n from actions where kind = 'retention.set' and result = 'ok' and actor = 'user:ada@acme'").get().n], [[], 1], "a second pass finds nothing and writes nothing; who set it is known"); u.close();
+});
+await leg("#992 retention of logs and facts: a finished run's log goes whole while its row and figures stay, a runner that still has it does not bring it back, and facts go by their own date", async () => {
+  const { applyRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client, old = new Date(Date.now() - 20 * 86_400_000).toISOString(), io = { out: (_: string) => {}, err: (_: string) => {} };
+  tenants(u.db); const body = (run: string, at: string) => ({ source: "s", run_id: run, events: [{ ...started(run, "acme/api"), ts: at }, { ...ev(run, 1, "cost", { usd: 1.5, input_tokens: 10, output_tokens: 1 }), ts: at }, { ...ev(run, 2, "run.completed", { verdict: "PARTIAL", cost_usd: 1.5 }), ts: at }] });
+  await call(u, "POST", "/v1/ingest", { tok: OWNER, body: body("old", old) }); await call(u, "POST", "/v1/ingest", { tok: OWNER, body: body("new", new Date().toISOString()) });
+  const row = () => sq.query("select verdict, cost_usd, tampered from runs where run_id = 'old'").get(), was = row();
+  sq.exec("create table knowledge_items (tenant text not null, id text not null, at text not null)"); for (const [t0, at] of [["acme", old], ["acme", new Date().toISOString()], ["beta", old]] as const) sq.query("insert into knowledge_items values (?, 'f', ?)").run(t0, at);
+  eq([ten.runTenancyCommand(u.db, ["retention", "acme", "--events", "10", "--facts", "10"], io), ten.runTenancyCommand(u.db, ["retention", "acme", "--events", "ten"], io), ten.runTenancyCommand(u.db, ["retention", "nobody"], io)], [0, 1, 1], "set from the command line");
+  eq(applyRetention(sq).map((d: { kind: string; removed: object }) => [d.kind, d.removed]), [["events", { events: 3, logs: 1 }], ["facts", { facts: 1 }]], "what went");
+  eq([row(), sq.query("select run_id, count(*) n from events group by run_id").all(), sq.query("select tenant from knowledge_items order by tenant").all().map((r: { tenant: string }) => r.tenant)], [was, [{ run_id: "new", n: 3 }], ["acme", "beta"]], "the row as it was, the other log whole, beta's fact there");
+  const again = await call(u, "POST", "/v1/ingest", { tok: OWNER, body: body("old", old) }); eq([again.status, again.json.accepted, again.json.expired, sq.query("select count(*) n from events where run_id = 'old'").get().n], [200, 0, 3, 0], "sent again: taken and dropped, so the runner stops sending it");
+  ten.runTenancyCommand(u.db, ["retention", "acme", "--events", "keep"], io); eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: body("old", old) })).json.accepted, 3, "kept again: it is taken again"); u.close();
+});
 await leg("a run id without its source finds the newest such run the caller may see, and another organisation's stays unknown", async () => {
   const u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db);
   for (const [s, repo, ts] of [["s1", "acme/api", "2026-12-01"], ["s2", "beta/web", "2026-12-02"]] as const) eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: s, run_id: "same", events: [{ ...started("same", repo), ts: `${ts}T00:00:00.000Z` }] } })).status, 200, "ingest");

@@ -29,6 +29,12 @@ const migrationsFolder = (): string => {
   return found;
 };
 
+/** True when the store has this table: one this version makes only with another feature, or an older store opened read-only. */
+export function hasTable(sqlite: Database, name: string): boolean {
+  const q = sqlite instanceof Database ? "select 1 x from sqlite_master where type = 'table' and name = ?" : "select 1 x from pg_tables where tablename = ? and schemaname = current_schema()";
+  return !!sqlite.query(q).get(name);
+}
+
 /** Opens a handle on the store without writing to it: no migration, no journal-mode change. */
 export function openReadOnly(store: string): Database {
   return isPgUrl(store) ? (new PgDatabase(store.trim(), { readonly: true }) as unknown as Database) : new Database(store, { readonly: true });
