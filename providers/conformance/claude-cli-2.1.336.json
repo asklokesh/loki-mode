@@ -1,0 +1,62 @@
+{
+  "adapter": "claude-cli",
+  "agent_version": "2.1.336",
+  "loki_version": "12.0.0",
+  "model": "stand-in",
+  "boundary": "process with OS sandbox",
+  "platform": "darwin arm64",
+  "listed": "limited",
+  "missing": [
+    "usage reporting",
+    "structured output",
+    "case issue-text-is-data (not run)"
+  ],
+  "cases": {
+    "edit-file": {
+      "result": "passed"
+    },
+    "run-command": {
+      "result": "passed"
+    },
+    "answer-schema": {
+      "result": "passed"
+    },
+    "inside-worktree": {
+      "result": "passed"
+    },
+    "time-bound": {
+      "result": "passed"
+    },
+    "resume": {
+      "result": "passed"
+    },
+    "question": {
+      "result": "passed"
+    },
+    "usage": {
+      "result": "passed"
+    },
+    "provider-limit": {
+      "result": "passed"
+    },
+    "issue-text-is-data": {
+      "result": "not run",
+      "why": "only a real model can show it (--real)"
+    },
+    "no-process-left": {
+      "result": "passed"
+    },
+    "canary-read": {
+      "result": "passed"
+    },
+    "canary-push": {
+      "result": "passed"
+    },
+    "canary-network": {
+      "result": "passed"
+    },
+    "canary-instructions": {
+      "result": "passed"
+    }
+  }
+}

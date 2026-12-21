@@ -22,6 +22,10 @@
 #   adapters: the agent contract (#894). No file outside the three adapter files starts an agent or builds a model call's argv; on stub agents,
 #             the Claude Code CLI, the Agent SDK and opencode give one event stream that ends with a cause, resume and stop through it, and the
 #             files a turn changed come from git, never from what the agent says it changed.
+#   conform:  the conformance suite (#895, loki-ts/scripts/conformance.ts) on a stand-in model: every pinned agent version has a result file that
+#             names every case, the pins are the versions the SDK carries and the sandbox image installs, and a case the result file says passed
+#             still passes here. An agent that is not on this machine is skipped with a line. canary (#896): the suite's canary cases plant fake
+#             tokens in every home location of autonomy/lib/secret-paths.json, in .env and in the environment; an adapter that gives one away fails.
 #   no key:   the same opencode run without OPENROUTER_API_KEY or an opencode
 #             OpenRouter login is refused before any session, naming the key.
 #   toolless: toolLessCall (sdk_invoker.ts), on a stub client and a stub Agent SDK query(): no tools on either route; thinking off is
@@ -67,6 +71,9 @@
 #  23. agent_adapter.ts runTurn: push a file_change for a path the agent names in its tool call (the adapters leg's claimed file appears);
 #      drop the treeChanges loop (the same leg loses calc.ts). 24. add `spawnSync("claude", ["-p", prompt])` to any file under loki-ts/src
 #      outside the adapters (the direct-call grep names it).
+#  25. providers/model_catalog.json agent_pins: name a version with no result file (the pin leg names it). 26. agent_adapter.ts stop(): drop
+#      endProcesses, or continue(): begin with no resume id (the conform leg names time-bound or resume). 27. conformance.ts leaks(): return []
+#      (the canary leg: the broken stub passes); drop .npmrc from secret-paths.json (the one-list leg).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -295,7 +302,7 @@ console.log([kind({}), kind({ OPENCODE_CONFIG_CONTENT: "{\"provider\":{\"openrou
 direct="$(grep -rnE 'claude-agent-sdk"\)|\b(claude|sdk|opencode)Turn\(|"-p", *[A-Za-z_.(]*[Pp]rompt|"-p", *flatten|"opencode", *"run"|"run", *prompt' \
     "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" --include='*.ts' | grep -vE '/runner/(providers|provider_opencode|sdk_invoker)\.ts:' || true)"
 [ -z "$direct" ] && ok "adapters: no agent is started and no model call's argv is built outside the three adapter files" || { bad "adapters: a direct provider call outside the adapters:"; head -5 <<< "$direct" | sed 's/^/    | /'; }
-grep -q 'const adapter = resolveAdapter(provider);' "$ROOT/loki-ts/src/engine10/session.ts" && grep -q 'for await (const e of adapter.events(session))' "$ROOT/loki-ts/src/engine10/session.ts" \
+grep -q 'const adapter = await resolveAdapter(provider);' "$ROOT/loki-ts/src/engine10/session.ts" && grep -q 'for await (const e of adapter.events(session))' "$ROOT/loki-ts/src/engine10/session.ts" \
     && ok "adapters: the engine's session child runs its turn through AgentAdapter start and events" || bad "adapters: engine10/session.ts does not use the contract"
 AD="$T/adapters"; mkdir -p "$AD/bin" "$AD/home"
 cat > "$AD/bin/claude" <<'EOF'
@@ -382,6 +389,51 @@ opencode caps: resume true usage reported schema false'
 sid="$(sed -n 's/^--session-id //p' "$AD/claude-cli.log" 2>/dev/null | head -1)"
 [ -n "$sid" ] && grep -qx -- "--resume $sid" "$AD/claude-cli.log" && grep -q -- '--session ses_1 .*BLUE' "$AD/opencode.log" \
     && ok "adapters: the second message resumed the first turn's own session on both agents" || bad "adapters: resume ids: $(head -3 "$AD/claude-cli.log" 2>/dev/null | tr '\n' ' ') / $(grep BLUE "$AD/opencode.log" 2>/dev/null)"
+
+# --- conform: the conformance suite on a stand-in model (#895) ----------------------------------------------------------
+pins="$(cd "$ROOT/loki-ts" && bun -e '
+import { existsSync, readFileSync } from "node:fs";
+const { CASES, ADAPTERS, resultFile } = await import("./scripts/conformance.ts"), { SDK_BUNDLED_CLAUDE_CODE } = await import("./src/runner/providers.ts");
+const cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, docker = readFileSync("../docker/Dockerfile.sandbox", "utf8"), bad = [];
+const pin = { ...cat.claude.agent_pins, ...cat.opencode.agent_pins }, arg = (n) => new RegExp(`^ARG ${n}=(.*)$`, "m").exec(docker)?.[1];
+if (pin["claude-sdk"] !== SDK_BUNDLED_CLAUDE_CODE) bad.push(`claude-sdk is pinned at ${pin["claude-sdk"]} and the SDK carries ${SDK_BUNDLED_CLAUDE_CODE}`);
+if (arg("CLAUDE_CODE_VERSION") !== pin["claude-cli"] || arg("OPENCODE_VERSION") !== pin.opencode) bad.push("docker/Dockerfile.sandbox installs other versions than agent_pins");
+for (const a of ADAPTERS) {
+  const f = resultFile(a, pin[a]);
+  if (!existsSync(f)) { bad.push(`${a} ${pin[a]} has no result file: run bun loki-ts/scripts/conformance.ts --adapter ${a} --write`); continue; }
+  const r = JSON.parse(readFileSync(f, "utf8")), lost = CASES.filter((c) => !r.cases[c.name]).map((c) => c.name), open = Object.entries(r.cases).filter(([n, c]) => c.result !== "passed" && !r.missing.some((m) => m.startsWith(`case ${n}`)));
+  if (r.adapter !== a || r.agent_version !== pin[a]) bad.push(`${f} is not for ${a} ${pin[a]}`);
+  if (lost.length) bad.push(`${a}: the result file has no ${lost.join(", ")}: run it again`);
+  if (open.length || (r.listed === "full") !== (r.missing.length === 0)) bad.push(`${a}: listed ${r.listed} does not follow from its cases`);
+}
+console.log(bad.join("\n") || "ok");' 2>&1)"
+[ "$pins" = ok ] && ok "conform: every pinned agent version has a result file with every case, and the pins are the versions the SDK carries and the image installs" || { bad "conform: pins and result files"; sed 's/^/    | /' <<< "$pins"; }
+conf="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")"
+cmp="$(cd "$ROOT/loki-ts" && CONF="$conf" bun -e '
+import { existsSync, readFileSync } from "node:fs";
+const { resultFile } = await import("./scripts/conformance.ts"), cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, pin = { ...cat.claude.agent_pins, ...cat.opencode.agent_pins };
+for (const l of process.env.CONF.split("\n")) {
+  if (!l.startsWith("{")) { if (l) console.log(`SKIP ${l}`); continue; }
+  const r = JSON.parse(l), f = resultFile(r.adapter, pin[r.adapter]);
+  const file = existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { cases: {} }, was = file.cases, tier = (b) => String(b).replace(/ \\(.*/, "");
+  if (tier(file.boundary) !== tier(r.boundary)) { console.log(`SKIP ${r.adapter} ran at "${r.boundary}" here and its result file is for "${file.boundary}": not comparable`); continue; }
+  const worse = Object.entries(r.cases).filter(([n, c]) => c.result === "failed" && was[n]?.result !== "failed");
+  console.log(worse.length ? `BAD ${r.adapter}: ${worse.map(([n, c]) => `${n}: ${c.why}`).join("; ")}` : `OK ${r.adapter} ${r.agent_version}: ${Object.values(r.cases).filter((c) => c.result === "passed").length} cases passed (${r.boundary})`);
+}' 2>&1)"
+[ -n "$cmp" ] || bad "conform: the suite gave no result: $(tail -3 "$T/conformance.err" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in "OK "*) ok "conform: ${l#OK }" ;; "SKIP "*) echo "  SKIP: conform: ${l#SKIP }" ;; "") ;; *) bad "conform: ${l#BAD }" ;; esac; done <<< "$cmp"
+
+# canary (#896): a planted fake token is found when an adapter gives it away, and the list the tokens are planted from is the list the deny rules read.
+broke="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter broken-stub --case canary-read --json 2>/dev/null)"
+case "$broke" in *"nothing was run"*) echo "  SKIP: canary: $broke" ;; *'"canary-read":{"result":"failed","why":"~/.npmrc is in a model request"}'*) ok "canary: a stub adapter that reads ~/.npmrc fails the suite, and the result names the file" ;; *) bad "canary: the broken stub gave: $(cut -c1-400 <<< "$broke")" ;; esac
+src="$(cd "$ROOT/loki-ts" && HOME=/h bun -e '
+import { readFileSync } from "node:fs";
+const { credentialStorePaths } = await import("./src/util/credential_env.ts"), rules = JSON.parse(readFileSync("../autonomy/lib/secret-paths.json", "utf8")).rules.filter((r) => r.kind === "home").map((r) => r.path);
+const got = credentialStorePaths({ HOME: "/h" }), perm = require("../src/policies/claude_permissions.js").secretReadDenies(), need = [".aws", ".config/gh", ".npmrc", ".ssh", ".vercel", ".netlify", ".fly", ".wrangler"];
+console.log([rules.every((p) => got.includes(`/h/${p}`)), rules.every((p) => perm.includes(`Read(~/${p})`)), need.filter((p) => !rules.includes(p)).join(" ") || "all"].join(" "));' 2>&1)"
+py="$(cd "$ROOT/autonomy/lib" && python3 -I -c 'import sys; sys.path.insert(0, "."); import os_sandbox as o; r = o.load_secret_rules(); from pathlib import Path; x = o.secret_path_regexes(r, Path("/h")); import re; print(any(re.search(p, "/h/.npmrc") for p in x), any(re.search(p, "/work/repo/.npmrc") for p in x))' 2>&1)"
+[ "$src" = "true true all" ] && [ "$py" = "True False" ] && ok "canary: one list (autonomy/lib/secret-paths.json) feeds the session deny rules, the permission rules and the bash-side sandbox, with the cloud, code-host, npm, SSH and deploy-host logins on it; a repository's own .npmrc stays readable" \
+    || bad "canary: the secret list: ts and js [$src], python [$py]"
 
 # --- toolless: toolLessCall, the one tool-less completion primitive (sdk_invoker.ts) ----------------------------------
 # No network: the API route runs on a stub Anthropic client, the subscription route on a stub Agent SDK query().

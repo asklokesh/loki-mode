@@ -11,6 +11,19 @@ and the red-main warning; a push is not "done" until `git ls-remote origin refs/
 the local HEAD. `scripts/release.sh` runs no test gate: run `bash scripts/local-ci.sh` before
 cutting a release.
 
+The adapters are held to the conformance suite. `tests/min/providers-supported.sh` runs its cases on a
+stand-in model for every pinned agent version (`agent_pins` in `providers/model_catalog.json`) and fails
+when a pin has no result file in `providers/conformance/`. After bumping an agent version, and once per
+release for the cases only a real model can show, run it and commit the result files:
+
+```
+bun loki-ts/scripts/conformance.ts --adapter all --write          # stand-in model, no spend
+bun loki-ts/scripts/conformance.ts --adapter all --real --write   # release only: spends a few dollars a model
+```
+
+An adapter reads "full" only when every case passed, the real-model ones included; otherwise "limited",
+with the missing capabilities and cases named.
+
 After a release ships, run post-release distribution validation:
 - npm: `npm pack loki-mode@<VERSION>`, untar, run `bash package/bin/loki version`
 - Docker: `docker pull asklokesh/loki-mode:<VERSION>`, `docker run --rm <img> version`,

@@ -11,6 +11,11 @@
         "capabilities": ["stream-json", "permission-mode", "model-alias", "advisor"],
         "_comment": "Qualified CLI range for doctor. min_version is a hard floor (doctor fails below it). qualified_version is the newest release the compat probe has passed; a newer CLI warns as unqualified. Bump qualified_version only after the compat probe passes on the new release."
       },
+      "agent_pins": {
+        "_comment": "The agent version each adapter was last put through the conformance suite on (loki-ts/scripts/conformance.ts); providers/conformance/<adapter>-<version>.json holds the result. tests/min/providers-supported.sh fails when a pin has no result file, so a bump here means a rerun. claude-sdk is the Claude Code the pinned Agent SDK carries; claude-cli is what docker/Dockerfile.sandbox installs.",
+        "claude-cli": "2.1.336",
+        "claude-sdk": "2.1.336"
+      },
       "latest_planning": "claude-opus-5-5",
       "latest_development": "claude-sonnet-5-5",
       "latest_fast": "claude-haiku-5-5",
@@ -109,6 +114,9 @@
       ]
     },
     "opencode": {
+      "agent_pins": {
+        "opencode": "1.18.9"
+      },
       "effort": {"flag": "--variant", "levels": ["low", "medium", "high"], "default": "medium", "cli": "opencode 1.18.9", "_comment": "Verified from opencode run --help (--variant: provider-specific reasoning effort). A model entry may carry its own effort block, which wins over this provider default."},
       "latest_planning": "openrouter/deepseek/deepseek-v3.2",
       "latest_development": "openrouter/deepseek/deepseek-v3.2",

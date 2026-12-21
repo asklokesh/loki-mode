@@ -73,21 +73,28 @@ WORKDIR /opt/cli-install
 # with `claude --version` so a broken install fails the build instead of
 # shipping silently.
 #
-# NOTE: claude is installed WITHOUT --ignore-scripts (unlike the optional
-# CLIs below). The current @anthropic-ai/claude-code package fetches a
+# NOTE: claude is installed WITHOUT --ignore-scripts (unlike opencode
+# below). The current @anthropic-ai/claude-code package fetches a
 # platform-native binary in its postinstall; with --ignore-scripts the `claude`
 # launcher installs but fails at runtime ("claude native binary not installed"),
 # which is precisely the silent-broken-install this validation now blocks. The
 # single-stage Dockerfile likewise installs claude without --ignore-scripts.
 # This is the official Anthropic package (trusted source), so running its
-# postinstall is acceptable; the optional opencode install below keeps
+# postinstall is acceptable; the opencode install below keeps
 # --ignore-scripts as defense in depth.
-RUN npm install -g @anthropic-ai/claude-code \
+#
+# Both agents are pinned to the versions the conformance suite passed them on
+# (agent_pins in providers/model_catalog.json; tests/min/providers-supported.sh
+# holds the two equal).
+ARG CLAUDE_CODE_VERSION=2.1.336
+RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
     && claude --version
 
-# opencode CLI (model-agnostic, OpenRouter via OPENROUTER_API_KEY) - install if available
-RUN npm install -g opencode-ai --ignore-scripts 2>/dev/null || \
-    echo "opencode CLI not available on npm, will need manual install"
+# opencode CLI (model-agnostic). A session on opencode runs only in this image,
+# so a failed install fails the build instead of shipping an image without it.
+ARG OPENCODE_VERSION=1.18.9
+RUN npm install -g opencode-ai@${OPENCODE_VERSION} --ignore-scripts \
+    && opencode --version
 
 #-------------------------------------------------------------------------------
 # Stage 2: Runtime - Minimal production image
@@ -172,6 +179,11 @@ COPY --from=builder /usr/local/bin/bun /usr/local/bin/bun
 # Create symlinks for node binaries
 RUN ln -sf /usr/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm 2>/dev/null || true \
     && ln -sf /usr/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx 2>/dev/null || true
+
+# opencode's launcher finds its platform binary beside its own real path, so it is
+# linked into the node_modules copied above instead of copied out of it.
+RUN ln -sf /usr/lib/node_modules/opencode-ai/bin/opencode /usr/bin/opencode \
+    && opencode --version
 
 # Validate the Claude CLI is on PATH and runnable in the runtime stage. This
 # fails the build if the copy above did not land a working binary, preventing a
