@@ -931,9 +931,9 @@ export const RESPOND_MARK = "<!-- loki-respond -->";
 export const reviewMark = (id: number): string => `<!-- loki-respond-review:${id} -->`;
 /** A held reply settles its item for the PR head it was tried at (so no event can make Loki retry it at that head, its own reply included);
  *  once the branch moves, the item is open again. */
-/** In a held reply to a thread: the newest comment the attempt had read, so words written while it worked open the thread again. */
 /** What the answer to "does this reply ask for a change" is remembered under: the thread and its newest reply, so a later one is asked about anew. */
 export const againKey = (root: number, reply: number): string => `thread:${root}:${reply}`;
+/** In a held reply to a thread: the newest comment the attempt had read, so words written while it worked open the thread again. */
 export const readMark = (id: number): string => `<!-- loki-respond-read:${id} -->`;
 export const heldMark = (head: string, reviewId?: number): string => reviewId === undefined ? `<!-- loki-respond-held:${head} -->` : `<!-- loki-respond-held-review:${reviewId}:${head} -->`;
 /** The three item kinds that are answered in the pull request conversation carry their settle key in the reply. */
@@ -1007,16 +1007,22 @@ export async function openReviewComments(gh: GhClient, repo: string, num: number
   const repliesTo = (test: (b: string) => boolean) => new Set(all.filter((c) => c.in_reply_to_id && test(String(c.body ?? ""))).map((c) => Number(c.in_reply_to_id)));
   const fixed = repliesTo((b) => addressed(b)), answered = repliesTo((b) => settles(b)), words = new Map<number, string[]>(), newest = new Map<number, number>(), again = new Map<number, { key: string; words: string }>();
   // What people with write access said later in a thread is always read with its comment. Words the last attempt had not read open a held thread again, unless they were judged to ask for nothing (`seen`, #875); a bot's never do.
+  // That holds for an attempt at an earlier head too: a person who says "I will do this myself" pushes next, and neither the words nor the push may start a run.
   for (const root of new Set(all.filter((c) => c.in_reply_to_id).map((c) => Number(c.in_reply_to_id)))) {
     const thread = all.filter((c) => Number(c.in_reply_to_id) === root); newest.set(root, Math.max(...thread.map((c) => Number(c.id))));
-    const read = Math.max(0, ...thread.filter((c) => heldAt(String(c.body ?? ""))).map((c) => Number(/<!-- loki-respond-read:(\d+) -->/.exec(String(c.body))?.[1] ?? c.id)));
+    const tried = o.head === undefined ? [] : thread.filter((c) => String(c.body ?? "").includes("<!-- loki-respond-held:"));
+    const read = Math.max(0, ...tried.map((c) => Number(/<!-- loki-respond-read:(\d+) -->/.exec(String(c.body))?.[1] ?? c.id)));
     const unread: { id: number; body: string }[] = [];
     for (const c of thread) {
       const b = String(c.body ?? ""), login = String(c.user?.login ?? ""); if (b.trim() === "" || b.includes(LOKI_TEXT) || c.user?.type === "Bot" || (o.canWrite && !(await o.canWrite(login)))) continue;
       words.set(root, [...(words.get(root) ?? []), b]); if (Number(c.id) > read) unread.push({ id: Number(c.id), body: b });
     }
     const key = againKey(root, Math.max(0, ...unread.map((u) => u.id)));
-    if (!unread.length || fixed.has(root) || !answered.has(root) || o.seen?.has(key)) continue;
+    if (!unread.length || fixed.has(root) || !tried.length) continue;
+    if (o.seen?.has(key)) {
+      answered.add(root); // still undone, and the person's to do
+      continue;
+    }
     answered.delete(root);
     again.set(root, { key, words: unread.map((u) => u.body).join("\n\n") });
   }

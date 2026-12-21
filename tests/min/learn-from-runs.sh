@@ -803,7 +803,8 @@ case "$res" in *PASS*) ;; *) bad "knowledge driver printed no legs: $(head -3 <<
 
 # REVIEW THREAD OPENED AGAIN (#875): a person's reply in a thread Loki could not settle is judged like a plain comment before any run starts, and the answer
 # "asks for nothing" is remembered until someone writes again; a reply that asks for something runs, a call that failed waits. No model call, no network. Planted
-# faults (each seen red, then restored): pr_lessons.ts respondToReview asks for kind "comment" only (r1 runs a fix); openReviewComments ignores `seen` (r2 asks again).
+# faults (each seen red, then restored): pr_lessons.ts respondToReview asks for kind "comment" only (r1 runs a fix); openReviewComments ignores `seen` (r2 asks again), or reads only
+# replies held at the current head (r4 and r5 run a fix for work the person has done).
 cat > "$T/again.ts" <<'EOF'
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -812,14 +813,14 @@ const dir = `${root}/repo`, env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AU
 mkdirSync(dir, { recursive: true });
 const g = (...a: string[]): string => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", env }).trim();
 g("init", "-q", "-b", "main"); writeFileSync(`${dir}/a.ts`, "export const a = 1;\n"); g("add", "a.ts"); g("commit", "-q", "-m", "base"); g("checkout", "-q", "-b", "loki/e10-orig"); g("remote", "add", "origin", "https://github.com/acme/calc.git");
-const head = g("rev-parse", "HEAD"), seenFile = `${root}/seen.json`;
+let head = g("rev-parse", "HEAD"); const tried = head, seenFile = `${root}/seen.json`;
 type C = { id: number; body: string; user: { login: string }; in_reply_to_id?: number; path?: string; html_url?: string };
 let later: C[] = [];
 const gh = async (args: string[]) => {
   const a = args.join(" "), J = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
   if (a === "api repos/acme/calc/pulls/5") return J({ head: { ref: "loki/e10-orig", sha: head }, state: "open", user: { login: "lokibot" }, mergeable: true });
   if (a === "api --paginate repos/acme/calc/issues/5/comments") return J([{ id: 1, user: { login: "lokibot" }, body: "<!-- loki-receipt -->\n- Verify: `loki verify e10-orig`\n" }]);
-  if (a === "api --paginate repos/acme/calc/pulls/5/comments") return J([{ id: 11, body: "rename x to y", path: "a.ts", user: { login: "alice" } }, { id: 12, in_reply_to_id: 11, body: `Loki could not finish.\n${m.heldMark(head)}${m.readMark(11)}`, user: { login: "lokibot" } }, ...later]);
+  if (a === "api --paginate repos/acme/calc/pulls/5/comments") return J([{ id: 11, body: "rename x to y", path: "a.ts", user: { login: "alice" } }, { id: 12, in_reply_to_id: 11, body: `Loki could not finish.\n${m.heldMark(tried)}${m.readMark(11)}`, user: { login: "lokibot" } }, ...later]);
   if (a.startsWith("api graphql")) return J({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
   if (a === "api --paginate repos/acme/calc/pulls/5/reviews") return J([]);
   if (a === "api repos/acme/calc/collaborators/alice/permission") return J({ permission: "write" });
@@ -837,12 +838,15 @@ out.rx = await go(null); // the call failed: no run, asked again next time
 out.r1 = await go("none"); out.r2 = await go("change"); // remembered: not asked again
 const all = await m.openReviewComments(gh, "acme/calc", 5, { head, canWrite: async () => true, seen: new Set(JSON.parse(readFileSync(seenFile, "utf8")).none) });
 out.left = `open=${all.open.length} held=${all.held.map((c: { id: number }) => c.id).join()}`; // still undone, and a person's to do
+const push = (n: number): void => { writeFileSync(`${dir}/b.ts`, `export const b = ${n};\n`); g("add", "b.ts"); g("commit", "-q", "-m", `by hand ${n}`); head = g("rev-parse", "HEAD"); };
+push(1); out.r4 = await go("change"); // the person pushed what they said they would do: the answer still stands
+writeFileSync(seenFile, "{}"); push(2); out.r5 = await go("none"); // pushed before Loki looked: the reply is judged first, no run
 later.push({ id: 14, in_reply_to_id: 11, body: "actually, please rename it to total", user: { login: "alice" } });
 out.r3 = await go("change");
 console.log(JSON.stringify(out));
 EOF
 mkdir -p "$T/again"; r="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" T_AGAIN="$T/again" bun "$T/again.ts" 2>&1 | tail -1)"
-want='{"r0":"asked=0 fixes=0 unjudged=0 reads=-","rx":"asked=1 fixes=0 unjudged=1 reads=true","r1":"asked=1 fixes=0 unjudged=0 reads=true","r2":"asked=0 fixes=0 unjudged=0 reads=-","left":"open=0 held=11","r3":"asked=1 fixes=1 unjudged=0 reads=true"}'
-[ "$r" = "$want" ] && ok "review thread opened again: a reply that asks for nothing starts no run and is remembered, one that asks runs, a failed judgment waits" || bad "review thread opened again gave: $r"
+want='{"r0":"asked=0 fixes=0 unjudged=0 reads=-","rx":"asked=1 fixes=0 unjudged=1 reads=true","r1":"asked=1 fixes=0 unjudged=0 reads=true","r2":"asked=0 fixes=0 unjudged=0 reads=-","left":"open=0 held=11","r4":"asked=0 fixes=0 unjudged=0 reads=-","r5":"asked=1 fixes=0 unjudged=0 reads=true","r3":"asked=1 fixes=1 unjudged=0 reads=true"}'
+[ "$r" = "$want" ] && ok "review thread opened again: a reply that asks for nothing starts no run and is remembered, also after the person pushes, one that asks runs, a failed judgment waits" || bad "review thread opened again gave: $r"
 
 finish
