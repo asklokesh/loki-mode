@@ -87,7 +87,7 @@ to be run, so it is not done here.
 | `review` | HIDE | bash | Standalone code review with quality gates | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `dashboard` | FOLD | bash | Operations UI server | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `mcp` | HIDE | bash | Launch the MCP server (stdio) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
-| `acp` | HIDE | bash | Run Loki as an ACP agent | kept: the one exception (plan 8.2); ported in 13.0 Core |
+| `acp` | HIDE | bun | Run Loki as an ACP agent | kept: the one exception (plan 8.2); ported in 13.0 Core (`loki-ts/src/commands/acp.ts`; the Python agent stays runnable from the v12.1.0 tag) |
 | `pause` | FOLD | both | Pause after the current session | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `resume` | FOLD | both | Resume a paused or interrupted run | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `cancel` | FOLD | both | Cancel the active Loki 10 run at the next stage boundary | deleted in 12.2 Launch if it has no stored run (owed: the check below) |

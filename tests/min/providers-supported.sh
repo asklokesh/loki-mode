@@ -25,6 +25,8 @@
 #   protocol: #941. The Agent Client Protocol client on a stub agent (fixtures/acp/agent.ts): version 1 only, text chunks put together into whole messages,
 #             every permission request granted, no file taken from a file event, the history an agent sends again on a load left out, the turn's tokens from
 #             the agent's own report with the gap named, no session outside a container; and the stub passes the conformance cases through the client.
+#   editor:   #942. `loki acp` on the raw protocol, its label for every way a run ends, a cancel, and one run from a stand-in editor (fixtures/acp/editor.ts)
+#             through the engine on the stub claude.
 #   conform:  the conformance suite (#895, loki-ts/scripts/conformance.ts) on a stand-in model: every pinned agent version has a result file that
 #             names every case, the pins are the versions the SDK carries and the sandbox image installs, and a case the result file says passed
 #             still passes here. An agent that is not on this machine is skipped with a line. canary (#896): the suite's canary cases plant fake
@@ -86,6 +88,8 @@
 #      31. sdk_stream_parser.ts: drop answered.add (the answered leg is empty). 32. put "claude-haiku-5-5" back into features/tournament.ts.
 #  33. provider_acp.ts: drop `live &&` (the protocol leg's second turn starts with "history:"); let hello.protocolVersion be anything (the version leg);
 #      return "cancelled" from grant (made.txt is never written); drop "usageGap" (the caps line).
+#  34. commands/acp.ts editorLabel: read the outcome word before the exit code (the forged leg reads VERIFIED); answeredBeforeEnd: return stream as it is
+#      (the raw leg gets no answers).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -462,6 +466,38 @@ host stub sessions run only in: container (asked for process). Nothing was run.
 masked true'
 [ "$pc" = "$want_pc" ] && ok "protocol: version 1 only; whole messages, granted commands, the turn's tokens, files from git and none from a file event; a loaded session's history is not taken as this turn's; nothing outside a container" \
     || { bad "protocol: the client on the stub agent gave:"; diff <(printf '%s\n' "$want_pc") <(printf '%s\n' "$pc") | sed 's/^/    | /'; }
+
+# --- editor: `loki acp`, Loki as an agent for an editor (#942) ----------------------------------------------------------------
+# What docs/acp-editors.md promises, on the raw protocol: version 1, no saved sessions, attached files, no login asked; an unknown method and a broken line
+# are answered; stdin may end before the answers are out; no port is opened (the command takes no option that would).
+ED="$T/editor"; mkdir -p "$ED/repo"
+raw="$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}' 'not json' '{"jsonrpc":"2.0","id":2,"method":"nope"}' '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"gone","prompt":[]}}' | bash "$ROOT/bin/loki" acp 2>/dev/null)"; rc=$?
+raw="$(RAW="$raw" bun -e 'const by = Object.fromEntries(process.env.RAW.split("\n").map((l) => JSON.parse(l)).map((m) => [String(m.id), m])), r = by["1"]?.result ?? {}; console.log([r.protocolVersion, r.agentCapabilities?.loadSession, r.agentCapabilities?.promptCapabilities?.embeddedContext, r.authMethods?.length, by["2"]?.error?.code, by["null"]?.error?.code, by["3"]?.error?.code].join(" "));' 2>&1)"
+[ "$rc" -eq 0 ] && [ "$raw" = "1 false true 0 -32601 -32700 -32002" ] && ok "editor: loki acp answers as docs/acp-editors.md says, and an unknown method, a broken line and an unknown session get their error" || bad "editor: capabilities rc=$rc got [$raw]"
+cat > "$ED/fake" <<'EOF'
+#!/usr/bin/env bash
+echo "args: $*"
+say() { echo "Outcome:    $1"; exit "$2"; }
+case "$*" in
+    *hang*) exec sleep 60 ;; *proved*) say VERIFIED 0 ;; *there*) say "ALREADY DONE" 0 ;; *tested*) say TESTED 6 ;; *open*) say "NOT PROVEN" 6 ;; *cap*) say STOPPED 3 ;;
+    *asks*) say "NEEDS ANSWER" 4 ;; *stalled*) say FAILED 5 ;; *forged*) say VERIFIED 1 ;; *refused*) echo "loki: not inside a git repository"; exit 2 ;;
+esac
+EOF
+chmod +x "$ED/fake"
+edit() { env LOKI_ACP_LOKI="$ED/fake" bun "$ROOT/tests/min/fixtures/acp/editor.ts" "$ROOT/bin/loki" "$ED/repo" "$@" 2>&1; }
+labels=""; for p in proved there tested open cap asks stalled forged refused; do labels="$labels$p=$(edit "$p" | sed -n 's/^label: //p');"; done
+[ "$labels" = "proved=VERIFIED;there=NOT PROVEN;tested=TESTED;open=NOT PROVEN;cap=NOT PROVEN;asks=NOT PROVEN;stalled=FAILED;forged=FAILED;refused=NOT PROVEN;" ] \
+    && ok "editor: every way a run ends reads as one of the four labels, and output that says VERIFIED under a failing exit code does not raise it" || bad "editor labels: $labels"
+grep -q 'args: quick --brief=-h' <<< "$(edit "-h")" && ok "editor: a prompt that starts with a dash is the task, never an option" || bad "editor: a dash prompt: $(edit "-h" | head -3)"
+hung="$(edit hang cancel | tail -2 | tr '\n' ' ')"
+[ "$hung" = "label: none stop: cancelled " ] && ok "editor: cancel stops the run and the prompt ends as cancelled" || bad "editor cancel: $hung"
+# One run end to end: the stand-in editor, loki acp, loki quick, the engine on the stub claude.
+cp -R "$FIX/repo/." "$ED/repo/"; git -C "$ED/repo" init -q -b main; git -C "$ED/repo" config user.name e2e; git -C "$ED/repo" config user.email e2e@example.invalid
+git -C "$ED/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$ED/repo" commit -q -m base
+ran="$(env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_PROVIDER PATH="$FIX/bin:$PATH" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" E2E_STUB_MODE=done E2E_STUB_LOG="$ED/stub.log" LOKI_E10_PLAN=1 \
+    LOKI_RECEIPT_SIGNING_KEY_FILE="$ED/k.pem" ${TO[@]+"${TO[@]}"} bun "$ROOT/tests/min/fixtures/acp/editor.ts" "$ROOT/bin/loki" "$ED/repo" "add a multiply(a, b) function to calc.ts" 2>&1)"
+grep -qx 'label: VERIFIED' <<< "$ran" && grep -qx 'stop: end_turn' <<< "$ran" && grep -q 'Label: VERIFIED\.' <<< "$ran" && [ -s "$ED/stub.log" ] \
+    && ok "editor: one run from a stand-in editor through the engine ends with its label in the editor" || { bad "editor end to end:"; tail -4 <<< "$ran" | cut -c1-1200 | sed 's/^/    | /'; }
 
 # --- conform: the conformance suite on a stand-in model (#895) ----------------------------------------------------------
 pins="$(cd "$ROOT/loki-ts" && bun -e '

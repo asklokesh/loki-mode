@@ -11983,8 +11983,9 @@ main() {
             exit 2
             ;;
         acp)
-            # ACP agent over stdio; stdout is protocol-only. See docs/acp-editors.md.
-            LOKI_ACP_LOKI="${LOKI_ACP_LOKI:-$_LOKI_SCRIPT_DIR/loki}" exec python3 "$_LOKI_SCRIPT_DIR/acp-agent.py"
+            # Bun-only (loki-ts/src/commands/acp.ts); bin/loki routes here only when bun is absent.
+            echo "loki acp needs the Bun runtime (install bun, then start it again from your editor)" >&2
+            exit 2
             ;;
         migrate)
             # CLI consolidation (Phase B): 'migrate' -> 'modernize migrate'.

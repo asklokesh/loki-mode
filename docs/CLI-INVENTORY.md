@@ -73,7 +73,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | dashboard | autonomy/loki | FOLD | code only | Overlaps Control Plane | loki control open |
 | config | autonomy/loki | KEEP | code only | Mixed legacy keys |  |
 | mcp | autonomy/loki | HIDE | code only | Engine-neutral |  |
-| acp | autonomy/loki | HIDE | code only | Engine-neutral |  |
+| acp | loki-ts/src/cli.ts | HIDE | code only | Engine-neutral |  |
 | stop | autonomy/loki | KEEP | test suite | Session control |  |
 | pause | bun route, bash fallthrough | FOLD | code only | Session control; Bun writes the Loki 10 run request, bash keeps the legacy PAUSE file | loki stop --graceful |
 | resume | bun route, bash fallthrough | FOLD | code only | Session control; Bun clears a Loki 10 pause, bash keeps the legacy resume | loki start |

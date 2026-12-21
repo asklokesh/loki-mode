@@ -395,6 +395,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runClaim(rest);
     }
 
+    case "acp": {
+      const { runAcp } = await import("./commands/acp.ts");
+      return runAcp(rest);
+    }
+
     case "deploy": {
       const { runDeploy } = await import("./ship/deploy.ts");
       return runDeploy(rest);

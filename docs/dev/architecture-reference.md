@@ -472,7 +472,7 @@ Caller columns count matching lines of the text `loki <name>` (followed by a cha
 | dashboard | bash | 0 | 5 | 41 | 5 |
 | config | bash | 0 | 2 | 27 | 2 |
 | mcp | bash | 0 | 0 | 12 | 1 |
-| acp | bash | 0 | 0 | 0 | 1 |
+| acp | bun | 0 | 0 | 0 | 1 |
 | stop | bash | 0 | 3 | 37 | 7 |
 | pause | both | 0 | 2 | 7 | 1 |
 | resume | both | 0 | 6 | 26 | 1 |
@@ -564,7 +564,7 @@ Caller columns count matching lines of the text `loki <name>` (followed by a cha
 
 ### Dead-code candidates (bash commands with weak or no callers)
 Every listed command has a registry entry, so "no registry route" yields none. By callers:
-- Zero callers in bin, ts and aut: `acp` and `voice`. `voice` is a stub that prints "planned for a future release" and exits 0 (case `voice)` in `autonomy/loki`): the strongest removal candidate. `acp` is not dead: its case label execs `autonomy/acp-agent.py` and it is documented in `docs/acp-editors.md` and `docs/CLI-REFERENCE.md`; it only has no internal caller.
+- Zero callers in bin, ts and aut: `acp` and `voice`. `voice` is a stub that prints "planned for a future release" and exits 0 (case `voice)` in `autonomy/loki`): the strongest removal candidate. `acp` is not dead: it is `loki-ts/src/commands/acp.ts` (the Python agent it replaced is in the v12.1.0 tag) and it is documented in `docs/acp-editors.md` and `docs/CLI-REFERENCE.md`; it only has no internal caller.
 - One caller: `backup`, `secrets` (its case branch calls `cmd_secrets "$@"`), `watchdog`, `open`.
 - Two callers: `restore`, `models`, `import`, `council`.
 - Three callers: `keys` (all in ts), `cancel`, `logs`, `factory`, `agents`, `dogfood`.
