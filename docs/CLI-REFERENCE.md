@@ -21,6 +21,16 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki stop` | Stop execution immediately, or at the next stage boundary with --graceful |
 | `loki undo` | Plan or apply an undo of a run |
 | `loki deploy` | Deploy the built product |
+| `loki deploy environments` | What is in preview, staging and production of each target |
+| `loki deploy to` | Move a build to preview, staging or production |
+| `loki deploy yes` | Say yes to a target, by a named person |
+| `loki deploy holds` | What a named person must answer for in a change |
+| `loki deploy approve` | Answer a hold, as the approver named for it |
+| `loki deploy secrets` | Values a deploy needs, kept outside every agent session |
+| `loki deploy database` | Create the database of an environment |
+| `loki deploy rollback` | Take the last deploy of an environment back, code and data |
+| `loki deploy incident` | Link an incident to the build that caused it |
+| `loki deploy history` | Every deploy, check and rollback |
 | `loki doctor` | System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes) |
 | `loki config` | Manage configuration |
 | `loki config show` | Show config |
