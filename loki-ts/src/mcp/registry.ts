@@ -17,8 +17,15 @@ export function allTools(): readonly ToolDef[] {
 function unique(tools: readonly ToolDef[]): readonly ToolDef[] {
   const seen = new Set<string>();
   const out: ToolDef[] = [];
-  for (const t of tools) { if (seen.has(t.name)) throw new Error(`tool ${t.name} is registered twice`); seen.add(t.name); out.push(t); }
-  for (const t of out) if (!t.trusted && !t.untrusted) throw new Error(`tool ${t.name} is not classified: give it untrusted keys (it returns stored or external text) or mark it trusted (a payload Loki computed)`);
+  for (const t of tools) {
+    if (seen.has(t.name))
+      throw new Error(`tool ${t.name} is registered twice`);
+    seen.add(t.name);
+    out.push(t);
+  }
+  for (const t of out)
+    if (!t.trusted && !t.untrusted)
+      throw new Error(`tool ${t.name} is not classified: give it untrusted keys (it returns stored or external text) or mark it trusted (a payload Loki computed)`);
   return out;
 }
 

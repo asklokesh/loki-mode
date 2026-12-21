@@ -14,11 +14,16 @@ const { StdioClientTransport } = await import(join(SDK, "client/stdio.js"));
 const { StreamableHTTPClientTransport } = await import(join(SDK, "client/streamableHttp.js"));
 const src = (p: string) => import(join(ROOT, "loki-ts/src", p));
 const VERSION = readFileSync(join(ROOT, "VERSION"), "utf8").trim();
-
 const leg = (name: string, f: () => void | Promise<void>): Promise<void> => Promise.resolve().then(f).then(() => console.log(`PASS ${name}`), (e: Error) => console.log(`FAIL ${name}: ${String(e?.message ?? e).replace(/\s+/g, " ").slice(0, 900)}`));
-const ok = (c: unknown, w: string): void => { if (!c) throw new Error(w); };
+const ok = (c: unknown, w: string): void => { if (!c)
+  throw new Error(w); };
 let n = 0;
-const proj = (): string => { const d = join(W, `p${++n}`); mkdirSync(d, { recursive: true }); return d; };
+const proj = (): string => {
+  const d = join(W, `p${++n}`);
+  mkdirSync(d, { recursive: true });
+  return d;
+};
+
 type Rec = Record<string, any>;
 
 async function open(cwd: string, extraArgs: string[] = [], env: Record<string, string> = {}) {
@@ -28,16 +33,24 @@ async function open(cwd: string, extraArgs: string[] = [], env: Record<string, s
   await c.connect(t);
   return c;
 }
-async function call(c: any, name: string, args: Rec = {}): Promise<{ isError: boolean; obj: Rec; text: string }> {
+
+async function call(c: any, name: string, args: Rec = {}): Promise<{
+  isError: boolean;
+  obj: Rec;
+  text: string;
+}> {
   const r = await c.callTool({ name, arguments: args });
   const text = r.content?.[0]?.text ?? "";
   let obj: Rec = {};
-  try { obj = JSON.parse(text); } catch { /* not json */ }
+  try {
+    obj = JSON.parse(text);
+  }
+  catch { /* not json */ }
   ok(r.structuredContent?.result === text, `${name}: structuredContent.result differs from the text`);
   return { isError: r.isError === true, obj, text };
 }
-const git = (cwd: string, ...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8" });
 
+const git = (cwd: string, ...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8" });
 const serverJson = JSON.parse(readFileSync(join(ROOT, "server.json"), "utf8"));
 const jsonTools: string[] = serverJson._meta["io.modelcontextprotocol.registry/publisher-provided"].tools;
 
@@ -57,7 +70,10 @@ await leg("the running server lists exactly the tools server.json names, and the
     const info = c.getServerVersion();
     ok(info?.name === "loki-mode" && info?.version === VERSION, `serverInfo is ${JSON.stringify(info)}`);
     ok((await c.listResources()).resources.length === 3 && (await c.listPrompts()).prompts.length === 2, "3 resources and 2 prompts are not offered");
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
 
 // ---- The result contract ----
@@ -71,7 +87,8 @@ await leg("an error is an error result with a code and a hint; stored text moves
     ok((await call(c, "no_such_tool", {})).isError, "an unknown tool is not an error result");
     const upd = await call(c, "loki_task_queue_update", { task_id: "task-9999" });
     ok(upd.isError && upd.obj.code === "not_found", `update of a missing queue: ${upd.text}`);
-    for (let i = 0; i < 30; i++) ok(!(await call(c, "loki_task_queue_add", { title: `task ${i}`, description: "x".repeat(60) })).isError, "add failed");
+    for (let i = 0; i < 30; i++)
+      ok(!(await call(c, "loki_task_queue_add", { title: `task ${i}`, description: "x".repeat(60) })).isError, "add failed");
     const l = await call(c, "loki_task_queue_list");
     ok(!l.isError && l.obj.untrusted === true && l.obj.notice && Array.isArray(l.obj.untrusted_content?.tasks), `list is not marked untrusted: ${l.text.slice(0, 200)}`);
     ok(l.obj.truncated === true && l.obj.returned_tasks < 30 && l.obj.total_tasks === 30 && Buffer.byteLength(l.text) <= 1500, `list was not cut to the cap: ${Buffer.byteLength(l.text)} bytes, ${JSON.stringify({ t: l.obj.truncated, r: l.obj.returned_tasks, total: l.obj.total_tasks })}`);
@@ -79,7 +96,10 @@ await leg("an error is an error result with a code and a hint; stored text moves
     ok(t.obj.success === true && /^task-\d{4}$/.test(t.obj.task_id) && t.obj.untrusted === undefined, "a trusted payload was marked untrusted");
     const empty = await call(c, "mem_search", { query: "nothing" });
     ok(!empty.isError && empty.obj.untrusted === undefined && empty.obj.results.length === 0, `an empty retrieval is not a plain success: ${empty.text}`);
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
 
 // ---- Paths ----
@@ -96,7 +116,10 @@ await leg("a path outside the project is refused: a symlink hopping out of it, a
     ok(s.isError && s.obj.code === "access_denied", `a path outside the project was read: ${s.text}`);
     const v = await call(c, "loki_v10_status", { repo_path: "/" });
     ok(v.isError || v.obj.error, `repo_path / was accepted: ${v.text}`);
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
 
 // ---- Task queue, state and project tools ----
@@ -144,7 +167,10 @@ await leg("task queue add, list, update; state, project status, completion claim
     const byKey = am.agents.find((a: Rec) => a.measured === false), real = am.agents.find((a: Rec) => a.cost_usd === 0.002);
     ok(byKey && byKey.cost_usd === null && byKey.input_tokens === null, "an unmeasured record must read null, never zero");
     ok(real && real.input_tokens === 0 && real.measured === undefined, "a measured record with a zero field must stay as it is");
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
 
 // ---- Memory ----
@@ -180,9 +206,18 @@ await leg("memory: capture, search, get, timeline, retrieve, store a pattern, co
     ok(JSON.parse(readFileSync(join(d, ".loki/memory/index.json"), "utf8")).total_memories >= 4, "the index was not kept");
     const stats = (await call(c, "loki_state_get")).obj.untrusted_content.memory_stats;
     ok(stats.episodic_count >= 4 && stats.semantic_pattern_count >= 2, `memory stats: ${JSON.stringify(stats)}`);
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
   const off = await open(proj(), [], { LOKI_MEMORY_CAPTURE_DISABLED: "true" });
-  try { const r = await call(off, "loki_memory_capture_session_summary", { goal: "g" }); ok(r.isError && r.obj.code === "disabled", `capture was not refused: ${r.text}`); } finally { await off.close(); }
+  try {
+    const r = await call(off, "loki_memory_capture_session_summary", { goal: "g" });
+    ok(r.isError && r.obj.code === "disabled", `capture was not refused: ${r.text}`);
+  }
+  finally {
+    await off.close();
+  }
 });
 
 // ---- Read-only ----
@@ -197,7 +232,10 @@ await leg("--read-only offers exactly the 20 read tools and writes no event and 
     await call(c, "loki_state_get");
     await new Promise((r) => setTimeout(r, 400));
     ok(!existsSync(join(d, ".loki/events")) && !existsSync(join(d, ".loki/learning")), `read-only wrote ${existsSync(join(d, ".loki")) ? readdirSync(join(d, ".loki")).join(",") : "nothing"}`);
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
   const w = proj();
   const c2 = await open(w);
   try {
@@ -206,7 +244,10 @@ await leg("--read-only offers exactly the 20 read tools and writes no event and 
     ok(existsSync(join(w, ".loki/events/pending")) && readdirSync(join(w, ".loki/events/pending")).length >= 2 && existsSync(join(w, ".loki/learning/signals")), "a normal server left no tool-call event or learning signal");
     const ev = JSON.parse(readFileSync(join(w, ".loki/events/pending", readdirSync(join(w, ".loki/events/pending"))[0]!), "utf8"));
     ok(ev.type === "command" && ev.source === "mcp" && ev.payload.tool_name === "loki_state_get", `event shape: ${JSON.stringify(ev)}`);
-  } finally { await c2.close(); }
+  }
+  finally {
+    await c2.close();
+  }
 });
 
 // ---- Runs: bin/loki is stood in for ----
@@ -253,45 +294,88 @@ sleep 1
     // A clean git repository of its own (the folder above holds .loki run files, which a seal would see as changes).
     const g = proj();
     process.chdir(g);
-    git(g, "init", "-q"); writeFileSync(join(g, "a.txt"), "1\n"); git(g, "add", "a.txt"); git(g, "commit", "-qm", "init");
+    git(g, "init", "-q");
+    writeFileSync(join(g, "a.txt"), "1\n");
+    git(g, "add", "a.txt");
+    git(g, "commit", "-qm", "init");
     ok(sealDiff(g, "x").error?.includes("no changes to seal"), "a clean tree was sealed");
-    const d2 = d; d = g; void d2;
-    writeFileSync(join(d, "a.txt"), "2\n"); writeFileSync(join(d, "new.txt"), "n\n");
+    const d2 = d;
+    d = g;
+    void d2;
+    writeFileSync(join(d, "a.txt"), "2\n");
+    writeFileSync(join(d, "new.txt"), "n\n");
     const seal = sealDiff(d, "change a");
     ok(seal.run_id === "e10-seal-1" && seal.verdict === "VERIFIED" && seal.verdict_is_verified === true && seal.not_proven[0] === "the tests" && existsSync(seal.receipt_path), `seal: ${JSON.stringify(seal)}`);
     ok(seal.sealed_ref === "refs/loki/seal/e10-seal-1" && git(d, "rev-parse", "--verify", "-q", seal.sealed_ref).status === 0, "the sealed ref is not in the user repo");
     ok(readFileSync(join(d, "a.txt"), "utf8") === "2\n" && git(d, "status", "--porcelain").stdout.includes("a.txt"), "the user's tree was touched");
     ok(sealDiff(d, "-bad").error?.includes("invalid intent"), "an intent starting with - was accepted");
-  } finally { process.chdir(here); setLokiBin(null); }
+  }
+  finally {
+    process.chdir(here);
+    setLokiBin(null);
+  }
 });
 
 // ---- The deterministic fast check ----
 await leg("loki_verify_fast runs the fast_verify engine and returns its verdict as JSON", async () => {
   const d = proj();
-  git(d, "init", "-q"); writeFileSync(join(d, "a.ts"), "export const a = 1;\n"); git(d, "add", "a.ts"); git(d, "commit", "-qm", "i");
+  git(d, "init", "-q");
+  writeFileSync(join(d, "a.ts"), "export const a = 1;\n");
+  git(d, "add", "a.ts");
+  git(d, "commit", "-qm", "i");
   const c = await open(d);
   try {
     const r = await call(c, "loki_verify_fast", { path: d });
     ok(!r.isError && ["PASS", "FAIL", "INCONCLUSIVE"].includes(r.obj.verdict) && Array.isArray(r.obj.untrusted_content?.findings ?? r.obj.findings) && r.obj.files_scanned >= 1, `verify_fast: ${r.text.slice(0, 300)}`);
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
 
 // ---- Control Plane data tools ----
 await leg("control plane tools: only GETs on allowlisted paths, ids and artifacts checked before any request, no token or address in a result, no redirect followed", async () => {
   const cp = await src("mcp/tools_cp.ts");
-  const seen: { url: string; auth: string | undefined }[] = [];
+  const seen: {
+    url: string;
+    auth: string | undefined;
+  }[] = [];
   let leakedTo = 0;
-  const other = createServer((_q, r) => { leakedTo++; r.end("{}"); });
+  const other = createServer((_q, r) => {
+    leakedTo++;
+    r.end("{}");
+  });
   await new Promise<void>((res) => other.listen(0, "127.0.0.1", () => res()));
   const hub = createServer((q, r) => {
     seen.push({ url: q.url ?? "", auth: q.headers.authorization });
-    if (q.url?.startsWith("/v1/redirect")) { r.writeHead(302, { location: `http://127.0.0.1:${(other.address() as any).port}/x` }); r.end(); return; }
-    if (q.url?.startsWith("/v1/runs/s1/r1/artifact/receipt.json")) { r.end('{"verdict":"VERIFIED"}'); return; }
-    if (q.url?.startsWith("/v1/runs/s1/r1")) { r.setHeader("content-type", "application/json"); r.end(JSON.stringify({ source_id: "s1", run_id: "r1", verdict: "VERIFIED", cost_usd: 0.25, repo_path: "/secret/path", note: `see http://127.0.0.1:${(hub.address() as any).port}/x with Bearer abc123tok` })); return; }
-    if (q.url?.startsWith("/v1/runs/s1/r2")) { r.end(JSON.stringify({ source_id: "s1", run_id: "r2", verdict: "FAILED", cost_usd: 0.75 })); return; }
-    if (q.url?.startsWith("/v1/repos")) { r.end(JSON.stringify({ repos: ["a/b", "c/d", 7], paths: ["/x"] })); return; }
-    if (q.url?.startsWith("/v1/stats")) { r.end(JSON.stringify({ total: 3 })); return; }
-    r.writeHead(404); r.end('{"error":"nope"}');
+    if (q.url?.startsWith("/v1/redirect")) {
+      r.writeHead(302, { location: `http://127.0.0.1:${(other.address() as any).port}/x` });
+      r.end();
+      return;
+    }
+    if (q.url?.startsWith("/v1/runs/s1/r1/artifact/receipt.json")) {
+      r.end('{"verdict":"VERIFIED"}');
+      return;
+    }
+    if (q.url?.startsWith("/v1/runs/s1/r1")) {
+      r.setHeader("content-type", "application/json");
+      r.end(JSON.stringify({ source_id: "s1", run_id: "r1", verdict: "VERIFIED", cost_usd: 0.25, repo_path: "/secret/path", note: `see http://127.0.0.1:${(hub.address() as any).port}/x with Bearer abc123tok` }));
+      return;
+    }
+    if (q.url?.startsWith("/v1/runs/s1/r2")) {
+      r.end(JSON.stringify({ source_id: "s1", run_id: "r2", verdict: "FAILED", cost_usd: 0.75 }));
+      return;
+    }
+    if (q.url?.startsWith("/v1/repos")) {
+      r.end(JSON.stringify({ repos: ["a/b", "c/d", 7], paths: ["/x"] }));
+      return;
+    }
+    if (q.url?.startsWith("/v1/stats")) {
+      r.end(JSON.stringify({ total: 3 }));
+      return;
+    }
+    r.writeHead(404);
+    r.end('{"error":"nope"}');
   });
   await new Promise<void>((res) => hub.listen(0, "127.0.0.1", () => res()));
   const url = `http://127.0.0.1:${(hub.address() as any).port}`, TOKEN = "tok-123456";
@@ -301,7 +385,8 @@ await leg("control plane tools: only GETs on allowlisted paths, ids and artifact
     ok(g.verdict === "VERIFIED" && g.repo_path === undefined && !JSON.stringify(g).includes(TOKEN) && !JSON.stringify(g).includes(url) && g.note.includes("[cp]") && g.note.includes("Bearer [redacted]"), `run get: ${JSON.stringify(g)}`);
     ok(seen[0]!.auth === `Bearer ${TOKEN}`, "the token was not sent to the Hub");
     const before = seen.length;
-    for (const bad of [["../x", "r1"], ["s1", "r/1"], ["", "r1"]] as const) ok((await cp.runGet(mk(), bad[0], bad[1])).error === "invalid source_id or run_id", `id ${bad.join("/")} reached the Hub`);
+    for (const bad of [["../x", "r1"], ["s1", "r/1"], ["", "r1"]] as const)
+      ok((await cp.runGet(mk(), bad[0], bad[1])).error === "invalid source_id or run_id", `id ${bad.join("/")} reached the Hub`);
     ok((await cp.runArtifact(mk(), "s1", "r1", "../../etc/passwd")).error === "artifact is not on the allowlist" && (await cp.runArtifact(mk(), "s1", "r1", "evidence/x.png")).error?.includes("binary"), "an artifact off the allowlist was read");
     ok((await cp.runEvents(mk(), "s1", "r1", -1, 5000)).error === "limit must be 1..1000" && (await cp.runsSearch(mk(), { limit: 0 })).error === "limit must be 1..200" && (await cp.runsSearch(mk(), { since: "yesterday" })).error?.includes("ISO"), "argument limits");
     ok((await cp.cpCost(mk(), "day;drop")).error === "invalid group", "group checked");
@@ -317,7 +402,11 @@ await leg("control plane tools: only GETs on allowlisted paths, ids and artifact
     ok(rd.error && leakedTo === 0, `a redirect was followed (${leakedTo} requests reached the other host): ${JSON.stringify(rd)}`);
     ok((await new cp.CpClient({ env: { HOME: join(W, "nohome") } }).get("/v1/stats")).error === "control plane is not configured for this MCP server", "an unconfigured client asked somewhere");
     ok((await new cp.CpClient({ env: { LOKI_CONTROL_URL: "http://127.0.0.1:1", LOKI_CONTROL_TOKEN: TOKEN } }).get("/v1/stats")).error === "control plane request failed", "a refused connection leaked its text");
-  } finally { hub.close(); other.close(); }
+  }
+  finally {
+    hub.close();
+    other.close();
+  }
 });
 
 // ---- Magic ----
@@ -326,16 +415,19 @@ await leg("magic: list, get and stats read the registry; tokens are observed fro
   const d = proj();
   mkdirSync(join(d, ".loki/magic"), { recursive: true });
   writeFileSync(join(d, ".loki/magic/registry.json"), JSON.stringify({ version: "1", updated_at: "2026-12-01", components: [
-    { name: "Button", description: "A click target", tags: ["ui", "form"], targets: ["react"], debate_passed: true, debate_result: { score: 8 } },
-    { name: "Card", description: "A box", tags: ["ui"], targets: ["both"], deprecated: true },
-  ] }));
+      { name: "Button", description: "A click target", tags: ["ui", "form"], targets: ["react"], debate_passed: true, debate_result: { score: 8 } },
+      { name: "Card", description: "A box", tags: ["ui"], targets: ["both"], deprecated: true },
+    ] }));
   mkdirSync(join(d, "src"), { recursive: true });
   writeFileSync(join(d, "src/index.css"), ":root { --color-primary: #553DE9; --radius: 8px; }\nbody { font-family: Inter, sans-serif; border-radius: 8px; box-shadow: 0 1px 2px #000; }\n");
   writeFileSync(join(d, "src/A.tsx"), 'export const A = () => <div className="p-4 gap-2 text-[#ff0000]"/>;\n');
   mkdirSync(join(d, "node_modules/x"), { recursive: true });
   writeFileSync(join(d, "node_modules/x/s.css"), ":root { --skip: #123456; }");
   const calls: string[][] = [];
-  mg.setLokiRunner((args: string[]) => { calls.push(args); return { status: 0, stdout: '{"name":"Foo"}', stderr: "" }; });
+  mg.setLokiRunner((args: string[]) => {
+    calls.push(args);
+    return { status: 0, stdout: '{"name":"Foo"}', stderr: "" };
+  });
   const here = process.cwd();
   process.chdir(d);
   try {
@@ -353,33 +445,41 @@ await leg("magic: list, get and stats read the registry; tokens are observed fro
     ok(t.loki_magic_generate({ name: "Foo", target: "react", placement: "src/components/Foo.tsx", description: "d", tags: ["a", "b"] }).ok === true, "a good placement was refused");
     ok(JSON.stringify(calls[0]) === JSON.stringify(["magic", "generate", "Foo", "--target", "react", "--description", "d", "--placement", "src/components/Foo.tsx", "--tags", "a,b"]), `generate argv: ${JSON.stringify(calls[0])}`);
     ok(t.loki_magic_generate({ name: "Foo", target: "vue", placement: "" }).ok === false, "a bad target was accepted");
-    t.loki_magic_update({ name: "Foo", force: true, spec_update: "" }); t.loki_magic_debate({ name: "Foo", rounds: 2, personas: null });
+    t.loki_magic_update({ name: "Foo", force: true, spec_update: "" });
+    t.loki_magic_debate({ name: "Foo", rounds: 2, personas: null });
     ok(JSON.stringify(calls[1]) === JSON.stringify(["magic", "update", "--name", "Foo", "--force"]) && JSON.stringify(calls[2]) === JSON.stringify(["magic", "debate", "Foo", "--rounds", "2"]), `update and debate argv: ${JSON.stringify(calls.slice(1))}`);
     ok(t.loki_magic_update({ name: "Foo", spec_update: "new" }).ok === false && t.loki_magic_debate({ name: "Foo", rounds: 0 }).ok === false && t.loki_magic_debate({ name: "Foo", rounds: 1, personas: ["x"] }).ok === false, "an unsupported option was passed on");
     mg.setLokiRunner(() => ({ status: 3, stdout: "", stderr: "boom" }));
     ok(t.loki_magic_update({ name: "Foo" }).returncode === 3, "a failing loki was not reported");
-  } finally { process.chdir(here); }
+  }
+  finally {
+    process.chdir(here);
+  }
 });
 
 // ---- Code tools ----
 await leg("graph query asks graphify from the repo root and says so when there is no graph; code search and its stats go through the ChromaDB client (a stand-in client module)", async () => {
   const cc = await src("mcp/tools_code.ts");
   const d = proj();
-  const bin = join(W, "bin"); mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "graphify"), '#!/bin/sh\nif [ "$1" = query ]; then echo "answer to: $2 (budget $4) in $(pwd | sed \'s|.*/||\')"; fi\n'); chmodSync(join(bin, "graphify"), 0o755);
+  const bin = join(W, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "graphify"), '#!/bin/sh\nif [ "$1" = query ]; then echo "answer to: $2 (budget $4) in $(pwd | sed \'s|.*/||\')"; fi\n');
+  chmodSync(join(bin, "graphify"), 0o755);
   const path0 = process.env.PATH!;
   process.env.PATH = `${bin}:${path0}`;
   try {
     const t = Object.fromEntries(cc.CODE_TOOLS.map((x: Rec) => [x.name, x.run]));
     const none = t.loki_graph_query({ question: "who calls f", budget: 100, path: d });
     ok(none.ok === false && none.hint.includes("no knowledge graph found") && none.hint.includes("graphify"), `no graph: ${JSON.stringify(none)}`);
-    mkdirSync(join(d, "graphify-out"), { recursive: true }); writeFileSync(join(d, "graphify-out/graph.json"), "{}");
+    mkdirSync(join(d, "graphify-out"), { recursive: true });
+    writeFileSync(join(d, "graphify-out/graph.json"), "{}");
     const a = t.loki_graph_query({ question: "who calls f", budget: 100, path: d });
     ok(a.ok === true && a.answer.startsWith("answer to: who calls f (budget 100) in p") && a.tokens_estimate === Math.floor(a.answer.length / 4) && a.budget === 100 && a.source.includes("graphify"), `graph answer: ${JSON.stringify(a)}`);
     writeFileSync(join(bin, "graphify"), "#!/bin/sh\nexit 0\n");
     ok(t.loki_graph_query({ question: "q", budget: 1, path: d }).ok === false, "an empty answer was a success");
     // ChromaDB: a stand-in `chromadb` module on PYTHONPATH, so the real subprocess path runs.
-    const py = join(W, "pychroma/chromadb"); mkdirSync(py, { recursive: true });
+    const py = join(W, "pychroma/chromadb");
+    mkdirSync(py, { recursive: true });
     writeFileSync(join(py, "__init__.py"), `class _Col:
     def count(self): return 2
     def get(self, limit=None, include=None): return {"metadatas": [{"file": "a.py", "language": "python", "type": "function"}, {"file": "b.sh", "language": "shell", "type": "section"}]}
@@ -398,12 +498,27 @@ class HttpClient:
       ok(s.total === 1 && s.results[0].file === "autonomy/a.py" && s.results[0].relevance === 0.75 && s.results[0].preview.length === 503 && s.results[0].preview.endsWith("..."), `code search: ${JSON.stringify(s).slice(0, 400)}`);
       const st = t.loki_code_search_stats();
       ok(st.total_chunks === 2 && st.unique_files === 2 && st.by_language.python === 1 && st.by_type.section === 1, `code stats: ${JSON.stringify(st)}`);
-    } finally { if (pp === undefined) delete process.env.PYTHONPATH; else process.env.PYTHONPATH = pp; }
+    }
+    finally {
+      if (pp === undefined)
+        delete process.env.PYTHONPATH;
+      else
+        process.env.PYTHONPATH = pp;
+    }
     process.env.PYTHONPATH = join(W, "nothing-here");
     let err: Rec | null = null;
-    try { t.loki_code_search({ query: "q", n_results: 3 }); } catch (e) { err = e as Rec; }
+    try {
+      t.loki_code_search({ query: "q", n_results: 3 });
+    }
+    catch (e) {
+      err = e as Rec;
+    }
     ok(err?.code === "unavailable" && String(err.hint).includes("index-codebase"), `without a ChromaDB the call must say so: ${err?.code}`);
-  } finally { process.env.PATH = path0; delete process.env.PYTHONPATH; }
+  }
+  finally {
+    process.env.PATH = path0;
+    delete process.env.PYTHONPATH;
+  }
 });
 
 // ---- Managed memory ----
@@ -415,9 +530,19 @@ await leg("loki_memory_redact is refused unless managed memory is on; with it, o
   ok(bad.error?.includes("512") && (await mem.redactMemoryVersions("(", "all", {}, {})).error?.includes("invalid regex") && (await mem.redactMemoryVersions("x", "team", {}, {})).error?.includes("invalid scope"), "argument checks");
   const redacted: string[] = [];
   const client = {
-    stores: async function* () { yield { id: "s1", scope: "user" }; yield { id: "s2", scope: "org" }; },
-    versions: async function* (id: string) { yield { id: `${id}-v1`, content: "my secret key" }; yield { id: `${id}-v2`, content: "harmless" }; },
-    redact: async (s: string, v: string) => { if (v === "s2-v1") throw new Error("denied"); redacted.push(`${s}/${v}`); },
+    stores: async function* () {
+      yield { id: "s1", scope: "user" };
+      yield { id: "s2", scope: "org" };
+    },
+    versions: async function* (id: string) {
+      yield { id: `${id}-v1`, content: "my secret key" };
+      yield { id: `${id}-v2`, content: "harmless" };
+    },
+    redact: async (s: string, v: string) => {
+      if (v === "s2-v1")
+        throw new Error("denied");
+      redacted.push(`${s}/${v}`);
+    },
   };
   const r = await mem.redactMemoryVersions("secret", "all", {}, client);
   ok(r.scanned === 4 && r.redacted_count === 1 && redacted[0] === "s1/s1-v1" && r.errors.length === 1 && r.errors[0].memory_version_id === "s2-v1", `redact: ${JSON.stringify(r)}`);
@@ -442,8 +567,15 @@ await leg("--transport http binds loopback, serves /mcp, and refuses a request w
       await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${s.port}/mcp`), { requestInit: { headers: { authorization: "Bearer s3cret-token" } } }));
       ok((await c.listTools()).tools.length === jsonTools.length, "the http server does not list the same tools");
       ok((await call(c, "loki_task_queue_add", { title: "h", description: "d" })).obj.task_id === "task-0001", "a call over http");
-    } finally { await c.close(); }
-  } finally { await s.close(); process.chdir(here); }
+    }
+    finally {
+      await c.close();
+    }
+  }
+  finally {
+    await s.close();
+    process.chdir(here);
+  }
 });
 
 // ---- loki mcp install ----
@@ -452,7 +584,18 @@ await leg("loki mcp install merges the loki-mode entry, backs up, is idempotent,
   const d = proj(), home = join(W, "home-i");
   mkdirSync(join(d, ".cursor"), { recursive: true });
   writeFileSync(join(d, ".cursor/mcp.json"), JSON.stringify({ mcpServers: { other: { command: "x" } }, keep: 1 }));
-  const quiet = (f: () => number): number => { const o = process.stdout.write, e = process.stderr.write; process.stdout.write = (() => true) as any; process.stderr.write = (() => true) as any; try { return f(); } finally { process.stdout.write = o; process.stderr.write = e; } };
+  const quiet = (f: () => number): number => {
+    const o = process.stdout.write, e = process.stderr.write;
+    process.stdout.write = (() => true) as any;
+    process.stderr.write = (() => true) as any;
+    try {
+      return f();
+    }
+    finally {
+      process.stdout.write = o;
+      process.stderr.write = e;
+    }
+  };
   ok(quiet(() => runInstall(["--client", "cursor"], d, home)) === 0, "install failed");
   const cfg = JSON.parse(readFileSync(join(d, ".cursor/mcp.json"), "utf8"));
   ok(cfg.keep === 1 && cfg.mcpServers.other.command === "x" && cfg.mcpServers["loki-mode"].command === "npx" && JSON.stringify(cfg.mcpServers["loki-mode"].args) === '["-y","loki-mode","mcp"]', `merged config: ${JSON.stringify(cfg)}`);

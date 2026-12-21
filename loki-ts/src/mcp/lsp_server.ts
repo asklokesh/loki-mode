@@ -13,7 +13,13 @@ export const LSP_SERVER_OPTIONS: ServerOptions = {
   contract: false,
 };
 
-export interface LspServeArgs { transport: "stdio" | "http"; port: number; writeDiagnostics?: boolean; checkSymbols?: boolean; root?: string | null }
+export interface LspServeArgs {
+  transport: "stdio" | "http";
+  port: number;
+  writeDiagnostics?: boolean;
+  checkSymbols?: boolean;
+  root?: string | null;
+}
 
 /** Serve until the client closes (stdio) or the process is told to stop (http); every language server started is shut down on the way out. */
 export async function serveLsp(a: LspServeArgs): Promise<number> {
@@ -26,7 +32,12 @@ export async function serveLsp(a: LspServeArgs): Promise<number> {
     return 0;
   }
   if (a.writeDiagnostics) {
-    try { process.stdout.write(`${JSON.stringify(await writeDiagnosticsArtifact(root ?? process.cwd()))}\n`); } finally { await cleanupAllClients(); }
+    try {
+      process.stdout.write(`${JSON.stringify(await writeDiagnosticsArtifact(root ?? process.cwd()))}\n`);
+    }
+    finally {
+      await cleanupAllClients();
+    }
     return 0;
   }
   const stop = async (): Promise<void> => { await cleanupAllClients(); };
@@ -36,10 +47,16 @@ export async function serveLsp(a: LspServeArgs): Promise<number> {
     if (a.transport === "http") {
       const s = await serveHttp(a.port, LSP_SERVER_OPTIONS);
       process.stderr.write(`loki mcp lsp: listening on http://127.0.0.1:${s.port}/mcp (${process.env["LOKI_MCP_AUTH_TOKEN"] ? "bearer token required" : "loopback only, no token"})\n`);
-      await new Promise<void>((resolve) => { process.once("SIGINT", resolve); process.once("SIGTERM", resolve); });
+      await new Promise<void>((resolve) => {
+        process.once("SIGINT", resolve);
+        process.once("SIGTERM", resolve);
+      });
       await s.close();
       return 0;
     }
     return await serveStdio(LSP_SERVER_OPTIONS);
-  } finally { await stop(); }
+  }
+  finally {
+    await stop();
+  }
 }

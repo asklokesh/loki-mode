@@ -12,21 +12,29 @@ const { Client } = await import(join(SDK, "client/index.js"));
 const { StdioClientTransport } = await import(join(SDK, "client/stdio.js"));
 type Rec = Record<string, any>;
 const leg = (name: string, f: () => void | Promise<void>): Promise<void> => Promise.resolve().then(f).then(() => console.log(`PASS ${name}`), (e: Error) => console.log(`FAIL ${name}: ${String(e?.message ?? e).replace(/\s+/g, " ").slice(0, 900)}`));
-const ok = (c: unknown, w: string): void => { if (!c) throw new Error(w); };
+const ok = (c: unknown, w: string): void => { if (!c)
+  throw new Error(w); };
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
 // The stand-in server is reached through a stub binary named like the real one.
-const stubBin = join(W, "bin"); mkdirSync(stubBin, { recursive: true });
+const stubBin = join(W, "bin");
+mkdirSync(stubBin, { recursive: true });
 writeFileSync(join(stubBin, "typescript-language-server"), `#!/bin/sh\nexec ${process.execPath} ${join(ROOT, "tests/min/fixtures/fake-lsp.js")} "$@"\n`);
 chmodSync(join(stubBin, "typescript-language-server"), 0o755);
 const base = `${dirname(process.execPath)}:/usr/bin:/bin`;
 const PATH_WITH = `${stubBin}:${base}`, PATH_WITHOUT = base;
-
-const project = join(W, "proj"); mkdirSync(join(project, "src"), { recursive: true }); mkdirSync(join(project, ".git"), { recursive: true });
+const project = join(W, "proj");
+mkdirSync(join(project, "src"), { recursive: true });
+mkdirSync(join(project, ".git"), { recursive: true });
 writeFileSync(join(project, "package.json"), "{}");
-const f = (n: string, text: string): string => { const p = join(project, "src", n); writeFileSync(p, text); return p; };
+const f = (n: string, text: string): string => {
+  const p = join(project, "src", n);
+  writeFileSync(p, text);
+  return p;
+};
+
 const good = f("good.ts", "export const x = 1;\n"), bad = f("bad.ts", "BAD\nWARN here\n");
-f("notes.txt", "hi"); f("m.go", "package m");
+f("notes.txt", "hi");
+f("m.go", "package m");
 
 async function open(path: string, cwd = project, extra: string[] = []) {
   const t = new StdioClientTransport({ command: join(ROOT, "bin/loki"), args: ["mcp", "lsp", ...extra], cwd, stderr: "pipe", env: { ...(process.env as Record<string, string>), PATH: path, LOKI_TS_ENTRY: join(ROOT, "loki-ts/dist/loki.js"), LOKI_CONTROL: "0", LOKI_TELEMETRY_DISABLED: "true" } });
@@ -34,15 +42,35 @@ async function open(path: string, cwd = project, extra: string[] = []) {
   await c.connect(t);
   return c;
 }
-async function call(c: any, name: string, args: Rec = {}): Promise<{ isError: boolean; obj: Rec; text: string }> {
+
+async function call(c: any, name: string, args: Rec = {}): Promise<{
+  isError: boolean;
+  obj: Rec;
+  text: string;
+}> {
   const r = await c.callTool({ name, arguments: args });
   const text = r.content?.[0]?.text ?? "";
-  let obj: Rec = {}; try { obj = JSON.parse(text); } catch { /* not json */ }
+  let obj: Rec = {};
+  try {
+    obj = JSON.parse(text);
+  }
+  catch { /* not json */ }
   return { isError: r.isError === true, obj, text };
 }
-const pid = (): number | null => { try { return JSON.parse(readFileSync(join(project, ".loki/lsp/pids.json"), "utf8")).typescript ?? null; } catch { return null; } };
-const alive = (p: number): boolean => { try { process.kill(p, 0); return true; } catch { return false; } };
 
+const pid = (): number | null => { try {
+  return JSON.parse(readFileSync(join(project, ".loki/lsp/pids.json"), "utf8")).typescript ?? null;
+}
+catch {
+  return null;
+} };
+const alive = (p: number): boolean => { try {
+  process.kill(p, 0);
+  return true;
+}
+catch {
+  return false;
+} };
 await leg("the proxy is its own server with the seven tools, their argument names and required arguments", async () => {
   const c = await open(PATH_WITH);
   try {
@@ -55,9 +83,11 @@ await leg("the proxy is its own server with the seven tools, their argument name
     };
     ok(JSON.stringify(shape) === JSON.stringify(Object.fromEntries(Object.keys(want).map((k) => [k, shape[k]]))) && tools.length === 7 && Object.entries(want).every(([k, v]) => shape[k] === v), `tool shapes: ${JSON.stringify(shape)}`);
     ok((await c.listResources().then((r: Rec) => r.resources.length, () => 0)) === 0, "the proxy offers resources");
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
-
 await leg("position tools: references, definition and hover come back as {result, language}; unsupported files and missing servers answer {error}", async () => {
   const c = await open(PATH_WITH);
   try {
@@ -70,9 +100,11 @@ await leg("position tools: references, definition and hover come back as {result
     ok((await call(c, "lsp_go_to_definition", { file: join(project, "src/notes.txt"), line: 0, character: 0 })).text === JSON.stringify({ error: `Unsupported file type: ${join(project, "src/notes.txt")}` }), "an unsupported file type");
     ok((await call(c, "lsp_go_to_definition", { file: join(project, "src/m.go"), line: 0, character: 0 })).text === JSON.stringify({ error: "No LSP detected for language: go" }), "a language with no server");
     ok((await call(c, "lsp_go_to_definition", { file: good, line: "x" })).isError, "a bad argument was accepted");
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
-
 await leg("check_exists, workspace_symbols and find_definition_by_name answer from workspace/symbol; kinds filter; limits hold", async () => {
   const c = await open(PATH_WITH);
   try {
@@ -90,31 +122,38 @@ await leg("check_exists, workspace_symbols and find_definition_by_name answer fr
     ok(d.name === "loadConfig" && d.location.uri === "file:///x/cfg.ts" && d.kind === 12, `definition by name: ${JSON.stringify(d)}`);
     const none = (await call(c, "lsp_find_definition_by_name", { symbol: "zzz" })).obj;
     ok(none.location === null && none.name === null, `no definition: ${JSON.stringify(none)}`);
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
-
 await leg("diagnostics: errors and warnings are counted; an edited file is re-analyzed (not the first snapshot); a missing file is an error", async () => {
   const c = await open(PATH_WITH);
   try {
     const d1 = (await call(c, "lsp_get_diagnostics", { file: bad })).obj;
     ok(d1.count_errors === 1 && d1.count_warnings === 1 && d1.diagnostics.length === 2 && d1.language === "typescript", `first: ${JSON.stringify(d1)}`);
     writeFileSync(bad, "fine\n");
-    const t = new Date(Date.now() + 5000); utimesSync(bad, t, t); // the edit must change the mtime the proxy compares
+    const t = new Date(Date.now() + 5000);
+    utimesSync(bad, t, t); // the edit must change the mtime the proxy compares
     const d2 = (await call(c, "lsp_get_diagnostics", { file: bad })).obj;
     ok(d2.count_errors === 0 && d2.count_warnings === 0, `after the edit the old diagnostics came back: ${JSON.stringify(d2)}`);
     ok((await call(c, "lsp_get_diagnostics", { file: join(project, "src/none.ts") })).obj.error?.startsWith("File not found"), "a missing file");
     ok((await call(c, "lsp_get_diagnostics", { file: join(project, "src/notes.txt") })).obj.error?.startsWith("Unsupported file type"), "an unsupported file");
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
-
 await leg("many requests at once each get their own answer", async () => {
   const c = await open(PATH_WITH);
   try {
     const rs = await Promise.all(Array.from({ length: 8 }, (_, i) => call(c, "lsp_symbol_at_position", { file: good, line: i, character: i + 1 })));
     ok(rs.every((r, i) => r.obj.result?.contents?.value === `hover at ${i}:${i + 1}`), `answers crossed: ${rs.map((r) => r.obj.result?.contents?.value).join(" | ")}`);
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
-
 await leg("the language server is recorded in .loki/lsp/pids.json and is gone, with the file, when the proxy stops", async () => {
   const c = await open(PATH_WITH);
   let p: number | null = null;
@@ -122,12 +161,15 @@ await leg("the language server is recorded in .loki/lsp/pids.json and is gone, w
     await call(c, "lsp_check_exists", { symbol: "loadConfig" });
     p = pid();
     ok(p !== null && p > 0 && alive(p), `pid file: ${p}`);
-  } finally { await c.close(); }
-  for (let i = 0; i < 40 && p !== null && alive(p); i++) await sleep(100);
+  }
+  finally {
+    await c.close();
+  }
+  for (let i = 0; i < 40 && p !== null && alive(p); i++)
+    await sleep(100);
   ok(p !== null && !alive(p), "the language server outlived the proxy");
   ok(!existsSync(join(project, ".loki/lsp/pids.json")), "the pid file was left behind");
 });
-
 await leg("with no language server on PATH the proxy stays up and says so", async () => {
   const c = await open(PATH_WITHOUT);
   try {
@@ -135,15 +177,18 @@ await leg("with no language server on PATH the proxy stays up and says so", asyn
     ok(e.exists === null && e.error?.includes("No language detected") && e.hint, `check_exists: ${JSON.stringify(e)}`);
     ok((await call(c, "lsp_get_diagnostics", { file: good })).obj.error === "No LSP detected for language: typescript", "diagnostics without a server");
     ok((await call(c, "lsp_workspace_symbols", { query: "x" })).obj.error?.includes("No language detected"), "workspace symbols without a server");
-  } finally { await c.close(); }
+  }
+  finally {
+    await c.close();
+  }
 });
-
 await leg("the proxy also serves loopback HTTP at /mcp, with the bearer token when LOKI_MCP_AUTH_TOKEN is set", async () => {
   const { StreamableHTTPClientTransport } = await import(join(SDK, "client/streamableHttp.js"));
   const { serveHttp } = await import(join(ROOT, "loki-ts/src/mcp/server.ts"));
   const { LSP_SERVER_OPTIONS } = await import(join(ROOT, "loki-ts/src/mcp/lsp_server.ts"));
   const here = process.cwd(), oldPath = process.env.PATH;
-  process.chdir(project); process.env.PATH = PATH_WITH;
+  process.chdir(project);
+  process.env.PATH = PATH_WITH;
   const s = await serveHttp(0, LSP_SERVER_OPTIONS, { LOKI_MCP_AUTH_TOKEN: "lsp-token" });
   try {
     ok((await fetch(`http://127.0.0.1:${s.port}/mcp`, { method: "POST", body: "{}" })).status === 401, "no token was accepted");
@@ -152,20 +197,39 @@ await leg("the proxy also serves loopback HTTP at /mcp, with the bearer token wh
       await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${s.port}/mcp`), { requestInit: { headers: { authorization: "Bearer lsp-token" } } }));
       ok((await c.listTools()).tools.length === 7, "seven tools over http");
       ok((await call(c, "lsp_check_exists", { symbol: "loadConfig" })).obj.exists === true, "a call over http");
-    } finally { await c.close(); }
-  } finally { await s.close(); const { cleanupAllClients } = await import(join(ROOT, "loki-ts/src/mcp/lsp.ts")); await cleanupAllClients(); process.chdir(here); process.env.PATH = oldPath; }
+    }
+    finally {
+      await c.close();
+    }
+  }
+  finally {
+    await s.close();
+    const { cleanupAllClients } = await import(join(ROOT, "loki-ts/src/mcp/lsp.ts"));
+    await cleanupAllClients();
+    process.chdir(here);
+    process.env.PATH = oldPath;
+  }
 });
-
 const oneShot = (path: string, args: string[], input = ""): Rec => {
-  const r = spawnSync(join(ROOT, "bin/loki"), ["mcp", "lsp", ...args], { cwd: project, input, encoding: "utf8", timeout: 60_000, env: { ...process.env, PATH: path, LOKI_TS_ENTRY: join(ROOT, "loki-ts/dist/loki.js"), LOKI_CONTROL: "0" } });
-  let out: Rec = {}; try { out = JSON.parse(r.stdout.trim().split("\n").pop() ?? ""); } catch { out = { unparsed: r.stdout + r.stderr }; }
+  const r = spawnSync(join(ROOT, "bin/loki"), ["mcp", "lsp", ...args], { cwd: project, input, encoding: "utf8", timeout: 60000, env: { ...process.env, PATH: path, LOKI_TS_ENTRY: join(ROOT, "loki-ts/dist/loki.js"), LOKI_CONTROL: "0" } });
+  let out: Rec = {};
+  try {
+    out = JSON.parse(r.stdout.trim().split("\n").pop() ?? "");
+  }
+  catch {
+    out = { unparsed: r.stdout + r.stderr };
+  }
   return { status: r.status, ...out };
 };
-
 await leg("--write-diagnostics writes the gate artifact for the changed files, and writes nothing (and removes an old one) when nothing can be measured", async () => {
   const g = (...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: project, encoding: "utf8" });
   rmGit();
-  g("init", "-q"); g("add", "-A"); g("commit", "-qm", "one"); writeFileSync(bad, "BAD\nWARN here\n"); g("add", "-A"); g("commit", "-qm", "two");
+  g("init", "-q");
+  g("add", "-A");
+  g("commit", "-qm", "one");
+  writeFileSync(bad, "BAD\nWARN here\n");
+  g("add", "-A");
+  g("commit", "-qm", "two");
   const r = oneShot(PATH_WITH, ["--write-diagnostics", "--root", project]);
   ok(r.measured === true && r.wrote_artifact === true && r.files_queried === 1 && r.count_errors === 1 && r.count_warnings === 1, `status: ${JSON.stringify(r)}`);
   const art = JSON.parse(readFileSync(join(project, ".loki/quality/lsp-diagnostics.json"), "utf8"));
@@ -173,7 +237,6 @@ await leg("--write-diagnostics writes the gate artifact for the changed files, a
   const none = oneShot(PATH_WITHOUT, ["--write-diagnostics", "--root", project]);
   ok(none.measured === false && none.reason === "no-language-server-on-path" && !existsSync(join(project, ".loki/quality/lsp-diagnostics.json")), `no server: ${JSON.stringify(none)}`);
 });
-
 await leg("--check-symbols answers true, false or (no server) null for each name on stdin", async () => {
   const r = oneShot(PATH_WITH, ["--check-symbols", "--root", project], "loadConfig\nnothingLikeThis\n");
   ok(r.available === true && r.results.loadConfig === true && r.results.nothingLikeThis === false, `symbols: ${JSON.stringify(r)}`);

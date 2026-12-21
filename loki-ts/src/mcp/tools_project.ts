@@ -14,23 +14,23 @@ const pyIso = (): string => now();
 /** JSON.parse of a file the tool expects to be JSON; a corrupt file is an error, as it was in the Python server. */
 const loadJson = (file: string): unknown => JSON.parse(readFileSync(file, "utf8"));
 const queuePath = (): string => safePathJoin(".loki", "state", "task-queue.json");
-
 const PRIORITIES = ["low", "medium", "high", "critical"];
 const PHASES = ["discovery", "architecture", "development", "testing", "deployment"];
 const STATUSES = ["pending", "in_progress", "completed", "blocked"];
 const oneOf = (name: string, v: string, set: string[]): void => {
-  if (!set.includes(v)) throw new LokiToolError("invalid_argument", `${name} must be one of: ${[...set].sort().join(", ")}`, `Pass one of the listed ${name} values.`);
+  if (!set.includes(v))
+    throw new LokiToolError("invalid_argument", `${name} must be one of: ${[...set].sort().join(", ")}`, `Pass one of the listed ${name} values.`);
 };
 
 function readQueue(): Rec | null {
   const p = queuePath();
-  if (!existsSync(p)) return null;
+  if (!existsSync(p))
+    return null;
   const q = loadJson(p);
   return q && typeof q === "object" ? (q as Rec) : null;
 }
 
 // ---- Task queue ----
-
 const taskQueueList: ToolDef = {
   name: "loki_task_queue_list",
   description: "List all tasks in the Loki Mode task queue.\nUse it to see every queued task with its status and priority before adding or updating one. Do not use it to change tasks (use loki_task_queue_add or loki_task_queue_update) or for overall project progress (use loki_project_status).",
@@ -38,9 +38,12 @@ const taskQueueList: ToolDef = {
   untrusted: ["tasks"],
   run: () => {
     const q = readQueue();
-    if (!q || !Object.keys(q).length) return { tasks: [], message: "No task queue found" };
+    if (!q || !Object.keys(q).length)
+      return { tasks: [], message: "No task queue found" };
     const out: Rec = {};
-    for (const [k, v] of Object.entries(q)) if (k !== "_next_id" && k !== "version") out[k] = v;
+    for (const [k, v] of Object.entries(q))
+      if (k !== "_next_id" && k !== "version")
+        out[k] = v;
     return out;
   },
 };
@@ -66,9 +69,15 @@ const taskQueueAdd: ToolDef = {
       let next: number;
       if (!("_next_id" in queue)) {
         const ids: number[] = [];
-        for (const t of queue["tasks"] ?? []) { const n = Number.parseInt(String(t?.["id"] ?? "").replace("task-", ""), 10); if (Number.isFinite(n)) ids.push(n); }
+        for (const t of queue["tasks"] ?? []) {
+          const n = Number.parseInt(String(t?.["id"] ?? "").replace("task-", ""), 10);
+          if (Number.isFinite(n))
+            ids.push(n);
+        }
         next = ids.length ? Math.max(...ids) + 1 : 1;
-      } else next = Number(queue["_next_id"]);
+      }
+      else
+        next = Number(queue["_next_id"]);
       const id = `task-${String(next).padStart(4, "0")}`;
       queue["_next_id"] = next + 1;
       (queue["tasks"] ??= []).push({ id, title: a["title"], description: a["description"], priority: a["priority"], phase: a["phase"], status: "pending", created_at: pyIso() });
@@ -89,18 +98,24 @@ const taskQueueUpdate: ToolDef = {
   untrusted: ["task"],
   log: ["task_id", "status", "priority"],
   run: (a) => {
-    if (a["status"] !== null) oneOf("status", String(a["status"]), STATUSES);
-    if (a["priority"] !== null) oneOf("priority", String(a["priority"]), PRIORITIES);
+    if (a["status"] !== null)
+      oneOf("status", String(a["status"]), STATUSES);
+    if (a["priority"] !== null)
+      oneOf("priority", String(a["priority"]), PRIORITIES);
     const file = queuePath();
     const missing = (): never => { throw new LokiToolError("not_found", "Task queue not found", "Add a task with loki_task_queue_add first."); };
-    if (!existsSync(file)) missing();
+    if (!existsSync(file))
+      missing();
     return withFileLockSync(file, () => {
       const queue = loadJson(file) as Rec;
-      if (!queue || !Object.keys(queue).length) missing();
+      if (!queue || !Object.keys(queue).length)
+        missing();
       for (const task of queue["tasks"]) {
         if (task["id"] === a["task_id"]) {
-          if (a["status"] !== null) task["status"] = a["status"];
-          if (a["priority"] !== null) task["priority"] = a["priority"];
+          if (a["status"] !== null)
+            task["status"] = a["status"];
+          if (a["priority"] !== null)
+            task["priority"] = a["priority"];
           task["updated_at"] = pyIso();
           atomicWriteJson(file, queue);
           return { success: true, task };
@@ -112,7 +127,6 @@ const taskQueueUpdate: ToolDef = {
 };
 
 // ---- State ----
-
 const stateGet: ToolDef = {
   name: "loki_state_get",
   description: "Get the current Loki Mode state: the newest run and memory presence.\nUse it for a quick read of the newest run (run_id, the stage it reached, its verdict, start and end times) and memory stats from the .loki directory. Do not use it for task counts and agent activity (use loki_project_status) or for token and cost numbers (use loki_metrics_efficiency).",
@@ -124,37 +138,66 @@ const stateGet: ToolDef = {
     const state: Rec = { initialized: existsSync(lokiDir), latest_run: null, timestamp: now() };
     const runsDir = safePathJoin(".loki", "runs");
     let ids: string[] = [];
-    try { ids = readdirSync(runsDir).filter((d) => existsSync(join(runsDir, d, "events.jsonl")) && statSync(join(runsDir, d, "events.jsonl")).isFile()).sort(); } catch { ids = []; }
+    try {
+      ids = readdirSync(runsDir).filter((d) => existsSync(join(runsDir, d, "events.jsonl")) && statSync(join(runsDir, d, "events.jsonl")).isFile()).sort();
+    }
+    catch {
+      ids = [];
+    }
     if (ids.length) {
       const id = ids[ids.length - 1]!;
       const run: Rec = { run_id: id, stage: null, verdict: null, started_at: null, ended_at: null };
       for (const line of readFileSync(join(runsDir, id, "events.jsonl"), "utf8").split("\n")) {
         let e: Rec;
-        try { e = JSON.parse(line); } catch { continue; }
-        if (!e || typeof e !== "object" || Array.isArray(e)) continue;
-        if (typeof e["stage"] === "string" && e["stage"]) run["stage"] = e["stage"];
-        if (e["type"] === "run.started") run["started_at"] = e["ts"] ?? null;
-        else if (e["type"] === "run.completed") { run["ended_at"] = e["ts"] ?? null; run["verdict"] = (e["data"] ?? {})["verdict"] ?? null; }
+        try {
+          e = JSON.parse(line);
+        }
+        catch {
+          continue;
+        }
+        if (!e || typeof e !== "object" || Array.isArray(e))
+          continue;
+        if (typeof e["stage"] === "string" && e["stage"])
+          run["stage"] = e["stage"];
+        if (e["type"] === "run.started")
+          run["started_at"] = e["ts"] ?? null;
+        else if (e["type"] === "run.completed") {
+          run["ended_at"] = e["ts"] ?? null;
+          run["verdict"] = (e["data"] ?? {})["verdict"] ?? null;
+        }
       }
       state["latest_run"] = run;
     }
-    try { state["memory_stats"] = getStats(memoryRoot()); } catch { state["memory_stats"] = null; }
+    try {
+      state["memory_stats"] = getStats(memoryRoot());
+    }
+    catch {
+      state["memory_stats"] = null;
+    }
     return state;
   },
 };
 
 // ---- Metrics ----
-
 const MEASURED_FIELDS = ["cost_usd", "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"];
+
 /** True when one efficiency record carries an observed value: all zeros means the run was not measured, which must read as unknown and never as free. */
 export function recordIsMeasured(rec: unknown): boolean {
-  if (!rec || typeof rec !== "object" || Array.isArray(rec)) return false;
-  return MEASURED_FIELDS.some((k) => { const v = (rec as Rec)[k]; return typeof v === "number" && v !== 0; });
+  if (!rec || typeof rec !== "object" || Array.isArray(rec))
+    return false;
+  return MEASURED_FIELDS.some((k) => {
+    const v = (rec as Rec)[k];
+    return typeof v === "number" && v !== 0;
+  });
 }
+
 function honestEfficiencyRecord(rec: unknown): unknown {
-  if (!rec || typeof rec !== "object" || Array.isArray(rec) || recordIsMeasured(rec)) return rec;
+  if (!rec || typeof rec !== "object" || Array.isArray(rec) || recordIsMeasured(rec))
+    return rec;
   const out: Rec = { ...(rec as Rec) };
-  for (const k of MEASURED_FIELDS) if (k in out) out[k] = null;
+  for (const k of MEASURED_FIELDS)
+    if (k in out)
+      out[k] = null;
   out["measured"] = false;
   return out;
 }
@@ -171,25 +214,48 @@ const metricsEfficiency: ToolDef = {
     const tele: Rec = { iterations_measured: 0, tools_per_turn_max: null, tool_results: null, tool_errors: null, tool_error_rate: null, mcp_tool_count: null, skill_modules_read: null };
     if (existsSync(metricsDir) && statSync(metricsDir).isDirectory()) {
       for (const name of readdirSync(metricsDir).sort()) {
-        if (!(name.startsWith("result-cost-") && name.endsWith(".json"))) continue;
+        if (!(name.startsWith("result-cost-") && name.endsWith(".json")))
+          continue;
         let rec: Rec;
-        try { rec = JSON.parse(readFileSync(join(metricsDir, name), "utf8")); } catch { continue; }
-        if (!rec || typeof rec !== "object" || Array.isArray(rec) || (!("tool_calls" in rec) && !("mcp_tool_count" in rec))) continue;
+        try {
+          rec = JSON.parse(readFileSync(join(metricsDir, name), "utf8"));
+        }
+        catch {
+          continue;
+        }
+        if (!rec || typeof rec !== "object" || Array.isArray(rec) || (!("tool_calls" in rec) && !("mcp_tool_count" in rec)))
+          continue;
         tele["iterations_measured"] += 1;
-        if (Number.isInteger(rec["tools_per_turn"])) tele["tools_per_turn_max"] = Math.max(tele["tools_per_turn_max"] ?? 0, rec["tools_per_turn"]);
-        for (const k of ["tool_results", "tool_errors"]) if (Number.isInteger(rec[k])) tele[k] = (tele[k] ?? 0) + rec[k];
-        if (Number.isInteger(rec["mcp_tool_count"])) tele["mcp_tool_count"] = Math.max(tele["mcp_tool_count"] ?? 0, rec["mcp_tool_count"]);
-        if (Array.isArray(rec["skill_module_read"])) { const seen: string[] = tele["skill_modules_read"] ?? []; tele["skill_modules_read"] = [...seen, ...rec["skill_module_read"].filter((m: string) => !seen.includes(m))]; }
+        if (Number.isInteger(rec["tools_per_turn"]))
+          tele["tools_per_turn_max"] = Math.max(tele["tools_per_turn_max"] ?? 0, rec["tools_per_turn"]);
+        for (const k of ["tool_results", "tool_errors"])
+          if (Number.isInteger(rec[k]))
+            tele[k] = (tele[k] ?? 0) + rec[k];
+        if (Number.isInteger(rec["mcp_tool_count"]))
+          tele["mcp_tool_count"] = Math.max(tele["mcp_tool_count"] ?? 0, rec["mcp_tool_count"]);
+        if (Array.isArray(rec["skill_module_read"])) {
+          const seen: string[] = tele["skill_modules_read"] ?? [];
+          tele["skill_modules_read"] = [...seen, ...rec["skill_module_read"].filter((m: string) => !seen.includes(m))];
+        }
       }
-      if (tele["tool_results"]) tele["tool_error_rate"] = tele["tool_errors"] / tele["tool_results"];
+      if (tele["tool_results"])
+        tele["tool_error_rate"] = tele["tool_errors"] / tele["tool_results"];
     }
-    if (!existsSync(metricsPath) && !tele["iterations_measured"]) return { message: "No metrics collected yet", tool_calls: 0 };
+    if (!existsSync(metricsPath) && !tele["iterations_measured"])
+      return { message: "No metrics collected yet", tool_calls: 0 };
     const counts: Rec = {};
     let total = 0;
     if (existsSync(metricsPath)) {
       for (const line of readFileSync(metricsPath, "utf8").split("\n")) {
-        if (!line.trim()) continue;
-        try { const e = JSON.parse(line); const t = e?.["tool"] ?? "unknown"; counts[t] = (counts[t] ?? 0) + 1; total += 1; } catch { /* skip a bad line */ }
+        if (!line.trim())
+          continue;
+        try {
+          const e = JSON.parse(line);
+          const t = e?.["tool"] ?? "unknown";
+          counts[t] = (counts[t] ?? 0) + 1;
+          total += 1;
+        }
+        catch { /* skip a bad line */ }
       }
     }
     return { total_tool_calls: total, tool_breakdown: counts, tool_telemetry: tele, timestamp: now() };
@@ -207,18 +273,19 @@ const agentMetrics: ToolDef = {
     const dir = safePathJoin(".loki", "metrics", "efficiency");
     if (existsSync(dir) && statSync(dir).isDirectory()) {
       for (const name of readdirSync(dir)) {
-        if (name.endsWith(".json")) metrics["agents"].push(honestEfficiencyRecord(loadJson(safePathJoin(".loki", "metrics", "efficiency", name))));
+        if (name.endsWith(".json"))
+          metrics["agents"].push(honestEfficiencyRecord(loadJson(safePathJoin(".loki", "metrics", "efficiency", name))));
       }
     }
     const econ = safePathJoin(".loki", "metrics", "token-economics.json");
-    if (existsSync(econ)) metrics["token_economics"] = loadJson(econ);
+    if (existsSync(econ))
+      metrics["token_economics"] = loadJson(econ);
     metrics["agent_count"] = metrics["agents"].length;
     return metrics;
   },
 };
 
 // ---- Project ----
-
 const completeTask: ToolDef = {
   name: "loki_complete_task",
   description: "Declare that the current PRD / task is complete.\nCall it once, when the PRD or task is fully done and verified, so the orchestrator stops the iteration loop. Do not call it for a single finished subtask (use loki_task_queue_update) or to report progress (use loki_project_status). It records a structured claim in .loki/events.jsonl and writes the signal file .loki/signals/TASK_COMPLETION_CLAIMED.",
@@ -232,8 +299,10 @@ const completeTask: ToolDef = {
   run: (a) => {
     const statement = String(a["completion_statement"] ?? "").trim();
     const evidence = String(a["evidence"] ?? "").trim();
-    if (!statement) throw new LokiToolError("invalid_argument", "completion_statement is required", "Describe what was completed in completion_statement.");
-    if (!evidence) throw new LokiToolError("invalid_argument", "evidence is required", "Pass the command output or file path proving completion.");
+    if (!statement)
+      throw new LokiToolError("invalid_argument", "completion_statement is required", "Describe what was completed in completion_statement.");
+    if (!evidence)
+      throw new LokiToolError("invalid_argument", "evidence is required", "Pass the command output or file path proving completion.");
     const c = String(a["confidence"] ?? "medium").trim().toLowerCase();
     const confidence = ["high", "medium", "low"].includes(c) ? c : "medium";
     const timestamp = now();
@@ -259,18 +328,22 @@ const startProject: ToolDef = {
     const prdPath = String(a["prd_path"] ?? "");
     if (!content && prdPath) {
       const resolved = validatePath(prdPath, ["."]);
-      if (!existsSync(resolved) || !statSync(resolved).isFile()) throw new LokiToolError("not_found", `PRD file not found: ${prdPath}`, "Check prd_path or pass prd_content instead.");
+      if (!existsSync(resolved) || !statSync(resolved).isFile())
+        throw new LokiToolError("not_found", `PRD file not found: ${prdPath}`, "Check prd_path or pass prd_content instead.");
       let readFrom = resolved;
       if (/\.(pdf|docx)$/i.test(resolved)) {
         // One extractor: the one `loki start` uses; a binary spec is never read as utf-8.
         const { textSpecPath } = await import("../commands/start.ts");
         const r = textSpecPath(resolved, projectRoot());
-        if (r && "error" in r) throw new LokiToolError("invalid_argument", r.error.trim().slice(0, 400), "Convert the spec to text or markdown, or pass prd_content.");
-        if (r) readFrom = r.path;
+        if (r && "error" in r)
+          throw new LokiToolError("invalid_argument", r.error.trim().slice(0, 400), "Convert the spec to text or markdown, or pass prd_content.");
+        if (r)
+          readFrom = r.path;
       }
       content = readFileSync(readFrom, "utf8");
     }
-    if (!content) throw new LokiToolError("invalid_argument", "No PRD content or path provided", "Pass prd_content or prd_path.");
+    if (!content)
+      throw new LokiToolError("invalid_argument", "No PRD content or path provided", "Pass prd_content or prd_path.");
     mkdirSync(safePathJoin(".loki", "state"), { recursive: true });
     writeFileSync(safePathJoin(".loki", "state", "prd.md"), content);
     const project = { status: "initialized", prd_length: [...content].length, prd_path: prdPath || "inline", created_at: pyIso() };
@@ -288,9 +361,11 @@ const projectStatus: ToolDef = {
   run: () => {
     const status: Rec = {};
     const orch = safePathJoin(".loki", "state", "orchestrator.json");
-    if (existsSync(orch)) status["orchestrator"] = loadJson(orch);
+    if (existsSync(orch))
+      status["orchestrator"] = loadJson(orch);
     const proj = safePathJoin(".loki", "state", "project.json");
-    if (existsSync(proj)) status["project"] = loadJson(proj);
+    if (existsSync(proj))
+      status["project"] = loadJson(proj);
     const qp = queuePath();
     if (existsSync(qp)) {
       const tasks: Rec[] = (loadJson(qp) as Rec)["tasks"] ?? [];
@@ -309,20 +384,26 @@ const checkpointRestore: ToolDef = {
   log: ["checkpoint_id"],
   run: (a) => {
     const dir = safePathJoin(".loki", "state", "checkpoints");
-    if (!existsSync(dir) || !statSync(dir).isDirectory()) return { checkpoints: [], message: "No checkpoints directory" };
+    if (!existsSync(dir) || !statSync(dir).isDirectory())
+      return { checkpoints: [], message: "No checkpoints directory" };
     const checkpoints: Rec[] = [];
     for (const name of readdirSync(dir).sort()) {
-      if (!name.endsWith(".json")) continue;
+      if (!name.endsWith(".json"))
+        continue;
       const cp = loadJson(safePathJoin(".loki", "state", "checkpoints", name)) as Rec;
       cp["id"] = name.replace(".json", "");
       checkpoints.push(cp);
     }
     const id = String(a["checkpoint_id"] ?? "");
-    if (!id) return { checkpoints, count: checkpoints.length };
+    if (!id)
+      return { checkpoints, count: checkpoints.length };
     const target = checkpoints.find((c) => c["id"] === id);
-    if (!target) throw new LokiToolError("not_found", `Checkpoint not found: ${id}`, "Call with no checkpoint_id to list available checkpoints.");
+    if (!target)
+      throw new LokiToolError("not_found", `Checkpoint not found: ${id}`, "Call with no checkpoint_id to list available checkpoints.");
     const restored: Rec = {};
-    for (const [k, v] of Object.entries(target)) if (k !== "id") restored[k] = v;
+    for (const [k, v] of Object.entries(target))
+      if (k !== "id")
+        restored[k] = v;
     atomicWriteJson(safePathJoin(".loki", "state", "orchestrator.json"), restored);
     return { restored: true, checkpoint_id: id };
   },
@@ -337,11 +418,14 @@ const qualityReport: ToolDef = {
   run: () => {
     const report: Rec = { gates: [], council: null, coverage: null };
     const gates = safePathJoin(".loki", "state", "quality-gates.json");
-    if (existsSync(gates)) report["gates"] = loadJson(gates);
+    if (existsSync(gates))
+      report["gates"] = loadJson(gates);
     const council = safePathJoin(".loki", "state", "council-results.json");
-    if (existsSync(council)) report["council"] = loadJson(council);
+    if (existsSync(council))
+      report["council"] = loadJson(council);
     const cov = safePathJoin(".loki", "metrics", "coverage.json");
-    if (existsSync(cov)) report["coverage"] = loadJson(cov);
+    if (existsSync(cov))
+      report["coverage"] = loadJson(cov);
     return report;
   },
 };
@@ -354,7 +438,8 @@ const docCoverage: ToolDef = {
   readOnly: true,
   run: () => {
     const file = safePathJoin(".loki", "docs", "docs-manifest.json");
-    if (!existsSync(file)) throw new LokiToolError("not_found", "Documentation manifest not found", "Create .loki/docs/docs-manifest.json with file documentation status");
+    if (!existsSync(file))
+      throw new LokiToolError("not_found", "Documentation manifest not found", "Create .loki/docs/docs-manifest.json with file documentation status");
     const m = loadJson(file) as Rec;
     const total = Number(m["total_files"] ?? 0);
     const documented = Number(m["documented_files"] ?? 0);
@@ -365,19 +450,27 @@ const docCoverage: ToolDef = {
 export const PROJECT_TOOLS: readonly ToolDef[] = [taskQueueList, taskQueueAdd, taskQueueUpdate, stateGet, metricsEfficiency, completeTask, startProject, projectStatus, agentMetrics, checkpointRestore, qualityReport, docCoverage];
 
 // ---- Resources ----
-
 export const PROJECT_RESOURCES: readonly ResourceDef[] = [
   {
     uri: "loki://state/continuity", name: "get_continuity", description: "Get the current CONTINUITY.md content", untrusted: ["content"],
-    read: () => { const p = safePathJoin(".loki", "CONTINUITY.md"); return existsSync(p) ? readFileSync(p, "utf8") : "# CONTINUITY.md not found"; },
+    read: () => {
+      const p = safePathJoin(".loki", "CONTINUITY.md");
+      return existsSync(p) ? readFileSync(p, "utf8") : "# CONTINUITY.md not found";
+    },
   },
   {
     uri: "loki://memory/index", name: "get_memory_index", description: "Get the memory index (Layer 1)", untrusted: ["*"],
     read: () => {
       const p = safePathJoin(".loki", "memory", "index.json");
-      if (!existsSync(p)) return JSON.stringify({ topics: [], message: "Index not initialized" });
+      if (!existsSync(p))
+        return JSON.stringify({ topics: [], message: "Index not initialized" });
       const raw = readFileSync(p, "utf8");
-      try { return JSON.stringify(JSON.parse(raw)); } catch (e) { throw new LokiToolError("corrupt_state", `corrupt index.json: ${(e as Error).message}`, "Rebuild the memory index with loki_consolidate_memory."); }
+      try {
+        return JSON.stringify(JSON.parse(raw));
+      }
+      catch (e) {
+        throw new LokiToolError("corrupt_state", `corrupt index.json: ${(e as Error).message}`, "Rebuild the memory index with loki_consolidate_memory.");
+      }
     },
   },
   {
@@ -389,6 +482,5 @@ export const PROJECT_RESOURCES: readonly ResourceDef[] = [
     },
   },
 ];
-
 // readJson is re-exported so the memory tools and the resources share one tolerant reader.
 export { readJson };

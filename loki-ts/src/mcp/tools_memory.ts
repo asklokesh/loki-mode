@@ -6,7 +6,10 @@ import { contextRetrieved } from "./telemetry.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Rec = Record<string, any>;
-const clampK = (n: unknown, d: number): number => { const v = Math.trunc(Number(n)); return Number.isFinite(v) ? Math.min(1000, Math.max(1, v)) : d; };
+const clampK = (n: unknown, d: number): number => {
+  const v = Math.trunc(Number(n));
+  return Number.isFinite(v) ? Math.min(1000, Math.max(1, v)) : d;
+};
 
 const memoryRetrieve: ToolDef = {
   name: "loki_memory_retrieve",
@@ -21,7 +24,8 @@ const memoryRetrieve: ToolDef = {
   log: ["query", "task_type", "top_k"],
   run: (a) => {
     const base = safePathJoin(".loki", "memory");
-    if (!store.memoryExists()) return { memories: [], message: "Memory system not initialized" };
+    if (!store.memoryExists())
+      return { memories: [], message: "Memory system not initialized" };
     const topK = clampK(a["top_k"], 5);
     const results = store.retrieveTaskAware(base, { goal: a["query"], task_type: a["task_type"] }, topK);
     contextRetrieved("loki_memory_retrieve", String(a["query"]), results.map((r) => String(r["id"] ?? "")), { task_type: a["task_type"], top_k: topK });
@@ -43,7 +47,8 @@ const storePattern: ToolDef = {
   log: ["pattern", "category", "confidence"],
   run: (a) => {
     const confidence = Number(a["confidence"]);
-    if (!(confidence >= 0 && confidence <= 1)) throw new LokiToolError("invalid_argument", "confidence must be between 0.0 and 1.0", "Pass a number from 0.0 to 1.0.");
+    if (!(confidence >= 0 && confidence <= 1))
+      throw new LokiToolError("invalid_argument", "confidence must be between 0.0 and 1.0", "Pass a number from 0.0 to 1.0.");
     const base = store.ensureStore();
     const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
     const id = store.storePattern(base, {
@@ -68,12 +73,15 @@ const captureSummary: ToolDef = {
   trusted: true,
   run: (a) => {
     const base = safePathJoin(".loki", "memory");
-    if (store.captureDisabled(base)) throw new LokiToolError("disabled", "memory capture disabled (LOKI_MEMORY_CAPTURE_DISABLED or .loki/config.json memory.disabled)", "Unset LOKI_MEMORY_CAPTURE_DISABLED or clear memory.disabled in .loki/config.json to enable capture.");
+    if (store.captureDisabled(base))
+      throw new LokiToolError("disabled", "memory capture disabled (LOKI_MEMORY_CAPTURE_DISABLED or .loki/config.json memory.disabled)", "Unset LOKI_MEMORY_CAPTURE_DISABLED or clear memory.disabled in .loki/config.json to enable capture.");
     let path: string;
     try {
       path = store.ingestFromSummary(base, { goal: String(a["goal"]), outcome: String(a["outcome"]), filesModified: (a["files_modified"] as string[] | null) ?? [], filesRead: (a["files_read"] as string[] | null) ?? [], toolCallsSummary: (a["tool_calls_summary"] as string | null) ?? null, durationSeconds: Number(a["duration_seconds"]) || 0 });
-    } catch (e) {
-      if (e instanceof LokiToolError) throw e;
+    }
+    catch (e) {
+      if (e instanceof LokiToolError)
+        throw e;
       throw new LokiToolError("internal_error", `ingest failed: ${(e as Error).message}`, "Inspect .loki/memory, then retry.");
     }
     return { episode_path: path };
@@ -94,7 +102,6 @@ const consolidate: ToolDef = {
 
 const SOURCE_TYPE: Record<string, string> = { episodic: "episode", semantic: "pattern", skills: "skill", anti_patterns: "pattern" };
 const COLLECTION_TYPE: Record<string, string> = { episodes: "episode", patterns: "pattern", skills: "skill" };
-
 const memSearch: ToolDef = {
   name: "mem_search",
   description: "Search memory by keyword.\nUse it for fast keyword lookups across stored memory. Do not use it for task-aware ranking (use loki_memory_retrieve), for recent history (use mem_timeline) or to read full entries (use mem_get). Returns compact entries (id, type, summary, score) so a result costs few tokens.",
@@ -108,17 +115,22 @@ const memSearch: ToolDef = {
   log: ["query", "collection", "limit"],
   run: (a) => {
     const base = safePathJoin(".loki", "memory");
-    if (!store.memoryExists()) return { results: [], message: "Memory system not initialized" };
+    if (!store.memoryExists())
+      return { results: [], message: "Memory system not initialized" };
     const results = store.retrieveTaskAware(base, { goal: a["query"], task_type: "exploration" }, clampK(a["limit"], 10));
     const want = COLLECTION_TYPE[String(a["collection"])];
     const compact: Rec[] = [];
     for (const r of results) {
       const type = SOURCE_TYPE[String(r["_source"])] ?? r["_type"] ?? r["type"] ?? "unknown";
-      if (want && type !== want) continue;
+      if (want && type !== want)
+        continue;
       const entry: Rec = { id: r["id"] ?? "", type, summary: String(r["goal"] || r["pattern"] || r["description"] || r["name"] || "").slice(0, 200) };
-      if (r["_score"]) entry["score"] = Math.round(r["_score"] * 1000) / 1000;
-      if (r["outcome"]) entry["outcome"] = r["outcome"];
-      if (r["category"]) entry["category"] = r["category"];
+      if (r["_score"])
+        entry["score"] = Math.round(r["_score"] * 1000) / 1000;
+      if (r["outcome"])
+        entry["outcome"] = r["outcome"];
+      if (r["category"])
+        entry["category"] = r["category"];
       compact.push(entry);
     }
     return { results: compact, count: compact.length };
@@ -138,14 +150,16 @@ const memTimeline: ToolDef = {
   log: ["around_id", "limit", "since_hours"],
   run: (a) => {
     const base = safePathJoin(".loki", "memory");
-    if (!store.memoryExists()) return { timeline: [], message: "Memory system not initialized" };
+    if (!store.memoryExists())
+      return { timeline: [], message: "Memory system not initialized" };
     const limit = clampK(a["limit"], 20);
-    const cutoff = new Date(Date.now() - Number(a["since_hours"]) * 3600_000);
+    const cutoff = new Date(Date.now() - Number(a["since_hours"]) * 3600000);
     const tl = store.getTimeline(base);
     const episodes: Rec[] = [];
     for (const id of store.listEpisodes(base, cutoff, limit)) {
       const ep = store.loadEpisode(base, id);
-      if (!ep) continue;
+      if (!ep)
+        continue;
       const ctx: Rec = ep["context"] && typeof ep["context"] === "object" ? ep["context"] : {};
       episodes.push({ id: ep["id"], timestamp: ep["timestamp"], phase: ep["phase"] ?? ctx["phase"] ?? null, goal: String(ep["goal"] ?? ctx["goal"] ?? "").slice(0, 150), outcome: ep["outcome"], duration_seconds: ep["duration_seconds"], files_modified: (ep["files_modified"] ?? []).slice(0, 5) });
     }
@@ -162,16 +176,24 @@ const memGet: ToolDef = {
   log: ["ids"],
   run: (a) => {
     const base = safePathJoin(".loki", "memory");
-    if (!store.memoryExists()) return { entries: {}, message: "Memory system not initialized" };
+    if (!store.memoryExists())
+      return { entries: {}, message: "Memory system not initialized" };
     const ids = String(a["ids"]).split(",").map((s) => s.trim()).filter(Boolean);
-    if (!ids.length) throw new LokiToolError("invalid_argument", "No IDs provided", "Pass comma-separated ids from mem_search or mem_timeline.");
+    if (!ids.length)
+      throw new LokiToolError("invalid_argument", "No IDs provided", "Pass comma-separated ids from mem_search or mem_timeline.");
     const want = ids.slice(0, 20);
     const entries: Rec = {};
     for (const id of want) {
       const ep = store.loadEpisode(base, id);
-      if (ep) { entries[id] = { ...ep, _type: "episode" }; continue; }
+      if (ep) {
+        entries[id] = { ...ep, _type: "episode" };
+        continue;
+      }
       const pat = store.loadPattern(base, id);
-      if (pat) { entries[id] = { ...pat, _type: "pattern" }; continue; }
+      if (pat) {
+        entries[id] = { ...pat, _type: "pattern" };
+        continue;
+      }
       const sk = store.loadSkill(base, id);
       entries[id] = sk ? { ...sk, _type: "skill" } : null;
     }
@@ -180,19 +202,24 @@ const memGet: ToolDef = {
 };
 
 // ---- Managed memory redaction ----
-
 const VALID_SCOPES = ["user", "org", "all"];
 const BETA = "managed-agents-2026-04-01";
-type Redactor = { stores: () => AsyncIterable<Rec>; versions: (storeId: string) => AsyncIterable<Rec>; redact: (storeId: string, versionId: string) => Promise<unknown> };
+type Redactor = {
+  stores: () => AsyncIterable<Rec>;
+  versions: (storeId: string) => AsyncIterable<Rec>;
+  redact: (storeId: string, versionId: string) => Promise<unknown>;
+};
 
 /** The managed-memory client: the Anthropic SDK with the managed-agents beta header, 10 second timeout, no retries. */
 async function managedRedactor(env: NodeJS.ProcessEnv): Promise<Redactor> {
   const on = (n: string): boolean => (env[n] ?? "").trim().toLowerCase() === "true";
-  if (!(on("LOKI_MANAGED_AGENTS") && on("LOKI_MANAGED_MEMORY"))) throw new LokiToolError("disabled", "loki_memory_redact requires LOKI_MANAGED_AGENTS=true and LOKI_MANAGED_MEMORY=true", "Set both variables to true to use managed memory.");
+  if (!(on("LOKI_MANAGED_AGENTS") && on("LOKI_MANAGED_MEMORY")))
+    throw new LokiToolError("disabled", "loki_memory_redact requires LOKI_MANAGED_AGENTS=true and LOKI_MANAGED_MEMORY=true", "Set both variables to true to use managed memory.");
   const apiKey = (env["ANTHROPIC_API_KEY"] ?? "").trim();
-  if (!apiKey) throw new LokiToolError("disabled", "ANTHROPIC_API_KEY is not set", "Managed memory needs an API key in the environment of this server.");
+  if (!apiKey)
+    throw new LokiToolError("disabled", "ANTHROPIC_API_KEY is not set", "Managed memory needs an API key in the environment of this server.");
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
-  const c = new Anthropic({ apiKey, timeout: 10_000, maxRetries: 0, defaultHeaders: { "anthropic-beta": BETA } });
+  const c = new Anthropic({ apiKey, timeout: 10000, maxRetries: 0, defaultHeaders: { "anthropic-beta": BETA } });
   const ms = c.beta.memoryStores;
   return {
     stores: () => ms.list() as unknown as AsyncIterable<Rec>,
@@ -203,30 +230,63 @@ async function managedRedactor(env: NodeJS.ProcessEnv): Promise<Redactor> {
 
 export async function redactMemoryVersions(pattern: string, scope: string, env: NodeJS.ProcessEnv = process.env, redactor?: Redactor): Promise<Rec> {
   const fail = (error: string): Rec => ({ error, redacted_count: 0, errors: [], scanned: 0 });
-  if (!VALID_SCOPES.includes(scope)) return fail(`invalid scope '${scope}'; expected one of ${VALID_SCOPES.join("|")}`);
-  if (typeof pattern !== "string" || pattern.length > 512) return fail("pattern must be a string of <=512 characters (ReDoS guard)");
+  if (!VALID_SCOPES.includes(scope))
+    return fail(`invalid scope '${scope}'; expected one of ${VALID_SCOPES.join("|")}`);
+  if (typeof pattern !== "string" || pattern.length > 512)
+    return fail("pattern must be a string of <=512 characters (ReDoS guard)");
   let re: RegExp;
-  try { re = new RegExp(pattern); } catch (e) { return fail(`invalid regex: ${(e as Error).message}`); }
+  try {
+    re = new RegExp(pattern);
+  }
+  catch (e) {
+    return fail(`invalid regex: ${(e as Error).message}`);
+  }
   const client = redactor ?? (await managedRedactor(env));
   const errors: Rec[] = [];
   let redacted = 0;
   let scanned = 0;
   const stores: Rec[] = [];
-  try { for await (const s of client.stores()) stores.push(s); } catch (e) { errors.push({ op: "stores_list", error: (e as Error).message }); }
+  try {
+    for await (const s of client.stores())
+      stores.push(s);
+  }
+  catch (e) {
+    errors.push({ op: "stores_list", error: (e as Error).message });
+  }
   for (const s of stores) {
-    if (scope !== "all" && String(s["scope"] ?? "").toLowerCase() !== scope) continue;
+    if (scope !== "all" && String(s["scope"] ?? "").toLowerCase() !== scope)
+      continue;
     const sid: string | undefined = s["id"] ?? s["store_id"];
-    if (!sid) continue;
+    if (!sid)
+      continue;
     const versions: Rec[] = [];
-    try { for await (const v of client.versions(sid)) versions.push(v); } catch (e) { errors.push({ op: "versions_list", store_id: sid, error: (e as Error).message }); continue; }
+    try {
+      for await (const v of client.versions(sid))
+        versions.push(v);
+    }
+    catch (e) {
+      errors.push({ op: "versions_list", store_id: sid, error: (e as Error).message });
+      continue;
+    }
     for (const v of versions) {
       scanned += 1;
       let content = v["content"] ?? v["text"] ?? "";
-      if (typeof content !== "string") content = JSON.stringify(content);
-      if (!re.test(content)) continue;
+      if (typeof content !== "string")
+        content = JSON.stringify(content);
+      if (!re.test(content))
+        continue;
       const vid: string | undefined = v["id"] ?? v["memory_version_id"] ?? v["version_id"];
-      if (!vid) { errors.push({ op: "redact", store_id: sid, error: "no version id" }); continue; }
-      try { await client.redact(sid, vid); redacted += 1; } catch (e) { errors.push({ op: "redact", store_id: sid, memory_version_id: vid, error: (e as Error).message }); }
+      if (!vid) {
+        errors.push({ op: "redact", store_id: sid, error: "no version id" });
+        continue;
+      }
+      try {
+        await client.redact(sid, vid);
+        redacted += 1;
+      }
+      catch (e) {
+        errors.push({ op: "redact", store_id: sid, memory_version_id: vid, error: (e as Error).message });
+      }
     }
   }
   return { redacted_count: redacted, scanned, errors };

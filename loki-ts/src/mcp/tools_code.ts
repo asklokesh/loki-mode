@@ -12,35 +12,55 @@ import { LokiToolError, type ToolDef } from "./contract.ts";
 type Rec = Record<string, any>;
 let readOnlyMode = false;
 export const setCodeReadOnly = (on: boolean): void => { readOnlyMode = on; };
-
-const chroma = (env: NodeJS.ProcessEnv = process.env): { host: string; port: number; collection: string } => ({
+const chroma = (env: NodeJS.ProcessEnv = process.env): {
+  host: string;
+  port: number;
+  collection: string;
+} => ({
   host: env["LOKI_CHROMA_HOST"] || "localhost", port: Number.parseInt(env["LOKI_CHROMA_PORT"] ?? "", 10) || 8100, collection: env["LOKI_CHROMA_COLLECTION"] || "loki-codebase",
 });
 const hostIsLoopback = (env: NodeJS.ProcessEnv = process.env): boolean => ["", "localhost", "127.0.0.1", "::1"].includes((env["LOKI_CHROMA_HOST"] ?? "").trim().replace(/^\[|\]$/g, "").toLowerCase());
 
 // ---- Index freshness: the manifest tools/index-codebase.py writes ----
-
 const manifestPath = (): string => join(REPO_ROOT, ".loki", "state", "code-index-manifest.json");
-export function codeIndexStaleness(): { stale: boolean; stale_files: number } {
+
+export function codeIndexStaleness(): {
+  stale: boolean;
+  stale_files: number;
+} {
   let files: Rec;
-  try { files = JSON.parse(readFileSync(manifestPath(), "utf8"))["files"]; } catch { return { stale: false, stale_files: 0 }; }
-  if (!files || typeof files !== "object" || !Object.keys(files).length) return { stale: false, stale_files: 0 };
+  try {
+    files = JSON.parse(readFileSync(manifestPath(), "utf8"))["files"];
+  }
+  catch {
+    return { stale: false, stale_files: 0 };
+  }
+  if (!files || typeof files !== "object" || !Object.keys(files).length)
+    return { stale: false, stale_files: 0 };
   let stale = 0;
   for (const [rel, entry] of Object.entries(files)) {
     try {
       const p = join(REPO_ROOT, rel);
-      if (!existsSync(p) || statSync(p).mtimeMs / 1000 !== (entry as Rec)["mtime"]) stale += 1;
-    } catch { stale += 1; }
+      if (!existsSync(p) || statSync(p).mtimeMs / 1000 !== (entry as Rec)["mtime"])
+        stale += 1;
+    }
+    catch {
+      stale += 1;
+    }
   }
   return { stale: stale > 0, stale_files: stale };
 }
+
 function maybeAutoreindex(): void {
-  if (readOnlyMode || process.env["LOKI_CODE_INDEX_AUTOREINDEX"] !== "1" || !codeIndexStaleness().stale) return;
-  try { spawnSync("python3", [join(REPO_ROOT, "tools", "index-codebase.py"), "--changed"], { cwd: REPO_ROOT, stdio: "ignore", timeout: 300_000 }); } catch { /* best effort, never reaches the call */ }
+  if (readOnlyMode || process.env["LOKI_CODE_INDEX_AUTOREINDEX"] !== "1" || !codeIndexStaleness().stale)
+    return;
+  try {
+    spawnSync("python3", [join(REPO_ROOT, "tools", "index-codebase.py"), "--changed"], { cwd: REPO_ROOT, stdio: "ignore", timeout: 300000 });
+  }
+  catch { /* best effort, never reaches the call */ }
 }
 
 // ---- The ChromaDB call ----
-
 const CHROMA_PY = `
 import json, sys
 a = json.load(sys.stdin)
@@ -51,7 +71,8 @@ try:
     client.heartbeat()
     col = client.get_collection(name=a["collection"])
 except Exception as e:
-    print(json.dumps({"unavailable": str(e)})); sys.exit(0)
+    print(json.dumps({"unavailable": str(e)}))
+    sys.exit(0)
 try:
     if a["op"] == "search":
         r = col.query(query_texts=[a["query"]], n_results=a["n"], where=a.get("where"), include=["documents", "metadatas", "distances"])
@@ -63,19 +84,23 @@ try:
 except Exception as e:
     print(json.dumps({"failed": str(e)}))
 `;
-
 export type ChromaCall = (req: Rec) => Rec;
 let chromaCall: ChromaCall = (req) => {
-  const p = spawnSync("python3", ["-c", CHROMA_PY], { env: process.env, input: JSON.stringify(req), encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-  if (p.error || p.status !== 0) return { unavailable: p.error ? p.error.message : (p.stderr || "").trim().slice(0, 200) || `python3 exited ${p.status}` };
-  try { return JSON.parse(p.stdout) as Rec; } catch { return { unavailable: "no answer from the ChromaDB client" }; }
+  const p = spawnSync("python3", ["-c", CHROMA_PY], { env: process.env, input: JSON.stringify(req), encoding: "utf8", timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
+  if (p.error || p.status !== 0)
+    return { unavailable: p.error ? p.error.message : (p.stderr || "").trim().slice(0, 200) || `python3 exited ${p.status}` };
+  try {
+    return JSON.parse(p.stdout) as Rec;
+  }
+  catch {
+    return { unavailable: "no answer from the ChromaDB client" };
+  }
 };
+
 /** A test hands the tools a stand-in for the ChromaDB call. */
 export const setChromaCall = (f: ChromaCall): void => { chromaCall = f; };
-
 const REINDEX = "python3 tools/index-codebase.py --reset";
 const startHint = "docker start loki-chroma";
-
 const codeSearch: ToolDef = {
   name: "loki_code_search",
   description: "Search the loki-mode codebase semantically.\nUse it when you know what the code does but not its name, because it ranks by meaning. Do not use it for relationship questions across files (use loki_graph_query), for exact names (use lsp_workspace_symbols) or to check index health (use loki_code_search_stats). Returns file paths, line numbers and code snippets ranked by relevance. Needs ChromaDB running (docker start loki-chroma).",
@@ -92,21 +117,27 @@ const codeSearch: ToolDef = {
   run: (a) => {
     maybeAutoreindex();
     const staleness = codeIndexStaleness();
-    if (readOnlyMode && !hostIsLoopback()) throw new LokiToolError("forbidden", "read-only mode: code search refuses a non-loopback LOKI_CHROMA_HOST", "Set LOKI_CHROMA_HOST to localhost or unset it.");
+    if (readOnlyMode && !hostIsLoopback())
+      throw new LokiToolError("forbidden", "read-only mode: code search refuses a non-loopback LOKI_CHROMA_HOST", "Set LOKI_CHROMA_HOST to localhost or unset it.");
     const n = Math.min(Math.max(1, Number(a["n_results"])), 30);
     const clauses: Rec[] = [];
-    if (a["language"]) clauses.push({ language: a["language"] });
-    if (a["type_filter"]) clauses.push({ type: a["type_filter"] });
+    if (a["language"])
+      clauses.push({ language: a["language"] });
+    if (a["type_filter"])
+      clauses.push({ type: a["type_filter"] });
     const where = clauses.length === 1 ? clauses[0] : clauses.length > 1 ? { $and: clauses } : null;
     const r = chromaCall({ op: "search", ...chroma(), query: a["query"], n, where });
-    if (r["unavailable"] !== undefined) throw new LokiToolError("unavailable", `ChromaDB not available. Start it with: ${startHint}`, `Re-index with: ${REINDEX}`);
-    if (r["failed"] !== undefined) throw new LokiToolError("chroma_query_error", "Code search failed", "Ensure ChromaDB is running: docker start loki-chroma");
+    if (r["unavailable"] !== undefined)
+      throw new LokiToolError("unavailable", `ChromaDB not available. Start it with: ${startHint}`, `Re-index with: ${REINDEX}`);
+    if (r["failed"] !== undefined)
+      throw new LokiToolError("chroma_query_error", "Code search failed", "Ensure ChromaDB is running: docker start loki-chroma");
     const out: Rec[] = [];
     for (let i = 0; i < (r["ids"] ?? []).length; i++) {
       const meta: Rec = r["metadatas"][i] ?? {};
       const doc: string = r["documents"][i] ?? "";
       const dist: number = r["distances"][i];
-      if (a["file_filter"] && !String(meta["file"] ?? "").includes(String(a["file_filter"]))) continue; // the where filter has no substring match
+      if (a["file_filter"] && !String(meta["file"] ?? "").includes(String(a["file_filter"])))
+        continue; // the where filter has no substring match
       out.push({ file: meta["file"] ?? "", line: meta["line"] ?? 0, name: meta["name"] ?? "", type: meta["type"] ?? "", language: meta["language"] ?? "", relevance: Math.round(Math.max(0, 1 - dist / 2) * 10000) / 10000, preview: doc.length > 500 ? `${doc.slice(0, 500)}...` : doc });
     }
     return { query: a["query"], results: out, total: out.length, stale: staleness.stale, stale_files: staleness.stale_files };
@@ -121,8 +152,10 @@ const codeSearchStats: ToolDef = {
   run: () => {
     const staleness = codeIndexStaleness();
     const r = chromaCall({ op: "stats", ...chroma() });
-    if (r["unavailable"] !== undefined) throw new LokiToolError("unavailable", "ChromaDB not available", `Start it with: ${startHint}`);
-    if (r["failed"] !== undefined) throw new LokiToolError("chroma_stats_error", "Index unavailable", startHint);
+    if (r["unavailable"] !== undefined)
+      throw new LokiToolError("unavailable", "ChromaDB not available", `Start it with: ${startHint}`);
+    if (r["failed"] !== undefined)
+      throw new LokiToolError("chroma_stats_error", "Index unavailable", startHint);
     const langs: Rec = {};
     const types: Rec = {};
     const files = new Set<string>();
@@ -150,11 +183,14 @@ const graphQuery: ToolDef = {
   run: (a) => {
     const path = String(a["path"] || ".");
     const graph = join(path, "graphify-out", "graph.json");
-    if (!existsSync(graph)) return { ok: false, hint: `no knowledge graph found at ${graph}. Build one first: \`graphify ${path}\` (deterministic AST parse, no LLM, no network).` };
-    const p = spawnSync("graphify", ["query", String(a["question"]), "--budget", String(a["budget"])], { cwd: resolve(path), env: process.env, encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
-    if (p.error) return (p.error as NodeJS.ErrnoException).code === "ENOENT" ? { ok: false, hint: "graphify is not installed on PATH" } : { ok: false, error: p.error.message };
+    if (!existsSync(graph))
+      return { ok: false, hint: `no knowledge graph found at ${graph}. Build one first: \`graphify ${path}\` (deterministic AST parse, no LLM, no network).` };
+    const p = spawnSync("graphify", ["query", String(a["question"]), "--budget", String(a["budget"])], { cwd: resolve(path), env: process.env, encoding: "utf8", timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
+    if (p.error)
+      return (p.error as NodeJS.ErrnoException).code === "ENOENT" ? { ok: false, hint: "graphify is not installed on PATH" } : { ok: false, error: p.error.message };
     const out = (p.stdout ?? "").trim();
-    if (p.status !== 0 || !out) return { ok: false, hint: ((p.stderr ?? "").trim() || "graphify query returned nothing").slice(0, 400) };
+    if (p.status !== 0 || !out)
+      return { ok: false, hint: ((p.stderr ?? "").trim() || "graphify query returned nothing").slice(0, 400) };
     // An ESTIMATE, labelled as one: bytes over 4, not a tokenizer count.
     return { ok: true, answer: out, tokens_estimate: Math.floor(Buffer.byteLength(out, "utf8") / 4), budget: a["budget"], source: "graphify knowledge graph (deterministic AST, no LLM)" };
   },
