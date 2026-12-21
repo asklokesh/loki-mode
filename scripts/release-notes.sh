@@ -23,7 +23,7 @@
 # 10.2.1).
 #
 # --net-python-from TAG ends the notes with one line, the net change in shipped Python lines since TAG (git diff --numstat over the package.json "files"
-# entries, .py files only). A line that cannot be measured (no such tag, no git, no package.json) is not printed: release.yml passes the latest tag and the
+# entries of now and of TAG, .py files only). A line that cannot be measured (no such tag, no git, no package.json) is not printed: release.yml passes the latest tag and the
 # notes carry the number only when it was counted.
 #
 # Usage: release-notes.sh <version> [--file CHANGELOG.md] [--include v1,v2,...] [--net-python-from TAG]
@@ -198,14 +198,22 @@ if [ "${#out}" -gt 100000 ]; then
     exit 1
 fi
 
-# The net change in shipped Python lines since the tag, or nothing when it cannot be counted.
+# The net change in shipped Python lines since the tag, or nothing when it cannot be counted. The folders are the ones package.json ships now and the ones
+# it shipped at the tag: a deleted folder leaves "files" in the same release, and its lines are the ones to count.
 net_python_line() {
     local tag="$1" specs=() f add del
     [ -n "$tag" ] && [ -f package.json ] || return 0
     git rev-parse -q --verify "refs/tags/${tag}^{commit}" >/dev/null 2>&1 || return 0
     while IFS= read -r f; do
         [ -n "$f" ] && specs+=("$f")
-    done < <(python3 -I -c 'import json; print("\n".join(json.load(open("package.json")).get("files", [])))' 2>/dev/null)
+    done < <({ cat package.json; git show "$tag:package.json" 2>/dev/null; } | python3 -I -c '
+import json, sys
+text, at, files = sys.stdin.read(), 0, []
+while text[at:].strip():
+    at += len(text[at:]) - len(text[at:].lstrip())
+    pkg, at = json.JSONDecoder().raw_decode(text, at)
+    files += pkg.get("files", [])
+print("\n".join(sorted(set(files))))' 2>/dev/null)
     [ "${#specs[@]}" -gt 0 ] || return 0
     set -- $(git diff --numstat "$tag" HEAD -- "${specs[@]}" 2>/dev/null | awk '$3 ~ /\.py$/ && $1 != "-" { a += $1; d += $2 } END { print a + 0, d + 0 }')
     add="${1:-0}"

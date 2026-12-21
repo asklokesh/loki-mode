@@ -452,7 +452,7 @@ jobs:
         run: |
           set -uo pipefail
           VERSION="${{ steps.version.outputs.version }}"
-          if ! bash scripts/release-notes.sh "$VERSION" --net-python-from "$(git describe --tags --abbrev=0 2>/dev/null || true)" > changelog_body.txt; then
+          if ! bash scripts/release-notes.sh "$VERSION" --net-python-from "$(git describe --tags --abbrev=0 --exclude "v$VERSION" 2>/dev/null || true)" > changelog_body.txt; then
             echo "ERROR: CHANGELOG.md has no fully-written release notes for v$VERSION." >&2
             echo "Add a '## v$VERSION' section with '### ' subsections and '- ' bullets before releasing." >&2
             exit 1

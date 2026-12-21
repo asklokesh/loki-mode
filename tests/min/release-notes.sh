@@ -32,6 +32,7 @@
 #  21. ship_evidence_lines: compare len(mine) >= need - 1 (EV3 passes real-run with 4 rows).
 #  22. scripts/local-ci.sh: drop the LOCAL_CI_ONLY guard on the suite record, or write it before the failure exit (EV5 fails).
 #  24. #970: scripts/release-notes.sh net_python_line: count only added lines (the net reads +2, not -2: NP1 fails); or print the line with no tag check (NP3 prints for a missing tag).
+#  25. #970: net_python_line reads only the current package.json (a deleted folder left its "files" list): NP4 reads +1, not -4.
 #  23. ship_evidence_section: cut -f3- instead of -f3 (the 4th column's paths enter the notes: EV6 fails); or at() prints d["file"].
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -99,6 +100,9 @@ mk "## v9.9.9 (2026-01-01)
 $good"
 np1="$(cd "$NP" && bash "$RN" 9.9.9 --file "$F" --net-python-from v1.0.0 2>&1 | tail -1)"
 [ "$np1" = "Shipped Python since v1.0.0: net -2 lines (2 added, 4 deleted)." ] && ok "release notes end with the net change in shipped Python lines since the tag, .py files only" || bad "net python line: '$np1'"
+(cd "$NP" && printf '{"files":["other/"]}\n' > package.json && git rm -rq lib && mkdir other && printf 'o\n' > other/o.py && git add -A && git commit -qm three) >/dev/null 2>&1
+np4="$(cd "$NP" && bash "$RN" 9.9.9 --file "$F" --net-python-from v1.0.0 2>&1 | tail -1)"
+[ "$np4" = "Shipped Python since v1.0.0: net -4 lines (1 added, 5 deleted)." ] && ok "a folder deleted and dropped from package.json files in the same release is counted" || bad "net python line after a folder left the files list: '$np4'"
 np2="$(cd "$NP" && bash "$RN" 9.9.9 --file "$F" --net-python-from v0.0.0 2>&1 | tail -1)"
 np3="$(cd "$NP" && bash "$RN" 9.9.9 --file "$F" 2>&1 | tail -1)"
 [ "$np2" = "$good" ] && [ "$np3" = "$good" ] && ok "release notes carry no Python line for a tag that does not exist, or when none is asked for" || bad "net python line without a tag: '$np2' '$np3'"
