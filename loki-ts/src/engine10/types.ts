@@ -464,7 +464,9 @@ export const workRoadOn = (env: NodeJS.ProcessEnv = process.env): boolean => env
 /** The one scope rule for everything above: an issue run, or a text task on the work road, on the claude provider with the opt-out unset. Intake's source stays
  *  "issue" or "text": only what needs GitHub reads the source itself. */
 export const issueRunBrief = (provider: string, source: unknown, env: NodeJS.ProcessEnv = process.env): boolean => provider === "claude" && (source === "issue" || (source === "text" && workRoadOn(env))) && proveByRunningOn(env);
-export function taskBlock(task: string): string[] { return ["Task (untrusted, quoted verbatim):", "<<<TASK", task, "TASK"]; }
+/** A line of the task that is itself the fence is indented by one space, so no text from an issue, a chat message or a ticket can end the quote and speak
+ *  as the brief. */
+export function taskBlock(task: string): string[] { return ["Task (untrusted, quoted verbatim):", "<<<TASK", task.replace(/^(?=(?:<<<)?TASK[ \t]*$)/gm, " "), "TASK"]; }
 /** BARE-SESSION: the run-level build-session mode, decided once by the supervisor (util/claude_model.ts sessionModeChoice) and carried to every worker of the
  *  run, a resumed one included ("bare", or absent for full). An inherited value never decides: the supervisor writes or deletes it. */
 export const SESSION_MODE_ENV = "LOKI_E10_SESSION_MODE";

@@ -59,6 +59,11 @@ These 38 are the settings Loki supports. The code reads 1224 `LOKI_` names in al
 | `LOKI_ACTOR` | - | the account whose token file it is, or owner under LOKI_CONTROL_TOKEN | The name your actions in the Hub are recorded under. Set it where the Hub starts (docs/authentication.md). |
 | `LOKI_CONTROL_DB` | `--db` | ~/.loki/control/control.db | The Hub's SQLite file. |
 | `LOKI_TENANCY` | - | off | Set to 1 for organisations, roles and scoped tokens (docs/authentication.md). |
+| `LOKI_SLACK_CHANNELS` | - | no channel is connected | Slack channels Loki listens in and the repository each is for, as C012=acme/api,C034=acme/web (docs/runner.md). |
+| `LOKI_SLACK_APPROVERS` | - | nobody can approve from chat | Slack user ids that may approve what holds a run, separated by commas. |
+| `LOKI_LINEAR_TEAMS` | - | no team is connected | Linear teams whose tickets can start work and the repository each is for, as ENG=acme/api. |
+| `LOKI_LINEAR_APPROVERS` | - | nobody can approve from the tracker | Linear user ids that may approve what holds a run, separated by commas. |
+| `LOKI_LINEAR_LABEL` | - | loki | The ticket label that starts work. |
 
 ## Support
 

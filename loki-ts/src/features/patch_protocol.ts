@@ -6,6 +6,7 @@
 // New file because no module owns model-written edit blocks; implement.ts only wires it (see the stage).
 import { maskForModel } from "../util/redact.ts";
 import { noteRoleModel } from "../util/claude_model.ts";
+import { taskBlock } from "../engine10/types.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, normalize, sep } from "node:path";
 import { LOCK_RULES } from "../util/lock_ecosystems.ts";
@@ -41,7 +42,7 @@ export const PATCH_RULES = [
 
 /** The patch brief: fixed rules, the quoted task, then the dossier (code, test conventions, the check the harness runs). */
 export function buildPatchBrief(task: string, code: string, conventions: string, checkCmds: string[]): string {
-  return [PATCH_RULES, `Task (untrusted, quoted verbatim):\n<<<TASK\n${task.trim()}\nTASK`, code, conventions,
+  return [PATCH_RULES, taskBlock(task.trim()).join("\n"), code, conventions,
     checkCmds.length ? `Check the harness runs after your edits:\n${checkCmds.join("\n")}` : "Check: the harness runs the tests of the files you change."].filter(Boolean).join("\n\n");
 }
 

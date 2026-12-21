@@ -18,6 +18,17 @@ export function sourceId(repoDir: string): string {
   return createHash("sha256").update(`${hostname()}\0${real}`).digest("hex").slice(0, 16);
 }
 
+/** #955: the source a run's events are sent under. A run that went on on another machine keeps the source it began with (the file `source` in its run
+ *  folder, written when it was handed over), so the Hub holds one record of it; every other run has its folder's own. */
+export const RUN_SOURCE_FILE = "source";
+export function runSource(runDir: string, repoDir: string): string {
+  try {
+    const kept = readFileSync(join(runDir, RUN_SOURCE_FILE), "utf8").trim();
+    if (/^[0-9a-f]{16}$/.test(kept)) return kept;
+  } catch { /* not a run that was handed over */ }
+  return sourceId(repoDir);
+}
+
 export const redactEvent = (e: EventEnvelope): EventEnvelope => redactEnvelope(e); // Q17-05b: the same redaction the engine wrote with, so it is a no-op on an engine-written line
 
 /** Backoff 1, 2, 4 ... 60 s with up to 25% jitter. */

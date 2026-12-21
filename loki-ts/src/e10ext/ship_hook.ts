@@ -3,7 +3,7 @@
 import { basename, dirname } from "node:path";
 import { discoverControlUrl, discoveryRefusal, gitOrigin } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { hubToken, hubUrl } from "../util/credential_env.ts";
-import { shipEnabled, sourceId, startShipLoop } from "../../../packages/control-plane/src/shipper/ship.ts";
+import { runSource, shipEnabled, startShipLoop } from "../../../packages/control-plane/src/shipper/ship.ts";
 export async function startShip(repoDir: string, eventsPath: string, env: NodeJS.ProcessEnv): Promise<void> {
   let url = shipEnabled(env);
   if (url) url = hubUrl(env, url);
@@ -12,7 +12,8 @@ export async function startShip(repoDir: string, eventsPath: string, env: NodeJS
     url = await discoverControlUrl(env); // C2: a live local instance.json counts; never starts a server
   }
   if (!url) return;
-  startShipLoop({ runDir: dirname(eventsPath), url, source: sourceId(repoDir), token: hubToken(env, url) });
+  const runDir = dirname(eventsPath), source = runSource(runDir, repoDir);
+  startShipLoop({ runDir, url, source, token: hubToken(env, url) });
   // Runner registry (RELEASE C): to an operator-named Control Plane (LOKI_CONTROL_URL), or to a discovered Hub on a loopback address (this machine)
-  void import("./runner_report.ts").then((m) => m.startRunReports({ env, source: sourceId(repoDir), runId: basename(dirname(eventsPath)), discovered: shipEnabled(env) ? null : url })).catch(() => {});
+  void import("./runner_report.ts").then((m) => m.startRunReports({ env, source, runId: basename(runDir), discovered: shipEnabled(env) ? null : url })).catch(() => {});
 }

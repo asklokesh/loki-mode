@@ -384,9 +384,7 @@ workspace:
 # ---------------------------------------------------------------------------
 # Deployment and serverless workers run `loki queue work` against the Hub's own
 # queue (worker.hubQueue): items are leased, a lost worker's lease expires and
-# the item is leased again. The old reference consumer that read a Redis list or
-# a folder (autonomy/queue-consumer.sh, at-most-once on Redis) is no longer the
-# chart default and is no longer wired here; to feed work from another system,
+# the item is leased again. To feed work from another system,
 # add it to the Hub queue (`loki queue add`, POST /v1/queue) or set
 # queue.command below to your own consumer.
 queue:

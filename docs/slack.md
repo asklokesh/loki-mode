@@ -1,5 +1,7 @@
 # Two-way Slack
 
+This page is about `loki slack serve`, which runs each goal in its own folder. To have an always-on runner do the work, with links, questions and approvals in the thread, use `loki runner listen` ([runner.md](runner.md)). With `LOKI_QUEUE=control` set, `loki slack serve` does the same as that command.
+
 On by default. Set `LOKI_SLACK_INBOUND=0` to disable the inbound handler (`loki slack serve` then exits 2).
 
 Without `SLACK_BOT_TOKEN` or `SLACK_SIGNING_SECRET`, `loki slack serve` prints one line naming both and exits 2 without binding a port.

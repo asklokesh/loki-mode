@@ -49,7 +49,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pip \
     python3-venv \
-    redis-tools \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Node.js 24 LTS from NodeSource (v20 reached EOL 2026-03) with GPG verification
@@ -185,7 +184,7 @@ RUN cd loki-ts && npm install --no-save --no-package-lock @anthropic-ai/claude-a
     && chown -R loki:loki node_modules
 
 # Make scripts executable
-RUN chmod +x autonomy/loki autonomy/app-runner.sh autonomy/queue-consumer.sh bin/loki
+RUN chmod +x autonomy/loki autonomy/app-runner.sh bin/loki
 
 # Set up symlinks for loki user. /usr/local/bin/loki points at the bin/loki
 # shim so ported commands route through Bun while unported commands fall
@@ -195,8 +194,9 @@ RUN mkdir -p /home/loki/.claude/skills && \
     ln -sf /opt/loki-mode/bin/loki /usr/local/bin/loki
 
 # Security: Set ownership and switch to non-root user
-# The .loki folders are the Helm chart's volume mounts: a folder that is missing here is made by the container runtime, owned by root, and the
-# loki user can then write nothing beside it.
+# /workspace and the .loki folders exist and are the loki user's own. A named volume mounted on /home/loki/.loki or /workspace then starts writable
+# (docs/runner.md keeps both, which is what lets a restarted runner go on with its work), and so do the Helm chart's volume mounts below .loki: a
+# folder that is missing here is made by the container runtime, owned by root, and the loki user can then write nothing beside it.
 RUN mkdir -p /workspace /home/loki/.loki/control /home/loki/.loki/dashboard/audit && \
     chown -R loki:loki /opt/loki-mode /workspace /home/loki
 

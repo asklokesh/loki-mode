@@ -17,7 +17,9 @@ import { conflictReasonOf, partialCost, readEvents, recordChangeEvent, type Fold
 import { cacheSavings } from "../runner/budget.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
 import { eventsRelPath, readOriginUrl } from "./engine_origin.ts";
-import { runOwnerAlive } from "./run_pid.ts";
+import { stopOrderOf, type StopOrder } from "./run_control.ts";
+import { ALIVE_BEAT_MS, readAliveBeat, runOwnerAlive } from "./run_pid.ts";
+import { editsWhileStopped, withStoppedEdits, type StoppedEdits } from "../e10ext/preexisting_dirty.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
 import { plainLine, publishableNote, type Outcome } from "../engine10/output.ts";
@@ -222,7 +224,8 @@ export interface Interrupted { runId: string; phase: Phase; events: EventEnvelop
 
 /** SB-12: the harness-owned marker `Discard old run` writes; a marked run is never offered or resumed again. Nothing is deleted. */
 const DISCARD_MARK = "discarded";
-export const isDiscarded = (runsDir: string, runId: string): boolean => existsSync(join(runsDir, runId, DISCARD_MARK));
+/** Also true of a run handed to a runner (commands/runner.ts giveRun): it goes on there, so nothing in this folder goes on with it. */
+export const isDiscarded = (runsDir: string, runId: string): boolean => existsSync(join(runsDir, runId, DISCARD_MARK)) || existsSync(join(runsDir, runId, "given.json"));
 
 function taskOf(events: readonly EventEnvelope[]): string | null {
   const t = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["task"];
@@ -243,7 +246,7 @@ export function findInterrupted(repoDir: string, runId?: string, includeCancelle
   const doneAt = events.findLastIndex((e) => e.type === "run.completed"), tail = events.slice(doneAt + 1 + (events[doneAt + 1]?.type === "log.sealed" ? 1 : 0));
   const cancelDone = doneAt >= 0 && isCancelDone(events[doneAt]!), cancelled = cancelDone && tail.length === 0; // SB-04d: a cancelled run is resumable; events after its cancel seal mean it was resumed and stopped again (an interrupted run) or were appended by hand (refused below)
   if (cancelled && !includeCancelled) return null;
-  const phase = phaseOf(events.filter((e) => !isCancelDone(e)));
+  const phase = phaseOf(effectiveEvents(events).filter((e) => !isCancelDone(e))); // a run killed while it worked on with an answer is not done: the end that asked is behind it
   if (phase === "done" || isDiscarded(root, top.id) || runOwnerAlive(join(root, top.id)) || events.length === 0) return null;
   const foreign = events.find((e) => e.run !== top.id); // a log holding another run's events (a copied or symlinked log) is not this run's
   if (foreign) return no(`run ${top.id} holds an event from run ${String(foreign.run)}; its log is not its own`);
@@ -337,9 +340,41 @@ export function resumeMachineOpts<F extends string>(ctx: Parameters<typeof seedR
   if (restored["intake"] && typeof restored["intake"]["task"] === "string") restored["intake"] = { ...restored["intake"], task: answeredTask(restored["intake"]["task"], all) }; // the answer joins the locked task text every later stage reads
   if (restored["intake"] && done.has("plan")) { const pe = events.findLast((x) => (x.type === "stage.completed" || x.type === "stage.skipped") && x.stage === "plan"), a = understoodAssumptions(restored["intake"], pe?.data); if (a) restored["intake"] = { ...restored["intake"], assumptions: a }; } // RELEASE A: a settled plan stage's understand decisions and assumptions rejoin intake's, as machine.ts joined them on the first run
   { const moved = runBaseOverride(all); if (restored["intake"] && moved) restored["intake"] = { ...restored["intake"], base_sha: moved }; } // the target was merged in before the run went on
+  if (restored["intake"]) {
+    const moved = all.findLast((e) => e.type === "run.resumed" && e.data["moved"])?.data["moved"] as Record<string, unknown> | undefined;
+    restored["intake"] = { ...withStoppedEdits(restored["intake"], all), ...(moved ?? {}) }; // #353, #955
+  }
   { const pd = pendingDecide(all); if (restored["intake"] && pd) restored["intake"] = { ...restored["intake"], decide: pd }; } // #746 Let Loki decide: implement records what it chose (never_stop decided) and measures what it changed
   const kept = flow.map((st) => typeof st === "string" ? (done.has(st) ? [] : st) : st.filter((n) => !done.has(n))).filter((st) => st.length > 0);
   return { ok: true, flow: kept as (F | readonly F[])[], restored };
+}
+
+/** #955: what intake recorded about the machine the run began on, made again on the runner that took it over (util/runner_work.ts takeOver leaves the
+ *  `source` file): the dependencies a fresh clone does not have, where git's own ignore rules are and what they hide, and where the repository map is. Done
+ *  once, before any session of the run works there, so a rule changed after that is still found. */
+async function movedHere(repoDir: string, runId: string, events: readonly EventEnvelope[]): Promise<{ moved?: Record<string, unknown> }> {
+  const runDir = join(repoDir, ".loki", "runs", runId);
+  if (!existsSync(join(runDir, "source")) || events.some((e) => e.type === "run.resumed" && e.data["moved"])) return {};
+  const { ignoreSnapshot } = await import("./check_result.ts"), { intakeDeps } = await import("../project_model/install.ts");
+  const intake = events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data, runners = (intake?.["testmap"] as { runners?: unknown } | undefined)?.runners;
+  const deps = await intakeDeps({ repoDir, runId, emit: () => {} }, new AbortController().signal, (Array.isArray(runners) ? runners : []) as never).catch((e: unknown) => ({ deps_not_proven: [`dependencies not installed on the runner that took the run over: ${e instanceof Error ? e.message : String(e)}`] }));
+  const map = join(runDir, "repomap.json");
+  return { moved: { ...deps, ...(existsSync(map) ? { repomap_ref: map } : {}), ignore_snapshot: ignoreSnapshot(repoDir) } };
+}
+/** #956: who answered a blocked run and from where, when the answer came through a runner (its queue item names the person). */
+export const ANSWERED_BY_ENV = "LOKI_ANSWERED_BY";
+function answeredBy(env: NodeJS.ProcessEnv): { answered_by?: string; answered_from?: string } {
+  let who: StopOrder | null = null;
+  try { who = stopOrderOf(JSON.parse(env[ANSWERED_BY_ENV] ?? "null")); } catch { /* not set by a runner */ }
+  return who ? { answered_by: who.by, answered_from: who.from } : {};
+}
+/** #353: what someone changed here since a killed run last gave a sign of life (its beat, or its last event when it left none). Nothing to look for when
+ *  the run was stopped in order: the folder then went back to the person's branch (`onRunBranch` false), and a resume refuses a changed one. */
+function outsideEdits(repoDir: string, runId: string, events: readonly EventEnvelope[], onRunBranch: boolean): StoppedEdits | null {
+  if (!onRunBranch) return null;
+  const beat = readAliveBeat(join(repoDir, ".loki", "runs", runId)) ?? 0;
+  const lastEvent = Date.parse(events.at(-1)?.ts ?? "");
+  return editsWhileStopped(repoDir, Math.max(beat, Number.isFinite(lastEvent) ? lastEvent : 0), ALIVE_BEAT_MS + 1000);
 }
 
 /** `loki answer`: the newest-first lookup for a run the engine ended BLOCKED (run.completed SPEC_CONFLICT) that no process still owns. */
@@ -394,6 +429,11 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
     }
     try { safeGit(repoDir, ["checkout", "-q", br]); } catch { out(`loki: --resume refused: cannot switch to run branch ${br}\n`); return 2; }
   }
+  const outside = outsideEdits(repoDir, it.runId, tl.events, curBranch === br); // before anything below writes to the folder
+  if (outside) {
+    const n = Object.keys(outside.tracked).length + Object.keys(outside.untracked).length;
+    out(`loki: ${n} file${n === 1 ? "" : "s"} changed in this folder while the run was stopped; the run does not take ${n === 1 ? "it" : "them"} in as its own work\n`);
+  }
   const st = (it.events.find((e) => e.type === "run.started")?.data ?? {}) as Record<string, unknown>, provider = String(st["provider"] ?? "claude"), model = String(st["model"] ?? ""), deep = st["deep"] === true;
   const env: NodeJS.ProcessEnv = { ...process.env, ...(capS !== undefined ? { LOKI_E10_CAP_S: String(Math.floor(capS)) } : {}), ...(pc.usd > 0 ? { LOKI_E10_SPENT_USD: String(pc.usd) } : {}), ...(Number(st["max_cost_usd"]) >= 0 && st["max_cost_usd"] !== undefined ? { LOKI_E10_MAX_COST_USD: String(st["max_cost_usd"]) } : {}) };
   const runDir = join(repoDir, ".loki", "runs", it.runId), eventsPath = join(repoDir, eventsRelPath(it.runId));
@@ -408,7 +448,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   };
   const supervise = deps.supervise ?? (async (o) => (await import("../engine10/supervisor.ts")).runSupervisor(o));
   const { exitCodeOf } = await import("../engine10/output.ts");
-  const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, resumed_from: rp.stage, ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: clipWords(String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), 500), ...(ao.card ? { question_summary: ao.card.summary, question_choices: ao.card.choices } : {}), ...(ao.decide ? { decide: true } : {}) } : {}) }, pr });
+  const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, resumed_from: rp.stage, ...(outside ? { stopped_edits: outside } : {}), ...await movedHere(repoDir, it.runId, it.events), ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: clipWords(String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), 500), ...(ao.card ? { question_summary: ao.card.summary, question_choices: ao.card.choices } : {}), ...(ao.decide ? { decide: true } : {}), ...answeredBy(env) } : {}) }, pr });
   return exitCodeOf(res.outcome);
 }
 

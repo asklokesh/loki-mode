@@ -27,6 +27,7 @@ import { computeReceiptHash } from "../../../../../loki-ts/src/engine10/verify_c
 import { wallChild } from "../../../../../loki-ts/src/util/check_result.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
 import { policyGate, type PolicyGate } from "../../../../../loki-ts/src/util/run_outputs.ts";
+import { stopOrderOf } from "../../../../../loki-ts/src/util/run_control.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
@@ -265,7 +266,8 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt", code: "no_receipt" });
     const r = resolveItem(v.items, want);
     if ("error" in r) return done(r.error === "item_ambiguous" ? 409 : 422, "refused", { error: r.error === "item_ambiguous" ? "more than one holding item matches; send its id" : "no item that holds this run's label matches", code: r.error, ...(r.candidates ? { candidates: r.candidates } : {}), items: v.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file })) });
-    const who = actorLabel("local"), at = now().toISOString(), it = r.item;
+    const caller = currentActor(), named = !caller || caller.kind === "owner" ? stopOrderOf(b) : null; // #956: the entry from chat holds the owner's token and names the person who said yes
+    const who = named ? `${named.by} (${named.from})` : actorLabel("local"), at = now().toISOString(), it = r.item;
     // Idempotent: the same person sending the same decision and note on the same receipt again changes nothing and is answered as before.
     const last = sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? order by id desc limit 1").get(k.source, k.run, v.receipt, it.id) as DecisionRow | null;
     let row: DecisionRow, existing = false;

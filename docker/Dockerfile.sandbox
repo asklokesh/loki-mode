@@ -138,9 +138,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     procps \
     # Network utilities for health checks
     netcat-openbsd \
-    # redis-cli for the reference queue-consumer's redis backend
-    # (autonomy/queue-consumer.sh; without it the redis backend is dead)
-    redis-tools \
     # Timezone data (for log timestamps)
     tzdata \
     # Security: Clean up apt cache
@@ -245,7 +242,7 @@ COPY --chown=loki:loki loki-ts/data/ ./loki-ts/data/
 COPY --chown=loki:loki docs/ ./docs/
 
 # Make scripts executable
-RUN chmod +x autonomy/loki autonomy/sandbox.sh autonomy/app-runner.sh autonomy/queue-consumer.sh bin/loki 2>/dev/null || true \
+RUN chmod +x autonomy/loki autonomy/sandbox.sh autonomy/app-runner.sh bin/loki 2>/dev/null || true \
     && chmod +x providers/*.sh 2>/dev/null || true
 
 # Create necessary directories with proper permissions

@@ -7,6 +7,7 @@
 import { join } from "node:path";
 import { liveRun, readRunControl, stopRunNow, writeRunControl } from "../../../../../loki-ts/src/util/run_control.ts";
 import type { Context } from "hono";
+import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import type { Db } from "../../db/migrate.ts";
 import type { RouteCtx } from "./index.ts";
@@ -35,7 +36,7 @@ export function applyControl(repoDir: string, action: ControlAction): ControlRes
   const live = liveRun(join(lokiDirOf(repoDir), "runs"));
   if (live === null) return { status: 503, body: { success: false, message: "No Loki 10 run is running in this repository" } };
   if (action === "stop") {
-    const r = stopRunNow(live.dir, live.id);
+    const r = stopRunNow(live.dir, live.id, { by: actorLabel("local"), from: "hub" });
     return r.ok ? { status: 200, body: { success: true, message: `Stopped run ${live.id}`, run_id: live.id, process_verified: true } }
       : { status: 503, body: { success: false, message: r.reason, run_id: live.id } };
   }

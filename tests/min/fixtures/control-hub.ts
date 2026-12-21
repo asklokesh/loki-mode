@@ -1044,7 +1044,7 @@ await leg("HUBQ answer: an answer for a run of another machine becomes an answer
   eq(a.status, 200, `answer ${JSON.stringify(a.json)}`);
   ok(typeof a.json.queued?.item_id === "string", `queued ${JSON.stringify(a.json)}`);
   const it = (await getJ(t, `/v1/queue/items/${a.json.queued.item_id}`)).item;
-  eq([it.kind, it.ref, it.repo, it.request], ["answer", "answer:e10-blocked1", "zeta/svc", { run: "e10-blocked1", source: "pod-src", answer: "use the v2 endpoint" }], "answer item");
+  eq([it.kind, it.ref, it.repo, it.request], ["answer", "answer:e10-blocked1", "zeta/svc", { run: "e10-blocked1", source: "pod-src", answer: "use the v2 endpoint", by: "owner", from: "hub" }], "answer item");
   const Q = await import(join(ROOT, "loki-ts/src/commands/queue.ts"));
   const lk = join(T, "hubq-worker", ".loki");
   eq("release" in Q.answerArgv(it, lk), true, "a run that is not in this checkout is handed back");

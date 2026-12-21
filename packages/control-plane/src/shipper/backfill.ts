@@ -2,7 +2,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { loadDeliverySettings } from "../../../../loki-ts/src/integrations/delivery.ts";
-import { backoffMs, hasSpool, shipEnabled, shipRun, sourceId, type ShipResult } from "./ship.ts";
+import { backoffMs, hasSpool, shipEnabled, runSource, shipRun, type ShipResult } from "./ship.ts";
 
 export interface BackfillOpts {
   repoDir: string;
@@ -23,7 +23,6 @@ export async function backfill(o: BackfillOpts): Promise<{ runs: number; sent: n
   // C2: the delivery change stream (deploy.recorded), shipped only while the delivery settings file is present and valid (S1)
   const delivery = join(o.repoDir, ".loki", "delivery"), shipDelivery = loadDeliverySettings(env).settings !== null && hasSpool(delivery);
   try { ids = readdirSync(root).sort(); } catch { if (!shipDelivery) return { runs: 0, sent: 0, failed: [] }; }
-  const source = sourceId(o.repoDir);
   let runs = 0, sent = 0;
   const failed: string[] = [];
   for (const id of shipDelivery ? [...ids, ""] : ids) {
@@ -32,7 +31,7 @@ export async function backfill(o: BackfillOpts): Promise<{ runs: number; sent: n
     runs++;
     let res: ShipResult = { ok: false, sent: 0, acked_seq: -1, pending: 0 };
     for (let a = 1; a <= attempts; a++) {
-      res = await shipRun({ runDir, url, source, token: env.LOKI_CONTROL_TOKEN, fetchImpl: o.fetchImpl });
+      res = await shipRun({ runDir, url, source: runSource(runDir, o.repoDir), token: env.LOKI_CONTROL_TOKEN, fetchImpl: o.fetchImpl });
       sent += res.sent;
       if (res.ok) break;
       if (a < attempts) await sleep(backoffMs(a));

@@ -49,9 +49,13 @@ Optional status moves happen only on done: `LOKI_JIRA_DONE_TRANSITION` (a Jira t
 
 `LOKI_TRACKER_INTAKE=0` disables Jira and Linear refs entirely; they are then treated as ordinary text.
 
+## Start work from a ticket
+
+A label on a Linear ticket can start work on an always-on runner, with the run link, questions and answers as comments: see [runner.md](runner.md).
+
 ## Safety
 
-Issue text is untrusted input. It is passed to the run as data and never grants tool authority.
+Issue text is untrusted input. It is passed to the run as quoted data, cannot end its own quote, and never grants tool authority.
 
 ## Inbound comments and transitions
 

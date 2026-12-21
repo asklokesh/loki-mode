@@ -61,6 +61,15 @@ function appendDedup(file: string, id: string): void {
     if (lines.length > 2000) { const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, lines.slice(-1000).join("\n") + "\n"); renameSync(tmp, file); }
   } catch { /* best effort */ }
 }
+/** False for an event id that came before (Slack sends an event again when the first answer was slow); an event with no id always counts. */
+export function firstSeen(state: Pick<InboundState, "seen" | "dedupFile">, eventId: string): boolean {
+  if (!eventId) return true;
+  if (state.seen.has(eventId)) return false;
+  state.seen.add(eventId);
+  if (state.dedupFile) appendDedup(state.dedupFile, eventId);
+  if (state.seen.size > 1000) state.seen.delete(state.seen.values().next().value as string);
+  return true;
+}
 export const newInboundState = (dedupFile?: string): InboundState => {
   const seen = new Set<string>();
   try { if (dedupFile) for (const l of readFileSync(dedupFile, "utf8").split("\n").slice(-1000)) if (l) seen.add(l); } catch { /* first run */ }
@@ -103,13 +112,7 @@ export async function handleSlackEvent(state: InboundState, deps: InboundDeps, p
   if (!isRec(payload)) return { status: 200, body: "ignored" };
   if (payload.type === "url_verification") return { status: 200, body: str(payload.challenge) };
   if (payload.type !== "event_callback" || !isRec(payload.event)) return { status: 200, body: "ignored" };
-  const eventId = str(payload.event_id);
-  if (eventId) {
-    if (state.seen.has(eventId)) return { status: 200, body: "duplicate" };
-    state.seen.add(eventId);
-    if (state.dedupFile) appendDedup(state.dedupFile, eventId);
-    if (state.seen.size > 1000) state.seen.delete(state.seen.values().next().value as string);
-  }
+  if (!firstSeen(state, str(payload.event_id))) return { status: 200, body: "duplicate" };
   const ev = payload.event;
   if (ev.bot_id || ev.subtype || (botUserId && ev.user === botUserId)) return { status: 200, body: "ignored" };
   const channel = str(ev.channel), ts = str(ev.ts), threadTs = str(ev.thread_ts) || ts;
@@ -263,6 +266,8 @@ export interface SlackCliOpts { serve?: (o: { hostname: string; port: number; fe
 export async function runSlackCli(args: string[], env: NodeJS.ProcessEnv = process.env, opts: SlackCliOpts = {}): Promise<number> {
   if (args[0] !== "serve") { process.stderr.write("usage: loki slack serve [--port N] [--host H]\n"); return 2; }
   if (!slackInboundEnabled(env)) { process.stderr.write("slack: inbound handler disabled by LOKI_SLACK_INBOUND=0\n"); return 2; }
+  // #956: with the Hub's queue on, work from chat goes to a runner and is followed there (features/runner_entry.ts), not into this folder
+  if ((env.LOKI_QUEUE ?? "").trim().toLowerCase() === "control" && !opts.deps) return (await import("../features/runner_entry.ts")).runListen(args.slice(1), env);
   const token = env.SLACK_BOT_TOKEN, secret = env.SLACK_SIGNING_SECRET;
   if (!token || !secret) { process.stderr.write("slack: set SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET in the environment (both are required)\n"); return 2; }
   let port = 3000, host = "127.0.0.1";

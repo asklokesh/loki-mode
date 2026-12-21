@@ -292,7 +292,7 @@ export function registerSteer(ctx: RouteCtx): void {
     const live = liveCheck(r.runDir, r.run, ev);
     if (!live.ok) return done(409, "refused", { error: `the run is not running: ${live.error}`, code: "run_not_running" });
     if (readRunControl(r.runDir) === "cancel") return done(200, "deduped", { ok: true, deduped: true, status: "requested", effect: "the run stops at its next stage boundary and completes as CANCELLED" });
-    try { writeRunControl(r.runDir, "cancel"); } catch (e) { return done(500, "error", { error: `could not write the stop request: ${(e as Error).message}`, code: "write_failed" }); }
+    try { writeRunControl(r.runDir, "cancel", { by: actorLabel("local"), from: "hub" }); } catch (e) { return done(500, "error", { error: `could not write the stop request: ${(e as Error).message}`, code: "write_failed" }); }
     return done(202, "ok", { ok: true, status: "requested", effect: "the run stops at its next stage boundary and completes as CANCELLED" }, "cancel at next stage boundary");
   });
 }

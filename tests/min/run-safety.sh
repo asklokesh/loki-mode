@@ -203,6 +203,7 @@ RS_JOBS="${RS_JOBS:-4}"
 UNITS=()
 unit_start() { # unit_start <name> <function> [args...]
     local name="$1"; shift
+    case " ${RS_UNITS:-$name} " in *" $name "*) ;; *) return 0 ;; esac # RS_UNITS="crash usage" runs a subset (planting a defect)
     UNITS+=("$name")
     while [ "$(jobs -rp | wc -l | tr -d ' ')" -ge "$RS_JOBS" ]; do sleep 0.2; done
     (
@@ -2377,6 +2378,99 @@ TS
 }
 # ---- WORK-RECOVERY end ------------------------------------------------------------------------------------------------------------------------------
 
+# ---- 11: CRASH-RESUME begin (#353): work a killed run had written is the run's change when it goes on ---------------------------------------------
+# A real run on the stub is killed with its worker (SIGKILL to both process groups, the reboot shape: no handler runs) inside its implement session, then
+# the same goal is started again. Asserts:
+#   wrote:   the session had written mult.ts (untracked). The second start goes on with the same run, its session says the work is already there, and the
+#            run ends VERIFIED with mult.ts in the committed change (receipt base to head), receipt.resumed true; never ALREADY_SATISFIED.
+#   there:   the base already has mult.ts and the killed session wrote nothing: ALREADY_SATISFIED, with a person's own untracked file in the folder.
+#   theirs:  the base has no mult.ts; a person has one of their own, uncommitted. "It is already there" is then not true of the base: never ALREADY_SATISFIED,
+#            and their file stays theirs.
+#   edited:  while the run was stopped a person changed calc.ts and added helper.ts and person.md: none is in the change, all stay as they were, the receipt
+#            names them and the label is held for the two the checks ran with.
+# Planted defects (each reverted afterwards):
+#   CR1. implement.ts: drop `&& treeIsEmpty(ctx)` from the already_done branch: wrote is not VERIFIED.
+#   CR2. implement.ts treeIsEmpty: drop theirs.has(f): there reads FAILED.
+#   CR3. e10ext/preexisting_dirty.ts withStoppedEdits: return intake: edited has calc.ts and person.md in the change.
+#   Written at review with the legs they belong to, not run yet (suites were deferred to after the merge); expected:
+#   CR4. implement.ts treeIsEmpty: drop `.filter(wordsOnly)`: theirs reads ALREADY_SATISFIED.
+#   CR5. e10ext/preexisting_dirty.ts stoppedEditNotes: hold tracked paths only: edited does not hold the label for helper.ts.
+unit_crash_resume() {
+    local CB="$T/crash-bin" R OUT RC run f
+    mkdir -p "$CB"
+    cat > "$CB/claude" <<'EOS'
+#!/usr/bin/env bash
+case "${1:-}" in --help | --version | auth) exec "$CR_STUB" "$@" ;; esac
+[ "${LOKI_E10_STAGE:-}" = implement ] || exec "$CR_STUB" "$@"
+if [ ! -f "$CR_MARK" ]; then
+    [ -n "${CR_NOWRITE:-}" ] || printf 'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n' > mult.ts
+    : > "$CR_MARK"
+    sup="$(python3 -I -c 'import glob, json; print(json.load(open(sorted(glob.glob(".loki/runs/e10-*/run.pid"))[-1]))["pid"])')"
+    worker="$PPID"
+    while [ "$worker" -gt 1 ]; do up="$(ps -o ppid= -p "$worker" | tr -d ' ')"; [ "$up" = "$sup" ] && break; worker="$up"; done
+    kill -9 -- "-$(ps -o pgid= -p "$worker" | tr -d ' ')" "-$(ps -o pgid= -p "$sup" | tr -d ' ')" 2>/dev/null
+    exit 1
+fi
+if [ -n "${LOKI_SCRATCH:-}" ] && [ ! -f "$LOKI_SCRATCH/loki-proof.sh" ]; then
+    { printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n'
+      printf "loki_cmd 1 \"multiply works\" bun -e 'import(\"./mult.ts\").then((m) => { const g = [m.multiply(2, 3), m.multiply(-2, 3)]; console.log(JSON.stringify(g)); process.exit(JSON.stringify(g) === \"[6,-6]\" ? 0 : 1); }).catch(() => { console.log(\"no mult.ts\"); process.exit(1); })'\n"; } > "$LOKI_SCRATCH/loki-proof.sh"
+fi
+echo "LOKI_ALREADY_DONE: mult.ts:1 multiply exists"
+EOS
+    chmod +x "$CB/claude"
+    cr_start() { # cr_start <name> [env...]: one start in a process group of its own, so the kill inside it reaches nothing else
+        local name="$1"; shift
+        OUT="$(cd "$R" && env CR_STUB="$FIX/bin/claude" CR_MARK="$T/crash-$name.mark" LOKI_CLAUDE_CLI="$CB/claude" PATH="$CB:$PATH" "$@" python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+            bash "$ROOT/bin/loki" start "Add mult.ts exporting multiply(a, b)" --no-pr </dev/null 2>&1)"; RC=$?
+    }
+    cr_repo() { # cr_repo <name>: the fixture repo with a test that exercises mult.ts once it is there, and a person's own untracked file
+        R="$T/repo-crash-$1"
+        new_repo "$R"
+        printf 'import { expect, test } from "bun:test";\n\ntest("mult", async () => {\n  const m = await import("./mult").catch(() => null);\n  if (m) expect(m.multiply(3, 4)).toBe(12);\n});\n' > "$R/mult.test.ts"
+        [ "$1" = there ] && printf 'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n' > "$R/mult.ts"
+        git -C "$R" add mult*.ts && git -C "$R" commit -q -m "a test of mult.ts"
+        echo mine > "$R/mynote.txt"
+    }
+    cr_facts() { # -> "<runs> <verdict> <resumed> <files in the change, comma separated>"
+        python3 -I - "$R" <<'PY'
+import glob, json, subprocess, sys
+runs = glob.glob(sys.argv[1] + "/.loki/runs/e10-*")
+r = json.load(open(runs[-1] + "/receipt.json"))
+files = subprocess.run(["git", "-C", sys.argv[1], "diff", "--name-only", r["base_sha"], r["head_sha"]], capture_output=True, text=True).stdout.split()
+print(len(runs), r["verdict"], str(r["resumed"]).lower(), ",".join(files) or "none")
+PY
+    }
+    cr_repo wrote
+    cr_start wrote; local rc1=$RC left; left="$(git -C "$R" status --porcelain | tr '\n' ' ')"
+    cr_start wrote; f="$(cr_facts 2>&1)"
+    [ "$rc1" = 137 ] && [ "$left" = "?? mult.ts ?? mynote.txt " ] && [ "$f" = "1 VERIFIED true mult.ts" ] && ok "crash wrote: a run killed with its worker goes on as the same run, and the untracked file it had written is its change: VERIFIED with mult.ts, never already satisfied" \
+        || { bad "crash wrote: first rc $rc1, left [$left], then [$f] (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
+
+    cr_repo there
+    cr_start there CR_NOWRITE=1; rc1=$RC
+    cr_start there CR_NOWRITE=1; f="$(cr_facts 2>&1)"
+    [ "$rc1" = 137 ] && [ "$f" = "1 ALREADY_SATISFIED true none" ] && [ "$(cat "$R/mynote.txt")" = mine ] && ok "crash there: a killed run on a base that already meets the task still ends ALREADY_SATISFIED, with a person's own file in the folder" \
+        || { bad "crash there: first rc $rc1, then [$f] (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
+
+    cr_repo theirs
+    printf 'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n' > "$R/mult.ts"; : > "$T/crash-theirs.mark"
+    cr_start theirs; f="$(cr_facts 2>&1)"
+    case "$f" in "1 "*" false none") ;; *) f="ALREADY_SATISFIED? $f" ;; esac
+    case "$f" in *ALREADY_SATISFIED* | *VERIFIED*) bad "crash theirs: [$f] (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /' ;;
+        *) git -C "$R" status --porcelain | grep -q '^?? mult.ts$' && ok "crash theirs: work that is there only in a person's own uncommitted file is never called already satisfied, and the file stays theirs" || bad "crash theirs: their file is not as it was: $(git -C "$R" status --porcelain | tr '\n' ' ')" ;; esac
+
+    cr_repo edited
+    cr_start edited; rc1=$RC
+    sleep 17 # past the run's last sign of life and one beat (util/run_pid.ts ALIVE_BEAT_MS)
+    printf '// a person wrote this\n' >> "$R/calc.ts"; echo hello > "$R/person.md"; echo 'export const helper = 1;' > "$R/helper.ts"
+    cr_start edited; f="$(cr_facts 2>&1)"; run="$(ls -d "$R"/.loki/runs/e10-*)"
+    [ "$rc1" = 137 ] && [ "$f" = "1 NOT_PROVEN true mult.ts" ] && grep -q 'a person wrote this' "$R/calc.ts" && [ "$(cat "$R/person.md")" = hello ] \
+        && [ -f "$R/helper.ts" ] && grep -q 'calc.ts, helper.ts changed in this folder while the run was stopped; not taken in' "$run/receipt.json" && grep -q 'person.md was added or edited in this folder while the run was stopped' "$run/receipt.json" \
+        && ok "crash edited: what a person changed or added while the run was stopped is not in its change, stays as it was and is named on the receipt" \
+        || { bad "crash edited: first rc $rc1, then [$f] (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
+}
+# ---- CRASH-RESUME end ----
+
 # ---- dispatch: the longest units first so the slowest one starts at once ----------------------------------------
 RV_LIST=""
 for ver in ${RV_VERSIONS:-2.1.9 5.1.0}; do
@@ -2424,6 +2518,7 @@ for c in same one backend changed p8 p8new pathnorm unhandled delpkg delpkg0 fix
 done
 unit_start failed unit_failed_and_cancelled
 unit_start workrec unit_work_recovery
+unit_start crash unit_crash_resume
 unit_start usage unit_usage_limit
 unit_start detach unit_detach
 unit_start goals unit_goals

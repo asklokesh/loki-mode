@@ -11,6 +11,8 @@ import { withStagePrefix } from "../../features/lean_prefix.ts"; import { fragme
 import { recordKnowledgeRead, runKnowledge as committedKnowledge } from "../../e10ext/knowledge_facts.ts"; import { knowledgeOn, knowledgePack, loadStandardsPacks, standardsBlock, standardsConfigured, writePackSnapshot } from "../../util/knowledge.ts"; import { standardsEventError } from "../events.ts"; import { lessonsForBrief } from "../../util/pr_lessons.ts"; import { orgKnowledgeBlock } from "../../knowledge/knowledge.ts";
 import { baseMergeBriefBlock, finishBaseMerge } from "../../util/base_guard.ts"; import { outcomesBrief } from "../../util/receipt_record.ts"; import { preflightBriefBlock } from "../../features/issue_preflight.ts"; import { bareImplementBrief, CONTRACT_LEAD_BARE, FINISH_LINE, fixedRules, briefRecord, ISSUE_FINISH_LINE, TEXT_FINISH_LINE, issueRunBrief, pinnedTestUpdateEnabled, PLAN_HINT_LEAD, planHintsOn, proveByRunningBlock, thinImplementBrief, thinRoute, contractBlock, CONTRACT_MAX_LINES, repoRulesBlock, type BriefRecord } from "../../e10ext/context.ts"; import { pinnedTestUpdates } from "../../util/test_guard.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts"; import { noteRoleSkip, resolveClaudeModel, roleModel } from "../../util/claude_model.ts";
+import { untouchedSinceIntake, wordsOnly } from "../../e10ext/preexisting_dirty.ts";
+import { untouchedUntracked } from "../../features/untouched_untracked.ts";
 import { cascadeDowngrade, loadRepoMap, namedFiles, sizeFor } from "../sizing.ts"; import { alreadyBlock, alreadyThere, settleClaim, type AlreadyStop } from "../already_done.ts";
 import { attemptModels, attemptsK, type ExtraAttemptsDeps } from "../../features/attempts.ts";
 import { selectRelevantFiles } from "./plan.ts"; import { changedFiles, checkExcerpt, commandFor, runCheck, type VerifyCheck } from "./verify.ts"; import { loadProjectApi } from "../../project_model/resolve.ts"; import { suiteCmdsOpt } from "../../project_model/package_suite.ts"; import { planStopChecks } from "../../runner/stop_checks.ts";
@@ -198,9 +200,16 @@ export function restoreReadOnly(files: ReadOnlyFile[]): string[] {
   return reverted;
 }
 
-/** FC-43: the exact set verify.ts judges "empty diff" on; an unreadable tree is "not empty" so the resume never fires on a guess. */
+/** FC-43: the set verify.ts judges "empty diff" on, less the notes a person had here that the run left as they were (#353: they are not its change); an
+ *  unreadable tree is "not empty" so the resume never fires on a guess. A person's code still counts: "already there" says the base does what was asked, and
+ *  with their own uncommitted file in the folder that file may be what does it. */
 function treeIsEmpty(ctx: RunContext): boolean {
-  try { return changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created)).length === 0; } catch { return false; }
+  try {
+    const intake = ctx.outputs().intake;
+    const installed = installOwned(ctx.repoDir, intake?.install_created);
+    const theirs = new Set([...untouchedUntracked(ctx.repoDir, intake?.preexisting_untracked_blobs), ...untouchedSinceIntake(ctx.repoDir, intake?.preexisting_dirty)].filter(wordsOnly));
+    return changedFiles(ctx.repoDir, ctx.baseSha, (f) => installed(f) || theirs.has(f)).length === 0;
+  } catch { return false; }
 }
 
 /** The supervisor snapshots the spec it hashed into the run dir; read that copy, never the live file the user may still be editing. */

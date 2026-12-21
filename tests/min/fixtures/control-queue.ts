@@ -737,21 +737,50 @@ await leg("C6 a stop signal mid-run aborts the stub's run and leaves the item le
   eq([(l.body.item as { id: string }).id, (l.body.item as { attempts: number }).attempts], [it.id, 1], "re-leased after expiry");
   a.close();
 });
-await leg("C7 a lease lost while running (the item was cancelled) aborts the run at the next heartbeat; the worker records nothing for it", async () => {
+await leg("C7 a lease lost while running (the item was cancelled) tells the run who stopped it at the next heartbeat and ends it once its step time is over (#958); the worker records nothing for it", async () => {
   const a = mk({ queue: true }), d = checkout("c7"), c = cli(a, d);
   await c.run(["add", "#1"]);
-  const stop = new AbortController(); let aborted = false;
-  const runner = (_r: string, o: { signal?: AbortSignal }) => new Promise((res) => {
-    o.signal?.addEventListener("abort", () => { aborted = true; res({ rc: 1, output: "" }); setTimeout(() => stop.abort(), 10); });
+  const stop = new AbortController(); let aborted = false, asked = "";
+  const runner = (_r: string, o: { signal?: AbortSignal; env?: NodeJS.ProcessEnv }) => new Promise((res) => {
+    o.signal?.addEventListener("abort", () => { aborted = true; asked = readFileSync(o.env!.LOKI_RUN_CONTROL_FILE!, "utf8"); res({ rc: 1, output: "" }); setTimeout(() => stop.abort(), 10); });
     setTimeout(() => { res({ rc: 0, output: "" }); stop.abort(); }, 9000); // a run that is never stopped still ends, so the leg fails instead of hanging
-    setTimeout(async () => { const it = ((await call(a, "GET", "/v1/queue/items")).body.items as { id: string }[])[0]!; await call(a, "POST", `/v1/queue/items/${it.id}/cancel`, { body: {} }); }, 50);
+    setTimeout(async () => { const it = ((await call(a, "GET", "/v1/queue/items")).body.items as { id: string }[])[0]!; await call(a, "POST", `/v1/queue/items/${it.id}/cancel`, { body: { by: "ada", from: "cli" } }); }, 50);
   });
   const t0 = Date.now();
   const rc = await queueCmd.runQueue(["work"], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: (s: string) => c.errs.push(s), runner: runner as never,
-    control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_LEASE_SEC: "10" }, fetchImpl: ((u: string, i: RequestInit) => a.app.fetch(new Request(u, { ...i, headers: { ...(i?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch, cwd: d, stop: stop.signal, owner: "w", sleep: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) } });
+    control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_LEASE_SEC: "10" }, fetchImpl: ((u: string, i: RequestInit) => a.app.fetch(new Request(u, { ...i, headers: { ...(i?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch, cwd: d, stop: stop.signal, stopStepMs: 200, owner: "w", sleep: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) } });
   ok(aborted && Date.now() - t0 < 8000, `aborted ${aborted} after ${Date.now() - t0} ms`);
-  eq(rc, 0, "stopped while idle"); ok(c.errs.join("").includes("was lost"), c.errs.join(""));
+  eq(rc, 0, "stopped while idle"); ok(c.errs.join("").includes("run stopped by ada from the command line"), c.errs.join("")); const said = JSON.parse(asked) as Record<string, unknown>; eq([said.action, said.by, said.from], ["cancel", "ada", "cli"], "what the run was told");
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[])[0]!.state, "cancelled", "stays cancelled");
+  a.close();
+});
+// Planted defects: util/runner_work.ts runEnvOf: read the switches from env again (auth unused) and the provider from LOKI_PROVIDER: C7a loses the AWS and Claude sign-ins.
+await leg("C7a what a worker's run is started with (#955): the model sign-in stays, also a cloud one switched on in the person's Claude settings and that of a provider the item names; a deploy credential does not", async () => {
+  const a = mk({ queue: true }), d = checkout("c7a"), home = join(T, "c7a-home"), seen: NodeJS.ProcessEnv[] = [];
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } }));
+  const names = ["AWS_SECRET_ACCESS_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "GITHUB_TOKEN", "NPM_TOKEN", "VERCEL_TOKEN", "KUBECONFIG"];
+  const c = cli(a, d, { HOME: home, LOKI_PROVIDER: "opencode", ...Object.fromEntries(names.map((x) => [x, "/stub"])) });
+  await c.run(["add", "#1"]);
+  await c.run(["work", "--once"], { runner: async (_r: string, o: { env: NodeJS.ProcessEnv }) => { seen.push(o.env); return { rc: 0, output: "" }; } });
+  eq(names.filter((x) => seen[0]?.[x]), names.slice(0, 5), "what reaches the run");
+  a.close();
+});
+// Planted defect: commands/queue.ts takeBack: drop the closeStopped line: C7b (the run never ends).
+await leg("C7b a run stopped while its runner was down (#958): the next start writes its end with who stopped it and from where, once, and sends it", async () => {
+  const a = mk({ queue: true }), d = checkout("c7b"), c = cli(a, d), work = await import(join(ROOT, "loki-ts/src/util/runner_work.ts")), id = "e10-20261221T000000Z-down", dir = join(d, ".loki", "runs", id);
+  await c.run(["add", "#1"]);
+  const l = await call(a, "POST", "/v1/queue/lease", { body: { owner: "cli-w", kinds: ["start"], repo: "acme/api" } }), item = l.body.item as { id: string };
+  mkdirSync(dir, { recursive: true });
+  const ev = (seq: number, type: string, data: unknown) => `${JSON.stringify({ v: 1, seq, ts: `2026-12-21T00:00:0${seq}.000Z`, run: id, type, stage: null, data })}\n`;
+  writeFileSync(join(dir, "events.jsonl"), ev(0, "run.started", { started_by: `queue:${item.id}`, provider: "claude", model: "haiku" }) + ev(1, "note", { text: "killed here" }));
+  work.writeHeld(join(d, ".loki"), { item, lease_token: l.body.lease_token });
+  const held = join(d, ".loki", "runner", `${item.id}.held.json`), rec = JSON.parse(readFileSync(held, "utf8")); writeFileSync(held, JSON.stringify({ ...rec, start: "another process" }));
+  await call(a, "POST", `/v1/queue/items/${item.id}/cancel`, { body: { by: "ada", from: "chat" } });
+  const ends = () => readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map((x) => JSON.parse(x)).filter((e) => e.type === "run.completed");
+  await c.run(["work", "--once"]); await c.run(["work", "--once"]);
+  eq(ends().map((e) => [e.seq, e.data.outcome, e.data.stopped_by, e.data.stopped_from, e.data.not_proven]), [[2, "CANCELLED", "ada", "chat", ["run stopped by ada from team chat"]]], "one end, with who stopped it");
+  eq([existsSync(held), c.calls.includes("POST /v1/ingest")], [false, true], "the item is let go and the end is sent");
   a.close();
 });
 await leg("C8 run with the switch on drains this repository's items through the runner and writes the morning digest", async () => {

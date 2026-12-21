@@ -1363,6 +1363,8 @@ cmd_stop() {
                 echo "                     Other folders keep running. Marks this"
                 echo "                     project stopped in the dashboard registry."
                 echo "  loki stop 52       Stop only session #52 in this folder."
+                echo "  loki stop <run id> Stop that run, here or on the runner it is on (within 45"
+                echo "                     seconds; its record says who stopped it)."
                 echo "  loki stop --all    The kill switch (same as loki control stop --all): mark every"
                 echo "                     registered open program stopped and stop every live Loki 10 run"
                 echo "                     in this folder, the registered checkouts and Loki's own checkouts"
@@ -1406,6 +1408,16 @@ cmd_stop() {
         echo -e "${YELLOW}No active run to stop in this folder.${NC}"
         exit 0
     fi
+
+    # A Loki 10 run by its id: here when it runs in this folder, else on the runner it was handed to or started on (the Hub is asked).
+    case "$target_session" in
+        e10-*)
+            # the delegate execs bun on success, so what follows is reached only when bun is missing or broken
+            LOKI_DIR="$LOKI_DIR" _loki_bun_delegate internal stop-run "$target_session"
+            echo "loki stop needs the Bun engine to stop a Loki 10 run: ${_LOKI_DELEGATE_WHY}" >&2
+            exit 1
+            ;;
+    esac
 
     if [ ! -d "$LOKI_DIR" ]; then
         echo -e "${YELLOW}No .loki directory found.${NC}"
@@ -5421,7 +5433,6 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_SLACK_WEBHOOK_URL|Slack run events (loki-ts)"
     "LOKI_DISCORD_WEBHOOK|Discord notifications"
     "LOKI_OTEL_ENDPOINT|OpenTelemetry trace export"
-    "LOKI_QUEUE_URL|queue consumer broker (Redis)"
     "LOKI_MIROFISH_URL|MiroFish market-simulation service"
     "LOKI_CONTROL_URL|control plane shipping"
     "LOKI_CONTROL_PLANE_URL|control plane live line"

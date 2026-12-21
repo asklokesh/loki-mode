@@ -10,7 +10,12 @@
 # One SQLite store, one writer: never run two of these against the same volume.
 # Optional: LOKI_TENANCY=1 (organisations and scoped API tokens), LOKI_QUEUE=control (the work queue
 # that `loki queue work` workers lease from). Both are off when unset.
-# Docs: docs/control-plane-container.md.
+#
+# With a runner beside it (docs/runner.md): it takes work from this Hub, goes on after a restart and holds
+# the model and GitHub credentials, which the Hub never does. ANTHROPIC_API_KEY and GITHUB_TOKEN are read from
+# the environment or an .env file beside this one:
+#   LOKI_QUEUE=control docker compose -f deploy/hub/compose.yaml --profile runner up -d --build
+# Docs: docs/control-plane-container.md, docs/runner.md.
 
 name: loki-hub
 
@@ -38,5 +43,34 @@ services:
       - ALL
     restart: unless-stopped
 
+  runner:
+    profiles: ["runner"]
+    # The released image, not built here: docker/Dockerfile needs loki-ts/dist, which a fresh clone does not hold.
+    image: ${LOKI_RUNNER_IMAGE:-asklokesh/loki-mode:latest}
+    command: ["runner", "start"]
+    environment:
+      LOKI_CONTROL_URL: http://hub:47821
+      LOKI_CONTROL_TOKEN: ${LOKI_CONTROL_TOKEN:?set LOKI_CONTROL_TOKEN to a long random value (openssl rand -hex 32)}
+      LOKI_RUNNER_NAME: ${LOKI_RUNNER_NAME:-runner}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    volumes:
+      # Both have to outlive the container: the work in progress, and Loki's own copies of repositories with their records.
+      - runner-work:/workspace
+      - runner-home:/home/loki/.loki
+    depends_on:
+      hub:
+        condition: service_healthy
+    init: true
+    stop_grace_period: 1m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
 volumes:
   hub-data:
+  runner-work:
+  runner-home:

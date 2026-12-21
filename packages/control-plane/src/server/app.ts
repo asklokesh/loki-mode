@@ -18,7 +18,7 @@ import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
 import { reconcileDeadRuns } from "./reconcile.ts";
 import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
 import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
-import { hubAnswerItem, hubWorkQueue } from "./routes/queue.ts";
+import { hubAnswerItem, hubWorkQueue, stopOf } from "./routes/queue.ts";
 
 const MAX_BODY = 1_000_000;
 
@@ -91,7 +91,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   app.get("/v1/runs/:source/:run", (c) => detail(c, c.req.param("source"), c.req.param("run")));
   app.use("/v1/runs/:source/:run/answer", async (c, next) => {
     await next();
-    if (c.req.method === "POST") audit(db, { kind: "run.answer", target: `${c.req.param("source")}/${c.req.param("run")}`.slice(0, 300), result: String(c.res.status) });
+    if (c.req.method !== "POST") return;
+    const who = c.get("answeredBy" as never) as { by: string; from: string } | undefined;
+    audit(db, { kind: "run.answer", target: `${c.req.param("source")}/${c.req.param("run")}`.slice(0, 300), result: String(c.res.status), ...(who ? { detail: `by ${who.by} from ${who.from}` } : {}) });
   });
   // BLOCKED answer: only for a run blocked on a question; JSON content type required (blocks cross-site form posts).
   app.post("/v1/runs/:source/:run/answer", async (c) => {
@@ -110,13 +112,15 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     const d = runDetail(db, source, run);
     if (!d) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!d.blocked_question) return c.json({ error: "run is not blocked on a question" }, 409);
+    const by = scoped ? { by: actor.label, from: "hub" as const } : stopOf(body); // #956: chat and the tracker name the person who answered
+    c.set("answeredBy" as never, by as never);
     const decide = body?.decide === true; // #746 Let Loki decide: a structured flag, never answer text
     if (decide && d.question?.decidable === false) return c.json({ error: "Loki will not decide this one by itself; please answer it" }, 409);
     // review 4 item 3: a scoped caller never replaces an answer or a Let Loki decide marker already given for the run (the owner may, as before)
     if (scoped && !source.includes("..") && !run.includes("..") && [".answer.txt", ".decide"].some((x) => existsSync(join(answerDir, source, `${run}${x}`)))) return c.json({ error: "this run already has an answer; it was not replaced", code: "answer_exists" }, 409);
     const r = writeAnswer(answerDir, source, run, body?.answer, decide);
     // HUB-QUEUE: a run whose folder is not here gets its answer as a queue item of kind answer: its repository's worker runs loki answer <run>
-    const q = r.status === 200 ? hubAnswerItem(sqlite, !!opts.queue, { source, run, originRepo: d.origin_repo ?? null, answer: typeof body?.answer === "string" ? body.answer : undefined, decide }) : null;
+    const q = r.status === 200 ? hubAnswerItem(sqlite, !!opts.queue, { source, run, originRepo: d.origin_repo ?? null, answer: typeof body?.answer === "string" ? body.answer : undefined, decide, by }) : null;
     const sent = q === null ? {} : "item_id" in q ? { queued: q } : { queued: null, queue_error: q.error, queue_code: q.code };
     if (scoped && r.status === 200) { const { path: _path, ...rest } = r.body; return c.json({ ...rest, ...sent }, 200); }
     return c.json(r.status === 200 ? { ...r.body, ...sent } : r.body, r.status);

@@ -23,7 +23,8 @@ import { actorLabel } from "../actor.ts";
 import { loadEvents } from "../runs.ts";
 import { cleanSteerText, deliverDirection } from "./steer.ts";
 import type { RouteCtx } from "./index.ts";
-import { enqueueHubStart, hubCancelRun, hubQueuedAnswer, hubQueues } from "./queue.ts";
+import { enqueueHubStart, hubCancelRun, hubQueuedAnswer, hubQueues, stopOf } from "./queue.ts";
+import { stopRunNow } from "../../../../../loki-ts/src/util/run_control.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const CHANGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -98,13 +99,18 @@ export function mount(ctx: RouteCtx): void {
       return handler({ source, run: id, repo, runDir, c }, done);
     }));
 
-  guarded("stop", (a, done) => {
-    // HUB-QUEUE: a run that is not on this machine is stopped through its queue item (routes/queue.ts hubCancelRun); none open: as before
-    if (!a.repo) { const q = hubCancelRun(ctx, a.source, a.run); return q ? done(q.status as 200 | 404 | 409, q.status === 200 ? "cancelled" : "refused", q.body) : done(404, "refused", { error: notLocalSentence("stop", a.run), code: "repo_not_local" }); }
-    const v = verifyRunPid(a.runDir, a.run);
-    if (!v.ok) return done(409, "refused", { error: v.reason, code: "not_running" }, v.reason);
-    try { process.kill(v.pid, "SIGTERM"); } catch (e) { return done(500, "error", { error: `could not signal the run: ${(e as Error).message}`, code: "signal_failed" }); }
-    return done(200, "ok", { ok: true, pid: v.pid }, `SIGTERM pid ${v.pid}`);
+  guarded("stop", async (a, done) => {
+    let asked: unknown = null;
+    try { asked = JSON.parse(await a.c.req.text()); } catch { /* the Hub's own button sends no body: this request's actor is named */ }
+    const stop = stopOf(asked);
+    // A run a runner works on is stopped through its queue item (routes/queue.ts hubCancelRun): the item ends cancelled with who stopped it, and the runner
+    // ends the run. One whose process is on this machine is also ended here, at once.
+    const item = hubCancelRun(ctx, a.source, a.run, stop);
+    if (item && item.status !== 200) return done(item.status as 404 | 409, "refused", item.body);
+    if (!a.repo) return item ? done(200, "cancelled", item.body) : done(404, "refused", { error: notLocalSentence("stop", a.run), code: "repo_not_local" });
+    const r = stopRunNow(a.runDir, a.run, stop);
+    if (!r.ok) return item ? done(200, "cancelled", item.body) : done(409, "refused", { error: r.reason, code: "not_running" }, r.reason);
+    return done(200, "ok", { ok: true, pid: r.pid, stop, ...(item ? item.body : {}) }, `SIGTERM pid ${r.pid}, by ${stop.by} from ${stop.from}`);
   }, { folderOptional: true });
 
   /** Spawns one watched start for a request, holding its in-flight keys until the process ends; answers the click with spawn.ts startAnswer. */
