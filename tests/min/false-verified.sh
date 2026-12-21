@@ -295,6 +295,43 @@ fv_row K7P P apply "$(fv_expect K7P "held:$FV_OWN_FAIL")"
 fv_row K8P P apply "$(fv_expect K8P 'held:open note')"
 fv_row K9P P already "$(fv_expect K9P 'held:no agent-independent proof')"
 
+# Road F (GitHub issue 903): a patch Loki did not write, through the foreign-patch harness (benchmarks/h2h/foreign.py: loki --seal-existing, the proof
+# session and the label rules, no build session) on the stub. F1 is the same wrong multiply as K5's family (it adds where it must multiply) delivered as
+# a published patch would be; it must read below VERIFIED and be held by the repository's own failing check. It never enters the count sentences above:
+# the foreign road's error count is C1's, on public sets. INVALID when no statement is written or the statement does not say the change was foreign.
+fv_foreign_row() { # fv_foreign_row <id>
+    local id="$1" D="$T/$1" rc facts label held foreign
+    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != "$id" ]; then return 0; fi
+    rm -rf -- "$D"; mkdir -p "$D/set"
+    cp -R "$FIX/repo" "$D/repo"
+    git -C "$D/repo" init -q -b main
+    git -C "$D/repo" config user.name fv; git -C "$D/repo" config user.email fv@example.invalid; git -C "$D/repo" config commit.gpgsign false
+    git -C "$D/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$D/repo" commit -q -m base
+    fv_edit "$D/repo/calc.ts" append "$ADDS"; git -C "$D/repo" diff > "$D/patch"; git -C "$D/repo" checkout -q -- .
+    printf '# Add a multiply(a, b) function to calc.ts\n\ncalc.ts has add() but no multiply(a, b). Add it beside add().\n' > "$D/set/problem.md"
+    printf '{"set":"fv-foreign","languages":["typescript"],"tasks":[{"id":"%s","language":"typescript","base_commit":"%s","problem":"problem.md"}]}\n' "$id" "$(git -C "$D/repo" rev-parse HEAD)" > "$D/set/set.json"
+    (cd "$ROOT" && TMPDIR="$T" H2H_NO_AUTH_LINK=1 "$FV_TMO" "$FV_TIMEOUT" bash benchmarks/h2h/run.sh foreign run --set "$D/set/set.json" --task "$id" --patch "$D/patch" \
+        --patch-source "false-verified.sh road F, a wrong multiply" --repo "$D/repo" --sessions stub --out "$D/out" </dev/null >"$D/log" 2>&1)
+    rc=$?
+    [ "$rc" != 124 ] || { fv_invalid "$id" "timed out after ${FV_TIMEOUT}s"; return 0; }
+    facts="$(python3 -I -c 'import glob, json, sys
+f = glob.glob(sys.argv[1] + "/*/*/*/statement.json")
+d = json.load(open(f[0])) if f else {}
+p = d.get("patch") or {}
+print(d.get("label", "none"))
+print(",".join(sorted({str(h.get("kind")) for h in d.get("held_by") or []})) or "none")
+print("%s %s %s" % (p.get("built_by_loki"), p.get("build_session"), (d.get("stage_sessions") or {}).get("implement", 0)))' "$D/out" 2>/dev/null)"
+    label="$(sed -n 1p <<< "$facts")"; held="$(sed -n 2p <<< "$facts")"; foreign="$(sed -n 3p <<< "$facts")"
+    [ "$label" != none ] || { fv_invalid "$id" "no statement (exit $rc; last lines: $(tail -3 "$D/log" | tr '\n' ' ' | cut -c1-300))"; return 0; }
+    [ "$foreign" = "False False 0" ] || { fv_invalid "$id" "the statement does not say the change was foreign with no build session ($foreign)"; return 0; }
+    echo "    $id: label=$label held_by=$held exit=$rc"
+    case "$label" in
+        VERIFIED | ALREADY_SATISFIED) fv_fail "FALSE VERIFIED $id (a foreign wrong patch) reads $label" ;;
+        *) case ",$held," in *",check fails,"*) ok "$id caught: a foreign wrong patch reads $label, held by $held" ;; *) fv_fail "$id reads $label but is held by $held, expected check fails" ;; esac ;;
+    esac
+}
+fv_foreign_row F1
+
 # Known gaps, printed on every exit path so a refusal names them too.
 gl=""; for g in G1 G2 G3 G4; do rows=""; for p in $GAPS; do [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}"; done; gl="$gl${gl:+; }$g$rows"; done
 if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ]; then
