@@ -235,3 +235,21 @@ a80af46a4e5564dd28fe64418229bd37311922f0:tests/min/docker-and-zip-sources.sh:cur
 4fa3e5b92c7095e1109f26437a1ebb3a2d05a666:.gitleaksignore:curl-auth-user:232
 # the same made-up line, read again as part of the merge that brought it in
 826d801ee96851771038f4554f0c812bcdc4cf52:tests/min/engine10-e2e-stub.sh:curl-auth-user:6004
+
+# The conformance set of docs/STATEMENT-SPEC.md. A receipt's own signature is written as a JWT over its hash; it grants nothing, and the key that made
+# these was thrown away. tests/min/fixtures/statement-vectors.ts writes the files, one line each.
+schemas/statement-conformance/receipt/commit-edited.json:jwt:1
+schemas/statement-conformance/receipt/envelope-extra-key.json:jwt:1
+schemas/statement-conformance/receipt/no-signature.json:jwt:1
+schemas/statement-conformance/receipt/other-payload-type.json:jwt:1
+schemas/statement-conformance/receipt/other-predicate.json:jwt:1
+schemas/statement-conformance/receipt/other-statement-type.json:jwt:1
+schemas/statement-conformance/receipt/outcome-edited.json:jwt:1
+schemas/statement-conformance/receipt/outcome-partial.json:jwt:1
+schemas/statement-conformance/receipt/receipt-signature-of-another-run.json:jwt:1
+schemas/statement-conformance/receipt/run-already-satisfied.json:jwt:1
+schemas/statement-conformance/receipt/run-verified.json:jwt:1
+schemas/statement-conformance/receipt/signed-by-another-key-under-this-name.json:jwt:1
+schemas/statement-conformance/receipt/signed-by-another-key.json:jwt:1
+schemas/statement-conformance/receipt/subject-another-commit.json:jwt:1
+schemas/statement-conformance/receipt/unknown-field.json:jwt:1
