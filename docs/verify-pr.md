@@ -60,12 +60,18 @@ file wins over a file at the same path in the pull request.
 - A test that contains ``` lines needs a longer fence (four backticks).
 - A fence in an issue that is not trusted is ignored.
 - `Check:` lines and fences are also read from comments on that issue by owners, members and collaborators (the newest 16 KB
-  of them), but never from a comment by the pull request's author. The result names the author of each comment it used or
-  left out for that reason.
+  of them).
+- A line or a fence counts only when a person other than the change's author and every committer wrote it, that person is not
+  a bot, and it was there before the change's first commit. Loki reads this from the issue's edit history, so a line added to
+  an older issue later does not count. Every line is named in the result with who wrote it, and an ignored one with the
+  reason. When the history or the commits cannot be read, the line does not count.
+- So a test you paste into the issue after the work started cannot make that pull request VERIFIED. It counts for a change
+  that starts after it.
 
 The command must run vitest, jest, pytest or bun test, because Loki reads the runner's own report file, never only an exit
 code. When a pull request comes out TESTED, the result shows its own test as a fence plus the `Check:` line, ready to paste
-(unless the test is over 32 KiB). Read it first: from the issue it counts as the owner's test, with exactly those lines.
+(unless the test is over 32 KiB), for the next change. Read it first: from the issue it counts as the test of the person who
+puts it there, with exactly those lines.
 
 ### How the test stays out of the pull request's hands
 
@@ -76,26 +82,47 @@ code. When a pull request comes out TESTED, the result shows its own test as a f
 - It runs with the base commit's dependencies, `package.json` files and lockfiles: they decide which program `npx`, `yarn`
   or `pnpm` starts (a `bin` entry or a script can stand in for the test runner).
 - If the check then fails but passes with the pull request's own files or dependencies, the result says so and falls to
-  the pull request's own tests: TESTED at best. The same happens when the pull request adds or changes a symlink, the
-  package's test script or an existing `imports` entry, or when the runner's report shows the check ran tests in a file
+  the pull request's own tests: TESTED at best. The same happens when the pull request adds or changes a symlink, or when the runner's report shows the check ran tests in a file
   the pull request changed. A check that fails either way is NOT PROVEN.
-- A pull request that changes test runner configuration cannot be VERIFIED: it falls to the pull request's own tests, TESTED
-  at best. That includes `.npmrc`, `.env.test`, compiled
-  Python files, anything under `node_modules/` or `__mocks__/`, and keys of `package.json` such as `babel` or `mocha`.
+- A pull request that edits a file that decides how the tests run cannot be VERIFIED: the result lists the files with their
+  kind, says that a person must accept them, and falls to the pull request's own tests, TESTED at best. The list is the
+  same one `loki start` uses: runner configuration (also `.npmrc`, `.env.test`, compiled Python files, anything under
+  `node_modules/` or `__mocks__/`, and keys of `package.json` such as `babel`, `mocha` or an existing script), CI files,
+  agent instructions (`AGENTS.md`, `CLAUDE.md` and the like), `conftest.py`, test setup files and helpers, `Makefile`,
+  `build.rs`, `setup.py`, snapshots and fixtures. A renamed file counts under its old name. A helper, fixture or snapshot
+  the pull request only adds does not count.
+- When the pull request edits a test the base commit has, Loki also runs the base commit's copy of it on the pull request. A
+  test that passes on the base commit and fails there reads "intended change: needs an acceptance line or a person", and the
+  result is TESTED at best. It is never called a failed check.
 - When the branch is behind its base, the check takes the base commit's version of the files above that only the base branch
   changed, and the result says so.
 
+### The merge with the target
+
+What lands is the pull request merged with its target, so a label never holds for the pull request alone:
+
+- Loki merges the head commit with the tip of the target branch as it is now. When the target gained something, the same
+  checks and package suites run on that merge too. A test that fails only there makes the result NOT PROVEN, with the test
+  named.
+- A pull request that does not merge into its target is NOT PROVEN, with the conflicting files named, and nothing runs.
+- The result names both commits. When the head or the target moved while the checks ran, the label is withdrawn and the result
+  says which one moved. A later commit or a moved target voids a result too: run it again.
+- A merge queue's own commit is not checked again.
+
 A check proves the change only with a test that fails on the base commit and passes on the pull request, read from the
-runner's report. A run on the base commit that crashed before any test is not a failure of a test. With `bun test`, a test
-file that imports something the base commit does not have yet is such a crash, so give an existing name in that test.
+runner's report. A run on the base commit that crashed before any test is not a failure of a test.
+
+Loki says why each test failed on the base commit: assertion, missing name, crash or timeout. A test that calls something the
+pull request adds fails there only because the name is missing. So Loki runs it once more on the base commit with a stand-in
+for each added name (TypeScript, JavaScript and Python): it exists, can be called, and returns a value equal to nothing. The
+test counts when it then fails on an assertion. A test that passes with the stand-in only shows that a name is new.
 
 A dependency Loki does not read (named only in `setup.py` or under `[tool.poetry.dependencies]`) is missing on both commits, so a
 pull request that adds a module of that name can turn such a check green: read what it adds.
 
 Limits: a test helper outside any test-named folder or file counts as source, and the code under test runs in the same
-process as the test, so a VERIFIED result does not replace reading the diff of an author you do not trust. When one
-account opened both the issue and the pull request, the result says so. GitHub lets anyone with write access edit another
-person's issue or comment, and Loki does not look at who edited it.
+process as the test, so a VERIFIED result does not replace reading the diff of an author you do not trust. One person with two
+accounts counts as two people.
 
 ## What runs where
 

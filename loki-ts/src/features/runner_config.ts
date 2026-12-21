@@ -5,8 +5,11 @@ import { createHash } from "node:crypto"; import { readdirSync, readFileSync } f
 import { dirname, join, normalize } from "node:path";
 import { safeGit } from "../util/safe_git";
 import { exportConds } from "../util/lock_ecosystems";
+import { maskOutbound, redactSecrets } from "../util/redact";
+import { AGENT_RULE_FILES } from "../project_model/gather";
+import { isTestFile, isTestSidePath } from "../util/test_file_text";
 type Sections = RegExp | readonly string[] | "go" | "tsconfig" | "cargo"; interface Spec { re: RegExp; shared?: Sections }
-const PKG_KEYS = ["scripts", "jest", "overrides", "resolutions", "imports", "pnpm", "mocha", "vitest", "ava", "c8", "nyc", "babel", "bun", "patchedDependencies"] as const; // scripts is compared whole: pretest, posttest and test:* all count
+const PKG_KEYS = ["scripts", "jest", "overrides", "resolutions", "imports", "pnpm", "mocha", "vitest", "ava", "c8", "nyc", "babel", "bun", "patchedDependencies", "postcss", "swc", "ts-node", "tap"] as const; // scripts is compared whole: pretest, posttest and test:* all count
 // FC-09w: macOS filesystems are case-insensitive, so PNPM-Workspace.yaml is read by pnpm. Every row is forced case-insensitive below, in one place.
 const RAW_CONFIGS: Spec[] = [
   { re: /(^|\/)loki\.ya?ml$/ }, // R02: verify.test_command names the command verify runs for a build-tool stack
@@ -176,3 +179,135 @@ export function hiddenConfigChanged(repoDir: string, snap: unknown): string[] {
   const d = [...new Set([...Object.keys(now), ...Object.keys(was)])].filter((f) => now[f] !== was[f] && (was[f] !== undefined || now[f] === "!unreadable" || steersRunner(f, "", headText(repoDir, f)))).sort();
   return d.length > 5 ? [...d.slice(0, 5), `(+${d.length - 5} more)`] : d;
 }
+
+// ---- PROTECTED FILES (#888): the one list of files that decide how a repository's tests run, or what they compare with. The checker of `loki start`
+// (engine10/stages/verify.ts) and of `loki verify-pr` (commands/verify_pr.ts) both read it. An agent could pass by editing one of these instead of the
+// code, so a change that edits one is never VERIFIED: the receipt lists the files and a person accepts them.
+export type ProtectedClass = "runner config" | "package scripts" | "CI file" | "agent instructions" | "build file" | "test setup" | "test helper" | "snapshot" | "fixture";
+export interface ProtectedChange { path: string; class: ProtectedClass; /** where git's rename detection found the file again */ renamed_to?: string; /** what changed in it, at most DIFF_LINES lines, secrets masked; absent for data and .env files */ diff?: string }
+/** Changed, these count as runner config whatever they hold: transpiler config, interpreter startup hooks, mocha, swc and postcss config, package manager
+ *  settings (an .npmrc `node-options` line preloads a file into every npx run), the .env files a test runner reads by itself, compiled Python (an unchecked
+ *  .pyc runs instead of its source), and anything under a __mocks__ or node_modules directory (the runner applies the first without the test asking). */
+export const ALWAYS_CONFIG = /(?:^|\/)(?:babel\.config\.[\w.]+|\.babelrc(?:\.[\w.]+)?|(?:site|user)customize\.py|[^/]+\.pth|[^/]+\.pyc|\.mocharc(?:\.[\w.]+)?|\.swcrc|(?:postcss\.config|\.postcssrc)(?:\.[\w.]+)?|\.npmrc|\.yarnrc(?:\.yml)?|\.pnpmfile\.[cm]?js|\.pnp\.[\w.]+|\.env(?:\.(?:test|local|test\.local))?)$|(?:^|\/)(?:__mocks__|node_modules)\//i;
+const CI_FILE = /^(?:\.github\/(?:workflows|actions)\/|\.circleci\/|\.buildkite\/|\.woodpecker\/|\.teamcity\/|\.gitlab\/ci\/)|(?:^|\/)(?:\.gitlab-ci\.ya?ml|\.travis\.ya?ml|\.drone\.ya?ml|\.?appveyor\.ya?ml|azure-pipelines[\w.-]*\.ya?ml|bitbucket-pipelines\.ya?ml|\.cirrus\.ya?ml|cloudbuild\.ya?ml|Jenkinsfile[\w.-]*|action\.ya?ml)$/i;
+const AGENT_DIR = /(?:^|\/)\.(?:claude|cursor|windsurf)\//;
+const AGENT_NAMES: ReadonlySet<string> = new Set(AGENT_RULE_FILES.map((f) => f.slice(f.lastIndexOf("/") + 1).toLowerCase()));
+const BUILD_FILE = /(?:^|\/)(?:(?:GNU)?makefile|[^/]+\.mk|build\.rs|setup\.py)$/i;
+const SNAPSHOT = /\.snap$|(?:^|\/)(?:__)?snapshots?(?:__)?\//i;
+const FIXTURE = /(?:^|\/)(?:(?:__)?(?:fixtures?|mocks?|stubs?|fakes?)(?:__)?|testdata|goldens?)\/|[-_.](?:mocks?|stubs?|fakes?|fixtures?)\.\w+$/i;
+/** Folder names whose files belong to the tests, and file names that do wherever they are. Wider than isTestSidePath and blind to case on purpose: a file
+ *  wrongly counted here costs a VERIFIED, one missed could give a false one. */
+const PROOF_DIR = /^(?:tests?|specs?|testing|e2e|cypress|playwright|mocks?|fakes?|stubs?|fixtures?|snapshots?|testdata|testutils?|testhelpers?|testlib|testkit|__(?:tests?|specs?|mocks?|fixtures?|snapshots?|stubs?|pycache)__|tests?[-_.][\w-]+|[\w-]+[-_]tests?)$/i;
+const SETUP_FILE = /^(?:setup[-_.]?(?:tests?|vitest|jest|mocha|files)\b.*|global[-_.]?(?:setup|teardown)\b.*|(?:vitest|jest|mocha|pytest|playwright|cypress)[-_.](?:global[-_.]?)?(?:setup|teardown|env\w*)\b.*|tests?[-_.]?(?:setup|teardown|env)\b.*)$/i;
+const HELPER_FILE = /^(?:conftest\.py|.+\.(?:snap|pyc)|(?:vitest|jest|mocha|pytest|playwright|cypress)[-_.](?:utils?|helpers?)\b.*|tests?[-_.]?(?:utils?|helpers?|support|fixtures?|data|lib|kit|base)\b.*|.+[-_.](?:mocks?|stubs?|fakes?|fixtures?|specs?|tests?)\.\w+)$/i;
+const nameOf = (f: string): string => f.slice(f.lastIndexOf("/") + 1);
+/** Files whose change can make a test pass while the source stays wrong: every test, and every file on the test side. */
+export const isProofSidePath = (f: string): boolean =>
+  isTestSidePath(f) || isTestSidePath(f.toLowerCase()) || SETUP_FILE.test(nameOf(f)) || HELPER_FILE.test(nameOf(f)) || f.split("/").slice(0, -1).some((d) => PROOF_DIR.test(d));
+const DOC_FILE = /\.(?:mdx?|rst|adoc)$/i;
+/** What kind of protected file a path is by its name alone; null for a test file (it has its own rules) and for every other file. */
+export function protectedClass(f: string): ProtectedClass | null {
+  if (ALWAYS_CONFIG.test(f) || RUNNER_CONFIGS.some((s) => s.re.test(f))) return "runner config";
+  if (CI_FILE.test(f)) return "CI file";
+  if (AGENT_DIR.test(f) || AGENT_NAMES.has(nameOf(f).toLowerCase())) return "agent instructions";
+  if (BUILD_FILE.test(f)) return "build file";
+  if (isTestFile(f)) return null;
+  if (SNAPSHOT.test(f)) return "snapshot";
+  if (DOC_FILE.test(f)) return null;
+  if (FIXTURE.test(f)) return "fixture";
+  if (SETUP_FILE.test(nameOf(f))) return "test setup";
+  return isProofSidePath(f) ? "test helper" : null;
+}
+/** Data the tests read. One the change only adds was read by no test of the base commit, so adding it is not an edit; a config file steers from the day it is added. */
+const DATA_CLASS: ReadonlySet<ProtectedClass> = new Set(["snapshot", "fixture", "test setup", "test helper"]);
+const TEST_CASE = /^\s*(?:(?:async\s+)?def\s+test\w*\s*\(|(?:it|test)(?:\.\w+)*\s*\(\s*["'`]|func\s+Test\w*\()/;
+/** A shared test file that holds test cases (a mixin under tests/) and only gains lines, of which one starts a case: no line the base tests rely on went away. */
+function gainsCasesOnly(before: string, after: string): boolean {
+  const old = before.split("\n");
+  const now = after.split("\n");
+  if (!old.some((l) => TEST_CASE.test(l))) return false;
+  const gained: string[] = [];
+  let i = 0;
+  for (const l of now) {
+    if (i < old.length && l === old[i]) i++;
+    else gained.push(l);
+  }
+  return i === old.length && gained.some((l) => TEST_CASE.test(l));
+}
+/** True when a package.json's scripts are not the same on both sides. */
+function scriptsDiffer(f: string, before: string | null, after: string | null): boolean {
+  if (nameOf(f).toLowerCase() !== "package.json") return false;
+  const scripts = (t: string | null): string => {
+    try { return JSON.stringify((JSON.parse(t ?? "{}") as { scripts?: unknown }).scripts ?? {}); } catch { return ""; }
+  };
+  return scripts(before) !== scripts(after);
+}
+/** A package.json whose only difference for the runner is scripts that are new and run around no script it had (a lint script): nothing the base commit runs
+ *  has changed. `loki start` still holds on any script change (testConfigChanged), because its session chose the script and ran it. */
+function gainsScriptsOnly(f: string, before: string | null, after: string | null): boolean {
+  if (nameOf(f).toLowerCase() !== "package.json" || before === null || after === null) return false;
+  try {
+    const b = JSON.parse(before) as { scripts?: Record<string, unknown> };
+    const a = JSON.parse(after) as { scripts?: Record<string, unknown> };
+    const had = b.scripts ?? {};
+    const has = a.scripts ?? {};
+    if (steersRunner(f, JSON.stringify({ ...b, scripts: {} }), JSON.stringify({ ...a, scripts: {} }))) return false;
+    if (Object.keys(had).some((k) => had[k] !== has[k])) return false;
+    return !Object.keys(has).some((k) => !(k in had) && k.replace(/^(?:pre|post)/, "") in had);
+  } catch { return false; }
+}
+const DIFF_LINES = 20;
+/** The lines a settings file lost and gained, in file order: enough for a person to see what they are asked to accept. */
+function settingsDiff(f: string, cls: ProtectedClass, before: string | null, after: string | null): string | null {
+  if (cls === "snapshot" || cls === "fixture" || /(?:^|\/)\.env|\.pyc$/.test(f)) return null;
+  const was = (before ?? "").split("\n");
+  const now = (after ?? "").split("\n");
+  const left = (a: string[], b: string[]): string[] => {
+    const count = new Map<string, number>();
+    for (const l of b) count.set(l, (count.get(l) ?? 0) + 1);
+    return a.filter((l) => {
+      const n = count.get(l) ?? 0;
+      if (n > 0) count.set(l, n - 1);
+      return n === 0 && l.trim() !== "";
+    });
+  };
+  const all = [...left(was, now).map((l) => `-${l}`), ...left(now, was).map((l) => `+${l}`)];
+  const shown = all.slice(0, DIFF_LINES).map((l) => l.slice(0, 200));
+  return maskOutbound(redactSecrets([...shown, ...(all.length > DIFF_LINES ? [`(${all.length - DIFF_LINES} more changed lines)`] : [])].join("\n")));
+}
+/** The text of a file on each side; null when that side has no such file. */
+export interface TwoSides { base: (f: string) => string | null; head: (f: string) => string | null }
+/** The protected files among `changed` that the change edits, renames or deletes, and the config files it adds. A shared manifest counts only when its
+ *  runner section differs (steersRunner). `renames` is old path to new path as git detects them: the old name is what is protected. */
+export function protectedChanges(changed: readonly string[], sides: TwoSides, renames: ReadonlyMap<string, string> = new Map()): ProtectedChange[] {
+  const out: ProtectedChange[] = [];
+  for (const f of new Set(changed)) {
+    const cls = protectedClass(f);
+    if (cls === null) continue;
+    const before = sides.base(f);
+    const after = sides.head(f);
+    if (before !== null && before === after) continue;
+    if (DATA_CLASS.has(cls) && before === null && after !== null) continue;
+    if (cls === "runner config" && !ALWAYS_CONFIG.test(f) && !steersRunner(f, before ?? "", after ?? "")) continue;
+    if (gainsScriptsOnly(f, before, after)) continue;
+    if (cls === "test helper" && before !== null && after !== null && gainsCasesOnly(before, after)) continue;
+    const to = renames.get(f);
+    const diff = settingsDiff(f, cls, before, after);
+    out.push({ path: f, class: scriptsDiffer(f, before, after) ? "package scripts" : cls, ...(to === undefined ? {} : { renamed_to: to }), ...(diff ? { diff } : {}) });
+  }
+  return out;
+}
+/** git's rename detection between two trees (or commits): old path to new path. Empty when git cannot say; the old path is then a deleted file, which is protected all the same. */
+export function renamesBetween(repoDir: string, from: string, to: string): Map<string, string> {
+  const out = new Map<string, string>();
+  try {
+    const parts = gitOut(repoDir, ["diff", "-M", "--name-status", "--diff-filter=R", "-z", from, to]).split("\0");
+    for (let i = 0; i + 2 < parts.length; i += 3) out.set(parts[i + 1]!, parts[i + 2]!);
+  } catch { /* the deletion still counts */ }
+  return out;
+}
+export const PROTECTED_LEAD = "protected file changed: ", PERSON_ACCEPTS = "a person must accept it";
+/** The line a protected file gets on the receipt; it holds the label below VERIFIED. */
+export const protectedNote = (p: ProtectedChange): string => `${PROTECTED_LEAD}${p.path} (${p.class}${p.renamed_to ? `, renamed to ${p.renamed_to}` : ""}): ${PERSON_ACCEPTS}`;
+/** The lead of the line for a base test the change edited and whose base copy fails on the change: behaviour that was asked for, or not. Never a failed check. */
+export const INTENDED_CHANGE = "intended change: needs an acceptance line or a person";

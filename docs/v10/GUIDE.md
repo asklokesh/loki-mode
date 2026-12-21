@@ -437,6 +437,12 @@ recorded", never a number:
 ```
 - **Verdict**: one of VERIFIED, NOT PROVEN, ALREADY_SATISFIED, SPEC_CONFLICT or
   FAILED.
+- What a VERIFIED run also had to pass, and where the receipt says it: the change edits no file that decides how the tests
+  run (`protected_files` lists them; a person accepts them); the base commit's copy of every test it edited still passes, or
+  the task asks for the new behavior; a test it wrote counts as proof only when it failed on the base commit on an assertion,
+  also with a stand-in for every name the change adds (`fail_before` gives the reason of each: assertion, missing name, crash or
+  timeout); and the same checks pass on
+  the change merged with its target as it is now (`merge_check` names both commits and says what voids the label).
 - **NOT PROVEN**: everything the run did not check, comma-joined. Never
   empty by omission: a check that was skipped or deferred is always listed
   here, not silently dropped. A flaky test found during verify appears as a

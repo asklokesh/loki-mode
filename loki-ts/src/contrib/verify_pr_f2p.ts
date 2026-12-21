@@ -4,11 +4,12 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { scanJunitCases } from "../util/python.ts";
+import { failureClassOf, type FailureClass } from "../util/check_result.ts";
 
 export interface SandboxResult { status: "COMPLETED" | "TIMEOUT" | "ERROR" | "BLOCKED"; exit_code: number | null; detail?: string; output?: string; /** `output` is only the start of what the run printed. */ truncated?: boolean; report?: string; hits?: string }
 export type F2pOutcome =
   | { ok: true }
-  | { ok: false; blocked: boolean; reason: string };
+  | { ok: false; blocked: boolean; reason: string; onlyNew?: true };
 
 const MAX_CHECKS = 5;
 export const MAX_CMD = 500;
@@ -52,6 +53,43 @@ export function extractTestFences(issueBody: string): TestFence[] {
     const path = /^loki-test\s+path=(\S+)$/.exec(p.info)?.[1] ?? "";
     out.push({ path, body: p.lines.map((l) => `${l}\n`).join(""), ...(path === "" ? { problem: "a fence must say where its test goes, on its first line: loki-test path=<repository path without spaces>" } : p.closed ? {} : { problem: `the fence for ${path} is never closed` }) });
   }
+  return out;
+}
+
+// WHO WROTE THE LINE (#891). A Check line or a loki-test fence is the owner's test only when a person other than the change's author and committers wrote it,
+// before the change's first commit. An agent that can write to the tracker could otherwise bring its own test back as the owner's.
+/** One version of an issue's or a comment's text: who saved it and when. `author` null: the account cannot be read. */
+export interface TextVersion { at: string | null; author: string | null; bot: boolean; text: string }
+/** Who wrote the change: every account of its author and committers, and the time of its first commit. Null when that could not be read. */
+export interface ChangeAuthors { logins: string[]; firstCommitAt: string }
+/** The version in which `holds` first became true and stayed true to the newest one, or null when the newest text does not hold it. `versions`: oldest first. */
+export function firstVersionWith(versions: readonly TextVersion[], holds: (text: string) => boolean): TextVersion | null {
+  let found: TextVersion | null = null;
+  for (let k = versions.length - 1; k >= 0 && holds(versions[k]!.text); k--) found = versions[k]!;
+  return found;
+}
+/** Why a line from this version does not count, or null when it does. */
+export function ignoredLine(v: TextVersion, change: ChangeAuthors | null): string | null {
+  if (change === null) return "who wrote the change, and when, could not be read";
+  if (v.author === null || v.at === null || Number.isNaN(Date.parse(v.at))) return "who wrote it, and when, could not be read";
+  if (v.bot || v.author.toLowerCase().endsWith("[bot]")) return `${v.author} is a bot`;
+  if (change.logins.some((l) => l.toLowerCase() === v.author!.toLowerCase())) return `the same author: ${v.author} also wrote the change`;
+  return Date.parse(v.at) < Date.parse(change.firstCommitAt) ? null : `it was written after the change's first commit (${v.at}, the commit ${change.firstCommitAt})`;
+}
+/** One line or fence of a trusted issue, and whether it counts. */
+export interface CheckSource { ref: string; line: string; author: string | null; at: string | null; used: boolean; reason?: string }
+/** The checks and test files a text gives, each with the version that brought it in. Only those that count come back in `checks` and `fences`. */
+export function usableLines(ref: string, versions: readonly TextVersion[], change: ChangeAuthors | null): { checks: string[]; fences: TestFence[]; sources: CheckSource[] } {
+  const out: { checks: string[]; fences: TestFence[]; sources: CheckSource[] } = { checks: [], fences: [], sources: [] };
+  const now = versions.at(-1)?.text ?? "";
+  const judge = (line: string, holds: (t: string) => boolean): boolean => {
+    const v = firstVersionWith(versions, holds) ?? { at: null, author: null, bot: false, text: now };
+    const reason = ignoredLine(v, change);
+    out.sources.push({ ref, line, author: v.author, at: v.at, used: reason === null, ...(reason === null ? {} : { reason }) });
+    return reason === null;
+  };
+  for (const c of extractChecks(now)) if (judge(`Check: ${c}`, (t) => extractChecks(t).includes(c))) out.checks.push(c);
+  for (const f of extractTestFences(now)) if (judge(`loki-test ${f.path || "(no path)"}`, (t) => extractTestFences(t).some((x) => x.path === f.path && x.body === f.body))) out.fences.push(f);
   return out;
 }
 
@@ -126,8 +164,38 @@ export function checkFiles(check: string, dir: string): string[] {
   return (named.length ? named : ["x.py"]).map((f) => (from === "." ? f : `${from}/${f}`));
 }
 
-/** Decides one check. On `base` its runner-written report must show a test that fails there and passes on `head` (or a test file that cannot load there and whose tests pass on head): a run that only crashed, or never started a test, says nothing about the behaviour. `head` must exit zero AND its report must show a pass (a bare exit 0 is not proof); any sandbox non-completion is NOT PROVEN, never a pass or a fail. */
-export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult): F2pOutcome {
+/** One base failure read for what it proves (#890): why the test failed there and, when the change adds names it uses, what it did with stand-ins for them. */
+export interface BaseFailure { test: string; class: FailureClass; with_stubs?: FailureClass | "passes" | "did not run"; counted: boolean }
+/** Every test that fails on the base commit and passes on the pull request, with the class of its failure. `stub` is the same command on the base commit with a
+ *  stand-in for each name the pull request adds (util/base_stubs.ts), or null when no stub run was needed. A missing added name counts only when the test then
+ *  fails on an assertion; any other failure counts unless the stand-ins make the test pass (it asked only whether a name exists). */
+export function baseFailures(base: SandboxResult, head: SandboxResult, stub: SandboxResult | null, added: Added): BaseFailure[] {
+  const b = parseReport(base.report);
+  const h = parseReport(head.report);
+  if (!b || !h) return [];
+  const passesOnHead = (id: string): boolean => h.passed.has(id);
+  const fileRuns = (f: ReportFailure): boolean => f.load && f.id.split(" > ").filter((x) => x !== "" && x !== "(file)").some((x) => [...h.passed].some((p) => p.startsWith(`${x} > `) || p.startsWith(`${x}.`)));
+  const textOf = (f: ReportFailure, r: SandboxResult): string => (f.message.trim() === "" ? r.output ?? "" : f.message); // bun's report has no text for a failure
+  const s = stub === null ? null : parseReport(stub.report);
+  const ran = stub !== null && stub.status === "COMPLETED" && s !== null;
+  const out: BaseFailure[] = [];
+  for (const f of b.failures) {
+    if (!passesOnHead(f.id) && !fileRuns(f)) continue;
+    const names = addedNamesIn(textOf(f, base), added);
+    const cls: FailureClass = names.length > 0 ? "missing name" : f.load ? "crash" : failureClassOf(textOf(f, base));
+    const row: BaseFailure = { test: testName(f.id), class: cls, counted: names.length === 0 };
+    if (stub !== null) {
+      const again = (s?.failures ?? []).filter((x) => !x.load && passesOnHead(x.id) && (f.load || x.id === f.id));
+      const classes = again.map((x) => (addedNamesIn(textOf(x, stub), added).length > 0 ? "missing name" : failureClassOf(textOf(x, stub))));
+      row.with_stubs = !ran ? "did not run" : classes.length === 0 ? "passes" : classes.includes("assertion") ? "assertion" : classes[0]!;
+      row.counted = cls === "missing name" ? row.with_stubs === "assertion" : f.load || (ran && classes.length > 0);
+    }
+    out.push(row);
+  }
+  return out;
+}
+/** Decides one check. On `base` its runner-written report must show a test that fails there and passes on `head` (or a test file that cannot load there and whose tests pass on head): a run that only crashed, or never started a test, says nothing about the behaviour. `head` must exit zero AND its report must show a pass (a bare exit 0 is not proof); any sandbox non-completion is NOT PROVEN, never a pass or a fail. `onlyNew`: the only base failures are names the pull request adds. */
+export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult, added: Added = { symbols: new Set(), modules: new Set() }, stub: SandboxResult | null = null): F2pOutcome {
   for (const [side, r] of [["base", base], ["head", head]] as const) {
     if (r.status === "BLOCKED") return { ok: false, blocked: true, reason: `sandbox blocked on ${side}: ${r.detail ?? "unavailable"}` };
     if (r.status !== "COMPLETED" || r.exit_code === null) return { ok: false, blocked: false, reason: `check did not complete on ${side} (${r.status}): ${check}` };
@@ -135,10 +203,10 @@ export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult
   if (base.exit_code === 0) return { ok: false, blocked: false, reason: `check does not discriminate (passes on base): ${check}` };
   if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `check still fails on head (exit ${head.exit_code}): ${check}` };
   if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${check}` };
-  const b = parseReport(base.report), h = parseReport(head.report);
-  if (!b || !h) return { ok: false, blocked: false, reason: `the check failed on the base commit (exit ${base.exit_code}) without a readable runner report, so why it failed cannot be told: ${check}` };
-  const turned = b.failures.some((f) => h.passed.has(f.id) || (f.load && f.id.split(" > ").filter((x) => x !== "" && x !== "(file)").some((x) => [...h.passed].some((p) => p.startsWith(`${x} > `) || p.startsWith(`${x}.`)))));
-  if (!turned) return { ok: false, blocked: false, reason: `no test that fails on the base commit passes on the pull request: ${check}` };
+  if (!parseReport(base.report) || !parseReport(head.report)) return { ok: false, blocked: false, reason: `the check failed on the base commit (exit ${base.exit_code}) without a readable runner report, so why it failed cannot be told: ${check}` };
+  const rows = baseFailures(base, head, stub, added);
+  if (rows.length === 0) return { ok: false, blocked: false, reason: `no test that fails on the base commit passes on the pull request: ${check}` };
+  if (!rows.some((r) => r.counted)) return { ok: false, blocked: false, onlyNew: true, reason: `the check fails on the base commit only because a name the pull request adds is missing there${stub === null ? "" : `, and with a stand-in for it ${rows.every((r) => r.with_stubs === "passes") ? "it passes" : "it fails for another reason than a wrong value"}`}, so it does not show what the change does: ${check}` };
   return { ok: true };
 }
 
@@ -283,7 +351,7 @@ export function missingName(line: string, exit: number | null): string | null {
 
 export type OwnOutcome = { ok: true; counted: string[] } | { ok: false; blocked: boolean; reason: string; onlyNew?: true };
 /** Decides the pull request's own tests (TESTED, never VERIFIED): with the head test files laid over base they must fail, on head they must pass with a runner report showing a passing test. A base failure counts only when it is one test's own failure (not a file that could not load), the same test passes on head, and its text does not say a name or module the pull request adds is missing: such a failure shows the new code exists, not that it is right. */
-export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxResult, added: Added): OwnOutcome {
+export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxResult, added: Added, stub: SandboxResult | null = null): OwnOutcome {
   for (const [side, r] of [["base", base], ["head", head]] as const) {
     if (r.status === "BLOCKED") return { ok: false, blocked: true, reason: `sandbox blocked on ${side}: ${r.detail ?? "unavailable"}` };
     if (r.status !== "COMPLETED" || r.exit_code === null) return { ok: false, blocked: false, reason: `the pull request's tests did not complete on ${side} (${r.status}${r.detail ? `: ${r.detail}` : ""}): ${cmd}` };
@@ -293,17 +361,15 @@ export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxRes
   if (base.exit_code === 0) return { ok: false, blocked: false, reason: `the pull request's tests also pass on the base commit, so they do not show what the change does: ${cmd}` };
   const b = parseReport(base.report), h = parseReport(head.report);
   if (!b || !h) return { ok: false, blocked: false, reason: `the tests failed on the base commit (exit ${base.exit_code}) without a readable runner report, so why they failed cannot be told: ${cmd}` };
-  const addedHits = new Set<string>(), counted: string[] = [];
-  let load = 0;
-  for (const f of b.failures) {
-    const names = addedNamesIn(f.message, added);
-    if (names.length > 0) { names.forEach((n) => addedHits.add(n)); continue; }
-    if (f.load) { load++; continue; }
-    if (h.passed.has(f.id)) counted.push(f.id);
-  }
-  if (counted.length > 0) return { ok: true, counted };
-  if (addedHits.size > 0) return { ok: false, blocked: false, onlyNew: true, reason: `the pull request's tests pass here and fail on the base commit only because ${[...addedHits].slice(0, 5).map(testCode).join(", ")} ${addedHits.size > 1 ? "are" : "is"} new there. This shows the tests pass with the new code, not that they would catch it being wrong: ${cmd}` };
-  if (load > 0) return { ok: false, blocked: false, reason: `the pull request's tests fail on the base commit only because a test file could not load there, not because a test found wrong behaviour: ${cmd}` };
+  const rows = baseFailures(base, head, stub, added);
+  const own = b.failures.filter((f) => !f.load && h.passed.has(f.id));
+  const counted = own.filter((f) => rows.some((r) => r.counted && r.test === testName(f.id))).map((f) => f.id);
+  const loaded = stub === null ? [] : rows.filter((r) => r.counted && r.class === "missing name" && !counted.some((id) => testName(id) === r.test)).map((r) => r.test);
+  if (counted.length + loaded.length > 0) return { ok: true, counted: [...counted, ...loaded] };
+  const addedHits = new Set(b.failures.flatMap((f) => addedNamesIn(f.message, added)));
+  if (addedHits.size > 0) return { ok: false, blocked: false, onlyNew: true, reason: `the pull request's tests pass here and fail on the base commit only because ${[...addedHits].slice(0, 5).map(testCode).join(", ")} ${addedHits.size > 1 ? "are" : "is"} new there. This shows the tests pass with the new code, not that they would catch it being wrong${rows.some((r) => r.with_stubs === "passes") ? " (they also pass with a stand-in for it)" : ""}: ${cmd}` };
+  if (rows.some((r) => r.with_stubs === "passes")) return { ok: false, blocked: false, onlyNew: true, reason: `the pull request's tests also pass on the base commit with a stand-in for each name the pull request adds, so they show that a name is new, not what it does: ${cmd}` };
+  if (b.failures.some((f) => f.load)) return { ok: false, blocked: false, reason: `the pull request's tests fail on the base commit only because a test file could not load there, not because a test found wrong behaviour: ${cmd}` };
   return { ok: false, blocked: false, reason: `no test that fails on the base commit passes on the pull request: ${cmd}` };
 }
 
