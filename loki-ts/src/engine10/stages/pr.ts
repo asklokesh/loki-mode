@@ -67,7 +67,7 @@ export function pushEnv(repoDir: string, pinnedOrigin: string): NodeJS.ProcessEn
   }
   return env;
 }
-/** The one credentialed push-pr call (env, bot token, spawn, URL check incl. E-41 local://); stage and modernize ship share it. */
+/** The one credentialed push-pr call (env, bot token, spawn, URL check incl. E-41 local://); stage and runScannedPushPr share it. */
 export type PushPrResult = { ok: true; url: string; existing: boolean | null; localOk: boolean } | { ok: false; reason: string; lost?: boolean };
 /** CLAIM-FENCE: lease (the run's last pushed tip of a claimed branch) and src (the local ref pushed as branch) ride as --lease/--src; exit 6 is a lost claim. */
 export function runPushPr(a: { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null; scriptPath?: string; gitlabScriptPath?: string; env?: NodeJS.ProcessEnv; lease?: string; src?: string }): PushPrResult {

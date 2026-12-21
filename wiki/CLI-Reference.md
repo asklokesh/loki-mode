@@ -750,8 +750,20 @@ command.
 
 ## Modernization Commands (grouped surface)
 
-The CLI consolidation (Phase B) groups the legacy-modernization commands under a
-single `loki modernize` noun. Each subcommand forwards 1:1 to the original
+`loki modernize <repo> --to "<target>"` moves an existing system in slices, each
+proven equal to what the old code did before it is switched over
+([guide](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE-MODERNIZE.md)).
+No real system has been moved with it yet.
+
+```bash
+loki modernize . --to "Python 3.12" --dry-run   # inventory and slices; runs and changes nothing
+loki modernize . --to "Python 3.12"             # record, build, prove; one pull request
+loki modernize status                           # each slice: tests, result, where its new code runs
+loki modernize cutover <slice> --target staging # switch one proven slice over; asks for a yes
+loki modernize rollback <slice> --target staging
+```
+
+The same noun holds two older commands. Each one forwards 1:1 to the original
 top-level command; the old names still work as deprecated aliases (see
 [Deprecated Command Aliases](#deprecated-command-aliases)).
 

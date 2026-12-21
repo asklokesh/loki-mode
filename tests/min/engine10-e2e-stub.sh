@@ -29,7 +29,7 @@
 #               bisection line finder, -U0 hunk line numbers, the refusal's fail-safe rules, the FAILED title and body, the writeback text.
 #   PUSH-SCAN (local bare origin): a low risk run that adds the same secret is refused at the push by the scan made there, a clean one is pushed, and an
 #               unfinished scan opens a draft with the reason first. A new .npmrc with no secret in it opens a draft, shown as one. Unit: scanBeforePush on a
-#               branch that is not checked out (its earlier commits included), the modernize scan base, and every push route.
+#               branch that is not checked out (its earlier commits included), and every push route.
 #
 #   capped run (FR09): a metered stub run capped between implement's start and end exits 6 with Outcome: PARTIAL and Reason: cost/time
 #               cap reached, the start line carries "cap $X (--max-cost)" and the quote, main is untouched and
@@ -1747,11 +1747,6 @@ out.push(`code=${(await Promise.all(codeLines.map(async (_l, i) => { const s = a
 branch("filtered", () => { put(".gitattributes", "*.enc filter=f\n"); put("a.enc", "plain words\n"); }); for (const [k, v] of [["clean", "cat"], ["smudge", "cat"], ["required", "true"]] as const) g("config", `filter.f.${k}`, v);
 out.push(`filtered=${await scan("filtered")}`);
 g("update-ref", "refs/remotes/origin/pushed", h1); out.push(`history-public=${await scan("history")}`); g("update-ref", "-d", "refs/remotes/origin/pushed");
-// modernize: a fresh run scans from its own start, a resumed one from the recorded start, an old log from where the branch left origin's default branch
-const mc = await import(`${SRC}/util/modernize_coordinator.ts`), ml = await import(`${SRC}/engine10/modernize/log.ts`), mid = "mod-20261219T000000Z-abcdef", later = g("rev-parse", "loki/docs");
-const wb = (resume: boolean) => { const v = mc.waveScanBase({ repoDir: R, mid, resume, baseSha: later }, "loki/docs"); return v === later ? "start" : v === base ? "base" : String(v); };
-const w0 = [wb(false), wb(true)]; g("update-ref", "refs/remotes/origin/HEAD", base); w0.push(wb(false), wb(true)); g("update-ref", "-d", "refs/remotes/origin/HEAD"); new ml.ModernizeLog(R, mid).append("waves.started", { base_sha: base }); w0.push(wb(true)); rmSync(`${R}/.loki`, { recursive: true, force: true });
-out.push(`wavebase=${w0.join(",")}`);
 out.push(`noscanner=${await scan("new", { secretScanShPath: `${D}/none.sh` })}`, `nobase=${await scan("docs", { base: null })}`, `noref=${await scan("missing")}`);
 out.push(`command=${(await p.scanBeforePush({ repoDir: R, base, ref: "refs/heads/loki/new", branch: "loki/new" })).refusal?.command}`, `worktrees=${g("worktree", "list").split("\n").length}`);
 // the push script is a stub that logs its arguments and prints a pull request URL: a refused push never calls it, an unfinished scan calls it with --draft
@@ -1771,7 +1766,7 @@ U="$(cd "$ROOT/loki-ts" && PS_SRC="$ROOT/loki-ts/src" PS_DIR="$PS" TMPDIR="$PS/t
 for want in "new=fail|src/a.ts:2|-" "base-only=pass|-|-" "deletes=pass|-|-" "roottest=pass|-|-" "roottest-real=fail|tests/login.ts:1|-" "link=fail|note:1|-" "docs=pass|-|-" \
     "code=pass/null/null/src/c.ts:2 pass/null/null/src/c.ts:2 pass/null/null/src/c.ts:2 pass/null/null/src/c.ts:2" "generated=fail|src/g.ts:1|-" "plusplus=fail|src/p.ts:1|-" "filtered=pass|-|-" \
     "npmrc=pass|-|security scan: no secret was found, but the name of .npmrc looks like a secret file" "names-exempt=pass|-|-" "env-real=fail|.env:1|-" "history-back=pass|-|-" \
-    "history=fail|src/h.ts:1 in commit H1|-" "history-drop=fail|creds.txt:1 in commit H2|-" "history-public=pass|-|-" "wavebase=start,null,start,base,base" \
+    "history=fail|src/h.ts:1 in commit H1|-" "history-drop=fail|creds.txt:1 in commit H2|-" "history-public=pass|-|-" \
     "noscanner=not_run|-|not run: security scan (secret-scan.sh not found)" "nobase=not_run|-|not run: security scan (no base commit is recorded, so the added lines are not known)" \
     "noref=not_run|-|not run: security scan (refs/heads/loki/missing could not be read)" "command=git push -u origin loki/new" "worktrees=1" \
     "shared-secret=false/0:ready/not pushed: the security scan matched a secret" "shared-clean=true/1:ready/" "shared-nobase=true/1:draft/" \
@@ -1783,7 +1778,7 @@ grep -q 'not run: security scan (secret-scan.sh not found); pushing loki/docs an
 grep -q '^loki: src/c.ts:2 may hold a secret (no known key format, so the push goes on): read that line$' "$PS/err" && ok "push scan unit: a possible secret prints its one line" || bad "push scan unit: no line for a possible secret: $(tail -3 "$PS/err")"
 # Routes: each file that starts a push of work, through the push script or with git itself, calls the scan; a new file that spawns push-pr shows up in the list.
 PSR=""
-for r in commands/issues_combine.ts:runScannedPushPr commands/issues_run.ts:runScannedPushPr commands/issues_run.ts:scanBeforePush commands/queue.ts:scanBeforePush runner/attempts.ts:scanBeforePush util/pr_lessons.ts:scanBeforePush util/modernize_coordinator.ts:scanBeforePush; do
+for r in commands/issues_combine.ts:runScannedPushPr commands/issues_run.ts:runScannedPushPr commands/issues_run.ts:scanBeforePush commands/queue.ts:scanBeforePush runner/attempts.ts:scanBeforePush util/pr_lessons.ts:scanBeforePush transform/run.ts:runScannedPushPr; do
     grep -q "${r##*:}(" "$ROOT/loki-ts/src/${r%%:*}" || PSR="$PSR $r"
 done
 PSX="$(cd "$ROOT/loki-ts/src" && grep -rlE 'runPushPr\(|"push-pr"' . | LC_ALL=C sort | tr '\n' ' ')"

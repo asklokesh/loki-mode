@@ -521,8 +521,8 @@ export interface AcceptanceLine { /** Set on a check a part adds for itself: the
 export interface ProgramRepo { path: string; branch: string | null; base_branch: string | null; integration: { id: string; worktree: string } | null; label_on: { base: string | null; tree: string; at: string } | null;
   publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } }
 export interface ProgramInventory { patterns: string[]; commit: string | null; files: string[]; excluded: Record<string, string>; measured_at: string }
-/** How the oracle was shown to test something: the modernize oracle's own seal (its coverage floor), or the sealed tests run with the old units removed. */
-export type OracleEvidence = { kind: "coverage"; mid: string; unit: string } | { kind: "red_without_old"; command: string; exit_code: number; removed: string[] };
+/** How the oracle was shown to test something: the sealed tests run with the old units removed. */
+export type OracleEvidence = { kind: "red_without_old"; command: string; exit_code: number; removed: string[] };
 export interface ProgramOracle { ref: string; commit: string; files: { path: string; sha256: string }[]; sealed_by: { part: string; receipt: string }; evidence: OracleEvidence | null }
 export interface ProgramAnswer { wave: number; at: string; source: string; text: string }
 export interface ProgramRecord extends MilestoneRecord {
@@ -738,12 +738,11 @@ export function sealProgramOracle(repoDir: string, p: Program, o: { commit: stri
 /** Records how the oracle was shown to test something (a measured fact for oracleState, never a caller's boolean). */
 export function recordOracleEvidence(p: Program, ev: OracleEvidence): void {
   if (!p.rec.oracle) throw new Error("no program oracle is sealed");
-  if (ev.kind === "red_without_old" && (!ev.command.trim() || !Number.isInteger(ev.exit_code) || !ev.removed.length)) throw new Error("red_without_old evidence needs the command, its exit code and the removed files");
+  if (!ev.command.trim() || !Number.isInteger(ev.exit_code) || !ev.removed.length) throw new Error("red_without_old evidence needs the command, its exit code and the removed files");
   p.rec.oracle.evidence = ev; writeProgram(p.path, p.rec);
 }
 /** available: the ref still holds the sealed commit, every sealed file hashes as recorded at that commit, and the sealing part's receipt verifies with
- *  head_sha equal to that commit. Anything missing or mismatched reads "oracle not available", never passed. ran: available, and either the modernize
- *  oracle's seal verifies with its coverage floor met (PROVEN_ORACLE), or the sealed tests went red (a test failure, not 126, 127 or a signal) with
+ *  head_sha equal to that commit. Anything missing or mismatched reads "oracle not available", never passed. ran: available, and the sealed tests went red (a test failure, not 126, 127 or a signal) with
  *  every inventoried, not excluded file removed. */
 export async function oracleState(repoDir: string, rec: ProgramRecord, verifyReceipt: SealDeps["verifyReceipt"]): Promise<{ available: boolean; ran: boolean; reason: string | null }> {
   const o = rec.oracle, no = (reason: string) => ({ available: false, ran: false, reason: `oracle not available: ${reason}` });
@@ -755,11 +754,6 @@ export async function oracleState(repoDir: string, rec: ProgramRecord, verifyRec
   try { if ((await verifyReceipt(rp)).verdict !== "VERIFIED") return no(`the sealing part's receipt ${o.sealed_by.receipt} does not verify`); } catch { return no(`the sealing part's receipt ${o.sealed_by.receipt} could not be verified`); }
   const ev = o.evidence, ok = { available: true, reason: null };
   if (!ev) return { ...ok, ran: false, reason: "oracle strength not measured" };
-  if (ev.kind === "coverage") {
-    const { verifySeal } = await import("../../engine10/modernize/oracle/seal.ts"), { oracleDir } = await import("../../engine10/modernize/types.ts");
-    const v = verifySeal(repoDir, ev.mid, ev.unit), s = readJson(join(oracleDir(repoDir, ev.mid, ev.unit), "sealed.json"));
-    return v.ok && s?.["verdict"] === "PROVEN_ORACLE" ? { ...ok, ran: true } : { ...ok, ran: false, reason: `modernize oracle ${ev.unit}: ${v.ok ? String(s?.["not_proven"] ?? "below its coverage floor") : v.reason}` };
-  }
   const need = (rec.inventory?.files ?? []).filter((f) => !rec.inventory!.excluded[f]), missing = need.filter((f) => !ev.removed.includes(f));
   if (ev.exit_code === 0 || ev.exit_code === 126 || ev.exit_code === 127 || ev.exit_code >= 128) return { ...ok, ran: false, reason: `the sealed tests exited ${ev.exit_code} with the old units removed (${ev.command}), not a test failure` };
   return missing.length ? { ...ok, ran: false, reason: `the red run kept ${missing.length} inventoried file(s), e.g. ${missing[0]}` } : { ...ok, ran: true };

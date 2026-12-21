@@ -11,7 +11,7 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 - FOLD: 53
 - REMOVED: 34
 - Total rows: 150
-- Registry paths (commands and nested subcommands): 255
+- Registry paths (commands and nested subcommands): 261
 
 ## Commands
 
@@ -87,7 +87,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | github | autonomy/loki | HIDE | code only | Integration |  |
 | issue | autonomy/loki | REMOVED |  | Issue-mode | Use: loki start owner/repo#N |
 | ci | autonomy/loki | HIDE | code only | Engine-neutral |  |
-| modernize | bun route, bash fallthrough | HIDE | code only | Routed to engine10 modernize |  |
+| modernize | bun route, bash fallthrough | HIDE | code only | transform/cli.ts; heal and migrate stay bash commands |  |
 | share | autonomy/loki | FOLD | code only | Engine-neutral | loki receipt share |
 | assets | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki chat |
 | export | autonomy/loki | FOLD | code only | Duplicates report export | loki verify <run> --sarif |

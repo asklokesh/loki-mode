@@ -6843,7 +6843,7 @@ const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") 
 const B = { LOKI_E10_DEFAULT_BUDGETS: "1" };
 const ins = await import(root + "/loki-ts/src/project_model/install.ts"), sz = await import(root + "/loki-ts/src/engine10/sizing.ts"), wl = await import(root + "/loki-ts/src/engine10/stages/wall.ts");
 const sc = await import(root + "/loki-ts/src/runner/stop_checks.ts"), wp = await import(root + "/loki-ts/src/runner/worker_proc.ts"), rc = await import(root + "/loki-ts/src/util/run_control.ts");
-const sch = await import(root + "/loki-ts/src/engine10/modernize/scheduler.ts"), wv = await import(root + "/loki-ts/src/engine10/modernize/wave.ts"), fu = await import(root + "/loki-ts/src/features/speed/fix_units.ts"), mcli = await import(root + "/loki-ts/src/engine10/modernize/cli.ts");
+const fu = await import(root + "/loki-ts/src/features/speed/fix_units.ts");
 res("L4 install: no time limit by default, 300 s with budgets on", ins.installCapMs({}) === Infinity && ins.installCapMs(B) === 300_000);
 const env = { PATH: process.env.PATH ?? "" }, sig = new AbortController().signal;
 const talky = await ins.runDetached("for i in 1 2 3 4 5 6 7 8; do echo step $i; sleep 0.1; done", work, env, sig, Infinity, 400);
@@ -6859,13 +6859,7 @@ res("L4 stop checks: one check has no time limit by default (runOnce's silence g
 const e0: Record<string, string> = {}, e9: Record<string, string> = {}, eu: Record<string, string> = { BASH_MAX_TIMEOUT_MS: "7200000" }; wp.clampBashTimeoutEnv(e0, Infinity); wp.clampBashTimeoutEnv(e9, 900); wp.clampBashTimeoutEnv(eu, Infinity);
 res("L4 Bash max: with no stage limit the bare-session rule (1740000), not 600 s; a 900 s stage keeps 600 s; a user's larger value is kept", e0["BASH_MAX_TIMEOUT_MS"] === "1740000" && e0["BASH_DEFAULT_TIMEOUT_MS"] === "120000" && e9["BASH_MAX_TIMEOUT_MS"] === "600000" && eu["BASH_MAX_TIMEOUT_MS"] === "7200000");
 res("L4 pause: no limit by default, one hour with budgets on, the user's LOKI_PAUSE_TIMEOUT_S as given", rc.pauseTimeoutMs({}) === 0 && rc.pauseTimeoutMs(B) === 3_600_000 && rc.pauseTimeoutMs({ LOKI_PAUSE_TIMEOUT_S: "10" }) === 10_000);
-res("L4 modernize: a user's worker count passes at any size (no 32 clamp), the CLI takes --workers 64, a non-integer is still refused", sch.clampWorkers(64) === 64 && sch.clampWorkers(NaN) === 4 && (mcli.parseArgs(["r", "--to", "python3", "--workers", "64"]) as { ok: boolean; opts?: { workers: number } }).opts?.workers === 64 && !mcli.parseArgs(["r", "--to", "python3", "--workers", "2.5"]).ok);
-res("L4 modernize wave: a user step limit passes as given, the 600 s default stays when none is set", wv.stepTimeout(900_000) === 900_000 && wv.stepTimeout(undefined) === 600_000);
 res("L4 integration repair units: no count by default, 2 with budgets on", fu.maxFixUnits({}) === Infinity && fu.maxFixUnits(B) === 2);
-const plan = { units: [{ id: "a", nodes: [], lines: 1, highRisk: false }], waves: [["a"]] };
-const sched = async (budgetUsd: number | null) => { let attempts = 0; const r = await sch.schedule(plan as never, { repoDir: work, mid: "m", baseSha: "x", workers: 1, budgetUsd, unitEstimateUsd: 1, log: { append: () => {} } as never, worktrees: { create: () => {}, remove: () => {} }, run: async () => { attempts++; return { result: { unit: "a", verdict: "NOT_PROVEN", oracle: null, wall: null, equiv: null, not_proven: [], conformance: null }, costUsd: 10 }; } } as never); return { attempts, reason: r.outcomes[0]?.reason }; };
-const free = await sched(null); process.env.LOKI_E10_DEFAULT_BUDGETS = "1"; const capped = await sched(null); delete process.env.LOKI_E10_DEFAULT_BUDGETS; const userCap = await sched(1000);
-res("L4 modernize unit cost: no estimate x 3 cap the user never set (all 3 attempts run), the cap returns with budgets on or a user --budget", free.attempts === 3 && capped.attempts === 1 && capped.reason === "per-unit cost cap reached" && userCap.attempts === 1);
 const repo = join(work, "none"); mkdirSync(join(repo, "a"), { recursive: true }); writeFileSync(join(repo, "package.json"), '{"name":"n"}\n'); writeFileSync(join(repo, "a", "package.json"), '{"name":"a"}\n');
 execFileSync("git", ["init", "-q", repo]); execFileSync("git", ["-C", repo, "add", "-A"]); execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "-qm", "init"]);
 const pm = await import(root + "/loki-ts/src/project_model/discover.ts");
@@ -6880,7 +6874,7 @@ while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
 l4n="$(grep -c '^OK ' <<< "$out")"
-[ "$l4n" = 15 ] || bad "L4 no-limits unit script produced $l4n passing legs, want 15"
+[ "$l4n" = 12 ] || bad "L4 no-limits unit script produced $l4n passing legs, want 12"
 # L4 NO-LIMITS end
 
 # L4 HOST-SLEEP (2026-12-11): a laptop that sleeps is not killed on wake as silent, looping or hung. Fake clocks only. Plants: watchdog.ts tick drops the

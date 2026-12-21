@@ -23,12 +23,6 @@ export function clampToMaxTier(model: string, env: Record<string, string | undef
   return modelRank(cap) < modelRank("opus") && modelRank(model) > modelRank(cap) ? cap : model;
 }
 
-/** NBR-G3: a modernize unit attempt never runs below the run model: the cascade model stands only when it ranks at least the run floor (unknown ids rank top, so they win). */
-export function unitModel(cascade: string, runModel?: string): string {
-  const floor = clampToMaxTier(runFloor(runModel ?? resolveModel("claude")));
-  return modelRank(cascade) >= modelRank(floor) ? cascade : floor;
-}
-
 /** A valid Opus route record: plan.units non-empty, nothing NOT PROVEN, every unit routed to haiku with a reason (R1-10 parseUnits output). */
 export function validHaikuRoute(plan: Record<string, unknown> | undefined): { reason: string } | null {
   const units = plan?.["units"], np = plan?.["route_not_proven"];
