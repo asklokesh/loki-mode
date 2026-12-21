@@ -315,4 +315,80 @@ out="$(ec 12.0.9 '- An older release with no class.')"; rc=$?
 out="$(ec 13.0.0 '- A later release with no class.')"; rc=$?
 [ "$rc" = 1 ] && ok "release notes EC7: later versions are held to the rule" || bad "release notes EC7: got rc $rc ($out)"
 
+# DIET LEDGER (GitHub issue 905, scripts/diet-ledger.py, appended by scripts/release-notes.sh). A temp repo with a package.json files list (a
+# directory, a glob, a file and a "!" entry), a binary file and a file outside the list; one tag; a second commit that edits, deletes and adds.
+# Asserts: lines per language and per folder from the files list only (the unlisted and the "!" files never count, a binary counts as no lines),
+# a file with no extension is bash by its shebang, the net change and the lines added and removed since the previous tag, "not computed" with no
+# tag, and the real release notes carry the Diet line while a --file fixture does not. Planted faults (each seen red, then restored):
+# shipped_matcher() ignores "!" entries (the exclude leg fails); the net is computed as base minus current (the sign leg fails); language()
+# drops the shebang test (the bash leg fails); release-notes.sh drops the diet append (DL6 fails).
+dl="$T/diet-repo"; mkdir -p "$dl/scripts" "$dl/lib" "$dl/docs/sub" "$dl/skip"
+cp "$ROOT/scripts/diet-ledger.py" "$dl/scripts/diet-ledger.py"
+printf '{"name": "x", "version": "1.0.0", "files": ["lib/", "docs/**/*.md", "tool", "!lib/skip.py"]}\n' > "$dl/package.json"
+printf 'a\nb\nc\n' > "$dl/lib/a.py"; printf 'a\nb\nc\nd\ne\n' > "$dl/lib/skip.py"; printf 'echo 1\necho 2\n' > "$dl/lib/b.sh"
+printf '#!/usr/bin/env bash\necho 1\necho 2\necho 3\n' > "$dl/tool"; printf 'one\ntwo\nthree\nfour\nfive\nsix\n' > "$dl/docs/sub/x.md"; printf 'one\n' > "$dl/docs/top.md"
+printf 'p\np\np\np\np\np\np\np\np\n' > "$dl/skip/z.py"; printf 'ab\0cd\n' > "$dl/lib/bin.dat"
+git -C "$dl" init -q -b main; git -C "$dl" config user.name t; git -C "$dl" config user.email t@example.invalid; git -C "$dl" config commit.gpgsign false
+git -C "$dl" add -A; git -C "$dl" commit -q -m base
+dlj() { (cd "$dl" && python3 -I scripts/diet-ledger.py "$@"); }
+check "diet ledger: no previous release tag reads not computed, never an error" test "$(dlj --line | grep -c 'net change not computed')" = 1
+git -C "$dl" tag v1.0.0
+printf 'a\nb\nc\nd\ne\n' > "$dl/lib/a.py"; git -C "$dl" rm -q lib/b.sh; printf 'x\ny\nz\nw\n' > "$dl/lib/c.ts"; git -C "$dl" add -A; git -C "$dl" commit -q -m change
+check "diet ledger: shipped lines per language come from the files list only (a listed directory, a glob, a file; not the unlisted file, not the excluded one, no lines for a binary)" test "$(dlj --json | python3 -I -c 'import json,sys; d=json.load(sys.stdin); b=d["by_language"]; print(b["python"], b["bash"], b["typescript"], b["markdown"], d["binary_files"], d["files"])')" = "5 4 4 7 1 6"
+check "diet ledger: a file with no extension is bash by its shebang (and counts under its top-level folder)" test "$(dlj --json | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["by_folder"]["(root)"], d["by_folder"]["lib"])')" = "{'python': 0, 'bash': 4} {'python': 5, 'bash': 0}"
+check "diet ledger: the net change since the previous release tag, per language, and the lines added and removed" test "$(dlj --json | python3 -I -c 'import json,sys; d=json.load(sys.stdin); n=d["net"]; print(d["base"], n["python"], n["bash"], n["typescript"], n["total"], d["gross"])')" = "v1.0.0 2 -2 4 4 {'added': 6, 'removed': 2}"
+check "diet ledger: the one-line form names the languages and the net change" test "$(dlj --line)" = "Diet ledger: shipped lines 20 (python 5, bash 4, typescript 4, javascript 0, other 7); net change since v1.0.0: +4 (python +2, bash -2, typescript +4); lines added 6, removed 2."
+# the real release notes carry it; a fixture file does not
+out="$(bash "$RN" "$VERSION_NOW" 2>&1)"
+has "release notes DL6: the notes of the repository's own CHANGELOG.md end with the Diet section and its ledger line" "$out" "### Diet"
+has "release notes DL6: the Diet line names the shipped lines and the net change" "$out" "Diet ledger: shipped lines "
+out="$(bash "$RN" 9.9.9 --file "$F" 2>&1 || true)"; mk "## v9.9.9 (2026-01-01)
+
+### Added
+
+$good"; out="$(bash "$RN" 9.9.9 --file "$F" 2>&1)"
+case "$out" in *"### Diet"*) bad "release notes DL7: a --file fixture ran the ledger" ;; *) ok "release notes DL7: a --file fixture is not a release and carries no Diet section" ;; esac
+
+# FATES (GitHub issue 905). docs/dev/release-checklist.md names a fate and a target release for every shipped Python folder, every shipped
+# autonomy/**/*.sh file and the two named rows, and docs/dev/diet-capability-lists.md covers every hidden or folded command of the CLI registry
+# except the infrastructure rows. Both are read against the committed tree, so a new shipped file or command without a row fails here.
+# Planted faults (each seen red, then restored): a row removed from the checklist (the fates leg names it); the registry gains a command with no
+# row in the capability list (the commands leg names it).
+fates_out="$(python3 -I - "$ROOT" <<'FATEPY'
+import importlib.util, re, sys
+root = sys.argv[1]
+spec = importlib.util.spec_from_file_location("dl", root + "/scripts/diet-ledger.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+cur = m.count_ref("HEAD")
+doc = open(root + "/docs/dev/release-checklist.md").read()
+per_file = ("scripts", "agents", "providers", "events", "integrations")
+need = {"autonomy/loki"}
+need |= {p for p, v in cur.items() if p.startswith("autonomy/") and p.endswith(".sh")}
+need |= {p for p, v in cur.items() if v[0] == "python" and p.split("/")[0] in per_file}
+need |= {p.split("/")[0] + "/" for p, v in cur.items() if v[0] == "python" and p.split("/")[0] not in per_file and p.split("/")[0] != "autonomy"}
+need |= {"autonomy/trigger-server.py", "autonomy/lib/workspace.py"}
+missing = sorted(p for p in need if f"`{p}`" not in doc and f"`{p}` (" not in doc)
+rows = [l for l in doc.splitlines() if l.startswith("| `")]
+bad_fate = [l[:60] for l in rows if not re.search(r"\| (ported|deleted|kept|index and search ported|decided by)", l)]
+named = all(re.search(r"`autonomy/(trigger-server\.py|lib/workspace\.py)` \(named\) \| (3,631|1,029) \|", doc) for _ in [0]) and "3,631" in doc and "1,029" in doc
+print(len(missing), ",".join(missing)[:300], len(bad_fate), named)
+FATEPY
+)"
+check "fates: the checklist has a row for every shipped Python folder, every autonomy/**/*.sh file and both named rows ($fates_out)" test "${fates_out%% *}" = 0
+check "fates: every fate row names ported, deleted or kept, and the two named rows carry their line counts" test "$(printf '%s' "$fates_out" | awk '{print $(NF-1), $NF}')" = "0 True"
+cmds_out="$(python3 -I - "$ROOT" <<'CMDPY'
+import re, sys
+root = sys.argv[1]
+reg = open(root + "/loki-ts/src/cli/registry.ts").read()
+rows = re.findall(r'^\s*cmd\("([^"]+)", "([A-Z]+)"', reg, re.M)
+infra = {"internal", "completion", "__complete", "help", "version"}
+doc = open(root + "/docs/dev/diet-capability-lists.md").read()
+need = [n for n, c in rows if c in ("HIDE", "FOLD")]
+missing = [n for n in need if f"| `{n}` |" not in doc]
+print(len(need), len(missing), ",".join(missing))
+CMDPY
+)"
+check "fates: the capability list has a row for every hidden or folded registry command ($cmds_out)" test "$(printf '%s' "$cmds_out" | awk '{print $2}')" = 0
+check "fates: the capability list covers the bundled agent binary" grep -qE '^## 12.1 Base: the 391 MB bundled agent binary' "$ROOT/docs/dev/diet-capability-lists.md"
+check "fates: the capability list covers the retired label words and the hidden and folded commands" test "$(grep -cE '^## (12.1 Base: the retired label words|12.2 Launch: hidden and folded commands)' "$ROOT/docs/dev/diet-capability-lists.md")" = 2
+
 finish

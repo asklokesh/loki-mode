@@ -154,3 +154,92 @@ Wait for the Release workflow publish-npm job to land (seconds after the push). 
 ```bash
 npm test
 ```
+
+## Diet ledger: a fate for every shipped folder
+
+`python3 scripts/diet-ledger.py` prints the lines Loki ships (the files git tracks that `package.json` "files" lists), per language and per top-level
+folder, and the net change since the previous release tag; `--line` prints the one line `scripts/release-notes.sh` puts under `### Diet` in every
+release's notes (`tests/min/release-notes.sh` checks it is there). At 12.0.0 it counts 66,575 lines of Python and 24,494 lines of bash in
+`autonomy/loki`.
+
+Every row below names a fate (ported to TypeScript or deleted) and the release that does it. Release names are the rows of the plan's section 8.2
+table. "Basis" says where the fate comes from: "plan 6" and "plan 8.2" are the plan's own words; "proposed" is the ledger's reading of the file, to be
+confirmed when the capability list for that code is written, which happens before the deletion merges (`docs/dev/diet-capability-lists.md` holds the
+lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot be ported: it runs inside the repository's own Python interpreter.
+`tests/min/release-notes.sh` fails when a shipped Python folder, an `autonomy/**/*.sh` file or either named row is missing from these tables.
+
+### `autonomy/loki` and `autonomy/**/*.sh`
+
+| File | Lines | Fate | Target release | Basis |
+| --- | ---: | --- | --- | --- |
+| `autonomy/loki` (bash, no extension) | 24,494 | ported, then deleted with the bash CLI | Scale | plan 6 |
+| `autonomy/app-runner.sh` | 1,944 | ported | 12.1 Base | proposed: plan 6 names deploy and workspace paths in bash for 12.1; this file is read as a deploy path |
+| `autonomy/crash.sh` | 106 | ported | Scale | proposed: rest of the bash CLI |
+| `autonomy/docker-run.sh` | 464 | ported | 12.1 Base | proposed: plan 6 names deploy and workspace paths in bash for 12.1; this file is read as a deploy path |
+| `autonomy/edit.sh` | 262 | ported | Runner and entry | proposed: loki edit is one provider pass; the plain runner replaces the bash command |
+| `autonomy/grill.sh` | 451 | ported | Plan and goals | proposed: the spec grill belongs to plan/ |
+| `autonomy/hooks/migration-hooks.sh` | 473 | deleted | Transform | plan 8.2: old modernize code deleted when transform/ ships |
+| `autonomy/hooks/quality-gate.sh` | 51 | ported | Scale | proposed: rest of the bash CLI |
+| `autonomy/hooks/store-episode.sh` | 54 | deleted | Knowledge | plan 6: memory is replaced by knowledge/ |
+| `autonomy/hooks/track-metrics.sh` | 18 | ported | Scale | proposed: rest of the bash CLI |
+| `autonomy/hooks/validate-bash.sh` | 1,641 | ported | 13.0 Core | proposed: the command guard is containment |
+| `autonomy/intent.sh` | 414 | ported | Plan and goals | proposed: the intent ledger belongs to plan/ |
+| `autonomy/issue-parser.sh` | 772 | ported | Runner and entry | proposed: tracker entry |
+| `autonomy/issue-providers.sh` | 674 | ported | Runner and entry | proposed: tracker entry |
+| `autonomy/lib/browser-open.sh` | 51 | ported | Scale | proposed: rest of the bash CLI |
+| `autonomy/lib/chat.sh` | 571 | ported | Runner and entry | proposed: chat entry moves with the runner |
+| `autonomy/lib/claude-flags.sh` | 983 | ported | 13.0 Core | plan 8.2: adapter contract |
+| `autonomy/lib/config-map.sh` | 1,160 | ported | Scale | proposed: rest of the bash CLI |
+| `autonomy/lib/engine10-push-gitlab.sh` | 120 | ported | 12.1 Base | proposed: with engine10-push.sh |
+| `autonomy/lib/engine10-push.sh` | 1,074 | ported | 12.1 Base | proposed: the push child belongs with deploy and integrate |
+| `autonomy/lib/git-pr-advisory.sh` | 111 | ported | 12.2 Launch | proposed: with proof-pr.sh |
+| `autonomy/lib/json-output.sh` | 38 | ported | Scale | proposed: rest of the bash CLI |
+| `autonomy/lib/mcp-config.sh` | 220 | ported | 13.0 Core | proposed: adapter contract |
+| `autonomy/lib/proof-pr.sh` | 380 | ported | 12.2 Launch | proposed: the proof text of a pull request is part of the launch surface |
+| `autonomy/lib/run-summary.sh` | 105 | ported | Scale | proposed: rest of the bash CLI (a TypeScript twin exists) |
+| `autonomy/lib/secret-scan.sh` | 186 | ported | Scale | proposed: rest of the bash CLI |
+| `autonomy/lib/skill-link-heal.sh` | 189 | ported | Scale | proposed: rest of the bash CLI |
+| `autonomy/mcp-launch.sh` | 559 | ported | Plan and goals | plan 6: the MCP server moves to TypeScript in Plan and goals |
+| `autonomy/migration-agents.sh` | 500 | deleted | Transform | plan 8.2: old modernize code deleted when transform/ ships |
+| `autonomy/mobile-verify.sh` | 66 | ported | 13.0 Core | proposed: with the bash verify path |
+| `autonomy/notify.sh` | 283 | ported | Runner and entry | plan 8.2: Slack and one tracker as entry and for asks |
+| `autonomy/provider-offer.sh` | 594 | ported | 13.0 Core | proposed: adapter contract |
+| `autonomy/queue-consumer.sh` | 359 | ported | Runner and entry | plan 8.2: bash commands the plain runner replaces |
+| `autonomy/quickstart.sh` | 1,772 | deleted | 12.2 Launch | proposed: loki quickstart is folded in the registry; 12.2 deletes folded commands with no stored run |
+| `autonomy/route.sh` | 646 | ported | 13.0 Core | proposed: what-next and model policy move into the core |
+| `autonomy/sandbox.sh` | 2,287 | ported | 13.0 Core | plan 8.2: containment in the core for every adapter |
+| `autonomy/setup-wizard.sh` | 175 | deleted | 12.2 Launch | proposed: loki setup is folded in the registry; 12.2 deletes folded commands with no stored run |
+| `autonomy/spec.sh` | 859 | ported | Plan and goals | proposed: the living spec belongs to plan/ |
+| `autonomy/telemetry.sh` | 510 | ported | Scale | proposed: rest of the bash CLI |
+| `autonomy/tui.sh` | 382 | deleted | 12.2 Launch | proposed: the terminal UI is a folded path |
+| `autonomy/verify.sh` | 3,271 | ported | 13.0 Core | plan 8.2: the bash loki verify path moves to TypeScript |
+| `autonomy/voice.sh` | 501 | deleted | 12.2 Launch | proposed: voice dictation is a hidden or folded path with no stored run |
+
+### Shipped Python
+
+| Folder or file | Python lines | Fate | Target release | Basis |
+| --- | ---: | --- | --- | --- |
+| `autonomy/trigger-server.py` (named) | 3,631 | ported | Runner and entry | proposed: the webhook receiver, remote-submit API and Sentry intake are entry paths; plan 6 names this row |
+| `autonomy/lib/workspace.py` (named) | 1,029 | ported | Plan and goals | plan 4 step 4: work orders are built from it, not beside it; plan 6 names this row |
+| `autonomy/` Python, every other file | 14,475 | ported or deleted with the bash CLI | Scale | plan 6; each file's capability list is written before it is deleted |
+| `memory/` | 16,486 | deleted | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
+| `learning/` | 3,254 | deleted | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
+| `mcp/` | 7,372 | ported | Plan and goals | plan 6: the 43 tools port to TypeScript before anything it imports is deleted |
+| `tools/` | 6,413 | index and search ported; the rest deleted if uncalled | Knowledge | plan 6 and 8.2: the old index tools go in Knowledge |
+| `dashboard/` | 3,735 | deleted | Company | plan 6; proposed target: the Company release's admin and audit pages replace it |
+| `magic/` | 3,316 | decided by the MCP capability list | Plan and goals | plan 6 |
+| `state/` | 2,119 | decided by the MCP capability list | Plan and goals | plan 6 |
+| `agents/custom_agents.py` | 280 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
+| `agents/hub_install.py` | 665 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
+| `agents/managed_registry.py` | 247 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
+| `events/__init__.py` | 25 | deleted | Company | proposed: the audit rewrite in the Company release replaces the Python event bus |
+| `events/bus.py` | 621 | deleted | Company | proposed: the audit rewrite in the Company release replaces the Python event bus |
+| `integrations/openclaw/bridge/__init__.py` | 1 | ported | Scale | proposed: rest of the Python |
+| `integrations/openclaw/bridge/__main__.py` | 88 | ported | Scale | proposed: rest of the Python |
+| `integrations/openclaw/bridge/schema_map.py` | 181 | ported | Scale | proposed: rest of the Python |
+| `integrations/openclaw/bridge/watcher.py` | 100 | ported | Scale | proposed: rest of the Python |
+| `providers/managed.py` | 940 | ported | 13.0 Core | proposed: adapter contract |
+| `scripts/usage-governor.py` | 1,383 | ported | Runner and entry | proposed: the usage governor belongs to the plain runner |
+| `scripts/vpr-pytest-boot/loki_vpr_boot.py` | 162 | kept | - | proposed: runs inside the verify-pr sandbox for Python repositories, not Loki's own code path |
+| `scripts/vpr-pytest-boot/loki_vpr_plugin.py` | 34 | kept | - | proposed: same |
+| `scripts/vpr-pytest-boot/loki_vpr_site.py` | 18 | kept | - | proposed: same |

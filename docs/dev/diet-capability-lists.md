@@ -1,0 +1,146 @@
+# Capability lists for the 12.1 and 12.2 deletions
+
+Rule (plan section 6): write what users can do through the code today; delete only when the new path covers the list; deleted code stays
+runnable from a tag for one release. These lists are written before the deletions merge. Each line says how it was learned: "read in code"
+means the code was read and not run on the date written (2026-12-21), the same words the release notes use for a claim that was never run.
+New file because no existing doc holds a capability list; the fates and target releases of the code that is ported or deleted live in
+`docs/dev/release-checklist.md`, and `scripts/diet-ledger.py` prints the line counts.
+
+## 12.1 Base: the 391 MB bundled agent binary (from the default install)
+
+What it is. `package.json` lists `@anthropic-ai/claude-agent-sdk` (0.3.336) as an optional dependency. npm installs its platform package, which holds the
+`claude` native binary. Measured on this checkout: `loki-ts/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64` is 392 MB on disk (`du -sh`), the
+SDK's own folder 5.1 MB.
+
+What a user can do through it today (all read in code, none run for this list):
+
+- Run every model session with an API key and no separately installed Claude Code CLI: the engine's default invoker is the Agent SDK, which runs the
+  platform binary (`loki-ts/src/runner/providers.ts`, the `query()` call; `pathToClaudeCodeExecutable` is set from `sdkBinaryPath` when a test names a
+  node_modules).
+- Run the tool-less judge and prover calls the same way (`loki-ts/src/runner/sdk_invoker.ts`).
+- See, in `loki doctor`, whether the binary is present and which version answers (`loki-ts/src/commands/doctor.ts`: `sdkBinaryPath`, `sdkBinaryPresent`).
+- Run with no network for the binary after the install: it is already on disk.
+- Get the one version `package.json` pins, so the version a session ran is the version recorded.
+- Tests point the SDK at a fixture node_modules (`LOKI_SDK_NODE_MODULES`), so the preflight, doctor and the invoker agree on one binary.
+
+What the on-demand fetch must still do before the binary leaves the default install: fetch the same pinned version for the user's platform, check it
+against a published checksum, keep it in one cache location the invoker, doctor and preflight all read, say in one line what it is fetching and how large
+it is before the first fetch, fail with one plain line when offline (and name the command that fetches it), keep the test seam, and leave a user who has
+the Claude Code CLI installed on that CLI with nothing fetched.
+
+## 12.1 Base: the retired label words
+
+Owed. The set of retired words is fixed by the label-words change of the same release, which is not in this lane. Words in the code today, read from
+`loki-ts/src/engine10/output.ts` and `benchmarks/h2h/h2h.py` (`LOKI_EXIT`): VERIFIED, PARTIAL, FAILED, ALREADY_SATISFIED, BUDGET_STOP, BLOCKED, STALLED,
+CANCELLED; and from `loki verify` and `loki verify-pr`: TAMPERED, UNSIGNED, UNCHECKED, TESTED, NOT PROVEN. This list is completed from the final retired
+set, with where each word is printed (CLI, receipt, pull request comment, the plugin's strings), before the deletion merges.
+
+## 12.2 Launch: hidden and folded commands with no stored run (except `acp`)
+
+The rows are every command the registry (`loki-ts/src/cli/registry.ts`) marks HIDE or FOLD, generated from its descriptions on 2026-12-21: 48 hidden
+and 51 folded, 99 in all; 93 are deletion candidates once the five infrastructure rows and `acp` are set aside. "Route" is the engine the registry names.
+The last column is the call; "the check below" is the one that is still owed for every deletion candidate: run the command once and read whether it
+leaves a stored run (a receipt or a record in the Hub's work list). A command that leaves one is not deleted in 12.2. That check needs the commands
+to be run, so it is not done here.
+
+| Command | Registry class | Route | What a user does through it today | Call |
+| --- | --- | --- | --- | --- |
+| `version` | HIDE | bun | Show version | kept: infrastructure, not a command a person runs |
+| `stats` | HIDE | bun | Session statistics (alias of report session) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `provider` | FOLD | both | Show, list or set the AI provider | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `memory` | HIDE | both | Cross-project learnings | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `lessons` | HIDE | bun | Review lessons learned from merged PRs: list them, approve one so later runs read it, or write its proposed guidance edit | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `knowledge` | HIDE | bun | What Loki has verified about this repository (the repo card); export writes it for a team to commit | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `ask` | HIDE | bun | Cited answer from the project's docs, decision records and workspace repositories (no model call) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `rollback` | FOLD | both | Restore .loki/ state from a checkpoint | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `backup` | HIDE | bash | Back up dashboard state (audit log, checkpoint) with a sha256 manifest | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `restore` | HIDE | bash | Restore dashboard state from a verified backup archive | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `wiki` | FOLD | both | Cited codebase wiki and Q&A | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `runs` | FOLD | bun | List runs across registered projects; --remote lists this repository's Loki pull requests with each receipt's verdict and trust | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `intent` | FOLD | bun | Show a past run's intent card | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `kpis` | HIDE | bun | KPI snapshot (alias of report kpis) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `improve` | HIDE | bun | Why runs fail, where each cause is fixed, and a counted improvement loop (causes, why, loop, mark, agreement, export) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `report` | HIDE | both | Reporting: kpis, session, metrics, cost, export, share, dogfood, release-notes | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `trust` | FOLD | both | Trust trajectory from run receipts: labels over time, VERIFIED rate, check pass rate, cost | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `crash` | HIDE | both | Inspect or submit scrubbed crash reports | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `contract` | HIDE | bun | Print the spec delivery contract | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `slack` | HIDE | bun | Slack inbound handler | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `queue` | FOLD | bun | Overnight issue queue with a morning digest | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `outbox` | HIDE | bun | Inspect and drain the outbound spool (LOKI_OUTBOX=1) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `issues` | FOLD | bun | Run every open issue in a repo and open PRs | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `claim` | HIDE | bun | List the issue claims on origin (loki/issue-N branches) or take a stopped holder's issue over | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `verify-pr` | FOLD | bun | Run a PR's checks on base and head in a container | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `address` | HIDE | bun | Answer review comments on a Loki pull request | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `answer` | FOLD | bun | Answer a BLOCKED run (it continues under the same run id), or a review question on a PARTIAL run | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `engine10` | HIDE | bun | v10 engine router | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `internal` | HIDE | bun | Internal plumbing for the bash CLI | kept: infrastructure, not a command a person runs |
+| `completion` | HIDE | bun | Generate shell completions | kept: infrastructure, not a command a person runs |
+| `__complete` | HIDE | bun | Dynamic completion values | kept: infrastructure, not a command a person runs |
+| `help` | HIDE | bash | Show help | kept: infrastructure, not a command a person runs |
+| `edit` | FOLD | bash | Make one small scoped edit | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `diff` | FOLD | bash | Show what the last run changed | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `models` | FOLD | bash | Show per-provider model routes | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `setup` | FOLD | bash | Guided first-run setup wizard | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `quick` | FOLD | bash | One small task | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `quickstart` | FOLD | bash | Guided first build | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `keys` | FOLD | bash | Receipt-signing keys | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `review` | HIDE | bash | Standalone code review with quality gates | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `dashboard` | FOLD | bash | Operations UI server | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `mcp` | HIDE | bash | Launch the MCP server (stdio) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `acp` | HIDE | bash | Run Loki as an ACP agent | kept: the one exception (plan 8.2); ported in 13.0 Core |
+| `pause` | FOLD | both | Pause after the current session | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `resume` | FOLD | both | Resume a paused or interrupted run | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `cancel` | FOLD | both | Cancel the active Loki 10 run at the next stage boundary | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `why` | FOLD | bash | Explain how the last run ended | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `next` | FOLD | bash | Run the right next step | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `logs` | FOLD | bash | Tail recent log output | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `github` | HIDE | bash | GitHub integration | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `ci` | HIDE | bash | CI helpers | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `modernize` | HIDE | both | Code modernization | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `share` | FOLD | bash | Share a run | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `export` | FOLD | bash | Export session data | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `notify` | FOLD | bash | Notifications | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `tour` | FOLD | bash | See a sample result | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `wow` | FOLD | bash | Tiny real task, or the offline sample | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `factory` | FOLD | bash | loki start with the autonomy policy printed | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `welcome` | FOLD | bash | First-run opener | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `onboard` | HIDE | both | onboard pr opens one pull request that sets up loki.yaml and CODEOWNERS for Loki | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `setup-skill` | FOLD | bash | Install the skill symlinks | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `self-update` | HIDE | bash | Update Loki | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `secrets` | HIDE | bash | Secrets handling | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `api` | FOLD | bash | Dashboard HTTP API | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `sandbox` | HIDE | bash | Docker sandbox | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `docker` | HIDE | bash | Docker helpers | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `preview` | FOLD | bash | Preview the built app | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `telemetry` | HIDE | bash | Telemetry controls | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `docs` | FOLD | bash | Open docs | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `test` | HIDE | bash | Run project tests | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `own` | FOLD | bash | Hand off ownership | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `compliance` | HIDE | bash | Compliance reports | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `enterprise` | HIDE | bash | Enterprise features | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `projects` | FOLD | bash | Project registry | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `audit` | HIDE | bash | Audit log | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `cost` | HIDE | bash | Cost report | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `metrics` | HIDE | bash | Metrics | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `magic` | HIDE | bash | Magic modules | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `estimate` | FOLD | bash | Cost estimate for a PRD | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `plan` | FOLD | bash | Dry-run PRD analysis | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `grill` | FOLD | bash | Spec interrogation | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `spec` | FOLD | bash | Living-spec drift | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `backlog` | FOLD | bash | Run matching issues in parallel | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `workspace` | HIDE | bash | Multi-repo workspace runs | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `state` | FOLD | bash | Legacy state store | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `agent` | FOLD | bash | Legacy agent types | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `agents` | HIDE | bash | User-configurable child agents (.loki/agents) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `trigger` | HIDE | bash | Event triggers | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `failover` | FOLD | bash | Provider failover | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `merge` | HIDE | bash | Gated PR merge queue (pr, watch, run); also merges parallel worktrees | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `policy` | HIDE | bash | Policy decisions: check an action, approve a decision that requires approval, list approvals and decisions | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `heal` | HIDE | bash | Legacy healing | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `migrate` | FOLD | bash | Legacy migration | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `steer` | FOLD | bash | Nudge a running build | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `outcomes` | HIDE | bash | Outcome analytics: revert, survival and change-failure per receipt; canary {plan,record,evaluate,receipt,verify} | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `checkpoint` | FOLD | bash | Legacy checkpoints | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `demo` | FOLD | bash | Build the sample todo app | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `run` | FOLD | bash | Deprecated alias of start | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `serve` | FOLD | bash | Deprecated alias of api start | deleted in 12.2 Launch if it has no stored run (owed: the check below) |

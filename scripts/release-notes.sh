@@ -38,11 +38,12 @@ fi
 shift
 
 FILE="CHANGELOG.md"
+FILE_GIVEN=0
 INCLUDE=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --file) FILE="$2"; shift 2 ;;
-        --file=*) FILE="${1#--file=}"; shift ;;
+        --file) FILE="$2"; FILE_GIVEN=1; shift 2 ;;
+        --file=*) FILE="${1#--file=}"; FILE_GIVEN=1; shift ;;
         --include) INCLUDE="$2"; shift 2 ;;
         --include=*) INCLUDE="${1#--include=}"; shift ;;
         *) echo "release-notes: unknown argument: $1" >&2; exit 1 ;;
@@ -181,6 +182,15 @@ if version_at_least "$VERSION" 12.1.0; then
 fi
 
 out="$body"
+
+# Diet ledger (GitHub issue 905): every release's notes carry the shipped line count per language and the net change since the previous release
+# tag (scripts/diet-ledger.py), appended as a '### Diet' section unless the notes already hold one. Only for the repository's own CHANGELOG.md:
+# a fixture passed with --file is not a release and never runs the ledger. A ledger that cannot run says so; it never blocks the notes.
+if [ "$FILE_GIVEN" = 0 ] && ! grep -q '^### Diet' <<<"$body"; then
+    diet="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/diet-ledger.py" --line 2>/dev/null)" || diet=""
+    [ -n "$diet" ] || diet="Diet ledger: not computed (scripts/diet-ledger.py could not run in this checkout)."
+    out="$(printf '%s\n\n### Diet\n\n- %s' "$out" "$diet")"
+fi
 
 # --include: append the named versions' own sections, each under its own
 # "## vX.Y.Z changes (first published in <version>)" heading, so a release
