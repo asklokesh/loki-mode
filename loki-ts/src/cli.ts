@@ -298,7 +298,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         return hint ? 0 : 1;
       }
       if (subcmd === "run-home") { // the bash commands that read the newest run's folder (steer, why, next) are sent where that run works
-        const { runHome } = await import("./util/repo_record.ts"), at = runHome(process.cwd());
+        const { runHome } = await import("./util/repo_record.ts"), at = runHome(process.cwd(), rest[1]);
         if (at) process.stdout.write(`${at.loki}\n`);
         return at ? 0 : 1;
       }

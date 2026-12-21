@@ -2983,7 +2983,7 @@ PY
 cdl="$CD/home/docker.log"
 [ "$(grep -c '^run .*--name loki-session-.*engine10 session' "$cdl")" -gt 0 ] && [ "$(grep -c '^run .*--name loki-check-.*--network none .*bun test' "$cdl")" -gt 0 ] && [ "$(grep -c '^run .*--name loki-check-.*loki-run-marker .*loki-proof.sh' "$cdl")" -gt 0 ] \
     && ok "container default: sessions, test files and suites, and the re-run of the proof each run in a container; the checks have no network" || bad "container default, checks: $(grep -oE 'name loki-[a-z]+' "$cdl" | sort | uniq -c | tr '\n' ' ')"
-! grep -q 'planted-model-login' "$cdl" && ! grep '^session env: ' "$cdl" | grep -qE 'GH_TOKEN|GITHUB_TOKEN' && [ "$(grep -c '^run --detach .*-egress ' "$cdl")" = "$(grep -c '^run .*--name loki-session-' "$cdl")" ] \
+! grep -q 'planted-model-login' "$cdl" && ! grep '^session env: ' "$cdl" | grep -qE 'GH_TOKEN|GITHUB_TOKEN' && [ "$(grep -c '^run --detach .*-egress ' "$cdl")" = "$(grep -c '^run .*engine10 session$' "$cdl")" ] \
     && ok "container default: every session has its own proxy, and the model's login is on no command line" || bad "container default, login"
 touch "$CD/home/down"; cd_repo "$CD/b"; cdb="$(cd_run "$CD/b")"
 grep -q '^isolation: process, no sandbox (the container was not used: Docker is installed but its daemon is not running' <<< "$cdb" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$cdb" \
@@ -2992,15 +2992,17 @@ rm "$CD/home/down"; cd_repo "$CD/c"; cdc="$(cd_run "$CD/c" --isolation none)"
 grep -qx 'isolation: process, no sandbox' <<< "$cdc" && [ -n "$(ls "$CD/c/.loki/runs" 2>/dev/null)" ] && ok "container default: --isolation none runs on this machine, in the checkout, and says process, no sandbox" || bad "container default, --isolation none: $(grep -i '^isolation' <<< "$cdc")"
 cds="$(cd "$CD/a" && env -u LOKI_ISOLATION HOME="$CD/home" bash "$ROOT/bin/loki" status 2>&1 | head -3)"
 [[ "$cds" == *"$(basename "$cda_wt")"* ]] && ok "container default: loki status in the checkout shows the run that worked in its own worktree" || bad "container default, status: $cds"
+cdm="$(cd "$ROOT/mcp" && env -u LOKI_ISOLATION HOME="$CD/home" CDA="$CD/a" python3 -c 'import os, v10_tools as v; r = v.v10_status("", os.environ["CDA"], lambda p: p); print(r.get("run_id"), r.get("verdict")); open(os.environ["CDA"] + "/../l", "w").write("loki: isolated run: working in its own worktree /x/worktrees/e10-1-a (from"); print(v._run_in_worktree(os.environ["CDA"] + "/../l"))' 2>&1 | tr '\n' ' ')"
+[ "$cdm" = "$(basename "$cda_wt") VERIFIED e10-1-a " ] && ok "container default: the MCP run tools find a run that works in its own worktree" || bad "container default, MCP: $cdm"
 # A command as docker is told to run it: the tree writable, its packages and git folder read-only, a report file in the temp folder, no login, and a tool of this machine by its name.
 cdk="$(cd "$ROOT/loki-ts" && CD="$CD" bun -e '
 const c = await import("./src/runner/container_check.ts"), fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
 const repo = fs.realpathSync(process.env.CD + "/a"), rep = fs.mkdtempSync(path.join(os.tmpdir(), "loki-rep-")); fs.mkdirSync(repo + "/node_modules/x", { recursive: true });
 const p = c.checkRunArgv({ cmd: process.execPath, args: ["test", `--out=${rep}/r.xml`], cwd: repo, env: { PATH: `${repo}/node_modules/.bin:/usr/bin`, NPM_TOKEN: "t", GH_TOKEN: "g", KEEP: "v", JAVA_HOME: "/opt/none" }, timeoutMs: 1000, image: "img", hardening: ["--cap-drop=ALL"], label: "loki.run=x", name: "n" });
-const a = p.args, m = a.filter((x) => x.startsWith("type=")).map((x) => x.replaceAll(repo, "<repo>").replaceAll(fs.realpathSync(rep), "<rep>").replaceAll(rep, "<rep>"));
-console.log(m.join(" "), "|", a.slice(a.indexOf("--entrypoint") + 5).join(" ").replaceAll(rep, "<rep>"), "|", ["KEEP", "NPM_TOKEN", "GH_TOKEN", "JAVA_HOME"].filter((k) => a.includes(k)).join(","), "|", a.includes("none") && a.includes("--read-only"));
+const a = p.args, m = a.filter((x) => x.startsWith("type=")).map((x) => x.replaceAll(repo, "<repo>").replaceAll(fs.realpathSync(rep), "<rep>").replaceAll(rep, "<rep>")).sort();
+console.log(m.join(" "), "|", a.slice(a.indexOf("loki-check") + 1).join(" ").replaceAll(rep, "<rep>"), "|", ["KEEP", "NPM_TOKEN", "GH_TOKEN", "JAVA_HOME"].filter((k) => a.includes(k)).join(","), "|", a.includes("none") && a.includes("--read-only"));
 fs.rmSync(rep, { recursive: true }); fs.rmSync(repo + "/node_modules", { recursive: true });' 2>&1)"
-[ "$cdk" = "type=bind,src=<repo>,dst=<repo> type=bind,src=<rep>,dst=<rep> type=bind,src=<repo>/.git,dst=<repo>/.git,readonly type=bind,src=<repo>/node_modules,dst=<repo>/node_modules,readonly type=tmpfs,dst=<repo>/node_modules/.cache,tmpfs-mode=1777 type=tmpfs,dst=<repo>/node_modules/.vite,tmpfs-mode=1777 type=tmpfs,dst=<repo>/node_modules/.vite-temp,tmpfs-mode=1777 | timeout -k 2 6 bun test --out=<rep>/r.xml | KEEP | true" ] \
+[ "$cdk" = "type=bind,src=<rep>,dst=<rep> type=bind,src=<repo>,dst=<repo> type=bind,src=<repo>/.git,dst=<repo>/.git,readonly type=bind,src=<repo>/node_modules,dst=<repo>/node_modules,readonly type=tmpfs,dst=<repo>/node_modules/.cache,tmpfs-mode=1777 type=tmpfs,dst=<repo>/node_modules/.vite,tmpfs-mode=1777 type=tmpfs,dst=<repo>/node_modules/.vite-temp,tmpfs-mode=1777 | timeout -k 2 6 bun test --out=<rep>/r.xml | KEEP | true" ] \
     && ok "container check: the tree is writable, packages and the git folder are read-only, the report comes back, no login or path of this machine goes in" || bad "container check argv: $cdk"
 
 finish

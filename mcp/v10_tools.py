@@ -42,6 +42,33 @@ def _run_ids(repo: str) -> List[str]:
     return sorted(n for n in os.listdir(d) if os.path.isdir(os.path.join(d, n)))
 
 
+_WORKTREE_RUN_RE = re.compile(rb"/worktrees/(e10-[A-Za-z0-9-]+)")
+
+
+def _run_in_worktree(log_path: str) -> Optional[str]:
+    """The id of a run that works in a worktree of its own (the default), from the start line that names it."""
+    try:
+        with open(log_path, "rb") as f:
+            m = _WORKTREE_RUN_RE.search(f.read(65536))
+    except OSError:
+        return None
+    return m.group(1).decode("ascii") if m else None
+
+
+def _runs_dir(repo: str, run_id: str = "") -> str:
+    """Where the run named, or the newest one, keeps its log: this folder, or the one `loki internal run-home` says it works in."""
+    here = os.path.join(repo, RUNS_REL)
+    if run_id and os.path.isfile(os.path.join(here, run_id, "events.jsonl")):
+        return here
+    try:
+        p = subprocess.run([LOKI_BIN, "internal", "run-home"] + ([run_id] if run_id else []), cwd=repo, env=_env(),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return here
+    at = os.path.join((p.stdout or "").strip(), "runs")
+    return at if p.returncode == 0 and os.path.isdir(at) else here
+
+
 def _log_tail(path: str, lines: int = 20) -> str:
     try:
         with open(path, "rb") as f:
@@ -84,6 +111,9 @@ def v10_run(ref: str, repo_path: str, validate: Callable[[str], str]) -> dict:
         if new:
             run_id = new[-1]
             break
+        run_id = _run_in_worktree(log_path)
+        if run_id:
+            break
         rc = proc.poll()
         if isinstance(rc, int):
             return {"error": f"loki exited {rc} before a run started. Log tail:\n{_log_tail(log_path)}",
@@ -120,12 +150,14 @@ def v10_status(run_id: str, repo_path: str, validate: Callable[[str], str]) -> d
     if run_id:
         if "/" in run_id or "\\" in run_id or run_id.startswith(".") or "\x00" in run_id:
             return {"error": "invalid run_id"}
+        root = _runs_dir(repo, run_id)
     else:
-        ids = _run_ids(repo)
+        root = _runs_dir(repo)
+        ids = sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))) if os.path.isdir(root) else []
         if not ids:
             return {"error": "no v10 runs found under .loki/runs"}
         run_id = ids[-1]
-    events_path = os.path.join(repo, RUNS_REL, run_id, "events.jsonl")
+    events_path = os.path.join(root, run_id, "events.jsonl")
     if not os.path.isfile(events_path):
         return {"error": f"no events.jsonl for run {run_id}"}
     events = _read_events(events_path)

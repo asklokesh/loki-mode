@@ -104,7 +104,8 @@ def run_session(opts, command):
             val = home if val == "/tmp" else val.replace("http://%s-egress:3128" % name, "http://127.0.0.1:%s" % proxy)
             env[n] = val + ":" + os.environ["PATH"] if n == "PATH" else val  # the image's own folders hold nothing here
     env["NO_PROXY"] = ""  # the proxy itself is on 127.0.0.1 here
-    env.setdefault("CLAUDE_CODE_TMPDIR", home)  # Claude Code keeps its command output under /tmp, which is the container's own there and this machine's here
+    if any(n.startswith("CLAUDE_CODE_") for n in env):
+        env.setdefault("CLAUDE_CODE_TMPDIR", home)  # Claude Code keeps its command output under /tmp, which is the container's own there and this machine's here
     env["BUN_OPTIONS"] = "--no-env-file"  # a file laid over with an empty one is unreadable here, and bun stops at a .env it may not read
     for n in filter(None, os.environ.get("DOCKER_STAND_IN_KEEP", "").split(",")):
         if n in os.environ:
