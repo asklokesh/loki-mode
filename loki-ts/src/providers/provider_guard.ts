@@ -2,6 +2,7 @@
 // Claude enforces kill-blocking through its own hooks and permission flags; this layer gives the other CLIs
 // the same three guarantees from outside the child: wall-clock + budget kill, a post-iteration diff scan that
 // reverts destructive changes, and each CLI's own sandbox/approval flags. The Claude path never calls it.
+import { agentPins } from "../util/claude_model.ts";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
@@ -171,11 +172,13 @@ export function disclosureLine(provider: string, engine: Engine = "engine10"): s
 }
 
 const cell = (v: string | string[]): string => (Array.isArray(v) ? (v.length ? v.join(" ") : "none") : v);
+/** The agent version each adapter of a provider was conformance-tested with, for the matrix and `loki provider info`. */
+export const testedAgents = (provider: string): string => Object.entries(agentPins()).filter(([a]) => a === provider || a.startsWith(`${provider}-`)).map(([a, v]) => `${a} ${v}`).join(", ") || "none";
 export const COLUMNS = ["provider", "engine", "cost", "budgetKill", "cancelProcessGroup", "sandboxFlags", "receipt", "resume", "guardScan", "killBlocking"] as const;
 
 export function matrixText(rows: Capability[] = CAPABILITIES): string {
-  const head = ["provider", "engine", "cost", "budget kill", "cancel (pgroup)", "sandbox flags", "receipt", "resume", "guard scan", "kill blocking"];
-  const body = rows.map((r) => COLUMNS.map((c) => cell(r[c])));
+  const head = ["provider", "tested agent", "engine", "cost", "budget kill", "cancel (pgroup)", "sandbox flags", "receipt", "resume", "guard scan", "kill blocking"];
+  const body = rows.map((r) => COLUMNS.flatMap((c) => c === "provider" ? [r.provider, testedAgents(r.provider)] : [cell(r[c])]));
   const w = head.map((h, i) => Math.max(h.length, ...body.map((b) => b[i]!.length)));
   const line = (a: string[]) => a.map((x, i) => x.padEnd(w[i]!)).join("  ").trimEnd();
   return [line(head), ...body.map(line)].join("\n") + "\n";

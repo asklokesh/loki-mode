@@ -59,6 +59,7 @@ const TEXT_VALUE_FLAGS = new Set(["--prd", "--brief", "--provider", "--session-m
 // --simple, --complex, --skip-memory and --allow-haiku are not here: autonomy/route.sh refuses them on a plain start.
 const BOOL_ENV_FLAGS = new Map<string, [string, string]>([
   ["--fresh", ["LOKI_NO_RESUME", "1"]], // SB-12: skip the interrupted-run offer; engine10 reads LOKI_NO_RESUME
+  ["--allow-unpinned-agent", ["LOKI_ALLOW_UNPINNED_AGENT", "1"]], // #945: run on an agent other than the one its adapter was tested with
   ["--base-current", ["LOKI_BASE_CURRENT", "1"]], // PR-BASE: build on the current branch; the pull request targets that branch (util/base_guard.ts prBasePlan)
 ]);
 
@@ -161,6 +162,7 @@ export const START_USAGE =
   "                --advisor-model picks the advisor's model only; it does not turn the advisor on. Turn it on with LOKI_E10_OPUS_CONSULT=1 (the consult)\n" +
   "                or LOKI_ADVISOR=1 (the advisor tool alone; LOKI_ROUTER=1 or auto also attaches it)\n" +
   "  --fresh       skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); without it, loki start offers to resume or start fresh itself; on an issue whose open Loki draft a rerun would continue, it starts over and the new pull request names the one it replaces\n" +
+  "  --allow-unpinned-agent  run on the agent you have installed when it is not the version Loki was tested with; the statement says unpinned agent\n" +
   "  --base-current  build on the branch you are on and open the pull request into that branch (also LOKI_BASE_CURRENT=1); without it, a run started on a branch that is not in the pull request's target starts from the target, so the pull request holds only this change\n" +
   "  --dry-run     validate every flag, run the preflight and print the provider, model and cost cap this run would use, then exit 0 without spending a token\n" +
   "  --spec-first  write the acceptance criteria to .loki/specs/<slug>.md and stop, so you can edit them\n" +

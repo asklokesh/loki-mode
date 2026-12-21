@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 48 are the settings Loki supports. The code reads 1235 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 49 are the settings Loki supports. The code reads 1237 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -37,6 +37,7 @@ These 48 are the settings Loki supports. The code reads 1235 `LOKI_` names in al
 | `LOKI_SANDBOX_MEMORY` | - | 4g | Memory for each of those containers. |
 | `LOKI_SANDBOX_CPUS` | - | 2 | CPUs for each of those containers. |
 | `LOKI_SANDBOX_PIDS` | - | 256 | How many processes each of those containers may hold. |
+| `LOKI_ALLOW_UNPINNED_AGENT` | `--allow-unpinned-agent` | off: an agent program that is not the one Loki was tested with is not run | Set to 1 to run it all the same; the statement then says unpinned agent. |
 | `LOKI_CMD_MAX_S` | - | Claude Code's own limit; the same time for any other agent | Seconds one command of a session may run before it is stopped. |
 | `LOKI_CMD_MAX_OUTPUT_BYTES` | - | no limit on Claude Code; 100000000 on any other agent | How much one command of a session may print before it is stopped. |
 | `LOKI_CMD_MAX_PROCS` | - | no limit on Claude Code; 192 on any other agent | How many processes one command of a session may hold before it is stopped. |

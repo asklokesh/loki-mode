@@ -18,6 +18,8 @@ export LOKI_TELEMETRY_DISABLED=true DO_NOT_TRACK=1 LOKI_NO_UPDATE_CHECK=1 CI=tru
 # A run works in a worktree of its own, with its sessions and checks in containers, unless it is told otherwise (#229, #929). The suites read a run from the
 # throwaway repository they made and never touch a real Docker, so they say so; the legs that test the default unset this and bring the stand-in docker.
 export LOKI_ISOLATION=none
+# The stub agents are not the programs Loki was tested with (#945); the legs that test the pin unset this.
+export LOKI_ALLOW_UNPINNED_AGENT=1
 # A test that runs inside a container (some CI does) must not bind the dashboard for publishing; legs that test that set it themselves.
 export LOKI_IN_CONTAINER=0
 

@@ -411,6 +411,7 @@ def config_env(config, env):
         env["LOKI_E10_INVOKER"] = "cli"
         env["LOKI_CLAUDE_CLI"] = str(stub / "claude")
         env["LOKI_ISOLATION"] = "none"  # the stub is a file of this machine
+        env["LOKI_ALLOW_UNPINNED_AGENT"] = "1"  # and is no release of the agent
         for k in [k for k in env if k.startswith("ANTHROPIC_")]:
             del env[k]
         env["E2E_STUB_MODE"] = "apply"

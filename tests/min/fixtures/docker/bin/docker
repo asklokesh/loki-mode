@@ -109,7 +109,7 @@ def run_session(opts, command):
     for n in filter(None, os.environ.get("DOCKER_STAND_IN_KEEP", "").split(",")):
         if n in os.environ:
             env[n] = os.environ[n]
-    cwd = dict(opts)["--workdir"]
+    cwd = dict(opts).get("--workdir", "/")
     laid = {dst: src for src, dst, _ in mounts if src != dst}
     command = [laid.get(c, c).replace(IMAGE_LOKI + "/loki-ts", root + "/loki-ts") for c in command]
     env = {n: laid.get(v, v).replace(IMAGE_LOKI + "/autonomy/", root + "/autonomy/") for n, v in env.items()}  # the image's own scripts are this checkout's here

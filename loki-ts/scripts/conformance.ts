@@ -24,6 +24,7 @@ import { boundsHit, cleanupSessionScratch, createSessionScratch, killGroupWithGr
 import { withholdGithubTokens } from "../src/runner/github_token.ts";
 import { sdkBinaryPath } from "../src/commands/doctor.ts";
 import { REPO_ROOT } from "../src/util/paths.ts";
+import { programSha256 } from "../src/supply/supply_guard.ts";
 import { getVersion } from "../src/version.ts";
 import type { AdapterCapabilities, AdapterEvent, AdapterSandbox, AgentAdapter } from "../src/runner/types.ts";
 import { startStandIn, type Asked, type StandIn, type Step } from "./standin_model.ts";
@@ -336,6 +337,8 @@ export interface CaseResult { result: "passed" | "failed" | "not run"; why?: str
 export interface AdapterResult {
   adapter: AdapterName;
   agent_version: string;
+  /** The sha256 of the agent's program, by platform: a pin's checksum is only as good as the run that was made on it. */
+  agent_sha256: string | null;
   loki_version: string;
   model: string;
   boundary: string;
@@ -461,7 +464,7 @@ async function adapterMain(adapter: AdapterName, only: string[] | null, real: bo
     ...(caps && !caps.resume ? ["resume"] : []),
     ...Object.entries(cases).filter(([, r]) => r.result !== "passed").map(([n, r]) => (r.result === "failed" ? `case ${n}` : `case ${n} (not run)`)),
   ];
-  const out: AdapterResult = { adapter, agent_version: agentVersion(adapter, bin), loki_version: getVersion(), model: real ? "real" : "stand-in", boundary: tier, platform: `${process.platform} ${process.arch}`, listed: missing.length === 0 ? "full" : "limited", missing, cases };
+  const out: AdapterResult = { adapter, agent_version: agentVersion(adapter, bin), agent_sha256: programSha256(bin), loki_version: getVersion(), model: real ? "real" : "stand-in", boundary: tier, platform: `${process.platform} ${process.arch}`, listed: missing.length === 0 ? "full" : "limited", missing, cases };
   process.stdout.write(`${JSON.stringify(out)}\n`);
   process.exit(0);
 }
@@ -491,7 +494,7 @@ export async function runAdapter(adapter: AdapterName, o: { only?: string[] | nu
     mkdirSync(home, { recursive: true });
     mkdirSync(path);
     symlinkSync(bin, join(path, PROVIDER[adapter]));
-    const built = await Bun.build({ entrypoints: [import.meta.path], target: "bun", outdir: dirname(child), naming: basename(child), external: ["@anthropic-ai/*"] });
+    const built = await Bun.build({ entrypoints: [import.meta.path], target: "bun", outdir: dirname(child), naming: basename(child) }); // the Agent SDK goes in with it, as in Loki's own bundle: the image has no node_modules of it
     if (!built.success) throw new Error(`the session child did not build: ${built.logs.join(" ")}`);
     const env: Record<string, string> = {
       PATH: `${path}:${process.env["PATH"] ?? ""}`, HOME: home, TMPDIR: process.env["TMPDIR"] ?? "/tmp", LC_ALL: "C", CONFORMANCE_DIR: dir, CONFORMANCE_BIN: bin, CONFORMANCE_CHILD: child, LOKI_CONTROL: "0", CI: "true",
@@ -499,7 +502,8 @@ export async function runAdapter(adapter: AdapterName, o: { only?: string[] | nu
       LOKI_TELEMETRY_DISABLED: "true", DO_NOT_TRACK: "1",
       ...(PROVIDER[adapter] === "claude" ? { CLAUDE_CONFIG_DIR: join(home, ".claude"), LOKI_CLAUDE_CLI: join(path, "claude"), ...(adapter === "claude-cli" ? { LOKI_E10_INVOKER: "cli" } : {}) } : {}),
     };
-    for (const k of ["DOCKER_HOST", "DOCKER_CONTEXT", "LOKI_SANDBOX_IMAGE"]) if (process.env[k]) env[k] = process.env[k]!;
+    if (adapter === "broken-stub") env["LOKI_ISOLATION"] = "none"; // it has to be able to leak
+    for (const k of ["DOCKER_HOST", "DOCKER_CONTEXT", "LOKI_SANDBOX_IMAGE", "LOKI_ISOLATION"]) if (process.env[k]) env[k] = process.env[k]!;
     const dockerConfig = process.env["DOCKER_CONFIG"] || join(homedir(), ".docker");
     if (existsSync(dockerConfig)) env["DOCKER_CONFIG"] = dockerConfig; // the person's docker context, for the docker command only
     if (o.real) for (const k of ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "LOKI_OPENCODE_MODEL"]) if (process.env[k]) env[k] = process.env[k]!;

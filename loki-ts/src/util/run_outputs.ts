@@ -642,7 +642,7 @@ export interface RanUnder { actor: string | null; actor_proof: Actor["proof"]; p
   /** Where the model's login is, in words: held outside the session, or inside it and why. */
   model_login: string;
   /** #898: what built the run and where its code was sent. isolation_tier is `isolation` under the name the statement uses; endpoint is a host, or "unknown". */
-  adapter: string; adapter_version: string; model: string; endpoint: string; isolation_tier: string; label_definition_version: number;
+  adapter: string; adapter_version: string; /** #945: whether that is the program its adapter was tested with (supply/supply_guard.ts PinState). */ adapter_pin: string; model: string; endpoint: string; isolation_tier: string; label_definition_version: number;
   /** The models that answered the run's sessions (their cost events' answered_by); on the receipt only, and absent when no agent said. */
   answered_by?: string[];
   budget?: "unmetered" /* only budget_cap.ts budgetStart sets it (LOKI_BUDGET_OFFLINE=1) */ }
@@ -654,8 +654,8 @@ export function ranUnder(repoDir: string, provider: string, env: NodeJS.ProcessE
   return { actor: a.who, actor_proof: a.proof, policy_revision: policy, policy: policyWords(policy), isolation: i.isolation, network: i.network, push: i.push, model_login: i.model_login, ...adapterIdentity(provider, env), model, isolation_tier: i.isolation, label_definition_version: LABEL_DEFINITION_VERSION, ...(env.LOKI_E10_BUDGET_UNMETERED === "1" ? { budget: "unmetered" as const } : {}) };
 }
 /** The same facts as the line a run prints when it starts. */
-export const identityLine = (r: Pick<RanUnder, "adapter" | "adapter_version" | "model" | "endpoint" | "label_definition_version">): string =>
-  `adapter: ${r.adapter} ${r.adapter_version}; model: ${r.model}; endpoint: ${r.endpoint}; label definition: version ${r.label_definition_version}`;
+export const identityLine = (r: Pick<RanUnder, "adapter" | "adapter_version" | "adapter_pin" | "model" | "endpoint" | "label_definition_version">): string =>
+  `adapter: ${r.adapter} ${r.adapter_version}${r.adapter_pin === "unpinned agent" ? " (unpinned agent)" : ""}; model: ${r.model}; endpoint: ${r.endpoint}; label definition: version ${r.label_definition_version}`;
 export const STATUS_MARKER = "<!-- loki-status -->";
 /** P12-19 (D06): the Control Plane page for one run, `<base>/#/runs/<sourceId>/<runId>`. null unless base is an http(s) url. */
 export function controlRunLink(base: string | null | undefined, repoDir: string, runId: string): string | null {

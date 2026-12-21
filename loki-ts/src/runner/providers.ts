@@ -65,6 +65,7 @@ import { createAdapter } from "./agent_adapter.ts";
 import { agentPins, PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
 import { opencodeAccess, opencodeAdapter } from "./provider_opencode.ts";
+import { AGENT_SEEN_ENV, type AgentSeen, type PinState } from "../supply/supply_guard.ts";
 import { LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import { cacheTtlFor } from "../util/cost_breakdown.ts";
@@ -1460,10 +1461,15 @@ export function claudeSdkAdapter(): AgentAdapter {
 
 /** What builds a run and where its code is sent (#898): the adapter, the version of the agent behind it, and the host of the model endpoint. "unknown" is
  *  said, never left out. In a container the agent is the one the image installs, at the pinned version. */
-export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; endpoint: string } {
-  const adapter = provider !== "claude" ? provider : env["LOKI_E10_INVOKER"] === "cli" ? "claude-cli" : "claude-sdk";
-  const version = containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
-  return { adapter, adapter_version: version || "unknown", endpoint: (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown" };
+export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; adapter_pin: PinState | "not compared"; endpoint: string } {
+  const adapter = adapterName(provider, env), seen = agentSeen(env);
+  const version = seen?.adapter === adapter ? seen.version : containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
+  return { adapter, adapter_version: version || "unknown", adapter_pin: seen?.adapter === adapter ? seen.pin : "not compared", endpoint: (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown" };
+}
+export const adapterName = (provider: string, env: Readonly<Record<string, string | undefined>>): string => provider !== "claude" ? provider : env["LOKI_E10_INVOKER"] === "cli" ? "claude-cli" : "claude-sdk";
+/** What the run's start found when it held the agent against its pin (engine10/supervisor.ts settleAgent), carried to every process of the run. */
+function agentSeen(env: Readonly<Record<string, string | undefined>>): AgentSeen | null {
+  try { return env[AGENT_SEEN_ENV] ? JSON.parse(env[AGENT_SEEN_ENV]!) as AgentSeen : null; } catch { return null; }
 }
 const hostOf = (url: string | undefined): string => { try { return new URL(url ?? "").hostname; } catch { return ""; } };
 function opencodeEndpoint(env: NodeJS.ProcessEnv): string {

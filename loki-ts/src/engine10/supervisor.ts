@@ -460,6 +460,41 @@ async function settleIsolation(isoFlag: string | null, provider: string, repoDir
   if (repoDir) await fitBoundary(repoDir, iso.mode);
   return iso;
 }
+/** #945: the agent this run would start, held against the version and checksum its adapter was tested with, before any spend. Not that one: the run's own
+ *  pinned copy is fetched where Loki has one to fetch (the Agent SDK route, with no program named by the person), else the run is refused with one line, or
+ *  goes on under --allow-unpinned-agent and its statement says so. What was found goes to every process of the run. A number: refused. */
+async function settleAgent(provider: string): Promise<number | null> {
+  const sg = await import("../supply/supply_guard.ts"), pv = await import("../runner/providers.ts"), adapter = pv.adapterName(provider, process.env);
+  const given = process.env[sg.AGENT_SEEN_ENV];
+  if (given && (process.env[ISOLATED_ENV] ?? "") !== "") return null; // the parent compared it
+  delete process.env[sg.AGENT_SEEN_ENV];
+  const refuse = (why: string): number => { process.stderr.write(`loki: ${why}\n`); noteRefusal("no_provider"); return 2; };
+  let seen: import("../supply/supply_guard.ts").AgentSeen, why: string | null;
+  if (containerAsked(process.env)) {
+    const image = pv.sandboxImage(process.env);
+    seen = sg.agentInImage(adapter, provider, image, (await import("../runner/container_check.ts")).dockerClientEnv());
+    why = sg.pinRefusal(seen, `the ${provider} in the image ${image}`, "Build it again with loki sandbox build", process.env);
+  } else {
+    const doc = await import("../commands/doctor.ts"), af = await import("../runner/agent_fetch.ts"), named = (process.env.LOKI_CLAUDE_CLI ?? "").trim() !== "";
+    const find = (): string | null => adapter === "claude-cli" ? Bun.which(process.env.LOKI_CLAUDE_CLI?.trim() || "claude") : doc.sdkBinaryPath(process.env) ?? (process.env.LOKI_SDK_NODE_MODULES ? null : af.installedClaudeCode(process.env)?.bin ?? null);
+    const bin = find();
+    if (!bin) return null; // nothing installed: the pinned copy is fetched on first use, checked by npm against its lock, or the session says what is missing
+    seen = sg.agentOnHost(adapter, provider, bin, doc.sessionBinaryVersion(process.env));
+    why = sg.pinRefusal(seen, `the installed ${provider}`, "Get that one with loki doctor --fetch-agent", process.env);
+    if (why && adapter === "claude-sdk" && !named) {
+      process.stderr.write(`loki: the installed Claude Code is ${seen.version}; this run uses the one Loki was tested with (--allow-unpinned-agent uses yours)\n`);
+      try {
+        const own = await af.agentBinary({ ...process.env, LOKI_CLAUDE_CLI: "/nonexistent" });
+        seen = sg.agentOnHost(adapter, provider, own, sg.versionOf(own));
+        process.env.LOKI_CLAUDE_CLI = own; // the run's tool-less calls use the same program
+        why = sg.pinRefusal(seen, "the fetched Claude Code", "Remove ~/.loki/agent-sdk and run again", process.env);
+      } catch { /* its one line is printed; the refusal below says what else can be done */ }
+    }
+  }
+  if (why) return refuse(why);
+  process.env[sg.AGENT_SEEN_ENV] = JSON.stringify(seen);
+  return null;
+}
 /** ISOLATION: runs this start as a child engine10 in its own managed worktree (Builder 2, plan 2026-12-09 section 5): <record>/worktrees/<run id> on
  *  branch loki/<run id>, made from this checkout's object store at origin's default branch after a fetch (never HEAD, never the uncommitted edits),
  *  through autonomy/lib/worktree_prep.py (the deps a checkout ignores are copied, never linked, so nothing the run installs lands in the user's tree).
@@ -549,6 +584,7 @@ export async function goOnHere(named: string | undefined, o: { noPr: boolean; js
   const iso = await settleIsolation(null, process.env.LOKI_PROVIDER || "claude", null); if (typeof iso === "number") return iso; // a run goes on inside the boundary this machine gives now
   const runId = ro.findInterrupted(repoDir, named, true)?.runId ?? named, runDir = join(repoDir, ".loki", "runs", runId ?? ""), path = join(runDir, "events.jsonl"), started = runId ? readEvents(path).find((e) => e.type === "run.started")?.data : undefined;
   const resume = (deps: import("../util/run_outputs.ts").ResumeDeps = {}): Promise<number> => ro.resumeFlag(runId, noPr, { ...deps, ...(o.answer ? { out: (l: string) => { process.stdout.write(l); } } : {}) }, o.answer?.text, o.answer); let noPr = o.noPr;
+  if (runId && started) { const refused = await settleAgent(String(started["provider"] ?? "claude")); if (refused !== null) return refused; }
   if (!runId || !started) return resume(); // says why there is nothing to go on with
   if (o.answer && !noPr) { const olg = await import("../util/one_line_goal.ts"), pp = await olg.publishPlan(readOriginUrl(repoDir), () => import("./preflight.ts").then((m) => m.ghReady(process.env as Record<string, string>))), note = olg.publishNote(pp.reason); noPr = pp.noPr; if (note) process.stderr.write(`${note}\n`); } // as a start reads it: an answer takes no flag of its own
   const issue = typeof started["issue_ref"] === "string" && started["issue_ref"] ? started["issue_ref"] : null, max = Number(started["max_cost_usd"]);
@@ -647,6 +683,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     else if (a.startsWith("--prd=")) prdFile = a.slice(6);
     else if (a === "--resume") resume = true;
     else if (a === WORDS_FLAG) briefWords = true; // #765: the router marked the task as the words of a --brief, never an issue reference
+    else if (a === "--allow-unpinned-agent") process.env.LOKI_ALLOW_UNPINNED_AGENT = "1"; // #945: run on an agent other than the one its adapter was tested with; the statement says so
     else if (a === "--fresh") fresh = true; // SB-12: skip the interrupted-run offer
     else if (a === "--split") process.env.LOKI_TEXT_SPLIT = "1"; // #815: one switch with LOKI_TEXT_SPLIT=1 (engine10/sizing.ts textSplitOn)
     else if (a === "--program") program = true; // #827: deliver the goal as a program (commands/issues_run.ts startProgram); entry by this request only
@@ -668,7 +705,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       process.env[ROLE_FLAG_ENV.get(name)!] = v;
     }
     else if (a === "--" && !eoo) eoo = true; // TEN-STABILITY-37: `--` ends options, the rest is task text
-    else if (!eoo && /^--?[A-Za-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`loki: unknown flag ${a}\nusage: loki "<task>" [--no-pr] [--deep] [--verified] [--json] [--verbose] [--quiet] [--max-cost N] [--max-time DUR] [--verify-max-time DUR] [--provider P] [--spec F] [--seal-existing PATCH] [--resume] [--fresh] [--program [--hub]] [--base-current] [--isolation none|worktree|checkout[,container|,host]] [--plan-model M --dev-model M --test-model M --review-model M --advisor-model M --helper-model M --escalate-model M | --models plan=M,...] [-- <task>]\n`); noteRefusal("unsupported_flag"); return 2; } // flag-shaped only: a PRD body starting with "- item" or "---" has whitespace and stays task text
+    else if (!eoo && /^--?[A-Za-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`loki: unknown flag ${a}\nusage: loki "<task>" [--no-pr] [--deep] [--verified] [--json] [--verbose] [--quiet] [--max-cost N] [--max-time DUR] [--verify-max-time DUR] [--provider P] [--spec F] [--seal-existing PATCH] [--resume] [--fresh] [--program [--hub]] [--base-current] [--allow-unpinned-agent] [--isolation none|worktree|checkout[,container|,host]] [--plan-model M --dev-model M --test-model M --review-model M --advisor-model M --helper-model M --escalate-model M | --models plan=M,...] [-- <task>]\n`); noteRefusal("unsupported_flag"); return 2; } // flag-shaped only: a PRD body starting with "- item" or "---" has whitespace and stays task text
     else words.push(a);
   }
   let task = words.join(" ").trim();
@@ -759,6 +796,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const inferred = olg.inferProvider(process.env, providerNamed); if (inferred) { provider = inferred.provider; process.env.LOKI_PROVIDER = provider; process.stderr.write(`${inferred.note}\n`); }
   const isoTier = await readyTier(provider); // ISOLATION TIER (#827, fleet lane 3): after the provider is final; printed with the start lines, on run.started and in the --json result
   if (isoTier.tier.startsWith("container") && !containerAsked(process.env)) setBoundary("none", true, null); // an agent that runs only in a container, chosen after the isolation was settled: its checks go there too
+  if (!isoTier.refuse) { const refused = await settleAgent(provider); if (refused !== null) return refused; }
   if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\n`); noteRefusal("unsupported_flag"); return 2; } // asked for the OS sandbox and it is not here: never a weaker run than asked for
   if (provider === "opencode") process.env.LOKI_OPENCODE_MODEL = (await import("../runner/provider_opencode.ts")).opencodeModel(process.env); // the one model whose endpoint its sessions may reach, named on every record
   if (containerAsked(process.env) && (await import("./stages/prove.ts")).proveOn(process.env)) process.stderr.write("loki: LOKI_E10_PROVE is off for this run: its scripts start servers on this machine, and this run's checks are in containers (--isolation worktree,host turns it on)\n");

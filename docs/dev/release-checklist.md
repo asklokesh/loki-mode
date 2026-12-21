@@ -13,8 +13,12 @@ cutting a release.
 
 The adapters are held to the conformance suite. `tests/min/providers-supported.sh` runs its cases on a
 stand-in model for every pinned agent version (`agent_pins` in `providers/model_catalog.json`) and fails
-when a pin has no result file in `providers/conformance/`. After bumping an agent version, and once per
-release for the cases only a real model can show, run it and commit the result files:
+when a pin has no result file in `providers/conformance/`, or when that file was made with another program than
+`agent_checksums` names. Bumping an agent means its version in `agent_pins`, its sha256 for each platform in
+`agent_checksums` (Claude Code: `manifest.json` in the pinned Agent SDK), and its version and package checksums in
+`docker/Dockerfile.sandbox` (`npm view <package>@<version> dist.integrity`). `.github/workflows/agent-pins.yml` then
+runs the suite on the new program in real containers on the pull request; make that check required on main. After a
+bump, and once per release for the cases only a real model can show, run it and commit the result files:
 
 ```
 bun loki-ts/scripts/conformance.ts --adapter all --write          # stand-in model, no spend

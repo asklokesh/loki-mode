@@ -2,9 +2,13 @@
 // (.loki/supply-declared.json in the repo, bounded reader); the harness PROVES each one with the ecosystem's own resolver under the
 // user's config (npm view, pip index versions, cargo search, go list). The harness never parses manifest or
 // lockfile formats (FC-36). Only a declared registry dep that does not resolve is FAILED; everything the
-// tooling cannot answer is NOT PROVEN.
-import { existsSync, readFileSync, statSync } from "node:fs";
+// tooling cannot answer is NOT PROVEN. The last part holds the agent itself to the version and checksum its adapter was tested with.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { agentChecksums, agentPins } from "../util/claude_model.ts";
 import { run } from "../util/shell.ts";
 
 export type SupplyStatus = "ok" | "nonexistent" | "too_new" | "allowlisted" | "unreachable" | "unsupported" | "capped";
@@ -188,3 +192,66 @@ export async function supplyGuard(repoDir: string, changedFiles: string[], decla
   }
   return { block: { guard: "v2", warn_age_days: MIN_AGE_DAYS, fail_age_days: failAge, declared: declared.deps.length, entries }, notProven, blocked };
 }
+
+// ---- the agent itself (#945) -------------------------------------------------------------------------------------------------
+/** Which program ran, against the one its adapter was conformance-tested with. pinned: version and checksum match. version: the version matches and the
+ *  catalog has no checksum for this platform. unpinned agent: another version or another program, allowed by the person's flag. */
+export type PinState = "pinned" | "version" | "unpinned agent";
+export interface AgentSeen { adapter: string; version: string; sha256: string | null; pin: PinState }
+export const ALLOW_UNPINNED_ENV = "LOKI_ALLOW_UNPINNED_AGENT", AGENT_SEEN_ENV = "LOKI_AGENT_SEEN";
+export const unpinnedAllowed = (env: Readonly<Record<string, string | undefined>>): boolean => /^(1|true|yes|on)$/i.test((env[ALLOW_UNPINNED_ENV] ?? "").trim());
+
+/** The sha256 of a program, kept by its real path, size and time of change: an agent is hundreds of megabytes, and it is asked for at every start. */
+export function programSha256(bin: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  try {
+    const path = realpathSync(bin), st = statSync(path), key = `${path}|${st.size}|${st.mtimeMs}|${st.ino}`;
+    const store = join(env["HOME"] || homedir(), ".loki", "agent-checksums.json");
+    const kept = ((): Record<string, string> => { try { return JSON.parse(readFileSync(store, "utf8")) as Record<string, string>; } catch { return {}; } })();
+    if (/^[0-9a-f]{64}$/.test(kept[key] ?? "")) return kept[key]!;
+    const h = createHash("sha256"), fd = openSync(path, "r"), buf = Buffer.allocUnsafe(8 * 1024 * 1024);
+    try {
+      for (let n = readSync(fd, buf, 0, buf.length, null); n > 0; n = readSync(fd, buf, 0, buf.length, null)) h.update(buf.subarray(0, n));
+    } finally {
+      closeSync(fd);
+    }
+    const sha = h.digest("hex");
+    try {
+      mkdirSync(join(store, ".."), { recursive: true, mode: 0o700 });
+      writeFileSync(store, `${JSON.stringify({ ...Object.fromEntries(Object.entries(kept).slice(-20)), [key]: sha }, null, 2)}\n`, { mode: 0o600 });
+    } catch { /* read again next time */ }
+    return sha;
+  } catch {
+    return null;
+  }
+}
+/** One program held against the pin of its adapter. platform: "<platform>-<arch>" of the machine it runs on, a container's own included. */
+export function comparePin(adapter: string, provider: string, seen: { version: string | null; sha256: readonly string[] }, platform: string): AgentSeen {
+  const want = agentPins()[adapter] ?? "", sum = agentChecksums(provider)[platform], version = seen.version ?? "unknown";
+  const sha256 = (sum && seen.sha256.includes(sum) ? sum : seen.sha256[0]) ?? null;
+  const pin: PinState = version !== want ? "unpinned agent" : sum === undefined ? "version" : seen.sha256.includes(sum) ? "pinned" : "unpinned agent";
+  return { adapter, version, sha256, pin };
+}
+/** Why a run may not start on this agent, in one line, or null. */
+export function pinRefusal(seen: AgentSeen, where: string, fix: string, env: Readonly<Record<string, string | undefined>>): string | null {
+  if (seen.pin !== "unpinned agent" || unpinnedAllowed(env)) return null;
+  const want = agentPins()[seen.adapter] ?? "unknown";
+  const what = seen.version === want ? `is ${seen.version} but not the program Loki was tested with (its checksum differs)` : `is ${seen.version}, and Loki was tested with ${want}`;
+  return `${where} ${what}. ${fix}, or run with --allow-unpinned-agent, and the statement then says unpinned agent. Nothing was run.`;
+}
+const IMAGE_PROBE = 'bin="$(command -v "$1")" || exit 3; "$1" --version 2>/dev/null | head -n 1; uname -m; { readlink -f "$bin"; find /usr/lib/node_modules -type f \\( -name "claude*" -o -name "opencode*" \\) -size +20M 2>/dev/null; } | sort -u | while IFS= read -r f; do sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; done | cut -d" " -f1';
+/** The agent an image holds: its version, and the checksum of every program its launcher may start. */
+export function agentInImage(adapter: string, provider: string, image: string, dockerEnv: NodeJS.ProcessEnv): AgentSeen {
+  const cli = provider === "claude" ? "claude" : provider, r = spawnSync("docker", ["run", "--rm", "--network", "none", "--read-only", "--entrypoint", "sh", image, "-c", IMAGE_PROBE, "loki-pin", cli], { env: dockerEnv, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "ignore"] });
+  const [said = "", arch = "", ...sums] = (r.stdout ?? "").split("\n").map((l) => l.trim());
+  return comparePin(adapter, provider, { version: /\d+\.\d+\.\d+/.exec(said)?.[0] ?? null, sha256: sums.filter((x) => /^[0-9a-f]{64}$/.test(x)) }, `linux-${/^(aarch64|arm64)$/.test(arch) ? "arm64" : "x64"}`);
+}
+/** The version a program says it is. */
+export function versionOf(bin: string): string | null {
+  const r = spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] });
+  return /\d+\.\d+\.\d+/.exec(r.stdout ?? "")?.[0] ?? null;
+}
+/** The agent of a program on this machine. */
+export const agentOnHost = (adapter: string, provider: string, bin: string, version: string | null, env: NodeJS.ProcessEnv = process.env): AgentSeen => {
+  const sha = programSha256(bin, env);
+  return comparePin(adapter, provider, { version, sha256: sha ? [sha] : [] }, `${process.platform}-${process.arch}`);
+};

@@ -86,13 +86,27 @@ WORKDIR /opt/cli-install
 # Both agents are pinned to the versions the conformance suite passed them on
 # (agent_pins in providers/model_catalog.json; tests/min/providers-supported.sh
 # holds the two equal).
+# Each package is also held to the checksum it was released with, its own and the one of the program for this
+# machine: npm checks what it downloads against the registry's answer, and this checks that answer.
 ARG CLAUDE_CODE_VERSION=2.1.336
+RUN held() { got="$(npm view "$1" dist.integrity)"; [ "$got" = "$2" ] || { echo "$1 is not the release Loki was tested with: $got" >&2; exit 1; }; }; \
+    held "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" sha512-Rx+r3Y1yiSDoJsmskktMZux6jWI6rSpCMfy1XF6090EgGFJAR/hREG7bA3nxgxjKiWhlxrLGZ1G7/SQgjrT+6Q== \
+    && case "$(dpkg --print-architecture)" in \
+        amd64) held "@anthropic-ai/claude-code-linux-x64@${CLAUDE_CODE_VERSION}" sha512-FRGBI9JUfXRoEgA5EFko/OkC/l3zDRwEQR032v0TZSe1Ku+estWXNBdbbO/v7uZgLa8w/jSLQixJ54HwYdk1iw== ;; \
+        arm64) held "@anthropic-ai/claude-code-linux-arm64@${CLAUDE_CODE_VERSION}" sha512-Q6BfaujTIPOl6t0eXECfe8t1UAfyJSjisXkp8RqcFClJYQAKew06whwch+/kdSyCOnYaCUUrOW8h8c5MibOIwQ== ;; \
+    esac
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
     && claude --version
 
 # opencode CLI (model-agnostic). A session on opencode runs only in this image,
 # so a failed install fails the build instead of shipping an image without it.
 ARG OPENCODE_VERSION=1.18.9
+RUN held() { got="$(npm view "$1" dist.integrity)"; [ "$got" = "$2" ] || { echo "$1 is not the release Loki was tested with: $got" >&2; exit 1; }; }; \
+    held "opencode-ai@${OPENCODE_VERSION}" sha512-tqvu/hJ26c2dBj/V/uTHaQI3bMSpLck0hIgGXO2z7b11s5mYfnaq+K1CBjsg8Pp6EirfzwUYGzi85K/SvOgkKg== \
+    && case "$(dpkg --print-architecture)" in \
+        amd64) held "opencode-linux-x64@${OPENCODE_VERSION}" sha512-VrvzV5Agrj0T2ZPvr5gzmh8xc4zqQ5pW8UeNgTzt5cJ/9Cbdxw6oFywgv7nfJqlpSfQqTWYJYH+LIHt3QdCS5g== ;; \
+        arm64) held "opencode-linux-arm64@${OPENCODE_VERSION}" sha512-2IN4lLjhx2FICcMDnBsKgwrey0AvAM0SlNzzj7L71uakNxWvrhcqPYVpEhrEYUjIn+uQGMY5PjA+uupXigJE2A== ;; \
+    esac
 RUN npm install -g opencode-ai@${OPENCODE_VERSION} --ignore-scripts \
     && opencode --version
 

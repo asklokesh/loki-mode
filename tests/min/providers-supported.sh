@@ -451,6 +451,30 @@ cc="$(for i in 1 2 3; do printf '{}' | sh "$ROOT/autonomy/hooks/child-cap.sh" 2 
 [[ "$cc" == "1 2 "*'"permissionDecision":"deny"'*'LOKI_MAX_CHILD_SESSIONS: this session may start 2 child session(s), and it has. Do the rest here.'*" 3 " ]] && [ "$(grep -c 'child session(s), and it has. Do the rest here.' "$ROOT/autonomy/lib/bounded/opencode-child-cap.js")" = 1 ] \
     && ok "bounds: the hook of the CLI route lets the allowed child sessions start and refuses the next, naming the cap" || bad "bounds, child sessions: $cc"
 
+# --- pins: the agent a run starts is the one its adapter was tested with (#945) -----------------------------------------------
+# By version and checksum, on this machine and in the image; another program is refused in one line, or runs under the flag and is called an unpinned agent on
+# the statement and the start line. Plants: supply_guard.ts comparePin: return pinned (the version, program and refusal cells); pinRefusal: return null.
+mkdir -p "$T/pin/bin" "$T/pin/home"; printf '#!/bin/sh\necho "2.1.336 (Claude Code)"\n' > "$T/pin/bin/claude"; chmod +x "$T/pin/bin/claude"
+printf '#!/bin/sh\necho "2.9.9 (Claude Code)"\n' > "$T/pin/bin/newer"; chmod +x "$T/pin/bin/newer"
+pn="$(cd "$ROOT/loki-ts" && PB="$T/pin/bin" HOME="$T/pin/home" env -u LOKI_ALLOW_UNPINNED_AGENT -u LOKI_AGENT_SEEN bun -e '
+const g = await import("./src/supply/supply_guard.ts"), p = await import("./src/runner/providers.ts"), r = await import("./src/util/run_outputs.ts"), c = await import("./src/util/claude_model.ts"), b = process.env.PB;
+const sum = c.agentChecksums("claude")["linux-x64"], at = (v, s, plat = "linux-x64") => g.comparePin("claude-cli", "claude", { version: v, sha256: s }, plat);
+console.log(at("2.1.336", ["0", sum]).pin, "|", at("2.1.337", [sum]).pin, "|", at("2.1.336", ["0"]).pin, "|", at("2.1.336", ["0"], "plan9-x64").pin, "|", at(null, []).version);
+const own = g.agentOnHost("claude-cli", "claude", b + "/claude", g.versionOf(b + "/claude")), newer = g.agentOnHost("claude-cli", "claude", b + "/newer", g.versionOf(b + "/newer"));
+console.log(g.pinRefusal(own, "the installed claude", "Do X", {})); console.log(g.pinRefusal(newer, "the installed claude", "Do X", {}));
+console.log(g.pinRefusal(newer, "w", "f", { LOKI_ALLOW_UNPINNED_AGENT: "1" }), /^[0-9a-f]{64}$/.test(own.sha256));
+const id = p.adapterIdentity("claude", { LOKI_ISOLATION: "none", LOKI_E10_INVOKER: "cli", LOKI_AGENT_SEEN: JSON.stringify(newer) }); console.log(id.adapter_version, id.adapter_pin, "|", r.identityLine({ ...id, model: "m", label_definition_version: 1 }).split(";")[0]);
+const m = (await import("./src/providers/provider_guard.ts")).matrixText(); console.log(m.includes("claude-cli 2.1.336, claude-sdk 2.1.336"), m.includes("opencode 1.18.9"));' 2>&1)"
+[ "$pn" = 'pinned | unpinned agent | unpinned agent | version | unknown
+the installed claude is 2.1.336 but not the program Loki was tested with (its checksum differs). Do X, or run with --allow-unpinned-agent, and the statement then says unpinned agent. Nothing was run.
+the installed claude is 2.9.9, and Loki was tested with 2.1.336. Do X, or run with --allow-unpinned-agent, and the statement then says unpinned agent. Nothing was run.
+null true
+2.9.9 unpinned agent | adapter: claude-cli 2.9.9 (unpinned agent)
+true true' ] && ok "pins: an agent is held to its version and checksum, refused in one line when it is another, named an unpinned agent when it is let run, and named on every matrix row" || { bad "pins"; sed 's/^/    | /' <<< "$pn"; }
+mkdir -p "$T/pin/repo"; cp "$FIX/repo/calc.ts" "$T/pin/repo/"; git -C "$T/pin/repo" init -q -b main; git -C "$T/pin/repo" add .; git -C "$T/pin/repo" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+pr="$(cd "$T/pin/repo" && env -u LOKI_ALLOW_UNPINNED_AGENT HOME="$T/pin/home" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$T/pin/bin/newer" bash "$ROOT/bin/loki" start "add a function" --no-pr --isolation none </dev/null 2>&1)"; prc=$?
+[ "$prc" = 2 ] && [ "$(grep -c 'Loki was tested with 2.1.336' <<< "$pr")" = 1 ] && [ ! -d "$T/pin/repo/.loki/runs" ] && ok "pins: a run on another version is refused at the start with one line and runs nothing" || bad "pins, refusal: rc=$prc $(tail -3 <<< "$pr" | tr '\n' ' ')"
+
 # --- conform: the conformance suite on a stand-in model (#895) ----------------------------------------------------------
 pins="$(cd "$ROOT/loki-ts" && bun -e '
 import { existsSync, readFileSync } from "node:fs";
@@ -464,6 +488,8 @@ for (const a of ADAPTERS) {
   if (!existsSync(f)) { bad.push(`${a} ${pin[a]} has no result file: run bun loki-ts/scripts/conformance.ts --adapter ${a} --write`); continue; }
   const r = JSON.parse(readFileSync(f, "utf8")), lost = CASES.filter((c) => !r.cases[c.name]).map((c) => c.name), open = Object.entries(r.cases).filter(([n, c]) => c.result !== "passed" && !r.missing.some((m) => m.startsWith(`case ${n}`)));
   if (r.adapter !== a || r.agent_version !== pin[a]) bad.push(`${f} is not for ${a} ${pin[a]}`);
+  const p = a === "opencode" ? "opencode" : "claude", sum = cat[p].agent_checksums[p][r.platform.replace(" ", "-")]; // #945: a changed checksum is another program, so the suite has to be run on it
+  if (!sum || r.agent_sha256 !== sum) bad.push(`${f} was not made with the program agent_checksums names for ${r.platform}: run bun loki-ts/scripts/conformance.ts --adapter ${a} --write`);
   if (lost.length) bad.push(`${a}: the result file has no ${lost.join(", ")}: run it again`);
   if (open.length || (r.listed === "full") !== (r.missing.length === 0)) bad.push(`${a}: listed ${r.listed} does not follow from its cases`);
 }
