@@ -339,6 +339,13 @@ jobs:
           got="$(jq -r '[.version, (.packages[0].version // "")] | join(" ")' server.json)"
           [ "$got" = "$VERSION $VERSION" ] || { echo "::warning::MCP registry not updated: server.json says '${got}', VERSION is ${VERSION} (the release is not affected)"; exit 1; }
 
+      - name: Check server.json lists the tools its description counts
+        run: |
+          set -euo pipefail
+          said="$(jq -r '.description' server.json | sed -n 's/.*exposing \([0-9][0-9]*\) tools.*/\1/p')"
+          listed="$(jq -r '._meta["io.modelcontextprotocol.registry/publisher-provided"].tools | length' server.json)"
+          [ -n "$said" ] && [ "$said" = "$listed" ] || { echo "::warning::MCP registry not updated: server.json says '${said}' tools and lists '${listed}' (the release is not affected)"; exit 1; }
+
       - name: Install cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 

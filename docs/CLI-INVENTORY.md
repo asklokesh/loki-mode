@@ -11,7 +11,7 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 - FOLD: 53
 - REMOVED: 34
 - Total rows: 150
-- Registry paths (commands and nested subcommands): 255
+- Registry paths (commands and nested subcommands): 256
 
 ## Commands
 
@@ -72,7 +72,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | review | autonomy/loki | HIDE | code only | Gates are legacy-shaped |  |
 | dashboard | autonomy/loki | FOLD | code only | Overlaps Control Plane | loki control open |
 | config | autonomy/loki | KEEP | code only | Mixed legacy keys |  |
-| mcp | autonomy/loki | HIDE | code only | Engine-neutral |  |
+| mcp | loki-ts/src/cli.ts | HIDE | code only | Engine-neutral |  |
 | acp | autonomy/loki | HIDE | code only | Engine-neutral |  |
 | stop | autonomy/loki | KEEP | test suite | Session control |  |
 | pause | bun route, bash fallthrough | FOLD | code only | Session control; Bun writes the Loki 10 run request, bash keeps the legacy PAUSE file | loki stop --graceful |
