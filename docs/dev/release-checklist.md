@@ -55,7 +55,6 @@ plugins/loki-mode/.claude-plugin/plugin.json  # "version": "X.Y.Z" (marketplace.
 server.json                              # "version" AND packages[loki-mode].version (MCP registry manifest; enforced by tests/test-server-json-current.sh and tests/min/version-consistency.sh)
 CLAUDE.md                                # Version pointer, if present
 dashboard/__init__.py                    # __version__ = "X.Y.Z"
-mcp/__init__.py                          # __version__ = "X.Y.Z"
 CHANGELOG.md                             # Add new version entry at top
 docs/INSTALLATION.md                     # Version header
 wiki/Home.md, wiki/_Sidebar.md, wiki/API-Reference.md
@@ -215,7 +214,6 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/lib/run-summary.sh` | 105 | ported | Scale | proposed: rest of the bash CLI (a TypeScript twin exists) |
 | `autonomy/lib/secret-scan.sh` | 186 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/lib/skill-link-heal.sh` | 189 | ported | Scale | proposed: rest of the bash CLI |
-| `autonomy/mcp-launch.sh` | 559 | ported | Plan and goals | plan 6: the MCP server moves to TypeScript in Plan and goals |
 | `autonomy/migration-agents.sh` | 500 | deleted | Transform | plan 8.2: old modernize code deleted when transform/ ships |
 | `autonomy/mobile-verify.sh` | 66 | ported | 13.0 Core | proposed: with the bash verify path |
 | `autonomy/notify.sh` | 283 | ported | Runner and entry | plan 8.2: Slack and one tracker as entry and for asks |
@@ -240,11 +238,10 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/` Python, every other file | 14,475 | ported or deleted with the bash CLI | Scale | plan 6; each file's capability list is written before it is deleted |
 | `memory/` | 16,486 | deleted | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
 | `learning/` | 3,254 | deleted | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
-| `mcp/` | 7,372 | ported | Plan and goals | plan 6: the 43 tools port to TypeScript before anything it imports is deleted |
 | `tools/` | 6,413 | index and search ported; the rest deleted if uncalled | Knowledge | plan 6 and 8.2: the old index tools go in Knowledge |
 | `dashboard/` | 3,735 | deleted | Company | plan 6; proposed target: the Company release's admin and audit pages replace it |
-| `magic/` | 3,316 | decided by the MCP capability list | Plan and goals | plan 6 |
-| `state/` | 2,119 | decided by the MCP capability list | Plan and goals | plan 6 |
+| `magic/` | 3,316 | kept until the bash CLI goes | Scale | `loki magic` and three MCP tools run on it (`docs/dev/diet-ledger.md`) |
+| `state/` | 191 | kept until the bash CLI goes | Scale | `loki state query` imports `state/sqlite_backend.py` (`docs/dev/diet-ledger.md`) |
 | `agents/custom_agents.py` | 280 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
 | `agents/hub_install.py` | 665 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
 | `agents/managed_registry.py` | 247 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |

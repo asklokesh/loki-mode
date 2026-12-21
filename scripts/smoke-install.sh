@@ -9,9 +9,8 @@
 #   loki route "add a health endpoint" --json
 # Case 1 also walks the newcomer first-touch path from the packed files: `loki tour` (the
 # verifier's VERIFIED line, then TAMPERED on the one-byte copy), `loki mcp install --client
-# cursor --print` (valid JSON) and a stdio MCP initialize + tools/list handshake. The
-# handshake bootstraps the MCP SDK into the throwaway HOME (LOKI_MCP_AUTO_BOOTSTRAP=1), so it
-# needs network access to a pip index. SMOKE_DROP_FIXTURE=1 deletes the packed tour pubkey
+# cursor --print` (valid JSON) and a stdio MCP initialize + tools/list handshake (the
+# server is in the package: nothing is downloaded for it). SMOKE_DROP_FIXTURE=1 deletes the packed tour pubkey
 # before the tour case; the tour case must then fail (the shipped-package mutation check).
 # Case 1 is a normal install. Case 2 repeats with the optional dependencies omitted
 # (--omit=optional: no bundled Bun, no Claude Agent SDK) and Bun hidden from PATH.
@@ -145,7 +144,7 @@ first_touch() {
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
             '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-            | env -i HOME="$home" PATH="$path" TERM=dumb NO_COLOR=1 CI=1 LOKI_NO_BROWSER=1 LOKI_MCP_AUTO_BOOTSTRAP=1 \
+            | env -i HOME="$home" PATH="$path" TERM=dumb NO_COLOR=1 CI=1 LOKI_NO_BROWSER=1 \
                 perl -e 'alarm 240; exec @ARGV' "$prefix/bin/loki" mcp
     ) >"$T/first-mcp.out" 2>"$T/first-mcp.err"
     rc=$?

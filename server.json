@@ -27,7 +27,52 @@
   ],
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
-      "tool": "loki-mode-release"
+      "tool": "loki-mode-release",
+      "tools": [
+        "cp_cost",
+        "cp_repos_list",
+        "cp_run_artifact",
+        "cp_run_events",
+        "cp_run_get",
+        "cp_runs_compare",
+        "cp_runs_search",
+        "cp_stats",
+        "loki_agent_metrics",
+        "loki_checkpoint_restore",
+        "loki_code_search",
+        "loki_code_search_stats",
+        "loki_complete_task",
+        "loki_consolidate_memory",
+        "loki_get_doc_coverage",
+        "loki_graph_query",
+        "loki_magic_debate",
+        "loki_magic_generate",
+        "loki_magic_get",
+        "loki_magic_list",
+        "loki_magic_stats",
+        "loki_magic_tokens_extract",
+        "loki_magic_update",
+        "loki_memory_capture_session_summary",
+        "loki_memory_redact",
+        "loki_memory_retrieve",
+        "loki_memory_store_pattern",
+        "loki_metrics_efficiency",
+        "loki_project_status",
+        "loki_quality_report",
+        "loki_seal_diff",
+        "loki_start_project",
+        "loki_state_get",
+        "loki_task_queue_add",
+        "loki_task_queue_list",
+        "loki_task_queue_update",
+        "loki_v10_run",
+        "loki_v10_status",
+        "loki_v10_verify",
+        "loki_verify_fast",
+        "mem_get",
+        "mem_search",
+        "mem_timeline"
+      ]
     }
   }
 }

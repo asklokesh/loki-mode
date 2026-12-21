@@ -19,7 +19,7 @@ export function codeNames(): Set<string> {
       else if (st.size < 3_000_000 && /\.(ts|tsx|sh|py|js|mjs|json|yml|yaml)$|^loki$/.test(e)) for (const m of readFileSync(p, "utf8").matchAll(/LOKI_[A-Z0-9_]+/g)) found.add(m[0]);
     }
   };
-  for (const d of ["autonomy", "bin", "scripts", "loki-ts/src", "providers", "mcp", "dashboard", "packages/control-plane/src", "packages/control-plane/ui/src", "memory", "magic"]) {
+  for (const d of ["autonomy", "bin", "scripts", "loki-ts/src", "providers", "dashboard", "packages/control-plane/src", "packages/control-plane/ui/src", "memory", "magic"]) {
     try { walk(join(ROOT, d)); } catch { /* a folder this install does not ship */ }
   }
   return found;

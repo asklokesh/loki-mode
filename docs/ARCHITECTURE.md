@@ -89,7 +89,7 @@ The previous Bash loop (`run.sh`) was removed.
                     +-----------------------+-----------------------+
                     |                       |                       |
               loki CLI                 MCP server               Hub API
-          (autonomy/loki)            (mcp/server.py)    (packages/control-plane)
+          (autonomy/loki)           (loki-ts/src/mcp)   (packages/control-plane)
                     |                       |                       |
                     +-----------+-----------+-----------+-----------+
                                 |                       |
@@ -193,10 +193,10 @@ memory/                    Memory system (Python package, ~19 modules)
   knowledge_graph.py       Knowledge graph over memories
   layers/                  Progressive-disclosure loading
 
-mcp/                       Model Context Protocol server
-  server.py                MCP server (tools + resources + prompts)
-  magic_tools.py / managed_tools.py  Tool registries
-  lsp_proxy.py             LSP proxy (references, definitions, symbols)
+loki-ts/src/mcp/           Model Context Protocol server (TypeScript; `loki mcp`)
+  server.ts                MCP server (tools + resources + prompts)
+  tools_*.ts               Tool groups (memory, project, runs, code, magic, control plane)
+  lsp.ts                   LSP proxy (references, definitions, symbols; `loki mcp lsp`)
 
 dashboard/                 Python library modules the CLI imports (registry, releases,
                            migrate, rigour scan); audit.py only verifies audit logs
@@ -267,7 +267,7 @@ docker/                            Container distribution (Dockerfiles, compose)
 - **Bun + TypeScript** for the default runtime (`loki-ts/`). Fast startup, a
   single bundled binary path, and strong typing for the orchestration core.
 - **Bash** for the CLI (`autonomy/loki`, `bin/loki`) and shared shell helpers.
-- **Python** for the memory system, the MCP server, the dashboard backend, and
+- **Python** for the memory system, the dashboard backend, and
   numerous lib helpers (proof generation/verification, crash capture/redaction,
   secure scanning, wiki generation). Chosen for its data and ML ecosystem
   (Pydantic schemas, optional sentence-transformers embeddings, FastAPI).
@@ -276,7 +276,7 @@ docker/                            Container distribution (Dockerfiles, compose)
 - **Vite + Playwright** for the Control Plane UI (`packages/control-plane/ui`): a
   lightweight build and end-to-end browser tests.
 - **Model Context Protocol (MCP)** as a first-class integration surface
-  (`mcp/server.py`): tools, resources, and prompts, plus an LSP proxy for
+  (`loki-ts/src/mcp`, `loki mcp`): tools, resources, and prompts, plus an LSP proxy (`loki mcp lsp`) for
   code intelligence (references, definitions, symbols).
 - **Provider CLIs** (Claude Code, opencode) and the Anthropic Agent SDK as the model
   execution layer, abstracted behind shell-sourceable provider configs and the

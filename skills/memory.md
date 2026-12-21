@@ -128,7 +128,7 @@ Dashboard endpoints (read-only, view-layer merge):
 - `memory/managed_memory/` -- package (sole SDK import site, with `providers/managed.py`)
 - `providers/managed.py` -- multiagent session orchestration
 - `agents/managed_registry.py` -- lazy agent materialization
-- `mcp/managed_tools.py` -- MCP tools (`loki-mode:loki_memory_redact`)
+- `loki-ts/src/mcp/tools_memory.ts` -- MCP tool `loki_memory_redact`
 - `CHANGELOG.md` -- per-release honest disclosure
 
 ---

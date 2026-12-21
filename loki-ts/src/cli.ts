@@ -368,6 +368,12 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runStart(rest);
     }
 
+    case "mcp": {
+      // The MCP server (src/mcp): `loki mcp`, `loki mcp lsp`, `loki mcp install`. stdout is the protocol, so no notice is printed here.
+      const { runMcp } = await import("./commands/mcp.ts");
+      return runMcp(rest);
+    }
+
     case "slack": {
       const { runSlackCli } = await import("./contrib/slack_inbound.ts");
       return runSlackCli(rest);

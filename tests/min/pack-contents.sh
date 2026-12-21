@@ -13,6 +13,7 @@
 #   3. create docs/SYNERGY-ROADMAP.md: the internal-doc check must fail.
 #   4. mkdir web-app (nothing tracked in it): the Purple Lab removal check must fail, naming web-app/ as an untracked local folder.
 #   4b. track a file under web-app/: the same check must fail as a product fault (the folder is part of the checkout).
+#   6. add "mcp/" to package.json "files" and create mcp/server.py: the Python MCP server check must fail (#970).
 #   5. touch dashboard/server.py: the classic dashboard removal check must fail.
 #   6. add "@anthropic-ai/claude-agent-sdk": "0.3.336" under optionalDependencies in package.json: the agent binary check must fail (#901).
 #   7. blank one "integrity" in loki-ts/data/agent-sdk/package-lock.json: the fetch pin check must fail (#901).
@@ -110,6 +111,9 @@ for e in entries:
     if e.startswith(("docs/v11/", "docs/certification/", "eval/", "demo/", "examples/", "vscode-extension/", "node_modules/")):
         forbidden.append(e)
 res("no test code, bytecode, cache or stale doc tree is packed", not forbidden, " ".join(forbidden[:8]))
+
+py_mcp = [e for e in entries if e.startswith("mcp/")]
+res("no Python MCP server is packed: the MCP server is TypeScript, in loki-ts/dist", not py_mcp, " ".join(py_mcp[:8]))
 
 internal = [e for e in entries if e.startswith("internal/")
             or re.search(r"(ROADMAP|BACKLOG|STRATEGY|MOAT|COMPETITIVE|SCORECARD)[^/]*\.(md|html|txt|json)$", e.split("/")[-1], re.I)]

@@ -18,7 +18,7 @@ gates. It runs on Claude Code (CLI or Anthropic Agent SDK) and opencode (any mod
 | `providers/` | Bash + Python | Multi-provider config and model registry |
 | `dashboard/` | Python (FastAPI) | Web dashboard API and control plane |
 | `packages/control-plane/` | TypeScript | Control Plane (browser UI and service) |
-| `mcp/` | Python | MCP server (tools, resources, prompts) |
+| `loki-ts/src/mcp/` | TypeScript | MCP server (`loki mcp`: tools, resources, prompts) and the language-server proxy (`loki mcp lsp`) |
 | `events/` | Python + TS + Bash | Unified event bus |
 | `agents/` | Python + JSON | Agent type registry and hub install |
 | `skills/` | Markdown | On-demand skill modules (progressive disclosure) |
@@ -127,10 +127,10 @@ across projects.
 **Public interface:**
 - `loki memory index|timeline|consolidate|economics|retrieve|episode|pattern|skill|vectors`.
 - REST endpoints at `/api/memory/*` (via the API/dashboard layers).
-- Python package API consumed by the runner and MCP server.
+- Python package API consumed by the runner (the MCP memory tools read the same files from TypeScript).
 
 **Dependencies:**
-- Consumed by `autonomy/` (trace storage bridge), `mcp/`, `dashboard/`,
+- Consumed by `autonomy/` (trace storage bridge), `dashboard/`,
   and `api/`.
 - Optional `sentence-transformers` for vector search.
 
@@ -201,32 +201,32 @@ The legacy browser UI source and its bundle were deleted in CPE-24. The browser 
 
 ---
 
-## mcp/
+## loki-ts/src/mcp/
 
-The Model Context Protocol server. Exposes Loki capabilities (including code
-search) to MCP clients.
+The Model Context Protocol server, TypeScript, started by `loki mcp`. Exposes Loki
+capabilities (memory, project state, runs, code search, Control Plane data) to MCP
+clients. The full tool list is `docs/dev/mcp-capabilities.md`.
 
 **Purpose:** Make Loki's memory, tools, and search available over MCP.
 
 **Key files:**
-- `server.py` - MCP server (43 tools: 27 in-file + 7 magic + 1 gated managed + 8 cp; plus
-  3 resources, 2 prompts).
-- `magic_tools.py` - Magic Modules tools.
-- `cp_tools.py` - Read-only Control Plane data tools (`cp_*`, GET only; the CP URL
-  and token come from the MCP child env and are never returned).
-- `managed_tools.py` - Managed-memory tool (`loki_memory_redact`, gated on
-  `LOKI_MANAGED_AGENTS=true` and `LOKI_MANAGED_MEMORY=true`).
-- `lsp_proxy.py` - LSP proxy (find references, go to definition, symbol lookup).
-- `learning_collector.py` - Learning signal collection.
-- `_sdk_loader.py` - Bootstraps the Python MCP SDK on first run.
-- `tests/` - MCP test suite.
+- `server.ts` - the server (43 tools, 3 resources, 2 prompts), stdio and loopback HTTP.
+- `contract.ts` - the result contract and path containment every tool runs under.
+- `registry.ts` - the one tool list; `server.json` carries the same names.
+- `tools_memory.ts`, `memory_store.ts` - memory tools and the files under `.loki/memory`.
+- `tools_project.ts`, `tools_run.ts`, `tools_code.ts`, `tools_magic.ts` - project state, runs
+  and receipts, code search and graph query, Magic Modules.
+- `tools_cp.ts` - Read-only Control Plane data tools (`cp_*`, GET only; the Hub URL
+  and token come from the server's env and are never returned).
+- `lsp.ts`, `lsp_server.ts` - the language-server proxy (`loki mcp lsp`).
+- `telemetry.ts` - the tool-call event and learning signals each call leaves behind.
 
 **Public interface:**
-- MCP tools, resources, and prompts. Launched via `loki mcp`.
+- MCP tools, resources, and prompts. Launched via `loki mcp`; registered in a client with `loki mcp install`.
 
 **Dependencies:**
-- `memory/` for memory tools.
-- ChromaDB for code search.
+- `bun` (the server is part of the `loki` bundle; nothing else to install).
+- ChromaDB and the `chromadb` Python client for code search.
 - On-PATH language servers for the LSP proxy.
 
 ---

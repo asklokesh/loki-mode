@@ -339,6 +339,13 @@ jobs:
           got="$(jq -r '[.version, (.packages[0].version // "")] | join(" ")' server.json)"
           [ "$got" = "$VERSION $VERSION" ] || { echo "::warning::MCP registry not updated: server.json says '${got}', VERSION is ${VERSION} (the release is not affected)"; exit 1; }
 
+      - name: Check server.json lists the tools its description counts
+        run: |
+          set -euo pipefail
+          said="$(jq -r '.description' server.json | sed -n 's/.*exposing \([0-9][0-9]*\) tools.*/\1/p')"
+          listed="$(jq -r '._meta["io.modelcontextprotocol.registry/publisher-provided"].tools | length' server.json)"
+          [ -n "$said" ] && [ "$said" = "$listed" ] || { echo "::warning::MCP registry not updated: server.json says '${said}' tools and lists '${listed}' (the release is not affected)"; exit 1; }
+
       - name: Install cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
@@ -401,6 +408,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the Diet section counts the net change in shipped lines since the previous release tag
 
       - name: Read version
         id: version
@@ -469,7 +478,7 @@ jobs:
           cp SKILL.md README.md VERSION CHANGELOG.md release/loki-mode/
           cp LICENSE release/loki-mode/ 2>/dev/null || true
           for d in references autonomy dashboard memory skills providers \
-                   events templates learning mcp completions integrations; do
+                   events templates learning completions integrations; do
             cp -r "$d" release/loki-mode/
           done
           # Runtime-read files only (the tests/detect-*.sh quality-gate detectors, sandbox verify, queue governor); no test suites.

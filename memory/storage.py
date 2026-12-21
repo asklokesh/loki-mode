@@ -92,7 +92,7 @@ class MemoryStorage:
     Supports namespace-based project isolation for memory separation.
     """
 
-    # Process-wide read-only switch, set by mcp/server.py apply_read_only_mode.
+    # Process-wide read-only switch (the Python MCP server that set it is gone; kept for callers that set it).
     # When True, constructing a store creates nothing (no directories, no
     # index/timeline init, no cleanup), reads take no lock file, and any write
     # raises (every public mutator calls _check_writable). A missing store

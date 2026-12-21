@@ -1,12 +1,12 @@
 {
   "mcpServers": {
     "loki-mode": {
-      "command": "python3",
-      "args": ["-m", "mcp.server"]
+      "command": "loki",
+      "args": ["mcp"]
     },
     "loki-mode-lsp-proxy": {
-      "command": "python3",
-      "args": ["-m", "mcp.lsp_proxy"]
+      "command": "loki",
+      "args": ["mcp", "lsp"]
     }
   }
 }

@@ -4,7 +4,7 @@ Diagnosis at ~/git/loki-plan/MEMORY-DIAGNOSIS-2026-05-27.md root cause:
 `auto_capture_episode` only fires inside `run_autonomous()` reached via
 `loki start <prd>`. The 167 release sessions in 2026 happened in regular
 Claude Code, never producing episodes. This module + the MCP capture
-tool in `mcp/server.py` + the `loki memory ingest` CLI together close
+tool in loki-ts/src/mcp (loki_memory_capture_session_summary) + the `loki memory ingest` CLI together close
 that gap.
 
 Two entry points:

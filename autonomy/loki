@@ -5771,6 +5771,7 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_LINEAR_URL|Linear write-back"
     "LOKI_SERVICENOW_URL|ServiceNow write-back"
     "LOKI_MODEL_BASE_URL|model route base URL"
+    "LOKI_CHROMA_HOST|ChromaDB host for loki_code_search (loopback unless set)"
     "LOKI_OIDC_ISSUER|dashboard OIDC sign-in (fetches the issuer discovery document and JWKS keys)"
     "DATABASE_URL|dashboard Postgres database server (unset to use local file storage)"
 )
@@ -8157,7 +8158,7 @@ if manifests:
         # PARTIAL-FAILURE SEMANTICS: continue-and-report, decided on the
         # codebase's own precedent, not preference:
         #   - the task schema already has `blocked` as a first-class state
-        #     alongside `completed` (mcp/server.py:888), so "some units did not
+        #     alongside `completed` (the retired mcp/server.py), so "some units did not
         #     finish" is already expressible
         #   - the removed legacy loop carried 562 best-effort sites: the house
         #     style is degrade honestly, do not abort
@@ -8904,25 +8905,12 @@ cmd_grill() {
 }
 
 # ---------------------------------------------------------------------------
-# loki mcp - launch the MCP (Model Context Protocol) server
-#
-# Thin dispatcher that sources autonomy/mcp-launch.sh and delegates to
-# mcp_launch_main(). The launcher checks for python3 + the MCP SDK and, when
-# the SDK is missing, offers a consent-gated bootstrap into a project-local
-# virtualenv (.loki/mcp-venv) before exec'ing the server over stdio. This
-# closes the fresh-npm-consumer gap where the only bin was `loki` and the
-# Python MCP dependencies were never installed (task 562).
+# loki mcp - the MCP (Model Context Protocol) server is TypeScript (loki-ts/src/mcp) and runs on bun; bin/loki routes
+# `loki mcp`, `loki mcp lsp` and `loki mcp install` there. This is the answer when bun is missing.
 # ---------------------------------------------------------------------------
 cmd_mcp() {
-    local mcp_mod="$_LOKI_SCRIPT_DIR/mcp-launch.sh"
-    if [ ! -f "$mcp_mod" ]; then
-        echo -e "${RED}Error: mcp launcher not found at $mcp_mod${NC}" >&2
-        return 3
-    fi
-    # shellcheck source=/dev/null
-    source "$mcp_mod"
-    mcp_launch_main "$@"
-    return $?
+    echo -e "${RED}Error: loki mcp needs bun.${NC} The MCP server is TypeScript and runs on bun (https://bun.sh); reinstall loki-mode without --omit=optional to get the bundled one." >&2
+    return 2
 }
 
 cmd_heal_help() {
