@@ -228,11 +228,27 @@ loki start --program "Move the billing pages to the new design"
 
 This is new: no run on a real project has been recorded yet. Every part still carries its own proof.
 
-Loki turns the goal into a list of statements to prove, the goal lines. Then it works in rounds: it plans a few parts, runs
-each part as its own run, and merges the parts that pass into one branch of its own; your own branch is not touched. When a
-round of parts is done it plans the next one. At the end it checks every goal line again on the finished branch and opens one
-pull request, a draft unless every line was proven. With `--no-pr`, or in a folder with no origin to push to, no pull request
-is opened.
+Loki first writes down what the goal promises, the goal lines, each with an id. When your goal has its own acceptance list, those
+lines are kept word for word. The lines are then frozen: only you can change them. Next it writes two plans, a product plan (who
+the result is for and what each part must do) and a technical plan (how the parts fit, the interfaces between them, the data and
+the risks), and cuts the goal into work orders. Every goal line is in at least one order.
+
+You see the plan once, before anything is built. At a terminal, Enter builds it, and you can change a line there. Anywhere else the
+build goes on, unless you set `LOKI_CONFIRM=1`: then it waits until you run `loki start` again. The plan is kept beside the goal's
+record as `.loki/milestones/<id>.plan.md`.
+
+Each order runs as its own run, and starts with a context pack: its lines, what the orders before it hand over, and the code and
+facts chosen for it. The orders that pass are merged into one branch of the goal's own; your own branch is not touched. Each order's
+test commands run again after the merge, in the folder they were recorded in. When a round is done Loki plans what is still open. At
+the end it checks every goal line again on the finished branch and opens one pull request, a draft unless every line was proven.
+With `--no-pr`, or in a folder with no origin to push to, no pull request is opened.
+
+If this folder is in a workspace of `loki.yaml`, the goal may change the other repositories of that workspace too, in the order the
+workspace gives, when its checkout is beside this one or under `~/.loki/repos`. Name any other one with `--repo <folder>`.
+
+**The ledger.** A goal is finished when every line is shown, or dropped with your agreement, and never before. Loki may propose to
+drop a line, with its reason; the line stays open until you answer. The ledger is in `loki status`: each line, the order and
+statement that showed it, what was asked of you, days and dollars.
 
 **Where to watch it.** Run `loki status` in the top folder of the repository, the one that holds `.git`; the goal's record is
 kept there, also when you started the goal from a folder inside it. It shows the parts with their receipts, each goal line as
@@ -247,7 +263,7 @@ Its first sentence says how the goal is doing:
 | is waiting for ... | it waits for the one thing named: your answer, a new sign in, or your provider's usage limit |
 | is stopped (nothing is working on it) | its process ended: the computer restarted, the terminal closed, or Loki waits for you to sign in again or raise your cost limit. `loki start` goes on with it |
 | was stopped | you stopped it, or Loki did because several rounds in a row proved nothing new. Only `loki start --program` with the same goal goes on with it |
-| is finished | every goal line was proven, or dropped with a written reason |
+| is finished | every goal line was proven, or dropped with your agreement |
 | was opened on another machine | this computer cannot tell whether it is running |
 
 Run these in the top folder of the repository too:
@@ -256,6 +272,8 @@ Run these in the top folder of the repository too:
 |-------------|-----|
 | Answer a question a part asked | the `loki answer ...` command that `loki status` prints |
 | Tell it something before the next round | `loki answer --text "<your direction>"` |
+| Agree to drop a line, or keep it | `loki answer --text "accept drop L3"`, or `"keep L3"`, then `loki start` if the goal is held |
+| Change a line of the goal | `loki answer --text "change L2: <new words>"`, `"drop L2: <why>"` or `"add line: <words>"` |
 | Continue after the computer restarted or the terminal closed | `loki start` |
 | Stop it while Loki is working on it | `loki stop` |
 | Go on with a goal that was stopped | `loki start --program "<the same goal>"`, which `loki status` prints for you |
@@ -276,6 +294,8 @@ open, or else the last one that finished or was stopped.
   not merge.
 - `acceptance.lines` is every goal line with its `state` (`proven`, `open` or `dropped`), the part and receipt that proved it, and
   the reason when it was dropped.
+- `ledger` is the whole ledger: `finished`, every line as `shown`, `open` or `dropped` (with who agreed), both plans, the orders with
+  their inputs, hand-over and pack hash, `asks`, `days`, `usd`, and the hash the lines were frozen under.
 - `state` is `stopped` both when the goal was stopped and when only its process ended; `wanted` is `stopped` in the first case
   only. `stop_reason` says why it stopped or what it waits for, or is `null`.
 - `pull_request` is `{ "url", "draft" }`, or `null` until one is open. With several repositories (`--repo`) it is the one of the

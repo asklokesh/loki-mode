@@ -341,7 +341,7 @@ export function runStopAllVerb(env: NodeJS.ProcessEnv = process.env, cwd: string
 /** `loki stop` (no --graceful) on a Loki 10 run: stops this folder's live run now (run_control.ts stopRunNow). 1 when no run is live or the signal failed. */
 export async function runStopVerb(env: NodeJS.ProcessEnv = process.env, repoDir: string = env.LOKI_E10_REPO_DIR ?? process.cwd()): Promise<number> {
   try { // #827: an open program here is marked stopped first, so the unattended helper never resumes it; its driver then stops its own part runs
-    const rg = await import("../features/speed/run_group.ts"), p = rg.openProgramFor(repoDir);
+    const rg = await import("../plan/record.ts"), p = rg.openProgramFor(repoDir);
     if (p && (await import("./control.ts")).setProgramFields(p.path, p.rec.spec_sha256, { wanted: "stopped", stop_reason: "stopped by loki stop" })) process.stdout.write(`Program ${p.rec.spec_sha256.slice(0, 16)} marked stopped\n`);
   } catch { /* an unreadable record never blocks a stop */ }
   const live = liveRun(runsRoot(env, repoDir));

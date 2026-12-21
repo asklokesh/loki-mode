@@ -913,7 +913,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
 // ---------- the 12.0.0 contracts: work record (W), one tree (TR), one check lookup (CK), run result (RR), replay (RP) ----------
 {
   const wr = await import(join(ROOT, "loki-ts/src/util/work_record.ts")), hl = await import(join(ROOT, "loki-ts/src/engine10/hold_labels.ts")), cr = await import(join(ROOT, "loki-ts/src/util/check_result.ts"));
-  const ev = await import(join(ROOT, "loki-ts/src/engine10/events.ts")), sg = await import(join(ROOT, "loki-ts/src/util/safe_git.ts")), rg = await import(join(ROOT, "loki-ts/src/features/speed/run_group.ts"));
+  const ev = await import(join(ROOT, "loki-ts/src/engine10/events.ts")), sg = await import(join(ROOT, "loki-ts/src/util/safe_git.ts")), rg = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
   const ISSUE = "acme/app#7", PR = "https://github.com/acme/app/pull/9", ref = wr.workRefOf({ issueRef: ISSUE })!;
   type Seed = { id: string; at: string; settled?: string[]; end?: Record<string, unknown> | null; pr?: boolean; held?: { kind: string; detail: string }[]; session?: boolean; change?: string; issue?: string | null };
   const seedRun = (root: string, s: Seed): string => { // one run folder written through the engine's own event log

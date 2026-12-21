@@ -20,7 +20,7 @@ export interface WorkRef { id: string; kind: "issue" | "goal"; key: string /* "o
 export function workRefOf(o: { issueRef?: string | null; originRepo?: string | null; goal?: string | null }): WorkRef | null {
   if (o.issueRef) { const key = canonicalIssueRef(o.issueRef, o.originRepo ?? null); return key ? { id: changeIdFor({ issueRef: key, runId: "" }), kind: "issue", key } : null; }
   const goal = (o.goal ?? "").trim(); if (!goal) return null;
-  const key = createHash("sha256").update(goal).digest("hex"); // run_group.ts programKey
+  const key = createHash("sha256").update(goal).digest("hex"); // plan/record.ts programKey
   return { id: `program-${key.slice(0, 16)}`, kind: "goal", key };
 }
 
@@ -50,6 +50,9 @@ export interface WorkRecord extends WorkRef {
   cost: { usd: number; unmeasured: number /* attempts whose cost is not known */ };
   outcome: RunOutcome | null; // what became of the pull request
   claim: WorkClaim | null; updated_at: string;
+  /** #966: a long goal's ledger, as its driver last wrote it (plan/ledger.ts goalLedger, built from the goal record): each line shown, open or dropped with
+   *  agreement, the orders, what was asked of a person, days and dollars. It is not in the run folders, so a rebuild keeps the stored one. */
+  ledger?: import("../plan/ledger.ts").GoalLedger;
   environments?: (Standing & { of_this_work: boolean })[]; // what is in preview, staging and production of each target now, read live from the ship record and never stored
 }
 export const emptyWork = (ref: WorkRef): WorkRecord => ({ v: 1, ...ref, title: "", attempts: [], branch: null, pr: null, items: [], question: null, asked_sha256: null, cost: { usd: 0, unmeasured: 0 }, outcome: null, claim: null, updated_at: "" });
@@ -164,10 +167,10 @@ export function loadWorkRecord(dir: string, ref: WorkRef, now: Date = new Date()
   const issue = ref.kind === "issue" ? Number(/#(\d+)$/.exec(ref.key)?.[1]) : 0, runs = listRuns(dir).filter((r) => !issue || r.start.issue === null || r.start.issue === issue), kept = stored(dir, ref);
   const folderOf = (r: (typeof runs)[number]): string | undefined => [join(r.start.path, ".loki", "runs", r.start.run_id), join(dir, "runs", r.start.run_id)].find((d) => existsSync(join(d, "events.jsonl"))); // where it ran comes first: a stopped run that went on wrote there
   const wroteSince = (r: (typeof runs)[number]): boolean => ["events.jsonl", RESULT_FILE, PUBLISHED_FILE].some((f) => { try { return statSync(join(folderOf(r) ?? "", f)).mtime.toISOString() > kept!.updated_at; } catch { return false; } });
-  const w = kept && !runs.some(wroteSince) ? kept : workOf(ref, runs.flatMap((r) => {
+  const w: WorkRecord = kept && !runs.some(wroteSince) ? kept : { ...(kept?.ledger ? { ledger: kept.ledger } : {}), ...workOf(ref, runs.flatMap((r) => {
     const { start: s, end } = r, folder = folderOf(r);
     return folder ? [{ folder, run_id: s.run_id, checkout: s.path, branch: s.branch, started_at: s.started_at, ended_at: end?.ended_at ?? null }] : [];
-  }), readOutcomes(dir));
+  }), readOutcomes(dir)) };
   const mine = new Set([w.pr?.head, w.outcome?.delivered_head, w.outcome?.merge_sha].filter(Boolean));
   const environments = standings(readShip(dir)).map((s) => ({ ...s, of_this_work: mine.has(s.commit) }));
   return { ...w, claim: issue ? leaseClaim(dir, issue, now) : null, ...(environments.length ? { environments } : {}) };

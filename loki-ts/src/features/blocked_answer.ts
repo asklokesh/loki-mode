@@ -5,7 +5,7 @@
 // `--accept` writes the Hub's own "It is fair" record (a run_decisions row in control.db, the table routes/decisions.ts writes) for each such item;
 // `--text` posts the text on the issue (engine10-push.sh issue-comment) and keeps it in the run folder, so the next `loki start` of the issue
 // continues the draft with that text as its open item (commands/issues_run.ts draftHolds).
-// With a program open in this folder (a long goal worked round after round, features/speed/run_group.ts), an answer or direction also goes into
+// With a program open in this folder (a long goal worked round after round, plan/record.ts), an answer or direction also goes into
 // the program record's answers, where the driver's takeSteer writes, so the next round's planner reads it. A program part's question is answered
 // there only (the driver plans its follow-up; a hand resume would bypass the record). Not through .loki/HUMAN_INPUT.md: a local part runs in this
 // checkout and its own session would use that text up before the planner saw it.
@@ -177,9 +177,9 @@ async function answerReview(r: ReviewRun, o: { accept: boolean; text?: string },
   return 0;
 }
 /** Appends an answer or direction to the open program's record.answers (read fresh from disk, written, then read back to confirm). A live driver's
- *  own later writes keep it (run_group.ts writeProgram keeps answer rows on disk). The record path and the round that reads it, or why not. */
+ *  own later writes keep it (plan/record.ts writeProgram keeps answer rows on disk). The record path and the round that reads it, or why not. */
 export async function recordProgramAnswer(repoDir: string, text: string, source: string): Promise<{ path: string; wave: number } | string> {
-  const rg = await import("./speed/run_group.ts");
+  const rg = await import("../plan/record.ts");
   for (let i = 0; i < 3; i++) {
     const p = rg.openProgramFor(repoDir); if (!p) return "no program is open in this folder";
     const at = new Date().toISOString(), wave = p.rec.waves.length + 1;
@@ -192,7 +192,7 @@ export async function recordProgramAnswer(repoDir: string, text: string, source:
 /** A program part's run (its events read from the part's own folder when it ran in one, else this checkout): the part id and its question card. */
 async function programPartRun(repoDir: string, runId: string): Promise<{ part: string; card: QuestionCard | null; blocked: boolean } | null> {
   if (!existsSync(join(repoDir, ".loki", "milestones"))) return null; // no program record folder: nothing is loaded
-  const rg = await import("./speed/run_group.ts"), p = rg.openProgramFor(repoDir); if (!p || !rg.programRunIds(p.rec).has(runId)) return null;
+  const rg = await import("../plan/record.ts"), p = rg.openProgramFor(repoDir); if (!p || !rg.programRunIds(p.rec).has(runId)) return null;
   const x = p.rec.waves.flatMap((w) => Object.values(w.parts)).findLast((y) => y.run_id === runId)!;
   const evs = readEvents(eventsPath(x.worktree ? join(x.worktree, ".loki", "runs") : runsRoot(process.env, repoDir), runId));
   return { part: x.id, card: questionOf(evs), blocked: evs.findLast((e) => e.type === "run.completed")?.data.verdict === "SPEC_CONFLICT" || x.result?.verdict === "SPEC_CONFLICT" };
@@ -240,7 +240,7 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
     if (accept) { d.err(`loki answer: ${rv}`); return 2; }
   }
   if (!runId && !accept && text !== undefined && plainText(text) && existsSync(join(d.repoDir, ".loki", "milestones"))) {
-    const rg = await import("./speed/run_group.ts"), prog = rg.openProgramFor(d.repoDir);
+    const rg = await import("../plan/record.ts"), prog = rg.openProgramFor(d.repoDir);
     if (prog) {
       const r = await recordProgramAnswer(d.repoDir, plainText(text), "loki answer");
       if (typeof r === "string") { d.err(`loki answer: ${r}`); return 1; }

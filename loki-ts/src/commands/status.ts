@@ -15,7 +15,7 @@ export function otherFoldersLine(repoDir: string): string | null {
   return `Other folders: ${runs.length} live run${runs.length === 1 ? "" : "s"} of this repository: ${shown}${runs.length > 3 ? `, and ${runs.length - 3} more` : ""}`;
 }
 
-// A long goal run as a program (features/speed/run_group.ts ProgramRecord, .loki/milestones/<id>.json), for `loki status` (printed by
+// A long goal run as a program (plan/record.ts ProgramRecord, .loki/milestones/<id>.json), for `loki status` (printed by
 // commands/run_status.ts runModernStatus before the single-run lines). null when this folder holds no program record (a plain milestone record is
 // not one), so status output is then unchanged. Read only: never opens, stamps or writes the record. Never throws.
 export interface ProgramPartRow { id: string; wave: number; title: string; state: "done" | "running" | "held" | "lost" | "superseded" | "not started"; run_id: string | null; receipt: string | null;
@@ -30,7 +30,7 @@ export interface ProgramStatus {
   waiting_for: { reason: string; resets_at: string | null } | null;
   counts: Record<ProgramPartRow["state"], number>; parts: ProgramPartRow[];
   /** lines: every goal line in the record's order, whole, with the part and receipt that proved it or the reason it was dropped. */
-  acceptance: { proven: number; total: number; open: number; dropped: { id: string; text: string; reason: string | null }[]; lines: Pick<import("../features/speed/run_group.ts").AcceptanceLine, "id" | "text" | "state" | "proven_by" | "reason">[]; /** Checks the parts added for themselves, counted apart from the goal's own lines. Absent when there are none. */ part_checks?: { proven: number; total: number } };
+  acceptance: { proven: number; total: number; open: number; dropped: { id: string; text: string; reason: string | null }[]; lines: Pick<import("../plan/record.ts").AcceptanceLine, "id" | "text" | "state" | "proven_by" | "reason">[]; /** Checks the parts added for themselves, counted apart from the goal's own lines. Absent when there are none. */ part_checks?: { proven: number; total: number } };
   questions: ProgramQuestion[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
   elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string;
   /** The record's own words: what the program should be doing (stopped: only `loki start --program` with its goal goes on with it) and why it stopped or is held. `state`
@@ -40,6 +40,8 @@ export interface ProgramStatus {
   pull_request: { url: string; draft: boolean } | null;
   /** Fleet lane 10: present only for a program that changes several repositories. */
   repos?: ProgramRepoRow[]; held?: string | null;
+  /** #966: the goal ledger: every line shown, open or dropped with a person's agreement, the orders behind it, both plans, asks, days and dollars. */
+  ledger: import("../plan/ledger.ts").GoalLedger;
 }
 /** A part's label: the verdict its receipt holds, only when that receipt verifies (verifyReceipt, the check the program's driver counts a remote part by): signed by this
  *  machine's own key, or by one loki.yaml receipts.trusted_keys of this checkout lists. Anything else gives null: no receipt, unreadable, edited, its signature
@@ -61,15 +63,15 @@ const shq = (v: string): string => `'${v.replace(/'/g, "'\\''")}'`;
 export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): Promise<{ status: ProgramStatus; text: string } | null> {
   if (!existsSync(join(repoDir, ".loki", "milestones"))) return null; // no record folder: nothing is loaded
   try {
-    const rg = await import("../features/speed/run_group.ts"), ev = await import("../engine10/events.ts"), rs = await import("./run_status.ts");
+    const rg = await import("../plan/record.ts"), ev = await import("../engine10/events.ts"), rs = await import("./run_status.ts");
     let p = rg.openProgramFor(repoDir);
     if (!p) { // no open program (the one a bare start continues and an answer reaches): the newest finished or stopped one, so a goal that stopped never gives way to an older finished one
       const dir = join(repoDir, ".loki", "milestones"); let at = -1;
       for (const n of existsSync(dir) ? readdirSync(dir) : []) {
         if (!/^[0-9a-f]{16}\.json$/.test(n)) continue;
-        const path = join(dir, n); let r: Partial<import("../features/speed/run_group.ts").ProgramRecord> | null = null, m = 0;
+        const path = join(dir, n); let r: Partial<import("../plan/record.ts").ProgramRecord> | null = null, m = 0;
         try { r = JSON.parse(readFileSync(path, "utf8")); m = statSync(path).mtimeMs; } catch { continue; }
-        if (r && Array.isArray(r.waves) && Array.isArray(r.acceptance) && typeof r.goal === "string" && (r.complete === true || r.wanted === "stopped") && m > at) { at = m; p = { path, rec: r as import("../features/speed/run_group.ts").ProgramRecord }; }
+        if (r && Array.isArray(r.waves) && Array.isArray(r.acceptance) && typeof r.goal === "string" && (r.complete === true || r.wanted === "stopped") && m > at) { at = m; p = { path, rec: r as import("../plan/record.ts").ProgramRecord }; }
       }
     }
     if (!p) return null;
@@ -85,7 +87,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
     const rows: ProgramPartRow[] = [], questions: ProgramQuestion[] = [], waits: { reason: string; resets_at: string | null }[] = [];
     let usd = 0, measured = 0, costRuns = 0, firstStart = Infinity, lastStart = -Infinity, authAt = -Infinity;
     for (const w of rec.waves) for (const x of Object.values(w.parts)) {
-      const newest = rg.findPart(rec, x.id) === x, sup = (x as { superseded_by?: unknown }).superseded_by; // a part planned again in a later round, or re-scoped by the planner
+      const newest = rg.findPart(rec, x.id) === x, sup = x.superseded_by || (x.withdrawn ? "withdrawn" : null); // a part planned again in a later round, re-scoped by the planner, or taken back because the person changed the goal
       const state: ProgramPartRow["state"] = !newest || (typeof sup === "string" && sup) ? "superseded" : x.state === "done" ? "done" : x.state === "started" ? "running" : x.state === "held" ? "held" : x.state === "lost" ? "lost" : "not started";
       const startMs = x.started_at ? Date.parse(x.started_at) : NaN;
       if (Number.isFinite(startMs)) { firstStart = Math.min(firstStart, startMs); lastStart = Math.max(lastStart, startMs); }
@@ -126,8 +128,9 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       : state === "running" ? "Nothing to do. To steer it: loki answer --text \"<your direction>\" (the next round's planner reads it)."
       : state === "unknown" ? `It was opened on host ${ob.host}; check it there, or run loki start here to continue it on this machine.`
       : "Run loki start here: it continues the program.";
+    const lg = await import("../plan/ledger.ts"), ledger = lg.goalLedger(repoDir, rec, lg.judgedCosts(p.path), nowMs);
     const status: ProgramStatus = { program_id: id, goal: rec.goal, record: relative(repoDir, p.path), wave: rec.waves.length, state, waiting_for, counts, parts: rows, acceptance: { proven, total: acc.length, open, dropped, lines: goalLines, ...(acc !== all && checks.length ? { part_checks: { proven: checks.filter((l) => l.state === "proven").length, total: checks.length } } : {}) }, questions, answers: answers.length,
-      usd_so_far: measured ? usd : null, cost_measured: measured, cost_runs: costRuns, elapsed_s: elapsed, opened_by: { host: ob.host, pid: ob.pid, this_host: here, alive }, next, wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null,
+      usd_so_far: measured ? usd : null, cost_measured: measured, cost_runs: costRuns, elapsed_s: elapsed, opened_by: { host: ob.host, pid: ob.pid, this_host: here, alive }, ledger, next, wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null,
       pull_request: rec.publish?.url ? { url: rec.publish.url, draft: rec.publish.draft !== false } : null }; // not recorded as ready: a draft, as programPublish reads it
     if (rec.repos && Object.keys(rec.repos).length) { // fleet lane 10: each repository's own state
       const tipOf = (dir: string, b: string | null | undefined): string | null => { if (!b) return null; try { return safeGit(dir, ["rev-parse", "--verify", "-q", `refs/heads/${b}`]).trim() || null; } catch { return null; } };
@@ -155,6 +158,8 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       ...(acc !== all && checks.length ? [`  Checks the parts added for themselves: ${checks.filter((l) => l.state === "proven").length} of ${checks.length} proven`] : []),
       ...goalLines.map((l) => `    ${l.state} ${l.id}: ${l.text}${l.state === "dropped" ? ` (reason: ${l.reason ?? "none written"})` : l.proven_by ? ` (by part ${l.proven_by.part}, receipt ${l.proven_by.receipt})` : ""}`),
       ...(questions.length ? [`  Open questions (nobody has answered them; ${halted ? "start the goal again first, then answer" : "other parts go on"}):`, ...questions.map((q) => `    part ${q.part}: ${q.question}  Answer: ${q.answer_with}`)] : []),
+      ...lg.ledgerText(ledger, false).map((l) => `  ${l.trim()}`), // each line is above, with the order that proved it
+      ...(ledger.plan ? [`  Plan (${ledger.plan.depth.level}): for ${ledger.plan.product.for_whom}; the whole plan is in ${status.record.replace(/\.json$/, ".plan.md")}`] : []),
       ...(answers.length ? [`  Answers and directions given: ${answers.length} (the next round's planner reads them)`] : []),
       ...(status.pull_request && !status.repos ? [`  Pull request: ${status.pull_request.url} (${status.pull_request.draft ? "draft" : "ready for review"})`] : []), // several repositories: each one's is on its own line above
       `  Cost so far: ${cost}`,

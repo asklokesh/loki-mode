@@ -38,7 +38,7 @@ type O = Record<string, unknown>;
 const NOW = Date.parse("2026-12-19T12:00:00Z"), at = (min: number): string => new Date(NOW - min * 60_000).toISOString();
 const run = (id: string, label: string | null): O => ({ source_id: "0123456789abcdef", run_id: id, label, cost_usd: 1.25 });
 const part = (id: string, title: string, state: string, o: O = {}): O => ({ id, wave: 1, title, state, run_id: null, receipt: null, note: null, label: null, run: null, ...o });
-/** The notes below are the driver's own words (loki-ts/src/commands/issues_run.ts history, run_group.ts recoverProgram): written for a terminal, never shown as they are. */
+/** The notes below are the driver's own words (loki-ts/src/plan/driver.ts history, plan/record.ts recoverProgram): written for a terminal, never shown as they are. */
 const LANDED = "landed on loki/program-a1a1a1a1 at 3f2a1b9c0d1e (checks green on the merged tree)", NOT_LANDED = "VERIFIED on its own base but not landed: merge conflict in src/team.ts; a fix part rebuilds it next round", GONE = `its commit ${"3f2a1b9c".repeat(5)} is not in refs/heads/loki/program-a1a1a1a1`;
 const done = (id: string, title: string, o: O = {}): O => part(id, title, "done", { note: LANDED, run_id: `e10-${id}`, receipt: `.loki/runs/e10-${id}/receipt.json`, label: "VERIFIED", run: run(`e10-${id}`, "VERIFIED"), ...o });
 const line = (id: string, text: string, state: string, by: string | null = null, reason: string | null = null): O => ({ id, text, state, proven_by: by ? { part: by, receipt: `.loki/runs/e10-${by}/receipt.json` } : null, reason });
@@ -170,7 +170,7 @@ else await leg("G17 the real route's answer has every field the fixed data here 
   try {
     process.env["HOME"] = join(t, "home"); const web = join(t, "web"), bin = join(t, "loki"), LK = join(ROOT, "loki-ts/src"); for (const d of [join(t, "home/.loki/dashboard"), web, join(t, "hub")]) mkdirSync(d, { recursive: true });
     for (const d of [web, join(t, "hub")]) execFileSync("git", ["init", "-q", d]); writeFileSync(join(t, "home/.loki/dashboard/projects.json"), JSON.stringify({ projects: { web: { path: web } } })); writeFileSync(bin, `#!/bin/sh\nexec bun --no-env-file --config=/dev/null "${join(LK, "cli.ts")}" "$@"\n`, { mode: 0o755 });
-    const rg = await import(join(LK, "features/speed/run_group.ts")), { createApp } = await import(join(CP, "src/server/app.ts")), p = rg.openProgram(web, "Let teams share one account. Owners invite people.");
+    const rg = await import(join(LK, "plan/record.ts")), { createApp } = await import(join(CP, "src/server/app.ts")), p = rg.openProgram(web, "Let teams share one account. Owners invite people.");
     rg.addAcceptance(p, 1, [{ text: "Each team sees only its own settings" }, { text: "An owner can invite a person by email" }]); rg.addProgramWave(p, [{ id: "p1", title: "Store each team's own settings", slice: "x" }, { id: "p2", title: "Invite people by email", slice: "x" }]); rg.startPart(p, "p1", { run_id: "e10-p1", worktree: null });
     Object.assign(rg.findPart(p.rec, "p1"), { state: "done", result: { verdict: "VERIFIED", rc: 0, head_sha: null, receipt: ".loki/runs/e10-p1/receipt.json" } }); rg.proveLine(p, p.rec.acceptance[0].id, { part: "p1", receipt: ".loki/runs/e10-p1/receipt.json" }); p.rec.wanted = "running"; rg.writeProgram(p.path, p.rec);
     const app = createApp({ dbPath: join(t, "control.db"), repoDir: join(t, "hub"), answerDir: join(t, "answers"), loopbackOnly: true, startBin: bin }), id = p.rec.spec_sha256.slice(0, 16);

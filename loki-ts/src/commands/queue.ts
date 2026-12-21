@@ -887,7 +887,7 @@ export function itemPlace(lokiDir: string, item: { id: string; repo: string | nu
 export interface PartPrep { wt: string; runId: string; fetched: string; slice: string; logName: string; env: NodeJS.ProcessEnv; origin: string; names: { key: string; branch: string; evidence: string }; ident: string[]; record: string; git: string }
 export async function preparePart(item: { id: string; ref: string; request: Record<string, unknown> | null }, lokiDir: string, env: NodeJS.ProcessEnv): Promise<PartPrep | { fail: string }> {
   const { PART_REF_RE, partOriginOk } = await import("../../../packages/control-plane/src/server/routes/queue.ts");
-  const ir = await import("./issues_run.ts"), gi = await import("../util/group_integrate.ts"), rq = item.request ?? {}, m = PART_REF_RE.exec(item.ref);
+  const ir = await import("./issues_run.ts"), gi = await import("../util/group_integrate.ts"), { partRunEnv } = await import("../plan/driver.ts"), rq = item.request ?? {}, m = PART_REF_RE.exec(item.ref);
   const issue = rq.issue as { title?: unknown; body?: unknown } | undefined, runId = rq.run_id, origin = rq.origin;
   if (!m || !partOriginOk(origin) || typeof runId !== "string" || !/^e10-[A-Za-z0-9-]{1,80}$/.test(runId) || typeof rq.slice !== "string" || typeof issue?.title !== "string" || typeof issue.body !== "string" || typeof rq.provider !== "string") return { fail: "not a part item this worker can run (its ref or request is malformed); not run" };
   const names = gi.attemptNames(m[1]!, m[2]!, Number(m[3])), clone = join(lokiDir, "parts", createHash("sha256").update(origin).digest("hex").slice(0, 16));
@@ -909,7 +909,7 @@ export async function preparePart(item: { id: string; ref: string; request: Reco
   let wt: string; try { wt = ir.makeWorktrees(clone, { managed: mb }).create(runId, fetched); } catch (e) { return { fail: `could not make the part's worktree: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}` }; }
   const file = join(mb.record, "parts", `${runId}.json`);
   try { mkdirSync(join(mb.record, "parts"), { recursive: true }); writeFileSync(file, JSON.stringify({ title: issue.title, body: issue.body }, null, 2) + "\n"); } catch (e) { return { fail: `could not write the part's issue file: ${e instanceof Error ? e.message : String(e)}` }; }
-  const partEnv = { ...ir.partRunEnv({ ...idn.env }, { progId: `prog-${m[1]}`, key: m[1]!, provider: rq.provider }), [ir.PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file };
+  const partEnv = { ...partRunEnv({ ...idn.env }, { progId: `prog-${m[1]}`, key: m[1]!, provider: rq.provider }), [ir.PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file };
   return { wt, runId, fetched, slice: rq.slice, logName: `program-${m[1]}-${m[2]}-${m[3]}`, env: partEnv, origin, names, ident: ["-c", `user.name=${idn.name}`, "-c", `user.email=${idn.email}`], record: mb.record, git: mb.git };
 }
 /** Fleet lane 5: whether a part's run is waiting out a provider usage limit right now (its newest event is session.waiting with reason usage_limit), and
@@ -1184,7 +1184,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         const pe = o.ci.env ?? process.env, verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
         // A usage limit or an expired login is not a result: the lease goes back as a non-counting event with the reset time (A0.6), so the item, and
         // other tenants' work, is not pinned to this worker while it waits; the driver keeps waiting on the item and counts nothing as failed.
-        const ps = waitSeen !== null ? { kind: "wait" as const, held: false, line: "the provider usage limit was reached during the run" } : await (await import("./issues_run.ts")).partStop(part.wt, res, t0);
+        const ps = waitSeen !== null ? { kind: "wait" as const, held: false, line: "the provider usage limit was reached during the run" } : await (await import("../plan/driver.ts")).partStop(part.wt, res, t0);
         if (ps?.kind === "wait") {
           const resetsAt = waitSeen || (await providerWaitOf(part.wt, part.runId)).resetsAt;
           try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/release`, { lease_token: token, provider_wait: true, reason: ps.line, ...(resetsAt ? { not_before: resetsAt } : {}) }); } catch { /* the lease expires */ }

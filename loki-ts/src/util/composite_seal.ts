@@ -147,7 +147,7 @@ export function compositeLines(c: Record<string, unknown>): string[] {
   return out;
 }
 
-// ---- the composite statement of a program over several repositories (commands/issues_run.ts programAccount) ----
+// ---- the composite statement of a program over several repositories (plan/driver.ts programAccount) ----
 // One signed statement for every pull request of one goal: each step in the order it is merged and deployed in, with its branch and head, its own label and
 // the receipts that prove it; the checks that ran with several repositories side by side; and the calls between them that no such check covers. The label is
 // recomputed from those rows by whoever verifies it, and is never higher than the weakest of them.

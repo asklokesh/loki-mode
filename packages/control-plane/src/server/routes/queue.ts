@@ -25,7 +25,7 @@ import { loadEvents } from "../runs.ts";
 export const queueOn = (env: Record<string, string | undefined>): boolean => (env.LOKI_QUEUE ?? "").trim().toLowerCase() === "control";
 
 // HUB-QUEUE: "answer" is a BLOCKED answer saved on the Hub for a run that ran elsewhere; the worker of its repository runs `loki answer <run>`.
-// F5 (#828): "part" is one attempt of one part of a program whose driver runs on another machine (loki-ts/src/commands/issues_run.ts startProgram, remote).
+// F5 (#828): "part" is one attempt of one part of a program whose driver runs on another machine (loki-ts/src/plan/driver.ts startProgram, remote).
 export const KINDS = ["start", "trigger.job", "task", "answer", "part"] as const;
 /** What a lease takes when it names no kinds: never a B2 campaign task, which only `loki queue campaign work` runs. */
 const DEFAULT_LEASE_KINDS = ["start", "trigger.job"] as const;

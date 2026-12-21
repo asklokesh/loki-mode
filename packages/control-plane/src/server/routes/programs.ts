@@ -8,7 +8,7 @@
 //                                  A folder that is slow, fails or holds a damaged record is in skipped with its sentence; it never holds the others up.
 // GET  /v1/programs/:id            that Goal, and on each part `run`: the Hub's own row for the part's run, or null. ?repo=<name> when two folders hold the same goal.
 // POST /v1/programs/:id/steer      { text, repo? }: one direction. While the goal's driver is the only run in the folder: the inbox `loki steer` writes, read before the
-//                                  next round (run_group.ts takeSteer). Else the goal's record, where `loki answer` puts one: a single run would empty the inbox first.
+//                                  next round (plan/record.ts takeSteer). Else the goal's record, where `loki answer` puts one: a single run would empty the inbox first.
 // POST /v1/programs/:id/answer     { run_id, text } or { run_id, decide: true }: a part's question, answered in the goal's record as `loki answer <run>` does. The
 //                                  run's own answer route cannot do it: it leaves a file only `loki answer` in a single run's folder reads, and no part is resumed by hand.
 // POST /v1/programs/:id/stop       { repo? }: marks the goal stopped in its record, as `loki stop` does. No process is signalled: the driver reads it before the next part.
@@ -24,7 +24,7 @@ import type { Context } from "hono";
 import { openProgramRecords, setProgramFields } from "../../../../../loki-ts/src/commands/control.ts";
 import { DECIDE_ANSWER } from "../../../../../loki-ts/src/engine10/events.ts";
 import { recordProgramAnswer } from "../../../../../loki-ts/src/features/blocked_answer.ts";
-import { programRecordPath, programRunIds, type ProgramRecord } from "../../../../../loki-ts/src/features/speed/run_group.ts";
+import { programRecordPath, programRunIds, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { registeredCheckouts } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { liveRuns } from "../../../../../loki-ts/src/util/run_control.ts";

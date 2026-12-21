@@ -126,6 +126,45 @@ printf '%s
 ' "$LARGE" | grep -q '^long triage=false .* class=implement$' \
     && ok "one large rule: 4 checklist items or a 4000+ character body alone is no longer large (runs)" || bad "one large rule: a triage-only size rule is still in effect"
 
+# 1c. INTAKE JOB (#971): the understand answer carries the job kind and size, checked by code; the size is the run's size, and the word rule stands in only when
+#     no model answered. The model is a stub in this process. Planted: hold sizeOfJob at "normal" for S, IJ1 and IJ3 fail; let startIssueEpic read the rule, IJ4 fails.
+JOB="$(ROOT="$ROOT" PT="$T/job" LOKI_JUDGE=on bun --no-env-file --config=/dev/null -e '
+const r = process.env.ROOT + "/loki-ts/src/", PT = process.env.PT, fs = require("node:fs"), j = (v) => JSON.stringify(v);
+const ic = await import(r + "util/intent_card.ts"), sz = await import(r + "engine10/sizing.ts"), pl = await import(r + "engine10/stages/plan.ts"), oc = await import(r + "features/opus_consult.ts"), ir = await import(r + "commands/issues_run.ts");
+const U = (more) => ({ size: "small", title: "t", acceptance: [{ line: "a", source: "stated" }], assumptions: [], contradictions: [], questions: [], not_here: null, ...more });
+const job = (kind, size, reason = "it moves every service") => ({ kind, size, reason });
+const read = (x) => { const u = ic.understandOf(U(x ? { job: x } : {})); return u.size + ":" + (u.job ? u.job.kind + "/" + u.job.size : "none"); };
+console.log("IJ1 " + [read(job("transformation", "XL")), read(job("change", "S")), read(job("change", "M")), read(job("change", "L")), read(job("epic", "L")), read(job("change", "XXL")), read({ kind: "change", size: "L" }), read(null)].join(" "));
+const J = (size, more = {}) => sz.judgedSizeOf({ size, plan_or_skip: "plan", reason: "r", ...more });
+console.log("IJ2 " + [/Start it with --program/.test(sz.splitSuggestion(J("large", { program: true, job: job("transformation", "XL") }))), /Start it with --split/.test(sz.splitSuggestion(J("large", { job: job("change", "L") }))), sz.hardReason("normal", { files: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"] }, "a.ts b.ts c.ts d.ts e.ts", true), sz.hardReason("normal", { files: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"] }, "a.ts b.ts c.ts d.ts e.ts") !== null].join(" "));
+// IJ3: one call asks the measured question and the job together; a short request read as XL is large, though the word rule says small
+fs.mkdirSync(PT + "/repo", { recursive: true }); const g = (...a) => require("node:child_process").execFileSync("git", ["-C", PT + "/repo", ...a], { stdio: "ignore" });
+g("init", "-q"); fs.writeFileSync(PT + "/repo/a.ts", "export const a = 1;\n"); g("add", "a.ts"); g("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "b");
+let prompts = [], say = null; oc.__setJudgeCallForTests(async (_s, p) => { prompts.push(p); return say ? { text: j(say), usd: 0.01, outcome: "ok" } : { text: null, usd: 0, outcome: "error" }; });
+const TASK = "Move the billing service to Go"; say = U({ job: job("transformation", "XL") });
+const got = await pl.understandAtStart({ runDir: PT + "/run1", repoDir: PT + "/repo", runId: "e10-x" }, TASK);
+console.log("IJ3 " + [prompts.length, prompts[0].includes(ic.UNDERSTAND_QUESTION) && prompts[0].includes(ic.JOB_ASK), got.answer.size, got.answer.job.kind, sz.sizeTask(TASK, { files: ["a.ts"], entries: [], truncated: false }, { runners: ["bun"], tests: [] }).size].join(" "));
+// IJ4: an issue split up front is decided by the model: a plain sentence read as L is split; a list the word rule calls large and the model reads as S is not; no answer falls back to the rule
+const listed = "## Solution\n1. a\n2. b\n3. c\n4. d\n\n## Acceptance Criteria\n- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d", outc = [];
+for (const [k, title, body, ans] of [["plain", "Move billing to Go", "", U({ job: job("transformation", "L") })], ["list", "Tidy", listed, U({ job: job("change", "S") })], ["norule", "Tidy", "", null], ["rule", "Tidy", listed, null]]) {
+  const runDir = PT + "/ep-" + k; fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(runDir + "/issue.json", j({ provider: "github", repo: "acme/x", number: 3, title, body, labels: [] })); say = ans; let asked = 0;
+  const rc = await ir.startIssueEpic({ repoDir: PT + "/repo", runDir, noPr: true, provider: "claude", env: { LOKI_DIR: PT + "/repo/.loki" }, inject: { decompose: async () => { asked++; return "no"; }, out: () => {}, err: () => {} } });
+  outc.push(k + ":" + (asked > 0 ? "split-asked" : "whole") + ":" + rc);
+}
+console.log("IJ4 " + outc.join(" "));
+// IJ5: what the stored runs say: the size read before the build, and the word rule, against the files the change touched
+const runs = PT + "/runs", put = (id, size, task, files) => { fs.mkdirSync(runs + "/" + id, { recursive: true }); fs.writeFileSync(runs + "/" + id + "/judged-size.json", j({ size, plan_or_skip: "skip", reason: "r" })); fs.writeFileSync(runs + "/" + id + "/repomap.json", j({ files: ["a.ts"], entries: [], truncated: false })); fs.writeFileSync(runs + "/" + id + "/receipt.json", j({ context: { changed_files: files } })); new ev.EventLog(runs + "/" + id + "/events.jsonl", id).append("stage.completed", "intake", { task }); };
+const ev = await import(r + "engine10/events.ts"); put("e1", "large", "Move billing to Go", 14); put("e2", "small", "Fix a.ts", 1); put("e3", "small", "x", 0);
+const a = sz.sizingAgreement(runs); console.log("IJ5 " + [a.runs, a.model_agrees, a.rule_agrees].join(" "));
+' 2>&1)"
+printf '%s\n' "$JOB" | sed 's/^/    job: /'
+grep -qxF 'IJ1 large:transformation/XL small:change/S normal:change/M large:change/L small:none small:none small:none small:none' <<< "$JOB" \
+    && ok "job IJ1: the job answer is checked (kind, size S to XL, a reason) and its size is the run's; an answer outside the lists is no answer" || bad "job IJ1: $(grep '^IJ1' <<< "$JOB")"
+grep -qxF 'IJ2 true true  true' <<< "$JOB" && ok "job IJ2: an XL text goal is pointed at --program and an L one at --split; with a model reading the named-files rule no longer calls a task hard, without one it does" || bad "job IJ2: $(grep '^IJ2' <<< "$JOB")"
+grep -qxF 'IJ3 1 true large transformation small' <<< "$JOB" && ok "job IJ3: one call asks the measured question and the job; a six-word request for a big change is large where the word rule says small" || bad "job IJ3: $(grep '^IJ3' <<< "$JOB")"
+grep -qxF 'IJ4 plain:split-asked:null list:whole:null norule:whole:null rule:split-asked:null' <<< "$JOB" && ok "job IJ4: whether an issue is split up front follows the model's reading; the word rule decides only when no answer came" || bad "job IJ4: $(grep '^IJ4' <<< "$JOB")"
+grep -qxF 'IJ5 2 2 1' <<< "$JOB" && ok "job IJ5: the stored-run measure counts a run only when its receipt names changed files, and scores the model's size and the word rule against them" || bad "job IJ5: $(grep '^IJ5' <<< "$JOB")"
+
 # 2. overrides
 ov="$(printf '[{"id":1,"title":"Make onboarding better","labels":["loki:implement"]},{"id":2,"title":"Add multiply(a, b) to calc.ts","labels":[{"name":"loki:human"}]}]' | bash "$ROOT/bin/loki" internal triage --repo-dir "$REPO" 2>&1)"
 has "override: loki:implement label forces implement" "$ov" '"id":1,"class":"implement","reason":"label loki:implement"'

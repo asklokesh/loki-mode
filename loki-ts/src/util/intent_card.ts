@@ -193,6 +193,29 @@ What done looks like:
 
 Before the JSON, write at most five short sentences on what you read. Then the JSON object on one line, in this shape:
 {"size":"small"|"normal"|"large","title":"...","acceptance":[{"line":"...","source":"stated"|"implied"|"added","from":"quote, file or rule; empty for added"}],"assumptions":[{"assumption":"...","evidence":"... or none"}],"contradictions":[{"between":"...","detail":"..."}],"questions":[{"question":"...","choices":["...","..."],"default":"one of the choices","default_reason":"...","blocks":true|false}],"not_here":null|{"reason":"...","evidence":"..."}}`;
+/** INTAKE JOB (#971): the kind and size of the work, asked with the understand question and never inside its measured text (UNDERSTAND_QUESTION keeps its own
+ *  check). The size is the run's size: the word rule (engine10/sizing.ts sizeTask) is read only when the call gave no usable answer. */
+export const JOB_KINDS = ["change", "new_product", "transformation", "multi_repository"] as const;
+export const JOB_SIZES = ["S", "M", "L", "XL"] as const;
+export type JobKind = (typeof JOB_KINDS)[number];
+export type JobSize = (typeof JOB_SIZES)[number];
+export interface JobRead { kind: JobKind; size: JobSize; reason: string }
+export const JOB_ASK = `Add one more key to the same JSON object, "job": what kind of work this is and how large. Judge both from what the request asks for and what the repository holds, never from how long the request is: a short request can be a big change, and a long one a small fix.
+- kind: change (a feature or a fix in this product), new_product (a product that is not here yet), transformation (existing behaviour moved to another language, framework or system), multi_repository (one change that needs several repositories).
+- size: S (one file or one focused edit), M (one package), L (several packages, or one whole service), XL (several repositories, a new product, or the move of a system).
+- reason: one sentence naming what in the request or the repository decided the size.
+In this shape: "job":{"kind":"change"|"new_product"|"transformation"|"multi_repository","size":"S"|"M"|"L"|"XL","reason":"..."}`;
+/** The checked job answer, or null: a kind or size outside the lists, or no reason, is no answer. Pure. */
+export function jobOf(v: unknown): JobRead | null {
+  const o = v as Record<string, unknown> | null | undefined;
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+  const kind = JOB_KINDS.find((k) => k === o["kind"]);
+  const size = JOB_SIZES.find((k) => k === o["size"]);
+  const reason = typeof o["reason"] === "string" ? o["reason"].replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) : "";
+  return kind && size && reason ? { kind, size, reason } : null;
+}
+/** The size word the stages read, from the job's size. XL is large too: what is different about it is that one run is not the way to build it. */
+export const sizeOfJob = (s: JobSize): "small" | "normal" | "large" => (s === "S" ? "small" : s === "M" ? "normal" : "large");
 export type AcceptanceSource = "stated" | "implied" | "added";
 export interface UnderstandQuestion { question: string; choices: string[]; default: string; default_reason: string; blocks: boolean }
 /** The checked answer (check P1's validator, scripts/understand_schema.py, ported). */
@@ -203,6 +226,8 @@ export interface Understanding {
   contradictions: { between: string; detail: string }[];
   questions: UnderstandQuestion[];
   not_here: { reason: string; evidence: string } | null;
+  /** #971: absent when the answer had none, or one that does not check. */
+  job?: JobRead;
 }
 const S = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 /** The checked answer, or null (unjudged). A wrong core field is null; a malformed list item is dropped; questions past three are dropped. Pure. */
@@ -223,7 +248,8 @@ export function understandOf(v: unknown): Understanding | null {
   }).slice(0, 3);
   const nh = o["not_here"] as Record<string, unknown> | null | undefined;
   const not_here = nh && typeof nh === "object" && !Array.isArray(nh) && S(nh["reason"]) ? { reason: S(nh["reason"]), evidence: S(nh["evidence"]) } : null;
-  return { size, title: S(o["title"]).slice(0, 70), acceptance, assumptions, contradictions, questions, not_here };
+  const job = jobOf(o["job"]);
+  return { size: job ? sizeOfJob(job.size) : size, title: S(o["title"]).slice(0, 70), acceptance, assumptions, contradictions, questions, not_here, ...(job ? { job } : {}) };
 }
 /** The index of a question's default among its choices (exact, then case-insensitive, then a choice that starts with it), or null when it names none. Pure. */
 export function defaultIndex(q: Pick<UnderstandQuestion, "choices" | "default">): number | null {
