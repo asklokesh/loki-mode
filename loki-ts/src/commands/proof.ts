@@ -18,6 +18,7 @@ import { lokiDir } from "../util/paths.ts";
 import { run } from "../util/shell.ts";
 import { BOLD, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
 import { main as verifyRunMain, verifyReceipt } from "../engine10/verify_cmd.ts";
+import { currentLabel } from "../engine10/types.ts";
 import { runIdGuard } from "../features/receipt_dsse.ts";
 import { buildAuditBundle, buildReceiptBundle, commitsInRange, receiptsInRange } from "../util/receipt_bundle.ts";
 import { runSecureScan } from "../util/secure_scan.ts";
@@ -112,7 +113,7 @@ function receiptRows(): ReceiptRow[] {
     let sealed: string | null = null;
     try { sealed = statSync(rp).mtime.toISOString(); } catch { /* none */ }
     const usd = obj(d["cost"])["usd"];
-    rows.push({ id, verdict: typeof d["verdict"] === "string" ? d["verdict"] : null, sealed, cost_usd: typeof usd === "number" ? usd : null });
+    rows.push({ id, verdict: typeof d["verdict"] === "string" ? currentLabel(d["verdict"]) : null, sealed, cost_usd: typeof usd === "number" ? usd : null });
   }
   return rows.sort((x, y) => ((x.sealed ?? "") === (y.sealed ?? "") ? (x.id < y.id ? 1 : -1) : (x.sealed ?? "") < (y.sealed ?? "") ? 1 : -1));
 }

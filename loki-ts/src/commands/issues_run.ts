@@ -1394,10 +1394,10 @@ async function programStateOf(repoDir: string, progRef: string, rec: import("../
     oracleNote = `${rec.oracle.files.map((f) => f.path).join(", ")} sealed at ${rec.oracle.commit.slice(0, 12)}; ${os.reason ?? "shown to test the old code"}; ${green ? `green on the final tree with the old files removed (${fc!.command})` : fc ? `exit ${fc.exit_code} on the final tree with the old files removed (${fc.command})` : "not run on the final tree"}`;
   }
   const state: import("./issues_epic.ts").ProgramState = {
-    parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: x.result?.verdict ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
+    parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: (x.result?.verdict ? currentLabel(x.result.verdict) : null) ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
       pr: null, cost: x.closing ? "-" : typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: !x.closing && typeof x.usd === "number" ? x.usd : null, /* the closing check runs no session */ landed: x.state === "done", superseded_by: x.superseded_by ?? null, lines: x.lines ?? [], receipt: x.result?.receipt ?? null, ...(x.closing ? { closing: true } : {}) })),
     acceptance: rec.acceptance.map((l) => ({ id: l.id, text: l.text, state: lineProven(l) ? "proven" : l.state === "proven" ? "open" : l.state, proven_by: lineProven(l) ? l.proven_by?.receipt ?? null : null, reason: l.reason })),
-    oracle, closing: closing ? { id: closing.id, outcome: closing.result?.verdict ?? "NOT RUN", integrated, receipt: closing.result?.receipt ?? null } : null,
+    oracle, closing: closing ? { id: closing.id, outcome: currentLabel(closing.result?.verdict ?? "NOT RUN"), integrated, receipt: closing.result?.receipt ?? null } : null,
     complete: o.complete ?? rec.complete, uncovered: rg.inventoryAccount(rec).uncovered, stopped: o.stopped, nothingToCompare: nothing };
   return { state, oracleNote, closingId: closing?.id ?? null };
 }

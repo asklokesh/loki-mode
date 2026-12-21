@@ -626,20 +626,22 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     let n = 0; const rd = await rc.refreshOutcomes(down.d, { gh: () => { n++; return { ok: false, out: "" }; } });
     eq([rd.read, /#3, #2 could not be read.*not tried/.test(rd.failed ?? ""), n >= 1 && !existsSync(join(down.dir, "outcomes.jsonl")), n <= 2 * 2], [0, true, true, true], "gh down");
   });
-  await leg("O11 per label, pull requests are counted, not runs: two runs of one pull request are one; merged, closed, open and reverted are counted apart; a row with no stored outcome is counted as unread, never in a label", async () => {
+  await leg("O11 per label, pull requests are counted, not runs: two runs of one pull request are one; merged, closed, open and reverted are counted apart; a row with no stored outcome is counted as unread, never in a label; a retired word counts under today's", async () => {
     const { d, dir } = seedRecord("o11", [
       { id: "e10-o11a", url: "https://github.com/acme/o11/pull/1", verdict: "NOT_PROVEN" }, { id: "e10-o11b", url: "https://github.com/acme/o11/pull/1", verdict: "VERIFIED" },
       { id: "e10-o11c", url: "https://github.com/acme/o11/pull/2", verdict: "VERIFIED" }, { id: "e10-o11d", url: "https://github.com/acme/o11/pull/3", verdict: "VERIFIED" }, { id: "e10-o11e", url: "https://github.com/acme/o11/pull/4", verdict: "NOT_PROVEN" },
+      { id: "e10-o11f", url: "https://github.com/acme/o11/pull/5", verdict: "PARTIAL" }, { id: "e10-o11g", url: "https://github.com/acme/o11/pull/6", verdict: "NOT_PROVEN" },
     ]);
     const base = { v: 1, delivered_head: null, final_head: H, edit: { kind: "unknown", commits: null, base_merges: null, files: null, added: null, deleted: null, names: [] }, checks: null };
     const put = (run: string, pr: number, verdict: string, state: string, reverted: unknown) => rr.appendOutcome(dir, { ...base, run_id: run, pr_url: `https://github.com/acme/o11/pull/${pr}`, read_at: "2026-12-02T00:00:00Z", verdict, state, merged_at: state === "merged" ? "2026-12-01T00:00:00Z" : null, reverted });
     put("e10-o11a", 1, "NOT_PROVEN", "merged", false); put("e10-o11b", 1, "VERIFIED", "merged", false); put("e10-o11c", 2, "VERIFIED", "merged", { sha: R }); put("e10-o11d", 3, "VERIFIED", "closed", null);
+    put("e10-o11f", 5, "PARTIAL", "merged", false); put("e10-o11g", 6, "NOT_PROVEN", "closed", null); // one written before 12.1: the same label under its old word
     const lines: string[] = [], js: string[] = [];
     await rc.runOutcomes(false, false, { repoDir: d, out: (s: string) => lines.push(s) });
     await rc.runOutcomes(true, false, { repoDir: d, out: (s: string) => js.push(s) });
     const j = JSON.parse(js.join("")) as { labels: Record<string, unknown>; unread: number };
-    eq([lines.join("").includes("VERIFIED: 3 pull requests, 2 merged, 1 closed unmerged, 0 open, 1 reverted\n"), j.labels, j.unread],
-      [true, { VERIFIED: { prs: 3, merged: 2, closed: 1, open: 0, reverted: 1 } }, 1], `table ${lines.join("")}`);
+    eq([lines.join("").includes("VERIFIED: 3 pull requests, 2 merged, 1 closed unmerged, 0 open, 1 reverted\n") && lines.join("").includes("NOT PROVEN: 2 pull requests, 1 merged,") && !lines.join("").includes("PARTIAL"), j.labels["VERIFIED"], j.labels["NOT_PROVEN"], Object.keys(j.labels).length, j.unread],
+      [true, { prs: 3, merged: 2, closed: 1, open: 0, reverted: 1 }, { prs: 2, merged: 1, closed: 1, open: 0, reverted: 0 }, 2, 1], `table ${lines.join("")}`);
   });
   await leg("O7 loki runs --outcomes: one line per pull request in plain words; --json carries the rows; --no-refresh makes no gh call", async () => {
     const { d } = seedRecord("o7", [{ id: "e10-o7", url: "https://github.com/acme/o7/pull/8", verdict: "VERIFIED", head: D }]);
