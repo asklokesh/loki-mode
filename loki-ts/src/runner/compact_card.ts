@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { maskForModel } from "../util/redact.ts";
 
 export const TASK_CARD_ENV = "LOKI_E10_TASK_CARD", CARD_BASE_ENV = "LOKI_E10_CARD_BASE", CARD_RUN_DIR_ENV = "LOKI_E10_CARD_RUN_DIR";
 export const CARD_MAX_CHARS = 2000;
@@ -63,7 +64,7 @@ export function createCompactCardHook(cwd: string, env: Readonly<Record<string, 
   const card = env[TASK_CARD_ENV] ?? "", base = env[CARD_BASE_ENV], runDir = env[CARD_RUN_DIR_ENV];
   return async (input: { hook_event_name?: string; source?: string }): Promise<Record<string, unknown>> => {
     if (input.source !== "compact" || !card) return {};
-    const text = `${card}\n\n${progressBlock(cwd, base, runDir)}`;
+    const text = maskForModel(`${card}\n\n${progressBlock(cwd, base, runDir)}`); // #741: a hook puts it into the session past the brief's gate
     marker(cwd, { kind: "card_injected", chars: text.length, card_sha: createHash("sha256").update(card).digest("hex").slice(0, 16) });
     return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } };
   };

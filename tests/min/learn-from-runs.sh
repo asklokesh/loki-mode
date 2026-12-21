@@ -77,7 +77,7 @@
 #   9. pr_lessons.ts runScore: return the shared-word score without a file overlap (the other-file lesson is injected).
 #  10. pr_lessons.ts retrieveLessons: drop `l.kind !== "receipt"` (the receipt fact reaches the brief).
 #  11. pr_lessons.ts RUN_LESSON_CAP: 1200 (the 400-byte cap check fails).
-#  12. runner/stop_checks.ts createStopChecksHook: drop the recordStopBlock call (no stop lesson).
+#  12. runner/stop_checks.ts createStopChecksHook: drop the recordStopBlock call (no stop lesson); drop its maskOutbound (told false).
 #  13. pr_lessons.ts workedExampleFor: drop the EXAMPLE_MIN_JACCARD test (the low-Jaccard task gets an example).
 #  14. pr_lessons.ts runScore: score a spec conflict on its fixed text plus its reasons (the boilerplate probe gets it).
 #  15. pr_lessons.ts takeStopBlocks: take every line, not only this run's (another run's line is consumed).
@@ -271,7 +271,7 @@ fs.writeFileSync(p, [{ at: "2000-01-01T00:00:00.000Z", run_id: "e10-dead", name:
 process.env.LOKI_E10_RUN_ID = "e10-stop-1";
 const hook = SC.createStopChecksHook({ checks: [{ cwd: d, cmd: "sh", args: ["-c", "echo FAILED tests/test_conventions.py::test_registered - AssertionError: key AKIAABCDEFGHIJKLMNOP; exit 1"], name: "pytest:tests/test_conventions.py" }], rounds: 1, budgetS: 20, repoDir: d, baseSha: "HEAD" });
 const r = await hook({}, undefined, {});
-console.log("stop decision", r.decision ?? "none", "| file lines", lines().length, "| redacted", !fs.readFileSync(p, "utf8").includes("AKIAABCDEFGHIJKLMNOP"));
+console.log("stop decision", r.decision ?? "none", "| file lines", lines().length, "| redacted", !fs.readFileSync(p, "utf8").includes("AKIAABCDEFGHIJKLMNOP"), "| told", String(r.reason).includes("key [REDACTED:AWS_KEY]") && !String(r.reason).includes("AKIAABCDEFGHIJKLMNOP"));
 L.learnFromRun(d, "e10-stop-1", [{ type: "run.started", stage: null, data: {}, ts: new Date().toISOString() }], "VERIFIED");
 const ls = L.loadLessons(d).filter((l) => l.kind === "run");
 console.log("stop lessons", JSON.stringify(ls.map((l) => [l.category, l.text, l.subs.map((s) => s.text), l.files])));
@@ -285,7 +285,7 @@ for (let i = 0; i < 400; i++) SC.recordStopBlock(d, "pytest:tests/a_test.py", "y
 console.log("stop capped", fs.statSync(p).size <= SC.STOP_BLOCKS_MAX_BYTES + 512, "| recording off wrote", lines().some((x) => x.includes("e10-noisy")));
 ' 2>&1)"
 printf '%s\n' "$S" | sed 's/^/    /' | cut -c1-260
-has "stop: a failing stop check blocks the stop and is recorded next to the other runs' lines" "$S" "stop decision block | file lines 3 | redacted true"
+has "stop: a failing stop check blocks the stop and is recorded next to the other runs' lines; the session is told what the check printed without the key in it (#741)" "$S" "stop decision block | file lines 3 | redacted true | told true"
 has "stop: the blocked check becomes a check-failed lesson named by its verify check name" "$S" '"check-failed","Check pytest:tests/test_conventions.py failed'
 has "stop: its sub-lesson says it blocked the session stop" "$S" "blocked the session stop: "
 has "stop: only this run's lines are taken; another run's recent line stays, a stale one is dropped" "$S" 'stop left ["e10-other"] | learned other or stale false'

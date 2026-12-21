@@ -1551,14 +1551,18 @@ const card = cc.taskCardText({ title: "Fix the pager", asks: Array.from({ length
 const base = (await import("node:child_process")).execSync("git -C " + process.env.CCG + " rev-parse HEAD").toString().trim();
 const env = { LOKI_E10_TASK_CARD: card, LOKI_E10_CARD_BASE: base, LOKI_E10_CARD_RUN_DIR: process.env.CCR };
 const h = cc.createCompactCardHook(process.env.CCG, env), pc = cc.createPostCompactRecordHook(process.env.CCG, env);
+const tok = "gh" + "p_" + "Zq8Wv7Ut6Sr5Qp4On3Ml2Kj1Ih0Gf9Ed8Cb7", said = JSON.stringify(await cc.createCompactCardHook(process.env.CCG + "/none", { ...env, LOKI_E10_TASK_CARD: "log in with " + tok })({ source: "compact" }));
+const pr = await import("./src/engine10/proof_rerun.ts"), sd = fs.mkdtempSync(process.env.LOKI_DIR + "-kit"), mem = pr.writeTaskMemory(sd, "Task: " + tok); pr.writeProofKit(sd, ["use " + tok]);
+const files = [mem + "/MEMORY.md", sd + "/acceptance.txt"].map((f) => fs.readFileSync(f, "utf8")).join(), masked = !(said + files).includes(tok) && said.includes("log in with [REDACTED") && files.split("[REDACTED").length === 3; fs.chmodSync(mem, 0o700);
+fs.rmSync(process.env.LOKI_DIR + "/metrics", { recursive: true, force: true });
 const startup = await h({ source: "startup" }), comp = await h({ source: "compact" }), ctx = comp.hookSpecificOutput?.additionalContext ?? "";
 await pc({ trigger: "auto", compact_summary: "kept: ask number 1 " + "x".repeat(60) + " and nothing else" });
 const marks = fs.readFileSync(process.env.LOKI_DIR + "/metrics/compact-card-0.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const src = fs.readFileSync("./src/runner/providers.ts", "utf8");
-console.log([card.length <= cc.CARD_MAX_CHARS, card.includes("more acceptance lines in $LOKI_SCRATCH/acceptance.txt"), JSON.stringify(startup), ctx.startsWith(card), ctx.includes("a.txt | 1 +"), ctx.includes("2 PROVED, 1 FAILED"), ctx.includes("1 line(s) met, 2 not met"), marks.map((m) => m.kind).join("+"), marks[1].acceptance_kept + "/" + (marks[1].acceptance_total > 10), cc.compactCardOn({}), cc.compactCardOn({ LOKI_E10_COMPACT_CARD: "1" }), src.includes("SessionStart: [{ matcher: \"compact\", hooks: [createCompactCardHook(call.cwd)] }]")].join(" "));
+console.log([card.length <= cc.CARD_MAX_CHARS, card.includes("more acceptance lines in $LOKI_SCRATCH/acceptance.txt"), JSON.stringify(startup), ctx.startsWith(card), ctx.includes("a.txt | 1 +"), ctx.includes("2 PROVED, 1 FAILED"), ctx.includes("1 line(s) met, 2 not met"), marks.map((m) => m.kind).join("+"), marks[1].acceptance_kept + "/" + (marks[1].acceptance_total > 10), cc.compactCardOn({}), cc.compactCardOn({ LOKI_E10_COMPACT_CARD: "1" }), src.includes("SessionStart: [{ matcher: \"compact\", hooks: [createCompactCardHook(call.cwd)] }]"), masked].join(" "));
 ' 2>&1)"
-[ "$CCU" = 'true true {} true true true true card_injected+post_compact 1/true false true true' ] \
-    && ok "compact card unit: the card stays under 2,000 characters (extra acceptance lines point at acceptance.txt); the hook answers only a compact start, with the card plus Loki's diff stat and its last proof run and acceptance round; it records card_injected and post_compact markers and how many acceptance lines the summary kept; off unless LOKI_E10_COMPACT_CARD=1; wired on the SDK route" \
+[ "$CCU" = 'true true {} true true true true card_injected+post_compact 1/true false true true true' ] \
+    && ok "compact card unit: the card stays under 2,000 characters (extra acceptance lines point at acceptance.txt); the hook answers only a compact start, with the card plus Loki's diff stat and its last proof run and acceptance round; it records card_injected and post_compact markers and how many acceptance lines the summary kept; off unless LOKI_E10_COMPACT_CARD=1; wired on the SDK route; a token in the task is masked in the card, the memory file and acceptance.txt (#741)" \
     || bad "compact card unit gave: $CCU"
 tm_facts() { # <name>: implement argv carries the memory dir | implement disable | plan disable | dir mode/file mode | MEMORY.md has the task and asks | scratch gone
     local d="$T/c1-$1"

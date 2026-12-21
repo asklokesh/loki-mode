@@ -1,5 +1,5 @@
 // Every way a text can reach a model endpoint (#741): the calls that hand one to a provider (an SDK query, a messages request, a claude or opencode command line,
-// the brief a session child reads), and every function that builds a text for one. A call that is in no known gate, or a gate that lost its mask, fails, so a new
+// the brief a session child reads, the text a hook adds to a session), and every function that builds a text for one. A call that is in no known gate, or a gate that lost its mask, fails, so a new
 // way out cannot skip util/redact.ts maskForModel. Read from the syntax tree, never by hand. Usage: bun model-gates.ts <repo root>   Prints PASS or FAIL lines.
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -17,10 +17,13 @@ const GATES: Record<string, string> = {
   "loki-ts/src/runner/providers.ts claudeProvider": "the brief childEnv masked, behind the instruction files projectGuidance masked",
   "loki-ts/src/runner/providers.ts sdkQueryProvider": "the brief childEnv masked, behind the instruction files projectGuidance masked",
   "loki-ts/src/commands/doctor.ts defaultRoundTrip": "one fixed sentence, nothing of the person's or the repository's",
+  "loki-ts/src/runner/stop_checks.ts createStopChecksHook": "mask",
+  "loki-ts/src/runner/compact_card.ts createCompactCardHook": "mask",
+  "loki-ts/src/runner/sdk_stream_parser.ts createTurnMeter": "three numbers Loki counted: the turn, the time and the context size",
   "packages/control-plane/src/ask/invoke.ts buildInvocation": "the prompt goes in on stdin, from ask/prompt.ts buildPrompt, which masks it",
 };
 const MASKS: [file: string, fn: string, mask: string][] = [["loki-ts/src/runner/sdk_invoker.ts", "runJudge", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "toolLessCall", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "outbound", "maskForModel("],
-  ["loki-ts/src/runner/providers.ts", "projectGuidance", "maskForModel("], ["packages/control-plane/src/ask/prompt.ts", "buildPrompt", "maskForModel("]];
+  ["loki-ts/src/runner/providers.ts", "projectGuidance", "maskForModel("], ["loki-ts/src/engine10/proof_rerun.ts", "writeTaskMemory", "maskForModel("], ["packages/control-plane/src/ask/prompt.ts", "buildPrompt", "maskForModel("]];
 /** The one call each builder ends in; every one of them passes a gate above. */
 const BUILDS = /(?:^|\.)(?:sessions\.run|runner\.run|toolLessCall|judge|judgeTextOutcome|judgeJsonOutcome|reviewArgv|buildOpencodeArgv|consultCallFor|patchCallFor)$/;
 const files = execFileSync("git", ["-C", root, "ls-files", "loki-ts/src", "packages/control-plane/src"], { encoding: "utf8" }).split("\n").filter((f) => /\.ts$/.test(f));
@@ -50,6 +53,7 @@ for (const f of files) {
       if (at >= 0 && (!next || !ts.isStringLiteral(next) || next.text === "--output-format") && /claude|\bcli\b|provider/i.test(`${all} ${n.parent?.getText(sf).slice(0, 200)}`) && !/commit-tree|sandbox-exec|lsof|"ps"|"-o"|LSTEN|HOST_GUARD/.test(all)) sink(n);
       if (n.elements.length > 1 && n.elements.some((e: any) => ts.isStringLiteral(e) && e.text === "run") && /opencode/i.test(`${all} ${nameOf(n)}`)) sink(n);
     }
+    if (ts.isPropertyAssignment(n) && (n.name.getText(sf) === "additionalContext" || (n.name.getText(sf) === "decision" && n.initializer.getText(sf) === '"block"'))) sink(n); // what a hook puts into a session
     if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && /LOKI_E10_BRIEF(?:_FILE)?"\]$/.test(n.left.getText(sf))) sink(n);
     ts.forEachChild(n, visit);
   };
