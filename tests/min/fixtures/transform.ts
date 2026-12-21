@@ -81,7 +81,7 @@ res("TF1 units: files that import each other are one unit, and a unit comes afte
 res("TF1 entry points: scripts by their first line, a COBOL main program", ["jobs/report.pl", "jobs/clean.sh", "jobs/count.rb", "jobs/pad.js", "jobs/stamp.py", "PAYROLL.cbl"].every((f) => I.entry_points.some((e: any) => e.path === f)), I.entry_points);
 res("TF1 data stores: kind and place, tables from the schema, and never the connection string", I.data_stores.some((s: any) => s.kind === "PostgreSQL" && s.seen_at[0] === "settings.py:1") && I.data_stores.some((s: any) => s.kind === "COBOL data file") && I.tables.join() === "customers,invoices" && !file.includes(PASSWORD), I.data_stores);
 res("TF1 dependencies with version and manifest", I.dependencies.some((d: any) => d.name === "requests" && d.version === "==2.9.1" && d.declared_in === "requirements.txt") && I.dependencies.length === 2, I.dependencies);
-res("TF1 planning runs nothing: no branch, no worktree", git(R, "branch", "--list").split("\n").length === 1 && git(R, "worktree", "list").split("\n").length === 1 && planned.r === 0, planned.out);
+res("TF1 planning leaves nothing behind that git sees: no branch, no worktree, no file", git(R, "branch", "--list").split("\n").length === 1 && git(R, "worktree", "list").split("\n").length === 1 && git(R, "status", "--porcelain") === "?? uncommitted.py" && planned.r === 0, [planned.out, git(R, "status", "--porcelain")]);
 const P = rec.readPlan(R, id);
 const byId = (n: string): any => P.slices.find((s: any) => s.id === n);
 res("TF2 slices: public functions make call slices, scripts make command slices", byId("billing_tax")?.entries.join() === "billing/tax.py:total,billing/tax.py:label" && byId("jobs_report")?.runner === "perl" && byId("jobs_count")?.runner === "ruby" && byId("jobs_pad")?.runner === "node" && byId("jobs_clean")?.runner === "sh" && byId("jobs_stamp")?.kind === "command", P.slices);
@@ -235,10 +235,8 @@ const builder = (attempt: (slice: string, n: number) => Attempt) => {
   };
 };
 const newFor = (slice: any): Record<string, string> => Object.fromEntries(slice.switched.map((f: string) => sl.newPath(slice, f)).map((f: string) => [f, NEW[f]!]));
-const ignoreLoki = (dir: string): void => writeFileSync(join(dir, ".git/info/exclude"), ".loki/\n__pycache__/\n");
 const attemptRepo = async (attempt: (slice: any, n: number) => Attempt, more: Record<string, unknown> = {}): Promise<{ dir: string; id: string; out: string; r: number; of: (n: string) => any }> => {
   const dir = makeRepo();
-  ignoreLoki(dir);
   const plan = (): any => rec.readPlan(dir, rec.newestTransform(dir));
   const go = await quiet(() => run.runTransform(opts(dir, more), { ...noModel, build: builder((s, n) => attempt(plan().slices.find((x: any) => x.id === s), n)) }));
   const tid = rec.newestTransform(dir);
@@ -296,9 +294,9 @@ res("TF6 a budget is what is left for each run, and the next slice waits when it
 tasks.length = 0;
 const unmeasured = await attemptRepo((s) => ({ files: newFor(s), usd: null }), { budgetUsd: 1 });
 res("TF6 a cost that was not measured ends a budget instead of counting as nothing", tasks.length === 1 && /cost was not measured/.test(unmeasured.out), tasks.length);
-writeFileSync(join(rec.treeDir(half.dir, half.id), "stray.txt"), "a person's file\n");
+writeFileSync(join(rec.treeDir(half.dir, half.id), "settings.py"), "A = 'a person was here'\n");
 const stray = await quiet(() => run.runTransform(opts(half.dir, { resume: half.id }), { ...noModel, build: builder((s) => ({})) }));
-res("TF6 changes Loki did not make in its worktree stop it instead of being lost", stray.r === 2 && existsSync(join(rec.treeDir(half.dir, half.id), "stray.txt")), stray.out);
+res("TF6 changes Loki did not make in its worktree stop it instead of being lost", stray.r === 2 && /a person was here/.test(readFileSync(join(rec.treeDir(half.dir, half.id), "settings.py"), "utf8")), stray.out);
 
 // ---- TF7 the statement ----
 const stmt = JSON.parse(readFileSync(gst.slices.find((s: any) => s.slice === "billing_tax").proven.statement, "utf8"));
@@ -362,7 +360,6 @@ res("TF8 a branch that moved since the proof is not deployed", /not where Loki l
 
 // ---- TF9 a person's own code ----
 const mine = makeRepo();
-ignoreLoki(mine);
 await quiet(() => run.runTransform(opts(mine, { until: "capture" }), noModel));
 const mid = rec.newestTransform(mine);
 const start = await quiet(async () => run.checkSlice(mine, mid, "billing_rates", null));

@@ -58,8 +58,9 @@ export function withCheckout<T>(repoDir: string, commit: string, use: (dir: stri
 }
 
 const AUTHOR = ["-c", "user.name=Loki", "-c", "user.email=transform@loki.invalid"];
-export function commitAll(tree: string, message: string): string {
-  git(tree, ["add", "-A", "--", "."]);
+/** Commits exactly these paths, removed ones included; whatever else a run left in the worktree stays out. */
+export function commitPaths(tree: string, paths: readonly string[], message: string): string {
+  git(tree, ["add", "-A", "-f", "--", ...paths]);
   git(tree, [...AUTHOR, "commit", "-q", "--no-verify", "-m", message]);
   return git(tree, ["rev-parse", "HEAD"]);
 }

@@ -30,7 +30,7 @@ function ensureBranch(repoDir: string, branch: string, from?: string): void {
   }
 }
 /** Appends ".loki/" to .git/info/exclude, once. Not .gitignore, so it adds no diff. */
-function excludeLokiDir(repoDir: string): void {
+export function excludeLokiDir(repoDir: string): void {
   // A linked worktree has a .git FILE; ask git where info/exclude lives (the common dir).
   let path = join(repoDir, ".git", "info", "exclude");
   try { path = resolve(repoDir, git(repoDir, ["rev-parse", "--git-path", "info/exclude"])); } catch { /* keep the plain-checkout path */ }

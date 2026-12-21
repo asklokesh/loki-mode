@@ -2,6 +2,7 @@
 // time, the new code, its proof and its place on the branch. Each step is in the event log, so a stopped transformation goes on where it was.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { excludeLokiDir } from "../engine10/stages/intake.ts";
 import { runScannedPushPr } from "../engine10/stages/pr.ts";
 import { type Builder, buildSlice, landSlice, startBuilder } from "./build.ts";
 import { oldRuntime, type Propose, readInputs, recordBehaviour, type Runtime, sealedTests, sealTests } from "./capture.ts";
@@ -59,6 +60,7 @@ const statusOf = (w: Work, slice: Slice): SliceStatus => readStatus(w.o.repoDir,
 /** Reads the system at HEAD and cuts it. Nothing is built or changed. */
 function begin(o: RunOptions, id: string): void {
   const commit = commitOf(o.repoDir, "HEAD")!;
+  excludeLokiDir(o.repoDir);
   const log = new TransformLog(o.repoDir, id);
   log.append("transform.started", { to: o.to, old_commit: commit, branch: branchName(id) });
   withCheckout(o.repoDir, commit, (dir) => {
@@ -269,7 +271,7 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
   let stopped = await capture(w, slices);
   if (o.until === "build" && stopped === null) {
     const tree = openTree(o.repoDir, id, w.oldCommit);
-    if (commitOf(tree, "HEAD") !== headCommit(o.repoDir, id) || git(tree, ["status", "--porcelain"]) !== "") {
+    if (commitOf(tree, "HEAD") !== headCommit(o.repoDir, id) || git(tree, ["status", "--porcelain", "--untracked-files=no"]) !== "") {
       problem(`${tree} holds changes Loki did not make: move them to a branch of their own first`);
       return 2;
     }

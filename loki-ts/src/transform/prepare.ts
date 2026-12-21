@@ -7,7 +7,7 @@ import type { CapturedCase, Runtime } from "./capture.ts";
 import type { Captured } from "./record.ts";
 import { difference, PY_CALLS, replay } from "./replay.ts";
 import { oldPath, type Slice, switchVariable } from "./slices.ts";
-import { commitAll, git, withCheckout } from "./tree.ts";
+import { commitPaths, git, withCheckout } from "./tree.ts";
 
 /** What Loki adds to the repository lives here, one folder per slice. */
 export const TESTS_DIR = "loki_transform";
@@ -120,12 +120,14 @@ export function commitPreparation(tree: string, slice: Slice, captured: Captured
   mkdirSync(dir, { recursive: true });
   const held = new Set(captured.held_out);
   writeFileSync(join(dir, "cases.jsonl"), tests.filter((c) => !held.has(c.case)).map((c) => `${JSON.stringify(c)}\n`).join(""));
+  const added = [testsPath(slice)];
   if (slice.kind === "call") {
+    added.push(`${TESTS_DIR}/py_calls.py`, `${TESTS_DIR}/__init__.py`);
     copyFileSync(PY_CALLS, join(tree, TESTS_DIR, "py_calls.py"));
     for (const d of [join(tree, TESTS_DIR), dir]) writeFileSync(join(d, "__init__.py"), "");
     writeFileSync(join(dir, "test_behaviour.py"), testText(slice));
   }
-  return commitAll(tree, [
+  return commitPaths(tree, [...slice.switched, ...slice.switched.map(oldPath), ...added], [
     `Record what ${slice.id} does, before its new code`, "",
     `${captured.tests} tests recorded from ${captured.old_commit.slice(0, 12)} with ${captured.runtime}, ${captured.held_out.length} of them kept back.`,
     `sha256 of all tests: ${captured.sha256}`,

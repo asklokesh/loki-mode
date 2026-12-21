@@ -140,7 +140,7 @@ rec="$(loki modernize status --json | python3 -I -c 'import json,sys; t=json.loa
 out="$(loki modernize rollback rates --target staging --yes staging --health-url "$URL")"; rc=$?
 [ "$rc" = 0 ] && [ "$(tail -1 "$T/vercel.log")" = "-e SLICE_RATES=old" ] && ok "TF10 rollback returns the slice to the old code" || bad "TF10 rollback: rc $rc: $(tail -5 <<< "$out")"
 has "TF10 status names it" "$(loki modernize status)" "staging runs the old code since"
-[ -z "$(git -C "$R" status --porcelain -- . ':!.loki')" ] && [ "$(git -C "$R" symbolic-ref --short HEAD)" = main ] && ok "TF10 the person's checkout was never changed" || bad "TF10 checkout: $(git -C "$R" status --porcelain)"
+[ -z "$(git -C "$R" status --porcelain)" ] && [ "$(git -C "$R" symbolic-ref --short HEAD)" = main ] && ok "TF10 the person's checkout was never changed" || bad "TF10 checkout: $(git -C "$R" status --porcelain)"
 
 echo "TEST: loki modernize, its words"
 no() { local name="$1" want="$2" o r; shift 2; o="$(loki "$@")"; r=$?; [ "$r" = 2 ] && case "$o" in *"$want"*) true ;; *) false ;; esac && ok "$name" || bad "$name: rc $r: $(head -c 400 <<< "$o")"; }
@@ -188,7 +188,7 @@ G="$ROOT/docs/v10/GUIDE-MODERNIZE.md"
 rows="$(sed -n '/^## What it did before/,/^## /p' "$G" | grep '^| [A-Z]' | grep -vc '^| Before')"
 [ "$rows" -ge 15 ] && ok "TF13 the guide lists $rows capabilities of the code this replaced" || bad "TF13 only $rows capabilities listed"
 gone=""
-for leg in $(sed -n '/^## What it did before/,/^## /p' "$G" | grep -o 'TF[0-9]*' | sort -u); do grep -q "$leg " "$0" "$ROOT/tests/min/fixtures/transform.ts" || gone="$gone $leg"; done
+for leg in $(sed -n '/^## What it did before/,/^## /p' "$G" | grep -o 'TF[0-9]*' | sort -u); do grep -q "[\"\`]$leg " "$ROOT/tests/min/transform.sh" "$ROOT/tests/min/fixtures/transform.ts" || gone="$gone $leg"; done
 [ -z "$gone" ] && ok "TF13 every leg the list names is in this suite" || bad "TF13 legs named but not here:$gone"
 open_rows="$(sed -n '/^## What it did before/,/^## /p' "$G" | grep '^| [A-Z]' | grep -v '^| Before' | grep -vc 'TF[0-9]\|Dropped')"
 [ "$open_rows" = 0 ] && ok "TF13 each capability is covered by a leg or says it was dropped" || bad "TF13 $open_rows rows say neither"
