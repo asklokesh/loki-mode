@@ -1,0 +1,84 @@
+// MERGE RESULT (#889). A label says that a change works; what lands is the change merged with its target, which may have moved since the run started. Before a
+// run is sealed VERIFIED, the checks that passed on the change run again on that merge, in a worktree of their own, and the receipt names both commits. New
+// file: util/base_guard.ts answers git's questions (does it merge, did the target move) and stages/verify.ts checks the checkout; no file checked the merge.
+import type { RunContext, TestRef } from "./types.ts";
+import { guessRunner, isTestFile } from "./testmap.ts";
+import { looseCommit, runOnTree } from "./stages/verify.ts";
+import { fetchTarget, mergeHoldNote, mergeState } from "../util/base_guard.ts";
+import { safeGit } from "../util/safe_git.ts";
+import { isHoldoutCheck } from "../util/holdout.ts";
+import { fullSuiteSpecs } from "../project_model/package_suite.ts";
+
+export interface MergeCheck {
+  head: string;
+  /** The branch the change goes into, as this repository names it, and the commit it was at. */
+  target: string;
+  target_sha: string | null;
+  /** same: the target holds nothing the change was not built on, so the change's own tree is the merge result. */
+  state: "same" | "clean" | "conflict" | "unknown";
+  tree?: string;
+  conflicts?: string[];
+  /** What the checks said on the merged tree. void: the target moved while they ran. */
+  result: "pass" | "fail" | "not_run" | "void";
+  checks: string[];
+  /** What this answer is good for, in words. */
+  valid_for: string;
+}
+const short = (sha: string | null): string => (sha ?? "unknown").slice(0, 12);
+const nameOf = (ref: string): string => ref.replace(/^origin\//, "");
+const tipOf = (repoDir: string, ref: string): string | null => {
+  try { return safeGit(repoDir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], { stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
+};
+/** The branch the run's change goes into: the recorded pull request target, else the branch the run started from. Null on a detached start. */
+export function mergeTargetOf(intake: Record<string, unknown> | undefined): string | null {
+  const pr = (intake?.["pr_base"] as { target?: unknown } | undefined)?.target;
+  if (typeof pr === "string" && pr !== "") return pr;
+  const from = intake?.["start_branch"];
+  return typeof from === "string" && from !== "" ? `refs/heads/${from}` : null;
+}
+/** Runs the passing checks of the last verify on the merge of `head` with the target as it is now. `notes` hold the label (they are empty when the merge
+ *  result holds too). `run` false: only the merge itself is looked at, because the label is held already. Null when the run has no target. */
+export async function mergeResultCheck(ctx: RunContext, head: string, passed: readonly { name: string; provenance?: string }[], run: boolean, signal: AbortSignal): Promise<{ check: MergeCheck; notes: string[] } | null> {
+  const intake = ctx.outputs().intake as Record<string, unknown> | undefined;
+  const target = mergeTargetOf(intake);
+  if (target === null) return null;
+  const shown = nameOf(target).replace(/^refs\/heads\//, "");
+  if (run) fetchTarget(ctx.repoDir, target);
+  const ms = mergeState(ctx.repoDir, head, target);
+  const valid_for = `head ${short(head)} merged with ${shown} at ${short(ms.target_sha)}: a later commit on the head, or a moved ${shown}, voids it`;
+  const check: MergeCheck = { head, target: shown, target_sha: ms.target_sha, state: ms.state === false ? "conflict" : ms.state === "unknown" ? "unknown" : ms.behind === 0 ? "same" : "clean", result: "not_run", checks: [], valid_for };
+  if (check.state === "conflict") {
+    check.conflicts = ms.conflicts;
+    return { check, notes: intake?.["pr_base"] ? [] : [mergeHoldNote({ ...ms, target: shown })] }; // with a recorded target sealPrScope says it
+  }
+  if (check.state === "unknown") return { check, notes: run ? [`merge result: Loki could not merge the change with ${shown} (${ms.why ?? "unknown"}), so nothing shows that it holds there`] : [] };
+  if (check.state === "same") return { check: { ...check, result: "pass" }, notes: [] };
+  if (!run) return { check, notes: [] };
+  const commit = ms.tree ? looseCommit(ctx.repoDir, ms.tree, [ms.target_sha!, head], `loki: ${short(head)} merged with ${shown}, for its checks`) : null;
+  if (!ms.tree || !commit) return { check, notes: [`merge result: Loki could not build the merge of the change with ${shown}, so nothing shows that it holds there`] };
+  check.tree = ms.tree;
+  const map = await ctx.tests.detect(ctx.repoDir);
+  const moved = safeGit(ctx.repoDir, ["diff", "--name-only", "--no-renames", "-z", ctx.baseSha, ms.target_sha!]).split("\0").filter(Boolean);
+  const own = passed.filter((c) => !isHoldoutCheck(c.name)).map((c) => c.name);
+  const there = (f: string): boolean => {
+    try { safeGit(ctx.repoDir, ["cat-file", "-e", `${commit}:${f}`], { stdio: "ignore" }); return true; } catch { return false; }
+  };
+  const tests = map.tests.filter((t) => own.includes(`${t.runner}:${t.path}`) && there(t.path));
+  // The tests the target gained or changed since the run started: what they check is what this change has to live with.
+  const theirs = moved.filter((f) => isTestFile(f) && !tests.some((t) => t.path === f) && there(f)).flatMap((path): TestRef[] => {
+    const runner = guessRunner(path.slice(path.lastIndexOf("/") + 1), map.runners, path);
+    return runner ? [{ runner, path }] : [];
+  });
+  const suites = fullSuiteSpecs(ctx.repoDir, map.runners).filter((s) => own.includes(s.name));
+  const got = await runOnTree(ctx, signal, { rev: commit, tests: [...tests, ...theirs], suites, deps: "guarded", changed: moved });
+  check.checks = (got ?? []).map((r) => r.name);
+  const at = `the merge of this change (${short(head)}) with ${shown} at ${short(ms.target_sha)}`;
+  const red = (got ?? []).filter((r) => r.result === "fail");
+  const silent = (got ?? []).filter((r) => r.result === "not_run");
+  if (target.startsWith("origin/")) fetchTarget(ctx.repoDir, target);
+  const now = tipOf(ctx.repoDir, target);
+  if (now !== ms.target_sha) return { check: { ...check, result: "void" }, notes: [`merge result: ${shown} moved from ${short(ms.target_sha)} to ${short(now)} while Loki checked the merge, so this label is void: run it again`] };
+  if (red.length > 0) return { check: { ...check, result: "fail" }, notes: red.map((r) => `merge result: ${r.name}${r.ids.length ? ` (${r.ids.slice(0, 3).join(", ")}${r.ids.length > 3 ? ` and ${r.ids.length - 3} more` : ""})` : ""} fails on ${at}, and the change passes by itself`) };
+  if (got === null || got.length === 0 || silent.length > 0) return { check, notes: [`merge result: ${silent.length ? `${silent.slice(0, 5).map((r) => r.name).join(", ")} did not run` : "no check ran"} on ${at}, so nothing shows that it holds there`] };
+  return { check: { ...check, result: "pass" }, notes: [] };
+}

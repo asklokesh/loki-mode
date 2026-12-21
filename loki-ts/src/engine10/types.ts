@@ -336,6 +336,8 @@ export interface Receipt {
   models_by_role?: Partial<Record<import("../util/claude_model.ts").Role, string[]>>; tool_calls_skipped?: { call: string; reason: string }[]; fable_raw_api?: string; // ROLE-MODELS: present only when a role is set: the model each role started, in call order
   implement?: { exit: "external"; patch_sha256: string }; // CW-12 B3: present only when no Loki session wrote the code; the receipt names no implementing model
   push_refused?: PushRefusal; // SECRET-PUSH: the security scan matched a secret in an added line, so the run's work must not leave the machine unreviewed
+  /** #889: the change merged with the branch it goes into: both commits, the merged tree, the checks that ran on it and what voids the label. */
+  merge_check?: import("./merge_result.ts").MergeCheck;
   /** #890: why each of the change's tests failed on the base commit, what it did there with stand-ins for the added names, and whether it counts. */
   fail_before?: import("../util/mutation_proof.ts").FailBefore[];
   /** #888: files the change edits that decide how the tests run. `accepted_by` stays null: only a person accepts them. */

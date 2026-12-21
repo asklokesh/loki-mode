@@ -91,6 +91,18 @@ code. When a pull request comes out TESTED, the result shows its own test as a f
 - When the branch is behind its base, the check takes the base commit's version of the files above that only the base branch
   changed, and the result says so.
 
+### The merge with the target
+
+What lands is the pull request merged with its target, so a label never holds for the pull request alone:
+
+- Loki merges the head commit with the tip of the target branch as it is now. When the target gained something, the same
+  checks and package suites run on that merge too. A test that fails only there makes the result NOT PROVEN, with the test
+  named.
+- A pull request that does not merge into its target is NOT PROVEN, with the conflicting files named, and nothing runs.
+- The result names both commits. When the head or the target moved while the checks ran, the label is withdrawn and the result
+  says which one moved. A later commit or a moved target voids a result too: run it again.
+- A merge queue's own commit is not checked again.
+
 A check proves the change only with a test that fails on the base commit and passes on the pull request, read from the
 runner's report. A run on the base commit that crashed before any test is not a failure of a test.
 

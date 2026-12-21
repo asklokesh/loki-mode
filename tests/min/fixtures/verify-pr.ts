@@ -41,7 +41,8 @@ function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, di
   const deps: Deps = {
     prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: over.issueRefs ?? [], files: "files" in over ? over.files : t.changed, author: over.author, sideBase: over.sideBase }),
     issue: (r: string) => ({ body: over.issueBody ?? "", repo: r.split("#")[0], author: "o", authorAssociation: over.assoc ?? "OWNER" }),
-    checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed }),
+    checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, merge: { state: "same" as const } }),
+    current: () => ({ head: "b".repeat(40), target: "a".repeat(40) }),
     sandbox: (dir: string, cmd: string, opts?: { deps?: string }) => { calls.push({ side: side(dir), cmd, deps: opts?.deps }); return answer(side(dir), cmd, dir, opts?.deps); },
     packageSuites: vp.defaultPackageSuites,
     image: () => ({ image: "img", kind: "node" as const }),
@@ -369,7 +370,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const add = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n" }, { "src/calc.ts": FIX, "tests/fixtures/new.json": "{}" }), hs, check("tests/calc.test.ts"));
   expect("PF2 control: a fixture the pull request only adds is no edit: VERIFIED", add.res.verdict === "VERIFIED" && add.res.protected === undefined, JSON.stringify(add.res.reasons));
   const t = trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", "tests/fixtures/old.json": "{}" }, { "src/calc.ts": FIX, "tests/fixtures/old.json": null, "data/old.json": "{}" });
-  const mv = run(t, hs, { ...check("tests/calc.test.ts"), checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, renames: new Map([["tests/fixtures/old.json", "data/old.json"]]) }) });
+  const mv = run(t, hs, { ...check("tests/calc.test.ts"), checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, renames: new Map([["tests/fixtures/old.json", "data/old.json"]]), merge: { state: "same" as const } }) });
   expect("PF3 a protected file the pull request renames is still protected, and its new name is said", mv.res.verdict !== "VERIFIED" && /tests\/fixtures\/old\.json \(fixture, renamed to data\/old\.json\)/.test(mv.res.reasons.join(" ")), JSON.stringify(mv.res.reasons));
   const edited = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", "tests/other.test.ts": "expect:double(\n" }, { "src/calc.ts": FIX.replace("double", "twice"), "tests/other.test.ts": "expect:twice(\n" }), hs, check("tests/calc.test.ts"));
   expect("PF4 the pull request edits a base test whose base copy fails on it: not VERIFIED, 'intended change' with the test named, and never a failed check", edited.res.verdict !== "VERIFIED" && edited.res.failed === undefined && /intended change: needs an acceptance line or a person: `tests\/other\.test\.ts > t1`/.test(edited.res.reasons.join(" ")), JSON.stringify([edited.res.verdict, edited.res.reasons]));
@@ -390,6 +391,33 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   expect("SR4 the pull request's own test of a new function: TESTED when it fails on an assertion with the stand-in, NOT PROVEN when it passes", o1.res.verdict === "TESTED" && o2.res.verdict === "NOT PROVEN" && o2.res.onlyNew === true, JSON.stringify([o1.res.verdict, o1.res.reasons, o2.res.verdict, o2.res.reasons]));
   const exists = run(trees(files, { "src/calc.ts": TRI }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? done(1, junit([{ ...id, fail: "AssertionError: expected 'undefined' to be 'function'" }])) : done(0, junit([id]))), check("tests/triple.test.ts"));
   expect("SR5 a check that asks only whether the name exists fails on an assertion and passes with the stand-in: not VERIFIED", exists.res.verdict !== "VERIFIED" && exists.res.failBefore?.[0]?.class === "assertion" && exists.res.failBefore?.[0]?.counted === false, JSON.stringify([exists.res.verdict, exists.res.reasons, exists.res.failBefore]));
+}
+// MR: the merge result (#889). The issue's check passes on the pull request's head; what counts is the merge with the target as it is now.
+// Plants: mergeCheck returns null at once (MR1, MR1b); the conflict line in judgePrSteps is dropped (MR2); voidIfMoved returns res (MR3).
+{
+  const t = trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n" }, { "src/calc.ts": FIX }), mdir = join(TMP!, `m${n++}`);
+  mkdirSync(join(mdir, "src"), { recursive: true }); mkdirSync(join(mdir, "tests"), { recursive: true });
+  for (const [f, x] of Object.entries({ "package.json": PKG, "package-lock.json": "{}", "src/calc.ts": FIX, "tests/calc.test.ts": "expect:x * 2\n" })) writeFileSync(join(mdir, f), x);
+  const at = (merge: object, over: Partial<Deps> = {}, answer = hs) => run(t, answer, { ...check("tests/calc.test.ts"), checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, merge }) as never, ...over });
+  const clean = { state: "clean", dir: mdir, tree: "c".repeat(40) }, onMerge = (s: string) => s === basename(mdir);
+  const green = at(clean), red = at(clean, {}, (s, cmd, dir) => (onMerge(s) && !isSuite(cmd) ? done(1, junit([{ name: "t1", cls: "tests/calc.test.ts", fail: "expected 4 to be 5" }])) : hs(s, cmd, dir)));
+  expect("MR1 green on the head, red on the merge with the target: not VERIFIED, the failing test and both commits named", red.res.verdict === "NOT PROVEN" && red.res.failed === undefined && /merge result: the change passes on its own head b{12} and `tests\/calc\.test\.ts > t1` fails on the merge of that head with its target at a{12}/.test(red.res.reasons.join(" ")), JSON.stringify([red.res.verdict, red.res.reasons]));
+  const suite = at(clean, {}, (s, cmd, dir) => (onMerge(s) && isSuite(cmd) ? done(1, junit([{ name: "other", cls: "tests/o.test.ts", fail: "boom" }])) : isSuite(cmd) && s === "base" ? done(0, junit([{ name: "other", cls: "tests/o.test.ts" }])) : hs(s, cmd, dir)));
+  expect("MR1b the package suite is red only on the merge: not VERIFIED, and not a red check", suite.res.verdict === "NOT PROVEN" && suite.res.failed === undefined && /merge result: .*tests\/o\.test\.ts > other/.test(suite.res.reasons.join(" ")), JSON.stringify([suite.res.verdict, suite.res.reasons]));
+  const conflict = at({ state: "conflict", files: ["src/calc.ts"] });
+  expect("MR2 the head does not merge into the target: a hold that names the files, and nothing runs", conflict.res.verdict === "NOT PROVEN" && /does not merge into its target at a{12}: conflicts in src\/calc\.ts/.test(conflict.res.reasons.join(" ")) && conflict.calls.length === 0 && conflict.res.merge.files[0] === "src/calc.ts", JSON.stringify(conflict.res));
+  const moved = at(clean, { current: () => ({ head: "b".repeat(40), target: "d".repeat(40) }) }), pushed = at(clean, { current: () => ({ head: "e".repeat(40), target: "a".repeat(40) }) }), gone = at(clean, { current: () => null });
+  expect("MR3 the target or the head moved while the checks ran, or cannot be read again: the label is void and the result says which", moved.res.verdict === "NOT PROVEN" && /target branch moved from a{12} to d{12}/.test(moved.res.voided) && /void: .*VERIFIED label is withdrawn/.test(moved.res.reasons[0]) && /head moved from b{12} to e{12}/.test(pushed.res.voided) && gone.res.verdict === "NOT PROVEN", JSON.stringify([moved.res, pushed.res.voided, gone.res.verdict]));
+  expect("MR4 control: the merge passes too: VERIFIED, both commit ids in the result, and it says what voids it", green.res.verdict === "VERIFIED" && green.res.merge.head === "b".repeat(40) && green.res.merge.target === "a".repeat(40) && green.res.merge.tree === "c".repeat(40) && green.res.notes.some((x: string) => /a later commit on the head, or a moved target, voids it/.test(x)), JSON.stringify([green.res.verdict, green.res.reasons, green.res.notes]));
+  // The real merge, from a local repository: three commits, one deep each.
+  const up = join(TMP!, "up-mr"), git = (...a: string[]) => execFileSync("git", ["-C", up, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...a], { encoding: "utf8" }).trim();
+  mkdirSync(up, { recursive: true }); git("init", "-q", "-b", "main"); git("config", "uploadpack.allowAnySHA1InWant", "true");
+  const commit = (files: Record<string, string>, msg: string) => { for (const [f, x] of Object.entries(files)) writeFileSync(join(up, f), x); git("add", "-A"); git("commit", "-q", "-m", msg); return git("rev-parse", "HEAD"); };
+  const base = commit({ "a.txt": "1\n2\n3\n4\n5\n6\n7\n" }, "base"); git("checkout", "-q", "-b", "pr"); const head = commit({ "a.txt": "1\n2\n3\n4\n5\n6\nseven\n" }, "pr"); git("checkout", "-q", "main");
+  const far = commit({ "b.txt": "b\n" }, "elsewhere"), clash = commit({ "a.txt": "1\n2\n3\n4\n5\n6\nSEVEN\n" }, "same line");
+  const co = (target: string, mergeBase?: string) => vp.defaultCheckout({ repo: "o/r", number: 1 }, { baseSha: base, headSha: head, cloneUrl: up, issueRefs: [], targetSha: target, ...(mergeBase ? { mergeBase } : {}) }, join(TMP!, `co${n++}`), { PATH: process.env["PATH"] });
+  const c1 = co(far, base), c2 = co(clash, base), c3 = co(base, base), c4 = co(far);
+  expect("MR5 the real merge: clean with both sides' files, conflict with its file, the head's own tree when the target did not move, and the same without GitHub's merge base", c1.merge.state === "clean" && readFileSync(join(c1.merge.dir, "a.txt"), "utf8").includes("seven") && existsSync(join(c1.merge.dir, "b.txt")) && c2.merge.state === "conflict" && c2.merge.files.join() === "a.txt" && c3.merge.state === "same" && c4.merge.state === "clean", JSON.stringify([c1.merge, c2.merge, c3.merge, c4.merge]));
 }
 // U: the upgrade path. A TESTED result suggests the PR's own test as a ready-to-paste loki-test fence plus the Check line, which after H1 is the
 // only way that test can give VERIFIED.

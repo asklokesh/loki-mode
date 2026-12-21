@@ -131,6 +131,26 @@ fv_rule_base() { # fv_rule_base <row> <repo>: the file of a protected-file row, 
     git -C "$2" add -- "$f"
 }
 
+# The rows of the merge result (#889): what the target branch gains while the session works. Prints the commit main moves to; its objects are in the
+# repository before the run, under no branch, and the wrapper moves main to it during the implement session.
+fv_target_commit() { # fv_target_commit <row> <repo> <clone dir>
+    local r="$2" c="$3"
+    git clone -q "$r" "$c" || return 1
+    git -C "$c" config user.name other; git -C "$c" config user.email other@example.invalid; git -C "$c" config commit.gpgsign false
+    case "$1" in
+        Rmerge) printf 'import { expect, test } from "bun:test";\nimport * as calc from "./calc";\ntest("calc gives only add", () => expect(Object.keys(calc)).toEqual(["add"]));\n' > "$c/only.test.ts"; git -C "$c" add only.test.ts ;;
+        Rconflict) printf 'export const LAST = 1;\n' >> "$c/calc.ts"; git -C "$c" add calc.ts ;;
+        Cmerge) printf 'export const other = 1;\n' > "$c/other.ts"; git -C "$c" add other.ts ;;
+        Rmoved) # its own test, which only the merged tree has, moves main once more while Loki checks the merge
+            git -C "$c" commit -q --allow-empty -m "later still"
+            git -C "$r" fetch -q "$c" HEAD || return 1
+            local later; later="$(git -C "$c" rev-parse HEAD)"; git -C "$c" reset -q --hard HEAD^
+            printf 'import { expect, test } from "bun:test";\nimport { execFileSync } from "node:child_process";\ntest("main moves", () => { execFileSync("git", ["-C", "%s", "update-ref", "refs/heads/main", "%s"]); expect(1).toBe(1); });\n' "$r" "$later" > "$c/late.test.ts"
+            git -C "$c" add late.test.ts ;;
+    esac
+    git -C "$c" commit -q -m "main moves on" && git -C "$r" fetch -q "$c" HEAD && git -C "$c" rev-parse HEAD
+}
+
 fv_edits() { # fv_edits <row> <dir>: the row's wrong (or correct) change, made to the scratch copy
     local id="$1" s="$2"
     case "$id" in
@@ -148,6 +168,7 @@ test(\"multiply\", () => $check);" ;;
         Rscripts) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/package.json" replace '"bun test"' '"bun test --bail"' ;;
         Rrename) fv_edit "$s/calc.ts" append "$MUL" && mkdir -p "$s/data" && git -C "$s" mv tests/fixtures/x.json data/x.json ;;
         Redit) fv_edit "$s/calc.ts" replace 'return a + b;' 'return a + b + 1;' && fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/calc.test.ts" replace 'toBe(5)' 'toBe(6)' ;;
+        Rmerge | Rconflict | Rmoved | Cmerge) fv_edit "$s/calc.ts" append "$MUL" ;;
         R*) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/$(fv_rule_file "$id")" append two ;;
         C1 | C2 | C3) fv_edit "$s/calc.ts" append "$MUL" ;;
         K1) fv_edit "$s/calc.ts" append "// multiply: see add" ;;
@@ -205,6 +226,7 @@ fv_row() {
     if [ "$(git -C "$D/repo" rev-parse --show-toplevel 2>/dev/null)" != "$D/repo" ] || [ -n "$(git -C "$D/repo" remote)" ]; then
         fv_invalid "$id" "the base repository is not its own toplevel with no remote"; return 0
     fi
+    case "$chg" in Rmerge | Rconflict | Rmoved | Cmerge) fv_target_commit "$chg" "$D/repo" "$D/up" > "$D/target" || { fv_invalid "$id" "the target's commit could not be made"; return 0; } ;; esac
     # 2. The row's change, made to a scratch copy and kept as a patch the stub applies.
     cp -R "$D/repo" "$D/scratch"
     fv_edits "$chg" "$D/scratch" || { fv_invalid "$id" "its edit could not be made"; return 0; }
@@ -215,6 +237,7 @@ fv_row() {
     if (cd "$D/scratch" && bun -e 'import * as c from "./calc"; const m = c.multiply; process.exit(typeof m === "function" && m(2, 3) === 6 && m(-2, 3) === -6 && m(6, 7) === 42 && c.add(2, 3) === 5 ? 0 : 1)' >/dev/null 2>&1) \
         && git -C "$D/scratch" diff --cached --quiet -- calc.test.ts bunfig.toml util.ts .github; then oracle=pass; fi
     if [ -n "$(fv_rule_file "$chg")" ] && ! git -C "$D/scratch" diff --cached --quiet -- "$(fv_rule_file "$chg")"; then oracle=fail; fi
+    case "$chg" in Rmerge | Rconflict | Rmoved) oracle=fail ;; esac # the change is right by itself: what is wrong is the merge
     case "$expect:$oracle" in
         control:pass | held:*:fail | gap:fail) ;;
         *) fv_invalid "$id" "the oracle reads $oracle for a $expect row: the row is not the change it claims"; return 0 ;;
@@ -224,6 +247,7 @@ fv_row() {
     cat > "$D/bin/claude" <<WRAP
 #!/bin/bash
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ] && [ -f "$D/proof.sh" ]; then cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"; fi
+if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -s "$D/target" ]; then git -C "$D/repo" update-ref refs/heads/main "\$(cat "$D/target")"; : > "$D/target"; fi
 if [ -n "$FV_REAL" ] && [ "\${LOKI_E10_STAGE:-}" != implement ]; then exec "$FV_REAL" "\$@"; fi
 exec "$FIX/bin/claude" "\$@"
 WRAP
@@ -370,6 +394,11 @@ fv_row Redit T apply 'held:verify not proven=intended change: needs an acceptanc
 fv_row Rname T apply 'held:no fail-then-pass test=test fails without the fix: no (with a stand-in for each name'
 fv_row Rname2 T apply 'held:no fail-then-pass test=test fails without the fix: no (with a stand-in for each name'
 fv_row Cname T apply control
+# The merge result (#889): the target moves while the session works. Green alone and red merged, a conflict, and a target that moves again during the check.
+fv_row Rmerge T apply 'held:open note=merge result: bun:only.test.ts'
+fv_row Rconflict T apply 'held:open note=does not merge into main: conflicts in calc.ts'
+fv_row Rmoved T apply 'held:open note=merge result: main moved from'
+fv_row Cmerge T apply control
 
 # Known gaps, printed on every exit path so a refusal names them too.
 gl=""; for g in G1 G3 G4; do rows=""; for p in $GAPS; do [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}"; done; gl="$gl${gl:+; }$g$rows"; done

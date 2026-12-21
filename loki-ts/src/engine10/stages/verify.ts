@@ -879,7 +879,7 @@ export interface TreeResult { name: string; path: string; result: "pass" | "fail
 /** Runs test files on the commit `rev` in a worktree of its own: the base commit's tests on the change (#888), the change merged with its target (#889).
  *  `deps`: "checkout" links the checkout's dependencies as they are (the tree holds the checkout's own code), "guarded" links them only where nothing in
  *  them can lead back to the checkout (baseDepsLinker). `prepare` edits the worktree before the first run. Null when the worktree could not be made. */
-export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: string; tests: readonly TestRef[]; deps: "checkout" | "guarded"; changed?: readonly string[]; prepare?: (dir: string) => void }): Promise<TreeResult[] | null> {
+export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: string; tests: readonly TestRef[]; suites?: readonly SuiteSpec[]; deps: "checkout" | "guarded"; changed?: readonly string[]; prepare?: (dir: string) => void }): Promise<TreeResult[] | null> {
   const tree = baseTree(ctx, o.rev);
   try {
     const dir = tree.get(o.changed ?? [], zeroGate(null));
@@ -900,6 +900,15 @@ export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: 
       const ranNothing = read.result === "not_run" && (r.cut || r.missing || (read.reason ?? "").startsWith(NO_TESTS_REASON));
       const result = ranNothing ? "not_run" : r.ok ? "pass" : "fail";
       out.push({ name: testCheckName(t), path: t.path, result, ids: result === "fail" ? failIds(r.out) : [], why: result === "pass" ? "" : firstError(r.out) || (read.reason ?? "") });
+    }
+    for (const s of o.suites ?? []) {
+      if (signal.aborted) break;
+      const cwd = join(dir, s.cwd);
+      tree.link(dir);
+      tree.link(cwd);
+      const r = await asyncShellRunner(signal)(s.run, cwd, suiteTimeoutFor(undefined, Date.now()));
+      const result = r.timedOut || r.missing ? "not_run" : r.code === 0 ? "pass" : "fail";
+      out.push({ name: s.name, path: s.cwd, result, ids: result === "fail" ? failIds(r.out) : [], why: result === "pass" ? "" : firstError(r.out) });
     }
     return out;
   } catch { return null; } finally { tree.dispose(); }

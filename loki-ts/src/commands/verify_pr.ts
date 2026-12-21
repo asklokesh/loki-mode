@@ -24,7 +24,7 @@ import { stubLanguage, stubsFor } from "../util/base_stubs.ts";
 import { addedByPr, type BaseFailure, baseFailures, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
-import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
+import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
 
 /** Reads `path` and applies `test` to its text; an unreadable file counts as a hit (fail closed). */
 function textMatchesOrUnreadable(path: string, test: (txt: string) => boolean): boolean {
@@ -103,9 +103,12 @@ export function bootRecord(hits: string | undefined): { files: Set<string>; reas
 /** `host`: the GitHub server of the pull request when it is not github.com. */
 export interface PrRef { repo: string; number: number; host?: string }
 /** `files`: the files the pull request itself changes as GitHub lists them (against the merge base, renames with their old path); undefined when they could not be read. `author`: who opened it. `sideBase`: the branch it targets when that is not the repository's default branch, null when that could not be read. */
-export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string | null }
+export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string | null; /** The tip of the branch it goes into, as it is now; `baseSha` when that could not be read. */ targetSha?: string; /** Where the pull request left that branch, as GitHub computes it for `targetSha`. */ mergeBase?: string }
 /** `renames`: old path to new path, as git's rename detection sees the two commits. */
-export interface Checkout { baseDir: string; headDir: string; changed: string[]; renames?: ReadonlyMap<string, string> }
+export interface Checkout { baseDir: string; headDir: string; changed: string[]; renames?: ReadonlyMap<string, string>; merge: MergeResult }
+/** The pull request's head merged with the tip of the branch it goes into (#889). same: the head already holds that tip, so the merge is the head's own tree.
+ *  clean: the merged tree, exported to `dir`. conflict: the files that do not merge. unknown: the merge could not be built. */
+export type MergeResult = { state: "same" } | { state: "clean"; dir: string; tree: string } | { state: "conflict"; files: string[] } | { state: "unknown"; why: string };
 /** `body`: the issue's own text. `comments`: the comments by owners, members and collaborators, each with its author, because a comment by the pull request's author is not read for checks. */
 export interface IssueInfo { body: string; comments?: Pick<IssueComment, "author" | "body">[]; repo?: string; author?: string; authorAssociation?: string; updatedAt?: string; lookupFailed?: boolean }
 /** `reported` maps a suite command to the same suite asked to write a runner report (REPORT_TOKEN), when its test script is one recognised runner invocation. */
@@ -116,6 +119,8 @@ export type VprKind = "node" | "python" | "go";
 export interface VerifyPrDeps {
   prMeta: (ref: PrRef) => PrMeta;
   issue: (ref: string) => IssueInfo;
+  /** The head commit and the target branch's tip as they are now, read again after the checks ran; null when they could not be read. */
+  current: (ref: PrRef) => { head: string; target: string } | null;
   checkout: (ref: PrRef, meta: PrMeta, workDir: string) => Checkout;
   /** A cmd containing REPORT_TOKEN is run with the token replaced by a fresh in-sandbox path whose file contents come back as `report`. A cmd containing HITS_TOKEN gets an append-only pipe on fd 9 whose stream comes back as `hits` (`H <line>` per line written, `O` past the line cap, a final `E` only if the reader saw it close). */
   sandbox: (dir: string, cmd: string, opts?: SandboxOpts) => SandboxResult;
@@ -164,6 +169,10 @@ export interface VerifyPrResult {
   removedName?: string;
   /** TESTED only: the package's whole suite said nothing on either commit, so other tests were not checked. */
   suiteUnjudged?: true;
+  /** The merge the result also holds for (#889): the head commit, the target's tip, and the merged tree when it is another tree than the head's. */
+  merge?: { head: string; target: string; state: MergeResult["state"]; tree?: string; files?: string[] };
+  /** Set when the head or the target moved while the checks ran: which one, from where to where. The result then counts for nothing. */
+  voided?: string;
   /** Each test that fails on the base commit and passes on the pull request: why it fails there, what it did with stand-ins for the added names, and whether it counts. */
   failBefore?: BaseFailure[];
   /** Files that decide how the tests run and that the pull request edits (features/runner_config.ts): never VERIFIED, a person accepts them. */
@@ -276,6 +285,24 @@ export function defaultIssue(ref: string, env: NodeJS.ProcessEnv = process.env, 
   } catch { return { body: "", repo: m[1]!, lookupFailed: true }; }
 }
 
+const SHA = /^[0-9a-f]{40,64}$/;
+/** The commit a branch points at now, or null when it cannot be read. */
+function branchTip(repo: string, branch: string | undefined, env: NodeJS.ProcessEnv, host: string): string | null {
+  if (!branch) return null;
+  try {
+    const sha = sh(["api", `repos/${repo}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, "--jq", ".object.sha"], env, host).trim();
+    return SHA.test(sha) ? sha : null;
+  } catch { return null; }
+}
+/** The pull request's head and its target's tip, read again. */
+export function defaultCurrent(ref: PrRef, env: NodeJS.ProcessEnv = process.env): { head: string; target: string } | null {
+  const host = ref.host ?? GITHUB;
+  try {
+    const now = JSON.parse(sh(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", "{s:.head.sha,b:.base.ref,t:.base.sha}"], env, host)) as { s?: string; b?: string; t?: string };
+    const target = branchTip(ref.repo, now.b, env, host) ?? now.t;
+    return now.s && SHA.test(now.s) && target && SHA.test(target) ? { head: now.s, target } : null;
+  } catch { return null; }
+}
 /** GitHub lists at most this many files of a pull request and does not say when it left some out. */
 const PR_FILES_MAX = 3000;
 export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env): PrMeta {
@@ -291,7 +318,10 @@ export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env):
   try { now = JSON.parse(sh(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", "{s:.head.sha,b:.base.ref,d:.base.repo.default_branch}"], env, host)) as typeof now; } catch { /* unknown: no list, and the base branch is not assumed to be the default one */ }
   if (now.s !== j.headRefOid || (files?.length ?? 0) >= PR_FILES_MAX) files = undefined;
   const sideBase = !now.b || !now.d ? null : now.b === now.d ? undefined : now.b;
-  return { baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://${host}/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
+  const targetSha = branchTip(ref.repo, now.b, env, host) ?? j.baseRefOid;
+  let mergeBase: string | undefined;
+  try { mergeBase = sh(["api", `repos/${ref.repo}/compare/${targetSha}...${j.headRefOid}`, "--jq", ".merge_base_commit.sha"], env, host).trim(); } catch { /* the checkout then asks git */ }
+  return { targetSha, ...(mergeBase && SHA.test(mergeBase) ? { mergeBase } : {}), baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://${host}/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
 }
 
 /** The environment of the one git call that may carry a token, the fetch: the header goes in as GIT_CONFIG_* entries git reads for `host` alone, so it is on no command line and in no file, and redirects are off so it cannot follow one elsewhere. An empty entry first drops any header the user's own config sets for that host; git tracing is off because it can print headers. safeGit still withholds every token variable. */
@@ -336,17 +366,40 @@ export function defaultCheckout(ref: PrRef, meta: PrMeta, workDir: string, env: 
   if (failed !== null && refusedFetch(failed, ref, host, token !== null) === null) failed = fetch(meta.cloneUrl, "+refs/heads/*:refs/remotes/o/*", `+refs/pull/${ref.number}/head:refs/loki/pr`);
   if (failed !== null && token !== null && refusedFetch(failed, ref, host, true) !== null && gitTooOldForToken(safeGit(repo, ["--version"]))) throw new PrBlocked(`${host} refused to give Loki the commits of ${ref.repo}, and this git is older than 2.31, so it did not send the token: a private repository needs git 2.31 or later`);
   if (failed !== null) throw new PrBlocked(refusedFetch(failed, ref, host, token !== null) ?? `could not fetch the commits of ${ref.repo} from ${host}: ${failed.split("\n").pop()!.slice(0, 200)}`);
-  const dirs = { baseDir: join(workDir, "base"), headDir: join(workDir, "head") };
-  for (const [sha, dir] of [[meta.baseSha, dirs.baseDir], [meta.headSha, dirs.headDir]] as const) {
-    if (!/^[0-9a-f]{40,64}$/.test(sha)) throw new Error(`bad sha: ${sha}`);
+  const exportTree = (id: string, dir: string): void => {
+    if (!SHA.test(id)) throw new Error(`bad sha: ${id}`);
     mkdirSync(dir, { recursive: true });
-    const tar = join(workDir, `${sha}.tar`);
-    safeGit(repo, ["archive", "--format=tar", "-o", tar, sha]);
+    const tar = join(workDir, `${id}.tar`);
+    safeGit(repo, ["archive", "--format=tar", "-o", tar, id]);
     execFileSync("tar", ["-xf", tar, "-C", dir], { stdio: "ignore", env: tokenFreeEnv(process.env) });
     rmSync(tar, { force: true });
-  }
+  };
+  const dirs = { baseDir: join(workDir, "base"), headDir: join(workDir, "head") };
+  exportTree(meta.baseSha, dirs.baseDir);
+  exportTree(meta.headSha, dirs.headDir);
+  /** The merge of the head with the target's tip, from three commits: the merge base needs no history when GitHub named it. */
+  const mergeOf = (): MergeResult => {
+    const target = meta.targetSha ?? meta.baseSha;
+    const gitLine = (args: string[]): string => { try { return safeGit(repo, args, { stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
+    if (meta.mergeBase === target) return { state: "same" };
+    let mb = meta.mergeBase;
+    if (mb === undefined) {
+      if (fetch("--unshallow", meta.cloneUrl, target, meta.headSha) !== null && fetch(meta.cloneUrl, target, meta.headSha) !== null) return { state: "unknown", why: "the target branch's commits could not be fetched" };
+      mb = gitLine(["merge-base", target, meta.headSha]);
+      if (!SHA.test(mb)) return { state: "unknown", why: "git found no common commit of the pull request and its target" };
+      if (mb === target) return { state: "same" };
+    } else if (fetch("--depth=1", meta.cloneUrl, mb, target) !== null) return { state: "unknown", why: "the target branch's commits could not be fetched" };
+    const m = safeGitSpawn(repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", `--merge-base=${mb}`, target, meta.headSha], { encoding: "utf8", timeout: 60_000 });
+    const [tree = "", ...files] = String(m.stdout ?? "").split("\0");
+    if (m.status === 1 && SHA.test(tree.trim())) return { state: "conflict", files: [...new Set(files.filter((f) => f !== ""))] };
+    if (m.status !== 0 || !SHA.test(tree.trim())) return { state: "unknown", why: "git could not build the merge (it needs git 2.40 or later)" };
+    if (tree.trim() === gitLine(["rev-parse", `${meta.headSha}^{tree}`])) return { state: "same" };
+    const dir = join(workDir, "merge");
+    exportTree(tree.trim(), dir);
+    return { state: "clean", dir, tree: tree.trim() };
+  };
   const changed = safeGit(repo, ["diff", "--name-only", "--no-renames", "-z", meta.baseSha, meta.headSha]).split("\0").filter(Boolean);
-  return { ...dirs, changed, renames: renamesBetween(repo, meta.baseSha, meta.headSha) };
+  return { ...dirs, changed, renames: renamesBetween(repo, meta.baseSha, meta.headSha), merge: mergeOf() };
 }
 
 /** Seconds one sandbox run may take: LOKI_VPR_TIMEOUT, default 900 (a 6304-test vitest suite took 60s on 1 CPU). */
@@ -934,8 +987,19 @@ function placeFences(fences: readonly TestFence[], trees: readonly string[]): st
 }
 
 export function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPrResult {
-  const t0 = Date.now(), r = judgePrSteps(ref, deps, workDir);
+  const t0 = Date.now(), r = voidIfMoved(judgePrSteps(ref, deps, workDir), deps);
   return { ...r, durations: { ...r.durations, total_s: Math.round((Date.now() - t0) / 100) / 10 } };
+}
+
+/** #889: a VERIFIED or TESTED result is for one head and one target. When either moved while the checks ran, or cannot be read again, the result is void. */
+function voidIfMoved(res: VerifyPrResult, deps: VerifyPrDeps): VerifyPrResult {
+  if (res.verdict === "NOT PROVEN" || !res.merge) return res;
+  const was = res.merge;
+  const now = deps.current(res.pr);
+  const short = (s: string): string => s.slice(0, 12);
+  const moved = now === null ? "the pull request and its target could not be read again after the checks ran" : now.head !== was.head ? `the pull request's head moved from ${short(was.head)} to ${short(now.head)} while the checks ran` : now.target !== was.target ? `the target branch moved from ${short(was.target)} to ${short(now.target)} while the checks ran` : null;
+  if (moved === null) return { ...res, notes: [...res.notes, `this result is for head ${short(was.head)} merged with the target at ${short(was.target)}: a later commit on the head, or a moved target, voids it, so run it again then`] };
+  return { ...res, verdict: "NOT PROVEN", voided: moved, reasons: [`void: ${moved}, so the ${res.verdict} label is withdrawn: run it again`, ...res.reasons] };
 }
 
 function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPrResult {
@@ -979,13 +1043,21 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     }
   }
   const co = timed("checkout_s", () => deps.checkout(ref, meta, workDir));
-  const links = [...new Set([co.baseDir, co.headDir].flatMap(treeSymlinks).filter((l) => l.escapes).map((l) => l.path))];
+  const links = [...new Set([co.baseDir, co.headDir, ...(co.merge.state === "clean" ? [co.merge.dir] : [])].flatMap(treeSymlinks).filter((l) => l.escapes).map((l) => l.path))];
   if (links.length > 0) return { ...np(`sandbox blocked: the tree has symlinks that point outside it, which Loki does not copy or run: ${links.slice(0, 5).join(", ")}`), blocked: true };
+  // MERGE RESULT (#889): a label holds for the head and for its merge with the target as it is now, never for the head alone.
+  const target = meta.targetSha ?? meta.baseSha;
+  const merged = co.merge;
+  res.merge = { head: meta.headSha, target, state: merged.state, ...(merged.state === "clean" ? { tree: merged.tree } : {}), ...(merged.state === "conflict" ? { files: merged.files } : {}) };
+  if (merged.state === "conflict") return np(`the pull request does not merge into its target at ${target.slice(0, 12)}: conflicts in ${few(merged.files, 10)}`);
+  if (merged.state === "unknown") return np(`merge result not checked: ${merged.why}, so a label would hold for the pull request alone`);
+  if (merged.state === "same") res.notes.push(`the pull request's head ${meta.headSha.slice(0, 12)} already holds its target at ${target.slice(0, 12)}, so its own tree is the merge result`);
   // Test files the trusted issue supplies (loki-test fences): a fence that cannot be used is NOT PROVEN with the reason, before anything runs.
-  const fences = bodies.flatMap(extractTestFences), badFence = fences.length > 0 ? fenceProblem(fences, [co.baseDir, co.headDir]) : null;
+  const trees = [co.baseDir, co.headDir, ...(merged.state === "clean" ? [merged.dir] : [])];
+  const fences = bodies.flatMap(extractTestFences), badFence = fences.length > 0 ? fenceProblem(fences, trees) : null;
   if (badFence !== null) { res.source = "issue"; return np(badFence); }
   if (fences.length > 0 && why !== null) why += "; its loki-test fence needs a Check line that runs the test";
-  const fenced = new Set(fences.length > 0 && why === null ? placeFences(fences, [co.baseDir, co.headDir]) : []);
+  const fenced = new Set(fences.length > 0 && why === null ? placeFences(fences, trees) : []);
   if (fenced.size > 0) res.notes.push(`the linked issue supplies ${fenced.size} test file(s), written to both commits before the checks: ${[...fenced].join(", ")}`);
   // The pull request's own files: GitHub's list (against the merge base), so a commit on the base branch the pull request does not have is never taken for its change. A path the issue's fence replaced is the issue's file.
   // `behind`: the other files that differ, because the base branch moved on after the pull request was opened. A name the list cannot carry unchanged counts as the pull request's.
@@ -1070,8 +1142,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
 
   /** One suite rule for both paths: a package suite passes when it exits 0 on head, or when it is red on head, both sides wrote a readable runner report with tests in it, and every test failing on head already fails on base. The note names those tests and the files that could not load. Null when every suite passes. */
   /** `unjudged`: only the pull request's own tests give this; a suite that says nothing on either commit is then named there instead of ending in NOT PROVEN. VERIFIED passes none, and refuses it. */
-  const runSuites = (prep: Prep, unjudged?: string[]): VerifyPrResult | null => {
-    const ps = deps.packageSuites(co.baseDir, co.headDir, mine);
+  const runSuites = (prep: Prep, unjudged?: string[], at: { dir: string; deps?: string } = { dir: co.headDir, deps: prep.head }): VerifyPrResult | null => {
+    const ps = deps.packageSuites(co.baseDir, at.dir, mine);
     if (ps.removed.length > 0) {
       // Red only for a package whose own package.json is in the pull request and still there on head; a deleted package or an out-of-date branch is not the pull request switching its suite off.
       const own = ps.removed.filter((d) => { const pj = d === "." ? "package.json" : `${d}/package.json`; return mine.includes(pj) && existsSync(join(co.headDir, pj)); });
@@ -1089,7 +1161,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     }
     for (const s of ps.suites) {
       const rep = ps.reported?.[s];
-      const r = timed("suites_s", () => deps.sandbox(co.headDir, rep ?? s, { image: prep.image, deps: prep.head }));
+      const r = timed("suites_s", () => deps.sandbox(at.dir, rep ?? s, { image: prep.image, deps: at.deps }));
       if (r.status === "BLOCKED") return { ...np(`sandbox blocked on package suite: ${s}`), blocked: true };
       if (r.status === "COMPLETED" && r.exit_code === 0) { res.notes.push(`package suite passed on the pull request: ${s}`); continue; }
       const onBase = (): SandboxResult => timed("suites_s", () => deps.sandbox(co.baseDir, rep ?? s, { image: prep.image, deps: prep.base }));
@@ -1113,6 +1185,32 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       res.notes.push(`package suite ${plain}: ${sub.already.length} failure(s) on the pull request already fail on the base commit (the same tests by name), so the pull request did not cause them${failing.length ? `; tests: ${few(failing)}` : ""}${unloadable.length ? `; files that could not load on either commit: ${few(unloadable, 10)}` : ""}${first ? ` (first failure: \`${first}\`)` : ""}`);
     }
     return null;
+  };
+
+  /** The same commands on the merge result: null when they pass there too, or when the merge result is the head's own tree. `reverted`: files taken from the
+   *  base commit, as in the head run. A failure names its tests; it says nothing about who caused it, so it is never a red check. */
+  const mergeCheck = (prep: Prep, cmds: readonly string[], reverted: readonly string[], unjudged?: string[]): VerifyPrResult | null => {
+    if (merged.state !== "clean") return null;
+    const lead = `merge result: the change passes on its own head ${meta.headSha.slice(0, 12)} and`;
+    const where = `the merge of that head with its target at ${target.slice(0, 12)}`;
+    const dir = reverted.length > 0 ? treeWith(merged.dir, co.baseDir, reverted, join(workDir, "merge-base-tests")) : merged.dir;
+    const got = timed("install_s", () => deps.install(dir, "head", [...new Set([...mine, ...fenced])], prep.kind, prep.image, workDir, co.baseDir));
+    if ("blocked" in got) return { ...np(`sandbox blocked on the merge result: ${got.blocked}`), blocked: true };
+    for (const cmd of cmds) {
+      const r = timed("merge_s", () => deps.sandbox(dir, cmd, { image: prep.image, deps: got.deps }));
+      if (r.status === "BLOCKED") return { ...np(`sandbox blocked on the merge result: ${r.detail ?? "unavailable"}`), blocked: true };
+      if (r.status === "COMPLETED" && r.exit_code === 0 && reportShowsPass(r.report)) continue;
+      const bad = (parseReport(r.report)?.failures ?? []).map((f) => testCode(f.id));
+      return withError(np(`${lead} ${bad.length > 0 ? `${few(bad)} ${bad.length === 1 ? "fails" : "fail"}` : `its tests do not pass (${r.status === "COMPLETED" ? `exit ${r.exit_code}` : r.status})`} on ${where}`), r);
+    }
+    const suite = runSuites(prep, unjudged, { dir: merged.dir, deps: got.deps });
+    if (suite === null) {
+      res.notes.push(`the same checks pass on ${where}`);
+      return null;
+    }
+    const { failed: _failed, ...rest } = suite;
+    const last = suite.reasons.at(-1) ?? "";
+    return { ...rest, reasons: [...suite.reasons.slice(0, -1), `${lead} not on ${where}: ${last}`] };
   };
 
   /** The pull request's own test as something an owner can paste into the issue: its head content and the Check line that runs it. Nothing is suggested when it cannot go in a fence, because naming the pull request's own test gives TESTED again. */
@@ -1155,7 +1253,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       const telling = g === own.groups[0] ? g.files.find((f) => o.counted.some((id) => id.startsWith(`${f} > `))) : undefined;
       if (telling) suggest(g, telling); // a file whose test really failed on base makes the better check
     }
-    const unjudged: string[] = [], sr = runSuites(prep, unjudged);
+    const unjudged: string[] = [], sr = runSuites(prep, unjudged) ?? mergeCheck(prep, own.groups.flatMap((g) => { const rc = reportedCheck(g.cmd); return "reason" in rc ? [] : [rc.cmd]; }), [], unjudged);
     if (sr) return sr;
     const intended = intendedChange(prep);
     const look = [...unjudged, guardedNames.length ? `The pull request changes files that decide how the tests run, so read them with the tests; a person must accept them: ${few(guardedNames)}` : "", intended ? `${intended}.` : "", bootHit.size ? `The pull request changes files the test runner, a plugin or a conftest loads before any test starts, so read them with the tests: ${few([...bootHit])}` : "", ...new Set(also), own.deleted.length ? `The pull request deletes test files: ${few(own.deleted)}` : ""].filter(Boolean);
@@ -1211,7 +1309,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     const names = reportedFiles(head.report), ran = kept.filter((f) => reportNamesFile(names, f));
     if (ran.length > 0) return ownTestsPath(`no independent check: the linked issue's check ran tests in files the pull request adds or changes (${few(ran)}): ${c}`, true);
   }
-  const sr = runSuites(prep);
+  const sr = runSuites(prep) ?? mergeCheck(prep, res.checks.flatMap((c) => { const rc = reportedCheck(c); return "reason" in rc ? [] : [rc.cmd]; }), ours(reverted));
   if (sr) return sr;
   const intended = intendedChange(prep);
   if (intended) return ownTestsPath(`no independent check: ${intended}`, true);
@@ -1729,7 +1827,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   const ref = parsePrRef(rest[0]!, host);
   if (!ref) return (err(`loki verify-pr: not a PR url or owner/repo#N: ${rest[0]}${/^https?:/.test(rest[0]!) ? ` (servers accepted: ${host === GITHUB ? "github.com; for a GitHub Enterprise Server set GH_HOST to its host name" : `github.com and ${host} (GH_HOST)`})` : ""}\n`), 2);
   const base: Omit<VerifyPrDeps, "image" | "install"> = {
-    prMeta: (r) => defaultPrMeta(r, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
+    prMeta: (r) => defaultPrMeta(r, env), current: (r) => defaultCurrent(r, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
     sandbox: (d, c, op) => defaultSandbox(d, c, env, op), packageSuites: defaultPackageSuites, outDir, env, out, err,
   };
   const deps: VerifyPrDeps = {

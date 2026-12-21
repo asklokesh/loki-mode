@@ -993,7 +993,7 @@ export const baseSyncOn = (env: NodeJS.ProcessEnv = process.env): boolean => env
 export const MERGE_FACT_FILE = "merge-state.json";
 export const BASE_FETCH_TIMEOUT_MS = 10000;
 /** branch_merges: true (merges cleanly), false (conflicts), "unknown" (target not fetched or not readable). Never "true" on a git error. */
-export interface MergeState { state: true | false | "unknown"; target: string; target_sha: string | null; head_sha: string | null; behind: number; conflicts: string[]; why: string | null }
+export interface MergeState { state: true | false | "unknown"; target: string; target_sha: string | null; head_sha: string | null; behind: number; conflicts: string[]; why: string | null; /** the merged tree, when git wrote one and the branch was behind */ tree?: string }
 const SHA40 = /^[0-9a-f]{40}$/;
 const tname = (t: string): string => t.replace(/^origin\//, "");
 /** One bounded, non-interactive fetch of the target's branch. False when it failed (the caller says so in one line and goes on). */
@@ -1025,7 +1025,7 @@ export function mergeState(repoDir: string, head: string, target: string): Merge
   if (behind === 0) return { ...base, state: true, behind: 0 };
   const mt = safeGitSpawn(repoDir, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base.head_sha, base.target_sha], { encoding: "utf8", timeout: 60000 });
   const parts = (mt.stdout ?? "").split("\0"), tree = parts[0]?.trim() ?? "";
-  if ((mt.status === 0 || mt.status === 1) && SHA40.test(tree)) { const files = [...new Set(parts.slice(1).filter((f) => f !== ""))]; return mt.status === 0 ? { ...base, state: true, behind } : { ...base, state: false, behind, conflicts: files }; }
+  if ((mt.status === 0 || mt.status === 1) && SHA40.test(tree)) { const files = [...new Set(parts.slice(1).filter((f) => f !== ""))]; return mt.status === 0 ? { ...base, state: true, behind, tree } : { ...base, state: false, behind, conflicts: files }; }
   const wt = mergeConflictsByWorktree(repoDir, base.head_sha, base.target_sha);
   return wt === null ? { ...base, behind, why: "git could not test the merge" } : { ...base, state: wt.length === 0, behind, conflicts: wt };
 }
