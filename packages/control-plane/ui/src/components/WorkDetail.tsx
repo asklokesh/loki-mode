@@ -4,7 +4,7 @@
 // detail, its events and stream, its checks and the piece of work; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ackWork, continueRun, deleteRun, getDecisions, getRunChecks, getRunDetail, getWorkItem, HttpError, publishRun, stopRun, unackWork, type CheckItem, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, statusSentence, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
+import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, statusSentence, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, builtBy, holdCause, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
 import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
@@ -224,7 +224,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   };
   const canReady = !!decisions && decisions.decidable && decisions.all_fair && decisions.ready === null;
   const next: NextAction = running ? null : nextAction({ canPublish: publish.can, canFix: fix.can, findings: fixItems, holding, canReady });
-  const decideOff = decisions && !decisions.decidable ? `Decisions are taken only on a run labelled READY FOR REVIEW. This one reads ${decisions.display_label ?? (label || "no label")}, so the decision buttons are off.` : null;
+  const decideOff = decisions && !decisions.decidable ? `Decisions are taken only on a run labelled READY FOR REVIEW. This one reads ${labelWord(decisions.display_label ?? label) || "no label"}, so the decision buttons are off.` : null;
   // A continued attempt checks the earlier lines again at the end: while none is checked yet, say so instead of an empty "0 of Y". The run detail
   // carries continued_from too, so a long run whose intake event is no longer among the events on screen still shows it. A line once checked is
   // a measured fact and is shown as measured.
@@ -263,6 +263,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
               : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
             {r.pr_url && (running || !d) ? (prSafe ? <a href={prSafe} target="_blank" rel="noopener noreferrer">{r.pr_draft ? "draft pull request" : "pull request"}{prNum ? ` #${prNum}` : ""} on {hostOf(prSafe)}</a> : <span className="clip">{r.pr_draft ? "draft pull request" : "pull request"}: {r.pr_url.slice(0, 200)}</span>) : null}
             {d?.merge?.state === true && d.merge.target ? <span>merges into {d.merge.target}</span> : null}
+            {d ? <span title="What built this run, from its statement">{builtBy(d)}</span> : null}
             {workPage && work ? <a href={to("history")}>{attemptsText(work.attempts)}, {workMoney(work.cost_usd_total)}</a> : null}
           </div>
           {status ? <p className="plain" role="status">{status}.</p> : null}
@@ -454,7 +455,7 @@ export function leadSentence(r: RunRow, holding: number, unmet: number, waiting 
   if (unmet > 0) return `${unmet} promise${unmet === 1 ? " was" : "s were"} not met.${eyes}`;
   if (waiting > 0) return `${waiting} promise${waiting === 1 ? " was" : "s were"} not checked, so this is not verified.${eyes}`;
   if (holding > 0) return shown === "READY FOR REVIEW" ? `The work is done.${eyes}` : `Not verified yet.${eyes}`;
-  const g = GLOSSARY.find(([k]) => k.replace(/_/g, " ") === shown);
+  const g = GLOSSARY.find(([k]) => k === labelWord(shown));
   return g ? g[1].split(". ")[0]!.replace(/\.?$/, ".") : "Finished, not verified.";
 }
 
@@ -601,14 +602,15 @@ function Attempts({ work, current }: { work: WorkItem; current: RunRow }) {
       <p className="sub">{work.attempts} run{work.attempts === 1 ? "" : "s"}, {typeof work.cost_usd_total === "number" ? `${usd(work.cost_usd_total)} in all` : "not every run was priced"}.{work.runs.length < work.attempts ? ` The newest ${work.runs.length} are shown.` : ""}</p>
       <div className="tw">
         <table>
-          <thead><tr><th>Started</th><th>Result</th><th className="num">Cost</th><th className="num">Time</th><th style={{ width: "24%" }}><span className="sr">Share of the dearest attempt</span></th></tr></thead>
+          <thead><tr><th>Started</th><th>Result</th><th>Built by</th><th className="num">Cost</th><th className="num">Time</th><th style={{ width: "24%" }}><span className="sr">Share of the dearest attempt</span></th></tr></thead>
           <tbody>
             {work.runs.map((a) => {
               const me = a.run_id === current.run_id && a.source_id === current.source_id;
               return (
                 <tr key={`${a.source_id}/${a.run_id}`}>
                   <td>{me ? <b>{ago(a.started_at)}, this one</b> : <a href={href.run(a.source_id, a.run_id)}>{ago(a.started_at)}</a>}</td>
-                  <td><span className={workChipClass(a.label)}>{a.label.replace(/_/g, " ")}</span></td>
+                  <td><span className={workChipClass(a.label)}>{workLabelText(a.label)}</span></td>
+                  <td>{builtBy(a)}</td>
                   <td className="num">{usd(a.cost_usd)}</td>
                   <td className="num">{duration(a.elapsed_s)}</td>
                   <td><span className="bar"><i style={{ width: `${Math.round(((a.cost_usd ?? 0) / maxUsd) * 100)}%` }} /></span></td>
@@ -648,6 +650,7 @@ export function reasonLine(r: RunRow, d: RunDetail | null, total: number, proven
   const v = String(verdictOf(r) ?? "").trim();
   // A PARTIAL run with its items grouped names them (holdLine, lib/model.ts holdingLine) instead of a second count in other words.
   const shown = String(labelOf(r) ?? "").trim(), why = v === "PARTIAL" && r.display_reason && !(holdLine && holding > 0) ? ` (${r.display_reason})` : "";
-  const parts = [v ? `Loki labelled this ${shown || v}${why}.` : "", d?.stop_reason ?? "", total > 0 ? `${promisedText(proven, total)}.` : "", holding > 0 && v === "PARTIAL" ? (holdLine || `${holding} open item${holding === 1 ? " keeps" : "s keep"} it from VERIFIED.`) : ""].filter(Boolean);
-  return parts.length ? parts.join(" ") : null;
+  const parts = [v ? `Loki labelled this ${labelWord(shown || v)}${why}.` : "", d?.stop_reason ?? "", total > 0 ? `${promisedText(proven, total)}.` : "", holding > 0 && v === "PARTIAL" ? (holdLine || `${holding} open item${holding === 1 ? " keeps" : "s keep"} it from VERIFIED.`) : ""].filter(Boolean);
+  if (v && parts.length === 1 && !why) parts.push(holdCause(shown || v, r.display_reason)); // a hold always says its cause, even when nothing else was recorded
+  return parts.filter(Boolean).length ? parts.filter(Boolean).join(" ") : null;
 }

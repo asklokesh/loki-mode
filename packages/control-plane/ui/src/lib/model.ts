@@ -1,5 +1,5 @@
 // Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and the weekly spend table. No fetches, no React.
-import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type WorkCaps, type WorkItem, type WorkPr } from "../api";
+import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type RunStatement, type WorkCaps, type WorkItem, type WorkPr } from "../api";
 
 export type ListView = "needs" | "running" | "delivered" | "history" | "all";
 export type View = ListView | "causes" | "spend" | "setup" | "org";
@@ -42,11 +42,35 @@ export const canContinue = (r: Pick<RunRow, "status" | "verdict" | "pr_url" | "p
 export const verdictOf = (r: RunRow): string | null => r.effective_verdict ?? effectiveVerdict(r);
 const up = (r: RunRow): string => String(verdictOf(r) ?? "").toUpperCase();
 
+/** The one display mapper (label definition version 1): every label a person reads is one of these four. */
+export const LABEL_WORDS = ["VERIFIED", "TESTED", "NOT PROVEN", "FAILED"] as const;
+export type LabelWord = (typeof LABEL_WORDS)[number];
+/** The four-label word for any label a receipt, statement or older Loki wrote: VERIFIED, TESTED and FAILED keep their meaning (TAMPERED reads FAILED), and every
+ *  other word, retired or unknown (PARTIAL, READY FOR REVIEW, SPEC_CONFLICT, ALREADY_SATISFIED, ...), reads NOT PROVEN, because none of them says more than that.
+ *  RUNNING stays RUNNING and no label stays "". Display only: buckets, filters and decisions keep reading the raw label. Old receipts keep their words. */
+export function labelWord(label: string | null | undefined): LabelWord | "RUNNING" | "" {
+  const v = String(label ?? "").trim().toUpperCase().replace(/_/g, " ");
+  if (!v) return "";
+  if (v === "RUNNING") return "RUNNING";
+  if (v === "VERIFIED" || v === "TESTED") return v;
+  return v === "FAILED" || v === "TAMPERED" || v.startsWith("FAILED") ? "FAILED" : "NOT PROVEN";
+}
+/** Why a result holds, in words: the server's reason when it sent one, else the cause every old word carries, else that none was recorded. "" on VERIFIED, TESTED, RUNNING and no label. */
+export function holdCause(label: string | null | undefined, reason: string | null | undefined): string {
+  const w = labelWord(label);
+  if (w !== "NOT PROVEN" && w !== "FAILED") return "";
+  const r = (reason ?? "").trim();
+  if (r) return r;
+  return String(label).trim().toUpperCase() === "TAMPERED" ? "The run's files no longer match its signed receipt." : "No cause was recorded for this result.";
+}
+/** The colour class for a four-label word, as the one chip rule (pages.ts labelClass) paints it. */
+const WORD_TONE: Record<string, WorkTone> = { RUNNING: "run", VERIFIED: "ok", TESTED: "rev", "NOT PROVEN": "warn", FAILED: "bad" };
+
 export function tone(r: RunRow): Tone {
   if (isRunning(r)) return "run";
   const v = up(r);
   if (v === "VERIFIED") return "ok";
-  if (/^(PARTIAL|SPEC_CONFLICT|UNVERIFIED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
+  if (/^(PARTIAL|SPEC_CONFLICT|UNVERIFIED|NOT PROVEN)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
   if (/^(FAILED|TAMPERED)/.test(v)) return "bad";
   return "idle";
 }
@@ -54,7 +78,7 @@ export function tone(r: RunRow): Tone {
 /** #760 F2: the label a person reads: the server's display label when the verdict is PARTIAL (READY FOR REVIEW or PARTIAL), else the verdict. Buckets,
  *  filters and every count keep reading verdictOf, so a READY FOR REVIEW run stays in Needs you and under the "Not verified" filter. */
 export const labelOf = (r: RunRow): string | null => { const v = verdictOf(r); return String(v ?? "").toUpperCase() === "PARTIAL" && r.display_label ? r.display_label : v; };
-export const chipText = (r: RunRow): string => (isRunning(r) ? (r.current_stage ?? "working") : String(labelOf(r) ?? "")).toUpperCase().replace(/_/g, " ");
+export const chipText = (r: RunRow): string => (isRunning(r) ? (r.current_stage ?? "working").toUpperCase().replace(/_/g, " ") : labelWord(labelOf(r)));
 
 export const runKey = (r: Pick<RunRow, "source_id" | "run_id">): string => `${r.source_id}/${r.run_id}`;
 
@@ -413,24 +437,24 @@ export function pageOf<T>(list: readonly T[], page: number, size = 50): { rows: 
 
 // ---- Hub work list (GET /v1/work): one row per piece of work. The server buckets and labels; these only word and colour what it sent. ----
 export type WorkTone = Tone | "rev";
-/** The colour of a piece of work's label as the server wrote it (the latest attempt's display label, or RUNNING). Same rule as tone, plus READY FOR REVIEW. */
+/** The colour of a piece of work's label as the server wrote it (the latest attempt's display label, or RUNNING), through the one display mapper. */
 export function workTone(label: string | null | undefined): WorkTone {
-  const v = workLabelText(label);
-  if (v === "RUNNING") return "run";
-  if (v === "READY FOR REVIEW") return "rev";
-  if (v === "VERIFIED") return "ok";
-  if (/^(PARTIAL|SPEC CONFLICT|UNVERIFIED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
-  if (/^(FAILED|TAMPERED)/.test(v)) return "bad";
-  return "idle";
+  return WORD_TONE[labelWord(label)] ?? "idle";
 }
-/** A work label in the one spelling the chip shows (upper case, spaces for underscores); "" when the server sent none. */
-export function workLabelText(label: string | null | undefined): string { return String(label ?? "").trim().toUpperCase().replace(/_/g, " "); }
-/** The chip class for a work label: ok, warn, bad, run and idle are the run chip's classes; READY FOR REVIEW uses the accent (c-rev). */
+/** A work label in the one spelling the chip shows: one of the four labels (labelWord), RUNNING, or "" when the server sent none. */
+export function workLabelText(label: string | null | undefined): string { return labelWord(label); }
+/** The chip class for a work label: ok, warn, bad, run and idle are the run chip's classes; TESTED uses the accent (c-rev). */
 export const workChipClass = (label: string | null | undefined): string => { const t = workTone(label); return t === "rev" ? "chip c-rev" : `chip ${t}`; };
 
 /** The label pills over a list, as GET /v1/work takes them (label=). */
 export type WorkFilter = "all" | "review" | "work" | "verified";
-export const WORK_FILTERS: [WorkFilter, string][] = [["all", "All"], ["review", "Ready for review"], ["work", "Needs work"], ["verified", "Verified"]];
+export const WORK_FILTERS: [WorkFilter, string][] = [["all", "All"], ["review", "To check"], ["work", "Needs work"], ["verified", "Verified"]];
+
+/** What built a run, in one short line from its statement fields ("opencode 1.4 on gpt-5, isolation container"); a field the run did not record says "not recorded". */
+export function builtBy(s: Pick<RunStatement, "adapter" | "adapter_version" | "model" | "isolation_tier">): string {
+  const adapter = s.adapter ? `${s.adapter}${s.adapter_version ? ` ${s.adapter_version}` : ""}` : "adapter not recorded";
+  return `${adapter} on ${s.model || "model not recorded"}, isolation ${s.isolation_tier || "not recorded"}`;
+}
 /** Total spend of a piece of work: the server's sum, or "unpriced" when it sent none (never $0 for an unpriced attempt). */
 export const workMoney = (usd: number | null | undefined): string => (typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(2)} in all` : "unpriced");
 /** A piece of work's title. Work whose run has read no task yet has none (the server sends the run's id then): that is said in words, the id stands in the line below. */

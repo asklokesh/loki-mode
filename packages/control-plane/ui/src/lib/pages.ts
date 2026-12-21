@@ -2,6 +2,7 @@
 // step states and the release's live, preview and not built list (read from the CLI's evidence registry, the one import from loki-ts). New file: model.ts owns one run's words; these read the Hub contract's shapes.
 // Only hubGet fetches; everything else is pure, so each page's numbers can be checked from fixed inputs.
 import { authToken, failIfNotOk, type WorkItem, type WorkResponse, type WorkResults } from "../api";
+import { labelWord } from "./model";
 import { EVIDENCE_WORD, EXPERIMENTAL_HEADING, FEATURES, type EvidenceClass, type FeatureSpec, type FeatureState } from "../../../../../loki-ts/src/cli/registry";
 
 /** GET a route api.ts has no function for (doctor, fleet summary), with the same token header and the same error sentences api.ts uses. */
@@ -21,16 +22,17 @@ export const isRedCheck = (c: CheckLike | null): boolean => !!c && (c.kind ? c.k
 /** The one chip rule: the class for a run's display label (VERIFIED, READY FOR REVIEW, PARTIAL, FAILED, TAMPERED, RUNNING, ...) and for a check's kind,
  *  so a colour means the same on every page. Colour only: nothing gates on it. */
 export function labelClass(label: string | null | undefined): string {
-  const v = String(label ?? "").toUpperCase().replace(/_/g, " ").trim();
-  if (v === "RUNNING") return "chip run";
-  if (v === "VERIFIED" || v.startsWith("ALREADY")) return "chip ok";
-  if (v.startsWith("READY FOR REVIEW") || v === "TESTED") return "chip c-rev";
-  if (/^(PARTIAL|SPEC CONFLICT|UNVERIFIED|NOT PROVEN|BLOCKED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "chip warn";
-  if (/^(FAILED|TAMPERED)/.test(v)) return "chip bad";
+  if (/^NO[ _]PROOF$/i.test(String(label ?? "").trim())) return "chip idle"; // a check's kind (Checks.tsx STATES), not a run's label: nothing ran, so nothing is claimed
+  const w = labelWord(label);
+  if (w === "RUNNING") return "chip run";
+  if (w === "VERIFIED") return "chip ok";
+  if (w === "TESTED") return "chip c-rev";
+  if (w === "NOT PROVEN") return "chip warn";
+  if (w === "FAILED") return "chip bad";
   return "chip idle";
 }
-/** The words on a chip: the label as the server sent it, upper case, underscores as spaces. */
-export const labelText = (label: string | null | undefined): string => String(label ?? "no label").toUpperCase().replace(/_/g, " ");
+/** The words on a chip: one of the four labels through the one display mapper (lib/model.ts labelWord), RUNNING, or "no label". */
+export const labelText = (label: string | null | undefined): string => labelWord(label) || "NO LABEL";
 
 export const usd = (n: number): string => `$${n.toFixed(2)}`;
 /** The caption under Pieces of work: only the counts that are not zero, as the server counted them. */
@@ -61,15 +63,12 @@ export function stepStates(f: StepFacts): StepState {
   };
 }
 
-/** What each label means, in the order a person meets them. */
+/** What each label means, in the order a person meets them (label definition version 1). Older receipts read through the one display mapper (lib/model.ts labelWord). */
 export const GLOSSARY: [string, string][] = [
-  ["VERIFIED", "Every promise is proven and nothing is open. The only label that says ready to merge."],
-  ["READY FOR REVIEW", "The work is done and proven. A short list of things needs a person, such as an edited test."],
-  ["PARTIAL", "Work is unfinished or unproven. The reason says what, for example how many acceptance lines are not met."],
-  ["FAILED", "The change broke something, or Loki could not produce one."],
-  ["SPEC_CONFLICT", "Loki stopped on a question about the request. Answer it to let the run go on."],
-  ["ALREADY_SATISFIED", "What was asked is already true on the target branch, so nothing was built."],
-  ["TAMPERED", "The run's files no longer match its signed receipt. Nothing it says can be trusted."],
+  ["VERIFIED", "A session that did not write the change read it, wrote the proof, and Loki ran that proof before and after, or a check line that passes the author rule. The only label that says ready to merge."],
+  ["TESTED", "The change's own tests fail before it and pass after it, but the same author wrote both, so it is not independent proof."],
+  ["NOT PROVEN", "Loki could not show the change works. The reason says what is missing or what needs a person."],
+  ["FAILED", "The change broke something, Loki could not produce one, or the run's files no longer match its signed receipt."],
 ];
 
 export type RealState = FeatureState;

@@ -652,7 +652,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(wd.leadSentence(p, 0, 0, 5), "5 promises were not checked, so this is not verified.", "waiting lines");
     eq(wd.leadSentence(p, 2, 0, 0), "Not verified yet. 2 things need your eyes.", "PARTIAL with items");
     eq(wd.leadSentence(rfr, 1, 0, 0), "The work is done. One thing needs your eyes.", "READY FOR REVIEW");
-    eq(wd.leadSentence(p, 0, 0, 0), "Work is unfinished or unproven.", "nothing else to say reads the glossary");
+    eq(wd.leadSentence(p, 0, 0, 0), "Loki could not show the change works.", "nothing else to say reads the glossary");
     eq(wd.leadSentence(p, 1, 2, 3), "2 promises were not met. One thing needs your eyes.", "unmet first");
   });
   await leg("running stage review: the Wall shows as Contract with its own sentence, never Verify, and never moves the bar back", async () => {
@@ -815,11 +815,55 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   await leg("F2: a check failing on the change stays PARTIAL", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "verify" && e.type === "stage.completed") (e.data.checks as unknown[]).push({ name: "vitest:new.test.ts", result: "fail" }); })), { display_label: "PARTIAL", display_reason: "1 check fails on the change" }, "failing"));
   await leg("F2: more than five items to check stays PARTIAL", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "seal" && e.type === "stage.completed") (e.data.not_proven as string[]).push(...[1, 2, 3, 4, 5].map((i) => `weakened test: t${i}.test.ts`)); })), { display_label: "PARTIAL", display_reason: "6 items to check, more than 5" }, "six"));
   await leg("F2: a VERIFIED run keeps its verdict as the label", () => eq(at("VERIFIED"), { display_label: "VERIFIED", display_reason: null }, "verified"));
-  await leg("F2: chip and tone show READY FOR REVIEW in amber", () => {
+  await leg("F2: chip and tone read NOT PROVEN in amber for a run an older Loki called READY FOR REVIEW or PARTIAL", () => {
     const r = row({ verdict: "PARTIAL", effective_verdict: "PARTIAL", status: "completed", display_label: "READY FOR REVIEW", display_reason: "1 item to check" });
-    eq(model.chipText(r), "READY FOR REVIEW", "chip"); eq(model.tone(r), "warn", "tone (amber, never bad)");
+    eq(model.chipText(r), "NOT PROVEN", "chip"); eq(model.tone(r), "warn", "tone (amber, never bad)");
     eq(model.chipText(row({ verdict: "VERIFIED", effective_verdict: "VERIFIED", status: "completed", display_label: "READY FOR REVIEW" })), "VERIFIED", "a display label never relabels a non-PARTIAL run");
-    eq(model.chipText(row({ verdict: "PARTIAL", effective_verdict: "PARTIAL", status: "completed" })), "PARTIAL", "no display label: the verdict");
+    eq(model.chipText(row({ verdict: "PARTIAL", effective_verdict: "PARTIAL", status: "completed" })), "NOT PROVEN", "no display label: the verdict through the one mapper");
+    eq(model.labelOf(r), "READY FOR REVIEW", "the raw label still decides buckets and decisions");
+  });
+}
+
+// Hub work page in the four labels (12.1 Base, lane hub): a run of each label draws one of VERIFIED, TESTED, NOT PROVEN, FAILED with its cause on every hold, and every run
+// row says adapter, model and isolation tier from the statement fields; an older receipt (PARTIAL, READY FOR REVIEW, TAMPERED) reads through the one mapper. Plants (each turned its
+// leg red, then restored): model.ts labelWord returns PARTIAL as it came (words leg); statementOf in runs.ts drops isolation_tier (fields leg); WorkList.tsx leaves builtBy out of the row (row leg).
+{
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+  const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const wl = await import(join(ui, "components/WorkList.tsx"));
+  const { statementOf } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
+  const FOUR = ["VERIFIED", "TESTED", "NOT PROVEN", "FAILED"];
+  const stmt = { adapter: "claude-code", adapter_version: "2.1.0", model: "sonnet-x", endpoint: "api.example.test", isolation_tier: "container", label_version: "1" };
+  const att = (label: string, reason: string | null) => ({ id: `w-${label}`, issue_ref: `o/r#${label.length}`, title: `Work ${label}`, origin_repo: "o/r", label, reason, holds: null, bucket: "history", waiting: null, ack: null, attempts: 1, cost_usd_total: 1,
+    latest: { source_id: "s", run_id: `r-${label}`, status: "completed", current_stage: null, started_at: "2026-12-20T10:00:00Z", ended_at: "2026-12-20T10:05:00Z", cost_usd: 1, elapsed_s: 300, pr_url: null, ...stmt }, runs: [] });
+  const page = (items: ReturnType<typeof att>[]): string => renderToStaticMarkup(createElement(wl.Work, { title: "History", sub: "", selected: null, filter: "all", bucket: "history", q: "", setQ: () => {}, hidden: false, setHidden: () => {}, f: "all", setF: () => {}, onMore: () => {},
+    w: { data: { work: items, goals: [], counts: { needs: 0, running: 0, delivered: 0, history: items.length, all: items.length }, total: items.length, next_cursor: null, hidden: { count: 0, examples: [] } }, loading: false, error: null } }));
+  await leg("work page labels: a run of each label draws its one of the four words, and a hold says its cause", () => {
+    const html = page([att("VERIFIED", null), att("TESTED", "Its own tests fail before and pass after."), att("NOT_PROVEN", "No test was shown to fail before the change."), att("FAILED", null)]);
+    for (const w of FOUR) ok0(html.includes(`>${w}</span>`), `the chip ${w} is not drawn`);
+    ok0(html.includes("No test was shown to fail before the change."), "the cause of a NOT PROVEN run is not drawn");
+    ok0(html.includes("No cause was recorded for this result."), "a FAILED run with no recorded cause says so");
+  });
+  await leg("work page labels: an older receipt reads through the one mapper; no retired word is drawn", () => {
+    eq(["PARTIAL", "READY FOR REVIEW", "READY_FOR_REVIEW", "SPEC_CONFLICT", "ALREADY_SATISFIED", "TAMPERED", "FAILED", "TESTED", "NOT PROVEN", "VERIFIED", "RUNNING", "", null].map((l) => model.labelWord(l as string | null)),
+      ["NOT PROVEN", "NOT PROVEN", "NOT PROVEN", "NOT PROVEN", "NOT PROVEN", "FAILED", "FAILED", "TESTED", "NOT PROVEN", "VERIFIED", "RUNNING", "", ""], "words");
+    const html = page([att("PARTIAL", "1 item to check"), att("READY FOR REVIEW", "1 item to check"), att("TAMPERED", null)]);
+    ok0(!/>(PARTIAL|READY FOR REVIEW|TAMPERED)</.test(html), "a retired word is on a chip");
+    ok0(html.includes("The run&#x27;s files no longer match its signed receipt.") || html.includes("The run's files no longer match its signed receipt."), "a tampered run does not say why");
+    eq([model.holdCause("VERIFIED", "x"), model.holdCause("TESTED", null), model.holdCause("FAILED", " why ")], ["", "", "why"], "cause only on holds");
+  });
+  await leg("work page labels: every run row says adapter, model and isolation tier, and says so when the run did not record them", () => {
+    const html = page([att("VERIFIED", null)]);
+    ok0(html.includes("claude-code 2.1.0 on sonnet-x, isolation container"), `the row does not say what built it: ${html.slice(0, 0)}`);
+    const none = att("VERIFIED", null); none.latest = { ...none.latest, adapter: null, adapter_version: null, model: null, isolation_tier: null } as typeof none.latest;
+    ok0(page([none]).includes("adapter not recorded on model not recorded, isolation not recorded"), "an older run is not said as not recorded");
+    eq(model.builtBy({ adapter: "opencode", model: "m" }), "opencode on m, isolation not recorded", "a part missing");
+  });
+  await leg("work page labels: the statement fields are read tolerantly from run.started and run.completed", () => {
+    const s = (a: unknown, b: unknown = {}) => statementOf([{ type: "run.started", data: a as Record<string, unknown> }, { type: "run.completed", data: b as Record<string, unknown> }], "fallback-model");
+    eq(s({ adapter: "claude-code", adapter_version: "2.1", model: "m1", endpoint: "e", isolation_tier: "container", label_version: 1 }), { adapter: "claude-code", adapter_version: "2.1", model: "m1", endpoint: "e", isolation_tier: "container", label_version: "1" }, "flat fields");
+    eq(s({ statement: { adapter: { name: "opencode", version: "1.4" }, isolation_tier: "none" } }, { model: "m2" }), { adapter: "opencode", adapter_version: "1.4", model: "m2", endpoint: null, isolation_tier: "none", label_version: null }, "nested statement, the later line wins");
+    eq(s({ isolation: "worktree", adapter: 7, endpoint: {} }), { adapter: "7", adapter_version: null, model: "fallback-model", endpoint: null, isolation_tier: null, label_version: null }, "git isolation is not a tier; a bad field is not guessed");
   });
 }
 
@@ -1562,7 +1606,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     for (const [k, cls, word] of want) eq([pages.labelClass(k), STATES[k].word], [cls, word], k);
     const red = (kind: string | null, title: string): boolean => pages.isRedCheck({ kind, conclusion: "failure", title });
     eq([red("FAILED", ""), red("TESTED", ""), red(null, "Not proven: a test fails on this pull request"), red(null, "Not proven: the checks ran and did not hold"), pages.isRedCheck(null)], [true, false, true, false, false], "red");
-    eq([pages.labelClass("PARTIAL"), pages.labelClass("READY FOR REVIEW"), pages.labelClass("SPEC_CONFLICT"), pages.labelClass("RUNNING"), pages.labelClass(null)], ["chip warn", "chip c-rev", "chip warn", "chip run", "chip idle"], "run labels unchanged");
+    eq([pages.labelClass("PARTIAL"), pages.labelClass("READY FOR REVIEW"), pages.labelClass("SPEC_CONFLICT"), pages.labelClass("RUNNING"), pages.labelClass(null), pages.labelClass("TESTED")], ["chip warn", "chip warn", "chip warn", "chip run", "chip idle", "chip c-rev"], "run labels through the one mapper");
   });
   await leg("frame D6: #checks is its own page, the sidebar marks it and nothing else", () => {
     eq(router.parse("#checks").hub, "checks", "route");

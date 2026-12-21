@@ -126,7 +126,7 @@ await leg("G3 a promised line is proven by a named part with a link to its run, 
 
 await leg("G4 a part without a run has no link and no chip; one with a run links to that run's page and carries its label", () => {
   const p = block(one(G.working), "Parts"); for (const t of ["Write the help page", "Send a note when an invite is used"]) { const r = li(p, t); hasNot(r, "<a "); hasNot(r, "chip"); }
-  const held = li(p.slice(p.indexOf("Needs another try")), "Let an owner remove a person"), d = li(p, "Let an owner invite people"); has(d, 'href="#run/0123456789abcdef/e10-p2"'); has(d, '<span class="chip ok">VERIFIED</span>'); has(held, '<span class="chip warn">PARTIAL</span>'); has(li(block(one(goal("a1", { parts: PARTS.map((x) => ({ ...x, run: null })) })), "Parts"), "Let an owner invite people"), '<span class="chip ok">VERIFIED</span>'); // no Hub row: the receipt's own label
+  const held = li(p.slice(p.indexOf("Needs another try")), "Let an owner remove a person"), d = li(p, "Let an owner invite people"); has(d, 'href="#run/0123456789abcdef/e10-p2"'); has(d, '<span class="chip ok">VERIFIED</span>'); has(held, '<span class="chip warn">NOT PROVEN</span>'); has(li(block(one(goal("a1", { parts: PARTS.map((x) => ({ ...x, run: null })) })), "Parts"), "Let an owner invite people"), '<span class="chip ok">VERIFIED</span>'); // no Hub row: the receipt's own label
   const lost = li(p, "Keep a record of every change"); hasNot(lost, "<a "); hasNot(lost, "chip"); hasNot(li(p, "Show who joined and when"), "chip"); // the Hub has no row for that run; a running part has no result yet
 });
 
