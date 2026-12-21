@@ -87,7 +87,7 @@ export function createStopChecksHook(spec: StopChecksSpec): (input: unknown, too
       const last = c.args[c.args.length - 1] ?? "", cl = classifyCheck({ kind: "test", ok: a.ok, cut: a.cut, missing: a.missing, out: a.out, ...goRunner(c.cmd, c.args), path: /\.[cm]?[jt]s$/.test(last) ? last : undefined });
       if (cl.result !== "fail") continue;
       if (await harnessLoadReason({ repoDir: spec.repoDir, baseSha: spec.baseSha, skip: installOwned(spec.repoDir, spec.installCreated), out: a.out, cmd: c.cmd, args: c.args, signal, cwd: c.cwd, protect: c.protect })) continue;
-      failures.push(`$ ${[c.cmd, ...c.args].join(" ")}\n${maskOutbound(a.out.trim()).slice(-STOP_FEEDBACK_CHARS)}`); // #741: this goes into the session as it stands
+      failures.push(`$ ${maskOutbound([c.cmd, ...c.args].join(" "))}\n${maskOutbound(a.out.trim()).slice(-STOP_FEEDBACK_CHARS)}`); // #741: this goes into the session as it stands
       if (c.name) recordStopBlock(spec.repoDir, c.name, firstError(a.out));
     }
     if (!failures.length) return {};
