@@ -15,7 +15,7 @@ Free doors, no model call: loki verify-pr owner/repo#123 checks any pull request
 
 Windows: not tested; use WSL.
 
-An issue becomes a pull request with a signed receipt that says what was and was not proven ([what you get](#what-you-get)). An idea becomes an app that Loki starts from a clean checkout and uses once per acceptance line, with a recording per line ([docs/app-proof.md](docs/app-proof.md)). The pull request check is described in [Verify any pull request](#verify-any-pull-request), and the plugin in [packages/loki-seal](packages/loki-seal/README.md).
+An issue becomes a pull request with a signed receipt that says what was and was not proven ([what you get](#what-you-get)). An idea becomes an app that Loki starts from a clean checkout and uses once per acceptance line, keeping what each script printed, or its video ([docs/app-proof.md](docs/app-proof.md)). The pull request check is described in [Verify any pull request](#verify-any-pull-request), and the plugin in [packages/loki-seal](packages/loki-seal/README.md).
 
 <!-- generated:facts -->
 The npm badge above tracks the current release; see [CHANGELOG.md](CHANGELOG.md) for release notes.
@@ -153,7 +153,7 @@ Loki sends no usage reports unless you turn them on with `loki telemetry on`.
 - MCP: the bundled server exposes 43 tools over stdio (`loki mcp`), including starting a run, reading its status and verifying its receipt. One-click install: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D). Or run `loki mcp install --client claude|cursor|vscode|windsurf`.
 - Claude Code plugin: `claude plugin marketplace add asklokesh/loki-mode`, then `claude plugin install loki-mode@loki-mode`. The same marketplace ships [loki-seal](packages/loki-seal/README.md), a Stop hook that refuses "done" when tests newly fail or were weakened.
 - Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Upgrading: [UPGRADING.md](UPGRADING.md)
-- Think Loki labelled a wrong change VERIFIED? [Report it](https://github.com/asklokesh/loki-mode/issues/new?template=false_verified.md); we answer within 4 hours and publish the cause within 48 ([what we do and by when](docs/INCIDENT-RUNBOOK.md)).
+- Think Loki labelled a wrong change VERIFIED? [Report it](https://github.com/asklokesh/loki-mode/issues/new?template=false_verified.md); from the hour we read it we answer within 4 and publish the cause within 48 ([what we do and by when](docs/INCIDENT-RUNBOOK.md)).
 
 ## Contributing
 

@@ -571,7 +571,7 @@ case "$HB" in "FAILED|list|fails-match|VERIFIED|absent"|"PARTIAL|list|fails-matc
 # carry a reason, an override is printed, an external run names no model; S6 receipt.md prints the lines; S7 the schema's version, the version constant and the
 # recorded hash agree.
 # Plants: seal.ts: drop the statementBlocks spread (S1 and S2 fail); statement_blocks.ts: leave `override` empty (S5 fails); change one word in the schema
-# without bumping version (S7 fails); statement_blocks.ts endpointHost: return "api.anthropic.com" for every provider (S5 fails).
+# without bumping version (S7 fails); statement_blocks.ts startedModels: return i.model (S5 started models); run_outputs.ts sealRefusal: drop the statementBlocks spread (S8); statement_blocks.ts endpointHost: return "api.anthropic.com" for every provider (S5 fails).
 R337="$T/r337"; mkdir -p "$R337"; export R337
 cat > "$R337/chk.ts" <<'TS'
 import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync } from "node:fs";
@@ -585,9 +585,10 @@ const D = JSON.parse(readFileSync(hbd, "utf8")), W = JSON.parse(readFileSync(hbw
 const keys = ["adapter", "model_used", "isolation", "label_version", "checker_roles"];
 say("S1a", keys.every((k) => k in D && k in W));
 say("S1b", [D.adapter.name, D.model_used.id === D.model, typeof D.isolation.tier === "string" && D.isolation.tier.length > 0, D.label_version, D.checker_roles.override.length].join("|"));
+say("S1d", JSON.stringify(D.checker_roles));
 say("S1c", [typeof D.adapter.checksum === "string" && /^[0-9a-f]{64}$/.test(D.adapter.checksum), D.model_used.endpoint_host].join("|"));
 say("S2a", [validate(D), validate(W)].join("|") + (validate.errors ? " " + JSON.stringify(validate.errors.slice(0, 2)) : ""));
-const unk = sb.statementBlocks({ provider: "opencode", model: "m", external: true, proofRan: false, wallRan: false, lineMappingModel: null, env: {}, agentVersion: () => null, root: "/nonexistent" });
+const unk = sb.statementBlocks({ provider: "opencode", model: "m", external: true, events: [], wallRan: false, lineMappingModel: null, env: {}, agentVersion: () => null, root: "/nonexistent" });
 const allUnknown = { ...D, ...unk };
 say("S2b", validate(allUnknown));
 const missing = { ...D }; delete (missing as Record<string, unknown>).adapter;
@@ -619,8 +620,15 @@ void jwk;
 const host = (p: string, e: Record<string, string>) => sb.endpointHost(p, e);
 const h = (x: any) => (typeof x === "string" ? x : "unknown:" + x.unknown.slice(0, 8));
 say("S5a", [host("claude", {}), host("claude", { ANTHROPIC_BASE_URL: "https://openrouter.ai/api/v1" }), host("claude", { LOKI_MODEL_ROUTE: "ollama/qwen3" }), host("opencode", {}), host("claude", { ANTHROPIC_BASE_URL: "not a url" })].map(h).join("|"));
-const o = sb.statementBlocks({ provider: "claude", model: "m1", external: false, proofRan: true, wallRan: true, lineMappingModel: "judge-x", env: { LOKI_E10_WALL_TIER: "haiku", LOKI_MODEL_OVERRIDE: "sonnet" }, agentVersion: () => "2.9.9", root });
+say("S5a2", ["BEDROCK", "VERTEX", "FOUNDRY"].map((c) => h(host("claude", { HOME: "/nonexistent", [`CLAUDE_CODE_USE_${c}`]: "true" }))).join("|"));
+const ss = (stage: string, model: string | null, session_id = "x") => ({ type: "session.started", stage, data: { model, session_id } });
+const o = sb.statementBlocks({ provider: "claude", model: "m1", external: false, events: [ss("implement", "m1"), ss("prove", "p1", "x-prv"), ss("wall", "haiku-x", "x-wall"), ss("wall", "judge-y", "x-wa"), ss("fix", "m2")], wallRan: true, lineMappingModel: "judge-x", env: { LOKI_E10_WALL_TIER: "haiku", LOKI_MODEL_OVERRIDE: "sonnet" }, agentVersion: () => "2.9.9", root });
 say("S5b", [o.checker_roles.override.join(","), o.checker_roles.blind_test_writer.source, o.checker_roles.line_mapping.model, o.checker_roles.proof_session.source, o.adapter.version].join("|"));
+say("S5b2", [o.model_used.id, o.checker_roles.proof_session.model, o.checker_roles.blind_test_writer.model].join("|"));
+const { sealRefusal } = await import(`${root}/loki-ts/src/util/run_outputs.ts`);
+mkdirSync(`${out}/plain`, { recursive: true });
+const rf = await sealRefusal({ repoDir: `${out}/plain`, task: "x", reason: "not a git repository" }), RF = JSON.parse(readFileSync(rf.receiptPath, "utf8"));
+say("S8", [validate(RF), RF.model_used.id.unknown, RF.isolation.tier].join("|") + (validate.errors ? " " + JSON.stringify(validate.errors.slice(0, 2)) : ""));
 say("S5c", [JSON.stringify(unk.model_used.id), JSON.stringify(unk.adapter.version).slice(0, 60), JSON.stringify(unk.checker_roles.proof_session).slice(0, 60), JSON.stringify(unk.adapter.checksum).slice(0, 60)].join("|"));
 say("S5d", sb.statementLines(o).join(" // "));
 say("S5e", sb.statementLines({}).length);
@@ -642,10 +650,13 @@ for k in $(g337 S4keys | tr ',' ' '); do
 done
 r="$(cd "$(dirname "$HBD")/../../.." && LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 verdict --pubkey "$R337/pub.jwk" "$HBD")" # the stub run leaves its repository on another head than the sealed one: the drift check is not what this leg is about
 [ -z "$s4_bad" ] && [ "$r" = "0 VERIFIED" ] && ok "S4 changing the adapter, model, isolation, label version or checker roles block of a signed receipt reads TAMPERED rc 1; the untouched one reads VERIFIED" || bad "S4 tamper: [$s4_bad] untouched: $r"
-[ "$(g337 S5a)" = 'api.anthropic.com|openrouter.ai|localhost:11434|unknown:opencode|unknown:ANTHROPI' ] && ok "S5 the endpoint host is the one the run was sent to (base URL, route, provider default); opencode and a bad URL say unknown with a reason" || bad "S5 endpoint host: $(g337 S5a)"
+[ "$(g337 S5a)" = 'api.anthropic.com|openrouter.ai|localhost:11434|unknown:opencode|unknown:the sign' ] && ok "S5 the endpoint host is the one the run was sent to (base URL, route, provider default); opencode and a bad URL say unknown with a reason" || bad "S5 endpoint host: $(g337 S5a)"
 [ "$(g337 S5b)" = "LOKI_E10_WALL_TIER=haiku,LOKI_MODEL_OVERRIDE=sonnet|LOKI_E10_WALL_TIER|judge-x|follows the builder|2.9.9" ] && ok "S5 a checker model override is listed with its setting, and each role names where its model came from" || bad "S5 override: $(g337 S5b)"
+[ "$(g337 S5a2)" = "unknown:the sign|unknown:the sign|unknown:the sign" ] && ok "S5 a cloud sign-in (Bedrock, Vertex, Foundry) names no Anthropic host" || bad "S5 cloud endpoint: $(g337 S5a2)"
+[ "$(g337 S5b2)" = "m1, m2|p1|haiku-x" ] && ok "S5 the builder, proof session and blind test writer models are the ones the run's events say were started, not the settings (the conflict referee writes no test)" || bad "S5 started models: $(g337 S5b2)"
+[ "$(g337 S8)" = "true|the run was refused before an agent was started|none: no session ran" ] && ok "S8 the receipt of a refused run carries the blocks, says why they are unknown, and validates" || bad "S8 refusal receipt: $(g337 S8)"
 case "$(g337 S5c)" in '{"unknown":"no Loki session wrote this code, so no model received it"}|{"unknown":"opencode --version printed nothing us'*'|{"unknown":"no proof session ran in this run"}|{"unknown":"providers/opencode.sh is not in th'*) ok "S5 a block that cannot be filled says unknown with its reason (an external run names no model; a missing agent and a missing adapter file say why)" ;; *) bad "S5 unknown reasons: $(g337 S5c)" ;; esac
-case "$(g337 S5d)" in *"- Adapter: claude, version 2.9.9, checksum "*"- Model: m1, sent to api.anthropic.com // - Isolation: "*"Label version: 1"*"Checker models: proof session m1 (follows the builder); blind test writer "*"line mapping judge-x (judge call) // - Checker model override: LOKI_E10_WALL_TIER=haiku, LOKI_MODEL_OVERRIDE=sonnet") ok "S6 the receipt text prints the adapter, model and endpoint, isolation, label version, checker models and any override; a receipt without the blocks prints none" ;; *) bad "S6 lines: $(g337 S5d)" ;; esac
+case "$(g337 S5d)" in *"- Adapter: claude, version 2.9.9, checksum "*"- Model: m1, m2, sent to api.anthropic.com // - Isolation: "*"Label version: 1"*"Checker models: proof session p1 (follows the builder); blind test writer "*"line mapping judge-x (judge call) // - Checker model override: LOKI_E10_WALL_TIER=haiku, LOKI_MODEL_OVERRIDE=sonnet") ok "S6 the receipt text prints the adapter, model and endpoint, isolation, label version, checker models and any override; a receipt without the blocks prints none" ;; *) bad "S6 lines: $(g337 S5d)" ;; esac
 [ "$(g337 S5e)" = 0 ] || bad "S6 an older receipt printed statement lines"
 HBMD="$(dirname "$HBD")/receipt.md"
 grep -q '^- Adapter: claude' "$HBMD" && grep -q '^- Checker models: ' "$HBMD" && ok "S6 receipt.md of a real run holds the statement lines" || bad "S6 receipt.md lacks the statement lines: $(head -c 400 "$HBMD")"

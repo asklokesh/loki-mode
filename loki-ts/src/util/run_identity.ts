@@ -49,8 +49,8 @@ const family = (m: string): string | null => STRENGTH.find((f) => m.toLowerCase(
 
 /** host[:port] of the API base URL the claude child will use (a model route wins, as in childEnv); no scheme, path, credentials or query. Null when unparseable. */
 export function endpointHost(env: NodeJS.ProcessEnv = process.env): string | null {
-  const raw = modelRouteEnv(env)["ANTHROPIC_BASE_URL"] || env.ANTHROPIC_BASE_URL || env.ANTHROPIC_BEDROCK_BASE_URL || env.ANTHROPIC_VERTEX_BASE_URL;
-  if (!raw) return env.CLAUDE_CODE_USE_BEDROCK === "1" || env.CLAUDE_CODE_USE_VERTEX === "1" ? null : "api.anthropic.com"; // cloud-provider auth: the endpoint is not ours to name
+  const raw = modelRouteEnv(env)["ANTHROPIC_BASE_URL"] || env.ANTHROPIC_BASE_URL || env.ANTHROPIC_BEDROCK_BASE_URL || env.ANTHROPIC_VERTEX_BASE_URL || env.ANTHROPIC_FOUNDRY_BASE_URL;
+  if (!raw) return [env.CLAUDE_CODE_USE_BEDROCK, env.CLAUDE_CODE_USE_VERTEX, env.CLAUDE_CODE_USE_FOUNDRY].some((v) => /^(1|true|yes|on)$/i.test((v ?? "").trim())) ? null : "api.anthropic.com"; // cloud-provider auth: the endpoint is not ours to name
   try { return new URL(raw).host || null; } catch { return null; }
 }
 

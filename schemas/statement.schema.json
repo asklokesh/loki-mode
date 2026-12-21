@@ -15,8 +15,8 @@
       "properties": { "source": { "enum": ["text", "issue"] }, "sha256": { "type": "string" } }
     },
     "repo": { "type": "string" },
-    "base_sha": { "type": "string", "pattern": "^[0-9a-f]{40,64}$", "description": "The commit the change was made on." },
-    "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40,64}$", "description": "The commit the label is about." },
+    "base_sha": { "type": "string", "pattern": "^([0-9a-f]{40,64})?$", "description": "The commit the change was made on; empty only when the run was refused in a folder with no commit." },
+    "head_sha": { "type": "string", "pattern": "^([0-9a-f]{40,64})?$", "description": "The commit the label is about; empty only when the run was refused in a folder with no commit." },
     "tree": { "type": "string" },
     "diff_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "verdict": { "enum": ["VERIFIED", "PARTIAL", "ALREADY_SATISFIED", "SPEC_CONFLICT", "FAILED"], "description": "The label." },
@@ -31,12 +31,12 @@
       "type": "object",
       "required": ["id", "endpoint_host"],
       "properties": { "id": { "$ref": "#/$defs/known_string" }, "endpoint_host": { "$ref": "#/$defs/known_string" } },
-      "description": "The model that received the code and the host its requests went to."
+      "description": "The model the sessions that wrote the code were started with, by the name they were given (an alias such as sonnet when that is what was asked for; each one in order, separated by commas, when the run moved to another), and the host the requests went to."
     },
     "isolation": {
       "type": "object",
       "required": ["tier", "asked"],
-      "properties": { "tier": { "type": "string", "description": "The tier the sessions really ran in." }, "asked": { "type": "string", "description": "What the person asked for." } }
+      "properties": { "tier": { "type": "string", "description": "The tier the sessions really ran in." }, "asked": { "type": "string", "description": "The OS sandbox setting the sessions were started under; auto is settled to on or off when the run starts." } }
     },
     "checker_roles": {
       "type": "object",
