@@ -998,6 +998,14 @@ const VAR_DECL_RE = /^(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:const|let|v
 /** Drops comment text so a word in a comment is never a symbol or a test reference. Over-stripping only costs a false NOT PROVEN. */
 const stripComments = (src: string): string =>
   src.replace(/\/\*[\s\S]*?\*\//g, " ").split("\n").map((l) => (/^\s*\*/.test(l) ? "" : l.replace(/\/\/.*$/, "").replace(/(^|\s)#.*$/, "$1"))).join("\n");
+const TEXT_OR_COMMENT = /`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+const TEXT_OR_COMMENT_PY = /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g;
+/** A source with its comments blanked and every line kept in place, strings untouched ("http://a" is no comment): what decides whether a line holds code. */
+export const blankComments = (src: string, path: string): string =>
+  src.replace(/\.py$/.test(path) ? TEXT_OR_COMMENT_PY : TEXT_OR_COMMENT, (m) => (/^(?:#|\/\/|\/\*)/.test(m) ? m.replace(/[^\n]/g, " ") : m));
+const codeLinesOf = (src: string, path: string): string => blankComments(src, path).split("\n").map((l) => l.trimEnd()).filter((l) => l !== "").join("\n");
+/** True when two versions of a file hold the same code, so they differ in comments and blank lines only. A docstring is code: the program can read it. */
+export const sameCode = (before: string, after: string, path: string): boolean => codeLinesOf(before, path) === codeLinesOf(after, path);
 const GO_METHOD_RE = /\bfunc\s*\([^)]*\)\s*([A-Za-z_]\w*)/g;
 const METHOD_RE = /^\s*(?:(?:public|private|protected|static|async|export|override|final|abstract)\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^{=]+)?\{\s*$/;
 const NOT_A_NAME = new Set(["if", "for", "while", "switch", "catch", "function", "return", "else", "with", "constructor"]);
@@ -1012,16 +1020,22 @@ const declNames = (line: string): string[] => {
   return out.filter((n) => !NOT_A_NAME.has(n));
 };
 /** Names a `git diff -U0` declares or modifies: declarations on added lines, plus the hunk's enclosing declaration (the @@ context) when the hunk removes code or declares nothing itself.
+ *  A hunk that touches comments or blank lines only changes nothing a declaration does, so it credits none (#820): git's heading names the function above it, not what it changes.
  *  HONEST-VERIFIED: a removed line that is blank, comment-only, or re-added verbatim (a trailing-newline fix) removes no code, so it never credits the enclosing declaration; otherwise a test of the neighbouring function would hide an unexercised new one. */
 export function changedSymbols(diffU0: string, readNew?: (path: string) => string | null): string[] {
   const out = new Set<string>();
   let ctx = "", added: string[] = [], removed: string[] = [], path = "", at = -1;
-  const lines = new Map<string, string[] | null>(), fileLines = (p: string): string[] | null => { if (!lines.has(p)) { let t: string | null = null; try { t = readNew?.(p) ?? null; } catch { t = null; } lines.set(p, t === null ? null : t.split("\n")); } return lines.get(p)!; };
+  const masked = new Map<string, string[]>(), lines = new Map<string, string[] | null>(), fileLines = (p: string): string[] | null => { if (!lines.has(p)) { let t: string | null = null; try { t = readNew?.(p) ?? null; } catch { t = null; } lines.set(p, t === null ? null : t.split("\n")); } return lines.get(p)!; };
   const flush = (): void => {
-    const own = stripComments(added.join("\n")).split("\n").flatMap(declNames); // strip over the whole hunk: a block comment can span added lines
+    const head = added.length > 0 && at >= 0 ? fileLines(path) : null; // the head file tells a line inside a longer comment, which the hunk alone does not
+    const starred = (l: string): string => (/^\s*\*(?:\s|\/|$)/.test(l) && !path.endsWith(".py") ? "" : l), alone = (xs: string[]): string[] => blankComments(xs.map(starred).join("\n"), path).split("\n");
+    const whole = head && added.every((l, i) => head[at + i] === l) ? (masked.get(path) ?? masked.set(path, blankComments(head.join("\n"), path).split("\n")).get(path)!) : null;
+    const addedLines = whole ? whole.slice(at, at + added.length) : alone(added), removedLines = alone(removed);
+    const was = new Set(removedLines.map((l) => l.trimEnd())), kept = new Set(addedLines.map((l) => l.trim()));
+    const addedCode = addedLines.filter((l) => l.trim() !== "" && !was.has(l.trimEnd())), removedCode = removedLines.some((l) => l.trim() !== "" && !kept.has(l.trim()));
+    const own = stripComments(addedCode.join("\n")).split("\n").flatMap(declNames);
     for (const n of own) out.add(n);
-    const kept = new Set(added.map((l) => l.trim())), removedCode = stripComments(removed.filter((l) => !kept.has(l.trim())).join("\n")).trim() !== "";
-    if (removedCode || own.length === 0) { const names = declNames(ctx); for (const n of names) out.add(n); if (names.length === 0 && (added.length > 0 || removed.length > 0) && readNew && enclosingDeclOn() && path && at >= 0) { const fl = fileLines(path); if (fl) for (const n of enclosingDecl(fl, at)) out.add(n); } } // ENCLOSING-DECL: git's @@ context is the last unindented line, so an edit inside an indented method (JS/TS has no built-in git driver) gets a template-literal or blank context and named nothing; the head file's enclosing declaration names it instead
+    if (removedCode || (own.length === 0 && addedCode.length > 0)) { const names = declNames(ctx); for (const n of names) out.add(n); if (names.length === 0 && (added.length > 0 || removed.length > 0) && readNew && enclosingDeclOn() && path && at >= 0) { const fl = fileLines(path); if (fl) for (const n of enclosingDecl(fl, at)) out.add(n); } } // ENCLOSING-DECL: git's @@ context is the last unindented line, so an edit inside an indented method (JS/TS has no built-in git driver) gets a template-literal or blank context and named nothing; the head file's enclosing declaration names it instead
     added = []; removed = [];
   };
   for (const line of diffU0.split("\n")) {

@@ -284,6 +284,10 @@ for raw in lines:
     m = re.match(r"^\s*(\d+)\.\s*(.*?)\s*$", raw)
     if not m or not src: continue
     n, text = m.group(1), m.group(2)
+    says = re.match(r'^(\S+) says "([^"]+)"$', text)
+    if says and says.group(1) in tracked: # a line that asks for words in a file: the only check it has reads the file
+        checks.append("loki_cmd %s %s grep -qF -- %s %s" % (n, shlex.quote(text), shlex.quote(says.group(2)), shlex.quote(says.group(1))))
+        continue
     c = re.match(r"^`?([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)`?\s+(?:returns|gives|is|equals)\s+`?(.+?)`?\.?$", text)
     if not c: continue
     name, argt, expt = c.group(1), c.group(2), c.group(3)

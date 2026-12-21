@@ -574,7 +574,7 @@ E=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 print(eval(sys.argv[2]))' "$RUNDIR/events.jsonl" "$1" 2>/dev/null
 }
 fix_sessions() { grep -c '^fix ' "$ITERS"; }
-outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1 | sed 's/^READY$/NOT_PROVEN/'; } # TESTED is shown only for a NOT PROVEN receipt (hold_labels.ts displayLabel)
+outcome() { printf '%s\n' "$OUT" | outcome_of | sed 's/^TESTED$/NOT_PROVEN/'; } # TESTED is shown only for a NOT PROVEN receipt (hold_labels.ts displayLabel)
 dump() { printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; sed 's/^/    iter | /' "$ITERS"; }
 
 TASK="add a multiply(a, b) function to calc.ts"
@@ -909,7 +909,7 @@ S1B_DONE_ITERS="$(cut -d' ' -f1-3 "$ITERS" | sed -E 's/e10-[0-9TZ]+-[0-9a-f]+/RU
 # The receipt key set gained verified_by with VERIFY-PLAN V7 (2026-11-20): every receipt now says what verified the change; nothing else in the signature moved.
 [ -n "${S1B_KEEP_DIR:-}" ] && { cp "$RUNDIR/implement-brief.txt" "$S1B_KEEP_DIR/brief.txt"; printf '%s\n%s\n' "$REPO" "$(basename "$RUNDIR")" > "$S1B_KEEP_DIR/where.txt"; } # S1B_KEEP_DIR=<dir>: keep the brief and its repo/run for a diff when the pin moves
 S1B_SIG="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$RUNDIR" "$REPO" 2>&1)"
-[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,ran_under,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,cascade,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=f31034e260259201" ] \
+[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,label_definition_version,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,ran_under,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,cascade,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=f31034e260259201" ] \
     && ok "S1b no-loss (text goal): stage order, receipt key set and implement key set equal the base commit's (8c7ae842b); the normalized implement brief is that commit's plus the two not-a-conflict sentences 4fc499ebb added to the pinned-test rule" || bad "S1b no-loss (text goal) differs from the pinned signature: $S1B_SIG"
 run_engine "$TASK" E2E_STUB_MODE=already
 [ "$(kits)" = 0 ] && [ "$(fin)" = none ] && ok "S1b already-done: an already-done reply gets no resume and no finish key ($(outcome))" || { bad "S1b already-done: resumes $(kits), finish '$(fin)'"; dump; }
@@ -7053,5 +7053,20 @@ done <<< "$out"
 
 # ---- LANE 9 legs (12.0.0) begin ----
 # ---- LANE 9 legs (12.0.0) end ----
+
+# COMMENTS ONLY (#820, #826): a hunk of comments credits no declaration, whatever git's heading names; a hunk with code still does. Planted fault (seen red, then
+# restored): check_result.ts changedSymbols without `&& addedCode.length > 0` (the first three cells name add or total). The engine rows are false-verified.sh K1, K1P, C4P.
+r="$(cd "$ROOT/loki-ts" && bun -e '
+const c = await import("./src/util/check_result.ts"), p = await import("./src/engine10/proof_rerun.ts");
+const ts = ["export function add(a, b) {", "  // sums", "  return a + b; // plain", "}", "/**", " * function ghost() is only named here", " */", "export const url = \"http://a\";", ""].join("\n"), py = ["def total(xs):", "    # adds them up", "    return sum(xs)", ""].join("\n");
+const read = (f) => (f === "calc.ts" ? ts : f === "calc.py" ? py : null), hunk = (f, h) => `--- a/${f}\n+++ b/${f}\n${h}\n`, sym = (f, h) => c.changedSymbols(hunk(f, h), read).join("+") || "none";
+const out = [sym("calc.ts", "@@ -1,0 +2 @@ export function add(a, b) {\n+  // sums"), sym("calc.ts", "@@ -3 +3 @@ export function add(a, b) {\n-  return a + b;\n+  return a + b; // plain"), sym("calc.py", "@@ -1,0 +2 @@ def total(xs):\n+    # adds them up"),
+  sym("calc.ts", "@@ -4,0 +5,3 @@ export function add(a, b) {\n+/**\n+ * function ghost() is only named here\n+ */"), sym("calc.ts", "@@ -3 +3 @@ export function add(a, b) {\n-  return a - b;\n+  return a + b; // plain"), sym("calc.py", "@@ -3 +3 @@ def total(xs):\n-        return sum(xs)\n+    return sum(xs)"),
+  sym("calc.ts", "@@ -8 +8 @@ export function add(a, b) {\n-export const url = \"http://b\";\n+export const url = \"http://a\";")];
+const same = [c.sameCode("a = 1\n", "a = 1 # one\n\n", "x.py"), c.sameCode("u = \"http://a\"", "u = \"http://b\"", "x.ts"), c.sameCode("f(1) /* one */", "f(1)", "x.go"), c.sameCode("def f():\n    \"\"\"a\"\"\"", "def f():\n    \"\"\"b\"\"\"", "x.py")];
+const step = (ok, kind, printed) => ({ item: "1", what: "w", ok, real: true, kind, printed }), read3 = (kind, said, readers) => p.failsWithoutChange([step(true, kind)], [step(true, kind)], [step(false, kind, said)], readers).length;
+console.log(`${out.join(",")} | ${same.join(",")} | ${read3("reader", "", true)}${read3("reader", "", false)}${read3("runner", "", true)}${read3("runner", "got 3", false)}`);' 2>&1 | tail -1)"
+want='none,none,none,none,add,total,url+add | true,false,true,false | 1001'
+[ "$r" = "$want" ] && ok "comments only: a comment, a trailing comment and a doc block credit nothing; a code edit, a re-indent and a changed string do; a quiet search of a file counts only where file readers count, a quiet program never" || bad "comments only gave: $r (want $want)"
 
 finish

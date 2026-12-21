@@ -739,7 +739,7 @@ print(sys.argv[2], rec["status"], layer, "cites" if cites else "badcite", sys.ar
 PY
 }
 run_engine wrong
-A5_BAD="$(improve_a5)"; A5_OUT="$(printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1)"
+A5_BAD="$(improve_a5)"; A5_OUT="$(printf '%s\n' "$OUT" | outcome_of)"
 case "$A5_BAD" in "0 blamed "*" cites same") case "$A5_BAD" in *" model "*|*" harness "*|*" tool "*|*" environment "*|*" routing "*|*" task "*|*" unknown "*) ok "improve A5: why --json on a stub run ending $A5_OUT: exit 0, blamed with a known layer, every cited seq and type is in its events.jsonl, receipt and log unchanged ($A5_BAD)" ;; *) bad "improve A5 (below VERIFIED): layer not one of the seven: $A5_BAD" ;; esac ;; *) bad "improve A5 (below VERIFIED, outcome $A5_OUT): $A5_BAD (want: 0 blamed <layer> cites same)" ;; esac
 # The first look at a real receipt's shape: its top-level keys, whether held_by is there, and the held_by kinds beside the openItems kinds.
 if [ -f "$RUNDIR/receipt.json" ]; then
@@ -896,7 +896,7 @@ CAP=""; [ -n "$RUNDIR" ] && CAP="$(python3 -I "$T/cap.py" "$RUNDIR/events.jsonl"
 if [ -n "$CAP" ]; then
     E2E_STUB_USAGE=10 run_engine done --max-cost "$CAP"
     [ "$RC" -eq 6 ] && ok "capped run: cap \$$CAP, exit 6" || { bad "capped run: exit $RC (want 6) with cap $CAP"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
-    grep -Eq '^Outcome:[[:space:]]+NOT_PROVEN' <<< "$OUT" && ok "capped run prints Outcome: NOT PROVEN, never VERIFIED" || bad "capped run did not print Outcome: NOT PROVEN"
+    grep -Eq '^Outcome:[[:space:]]+NOT PROVEN' <<< "$OUT" && ok "capped run prints Outcome: NOT PROVEN, never VERIFIED" || bad "capped run did not print Outcome: NOT PROVEN"
     CAPTXT="$(python3 -I -c 'import sys; print("%.2f" % float(sys.argv[1]))' "$CAP")"
     grep -Eq "^ +it reached the cost limit you set \(\\\$$CAPTXT\)" <<< "$OUT" && ! grep -Eq '^Reason:' <<< "$OUT" && ok "capped run names the cost limit it reached under the Left row, with the amount set" || bad "capped run does not name the cost limit under the Left row: $(grep -E '^(Left|Reason): *|^ +it reached' <<< "$OUT")"
     grep -qF "cap \$$CAPTXT (--max-cost)" <<< "$(head -8 <<< "$OUT")" && grep -Eq '^estimate: no history here: no run has finished a build yet, so the cost is not known$' <<< "$OUT" && ok "the start lines state the cap, and one quote line (printed once the size is known) says what is known of the cost, without offering a limit the person already set" || bad "the start lines lack 'cap \$$CAPTXT (--max-cost)' or the quote line: $(head -8 <<< "$OUT" | tr '\n' '|')"
@@ -928,7 +928,7 @@ py_engine() {
     rid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
     [ -n "$rid" ] && NOTES="$(python3 -I -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["not_proven"]))' "$REPO/.loki/runs/$rid/receipt.json" 2>/dev/null)"
 }
-outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1; }
+outcome() { printf '%s\n' "$OUT" | outcome_of; }
 SYS="tests ran on the system interpreter"
 py_verdict() { python3 -I -c 'import glob, json, sys; print(json.load(open(glob.glob(sys.argv[1] + "/.loki/runs/*/receipt.json")[0]))["verdict"])' "$REPO" 2>/dev/null; } # the console can read TESTED for a NOT PROVEN receipt (hold_labels.ts)
 # BUILD-REQUIRES (util/python.ts pyprojectDeclaresDeps): [build-system] requires and an empty dependencies list are not a declared environment, so the
@@ -2478,7 +2478,7 @@ has "PR-BASE d: the run says before any session that the label will be held" "$O
 [ "$2 $3" = "1 True" ] && ok "PR-BASE d: the pull request opens as a draft" || bad "PR-BASE d: pr.opened $2, draft $3"
 [ "$7" = "3/1" ] && [ "$4" = no ] && [ "${11}" = "calc.ts,extra/notes.md,other.txt" ] && ok "PR-BASE d: the receipt records 3 files in the pull request against 1 measured (the other commit's 2 files are the difference)" || bad "PR-BASE d: files pr/measured $7, base is main: $4, files ${11}"
 grep -qF "$PRB_WHY" "$RUNDIR/pr-body.md" && grep -Eq '^## (Not proven|Loki: NOT PROVEN)' "$RUNDIR/pr-body.md" && ok "PR-BASE d: the pull request body leads with the reason (F2: under the display label head)" || bad "PR-BASE d: the body does not carry the reason under Not proven or the display label head"
-grep -Eq '^Outcome:[[:space:]]+NOT_PROVEN' <<< "$OUT" && ok "PR-BASE d: the console outcome is NOT PROVEN, the same as the receipt" || bad "PR-BASE d: console outcome: $(grep -m1 '^Outcome:' <<< "$OUT")"
+grep -Eq '^Outcome:[[:space:]]+NOT PROVEN' <<< "$OUT" && ok "PR-BASE d: the console outcome is NOT PROVEN, the same as the receipt" || bad "PR-BASE d: console outcome: $(grep -m1 '^Outcome:' <<< "$OUT")"
 prb_same "PR-BASE d" # a detached start returns to its commit, detached, after the background deep verify too (branch.json start_sha)
 
 # unit: the measurement and the pull request stage's own check (the backstop for a change between the seal and the push)

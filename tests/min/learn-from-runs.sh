@@ -151,7 +151,7 @@ run_engine() {
     RC=$?
     RID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
 }
-outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1; }
+outcome() { printf '%s\n' "$OUT" | outcome_of; }
 # The signed verdict: a NOT PROVEN whose only holds are items for a person prints TESTED on the console (hold_labels.ts).
 verdict() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$REPO/.loki/runs/$RID/receipt.json" 2>/dev/null; }
 dump() { printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }

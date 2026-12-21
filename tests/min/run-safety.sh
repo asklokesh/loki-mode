@@ -532,7 +532,7 @@ PY
 )"
 printf '%s\n' "$SUM" | sed 's/^/    mono: /'
 grep -qxF "Loki 10 engine, PR target: main, base: main" <<< "$OUT" && ok "mono: the start line names main as the base, not the cancelled run's branch" || bad "mono: the start line names main as the base (missing the line: Loki 10 engine, PR target: main, base: main)" # PR-BASE: target and base are now the whole first header line (the cap, model and estimate moved to their own lines), so the pin is the exact line
-grep -Eq '^Outcome:[[:space:]]+NOT_PROVEN' <<< "$OUT" && ok "mono: only the Wall fails after one fix round, the repo's own tests pass: delivered NOT_PROVEN (rc $RC)" || { bad "mono: outcome is not NOT PROVEN (rc $RC)"; printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }
+grep -Eq '^Outcome:[[:space:]]+NOT PROVEN' <<< "$OUT" && ok "mono: only the Wall fails after one fix round, the repo's own tests pass: delivered NOT_PROVEN (rc $RC)" || { bad "mono: outcome is not NOT PROVEN (rc $RC)"; printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }
 grep -qx 'fix_rounds 1' <<< "$SUM" && ok "mono: exactly one fix round on a Wall-only failure" || bad "mono: fix rounds: $(printf '%s\n' "$SUM" | grep fix_rounds)"
 grep -qx 'known_red 3' <<< "$SUM" && ok "mono: the 3 page tests red on base are known red (base run with the head's dependencies linked)" || bad "mono: known red page tests: $(printf '%s\n' "$SUM" | grep known_red)"
 grep -qx 'groups loki_wall_search.test.ts' <<< "$SUM" && ok "mono: the fix round is fed only the Wall failure, never the base-red page tests" || bad "mono: fix input: $(printf '%s\n' "$SUM" | grep groups)"
@@ -906,7 +906,7 @@ OUT2="$(cd "$M2" && LOKI_E10_ONE_ROAD=0 PATH="$FIX/vitest-bin:$PATH" E2E_STUB_MO
     LOKI_E10_PLAN=1 LOKI_E10_NO_FETCH=1 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "add a useSearch(q) hook that calls GET /search through the api client" --no-pr </dev/null 2>&1)"; RC2=$?
 EV2="$(ls "$M2"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
 R2="$( [ -n "$EV2" ] && python3 -I -c 'import json,sys; ev=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; print(sum(1 for e in ev if e["type"]=="fix.round"))' "$EV2")"
-[ "$R2" = 2 ] && grep -Eq '^Outcome:[[:space:]]+NOT_PROVEN' <<< "$OUT2" && ok "mono: a fix round that moves the Wall earns the next round; delivered NOT_PROVEN after the round that does not (rc $RC2)" \
+[ "$R2" = 2 ] && grep -Eq '^Outcome:[[:space:]]+NOT PROVEN' <<< "$OUT2" && ok "mono: a fix round that moves the Wall earns the next round; delivered NOT_PROVEN after the round that does not (rc $RC2)" \
     || { bad "mono: Wall moved by round 1: fix rounds ${R2:-?}, outcome $(printf '%s\n' "$OUT2" | sed -n 's/^Outcome:[[:space:]]*//p') (rc $RC2)"; printf '%s\n' "$OUT2" | tail -8 | sed 's/^/    | /'; }
 
 # FireLater#21-shaped: backend/ and frontend/ vitest packages, the root runs no tests; frontend/src/lib/api.ts has its own green test, and 4 page tests
@@ -955,13 +955,13 @@ PY
 }
 got() { grep -qx "$1" <<< "$M3S"; }
 m3 same "$NAMED" 'export const del = (p: string): string => `DELETE ${p}`;'
-got 'fix_rounds 0' && got 'pre_red p1,p2' && got 'capped ' && got 'verdict NOT_PROVEN' && grep -Eq '^Outcome:[[:space:]]+NOT_PROVEN' <<< "$M3OUT" \
+got 'fix_rounds 0' && got 'pre_red p1,p2' && got 'capped ' && got 'verdict NOT_PROVEN' && grep -Eq '^Outcome:[[:space:]]+NOT PROVEN' <<< "$M3OUT" \
     && ok "mono3 same (COLLATERAL-BASELINE on): base-red page tests that import the named api.ts, unedited with their paired pages unchanged and equal to the intake baseline, are pre-existing at once: no fix round, no COLLATERAL_RED cap (rc $M3RC)" \
     || { bad "mono3 same: $(printf '%s\n' "$M3S" | tr '\n' ' ') (rc $M3RC)"; printf '%s\n' "$M3OUT" | tail -8 | sed 's/^/    | /'; }
 # 11.209.0 (LOKI_E10_COLLATERAL_RERUN) excuses a test this verify's own base rerun measured red, with no fix round. This leg exists to
 # cover the fix-round path, so it turns that rule off as well as the intake baseline (bisected 2026-12-09: the leg was stale, not the product).
 m3 same0 "$NAMED" 'export const del = (p: string): string => `DELETE ${p}`;' LOKI_E10_COLLATERAL_BASELINE=0 LOKI_E10_COLLATERAL_RERUN=0
-got 'fix_rounds 1' && got 'pre_red p1,p2' && got 'capped p1,p2' && got 'verdict NOT_PROVEN' && grep -Eq '^Outcome:[[:space:]]+NOT_PROVEN' <<< "$M3OUT" \
+got 'fix_rounds 1' && got 'pre_red p1,p2' && got 'capped p1,p2' && got 'verdict NOT_PROVEN' && grep -Eq '^Outcome:[[:space:]]+NOT PROVEN' <<< "$M3OUT" \
     && ok "mono3 same0 (LOKI_E10_COLLATERAL_BASELINE=0): the same tests feed one fix round, then are pre-existing; delivered NOT_PROVEN naming them as capped (rc $M3RC)" \
     || { bad "mono3 same0: $(printf '%s\n' "$M3S" | tr '\n' ' ') (rc $M3RC)"; printf '%s\n' "$M3OUT" | tail -8 | sed 's/^/    | /'; }
 m3 conflict "$NAMED" 'export const del = (p: string): string => `DELETE ${p}`;' E2E_STUB_FIX=conflict

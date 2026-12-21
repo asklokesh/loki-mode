@@ -525,7 +525,7 @@ run_engine() {
         [ -n "$rid" ] && RUNDIR="$REPO/.loki/runs/$rid"
     fi
 }
-outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1; }
+outcome() { printf '%s\n' "$OUT" | outcome_of; }
 dump() { printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; sed 's/^/    route | /' "$ROUTES"; }
 fam() { sed 's/^claude-\([a-z]*\)-.*/\1/'; }
 # The SR pre-delivery review (LOKI_E10_SELF_REVIEW, iteration suffix -rv) resumes the implement session it reviews, so it is left out of a stage's

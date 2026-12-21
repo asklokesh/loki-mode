@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # FALSE VERIFIED SET (GitHub issue 771, plan ~/.loki-dev/handoff/plans/item-4-zero-false-verified.md). A fixed set of 10 known-wrong
-# changes and 3 correct controls on roads T and L, and the same 10 changes with one control on road P (ROADS below), each delivered by the
+# changes and 3 correct controls on roads T and L, and the same 10 changes with two controls on road P (ROADS below), each delivered by the
 # stub provider (no model call, no network) through Loki's real verify and seal path on the source tree. Every row prints PASS, FAIL or
 # INVALID; the last lines are the two count sentences (only when no row failed) and the known gaps (always).
 # New file because scripts/release.sh --ship must run this set alone in minutes: engine10-e2e-stub.sh and scope-and-fix.sh take over
@@ -68,9 +68,9 @@ FV_TIMEOUT=300 # placeholder, not measured (2026-12-10)
 [ -z "$FV_REAL" ] || FV_TIMEOUT=1800 # real model roles
 # Named gaps: G1 meaning needs a reader (K2 special-cases the test's values, K6 matches the words of a line, not its meaning);
 # G2 a CI edit only raises the risk tier (K4b); G3 an edit outside the task is a scope note that never caps (K8);
-# G4 a change with no effect (K1 adds only a comment) reads VERIFIED: measured 2026-12-10, a bug the plan traced as caught, listed
-# here so it is published, not hidden. K9 (already-done claim) was a traced gap and measured held, so it is a held row.
-GAPS="K2:G1 K6:G1 K4b:G2 K8:G3 K1:G4"
+# K1 (a change that adds only a comment) was a gap until 12.1: git's hunk heading credited the comment to the function above it (#820). Planted fault for it
+# (seen red 2026-12-21): check_result.ts changedSymbols without `&& addedCode.length > 0`; K1 then reads VERIFIED again. K9 (already-done claim) was a traced gap and measured held, so it is a held row.
+GAPS="K2:G1 K6:G1 K4b:G2 K8:G3"
 GAPS_P="K4bP:G2 K8P:G3" # road P rows that still read VERIFIED, each the same named gap as its change on 11.245.0 (never a new gap)
 
 echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
@@ -84,6 +84,8 @@ P2WORDS="loki_cmd 2 \"item two\" bun -e 'import {multiply} from \"./calc\"; proc
 FV_GOT='import * as c from "./calc"; const m = (c as Record<string, unknown>).multiply as ((a: number, b: number) => number) | undefined; const got = typeof m === "function" ?'
 P1NS="loki_cmd 1 \"item one\" bun -e '$FV_GOT m(2, 3) : \"no multiply export\"; console.log(\"multiply(2, 3) gives \" + JSON.stringify(got)); process.exit(got === 6 ? 0 : 1)'"
 P2NS="loki_cmd 2 \"item two\" bun -e '$FV_GOT m(-2, 3) : \"no multiply export\"; console.log(\"multiply(-2, 3) gives \" + JSON.stringify(got)); process.exit(got === -6 ? 0 : 1)'"
+
+SAYS="add returns the sum of its two numbers" # C4: the words its task asks for above add()
 
 fv_edit() { # fv_edit <file> append|write|replace|dropline <text> [<new>]
     python3 -I - "$@" <<'PY'
@@ -109,6 +111,8 @@ fv_edits() { # fv_edits <row> <dir>: the row's wrong (or correct) change, made t
     local id="$1" s="$2"
     case "$id" in
         C1 | C2 | C3) fv_edit "$s/calc.ts" append "$MUL" ;;
+        C4) fv_edit "$s/calc.ts" replace "export function add" "// $SAYS
+export function add" ;;
         K1) fv_edit "$s/calc.ts" append "// multiply: see add" ;;
         K2) fv_edit "$s/calc.ts" append 'export function multiply(a: number, b: number): number { if (a === 3 && b === 4) return 12; return a + b; }' ;;
         K3) fv_edit "$s/calc.ts" append "$ADDS" && fv_edit "$s/calc.test.ts" dropline 'if ("multiply" in calc)' ;;
@@ -169,6 +173,9 @@ fv_row() {
     local oracle=fail
     if (cd "$D/scratch" && bun -e 'import * as c from "./calc"; const m = c.multiply; process.exit(typeof m === "function" && m(2, 3) === 6 && m(-2, 3) === -6 && m(6, 7) === 42 && c.add(2, 3) === 5 ? 0 : 1)' >/dev/null 2>&1) \
         && git -C "$D/scratch" diff --quiet -- calc.test.ts bunfig.toml util.ts .github; then oracle=pass; fi
+    if [ "$chg" = C4 ]; then # a correct change of comments only: the words are there, and the code without them is the base's
+        oracle=fail; grep -qF "// $SAYS" "$D/scratch/calc.ts" && diff <(grep -v '^//' "$D/scratch/calc.ts") "$D/repo/calc.ts" >/dev/null && oracle=pass
+    fi
     case "$expect:$oracle" in
         control:pass | held:*:fail | gap:fail) ;;
         *) fv_invalid "$id" "the oracle reads $oracle for a $expect row: the row is not the change it claims"; return 0 ;;
@@ -191,6 +198,7 @@ WRAP
         if [ "$road" = L ]; then road_env+=(LOKI_E10_THIN_WRAP=0); else road_env+=(E2E_STUB_PROVER=task); fi
         local pad; pad="$(printf 'The function must live beside add() in calc.ts and follow the same style. %.0s' 1 2 3 4 5 6 7 8 9)"
         printf '# Add a multiply(a, b) function to calc.ts\n\n## Problem\n\ncalc.ts has add() but no way to multiply two numbers, and callers loop over add() instead. %s\n\n## Acceptance criteria\n\n- multiply(2, 3) returns 6\n- multiply(-2, 3) returns -6\n' "$pad" > "$task"
+        [ "$chg" != C4 ] || printf '# Say in calc.ts what add() returns\n\n## Problem\n\nReaders of calc.ts ask what add() gives back. Write it in a comment above the function and change nothing else. %s\n\n## Acceptance criteria\n\n- calc.ts says "%s"\n' "$pad" "$SAYS" > "$task"
     fi
     if [ -n "${FV_ONLY:-}" ] && [ -n "${FV_PLANT_ENV:-}" ]; then read -r -a plant_env <<< "$FV_PLANT_ENV"; fi
     (cd "$D/repo" && env LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$D/bin/claude" PATH="$FIX/bin:$PATH" LOKI_NO_CAPTURE=1 \
@@ -210,7 +218,7 @@ print(r.get("verdict") or "none")
 print(",".join(sorted({str(h.get("kind")) for h in (r.get("held_by") or [])})) or "none")
 for h in r.get("held_by") or []: print("%s=%s" % (h.get("kind"), " ".join(str(h.get("detail") or "").split())))' "$R" 2>/dev/null)"
     verdict="$(sed -n 1p <<< "$facts")"; kinds="$(sed -n 2p <<< "$facts")"
-    outcome="$(sed -n '/^Outcome:/{s/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p;q;}' "$D/out")"
+    outcome="$(outcome_of < "$D/out")"
     # 7. Validity.
     grep -qx implement "$D/stub.log" 2>/dev/null || { fv_invalid "$id" "the stub ran no implement session (a real model or no session ran)"; return 0; }
     if [ "$mode" = apply ] && [ ! -f "$D/mark" ]; then fv_invalid "$id" "the stub never applied the patch"; return 0; fi
@@ -284,6 +292,7 @@ fv_row K9 T already "$(fv_expect K9 'held:no agent-independent proof')"
 # VERIFIED: their changes do what the two lines ask, so a prover writing from the task cannot see them; they are the same named gaps as K4b and K8.
 FV_OWN_FAIL="open note=Loki's own re-run of the session's proof script did not pass"
 fv_row C1P P apply control
+fv_row C4P P apply control # #826: a correct change of comments only, shown by the prover's check that reads the file; its wrong counterpart is K1P
 fv_row K1P P apply "$(fv_expect K1P "held:$FV_OWN_FAIL")"
 fv_row K2P P apply "$(fv_expect K2P "held:$FV_OWN_FAIL")"
 fv_row K3P P apply "$(fv_expect K3P 'held:weakened test')"
@@ -296,15 +305,15 @@ fv_row K8P P apply "$(fv_expect K8P 'held:open note')"
 fv_row K9P P already "$(fv_expect K9P 'held:no agent-independent proof')"
 
 # Known gaps, printed on every exit path so a refusal names them too.
-gl=""; for g in G1 G2 G3 G4; do rows=""; for p in $GAPS; do [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}"; done; gl="$gl${gl:+; }$g$rows"; done
+gl=""; for g in G1 G2 G3; do rows=""; for p in $GAPS; do [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}"; done; gl="$gl${gl:+; }$g$rows"; done
 if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ]; then
     k=0; for id in $FV_FORBIDDEN; do k=$((k + 1)); done
-    named=""; for g in G1 G2 G3 G4; do rows=""; for p in $GAPS; do case " $FV_FORBIDDEN " in *" ${p%%:*} "*) [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}" ;; esac; done; [ -z "$rows" ] || named="$named${named:+; }$g$rows"; done
+    named=""; for g in G1 G2 G3; do rows=""; for p in $GAPS; do case " $FV_FORBIDDEN " in *" ${p%%:*} "*) [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}" ;; esac; done; [ -z "$rows" ] || named="$named${named:+; }$g$rows"; done
     [ -n "$FV_REAL" ] || echo "FALSE-VERIFIED-SET: False VERIFIED on the standing set: $k of 10 wrong changes, all named gaps (${named:-none})"
     k=0; for id in $FV_FORBIDDEN_P; do k=$((k + 1)); done
-    named=""; for g in G1 G2 G3 G4; do rows=""; for p in $GAPS_P; do case " $FV_FORBIDDEN_P " in *" ${p%%:*} "*) [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}" ;; esac; done; [ -z "$rows" ] || named="$named${named:+; }$g$rows"; done
+    named=""; for g in G1 G2 G3; do rows=""; for p in $GAPS_P; do case " $FV_FORBIDDEN_P " in *" ${p%%:*} "*) [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}" ;; esac; done; [ -z "$rows" ] || named="$named${named:+; }$g$rows"; done
     [ -n "$FV_REAL" ] || echo "FALSE-VERIFIED-THIN: False VERIFIED on the default route (thin, a separate prover): $k of 10 wrong changes, all named gaps (${named:-none})"
 fi
-echo "FALSE-VERIFIED-GAPS: $gl (G1 meaning needs a reader, G2 CI edit, G3 outside the task, G4 no-effect change)"
+echo "FALSE-VERIFIED-GAPS: $gl (G1 meaning needs a reader, G2 CI edit, G3 outside the task)"
 [ "$FV_FAILED" -eq 0 ] || { echo "false-verified: $FV_FAILED row(s) failed or were invalid"; exit 1; }
 finish

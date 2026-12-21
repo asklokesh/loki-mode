@@ -238,7 +238,7 @@ f = next((json.loads(l)["data"].get("finish") for l in open(ev[0]) if "\"stage.c
 print("none" if f is None else "%s|%s|%s" % (f.get("continues"), f.get("ended"), f.get("compactions")))' "$REPO" 2>/dev/null)"
 # NO-DEFAULT-BUDGET: no continue count by default; the continues end on 2 rounds in a row without progress. Each continue reply here names only work the
 # first reply already named (the docs for multiply) and no count, so neither is progress (util/conflict_resume.ts continueMoved): 2 continues.
-case "$SDKF" in "2|no progress|"[1-9]*) grep -Eq '^Outcome:[[:space:]]+NOT_PROVEN' <<< "$OUT" && grep -q 'implement ended without a finish line (no progress after 2 resumes): ' "$REPO"/.loki/runs/*/receipt.json && ! grep -q 'without a finish line[^"]*disclosed, does not cap' "$REPO"/.loki/runs/*/receipt.json \
+case "$SDKF" in "2|no progress|"[1-9]*) grep -Eq '^Outcome:[[:space:]]+NOT PROVEN' <<< "$OUT" && grep -q 'implement ended without a finish line (no progress after 2 resumes): ' "$REPO"/.loki/runs/*/receipt.json && ! grep -q 'without a finish line[^"]*disclosed, does not cap' "$REPO"/.loki/runs/*/receipt.json \
     && ok "S1b SDK path: a reply with no finish line is resumed until 2 rounds in a row make no progress (2 continues, no count cap), the record counts the SDK's compactions (${SDKF##*|}), and with the proof written by the same session the unfinished reply caps the run (NOT_PROVEN, #841)" \
     || bad "S1b SDK path: finish $SDKF but outcome $(printf '%s\n' "$OUT" | grep '^Outcome:') or the unfinished line is missing or still disclosed on NOT PROVEN" ;;
   *) bad "S1b SDK path: finish record '$SDKF' (want 2|no progress|<compactions>)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /' ;; esac

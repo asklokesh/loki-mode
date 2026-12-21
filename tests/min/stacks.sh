@@ -101,7 +101,7 @@ run_loki() {
     RECEIPT="$(ls "$REPO"/.loki/runs/*/receipt.json 2>/dev/null | head -1)"
 }
 
-outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1; }
+outcome() { printf '%s\n' "$OUT" | outcome_of; }
 # diag: everything needed to read a failed leg from a CI log (engine stdout and stderr, NOT PROVEN, receipt checks, verify events)
 diag() {
     echo "    ---- diagnostics (rc ${RC:-?}) ----"
