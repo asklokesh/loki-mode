@@ -30,6 +30,7 @@ expect() {
 expect package.json "\"version\": \"$VERSION_NOW\"" 1
 expect server.json "\"version\": \"$VERSION_NOW\"" 2
 expect plugins/loki-mode/.claude-plugin/plugin.json "\"version\": \"$VERSION_NOW\"" 1
+expect packages/loki-seal/.claude-plugin/plugin.json "\"version\": \"$VERSION_NOW\"" 1 # #918: the loki-seal plugin is published at the release version (release.yml publish-plugin). Plant: set it back to 0.1.0.
 expect SKILL.md "# Loki Mode v$VERSION_NOW" 1
 expect SKILL.md "**v$VERSION_NOW |" 1
 expect docker/Dockerfile "LABEL version=\"$VERSION_NOW\"" 1
@@ -71,6 +72,19 @@ lock_pair="$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["packag
 # its self-test covers the grace, the dist-tag latest bound and the bundled Claude Code pin.
 python3 scripts/dep-inventory.py --self-test >"$T/di.out" 2>&1 && ok "scripts/dep-inventory.py --self-test" || bad "scripts/dep-inventory.py --self-test: $(grep -E 'FAIL' "$T/di.out" | head -3 | tr '\n' ' ')"
 
+# #918: release.yml has a publish-plugin job that fails the release (no continue-on-error), checks the manifest against the release version, attaches the
+# tarball, and installs from the marketplace as a smoke. Plant: add `continue-on-error: true` under publish-plugin, or delete its marketplace add line.
+pp="$(python3 - <<'PY'
+import re
+y = open(".github/workflows/release.yml").read()
+m = re.search(r"\n  publish-plugin:\n(.*?)(?=\n  [a-z][a-z0-9-]*:\n|\Z)", y, re.S)
+b = m.group(1) if m else ""
+need = ["plugin.json", "gh release upload", "claude plugin marketplace add", "claude plugin install loki-seal@loki-mode", "loki-seal.js"]
+miss = [n for n in need if n not in b]
+print("missing:" + ",".join(miss) if miss else ("continue-on-error" if "continue-on-error" in b else "ok") if b else "no job")
+PY
+)"
+[ "$pp" = ok ] && ok "release.yml publish-plugin: manifest check, tarball, marketplace install smoke, and it fails the release" || bad "release.yml publish-plugin: $pp"
 bash tests/test-server-json-current.sh >"$T/sj.out" 2>&1 && ok "tests/test-server-json-current.sh" || bad "tests/test-server-json-current.sh: $(tail -3 "$T/sj.out" | tr '\n' ' ')"
 bash tests/test-plugin-json-current.sh >"$T/pj.out" 2>&1 && ok "tests/test-plugin-json-current.sh" || bad "tests/test-plugin-json-current.sh: $(tail -3 "$T/pj.out" | tr '\n' ' ')"
 

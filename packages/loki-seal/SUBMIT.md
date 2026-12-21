@@ -4,7 +4,7 @@ DRAFTS ONLY. Nothing here has been posted, submitted or published. Every item be
 
 ## 1. Anthropic plugin directory
 
-Manifest: `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` in this package (name `loki-seal`, version 0.1.0).
+Manifest: `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` in this package (name `loki-seal`, version always the release version, set by `scripts/release.sh`).
 
 Entry text:
 

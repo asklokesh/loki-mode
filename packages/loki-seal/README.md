@@ -4,6 +4,8 @@ Your agent says done. Loki proves it.
 
 loki-seal is a Claude Code Stop hook. When the agent tries to finish, it runs your repo's real test suite and refuses "done" if tests newly fail or if tests or CI config were deleted, skipped, xfailed or weakened. It runs inside your existing session: no model calls, no global CLI, no dangerous flags, no dependencies beyond node.
 
+loki-seal is for Claude Code only: it is a Claude Code plugin and registers Claude Code hooks, so it does nothing in any other agent. Every Loki release publishes it at the release version (the release job attaches `loki-seal-<version>.tgz` to the GitHub release and installs it from the marketplace once as a check).
+
 ## Install
 
 In Claude Code: `/plugin marketplace add asklokesh/loki-mode`, then `/plugin install loki-seal@loki-mode`. A local checkout also works: `/plugin marketplace add <path to a loki-mode checkout>`.
