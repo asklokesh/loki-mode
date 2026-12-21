@@ -9,7 +9,7 @@ import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase } from "./database.ts";
 import { moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, type MoveResult, type Place } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversOf, type HoldClass } from "./holds.ts";
-import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, standings, type Environment } from "./ledger.ts";
+import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { branchRule, mergeAnswer, setCategories, statusArgs } from "./merge_policy.ts";
 import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, STEPS, type Step } from "./secrets.ts";
 
@@ -126,7 +126,7 @@ const short = (c: string | null): string => (c ? c.slice(0, 12) : "nothing");
 
 function environmentsCmd(p: Place, a: Args): number {
   const now = standings(p.lines);
-  const rows = p.policy.targets.flatMap((t) => t.environments.map((e) => now.find((s) => s.target === t.name && s.environment === e) ?? { target: t.name, environment: e, commit: null, state: "empty", healthy: false, url: null, deploy: null, at: null, verified: false, rehearsal: t.provider === "rehearsal" }));
+  const rows = p.policy.targets.flatMap((t) => t.environments.map((e) => now.find((s) => s.target === t.name && s.environment === e) ?? { target: t.name, environment: e, commit: null, state: "empty", healthy: false, url: null, deploy: null, at: null, verified: false, rehearsal: t.provider === "rehearsal", database: null }));
   if (a.has("--json")) {
     out(JSON.stringify({ targets: rows, team: p.policy.team }));
     return 0;
@@ -134,7 +134,7 @@ function environmentsCmd(p: Place, a: Args): number {
   if (!rows.length) out("No target is set up. List one under production.targets in .loki/policies.json (docs/DEPLOYMENT.md).");
   for (const r of rows) {
     const label = r.commit === null ? "" : r.verified ? ", VERIFIED build" : `, ${r.environment === "preview" ? UNPROVEN : "unproven build"}`;
-    out(`${r.target} ${r.environment}: ${short(r.commit)}${r.commit ? ` ${r.state}${r.healthy ? ", answers" : ", not seen to answer"}${label} since ${r.at}` : ""}${r.rehearsal ? " (rehearsal: nothing leaves this machine)" : ""}${r.url ? ` ${r.url}` : ""}`);
+    out(`${r.target} ${r.environment}: ${short(r.commit)}${r.commit ? ` ${r.state}${r.healthy ? ", answers" : ", not seen to answer"}${label} since ${r.at}` : ""}${r.rehearsal ? " (rehearsal: nothing leaves this machine)" : ""}${r.database ? `, database ${r.database}` : ""}${r.url ? ` ${r.url}` : ""}`);
   }
   return 0;
 }
@@ -239,7 +239,7 @@ async function secretsCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<nu
 
 function historyCmd(p: Place, a: Args): number {
   const only = a.get("--target");
-  const lines = p.lines.filter((l) => !only || l.target === only);
+  const lines = settled(p.lines).filter((l) => !only || l.target === only);
   if (a.has("--json")) {
     out(JSON.stringify(lines));
     return 0;
@@ -247,7 +247,7 @@ function historyCmd(p: Place, a: Args): number {
   if (!lines.length) out("Nothing has been deployed through Loki here.");
   for (const l of lines) {
     const d = l.data as { end?: string; decision?: { reason?: string } | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; link?: string; id?: string };
-    const said = [d.end, d.decision?.reason, d.data?.note && `data: ${d.data.note}`, d.rolled_back && `went back to ${short(d.rolled_back.to ?? null)}; ${d.rolled_back.data?.note ?? ""}`, d.reason, d.class, d.link, l.kind === "database" ? d.id : null].filter(Boolean).join("; ");
+    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.data?.note && `data: ${d.data.note}`, d.rolled_back && `went back to ${short(d.rolled_back.to ?? null)}; ${d.rolled_back.data?.note ?? ""}`, d.reason, d.class, d.link, l.kind === "database" ? d.id : null].filter(Boolean).join("; ");
     out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${said ? `  ${said}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}`);
   }
   return 0;
@@ -275,7 +275,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
     return 0;
   }
   try {
-    const p = placeOf(a.get("--dir") ?? process.cwd(), env);
+    const p: Place = { ...placeOf(a.get("--dir") ?? process.cwd(), env), tell: (line) => err(`  ${line}`) };
     switch (verb) {
       case "environments": return environmentsCmd(p, a);
       case "history": return historyCmd(p, a);

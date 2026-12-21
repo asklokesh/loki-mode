@@ -3,7 +3,7 @@
 // machine's folders; nothing here deploys, answers a hold or names a secret.
 import type { Context } from "hono";
 import { scorecard } from "../../../../../loki-ts/src/metrics/scorecard.ts";
-import { readShip, standings } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { readShip, settled, standings } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { recordDir, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import type { RouteCtx } from "./index.ts";
 
@@ -27,7 +27,7 @@ export function mount(ctx: RouteCtx): void {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
     const repos = repositories(ctx.repoDir, asked(c)).map(({ key }) => {
       const lines = readShip(recordDir(key));
-      return { repo: key, environments: standings(lines), history: lines };
+      return { repo: key, environments: standings(lines), history: settled(lines) };
     });
     return c.json({ repos: repos.filter((r) => r.history.length > 0) });
   });

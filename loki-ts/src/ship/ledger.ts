@@ -80,9 +80,10 @@ export function readShip(recordDir: string): ReadLine[] {
 
 // ---------- what is where ----------
 
-/** live: it answers and was accepted; held: it is there and waits for a person; unknown: a step ended without anyone knowing what is there. */
-export interface Now { commit: string | null; state: "live" | "held" | "unknown"; healthy: boolean; url: string | null }
-export interface Standing extends Now { target: string; environment: Environment; deploy: string; at: string; verified: boolean; rehearsal: boolean }
+/** live: it answers and was accepted; held: it is there and waits for a person; unknown: a move started or ended without anyone knowing what is there;
+ *  empty: there is a database and no build yet. */
+export interface Now { commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null }
+export interface Standing extends Now { target: string; environment: Environment; deploy: string; at: string; verified: boolean; rehearsal: boolean; database: string | null }
 
 /** Whether a commit was shipped with a VERIFIED receipt, from the newest deploy line that names it. */
 const shippedVerified = (lines: readonly ReadLine[], commit: string | null): boolean => lines.findLast((l) => l.trusted && l.kind === "deploy" && l.commit === commit)?.data["verified"] === true;
@@ -95,12 +96,25 @@ export const isMove = (l: ReadLine): boolean => l.trusted && (l.kind === "deploy
 /** What is in each environment of each target now: the newest signed move of each. */
 export function standings(lines: readonly ReadLine[]): Standing[] {
   const out = new Map<string, Standing>();
+  const databases = new Map<string, string>();
+  for (const l of lines.filter((x) => x.trusted && x.kind === "database")) {
+    const key = `${l.target} ${l.environment}`;
+    databases.set(key, String(l.data["id"]));
+    out.set(key, { commit: null, state: "empty", healthy: false, url: null, target: l.target!, environment: l.environment!, deploy: l.id, at: l.at, verified: false, rehearsal: l.data["rehearsal"] === true, database: String(l.data["id"]) });
+  }
   for (const l of lines.filter(isMove)) {
     const n = nowOf(l);
-    if (n) out.set(`${l.target} ${l.environment}`, { ...n, target: l.target!, environment: l.environment!, deploy: l.id, at: l.at, verified: shippedVerified(lines, n.commit), rehearsal: l.data["rehearsal"] === true });
+    if (n) out.set(`${l.target} ${l.environment}`, { ...n, target: l.target!, environment: l.environment!, deploy: l.id, at: l.at, verified: shippedVerified(lines, n.commit), rehearsal: l.data["rehearsal"] === true, database: databases.get(`${l.target} ${l.environment}`) ?? null });
   }
   return [...out.values()].sort((a, b) => a.target.localeCompare(b.target) || ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment));
 }
+
+/** The lines a person reads: a move is written when it starts and again when it ends, and the start is left out once its end is there. A start with no
+ *  end is a move that was interrupted, or is still running. */
+export const settled = <L extends ShipLine>(lines: readonly L[]): L[] => {
+  const ended = new Set(lines.filter((l) => l.data["end"] !== "started").map((l) => l.id));
+  return lines.filter((l) => l.data["end"] !== "started" || !ended.has(l.id));
+};
 
 /** Writes the signed statement of one deploy or rollback and returns its path. `loki verify <path>` checks it offline. */
 export function writeStatement(recordDir: string, id: string, fields: Obj): string {

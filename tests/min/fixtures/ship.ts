@@ -2,7 +2,7 @@
 // provider, a loopback server standing in for the live app and for the company's error count, a stub gh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun ship.ts <repo root> <tmp dir>
 import { spawnSync } from "node:child_process";
-import { createHash, sign } from "node:crypto";
+import { createHash, randomBytes, sign } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -238,6 +238,19 @@ await leg("E8 an agent session of a run may not say yes, approve, deploy or read
     eq([r.code, r.err.includes("only a person can do this")], [1, true], argv[0]!);
   }
 });
+await leg("E10 a move that is cut off leaves a line that says so, and the next step does not trust what is there", async () => {
+  const dir = mkRepo();
+  await move(dir, "preview");
+  const p = place(dir);
+  const cut = (pid: number) => ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "deploy", at: p.now().toISOString(), target: "web", environment: "preview", commit: head(dir), by: null, data: { end: "started", pid, now: { commit: head(dir), state: "unknown", healthy: false, url: null } } });
+  const started = place(dir).lines.filter((l: { data: { end: string } }) => l.data.end === "started").length;
+  eq([started, ledger.settled(place(dir).lines).map((l: { data: { end: string } }) => l.data.end)], [1, ["accepted"]], "the start is written first and left out once the end is there");
+  cut(999_999);
+  eq([now(dir, "preview").state, (await move(dir, "staging")).refused], ["unknown", ["this build is on preview but it is in an unknown state there"]], "cut off");
+  yes((await said(() => runDeployCli(["history", "--dir", dir]))).out.includes("started and did not end"), "history says so");
+  cut(process.ppid);
+  has((await move(dir, "preview")).refused, "is moving a build to preview of web now", "one that is still running");
+});
 await leg("E9 the work record of a change names what is in each environment", async () => {
   const dir = mkRepo();
   await move(dir, "preview");
@@ -251,7 +264,7 @@ await leg("E9 the work record of a change names what is in each environment", as
 });
 
 // ---------- X: secrets (#1007) ----------
-const CANARY = "cnry-7Qp2vX9mLr4T";
+const CANARY = `cnry-${randomBytes(9).toString("hex")}`; // made here, so no cached copy of this file holds it
 const box = (dir: string, environment = "preview") => ({ recordDir: place(dir).recordDir, target: "web", environment });
 await leg("X1 a value is encrypted, 0600, given only to the steps it names, and listed without its value", () => {
   const dir = mkRepo();
@@ -326,7 +339,7 @@ await leg("X6 secrets run gives a test the values stored for tests and masks its
   const base = ["--target", "web", "--environment", "preview"];
   const set = cli(["secrets", "set", ...base, "--name", "PGPASSWORD", "--step", "tests", "--by", "Dana"], `${CANARY}\n`);
   eq(set.status, 0, set.stderr);
-  const r = cli(["secrets", "run", ...base, "--", "bash", "-c", '[ "${#PGPASSWORD}" = 17 ] && echo "got $PGPASSWORD"']);
+  const r = cli(["secrets", "run", ...base, "--", "bash", "-c", '[ "${#PGPASSWORD}" = 23 ] && echo "got $PGPASSWORD"']);
   eq([r.status, r.stdout], [0, "got [PGPASSWORD]\n"], r.stderr);
 });
 
@@ -630,6 +643,8 @@ await leg("B1 a database is refused without a yes for the target and off the all
 await leg("B2 staging and production are created through the provider the target names, recorded, and their address goes to the broker", async () => {
   const dir = mkRepo(withData);
   for (const e of ["staging", "production"]) await makeDb(dir, e);
+  const wr = await import(src("util/work_record.ts"));
+  eq(wr.loadWorkRecord(place(dir).recordDir, { id: "program-y", kind: "goal", key: "y" }).environments.map((e: { environment: string; database: string; state: string }) => [e.environment, e.database, e.state]), [["staging", "web-staging", "empty"], ["production", "web-production", "empty"]], "the work record names them");
   eq(place(dir).lines.filter((l: { kind: string }) => l.kind === "database").map((l: { environment: string; data: { id: string; provider: string; secrets: string[] } }) => [l.environment, l.data.id, l.data.provider, l.data.secrets]), [["staging", "web-staging", "rehearsal", ["DATABASE_URL"]], ["production", "web-production", "rehearsal", ["DATABASE_URL"]]], "record");
   const address = secrets.secretsFor(box(dir, "staging"), "deploy")["DATABASE_URL"];
   yes(address?.startsWith("rehearsal:web-staging:"), "the broker has it");

@@ -14,7 +14,7 @@ import { checkAfter, decideAfter, healthUrl, judgeDir, liveUrl, probeHealth, wat
 import { changeOf, type Change } from "./change.ts";
 import { databaseProvider } from "./database.ts";
 import { holdsOf, holdStates, moreHolds, waitingFor, type HoldState } from "./holds.ts";
-import { appendShip, isMove, newShipId, nowOf, readShip, shipRecordDir, standings, writeStatement, type Environment, type Now, type ReadLine, type Standing } from "./ledger.ts";
+import { appendShip, isMove, newShipId, nowOf, readShip, settled, shipRecordDir, standings, writeStatement, type Environment, type Now, type ReadLine, type Standing } from "./ledger.ts";
 import { applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
 import { pipelineDeploy } from "./pipeline.ts";
 import { rehearsalDeploy, type DatabasePlace, type DeployProvider, type DeployResult } from "./providers.ts";
@@ -73,10 +73,10 @@ export async function verifiedReceipt(repoDir: string, recordDir: string, commit
 
 // ---------- the gate ----------
 
-export interface Place { repoDir: string; recordDir: string; policy: ProductionPolicy; lines: ReadLine[]; env: NodeJS.ProcessEnv; now: () => Date }
+export interface Place { repoDir: string; recordDir: string; policy: ProductionPolicy; lines: ReadLine[]; env: NodeJS.ProcessEnv; now: () => Date; tell: (line: string) => void /* what is happening now, for a person who waits */ }
 export function placeOf(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: () => Date = () => new Date()): Place {
   const recordDir = shipRecordDir(repoDir, env);
-  return { repoDir, recordDir, policy: productionPolicy(repoDir), lines: readShip(recordDir), env, now };
+  return { repoDir, recordDir, policy: productionPolicy(repoDir), lines: readShip(recordDir), env, now, tell: () => undefined };
 }
 
 export const databaseLine = (lines: readonly ReadLine[], target: string, environment: Environment): ReadLine | null =>
@@ -136,6 +136,19 @@ export async function prepare(p: Place, a: { target: string; environment: Enviro
 
 // ---------- the move ----------
 
+const alive = (pid: unknown): boolean => {
+  if (typeof pid !== "number") return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+/** A move of the same environment that is running now on this machine, or null. */
+const running = (lines: readonly ReadLine[], target: string, environment: Environment): ReadLine | null =>
+  settled(lines).findLast((l) => l.trusted && l.data["end"] === "started" && l.target === target && l.environment === environment && l.data["pid"] !== process.pid && alive(l.data["pid"])) ?? null;
+
 export type MoveEnd = "accepted" | "held" | "rolled back" | "failed";
 export interface MoveResult { ok: boolean; refused: string[]; id: string | null; end: MoveEnd | null; statement: string | null; say: string[] }
 const refusedMove = (refused: string[]): MoveResult => ({ ok: false, refused, id: null, end: null, statement: null, say: [] });
@@ -168,6 +181,8 @@ const after = (b: TakenBack, bad: string): Now => (b.commit === null ? { commit:
 
 /** Puts one build in one environment: gate, data, deploy, checks, decision, and back again when the decision says so. */
 export async function moveTo(p: Place, a: { target: string; environment: Environment; commit: string }): Promise<MoveResult> {
+  const busy = running(p.lines, a.target, a.environment);
+  if (busy) return refusedMove([`${busy.id} is moving a build to ${a.environment} of ${a.target} now`]);
   const got = await prepare(p, a);
   if (got.refused.length || !got.target) return refusedMove(got.refused);
   const { target, receipt } = got;
@@ -186,16 +201,23 @@ export async function moveTo(p: Place, a: { target: string; environment: Environ
   let back: TakenBack | null = null;
   let now: Now = was ? { commit: was.commit, state: was.state, healthy: was.healthy, url: was.url } : { commit: null, state: "unknown", healthy: false, url: null };
   let end: MoveEnd = "failed";
+  // written before anything changes, and again once the data did: a move that is cut off leaves a line that says so, never a gap
+  const begun = (): void => void appendShip(p.recordDir, { id, kind: "deploy", at: stamp(p.now()), target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null, data: { end: "started", pid: process.pid, now: { commit: a.commit, state: "unknown", healthy: false, url: null }, verified: receipt !== null, rehearsal: provider.rehearsal, provider: provider.name, data: step ? kept(step) : null } });
+  begun();
 
   if (got.plan.migrations.length) {
+    p.tell(`trying ${got.plan.migrations.length} schema change(s) and their reversal on a copy of the data`);
     step = await applyMigrations(databaseProvider(target)!, dbPlace(p, target, a.environment), String(databaseLine(p.lines, target.name, a.environment)!.data["id"]), got.plan.migrations);
     say.push(`data: ${step.note}`);
+    if (step.applied) begun();
   }
   if (!step || step.applied) {
+    p.tell(`${provider.name}: putting ${a.commit.slice(0, 12)} in ${a.environment}`);
     deployed = await provider.deploy({ id, repoDir: p.repoDir, recordDir: p.recordDir, target, environment: a.environment, commit: a.commit, secrets: secretsFor(place, "deploy", p.env, p.now()) });
     say.push(deployed.note);
     if (deployed.ok) {
       const live = liveUrl(target, a.environment, deployed.url);
+      p.tell(`checking ${live ?? "nothing: no address is set"}${target.errors ? `, then watching errors for ${target.errors.window_s ?? 300} seconds` : ""}`);
       checks = await checkAfter({ repoDir: p.repoDir, target, live, secrets: checksSecrets, errors, env: p.env });
       decision = await decideAfter({ runDir: judgeDir(p.recordDir, id), repoDir: p.repoDir }, checks, p.env);
       say.push(`${decision.action === "accept" ? "accepted" : decision.action === "hold" ? "held for you" : "rolling back"}: ${decision.reason}`);
@@ -215,7 +237,7 @@ export async function moveTo(p: Place, a: { target: string; environment: Environ
   const finished = stamp(p.now());
   const statement = writeStatement(p.recordDir, id, {
     kind: "deploy", id, receipt_sha256: receipt?.sha256 ?? "", authorizing_run_id: receipt?.run_id ?? "", head_sha: a.commit, anchor_sha: a.commit, tree_sha: safeGit(p.repoDir, ["rev-parse", `${a.commit}^{tree}`]).trim(),
-    target: target.name, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal, label: unproven ? UNPROVEN : "VERIFIED build",
+    target: target.name, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal, label: receipt ? "VERIFIED build" : a.environment === "preview" ? UNPROVEN : "unproven build",
     started_at: started, finished_at: finished, recorded_at: finished, command: `${provider.name} deploy`, exit_code: deployed.ok ? 0 : 1, provider_ref: deployed.ref, note: deployed.note, deployed_url: deployed.url ?? "",
     health_status: checks?.health.status ?? "unchecked", health_url: checks?.health.url ?? "", health_http_code: checks?.health.http ?? null, read_only_checks: checks?.scripts ?? [], errors_after: checks?.errors ?? null,
     decision, data: step ? kept(step) : null, said_yes: got.yes ? { by: got.yes.by, at: got.yes.at } : null, holds: got.holds,
@@ -223,7 +245,7 @@ export async function moveTo(p: Place, a: { target: string; environment: Environ
   });
   appendShip(p.recordDir, { id, kind: "deploy", at: finished, target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null, data: { end, now, verified: !unproven, rehearsal: provider.rehearsal, provider: provider.name, statement: `deploys/${id}.json`, decision, data: step ? kept(step) : null, rolled_back: back ? { ok: back.ok, to: back.commit, data: back.data } : null } });
   await onItsChange(p, statement);
-  if (unproven) say.unshift(`this is a ${UNPROVEN}`);
+  if (unproven) say.unshift(a.environment === "preview" ? `this is a ${UNPROVEN}` : "this build is not proven");
   if (provider.rehearsal) say.unshift("rehearsal: nothing left this machine");
   return { ok: end === "accepted", refused: [], id, end, statement, say };
 }
@@ -249,6 +271,8 @@ function stepOf(p: Place, l: ReadLine): DataStep | null {
 export async function rollBack(p: Place, a: { target: string; environment: Environment; by: string; reason: string }): Promise<MoveResult> {
   const target = p.policy.targets.find((t) => t.name === a.target);
   if (!target) return refusedMove([`no target ${a.target} is set up in .loki/policies.json`]);
+  const busy = running(p.lines, a.target, a.environment);
+  if (busy) return refusedMove([`${busy.id} is moving a build to ${a.environment} of ${a.target} now; wait for it, or stop it first`]);
   const cur = standing(p.lines, a.target, a.environment);
   if (!cur?.commit) return refusedMove([`nothing Loki put there is in ${a.environment} of ${a.target}`]);
   const line = p.lines.findLast((l) => isMove(l) && l.kind === "deploy" && l.target === a.target && l.environment === a.environment && l.commit === cur.commit);
