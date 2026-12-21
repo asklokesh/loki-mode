@@ -246,7 +246,7 @@ export function findInterrupted(repoDir: string, runId?: string, includeCancelle
   const doneAt = events.findLastIndex((e) => e.type === "run.completed"), tail = events.slice(doneAt + 1 + (events[doneAt + 1]?.type === "log.sealed" ? 1 : 0));
   const cancelDone = doneAt >= 0 && isCancelDone(events[doneAt]!), cancelled = cancelDone && tail.length === 0; // SB-04d: a cancelled run is resumable; events after its cancel seal mean it was resumed and stopped again (an interrupted run) or were appended by hand (refused below)
   if (cancelled && !includeCancelled) return null;
-  const phase = phaseOf(events.filter((e) => !isCancelDone(e)));
+  const phase = phaseOf(effectiveEvents(events).filter((e) => !isCancelDone(e))); // a run killed while it worked on with an answer is not done: the end that asked is behind it
   if (phase === "done" || isDiscarded(root, top.id) || runOwnerAlive(join(root, top.id)) || events.length === 0) return null;
   const foreign = events.find((e) => e.run !== top.id); // a log holding another run's events (a copied or symlinked log) is not this run's
   if (foreign) return no(`run ${top.id} holds an event from run ${String(foreign.run)}; its log is not its own`);

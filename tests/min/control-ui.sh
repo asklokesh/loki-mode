@@ -375,7 +375,7 @@ res="$(LOKI_CONTROL=0 HOME="$T/home-runner" bun "$ROOT/tests/min/fixtures/contro
 while IFS= read -r l; do
     case "$l" in PASS\ *) ok "runner: ${l#PASS }" ;; FAIL\ *) bad "runner: ${l#FAIL }" ;; "    "*) printf '%s\n' "$l" ;; esac
 done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" -eq "$(wc -w <<< "${RUNNER_LEGS:-restart survivor away give stop chat}" | tr -d ' ')" ] || bad "runner: not every leg passed or ran: $(grep -v '^PASS\|^    ' <<< "$res" | tail -3 | tr '\n' ' ')"
+[ "$(grep -c '^PASS ' <<< "$res")" -eq "$(wc -w <<< "${RUNNER_LEGS:-restart survivor answered away give stop chat}" | tr -d ' ')" ] || bad "runner: not every leg passed or ran: $(grep -v '^PASS\|^    ' <<< "$res" | tail -3 | tr '\n' ' ')"
 
 
 # RELEASE B: the Hub shows what a run without its own acceptance list promised before the build (runs.ts promiseView, from the plan stage event, else the

@@ -11,6 +11,7 @@
 //   RW5. commands/queue.ts: heartbeat every third of the lease again (drop STOP_HEAR_S): the stop legs (not within the bound).
 //   RW6. engine10/supervisor.ts: drop stopped_by and stopped_from: the stop legs.
 //   RW8. commands/queue.ts: do not keep the end (drop `end:` from the writeHeld before the end is sent): away (the finished work is started again).
+//   RW9. util/runner_work.ts hasAnswer: return false: answered (the same answer joins the task twice).
 //   RW7. util/runner_work.ts runEnvOf: return env: restart (a deploy credential reaches a session and a check).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHmac } from "node:crypto";
@@ -66,9 +67,9 @@ case "\${1:-}" in --help | --version | auth) exec "${FIX}/bin/claude" "$@" ;; es
 echo "vercel=\${VERCEL_TOKEN:-none} kube=\${KUBECONFIG:-none}" >> "$RW_ENV_LOG"
 if [ ! -f "$RW_MARK" ]; then
   if [ "\${RW_MODE:-}" = ask ] && ! printf '%s' "$*" | grep -q "Clarification answering"; then echo "LOKI_SPEC_CONFLICT: should multiply round its result or keep every digit"; exit 0; fi
-  [ "\${RW_MODE:-}" = ask ] || { : > "$RW_MARK"; }
+  [ "\${RW_MODE:-}" = ask ] && [ -z "\${RW_HOLD:-}" ] || : > "$RW_MARK"
   printf 'export function multiply(a: number, b: number): number {\\n  return a * b;\\n}\\n' > mult.ts
-  if [ "\${RW_MODE:-}" != ask ]; then i=0; while [ ! -f "$RW_MARK.go" ] && [ "$i" -lt 1200 ]; do sleep 0.1; i=$((i + 1)); done; fi
+  if [ "\${RW_MODE:-}" != ask ] || [ -n "\${RW_HOLD:-}" ]; then i=0; while [ ! -f "$RW_MARK.go" ] && [ "$i" -lt 1200 ]; do sleep 0.1; i=$((i + 1)); done; fi
 fi
 if [ -n "\${LOKI_SCRATCH:-}" ] && [ ! -f "$LOKI_SCRATCH/loki-proof.sh" ]; then
   { printf '#!/bin/bash\\n. "$LOKI_SCRATCH/loki-check.sh"\\n'
@@ -191,6 +192,20 @@ const legs: Record<string, () => Promise<void>> = {
     const item = await until("finished item", async () => { const i = (await w.h.api("GET", `/v1/queue/items/${q.body.item_id}`)).body.item; return ["done", "failed"].includes(i.state) ? i : null; }, 90);
     const all = await runs(w.h);
     eq([item.state, all.length, all[0].verdict], ["done", 1, "VERIFIED"], "one run, finished");
+  },
+  // A run that asked is answered on the Hub, and the runner is killed while the run works on with the answer: started again, the same run goes on, still with
+  // that answer, and it is never answered twice.
+  async answered() {
+    const w = await world("answered", { RW_MODE: "ask", RW_HOLD: "1", LOKI_E10_MEASURED_LABELS: "0" }), first = w.start();
+    await w.h.api("POST", "/v1/start", brief(GOAL));
+    const run = await until("question", async () => { const r = (await runs(w.h))[0]; return r && (await w.h.api("GET", `/v1/runs/${r.source_id}/${r.run_id}`)).body.blocked_question ? r : null; });
+    eq((await w.h.api("POST", `/v1/runs/${run.source_id}/${run.run_id}/answer`, { answer: "keep every digit" })).status, 200, "answered on the Hub");
+    await working(w);
+    killTree(first.pid!);
+    writeFileSync(`${w.mark}.go`, ""); w.start();
+    const end = await until("end", async () => { const e = await events(w.h, run); return e.filter((x) => x.type === "run.completed").length === 2 ? e : null; }, 90);
+    const said = end.filter((e) => e.type === "run.resumed" && e.data.answered).map((e) => e.data.answer);
+    eq([(await runs(w.h)).length, said, end.findLast((e) => e.type === "run.completed").data.verdict !== "SPEC_CONFLICT"], [1, ["keep every digit"], true], "one run, answered once");
   },
   // The Hub is away when the work ends and the runner is stopped before it is back: the end and the events are kept, so the next start tells the Hub both and
   // the finished work is not done again.

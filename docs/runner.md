@@ -54,6 +54,8 @@ The two folders `/workspace` and `~/.loki` hold everything a restart needs.
 - The Hub is away for a while: the build goes on for as long as its lease lasts (5 minutes by default), and every event the Hub missed is sent when it is back.
 - Gone for good: its work returns to the queue when the lease ends, and another runner starts it again.
 
+The folder of each piece of work stays under `/workspace/.loki`. Nothing removes old ones, so look at the disk now and then.
+
 If you edit files in the folder of a run that was killed, your edits stay yours: they are not taken in as the run's change, and the receipt names them.
 
 ## Stop a goal

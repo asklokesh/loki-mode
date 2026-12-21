@@ -127,6 +127,12 @@ export async function runOfItem(lokiDir: string, itemId: string, env: NodeJS.Pro
   return best;
 }
 
+/** True when the run went on with an answer and has not ended since: its question is settled and must not be answered a second time. */
+export function hasAnswer(runDir: string): boolean {
+  const last = readEvents(join(runDir, "events.jsonl")).findLast((e) => e.type === "run.completed" || (e.type === "run.resumed" && e.data["answered"] === true));
+  return last?.type === "run.resumed";
+}
+
 /** What an item's run was started with, less what a build has no use for: every secret-shaped name except the model's own sign-in, the GitHub token its
  *  pull request needs, the package registries' and the ones the person listed. A deploy credential given to the runner by mistake never reaches a run, its
  *  sessions or its checks. */

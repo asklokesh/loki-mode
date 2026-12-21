@@ -1106,7 +1106,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
           if ("release" in a) await Promise.race([sleep(backoffMs(pollMs, ++busy)), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
           continue;
         }
-        itemArgv = a.argv;
+        // #956: killed while it worked on with this very answer: the run has it already, so it goes on as any stopped run does
+        itemArgv = work.hasAnswer(join(at ?? join(d.lokiDir, ".."), ".loki", "runs", a.run)) ? ["start", "--resume", a.run, ...(pr ? [] : ["--no-pr"])] : a.argv;
       } else if (!o.task && item.kind !== "part") {
         const f = await itemStartFlags(item.request);
         if ("error" in f) {
