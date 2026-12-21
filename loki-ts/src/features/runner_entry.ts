@@ -75,12 +75,19 @@ export class Entry {
       const say = (s: string): Promise<void> => this.o.say(place, thread, s), t = this.talks.get(this.key(place, thread)), repo = this.o.places.get(place);
       if (!t && !goal) return "ignored";
       if (!repo) { await say("Loki is not connected here, so nothing was started."); return "refused"; }
-      if (!this.allowed(person)) {
+      const yes = APPROVE.test(text) && t?.waiting?.for === "approval" && this.o.approvers.has(person); // the lists are separate: who may say yes need not be one who may start
+      if (!this.allowed(person) && !yes) {
         if (!goal && !t?.waiting && !STOP.test(text)) return "ignored"; // people talking in the thread
         await say("You are not on the list of people who may start, answer or stop Loki's work here, so nothing was done.");
         return "refused";
       }
-      if (!t || (t.over && goal)) return this.start(place, thread, person, text, repo);
+      if (!t || (t.over && goal)) {
+        if (this.o.from === "chat" && (STOP.test(text) || APPROVE.test(text) || DECIDE.test(text))) { // a word for work that is there is never a goal of its own
+          await say("Nothing of Loki's waits or runs in this thread, so nothing was done. To start work, say what should be built or fixed.");
+          return "noted";
+        }
+        return this.start(place, thread, person, text, repo);
+      }
       if (goal && this.o.from === "tracker") { // the label put on again: the ticket's text is a goal, never an answer
         await say("Loki is already working on this ticket. Comment stop to stop it.");
         return "noted";
@@ -110,10 +117,16 @@ export class Entry {
   }
   private async stop(t: Talk, person: string): Promise<string> {
     if (t.over) { await this.o.say(t.place, t.thread, "That work has already ended."); return "noted"; }
+    if (t.waiting) { // the run has ended and only a person's word is open: there is nothing to end, and what is said here next is no answer
+      t.waiting = null;
+      t.over = true;
+      this.keep();
+      await this.o.say(t.place, t.thread, "Stopped. Nothing was running; what waited here is left open on the Hub, and what is done so far is kept.");
+      return "stopped";
+    }
     const path = t.run ? `/v1/runs/${t.source}/${t.run}/stop` : `/v1/queue/items/${t.item}/cancel`, r = await this.call("POST", path, this.who(person));
     if (r?.status !== 200) { await this.o.say(t.place, t.thread, `It could not be stopped: ${plain(String(r?.body["error"] ?? "the Hub did not answer"))}`); return "failed"; }
     if (!t.run) t.over = true;
-    t.waiting = null;
     this.keep();
     await this.o.say(t.place, t.thread, t.run ? `Stopping. It ends within ${STOP_BOUND_S} seconds and what is done so far is kept.` : "Stopped before a runner took it.");
     return "stopped";
@@ -224,7 +237,7 @@ export function placesOf(raw: string | undefined): { places: Map<string, string>
 const names = (raw: string | undefined): Set<string> => new Set((raw ?? "").split(",").map((x) => x.trim()).filter(Boolean));
 
 const SKEW_MS = 5 * 60_000;
-/** Linear-Signature: hex HMAC-SHA256 of the raw body, and the signed body's own time within five minutes, so a captured request cannot be sent again. */
+/** Linear-Signature: hex HMAC-SHA256 of the raw body, and the signed body's own time within five minutes, so a captured request is not good for long (the door also takes each one once). */
 export function linearSigned(secret: string, body: string, signature: string, nowMs: number = Date.now()): Record<string, unknown> | null {
   const want = createHmac("sha256", secret).update(body).digest(), got = Buffer.from(/^[0-9a-f]{64}$/i.test(signature.trim()) ? signature.trim() : "", "hex");
   if (!secret || got.length !== want.length || !timingSafeEqual(got, want)) return null;
@@ -308,7 +321,7 @@ export async function runListen(args: readonly string[], env: NodeJS.ProcessEnv 
     });
   }
   if (tracker) {
-    const { linearAdapter } = await import("../integrations/writeback.ts"), intake = await import("./tracker_intake.ts"), label = (env.LOKI_LINEAR_LABEL ?? "").trim() || "loki";
+    const { linearAdapter } = await import("../integrations/writeback.ts"), s = await import("../contrib/slack_inbound.ts"), seen = s.newInboundState(join(dir, "tracker-seen")), intake = await import("./tracker_intake.ts"), label = (env.LOKI_LINEAR_LABEL ?? "").trim() || "loki";
     const people = (): Set<string> => intake.steerActors(env, "linear");
     if (!people().size) warn("LOKI_LINEAR_STEER_ACTORS is not set, so nobody may start work from the tracker");
     const e = new Entry({ from: "tracker", hub, page, places: connected("team", env.LOKI_LINEAR_TEAMS, "LOKI_LINEAR_TEAMS"), people, approvers: names(env.LOKI_LINEAR_APPROVERS), file: join(dir, "tracker.json"), say: async (_team, ticket, text) => {
@@ -317,10 +330,12 @@ export async function runListen(args: readonly string[], env: NodeJS.ProcessEnv 
     } });
     entries.push(e);
     routes.set("/linear", async (req, body) => {
-      const p = linearSigned(tracker.secret, body, req.headers.get("linear-signature") ?? "");
+      const signature = req.headers.get("linear-signature") ?? "", p = linearSigned(tracker.secret, body, signature);
       if (!p) return new Response("invalid signature", { status: 401 });
       const w = linearWord(p, label);
       if (!w) return new Response("ignored");
+      // One comment is one word, also when it is sent again (by the tracker, or by someone who captured it): a second copy must not answer the next question.
+      if (!s.firstSeen(seen, (p["type"] === "Comment" && str(obj(p["data"])["id"])) || signature.trim().toLowerCase())) return new Response("duplicate");
       void (async () => {
         let text = w.text;
         if (w.goal) { // the ticket's own words are the goal, read from the tracker so a long ticket is not cut by the webhook

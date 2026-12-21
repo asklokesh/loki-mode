@@ -12,6 +12,7 @@
 //   RW6. engine10/supervisor.ts: drop stopped_by and stopped_from: the stop legs.
 //   RW8. commands/queue.ts: do not keep the end (drop `end:` from the writeHeld before the end is sent): away (the finished work is started again).
 //   RW9. util/runner_work.ts hasAnswer: return false: answered (the same answer joins the task twice).
+//   RW10. features/runner_entry.ts heard: drop the command-word branch before start: chat ("approve all" is queued as a goal).
 //   RW7. util/runner_work.ts runEnvOf: return env: restart (a deploy credential reaches a session and a check).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHmac } from "node:crypto";
@@ -319,6 +320,11 @@ const legs: Record<string, () => Promise<void>> = {
     await send({ type: "message", channel: "C1", user: "UADA", thread_ts: "3.0", text: "approve all" }); await heard("3.0", "Everything that held it is approved");
     const d = await decided();
     eq([d.all_fair, d.decisions.every((x: any) => x.by === "slack:UADA (chat)")], [true, true], "the yes and who gave it");
+    // A word for work that is there is never a goal: a late yes in a thread that is done, or in a new one, starts nothing.
+    const before = await items();
+    await send({ type: "app_mention", channel: "C1", user: "UADA", thread_ts: "3.0", text: "<@UBOT> approve all" }); await heard("3.0", "Nothing of Loki's waits");
+    await send({ type: "app_mention", channel: "C1", user: "UADA", ts: "4.0", text: "<@UBOT> approve 1 2" }); await heard("4.0", "Nothing of Loki's waits");
+    eq(await items(), before, "a yes with nothing to approve starts no work");
     await at.close();
   },
 };
