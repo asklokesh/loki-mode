@@ -47,7 +47,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pip \
     python3-venv \
-    redis-tools \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Node.js 24 LTS from NodeSource (v20 reached EOL 2026-03) with GPG verification
@@ -192,7 +191,7 @@ RUN pip3 install --no-cache-dir --break-system-packages \
     -r mcp/requirements.txt
 
 # Make scripts executable
-RUN chmod +x autonomy/loki autonomy/app-runner.sh autonomy/queue-consumer.sh bin/loki
+RUN chmod +x autonomy/loki autonomy/app-runner.sh bin/loki
 
 # Set up symlinks for loki user. /usr/local/bin/loki points at the bin/loki
 # shim so ported commands route through Bun while unported commands fall
@@ -202,7 +201,9 @@ RUN mkdir -p /home/loki/.claude/skills && \
     ln -sf /opt/loki-mode/bin/loki /usr/local/bin/loki
 
 # Security: Set ownership and switch to non-root user
-RUN mkdir -p /workspace && \
+# /home/loki/.loki and /workspace exist and are the user's own, so a named volume mounted on either starts writable
+# (docs/runner.md keeps both, which is what lets a restarted runner go on with its work).
+RUN mkdir -p /workspace /home/loki/.loki && \
     chown -R loki:loki /opt/loki-mode /workspace /home/loki
 
 # Set workspace as working directory

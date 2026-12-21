@@ -110,7 +110,7 @@ The Control Plane serves the `/v1/*` API: runs, their events and live stream, ch
 
 New in this release, off by default, and exercised against stub runs only (no model run is started by its tests). With `LOKI_QUEUE` unset nothing below happens: `loki queue` keeps its file queue (`.loki/issue-queue.json`) byte for byte, the trigger server keeps its in-memory queue, and the Control Plane does not mount `/v1/queue`.
 
-**Turn it on:** start the Control Plane with `LOKI_QUEUE=control loki control serve`, and set `LOKI_QUEUE=control` (plus `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN` when the server is not this machine's) wherever `loki queue`, the trigger server or `autonomy/queue-consumer.sh` (`LOKI_QUEUE_BACKEND=control`) runs.
+**Turn it on:** start the Control Plane with `LOKI_QUEUE=control loki control serve`, and set `LOKI_QUEUE=control` (plus `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN` when the server is not this machine's) wherever `loki queue` or the trigger server runs (`loki runner start` sets it by itself, docs/runner.md).
 
 **What it does:** `loki queue add|list|remove|clear|run` use the store, scoped to the checkout's repository (its GitHub origin; a checkout with none is a repository of its own). `loki queue work` is a worker: it takes its checkout's lock, leases one item, runs `loki start <issue>` with the same runner `loki queue run` uses, renews its lease while the run lasts, and completes or fails the item. `loki queue work --once` does one item (the Helm one-shot consumer). Trigger server jobs (`/jobs`, Slack, Linear, Jira, Teams) are queued in the store, so a job accepted before a restart still runs after it.
 

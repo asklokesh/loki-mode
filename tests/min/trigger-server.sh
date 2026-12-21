@@ -29,7 +29,6 @@
 #   B1 restart        (lane B1, LOKI_QUEUE=control) submit always keeps jobs in memory (drop the cpq branch in Dispatcher.submit): the
 #                     job is gone after the restart; job_status returns None: the restarted server's /jobs/<id> is 404
 #   B1 fail-open      ControlQueue.submit returns False on "error" (no in-memory fallback): the fail-open cell sees a 429
-#   B1 consumer       drop the LOKI_QUEUE check in queue-consumer.sh main: the switch-off consumer cell runs loki queue work
 #   D2 (PagerDuty incident intake; each plant turns the named leg red):
 #     D2 one-job        drop LOKI_PR_DRAFT from run_incident_job's extra_env (or its cwd): the one-job leg sees no draft or the wrong checkout
 #     D2 link           drop LOKI_CHANGE_LINK from run_incident_job's extra_env: the link leg finds no link in the run's env
@@ -541,17 +540,6 @@ print(q.job_status("a"), q.job_status("b"), q.job_status("c"), len(calls))
 PY
 )"
 [ "$n4" = "None None None 1" ] && ok "B1 review N4: after one unanswered job lookup the store is not asked again for 30 s" || bad "B1 review N4: $n4"
-
-# B1 queue consumer: LOKI_QUEUE_BACKEND=control hands over to `loki queue work` only with LOKI_QUEUE=control; without it, the old error.
-: > "$T/calls.log"
-co="$(env -u LOKI_QUEUE LOKI_QUEUE_BACKEND=control LOKI_QUEUE_ONESHOT=1 LOKI_BIN="$T/bin/loki" bash "$ROOT/autonomy/queue-consumer.sh" 2>&1)"; co_rc=$?
-[ "$co_rc" = 2 ] && [ "$co" = "[queue-consumer] ERROR: unknown LOKI_QUEUE_BACKEND='control' (supported: redis, file)" ] && [ ! -s "$T/calls.log" ] \
-    && ok "B1 consumer: switch off, the control backend is unknown exactly as before (exit 2, same line, nothing run)" || bad "B1 consumer off: rc $co_rc: $co"
-env LOKI_QUEUE=control LOKI_QUEUE_BACKEND=control LOKI_QUEUE_ONESHOT=1 LOKI_BIN="$T/bin/loki" bash "$ROOT/autonomy/queue-consumer.sh" >/dev/null 2>&1; c1=$?
-env LOKI_QUEUE=control LOKI_QUEUE_BACKEND=control LOKI_BIN="$T/bin/loki" bash "$ROOT/autonomy/queue-consumer.sh" >/dev/null 2>&1; c2=$?
-calls="$(cut -d'|' -f3 "$T/calls.log" | tr '\n' ';')"
-[ "$c1" = 0 ] && [ "$c2" = 0 ] && [ "$calls" = "queue work --once;queue work;" ] \
-    && ok "B1 consumer: switch on, one-shot runs loki queue work --once and loop mode loki queue work" || bad "B1 consumer on: rc $c1/$c2, calls '$calls'"
 
 # R1 D1: every git call in a review clone goes through _clone_git (fsmonitor, hooks and ssh command off), because a fix run had exec in that
 # clone and the trigger server holds the credentials. Plant: write one clone call as plain ["git", "-C", str(clone), ...] and this cell reads 1.

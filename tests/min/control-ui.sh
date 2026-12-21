@@ -365,6 +365,18 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "runners driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# ---- The always-on runner (#955, #828, #958, #956): driver tests/min/fixtures/control-runner.ts ----
+# Real processes: the Hub server, bin/loki runner start, give, listen and stop, and the engine with its worker; the model is the e2e stub, chat and the
+# tracker are stubs on 127.0.0.1, and the repository is a local bare one that github.com/acme/calc resolves to in a throwaway HOME. RUNNER_LEGS="restart
+# give" runs a subset. Planted defects: listed in the fixture header, each turned its leg red.
+echo "TEST: the always-on runner (restart, hand-over, stop, chat and tracker)"
+mkdir -p "$T/runner" "$T/home-runner"
+res="$(LOKI_CONTROL=0 HOME="$T/home-runner" bun "$ROOT/tests/min/fixtures/control-runner.ts" "$ROOT" "$T/runner" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "runner: ${l#PASS }" ;; FAIL\ *) bad "runner: ${l#FAIL }" ;; "    "*) printf '%s\n' "$l" ;; esac
+done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" -eq "$(wc -w <<< "${RUNNER_LEGS:-restart survivor give stop chat}" | tr -d ' ')" ] || bad "runner: not every leg passed or ran: $(grep -v '^PASS\|^    ' <<< "$res" | tail -3 | tr '\n' ' ')"
+
 
 # RELEASE B: the Hub shows what a run without its own acceptance list promised before the build (runs.ts promiseView, from the plan stage event, else the
 # judge event of a cut plan stage: intake-promise before Release A, understand after it), apart from acceptance; and a skipped stage on the strip says why (detail.ts timelineOf, the plan's reason

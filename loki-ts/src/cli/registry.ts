@@ -396,6 +396,8 @@ export interface FeatureSpec { part: string; surface: "hub" | "feature"; state: 
 const CONTROL_UI = suite("the Hub's own tests, at 11.213.0");
 const START_TESTS = suite("Loki's own tests of a start, at 11.213.0");
 const NOT_BUILT = codeOnly("not built");
+const RUNNER_STUB = codeOnly("Unproven on a real goal. Shown by control-ui with real processes and a stub model; no goal has been left on a runner for 48 hours and the container image was not run");
+const ENTRY_STUB = codeOnly("Unproven with a real workspace. Shown by control-ui and adapters against stub chat and tracker servers and a stub model");
 const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
 const feat = (part: string, behind: string, evidence: Evidence, state: FeatureState = "live"): FeatureSpec => ({ part, surface: "feature", state, behind, evidence });
 export const FEATURES: readonly FeatureSpec[] = [
@@ -435,7 +437,13 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Repository rules edited from the Hub", "none", "not built", NOT_BUILT),
   hub("Single sign-on", "none", "not built", NOT_BUILT),
   hub("A database other than the local file", "none", "not built", NOT_BUILT),
+  hub("An always-on runner takes work from the Hub, goes on with the same run after a forced restart, and sends every event", "live", "loki runner start; GET /v1/runners", RUNNER_STUB),
+  hub("Stop a run on a runner from the Hub, chat, the tracker or loki stop, within 45 seconds and with who stopped it in its record", "live", "POST /v1/runs/:source/:run/stop; loki stop <run id>", RUNNER_STUB),
   // ---- Documented features (release notes 11.213.0 to 11.216.1, and 11.250.0) ----
+  feat("Hand a run from this machine to a runner; it goes on there under the same id and record", "loki runner give", RUNNER_STUB),
+  feat("Start work, answer questions and approve what holds a run from Slack", "loki runner listen; LOKI_SLACK_CHANNELS", ENTRY_STUB),
+  feat("Start work from a labelled Linear ticket and answer its questions as comments", "loki runner listen; LOKI_LINEAR_TEAMS", ENTRY_STUB),
+  feat("Work a killed run had already written is checked and delivered as its change; what a person edited meanwhile is not", "loki start after a crash", codeOnly("Unproven on a real run. Shown by run-safety with a stub model: the run and its worker are killed with SIGKILL and started again")),
   feat("The Loki verify check says the first error the test runner printed, and carries its result for programs", "loki verify-pr", realRun("11.250.0 candidate: 22 public pull requests whose tests failed in the container, each with its first error")),
   feat("One record per repository, found from its remote and shared by every clone", "~/.loki/repos/<host>/<owner>/<name>", realRun("three runs from different folders appended to one record")),
   feat("A start outside a checkout runs in a worktree based on the remote default branch, never on local commits", "loki start owner/repo#N", realRun("each real run named the origin commit it started from")),
@@ -509,6 +517,11 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_ACTOR", type: "string", unset: "the account whose token file it is, or owner under LOKI_CONTROL_TOKEN", desc: "The name your actions in the Hub are recorded under. Set it where the Hub starts (docs/authentication.md).", group: "hub" },
   { name: "LOKI_CONTROL_DB", flag: "--db", type: "path", unset: "~/.loki/control/control.db", desc: "The Hub's SQLite file.", group: "hub" },
   { name: "LOKI_TENANCY", type: "bool", unset: "off", desc: "Set to 1 for organisations, roles and scoped tokens (docs/authentication.md).", group: "hub" },
+  { name: "LOKI_SLACK_CHANNELS", type: "string", unset: "no channel is connected", desc: "Slack channels Loki listens in and the repository each is for, as C012=acme/api,C034=acme/web (docs/runner.md).", group: "hub" },
+  { name: "LOKI_SLACK_APPROVERS", type: "string", unset: "nobody can approve from chat", desc: "Slack user ids that may approve what holds a run, separated by commas.", group: "hub" },
+  { name: "LOKI_LINEAR_TEAMS", type: "string", unset: "no team is connected", desc: "Linear teams whose tickets can start work and the repository each is for, as ENG=acme/api.", group: "hub" },
+  { name: "LOKI_LINEAR_APPROVERS", type: "string", unset: "nobody can approve from the tracker", desc: "Linear user ids that may approve what holds a run, separated by commas.", group: "hub" },
+  { name: "LOKI_LINEAR_LABEL", type: "string", unset: "loki", desc: "The ticket label that starts work.", group: "hub" },
   { name: "LOKI_VPR_MEMORY", type: "string", unset: "2g, or 4g for an install", desc: "Memory for the container the verify check runs tests in, for example 2g or 1536m (docs/verify-pr.md).", group: "support" },
   { name: "LOKI_VPR_CPUS", type: "int", unset: "2", desc: "CPUs for that container.", group: "support" },
   { name: "LOKI_VPR_DISK", type: "string", unset: "1g", desc: "Size of that container's work folder.", group: "support" },

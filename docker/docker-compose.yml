@@ -19,26 +19,17 @@
 # Note: version key removed - deprecated in Docker Compose v2+
 #
 # ---------------------------------------------------------------------------
-# Two ways to run, and they are different products:
-#
 #   docker compose -f docker/docker-compose.yml run loki start prd.md
 #       One build, right now, in the repo root. The `loki` service below.
 #       Nothing is listening; nothing runs when you are not looking.
 #
-#   docker compose -f docker/docker-compose.yml --profile service up -d
-#       A single-node build queue: a worker that runs each item pushed onto
-#       Redis (`redis-cli RPUSH loki-builds owner/repo#123`), and Redis. It
-#       needs ANTHROPIC_API_KEY (and GITHUB_TOKEN for pull requests) in .env.
-#       There is no webhook receiver here: the one this file used to run never
-#       put anything on Redis and ran each webhook build in its own container,
-#       which had no model key. For GitHub webhooks use the receiver of the
-#       deploy/helm/autonomi chart (it enqueues on the Hub queue), or run
-#       `loki trigger` on a machine that holds the credentials (it runs each
-#       build itself). See docs/DEPLOYMENT.md.
+# For a machine that is always on (a Hub and a runner that takes work from it,
+# goes on after a restart and can be used from team chat and the tracker), use
+# deploy/hub/compose.yaml --profile runner instead. See docs/runner.md.
 # ---------------------------------------------------------------------------
 
-# Fixed project name: keeps the named volumes (redis-data, worker-workspace)
-# the same as when this file lived at the root of a loki-mode clone.
+# Fixed project name: keeps the named volume the same as when this file lived at
+# the root of a loki-mode clone.
 name: loki-mode
 
 services:
@@ -112,90 +103,5 @@ services:
       retries: 3
     restart: unless-stopped
 
-  # =========================================================================
-  # Build queue (profile: service). Worker + Redis.
-  # =========================================================================
-
-  # Worker. Pulls one item at a time and runs it. This is where builds happen.
-  worker:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-    image: loki-mode:latest
-    profiles: ["service"]
-    entrypoint: ["bash", "/opt/loki-mode/autonomy/queue-consumer.sh"]
-    env_file:
-      - path: ../.env
-        required: false
-    environment:
-      # NO LONG-LIVED CREDENTIALS IN THE IMAGE: injected at start from .env, so
-      # rotation is "edit .env, restart" and the image itself holds nothing.
-      - ANTHROPIC_API_KEY
-      - GITHUB_TOKEN
-      - GH_TOKEN
-      - LOKI_QUEUE_BACKEND=redis
-      - LOKI_QUEUE_KEY=loki-builds
-      - LOKI_QUEUE_URL=redis://redis:6379
-      - LOKI_QUEUE_ONESHOT=0
-      - LOKI_NOTIFICATIONS=false
-    volumes:
-      # ONE TENANT PER WORKER. A named volume per worker, NOT a bind of your
-      # source tree: each build gets a filesystem no other submitter's build
-      # has written to. Bind-mounting a shared host directory here would put
-      # every submitter's checkout in one place, which is the leak this avoids.
-      #
-      # `docker compose up --scale worker=N` is the scaling knob, and it is a
-      # tenancy decision before a performance one: any worker may claim any
-      # queue item, so scale within one trust boundary. Separate tenants want
-      # separate stacks with separate queue keys, not more replicas here.
-      - worker-workspace:/workspace
-    working_dir: /workspace
-    # GRACE PERIOD MUST EXCEED THE DRAIN BUDGET.
-    #
-    # queue-consumer.sh traps SIGTERM by letting the CURRENT BUILD FINISH, so
-    # the drain budget is a whole build -- minutes to hours. Docker's default
-    # stop_grace_period is 10s, after which it SIGKILLs regardless. On the
-    # redis backend the item was already popped, so a killed build is not
-    # requeued and not retried: it disappears with no error recorded anywhere.
-    # Raise this above your p99 build time.
-    stop_grace_period: 2h
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    restart: unless-stopped
-    depends_on:
-      redis:
-        condition: service_healthy
-
-  # The queue the worker reads.
-  #
-  # HONESTY (autonomy/queue-consumer.sh:29-40): the shipped redis consumer is
-  # AT-MOST-ONCE. It LPOPs an item and then runs it, with no visibility timeout
-  # and no dead-letter requeue. A worker that dies mid-build loses that build
-  # from the queue and nothing retries it. That is why stop_grace_period above
-  # is measured in hours rather than seconds.
-  redis:
-    image: redis:7-alpine
-    profiles: ["service"]
-    # No published ports: reachable only on the compose network. An unauthed
-    # Redis on a host interface is a remote-code-execution primitive.
-    expose:
-      - "6379"
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redis-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
-
 volumes:
   chroma-data:
-  worker-workspace:
-  redis-data:
-

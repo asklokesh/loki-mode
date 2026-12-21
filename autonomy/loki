@@ -7614,7 +7614,6 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_SLACK_WEBHOOK_URL|Slack run events (loki-ts)"
     "LOKI_DISCORD_WEBHOOK|Discord notifications"
     "LOKI_OTEL_ENDPOINT|OpenTelemetry trace export"
-    "LOKI_QUEUE_URL|queue consumer broker (Redis)"
     "LOKI_MIROFISH_URL|MiroFish market-simulation service"
     "LOKI_CONTROL_URL|control plane shipping"
     "LOKI_CONTROL_PLANE_URL|control plane live line"

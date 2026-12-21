@@ -170,7 +170,7 @@ Then watch the workers:
 
 ```bash
 kubectl logs -l app.kubernetes.io/component=worker -f     # Kubernetes (loki queue work)
-docker compose -f docker/docker-compose.yml --profile service logs -f worker           # Compose
+docker compose -f deploy/hub/compose.yaml --profile runner logs -f runner       # Compose
 ```
 
 ---
@@ -181,9 +181,10 @@ Putting an item on the queue starts a build, with no GitHub involved. This is
 the fastest way to prove a deployment works end to end, and it is how you
 re-drive a build that failed.
 
-Kubernetes: add a `start` item to the Hub's queue with the owner token or an
-intake-role token of the repository's organisation (from a
-pod in the namespace, or through a port-forward to the Control Plane):
+Add a `start` item to the Hub's queue with the owner token or an
+intake-role token of the repository's organisation (on
+Kubernetes from a pod in the namespace, or through a port-forward to the Control
+Plane):
 
 ```bash
 curl -X POST "$HUB/v1/queue/items" -H "authorization: Bearer $LOKI_CONTROL_TOKEN" \
@@ -193,24 +194,6 @@ curl -X POST "$HUB/v1/queue/items" -H "authorization: Bearer $LOKI_CONTROL_TOKEN
 
 A start item is a GitHub issue (`owner/repo#N`); free text and paths are
 refused. The Hub's queue view, or `GET /v1/queue/stats`, shows the depth.
-
-Compose: the queue is a plain Redis list.
-
-```bash
-docker compose -f docker/docker-compose.yml --profile service exec redis \
-  redis-cli RPUSH loki-builds 'owner/repo#123'
-```
-
-A work item is anything `loki start` accepts: a GitHub issue ref
-(`owner/repo#123`), a path to a PRD, a one-line brief, or a JSON object
-`{"spec": "..."}`. An item beginning with `-` is rejected rather than being
-parsed as a flag.
-
-Check queue depth, which is also your "are the workers keeping up" metric:
-
-```bash
-redis-cli LLEN loki-builds
-```
 
 ---
 
@@ -314,12 +297,6 @@ helm template loki deploy/helm/autonomi --set worker.mode=deployment | less
 The chart has been rendered with `helm template` in every mode; it has never
 been installed on a real cluster.
 
-The older `helm/loki-mode` chart (receiver, Redis and a `queue-consumer.sh`
-worker) was removed: its receiver never put anything on Redis and ran webhook
-builds in its own pod without credentials, and its autoscaler watched the
-receiver's queue instead of the workers'. Its one working path, pushing an
-issue onto Redis for a worker, is Path 2 above against the Hub queue.
-
 ---
 
 ## Runs in pods
@@ -349,11 +326,11 @@ loki queue work --any-repo     # takes items of every repository, not only this 
 
 Without `--any-repo` a worker takes only the items of its own checkout's GitHub repository, so you run it in a clone, one worker per repository. With `--any-repo` (or `LOKI_QUEUE_ANY_REPO=1`) it serves any repository its git credential can read, from any folder, even an empty one. An item of another repository runs from a new empty folder under `.loki/queue-items/<item>`: an issue runs in Loki's own copy of that repository (as any `loki start owner/repo#N` outside a checkout does), and a brief runs in a fresh clone of the repository named on the item.
 
-A worker runs `loki start owner/repo#N` (or `loki start "<brief>"`) with the options the user set (provider, model, cost cap, role models; never a cap the user did not set), and `loki answer <run>` for an answer saved on the Hub. Stop on the Hub cancels the item; the worker stops that run at its next heartbeat and keeps its branch. An answer reaches only a worker whose checkout holds that run's folder; another worker hands it back.
+A worker runs `loki start owner/repo#N` (or `loki start "<brief>"`) with the options the user set (provider, model, cost cap, role models; never a cap the user did not set), and `loki answer <run>` for an answer saved on the Hub. Stop on the Hub cancels the item; the worker stops that run within 45 seconds and keeps its branch. An answer reaches only the worker that holds that run's folder (its own checkout, or the folder it gave the item); another worker hands it back.
 
 A brief (text) start from the Hub is queued too, when the start names a GitHub repository (`owner/name`, or a folder the Hub knows by its GitHub name). A brief with no GitHub repository still runs on a loopback Hub's own machine and is refused by any other Hub.
 
-The run keeps the owner token, because its event shipper posts to the Hub's ingest route, which takes only the owner token. No model session gets it: Loki removes `LOKI_CONTROL_TOKEN` from the environment of every session it starts, so the agent's shell cannot print it. On Linux an agent running as the same user could still read the run process's environment from `/proc`; run workers in pods that hold nothing else.
+The run never gets the worker's own Hub token. It gets a run token that can only send this run's events and expires, and Loki removes that from the environment of every session it starts. A worker also keeps deploy credentials and every other secret-shaped name out of the runs it starts, except the model sign-in, the GitHub token and what `session.keep_env` lists.
 
 With the Helm chart (`deploy/helm/autonomi`), pick the deployment or serverless worker mode; the Hub queue is on by default in those modes (`worker.hubQueue.enabled: true`). The chart has never been installed on a real cluster; this is what `helm template` renders.
 
@@ -386,53 +363,28 @@ The default `job` mode ignores `worker.hubQueue`.
 ## Single node (Docker Compose)
 
 ```bash
-cp docker/.env.example .env
-# set ANTHROPIC_API_KEY (and GITHUB_TOKEN for pull requests)
-
-docker compose -f docker/docker-compose.yml --profile service up -d
-docker compose -f docker/docker-compose.yml --profile service ps
+export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"   # keep it in a secret store
+export ANTHROPIC_API_KEY=... GITHUB_TOKEN=...
+LOKI_QUEUE=control docker compose -f deploy/hub/compose.yaml --profile runner up -d --build
 ```
 
-The `service` profile runs a worker and Redis: push an issue ref onto the
-`loki-builds` list (Path 2) and the worker runs `loki start` for it. There is
-no webhook receiver in Compose: the one it used to run never put anything on
-Redis and ran each webhook build in its own container without a model key.
-For webhooks use the chart's receiver, or `loki trigger` on a machine with the
-credentials.
+This starts a Hub and one runner that takes work from its queue: start a goal
+from the Hub, team chat, the tracker or Path 2. The runner goes on with its work
+after a restart. See [runner.md](runner.md).
 
-The `service` profile is what separates the build service from the one-shot
-path. Without it, `docker compose -f docker/docker-compose.yml run loki start prd.md` still does exactly
-what it always did -- one build, right now, in the current directory.
-
-Scale workers:
-
-```bash
-docker compose -f docker/docker-compose.yml --profile service up -d --scale worker=4
-```
-
-Same tenancy caveat as Kubernetes: each worker gets its own named volume, and
-any worker can claim any item. Scale within one trust boundary.
+One build in the current folder needs none of this:
+`docker compose -f docker/docker-compose.yml run loki start prd.md`.
 
 ---
 
 ## Things that will bite you
 
-**The grace period is a whole build, not a cleanup window (Compose).** On
-SIGTERM the Compose worker (`queue-consumer.sh`) lets the current build **run to
-completion** before exiting. At Docker's default of 10s every restart kills a
-build mid-flight; Compose sets `2h`. Set yours above your p99 build time. On
-Kubernetes, `loki queue work` stops the running item on SIGTERM and its Hub
-lease hands the item to another worker when it expires.
-
-**The Redis queue is at-most-once.** The shipped consumer pops an item and then
-runs it. There is no visibility timeout and no dead-letter requeue, so if a
-worker dies mid-build, that build is gone from the queue and **nothing retries
-it** -- no error, no alert, just a build that never finishes. This is why the
-grace period is measured in hours. If you need real at-least-once delivery, use
-`queue.backend=file` (a crashed build leaves its item in `processing/` for a
-human to re-drive) or bring a broker that has it and override `queue.command`
-with your own consumer. SQS, Pub/Sub, RabbitMQ and Kafka are documented as
-bring-your-own; they are not implemented here.
+**Stopping a worker stops its build.** On SIGTERM `loki queue work` and
+`loki runner start` stop the running item in order: its work so far is on its
+branch. Give a container at least a minute to stop (`--stop-timeout 60`). A
+runner whose folder and `~/.loki` are on volumes goes on with that item when it
+starts again; otherwise its Hub lease hands the item to another worker when it
+expires.
 
 **No credentials in the image.** Every credential is injected at pod start from
 a Secret or `.env`. A credential baked into a shared image is readable by every
@@ -447,8 +399,8 @@ queued` means a build is coming. Check worker logs, not just the delivery
 response.
 
 **Nothing here rate-limits spend.** The receiver's bounded queue caps
-*in-flight dispatches*, not builds per day. Watch queue depth (`LLEN
-loki-builds`) and worker logs, and turn `triggers.pullRequest` on only
+*in-flight dispatches*, not builds per day. Watch queue depth
+(`GET /v1/queue/stats`) and worker logs, and turn `triggers.pullRequest` on only
 deliberately.
 
 ---
@@ -483,13 +435,9 @@ In `loki chat`, `/deploy` takes the same deploy flags, prints the full argv and 
 | `LOKI_API_TOKEN` | receiver | Bearer token for `POST /jobs` (not yet live). |
 | `ANTHROPIC_API_KEY` | worker | Provider credential. Worker only. |
 | `GITHUB_TOKEN` | worker | Used by builds for push / PR creation. |
-| `LOKI_QUEUE_BACKEND` | both | `redis` or `file`. |
-| `LOKI_QUEUE_KEY` | both | Redis list key. Default `loki-builds`. |
-| `LOKI_QUEUE_URL` | both | Redis connection URL. |
-| `LOKI_QUEUE_DIR` | worker | File-backend root. `file` backend only. |
-| `LOKI_QUEUE_ONESHOT` | worker | `1` processes one item and exits (KEDA). |
-| `LOKI_QUEUE_POLL_SEC` | worker | File-backend empty-poll sleep. |
-| `LOKI_QUEUE_BLOCK_SEC` | worker | Redis `BLPOP` block timeout. |
+| `LOKI_CONTROL_URL` | receiver, worker | The Hub whose queue is used. |
+| `LOKI_CONTROL_TOKEN` | receiver, worker | The Hub's token (an intake-role token on the receiver). |
+| `LOKI_QUEUE_POLL_SEC` | worker | Seconds between looks at an empty queue. Default 5. |
 
 | Receiver route | Purpose |
 |---|---|
@@ -497,5 +445,5 @@ In `loki chat`, `/deploy` takes the same deploy flags, prints the full argv and 
 | `GET /status` | Port, dry-run state, whether a secret is configured. |
 | `POST /webhook` | The GitHub webhook endpoint. |
 
-Source: `autonomy/trigger-server.py`, `autonomy/queue-consumer.sh`,
+Source: `autonomy/trigger-server.py`, `loki-ts/src/commands/queue.ts`,
 `deploy/helm/autonomi/values.yaml`.

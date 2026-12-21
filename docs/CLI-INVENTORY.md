@@ -7,11 +7,11 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 ## Counts
 
 - KEEP: 12
-- HIDE: 51
+- HIDE: 52
 - FOLD: 53
 - REMOVED: 34
-- Total rows: 150
-- Registry paths (commands and nested subcommands): 255
+- Total rows: 151
+- Registry paths (commands and nested subcommands): 259
 
 ## Commands
 
@@ -46,6 +46,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | start | bun route, bash fallthrough | KEEP | real run | One engine (engine10); flags still legacy-shaped |  |
 | slack | loki-ts/src/cli.ts | HIDE | code only | Bun-native integration |  |
 | queue | loki-ts/src/cli.ts | FOLD | code only | Governor-aware batch of issue-mode runs | loki start owner/repo#1 owner/repo#2 |
+| runner | loki-ts/src/cli.ts | HIDE | code only | The queue worker as a runner (docs/runner.md) |  |
 | outbox | loki-ts/src/cli.ts | HIDE | code only | Operator view of ticket and change-record deliveries |  |
 | issues | loki-ts/src/cli.ts | FOLD | test suite | Mass issue pickup on the T7 queue | loki start owner/repo --label L --limit N --parallel K |
 | claim | loki-ts/src/cli.ts | HIDE | code only | ADR-0007 branch claim and fence |  |

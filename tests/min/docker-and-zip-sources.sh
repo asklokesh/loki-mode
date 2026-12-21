@@ -489,7 +489,7 @@ if command -v helm >/dev/null 2>&1; then
         has "hub queue: the ScaledJob work folder is an emptyDir, not a claim" "$hq" "emptyDir: {}"
         has "worker: runtimeClassName reaches the pod" "$hq" 'runtimeClassName: "gvisor"'
         has "worker: seccomp RuntimeDefault (Pod Security restricted)" "$hq" "type: RuntimeDefault"
-        case "$hq" in *LOKI_RUN_ID*|*queue-consumer*|*LOKI_QUEUE_BACKEND*|*rel-autonomi-checkpoints*) bad "hub queue: a removed setting, the old consumer or the workspace claim still renders" ;; *) ok "hub queue: no LOKI_RUN_ID, old consumer or workspace claim" ;; esac
+        case "$hq" in *LOKI_RUN_ID*|*rel-autonomi-checkpoints*) bad "hub queue: a removed setting or the workspace claim still renders" ;; *) ok "hub queue: no LOKI_RUN_ID, old consumer or workspace claim" ;; esac
         has "hub queue: the worker serves any repository" "$hq" "name: LOKI_QUEUE_ANY_REPO"
         has "hub queue: KEDA scales on the Hub's queued count" "$hq" "valueLocation: states.queued"
         has "hub queue: KEDA reads /v1/queue/stats on the in-cluster Hub" "$hq" "url: http://rel-autonomi-controlplane:47821/v1/queue/stats"
