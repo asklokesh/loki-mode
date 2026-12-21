@@ -33,6 +33,29 @@
         "false_verified": {"max": 0, "of": 10}
       },
       "owed": ["unbroken_verified: at least K of 10 unbroken briefs read VERIFIED on every line, K written first"]
+    },
+    {
+      "gate": "demand",
+      "set": "demand-after-launch",
+      "decides": "The order of the Knowledge and Company releases. Company goes first when company_inquiries is within its bar and so is at least one of the other two. Otherwise Knowledge goes first, as planned.",
+      "launch_day": "2027-02-17",
+      "read_on": "2027-03-17",
+      "bars": {
+        "company_inquiries": {"min": 5},
+        "team_record_signups": {"min": 15},
+        "runner_requests": {"min": 10}
+      },
+      "how_counted": {
+        "company_inquiries": "different organisations that ask in writing to use Loki as an organisation: roles, sign-in, a record shared by teams, approvals or support",
+        "team_record_signups": "different people who ask to be told when a team can share one record",
+        "runner_requests": "different people who ask for a runner that is always on"
+      },
+      "rules": [
+        "Counted from the end of launch day to the end of read_on, from GitHub issues and discussions of this repository, the project's mailbox and any sign-up form on the launch page.",
+        "One person or organisation counts once for a signal. People who work on Loki, and anyone they asked to write, do not count.",
+        "If launch day moves, read_on moves with it and stays 28 days later. A threshold is not changed after launch day.",
+        "The three counts are posted on issue 926 on read_on, whatever they are, and the decision on the order links to them. custody.py report --set demand-after-launch --counts FILE prints them beside the bars."
+      ]
     }
   ]
 }
