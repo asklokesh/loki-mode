@@ -1783,7 +1783,7 @@ grep -q 'not run: security scan (secret-scan.sh not found); pushing loki/docs an
 grep -q '^loki: src/c.ts:2 may hold a secret (no known key format, so the push goes on): read that line$' "$PS/err" && ok "push scan unit: a possible secret prints its one line" || bad "push scan unit: no line for a possible secret: $(tail -3 "$PS/err")"
 # Routes: each file that starts a push of work, through the push script or with git itself, calls the scan; a new file that spawns push-pr shows up in the list.
 PSR=""
-for r in commands/issues_combine.ts:runScannedPushPr commands/issues_run.ts:runScannedPushPr commands/issues_run.ts:scanBeforePush commands/queue.ts:scanBeforePush runner/attempts.ts:scanBeforePush util/pr_lessons.ts:scanBeforePush util/modernize_coordinator.ts:scanBeforePush; do
+for r in commands/issues_combine.ts:runScannedPushPr plan/driver.ts:runScannedPushPr plan/driver.ts:scanBeforePush commands/queue.ts:scanBeforePush runner/attempts.ts:scanBeforePush util/pr_lessons.ts:scanBeforePush util/modernize_coordinator.ts:scanBeforePush; do
     grep -q "${r##*:}(" "$ROOT/loki-ts/src/${r%%:*}" || PSR="$PSR $r"
 done
 PSX="$(cd "$ROOT/loki-ts/src" && grep -rlE 'runPushPr\(|"push-pr"' . | LC_ALL=C sort | tr '\n' ' ')"
