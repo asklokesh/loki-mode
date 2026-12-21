@@ -117,8 +117,8 @@ controlplane:
       failureThreshold: 5
 
 # A Control Plane only install. Runs are made where Loki runs (laptops, CI) and
-# ship here with LOKI_CONTROL_URL and the owner token. Set true to also run a
-# build Job in the cluster; that Job needs a model endpoint (see values-airgap.yaml).
+# ship here with LOKI_CONTROL_URL and the owner token. Set true to also run
+# worker pods that take work from the Hub's queue; they need a model endpoint (see values-airgap.yaml).
 worker:
   enabled: false
 

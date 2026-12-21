@@ -289,10 +289,10 @@ worker:
   #     credential can read: an issue runs in Loki's own copy of the repository,
   #     a brief in a fresh clone, each in its own folder under /workspace/.loki;
   #   - with scaleOnQueued=true (default) KEDA gets a metrics-api trigger on the
-  #     Hub's GET /v1/queue/stats (states.queued), authenticated through a
+  #     Hub's GET /v1/queue/stats (workers_wanted), authenticated through a
   #     TriggerAuthentication with statsTokenSecret below. In deployment mode it
   #     applies when keda.enabled=true; the serverless ScaledJob always renders.
-  # No effect in the default job mode. Put the git credential (GITHUB_TOKEN) and
+  # No effect in job mode. Put the git credential (GITHUB_TOKEN) and
   # the model credential (ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN) in the
   # worker secret.
   hubQueue:

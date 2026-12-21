@@ -370,7 +370,7 @@ worker:
     statsTokenSecret:        # the token KEDA reads /v1/queue/stats with
       name: ""               # empty: tokenSecret
       key: ""
-    scaleOnQueued: true      # KEDA scales on the Hub's queued count
+    scaleOnQueued: true      # KEDA scales on items queued or being built
     queuedPerWorker: "1"
 ```
 
@@ -382,7 +382,7 @@ In those modes:
 - With `scaleOnQueued`, KEDA gets a `metrics-api` trigger on the Hub's `GET /v1/queue/stats` (`workers_wanted`: items queued or being built, `queuedPerWorker` of them per worker) and a TriggerAuthentication with `statsTokenSecret`, or the worker token when that is empty. At v11.236.0 the Hub serves that route to the owner token only; once it has the `queue:stats` scope (being added by another lane), give KEDA a token with only that scope so the autoscaler never holds a token that can lease or change work. The ScaledJob always has the trigger; a Deployment has it when `keda.enabled=true`. Your own `keda.triggers` are kept and come first.
 - Put the git and model credentials in the worker secret (`GITHUB_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`).
 
-The default `job` mode ignores `worker.hubQueue`.
+`job` mode (one build per release, no longer the default from chart 0.2.0) ignores `worker.hubQueue`.
 
 ## Single node (Docker Compose)
 
