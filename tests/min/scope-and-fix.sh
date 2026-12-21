@@ -7055,7 +7055,8 @@ done <<< "$out"
 # ---- LANE 9 legs (12.0.0) end ----
 
 # COMMENTS ONLY (#820, #826): a hunk of comments credits no declaration, whatever git's heading names; a hunk with code still does. Planted fault (seen red, then
-# restored): check_result.ts changedSymbols without `&& addedCode.length > 0` (the first three cells name add or total). The engine rows are false-verified.sh K1, K1P, C4P.
+# restored): check_result.ts changedSymbols without `&& addedCode.length > 0` (the first three cells name add or total). Third part: a comment the compiler or a check acts on,
+# and text that only looks like a comment, are code (seen red 2026-12-21: DIRECTIVE.test(t) dropped from codeLinesOf; jsPieces without its JS_REGEX read). The engine rows are false-verified.sh K1, K1P, C4P.
 r="$(cd "$ROOT/loki-ts" && bun -e '
 const c = await import("./src/util/check_result.ts"), p = await import("./src/engine10/proof_rerun.ts");
 const ts = ["export function add(a, b) {", "  // sums", "  return a + b; // plain", "}", "/**", " * function ghost() is only named here", " */", "export const url = \"http://a\";", ""].join("\n"), py = ["def total(xs):", "    # adds them up", "    return sum(xs)", ""].join("\n");
@@ -7064,9 +7065,13 @@ const out = [sym("calc.ts", "@@ -1,0 +2 @@ export function add(a, b) {\n+  // su
   sym("calc.ts", "@@ -4,0 +5,3 @@ export function add(a, b) {\n+/**\n+ * function ghost() is only named here\n+ */"), sym("calc.ts", "@@ -3 +3 @@ export function add(a, b) {\n-  return a - b;\n+  return a + b; // plain"), sym("calc.py", "@@ -3 +3 @@ def total(xs):\n-        return sum(xs)\n+    return sum(xs)"),
   sym("calc.ts", "@@ -8 +8 @@ export function add(a, b) {\n-export const url = \"http://b\";\n+export const url = \"http://a\";")];
 const same = [c.sameCode("a = 1\n", "a = 1 # one\n\n", "x.py"), c.sameCode("u = \"http://a\"", "u = \"http://b\"", "x.ts"), c.sameCode("f(1) /* one */", "f(1)", "x.go"), c.sameCode("def f():\n    \"\"\"a\"\"\"", "def f():\n    \"\"\"b\"\"\"", "x.py")];
+const code = [["//go:build linux\n\npackage a\n", "//go:build !linux\n\npackage a\n", "a.go"], ["/*\nint f(){return 1;}\n*/\nimport \"C\"\n", "/*\nint f(){return 2;}\n*/\nimport \"C\"\n", "a.go"], ["var a = `\\`\nvar b = `x // y`\n", "var a = `\\`\nvar b = `x // z`\n", "a.go"],
+  ["f(1);\n", "// @ts-expect-error\nf(1);\n", "a.ts"], ["const a = <p>See https://a.dev now</p>;\n", "const a = <p>See https://b.dev now</p>;\n", "a.tsx"], ["const a = <p>a // b</p>;\n", "const a = <p>a // c</p>;\n", "a.tsx"], ["x.replace(/\"/g, \"a // b\");\n", "x.replace(/\"/g, \"a // c\");\n", "a.ts"],
+  ["const u = `${b ? `x` : `a // b`}`;\n", "const u = `${b ? `x` : `a // c`}`;\n", "a.ts"], ["const a = `x\n\ny`;\n", "const a = `x\ny`;\n", "a.ts"], ["#!/usr/bin/python2\nx=1\n", "#!/usr/bin/python3\nx=1\n", "a.py"], ["# /// script\n# dependencies = [\"a\"]\n# ///\n", "# /// script\n# dependencies = [\"b\"]\n# ///\n", "a.py"]].filter(([a, b, f]) => c.sameCode(a, b, f)).map(([, b, f]) => `${f}: ${b}`);
+const words = [["f(1) // a\n", "f(1) // b\n", "a.ts"], ["// x\nfunction f() {\n}\n// y\n", "// z\nfunction f() {\n}\n// w\n", "a.tsx"], ["switch (a) {\n  default:\n    // a\n}\n", "switch (a) {\n  default:\n    // b\n}\n", "a.ts"], ["const r = /\"/; // one \"\n", "const r = /\"/; // two\n", "a.ts"], ["// Package a.\npackage a\n", "// Package a adds.\npackage a\n", "a.go"]].every(([a, b, f]) => c.sameCode(a, b, f));
 const step = (ok, kind, printed) => ({ item: "1", what: "w", ok, real: true, kind, printed }), read3 = (kind, said, readers) => p.failsWithoutChange([step(true, kind)], [step(true, kind)], [step(false, kind, said)], readers).length;
-console.log(`${out.join(",")} | ${same.join(",")} | ${read3("reader", "", true)}${read3("reader", "", false)}${read3("runner", "", true)}${read3("runner", "got 3", false)}`);' 2>&1 | tail -1)"
-want='none,none,none,none,add,total,url+add | true,false,true,false | 1001'
-[ "$r" = "$want" ] && ok "comments only: a comment, a trailing comment and a doc block credit nothing; a code edit, a re-indent and a changed string do; a quiet search of a file counts only where file readers count, a quiet program never" || bad "comments only gave: $r (want $want)"
+console.log(`${out.join(",")} | ${same.join(",")} | ${code.length ? JSON.stringify(code) : "none"},${words} | ${read3("reader", "", true)}${read3("reader", "", false)}${read3("runner", "", true)}${read3("runner", "got 3", false)}`);' 2>&1 | tail -1)"
+want='none,none,none,none,add,total,url+add | true,false,true,false | none,true | 1001'
+[ "$r" = "$want" ] && ok "comments only: a comment, a trailing comment and a doc block credit nothing; a code edit, a re-indent and a changed string do; a build tag, a marker a check reads and a // inside a text are code; a quiet search of a file counts only where file readers count, a quiet program never" || bad "comments only gave: $r (want $want)"
 
 finish

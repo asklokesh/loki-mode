@@ -998,14 +998,83 @@ const VAR_DECL_RE = /^(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:const|let|v
 /** Drops comment text so a word in a comment is never a symbol or a test reference. Over-stripping only costs a false NOT PROVEN. */
 const stripComments = (src: string): string =>
   src.replace(/\/\*[\s\S]*?\*\//g, " ").split("\n").map((l) => (/^\s*\*/.test(l) ? "" : l.replace(/\/\/.*$/, "").replace(/(^|\s)#.*$/, "$1"))).join("\n");
-const TEXT_OR_COMMENT = /`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+const TEXT_OR_COMMENT_GO = /`[^`]*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g; // a raw string has no escape
 const TEXT_OR_COMMENT_PY = /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g;
+/** Reads one text or comment of a source: gives what stands in its place. `before` is the code before it, whitespace dropped at its end; `newLine`: a line ends between the two. */
+type OnPiece = (piece: string, comment: boolean, before: string, newLine: boolean) => string;
+const JS_STOP = /[`"'/{}]/g, JS_COMMENT = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/y, JS_QUOTED = /"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'/y;
+const JS_TEMPLATE = /(?:\\[\s\S]|\$(?!\{)|[^`\\$])*(?:`|\$\{|$)/y, JS_REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*/y;
+/** The code a slash follows when it opens a regular expression; after a name or a closing bracket it divides. */
+const REGEX_AFTER = /(?:^|[(,=:[!&|?{;+*%~^-]|=>|\b(?:return|typeof|case|in|of|void|delete|throw|else|do|instanceof|await|yield))$/;
+/** JavaScript and TypeScript: templates nest and a regular expression can hold a quote, so one expression cannot tell the comments. */
+function jsPieces(src: string, on: OnPiece): string {
+  const open: boolean[] = []; // the brackets still open: true for a template's `${`
+  let out = "", at = 0, before = "", newLine = false;
+  const code = (t: string): void => {
+    out += t;
+    const kept = t.trimEnd();
+    newLine = kept ? t.slice(kept.length).includes("\n") : newLine || t.includes("\n");
+    if (kept) before = (before + kept).slice(-40);
+  };
+  const take = (re: RegExp, from: number): string => {
+    re.lastIndex = from;
+    return re.exec(src)?.[0] ?? "";
+  };
+  const text = (t: string): void => {
+    out += on(t, false, before, newLine);
+    before = '"';
+    newLine = false;
+  };
+  while (at < src.length) {
+    JS_STOP.lastIndex = at;
+    const stop = JS_STOP.exec(src)?.index ?? src.length;
+    code(src.slice(at, stop));
+    at = stop;
+    const c = src[at];
+    if (c === undefined) break;
+    const comment = c === "/" && src[at - 1] !== ":" ? take(JS_COMMENT, at) : ""; // "http://" outside quotes is text in markup
+    const quoted = c === '"' || c === "'" ? take(JS_QUOTED, at) : c === "/" && !comment && REGEX_AFTER.test(before) ? take(JS_REGEX, at) : "";
+    const template = c === "`" || (c === "}" && open.at(-1) === true) ? c + take(JS_TEMPLATE, at + 1) : "";
+    if (c === "{") open.push(false);
+    else if (c === "}") open.pop();
+    if (template.length > 1 && template.endsWith("${")) open.push(true);
+    if (comment) out += on(comment, true, before, newLine);
+    else if (quoted || template) text(quoted || template);
+    else code(c);
+    if (template.endsWith("${")) before = "{";
+    at += (comment || quoted || template || c).length;
+  }
+  return out;
+}
+function mapPieces(src: string, path: string, on: OnPiece): string {
+  if (!/\.(?:py|go)$/.test(path)) return jsPieces(src, on);
+  return src.replace(path.endsWith(".py") ? TEXT_OR_COMMENT_PY : TEXT_OR_COMMENT_GO, (m) => on(m, /^(?:#|\/\/|\/\*)/.test(m), "", false));
+}
+const blank = (t: string): string => t.replace(/[^\n]/g, " ");
 /** A source with its comments blanked and every line kept in place, strings untouched ("http://a" is no comment): what decides whether a line holds code. */
-export const blankComments = (src: string, path: string): string =>
-  src.replace(/\.py$/.test(path) ? TEXT_OR_COMMENT_PY : TEXT_OR_COMMENT, (m) => (/^(?:#|\/\/|\/\*)/.test(m) ? m.replace(/[^\n]/g, " ") : m));
-const codeLinesOf = (src: string, path: string): string => blankComments(src, path).split("\n").map((l) => l.trimEnd()).filter((l) => l !== "").join("\n");
-/** True when two versions of a file hold the same code, so they differ in comments and blank lines only. A docstring is code: the program can read it. */
-export const sameCode = (before: string, after: string, path: string): boolean => codeLinesOf(before, path) === codeLinesOf(after, path);
+export const blankComments = (src: string, path: string): string => mapPieces(src, path, (t, comment) => (comment ? blank(t) : t));
+/** A comment the compiler, the runtime or a check acts on: changing one changes what is built, run or checked, so it is not a change of words. */
+const DIRECTIVE = new RegExp([
+  String.raw`^//(?:go:|export |line |/\s*<)|^/\*line |^#!`,
+  String.raw`^(?://|/\*+)\s*(?:\+build\b|nolint\b|tslint:)|^/\*\s*(?:globals?|exported)\s`,
+  String.raw`^#\s*(?:-\*-|noqa\b|(?:type|pragma|pylint|mypy|pyright|ruff|flake8|fmt|isort|cython|distutils|vim?)\s*:)|^#.*coding[:=]`,
+  String.raw`^(?://|/\*+)[\s*]*(?:@(?:ts-|jsx|flow|vite-|jest-|vitest-)|[#@]\s*(?:__|source)|(?:eslint|prettier-ignore|biome-|oxlint|deno-|istanbul|webpack|turbopack)|(?:c8|v8)\s)`,
+].join("|"));
+/** What a source says to the machine: comments of words and blank lines gone, a text over several lines kept whole. In markup a "//" is a comment only where a statement or a list can end. */
+function codeLinesOf(src: string, path: string): string {
+  const markup = /\.[jt]sx$/.test(path), afterCode = (before: string, newLine: boolean): boolean => /(?:^|[;,{([])$/.test(before) || (newLine && before.endsWith("}"));
+  const kept = mapPieces(src, path, (t, comment, before, newLine) => {
+    if (!comment) return t.replace(/\n/g, "\u0000");
+    return DIRECTIVE.test(t) || (markup && t.startsWith("//") && !afterCode(before, newLine)) ? t : blank(t);
+  });
+  return kept.split("\n").map((l) => l.trimEnd()).filter((l) => l !== "").join("\n");
+}
+/** A file whose comments are read as code: the C part of a Go file that imports "C", the dependencies a Python script lists in its head. */
+const COMMENTS_ARE_CODE = (src: string, path: string): boolean =>
+  (path.endsWith(".go") && /^\s*(?:import\s+)?"C"\s*$/m.test(src)) || (path.endsWith(".py") && /^# \/\/\/ /m.test(src));
+/** True when two versions of a file hold the same code, so they differ in comments of words and blank lines only. A docstring is code: the program can read it. */
+export const sameCode = (before: string, after: string, path: string): boolean =>
+  before === after || (!COMMENTS_ARE_CODE(before, path) && !COMMENTS_ARE_CODE(after, path) && codeLinesOf(before, path) === codeLinesOf(after, path));
 const GO_METHOD_RE = /\bfunc\s*\([^)]*\)\s*([A-Za-z_]\w*)/g;
 const METHOD_RE = /^\s*(?:(?:public|private|protected|static|async|export|override|final|abstract)\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^{=]+)?\{\s*$/;
 const NOT_A_NAME = new Set(["if", "for", "while", "switch", "catch", "function", "return", "else", "with", "constructor"]);
