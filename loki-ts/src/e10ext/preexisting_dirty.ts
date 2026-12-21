@@ -49,6 +49,12 @@ export function untouchedSinceIntake(repoDir: string, recorded: unknown, env: No
     .map(([p]) => p);
 }
 
+/** A file of words only (a note, a readme): nothing a check runs reads it, so work that is there is there without it. A list of packages or build rules is
+ *  not that, whatever its ending. */
+export function wordsOnly(path: string): boolean {
+  if (/(^|\/)(requirements|constraints)[^/]*\.txt$|(^|\/)CMakeLists\.txt$/i.test(path)) return false;
+  return /\.(md|markdown|rst|adoc|txt)$/i.test(path);
+}
 /** A recorded tracked path that was deleted, where a file has its blob. */
 const GONE = "!deleted";
 export interface StoppedEdits { tracked: Record<string, string>; untracked: Record<string, string> }
@@ -100,12 +106,15 @@ export function withStoppedEdits<T extends Record<string, unknown> | undefined>(
   };
 }
 const named = (paths: readonly string[]): string => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
-/** The receipt's lines for them. held: tracked files the checks ran with and the change does not carry, so the label is held. disclosed: new files, which
- *  are left where they are like any untracked file that was there at the start. */
+/** The receipt's lines for them. held: files the checks ran with and the change does not carry, so the label is held: a new file of code can be what makes
+ *  them pass as much as an edited one. disclosed: new files of words, which are left where they are and no check reads. */
 export function stoppedEditNotes(events: readonly LogEvent[]): { held: string[]; disclosed: string[] } {
   const s = stoppedEditsOf(events), tracked = Object.keys(s.tracked), untracked = Object.keys(s.untracked);
+  const code = untracked.filter((f) => !wordsOnly(f));
+  const words = untracked.filter(wordsOnly);
+  const both = [...tracked, ...code];
   return {
-    held: tracked.length ? [`${named(tracked)} changed in this folder while the run was stopped; not taken in as the run's work, but the checks ran with it there`] : [],
-    disclosed: untracked.length ? [`${named(untracked)} was added or edited in this folder while the run was stopped; not taken in as the run's work (disclosed, does not cap)`] : [],
+    held: both.length ? [`${named(both)} changed in this folder while the run was stopped; not taken in as the run's work, but the checks ran with it there`] : [],
+    disclosed: words.length ? [`${named(words)} was added or edited in this folder while the run was stopped; not taken in as the run's work (disclosed, does not cap)`] : [],
   };
 }

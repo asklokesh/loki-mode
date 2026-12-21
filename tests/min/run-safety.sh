@@ -2383,12 +2383,16 @@ TS
 #   wrote:   the session had written mult.ts (untracked). The second start goes on with the same run, its session says the work is already there, and the
 #            run ends VERIFIED with mult.ts in the committed change (receipt base to head), receipt.resumed true; never ALREADY_SATISFIED.
 #   there:   the base already has mult.ts and the killed session wrote nothing: ALREADY_SATISFIED, with a person's own untracked file in the folder.
-#   edited:  while the run was stopped a person changed calc.ts and added person.md: neither is in the change, both stay as they were, the receipt names
-#            them and the label is held for the tracked one.
+#   theirs:  the base has no mult.ts; a person has one of their own, uncommitted. "It is already there" is then not true of the base: never ALREADY_SATISFIED,
+#            and their file stays theirs.
+#   edited:  while the run was stopped a person changed calc.ts and added helper.ts and person.md: none is in the change, all stay as they were, the receipt
+#            names them and the label is held for the two the checks ran with.
 # Planted defects (each reverted afterwards):
 #   CR1. implement.ts: drop `&& treeIsEmpty(ctx)` from the already_done branch: wrote is not VERIFIED.
 #   CR2. implement.ts treeIsEmpty: drop theirs.has(f): there reads FAILED.
 #   CR3. e10ext/preexisting_dirty.ts withStoppedEdits: return intake: edited has calc.ts and person.md in the change.
+#   CR4. implement.ts treeIsEmpty: drop `.filter(wordsOnly)`: theirs reads ALREADY_SATISFIED.
+#   CR5. e10ext/preexisting_dirty.ts stoppedEditNotes: hold tracked paths only: edited does not hold the label for helper.ts.
 unit_crash_resume() {
     local CB="$T/crash-bin" R OUT RC run f
     mkdir -p "$CB"
@@ -2446,13 +2450,20 @@ PY
     [ "$rc1" = 137 ] && [ "$f" = "1 ALREADY_SATISFIED true none" ] && [ "$(cat "$R/mynote.txt")" = mine ] && ok "crash there: a killed run on a base that already meets the task still ends ALREADY_SATISFIED, with a person's own file in the folder" \
         || { bad "crash there: first rc $rc1, then [$f] (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 
+    cr_repo theirs
+    printf 'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n' > "$R/mult.ts"; : > "$T/crash-theirs.mark"
+    cr_start theirs; f="$(cr_facts 2>&1)"
+    case "$f" in "1 "*" false none") ;; *) f="ALREADY_SATISFIED? $f" ;; esac
+    case "$f" in *ALREADY_SATISFIED* | *VERIFIED*) bad "crash theirs: [$f] (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /' ;;
+        *) git -C "$R" status --porcelain | grep -q '^?? mult.ts$' && ok "crash theirs: work that is there only in a person's own uncommitted file is never called already satisfied, and the file stays theirs" || bad "crash theirs: their file is not as it was: $(git -C "$R" status --porcelain | tr '\n' ' ')" ;; esac
+
     cr_repo edited
     cr_start edited; rc1=$RC
     sleep 17 # past the run's last sign of life and one beat (util/run_pid.ts ALIVE_BEAT_MS)
-    printf '// a person wrote this\n' >> "$R/calc.ts"; echo hello > "$R/person.md"
+    printf '// a person wrote this\n' >> "$R/calc.ts"; echo hello > "$R/person.md"; echo 'export const helper = 1;' > "$R/helper.ts"
     cr_start edited; f="$(cr_facts 2>&1)"; run="$(ls -d "$R"/.loki/runs/e10-*)"
     [ "$rc1" = 137 ] && [ "$f" = "1 PARTIAL true mult.ts" ] && grep -q 'a person wrote this' "$R/calc.ts" && [ "$(cat "$R/person.md")" = hello ] \
-        && grep -q 'calc.ts changed in this folder while the run was stopped; not taken in' "$run/receipt.json" && grep -q 'person.md was added or edited in this folder while the run was stopped' "$run/receipt.json" \
+        && [ -f "$R/helper.ts" ] && grep -q 'calc.ts, helper.ts changed in this folder while the run was stopped; not taken in' "$run/receipt.json" && grep -q 'person.md was added or edited in this folder while the run was stopped' "$run/receipt.json" \
         && ok "crash edited: what a person changed or added while the run was stopped is not in its change, stays as it was and is named on the receipt" \
         || { bad "crash edited: first rc $rc1, then [$f] (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 }
