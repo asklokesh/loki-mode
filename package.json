@@ -100,7 +100,6 @@
     "magic/",
     "templates/",
     "dashboard/*.py",
-    "mcp/",
     "state/",
     "integrations/",
     "completions/",

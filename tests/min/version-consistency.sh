@@ -36,7 +36,6 @@ expect docker/Dockerfile "LABEL version=\"$VERSION_NOW\"" 1
 expect docker/Dockerfile "org.opencontainers.image.version=\"$VERSION_NOW\"" 1
 expect docker/Dockerfile.sandbox "LABEL version=\"$VERSION_NOW\"" 1
 expect dashboard/__init__.py "__version__ = \"$VERSION_NOW\"" 1
-expect mcp/__init__.py "__version__ = '$VERSION_NOW'" 1
 for c in deploy/helm/autonomi/Chart.yaml deploy/helm/control-plane/Chart.yaml; do
     [ -f "$c" ] && expect "$c" "appVersion: \"$VERSION_NOW\"" 1
 done

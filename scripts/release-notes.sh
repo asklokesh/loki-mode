@@ -22,10 +22,14 @@
 # section into the CHANGELOG entry by hand instead (as done for 10.0.1 and
 # 10.2.1).
 #
-# Usage: release-notes.sh <version> [--file CHANGELOG.md] [--include v1,v2,...]
+# --net-python-from TAG ends the notes with one line, the net change in shipped Python lines since TAG (git diff --numstat over the package.json "files"
+# entries, .py files only). A line that cannot be measured (no such tag, no git, no package.json) is not printed: release.yml passes the latest tag and the
+# notes carry the number only when it was counted.
+#
+# Usage: release-notes.sh <version> [--file CHANGELOG.md] [--include v1,v2,...] [--net-python-from TAG]
 set -uo pipefail
 
-USAGE="usage: release-notes.sh <version> [--file CHANGELOG.md] [--include v1,v2,...]"
+USAGE="usage: release-notes.sh <version> [--file CHANGELOG.md] [--include v1,v2,...] [--net-python-from TAG]"
 case "${1:-}" in
     -h|--help) echo "$USAGE"; exit 0 ;;
 esac
@@ -39,12 +43,15 @@ shift
 
 FILE="CHANGELOG.md"
 INCLUDE=""
+NET_FROM=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --file) FILE="$2"; shift 2 ;;
         --file=*) FILE="${1#--file=}"; shift ;;
         --include) INCLUDE="$2"; shift 2 ;;
         --include=*) INCLUDE="${1#--include=}"; shift ;;
+        --net-python-from) NET_FROM="${2:-}"; shift 2 ;;
+        --net-python-from=*) NET_FROM="${1#--net-python-from=}"; shift ;;
         *) echo "release-notes: unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -189,6 +196,25 @@ fi
 if [ "${#out}" -gt 100000 ]; then
     echo "release-notes: combined output for v${VERSION} (with --include) exceeds the 100,000 character cap (${#out} chars)" >&2
     exit 1
+fi
+
+# The net change in shipped Python lines since the tag, or nothing when it cannot be counted.
+net_python_line() {
+    local tag="$1" specs=() f add del
+    [ -n "$tag" ] && [ -f package.json ] || return 0
+    git rev-parse -q --verify "refs/tags/${tag}^{commit}" >/dev/null 2>&1 || return 0
+    while IFS= read -r f; do
+        [ -n "$f" ] && specs+=("$f")
+    done < <(python3 -I -c 'import json; print("\n".join(json.load(open("package.json")).get("files", [])))' 2>/dev/null)
+    [ "${#specs[@]}" -gt 0 ] || return 0
+    set -- $(git diff --numstat "$tag" HEAD -- "${specs[@]}" 2>/dev/null | awk '$3 ~ /\.py$/ && $1 != "-" { a += $1; d += $2 } END { print a + 0, d + 0 }')
+    add="${1:-0}"
+    del="${2:-0}"
+    printf 'Shipped Python since %s: net %+d lines (%d added, %d deleted).\n' "$tag" "$((add - del))" "$add" "$del"
+}
+if [ -n "$NET_FROM" ]; then
+    net="$(net_python_line "$NET_FROM")"
+    [ -z "$net" ] || out="$(printf '%s\n\n%s' "$out" "$net")"
 fi
 
 printf '%s\n' "$out"

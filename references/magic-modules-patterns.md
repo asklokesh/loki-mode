@@ -403,7 +403,7 @@ It prefers the most frequent values and writes them to `.loki/magic/tokens.json`
 
 ## 7. MCP Tool Reference
 
-`mcp/magic_tools.py` exposes seven tools. Each signature, input schema, and return schema is documented below.
+`loki-ts/src/mcp/tools_magic.ts` exposes seven tools. Each signature, input schema, and return schema is documented below.
 
 ### `magic_generate`
 

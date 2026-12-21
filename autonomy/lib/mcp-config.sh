@@ -51,7 +51,7 @@ __LOKI_MCP_CONFIG_SH_LOADED=1
 # Phase G LSP-detection regression test (no LSP -> no bundle churn).
 #
 # The bundle mirrors the repo's .mcp.json `loki-mode` entry: a single
-# stdio MCP server backed by `python3 -m mcp.server`. Caller may extend
+# stdio MCP server started by `loki mcp` (loki-ts/src/mcp). Caller may extend
 # this in the future without API breakage; consumers should treat the
 # bundle as opaque JSON.
 # Remove stale temp files left by a writer killed between temp write and rename.
@@ -117,20 +117,23 @@ loki_mcp_config_path() {
     _loki_mcp_sweep_stale_tmp "$mcp_dir"
     tmp_bundle="${mcp_path}.tmp.$$"
     rm -f -- "$tmp_bundle" 2>/dev/null  # our pid left over from a reused pid
-    if ! _MCP_OUT="$tmp_bundle" _MCP_LSP="$lsp_detected" python3 -c "
+    local loki_bin
+    loki_bin="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/bin/loki"
+    if ! _MCP_OUT="$tmp_bundle" _MCP_LSP="$lsp_detected" _MCP_BIN="$loki_bin" python3 -c "
 import json, os
 out = os.environ['_MCP_OUT']
 lsp = os.environ.get('_MCP_LSP', '0') == '1'
+bin_path = os.environ['_MCP_BIN']
 servers = {
     'loki-mode': {
-        'command': 'python3',
-        'args': ['-m', 'mcp.server'],
+        'command': bin_path,
+        'args': ['mcp'],
     },
 }
 if lsp:
     servers['lsp-proxy'] = {
-        'command': 'python3',
-        'args': ['-m', 'mcp.lsp_proxy'],
+        'command': bin_path,
+        'args': ['mcp', 'lsp'],
     }
 bundle = {'mcpServers': servers}
 # O_EXCL|O_NOFOLLOW, 0600: never write through a planted symlink or file.

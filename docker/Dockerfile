@@ -136,7 +136,6 @@ COPY --chown=loki:loki assets/ ./assets/
 COPY --chown=loki:loki tools/ ./tools/
 COPY --chown=loki:loki events/ ./events/
 COPY --chown=loki:loki dashboard/ ./dashboard/
-COPY --chown=loki:loki mcp/ ./mcp/
 COPY --chown=loki:loki learning/ ./learning/
 COPY --chown=loki:loki magic/ ./magic/
 COPY --chown=loki:loki templates/ ./templates/
@@ -182,14 +181,6 @@ COPY --from=cp-build --chown=loki:loki /src/packages/control-plane/ui/dist ./pac
 RUN cd loki-ts && npm install --no-save --no-package-lock @anthropic-ai/claude-agent-sdk@0.3.336 \
     @anthropic-ai/sdk@1.6.0 \
     && chown -R loki:loki node_modules
-
-# Install the MCP server Python dependencies (the dashboard is the Control
-# Plane, a bun server; dashboard/ holds only stdlib library modules).
-# mcp/requirements.txt is installed here so the MCP SDK is present in the image:
-# Glama's clean-room introspection builds this image and launches the server, and
-# a baked-in SDK lets `loki mcp` serve tools without a first-run bootstrap.
-RUN pip3 install --no-cache-dir --break-system-packages \
-    -r mcp/requirements.txt
 
 # Make scripts executable
 RUN chmod +x autonomy/loki autonomy/app-runner.sh autonomy/queue-consumer.sh bin/loki

@@ -38,7 +38,6 @@ plugins/loki-mode/.claude-plugin/plugin.json  # "version": "X.Y.Z" (marketplace.
 server.json                              # "version" AND packages[loki-mode].version (MCP registry manifest; enforced by tests/test-server-json-current.sh and tests/min/version-consistency.sh)
 CLAUDE.md                                # Version pointer, if present
 dashboard/__init__.py                    # __version__ = "X.Y.Z"
-mcp/__init__.py                          # __version__ = "X.Y.Z"
 CHANGELOG.md                             # Add new version entry at top
 docs/INSTALLATION.md                     # Version header
 wiki/Home.md, wiki/_Sidebar.md, wiki/API-Reference.md

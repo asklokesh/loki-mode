@@ -1,10 +1,3 @@
 """
-Loki Mode State Manager
-
-Centralized state management with file-based caching,
-file watching, and event bus integration.
+Loki Mode state: the SQLite backend `loki state` queries (sqlite_backend.py).
 """
-
-from .manager import StateManager, StateChange, ManagedFile
-
-__all__ = ["StateManager", "StateChange", "ManagedFile"]

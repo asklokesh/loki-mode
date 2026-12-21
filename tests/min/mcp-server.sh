@@ -18,6 +18,9 @@
 #  10. loki-ts/src/mcp/tools_memory.ts: capture without scrub: the memory leg fails (a secret reaches the episode).
 #  11. loki-ts/src/mcp/lsp.ts (document sync): never send didChange: the lsp leg's edited-file diagnostics check fails.
 #  12. loki-ts/src/mcp/lsp.ts (framing): wrong Content-Length: every lsp leg fails.
+#  13. .mcp.json: command python3, args -m mcp.server (#970): the entry-point leg fails.
+#  14. loki-ts/src/providers/mcp_config.ts buildBundle: command python3 again: the bundle leg fails (the bash helper's bundle is checked the same way).
+#  15. docker/Dockerfile: add back `COPY --chown=loki:loki mcp/ ./mcp/`: the entry-point leg fails.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -43,5 +46,32 @@ if [ -f "$ROOT/tests/min/fixtures/mcp-lsp.ts" ]; then
     done <<< "$res"
     case "$res" in *PASS\ *) ;; *) bad "the lsp fixture printed no result: ${res:0:400}" ;; esac
 fi
+
+# ---- Every entry point starts the TypeScript server (#970) ----
+echo "TEST: MCP entry points"
+ep_bad=""
+for f in .mcp.json plugins/loki-mode/.mcp.json; do
+    grep -qiE 'python|mcp\.server|lsp_proxy|BOOTSTRAP' "$ROOT/$f" && ep_bad="$ep_bad $f"
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]))["mcpServers"]; assert all(v["command"]=="loki" and v["args"][0]=="mcp" for v in d.values())' "$ROOT/$f" 2>/dev/null || ep_bad="$ep_bad $f(command)"
+done
+[ -z "$ep_bad" ] && ok ".mcp.json and the plugin's .mcp.json start loki mcp, no Python and no bootstrap flag" || bad "an MCP config does not start the TypeScript server:$ep_bad"
+ep_bad=""
+for f in docker/Dockerfile docker/Dockerfile.sandbox; do
+    grep -qE 'mcp/|requirements\.txt' "$ROOT/$f" && ep_bad="$ep_bad $f"
+done
+[ -z "$ep_bad" ] && ok "the Docker images copy no mcp/ folder and install no Python MCP requirements" || bad "a Dockerfile still carries the Python MCP server:$ep_bad"
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d["packages"][0]["packageArguments"]; assert d["packages"][0]["runtimeHint"]=="npx" and a==[{"type":"positional","value":"mcp"}]' "$ROOT/server.json" 2>/dev/null \
+    && ok "server.json starts the package with npx loki-mode mcp" || bad "server.json packageArguments are not 'mcp'"
+mkdir -p "$T/bundle-ts" "$T/bundle-sh"
+ts_cfg="$(cd "$ROOT/loki-ts" && bun -e 'import { mcpConfigPath } from "./src/providers/mcp_config.ts"; console.log(mcpConfigPath(process.argv[1]))' "$T/bundle-ts" 2>&1)"
+sh_cfg="$(cd "$T/bundle-sh" && TARGET_DIR="$T/bundle-sh" bash -c '. "$1/autonomy/lib/mcp-config.sh" && loki_mcp_config_path' _ "$ROOT" 2>&1)"
+for cfg in "$ts_cfg" "$sh_cfg"; do
+    python3 -I -c 'import json,sys,os; d=json.load(open(sys.argv[1]))["mcpServers"]; r=sys.argv[2]; b=os.path.join(r,"bin","loki"); assert d["loki-mode"]=={"command":b,"args":["mcp"]}, d; assert all(v["command"]==b and v["args"][0]=="mcp" for v in d.values()), d' "$cfg" "$ROOT" 2>/dev/null \
+        && ok "the per-run MCP bundle ($(basename "$(dirname "$(dirname "$cfg")")")) starts bin/loki mcp" || bad "the per-run MCP bundle does not start bin/loki mcp: $cfg"
+done
+no_py="$(cd "$ROOT" && git ls-files 'mcp/*' autonomy/mcp-launch.sh | head -3 | tr '\n' ' ')"
+[ -z "$no_py" ] && ok "no Python MCP server file is tracked (mcp/, autonomy/mcp-launch.sh)" || bad "tracked Python MCP files remain: $no_py"
+bun_less="$(PATH=/usr/bin:/bin "$ROOT/autonomy/loki" mcp 2>&1 </dev/null)"; bun_rc=$?
+{ [ "$bun_rc" = 2 ] && case "$bun_less" in *"needs bun"*) true ;; *) false ;; esac; } && ok "without bun the bash fallback of loki mcp says it needs bun and exits 2" || bad "bash cmd_mcp without bun: rc $bun_rc: $bun_less"
 
 finish

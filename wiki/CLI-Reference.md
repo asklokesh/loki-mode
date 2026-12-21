@@ -167,15 +167,12 @@ loki demo --dry-run   # estimate only, never spends
 
 ---
 
-### `loki mcp` (v7.30.0)
+### `loki mcp`
 
 Launch the Loki Mode MCP server (43 tools) over stdio from any project
-directory. Checks python3 and the MCP SDK; when dependencies are missing it
-offers a consent-gated bootstrap into the project-local `.loki/mcp-venv`
-(interactive terminals only: non-TTY and CI runs never install, printing the
-manual command and exiting 2; opt out with `LOKI_NO_INSTALL_OFFER=1`;
-relocate the venv with `LOKI_MCP_VENV`). The server resolves the project's
-`.loki` from your current directory.
+directory. The server is TypeScript and part of the `loki` bundle: there is no
+Python SDK, virtualenv or bootstrap. The server resolves the project's `.loki`
+from your current directory. The tool list is `docs/dev/mcp-capabilities.md`.
 
 Engine tools for v10 runs: `loki_v10_run(ref, repo_path)` starts a Loki 10 run in the
 background and returns `run_id`, `pid` and `log_path` without blocking (`ref` may be a task, an issue
@@ -187,21 +184,12 @@ is BLOCKED;
 `loki_v10_verify(receipt_path | repo_path)` runs `loki verify` and returns its
 exit code and output summary. Paths must be inside the project root.
 
-MCP clients (Claude Desktop and similar) spawn the server non-interactively
-over piped stdio, so the same non-TTY gate that protects CI also stops a
-first-run bootstrap there: a cold launch on a machine without the SDK exits 2.
-Set `LOKI_MCP_AUTO_BOOTSTRAP=1` in your MCP client config to authorize the
-one-time venv bootstrap in that non-interactive context. Writing the flag into
-the config IS the consent: it is explicit, per-client, and reversible. When it
-runs, all bootstrap progress goes to stderr only so stdout stays a clean
-JSON-RPC channel; the server execs once the SDK is importable. On a terminal the
-flag also skips the consent prompt (consent already given).
-`LOKI_NO_INSTALL_OFFER=1` always wins (explicit no beats explicit yes) and a
-one-line precedence note is logged.
-
 ```bash
 loki mcp                       # launch over stdio (default)
 loki mcp --transport http      # launch over HTTP, bound to 127.0.0.1:8421
+loki mcp --read-only           # offer only the 20 read tools
+loki mcp lsp                   # language-server proxy (symbols, references, diagnostics)
+loki mcp install --client cursor --print
 loki mcp --help
 ```
 
@@ -214,23 +202,6 @@ transport is unaffected by this variable.
 | Environment variable | Effect |
 |----------------------|--------|
 | `LOKI_MCP_AUTH_TOKEN=<token>` | Optional; `--transport http` only. When set, every HTTP request must send `Authorization: Bearer <token>` or gets `401`. When unset, the HTTP server is loopback-only and unauthenticated (unchanged). No effect on stdio. |
-| `LOKI_MCP_VENV=/abs/path` | Use a custom venv location instead of `.loki/mcp-venv`. |
-| `LOKI_NO_INSTALL_OFFER=1` | Never install; print the manual command and exit 2. Wins over `LOKI_MCP_AUTO_BOOTSTRAP`. |
-| `LOKI_MCP_AUTO_BOOTSTRAP=1` | Written consent for a non-interactive (MCP client) bootstrap. Progress on stderr only; skips the TTY prompt. Accepts `1`/`true`/`yes`/`on` (case-insensitive). |
-
-Example MCP client config entry that authorizes the bootstrap:
-
-```json
-{
-  "mcpServers": {
-    "loki-mode": {
-      "command": "npx",
-      "args": ["loki-mode", "mcp"],
-      "env": { "LOKI_MCP_AUTO_BOOTSTRAP": "1" }
-    }
-  }
-}
-```
 
 ---
 

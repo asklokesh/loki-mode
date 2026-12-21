@@ -39,8 +39,8 @@
 #   E7. registry.ts renderHelp: add "Not yet proven" text to the front page: the no-maturity-commentary check fails.
 #   E8. registry.ts: drop the evidence from `verify-pr`: the front-page rows, the evidence line and help-all real-run checks fail (written, not yet run).
 #   E6. autonomy/loki start help: list --fresh (real run) under Experimental: the Experimental-is-code-only check fails (written, not yet run).
-#   17. #747: autonomy/loki and mcp/magic_tools.py from ae83a6dfb (placement='${placement}' in the python -c source, no
-#       placement check in the MCP tool): the three magic generate legs fail (marker files written, placement "x3").
+#   17. #747: autonomy/loki from ae83a6dfb (placement='${placement}' in the python -c source): the two magic generate legs fail (marker files written, placement "x3").
+#       The MCP tool's placement check is planted in tests/min/mcp-server.sh (plant 9).
 #   #743 (loki-ts/src/commands/control.ts unless named; legs in fixtures/control-open.js unless named; dist rebuilt where the leg runs bin/loki):
 #   P1. superviseChild: never give up (`if (false)` for the cap): backoff-doubles-and-the-6th-crash-gives-up fails.
 #   P2. superviseChild: drop the halted() check after the backoff sleep: a-stop-during-the-backoff-prevents-the-respawn fails.
@@ -132,16 +132,7 @@ p, s = os.environ["MG_PLACE"], os.environ["MG_SHOT"]
 g, r, k = (json.load(open(f + "-kwargs.json")) for f in ("gen", "reg", "spec"))
 print(g["placement"] == p and r["placement"] == p and k["from_screenshot"] == s)' 2>&1)"
 [ "$mg_seen" = "True" ] && ok "magic generate passes placement and the screenshot path byte-identical to the generator, registry and spec steps" || bad "magic generate kwargs differ: $mg_seen"
-# MCP boundary: loki_magic_generate refuses a placement outside the allowed path shape before any loki call.
-mkdir -p "$T/magic-bin"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/magic-bin/called"\necho "{}"\n' "$T" > "$T/magic-bin/loki"; chmod +x "$T/magic-bin/loki"
-mg_mcp="$(PATH="$T/magic-bin:$PATH" MG_PLACE="$mg_place" python3 -I -c 'import importlib.util,os,sys
-spec = importlib.util.spec_from_file_location("magic_tools_747", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-bad = [os.environ["MG_PLACE"], "/etc/x", "-x", "a/../b", "..", "ok\n", "a b", 7]
-refused = all(m.loki_magic_generate("Foo", placement=v).get("ok") is False for v in bad)
-good = m.loki_magic_generate("Foo", placement="src/components/Foo.tsx").get("ok")
-print(refused, good)' "$ROOT/mcp/magic_tools.py" 2>&1)"
-mg_called="$(cat "$T/magic-bin/called" 2>/dev/null)"
-[ "$mg_mcp" = "True True" ] && [ "$mg_called" = "magic generate Foo --target react --placement src/components/Foo.tsx" ] && ok "MCP loki_magic_generate refuses 8 bad placements without calling loki and passes a good one through" || bad "MCP placement check: '$mg_mcp', loki called with: '$mg_called'"
+# MCP boundary: loki_magic_generate refuses a bad placement before any loki call: tests/min/mcp-server.sh (the magic leg), on the TypeScript tool.
 
 # ---- CLI surface: registry is the source ----
 CORE="start chat status verify receipt stop undo deploy doctor config control"

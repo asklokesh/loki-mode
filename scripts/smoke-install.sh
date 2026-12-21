@@ -145,7 +145,7 @@ first_touch() {
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
             '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-            | env -i HOME="$home" PATH="$path" TERM=dumb NO_COLOR=1 CI=1 LOKI_NO_BROWSER=1 LOKI_MCP_AUTO_BOOTSTRAP=1 \
+            | env -i HOME="$home" PATH="$path" TERM=dumb NO_COLOR=1 CI=1 LOKI_NO_BROWSER=1 \
                 perl -e 'alarm 240; exec @ARGV' "$prefix/bin/loki" mcp
     ) >"$T/first-mcp.out" 2>"$T/first-mcp.err"
     rc=$?

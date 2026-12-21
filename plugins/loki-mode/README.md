@@ -68,12 +68,8 @@ not bundle the Loki runtime itself, because a marketplace plugin is copied into
 an isolated cache and cannot reach the rest of the repository. The CLI on PATH
 is what provides the runtime.
 
-On the MCP server's first launch, if the Python MCP SDK is not present, the
-bundled config sets `LOKI_MCP_AUTO_BOOTSTRAP=1` as written, in-advance consent
-so the server can create a project-local virtualenv at `.loki/mcp-venv` and
-install its dependencies non-interactively. Remove that env var from
-`.mcp.json` if you prefer to bootstrap manually (run `loki mcp` once in a
-terminal and follow the printed instructions).
+The MCP server is TypeScript and ships inside the `loki` package: there is nothing to install
+or bootstrap besides the CLI itself.
 
 ## Optional Bash guard hook (off by default)
 

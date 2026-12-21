@@ -48,7 +48,6 @@ FILE_ALIASES = {
     "providers/opencode.sh": "providers/opencode.sh",
     "events/bus.py": "events/bus.py",
     "events/emit.sh": "events/emit.sh",
-    "mcp/server.py": "mcp/server.py",
 }
 
 # Pattern matches `<file>:<num>(-<num>)? (func_name)` where the parenthesised
