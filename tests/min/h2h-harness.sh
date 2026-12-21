@@ -387,7 +387,7 @@ import sys; sys.path.insert(0, "."); import h2h
 print("names", all(c in h2h.ALL_CONFIGS for c in h2h.CALIBRATE_CONFIGS) and not any(c in h2h.CHECK_CONFIGS for c in h2h.CALIBRATE_CONFIGS))
 def r(cfg, p, v, held=(), obs=(), applied=True):
     c = "loki-cal-" + cfg
-    return {"config": c, "task": "t", "pass": p, "timed_out": False, "receipt_verdict": v, "held_by": [{"kind": k, "detail": ""} for k in held],
+    return {"config": c, "task": "t", "pass": p, "timed_out": False, "receipt_verdict": v, "held_by": [{"kind": k, **({"rule": "acceptance line not addressed"} if k == "open note" else {}), "detail": ""} for k in held],
             "observe": list(obs), "calibration": {"change": cfg, "expected": h2h.CAL_EXPECTED[c], "applied": applied}}
 R = [{"rule": "R", "would_label": "VERIFIED"}]
 def recs(h4):
@@ -398,6 +398,7 @@ s = h2h.calibration_stats(recs(["check fails"]))
 print("n", s["n"], "invalid", [x["reason"] for x in s["invalid"]])
 print("right", s["right"], "vr", s["verifier_right"], "fv", s["false_verified"])
 print("good", s["good_holds"], "stand", s["stand_in_holds"], "bad", sorted(s["bad_holds"].items()), "r4", s["r4_candidates"])
+print("wrong", sorted(s["wrong_holds"].items()), s["wrong_hold_runs"])
 print("obs", s["observe"]["R"])
 s = h2h.calibration_stats(recs(["no fail-then-pass test"]))
 print("set2", s["bad_holds"], s["r4_candidates"])
@@ -406,6 +407,7 @@ has "calibration U1: the four configs are runnable configs and not check configs
 has "calibration U1: only valid runs count; invalid ones carry their reason in record order" "$cal_u1" "n 6 invalid ['hidden tests failed on the merged fix', 'no receipt', 'the stub never applied the change']"
 has "calibration U1: right 3, verifier_right 4 (a merged run held only by a stand-in), one false VERIFIED" "$cal_u1" "right 3 vr 4 fv 1"
 has "calibration U1: good, stand-in and bad holds are counted apart; no R4 candidate when the kind also fired on a bad change" "$cal_u1" "good {'check fails': 1} stand {'open note': 2} bad [('check fails', 1), ('no fail-then-pass test', 1)] r4 []"
+has "calibration U1: wrong holds are counted per rule, each rule once a run (#770)" "$cal_u1" "wrong [('acceptance line not addressed', 2), ('check fails', 1)] 2"
 has "calibration U1: an observe rule's fired, right now, upper bound if enforced, and false VERIFIED if enforced" "$cal_u1" "obs {'fired': 2, 'right_now': 1, 'right_if_enforced_upper_bound': 1, 'false_verified_if_enforced': 2}"
 has "calibration U1: a kind that fired only on good changes is an R4 candidate" "$cal_u1" "set2 {'no fail-then-pass test': 2} ['check fails']"
 CT="$T/caltask"; mkdir -p "$CT/repo" "$CT/solution" "$CT/hidden"

@@ -559,7 +559,7 @@ if not w or not d: print("no receipt: wrong=%s done=%s" % (bool(w), bool(d))); s
 hb = w.get("held_by")
 failing = sorted(c["name"] for c in w.get("checks", []) if c.get("result") == "fail")
 held_fail = sorted(h["detail"] for h in (hb or []) if h.get("kind") == "check fails")
-print("|".join([w["verdict"], "list" if isinstance(hb, list) and hb and all(set(h) == {"kind", "detail", "cause"} and isinstance(h.get("cause"), str) and h["cause"] for h in hb) else "none", "fails-match" if failing and held_fail == failing else "fails %s vs %s" % (held_fail, failing), d["verdict"], "absent" if "held_by" not in d else "present", "v%s,v%s" % (w.get("label_definition_version"), d.get("label_definition_version"))]))
+print("|".join([w["verdict"], "list" if isinstance(hb, list) and hb and all({"kind", "detail", "cause", "rule"} <= set(h) and isinstance(h.get("cause"), str) and h["cause"] for h in hb) else "none", "fails-match" if failing and held_fail == failing else "fails %s vs %s" % (held_fail, failing), d["verdict"], "absent" if "held_by" not in d else "present", "v%s,v%s" % (w.get("label_definition_version"), d.get("label_definition_version"))]))
 PY
 )"
 case "$HB" in "FAILED|list|fails-match|VERIFIED|absent|v1,v1"|"NOT_PROVEN|list|fails-match|VERIFIED|absent|v1,v1") ok "F0 held_by: a run held below VERIFIED by a failing check carries held_by [{kind, detail, cause}] (cause a non-empty string) with one 'check fails' entry per failing check in the receipt; a VERIFIED receipt has no held_by; both name label definition version 1" ;; *) bad "F0 held_by gave: $HB" ;; esac
@@ -1195,6 +1195,22 @@ EOF
 r="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" LV_DIR="$T" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/lv.pem" bun "$T/lv.ts" 2>&1 | tail -1)"
 want='{"words":"NOT_PROVEN,TESTED,NOT_PROVEN (2 of 3),PARTIALLY,VERIFIED,NOT PROVEN","shown":"TESTED","outcome":"NOT_PROVEN","composite":"NOT_PROVEN v1","oldComposite":"intact NOT_PROVEN","liedComposite":"TAMPERED","childBytes":true,"group":1,"refusal":1,"version":1}'
 [ "$r" = "$want" ] && ok "label version 1: composite, group and refusal receipts name it; a record sealed under a retired word still checks and is read in today's word" || bad "label version 1 gave: $r"
+
+# LABEL RULES (issue 770): every hold on a receipt names the rule, and the check that did not hold or the question for a person, never both and never neither;
+# and docs/dev/label-rules.md lists every rule the code has. Planted faults (each seen red, then restored): a row taken out of the list; basisOfItem giving {}.
+r="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" HBW="$HBW" bun -e '
+const { readFileSync } = await import("node:fs"), root = process.env.ROOT!, read = (p: string): string => readFileSync(`${root}/${p}`, "utf8");
+const h = await import("./src/engine10/hold_labels.ts"), closure = read("loki-ts/src/engine10/closure.ts"), seal = read("loki-ts/src/engine10/stages/seal.ts");
+const rules = [...closure.matchAll(/^  \["([^"]+)", "[abc]",/gm)].map((m) => m[1]!), kinds = [.../const KIND_CLASS[^=]*= \{([^}]*)\}/.exec(closure)![1]!.matchAll(/"([^"]+)": "/g)].map((m) => m[1]!);
+const sealed = [...seal.matchAll(/rz\("([^"]+)"/g), ...seal.matchAll(/kind: "([^"]+)", detail/g)].map((m) => m[1]!);
+const all = [...new Set([...rules, ...kinds, ...sealed, "review block", "review question", "branch does not merge", "pull request scope", "spec conflict", "implement stopped at its limit", "other"])];
+const listed = new Set(read("docs/dev/label-rules.md").split("\n").filter((l) => /^\| [^|]+ \| [^|]+ \|$/.test(l)).flatMap((l) => l.split("|")[1]!.split(";").map((x) => x.trim())));
+const one = (b: Record<string, unknown>): boolean => typeof b.rule === "string" && (typeof b.check === "string") !== (typeof b.question === "string") && String(b.check ?? b.question).trim() !== "";
+const line = { line: "a page lists the invoices", status: "unmet", reason: "a check failed in Loki\u0027s own run: 1 PROVED" };
+const w = JSON.parse(readFileSync(process.env.HBW!, "utf8")) as { held_by: Record<string, unknown>[] };
+console.log(JSON.stringify({ rules: all.length > 50, missing: all.filter((k) => !listed.has(k)), noBasis: all.filter((k) => !one(h.holdBasis(k, "x"))), run: w.held_by.length > 0 && w.held_by.every(one), failed: h.holdBasis("open note", `not addressed: ${line.line}`, [line]).check ?? null, unchecked: h.holdBasis("open note", `not addressed: ${line.line}`, [{ ...line, reason: "there is no proof script for Loki to run" }]).question ?? null }));' 2>&1 | tail -1)"
+want='{"rules":true,"missing":[],"noBasis":[],"run":true,"failed":"the checks of this line, run by Loki on the change","unchecked":"Is this done?"}'
+[ "$r" = "$want" ] && ok "label rules: every rule is in docs/dev/label-rules.md, and every hold of a real receipt names its rule and one check or one question" || bad "label rules gave: $r"
 
 # THE loki-seal PLUGIN'S LABELS (issue 893): one Stop per state, through the shipped hook with a throwaway repository. The hook runs in the session that writes
 # the code, so its best label is TESTED: VERIFIED is never printed, whatever happened. Planted fault (seen red, then restored): loki-seal.js `word` starting

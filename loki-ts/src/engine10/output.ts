@@ -3,7 +3,7 @@ import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts";
 export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
 import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
-import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, leftLine, type DisplayLabel, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
+import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, leftAsk, type DisplayLabel, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
 const NAME_WIDTH = 12; // fits "implement" + padding to align the next column
 const STATUS_WIDTH = 8; // E-44: "skipped" plus one separating space (7 ran it into the duration)
 const LABEL_WIDTH = 12; // fits "NOT PROVEN:" + one space
@@ -188,7 +188,7 @@ export const labelWords = (o: string): string => o.replace(/^NOT_PROVEN\b/, "NOT
  *  The supervisor prints this and nothing else. cost: a caller's own cost words (a partly measured run). more: the file that holds the details. */
 export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; more?: string | null; dashboard?: string | null } = {}): string[] {
   const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH);
-  return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, HOLD_LINES).map((i) => `${pad}${plainLine(leftLine(i), 300)}`), ...(r.left.length > HOLD_LINES ? [`${pad}and ${r.left.length - HOLD_LINES} more`] : [])] : [])]),
+  return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, HOLD_LINES).map((i) => `${pad}${plainLine(leftAsk(i), 300)}`), ...(r.left.length > HOLD_LINES ? [`${pad}and ${r.left.length - HOLD_LINES} more`] : [])] : [])]),
     ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.more ? [row("Details", o.more)] : [])];
 }
 export const NO_MODEL_COST = "$0.00 (no model was used)";

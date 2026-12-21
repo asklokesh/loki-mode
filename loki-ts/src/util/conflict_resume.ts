@@ -457,6 +457,13 @@ export function namedUnchangedOf(repoDir: string, baseSha: string, implement: Re
   return namedUnchanged(repoDir, baseSha, rec.sites, extraWon ? unchangedReasons(Array.isArray(att?.winner_site_lines) ? att!.winner_site_lines.map(String).join("\n") : "") : rec.reasons ?? {});
 }
 export const namedUnchangedNote = (s: NamedSite & { why: string | null }): string => `named site unchanged without a reason: ${s.symbol} (${s.path}:${s.line})`;
+/** What the unexplained named sites do to the label (#770). The rule only reads names in the task, so over checks that ran and passed for every acceptance
+ *  line (`linesShown`) it is a note; with any line not shown so, each site holds the label. Pure. */
+export function namedSiteNotes(sites: readonly (NamedSite & { why: string | null })[], linesShown: boolean): { holds: string[]; notes: string[] } {
+  const lines = sites.filter((s) => s.why === null).map(namedUnchangedNote);
+  if (!linesShown) return { holds: lines, notes: [] };
+  return { holds: [], notes: lines.map((l) => `${l} (disclosed, does not cap: every acceptance line is met by checks that ran)`) };
+}
 // LOKI_E10_COVERAGE_MAX_TURNS (default 10; =0/off opts out to the stage budget's cap): the coverage turn ("-c", "-c2") ends at this many turns.
 // On the v11.137 Haiku bench arms, 31 of 36 coverage turns took 2 to 8 turns; the other 5 took 13 to 33 (up to $0.031, more than the implement session), and
 // each of those tasks was merge-ready in another arm whose coverage turn took 8 or fewer. A capped turn ends like a reply without LOKI_DONE: the first result stands.

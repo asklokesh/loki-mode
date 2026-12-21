@@ -280,12 +280,13 @@ export const QUESTION_TODO = "Answer it: accept the change as it is (decide it f
  *  issue_acceptance row): a failed step names the failure and stays work; a line with no step reads "no check was written for this requirement" (class
  *  proof: never sent to the end judge, never "run again so it makes it do this"); a line whose steps passed but a rule held names the rule's reason. A line
  *  with no row keeps the old wording. Display only: the label is decided before this and never reads it. Pure. */
+const LINE_CHECK_FAILED = "a check for this requirement failed in Loki's own run";
 const NO_STEP_REASON = /^(Loki's own run has no passing check for this line|there is no proof script for Loki to run)/;
 export function measuredAcceptance(row: { status?: unknown; reason?: unknown } | undefined): Pick<DisplayItem, "class" | "what" | "todo"> | null {
   const reason = typeof row?.reason === "string" ? row.reason.trim() : "";
   if (!row || row.status === "met" || !reason) return null;
   if (row.status === "not_checked" || NO_STEP_REASON.test(reason)) return { class: "proof", what: "not checked: no check was written for this requirement", todo: "Decide from the change itself whether this requirement is met; Loki has no measured result for it" };
-  if (/^a check failed in Loki's own run/.test(reason)) return { class: "work", what: `a check for this requirement failed in Loki's own run (${firstSentence(reason.replace(/^a check failed in Loki's own run: ?/, ""), 160)})`, todo: "Fix what the failing check shows, or run loki start on this task again" };
+  if (/^a check failed in Loki's own run/.test(reason)) return { class: "work", what: `${LINE_CHECK_FAILED} (${firstSentence(reason.replace(/^a check failed in Loki's own run: ?/, ""), 160)})`, todo: "Fix what the failing check shows, or run loki start on this task again" };
   return { class: "work", what: `this requirement's checks did not count: ${firstSentence(reason, 200)}`, todo: "Read the reason in the pull request; if it does not apply to this change, decide the item fair" };
 }
 function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string, string>>, acceptance?: DisplayFacts["acceptance"]): DisplayItem {
@@ -310,6 +311,39 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
 }
 /** A whole change the commit hook refused (stages/seal.ts refusedText): what the hook said, and that the work is there, not committed. */
 const REFUSED_WORK = /^([\s\S]*?)\. The work is staged in the run's folder and kept as (refs\/loki\/refused\/[A-Za-z0-9-]+):/;
+/** What stands behind a hold (#770): the check Loki ran that did not hold, or, when nothing it ran decides it, the question a person answers. Never neither:
+ *  a kind that is not listed here is a question. docs/dev/label-rules.md lists every rule with a case where it is wrong. */
+export type HoldBasis = { check: string } | { question: string };
+/** The kinds a check decides, with the check in plain words. "" means the hold's own detail names it. */
+export const HOLD_CHECK: Readonly<Record<string, string>> = {
+  "a check fails": "", "check fails": "", "check not compared": "",
+  "no fail-then-pass test": "the change's own tests, run on the code before the change",
+  "no tests executed": "the test run, which ran 0 tests", "Wall green on base": "Loki's own tests, run on the code before the change", "Wall test fails at its committed path": "Loki's own test, run where it was committed",
+  "proof re-run did not pass": "the proof script, run by Loki on the change", "fix round skipped, suite failures unproven": "the full test suite",
+  "hidden or ignored files changed during the run": "the files before and after the run, compared", "ignore rules changed": "the ignore rules before and after the run, compared",
+  "commit hook refused": "the repository's own commit hook", "secret match": "the security scan", "branch does not merge": "a trial merge into the target",
+  "pull request scope": "the files the pull request would merge, compared with the files Loki checked"
+};
+/** The question of the kinds only a person can settle, where the class alone would ask it badly. */
+const HOLD_QUESTION: Readonly<Record<string, string>> = {
+  "acceptance line not addressed": "Is this done", "named site unchanged without a reason": "Should this place have changed", "no check references a changed symbol": "Does a test reach this code",
+  "changed symbol not referenced": "Does a test reach this code", "added public function not exercised": "Does a test reach this function", "public function not exercised": "Does a test reach this function",
+  "named spec site uncovered": "Does a test reach this place", "spec site uncovered": "Does a test reach this place", "review block or UNMET": "Is the reviewer right", "review block": "Is the reviewer right",
+  "review open": "Is the reviewer right", "weakened or changed tests": "Is this edit of the test right", "named file elsewhere": "Is this the right place", "time ran out": "Can the change merge as it stands",
+  "only agent-authored tests": "Is a test written by the same session enough here", "no agent-independent proof": "Is a test written by the same session enough here", "unfinished session": "Is the work it left needed", "implement stopped at its limit": "Is the change complete without the rest", "review question": "Which of the two do you want",
+};
+const CLASS_QUESTION: Readonly<Record<HoldClass, string>> = { proof: "Can the change merge without this check", decision: "Is this right", work: "Does this keep the change from being done", disclosure: "Does this matter for the change" };
+/** The rule that raised one hold as seal records it (kind and detail) and its basis. */
+export function holdBasis(kind0: string, detail: string, acceptance?: DisplayFacts["acceptance"]): HoldBasis & { rule: string } {
+  const it = itemOf(kind0, detail, undefined, acceptance);
+  return { rule: it.kind, ...basisOfItem(it) };
+}
+function basisOfItem(it: Pick<DisplayItem, "kind" | "class" | "what" | "file" | "raw">): HoldBasis {
+  const check = HOLD_CHECK[it.kind];
+  if (check !== undefined) return { check: check || (it.file ?? it.raw).slice(0, 160) };
+  if (it.kind === "acceptance line not addressed" && it.what.startsWith(LINE_CHECK_FAILED)) return { check: "the checks of this line, run by Loki on the change" };
+  return { question: `${HOLD_QUESTION[it.kind] ?? CLASS_QUESTION[it.class]}?` };
+}
 const targetName = (t: string | null | undefined): string => (t || "its target").replace(/^origin\//, "");
 const NO_MERGE = (target: string | null | undefined, conflicts: readonly string[] = []): DisplayItem => ({ kind: "branch does not merge", class: "work", what: `does not merge into ${targetName(target)}`, file: conflicts.length ? `conflicts in ${conflicts.slice(0, 5).join(", ")}${conflicts.length > 5 ? ` (+${conflicts.length - 5} more)` : ""}`.slice(0, 160) : null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: `${NO_MERGE_NOTE}${targetName(target)}` });
 const REVIEWER_NOTE = /^reviewer note|^cross-review (flag|note)|^reviewer finding/i;
@@ -456,7 +490,7 @@ export function runEndedOf(events: readonly Ev[]): RunEnded {
   return d["verdict"] === "FAILED" && !events.some((e) => e.type === "session.started") ? "not_started" : "finished";
 }
 /** One thing the run left open. id: holdItemId, the key the Hub and `loki answer --accept` decide it by. raw: the receipt's own line. */
-export interface LeftItem { id: string; kind: string; what: string; cause: Cause | null; raw: string }
+export interface LeftItem { id: string; kind: string; what: string; cause: Cause | null; raw: string; check?: string /* the check Loki ran that did not hold */; question?: string /* or what a person has to answer (HoldBasis) */ }
 /** How the run ended, for every surface. label: what displayLabel gives, or the run's outcome (docs/exit-codes.md) when it has none; verdict is the signed
  *  receipt's. `ended` says a stop is a stop even where the label still reads FAILED. who: whose turn it is. done: null when the run recorded no acceptance line. */
 export interface RunResult {
@@ -540,7 +574,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const pr = s(end["pr_url"]) ?? s(o.events.findLast((e) => e.type === "pr.opened")?.data["url"]), clean = (t: string): string => noLocalPaths(t, o.repoDir);
   const unopened = pr || facts.prExists ? null : prFailureOf(np, o.runId), notOpen: DisplayItem[] = unopened ? [{ ...UNOPENED[unopened.kind], file: unopenedAt(unopened), todo: "", raw: unopened.why }] : [];
   const items = [...notOpen, ...(given || tampered ? [] : askedFirst([...failing, ...dl.items]).filter((i) => unopened?.kind !== "secret" || (i.kind !== "secret match" && i.file !== "security scan")))], all = why ? [why, ...items] : items; // the failed scan and the seal's hold are the same match: one item
-  const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: clean(i.raw) }));
+  const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: clean(i.raw), ...(i === why ? {} : cleanBasis(basisOfItem(i), clean)) })); // `why` is how the run ended, not a hold
   const label = !tampered && !short && (dl.label === DISPLAY_READY || dl.label === "NOT_PROVEN" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
   const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), prBranch: s((o.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["continued_from"] as { branch?: unknown } | undefined)?.branch), signIn: started["no_pr"] === "gh_unauthenticated", waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ...(say ? { say } : {}) });
   return {
@@ -549,11 +583,14 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
     pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" ? end["cost_usd"] : null,
   };
 }
+const cleanBasis = (b: HoldBasis, clean: (t: string) => string): HoldBasis => "check" in b ? { check: clean(plainWords(b.check)) } : b;
 /** Words of the record that mean nothing to a person, taken out of an item. */
 const plainWords = (t: string): string => t.replace(/,? ?\bharness-owned\b/g, "").replace(/: (?:DEFECT|LIMIT|BLOCK|FLAG|UNMET|NOTE): /g, ": ").replace(/\s+/g, " ").trim();
 const CAUSE_NOTE: Readonly<Record<Cause, string>> = { change: "", person: "", environment: " (this machine, not the change)", loki: " (Loki's own limit, not the change)" };
 /** One open item as a person reads it, with whose fault it is not. */
 export const leftLine = (i: LeftItem, max = 220): string => `${clipWords(i.what, max).replace(/(?<!\.)\.$/, "")}${i.cause && !/not from the change/.test(i.what) ? CAUSE_NOTE[i.cause] : ""}`;
+/** An open item in a list, where the Next line does not speak of it alone: with the question it asks, when no check decides it. */
+export const leftAsk = (i: LeftItem, max = 220): string => `${leftLine(i, max)}${i.question ? `. ${i.question}` : ""}`;
 const WHO: Readonly<Record<RunResult["who"], string>> = { you: "you", loki: "Loki", nobody: "nobody" };
 /** THE four lines. Every surface prints these and words none of them again: what is done, what is left, whose turn it is, and the one next step. */
 export function fourLines(r: RunResult): [name: "Done" | "Left" | "Who" | "Next", text: string][] {
@@ -573,7 +610,7 @@ export const LABELS: Readonly<Record<string, { words: string; github: "safe" | "
 const resultBegin = (runId: string): string => `<!-- loki-result ${runId} -->`;
 export const RESULT_BEGIN = /<!-- loki-result (\S+) -->/, RESULT_END = "<!-- /loki-result -->";
 export function resultBlock(r: RunResult, notes: readonly string[] = []): string {
-  return [resultBegin(r.run_id), `## Loki: ${labelOf(r.label).words}`, ...fourLines(r).flatMap(([name, text]) => [`- **${name}:** ${quoteSafe(text)}`, ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, 10).map((i) => `  - ${quoteSafe(leftLine(i))}`), ...(r.left.length > 10 ? [`  - and ${r.left.length - 10} more`] : [])] : [])]), ...(notes.length ? ["", "<details><summary>The last check</summary>", "", ...notes.map((n) => `- ${quoteSafe(n)}`), "", "</details>"] : []), RESULT_END].join("\n");
+  return [resultBegin(r.run_id), `## Loki: ${labelOf(r.label).words}`, ...fourLines(r).flatMap(([name, text]) => [`- **${name}:** ${quoteSafe(text)}`, ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, 10).map((i) => `  - ${quoteSafe(leftAsk(i))}`), ...(r.left.length > 10 ? [`  - and ${r.left.length - 10} more`] : [])] : [])]), ...(notes.length ? ["", "<details><summary>The last check</summary>", "", ...notes.map((n) => `- ${quoteSafe(n)}`), "", "</details>"] : []), RESULT_END].join("\n");
 }
 /** A text with this run's result block in place of the one it holds; null when it holds none of this run. */
 export function withResultBlock(text: string, r: RunResult, notes: readonly string[] = []): string | null {

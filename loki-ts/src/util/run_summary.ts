@@ -27,7 +27,7 @@ import { safeGit } from "../util/safe_git.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { formatDuration } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts"; 
-import { fourLines, labelOf, leftLine, quoteSafe, type RunResult as RunEndResult } from "../engine10/hold_labels.ts";
+import { fourLines, labelOf, leftAsk, quoteSafe, type RunResult as RunEndResult } from "../engine10/hold_labels.ts";
 import { controlRunLink } from "./run_outputs.ts";
 import { hubHeaders } from "./credential_env.ts";
 import { clipWords, collapseNotProven } from "./term_width.ts";
@@ -219,7 +219,7 @@ export function renderHandoff(i: HandoffInput): string {
   const skipped = i.checks.filter((c) => c.result !== "pass" && c.result !== "fail");
   const unc = (i.requirements ?? []).filter((r) => r.status !== "covered").map((r) => clip(r.text ?? r.id ?? "requirement", 80));
   const d = decisionCommands(i), L: string[] = [];
-  const left = i.result ? i.result.left.map((x) => leftLine(x, 400)) : [];
+  const left = i.result ? i.result.left.map((x) => leftAsk(x, 400)) : [];
   if (i.result) L.push(`# Review handoff: ${labelOf(i.result.label).words}${i.draft ? " (draft)" : ""}`, ...fourLines(i.result).map(([name, text]) => `- ${name}: ${clip(text, 400)}`), ...(left.length > 1 ? left.map((t) => `  - ${clip(t, 400)}`) : []), ...(i.outcome !== i.result.label ? [`The signed record of this run says ${i.outcome}.`] : []), `Task: ${clip(i.task || "not recorded")}`);
   else L.push(`# Review handoff: ${i.outcome}${i.draft ? " (draft)" : ""}`, `Task: ${clip(i.task || "not recorded")}`);
   if (i.reason) L.push(`Reason: ${clip(i.reason)}`);

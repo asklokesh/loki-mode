@@ -1,0 +1,86 @@
+# Label rules
+
+Every rule that can hold or pass a label of definition version 1, each with a case where it is wrong. A test
+(`tests/min/receipt-roundtrip.sh`, "label rules") fails when a rule in the code is not in this list, so a new rule comes with its row.
+
+A hold on a receipt (`held_by`) names its `rule` and carries one of two things, never neither:
+
+- `check`: something Loki ran or compared, which did not hold.
+- `question`: nothing Loki ran decides it, so a person answers it.
+
+`hold_labels.ts` `holdBasis` decides which. A line of text alone never holds a label over checks that ran and passed for every acceptance line: then
+the rule's finding is a note on the receipt ("disclosed, does not cap"). `calibration_stats` in `benchmarks/h2h/h2h.py` counts, per rule, how often it
+held a change that is right (`wrong_holds`).
+
+## Rules that pass a label
+
+| Rule | Where | A case where it is wrong |
+| --- | --- | --- |
+| A session that did not write the change writes the proof, and Loki runs it without the change and with it | `proof_rerun.ts` `proofWithoutChange` | The session read the change, so it can take over the change's misreading of the request. |
+| A line is met when a check of its number passes in Loki's own run and none fails | `util/intent_card.ts` `ruleStatus` | A check of the server's answer is numbered for the line that asks for a page. Two readers that agree the line is not delivered hold it. |
+| A test the change did not write or edit passes | `util/check_result.ts` `hasExogenousProof` | The test never reaches the change. The change must then also fail a check without it (`needsChangeProof`). |
+| The change's own test fails before it and passes with it (only off the default road, `LOKI_E10_ONE_ROAD=0`) | `stages/seal.ts` `failThenPass` | One session wrote the change and the test from the same misreading. |
+| A check that cannot run on the original code either stops holding | `stages/seal.ts` `unrunnableLifted` | The check would have found a fault on a machine where it runs. |
+| A failure that was there before the change is excused | `runner/repo_profile.ts` | The change breaks a second thing in a test that failed already, with the same error. |
+| The work is there already: nothing was built | `engine10/already_done.ts`, `stages/seal.ts` `alreadyDoneShown` | The named code does half of what the line asks. |
+| A `Check:` line fails on the base commit and passes on the pull request | `contrib/verify_pr_f2p.ts` | The line tests less than the issue asks. |
+
+## Rules that hold a label
+
+### A check decides
+
+| Rule | A case where it is wrong |
+| --- | --- |
+| check fails; a check fails | A test that fails now and then fails on this run only. |
+| no fail-then-pass test | The proof needs a service that is up in one of the two runs only. |
+| no tests executed | A documentation change has nothing to run. |
+| Wall green on base | The task asks for a guard on behaviour that is right today. |
+| Wall test fails at its committed path | The test reads a file next to the folder it was written in. |
+| proof re-run did not pass | The script takes a port something else holds. |
+| acceptance line not addressed, when a check of the line failed | The check asks for a word the page shows in another form. |
+| fix round skipped, suite failures unproven | The suite failures come from this machine. |
+| hidden or ignored files changed during the run | A tool wrote its cache. |
+| ignore rules changed | The task asks for the new ignore rule. |
+| commit hook refused | The hook checks a commit message style, not the change. |
+| secret match | A made-up key in a test. |
+| branch does not merge | The conflict is in a generated file. |
+| pull request scope | The target moved between the last check and the push. |
+
+### A person answers
+
+| Rule | A case where it is wrong |
+| --- | --- |
+| acceptance line not addressed | The line is done and no check was written for it. |
+| only agent-authored tests; no agent-independent proof | The tests are right, and only their author is the same. |
+| named site unchanged without a reason | The task names the place only to explain the fault. |
+| no check references a changed symbol; changed symbol not referenced | A test reaches the code through a caller and never writes its name. |
+| added public function not exercised; public function not exercised | The function is public for the module's own use. |
+| named spec site uncovered; spec site uncovered | The site is an example in the task's text. |
+| review block or UNMET; review block; review open; review note | The reviewer read the diff only and missed code that was there. |
+| review question | Both readings of the issue are fine. |
+| unfinished session | The session lists follow-up work nobody asked for. |
+| implement stopped at its limit | The session was tidying up after the change was whole. |
+| weakened or changed tests; weakened test | The task asks for the new value the test now expects. |
+| shared test setup changed | The setup file gained a helper only the new test uses. |
+| shared test stand-in changed | The stand-in follows a real change of the interface. |
+| test runner settings changed; runner config; test settings changed | The task asks for the setting. |
+| config in commit | The setting belongs to the feature. |
+| test runner settings not read | The settings file is valid and in a form Loki does not parse. |
+| link added | The repository keeps its shared files as links. |
+| named file elsewhere | The task names the file without its folder. |
+| open choice the issue does not decide; open note | Both options are fine for everyone. |
+| spec conflict | The two sentences speak of different things. |
+| acceptance check did not answer | The answer was cut, and every line has a passing check. |
+| sentence without a test; Wall copy or clause | One of Loki's own tests covers the sentence and lost its marker. |
+| Wall test not executed or discarded | The change is covered by the repository's own tests. |
+| check not run; not run | The check is about a part the change does not touch. |
+| suite or check timed out; suite aborted | The suite is slow on this machine and passes elsewhere. |
+| verify stopped at its time limit; verify stopped at the run cap; time ran out | What was left to run would have passed. |
+| quick re-verify only | The last fix changed a comment. |
+| reverse-dependent tests dropped | The dropped tests do not use the changed part. |
+| base not measured | The base run could not start, and the change is fine. |
+| holdout not executed | The held-out test needs a tool this machine does not have. |
+| review did not run | The review tool was down. |
+| Loki could not finish checking; harness-owned failure; verify not proven | The fault is Loki's own. |
+| fails the same way on base (environment); test command does not run; no runner or no test command; system interpreter | The project or this machine is the reason, not the change. |
+| other | A line no rule knows is kept word for word and asked about. |

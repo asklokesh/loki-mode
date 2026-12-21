@@ -800,7 +800,7 @@ def loki_metrics(repo):
         "session_models": session_models,
         "event_types": sorted({e.get("type") for e in events if e.get("type")}),
         # VERIFY-PLAN V1: the receipt's own label, holds, stamp and observe-mode entries
-        "held_by": [{"kind": str(h.get("kind")), "detail": str(h.get("detail"))[:200]} for h in receipt.get("held_by") or [] if isinstance(h, dict)],
+        "held_by": [{"kind": str(h.get("kind")), "rule": str(h.get("rule") or h.get("kind")), "detail": str(h.get("detail"))[:200]} for h in receipt.get("held_by") or [] if isinstance(h, dict)],
         "observe": receipt.get("observe") or [],
         "verified_by": receipt.get("verified_by"),
         "receipt_verdict": label_now(receipt.get("verdict")),
@@ -1316,7 +1316,8 @@ def calibration_stats(rs):
     it did not time out or hit a harness error, and the hidden tests agree with the change (merged passes, the bad changes fail);
     every other run goes to invalid with its reason. right: the receipt verdict is the expected one. verifier_right also counts a merged
     run held only by STAND_IN_KINDS (a real session clears those). good_holds counts every held_by kind on a merged run that is not
-    VERIFIED: the false positives to remove (R4). Per observe rule, right_if_enforced_upper_bound reads the label the rule gave at its own
+    VERIFIED: the false positives to remove (R4). wrong_holds counts the same runs by rule (docs/dev/label-rules.md), each rule once a run, with
+    nothing set apart: how often each rule held a change that is right. Per observe rule, right_if_enforced_upper_bound reads the label the rule gave at its own
     step of the seal; later steps can only lower a label, so it is an upper bound on how often enforcing the rule would be right."""
     valid, invalid = [], []
     for r in rs:
@@ -1338,10 +1339,11 @@ def calibration_stats(rs):
     right = sum(1 for r in valid if label_now(r["receipt_verdict"]) == CAL_EXPECTED.get(r["config"]))
     verifier_right = right + sum(1 for r in valid if is_merged(r) and r["receipt_verdict"] != "VERIFIED" and kinds(r)
                                  and all(k in STAND_IN_KINDS for k in kinds(r)))
-    good_holds, stand_in_holds, bad_holds = Counter(), Counter(), Counter()
+    good_holds, stand_in_holds, bad_holds, wrong_holds = Counter(), Counter(), Counter(), Counter()
     for r in valid:
         if is_merged(r):
             if r["receipt_verdict"] != "VERIFIED":
+                wrong_holds.update({str(h.get("rule") or h.get("kind")) for h in r.get("held_by") or []})
                 for k in kinds(r):
                     (stand_in_holds if k in STAND_IN_KINDS else good_holds)[k] += 1
         else:
@@ -1362,6 +1364,7 @@ def calibration_stats(rs):
         "n": len(valid), "invalid": invalid, "right": right, "verifier_right": verifier_right,
         "false_verified": sum(1 for r in valid if not is_merged(r) and r["receipt_verdict"] == "VERIFIED"),
         "good_holds": dict(good_holds), "stand_in_holds": dict(stand_in_holds), "bad_holds": dict(bad_holds),
+        "wrong_holds": dict(wrong_holds), "wrong_hold_runs": sum(1 for r in valid if is_merged(r) and r["receipt_verdict"] != "VERIFIED"),
         "observe": observe, "r4_candidates": sorted(k for k in good_holds if k not in bad_holds),
     }
 
