@@ -6322,6 +6322,30 @@ res("SCOPE two packages with one name are told apart by their directory", e.run.
 const f = ps.scopedSuites(specs, ["packages/types/src/t.ts"], (r: string) => (r === "packages/app" ? ["packages/types"] : dependsOn(r)), ["packages/types", ...specs.map((x) => x.cwd)]);
 res("SCOPE a change in a package with no test command still runs the suites of the packages that depend on it", names(f.run) === "app,ui" && f.skipped.length === 4);
 res("SCOPE the not-run note is an n/a note that names the package, its command and the reason", ps.naNote(ps.scopedOutNote(specs[4])) && ps.scopedOutNote(specs[4]).includes("full suite: slow") && ps.scopedOutNote(specs[4]).includes("(cd packages/slow && bun test)") && /not run: .*no changed file/.test(ps.scopedOutNote(specs[4])));
+// ---- #805: a workspace whose root test script tests every package with one command: the command is told which packages, and the receipt lists the ones left out
+{
+  const W = T + "/rw805", w = (f: string, t: string) => { mkdirSync(W + "/" + f.slice(0, f.lastIndexOf("/") + 1), { recursive: true }); writeFileSync(W + "/" + f, t); };
+  rmSync(W, { recursive: true, force: true });
+  const g = (...x: string[]) => execFileSync("git", ["-C", W, ...x], { encoding: "utf8" }).trim();
+  const root = (test: string) => w("package.json", JSON.stringify({ name: "ws", private: true, workspaces: ["packages/*"], scripts: { test } }));
+  mkdirSync(W, { recursive: true }); root("turbo run test"); w("README.md", "x\n"); w("tools/gen.js", "x\n");
+  const pkgs: Record<string, string[]> = { core: [], app: ["core"], site: ["app"], cli: [], docs: [] };
+  for (const [n, d] of Object.entries(pkgs)) { w(`packages/${n}/package.json`, JSON.stringify({ name: `@w/${n}`, scripts: { test: "vitest run" }, dependencies: Object.fromEntries(d.map((x) => [`@w/${x}`, "workspace:*"])) })); w(`packages/${n}/src/i.ts`, "export const x = 1;\n"); w(`packages/${n}/test/i.test.ts`, "x\n"); }
+  g("init", "-q", "-b", "main"); g("config", "user.name", "t"); g("config", "user.email", "t@example.invalid"); g("add", "-A"); g("commit", "-qm", "base");
+  const tests = Object.keys(pkgs).map((n) => `packages/${n}/test/i.test.ts`);
+  const n = (changed: string[], runner = "npm") => ps.narrowRootSuite(W, runner, changed, tests);
+  const one = n(["packages/core/src/i.ts", "README.md"]);
+  res("WORKSPACE-SUITE a turbo workspace is told to run the changed package and what depends on it", one.spec?.cmd === "turbo run test --filter=...@w/core" && one.spec.run.startsWith('PATH="$PWD/node_modules/.bin:$PATH" turbo '));
+  res("WORKSPACE-SUITE the receipt line is an n/a note that lists the packages left out and the ones in scope", ps.naNote(one.note) && /3 of 5 packages checked; the change is in packages\/core; they are used by packages\/app, packages\/site\. Not run, .*: packages\/cli, packages\/docs$/.test(one.note));
+  res("WORKSPACE-SUITE a root vitest run is given the folders of those packages", n(["packages/app/src/i.ts"], "vitest").spec?.cmd === "npx vitest run packages/app/ packages/site/");
+  const said = (r: any, re: RegExp) => r.spec === undefined && re.test(r.note);
+  res("WORKSPACE-SUITE a changed file no package holds, an unknown change and a change that reaches every package run the whole command and say why", said(n(["packages/core/src/i.ts", "tools/gen.js"]), /tools\/gen\.js is in no package/) && said(n([]), /not known/) && said(ps.narrowRootSuite(W, "npm", ["packages/core/src/i.ts", "packages/cli/src/i.ts", "packages/docs/src/i.ts"], tests), /reaches, every one/));
+  const fan = (line: string) => { root(line); return n(["packages/app/src/i.ts"]).spec?.cmd; };
+  res("WORKSPACE-SUITE nx, lerna, pnpm and npm are told in their own words", fan("nx run-many -t test") === "nx run-many -t test --projects=@w/app,@w/site" && fan("lerna run test") === "lerna run test --scope=@w/app --include-dependents" && fan("CI=1 pnpm -r run test") === "CI=1 pnpm --filter=...@w/app run test" && fan("npm test --workspaces") === "npm --workspace=packages/app --workspace=packages/site test");
+  res("WORKSPACE-SUITE a script with a shell operator, its own filter or arguments passed on is run whole", [fan("turbo run lint && turbo run test"), fan("turbo run test --filter=@w/cli"), fan("turbo run test -- --run")].every((x) => x === undefined));
+  root("turbo run test"); w("loki.yaml", "verify:\n  scope: all\n");
+  res("WORKSPACE-SUITE the repository's own rule, verify.scope: all in loki.yaml, runs every package", said(n(["packages/core/src/i.ts"]), /loki\.yaml says verify\.scope: all/));
+}
 // ---- base on demand: a deferred record excuses nothing; the same record measured on demand excuses only the same error
 const R = T + "/rw01-repo"; rmSync(R, { recursive: true, force: true }); mkdirSync(R + "/packages/a/test", { recursive: true });
 writeFileSync(R + "/packages/a/package.json", '{ "name": "a", "private": true, "type": "module", "scripts": { "test": "bun test" } }\n');

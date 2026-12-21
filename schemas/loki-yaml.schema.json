@@ -151,6 +151,15 @@
         }
       }
     },
+    "verify": {
+      "description": "This repository's own rules for the tests verify runs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "test_command": { "description": "Replaces the detected test command of a maven, gradle, dotnet or javac repository.", "type": "string", "minLength": 1, "maxLength": 500 },
+        "scope": { "description": "touched (default): the packages the change is in and the ones that depend on them; the receipt lists the rest. all: every package, whatever the change touched.", "type": "string", "enum": ["touched", "all"] }
+      }
+    },
     "notifications": {
       "type": "object",
       "additionalProperties": false,

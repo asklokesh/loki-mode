@@ -6,11 +6,11 @@ import { cmdSilenceS } from "../engine10/types.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { harnessLoad } from "../runner/load_owner.ts";
-import { changedForLines, suiteEmptyOnBase } from "../runner/repo_profile.ts";
+import { changedForLines, jsWorkspace, suiteEmptyOnBase, type WorkspaceMember } from "../runner/repo_profile.ts";
 import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, firstError, fullSuiteCmd, goRunner, exitCodedId, isExitCodedScript, NO_TESTS_REASON, plainTestEnv, stripAnsi } from "../util/check_result.ts";
 import { run, shellWord } from "../util/shell.ts";
 import type { ProfileCommand } from "../runner/repo_profile.ts"; // type-only: no import cycle
-import { STACK_TOOLS, repoTestCommand, toolOk } from "../util/stack_tools.ts";
+import { STACK_TOOLS, repoScopeAll, repoTestCommand, toolOk } from "../util/stack_tools.ts";
 import { changeLines, errorsById, failedCount, failIds, lineNamesChange, unhandledBlock } from "../engine10/failures.ts";
 import type { RunnerName } from "../engine10/types.ts";
 import type { ProjectApi } from "./api.ts";
@@ -73,6 +73,63 @@ export function scopeLine(all: readonly { cwd: string }[], run: readonly { cwd: 
   const owned = [...new Set(changed.map(ownerOf).filter((d): d is string => d !== undefined))].sort(), inRun = [...new Set(run.map((s) => clean(s.cwd)))], deps = inRun.filter((d) => !owned.includes(d)).sort();
   const why = quoted ? `every suite: an unreadable changed path (${quoted.slice(0, 80)})` : ww.files.length && run.length === all.length ? `every suite: workspace-wide file ${ww.files.slice(0, 3).join(", ")}` : `owned: ${owned.slice(0, 8).join(", ") || "none"}${deps.length ? `; dependents of those: ${deps.length} (${deps.slice(0, 5).join(", ")}${deps.length > 5 ? ", ..." : ""})` : ""}`;
   return `${NA_PREFIX}verify scope: ${run.length} of ${all.length} package suites checked; ${why}`;
+}
+/** #805 WHOLE-WORKSPACE SUITES. A JS workspace whose root test script fans out over every package (turbo, nx, lerna, pnpm -r, npm --workspaces) names no one
+ *  package's suite, so verify ran one root command that tests every package: on the first blind task about 712 seconds of it for packages the change never
+ *  touched. The same command is now told which packages to run: the ones the change is in and the ones that depend on them. The tool itself still runs them,
+ *  so what it builds first is unchanged. Every doubt keeps the whole command, and the receipt says which packages were left out, or why none was. */
+const DOC_FILE = /(?:^|\/)(?:docs|\.changeset)\/|\.(?:md|mdx|rst|txt)$|(?:^|\/)(?:LICENSE|CODEOWNERS|\.gitignore)$/;
+const SHELL_CHARS = /[;&|<>`$()\n\\]/;
+const closure = (members: readonly WorkspaceMember[], touched: readonly string[]): Set<string> => {
+  const inScope = new Set(touched);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const m of members) if (!inScope.has(m.dir) && m.dependsOn.some((d) => inScope.has(d))) { inScope.add(m.dir); grew = true; }
+  }
+  return inScope;
+};
+/** The fan-out line told to run only `scope`, in the tool's own words; null when the line is not one plain command, already picks packages, or a name it needs is missing. */
+export function narrowFanOut(line: string, members: readonly WorkspaceMember[], touched: readonly string[], scope: ReadonlySet<string>): string | null {
+  const m = /^((?:[A-Za-z_][A-Za-z0-9_]*=[^\s"']+\s+)*)(.+)$/.exec(line.trim());
+  const body = m?.[2] ?? "";
+  if (!body || SHELL_CHARS.test(body) || /\s--(?:\s|$)/.test(body)) return null;
+  const picked = members.filter((x) => scope.has(x.dir)), owners = members.filter((x) => touched.includes(x.dir));
+  const plain = (names: readonly string[]): boolean => names.length > 0 && names.every((n) => /^[@A-Za-z0-9._/-]+$/.test(n));
+  const env = m?.[1] ?? "";
+  if (/^turbo\s/.test(body) && !/\s--(?:filter|affected|scope|since)\b/.test(body) && !/\s-F\b/.test(body) && plain(owners.map((x) => x.name))) return `${env}${body} ${owners.map((x) => `--filter=...${x.name}`).join(" ")}`;
+  if (/^nx\s+run-many\s/.test(body) && !/\s(?:-p|--projects?|--exclude)\b/.test(body) && plain(picked.map((x) => x.project))) return `${env}${body.replace(/\s--all\b/, "")} --projects=${picked.map((x) => x.project).join(",")}`;
+  if (/^lerna\s+run\s/.test(body) && !/\s--(?:scope|since|ignore|no-private)\b/.test(body) && plain(owners.map((x) => x.name))) return `${env}${body} ${owners.map((x) => `--scope=${x.name}`).join(" ")} --include-dependents`;
+  if (/^pnpm\s/.test(body) && /\s(?:-r|--recursive)(?=\s)/.test(body) && !/\s(?:--filter|-F|--filter-prod)\b/.test(body) && plain(owners.map((x) => x.name))) return `${env}${body.replace(/\s(?:-r|--recursive)(?=\s)/, "").replace(/^pnpm/, `pnpm ${owners.map((x) => `--filter=...${x.name}`).join(" ")}`)}`;
+  if (/^npm\s/.test(body) && /\s(?:--workspaces|-ws)(?=\s|$)/.test(body) && !/\s(?:-w|--workspace)\b/.test(body) && plain(picked.map((x) => x.dir))) return `${env}${body.replace(/\s(?:--workspaces|-ws)(?=\s|$)/, "").replace(/^npm/, `npm ${picked.map((x) => `--workspace=${x.dir}`).join(" ")}`)}`;
+  return null;
+}
+export interface RootNarrowing { /** The command to run instead, with the text the receipt shows; absent when the whole command runs. */ spec?: SuiteSpec; /** The receipt line. */ note: string }
+/** What the root full suite of `runner` becomes for this change; null when the repository is no JS workspace, so nothing is said. `tests`: every test file of the repository. */
+export function narrowRootSuite(repoDir: string, runner: RunnerName, changed: readonly string[] | undefined, tests: readonly string[]): RootNarrowing | null {
+  if (runner !== "npm" && runner !== "vitest" && runner !== "jest" && runner !== "bun") return null;
+  const ws = jsWorkspace(repoDir);
+  if (!ws || (runner === "npm" && ws.fanOut === null)) return null;
+  const whole = (why: string): RootNarrowing => ({ note: `${NA_PREFIX}verify scope: all ${ws.members.length} packages checked by one command; ${why}` });
+  if (repoScopeAll(repoDir)) return whole("the repository's loki.yaml says verify.scope: all");
+  const full = fullSuiteCmd(runner, repoDir), generic = runner === "npm" ? "npm test --silent" : runner === "bun" ? "bun test" : runner === "jest" ? "npx jest" : "npx vitest run";
+  if ([full.cmd, ...full.args].join(" ") !== generic) return whole("the repository documents its own test command");
+  if (!changed || changed.length === 0 || changed.some((f) => f.startsWith('"'))) return whole("the list of changed files is not known");
+  const ownerOf = (f: string): string | undefined => ws.members.filter((m) => f.startsWith(`${m.dir}/`)).sort((a, b) => b.dir.length - a.dir.length)[0]?.dir;
+  const loose = changed.find((f) => ownerOf(f) === undefined && !DOC_FILE.test(f));
+  if (loose !== undefined) return whole(`${loose} is in no package, so it may reach all of them`);
+  const touched = [...new Set(changed.map(ownerOf).filter((d): d is string => d !== undefined))];
+  if (touched.length === 0) return whole("no changed file is in a package");
+  const scope = closure(ws.members, touched), left = ws.members.filter((m) => !scope.has(m.dir)).map((m) => m.dir);
+  if (left.length === 0) return whole("the change is in, or reaches, every one");
+  const holds = [...scope].filter((d) => tests.some((t) => t.startsWith(`${d}/`)));
+  if (holds.length === 0) return whole("the packages it reaches have no test file of their own");
+  const line = runner === "npm" ? narrowFanOut(ws.fanOut!, ws.members, touched, scope) : `${generic} ${holds.sort().map((d) => shellWord(`${d}/`)).join(" ")}`;
+  if (line === null) return whole(`its test script (${ws.fanOut!.slice(0, 80)}) could not be told to run fewer`);
+  const dependents = [...scope].filter((d) => !touched.includes(d)).sort();
+  return {
+    spec: { name: `full suite: ${runner}`, cmd: line, cwd: ".", run: runner === "npm" ? `PATH="$PWD/node_modules/.bin:$PATH" ${line}` : line },
+    note: `${NA_PREFIX}verify scope: ${scope.size} of ${ws.members.length} packages checked; the change is in ${touched.sort().join(", ")}${dependents.length ? `; they are used by ${dependents.join(", ")}` : ""}. Not run, because the change is not in them and their manifests do not depend on it: ${left.join(", ")}`,
+  };
 }
 /** RELEASE D3 dependents: the in-scope suites split into the packages that own a changed file (always run in full) and those in scope only as dependents,
  *  each with the in-scope packages it depends on (its edge). Pure. */
@@ -194,7 +251,8 @@ export async function runPackageSuites(
 ): Promise<boolean> {
   const api = loadProjectApi(repoDir), all = packageSuiteSpecs(api, repoDir);
   if (!api || !all) return false;
-  let sc = opts.scope && opts.changed ? scopedSuites(all, opts.changed, (root) => api.dependsOn(root) ?? [], api.packages().map((p) => p.root)) : null; // RW-01 SCOPE: the suites of the packages the change touched and of those that depend on them
+  const everyPackage = opts.scope === true && repoScopeAll(repoDir); // #805: the repository's own rule
+  let sc = opts.scope && opts.changed && !everyPackage ? scopedSuites(all, opts.changed, (root) => api.dependsOn(root) ?? [], api.packages().map((p) => p.root)) : null; // RW-01 SCOPE: the suites of the packages the change touched and of those that depend on them
   // RELEASE D3: every suite is in scope only because workspace-wide files changed (a lockfile, a root manifest, a shared config): a model reads those hunks
   // once and says whether every package must be checked. "Not every package" scopes to the packages the other changes own, the packages it names, and their
   // dependents; full, no answer, or an empty scope keeps every suite (fail safe). The judgment and what was left out are recorded on the receipt.
@@ -220,7 +278,7 @@ export async function runPackageSuites(
   if (!specs.length && !sc) return false;
   for (const s of sc?.skipped ?? []) notProven.add(scopedOutNote(s));
   for (const d of depSkipped) notProven.add(dependentSkipNote(d, d.why));
-  notProven.add(sc && opts.changed ? `${scopeLine(all, sc.run, opts.changed, api.packages().map((p) => p.root))}${depSkipped.length ? `; dependents not run: ${depSkipped.length} (each line says why)` : ""}` : `${NA_PREFIX}verify scope: ${specs.length} of ${all.length} package suites checked; ${opts.ownedOnly ? "the packages that own the changed files" : "scoping off (LOKI_E10_BASE_ON_DEMAND=0, or no changed-file list)"}`); // RELEASE D3: say why
+  notProven.add(sc && opts.changed ? `${scopeLine(all, sc.run, opts.changed, api.packages().map((p) => p.root))}${depSkipped.length ? `; dependents not run: ${depSkipped.length} (each line says why)` : ""}` : `${NA_PREFIX}verify scope: ${specs.length} of ${all.length} package suites checked; ${opts.ownedOnly ? "the packages that own the changed files" : everyPackage ? "the repository's loki.yaml says verify.scope: all" : "scoping off (LOKI_E10_BASE_ON_DEMAND=0, or no changed-file list)"}`); // RELEASE D3: say why
   for (const spec of specs) {
     const { name, cmd, cwd, run: line, go } = spec, timeoutMs = typeof opts.timeoutMs === "function" ? opts.timeoutMs() : opts.timeoutMs;
     const reused = opts.reuse?.({ name, cmd, cwd }) ?? null;

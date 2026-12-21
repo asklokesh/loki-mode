@@ -12,7 +12,7 @@ import { harnessLoad } from "../../runner/load_owner.ts";
 import { assertWorkerEnv } from "../worker.ts";
 import { canonicalJson, sha256, signReceipt } from "./seal.ts";
 import { baseMemo, changedFiles } from "./verify.ts";
-import { type DependentPlan, type DependentSuite, fullSuiteSpecs, NA_PREFIX, naNote, naText, runPackageSuites, scopeJudgmentOf, type ScopeJudgment, suiteEnv, suiteTimeoutOn } from "../../project_model/package_suite.ts";
+import { type DependentPlan, type DependentSuite, fullSuiteSpecs, NA_PREFIX, narrowRootSuite, naNote, naText, runPackageSuites, scopeJudgmentOf, type ScopeJudgment, suiteEnv, suiteTimeoutOn } from "../../project_model/package_suite.ts";
 import { dependentTests } from "../../features/dependents.ts"; import { loadProjectApi } from "../../project_model/resolve.ts";
 import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, type StartFacts, firstError, fullSuiteCmd, goRunner, NO_TESTS_REASON, stripAnsi } from "../../util/check_result.ts"; import { errorsById, failIds, unhandledBlock, lineNamesChange, changeLines, failedCount, unstartedSignature } from "../failures.ts"; import { asyncShellRunner, attributeFullSuite, baselineSuiteOnDemand, baseRedIds, BASELINE_CMD_TIMEOUT_S, changedForLines, suiteEmptyOnBase, type AsyncBaselineRunner } from "../../runner/repo_profile.ts";
 import { baseDepsLinker, baseDepsView, manifestBlocksBaseLink, zeroGate } from "../../util/base_guard.ts"; import { safeGit } from "../../util/safe_git.ts"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts";
@@ -120,14 +120,16 @@ export async function runFullSuite(ctx: RunContext, signal: AbortSignal, opts: D
     return;
   }
   for (const runner of map.runners) {
-    const spec = fullSuiteCmd(runner, ctx.repoDir);
-    const name = `full suite: ${runner}`;
+    const less = opts.scope ? narrowRootSuite(ctx.repoDir, runner, opts.changed, map.tests.map((t) => t.path)) : null; // #805: the packages the change reaches, not the whole workspace
+    if (less) notProven.add(less.note);
+    const spec = less?.spec ? { cmd: "bash", args: ["-c", less.spec.run] } : fullSuiteCmd(runner, ctx.repoDir);
+    const name = `full suite: ${runner}`, shown = less?.spec?.cmd ?? [spec.cmd, ...spec.args].join(" ");
     if (!Bun.which(spec.cmd, opts.path ? { PATH: opts.path } : undefined)) {
-      checks.push({ name, cmd: [spec.cmd, ...spec.args].join(" "), result: "not_run", duration_s: 0 });
+      checks.push({ name, cmd: shown, result: "not_run", duration_s: 0 });
       notProven.add(`not run: ${name}`);
       continue;
     }
-    const reused = opts.reuse?.({ name, cmd: [spec.cmd, ...spec.args].join(" "), cwd: "." }) ?? null;
+    const reused = opts.reuse?.({ name, cmd: shown, cwd: "." }) ?? null;
     if (reused) { checks.push(reused); continue; } // FULL-SUITE-REUSE: the disclosure is the check's own reused field; a NOT PROVEN line would cap every reused run
     const started = Date.now();
     const r = await run([spec.cmd, ...spec.args], {
@@ -138,16 +140,16 @@ export async function runFullSuite(ctx: RunContext, signal: AbortSignal, opts: D
     });
     const durationS = (Date.now() - started) / 1000;
     if (signal.aborted) {
-      checks.push({ name, cmd: [spec.cmd, ...spec.args].join(" "), result: "not_run", duration_s: durationS });
+      checks.push({ name, cmd: shown, result: "not_run", duration_s: durationS });
       notProven.add(`not run: ${name} (aborted)`);
       continue;
     }
-    if (r.timedOut && suiteTimeoutOn()) { const why = r.silent ? `stopped after ${cmdSilenceS()}s with no output` : `timed out after ${Math.round((opts.fullSuiteTimeoutMs ?? fullSuiteMs()) / 1000)}s`; checks.push({ name, cmd: [spec.cmd, ...spec.args].join(" "), result: "not_run", duration_s: durationS, reason: why }); notProven.add(`not run: ${name} (${why})`); continue; } // SUITE-TIMEOUT (dev2 ink s1, pipx s2): a suite killed at its limit is not_run, never FAILED
+    if (r.timedOut && suiteTimeoutOn()) { const why = r.silent ? `stopped after ${cmdSilenceS()}s with no output` : `timed out after ${Math.round((opts.fullSuiteTimeoutMs ?? fullSuiteMs()) / 1000)}s`; checks.push({ name, cmd: shown, result: "not_run", duration_s: durationS, reason: why }); notProven.add(`not run: ${name} (${why})`); continue; } // SUITE-TIMEOUT (dev2 ink s1, pipx s2): a suite killed at its limit is not_run, never FAILED
     const out = stripAnsi(`${r.stdout}\n${r.stderr}`), hl = r.exitCode === 0 ? undefined : await harnessLoad({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, skip: installOwned(ctx.repoDir, ctx.outputs().intake?.install_created), out, cmd: spec.cmd, args: spec.args, signal, ...(opts.path ? { env: { PATH: opts.path } } : {}) }), lr = hl?.reason;
-    if (lr) { const note = `${lr} (${name}; harness-owned)`; checks.push({ name, cmd: [spec.cmd, ...spec.args].join(" "), result: "not_run", duration_s: durationS, ...(hl!.external.length ? { load_external: hl!.external, load_note: note } : {}) }); notProven.add(note); continue; } // FC-02: harness-owned, never a code failure; UNRUNNABLE-EXTERNAL: the missing external modules and the line they produced
-    const cls = await corroboratePass(classifyCheck({ kind: "test", ok: r.exitCode === 0, out, ...goRunner(spec.cmd, spec.args) }), out, spec.cmd, spec.args, { cwd: ctx.repoDir, env: suiteEnv(opts.path), signal });
-    if (cls.result === "not_run" && r.exitCode === 0 && opts.targetPassed === true && suiteEmptyOnBase(ctx.repoDir, ctx.baseSha, [spec.cmd, ...spec.args].join(" "), [spec.cmd, ...spec.args].join(" "), cls, out)) { notProven.add(`${NA_PREFIX}${name} (ran 0 tests on base and head; the Wall or a task-named check passed with executed tests)`); continue; } // a full suite that discovers nothing is a disclosed note, not a gate, once a target check proved the change
-    checks.push({ name, cmd: [spec.cmd, ...spec.args].join(" "), result: cls.result, duration_s: durationS, ...(cls.result === "fail" ? { exit: r.exitCode, ...(failIds(out).length ? {} : { shape: failureShape(out) }), ids: failIds(out), errors: Object.fromEntries(errorsById(out)), ...(unhandledBlock(out).length ? { unhandled: unhandledBlock(out) } : {}), first_error: firstError(out), excerpt: failureExcerpt(out, ctx.repoDir), ...suiteFacts(out), names_changed: stripAnsi(out).split("\n").some(lineNamesChange(opts.changed ?? [])), change_lines: changeLines(out, changedForLines(ctx.repoDir, ctx.baseSha, opts.changed ?? []), opts.symbols ?? []), failed: failedCount(out), ...(unstartedSignature(out) ? { unstarted: unstartedSignature(out)! } : {}) } : {}) }); // UNSTARTED: the one start error every test stopped on, compared with the base run in verify // SILENT-IDS facts: the lines naming the change and the printed failed count // FC-16: exit 0 with no executed tests is not a pass
+    if (lr) { const note = `${lr} (${name}; harness-owned)`; checks.push({ name, cmd: shown, result: "not_run", duration_s: durationS, ...(hl!.external.length ? { load_external: hl!.external, load_note: note } : {}) }); notProven.add(note); continue; } // FC-02: harness-owned, never a code failure; UNRUNNABLE-EXTERNAL: the missing external modules and the line they produced
+    const cls = await corroboratePass(classifyCheck({ kind: "test", ok: r.exitCode === 0, out, ...goRunner(spec.cmd, spec.args) }), out, less?.spec ? less.spec.run : spec.cmd, less?.spec ? undefined : spec.args, { cwd: ctx.repoDir, env: suiteEnv(opts.path), signal });
+    if (cls.result === "not_run" && r.exitCode === 0 && opts.targetPassed === true && suiteEmptyOnBase(ctx.repoDir, ctx.baseSha, shown, shown, cls, out)) { notProven.add(`${NA_PREFIX}${name} (ran 0 tests on base and head; the Wall or a task-named check passed with executed tests)`); continue; } // a full suite that discovers nothing is a disclosed note, not a gate, once a target check proved the change
+    checks.push({ name, cmd: shown, result: cls.result, duration_s: durationS, ...(cls.result === "fail" ? { exit: r.exitCode, ...(failIds(out).length ? {} : { shape: failureShape(out) }), ids: failIds(out), errors: Object.fromEntries(errorsById(out)), ...(unhandledBlock(out).length ? { unhandled: unhandledBlock(out) } : {}), first_error: firstError(out), excerpt: failureExcerpt(out, ctx.repoDir), ...suiteFacts(out), names_changed: stripAnsi(out).split("\n").some(lineNamesChange(opts.changed ?? [])), change_lines: changeLines(out, changedForLines(ctx.repoDir, ctx.baseSha, opts.changed ?? []), opts.symbols ?? []), failed: failedCount(out), ...(unstartedSignature(out) ? { unstarted: unstartedSignature(out)! } : {}) } : {}) }); // UNSTARTED: the one start error every test stopped on, compared with the base run in verify // SILENT-IDS facts: the lines naming the change and the printed failed count // FC-16: exit 0 with no executed tests is not a pass
     if (cls.result === "not_run") notProven.add(`not run: ${name} (${cls.reason ?? NO_TESTS_REASON})`);
   }
 }
