@@ -57,6 +57,7 @@ cat > "$BIN/vercel" <<'SH'
 #!/usr/bin/env bash
 [ "${1:-}" = rollback ] && { echo "rolled back"; exit 0; }
 echo "token=${VERCEL_TOKEN:-none}" >> "${STUB_ENV_LOG:-/dev/null}"
+echo "args=$*" >> "${STUB_ARGS_LOG:-/dev/null}"
 echo "Deploying (stub)"; exit "${STUB_RC:-0}"
 SH
 cat > "$BIN/gh" <<'SH'
@@ -115,12 +116,13 @@ writeFileSync(join(d, "events.jsonl"), lines.join("\n") + "\n");
 writeFileSync(join(d, "receipt.json"), JSON.stringify(r, null, 2));
 TS
 sealrun() { bun "$T/seal.ts" "$ROOT" "$1/.loki/runs" "e10-20261209T090000Z-$2" "$2" "$(git -C "$1" rev-parse HEAD)" "${3:-ok}" >/dev/null 2>&1 || bad "sealrun $2 failed"; }
-# run <repo> [VAR=value...]: `loki deploy --execute` in the repo, as the TypeScript entry runs it; OUT, ERR, RC. H_URL and H_RB become --health-url and --auto-rollback.
+# run <repo> [VAR=value...]: `loki deploy --execute` in the repo, as the TypeScript entry runs it; OUT, ERR, RC. H_URL, H_RB, DEST, CANARY and ENVF become
+# --health-url, --auto-rollback, --destination, --canary and --env-file.
 run() {
     local repo="$1" kv; shift
     local -a fl=(--execute --no-clip) ev=()
     for kv in "$@"; do
-        case "$kv" in H_URL=*) fl+=(--health-url "${kv#H_URL=}") ;; H_RB=true) fl+=(--auto-rollback) ;; *) ev+=("$kv") ;; esac
+        case "$kv" in H_URL=*) fl+=(--health-url "${kv#H_URL=}") ;; H_RB=true) fl+=(--auto-rollback) ;; DEST=*) fl+=(--destination "${kv#DEST=}") ;; CANARY=1) fl+=(--canary) ;; ENVF=*) fl+=(--env-file "${kv#ENVF=}") ;; *) ev+=("$kv") ;; esac
     done
     (cd "$repo" && env ${ev[@]+"${ev[@]}"} bun "$LOKI_TS_ENTRY" deploy "${fl[@]}") >"$T/out" 2>"$T/err"
     RC=$?; OUT="$(cat "$T/out")"; ERR="$(cat "$T/err")"
@@ -350,5 +352,26 @@ out="$(cd "$T" && bun "$LOKI_TS_ENTRY" start --deploy --health-url notaurl x 2>&
 [ "$rc" = 2 ] && has "D15 start --deploy --health-url notaurl is refused with exit 2 before the build" "$out" "--health-url must be an http or https URL" || bad "D15 start flag check: rc $rc $out"
 out="$(cd "$T" && bun "$LOKI_TS_ENTRY" start --domain x.example.com fix 2>&1)"; rc=$?
 [ "$rc" = 2 ] && has "D15 a deploy flag without --deploy is refused with exit 2 by the Bun start command" "$out" "apply only with --deploy" || bad "D15 start companion flag: rc $rc $out"
+
+# ---- D16 (#899). The gate refuses, and nothing runs; staging before production; --env-file values never leave the provider command ----
+R="$(mkrepo d16a)"; : > "$T/vercel.env"; run "$R" STUB_ENV_LOG="$T/vercel.env"
+[ "$RC" = 1 ] && grep -q "no receipt for this commit" <<< "$ERR" && [ ! -s "$T/vercel.env" ] && [ ! -d "$R/.loki/deploys" ] && ok "D16 no receipt for HEAD: refused with exit 1, the provider command never ran, no record" || bad "D16 no receipt: rc $RC $ERR"
+R="$(mkrepo d16b)"; sealrun "$R" chg-d16b; printf 'edit\n' >> "$R/package.json"; : > "$T/vercel.env"; run "$R" STUB_ENV_LOG="$T/vercel.env"
+[ "$RC" = 1 ] && grep -q "working tree is dirty (1 uncommitted change(s))" <<< "$ERR" && [ ! -s "$T/vercel.env" ] && ok "D16 a dirty tree is refused: the bytes that would ship are not the bytes that were verified" || bad "D16 dirty: rc $RC $ERR"
+R="$(mkrepo d16c)"; sealrun "$R" chg-d16c; : > "$T/vercel.env"; run "$R" DEST=production STUB_ENV_LOG="$T/vercel.env"
+[ "$RC" = 1 ] && grep -q "no VERIFIED staging deploy receipt for this SHA" <<< "$ERR" && [ ! -s "$T/vercel.env" ] && ok "D16 production without a VERIFIED staging deploy of the same SHA is refused" || bad "D16 production first: rc $RC $ERR"
+: > "$T/vercel.args"; run "$R" DEST=staging STUB_ARGS_LOG="$T/vercel.args"
+[ "$RC" = 0 ] && [ "$(cat "$T/vercel.args")" = "args=" ] && ok "D16 --destination staging runs the non-production verb (vercel with no --prod) and exits 0" || bad "D16 staging: rc $RC args $(cat "$T/vercel.args")"
+: > "$T/vercel.args"; run "$R" DEST=production STUB_ARGS_LOG="$T/vercel.args"
+[ "$RC" = 0 ] && [ "$(cat "$T/vercel.args")" = "args=--prod" ] && ok "D16 after a VERIFIED staging deploy of the same SHA, production runs" || bad "D16 production after staging: rc $RC args $(cat "$T/vercel.args") $ERR"
+R="$(mkrepo d16d)"; sealrun "$R" chg-d16d; printf 'API_KEY=hunter2-value\nMODE="prod"\n' > "$T/d16.env"; : > "$T/vercel.args"
+run "$R" ENVF="$T/d16.env" STUB_ARGS_LOG="$T/vercel.args"; rec="$(ls "$R"/.loki/deploys/*.json | sed -n 1p)"
+[ "$RC" = 0 ] && grep -q "args=--prod -e API_KEY=hunter2-value -e MODE=prod" "$T/vercel.args" && ! grep -q "hunter2-value" <<< "$OUT$ERR" && ! grep -q "hunter2-value" "$rec" && grep -q '"API_KEY"' "$rec" && grep -q "API_KEY=\*\*\*" <<< "$OUT" \
+    && ok "D16 --env-file: the provider command gets the values, the output shows K=***, the signed record names the keys and holds no value" || bad "D16 env-file: rc $RC args $(cat "$T/vercel.args") out $OUT"
+R="$(mkrepo d16e)"; sealrun "$R" chg-d16e; run "$R" CANARY=1
+[ "$RC" = 4 ] && grep -q "NOT promoted" <<< "$ERR" && ok "D16 --canary on a preview that prints no URL is not promoted (exit 4)" || bad "D16 canary: rc $RC $ERR"
+R="$(mkrepo d16f)"; sealrun "$R" chg-d16f; run "$R" STUB_RC=0
+[ "$RC" = 0 ] && grep -q '"signature"' "$R"/.loki/deploys/*.json && grep -q "public/.well-known/loki-provenance.json" <<< "$OUT" && grep -q '"signature"' "$R/public/.well-known/loki-provenance.json" && [ -z "$(git -C "$R" status --porcelain)" ] \
+    && ok "D16 the deploy record and the provenance doc are signed, and the provenance doc leaves the tree clean for the next deploy" || bad "D16 signed record: rc $RC"
 
 finish
