@@ -335,6 +335,15 @@ The runner needs:
 The pull request's code runs only in containers, but a pull request can also change workflow files, and those run on your
 runner. Keep approval on for runs from forks, and prefer a runner that is thrown away after each job.
 
+## Label definition version 2, beside the result
+
+`loki verify-pr owner/repo#123 --label-version 2` also asks whether a test the base commit already has, and the pull request
+leaves alone, fails there and passes on the pull request. Loki runs the base tests that read the changed code (at most 20
+files) with the base commit's test files and dependencies, three times on each side; a test counts when it fails each time on
+the same assertion and passes each time here, the package suites pass, and so does the merge with the target. The reading is in
+`label_v2` of the result file and on the last lines. It is a report: the verdict, the exit code and the "Loki verify" check stay
+those of version 1 until version 2 has passed its own measurement (`docs/PROOF-PASSPORT.md`).
+
 ## Commands
 
 | Command | What it does |

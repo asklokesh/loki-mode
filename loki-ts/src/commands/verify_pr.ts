@@ -18,7 +18,8 @@ import { parseContract } from "../features/contract.ts";
 import { hostKind } from "../e10ext/rungs.ts";
 import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_issue.ts";
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
-import { isTestSidePath } from "../util/test_file_text.ts";
+import { coveredStem, isTestSidePath, referencedBasenames } from "../util/test_file_text.ts";
+import { failureClassOf, failureLines } from "../util/check_result.ts";
 import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween } from "../features/runner_config.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { stubLanguage, stubsFor } from "../util/base_stubs.ts";
@@ -130,12 +131,25 @@ export interface VerifyPrDeps {
   image: (headDir: string, changed: readonly string[], issue?: { checks: readonly string[]; baseDir: string }) => { image: string; kind: VprKind | null } | { blocked: string };
   /** Installs one tree's dependencies in their own container (network on, no token, install scripts only of packages the base commit already lets run them) and returns the folder to mount read-only, or nothing when the tree needs none. `blocked` is never a verdict about the pull request. */
   install: (dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, baseDir?: string) => { deps?: string; note?: string } | { blocked: string };
+  /** --label-version 2 (#939): the base commit's own tests are measured as proof too, and the reading is put beside the result. Absent: nothing more runs. */
+  labelV2?: true;
   outDir: string;
   env: NodeJS.ProcessEnv;
   out: (s: string) => void;
   err: (s: string) => void;
 }
+/** What label definition version 2 reads for a pull request. Report only: the verdict, the exit code and the check are version 1's. */
+export interface LabelV2Reading {
+  label_definition_version: 2;
+  report_only: true;
+  label: VerifyPrResult["verdict"];
+  /** Tests the base commit already has, unchanged by the pull request, that failed three times there on one assertion and passed three times here. */
+  base_tests: string[];
+  runs: number;
+  reasons: string[];
+}
 export interface VerifyPrResult {
+  label_v2?: LabelV2Reading;
   /** VERIFIED: a check from a trusted linked issue failed on base and passed on head, with tests the pull request did not write or change. TESTED: no such check, and the pull request's own tests failed on base and passed on head (not independent proof). */
   verdict: "VERIFIED" | "TESTED" | "NOT PROVEN";
   reasons: string[];
@@ -1036,22 +1050,33 @@ function placeFences(fences: readonly TestFence[], trees: readonly string[]): st
 }
 
 export function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPrResult {
-  const t0 = Date.now(), r = voidIfMoved(judgePrSteps(ref, deps, workDir), deps);
+  const t0 = Date.now(), later: Later = {}, v1 = judgePrSteps(ref, deps, workDir, later);
+  const measured = deps.labelV2 ? { ...v1, label_v2: later.baseTests?.(v1) ?? notMeasured(v1, "the pull request could not be run, so nothing was measured") } : v1;
+  const r = voidIfMoved(measured, deps);
   return { ...r, durations: { ...r.durations, total_s: Math.round((Date.now() - t0) / 100) / 10 } };
 }
 
+/** The base-test route, set by judgePrSteps once both trees can be run. */
+interface Later {
+  baseTests?: (v1: VerifyPrResult) => LabelV2Reading;
+}
+const BASE_ROUTE_RUNS = 3;
+const BASE_ROUTE_FILES = 20;
+const notMeasured = (v1: VerifyPrResult, why: string): LabelV2Reading => ({ label_definition_version: 2, report_only: true, label: v1.verdict === "VERIFIED" ? "TESTED" : v1.verdict, base_tests: [], runs: 0, reasons: [why] });
 /** #889: a VERIFIED or TESTED result is for one head and one target. When either moved while the checks ran, or cannot be read again, the result is void. */
 function voidIfMoved(res: VerifyPrResult, deps: VerifyPrDeps): VerifyPrResult {
-  if (res.verdict === "NOT PROVEN" || !res.merge) return res;
+  if ((res.verdict === "NOT PROVEN" && res.label_v2?.label !== "VERIFIED") || !res.merge) return res;
   const was = res.merge;
   const now = deps.current(res.pr);
   const short = (s: string): string => s.slice(0, 12);
   const moved = now === null ? "the pull request and its target could not be read again after the checks ran" : now.head !== was.head ? `the pull request's head moved from ${short(was.head)} to ${short(now.head)} while the checks ran` : now.target !== was.target ? `the target branch moved from ${short(was.target)} to ${short(now.target)} while the checks ran` : null;
+  if (moved !== null && res.label_v2) res = { ...res, label_v2: { ...res.label_v2, label: "NOT PROVEN", reasons: [`void: ${moved}`, ...res.label_v2.reasons] } };
+  if (res.verdict === "NOT PROVEN") return res;
   if (moved === null) return { ...res, notes: [...res.notes, `this result is for head ${short(was.head)} merged with the target at ${short(was.target)}: a later commit on the head, or a moved target, voids it, so run it again then`] };
   return { ...res, verdict: "NOT PROVEN", voided: moved, reasons: [`void: ${moved}, so the ${res.verdict} label is withdrawn: run it again`, ...res.reasons] };
 }
 
-function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPrResult {
+function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later = {}): VerifyPrResult {
   const durations: Record<string, number> = {};
   const res: VerifyPrResult = { verdict: "NOT PROVEN", reasons: [], pr: ref, base: null, head: null, checks: [], criteria: 0, blocked: false, issues: [], notes: [], durations };
   const np = (r: string): VerifyPrResult => ({ ...res, reasons: [...res.reasons, r] });
@@ -1316,6 +1341,54 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     const intended = intendedChange(prep);
     const look = [...unjudged, guardedNames.length ? `The pull request changes files that decide how the tests run, so read them with the tests; a person must accept them: ${few(guardedNames)}` : "", intended ? `${intended}.` : "", bootHit.size ? `The pull request changes files the test runner, a plugin or a conftest loads before any test starts, so read them with the tests: ${few([...bootHit])}` : "", ...new Set(also), own.deleted.length ? `The pull request deletes test files: ${few(own.deleted)}` : ""].filter(Boolean);
     return { ...res, verdict: "TESTED", reasons: [first, TESTED_TEXT, ...look], ...(unjudged.length ? { suiteUnjudged: true as const } : {}) };
+  };
+
+  /** The base-test route (#939): a test the base commit already has and the pull request leaves alone is proof its author did not write. Its own rules are the
+   *  issue's check's: base test files, base dependencies, no protected file, no link, green suites and a green merge. */
+  later.baseTests = (v1) => {
+    const said = res.notes.length;
+    const read = (label: LabelV2Reading["label"], base_tests: string[], reasons: string[]): LabelV2Reading => {
+      res.notes.length = said; // the notes are version 1's
+      return { label_definition_version: 2, report_only: true, label, base_tests, runs: BASE_ROUTE_RUNS, reasons };
+    };
+    const least = v1.verdict === "VERIFIED" ? "TESTED" : v1.verdict;
+    if (v1.blocked || (v1.verdict === "NOT PROVEN" && !v1.noProof)) return read(v1.verdict, [], [v1.reasons.at(-1) ?? "the checks did not hold"]);
+    if (guardedNames.length > 0) return read(least, [], [`the pull request changes files that decide how the tests run, and a person must accept them: ${few(guardedNames)}`]);
+    const links = mine.filter((f) => [co.baseDir, co.headDir].some((d) => blockedParent(d, f) === null && lstatOr(join(d, f))?.isSymbolicLink()));
+    if (links.length > 0) return read(least, [], [`the pull request adds or changes symlinks, which can stand in for a test file: ${few(links)}`]);
+    const prep = prepare();
+    if (!isPrep(prep)) return read(least, [], [prep.reasons.at(-1) ?? "the tests could not be run"]);
+    const reverted = diff.filter((f) => isProofSidePath(f) || DEPS_FILE.test(f));
+    const tree = reverted.length > 0 ? treeWith(co.headDir, co.baseDir, reverted, join(workDir, "head-base-route")) : co.headDir;
+    const stems = new Set(mine.filter((f) => !isProofSidePath(f)).map((f) => basename(f).replace(/\.[^.]+$/, "")));
+    const near = listTests(co.baseDir).filter((f) => !diff.includes(f) && (stems.has(coveredStem(f)) || [...referencedBasenames(sideText(co.baseDir)(f) ?? "")].some((b) => stems.has(b)))).slice(0, BASE_ROUTE_FILES);
+    const cmds = v1.verdict === "VERIFIED" ? v1.checks : ownTestGroups(co.baseDir, tree, near).groups.map((g) => g.cmd);
+    if (cmds.length === 0) return read(least, [], ["no test of the base commit reads the code this pull request changes"]);
+    const shown: string[] = [];
+    const ran: string[] = [];
+    let unsteady = 0;
+    for (const cmd of cmds) {
+      const rc = reportedCheck(cmd);
+      if ("reason" in rc) continue;
+      const failsThere = (): Map<string, string> => new Map((parseReport(timed("base_s", () => deps.sandbox(co.baseDir, rc.cmd, { image: prep.image, deps: prep.base })).report)?.failures ?? []).filter((f) => !f.load && failureClassOf(f.message) === "assertion").map((f) => [f.id, failureLines(f.message).join("\n")]));
+      const passesHere = (): Set<string> => parseReport(timed("head_s", () => deps.sandbox(tree, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: prep.base })).report)?.passed ?? new Set<string>();
+      const first = failsThere();
+      const now = first.size > 0 ? passesHere() : new Set<string>();
+      const turned = [...first.keys()].filter((id) => now.has(id));
+      if (turned.length === 0) continue;
+      ran.push(rc.cmd);
+      const again = Array.from({ length: BASE_ROUTE_RUNS - 1 }, () => ({ there: failsThere(), here: passesHere() }));
+      const steady = turned.filter((id) => again.every((r) => r.there.get(id) === first.get(id) && r.here.has(id)));
+      unsteady += turned.length - steady.length;
+      shown.push(...steady);
+    }
+    const flaky = unsteady > 0 ? [`${unsteady} test(s) gave another result or another message in one of ${BASE_ROUTE_RUNS} runs and do not count`] : [];
+    if (shown.length === 0) return read(least, [], [...flaky, "no test of the base commit fails there and passes on the pull request"]);
+    const suites = (v1.verdict === "NOT PROVEN" || v1.suiteUnjudged ? runSuites(prep) : null) ?? mergeCheck(prep, ran, reverted);
+    if (suites) return read(least === "NOT PROVEN" ? "NOT PROVEN" : "TESTED", shown, [suites.reasons.at(-1) ?? "a package suite does not hold"]);
+    const intended = intendedChange(prep);
+    if (intended) return read(least === "NOT PROVEN" ? "NOT PROVEN" : "TESTED", shown, [intended]);
+    return read("VERIFIED", shown, [...flaky, `${shown.length} test(s) the base commit already has fail there ${BASE_ROUTE_RUNS} times and pass on the pull request ${BASE_ROUTE_RUNS} times: ${few(shown.map(testCode))}`]);
   };
 
   if (why !== null) return ownTestsPath(`no trusted issue check: ${why}`);
@@ -1759,6 +1832,8 @@ Docker is the only requirement: the image is picked from the repository (Node, P
 LOKI_VPR_IMAGE overrides it) and dependencies are installed per commit; install scripts run only for packages
 the base commit already lets run them.
 --json prints the verify-pr-result.json verdict object on stdout instead of the text summary.
+--label-version 2 also measures the pull request by label definition version 2 (docs/PROOF-PASSPORT.md): a test the base commit
+has, unchanged, that fails there and passes here three times each. It is reported beside the verdict and changes nothing.
 Exit: 0 verified, 5 tested, 2 usage or blocked (no verdict), 3 no proof to run, 4 the proof ran and did not hold.
 A private repository needs a token that can read its contents: GH_TOKEN, GITHUB_TOKEN or gh's own login. Only the fetch of the
 commits uses it. GH_HOST names a GitHub Enterprise Server (its token: GH_ENTERPRISE_TOKEN or gh's login); unset means github.com.
@@ -1877,6 +1952,8 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     if (short) return (err(`loki verify-pr: VERIFIED is required and the result is ${res.verdict}${res.verdict === "VERIFIED" && res.limit !== undefined ? `, but ${res.limit}` : ""}\n`), 1);
     return 0;
   }
+  const asked = take("--label-version");
+  if (asked === null || (asked !== false && (asked !== "2" || verb))) return (err("loki verify-pr: --label-version takes 2 and goes with a plain check; version 1 is the verdict itself\n"), 2);
   const ji = rest.indexOf("--json");
   const asJson = ji >= 0 && !verb;
   if (asJson) rest.splice(ji, 1);
@@ -1885,7 +1962,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   if (!ref) return (err(`loki verify-pr: not a PR url or owner/repo#N: ${rest[0]}${/^https?:/.test(rest[0]!) ? ` (servers accepted: ${host === GITHUB ? "github.com; for a GitHub Enterprise Server set GH_HOST to its host name" : `github.com and ${host} (GH_HOST)`})` : ""}\n`), 2);
   const base: Omit<VerifyPrDeps, "image" | "install"> = {
     prMeta: (r) => defaultPrMeta(r, env), current: (r) => defaultCurrent(r, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
-    sandbox: (d, c, op) => defaultSandbox(d, c, env, op), packageSuites: defaultPackageSuites, outDir, env, out, err,
+    sandbox: (d, c, op) => defaultSandbox(d, c, env, op), packageSuites: defaultPackageSuites, outDir, env, out, err, ...(asked ? { labelV2: true as const } : {}),
   };
   const deps: VerifyPrDeps = {
     ...base,
@@ -1916,6 +1993,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     out(`pr: ${prName(ref)}\nverdict: ${result.verdict}\n`);
     for (const r of result.reasons) out(`  ${r}\n`);
     for (const n of result.notes) out(`  note: ${n}\n`);
+    if (result.label_v2) out(`label definition version 2: ${result.label_v2.label} (report only: the verdict above is version 1's, and nothing here changes it)\n${result.label_v2.reasons.map((r) => `  ${r}\n`).join("")}`);
     if (result.verdict === "TESTED" && result.suggestedTest && result.suggestedCheck) out(`\n${LINE_RULE} For the next one, read this pull request's test and put it in the issue, as this:\n\n${pasteLines(result.suggestedTest, result.suggestedCheck).join("\n")}\n`);
   }
   return exitCodeFor(result);
