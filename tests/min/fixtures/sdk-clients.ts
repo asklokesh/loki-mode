@@ -139,6 +139,50 @@ const dead = seen.filter((r) => /\/api\/(projects|sessions|v2\/tenants|v2\/api-k
 if (dead.length) fail("refused methods send no request", dead.slice(0, 5).join(", ")); else pass("refused methods send no request");
 const legacyOnly = seen.filter((r) => /^GET \/api\/v2\/audit$/.test(r));
 if (legacyOnly.length) fail("audit goes to /v1/audit", legacyOnly.join(", ")); else pass("audit goes to /v1/audit");
+
+// The promise in sdk/api-v1.json (#999): the server answers every frozen route with every frozen field in its type, each SDK calls no route outside it,
+// and each SDK method it names was seen calling its route.
+type Shape = string | Shape[] | { [k: string]: Shape };
+type Route = { method: string; path: string; query: string[]; answer: Shape };
+const contract = (await Bun.file(join(ROOT, "sdk/api-v1.json")).json()) as { routes: Route[] };
+/** The first place where `got` breaks `want`, or null. A "?" type may be null; a field that is absent never passes. */
+function breaks(want: Shape, got: unknown, at: string): string | null {
+  if (typeof want === "string") {
+    const type = want.replace("?", "");
+    const fine = got === null ? want.endsWith("?") : typeof got === type;
+    return fine ? null : `${at} is ${got === undefined ? "missing" : got === null ? "null" : typeof got}, promised ${want}`;
+  }
+  if (Array.isArray(want)) {
+    if (!Array.isArray(got)) return `${at} is not a list`;
+    if (got.length === 0) return `${at} is empty, so its fields were not checked`;
+    return got.map((g, i) => breaks(want[0]!, g, `${at}[${i}]`)).find((x) => x !== null) ?? null;
+  }
+  if (got === null || typeof got !== "object") return `${at || "the answer"} is not an object`;
+  return Object.entries(want).map(([k, w]) => breaks(w, (got as Record<string, unknown>)[k], at ? `${at}.${k}` : k)).find((x) => x !== null) ?? null;
+}
+const settings: Record<string, string> = { limit: "2", cursor: "0", after: "0" };
+for (const r of contract.routes) {
+  const path = r.path.replace("{id}", "q:r1").replace("{source}", "q").replace("{run}", "r1");
+  for (const query of ["", ...(r.query.length > 0 ? [`?${r.query.map((k) => `${k}=${settings[k]}`).join("&")}`] : [])]) {
+    const res = await t.app.fetch(new Request(`${url}${path}${query}`, { method: r.method, headers: { authorization: `Bearer ${TOKEN}` } }));
+    const why = res.status === 200 ? breaks(r.answer, await res.json(), "") : `status ${res.status}`;
+    if (why === null) pass(`the frozen answer of ${r.method} ${r.path}${query === "" ? "" : ` with ${r.query.join(" and ")}`}`);
+    else fail(`the frozen answer of ${r.method} ${r.path}`, why);
+  }
+}
+const pattern = (r: Route): RegExp => new RegExp(`^${r.method} ${r.path.replace(/\{\w+\}/g, "[^/]+")}$`);
+const outside = [...new Set(seen)].filter((s) => s !== "POST /v1/ingest" /* this driver's own setup */ && !contract.routes.some((r) => pattern(r).test(s)));
+if (outside.length > 0) fail("the SDKs call only frozen routes", outside.join(", "));
+else pass("the SDKs call only frozen routes");
+const unused = contract.routes.filter((r) => !seen.some((s) => pattern(r).test(s))).map((r) => r.path);
+if (unused.length > 0) fail("both SDKs together call every frozen route", unused.join(", "));
+else pass("both SDKs together call every frozen route");
+const page = await Bun.file(join(ROOT, "docs/api-runs-v1.md")).text();
+const names = (want: Shape, at: string): string[] => (Array.isArray(want) ? names(want[0]!, `${at}[]`) : typeof want === "object" ? Object.entries(want).flatMap(([k, w]) => names(w, at ? `${at}.${k}` : k)) : [at]);
+const undocumented = contract.routes.flatMap((r) => [...(page.includes(r.path) ? [] : [r.path]), ...(r.path === "/v1/runs/{id}" ? [] : names(r.answer, "").filter((f) => !page.includes(`\`${f}\``)))]);
+if (undocumented.length > 0) fail("docs/api-runs-v1.md names every frozen route and field", undocumented.join(", "));
+else pass("docs/api-runs-v1.md names every frozen route and field");
+
 srv.stop(true);
 process.stdout.write(`${out.join("\n")}\n`);
 process.exit(0);

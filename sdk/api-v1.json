@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "about": "What the Control Plane promises to the SDKs. Frozen: a field named here keeps its name, place and type for as long as /v1 is served, and an answer may gain fields. The rule and the words are in docs/api-runs-v1.md; tests/min/sdk-clients.sh holds the server to it.",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v1/runs",
+      "query": ["limit", "cursor"],
+      "used_by": ["list_runs", "listRuns"],
+      "answer": {
+        "runs": [{ "source_id": "string", "run_id": "string", "origin_repo": "string?", "status": "string", "verdict": "string?", "effective_verdict": "string?", "provider": "string?", "model": "string?", "started_at": "string", "ended_at": "string?", "title": "string?", "pr_url": "string?", "cost_usd": "number?" }],
+        "next_cursor": "string?"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/{id}",
+      "query": [],
+      "used_by": ["get_run", "getRun"],
+      "answer": { "source_id": "string", "run_id": "string", "origin_repo": "string?", "status": "string", "verdict": "string?", "effective_verdict": "string?", "provider": "string?", "model": "string?", "started_at": "string", "ended_at": "string?", "title": "string?", "pr_url": "string?", "cost_usd": "number?" }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/{source}/{run}/events",
+      "query": ["limit", "after"],
+      "used_by": ["get_run_timeline", "getRunTimeline"],
+      "answer": { "events": [{ "seq": "number", "ts": "string", "type": "string", "stage": "string?", "data": "object" }], "next_after": "number?", "has_more": "boolean" }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/audit",
+      "query": ["limit", "cursor"],
+      "used_by": ["query_audit", "queryAudit"],
+      "answer": { "actions": [{ "ts": "string", "actor": "string?", "kind": "string", "target": "string?", "result": "string" }], "next_cursor": "string?" }
+    },
+    { "method": "GET", "path": "/v1/stats", "query": [], "used_by": ["get_status", "getStatus"], "answer": { "runs_running": "number" } },
+    { "method": "GET", "path": "/health", "query": [], "used_by": ["get_status", "getStatus"], "answer": { "service": "string", "version": "string" } }
+  ]
+}
