@@ -63,6 +63,9 @@
 #   27. registry.ts renderHelp: drop the "Start here: loki doctor --fix" line: the first-screen hint check fails.
 #   28. bin/loki: make `edit` exit 2: the old-names-still-run check fails.
 #   29. bin/loki (#759): drop the `--` stop from the --verbose banner scan: the start --brief=--verbose route check fails.
+#   First label (#923): on a machine that never ran Loki, doctor and the run say how long it has been, the run that gives the first label says the total, and
+#              nothing is printed after it, in CI, or on a machine that ran Loki before. docs/QUICKSTART.md gives the four commands.
+#   30. util/first_label.ts open(): drop the USED check: the upgraded-machine check fails.
 # No network, no model, no real key: the fake key never leaves the machine (stubs answer every call).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -625,5 +628,27 @@ const d = await import(process.argv[1]); const a = d.claudeAuthStatusAnswer("cla
 const l = d.evaluateClaudeLogin(a.loggedIn, d.claudeSignInNote(a, process.env)); console.log(l.status + " " + l.line);' "$ROOT/loki-ts/src/commands/doctor.ts" 2>&1)"
 has "RM6 doctor row: 30 days left stays a plain pass" "$r" "pass Claude CLI is logged in (subscription/OAuth login)"
 # RM6 end
+
+# ---------------------------------------------------------------------------
+echo "TEST: newcomer path (from a fresh install to the first label)"
+FL="$(bun -e '
+const { mkdtempSync, mkdirSync, readFileSync } = await import("node:fs"); const { join } = await import("node:path");
+const f = await import(process.argv[1] + "/loki-ts/src/util/first_label.ts"), T = process.argv[2];
+const home = () => mkdtempSync(join(T, "fl-")), root = join(home(), "node_modules", "loki-mode"); mkdirSync(root, { recursive: true });
+const t0 = (await import("node:fs")).statSync(root).birthtimeMs, out = [];
+const env = { HOME: home() }, at = (s) => ({ env, root, now: t0 + s * 1000 });
+f.startFirstRunClock(at(20)); mkdirSync(join(env.HOME, ".loki", "keys")); // the command made its own files after the clock started
+out.push(f.firstRunStep("doctor", "Next: x", at(95)), f.firstRunStep("run started", "Y.", at(130)), f.firstLabelLine("CANCELLED", at(200)), f.firstLabelLine("TESTED", at(552)), f.firstLabelLine("VERIFIED", at(700)), f.firstRunStep("doctor", "Z", at(800)));
+const kept = JSON.parse(readFileSync(join(env.HOME, ".loki", "first-label.json"), "utf8"));
+out.push([kept.label, kept.seconds, kept.steps.length].join(","));
+const used = { HOME: home() }; mkdirSync(join(used.HOME, ".loki", "repos"), { recursive: true });
+out.push(f.firstRunStep("doctor", "Z", { env: used, root, now: t0 + 5000 }), f.firstRunStep("doctor", "Z", { env: { HOME: home(), CI: "true" }, root, now: t0 + 5000 }));
+out.push(f.firstRunStep("doctor", "Z", { env: { HOME: home() }, root: T, now: t0 + 5000 }));
+console.log(out.join("|"));' "$ROOT" "$T" 2>&1)"
+[ "$FL" = "First run: 1 min 35 s since the install. Next: x|First run: 2 min 10 s since the install. Y.||First label: TESTED, 9 min 12 s after the install.|||TESTED,552,2|||First run: 0 s since your first Loki command. Z" ] \
+    && ok "first label: each step says the time so far, the first label says the total and only once; nothing in CI or on a machine that ran Loki before" || bad "first label: $FL"
+flh="$T/fl-doctor"; mkdir -p "$flh"; fl_out="$(cd "$T" && env -u CI HOME="$flh" bun "$ROOT/loki-ts/src/cli.ts" doctor 2>/dev/null | tail -1)"
+case "$fl_out" in "First run: "*" since your first Loki command. "*) ok "first label: loki doctor on a new machine ends with the time so far and what is next" ;; *) bad "first label: doctor ended with: $fl_out" ;; esac
+grep -q "loki doctor --fix" "$ROOT/docs/QUICKSTART.md" && grep -q "loki tour --live" "$ROOT/docs/QUICKSTART.md" && grep -q "first label in 15 minutes" "$ROOT/docs/QUICKSTART.md" && ok "first label: docs/QUICKSTART.md gives the path" || bad "first label: the path is not in docs/QUICKSTART.md"
 
 finish

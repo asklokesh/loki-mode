@@ -1,5 +1,20 @@
 # First hour
 
+**To your first label in 15 minutes.** Four commands, on a machine that has never had Loki:
+
+```bash
+npm install -g loki-mode        # 1. install
+loki doctor --fix               # 2. what is missing, with the command for each thing
+loki tour --live                # 3. a tiny real fix in a temporary repository; it asks before it spends, at most $2
+loki start owner/repo#123       # 4. or: an issue of your own
+```
+
+Step 3 or step 4 gives the first label: VERIFIED, TESTED, NOT PROVEN or FAILED. On a first run each step prints how long it has been since the install, and
+the run that gives the first label prints the total (`First label: TESTED, 9 min 12 s after the install.`). The times stay on your machine, in
+`~/.loki/first-label.json`. After the first label nothing more is printed.
+
+Fifteen minutes is the target; nobody outside the project has been timed yet. If a step stops you, `loki doctor` names the fix.
+
 One page: install, check, run, read the result, verify it. Everything else is in the [user guide](v10/GUIDE.md), and every command is in the [CLI reference](CLI-REFERENCE.md).
 
 ## 1. Install

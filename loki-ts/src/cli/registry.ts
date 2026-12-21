@@ -435,6 +435,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   // ---- Documented features (release notes 11.213.0 to 11.216.1, and 11.250.0) ----
   feat("The Loki verify check says the first error the test runner printed, and carries its result for programs", "loki verify-pr", realRun("11.250.0 candidate: 22 public pull requests whose tests failed in the container, each with its first error")),
   feat("What the Loki verify check would have said about the last merged pull requests of a repository: its wrong-hold rate and its NOT PROVEN rate", "loki verify-pr --history N", codeOnly("Tested on three made-up pull requests. No repository's history has been replayed yet.")),
+  feat("On a new machine each step says how long it has been since the install, and the first run that gives a label says the total", "loki doctor, loki tour --live, loki start", codeOnly("Tested with a made-up clock. No person has been timed on a fresh machine yet.")),
   feat("One record per repository, found from its remote and shared by every clone", "~/.loki/repos/<host>/<owner>/<name>", realRun("three runs from different folders appended to one record")),
   feat("A start outside a checkout runs in a worktree based on the remote default branch, never on local commits", "loki start owner/repo#N", realRun("each real run named the origin commit it started from")),
   feat("The worktree is removed at the end once the pull request holds the work", "loki start owner/repo#N", realRun("removed at the end of three real runs")),

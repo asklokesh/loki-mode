@@ -2,6 +2,15 @@
 
 Release steps and local CI details for maintainers.
 
+## Timing a first run with testers (#923)
+
+The bar is 5 of 7 people reaching a label within 15 minutes, on machines that have never had Loki, following `docs/QUICKSTART.md` with nobody helping. No tester has been timed yet.
+
+1. Give each person the link to `docs/QUICKSTART.md` and nothing else. Do not answer questions until they stop.
+2. Afterwards take `~/.loki/first-label.json` from their machine: `seconds`, `label`, and the time of each step.
+3. Write one row per person on issue #923: machine and system, step 3 or step 4, total time, label, where they got stuck, and the issue or fix for it.
+4. Every step that stopped someone gets a fix or an issue before launch. A person who gave up counts as not reached; nobody is dropped from the count.
+
 ## Local CI Before Every Push
 
 `bash scripts/local-ci.sh` runs the hermetic tests under `tests/min/` (see `docs/TESTING.md`); it
