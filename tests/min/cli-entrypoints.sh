@@ -953,4 +953,16 @@ ob="$(run bin/loki onboard 2>&1 </dev/null)"; ob_h="$(run bin/loki onboard --hel
 case "$ob$ob_h" in *"needs the Bun runtime"*) bad "loki onboard tells a person who has Bun to install Bun" ;; *"loki onboard pr"*) ok "loki onboard and loki onboard --help print the one true sentence (the tour was removed; use loki onboard pr)" ;; *) bad "loki onboard printed: $ob" ;; esac
 # ---- LANE 9 legs end ----
 
+# ---- LAUNCH lane legs (#856) ----
+# #856: loki receipt show with no run id prints the newest sealed receipt in this folder, the first row of loki receipt list.
+# Plant: in loki-ts/src/commands/proof.ts showProof, drop the `?? receiptRows()[0]?.id` fallback; the no-id call says Missing run id again.
+mkdir -p "$T/rs856/.loki/runs/e10-old" "$T/rs856/.loki/runs/e10-new"
+printf '{"run_id":"e10-old","verdict":"PARTIAL"}\n' > "$T/rs856/.loki/runs/e10-old/receipt.json"; touch -t 202601010000 "$T/rs856/.loki/runs/e10-old/receipt.json"
+printf '{"run_id":"e10-new","verdict":"VERIFIED"}\n' > "$T/rs856/.loki/runs/e10-new/receipt.json"; touch -t 202602010000 "$T/rs856/.loki/runs/e10-new/receipt.json"
+rs_o="$(ht "$T/rs856" '"$L" receipt show --json')"; rs_l="$(ht "$T/rs856" '"$L" receipt list --json')"
+[[ "$rs_o" == *'"run_id":"e10-new"'*$'\nrc=0' ]] && [[ "$rs_l" == *'"id": "e10-new"'* ]] && ok "receipt show with no run id prints the newest sealed receipt (the first row of receipt list)" || bad "receipt show with no id: $rs_o"
+rs_e="$(ht "$T/rs856-empty" '"$L" receipt show')"; mkdir -p "$T/rs856-empty"; rs_e="$(ht "$T/rs856-empty" '"$L" receipt show')"
+[[ "$rs_e" == *"Missing run id"*$'\nrc=2' ]] && ok "receipt show with no run id and no receipts still says Missing run id (exit 2)" || bad "receipt show with no receipts: $rs_e"
+# ---- LAUNCH lane legs end ----
+
 finish
