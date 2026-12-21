@@ -82,7 +82,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | next | autonomy/loki | FOLD | code only | Guided flow | loki status |
 | logs | autonomy/loki | FOLD | code only | Engine-neutral | loki status |
 | ship | autonomy/loki | REMOVED |  | Delivery | Use: loki deploy |
-| deploy | autonomy/loki | KEEP | code only | Delivery |  |
+| deploy | loki-ts/src/cli.ts | KEEP | code only | Delivery |  |
 | import | autonomy/loki | REMOVED |  | Spec intake | Use: loki start <ref or file> |
 | github | autonomy/loki | HIDE | code only | Integration |  |
 | issue | autonomy/loki | REMOVED |  | Issue-mode | Use: loki start owner/repo#N |
@@ -136,7 +136,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | grill | autonomy/loki | FOLD | code only | Legacy PRD flow | loki start <PRD> --dry-run |
 | spec | autonomy/loki | FOLD | code only | Legacy PRD flow | loki start <PRD> --dry-run |
 | backlog | autonomy/loki | FOLD | code only | Drives legacy RARV per issue | LOKI_START_PARALLEL=K loki start owner/repo --label L |
-| workspace | autonomy/loki | HIDE | code only | Control Plane spawns workspace run; users get it via start --workspace |  |
+| workspace | loki-ts/src/cli.ts | HIDE | code only | Control Plane spawns workspace run; users get it via start --workspace |  |
 | council | autonomy/loki | REMOVED |  | Legacy RARV gate | It drove the removed legacy loop; use: loki start "<goal>" |
 | compound | autonomy/loki | REMOVED |  | Legacy memory pipeline | It drove the removed legacy loop; use: loki start "<goal>" |
 | cluster | autonomy/loki | REMOVED |  | Legacy RARV | It drove the removed legacy loop; use: loki start "<goal>" |

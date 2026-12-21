@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v12.1.0 - Any model, checked the same way: stricter proof, a container for every other agent, and an install about a fifth the size
+
+This release went out before its full tests. The Evidence section below says what was run on it and what was not.
+
+### What is better
+- **The four labels say what they mean.** PARTIAL is now NOT PROVEN, and READY FOR REVIEW is now TESTED. Every hold names the rule, and the check that failed or the question for you. Older results are still read. [evidence: suite]
+- **It is harder to get VERIFIED wrongly.** A change to the files that decide how tests run is listed and needs a person. A test that only shows a name is new does not count. The label also has to hold on your change merged with its target branch. [evidence: code only, not run]
+- **A test that reaches the code only over HTTP now counts as proof,** when it ran the lines that changed (#873). [evidence: code only, not run]
+- **A comment-only change is judged by an independent check of its words.** Before, a wrong one could read VERIFIED (#820, #826). [evidence: suite]
+- **Two starts that should not cost money no longer do:** a request already met by one place in the code (#874), and a review reply that asks for nothing (#875). [evidence: suite]
+- **Every agent goes through one contract.** Claude Code, the Agent SDK and opencode are scored on the same scripted cases, planted fake logins among them. [evidence: code only, not run]
+- **opencode sessions run only in a container.** It holds your repository and that model's own key, with no home folder and no other login, and reaches only the hosts it needs. [evidence: code only, not run]
+- **Opus 5.6 and Sonnet 5.6 are in the model list** with their prices. The models that decide a label stay where they were (#1052). [evidence: code only, not run]
+- **Every run says what built it:** the agent and its version, the model, where the code was sent, and how the session was confined. The Hub shows it on each row. [evidence: code only, not run]
+- **Deploy is its own step.** It runs after every build and check session has ended, and only that step holds the deploy login. Deploy and workspaces no longer go through the old shell program. [evidence: code only, not run]
+- **The default install went from 583 MB to 125 MB.** Loki uses the Claude Code you already have. A machine without one fetches the agent once, on first use. [evidence: real run]
+- **Fewer secrets can leave.** Every text the engine and the Hub send to a model passes one masking step, and a check fails when a new way out skips it (#741). [evidence: suite]
+
+### Upgrading: what changes for you
+- A script that looks for PARTIAL or READY FOR REVIEW needs NOT PROVEN (`NOT_PROVEN` in JSON) or TESTED. [evidence: suite]
+- opencode needs Docker or another container program. Without one, Loki refuses with one line and runs nothing. [evidence: code only, not run]
+- The `loki-seal` plugin prints TESTED, NOT PROVEN or FAILED with the grade local, and never VERIFIED: it runs inside the session that writes the code. [evidence: suite]
+
+### Not shown yet
+- opencode has not been run on a real issue in this release. [evidence: code only, not run]
+- The shell commands that call Claude directly (migrate, docs, agent, review, quickstart) do not use the new masking step yet. [evidence: code only, not run]
+
+### Truth meter
+- Truth meter: not measured on this candidate (41d6f65d5); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (41d6f65d5).
+- False VERIFIED set: not run on this candidate (41d6f65d5).
+- Blind score: not run on this candidate (41d6f65d5).
+- Prediction file: yes, 3 gate(s) with their bars written as counts, committed on 41d6f65d5; bars still owed for gate C1, C2, app.
+- Real runs: not run on this candidate (none recorded for v12.1.0).
+- This release went out before its tests. The full suite, the label replay and the real cases run after it, and what they find is fixed in a later release.
+
 ## v12.0.0 - One change, one record: a second start goes on where the first one stopped, and nothing is built twice
 
 ### What is better
