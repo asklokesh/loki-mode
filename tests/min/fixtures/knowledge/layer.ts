@@ -385,6 +385,19 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   anew.close();
   const fresh = JSON.parse((await (await call(hub.app, ask)).json()).result.content[0].text);
   cell("the_hub_reads_the_index_that_is_there_now", !fresh.notes.some((x: string) => x.includes("has no index yet")) && fresh.code.length === 2, fresh);
+  // the stdio bridge an agent starts (loki knowledge mcp), as a process of its own against this Hub
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r, srv) => hub.app.fetch(r, srv) });
+  const bridgeEnv = { ...env, LOKI_CONTROL_URL: `http://127.0.0.1:${server.port}`, LOKI_CONTROL_TOKEN: "t0ken" };
+  put(tmp, { "kl/bridge.ts": `const { runLayer } = await import(${JSON.stringify(join(src, "commands/knowledge.ts"))});\nprocess.exit(await runLayer(["mcp"], ${JSON.stringify(bridgeEnv)}));\n` });
+  const bridge = Bun.spawn([process.execPath, "--no-env-file", "--config=/dev/null", join(tmp, "kl/bridge.ts")], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const hello = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } };
+  bridge.stdin.write([hello, { jsonrpc: "2.0", method: "notifications/initialized" }, { ...ask, id: 2 }].map((m) => `${JSON.stringify(m)}\n`).join(""));
+  bridge.stdin.end();
+  const said = (await new Response(bridge.stdout).text()).trim().split("\n");
+  const complaint = await new Response(bridge.stderr).text();
+  server.stop(true);
+  const back = said.filter(Boolean).map((l) => JSON.parse(l));
+  cell("the_stdio_bridge_answers_an_agent_through_the_hub", back.length === 2 && back[0].id === 1 && back[0].result.serverInfo.name === "loki-knowledge" && back[1].id === 2 && JSON.parse(back[1].result.content[0].text).code.length === 2 && !said.join("").includes("t0ken"), [said, complaint]);
   hub.close();
   const open = createApp({ dbPath: ":memory:", token: "t0ken", loopbackOnly: false, repoDir: tmp });
   cell("a_hub_open_to_the_network_has_no_knowledge_service", (await call(open.app, ask)).status === 404);
