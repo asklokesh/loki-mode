@@ -6503,4 +6503,163 @@ L4ST="$(cd "$L4D/repo" && bash "$ROOT/bin/loki" status 2>&1)"
 # ---- LANE 9 legs (12.0.0) begin ----
 # ---- LANE 9 legs (12.0.0) end ----
 
+# ---- LAUNCH lane legs (#910, #911, #912, #914) begin ----
+# App proof (features/app_proof.ts, features/app_safety.ts, commands/app_proof.ts), no model and no network: a stub checker session answers with one script per
+# line, the app is a stub HTTP server in this process, the live link is a second stub server. Legs: E1 a three-line brief end to end (every line shown, a recording
+# per line, each script fails with its routes stubbed out, the statement names the proof kind and the start); E2 a script that asserts nothing passes with its
+# routes stubbed out, so its line is not shown and the label follows (#911); E3 a line with no script is not runnable, a line the app cannot do is not shown;
+# E4 a line with no route named is never seen to fail; L1, L2, L3 the live link: a line that holds here and not there is not shown on the live link and holds
+# the label (#914); S0 to S5 the safety list, one planted case per item and a clean app (#912); H1 the Hub's artifact allowlist serves the record and each
+# line's script and recording; C1 to C3 the real command.
+# Plants: app_proof.ts stubbedApp hit() always false (E1 reads PARTIAL and every stub column "passes"); lineState ignores a stub that passes (E2 reads VERIFIED);
+# labelOf counts not_runnable as shown (E3 reads VERIFIED); rerunLive passes null for live (L1 reads VERIFIED); app_safety.ts rlsOff returns no findings (S3);
+# openRoutes returns no findings (S2); devDbProd drops the prodHosts comparison (S4 loses .env.development); clientSecrets skips the scan (S1 loses dist/app.js).
+mkdir -p "$T/ap"; cat > "$T/ap.ts" <<'TSEOF'
+import { createServer } from "node:http";
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+const SRC = process.env.AP_SRC!, T = process.env.AP_T!;
+const ap = await import(`${SRC}/features/app_proof.ts`), sf = await import(`${SRC}/features/app_safety.ts`);
+const say = (k: string, v: unknown) => console.log(`${k} ${typeof v === "string" ? v : JSON.stringify(v)}`);
+
+// a stub app: the page, GET and POST /api/todos (list in memory); live = the same without POST
+const mkApp = (withPost: boolean, auth = false) => {
+  const todos: string[] = [];
+  const s = createServer((req, res) => {
+    let body = ""; req.on("data", (c) => (body += c)); req.on("end", () => {
+      const u = (req.url ?? "/").split("?")[0];
+      if (auth && u.startsWith("/api/") && !req.headers.authorization) { res.writeHead(401); res.end("{}"); return; }
+      if (u === "/") { res.writeHead(200, { "content-type": "text/html" }); res.end("<h1>Todo App</h1>"); }
+      else if (u === "/api/health") { res.writeHead(200, { "content-type": "application/json" }); res.end('{"ok":true}'); }
+      else if (u === "/api/todos" && req.method === "GET") { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(todos)); }
+      else if (u === "/api/todos" && req.method === "POST" && withPost) { todos.push(JSON.parse(body || "{}").title ?? "x"); res.writeHead(201, { "content-type": "application/json" }); res.end("{}"); }
+      else { res.writeHead(404); res.end("no"); }
+    });
+  });
+  return new Promise<{ url: string; close: () => void }>((ok) => s.listen(0, "127.0.0.1", () => ok({ url: `http://127.0.0.1:${(s.address() as { port: number }).port}`, close: () => { s.close(); s.closeAllConnections(); } })));
+};
+const SCRIPT = {
+  list: `const r = await fetch(process.env.APP_URL + "/api/todos"); const j = await r.json().catch(() => null); if (r.status === 200 && Array.isArray(j)) { console.log("GET /api/todos 200, a list"); process.exit(0); } console.log("GET /api/todos " + r.status); process.exit(1);`,
+  add: `const u = process.env.APP_URL; const p = await fetch(u + "/api/todos", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "milk" }) }); if (p.status !== 201) { console.log("POST /api/todos " + p.status); process.exit(1); } const l = await (await fetch(u + "/api/todos")).json(); if (l.includes("milk")) { console.log("added milk and read it back"); process.exit(0); } console.log("milk not listed"); process.exit(1);`,
+  page: `const r = await fetch(process.env.APP_URL + "/"); const t = await r.text(); if (r.status === 200 && t.includes("Todo App")) { console.log("the page shows Todo App"); process.exit(0); } console.log("page status " + r.status); process.exit(1);`,
+  nothing: `console.log("looked at nothing"); process.exit(0);`,
+};
+const answer = (rows: unknown[]) => async () => ({ text: JSON.stringify({ lines: rows }), usd: 0, outcome: "ok" });
+const rowsGood = [
+  { n: 1, kind: "http", routes: ["GET /api/todos"], script: SCRIPT.list },
+  { n: 2, kind: "http", routes: ["POST /api/todos"], script: SCRIPT.add },
+  { n: 3, kind: "http", routes: ["GET /"], script: SCRIPT.page },
+];
+const LINES = ["Visitors can list todos", "Visitors can add a todo and see it listed", "The home page shows the title Todo App"];
+const start = { command: "node server.js", result: "started, answers", database: "fresh: only tracked files were checked out" };
+const base = (name: string) => { const d = join(T, name); mkdirSync(d, { recursive: true }); return d; };
+const states = (p: any) => p.lines.map((l: any) => `${l.n}:${l.state}/${l.stub_out.result}`).join(",");
+
+// E1 three-line brief end to end: every line shown, each with a recording, each failing with its routes stubbed out
+const app = await mkApp(true), run1 = base("run1");
+const p1 = await ap.proveLines({ runDir: run1, brief: "a todo app", lines: LINES, url: app.url, call: answer(rowsGood), start, runId: "e10-ap-1", receiptSha256: "a".repeat(64), headSha: "b".repeat(40) });
+say("E1", [p1.label, states(p1), p1.proof_kind, p1.lines.every((l: any) => l.local.recording && existsSync(join(run1, l.local.recording))), p1.start.command].join("|"));
+const rec = JSON.parse(readFileSync(join(run1, "app-proof.json"), "utf8"));
+say("E1b", [rec.schema, rec.receipt_sha256 === "a".repeat(64), rec.lines.length, typeof rec.label_reason].join("|"));
+
+// E2 a script that asserts nothing passes with its routes stubbed out: not shown, and the label follows
+const run2 = base("run2");
+const p2 = await ap.proveLines({ runDir: run2, brief: "a todo app", lines: LINES, url: app.url, call: answer([rowsGood[0], { ...rowsGood[1], script: SCRIPT.nothing }, rowsGood[2]]), start });
+say("E2", [p2.label, states(p2), p2.lines[1].reason, p2.label_reason].join("|"));
+
+// E3 one line with no script and one the app cannot do: not runnable and not shown, each with its reason
+const run3 = base("run3"), noPost = await mkApp(false);
+const p3 = await ap.proveLines({ runDir: run3, brief: "a todo app", lines: LINES, url: noPost.url, call: answer([rowsGood[0], rowsGood[1]]), start });
+say("E3", [p3.label, states(p3), p3.lines[1].reason, p3.lines[2].reason].join("|"));
+
+// E4 a line with no route named is never seen to fail: not shown
+const run4 = base("run4");
+const p4 = await ap.proveLines({ runDir: run4, brief: "x", lines: [LINES[0]], url: app.url, call: answer([{ ...rowsGood[0], routes: [] }]), start });
+say("E4", [p4.label, states(p4), p4.lines[0].reason.slice(0, 40)].join("|"));
+
+// L1 the same scripts on a stand-in for the live link: a line that holds here and not there is not shown on the live link and holds the label
+const live = await mkApp(false), run5 = base("run5");
+const p5 = await ap.proveLines({ runDir: run5, brief: "a todo app", lines: LINES, url: app.url, call: answer(rowsGood), start });
+const r5 = await ap.rerunLive(run5, live.url);
+say("L1", [p5.label, r5.label, states(r5), r5.lines[1].reason, r5.lines[1].live.state, r5.lines.every((l: any) => l.live && existsSync(join(run5, l.live.recording))), r5.url_live === live.url].join("|"));
+const same = await ap.rerunLive(run5, app.url);
+say("L2", [same.label, states(same), same.lines[0].reason].join("|"));
+const none = await ap.rerunLive(base("run-none"), live.url);
+say("L3", String(none));
+
+// S safety: one planted case per list item, and a clean app
+const cleanApp = await mkApp(true, true);
+const mkDir = (name: string, files: Record<string, string>) => { const d = base(name); for (const [f, t] of Object.entries(files)) { mkdirSync(join(d, f, ".."), { recursive: true }); writeFileSync(join(d, f), t); } return d; };
+const tok = "gh" + "p_" + "A1b2C3d4E5".repeat(3) + "F6g7H8";
+const clean = mkDir("safe-clean", { "server.js": 'app.get("/api/todos", () => {});', "supabase/migrations/001.sql": "create table public.notes (id int);\nalter table public.notes enable row level security;", ".env.development": "DATABASE_URL=postgres://u:p@localhost:5432/app", ".env.production": "DATABASE_URL=postgres://u:p@db.real-host.example.com:5432/app", "dist/app.js": "console.log('hello');" });
+const sClean = await sf.safetyCheck({ dir: clean, url: cleanApp.url });
+say("S0", [sClean.ok, sClean.findings.length, sClean.checked.map((c: any) => c.ran).join(",")].join("|"));
+const sSecret = await sf.safetyCheck({ dir: mkDir("safe-secret", { "dist/app.js": `const t = "${tok}";`, ".env": "VITE_SERVICE_ROLE_KEY=abc123" }), url: cleanApp.url });
+say("S1", [sSecret.ok, sSecret.findings.map((f: any) => f.check).join(","), sSecret.findings.map((f: any) => f.where).join(";")].join("|"));
+const sOpen = await sf.safetyCheck({ dir: mkDir("safe-open", { "server.js": 'app.get("/api/todos", () => {});\napp.get("/api/health", () => {});' }), url: app.url, routes: ["GET /api/missing"] });
+say("S2", [sOpen.ok, sOpen.findings.map((f: any) => f.check + ":" + f.where).join(";")].join("|"));
+const sNoUrl = await sf.safetyCheck({ dir: clean });
+say("S2b", [sNoUrl.ok, sNoUrl.checked.find((c: any) => c.check === "open_route").ran, sNoUrl.findings.map((f: any) => f.check).join(",")].join("|"));
+const sRls = await sf.safetyCheck({ dir: mkDir("safe-rls", { "supabase/migrations/001.sql": "create table public.notes (id int);\ncreate table public.secrets (id int);\nalter table public.secrets enable row level security;" }), url: cleanApp.url });
+say("S3", [sRls.ok, sRls.findings.map((f: any) => f.check + ":" + f.where).join(";"), sRls.findings[0]?.plain].join("|"));
+const sDb = await sf.safetyCheck({ dir: mkDir("safe-db", { ".env.production": "DATABASE_URL=postgres://u:p@db.live-host.example.com/app", ".env.development": "DATABASE_URL=postgres://u:p@db.live-host.example.com/app", ".env.local": "DATABASE_URL=postgres://u:p@db.prod-cluster.example.com/app" }), url: cleanApp.url });
+say("S4", [sDb.ok, sDb.findings.map((f: any) => f.check + ":" + f.where).join(";")].join("|"));
+const sNoPg = await sf.safetyCheck({ dir: mkDir("safe-nopg", { "server.js": "x" }), url: cleanApp.url });
+say("S5", [sNoPg.ok, sNoPg.checked.find((c: any) => c.check === "rls_off").note].join("|"));
+// the artifact allowlist the Hub route serves the proof through
+const { NAME } = await import(`${process.env.AP_ROOT}/packages/control-plane/src/server/routes/artifacts.ts`);
+say("H1", [NAME.test("app-proof.json"), NAME.test("app-proof/line-2.stub.log"), NAME.test("app-proof/line-2.live.webm"), NAME.test("app-proof/line-2.mjs"), NAME.test("app-proof/../receipt.json"), NAME.test("app-proof/line-x.local.log"), NAME.test("app-proof/checkout/.env")].join(","));
+
+// F1 the app starts from a clean checkout of the commit with its documented command: untracked files of the working copy (a .env, a database) are not in it
+const sh = await import("node:child_process"), net = await import("node:net");
+const busy = await new Promise<boolean>((ok) => { const c = net.connect(3000, "127.0.0.1"); c.on("connect", () => { c.destroy(); ok(true); }); c.on("error", () => ok(false)); });
+if (busy) say("F1", "skipped: port 3000 is in use on this machine");
+else {
+  const repo = base("fresh-repo"), g = (...a: string[]) => sh.execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a], { cwd: repo, encoding: "utf8" });
+  writeFileSync(join(repo, "package.json"), '{"name":"stubapp","version":"1.0.0","scripts":{"start":"node server.js"}}');
+  writeFileSync(join(repo, "server.js"), 'require("http").createServer((q, r) => { r.writeHead(200); r.end("<h1>Todo App</h1>"); }).listen(Number(process.env.PORT || 3000), "127.0.0.1");');
+  g("init", "-q", "-b", "main"); g("add", "-A"); g("commit", "-q", "-m", "base");
+  writeFileSync(join(repo, ".env"), "SECRET=1"); writeFileSync(join(repo, "app.db"), "data");
+  const head = g("rev-parse", "HEAD").trim(), runD = base("fresh-run"), mod = await import(`${SRC}/commands/app_proof.ts`);
+  const fresh = await mod.startFresh(repo, head, runD, join(T, "fresh-lk"));
+  const body = fresh.url ? await (await fetch(fresh.url)).text() : "";
+  const there = (f: string) => existsSync(join(fresh.dir, f));
+  fresh.stop();
+  await new Promise((r) => setTimeout(r, 1500));
+  const after = await fetch(fresh.url ?? "http://127.0.0.1:3000").then(() => "still up").catch(() => "stopped");
+  say("F1", [fresh.command, body.includes("Todo App"), there("package.json"), there(".env"), there("app.db"), fresh.database.startsWith("fresh:"), after].join("|"));
+}
+app.close(); noPost.close(); live.close(); cleanApp.close();
+TSEOF
+ap_out="$(cd "$ROOT/loki-ts" && AP_SRC="$ROOT/loki-ts/src" AP_ROOT="$ROOT" AP_T="$T/ap" timeout 300 bun "$T/ap.ts" 2>&1)"
+apg() { sed -n "/^$1 /{s/^$1 //p;q;}" <<< "$ap_out"; }
+apeq() { [ "$(apg "$1")" = "$2" ] && ok "$3" || bad "$3: got '$(apg "$1")'"; }
+apeq E1 'VERIFIED|1:shown/fails,2:shown/fails,3:shown/fails|used the running app|true|node server.js' "app proof E1: a three-line brief end to end: all three lines shown, each with a recording, each script failing with its routes stubbed out, the proof kind and the start command in the record"
+apeq E1b 'loki.app_proof/1|true|3|string' "app proof E1: the record is written beside the run, cites the receipt's hash and gives a reason for its label"
+apeq E2 'PARTIAL|1:shown/fails,2:not_shown/passes,3:shown/fails|the script does not detect the missing behaviour|line 2 is not shown: the script does not detect the missing behaviour' "app proof E2 (#911): a script that asserts nothing still passes with its routes stubbed out, so its line is not shown with that reason and the label follows"
+apeq E3 'PARTIAL|1:shown/fails,2:not_shown/not_run,3:not_runnable/not_run|POST /api/todos 404|the checker wrote no script for this line' "app proof E3: a line the app cannot do is not shown with what the app answered, and a line with no script is not runnable"
+apeq E4 'PARTIAL|1:not_shown/not_run|the checker named no route for this line' "app proof E4: a line with no route named is never seen to fail, so it is not shown"
+apeq L1 'VERIFIED|PARTIAL|1:shown/fails,2:not_shown/fails,3:shown/fails|not shown on the live link: POST /api/todos 404|not_shown|true|true' "app proof L1 (#914): a line that holds locally and fails on the live link is not shown on the live link and the label goes from VERIFIED to PARTIAL; each live run has its recording and the link is recorded"
+apeq L2 'VERIFIED|1:shown/fails,2:shown/fails,3:shown/fails|GET /api/todos 200, a list (also on the live link)' "app proof L2: the same scripts on a live link that does everything leave every line shown, and the record says so"
+apeq L3 'null' "app proof L3: a run with no record cannot be run on a live link"
+apeq S0 'true|0|true,true,true,true' "safety list S0: a clean app has no finding and all four checks ran"
+apeq S1 'false|client_secret,client_secret|.env;dist/app.js:1' "safety list S1 (#912): a secret-named variable with a browser-exposed prefix and a token in the built bundle are each found, with the file"
+apeq S2 'false|open_route:GET /api/todos' "safety list S2: a route that returns data to a visitor who has not signed in is found; the health route and a route that answers 404 are not"
+apeq S2b 'false|false|open_route' "safety list S2b: with no running address the open-route check says it did not run, and that blocks"
+case "$(apg S3)" in 'false|rls_off:supabase/migrations/001.sql|table public.notes (made in supabase/migrations/001.sql) has row level security off,'*) ok "safety list S3: a table made with no row level security is found by name and file; one with it on is not" ;; *) bad "safety list S3: $(apg S3)" ;; esac
+apeq S4 'false|dev_db_prod:.env.development;dev_db_prod:.env.local' "safety list S4: a development environment file on the production database host, and one on a host named as production, are found"
+apeq S5 'true|no Postgres database found in this app' "safety list S5: an app with no Postgres database has no row level security check to fail"
+apeq H1 'true,true,true,true,false,false,false' "app proof H1: the Hub's artifact route allows the record, a line's script and its recordings, and nothing outside app-proof/line-N"
+case "$(apg F1)" in skipped*) echo "SKIP: app proof F1 (port 3000 is in use on this machine)" ;; *) apeq F1 'npm start|true|true|false|false|true|stopped' "app proof F1 (#910): the app starts from a clean checkout of the commit with its documented command and answers; the working copy's .env and database are not in it; the stop ends the process it started" ;; esac
+mkdir -p "$T/ap/lk/runs"; cp -R "$T/ap/run1" "$T/ap/lk/runs/e10-ap-1"
+ap_show="$(cd "$T/ap" && LOKI_DIR="$T/ap/lk" LOKI_CONTROL=0 timeout 60 bash "$ROOT/bin/loki" app-proof show e10-ap-1 2>&1; echo "rc=$?")"
+case "$ap_show" in *"App proof: VERIFIED (all 3 lines shown by using the running app)"*"Line 2: shown: Visitors can add a todo and see it listed"*"rc=0") ok "app proof C1: loki app-proof show prints the record of a run, the proof kind and each line, and exits 0 when every line is shown" ;; *) bad "app proof C1: ${ap_show:0:400}" ;; esac
+ap_saf="$(cd "$T/ap" && LOKI_CONTROL=0 timeout 60 bash "$ROOT/bin/loki" app-proof safety "$T/ap/safe-rls" --url http://127.0.0.1:9 2>&1; echo "rc=$?")"
+case "$ap_saf" in *"the preview is NOT published until these are fixed"*"row level security off"*"rc=1") ok "app proof C2: loki app-proof safety names each problem in plain words with its file and exits 1" ;; *) bad "app proof C2: ${ap_saf:0:400}" ;; esac
+mkdir -p "$T/ap/lk2/runs/e10-ap-2"; printf '{"verdict":"VERIFIED","receipt_sha256":"%s","head_sha":"HEAD"}\n' "$(printf '0%.0s' $(seq 1 64))" > "$T/ap/lk2/runs/e10-ap-2/receipt.json"; printf 'The home page shows the title\nA visitor can add an item\n' > "$T/ap/lines.txt"
+ap_run="$(cd "$T/ap" && LOKI_DIR="$T/ap/lk2" LOKI_CONTROL=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ROOT/tests/min/fixtures/e2e/bin/claude" timeout 120 bash "$ROOT/bin/loki" app-proof run e10-ap-2 --url http://127.0.0.1:9 --lines "$T/ap/lines.txt" --no-safety 2>&1; echo "rc=$?")"
+case "$ap_run" in *"App proof: PARTIAL (line 1 is not runnable: the checker wrote no script for this line)"*"Proof kind: used the running app"*"rc=1") ok "app proof C3: loki app-proof run with a checker that writes no script ends PARTIAL with every line not runnable and the reason, exit 1, never VERIFIED" ;; *) bad "app proof C3: ${ap_run:0:500}" ;; esac
+[ -s "$T/ap/lk2/runs/e10-ap-2/app-proof.json" ] && ok "app proof C3: the record is written beside the receipt even when no line could run" || bad "app proof C3: no app-proof.json written"
+# ---- LAUNCH lane legs end ----
+
 finish

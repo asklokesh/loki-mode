@@ -1,0 +1,125 @@
+// `loki app-proof`: show that an app does what its acceptance lines say, by using the running app (features/app_proof.ts), check the safety list that blocks a
+// publish (features/app_safety.ts), and run the kept line scripts again on a live link. New file: this is the one command over those two modules; the run
+// engine (engine10) is not touched, so a record is made after a run, beside its receipt, and cites the receipt's hash.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { appProbe, stopApp } from "../util/app_probe.ts";
+import { lokiDir } from "../util/paths.ts";
+import { readPromise } from "../util/intent_card.ts";
+import { roleModel } from "../util/claude_model.ts";
+import { consultCallFor } from "../features/opus_consult.ts";
+import { APP_PROOF_DIR, proofText, proveLines, readRecord, rerunLive, labelOf, type AppProof, type ProveOptions } from "../features/app_proof.ts";
+import { safetyCheck, safetyText } from "../features/app_safety.ts";
+
+export const APP_PROOF_HELP = `loki app-proof - show that an app does what its acceptance lines say, by using the running app
+
+Usage:
+  loki app-proof run [<run-id>] [--url URL] [--live-url URL] [--lines FILE] [--brief TEXT] [--no-safety]
+  loki app-proof safety [<folder>] [--url URL]
+  loki app-proof rerun [<run-id>] --live-url URL
+  loki app-proof show [<run-id>]
+
+run      Starts the app from a clean checkout of the run's commit with its documented command (or uses --url), has a checker session that did not build
+         it write one script per acceptance line, runs each script and keeps a recording per line, runs each again with the line's routes stubbed out (a
+         script that still passes there proves nothing), and writes .loki/runs/<run-id>/app-proof.json beside the receipt. Each line ends shown, not shown or
+         not runnable, with the reason; the label follows the lines only. Exit 0 when every line is shown, 1 otherwise.
+safety   The fixed list run before any preview is published: a secret in what the browser downloads, a route that returns data to a visitor who has not
+         signed in (needs --url), row level security off on a Postgres database, a development database pointed at production. Exit 1 on any finding.
+rerun    Runs the kept scripts again against a live link. A line that held locally and not there is "not shown on the live link" and holds the label.
+show     Prints the record of a run.
+
+Lines come from the run's promise list, else its receipt, else --lines (one per line). The checker call is a model call on the test role model.
+`;
+
+type Inject = { call?: ProveOptions["call"]; start?: typeof startFresh; cwd?: string; out?: (s: string) => void; err?: (s: string) => void };
+
+function newestRun(runs: string): string | null {
+  let best: { id: string; t: number } | null = null;
+  try { for (const id of readdirSync(runs)) { const p = join(runs, id, "receipt.json"); try { const t = statSync(p).mtimeMs; if (!best || t > best.t) best = { id, t }; } catch { /* no receipt */ } } } catch { /* no runs */ }
+  return best?.id ?? null;
+}
+const jsonOf = (p: string): Record<string, unknown> | null => { try { const v: unknown = JSON.parse(readFileSync(p, "utf8")); return v && typeof v === "object" ? v as Record<string, unknown> : null; } catch { return null; } };
+
+export interface FreshApp { url: string | null; command: string; result: string; database: string; dir: string; stop: () => void }
+/** The app started from a clean checkout of `head` (tracked files only: none of the working copy's data files, environment files or database) with its documented command. */
+export async function startFresh(repoDir: string, head: string, runDir: string, lokiRoot: string): Promise<FreshApp> {
+  const dir = join(runDir, APP_PROOF_DIR, "checkout"); mkdirSync(dir, { recursive: true });
+  const x = spawnSync("sh", ["-c", 'git -C "$0" archive "$1" | tar -x -C "$2"', repoDir, head, dir], { encoding: "utf8", timeout: 120_000 });
+  const tracked = spawnSync("git", ["-C", repoDir, "ls-tree", "-r", "--name-only", head], { encoding: "utf8", timeout: 30_000 }).stdout?.split("\n").filter((f) => /\.(db|sqlite3?)$/i.test(f)) ?? [];
+  const database = tracked.length ? `not fresh: the repository tracks database file${tracked.length === 1 ? "" : "s"} ${tracked.slice(0, 3).join(", ")}` : "fresh: only tracked files were checked out, with no data file, environment file or database from the working copy";
+  if (x.status !== 0) return { url: null, command: "", result: `the clean checkout of ${head.slice(0, 12)} failed: ${String(x.stderr).trim().slice(0, 200)}`, database, dir, stop: () => undefined };
+  const probe = await appProbe(dir, lokiRoot, { skipStop: true });
+  const det = jsonOf(join(dir, ".loki", "app-runner", "detection.json")), command = typeof det?.["command"] === "string" ? det["command"] : "";
+  const boot = probe.checks.find((c) => c.name === "app boot"), http = probe.checks.find((c) => c.name === "http probe");
+  const ok = boot?.result === "pass" && http?.result === "pass" && !!probe.url;
+  const result = ok ? `started, answers at ${probe.url}` : `did not start: ${boot?.reason ?? "no result"}${http && http.result !== "pass" ? `; ${http.reason ?? ""}` : ""}`.slice(0, 300);
+  return { url: ok ? probe.url : null, command, result, database, dir, stop: () => stopApp(dir) };
+}
+
+export async function runAppProof(args: readonly string[], d: Inject = {}): Promise<number> {
+  const out = d.out ?? ((s: string) => void process.stdout.write(s)), err = d.err ?? ((s: string) => void process.stderr.write(s));
+  const sub = args[0] ?? "";
+  if (sub === "" || sub === "--help" || sub === "-h" || sub === "help") { out(APP_PROOF_HELP); return sub === "" ? 2 : 0; }
+  if (!["run", "safety", "rerun", "show"].includes(sub)) { err(`Unknown subcommand: ${sub}\nRun 'loki app-proof --help' for usage.\n`); return 2; }
+  const opt: Record<string, string> = {}, pos: string[] = [], flags = new Set<string>();
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i]!;
+    if (["--url", "--live-url", "--lines", "--brief"].includes(a)) { const v = args[++i]; if (!v || v.startsWith("--")) { err(`loki app-proof: ${a} needs a value\n`); return 2; } opt[a] = v; }
+    else if (a === "--no-safety") flags.add(a);
+    else if (a.startsWith("--")) { err(`Unknown option: ${a}\nRun 'loki app-proof --help' for usage.\n`); return 2; }
+    else pos.push(a);
+  }
+  const cwd = d.cwd ?? process.cwd(), lokiRoot = lokiDir(), runs = join(lokiRoot, "runs");
+  if (sub === "safety") {
+    const r = await safetyCheck({ dir: resolve(cwd, pos[0] ?? "."), url: opt["--url"] ?? null });
+    for (const l of safetyText(r)) out(`${l}\n`);
+    return r.ok ? 0 : 1;
+  }
+  const id = pos[0] ?? newestRun(runs);
+  if (!id || !existsSync(join(runs, id))) { err(id ? `No run ${id} in ${runs}\n` : "No run with a receipt in this folder; pass a run id.\n"); return 66; }
+  const runDir = join(runs, id);
+  if (sub === "show") {
+    const p = readRecord(runDir);
+    if (!p) { err(`No app proof for run ${id}. Make one with: loki app-proof run ${id}\n`); return 66; }
+    for (const l of proofText(p)) out(`${l}\n`);
+    return p.label === "VERIFIED" ? 0 : 1;
+  }
+  if (sub === "rerun") {
+    if (!opt["--live-url"]) { err("loki app-proof rerun needs --live-url URL\n"); return 2; }
+    const p = await rerunLive(runDir, opt["--live-url"]);
+    if (!p) { err(`No app proof for run ${id}. Make one with: loki app-proof run ${id}\n`); return 66; }
+    for (const l of proofText(p)) out(`${l}\n`);
+    return p.label === "VERIFIED" ? 0 : 1;
+  }
+  // run
+  const receipt = jsonOf(join(runDir, "receipt.json"));
+  const fromFile = opt["--lines"] ? readFileSync(resolve(cwd, opt["--lines"]), "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : null;
+  const fromReceipt = Array.isArray(receipt?.["issue_acceptance"]) ? (receipt["issue_acceptance"] as { line?: unknown }[]).flatMap((r) => (typeof r.line === "string" ? [r.line] : [])) : [];
+  const promised = readPromise(runDir)?.lines.map((l) => l.line).filter(Boolean) ?? [];
+  const useLines = fromFile ?? (promised.length ? promised : fromReceipt);
+  if (useLines.length === 0) { err(`Run ${id} has no acceptance lines (no promise list, none in the receipt). Pass them with --lines FILE, one per line.\n`); return 2; }
+  const taskFile = join(runDir, "task.md"), brief = opt["--brief"] ?? (existsSync(taskFile) ? readFileSync(taskFile, "utf8") : useLines.join("\n"));
+  const head = typeof receipt?.["head_sha"] === "string" ? receipt["head_sha"] : "HEAD";
+  let url = opt["--url"] ?? null, start = { command: "given by --url", result: url ? `used the address ${url}` : "", database: "not started by Loki: the address was given" }, app: FreshApp | null = null;
+  if (!url) {
+    app = await (d.start ?? startFresh)(cwd, head, runDir, lokiRoot);
+    url = app.url; start = { command: app.command, result: app.result, database: app.database };
+  }
+  try {
+    if (!url) {
+      const lines0 = useLines.map((line, i) => ({ n: i + 1, state: "not_runnable" as const, reason: `the app did not start from a clean checkout: ${start.result}`, line }));
+      err(`The app did not start from a clean checkout with its documented command (${start.command || "none found"}): ${start.result}\n`);
+      const l = labelOf(lines0);
+      out(`App proof: ${l.label} (${l.label_reason})\n`);
+      return 1;
+    }
+    const model = roleModel("test", process.env) ?? "sonnet";
+    const call = d.call ?? consultCallFor(model, lokiRoot, process.env, 180_000, { maxTokens: 12_000, thinking: "off", role: "test" });
+    const safety = flags.has("--no-safety") ? null : await safetyCheck({ dir: app ? app.dir : cwd, url });
+    const p: AppProof = await proveLines({ runDir, brief, lines: useLines, url, liveUrl: opt["--live-url"] ?? null, call, start, runId: id, receiptSha256: typeof receipt?.["receipt_sha256"] === "string" ? receipt["receipt_sha256"] : null, headSha: head === "HEAD" ? null : head, safety });
+    for (const l of proofText(p)) out(`${l}\n`);
+    out(`Record: ${join(runDir, "app-proof.json")}\n`);
+    return p.label === "VERIFIED" ? 0 : 1;
+  } finally { app?.stop(); }
+}

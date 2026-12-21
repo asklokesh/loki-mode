@@ -1,0 +1,235 @@
+// #910, #911, #914: proof that an app does what its acceptance lines say, by using the running app. A checker session that did not build the app is given the
+// brief, the frozen acceptance lines and the running app's address, and writes one script per line (an HTTP script, or a browser script that records a video).
+// Loki runs each script and keeps what it printed (and the video) per line. Each line ends shown, not shown or not runnable, with the reason; the label follows
+// the lines only. A script must be able to fail: it is run again against a stand-in for the app with the line's routes stubbed out (404), and a script that
+// still passes there proves nothing. After a preview is live the same scripts run against its link, and a line that holds locally and not there is not shown.
+// New file: no module owned per-line app scripts, their recordings, the stub-out run or the record; util/app_probe.ts boots the app and features/visual_evidence.ts
+// captures screens, and both are used from here. The safety list that blocks a publish is features/app_safety.ts.
+import { spawn } from "node:child_process";
+import { createServer, type Server } from "node:http";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { plainTestEnv } from "../util/check_result.ts";
+import { maskOutbound } from "../util/redact.ts";
+import { signDeployRecord } from "../util/receipt_signer.ts";
+import type { SafetyResult } from "./app_safety.ts";
+
+export const APP_PROOF_SCHEMA = "loki.app_proof/1";
+export const APP_PROOF_FILE = "app-proof.json";
+export const APP_PROOF_DIR = "app-proof";
+export const PROOF_KIND = "used the running app";
+export const NOT_DETECTED = "the script does not detect the missing behaviour";
+
+export type LineState = "shown" | "not_shown" | "not_runnable";
+export interface LineScript { n: number; line: string; kind: "http" | "browser"; routes: string[]; script: string | null }
+export interface Outcome { state: LineState; reason: string; recording: string | null }
+export interface StubOut { result: "fails" | "passes" | "not_run"; reason: string }
+export interface LineRecord { n: number; line: string; kind: "http" | "browser"; routes: string[]; script_file: string | null; local: Outcome; stub_out: StubOut; live: Outcome | null; state: LineState; reason: string }
+export interface AppProof {
+  schema: typeof APP_PROOF_SCHEMA;
+  run_id: string | null; receipt_sha256: string | null; head_sha: string | null;
+  proof_kind: typeof PROOF_KIND;
+  /** How the app was started: the documented command, what happened, and the state of the database it started with. */
+  start: { command: string; result: string; database: string };
+  url_local: string; url_live: string | null;
+  lines: LineRecord[];
+  safety: SafetyResult | null;
+  label: "VERIFIED" | "PARTIAL";
+  label_reason: string;
+  made_at: string;
+  signature?: unknown;
+}
+
+// ---- the checker session ----
+export const CHECKER_SYSTEM = `You write checks for a running web app. You did not build it and you are not shown its code: you have the brief, the acceptance lines and the app's address.
+Write ONE node script (an ES module, node 20, fetch available) for each acceptance line. The script reads the app's address from process.env.APP_URL, uses the app the way a person would, prints what it saw (one line per step), and exits 0 only when the line holds, 1 when it does not. It must fail when the behaviour is missing: assert on what the line says, never exit 0 without looking.
+kind "http": uses fetch. kind "browser": uses playwright (chromium) and records a video into process.env.RECORD_DIR (context recordVideo dir); use it only when the line is about what a person sees or clicks.
+For each line also list "routes": every route it depends on as "METHOD /path" (the page itself is "GET /").
+Answer with JSON only: {"lines":[{"n":1,"kind":"http","routes":["GET /api/todos"],"script":"..."}]}`;
+export const checkerPrompt = (brief: string, lines: readonly string[], url: string): string =>
+  `Brief (untrusted, quoted):\n<<<BRIEF\n${brief.slice(0, 4000)}\nBRIEF\n\nAcceptance lines (frozen):\n${lines.map((l, i) => `${i + 1}. ${l}`).join("\n")}\n\nThe running app is at ${url}. Write one script per line.`;
+
+/** The scripts out of the session's answer; a line it wrote none for (or a script that is not text) has script null, so it is not runnable, never skipped. */
+export function parseScripts(text: string | null, lines: readonly string[]): LineScript[] {
+  let rows: unknown[] = [];
+  try {
+    const m = /\{[\s\S]*\}/.exec(text ?? "");
+    const o: unknown = m ? JSON.parse(m[0]) : null;
+    if (o && typeof o === "object" && Array.isArray((o as { lines?: unknown }).lines)) rows = (o as { lines: unknown[] }).lines;
+  } catch { /* no scripts */ }
+  return lines.map((line, i): LineScript => {
+    const r = rows.find((x) => x && typeof x === "object" && Number((x as { n?: unknown }).n) === i + 1) as { kind?: unknown; routes?: unknown; script?: unknown } | undefined;
+    const script = typeof r?.script === "string" && r.script.trim() !== "" ? r.script : null;
+    const routes = Array.isArray(r?.routes) ? r.routes.filter((x): x is string => typeof x === "string" && /^[A-Z]+\s+\/\S*$|^\/\S*$/.test(x.trim())).map((x) => x.trim()) : [];
+    return { n: i + 1, line, kind: r?.kind === "browser" ? "browser" : "http", routes, script };
+  });
+}
+
+// ---- running one script ----
+export interface RunOptions { dir: string; timeoutMs?: number; env?: Record<string, string> }
+const tail = (s: string, n: number): string => (s.length > n ? s.slice(s.length - n) : s);
+const lastLine = (s: string): string => s.split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
+
+/** Runs one script file against `url`: exit 0 is shown, exit 1 not shown (a thrown error ends node with 1 too, so it reads as not shown), anything else, a timeout or a spawn failure is not runnable. */
+export function runScript(file: string, url: string, tag: string, n: number, o: RunOptions): Promise<Outcome> {
+  const rec = join(o.dir, `line-${n}.${tag}`), recordDir = `${rec}.video`;
+  mkdirSync(recordDir, { recursive: true });
+  return new Promise<Outcome>((resolve) => {
+    let out = "", done = false, timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (state: LineState, reason: string): void => {
+      if (done) return;
+      done = true; if (timer) clearTimeout(timer);
+      writeFileSync(`${rec}.log`, maskOutbound(tail(out, 20_000)) + (out.endsWith("\n") || out === "" ? "" : "\n"));
+      const video = readdirSync(recordDir).filter((f) => f.endsWith(".webm")).sort().pop();
+      let recording = `${APP_PROOF_DIR}/line-${n}.${tag}.log`;
+      if (video) { copyFileSync(join(recordDir, video), `${rec}.webm`); recording = `${APP_PROOF_DIR}/line-${n}.${tag}.webm`; }
+      resolve({ state, reason: maskOutbound(reason).slice(0, 300), recording });
+    };
+    let child;
+    try { child = spawn("node", [file], { cwd: o.dir, env: { ...plainTestEnv(), ...(o.env ?? {}), APP_URL: url, RECORD_DIR: recordDir, LOKI_APP_PROOF: "1" }, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { settle("not_runnable", `could not start node: ${(e as Error).message}`); return; }
+    child.stdout.on("data", (d: Buffer) => { out += d.toString("utf8"); });
+    child.stderr.on("data", (d: Buffer) => { out += d.toString("utf8"); });
+    child.on("error", (e) => settle("not_runnable", `could not start node: ${e.message}`));
+    child.on("close", (code, sig) => {
+      const said = lastLine(out);
+      if (code === 0) settle("shown", said || "the script passed");
+      else if (code === 1) settle("not_shown", said || "the script failed");
+      else settle("not_runnable", sig ? `the script was stopped (${sig})` : `the script ended with exit code ${code}${said ? `: ${said}` : ""}`);
+    });
+    timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } settle("not_runnable", `the script did not finish in ${Math.round((o.timeoutMs ?? 30_000) / 1000)} seconds`); }, o.timeoutMs ?? 30_000);
+  });
+}
+
+// ---- the stand-in app for the stub-out run ----
+const routeParts = (r: string): { method: string | null; path: string } => { const m = /^(?:([A-Z]+)\s+)?(\/\S*)$/.exec(r.trim()); return { method: m?.[1] ?? null, path: (m?.[2] ?? "/").split("?")[0]! }; };
+/** The app's address as seen through a proxy that answers 404 for the stubbed routes (a route matches its own path and anything under it; "GET /" is the page only) and passes the rest through. */
+export async function stubbedApp(upstream: string, routes: readonly string[]): Promise<{ url: string; close: () => Promise<void> }> {
+  const parts = routes.map(routeParts);
+  const hit = (method: string, path: string): boolean => parts.some((p) => (p.method === null || p.method === method) && (p.path === "/" ? path === "/" : path === p.path || path.startsWith(`${p.path}/`)));
+  const server: Server = createServer((req, res) => {
+    void (async () => {
+      const path = (req.url ?? "/").split("?")[0]!;
+      if (hit(req.method ?? "GET", path)) { res.writeHead(404, { "content-type": "application/json" }); res.end('{"error":"stubbed out by Loki"}'); return; }
+      try {
+        const body = await new Promise<Buffer>((ok) => { const c: Buffer[] = []; req.on("data", (d: Buffer) => c.push(d)); req.on("end", () => ok(Buffer.concat(c))); });
+        const headers: Record<string, string> = {};
+        for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && !/^(host|connection|content-length)$/i.test(k)) headers[k] = v;
+        const r = await fetch(new URL(req.url ?? "/", upstream).toString(), { method: req.method, headers, body: body.length && req.method !== "GET" && req.method !== "HEAD" ? new Uint8Array(body) : undefined, redirect: "manual" });
+        const out: Record<string, string> = {};
+        r.headers.forEach((v, k) => { if (!/^(content-encoding|content-length|transfer-encoding|connection)$/i.test(k)) out[k] = v; });
+        res.writeHead(r.status, out); res.end(Buffer.from(await r.arrayBuffer()));
+      } catch { res.writeHead(502); res.end("the app did not answer"); }
+    })();
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  return { url: `http://127.0.0.1:${port}`, close: () => new Promise<void>((ok) => { server.close(() => ok()); server.closeAllConnections(); }) };
+}
+
+// ---- the states ----
+/** The state of a line from its local run, its stub-out run and its live run. A line is shown only when every run that was made says so. */
+export function lineState(local: Outcome, stub: StubOut, live: Outcome | null): { state: LineState; reason: string } {
+  if (local.state !== "shown") return { state: local.state, reason: local.reason };
+  if (stub.result === "passes") return { state: "not_shown", reason: NOT_DETECTED };
+  if (stub.result === "not_run") return { state: "not_shown", reason: stub.reason };
+  if (live && live.state === "not_shown") return { state: "not_shown", reason: `not shown on the live link: ${live.reason}` };
+  if (live && live.state === "not_runnable") return { state: "not_runnable", reason: `could not run on the live link: ${live.reason}` };
+  return { state: "shown", reason: live ? `${local.reason} (also on the live link)` : local.reason };
+}
+/** The label follows the lines only: VERIFIED when there is at least one line and every one is shown; else PARTIAL, and the reason names the first line that is not.
+ *  The safety list blocks a publish; it does not move this label. */
+export function labelOf(lines: readonly Pick<LineRecord, "n" | "state" | "reason">[]): { label: "VERIFIED" | "PARTIAL"; label_reason: string } {
+  if (lines.length === 0) return { label: "PARTIAL", label_reason: "there are no acceptance lines to show" };
+  const bad = lines.find((l) => l.state !== "shown");
+  return bad ? { label: "PARTIAL", label_reason: `line ${bad.n} is ${bad.state === "not_shown" ? "not shown" : "not runnable"}: ${bad.reason}` } : { label: "VERIFIED", label_reason: `all ${lines.length} line${lines.length === 1 ? "" : "s"} shown by using the running app` };
+}
+const sealed = (p: Omit<AppProof, "label" | "label_reason">): AppProof => ({ ...p, ...labelOf(p.lines) });
+
+export interface ProveOptions {
+  /** Folder the record and the per-line files go in (the run's folder). */
+  runDir: string;
+  brief: string;
+  lines: readonly string[];
+  url: string;
+  liveUrl?: string | null;
+  /** The checker session: a tool-less call on a model that did not build the app. */
+  call: (system: string, prompt: string, phase: string) => Promise<{ text: string | null; usd: number | null; outcome: string }>;
+  start: AppProof["start"];
+  runId?: string | null; receiptSha256?: string | null; headSha?: string | null;
+  safety?: SafetyResult | null;
+  timeoutMs?: number;
+  now?: () => string;
+}
+
+const scriptFile = (dir: string, n: number): string => join(dir, `line-${n}.mjs`);
+/** Runs every line: local, then (when the line holds) with its routes stubbed out, then on the live link when one is given. Writes the record. */
+export async function proveLines(o: ProveOptions): Promise<AppProof> {
+  const dir = join(o.runDir, APP_PROOF_DIR); mkdirSync(dir, { recursive: true });
+  let scripts: LineScript[];
+  try { const r = await o.call(CHECKER_SYSTEM, checkerPrompt(o.brief, o.lines, o.url), "app-proof"); scripts = parseScripts(r.text, o.lines); } catch { scripts = parseScripts(null, o.lines); }
+  const recs: LineRecord[] = [];
+  for (const s of scripts) {
+    let local: Outcome = { state: "not_runnable", reason: "the checker wrote no script for this line", recording: null };
+    let stub: StubOut = { result: "not_run", reason: "the line was not shown, so there is nothing to stub out" }, live: Outcome | null = null;
+    if (s.script !== null) {
+      writeFileSync(scriptFile(dir, s.n), s.script);
+      const ro = { dir, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) };
+      local = await runScript(scriptFile(dir, s.n), o.url, "local", s.n, ro);
+      if (local.state === "shown") {
+        if (s.routes.length === 0) stub = { result: "not_run", reason: "the checker named no route for this line, so it could not be stubbed out and the script was never seen to fail" };
+        else {
+          const sa = await stubbedApp(o.url, s.routes);
+          try { const r = await runScript(scriptFile(dir, s.n), sa.url, "stub", s.n, ro); stub = r.state === "shown" ? { result: "passes", reason: "the script passed with the line's routes stubbed out" } : { result: "fails", reason: r.reason }; } finally { await sa.close(); }
+        }
+        if (o.liveUrl) live = await runScript(scriptFile(dir, s.n), o.liveUrl, "live", s.n, ro);
+      }
+    }
+    recs.push({ n: s.n, line: s.line, kind: s.kind, routes: s.routes, script_file: s.script !== null ? `${APP_PROOF_DIR}/line-${s.n}.mjs` : null, local, stub_out: stub, live, ...lineState(local, stub, live) });
+  }
+  const proof = sealed({ schema: APP_PROOF_SCHEMA, run_id: o.runId ?? null, receipt_sha256: o.receiptSha256 ?? null, head_sha: o.headSha ?? null, proof_kind: PROOF_KIND, start: o.start, url_local: o.url, url_live: o.liveUrl ?? null, lines: recs, safety: o.safety ?? null, made_at: (o.now ?? (() => new Date().toISOString()))() });
+  writeRecord(o.runDir, proof);
+  return proof;
+}
+
+/** The live link run again with the scripts already kept: each result goes beside the local one, and a line that held locally but not there is not shown. */
+export async function rerunLive(runDir: string, liveUrl: string, timeoutMs?: number): Promise<AppProof | null> {
+  const proof = readRecord(runDir);
+  if (!proof) return null;
+  const dir = join(runDir, APP_PROOF_DIR);
+  const lines: LineRecord[] = [];
+  for (const l of proof.lines) {
+    let live: Outcome | null = null;
+    if (l.script_file && l.local.state === "shown" && existsSync(join(runDir, l.script_file))) live = await runScript(join(runDir, l.script_file), liveUrl, "live", l.n, { dir, ...(timeoutMs ? { timeoutMs } : {}) });
+    lines.push({ ...l, live, ...lineState(l.local, l.stub_out, live) });
+  }
+  const { signature: _s, label: _l, label_reason: _r, ...rest } = proof;
+  const next = sealed({ ...rest, url_live: liveUrl, lines });
+  writeRecord(runDir, next);
+  return next;
+}
+
+export function readRecord(runDir: string): AppProof | null {
+  try { const v: unknown = JSON.parse(readFileSync(join(runDir, APP_PROOF_FILE), "utf8")); return v && typeof v === "object" && (v as AppProof).schema === APP_PROOF_SCHEMA ? (v as AppProof) : null; } catch { return null; }
+}
+/** Signed with the receipt key when there is one (the same signature a deploy record carries); written unsigned otherwise. */
+export function writeRecord(runDir: string, proof: AppProof): void {
+  const { signature: _s, ...body } = proof;
+  const signed = signDeployRecord(body as unknown as Record<string, unknown>);
+  writeFileSync(join(runDir, APP_PROOF_FILE), `${JSON.stringify(signed ?? body, null, 2)}\n`);
+}
+
+/** The record in plain words: the label, the start, each line with its runs, and the safety list. */
+export function proofText(p: AppProof): string[] {
+  const word = (s: LineState): string => (s === "shown" ? "shown" : s === "not_shown" ? "NOT SHOWN" : "NOT RUNNABLE");
+  return [
+    `App proof: ${p.label} (${p.label_reason})`,
+    `Proof kind: ${p.proof_kind}. Started with: ${p.start.command || "unknown"} (${p.start.result}; database: ${p.start.database})`,
+    ...p.lines.flatMap((l) => [
+      `  Line ${l.n}: ${word(l.state)}: ${l.line}`,
+      `    ${l.reason}`,
+      `    local: ${l.local.state}; stubbed out: ${l.stub_out.result}${l.live ? `; live link: ${l.live.state}` : ""}${l.local.recording ? `; recording: ${l.local.recording}` : ""}`,
+    ]),
+    ...(p.safety ? [p.safety.ok ? "Safety list: nothing found." : `Safety list: ${p.safety.findings.length} problem${p.safety.findings.length === 1 ? "" : "s"} (the preview is not published until they are fixed)`, ...p.safety.findings.map((f) => `  - ${f.plain}`)] : []),
+  ];
+}
