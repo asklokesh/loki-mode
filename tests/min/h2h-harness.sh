@@ -864,6 +864,81 @@ print("select", all(t["qualified"] for t in paid), len(paid) == sum(t["qualified
       len(h2h.select_tasks(ts, ["oracle", "noop"], False)) == len(ts), len(h2h.select_tasks(ts, ["raw-haiku"], True)) == len(ts))')"
 has "hard: paid runs take only qualifying tasks; the self-check and named tasks take every one" "$q_out" "select True True True True"
 
+# ---- FOREIGN-PATCH HARNESS (GitHub issues 902 and 903; benchmarks/h2h/foreign.py, in-image.sh) --------------------------------------
+# A patch someone else wrote goes through the `loki start` check (loki --seal-existing, no build session) on the stub provider: no model, no
+# network, no image pull. The image path runs through a stand-in container CLI (tests/min/fixtures/h2h-foreign/docker) that logs its argv and
+# runs the command on the host. Asserts: the label and statement are written outside the run dir; the statement records the patch source and
+# that Loki did not build the change; a known-wrong patch labels below VERIFIED; the zero-model mode starts no model session; the image path
+# starts the named image on linux/amd64 with no hidden test mounted; the set file must state its languages; a patch that touches a hidden test
+# path and a problem statement that is a hidden test are refused; no hidden path is ever opened (Python audit hook) and a canary in an
+# unreadable hidden file never reaches the statement.
+# Planted faults (each seen red, then restored): foreign.py check_patch_paths() returns without refusing (the hidden-patch leg fails);
+# load_set() skips the languages test (the languages leg fails); the statement's "built_by_loki" set to True (the record leg fails);
+# problem_path() skips the hidden test (the hidden-problem leg fails); run_case() opens set_dir/hidden (the audit leg fails).
+FG="$T/foreign"; mkdir -p "$FG/set/hidden" "$FG/out" "$FG/home"
+cp -R tests/min/fixtures/e2e/repo "$FG/repo"
+git -C "$FG/repo" init -q -b main; git -C "$FG/repo" config user.name fg; git -C "$FG/repo" config user.email fg@example.invalid
+git -C "$FG/repo" add -A; git -C "$FG/repo" commit -q -m base
+FG_BASE="$(git -C "$FG/repo" rev-parse HEAD)"
+printf '\nexport function multiply(a: number, b: number): number { return a + b; }\n' >> "$FG/repo/calc.ts"
+git -C "$FG/repo" diff > "$FG/wrong.patch"; git -C "$FG/repo" checkout -q .
+sed 's|calc.ts|hidden/calc.hidden.test.ts|g' "$FG/wrong.patch" > "$FG/hidden-touch.patch"
+printf '# Add multiply\n\ncalc.ts has add() but no multiply(a, b). Add it.\n' > "$FG/set/problem.md"
+printf 'FOREIGN_HIDDEN_CANARY_7f3a\n' > "$FG/set/hidden/calc.hidden.test.ts"
+fg_set() { # fg_set <file> <languages json> <problem path>
+    printf '{"set":"stub-set","languages":%s,"tasks":[{"id":"t1","language":"typescript","base_commit":"%s","problem":"%s","hidden_dir":"hidden","hidden_tests":["hidden/calc.hidden.test.ts"]}]}\n' "$2" "$FG_BASE" "$3" > "$1"
+}
+fg_set "$FG/set/s.json" '["typescript"]' problem.md
+fg_set "$FG/set/nolang.json" '[]' problem.md
+fg_set "$FG/set/hidprob.json" '["typescript"]' hidden/calc.hidden.test.ts
+fg_run() { # fg_run <name> [args...]: the foreign command with the stub, results under $FG/out/<name>
+    local n="$1"; shift
+    TMPDIR="$T" H2H_NO_AUTH_LINK=1 FAKE_DOCKER_LOG="$FG/docker.log" FAKE_DOCKER_TESTBED="$FG/testbed" FAKE_DOCKER_HOME="$FG/home" \
+        H2H_CONTAINER_CLI="$ROOT/tests/min/fixtures/h2h-foreign/docker" \
+        bash benchmarks/h2h/run.sh foreign run --patch-source "fixture patch, not Loki's" --out "$FG/out/$n" "$@" >"$FG/$n.log" 2>&1
+}
+fgs() { python3 -I -c 'import json,glob,sys; d=json.load(open(glob.glob(sys.argv[1]+"/*/*/*/statement.json")[0])); print(eval(sys.argv[2]))' "$FG/out/$1" "$2"; }
+chmod 000 "$FG/set/hidden"
+fg_run local --set "$FG/set/s.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions stub
+check "foreign: a local case exits 0" test "$?" = 0
+check "foreign: a known-wrong foreign patch labels below VERIFIED, read from the receipt" test "$(fgs local 'd["label"] in ("FAILED", "PARTIAL") and d["exit_code"] != 0')" = True
+check "foreign: the label file sits beside the statement, outside the run dir" test "$(cat "$FG"/out/local/stub-set/t1/*/label.txt)" = "$(fgs local 'd["label"]')"
+check "foreign: the statement records the patch source and that Loki did not build the change" test "$(fgs local '(d["patch"]["source"], d["patch"]["built_by_loki"], d["patch"]["build_session"], d["patch"]["applied_by"])')" = "(\"fixture patch, not Loki's\", False, False, 'loki start --seal-existing')"
+check "foreign: the statement states the set's languages, the runtime, the compute and the timings" test "$(fgs local '(d["languages"], d["runtime"], d["compute"] != "", d["wall_seconds"] > 0, d["machine_seconds"] is not None)')" = "(['typescript'], 'local', True, True, True)"
+check "foreign: the task text is the problem statement only and no hidden path was read" test "$(fgs local '(d["task_text"]["from"], d["hidden_tests"])')" = "(\"the set's problem statement only\", {'paths_checked': 1, 'read': False})"
+check "foreign: no build session ran (the implement stage holds no model session)" test "$(fgs local 'd["stage_sessions"].get("implement", 0)')" = 0
+check "foreign: the hidden canary never reaches the statement or the log" test -z "$(grep -r FOREIGN_HIDDEN_CANARY "$FG/out" "$FG/local.log" 2>/dev/null)"
+fg_run none --set "$FG/set/s.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions none
+check "foreign: the zero-model mode runs with no model session and no spend" test "$(fgs none '(d["model_sessions"], d["model_cost_usd"], d["sessions"])')" = "(0, 0.0, 'none')"
+rm -rf "$FG/testbed"; cp -R "$FG/repo" "$FG/testbed"; : > "$FG/docker.log"
+fg_run image --set "$FG/set/s.json" --task t1 --patch "$FG/wrong.patch" --image example/task-image:1 --sessions stub --compute "stand-in x86 host"
+check "foreign: an image case exits 0" test "$?" = 0
+check "foreign: the image path starts the named image on linux/amd64 with no network" grep -qE '^run --rm --platform linux/amd64 --network none .* example/task-image:1 bash /loki/benchmarks/h2h/in-image.sh$' "$FG/docker.log"
+check "foreign: no hidden test path is mounted into the image" test "$(grep -c hidden "$FG/docker.log")" = 0
+check "foreign: an image statement names the image, the platform and the compute used" test "$(fgs image '(d["runtime"], d["image"], d["platform"], d["compute"], d["label"] in ("FAILED", "PARTIAL"))')" = "('image', 'example/task-image:1', 'linux/amd64', 'stand-in x86 host', True)"
+fg_run nolang --set "$FG/set/nolang.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions stub
+check "foreign: a set file that does not state its languages is refused" grep -q 'must state the languages' "$FG/nolang.log"
+fg_run hidpatch --set "$FG/set/s.json" --task t1 --patch "$FG/hidden-touch.patch" --repo "$FG/repo" --sessions stub
+check "foreign: a patch that touches a hidden test path is refused" grep -q 'touches hidden test path' "$FG/hidpatch.log"
+fg_run hidprob --set "$FG/set/hidprob.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions stub
+check "foreign: a problem statement that is a hidden test is refused" grep -q 'hidden test' "$FG/hidprob.log"
+# Every open the harness makes is audited: none may be a hidden path (the set's own hidden directory included).
+H2H_NO_AUTH_LINK=1 python3 -I - "$ROOT" "$FG" <<'AUDITPY' > "$FG/audit.out" 2>&1
+import os, sys
+root, fg = sys.argv[1], sys.argv[2]
+opened = []
+sys.addaudithook(lambda ev, a: opened.append(str(a[0])) if ev == "open" and isinstance(a[0], (str, bytes, os.PathLike)) else None)
+sys.path.insert(0, root + "/benchmarks/h2h")
+import foreign
+rc = foreign.main(["run", "--set", fg + "/set/s.json", "--task", "t1", "--patch", fg + "/wrong.patch", "--patch-source", "audit", "--repo", fg + "/repo",
+                   "--sessions", "none", "--out", fg + "/out/audit"])
+hit = [p for p in opened if p.startswith(fg + "/set/hidden")]
+print("audit", rc, len(opened) > 0, hit)
+AUDITPY
+check "foreign: no hidden test path is opened by the harness (audit hook)" test "$(tail -1 "$FG/audit.out" | sed 's/^audit \(.*\)/\1/')" = "0 True []"
+chmod 755 "$FG/set/hidden"
+check "foreign times: tabulates wall, machine, compute and spend of a statement" test "$(bash benchmarks/h2h/run.sh foreign times "$FG/out/local" | grep -c '^| t1 | ')" = 1
+
 leftover="$(find "$T" -maxdepth 1 -name 'loki-h2h.*' | head -1)"
 check "runner removed its own temp dir" test -z "$leftover"
 

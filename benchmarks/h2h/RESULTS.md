@@ -11,6 +11,24 @@ commits that hold the engine change below (`citable: true`). The earlier citable
 The hard suite (`results/2026-11-01-e13f3dd72-hard.json`, 10 configs on 8 real multi-file fixes) is in
 [Hard suite](#hard-suite-real-multi-file-fixes-selected-so-raw-haiku-fails).
 
+## Foreign patches and public task images (12.1 harness)
+
+`run.sh foreign run` takes one task of a set file (`benchmarks/sets/<set>.json`) and one patch someone else wrote, and runs the
+`loki start` check on it: the patch is applied and the proof session and the label rules run, with no build session
+(`loki "<task>" --no-pr --seal-existing <patch>`). It runs either inside the task's own image (`--image`, started on `linux/amd64`
+because public task images are x86; on an ARM machine that is emulation) or on a local checkout (`--repo`). The label and the statement
+(`statement.json`, schema `loki.foreign-statement/1`) are written by the host, outside the image. A statement records the patch source and
+that the change was not built by Loki, the wall time, the machine time and the compute used (`--compute` names the emulation or the x86
+host), and the model spend. `--sessions none` (the default) lets no model session run, so the zero-model part of a case costs nothing;
+`--sessions real` is the paid path and is named on the command line. `run.sh foreign times DIR...` prints the timing rows for the release notes.
+
+The task text is the set's problem statement only. No `Check:` line or acceptance test is ever derived from a hidden test: the hidden
+test paths are a deny-list that is never opened, a patch that touches one is refused, and a problem statement that is one is refused
+(`tests/min/h2h-harness.sh` audits every file open).
+
+Languages: a set file must state the languages it covers (the harness refuses one that does not), and every statement repeats them. A
+set covers only the languages it states; a result on one language says nothing about another.
+
 ## Honest VERIFIED and fewer sessions (commits 5063feb95 to 0aed07b0f)
 
 Each run: 2 reps, `--jobs 4`, the raw config and loki-haiku in one invocation, from a clean commit

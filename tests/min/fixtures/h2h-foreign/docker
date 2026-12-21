@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Stand-in container CLI for tests/min/h2h-harness.sh (foreign-patch path): no image is pulled. It logs its argv, maps every
+container path of the command (the -v mounts, /testbed, the home dir) to a host path and runs the command on the host, so the
+image path of benchmarks/h2h/foreign.py is exercised end to end without a container runtime. New file because no existing
+fixture stands in for a container CLI."""
+import os
+import re
+import subprocess
+import sys
+
+argv = sys.argv[1:]
+with open(os.environ["FAKE_DOCKER_LOG"], "a") as log:
+    log.write(" ".join(argv) + "\n")
+if not argv or argv[0] != "run":
+    sys.exit(2)
+mounts, envs, i = [], {}, 1
+while i < len(argv):
+    a = argv[i]
+    if a in ("--platform", "--network"):
+        i += 2
+    elif a == "--rm":
+        i += 1
+    elif a == "-v":
+        host, ctr = argv[i + 1].split(":")[:2]
+        mounts.append((ctr, host))
+        i += 2
+    elif a == "-e":
+        k, v = argv[i + 1].split("=", 1)
+        envs[k] = v
+        i += 2
+    else:
+        break
+image, cmd = argv[i], argv[i + 1:]
+mounts.append(("/testbed", os.environ["FAKE_DOCKER_TESTBED"]))
+mounts.append(("/tmp/loki-home", os.environ["FAKE_DOCKER_HOME"]))
+mounts.sort(key=lambda m: -len(m[0]))
+
+
+PAT = re.compile("(?<![\\w/.-])(" + "|".join(re.escape(c) for c, _ in mounts) + ")(?=/|:|$)")
+BY = dict(mounts)
+
+
+def host(s):
+    return PAT.sub(lambda m: BY[m.group(1)], s)
+
+
+env = dict(os.environ)
+env.update({k: host(v) for k, v in envs.items()})
+sys.exit(subprocess.run([host(c) for c in cmd], env=env).returncode)
