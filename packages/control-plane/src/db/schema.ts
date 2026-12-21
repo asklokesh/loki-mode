@@ -253,6 +253,7 @@ export const teams = sqliteTable("teams", {
   id: text("id").notNull(),
   name: text("name").notNull(),
   createdAt: text("created_at").notNull(),
+  provisioned: integer("provisioned").notNull().default(0), // #860: 1 when the identity provider keeps it (a SCIM group)
 }, (t) => [primaryKey({ columns: [t.orgId, t.id] })]);
 
 export const users = sqliteTable("users", {
@@ -298,6 +299,40 @@ export const teamRepos = sqliteTable("team_repos", {
   teamId: text("team_id").notNull(),
   repo: text("repo").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.teamId, t.repo] }), index("team_repos_repo").on(t.orgId, t.repo)]);
+
+// ---- Sign-in through an identity provider (#860, db/people.ts). One provider per organisation: OIDC or SAML. secret_ref names where the client secret is
+// (env:NAME or file:/path), never the secret. group_roles: JSON {group: role}; default_role null: a person in none of those groups is refused.
+export const ssoProviders = sqliteTable("sso_providers", {
+  orgId: text("org_id").primaryKey(),
+  kind: text("kind").notNull(), // oidc | saml
+  issuer: text("issuer").notNull(), // the OIDC issuer URL, or the SAML provider's entity id
+  clientId: text("client_id"), // oidc
+  secretRef: text("secret_ref"), // oidc
+  ssoUrl: text("sso_url"), // saml: where its sign-in page is
+  idpCert: text("idp_cert"), // saml: the certificate its answers are signed with (public)
+  baseUrl: text("base_url").notNull(), // this Hub's own address, as a browser reaches it
+  defaultRole: text("default_role"),
+  groupClaim: text("group_claim").notNull().default("groups"),
+  groupRoles: text("group_roles").notNull().default("{}"),
+  updatedAt: text("updated_at").notNull(),
+});
+// A sign-in that was started and not finished: used once, gone after ten minutes. id is a hash; the browser holds the value.
+export const ssoRequests = sqliteTable("sso_requests", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  data: text("data").notNull(),
+  expiresAt: text("expires_at").notNull(),
+});
+// What the identity provider calls a member: subject (issuer and its own id, set at the first sign-in), external_id (SCIM), active (SCIM; 0: may not sign in).
+export const identities = sqliteTable("identities", {
+  orgId: text("org_id").notNull(),
+  userId: text("user_id").notNull(),
+  subject: text("subject"),
+  externalId: text("external_id"),
+  active: integer("active").notNull().default(1),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.userId] }), uniqueIndex("identities_subject").on(t.orgId, t.subject)]);
 
 // A user token (user_id set: its scopes are capped by that user's role in the org) or a service token (user_id null: role set, capped by it).
 // secret_sha256: hex sha256 of the secret part; compared in constant time. scopes: JSON string[].

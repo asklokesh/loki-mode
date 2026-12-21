@@ -148,6 +148,13 @@
       "when": 1797888459590,
       "tag": "0020_tenants",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1797890800452,
+      "tag": "0021_people",
+      "breakpoints": true
     }
   ]
 }

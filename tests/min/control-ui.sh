@@ -111,8 +111,17 @@ agree=1; for v in 1 true yes 0 false FALSE False off oFf; do
 done
 [ "$agree" = 1 ] && ok "LOKI_TENANCY means the same in TypeScript and bash for 1 true yes 0 false FALSE False off oFf"
 so="$(ent env LOKI_OIDC_ISSUER=https://idp.example LOKI_OIDC_CLIENT_ID=x bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
-grep -q 'OIDC/SSO: *Not implemented' <<< "$so" && ! grep -q 'idp.example' <<< "$so" && ! grep -q 'LOKI_OIDC_ISSUER=https' <<< "$so" \
-    && ok "truth fix: loki enterprise status no longer reports OIDC as enabled or tells you to configure it" || bad "status with OIDC set: $(head -c 400 <<< "$so")"
+grep -q 'LOKI_OIDC_\* / LOKI_ENTERPRISE_AUTH enable no login' <<< "$so" && grep -q 'sign-in show <org>' <<< "$so" && ! grep -q 'idp.example' <<< "$so" \
+    && ok "truth fix: loki enterprise status says the old LOKI_OIDC_ names enable nothing, and names the command that does" || bad "status with OIDC set: $(head -c 400 <<< "$so")"
+# ---- Signing in through an identity provider, roles and SCIM (#860): driver tests/min/fixtures/control-people.ts, two made-up providers in-process ----
+echo "TEST: sign-in through an identity provider, roles and provisioning"
+mkdir -p "$T/people"
+res="$(bun "$ROOT/tests/min/fixtures/control-people.ts" "$ROOT" "$T/people" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "people: ${l#PASS }" ;; FAIL\ *) bad "people: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "people driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 # ---- Loki Hub server routes (/v1/work, /v1/runners, checks, merge): driver tests/min/fixtures/control-hub.ts, in-process, scratch git repos ----
 echo "TEST: control plane Hub routes (work grouping, hidden rule, checks and diff, merge, runners, tenancy)"
 mkdir -p "$T/hub"
@@ -253,12 +262,12 @@ else
     # Legs about the SQLite file itself: its catalogue, its query plan, its older schemas, its tables dropped by hand, a second process that opens the file.
     PG_FILE_ONLY='review 3 decision: no scoped token may ingest|#991 upgrade|fail open \(review 2, item 2\)|migration order with lane A1|Q10 cost|K10 cost|R4 rule 2|tenancy_status|loki control status says tenancy'
     bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/pg/store" "$PGU" >"$T/pg/store.log" 2>&1 & pgpids=("$!")
-    for fx in tenancy decisions runners queue; do
+    for fx in tenancy people decisions runners queue; do
         mkdir -p "$T/pg/$fx/home"
         HOME="$T/pg/$fx/home" LOKI_CONTROL=0 LOKI_TEST_PG="$PGU" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/control-$fx.ts" "$ROOT" "$T/pg/$fx" >"$T/pg/$fx.log" 2>&1 & pgpids+=("$!")
     done
     for p in "${pgpids[@]}"; do wait "$p"; done
-    for fx in store tenancy decisions runners queue; do
+    for fx in store tenancy people decisions runners queue; do
         while IFS= read -r l; do
             case "$l" in PASS\ *) ok "postgres, $fx: ${l#PASS }" ;; FAIL\ *) grep -qE "$PG_FILE_ONLY" <<< "$l" || bad "postgres, $fx: ${l#FAIL }" ;; esac
         done < "$T/pg/$fx.log"

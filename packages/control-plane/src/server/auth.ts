@@ -74,6 +74,14 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/whoami", "org:read"],
   ["GET", "/v1/org/members", "org:read"],
   ["GET", "/v1/org/tokens", "org:admin"],
+  // #860: roles and sign-in. An admin gives roles in their own organisation; the provider's settings name a file or variable of this machine, so the owner's
+  ["PUT", "/v1/org/members/:user", "org:admin"],
+  ["DELETE", "/v1/org/members/:user", "org:admin"],
+  ["GET", "/v1/org/sign-in", "org:admin"],
+  ["PUT", "/v1/org/sign-in", "machine"],
+  ["DELETE", "/v1/org/sign-in", "machine"],
+  ["DELETE", "/v1/session", "org:read"], // sign out: this token only
+  ...(["GET", "POST", "PUT", "PATCH", "DELETE"] as const).map((m) => [m, "/scim/v2/*", "org:provision"] as const), // routes/scim.ts
   ["GET", "/v1/tenancy", "machine"], // the switch and token counts, for `loki control status` (owner only)
   // this machine, or every organisation at once: owner only until a route is filtered by organisation. The per-run routes here find the run's
   // checkout on this machine by its source id, which an ingesting client chooses, so they stay with the owner.
@@ -150,15 +158,15 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // lane B1 work queue (mounted only with LOKI_QUEUE=control on the server). #828: a worker token (role worker) holds queue:work for the lease
   // cycle, its lease limited to its organisation's repositories (routes/queue.ts), and queue:stats for depth; enqueue, cancel, settings and
   // reading items stay the owner's.
-  ["GET", "/v1/queue/items", "machine"],
+  ["GET", "/v1/queue/items", "runs:read"], // #860: the organisation's items only, as the run list
   ["POST", "/v1/queue/items", "queue:enqueue"], // #828: the owner, or an intake token (its own organisation's repositories, routes/queue.ts)
-  ["GET", "/v1/queue/items/:id", "machine"],
+  ["GET", "/v1/queue/items/:id", "runs:read"],
   ["GET", "/v1/queue/stats", "queue:stats"],
   ["POST", "/v1/queue/lease", "queue:work"],
   ["POST", "/v1/queue/items/:id/heartbeat", "queue:work"],
   ["POST", "/v1/queue/items/:id/complete", "queue:work"],
   ["POST", "/v1/queue/items/:id/fail", "queue:work"],
-  ["POST", "/v1/queue/items/:id/cancel", "machine"],
+  ["POST", "/v1/queue/items/:id/cancel", "work:start"], // #860: of its own organisation
   ["POST", "/v1/queue/items/:id/release", "queue:work"],
   ["GET", "/v1/queue/settings", "machine"], // F4 (#828): the Hub halt switch and open-item caps, owner only
   ["POST", "/v1/queue/settings", "machine"],
@@ -205,12 +213,18 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // HUB-ACTIONS (routes/start.ts): what became of a start this Hub spawned; its output tail is this machine's, so the owner's, as the start is
   ["GET", "/v1/start-requests/:id", "machine"],
 ];
-const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "runs:write": 4, "org:admin": 5, machine: 6 };
+/** #860: on a Hub other machines reach, a start is work handed to runners (routes/queue.ts), not a process of this machine, so an operator may ask for one
+ *  for their organisation's repositories. On a loopback Hub the same routes spawn here and stay the owner's. */
+const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [["POST", "/v1/start", "work:start"], ["POST", "/v1/runs", "work:start"], ["POST", "/v1/repos/start-issues", "work:start"]];
+const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "org:provision": 3, "runs:write": 4, "work:start": 4, "org:admin": 5, machine: 6 };
 const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("/")}/?$`);
-const COMPILED = ROUTE_SCOPES.map(([m, p, s]) => ({ m, re: toRe(p), s }));
+const compile = (list: typeof ROUTE_SCOPES) => list.map(([m, p, s]) => ({ m, re: toRe(p), s }));
+const COMPILED = compile(ROUTE_SCOPES), REMOTE = compile(REMOTE_SCOPES);
 /** The scope a request needs, or null when no route declares it. Where several declarations match, the strictest wins. HEAD is GET. */
-export function requiredScope(method: string, path: string): Scope | null {
+export function requiredScope(method: string, path: string, remote = false): Scope | null {
   const m = method.toUpperCase() === "HEAD" ? "GET" : method.toUpperCase();
+  const there = remote ? REMOTE.find((r) => r.m === m && r.re.test(path)) : undefined;
+  if (there) return there.s;
   let best: Scope | null = null;
   for (const r of COMPILED) if (r.m === m && r.re.test(path) && (!best || SCOPE_RANK[r.s] > SCOPE_RANK[best])) best = r.s;
   return best;
@@ -240,8 +254,8 @@ export function runActorOf(bearer: string, ownerSha256: string | undefined, at: 
   return item ? { kind: "service", label: `run:${item}`, orgId: "", tokenId: "", userId: null, role: "viewer", scopes: ["runs:ingest"], item } : null; // role is unused: the scope is fixed here
 }
 /** The 403 for a scoped actor on a route its scopes do not reach, or null. */
-function scopeRefusal(c: Context, actor: ScopedActor): Response | null {
-  const need = requiredScope(c.req.method, c.req.path);
+function scopeRefusal(c: Context, actor: ScopedActor, remote: boolean): Response | null {
+  const need = requiredScope(c.req.method, c.req.path, remote);
   if (!need) return c.json({ error: "this route is not open to API tokens", code: "scope_undeclared" }, 403);
   if (!actor.scopes.includes(need)) return c.json({ error: `this token lacks the ${need} scope`, code: "scope_missing" }, 403);
   return null;
@@ -251,7 +265,7 @@ function scopeRefusal(c: Context, actor: ScopedActor): Response | null {
  *  tenancy on, an lkt_ token resolves to a scoped actor, which needs the route's declared scope, and a route naming one run needs that run to be in its
  *  organisation (else the same 404 an unknown run gets). Anything else is a 401 with no reason. No token given: only an app held in this process and
  *  bound to no port (a test) is made that way; serve.ts always gives one. */
-export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: boolean; now?: () => Date }): MiddlewareHandler {
+export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: boolean; /** other machines reach this Hub: REMOTE_SCOPES hold */ remote?: boolean; now?: () => Date }): MiddlewareHandler {
   const ownerSha = ownerTokenSha256(o.token), owner: Actor = { kind: "owner", label: o.owner };
   const actorOf = (header: string | undefined): Actor | null => {
     if (!o.token && !o.tenancy) return currentActor() ?? owner;
@@ -263,7 +277,7 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     const actor = actorOf(c.req.header("authorization"));
     if (!actor) return c.json({ error: "this Loki Hub needs your sign-in: run loki dashboard, or send the token in ~/.loki/control/token", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     if (actor.kind !== "owner") {
-      const no = scopeRefusal(c, actor); if (no) return no;
+      const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;
       const r = o.tenancy ? runOfPath(c.req.path) : null;
       if (r && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !runInOrg(o.db, r.source, r.run, actor.orgId)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     }
@@ -282,7 +296,12 @@ export function openLink(base: string, token: string, to = "", now = Date.now())
 /** The private page (0600) a browser is started on instead of the link itself; it only leads to the link. Its name is the link's expiry and nonce, without
  *  the code that makes the link work. Removed when the link is used, or by the next sign-in once it is too old. */
 export const openPage = (ticket: string, env: NodeJS.ProcessEnv = process.env): string => join(dirname(hubTokenFile(env)), `sign-in-${ticket}.html`);
-/** GET /open/:ticket: a link from openLink hands the browser tab the token where the page looks for it (ui/src/api.ts TOKEN_KEY), then shows the page. */
+/** Hands the browser tab a token where the page looks for it (ui/src/api.ts TOKEN_KEY), then shows the page asked for (a hash route, never an address). */
+export function signedInPage(c: Context, token: string, to: string): Response {
+  const js = (v: string): string => JSON.stringify(v).replace(/</g, "\\u003c");
+  return c.html(`<!doctype html><title>Loki Hub</title><script>sessionStorage.setItem("loki-control-token", ${js(token)}); location.replace(${js(`/${to.replace(/^#?/, "#")}`)});</script>`, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+}
+/** GET /open/:ticket: a link from openLink signs the browser tab in. */
 export function openRoute(token: string): (c: Context) => Response {
   const used = new Map<string, number>();
   return (c) => {
@@ -290,7 +309,6 @@ export function openRoute(token: string): (c: Context) => Response {
     for (const [k, exp] of used) if (exp < now) used.delete(k);
     if (!m || Number(m[2]) < now || used.has(m[1]!) || !timingSafeEqual(Buffer.from(m[3]!), Buffer.from(openMac(token, m[1]!)))) return c.text("This sign-in link was already used or is too old. Run: loki dashboard\n", 403);
     used.set(m[1]!, Number(m[2])); rmSync(openPage(m[1]!), { force: true });
-    const to = (c.req.query("to") ?? "").replace(/^#?/, "#"), js = (v: string): string => JSON.stringify(v).replace(/</g, "\\u003c");
-    return c.html(`<!doctype html><title>Loki Hub</title><script>sessionStorage.setItem("loki-control-token", ${js(token)}); location.replace(${js(`/${to}`)});</script>`, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    return signedInPage(c, token, c.req.query("to") ?? "");
   };
 }

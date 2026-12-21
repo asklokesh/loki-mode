@@ -18273,7 +18273,7 @@ _loki_tenancy_on() {
 cmd_enterprise() {
     local subcommand="${1:-status}"
     case "$subcommand" in
-        org|user|member|team|token)
+        org|user|member|team|token|sign-in)
             shift
             local _ten_args=()
             if [ "$subcommand" = "token" ]; then
@@ -18313,10 +18313,9 @@ cmd_enterprise() {
             else
                 echo -e "  Tenancy:        ${DIM}Off${NC} (LOKI_TENANCY=${LOKI_TENANCY:-})"
             fi
-            # OIDC/SSO login was part of the classic dashboard server removed in #677; nothing implements it now.
-            echo -e "  OIDC/SSO:       ${DIM}Not implemented${NC}"
+            echo "  Sign-in:        OIDC or SAML, one per organisation: loki enterprise sign-in show <org>"
             if [ -n "${LOKI_OIDC_ISSUER:-}" ] || [ -n "${LOKI_ENTERPRISE_AUTH:-}" ]; then
-                echo "                  LOKI_OIDC_* / LOKI_ENTERPRISE_AUTH enable no login"
+                echo "                  LOKI_OIDC_* / LOKI_ENTERPRISE_AUTH enable no login (loki enterprise sign-in set does)"
             fi
             echo "  Audit:          each run's event log and signed receipt (.loki/runs/<id>/); Hub actions at GET /v1/audit"
             echo ""
@@ -18340,6 +18339,7 @@ cmd_enterprise() {
             echo "  token <cmd>       Manage Control Plane API tokens: create, list, revoke"
             echo "  org|user|member|team <cmd>"
             echo "                    Organisations, users, roles and teams (loki control tenancy help)"
+            echo "  sign-in <cmd>     Sign-in through an identity provider, OIDC or SAML: set, show, remove"
             echo ""
             echo "LOKI_CONTROL_TOKEN=<secret> sets the owner token of a Hub other machines reach. LOKI_TENANCY=0 turns organisations off."
             echo "See docs/authentication.md."

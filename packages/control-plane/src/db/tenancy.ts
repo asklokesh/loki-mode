@@ -6,14 +6,16 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
+import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
+import { getProvider, removeProvider, setProvider } from "./people.ts";
 import { actions, apiTokens, askThreads, audit, campaigns, changes, memberships, orgs, projectRepos, projects, queueItems, runs, teamMembers, teamRepos, teams, users } from "./schema.ts";
 
 /** Tenancy is on unless LOKI_TENANCY turns it off (server and CLI). Off: only the owner token is answered and `loki control tenancy` refuses to write. */
 // Exactly the values autonomy/loki _loki_tenancy_on reads as off, so the two never disagree.
 export const tenancyOn = (env: Record<string, string | undefined>): boolean => !["0", "false", "FALSE", "False", "off"].includes(env.LOKI_TENANCY ?? "");
 
-export const ROLES = ["owner", "admin", "member", "viewer", "worker", "intake"] as const;
+export const ROLES = ["owner", "admin", "operator", "member", "viewer", "worker", "intake", "provisioner"] as const;
 export type Role = (typeof ROLES)[number];
 /** What a scoped token can be granted. `machine` (this machine's settings, runs started here, cross-organisation views) is never granted to a
  *  role: only the LOKI_CONTROL_TOKEN holder (the owner of this Control Plane) has it. */
@@ -23,16 +25,20 @@ export type Role = (typeof ROLES)[number];
 // (queue depth only, for an autoscaler) belong to the one role `worker` and to no other role, so no existing token or default token widens.
 // #828: `queue:enqueue` (POST /v1/queue/items only, for its own organisation's repositories) belongs to the one role `intake`: what a webhook
 // receiver holds instead of the owner token. No other role gains it.
-export const SCOPES = ["runs:read", "runs:write", "org:read", "org:admin", "runs:ingest", "queue:work", "queue:stats", "queue:enqueue", "machine"] as const;
+// #860: `work:start` (start and cancel work for the organisation's repositories, on a Hub that hands work to runners) belongs to operator, admin and owner;
+// `org:provision` (/scim/v2 only) to the one role `provisioner`: what an identity provider holds to keep people and groups.
+export const SCOPES = ["runs:read", "runs:write", "org:read", "org:admin", "work:start", "org:provision", "runs:ingest", "queue:work", "queue:stats", "queue:enqueue", "machine"] as const;
 export type Scope = (typeof SCOPES)[number];
 /** The most a role allows. A token's scopes are always intersected with its role's, so demoting a member narrows their tokens at once. */
 export const ROLE_SCOPES: Readonly<Record<Role, readonly Scope[]>> = {
-  owner: ["runs:read", "runs:write", "org:read", "org:admin"],
-  admin: ["runs:read", "runs:write", "org:read", "org:admin"],
+  owner: ["runs:read", "runs:write", "org:read", "work:start", "org:admin"],
+  admin: ["runs:read", "runs:write", "org:read", "work:start", "org:admin"],
+  operator: ["runs:read", "runs:write", "org:read", "work:start"],
   member: ["runs:read", "runs:write", "org:read"],
   viewer: ["runs:read", "org:read"],
   worker: ["queue:work", "queue:stats"], // #828: a queue worker's service token: create it with --role worker
   intake: ["queue:enqueue"], // #828: a webhook receiver's service token: create it with --role intake
+  provisioner: ["org:provision"], // #860: an identity provider's service token: create it with --role provisioner
 };
 export const isRole = (r: unknown): r is Role => typeof r === "string" && (ROLES as readonly string[]).includes(r);
 export const isScope = (s: unknown): s is Scope => typeof s === "string" && (SCOPES as readonly string[]).includes(s);
@@ -42,7 +48,7 @@ export const TOKEN_PREFIX = "lkt_";
 const TOKEN_RE = /^lkt_([0-9a-f]{12})_([A-Za-z0-9_-]{43})$/;
 const SLUG = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const ORG_ID = /^[a-z0-9][a-z0-9-]{0,39}$/; // the workspace.json id rule (routes/workspace.ts parseWorkspace), so a UI save never refuses a stored org
-const USER_ID = /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$/;
+export const USER_ID = /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$/;
 const REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const sha256hex = (s: string): string => createHash("sha256").update(s).digest("hex");
 
@@ -204,7 +210,7 @@ export function teamRepoList(db: Db, orgId: string, teamId: string): string[] {
 export interface CreatedToken { id: string; name: string; org_id: string; user_id: string | null; role: Role; scopes: Scope[]; expires_at: string | null; token: string }
 /** Creates a token and returns its text once. User token: o.userId (must be a member; scopes capped by the member's role). Service token:
  *  o.role and no user. Scopes default to everything the role allows; asking for more than the role allows is refused, never silently cut. */
-export function createToken(db: Db, o: { orgId: string; name: string; userId?: string; role?: string; scopes?: string[]; expiresDays?: number; at?: Date }): CreatedToken {
+export function createToken(db: Db, o: { orgId: string; name: string; userId?: string; role?: string; scopes?: string[]; expiresDays?: number; /** instead of days: a sign-in's session */ expiresMs?: number; at?: Date }): CreatedToken {
   needOrg(db, o.orgId);
   if (!SLUG.test(o.name)) fail(`token name '${o.name}' must be a lowercase slug`);
   let role: Role;
@@ -227,7 +233,7 @@ export function createToken(db: Db, o: { orgId: string; name: string; userId?: s
   if (db.select().from(apiTokens).where(and(eq(apiTokens.orgId, o.orgId), eq(apiTokens.name, o.name))).get()) fail(`a token named ${o.name} already exists in ${o.orgId}`);
   const at = o.at ?? new Date();
   const id = randomBytes(6).toString("hex"), secret = randomBytes(32).toString("base64url");
-  const expires = o.expiresDays ? new Date(at.getTime() + o.expiresDays * 86_400_000).toISOString() : null;
+  const life = o.expiresMs ?? (o.expiresDays ? o.expiresDays * 86_400_000 : 0), expires = life ? new Date(at.getTime() + life).toISOString() : null;
   db.insert(apiTokens).values({ id, name: o.name, orgId: o.orgId, userId: o.userId ?? null, role: o.userId ? null : role, scopes: JSON.stringify(scopes),
     secretSha256: sha256hex(secret), createdAt: now(at), expiresAt: expires, revokedAt: null, lastUsedAt: null }).run();
   return { id, name: o.name, org_id: o.orgId, user_id: o.userId ?? null, role, scopes: scopes as Scope[], expires_at: expires, token: `${TOKEN_PREFIX}${id}_${secret}` };
@@ -379,6 +385,12 @@ export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH] 
   member add <org> <user> --role ROLE           Add a member or change their role (${ROLES.join(", ")})
   member remove <org> <user>                    Remove a member (their tokens there stop working)
   member list <org>                             List members
+  sign-in set <org> oidc --issuer URL --client-id ID [--client-secret env:NAME|file:/PATH] --base-url URL
+  sign-in set <org> saml --issuer ENTITY-ID --sso-url URL --idp-cert FILE --base-url URL
+                        [--default-role ROLE|none] [--group-role GROUP=ROLE]... [--group-claim NAME]
+                                                People of the organisation sign in to the Hub at URL through their identity
+                                                provider; their groups can give them a role. The secret itself is never stored
+  sign-in show <org> | remove <org>             What is set, with the addresses the provider asks for
   token create <name> --org ORG (--user USER | --role ROLE) [--scopes a,b] [--expires DAYS]
                                                 Create a token; it is printed once and stored only as a hash
   token list [--org ORG] [--all] [--json]       List tokens (never the token or its hash)
@@ -396,7 +408,7 @@ function positional(args: string[], valued: string[]): string[] {
 }
 
 // review 4 item 7: the commands that change the store, each recorded as one actions row (GET /v1/audit). Lists are not recorded.
-const CHANGING = new Set(["org create", "org repos", "team create", "team add", "team repos", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke"]);
+const CHANGING = new Set(["org create", "org repos", "team create", "team add", "team repos", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke", "sign-in set", "sign-in remove"]);
 const osUser = (): string => { try { return userInfo().username || "unknown"; } catch { return "unknown"; } };
 
 /** Runs one tenancy command against an open store. Returns the exit code; writes only to out and err. A command that changes the store
@@ -409,7 +421,7 @@ export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string)
   if (CHANGING.has(key) && (code === 0 || code === 1)) {
     const target = args.slice(2).filter((a, i, all) => !a.startsWith("--") && !all[i - 1]?.startsWith("--")).join("/").slice(0, 500);
     try {
-      const named = ["org", "team", "member"].includes(args[0]!) ? args[2] : opt(args, "--org"), org = named && db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, named)).get()?.id;
+      const named = ["org", "team", "member", "sign-in"].includes(args[0]!) ? args[2] : opt(args, "--org"), org = named && db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, named)).get()?.id;
       db.insert(actions).values({ orgId: org || ownerOrg(db), ts: (at ?? new Date()).toISOString(), actor: `cli:${osUser()}`, kind: `tenancy.${key.replace(/ (generate|new)$/, " create").replace(" ", ".")}`, target, result: code === 0 ? "ok" : "refused",
         detail: (code === 0 ? args.join(" ") : errText.trim()).slice(0, 2000) }).run();
     } catch { /* an audit failure never changes the command's result */ }
@@ -417,8 +429,17 @@ export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string)
   return code;
 }
 
+/** What one organisation's sign-in is set to, and what to enter at the identity provider. */
+function signInLines(db: Db, org: string): string {
+  const p = getProvider(db, org);
+  if (!p) return `${org}: no sign-in is set up (loki control tenancy sign-in set ${org} oidc|saml ...)\n`;
+  const at = p.kind === "oidc" ? [["Redirect URI", `${p.baseUrl}/auth/oidc/callback`]] : [["Assertion consumer URL", `${p.baseUrl}/auth/saml/${org}/acs`], ["Entity id and metadata", `${p.baseUrl}/auth/saml/${org}/metadata`]];
+  const roles = Object.entries(p.groupRoles).map(([g, r]) => `${g} = ${r}`).join(", ");
+  return [`${org}: ${p.kind === "oidc" ? "OIDC" : "SAML"} through ${p.issuer}`, `  People sign in at ${p.baseUrl}/auth/login?org=${org}`, ...at.map(([k, v]) => `  ${k}: ${v}`), `  Role: ${roles ? `${roles}; ` : ""}${p.defaultRole ? `everyone else ${p.defaultRole}` : "nobody else"}`, ...(p.kind === "oidc" ? [`  Client secret: ${p.secretRef ? `read from ${p.secretRef} at each sign-in` : "none"}`] : []), ""].join("\n");
+}
+
 function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void; err: (s: string) => void }, at?: Date): number {
-  const valued = ["--name", "--email", "--role", "--org", "--user", "--scopes", "--expires", "--project", "--add", "--remove", "--db"];
+  const valued = ["--name", "--email", "--role", "--org", "--user", "--scopes", "--expires", "--project", "--add", "--remove", "--db", "--issuer", "--client-id", "--client-secret", "--sso-url", "--idp-cert", "--base-url", "--default-role", "--group-role", "--group-claim"];
   const [group, verb] = args;
   const rest = args.slice(2);
   for (const v of valued) { const i = rest.indexOf(v); if (i >= 0 && (rest[i + 1] === undefined || rest[i + 1]!.startsWith("--"))) { io.err(`loki tenancy: ${v} needs a value\n`); return 2; } }
@@ -468,6 +489,18 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
       case "member add": { const role = opt(rest, "--role"); if (!pos[0] || !pos[1] || !role) break; setMembership(db, { orgId: pos[0], userId: pos[1], role, at }); io.out(`${pos[1]} is ${role} of ${pos[0]}\n`); return 0; }
       case "member remove": if (!pos[0] || !pos[1]) break; if (!removeMembership(db, { orgId: pos[0], userId: pos[1] })) { io.err(`loki tenancy: ${pos[1]} is not a member of ${pos[0]}\n`); return 1; } io.out(`Removed ${pos[1]} from ${pos[0]}\n`); return 0;
       case "member list": { if (!pos[0]) break; const ms = listMembers(db, pos[0]); io.out(ms.length ? ms.map((m) => `${m.user_id}  ${m.role}\n`).join("") : "(no members)\n"); return 0; }
+      case "sign-in set": {
+        const [org, kind] = pos, cert = opt(rest, "--idp-cert"); if (!org || !kind) break;
+        needOrg(db, org);
+        const groups = rest.flatMap((a, i) => (a === "--group-role" ? [rest[i + 1]!] : [])), bad = groups.find((g) => !/.=[a-z]+$/.test(g));
+        if (bad) fail(`--group-role must be GROUP=ROLE, got '${bad}'`);
+        let pem: string | undefined;
+        if (cert) { try { pem = readFileSync(cert, "utf8"); } catch { fail(`--idp-cert: cannot read ${cert}`); } }
+        setProvider(db, org, { kind, issuer: opt(rest, "--issuer"), client_id: opt(rest, "--client-id"), client_secret: opt(rest, "--client-secret"), sso_url: opt(rest, "--sso-url"), idp_cert: pem, base_url: opt(rest, "--base-url"), default_role: opt(rest, "--default-role"), group_claim: opt(rest, "--group-claim"), group_roles: Object.fromEntries(groups.map((g) => [g.slice(0, g.lastIndexOf("=")), g.slice(g.lastIndexOf("=") + 1)])) }, at);
+        io.out(signInLines(db, org)); return 0;
+      }
+      case "sign-in show": if (!pos[0]) break; needOrg(db, pos[0]); io.out(signInLines(db, pos[0])); return 0;
+      case "sign-in remove": if (!pos[0]) break; if (!removeProvider(db, pos[0])) { io.err(`loki tenancy: ${pos[0]} has no sign-in set up\n`); return 1; } io.out(`${pos[0]}: nobody signs in through an identity provider any more; sessions that are open end within 12 hours\n`); return 0;
       case "token create": case "token generate": case "token new": {
         const org = opt(rest, "--org"); if (!pos[0] || !org) break;
         const exp = opt(rest, "--expires"), sc = opt(rest, "--scopes");

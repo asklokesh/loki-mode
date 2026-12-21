@@ -322,13 +322,13 @@ await leg("R2 switch on: enqueue, lease, heartbeat, complete and cancel over HTT
   ok(au.includes("queue.enqueue") && au.includes("queue.lease") && au.includes("queue.complete"), `audit: ${au.slice(0, 300)}`);
   a.close();
 });
-await leg("R3 tenancy: queue routes are machine but the lease cycle (queue:work), stats (queue:stats) and enqueue (queue:enqueue) (#828), and a scoped token (admin role, all its scopes) gets 403 on each; the owner passes", async () => {
-  const WORKER_ROUTE = (m: string, p: string) => m === "POST" && (p === "/v1/queue/lease" || /\/(heartbeat|complete|fail|release)$/.test(p)) ? "queue:work" : m === "GET" && p === "/v1/queue/stats" ? "queue:stats" : m === "POST" && p === "/v1/queue/items" ? "queue:enqueue" : "machine";
+await leg("R3 tenancy: queue routes are machine but the lease cycle (queue:work), stats (queue:stats) and enqueue (queue:enqueue) (#828), and a scoped token (admin role, all its scopes) gets 403 on each but its own organisation's items; the owner passes", async () => {
+  const WORKER_ROUTE = (m: string, p: string) => m === "POST" && (p === "/v1/queue/lease" || /\/(heartbeat|complete|fail|release)$/.test(p)) ? "queue:work" : m === "GET" && p === "/v1/queue/stats" ? "queue:stats" : m === "POST" && p === "/v1/queue/items" ? "queue:enqueue" : m === "GET" && /^\/v1\/queue\/items(\/|$)/.test(p) ? "runs:read" : /\/cancel$/.test(p) ? "work:start" : "machine"; // #860: read and cancel, of its organisation
   for (const [m, p] of ROUTES) eq(auth.requiredScope(m, p), WORKER_ROUTE(m, p), `${m} ${p}`);
   const a = mk({ queue: true, tenancy: true, token: "own" });
   ten.createOrg(a.db, { id: "acme" }); ten.createUser(a.db, { id: "ada" }); ten.setMembership(a.db, { orgId: "acme", userId: "ada", role: "admin" });
   const tok = ten.createToken(a.db, { orgId: "acme", name: "ada", userId: "ada" }).token as string;
-  for (const [m, p] of ROUTES) { const r = await call(a, m, p, { tok, body: m === "POST" ? { kind: "start", ref: "x", owner: "w" } : undefined }); eq(r.status, 403, `${m} ${p}`); }
+  for (const [m, p] of ROUTES) { const r = await call(a, m, p, { tok, body: m === "POST" ? { kind: "start", ref: "x", owner: "w" } : undefined }); eq(r.status, WORKER_ROUTE(m, p) === "runs:read" && p === "/v1/queue/items" ? 200 : ["runs:read", "work:start"].includes(WORKER_ROUTE(m, p)) ? 404 : 403, `${m} ${p}`); }
   eq((a.db as unknown as { $client: { query: (s: string) => { get: () => { n: number } } } }).$client.query("select count(*) n from queue_items").get().n, 0, "nothing written by a scoped token");
   eq((await call(a, "GET", "/v1/queue/stats", { tok: "own" })).status, 200, "owner");
   a.close();

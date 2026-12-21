@@ -172,11 +172,12 @@ const bad = (error: string, code = "bad_request"): QueueResult => ({ status: 400
 
 /** Enqueue one item. Idempotent on dedupe_key while an item with that key is open (200 with deduped true; a different kind, ref or repo under the
  *  same key is a 409). Refused with 429 when the open items reach maxOpen. Finished items older than the retention are removed here, 100 at a time. */
-export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits; internal?: { changeId: string } } = {}): QueueResult {
+export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits; internal?: { changeId: string }; /** #860: the organisation of the token that asked; its repositories only */ org?: string | null } = {}): QueueResult {
   const lim = o.limits ?? queueLimits();
   if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || (b.kind === "task" && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}${b.kind === "task" ? " (a task item is queued only by its campaign)" : ""}`);
   if (typeof b.ref !== "string" || b.ref.trim() === "" || b.ref.length > 2000) return bad("ref must be a non-empty string of at most 2000 characters");
   const repo = b.repo === undefined || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
+  if (o.org && (!repo || tenantOf(dbOf(sqlite), repo) !== o.org)) return { status: 403, body: { error: `this token may start work only for organisation ${o.org}'s repositories`, code: "repo_not_in_org" } };
   if (repo === undefined) return bad("repo must be owner/repo or null");
   const request = b.request === undefined ? {} : b.request;
   if (request === null || typeof request !== "object" || Array.isArray(request)) return bad("request must be a JSON object");
@@ -446,7 +447,7 @@ export function cancel(sqlite: Database, id: string, o: { now?: Date } = {}): Qu
   return out;
 }
 
-export interface ListQuery { state?: string; kind?: string; repo?: string; ref?: string; dedupe_key?: string; limit?: number; cursor?: string }
+export interface ListQuery { /** a token's organisation */ org?: string; state?: string; kind?: string; repo?: string; ref?: string; dedupe_key?: string; limit?: number; cursor?: string }
 /** A page of items, newest first (at most 200), with the total and an opaque offset cursor, as GET /v1/runs. Each filter is one indexed column. */
 export function listItems(sqlite: Database, q: ListQuery): QueueResult {
   const states = q.state ? q.state.split(",").map((s) => s.trim()).filter(Boolean) : [];
@@ -455,6 +456,7 @@ export function listItems(sqlite: Database, q: ListQuery): QueueResult {
   const offset = Math.min(Math.max(Number.parseInt(q.cursor ?? "0", 10) || 0, 0), 1_000_000_000);
   const where: string[] = [], args: (string | number)[] = [];
   if (states.length) { where.push(`state in (${states.map(() => "?").join(", ")})`); args.push(...states); }
+  if (q.org !== undefined) { where.push("org_id = ?"); args.push(q.org); }
   if (q.kind) { where.push("kind = ?"); args.push(q.kind); }
   if (q.repo) { where.push("repo = ?"); args.push(normRepo(q.repo)); }
   if (q.ref) { where.push("ref = ?"); args.push(q.ref); }
@@ -518,24 +520,19 @@ export function mount(ctx: RouteCtx): void {
   const g = queueGuard(ctx, "work queue");
   if (!g) return;
   const { app, guard, send } = g, sqlite = ctx.sqlite!;
-  // #828: an intake token (queue:enqueue) enqueues only for its own organisation's repositories; the owner enqueues for any. The open-item caps
-  // apply to both alike (enqueue); the halt stops leasing, not enqueueing, for both.
-  const scopedOrg = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
+  const scoped = askingOrg;
+  // #828, #860: a token enqueues only for its own organisation's repositories (enqueue checks it), the owner for any. The open-item caps apply to all
+  // alike; the halt stops leasing, not enqueueing. A token reads and cancels its organisation's items only.
+  const itemHere = (id: string): Row | null => { const r = sqlite.query("select * from queue_items where id = ?").get(id) as (Row & { org_id: string | null }) | null, org = scoped(); return r && (org === null || r.org_id === org) ? r : null; };
   app.post("/v1/queue/items", async (c) => send(c, await guard(c, (b) => {
-    const org = scopedOrg();
-    if (org !== null) {
-      const repo = typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : null;
-      if (repo === null || tenantOf(ctx.db, repo) !== org) return { status: 403, body: { error: `this token may enqueue only for organisation ${org}'s repositories`, code: "repo_not_in_org" } };
-    }
-    return enqueue(sqlite, b);
+    return enqueue(sqlite, b, { org: askingOrg() });
   })));
-  app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
+  app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { org: scoped() ?? undefined, state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
   app.get("/v1/queue/items/:id", async (c) => send(c, await guard(c, () => {
-    const r = sqlite.query("select * from queue_items where id = ?").get(c.req.param("id")) as Row | null;
+    const r = itemHere(c.req.param("id"));
     return r ? { status: 200, body: { item: itemOut(r), view: itemView(sqlite, r) } } : { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
   })));
   // #828: a scoped token (queue:stats, an autoscaler) gets depth only: queued, leased and the halt; the owner gets the full body
-  const scoped = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
   app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => {
     const s = queueStats(sqlite), halted = queueSettings(sqlite).halted;
     if (scoped() !== null) { const st = s.body.states as Record<string, number>; return { status: 200, body: { queued: st.queued ?? 0, leased: st.leased ?? 0, halted } }; }
@@ -550,7 +547,7 @@ export function mount(ctx: RouteCtx): void {
   app.post("/v1/queue/items/:id/complete", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "complete", b))));
   app.post("/v1/queue/items/:id/fail", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "fail", b))));
   app.post("/v1/queue/items/:id/release", async (c) => send(c, await guard(c, (b) => release(sqlite, c.req.param("id"), b))));
-  app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, () => cancel(sqlite, c.req.param("id")))));
+  app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, () => (itemHere(c.req.param("id")) ? cancel(sqlite, c.req.param("id")) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } }))));
   // HUB-QUEUE: on a non-loopback Hub the start actions exist only as enqueues (the loopback router that spawns is never registered there), behind the
   // same guard as the queue: the owner token (tokenGuard; auth.ts declares each `machine`, so a scoped token gets 403), no browser Origin, JSON only.
   if (app === ctx.app && ctx.act !== ctx.app) {
@@ -598,6 +595,9 @@ export function runnersHeard(sqlite: Database, now: Date = new Date(), env: Reco
   return { last_heard_at: last, quiet_min: quietMin, quiet, sentence: !quiet ? null : last === null ? "No runner has reported to this Hub yet, so queued work waits until one starts (loki queue work)." : `No runner has reported in ${quietMin} minutes, so queued work may be waiting for one.` };
 }
 
+/** The organisation of the token this request carries, or null for the owner (and outside a request). */
+const askingOrg = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
+
 /** One start item from a Hub click. Only the options the user set are carried, each checked as the start route checks it (runFlags); a cost cap
  *  the user did not set is never added. A retry passes the change id of the run it retries, so the new run joins the same change. */
 export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOpts; via: string; from_run?: string; changeId?: string | null }): QueueResult {
@@ -613,7 +613,7 @@ export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOp
   if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
   if (s.from_run) request.from_run = s.from_run;
   const repo = normRepo(m[1]!);
-  return enqueue(sqlite, { kind: "start", ref: `${repo}#${m[2]}`, repo, request }, s.changeId ? { internal: { changeId: s.changeId } } : {});
+  return enqueue(sqlite, { kind: "start", ref: `${repo}#${m[2]}`, repo, request }, { org: askingOrg(), ...(s.changeId ? { internal: { changeId: s.changeId } } : {}) });
 }
 
 /** GAP-PODS: a brief (text) start from the Hub as a queue item of the GitHub repository it names (owner/name). The options are checked as for an issue. */
@@ -630,7 +630,7 @@ export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: stri
   if (fl.budget) request.budget = fl.budget;
   if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
   const repo = normRepo(s.repo);
-  return enqueue(sqlite, { kind: "start", ref: briefRef(repo, brief), repo, request });
+  return enqueue(sqlite, { kind: "start", ref: briefRef(repo, brief), repo, request }, { org: askingOrg() });
 }
 
 /** The click's answer for an enqueue: 200 {ok, state: "queued", queued: true, item_id, poll, item: itemView, deduped, ...extra}, else the refusal. */

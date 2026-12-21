@@ -12,8 +12,10 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "@node-saml/node-saml": "^5.2.0",
     "drizzle-orm": "^0.45.3",
     "hono": "^4.13.12",
+    "openid-client": "^6.9.1",
     "pg": "^8.23.1",
     "yaml": "^2.9.1",
     "zod": "^4.4.3"
