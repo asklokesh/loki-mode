@@ -122,6 +122,15 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "people driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# ---- The audit export, its stream to a security team's system and spend caps (#850, #861, #862): driver tests/min/fixtures/control-audit.ts, in-process ----
+echo "TEST: audit export, audit streams and spend caps"
+mkdir -p "$T/audit"
+res="$(bun "$ROOT/tests/min/fixtures/control-audit.ts" "$ROOT" "$T/audit" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "audit: ${l#PASS }" ;; FAIL\ *) bad "audit: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "audit driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 # ---- Loki Hub server routes (/v1/work, /v1/runners, checks, merge): driver tests/min/fixtures/control-hub.ts, in-process, scratch git repos ----
 echo "TEST: control plane Hub routes (work grouping, hidden rule, checks and diff, merge, runners, tenancy)"
 mkdir -p "$T/hub"
@@ -262,12 +271,12 @@ else
     # Legs about the SQLite file itself: its catalogue, its query plan, its older schemas, its tables dropped by hand, a second process that opens the file.
     PG_FILE_ONLY='review 3 decision: no scoped token may ingest|#991 upgrade|fail open \(review 2, item 2\)|migration order with lane A1|Q10 cost|K10 cost|R4 rule 2|tenancy_status|loki control status says tenancy'
     bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/pg/store" "$PGU" >"$T/pg/store.log" 2>&1 & pgpids=("$!")
-    for fx in tenancy people decisions runners queue; do
+    for fx in tenancy people audit decisions runners queue; do
         mkdir -p "$T/pg/$fx/home"
         HOME="$T/pg/$fx/home" LOKI_CONTROL=0 LOKI_TEST_PG="$PGU" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/control-$fx.ts" "$ROOT" "$T/pg/$fx" >"$T/pg/$fx.log" 2>&1 & pgpids+=("$!")
     done
     for p in "${pgpids[@]}"; do wait "$p"; done
-    for fx in store tenancy people decisions runners queue; do
+    for fx in store tenancy people audit decisions runners queue; do
         while IFS= read -r l; do
             case "$l" in PASS\ *) ok "postgres, $fx: ${l#PASS }" ;; FAIL\ *) grep -qE "$PG_FILE_ONLY" <<< "$l" || bad "postgres, $fx: ${l#FAIL }" ;; esac
         done < "$T/pg/$fx.log"

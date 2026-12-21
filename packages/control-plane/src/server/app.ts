@@ -13,6 +13,7 @@ import { actorLabel, anyToken, apiGuard, currentActor, hostGuard, tokenMatches, 
 import { providerOrgs } from "../db/people.ts";
 import { ensureOwnerTenant, tenantMoveLine } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
+import { streamTick } from "./audit_stream.ts";
 import { backfill } from "../shipper/backfill.ts";
 import { applyRetention, removeRun } from "../db/prune.ts";
 import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
@@ -56,6 +57,14 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     void accTick();
   }, 60_000);
   reconciler.unref();
+  // #861: the audit records go to the sinks that are set, a pass every five seconds, one at a time
+  let streaming = false;
+  const streams = setInterval(() => {
+    if (!opts.tenancy || streaming) return;
+    streaming = true;
+    void streamTick(sqlite).catch((err: unknown) => { process.stderr.write(`loki-control: audit streams not sent: ${err instanceof Error ? err.message : String(err)}\n`); }).finally(() => { streaming = false; });
+  }, 5_000);
+  streams.unref();
   const answerDir = opts.answerDir ?? defaultAnswerDir();
   const app = new Hono();
   if (opts.loopbackOnly) app.use("*", hostGuard()); // a non-loopback Host is refused (DNS rebinding)
@@ -200,5 +209,5 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     return new Response(Bun.file(join(root, "index.html")));
   });
 
-  return { app, db, accuracyTick: accTick, close: () => { clearInterval(reconciler); sqlite.close(); } };
+  return { app, db, accuracyTick: accTick, close: () => { clearInterval(reconciler); clearInterval(streams); sqlite.close(); } };
 }

@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
-import { readRunnerBaseId } from "../../../../loki-ts/src/e10ext/runner_report.ts";
+import { LOGIN_KINDS, readRunnerBaseId, SESSIONS } from "../../../../loki-ts/src/e10ext/runner_report.ts";
 import { changeIdFor, conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/engine10/events.ts";
 import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
@@ -66,11 +66,13 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
 /** RELEASE C: the runner columns of a run from its run.started data (e10ext/runner_report.ts recordedRunner); every field checked and capped, null when
  *  absent or malformed, so an older Loki's run reads all null and a hand-edited log cannot put an invalid id in the column. */
 const RUNNER_ID_RE = /^rn_[A-Za-z0-9_-]{16,40}(\.(queue|ci))?$/, WHERE_KINDS = new Set(["machine", "container", "pod", "ci"]);
+const oneOf = (list: readonly string[], v: unknown): string | null => (typeof v === "string" && list.includes(v) ? v : null);
 const capText = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? v.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, n) : null);
-export function runnerColumns(sd: Record<string, unknown>): { runnerId: string | null; runnerName: string | null; runnerWhere: string | null; runnerPool: string | null; lokiVersion: string | null; actor: string | null; startedBy: string | null } {
+export function runnerColumns(sd: Record<string, unknown>): { runnerId: string | null; runnerName: string | null; runnerWhere: string | null; runnerPool: string | null; lokiVersion: string | null; actor: string | null; startedBy: string | null; session: string | null; trigger: string | null; loginKind: string | null } {
   const r = (sd.runner && typeof sd.runner === "object" && !Array.isArray(sd.runner) ? sd.runner : {}) as Record<string, unknown>, id = typeof r.id === "string" && RUNNER_ID_RE.test(r.id) ? r.id : null;
   return { runnerId: id, runnerName: id ? capText(r.name, 80) : null, runnerWhere: id && typeof r.where === "string" && WHERE_KINDS.has(r.where) ? r.where : null, runnerPool: id ? capText(r.pool, 80) : null,
-    lokiVersion: typeof r.version === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(r.version) ? r.version : null, actor: capText(sd.actor, 80), startedBy: capText(sd.started_by, 80) };
+    lokiVersion: typeof r.version === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(r.version) ? r.version : null, actor: capText(sd.actor, 80), startedBy: capText(sd.started_by, 80),
+    session: oneOf(SESSIONS, sd.session), trigger: typeof sd.trigger === "string" && /^(hub|queue|ci|cli|github:[a-z_]{1,40})$/.test(sd.trigger) ? sd.trigger : null, loginKind: oneOf(LOGIN_KINDS, sd.login_kind) };
 }
 
 /** Upserts one run's projection row from its stored events; false when it has none. Returns the change ids its events touch (A1). */
@@ -109,7 +111,7 @@ export const parseRun = (r: typeof runs.$inferSelect) => ({
   status: r.endedAt ? "completed" : "running", elapsed_s: elapsedS(r),
   change_id: r.changeId ?? r.runId, // A1: the Change this run belongs to (GET /v1/changes/:id)
   // RELEASE C: which runner ran it and who started it, as run.started recorded them (null on an older Loki's run)
-  runner: r.runnerId ? { id: r.runnerId, name: r.runnerName, where: r.runnerWhere, pool: r.runnerPool, version: r.lokiVersion } : null, actor: r.actor, started_by: r.startedBy,
+  runner: r.runnerId ? { id: r.runnerId, name: r.runnerName, where: r.runnerWhere, pool: r.runnerPool, version: r.lokiVersion } : null, actor: r.actor, started_by: r.startedBy, session: r.session, trigger: r.trigger, login_kind: r.loginKind,
 });
 /** RELEASE C: the run list filters a person picks in the Hub (runner, actor, model, since), as one where clause. A runner matches the run its run.started
  *  recorded or a live report claimed; this Hub's own machine (localId) also matches its checkouts' runs that carry no identity, as GET /v1/runners

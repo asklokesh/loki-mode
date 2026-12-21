@@ -116,6 +116,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/ask/messages/:id/cancel", "machine"],
   ["GET", "/v1/audit", "org:admin"], // #991: the organisation's own rows
   ["GET", "/v1/audit/summary", "org:admin"],
+  ["GET", "/v1/audit/export", "org:admin"], // #850
+  ["GET", "/v1/audit/streams", "org:admin"], // #861: an address the Hub sends to is the owner's to set
+  ["PUT", "/v1/audit/streams/:id", "machine"],
+  ["DELETE", "/v1/audit/streams/:id", "machine"],
   ["GET", "/v1/checkpoints", "machine"],
   ["GET", "/v1/checkpoints/:id", "machine"],
   ["POST", "/v1/checkpoints", "machine"],

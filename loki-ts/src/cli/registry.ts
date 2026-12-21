@@ -335,7 +335,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("compliance", "HIDE", "bash", "Compliance reports", "Enterprise"),
   cmd("enterprise", "HIDE", "bash", "Enterprise features", "Enterprise"),
   cmd("projects", "FOLD", "bash", "Project registry", "Engine-neutral", { migrate: "loki control serve" }),
-  cmd("audit", "HIDE", "bash", "Audit log", "Enterprise"),
+  cmd("audit", "HIDE", "bash", "Export who or what started each run and what was done through the Hub; quality scans", "Enterprise"),
   cmd("cost", "HIDE", "bash", "Cost report", "Spend so far; loki start --dry-run quotes a run, it does not report spend"),
   cmd("metrics", "HIDE", "bash", "Metrics", "Duplicates report metrics"),
   cmd("sentrux", "REMOVED", "bash", "Architecture sensor", "Legacy gate input", { migrate: "Use: loki start" }),
@@ -429,6 +429,8 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("A note carried by Send back", "none", "not built; the retry route starts the same issue or task and reads no note", NOT_BUILT),
   hub("Repository rules edited from the Hub", "none", "not built", NOT_BUILT),
   hub("How long runs, logs, audit rows and facts are kept, set by an organisation's admin (kept until then)", "live", "loki enterprise retention <org>; GET and PUT /v1/org/retention", codeOnly("Tested on made-up records at the exact boundary. No team has set it on its own Hub yet.")),
+  hub("Who or what started each run, from a terminal or a job, and the kind of login, exported with every action for a security team", "live", "loki audit export; GET /v1/audit/export", codeOnly("Tested on made-up runs. No security team has loaded an export yet.")),
+  hub("The audit records sent to a webhook or a syslog collector as they come, again after a failure", "live", "loki audit stream add NAME --to URL", codeOnly("Tested against a webhook and a collector of the test's own. No real security system has been connected yet.")),
   hub("Sign-in through an identity provider (OIDC or SAML), roles from its groups, and SCIM provisioning", "live", "loki enterprise sign-in set <org> oidc|saml; /auth/login; /scim/v2", codeOnly("Tested against two made-up providers that sign real tokens and assertions. No real identity provider has been connected yet.")),
   hub("A Postgres store for a team: several Hubs and runners write to one database at once", "live", "LOKI_CONTROL_DB=postgres://user@host/database; loki control copy moves a local file there", codeOnly("Tested on a Postgres 15 of the test's own: two Hubs written to at once lost no event. No team runs on it yet.")),
   // ---- Documented features (release notes 11.213.0 to 11.216.1, and 11.250.0) ----

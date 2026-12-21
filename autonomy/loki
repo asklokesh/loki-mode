@@ -14781,6 +14781,10 @@ process.exit(0);
 cmd_audit() {
     local subcommand="${1:-help}"
     case "$subcommand" in
+        export|stream)
+            _loki_control_cli audit "$@"
+            return $?
+            ;;
         scan)
             shift
             local preset="default"
@@ -15014,7 +15018,7 @@ print(RigourIntegration().export_report(fmt="json"))
             ;;
 
         --help|-h|help)
-            echo -e "${BOLD}loki audit${NC} - Quality scanning"
+            echo -e "${BOLD}loki audit${NC} - Audit export and quality scanning"
             echo ""
             echo "Usage: loki audit <subcommand> [options]"
             echo ""
@@ -15022,6 +15026,10 @@ print(RigourIntegration().export_report(fmt="json"))
             echo "  scan               Run quality scan against dashboard API"
             echo "  lint               Run static analysis on project files"
             echo "  test               Run test coverage check"
+            echo "  export             Write runs, Hub actions and policy decisions for your own tools"
+            echo "                     [--since ISO_DATE] [--format jsonl|csv] [--org ID]"
+            echo "  stream             Send the same records to a webhook or a syslog collector as they"
+            echo "                     come: stream add NAME --to URL, stream list, stream remove NAME"
             echo "  help               Show this help"
             echo ""
             echo "Quality Scan Options (loki audit scan):"
@@ -15029,7 +15037,7 @@ print(RigourIntegration().export_report(fmt="json"))
             echo "  --export        Save report to .loki/quality/report-{date}.json"
             echo ""
             echo "A run's record is .loki/runs/<run id>/events.jsonl and its sealed receipt"
-            echo "(loki verify <run id> checks both). Actions taken through the Hub: GET /v1/audit."
+            echo "(loki verify <run id> checks both). What people and services did through the Hub: loki audit export."
             ;;
         *)
             echo -e "${RED}Unknown audit subcommand: $subcommand${NC}"

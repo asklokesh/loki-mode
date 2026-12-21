@@ -69,6 +69,9 @@ export const runs = sqliteTable("runs", {
   lokiVersion: text("loki_version"),
   actor: text("actor"),
   startedBy: text("started_by"),
+  session: text("session"), // #850, from run.started: attended | unattended | ci; null on a run an older Loki wrote, as the two below
+  trigger: text("trigger"), // hub | queue | github:<event> | ci | cli
+  loginKind: text("login_kind"), // subscription | oauth_token | api_key | bedrock | vertex | foundry
   orgId: text("org_id"), // #991: the tenant the run belongs to (tenancy.ts tenantOf): the organisation holding its repository, else the owner's
 }, (t) => [
   primaryKey({ columns: [t.sourceId, t.runId] }),
@@ -308,6 +311,21 @@ export const retention = sqliteTable("retention", {
   setBy: text("set_by").notNull(),
   setAt: text("set_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.kind] })]);
+
+// Where the audit records are sent as they come (#861, server/audit_stream.ts). org_id '' : every organisation's. secret_ref names a place, never the secret.
+export const auditSinks = sqliteTable("audit_sinks", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull().default(""),
+  url: text("url").notNull(), // https://, syslog:// or syslog+tls://
+  secretRef: text("secret_ref"),
+  authHeader: text("auth_header"), // the header the secret goes in; none: it signs the body
+  marks: text("marks").notNull(), // JSON {source: [time, id]}: what was delivered
+  failures: integer("failures").notNull().default(0), // in a row
+  nextAt: text("next_at").notNull(),
+  lastOkAt: text("last_ok_at"),
+  lastError: text("last_error"),
+  createdAt: text("created_at").notNull(),
+});
 
 // ---- Sign-in through an identity provider (#860, db/people.ts). One provider per organisation: OIDC or SAML. secret_ref names where the client secret is
 // (env:NAME or file:/path), never the secret. group_roles: JSON {group: role}; default_role null: a person in none of those groups is refused.
