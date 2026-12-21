@@ -20,7 +20,8 @@ half that the builders must never read. One tool, four commands, files beside it
   custody.py seal   --set ID --heldout-dir DIR --key-file KEY [--dev-dir DIR]   encrypt a half, record its hashes (never re-seals)
   custody.py run    --set ID --decision NAME -- CMD...      the only way to decrypt: from a release tag, a clean tree, a committed manifest
                                                             and prediction file, an unspent set; CMD gets $HELDOUT_DIR and writes counts
-                                                            to $HELDOUT_COUNTS; the report prints each bar beside the result
+                                                            to $HELDOUT_COUNTS ("false_verified": 0, "false_verified_of": 300); the report
+                                                            prints each bar beside the result
   custody.py check                                          offline: hashes of the stored ciphertext match the manifest, no key in the tree
   custody.py report --set ID --counts FILE                  the bars beside a counts file (what `run` prints)
 
@@ -360,11 +361,12 @@ def results():
 
 
 def record_result(sid, decision, tag, day, counts):
-    """One row for each gate the set was run for. `passed` needs every bar reported and held, and nothing owed: a bar set after the run is no bar."""
+    """One row for each gate the set was run for. `passed` needs every bar reported and held, over as many cases as the bar names (<bar>_of), and
+    nothing owed: a bar set after the run is no bar, and 0 wrong of 40 measured is not 0 of 300."""
     rows = results()
     for g in gate_for(sid):
         bars = g.get("bars") or {}
-        passed = bool(bars) and not g.get("owed") and all(isinstance(counts.get(k), int) and within(b, counts[k]) for k, b in bars.items())
+        passed = bool(bars) and not g.get("owed") and all(isinstance(counts.get(k), int) and within(b, counts[k]) and ("of" not in b or counts.get(f"{k}_of") == b["of"]) for k, b in bars.items())
         rows.append({"gate": g["gate"], "label_version": g.get("label_version"), "set": sid, "decision": decision, "tag": tag, "date": day,
                      "counts": counts, "bars": bars, "owed": g.get("owed", []), "passed": passed})
     RESULTS.write_text(json.dumps({"results": rows}, indent=2, sort_keys=True) + "\n")
@@ -378,7 +380,8 @@ def label_gate_problems():
     except (OSError, AttributeError):
         return []  # a copy of this directory without the engine (the tests' throwaway repository)
     bad = []
-    if default > 1 and not any(r.get("label_version") == default and r.get("passed") is True for r in results()):
+    runs = [r for r in results() if r.get("label_version") == default]
+    if default > 1 and not (runs and runs[-1].get("passed") is True):  # the last run decides: a later miss takes an earlier pass back
         bad.append(f"label definition version {default} is the default but no passed result of its gate is recorded in RESULTS.json")
     c2 = [r for r in results() if r.get("gate") == "C2"]
     want = "Gate C2: not run." if not c2 else f"Gate C2: passed ({c2[-1]['tag']})." if c2[-1].get("passed") else f"Gate C2: failed ({c2[-1]['tag']}); version 1 stays."

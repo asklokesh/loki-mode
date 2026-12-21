@@ -8,7 +8,7 @@
 // no build session may read them.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { capMeter, resolveCap } from "../e10ext/budget_cap.ts";
@@ -95,6 +95,7 @@ export function readRuns(before: readonly OneRun[], after: readonly OneRun[]): R
   if (all(before, "pass")) return { why: "the blind test also passes on the code before the change", ran: true, flaky: false };
   const other = before.find((r) => r.class !== "assertion");
   if (other) return { why: `before the change the blind test ends in a ${other.class ?? "crash"}, not on what it asserts`, ran: true, flaky: false };
+  if (before.some((r) => r.message === "")) return { why: "what the blind test asserts before the change could not be read, so its runs cannot be compared", ran: true, flaky: false };
   if (new Set(before.map((r) => r.message)).size > 1) return { why: "flaky: before the change it fails with a different message from run to run", ran: true, flaky: true };
   if (before.length < RUNS || after.length < RUNS) return { why: `it ran fewer than ${RUNS} times`, ran: false, flaky: false };
   return { why: null, ran: true, flaky: false };
@@ -167,25 +168,33 @@ export function shuffled<T>(xs: readonly T[], seed: string): T[] {
   const key = (k: number): string => createHash("sha256").update(`${seed}\0${k}`).digest("hex");
   return xs.map((x, k) => ({ x, k: key(k) })).sort((a, b) => (a.k < b.k ? -1 : 1)).map((e) => e.x);
 }
-/** Runs `f` with these files written into a tree and puts the tree back. text null: the file is removed. */
-function withFiles<T>(dir: string, files: readonly { path: string; text: string | null }[], f: () => T): T {
+/** Runs `f` with these files written into a tree and puts the tree back. text null: the file is removed. A file keeps its mode both ways: a script that lost its
+ *  execute bit would fail whatever its text is, and a test would then seem to depend on the change. */
+export function withFiles<T>(dir: string, files: readonly { path: string; text: string | null }[], f: () => T): T {
   const was = files.map((x) => {
     const at = join(dir, x.path);
-    return { at, bytes: existsSync(at) ? readFileSync(at) : null };
+    const st = lstatSync(at, { throwIfNoEntry: false });
+    if (st?.isSymbolicLink()) return { at, link: readlinkSync(at), bytes: null, mode: null };
+    return { at, link: null, bytes: st ? readFileSync(at) : null, mode: st ? st.mode & 0o777 : null };
   });
   try {
-    for (const x of files) {
+    for (const [k, x] of files.entries()) {
       const at = join(dir, x.path);
       rmSync(at, { force: true });
       if (x.text === null) continue;
       mkdirSync(dirname(at), { recursive: true });
       writeFileSync(at, x.text);
+      const mode = was[k]!.mode;
+      if (mode !== null) chmodSync(at, mode);
     }
     return f();
   } finally {
     for (const w of was) {
       rmSync(w.at, { force: true });
-      if (w.bytes !== null) writeFileSync(w.at, w.bytes);
+      if (w.link !== null) symlinkSync(w.link, w.at);
+      if (w.bytes === null) continue;
+      writeFileSync(w.at, w.bytes);
+      chmodSync(w.at, w.mode!);
     }
   }
 }
@@ -234,10 +243,14 @@ function realRun(repoDir: string, envOf: (dir: string) => Record<string, string>
 }
 
 /** Runs the blind tests on the two commits and takes the change back. Works in its own checkouts of both, which are removed on every path. */
-export function measureBlind(o: MeasureInput): Measured {
+export async function measureBlind(o: MeasureInput): Promise<Measured> {
   const parent = mkdtempSync(join(tmpdir(), "loki-label2-"));
   const trees = { base: join(parent, "base"), head: join(parent, "head") };
-  const goOn = (): void => { if (o.signal?.aborted) throw new Error("stopped"); };
+  /** Before each run of a test: each one blocks this process, so a stop the person asked for is only seen here. */
+  const goOn = async (): Promise<void> => {
+    await new Promise((r) => setTimeout(r, 0));
+    if (o.signal?.aborted) throw new Error("stopped");
+  };
   try {
     safeGit(o.repoDir, ["worktree", "add", "--detach", trees.base, o.baseSha]);
     safeGit(o.repoDir, ["worktree", "add", "--detach", trees.head, o.headSha]);
@@ -253,53 +266,68 @@ export function measureBlind(o: MeasureInput): Measured {
       const runner = guessRunner(basename(path), [...o.runners], path);
       return runner === null ? null : { runner, path };
     };
-    const once = (dir: string, t: BlindFile, ref: TestRef, limitMs: number, extra: readonly { path: string; text: string | null }[] = []): OneRun => {
-      goOn();
+    const once = async (dir: string, t: BlindFile, ref: TestRef, limitMs: number, extra: readonly { path: string; text: string | null }[] = []): Promise<OneRun> => {
+      await goOn();
       return withFiles(dir, [...extra, { path: t.path, text: t.text }], () => run(dir, ref, limitMs));
     };
 
     interface Held { t: BlindFile; ref: TestRef | null; before: OneRun[]; after: OneRun[]; limitMs: number }
-    const held = o.tests.map((t): Held => {
+    const held: Held[] = [];
+    for (const t of o.tests) {
       const ref = refOf(t.path);
-      if (ref === null) return { t, ref, before: [], after: [], limitMs: 0 };
+      if (ref === null) {
+        held.push({ t, ref, before: [], after: [], limitMs: 0 });
+        continue;
+      }
       const standIns = mentions(t.text, added) ? stubs : [];
-      const first = once(trees.base, t, ref, Infinity, standIns);
+      const first = await once(trees.base, t, ref, Infinity, standIns);
       const limitMs = limitFrom(first.seconds) * 1000;
       const before = [first];
-      while (before.length < RUNS && first.word !== "not run") before.push(once(trees.base, t, ref, limitMs, standIns));
-      return { t, ref, before, after: [], limitMs };
-    });
+      while (before.length < RUNS && first.word !== "not run") before.push(await once(trees.base, t, ref, limitMs, standIns));
+      held.push({ t, ref, before, after: [], limitMs });
+    }
     const seed = `${o.headSha.slice(0, 12)}`;
     const running = held.filter((h) => h.ref !== null && !h.before.some((r) => r.word === "not run"));
-    for (let round = 0; round < RUNS; round++) for (const h of running) h.after.push(once(trees.head, h.t, h.ref!, h.limitMs));
+    for (let round = 0; round < RUNS; round++) for (const h of running) h.after.push(await once(trees.head, h.t, h.ref!, h.limitMs));
     const passing = running.filter((h) => all(h.after, "pass"));
-    if (running.length > 1) for (let round = 0; round < RUNS; round++) for (const h of shuffled(passing, `${seed}/${round}`)) h.after.push(once(trees.head, h.t, h.ref!, h.limitMs));
+    if (running.length > 1) for (let round = 0; round < RUNS; round++) for (const h of shuffled(passing, `${seed}/${round}`)) h.after.push(await once(trees.head, h.t, h.ref!, h.limitMs));
 
     const plan = revertPlan(changes);
     const name = (g: { path: string; symbol: string }): string => `${g.symbol} in ${g.path}`;
     const breaks = (r: OneRun): boolean => r.word === "fail" && r.class === "assertion";
     /** The first changed symbol whose old code makes the test fail on an assertion. */
-    const brokenBy = (test: (files: { path: string; text: string | null }[]) => OneRun): string | null => {
-      for (const g of plan.groups) if (breaks(test([{ path: g.path, text: g.text }]))) return name(g);
-      return plan.all.length > 0 && breaks(test(plan.all)) ? "the whole change" : null;
+    const brokenBy = async (test: (files: { path: string; text: string | null }[]) => Promise<OneRun>): Promise<string | null> => {
+      for (const g of plan.groups) if (breaks(await test([{ path: g.path, text: g.text }]))) return name(g);
+      return plan.all.length > 0 && breaks(await test(plan.all)) ? "the whole change" : null;
     };
-    const tests = held.map((h): TestResult => {
+    const tests: TestResult[] = [];
+    for (const h of held) {
       const id = { writer: h.t.writer, line: h.t.line, test: h.t.path, sha256: h.t.sha256 };
-      if (h.ref === null) return { ...id, before: [], after: [], message: "", why: "no test runner of this repository runs this file", ran: false, flaky: false, broken_by: null };
+      if (h.ref === null) {
+        tests.push({ ...id, before: [], after: [], message: "", why: "no test runner of this repository runs this file", ran: false, flaky: false, broken_by: null });
+        continue;
+      }
       const read = readRuns(h.before, h.after);
       const noStub = read.why !== null && h.before[0]!.class !== "assertion" && !stubLanguage(h.t.path) ? `; ${NO_STUB_LANGUAGE} for this language` : "";
-      return { ...id, before: words(h.before), after: words(h.after), message: h.before.find((r) => r.message !== "")?.message ?? "", why: read.why === null ? null : `${read.why}${noStub}`, ran: read.ran, flaky: read.flaky,
-        broken_by: read.why === null ? brokenBy((files) => once(trees.head, h.t, h.ref!, h.limitMs, files)) : null };
-    });
-    const author_tests = authors.flatMap((test): AuthorTest[] => {
+      tests.push({ ...id, before: words(h.before), after: words(h.after), message: h.before.find((r) => r.message !== "")?.message ?? "", why: read.why === null ? null : `${read.why}${noStub}`, ran: read.ran, flaky: read.flaky,
+        broken_by: read.why === null ? await brokenBy((files) => once(trees.head, h.t, h.ref!, h.limitMs, files)) : null });
+    }
+    const author_tests: AuthorTest[] = [];
+    for (const test of authors) {
       const ref = refOf(test);
-      if (ref === null) return [];
-      goOn();
+      if (ref === null) continue;
+      await goOn();
       const now = run(trees.head, ref, Infinity);
-      if (now.word !== "pass") return [{ test, broken_by: null, why: now.word === "fail" ? "it fails on the change" : now.why }];
-      const by = brokenBy((files) => withFiles(trees.head, files, () => run(trees.head, ref, limitFrom(now.seconds) * 1000)));
-      return [{ test, broken_by: by, why: by === null ? "it still passes with the change taken back" : null }];
-    });
+      if (now.word !== "pass") {
+        author_tests.push({ test, broken_by: null, why: now.word === "fail" ? "it fails on the change" : now.why });
+        continue;
+      }
+      const by = await brokenBy(async (files) => {
+        await goOn();
+        return withFiles(trees.head, files, () => run(trees.head, ref, limitFrom(now.seconds) * 1000));
+      });
+      author_tests.push({ test, broken_by: by, why: by === null ? "it still passes with the change taken back" : null });
+    }
     return { tests, revert: { groups: plan.groups.map(name), beyond: plan.beyond, skipped: plan.skipped }, author_tests, shuffle_seed: seed };
   } finally {
     for (const dir of [trees.base, trees.head]) try { safeGit(o.repoDir, ["worktree", "remove", "--force", dir], { stdio: "ignore" }); } catch { /* it was never added */ }
@@ -367,7 +395,7 @@ export async function labelV2Statement(o: StatementInput): Promise<LabelV2Statem
   }
   const files = [...written.values()].flatMap((w) => w.files);
   keepBlind(o.dir, files);
-  const m = measureBlind({ repoDir: o.repoDir, baseSha: o.baseSha, headSha: o.headSha, lines: o.lines, tests: files, runners, signal: o.signal, ...(o.run ? { run: o.run } : {}) });
+  const m = await measureBlind({ repoDir: o.repoDir, baseSha: o.baseSha, headSha: o.headSha, lines: o.lines, tests: files, runners, signal: o.signal, ...(o.run ? { run: o.run } : {}) });
   const missing = (writer: Writer, line: number): string => {
     const w = written.get(writer);
     const dropped = w?.dropped.find((d) => d.line === line);
@@ -454,11 +482,12 @@ export function parseLabelV2(args: readonly string[]): Asked | { error: string }
   }
   return out;
 }
-/** The frozen acceptance lines of a run: the request's own list, else the lines the run promised before it was built, else the request itself. */
+/** The frozen acceptance lines of a run: the request's own list, else the lines the run promised before it was built, else the request itself.
+ *  A promised line marked as one nothing can check stays: left out, "every line is shown" would not be true of it. */
 export function linesOfRun(runDir: string, out: Partial<Record<string, Record<string, unknown>>>, request: string): string[] {
   const own = issueAcceptanceOf(out["intake"]);
   if (own.length > 0) return own;
-  const promised = (readPromise(runDir)?.lines ?? []).filter((l) => l.check !== "none").map((l) => l.line);
+  const promised = (readPromise(runDir)?.lines ?? []).map((l) => l.line);
   if (promised.length > 0) return promised;
   const card = acceptanceLines(out["plan"]);
   if (card.length > 0) return card;
@@ -540,9 +569,24 @@ export async function labelV2Cmd(args: readonly string[], inject: { sessions?: S
 }
 /** What names this run in the environment. The writer's session gets none of it: each would lead it to the change. */
 const RUN_NAMES = ["LOKI_E10_RUN_ID", "LOKI_E10_RUN_DIR", "LOKI_E10_REPO_DIR", "LOKI_E10_BASE_SHA", "LOKI_E10_TASK_TEXT", "LOKI_E10_ISSUE_JSON", "LOKI_E10_SPEC_PATH", "LOKI_E10_SEAL_EXISTING_PATCH", "LOKI_E10_WALL"];
+/** The environment of that process. The run's cost limit covers both: the writers get what the run left of it. A session model Loki chose for the run is not
+ *  carried over, because the checker's model does not follow the builder's; one the person set is. */
+export function afterRunEnv(from: NodeJS.ProcessEnv, money: { capUsd: number; spentUsd: number }): NodeJS.ProcessEnv {
+  const loki = from["LOKI_SESSION_MODEL_SOURCE"] === "default" ? ["LOKI_SESSION_MODEL", "LOKI_SESSION_MODEL_SOURCE"] : [];
+  const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(from).filter(([k]) => !RUN_NAMES.includes(k) && !loki.includes(k)));
+  if (money.capUsd > 0) {
+    env["LOKI_BUDGET_LIMIT"] = String(money.capUsd);
+    env["LOKI_E10_SPENT_USD"] = String(money.spentUsd);
+  }
+  return env;
+}
 /** The measurement right after a run (LOKI_E10_WALL=blind or blind2), as a process of its own. Its result never changes how the run ended. */
-export function measureAfterRun(repoDir: string, runId: string, writers: Writer, json: boolean): void {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !RUN_NAMES.includes(k)));
+export function measureAfterRun(repoDir: string, runId: string, writers: Writer, json: boolean, money: { capUsd: number; spentUsd: number }): void {
+  if (money.capUsd > 0 && money.spentUsd >= money.capUsd) {
+    process.stderr.write(`loki: label definition version 2 was not measured: the run used its cost limit of $${money.capUsd.toFixed(2)}\n`);
+    return;
+  }
+  const env = afterRunEnv(process.env, money);
   const args = [...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "verify", runId, "--label-version", "2", "--writers", String(writers)];
   spawnSync(process.execPath, args, { cwd: repoDir, env, stdio: ["ignore", json ? 2 : 1, 2] });
 }

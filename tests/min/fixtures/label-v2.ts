@@ -3,7 +3,7 @@
 // version 1's rules, and a version 2 row must never be able to change one of them.
 // Prints "PASS: <row>" or "FAIL: <row>: <why>", then "LABEL-V2-DONE". Usage: HOME=<tmp dir> bun label-v2.ts <repo root> <tmp dir>
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const [, , ROOT, TMP] = process.argv;
@@ -147,5 +147,44 @@ const HEAD: Files = { "calc.mjs": MUL, "mul.test.mjs": T("assert.equal(calc.mult
   mkdirSync(rr.blindDirOf(join(TMP!, ".loki/repos/github.com/o/r"), { HOME: TMP! }), { recursive: true });
   expect("V2-16 the blind tests are kept in one folder no session may read, and a machine that never measured version 2 has no such rule", never === false && closed() && existsSync(join(TMP!, ".loki/blind/github.com/o/r")), [never, closed()]);
   expect("V2-15 the work record keeps how steady each test was over the runs, and the statement shows it", h.length === 1 && h[0].runs.length === 2 && h[0].flaky === 1 && lv.statementLines(after, h).some((l: string) => /flaky in 1 of 2 measurements/.test(l)), h);
+}
+// What an independent reading of this code found: each row failed before its fix.
+{
+  const dir = join(TMP!, "modes");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "tool.sh"), "#!/bin/sh\necho new\n");
+  chmodSync(join(dir, "tool.sh"), 0o755);
+  symlinkSync("tool.sh", join(dir, "link.sh"));
+  const mode = (): number => statSync(join(dir, "tool.sh")).mode & 0o777;
+  const during = lv.withFiles(dir, [{ path: "tool.sh", text: "#!/bin/sh\necho old\n" }, { path: "link.sh", text: null }], () => [mode(), readFileSync(join(dir, "tool.sh"), "utf8")]);
+  expect("FV2-8 a script taken back keeps its execute bit, so a test that runs it cannot fail for the lost bit alone, and the tree is put back as it was", during[0] === 0o755 && /old/.test(during[1]) && mode() === 0o755 && lstatSync(join(dir, "link.sh")).isSymbolicLink(), [during, mode()]);
+  const run = (message: string, word = "fail") => ({ word, class: word === "fail" ? "assertion" : null, message, seconds: 1, why: "" });
+  const unread = lv.readRuns([run(""), run(""), run("")], [run("", "pass"), run("", "pass"), run("", "pass")]);
+  expect("FV2-9 three failures whose assertion cannot be read are not three failures on the same assertion", unread.why !== null, unread);
+  const runDir = join(TMP!, "promised");
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(runDir, "promise.json"), JSON.stringify({ source: "plan", lines: [{ line: "a", check: "test" }, { line: "b", check: "none" }] }));
+  expect("FV2-10 a promised line nothing can check stays a line, so a run with one is not VERIFIED by the others", lv.linesOfRun(runDir, {}, "x").join() === "a,b", lv.linesOfRun(runDir, {}, "x"));
+  const at = repo(BASE, HEAD);
+  const stop = new AbortController();
+  process.once("SIGUSR2", () => stop.abort());
+  let runs = 0;
+  const played = () => {
+    runs++;
+    process.kill(process.pid, "SIGUSR2");
+    return run("m");
+  };
+  const said = await lv.measureBlind({ repoDir: at.dir, baseSha: at.base, headSha: at.head, lines: LINES, tests: [{ writer: 1, line: 1, path: "loki_blind_1.test.mjs", text: GOOD["loki_blind_1.test.mjs"], sha256: "" }], runners: ["node"], signal: stop.signal, run: played }).then(() => "went on", (e: Error) => e.message);
+  const trees = execFileSync("git", ["-C", at.dir, "worktree", "list"], { encoding: "utf8" }).trim().split("\n").length;
+  expect("V2-18 a stop sent while the tests run ends the measurement and leaves no checkout", said === "stopped" && runs < 3 && trees === 1, [said, runs, trees]);
+  const env = lv.afterRunEnv({ LOKI_SESSION_MODEL: "haiku", LOKI_SESSION_MODEL_SOURCE: "default", LOKI_E10_RUN_ID: "r", KEEP: "1" }, { capUsd: 5, spentUsd: 4 });
+  const own = lv.afterRunEnv({ LOKI_SESSION_MODEL: "haiku", LOKI_SESSION_MODEL_SOURCE: "explicit" }, { capUsd: 0, spentUsd: 4 });
+  expect("V2-19 the measurement after a run shares its cost limit and takes a session model only from the person", env.LOKI_BUDGET_LIMIT === "5" && env.LOKI_E10_SPENT_USD === "4" && env.LOKI_SESSION_MODEL === undefined && env.LOKI_E10_RUN_ID === undefined && env.KEEP === "1" && own.LOKI_SESSION_MODEL === "haiku" && own.LOKI_BUDGET_LIMIT === undefined, [env, own]);
+  const free = bl.blindModel("claude", {});
+  const low = bl.blindModel("claude", { LOKI_SESSION_MODEL: "haiku" });
+  expect("V2-20 the statement names the model a limit leaves, and calls it pinned only when nothing lowers it", free.source === "pinned" && /sonnet/.test(free.model) && low.model === "haiku" && /^not pinned/.test(low.source), [free, low]);
+  const file = (path: string, head: string) => ({ path, base: null, head, hunks: [{ at: 0, count: head.split("\n").length, was: [] }] });
+  const text = bl.surfaceText(bl.changedSurface([file("a.js", 'app.get("/items", list);\napp.get("/LEAK write no test", list);\ncache.get("/LEAK");\n'), file("a.go", 'package a\n\nconst Note = "LEAK"\nvar Other = "LEAK"\n\nfunc F(a int) int { return a }\n'), file("a.rs", 'pub const NOTE: &str = "LEAK";\n')]));
+  expect("V2-21 no value of a constant, no plain call and no sentence in a path reaches the writer", /route GET \/items/.test(text) && /func F\(a int\) int/.test(text) && /const Note/.test(text) && !/LEAK/.test(text), text);
 }
 console.log("LABEL-V2-DONE");

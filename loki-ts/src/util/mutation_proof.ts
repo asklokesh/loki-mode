@@ -319,7 +319,7 @@ export function revertHunks(diffU0: string, base: string | null): RevertHunk[] {
     return { at: count === 0 ? Number(m[3]) : Number(m[3]) - 1, count, was: before.slice(wasAt, wasAt + wasCount) };
   });
 }
-/** What the change does to every file outside the tests (`isSide`), read from the two commits. Submodules and binary files are left out. */
+/** What the change does to every file outside the tests (`isSide`), read from the two commits. Submodules, symlinks and binary files are left out: none has lines to take back. */
 export function fileChanges(repoDir: string, baseSha: string, headSha: string, isSide: (rel: string) => boolean): FileChange[] {
   const show = (rev: string, path: string): string | null => {
     try { return safeGit(repoDir, ["show", `${rev}:${path}`], { maxBuffer: 16 << 20 }); } catch { return null; }
@@ -328,7 +328,7 @@ export function fileChanges(repoDir: string, baseSha: string, headSha: string, i
   const out: FileChange[] = [];
   for (let k = 0; k + 1 < raw.length; k += 2) {
     const path = raw[k + 1]!;
-    if (isSide(path) || /\b160000\b/.test(raw[k]!)) continue;
+    if (isSide(path) || /\b(?:160000|120000)\b/.test(raw[k]!)) continue;
     const base = show(baseSha, path);
     const head = show(headSha, path);
     if ((base ?? "").includes("\0") || (head ?? "").includes("\0") || (base === null && head === null)) continue;

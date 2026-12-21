@@ -60,7 +60,8 @@ Under version 2 a line you asked for is **shown** when all of this holds:
 1. A session that never saw the change wrote a test for that line. It gets your request, the lines, the code as it was
    before the change, and the names and signatures of what the change added or changed. It never gets the changed code,
    the author's tests or the author's words. It starts after the build has ended, and its tests are kept in
-   `~/.loki/blind`, which no session may read.
+   `~/.loki/blind`. On Claude, reading that folder or the checkout is denied to the session and it has no shell; on another
+   provider nothing enforces this, and the session is only given a separate copy of the old code.
 2. The test fails three times out of three on the code before the change, on the same assertion, and passes three times
    out of three after it, in the written order and in shuffled order. When it calls a name the change adds, the code
    before the change gets a stand-in for that name first.
@@ -83,7 +84,8 @@ LOKI_E10_WALL=blind loki start "<task>"               # every run, right after i
 loki verify-pr owner/repo#123 --label-version 2       # tests of the base commit only, no model call
 ```
 
-The first two start one model session for each writer, on your own account, and run the tests on this machine. The
+The first two start one model session for each writer, on your own account, and run the tests on this machine. Right after
+a run, the writers share that run's cost limit when it has one, and nothing is measured once it is used up. The
 statement says how many writers ran, on which model, what each test did in every run, what taking the change back broke,
 and what it cost. No price or error rate is quoted for version 2: neither has been measured yet.
 

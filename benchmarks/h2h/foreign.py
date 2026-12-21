@@ -336,6 +336,8 @@ def score(args):
             if case is None:
                 unknown += 1
                 continue
+            if any(c is case for c, _ in rows):
+                die(f"two statements for case {s['task']}: each case counts once, so give the folder of one measurement")
             rows.append((case, s))
     if not rows:
         die("no statement belongs to a case of that file")

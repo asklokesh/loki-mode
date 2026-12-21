@@ -860,7 +860,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   recS?.end({ verdict: res.verdict ?? null, prUrl: res.prUrl ?? null }); // Builder 2: the end line (or, under a managed parent, only the lease release) and the copy to <record>/runs
   if (res.outcome === "BUDGET_STOP" && cap.usd > 0) writeBudgetStop(repoDir, runId, { task: task.trim(), cap_usd: cap.usd, spent_usd: seed + (runSummaryCost(events, res.tampered, repoDir).usd ?? 0), source: cap.source });
   const code = await sayEnd({ repoDir, runId, json, sinceMs: t0, outcome: res.outcome, stop: res.stop }); sayReplaced(irm.closeReplaced({ repoDir, runDir, now: res.prUrl ?? null }), json);
-  const blind = blindWritersAfterRun(process.env); if (blind !== 0 && res.outcome !== "CANCELLED") (await import("./label_v2.ts")).measureAfterRun(repoDir, runId, blind, json); // #939: report only, after the label, the receipt and the pull request are final
+  const blind = blindWritersAfterRun(process.env); if (blind !== 0 && res.outcome !== "CANCELLED") (await import("./label_v2.ts")).measureAfterRun(repoDir, runId, blind, json, { capUsd: cap.usd, spentUsd: seed + (runSummaryCost(events, res.tampered, repoDir).usd ?? 0) }); // #939: report only, after the label, the receipt and the pull request are final
   return res.outcome === "CANCELLED" && res.notProven.some((n) => n.endsWith("SIGTERM")) ? 143 : code; // a SIGTERM cancel keeps the conventional 128+15
   } finally { recS?.release(); } // a no-op once the run ended
 }
