@@ -267,6 +267,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "                  (jira:PROJ, linear:TEAM) as JSON. Driven by loki backlog.",
           "  suggest-command The closest command to a mistyped one, or nothing. Driven by",
           "                  the unknown-command line of the bash dispatcher.",
+          "  run-home        Print the .loki folder of the newest run when it works",
+          "                  outside this checkout",
           "  stop-run        Stop this folder's live Loki 10 run now (SIGTERM after the",
           "                  run.pid checks). Driven by loki stop.",
           "  role-preview    Check the per-role models and print one line per role",
@@ -294,6 +296,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         const hint = suggestCommand(rest[1] ?? "");
         if (hint) process.stdout.write(`${hint}\n`);
         return hint ? 0 : 1;
+      }
+      if (subcmd === "run-home") { // the bash commands that read the newest run's folder (steer, why, next) are sent where that run works
+        const { runHome } = await import("./util/repo_record.ts"), at = runHome(process.cwd());
+        if (at) process.stdout.write(`${at.loki}\n`);
+        return at ? 0 : 1;
       }
       if (subcmd === "stop-run") {
         // `loki stop` (autonomy/loki cmd_stop) on a Loki 10 run: SIGTERM to this folder's live run after the run.pid checks.
@@ -476,6 +483,22 @@ async function runNotice(): Promise<void> {
     noticeOnRun(getVersion());
   } catch { /* a notice never breaks the command it is attached to */ }
 }
+/** A run works in a worktree of its own by default (#229), so a command about "the run" typed in the checkout is taken to where that run is. A folder the
+ *  person named (LOKI_DIR) or one that holds the run itself is left as it is. */
+const RUN_VERBS: ReadonlySet<string> = new Set(["status", "intent", "pause", "resume", "cancel", "proof", "receipt", "answer", "verify", "export-sarif", "stop-run"]);
+async function followRun(argv: readonly string[]): Promise<void> {
+  const [first, ...rest] = argv, args = first === "engine10" || first === "internal" ? rest : argv, verb = args[0] ?? "";
+  if (!RUN_VERBS.has(verb) || args.includes("--help") || args.includes("-h")) return;
+  const here = process.cwd(), named = process.env["LOKI_DIR"], { resolve } = await import("node:path");
+  if (process.env["LOKI_E10_REPO_DIR"] || process.env["LOKI_ISOLATED_WORKTREE"] || (named && resolve(named) !== resolve(here, ".loki"))) return;
+  const { runHome } = await import("./util/repo_record.ts"), at = runHome(here, args.slice(1).find((a) => /^e10-[A-Za-z0-9-]+$/.test(a)));
+  if (!at) return;
+  process.env["LOKI_DIR"] = at.loki;
+  if (!at.dir) return;
+  process.chdir(at.dir);
+  process.env["PWD"] = at.dir;
+  if (verb === "answer" || verb === "resume") Object.assign(process.env, { LOKI_ISOLATED_WORKTREE: at.dir, LOKI_KEEP_RUN_BRANCH: "1" }); // the run goes on in its own worktree, never in one more
+}
 const ownsStop = (): boolean => (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] === true;
 process.on("SIGINT", () => { if (!ownsStop()) process.exit(130); });
 process.on("SIGTERM", () => { if (!ownsStop()) process.exit(143); });
@@ -486,5 +509,6 @@ process.on("SIGTERM", () => { if (!ownsStop()) process.exit(143); });
 // crashes are caught by the uncaughtException / unhandledRejection handlers
 // installed above, which capture + exit 1 themselves. So the terminal exit is
 // left unwrapped on purpose.
+await followRun(Bun.argv.slice(2));
 const code = await dispatch(Bun.argv.slice(2));
 process.exit(code);

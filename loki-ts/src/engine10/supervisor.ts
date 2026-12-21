@@ -10,8 +10,8 @@ import { commitUnsealedWork, deepAfterPr, deliverAsDraft, guardedBackstop, valid
 import { kidOf, loadSigningKey, secretPushLine, secretPushRefusal } from "./stages/seal.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"; import { homedir } from "node:os";
 import { ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { cascadeEnabled, planMode, SPLIT_PART_ENV, wallEnabled } from "./sizing.ts";
-import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } from "../features/attempts.ts"; import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { verifiedFinishOn } from "../features/self_review.ts"; import { adapterIdentity, containerAsked, parseIsolation, selectClaudeInvokerKind } from "../runner/providers.ts"; // BARE-SESSION scope and conflicts
-import { dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
+import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } from "../features/attempts.ts"; import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { verifiedFinishOn } from "../features/self_review.ts"; import { adapterIdentity, containerAsked, HOST_REASON_ENV, parseIsolation, selectClaudeInvokerKind } from "../runner/providers.ts"; // BARE-SESSION scope and conflicts
+import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
 import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
@@ -294,6 +294,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
       if (sealed) worker = { ...sealed2, killed: true };
     }
   }
+  if (containerAsked(workerEnv)) (await import("../runner/container_check.ts")).sweepRunContainers(opts.runId); // a check or a session whose docker client was killed outright leaves its container behind
   if (workerStopped && backstopSealOn(env)) restoreBranch(opts.repoDir, origBranch); // the restore the stop handler deferred for the seal pass; a rejected spawn also stops the beat
   const workerExit = worker.killed && !(sealPass && sealed) ? null : worker.code;
   const sealedData = sealed as Record<string, unknown> | null;
@@ -401,38 +402,59 @@ export function runRoad(task: string, o: { isIssue: boolean; spec: boolean; seal
 }
 export { partialCost }; // E-69: defined in events.ts, next to fold(); re-exported so existing callers/tests keep importing it from here
 /** The end-of-run summary cost inputs, read with the run's .loki root so child sessions join. */
-/** ISOLATION (#232): where a run works. "none" works in this checkout, as every run did before; "worktree" runs the whole run in a run-owned git worktree,
- *  so the user's checkout, branch and files are never touched and two runs on one repository each get their own branch. The flag (`--isolation worktree`,
- *  `--worktree`/`-w` through route.sh) wins over the setting LOKI_ISOLATION; ISOLATION_DEFAULT is the one place the default lives.
- *  CONTAINER (#828): "container" runs each session process in its own container (engine10/session.ts launchSession), alone or with the worktree
- *  ("worktree,container"): where the run works and where a session runs are two separate choices. main writes the parsed value back into
- *  LOKI_ISOLATION, and the child of a worktree run gets "container" or "none", so a nested run, a unit run or a program part keeps the container. */
-export const ISOLATION_DEFAULT: "none" | "worktree" = "none";
+/** ISOLATION (#232, #229): where a run works. With nothing asked it works in a run-owned git worktree, so the person's checkout, branch and files are never
+ *  touched and two runs on one repository each get their own branch; "none" works in this checkout. The flag (`--isolation ...`, `--worktree`/`-w` through
+ *  route.sh) wins over the setting LOKI_ISOLATION; ISOLATION_DEFAULT is the one place the default lives.
+ *  BOUNDARY (#828, #929): where its sessions and checks run is a separate choice: a container each (engine10/session.ts launchSession,
+ *  runner/container_check.ts), or processes on this machine ("host", and what "none" means). With neither asked it is a container wherever this machine can
+ *  give one, and providers.ts sessionBoundary says why where it cannot. main writes the settled value back into LOKI_ISOLATION, and the child of a worktree
+ *  run gets "container" or "none", so a nested run, a unit run or a program part keeps it. */
+export const ISOLATION_DEFAULT: "none" | "worktree" = "worktree";
 export const ISOLATION_ENV = "LOKI_ISOLATION", ISOLATED_ENV = "LOKI_ISOLATED_WORKTREE"; // ISOLATED_ENV: set on the child, which is already the isolated run
-export function isolationMode(flag: string | null, env: NodeJS.ProcessEnv = process.env): { mode: "none" | "worktree"; container: boolean } | { error: string } {
-  if ((env[ISOLATED_ENV] ?? "") !== "" || (env.LOKI_UNIT_ID ?? "") !== "") return { mode: "none", container: containerAsked(env) }; // the isolated child, and a unit run (already in its own worktree), never nest; the container stays
-  const raw = flag ?? (env[ISOLATION_ENV] ?? "").trim(), from = flag !== null ? "--isolation" : ISOLATION_ENV, p = parseIsolation(raw);
-  if ("error" in p) return { error: `${from} must be none, worktree, container or worktree,container: ${p.error}` }; // fail closed: never a weaker isolation than asked for
-  return { mode: raw === "" ? ISOLATION_DEFAULT : p.worktree ? "worktree" : "none", container: p.container };
+/** container: true or false as asked, null when nobody said. named: a flag or a setting said where the run works. */
+export interface IsolationChoice { mode: "none" | "worktree"; container: boolean | null; named: boolean }
+export function isolationMode(flag: string | null, env: NodeJS.ProcessEnv = process.env): IsolationChoice | { error: string } {
+  const setting = (env[ISOLATION_ENV] ?? "").trim(), raw = flag ?? setting, from = flag !== null ? "--isolation" : ISOLATION_ENV, p = parseIsolation(raw);
+  const nested = (env[ISOLATED_ENV] ?? "") !== "" || (env.LOKI_UNIT_ID ?? "") !== "" || (env[RUN_OWNER_ENV] ?? "") !== ""; // the isolated child, a unit run and a run another run started are in a worktree already, and never nest
+  if ("error" in p) return nested ? { mode: "none", container: null, named: true } : { error: `${from} must be none, or one or two of worktree or checkout with container or host: ${p.error}` }; // fail closed: never a weaker isolation than asked for
+  const kept = parseIsolation(setting), said = p.container || p.host || "error" in kept ? p : kept; // a flag that names only the worktree leaves the boundary to the setting
+  const container = said.container ? true : said.host ? false : null;
+  if (nested) return { mode: "none", container, named: true };
+  return { mode: raw === "" ? ISOLATION_DEFAULT : p.worktree ? "worktree" : "none", container, named: raw !== "" };
 }
-/** The run's isolation, settled once: the value parsed and written back into LOKI_ISOLATION so every child and session reads it, and, for a container,
- *  the tier checked (CONTAINER #828: refused before a worktree, an issue fetch or any spend; the default image is built once when it is missing).
- *  A number: the exit code of a refusal, already printed. */
-/** The tier of a run on `provider`; the default session image is built once when it is all that is missing. */
-async function readyTier(provider: string): Promise<ReturnType<typeof import("../runner/providers.ts").isolationTier>> {
+/** The tier of a run on `provider`; the default session image is built when it is all that is missing (or is another Loki's). */
+async function readyTier(provider: string): Promise<import("../runner/providers.ts").TierLine> {
   const pv = await import("../runner/providers.ts"), t = pv.isolationTier(provider, process.env);
-  if (!t.refuse?.includes("is not on this machine") || pv.sandboxImage(process.env) !== pv.SANDBOX_IMAGE_DEFAULT) return t;
-  process.stderr.write(`loki: building the session image ${pv.SANDBOX_IMAGE_DEFAULT} with loki sandbox build (once; a few minutes)\n`);
+  if (!t.build || pv.sandboxImage(process.env) !== pv.SANDBOX_IMAGE_DEFAULT) return t;
+  process.stderr.write(`loki: building the session image ${pv.SANDBOX_IMAGE_DEFAULT} with loki sandbox build (once for each version of Loki; a few minutes)\n`);
   return pv.buildSandboxImage(process.env) ? pv.isolationTier(provider, process.env) : t;
 }
-async function settleIsolation(isoFlag: string | null, provider: string): Promise<{ mode: "none" | "worktree"; container: boolean } | number> {
+/** True when the container was the default's choice and not a person's: a repository its image cannot work on then runs on this machine, and says so. */
+let containerByDefault = false;
+function setBoundary(mode: "none" | "worktree", container: boolean, why: string | null): void {
+  process.env[ISOLATION_ENV] = mode === "worktree" ? (container ? "worktree,container" : "worktree,host") : container ? "container" : "none";
+  if (why) process.env[HOST_REASON_ENV] = why.replace(/\s+/g, " ").slice(0, 400);
+  else delete process.env[HOST_REASON_ENV];
+}
+/** The default's container given up for `dir` when the image cannot work on it. */
+async function fitBoundary(dir: string, mode: "none" | "worktree"): Promise<void> {
+  if (!containerByDefault || !containerAsked(process.env)) return;
+  const why = (await import("../runner/container_check.ts")).repoUnfit(dir, mode === "worktree");
+  if (why) setBoundary(mode, false, why);
+}
+/** The run's isolation, settled once: the value parsed and written back into LOKI_ISOLATION so every child, session and check reads it, and the container
+ *  checked before a worktree, an issue fetch or any spend. A number: the exit code of a refusal, already printed. */
+async function settleIsolation(isoFlag: string | null, provider: string, repoDir: string | null): Promise<IsolationChoice | number> {
   const iso = isolationMode(isoFlag, process.env);
   if ("error" in iso) { process.stderr.write(`loki: ${iso.error}\n`); noteRefusal("unsupported_flag"); return 2; }
-  if (iso.container) {
-    if ((process.env[ISOLATED_ENV] ?? "") === "" && (process.env.LOKI_UNIT_ID ?? "") === "") process.env[ISOLATION_ENV] = iso.mode === "worktree" ? "worktree,container" : "container"; // a nested run keeps the value it was given
-    const t = await readyTier(provider);
-    if (t.refuse) { process.stderr.write(`loki: ${t.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }
-  } else if ((process.env[ISOLATION_ENV] ?? "") !== "" && (process.env[ISOLATED_ENV] ?? "") === "") process.env[ISOLATION_ENV] = iso.mode; // a flag that drops the container also clears an inherited container setting
+  if (iso.container === false) { setBoundary(iso.mode, false, process.env[HOST_REASON_ENV] ?? null); return iso; }
+  if (iso.container === true) process.env[ISOLATION_ENV] = "container"; // asked for: the tier below is the container or a refusal
+  const t = await readyTier(provider);
+  if (t.refuse && iso.container === true) { process.stderr.write(`loki: ${t.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }
+  const box = t.tier.startsWith("container");
+  containerByDefault = box && iso.container === null;
+  setBoundary(iso.mode, box, box ? null : t.why ?? null);
+  if (repoDir) await fitBoundary(repoDir, iso.mode);
   return iso;
 }
 /** ISOLATION: runs this start as a child engine10 in its own managed worktree (Builder 2, plan 2026-12-09 section 5): <record>/worktrees/<run id> on
@@ -441,7 +463,17 @@ async function settleIsolation(isoFlag: string | null, provider: string): Promis
  *  The worktree is removed at the end only through the five cleanup checks (issues_run.ts managedCleanup), else kept and named. The parent claims no
  *  folder lock and writes nothing into the user's checkout or .loki: the child takes the worktree's own lock and the issue lease. null: isolation
  *  does not apply. */
-export async function runIsolated(o: { repoDir: string; args: string[]; capUsd: number; task: string; label: string | null; words?: boolean; spec: boolean; sealPatch: boolean; json: boolean }): Promise<number | null> {
+export async function runIsolated(o: { repoDir: string; args: string[]; capUsd: number; task: string; label: string | null; words?: boolean; spec: boolean; sealPatch: boolean; json: boolean; /** Nobody asked for the worktree: what cannot be given one works in the checkout, and says so. */ byDefault?: boolean; program?: boolean }): Promise<number | null> {
+  if (o.byDefault) {
+    if (o.program) return null; // each part of a program has a worktree of its own (startProgram)
+    const why = o.spec ? "--spec names a file of this checkout" : o.sealPatch ? "--seal-existing takes a change that is already in this checkout" : process.env.LOKI_BASE_CURRENT === "1" ? "--base-current builds on the branch you are on" : await noWorktreeWhy(o.repoDir);
+    if (why) {
+      process.stderr.write(`loki: this run works in your checkout, not in a worktree of its own: ${why}\n`);
+      setBoundary("none", containerAsked(process.env), process.env[HOST_REASON_ENV] ?? null);
+      await fitBoundary(o.repoDir, "none");
+      return null;
+    }
+  }
   const refuse = (why: string): number => { process.stderr.write(`loki: --isolation worktree ${why}. Nothing was run.\n`); noteRefusal("unsupported_flag"); return 2; };
   if (o.spec) return refuse("cannot take --spec yet (the spec file lives in this checkout); drop one of them");
   if (o.sealPatch) return refuse("cannot take --seal-existing (the change already exists in this checkout); drop one of them");
@@ -450,16 +482,42 @@ export async function runIsolated(o: { repoDir: string; args: string[]; capUsd: 
   if (o.label !== null || (o.words !== true && ir.manyIssueRefs(o.task, o.label) !== null)) return null; // several issues: each already runs in its own worktree (startMany)
   const isIssue = o.words !== true && /#\d+$/.test((await import("../commands/queue.ts")).normalizeRef(o.task.trim()) ?? "");
   let base: import("../commands/issues_run.ts").ManagedBase; try { base = ir.checkoutBase(o.repoDir, ir.recordEnv(isIssue)); } catch (e) { return refuse(`could not open this repository's record: ${e instanceof Error ? e.message : String(e)}`); }
-  return runInManaged({ base, args: o.args, capUsd: o.capUsd, task: o.task, words: o.words === true, json: o.json, where: "checkout" });
+  return runInManaged({ base, args: o.args, capUsd: o.capUsd, task: o.task, words: o.words === true, json: o.json, where: "checkout", ...(o.byDefault && o.args.includes("--no-pr") ? { fromHead: true } : {}) });
+}
+/** What this checkout lacks for a worktree of its own, or null: a commit to start from, and a name for the run's commits. */
+async function noWorktreeWhy(repoDir: string): Promise<string | null> {
+  try { safeGit(repoDir, ["rev-parse", "--verify", "HEAD^{commit}"]); } catch { return "this repository has no commit yet"; }
+  if (madeThisRepo) return "Loki has just made this repository, so there is nothing of yours in it to keep apart";
+  const ir = await import("../commands/issues_run.ts");
+  try {
+    const id = ir.managedIdentity(ir.checkoutBase(repoDir, ir.recordEnv(false)));
+    return id.ok ? null : "git has no user.name and user.email for a new branch's commits";
+  } catch (e) {
+    return `its record could not be opened (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`;
+  }
+}
+let madeThisRepo = false; // set by the first-run init below
+/** The spec file a start names, as the run in the worktree can read it: a copy under the worktree's own .loki, which git never sees and a container does. */
+function placeSpec(args: readonly string[], wt: string): string[] {
+  const out = [...args], end = out.indexOf("--"), stop = end < 0 ? out.length : end;
+  for (let i = 0; i < stop; i++) {
+    const eq = out[i]!.startsWith("--prd="), from = eq ? out[i]!.slice(6) : out[i] === "--prd" ? out[i + 1] : undefined;
+    if (!from) continue;
+    const dir = join(wt, ".loki", "inputs"), to = join(dir, basename(from));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(to, readFileSync(resolve(from)));
+    if (eq) out[i] = `--prd=${to}`; else out[++i] = to;
+  }
+  return out;
 }
 /** One run in a new managed worktree of `base`, as a child engine10 that is told its run id; then the run end of issues_run.ts finishManaged (copy to
  *  the record, the cleanup checks, the one end line). What the work record says to do instead is done before anything is made. */
-async function runInManaged(o: { base: import("../commands/issues_run.ts").ManagedBase; args: string[]; capUsd: number; task: string; words: boolean; json: boolean; where: "checkout" | "mirror" }): Promise<number> {
+async function runInManaged(o: { base: import("../commands/issues_run.ts").ManagedBase; args: string[]; capUsd: number; task: string; words: boolean; json: boolean; where: "checkout" | "mirror"; /** Start from the checkout's own commit, not from origin's default branch: the run opens no pull request, so it goes on from where the person is. */ fromHead?: boolean }): Promise<number> {
   const ir = await import("../commands/issues_run.ts"), say = (s: string): void => { (o.json ? process.stderr : process.stdout).write(`${s}\n`); };
   const fail = (why: string): number => { process.stderr.write(`loki: ${why}. Nothing was run.\n`); noteRefusal("other"); return 2; };
   const step = await ir.takeStep({ record: o.base.record, repoDir: o.base.git, task: o.task, isIssue: !o.words && isIssueTask(o.task), noPr: o.args.includes("--no-pr"), fresh: o.args.includes("--fresh"), json: o.json, capUsd: o.capUsd, flags: o.args.filter((a) => ["--json", "--verbose", "--quiet"].includes(a)) }); // a stopped attempt goes on in its own worktree, before a new one is made
   if (typeof step === "number") return step;
-  const st = ir.freshStart(o.base); if (!st.ok) return fail(`could not refresh the run's base: ${st.error}`);
+  const st = ir.freshStart(o.base, o.fromHead === true); if (!st.ok) return fail(`could not refresh the run's base: ${st.error}`);
   const idn = ir.managedIdentity(o.base); if (!idn.ok) return fail(idn.error); // the worktree must be able to commit: refused here, before the issue fetch or any spend
   const runId = ir.freshRunId();
   let made: { path: string; leftOut: number; note: string };
@@ -470,8 +528,13 @@ async function runInManaged(o: { base: import("../commands/issues_run.ts").Manag
   process.stderr.write(o.where === "checkout"
     ? `loki: isolated run: working in its own worktree ${wt} (from ${st.ref} at ${st.sha.slice(0, 7)}); your checkout and branch are not touched (loki status runs from that folder)\n`
     : `loki: working in Loki's own worktree ${wt} (from ${st.ref} at ${st.sha.slice(0, 7)}; run loki status, loki verify and loki address from that folder)\n`);
+  await fitBoundary(wt, "worktree"); // a copy of Loki's own has no checkout to ask before this
+  if (containerAsked(process.env)) {
+    const packages = (await import("../runner/container_check.ts")).installForContainer(wt);
+    if (packages) process.stderr.write(`loki: ${packages}\n`);
+  }
   if (made.leftOut > 0) process.stderr.write(`loki: ${made.leftOut} uncommitted or untracked change${made.leftOut === 1 ? "" : "s"} in your checkout stay there and are not part of this run\n`);
-  const rc = await ir.runThere(wt, o.args, { ...idn.env, [ISOLATION_ENV]: containerAsked(process.env) ? "container" : "none", [ISOLATED_ENV]: wt, LOKI_KEEP_RUN_BRANCH: "1", LOKI_NO_RESUME: "1", [ir.PRESET_RUN_ENV]: runId, [ir.RECORD_END_ENV]: "parent" }); // LOKI_KEEP_RUN_BRANCH: a kept worktree stays on the run's branch, its work in view; LOKI_NO_RESUME: the decision above was made with every stopped attempt in view
+  const rc = await ir.runThere(wt, placeSpec(o.args, wt), { ...idn.env, [ISOLATION_ENV]: containerAsked(process.env) ? "container" : "none", [ISOLATED_ENV]: wt, LOKI_KEEP_RUN_BRANCH: "1", LOKI_NO_RESUME: "1", [ir.PRESET_RUN_ENV]: runId, [ir.RECORD_END_ENV]: "parent" }); // LOKI_KEEP_RUN_BRANCH: a kept worktree stays on the run's branch, its work in view; LOKI_NO_RESUME: the decision above was made with every stopped attempt in view
   say(ir.finishManaged(o.base, wt, runId).line);
   return rc;
 }
@@ -480,6 +543,7 @@ async function runInManaged(o: { base: import("../commands/issues_run.ts").Manag
 export async function goOnHere(named: string | undefined, o: { noPr: boolean; json: boolean; verbose: boolean; quiet: boolean; answer?: { text: string; decide?: boolean; card?: import("./events.ts").QuestionCard | null } }): Promise<number> {
   const ro = await import("../util/run_outputs.ts"), ir = await import("../commands/issues_run.ts"), parentEnds = process.env[ir.RECORD_END_ENV] === "parent"; delete process.env[ir.RECORD_END_ENV];
   let repoDir: string; try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { return ro.resumeFlag(named, o.noPr); }
+  const iso = await settleIsolation(null, process.env.LOKI_PROVIDER || "claude", null); if (typeof iso === "number") return iso; // a run goes on inside the boundary this machine gives now
   const runId = ro.findInterrupted(repoDir, named, true)?.runId ?? named, runDir = join(repoDir, ".loki", "runs", runId ?? ""), path = join(runDir, "events.jsonl"), started = runId ? readEvents(path).find((e) => e.type === "run.started")?.data : undefined;
   const resume = (deps: import("../util/run_outputs.ts").ResumeDeps = {}): Promise<number> => ro.resumeFlag(runId, noPr, { ...deps, ...(o.answer ? { out: (l: string) => { process.stdout.write(l); } } : {}) }, o.answer?.text, o.answer); let noPr = o.noPr;
   if (!runId || !started) return resume(); // says why there is nothing to go on with
@@ -585,7 +649,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     else if (a === "--program") program = true; // #827: deliver the goal as a program (commands/issues_run.ts startProgram); entry by this request only
     else if (a === "--repo" || a.startsWith("--repo=")) { const v = a.includes("=") ? a.slice(7) : args[++i]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("loki: --repo needs a checkout folder\n"); noteRefusal("unsupported_flag"); return 2; } repos.push(v); } // fleet lane 10 (#828): with --program, another repository the program may change (repeatable)
     else if (a === "--hub") remote = true; // fleet lane 5 (#828): with --program, every part runs on a Hub worker (refused at start when no Hub work queue answers). Not --remote: the removed legacy `--remote URL` is still refused with its own line by the shell front
-    else if (!eoo && /^--isolation(=|$)/.test(a)) { const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[i + 1]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("loki: --isolation needs a value: none, worktree, container or worktree,container\n"); noteRefusal("unsupported_flag"); return 2; } isoFlag = isoFlag === null ? v : `${isoFlag},${v}`; isoDrop.add(i); if (!a.includes("=")) isoDrop.add(++i); } // ISOLATION (#232): the run's own worktree; CONTAINER (#828): a second --isolation adds to the first (-w with --isolation container)
+    else if (!eoo && /^--isolation(=|$)/.test(a)) { const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[i + 1]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("loki: --isolation needs a value: none, or one or two of worktree or checkout with container or host\n"); noteRefusal("unsupported_flag"); return 2; } isoFlag = isoFlag === null ? v : `${isoFlag},${v}`; isoDrop.add(i); if (!a.includes("=")) isoDrop.add(++i); } // ISOLATION (#232): the run's own worktree; CONTAINER (#828): a second --isolation adds to the first (-w with --isolation container)
     else if (a === "--base-current") process.env.LOKI_BASE_CURRENT = "1"; // PR-BASE (1 of 2): build on the current branch; the pull request then targets that branch (util/base_guard.ts prBasePlan)
     else if (a === "--label") { const v = args[i + 1]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("loki: --label needs a value\n"); noteRefusal("unsupported_flag"); return 2; } label = v; i++; } // MANY: `loki start owner/repo --label L` runs every open issue carrying the label
     else if (a.startsWith("--label=")) label = a.slice(8);
@@ -601,7 +665,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       process.env[ROLE_FLAG_ENV.get(name)!] = v;
     }
     else if (a === "--" && !eoo) eoo = true; // TEN-STABILITY-37: `--` ends options, the rest is task text
-    else if (!eoo && /^--?[A-Za-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`loki: unknown flag ${a}\nusage: loki "<task>" [--no-pr] [--deep] [--verified] [--json] [--verbose] [--quiet] [--max-cost N] [--max-time DUR] [--verify-max-time DUR] [--provider P] [--spec F] [--seal-existing PATCH] [--resume] [--fresh] [--program [--hub]] [--base-current] [--isolation none|worktree|container|worktree,container] [--plan-model M --dev-model M --test-model M --review-model M --advisor-model M --helper-model M --escalate-model M | --models plan=M,...] [-- <task>]\n`); noteRefusal("unsupported_flag"); return 2; } // flag-shaped only: a PRD body starting with "- item" or "---" has whitespace and stays task text
+    else if (!eoo && /^--?[A-Za-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`loki: unknown flag ${a}\nusage: loki "<task>" [--no-pr] [--deep] [--verified] [--json] [--verbose] [--quiet] [--max-cost N] [--max-time DUR] [--verify-max-time DUR] [--provider P] [--spec F] [--seal-existing PATCH] [--resume] [--fresh] [--program [--hub]] [--base-current] [--isolation none|worktree|checkout[,container|,host]] [--plan-model M --dev-model M --test-model M --review-model M --advisor-model M --helper-model M --escalate-model M | --models plan=M,...] [-- <task>]\n`); noteRefusal("unsupported_flag"); return 2; } // flag-shaped only: a PRD body starting with "- item" or "---" has whitespace and stays task text
     else words.push(a);
   }
   let task = words.join(" ").trim();
@@ -620,7 +684,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (!task && !fresh && process.env.LOKI_NO_RESUME !== "1" && !process.env[SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) { // #827: a bare `loki start` continues the open program in this checkout, else the repository's newest stopped run
     let rd = ""; try { rd = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { /* not a repo */ }
     const open = rd && existsSync(join(rd, ".loki", "milestones")) ? (await import("../features/speed/run_group.ts")).openProgramFor(rd) : null;
-    if (open) { const iso = await settleIsolation(isoFlag, provider); if (typeof iso === "number") return iso; // #828: the resumed program's parts keep an asked-for container
+    if (open) { const iso = await settleIsolation(isoFlag, provider, rd); if (typeof iso === "number") return iso; // #828: the resumed program's parts keep an asked-for container
       const cap = resolveCap(maxCost, rd); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } return (await import("../commands/issues_run.ts")).startProgram({ repoDir: rd, noPr, provider, capUsd: cap.usd, goal: open.rec.goal }); }
     const went = rd ? await (await import("../commands/issues_run.ts")).goOnWithNewest(rd, noPr, [...(json ? ["--json"] : []), ...(verbose ? ["--verbose"] : []), ...(quiet ? ["--quiet"] : [])]) : null; if (typeof went === "number") return went; if (went !== null) { task = went; args = [...args, went]; }
   }
@@ -644,6 +708,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
         if (!mb.ok) { process.stderr.write(`loki: this folder is not a checkout of ${slug} and Loki could not prepare its own copy: ${mb.error}. Fix: gh auth login, or cd into a checkout of ${slug}\n`); noteRefusal("other"); return 2; }
         const refs = ir.manyIssueRefs(task, label);
         if (typeof refs === "string") { process.stderr.write(`loki: ${refs}\n`); noteRefusal("unsupported_flag"); return 2; }
+        const iso = await settleIsolation(isoFlag, provider, null); if (typeof iso === "number") return iso;
         if (refs) { // several issues: each in its own worktree of the mirror, each with its own lease and (from the Hub) its own cap
           const cap = resolveCap(maxCost, mb.base.record); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; }
           return ir.startMany({ repoDir: mb.base.record, slug: refs.slug, numbers: refs.numbers, label: refs.label, noPr, capUsd: cap.usd, provider: providerNamed ? provider : null, managed: mb.base, ...many });
@@ -661,6 +726,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     const i = await (await import("../util/first_run_repo.ts")).initEmptyRepo(process.cwd(), process.env);
     if (!i.notice) { process.stderr.write(`loki: ${i.fatal ?? "not inside a git repository"}\n`); noteRefusal("not_a_repo"); return 2; }
     process.stderr.write(`loki: ${i.notice}\n`);
+    madeThisRepo = true;
     try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { process.stderr.write("loki: not inside a git repository\n"); noteRefusal("not_a_repo"); return 2; }
   }
   delete process.env.LOKI_FIRST_RUN_FILES; // read only by the first-run init above; never handed to a model session
@@ -670,8 +736,8 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     if (rp.source === "saved") { provider = rp.provider; providerNamed = true; process.env.LOKI_PROVIDER = rp.provider; }
   }
   { // ISOLATION (#232): after the provider is settled (the child inherits it) and before the many-issue split, the folder lock and any run state
-    const iso = await settleIsolation(isoFlag, provider); if (typeof iso === "number") return iso;
-    if (iso.mode === "worktree") { const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } const r = await runIsolated({ repoDir, args: args.filter((_, k) => !isoDrop.has(k)), capUsd: cap.usd, task, label, words: briefWords, spec: spec !== null, sealPatch: sealPatch !== null, json }); if (r !== null) return r; }
+    const iso = await settleIsolation(isoFlag, provider, repoDir); if (typeof iso === "number") return iso;
+    if (iso.mode === "worktree") { const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } const r = await runIsolated({ repoDir, args: args.filter((_, k) => !isoDrop.has(k)), capUsd: cap.usd, task, label, words: briefWords, spec: spec !== null, sealPatch: sealPatch !== null, json, byDefault: !iso.named, program }); if (r !== null) return r; }
   }
   { // BARE-SESSION F10: what the environment alone decides, before any child run, issue fetch, preflight read or epic split: the unknown-value warning, the scope (full
     // with its reason, never a refusal) and, for an explicit bare still in scope, a conflicting switch (exit 2). The model and the road are decided after the road below.
@@ -689,8 +755,10 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (spec === null && !briefWords) { const g = olg.goalRef(task, readOriginUrl(repoDir), (s) => ISSUE_RE.test(s) || parseTrackerRef(s) !== null); if (g) { task = g.ref; process.stderr.write(`${g.note}\n`); } else if (/^#\d+$/.test(task.trim()) && process.env.LOKI_GOAL_REF !== "0") { process.stderr.write(`loki: ${task.trim()} names an issue of this checkout's GitHub repository, and this folder has no github.com origin; give the issue as owner/repo#N or its URL\n`); noteRefusal("other"); return 2; } } // FR01: a pasted issue URL, "#N" or "fix #N" reaches the issue path; a bare "#N" with no GitHub origin is refused, never run as the text "#N"
   const inferred = olg.inferProvider(process.env, providerNamed); if (inferred) { provider = inferred.provider; process.env.LOKI_PROVIDER = provider; process.stderr.write(`${inferred.note}\n`); }
   const isoTier = await readyTier(provider); // ISOLATION TIER (#827, fleet lane 3): after the provider is final; printed with the start lines, on run.started and in the --json result
+  if (isoTier.tier.startsWith("container") && !containerAsked(process.env)) setBoundary("none", true, null); // an agent that runs only in a container, chosen after the isolation was settled: its checks go there too
   if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\n`); noteRefusal("unsupported_flag"); return 2; } // asked for the OS sandbox and it is not here: never a weaker run than asked for
   if (provider === "opencode") process.env.LOKI_OPENCODE_MODEL = (await import("../runner/provider_opencode.ts")).opencodeModel(process.env); // the one model whose endpoint its sessions may reach, named on every record
+  if (containerAsked(process.env) && (await import("./stages/prove.ts")).proveOn(process.env)) process.stderr.write("loki: LOKI_E10_PROVE is off for this run: its scripts start servers on this machine, and this run's checks are in containers (--isolation worktree,host turns it on)\n");
   if (isoTier.asked === "auto") process.env.LOKI_OS_SANDBOX = isoTier.tier === "process with OS sandbox" ? "on" : "off"; // auto is decided once, here: every worker and session inherits the answer the run printed, never a probe of its own
   let localReason: import("../util/one_line_goal.ts").LocalReason | null = null;
   if (!noPr && sealPatch === null) { const pp = await olg.publishPlan(readOriginUrl(repoDir), () => import("./preflight.ts").then((m) => m.ghReady(process.env as Record<string, string>))); localReason = pp.reason; noPr = pp.noPr; const note = olg.publishNote(pp.reason); if (note) process.stderr.write(`${note}\n`); }

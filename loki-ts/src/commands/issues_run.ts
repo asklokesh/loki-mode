@@ -1417,7 +1417,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
   for (const r of o.repos ?? []) { const c = ownCheckout(resolve(o.repoDir, r)); if ("error" in c) { d.out(`loki: --repo ${r}: ${c.error}; nothing was run\n`); return 2; } const hc = ownCheckout(o.repoDir); if ("dir" in hc && c.dir === hc.dir) { d.out(`loki: --repo ${r} is this checkout itself; nothing was run\n`); return 2; } named.push(c.dir); }
   const verifyReceipt = d.verifyReceipt ?? (await import("../engine10/verify_cmd.ts")).verifyReceipt;
   const reprove = d.reprove ?? (async (repo: string, runDir: string) => (await import("../engine10/proof_rerun.ts")).rerunProof(repo, runDir, undefined, env));
-  const runCheck = d.runCheck ?? (async (cwd: string, cmd: string) => (await import("../util/shell.ts")).run(["sh", "-c", cmd], { cwd, group: true, timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
+  const runCheck = d.runCheck ?? (async (cwd: string, cmd: string) => (await import("../util/shell.ts")).run(["sh", "-c", cmd], { check: true, cwd, group: true, timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
   const landDeps = d.landDeps ?? (async (iwt: string, modelDir: string, changed: readonly string[], rid: string) => (await import("../project_model/install.ts")).landingDeps(iwt, modelDir, changed, `land-${rid}`, new AbortController().signal));
   // B1: one driver per folder, taken before the record is opened (openProgram stamps the opener); a part run passes as the owner's child.
   const fc = pid.claimFolder(o.repoDir, progId, { env });
@@ -2392,10 +2392,14 @@ export function mirrorBase(slug: string, env: NodeJS.ProcessEnv = process.env): 
   return m.ok ? { ok: true, base: { kind: "mirror", git: m.mirror, record }, branch: m.branch, sha: m.sha } : m;
 }
 /** The commit a new worktree starts from: origin's default branch after a fetch (under mirror.lock). A checkout with no origin remote starts from
- *  its HEAD commit, said in `note`. Never the checkout's working tree. */
-export function freshStart(b: ManagedBase): { ok: true; sha: string; ref: string; note: string | null } | { ok: false; error: string } {
+ *  its HEAD commit, said in `note`; so does a run that opens no pull request (fromHead). Never the checkout's working tree. */
+export function freshStart(b: ManagedBase, fromHead = false): { ok: true; sha: string; ref: string; note: string | null } | { ok: false; error: string } {
   if (b.kind === "mirror") { const m = ensureMirror(b.record, run1(b.git, ["config", "--get", "remote.origin.url"]).out); return m.ok ? { ok: true, sha: m.sha, ref: `origin/${m.branch}`, note: null } : m; }
   return withMirrorLock(b.record, () => {
+    if (fromHead) {
+      const h = run1(b.git, ["rev-parse", "--verify", "HEAD^{commit}"]);
+      if (h.code === 0) return { ok: true as const, sha: h.out, ref: "your current commit", note: null };
+    }
     if (run1(b.git, ["remote", "get-url", "origin"]).code !== 0) {
       const h = run1(b.git, ["rev-parse", "--verify", "HEAD^{commit}"]);
       return h.code === 0 ? { ok: true as const, sha: h.out, ref: "HEAD", note: "this checkout has no origin remote, so the run starts from its HEAD commit (its uncommitted edits are not part of it)" } : { ok: false as const, error: "this repository has no commit to start from" };

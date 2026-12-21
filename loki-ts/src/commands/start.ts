@@ -5,6 +5,7 @@
 // every other start is routed straight to engine10 by route.sh. --workspace and --deploy run in
 // ship/front.ts: the build first, the workspace run, and the deploy as its own step after both.
 
+import { inOwnFolder } from "../runner/providers.ts";
 import { parseDurationS, TIME_FLAGS } from "../util/run_cap.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { accessSync, constants as fsConstants, existsSync as pathExists, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -741,7 +742,7 @@ export async function runStart(args: readonly string[]): Promise<number> {
       // Token-free: attempts never push (forced --no-pr; only push-pr after all attempts has credentials), so no attempt process needs GH_TOKEN or SSH_AUTH_SOCK.
       const env = tokenFreeEnv({ ...process.env, LOKI_DIR: `${wt}/.loki`, LOKI_KEEP_RUN_BRANCH: "1", LOKI_NO_RESUME: "1" }); // each attempt is a new run; the attempts runner removes each attempt's worktree and branch itself
       delete env["LOKI_RUN_TMP"];
-      return runEngine10(wt, attemptOpts, env, true);
+      return runEngine10(wt, attemptOpts, { ...env, LOKI_ISOLATION: inOwnFolder(env) }, true);
     },
     { noPr: runnerOpts.noPr === true },
   );

@@ -657,7 +657,7 @@ ht_o="$(ht "$HT/repo" '"$L" start 5 --no-pr')"
 ht_o="$(ht "$HT/repo" "\"\$L\" start $G --no-pr --parallel 2")"
 [[ "$ht_o" == *"run several issues at once"*$'\nrc=2' ]] && ok "--parallel K without --label or several refs is refused with the right form" || bad "--parallel on one goal: $ht_o"
 ht_o="$(ht "$HT/repo" "\"\$L\" start --isolation sandbox $G --no-pr")"; ht_o2="$(ht "$HT/repo" "\"\$L\" start --attempts 2 -w $G --no-pr")" # ISOLATION (#232, #828): none, worktree, container and worktree,container run; any other value is refused
-[[ "$ht_o" == *"--isolation must be none, worktree, container or worktree,container, got 'sandbox'"*$'\nrc=2' ]] && [[ "$ht_o2" == *"--attempts already runs each attempt in its own git worktree"*$'\nrc=2' ]] \
+[[ "$ht_o" == *"--isolation must be none, or one or two of worktree or checkout with container or host, got 'sandbox'"*$'\nrc=2' ]] && [[ "$ht_o2" == *"--attempts already runs each attempt in its own git worktree"*$'\nrc=2' ]] \
     && ok "an unknown --isolation value and --attempts with -w are refused (exit 2) with what to use instead" || bad "isolation refusals: $ht_o / $ht_o2"
 mkdir -p "$HT/repo/.loki/runs/e10-20260101T000000Z-help"; printf '{"type":"run.started","data":{}}\n' > "$HT/repo/.loki/runs/e10-20260101T000000Z-help/events.jsonl"
 ht_o="$(ht "$HT/repo" '"$L" stop --graceful')"

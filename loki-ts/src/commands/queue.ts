@@ -8,6 +8,7 @@
 //                               write and print a morning digest. --max-total-cost stops
 //                               before the next item once cumulative recorded spend reaches the cap.
 // The runner and the governor are injectable so tests never call claude.
+import { inOwnFolder } from "../runner/providers.ts";
 import { instructionProblem } from "../util/redact.ts";
 import { mintRunToken } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -496,7 +497,8 @@ export function runHubEnv(base: NodeJS.ProcessEnv, itemId: string, now: Date = n
 /** The child `loki start` env: the run's own .loki for a worktree, and the PR asks (draft, stacked base, epic ref). A queue worker's env reaches it
  *  through runHubEnv, so the Hub token in it is the run token, never the worker's own. */
 export function runnerEnv(opts: RunOpts, runLoki: string): NodeJS.ProcessEnv {
-  return { ...(opts.env ?? process.env), LOKI_NO_BROWSER: "1", ...(opts.cwd ? { LOKI_DIR: runLoki } : {}), ...(opts.draft ? { LOKI_PR_DRAFT: "1" } : {}), ...(opts.prBase ? { LOKI_PR_BASE: opts.prBase } : {}), ...(opts.prRefs ? { LOKI_PR_REFS: opts.prRefs } : {}) };
+  const env = opts.env ?? process.env;
+  return { ...env, LOKI_NO_BROWSER: "1", LOKI_ISOLATION: inOwnFolder(env), ...(opts.cwd ? { LOKI_DIR: runLoki } : {}), ...(opts.draft ? { LOKI_PR_DRAFT: "1" } : {}), ...(opts.prBase ? { LOKI_PR_BASE: opts.prBase } : {}), ...(opts.prRefs ? { LOKI_PR_REFS: opts.prRefs } : {}) };
 }
 
 /** Per-item time limit in minutes (LOKI_QUEUE_ITEM_TIMEOUT_MIN): the user's positive value of any size (armed through armTimer, so a delay past

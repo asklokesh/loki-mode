@@ -227,15 +227,13 @@ loki_route_resolve() {
                         if [ "$name" != "$a" ]; then val="${a#*=}"; elif [[ "${argv[$i]:-}" =~ ^[0-9]+$ ]]; then val="${argv[$i]}"; i=$((i + 1)); R_CLEAN+=("$val"); fi
                         if [ -n "$val" ]; then passthru+=(--parallel "$val"); continue; fi ;;
                     --bg|--background) passthru+=(--detach); continue ;; # the previous engine's name for a background run: engine10's --detach
-                    --isolation) # ISOLATION (#232): worktree runs the whole run in its own git worktree (engine10 runIsolated); none is the default.
-                        # CONTAINER (#828): container runs each session in its own container (engine10 launchSession); worktree,container asks for both.
-                        case "$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')" in
-                            none|off) continue ;;
-                            worktree|wt) passthru+=(--isolation worktree); continue ;;
-                            container|docker) passthru+=(--isolation container); continue ;;
-                            worktree,container|worktree+container|container,worktree|container+worktree) passthru+=(--isolation worktree,container); continue ;;
-                            "") [ -n "$cap_err" ] || cap_err="loki: --isolation needs a value: none, worktree, container or worktree,container"; continue ;;
-                            *) [ -n "$cap_err" ] || cap_err="loki: --isolation must be none, worktree, container or worktree,container, got '$val'"; continue ;;
+                    --isolation) # where the run works and where its sessions and checks run (engine10 isolationMode reads the value; a bad one is refused there too)
+                        val="$(printf '%s' "$val" | tr '[:upper:]+' '[:lower:],')"
+                        case ",$val," in
+                            ,,) [ -n "$cap_err" ] || cap_err="loki: --isolation needs a value: none, or one or two of worktree or checkout with container or host"; continue ;;
+                            ,none,|,off,|,worktree,|,wt,|,checkout,|,container,|,docker,|,host,) passthru+=(--isolation "$val"); continue ;;
+                            ,worktree,container,|,container,worktree,|,worktree,host,|,host,worktree,|,checkout,container,|,container,checkout,|,checkout,host,|,host,checkout,) passthru+=(--isolation "$val"); continue ;;
+                            *) [ -n "$cap_err" ] || cap_err="loki: --isolation must be none, or one or two of worktree or checkout with container or host, got '$val'"; continue ;;
                         esac ;;
                     --worktree|-w) passthru+=(--isolation worktree); continue ;; # the short form: --isolation worktree
                     --answer) answer_set=1; answer_text="$val"; continue ;; # answers a BLOCKED run through loki answer (features/blocked_answer.ts)

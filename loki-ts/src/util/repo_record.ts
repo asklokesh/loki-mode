@@ -344,6 +344,26 @@ export function listRuns(dir: string): { start: RunStart; end: RunEnd | null }[]
   return out;
 }
 
+/** The runs of this folder's repository that have, or are making, a worktree of their own. */
+export function managedRunIds(repoDir: string): string[] {
+  try { return readdirSync(join(recordDir(cachedId(repoDir)), "worktrees")).filter((d) => /^e10-/.test(d)); } catch { return []; }
+}
+/** Where the run a command asks about is, when it is not in this folder: a run works in a worktree of its own by default, so its folder is under the
+ *  repository's record. wanted: the run named, else the repository's newest. dir: the run's worktree while it stands; loki: the folder that holds `runs`,
+ *  which is the record itself once the worktree is gone. Null when this folder holds the run, or knows no other. Read only; never throws. */
+export function runHome(repoDir: string, wanted?: string): { dir: string | null; loki: string; runId: string } | null {
+  try {
+    const record = recordDir(cachedId(repoDir)), here = join(repoDir, ".loki", "runs"), own = realOr(join(record, "worktrees"));
+    let local: string[] = [];
+    try { local = readdirSync(here).filter((d) => /^e10-/.test(d)).sort(); } catch { /* no run was ever here */ }
+    const runs = listRuns(record).map((r) => r.start).filter((s) => realOr(s.path).startsWith(`${own}/`)).sort((a, b) => (a.run_id < b.run_id ? -1 : 1));
+    const run = wanted ? runs.find((r) => r.run_id === wanted) : runs.at(-1);
+    if (!run || local.includes(run.run_id) || (!wanted && (local.at(-1) ?? "") > run.run_id)) return null;
+    if (existsSync(join(run.path, ".loki", "runs", run.run_id))) return { dir: run.path, loki: join(run.path, ".loki"), runId: run.run_id };
+    return existsSync(join(record, "runs", run.run_id)) ? { dir: null, loki: record, runId: run.run_id } : null;
+  } catch { return null; }
+}
+
 // ---------- outcomes.jsonl (#772) ----------
 
 /** What happened to a run's pull request after Loki delivered it, read from the forge (util/receipt_record.ts readPrOutcome). Files and line counts
