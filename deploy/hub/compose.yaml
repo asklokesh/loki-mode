@@ -45,9 +45,7 @@ services:
 
   runner:
     profiles: ["runner"]
-    build:
-      context: ../..
-      dockerfile: docker/Dockerfile
+    # The released image, not built here: docker/Dockerfile needs loki-ts/dist, which a fresh clone does not hold.
     image: ${LOKI_RUNNER_IMAGE:-asklokesh/loki-mode:latest}
     command: ["runner", "start"]
     environment:

@@ -20,6 +20,7 @@ With a Hub that is already there (started with `LOKI_QUEUE=control`), the runner
 
 ```bash
 docker run -d --name loki-runner --init --restart unless-stopped --stop-timeout 60 \
+  --cap-drop ALL --security-opt no-new-privileges \
   -e LOKI_CONTROL_URL -e LOKI_CONTROL_TOKEN -e ANTHROPIC_API_KEY -e GITHUB_TOKEN \
   -v loki-runner-work:/workspace -v loki-runner-home:/home/loki/.loki \
   asklokesh/loki-mode runner start
@@ -56,7 +57,7 @@ The two folders `/workspace` and `~/.loki` hold everything a restart needs.
 
 The folder of each piece of work stays under `/workspace/.loki`. Nothing removes old ones, so look at the disk now and then.
 
-If you edit files in the folder of a run that was killed, your edits stay yours: they are not taken in as the run's change, and the receipt names them.
+If you edit files in the folder of a run that was killed, your edits stay yours: they are not taken in as the run's change, and the receipt names them. When one of them is code, the checks ran with it there, so the run is held for you to look at and not called verified.
 
 ## Stop a goal
 
@@ -67,7 +68,7 @@ If you edit files in the folder of a run that was killed, your edits stay yours:
 | Chat | `stop` in the thread |
 | The tracker | a comment that says `stop` |
 
-The runner hears it within 10 seconds, gives the run 15 seconds to reach the end of its current step, and then ends it: 45 seconds at most. The work so far stays on the run's branch. The run ends as stopped, and its record says who stopped it and from where.
+The runner hears it within 10 seconds, gives the run 15 seconds to reach the end of its current step, and then ends it: 45 seconds at most. The work so far stays on the run's branch. The run ends as stopped, and its record says who stopped it and from where. A run stopped while its runner is down gets that end when the runner starts again.
 
 ## Chat and the tracker
 
@@ -86,7 +87,7 @@ Everything that comes in is treated as untrusted. A request counts only when the
 | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | From your Slack app. Scopes and events are in [slack.md](slack.md); send events to `/slack`. |
 | `LOKI_SLACK_CHANNELS` | Connected channels and their repository: `C012ABC=acme/api,C034DEF=acme/web` |
 | `LOKI_SLACK_ALLOWED_USERS` | Who may start work, answer and stop: Slack user ids, or `*` for everyone in a connected channel |
-| `LOKI_SLACK_APPROVERS` | Who may approve. Empty: nobody can approve from chat |
+| `LOKI_SLACK_APPROVERS` | Who may approve; they need not be on the list above. Empty: nobody can approve from chat |
 
 Mention Loki with a goal, or with an issue of the channel's repository (`acme/api#12`). It answers in the thread with the run's link. When the run needs a decision the question comes to the thread; reply with a number, your own words, or `decide`. When a finished run waits for a person's yes, the thread lists what for; say `approve all` or `approve 1 2`.
 
@@ -97,7 +98,7 @@ Mention Loki with a goal, or with an issue of the channel's repository (`acme/ap
 | `LINEAR_API_KEY`, `LINEAR_WEBHOOK_SECRET` | The key Loki comments with, and the webhook's secret. Send issue and comment events to `/linear`. |
 | `LOKI_LINEAR_TEAMS` | Connected teams and their repository: `ENG=acme/api` |
 | `LOKI_LINEAR_STEER_ACTORS` | Who may start work, answer and stop: Linear user ids |
-| `LOKI_LINEAR_APPROVERS` | Who may approve |
+| `LOKI_LINEAR_APPROVERS` | Who may approve; they need not be on the list above |
 | `LOKI_LINEAR_LABEL` | The label that starts work. Default `loki` |
 
 Put the label on a ticket, or comment `/loki start`, and the ticket's title and description become the goal. The run link, questions and results are comments; reply in a comment. Linear is the one tracker connected this way. Jira still starts runs on the machine that hosts the trigger server ([trackers.md](trackers.md)).
@@ -108,4 +109,4 @@ Approving a deploy target from chat is not built: this release has no per-target
 
 It holds the Hub's token, the model sign-in and a GitHub token that can push and open pull requests. Give it nothing else. A deploy credential set on the runner by mistake (a hosting token, a cloud key, a cluster config) is removed before a run starts, so no build session and no check can read it. List a name in `session.keep_env` in `~/.config/loki-mode/settings.json` when your tests need it.
 
-The run gets a token that can only send its own events, never the Hub's token. In a container the runner's sessions run as an ordinary user with every capability dropped.
+The run gets a token that can only send its own events, never the Hub's token. Started as above, the container runs as an ordinary user with every capability dropped. A session works as that same user, so on Linux it could still read the runner's own environment from `/proc`: one more reason to give the runner nothing else.
