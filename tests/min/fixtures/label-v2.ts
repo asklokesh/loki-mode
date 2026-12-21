@@ -136,10 +136,16 @@ const HEAD: Files = { "calc.mjs": MUL, "mul.test.mjs": T("assert.equal(calc.mult
   expect("V2-14 the assertion is compared without its times, addresses and paths", m("AssertionError: a at 0x7f00aa11 in /tmp/x/base/a.py 12 ms") === m("AssertionError: a at 0x7f99bb22 in /tmp/x/base/a.py 31 ms") && m("AssertionError: 5 != 6") !== m("AssertionError: 4 != 6"), m("AssertionError: a at 0x7f00aa11 in /tmp/x/base/a.py 12 ms"));
   const record = join(TMP!, "record");
   for (const [run, s] of [["r1", after], ["r2", { ...after, tests: [{ ...after.tests[0], flaky: false }] }]] as const) {
-    mkdirSync(join(record, wr.BLIND_DIR, run), { recursive: true });
-    writeFileSync(join(record, wr.BLIND_DIR, run, wr.BLIND_REPORT), JSON.stringify(s));
+    mkdirSync(join(record, run), { recursive: true });
+    writeFileSync(join(record, run, wr.BLIND_REPORT), JSON.stringify(s));
   }
   const h = wr.testHistoryOf(record, ["r1", "r2", "gone"]);
+  const rr = await src("util/repo_record.ts");
+  const ce = await src("util/credential_env.ts");
+  const closed = (): boolean => ce.credentialStorePaths({ HOME: TMP! }).includes(join(TMP!, ".loki", "blind"));
+  const never = closed();
+  mkdirSync(rr.blindDirOf(join(TMP!, ".loki/repos/github.com/o/r"), { HOME: TMP! }), { recursive: true });
+  expect("V2-16 the blind tests are kept in one folder no session may read, and a machine that never measured version 2 has no such rule", never === false && closed() && existsSync(join(TMP!, ".loki/blind/github.com/o/r")), [never, closed()]);
   expect("V2-15 the work record keeps how steady each test was over the runs, and the statement shows it", h.length === 1 && h[0].runs.length === 2 && h[0].flaky === 1 && lv.statementLines(after, h).some((l: string) => /flaky in 1 of 2 measurements/.test(l)), h);
 }
 console.log("LABEL-V2-DONE");

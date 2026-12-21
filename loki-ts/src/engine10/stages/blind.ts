@@ -2,7 +2,7 @@
 // side, and guesses the names the code will have; this session starts after the build has ended and is told those names, so neither can hold the other's rules.
 // It gets the request, the frozen acceptance lines, the base commit's files and the names and signatures of what the change added or changed. It never gets a
 // diff, a body of changed code, the author's tests or the author's words. engine10/label_v2.ts runs what it writes; nothing here decides a label.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative } from "node:path";
@@ -12,7 +12,7 @@ import { langOf } from "../../util/context_pack.ts";
 import type { FileChange } from "../../util/mutation_proof.ts";
 import { safeGit } from "../../util/safe_git.ts";
 import { signaturesOf } from "../../util/ts_signatures.ts";
-import { labelSessionModel, roleModel } from "../../util/claude_model.ts";
+import { isUnresolvedClaudeAlias, labelSessionModel, roleModel } from "../../util/claude_model.ts";
 import { ISSUE_CONTEXT_HEAD } from "../fetch_issue.ts";
 import { FIX_RUN_HEAD } from "../sizing.ts";
 import { CONTINUE_HEAD, LEFT_HEAD } from "../../util/work_record.ts";
@@ -163,13 +163,21 @@ export function collectBlind(dir: string, writer: Writer, lineCount: number, rep
 }
 
 /** The model the writer runs on. It is the checker's own: a pinned model that does not follow the builder's, unless the person set the test role. */
-export function blindModel(provider: string, env: NodeJS.ProcessEnv = process.env): { model: string | undefined; source: "pinned" | "set by the person" | "the provider's" } {
+export function blindModel(provider: string, env: NodeJS.ProcessEnv = process.env): { model: string | undefined; source: "pinned" | "not pinned: set by the person" | "not pinned: the endpoint names its own models" | "not pinned: the provider's model" } {
   const own = roleModel("test", env, provider);
-  if (own) return { model: own, source: "set by the person" };
-  return provider === "claude" ? { model: labelSessionModel("sonnet", env), source: "pinned" } : { model: undefined, source: "the provider's" };
+  if (own) return { model: own, source: "not pinned: set by the person" };
+  if (provider !== "claude") return { model: undefined, source: "not pinned: the provider's model" };
+  const model = labelSessionModel("sonnet", env)!;
+  return { model, source: isUnresolvedClaudeAlias(model) ? "not pinned: the endpoint names its own models" : "pinned" };
 }
 /** Tools the writer does not get: a shell or a sub-session could go and read the change. */
 export const BLIND_NO_TOOLS = "Bash,WebFetch,WebSearch,Task,Agent";
+/** The same with the checkout that holds the change closed to every reading tool, under the name it was given and its real one. */
+export function blindDeny(repoDir: string): string {
+  const real = ((): string => { try { return realpathSync(repoDir); } catch { return repoDir; } })();
+  const closed = [...new Set([repoDir, real])].filter((p) => !/[,()]/.test(p)); // a rule cannot hold these characters
+  return [BLIND_NO_TOOLS, ...closed.map((p) => `Read(/${p}/**)`)].join(",");
+}
 export interface BlindInput {
   repoDir: string;
   baseSha: string;
@@ -199,7 +207,7 @@ export async function writeBlind(o: BlindInput): Promise<BlindWritten> {
       limitS: Infinity,
       signal: o.signal,
       cwd,
-      disallowedTools: BLIND_NO_TOOLS,
+      disallowedTools: blindDeny(o.repoDir),
       ...(pick.model ? { model: pick.model } : {}),
     });
     const got = existsSync(cwd) ? collectBlind(cwd, o.writer, o.lines.length, o.repoDir, (p) => before.has(p)) : { files: [], dropped: [] };

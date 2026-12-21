@@ -839,7 +839,7 @@ case "v10" in
                 fi
                 if [ "$1" = "verify" ] && [ "$_e10" = "0" ]; then
                     for _pk in "$@"; do
-                        case "$_pk" in --pubkey|--pubkey=*|--require-exogenous) _e10=1; _e10_hard=1 ;; esac
+                        case "$_pk" in --pubkey|--pubkey=*|--require-exogenous|--label-version|--label-version=*) _e10=1; _e10_hard=1 ;; esac
                     done
                     unset _pk
                 fi

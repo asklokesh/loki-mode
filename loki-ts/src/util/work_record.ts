@@ -11,7 +11,7 @@ import { readReceiptJson, readRunResult, RESULT_FILE, runEndedOf, runResultOf, t
 import type { EventEnvelope } from "../engine10/types.ts";
 import { redactEventData } from "./redact.ts";
 import { PUBLISHED_FILE, readPublished } from "./run_outputs.ts";
-import { ensureSub, listRuns, readLease, readOutcomes, withGate, writeAtomic, type RunOutcome } from "./repo_record.ts";
+import { blindDirOf, ensureSub, listRuns, readLease, readOutcomes, withGate, writeAtomic, type RunOutcome } from "./repo_record.ts";
 
 /** id is the change id the run's log already carries (events.ts changeIdFor for an issue, program-<hash> for a goal), so the Hub's rows join on it. */
 export interface WorkRef { id: string; kind: "issue" | "goal"; key: string /* "owner/repo#12", "jira:ABC-1", or the sha256 of the goal's text */ }
@@ -54,8 +54,7 @@ export interface WorkRecord extends WorkRef {
 export const emptyWork = (ref: WorkRef): WorkRecord => ({ v: 1, ...ref, title: "", attempts: [], branch: null, pr: null, items: [], question: null, asked_sha256: null, cost: { usd: 0, unmeasured: 0 }, outcome: null, claim: null, updated_at: "" });
 
 // ---------- label version 2: how steady each test was (#938) ----------
-/** Where engine10/label_v2.ts keeps a run's blind tests and its statement: <record>/blind/<run id>/. */
-export const BLIND_DIR = "blind";
+/** What engine10/label_v2.ts writes for a run: <repo_record.ts blindDirOf>/<run id>/statement.json, beside the tests. */
 export const BLIND_REPORT = "statement.json";
 /** One blind test over the measurements of this work: the line it checks, the writer, and each measurement's runs before and after the change. */
 export interface TestHistory {
@@ -65,10 +64,10 @@ export interface TestHistory {
   flaky: number; // how many of the measurements it was flaky in
 }
 /** Read from the statements of the work's runs, so it is built again with the record. */
-export function testHistoryOf(dir: string, runIds: readonly string[]): TestHistory[] {
+export function testHistoryOf(blindDir: string, runIds: readonly string[]): TestHistory[] {
   const out = new Map<string, TestHistory>();
   for (const run_id of runIds) {
-    const s = readReceiptJson(join(dir, BLIND_DIR, run_id, BLIND_REPORT));
+    const s = readReceiptJson(join(blindDir, run_id, BLIND_REPORT));
     const lines = new Map((Array.isArray(s?.["lines"]) ? (s["lines"] as { n?: unknown; line?: unknown }[]) : []).map((l) => [Number(l.n), String(l.line ?? "")]));
     for (const t of Array.isArray(s?.["tests"]) ? (s["tests"] as { writer?: unknown; line?: unknown; test?: unknown; before?: unknown; after?: unknown; flaky?: unknown }[]) : []) {
       const line = lines.get(Number(t.line)) ?? "";
@@ -198,7 +197,7 @@ export function loadWorkRecord(dir: string, ref: WorkRef, now: Date = new Date()
     const { start: s, end } = r, folder = folderOf(r);
     return folder ? [{ folder, run_id: s.run_id, checkout: s.path, branch: s.branch, started_at: s.started_at, ended_at: end?.ended_at ?? null }] : [];
   }), readOutcomes(dir));
-  const tests = testHistoryOf(dir, w.attempts.map((a) => a.run_id));
+  const tests = testHistoryOf(blindDirOf(dir), w.attempts.map((a) => a.run_id));
   return { ...w, ...(tests.length > 0 ? { tests } : {}), claim: issue ? leaseClaim(dir, issue, now) : null };
 }
 /** Changes the record: reads it, applies f and writes it, one process at a time, so a start and a pull request watcher never overwrite each other. */

@@ -3,8 +3,8 @@
 // and output are what they were. LABEL_DEFINITION_VERSION (types.ts) stays 1 until gate C2 has passed (benchmarks/sets/custody.py check holds that).
 //   loki verify [run] --label-version 2 [--writers 2] [--fresh] [--json]
 // A line is shown when a test its author did not write fails three times before the change on the same assertion, passes three times after it in fixed and in
-// shuffled order, and fails on an assertion again when the change is taken back. The statement and the tests are kept under the home folder, in the
-// repository's record, never in the checkout, where a later build session could read them.
+// shuffled order, and fails on an assertion again when the change is taken back. The statement and the tests are kept in ~/.loki/blind, never in the checkout:
+// no build session may read them.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { basename, dirname, join } from "node:path";
 import { capMeter, resolveCap } from "../e10ext/budget_cap.ts";
 import { isProofSidePath } from "../features/runner_config.ts";
 import { loadProjectApi } from "../project_model/resolve.ts";
+import { UNMETERED } from "../providers/provider_cost.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
 import { NO_STUB_LANGUAGE, type Stub, stubLanguage, stubsFor } from "../util/base_stubs.ts";
@@ -23,11 +24,11 @@ import { lokiDir } from "../util/paths.ts";
 import { signReceipt } from "../util/receipt_signer.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
-import { ensureSub, repoRecord } from "../util/repo_record.ts";
+import { blindDirOf, repoRecord } from "../util/repo_record.ts";
 import { loadRunOutputs } from "../util/run_outputs.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { guessRunner, isTestFile, isTestSidePath } from "../util/test_file_text.ts";
-import { BLIND_DIR, BLIND_REPORT, saveWorkRecord, type TestHistory, workRefOfRun } from "../util/work_record.ts";
+import { BLIND_REPORT, saveWorkRecord, type TestHistory, workRefOfRun } from "../util/work_record.ts";
 import { latestRunId } from "../commands/run_status.ts";
 import { readEvents } from "./events.ts";
 import { errorsById } from "./failures.ts";
@@ -461,7 +462,7 @@ export function linesOfRun(runDir: string, out: Partial<Record<string, Record<st
   const first = request.split("\n").map((l) => l.trim()).find((l) => l !== "");
   return first ? [first.replace(/^#+\s*/, "").slice(0, 500)] : [];
 }
-/** Measures one finished run and keeps the statement in the repository's record. `sessions` and `run` are given by tests only. */
+/** Measures one finished run and keeps the statement in ~/.loki/blind. `sessions` and `run` are given by tests only. */
 export async function labelV2Cmd(args: readonly string[], inject: { sessions?: SessionRunner; run?: RunTest } = {}): Promise<number> {
   if (args.includes("--help") || args.includes("-h")) return (process.stdout.write(LABEL_V2_USAGE), 0);
   const asked = parseLabelV2(args);
@@ -489,7 +490,7 @@ export async function labelV2Cmd(args: readonly string[], inject: { sessions?: S
   const lines = linesOfRun(runDir, out, requestOnly(task));
   if (lines.length === 0) return no(`run ${runId} recorded no request, so there is no line to check`, 3);
   const record = repoRecord(repoDir).dir;
-  const dir = join(ensureSub(record, BLIND_DIR), runId);
+  const dir = join(blindDirOf(record), runId);
   const file = join(dir, BLIND_REPORT);
   const history = (): readonly TestHistory[] => {
     const ref = workRefOfRun(events);
@@ -512,8 +513,8 @@ export async function labelV2Cmd(args: readonly string[], inject: { sessions?: S
   let unpriced = false;
   const count: EmitFn = (type, _stage, data) => {
     if (type !== "cost") return;
-    if (typeof data["usd"] === "number") usd = (usd ?? 0) + data["usd"];
-    else unpriced = true;
+    if (typeof data["usd"] === "number" && data["source"] !== UNMETERED) usd = (usd ?? 0) + data["usd"];
+    else unpriced = true; // one session without a price: the sum would read as the whole cost
   };
   const meter = capMeter(count, process.env);
   const sessions = inject.sessions ?? createSessionRunner({ provider: rp.provider, model: resolveModel(rp.provider), emit: meter.emit, remaining: meter.remaining, lokiRoot: lokiDir() });
