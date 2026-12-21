@@ -3051,6 +3051,16 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
   await go7("env", { cause: "environment", order: null, reason: "the registry timed out" }, 1);
   await go7("lost", { cause: "other", order: "zz", reason: "no such order" }, 1);
   f.push("GL7 " + outc.join(" ")); }
+
+// GL8 no limit of Loki's own on a goal: a round holds as many orders as the goal needs, a goal as many lines, and a usage limit (in a part or in the planner)
+// is waited out and the same round goes on
+{ const many = Array.from({ length: 40 }, (_, i) => ORD("o" + i, { lines: ["L" + (i + 1)] })), ids = many.map((_, i) => "L" + (i + 1)), pr = od.parseRound(JSON.stringify({ orders: many }), { known: ids, open: ids }), rd = await pn.readGoal({ repoDir: D, runDir: D + "/rg", runId: "x", goal: "Big\n\nAcceptance criteria:\n" + ids.map((x) => "- line " + x).join("\n") });
+  const R = repo("gl8"), goal = "waits it out", slept = []; let first = true;
+  const run = withProof(mkRunner({ a: () => { const f0 = first; first = false; return f0 ? { verdict: null, rc: 130, events: [{ type: "escalated", data: { stop: "usage_limit", usage_limit: { resets: null } } }] } : {}; } })), out = [];
+  const rc = await dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env }, inject: { read: async () => ({ lines: ["a"], reading: { source: "goal", job: null, assumptions: [] }, questions: [] }), askPerson: null, plan: mkPlan([W([S("a", { lines: ["L1"] })]), DONE]), runner: run, out: (s) => out.push(s), sleep: async (ms) => { slept.push(ms); }, landDeps: async () => [], verifyReceipt: vr, runTests: () => 1, reprove: mkReprove(), runCheck: async () => ({ exitCode: 0 }) } }), q = rec(R, goal);
+  const waits = []; let n = 0; const lim8 = { run: async (o) => { if (n++ === 0) return { exit: 1, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "[sdk-loop error: usage limit: You have hit your limit, resets 5pm (UTC)]", summary: "" }; fs.writeFileSync(o.outputs[0], JSON.stringify({ orders: [ORD("a")] })); return { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "", summary: "" }; } };
+  const pw = await pn.planRound({ repoDir: D, lokiDir: D + "/l8/.loki", provider: "stub", goal: { number: 0, title: "g", body: "g", labels: [] }, program: { wave: 2, recordPath: "/r" }, sessions: lim8, env: {}, clock: { now: () => 0, sleep: async () => {} }, onWait: (t) => waits.push(t) });
+  f.push("GL8 " + [pr.ok && pr.orders.length, rd.lines.length, rc, run.calls.length, part(q, "a").attempt, slept.length, /usage limit was reached; the goal waits/.test(out.join("")), part(q, "a").spent.length, "|", pw.kind, waits.length].join(" ")); }
 oc.__setJudgeCallForTests(null);
 
 // PD12 P1 and C: the program field only on a large answer, no pieces ceiling, the second question only after large and with the same key; the parallel number a user gives is used as given
@@ -3131,6 +3141,8 @@ grep -qxF 'GL6 0 api,web+web,api+web api | 130 L1:open,L2:proven PARTIAL a@api `
     && ok "goal GL6: two orders in different folders land in graph order, each command runs in the folder it was recorded in, and the first one's runs there again on the final tree; one that is red only beside the other opens its line again" || bad "GL6: $(grep '^GL6 ' <<< "$PD")"
 grep -qxF 'GL7 other:0:red:other/model:["b.txt","a.txt"]:true env:0:merged:-:no-fix:false lost:0:red:order/rule:["b.txt"]:false' <<< "$PD" \
     && ok "goal GL7: a model judges whose fault a failed integration is: a landed order at fault is repaired by the fix order too, an environment failure is run once more and lands, and an answer that names no landed order falls back to building the order again" || bad "GL7: $(grep '^GL7 ' <<< "$PD")"
+grep -qxF 'GL8 40 40 0 2 2 60 true 2 | wave 1' <<< "$PD" \
+    && ok "goal GL8: a round holds 40 orders and a goal 40 lines with nothing set; a usage limit in a part is waited out by the driver and the same round goes on, and one in the planner is waited out by the planner" || bad "GL8: $(grep '^GL8 ' <<< "$PD")"
 # RELEASE A rewrite of PD12: the intake-size and program questions are gone with the size judge (no model asks for a program; --program is the one way in).
 grep -qxF 'PD12 {"size":"large","plan_or_skip":"plan","reason":"r","program":true} {"size":"normal","plan_or_skip":"skip","reason":"r"} {"size":"large","plan_or_skip":"plan","reason":"r","pieces":25} 9 8 3 9 false' <<< "$PD" \
     && ok "program PD12: judgedSizeOf keeps program only on a large answer and has no pieces ceiling; --parallel, LOKI_START_PARALLEL and limits.json max_runs are used as given; no automatic entry from a model exists (PROGRAM_AUTO_ENTRY is gone)" || bad "PD12: $(grep '^PD12 ' <<< "$PD")"

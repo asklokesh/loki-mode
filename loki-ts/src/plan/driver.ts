@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { checkoutBase, copyRun, EXIT_WAIT, finishManaged, freshRunId, ISOLATED, makeWorktrees, managedIdentity, oneLineText, PRESET_RUN_ENV, RECORD_END_ENV, secs } from "../commands/issues_run.ts";
 import { makeDefaultRunner, type QueueDeps, type RunResult } from "../commands/queue.ts";
 import { groupEnv } from "../e10ext/budget_cap.ts";
+import { USAGE_POLL_MS, USAGE_RESET_SLACK_MS } from "../runner/retry_class.ts";
 import { SPLIT_PART_ENV } from "../engine10/sizing.ts";
 import { defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
@@ -40,11 +41,13 @@ const sha256 = (t: string): string => createHash("sha256").update(t).digest("hex
 // Every change is written before the driver goes on: a write it could not make stops it (ProgramWriteError), resumable. The record's wanted, stop_reason,
 // no_progress_rounds and resumes_without_progress say whether a start may continue it (lanes F2 and the login helper read them).
 /** Why a part's run stopped the driver instead of ending as a result: a wait the person must clear, a cancel, or the user's cap. */
-interface ProgramStopNote { part: string; kind: "wait" | "cancel" | "cap"; line: string; held: boolean }
+interface ProgramStopNote { part: string; kind: "wait" | "cancel" | "cap"; line: string; held: boolean; /** A provider usage limit: when it resets, as the provider said it. The driver waits and goes on. */ usage?: { resets: string | null } }
 export interface ProgramDeps {
   plan: (o: PlanRoundOpts) => Promise<RoundPlan>;
   /** How the goal's lines are read before the first plan (plan/planner.ts readGoal), and how deep a model wants the plan. */
   read?: (o: { repoDir: string; runDir: string; runId: string; goal: string }) => Promise<GoalRead>;
+  /** Waits (tests pass one that returns at once). */
+  sleep?: (ms: number) => Promise<void>;
   /** Asks the person at the terminal; null when nobody is there. */
   askPerson?: ((text: string) => Promise<string>) | null;
   runner: QueueDeps["runner"];
@@ -75,16 +78,17 @@ function coversOf(files: readonly string[], text: string): string[] {
   for (const f of files) names.set(basename(f).toLowerCase(), (names.get(basename(f).toLowerCase()) ?? 0) + 1);
   return files.filter((f) => { const lf = f.toLowerCase(), b = basename(lf); return t.includes(lf) || (names.get(b) === 1 && new RegExp(`(?<![\\w./-])${escapeRegex(b)}(?![\\w-])`).test(t)); });
 }
+const resetOf = (v: unknown): string | null => { const r = (v as { resets?: unknown } | null | undefined)?.resets; return typeof r === "string" ? r : null; };
 /** What stopped a part's run, read from its own event log (<cwd>/.loki/runs/<id>/events.jsonl), never from words in its output: an expired login, spent
  *  credit, a usage-limit pause, a cancel, or the user's cap. null: the run ended with a result. */
-export async function partStop(cwd: string, r: RunResult, since: number): Promise<{ kind: "wait" | "cancel" | "cap"; line: string; held: boolean } | null> {
+export async function partStop(cwd: string, r: RunResult, since: number): Promise<Omit<ProgramStopNote, "part"> | null> {
   const runs = join(cwd, ".loki", "runs"), mt = (id: string): number => { try { return statSync(join(runs, id, "events.jsonl")).mtimeMs; } catch { return -1; } };
   const id = r.runId && /^[A-Za-z0-9_.-]+$/.test(r.runId) ? r.runId : (() => { try { return readdirSync(runs).filter((x) => /^e10-[A-Za-z0-9-]+$/.test(x) && mt(x) >= since).sort((a, b) => mt(b) - mt(a))[0] ?? null; } catch { return null; } })(); // a stopped run may seal no receipt, so its id comes from its own log, written after the spawn
   const ev = id ? (await import("../engine10/events.ts")).readEvents(join(runs, id, "events.jsonl")) : [];
   const stop = ev.findLast((e) => e.type === "escalated")?.data?.["stop"], done = ev.findLast((e) => e.type === "run.completed")?.data ?? {};
   if (stop === "fatal:auth") return { kind: "wait", held: true, line: "waiting for login: the provider login failed or expired. Log in again, then run loki start to continue" };
   if (stop === "fatal:quota_exhausted") return { kind: "wait", held: true, line: "waiting for provider credit: the account's credit is spent. Add credit, then run loki start to continue" };
-  if (stop === "usage_limit" || done["paused"] === "usage_limit") return { kind: "wait", held: false, line: "waiting for the provider usage limit to reset; run loki start to continue after it resets" };
+  if (stop === "usage_limit" || done["paused"] === "usage_limit") return { kind: "wait", held: false, line: "waiting for the provider usage limit to reset; run loki start to continue after it resets", usage: { resets: resetOf(ev.findLast((e) => e.type === "escalated")?.data?.["usage_limit"] ?? done["usage_limit"]) } };
   if (done["cancelled"] || r.rc === 130) return { kind: "cancel", held: false, line: "cancelled; run loki start to continue" };
   if (r.rc === 3 || r.verdict === "BUDGET_STOP") return { kind: "cap", held: true, line: "the user's cap was reached; raise the cap, then run loki start to continue" };
   return null;
@@ -605,6 +609,14 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     };
     const wanted = (): string | undefined => { const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk) Object.assign(p!.rec, { wanted: disk.wanted, stop_reason: disk.stop_reason, resumes_without_progress: disk.resumes_without_progress }); return p!.rec.wanted; }; // `loki control stop --all` or the helper may have written these on disk: the disk copy wins
     const boundary = (id: string): ProgramStopNote | null => { const w = wanted(); return w === "stopped" ? { part: id, kind: "cancel", held: false, line: p!.rec.stop_reason ?? "stopped" } : w === "held" ? { part: id, kind: "wait", held: true, line: `held: ${p!.rec.stop_reason ?? "it waits for a person"}` } : null; }; // re-read at each part boundary and before each merge
+    /** A usage limit is the provider's wait, not an end: the driver waits to the reset it named (else looks again every few minutes) and goes on with the same
+     *  round. A stop or a hold written meanwhile ends the wait; the loop reads it next. */
+    const waitUsage = async (u: { resets: string | null }): Promise<void> => {
+      const sleep = d.sleep ?? ((ms: number): Promise<void> => new Promise((res) => { setTimeout(res, ms); }));
+      const at = u.resets ? Date.parse(u.resets) : NaN, ms = Number.isFinite(at) && at > Date.now() ? at - Date.now() + USAGE_RESET_SLACK_MS : 300_000;
+      say(`the provider's usage limit was reached; the goal waits ${u.resets ? `until it resets (${u.resets})` : "and tries again in 5 minutes"} and goes on by itself`);
+      for (let left = ms; left > 0 && wanted() === "running"; left -= USAGE_POLL_MS) await sleep(Math.min(left, USAGE_POLL_MS));
+    };
     let shownBefore: R.GoalPlan["shown"] = null; // the plan is put before a person once, also when their change made Loki plan again
     for (;;) {
       p = rg.readProgram(o.repoDir, goal) ?? p; // answers `loki answer` wrote to the record on disk reach this round
@@ -648,6 +660,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           program: { wave: n, recordPath: p.path, first, ...(depth ? { depth: depth.level } : {}), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
             earlier: p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing).map((x) => ({ id: x.id, repo: x.repo ?? "." })), technical: p.rec.plan?.technical ?? null,
             ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(known().length ? { repos: known() } : {}) },
+          onWait: say,
           onCost: (usd) => { p!.rec.plan_usd = [...(p!.rec.plan_usd ?? []), usd]; if (cap > 0 && typeof usd === "number" && usd > 0) { try { writeFileSync(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger, JSON.stringify({ pid: process.pid, usd }) + "\n", { flag: "a" }); } catch { /* the parts' own ledger lines still count */ } } } });
         rg.writeProgram(p.path, p.rec);
         if (plan.kind === "not_now") { // never a whole-goal run, and not a round without progress
@@ -695,7 +708,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
             wave = rg.addProgramWave(p, fixes.map((f) => ({ id: f.id, title: `Merge ${f.base} into the program${f.c.name ? ` in ${f.c.name}` : ""}`, depends_on: [], slice: `Merge the branch ${f.base} (commit ${f.tip}) into this branch with git merge, resolve every conflict keeping the intent of both sides, and commit the merge. ${f.why ? f.why : `Conflicted files: ${f.files.join(", ")}.`}\n\nWhole goal: ${oneLineText(goal).slice(0, 2000)}` })));
             for (const f of fixes) { Object.assign(wave.parts[f.id]!, { write_scope: [], ...(f.c.name ? { repo: f.c.name } : {}) }); d.out(`loki: program ${progId}: the target ${f.base} does not merge into the program branch${f.c.name ? ` in ${f.c.name}` : ""} (${f.why ? f.why : `conflict in ${f.files.join(", ")}`}); part ${f.id} merges it\n`); }
             rg.writeProgram(p.path, p.rec);
-            const sn = await runRound(wave); if (sn) { const r0 = await stopFor(sn); if (r0 !== null) return r0; if (stopped) break; }
+            const sn = await runRound(wave); if (sn?.usage) { await waitUsage(sn.usage); continue; } if (sn) { const r0 = await stopFor(sn); if (r0 !== null) return r0; if (stopped) break; }
             if (idleRound()) break;
             continue;
           }
@@ -740,6 +753,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
       }
       const sn = await runRound(wave);
+      if (sn?.usage) { await waitUsage(sn.usage); continue; }
       if (sn) { const r0 = await stopFor(sn); if (r0 !== null) return r0; if (stopped) break; }
       const closed = Object.values(wave.parts).find((x) => x.closing);
       if (closed) {

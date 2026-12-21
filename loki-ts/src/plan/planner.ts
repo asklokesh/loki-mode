@@ -110,12 +110,13 @@ export interface PlanRoundOpts {
   untilMs?: number; // the user's cap as a deadline; default Infinity (no Loki limit: exhausted credit is waited out)
   env?: NodeJS.ProcessEnv;
   onCost?: (usd: number | null) => void;
+  onWait?: (line: string) => void; // said once when a usage limit is being waited out
   sessions?: SessionRunner; clock?: WaitClock; // test seams
 }
 /** Asks the planner for round `program.wave`, and once more with the exact refusal when its answer breaks a rule. */
 export async function planRound(o: PlanRoundOpts): Promise<RoundPlan> {
   const env = o.env ?? process.env, wave = o.program.wave, signal = o.signal ?? new AbortController().signal;
-  const ask = (note: string) => planSession({ repoDir: o.repoDir, lokiDir: o.lokiDir, provider: o.provider, issue: o.goal, brief: (out) => roundBrief(o.goal, out, o.program, note), signal, untilMs: o.untilMs ?? Infinity, env, onCost: o.onCost, sessions: o.sessions, clock: o.clock });
+  const ask = (note: string) => planSession({ repoDir: o.repoDir, lokiDir: o.lokiDir, provider: o.provider, issue: o.goal, brief: (out) => roundBrief(o.goal, out, o.program, note), signal, untilMs: o.untilMs ?? Infinity, env, onCost: o.onCost, sessions: o.sessions, clock: o.clock, onWait: o.onWait });
   const blocked = (r: Awaited<ReturnType<typeof planSession>>): RoundPlan | null => {
     if (signal.aborted) return { kind: "not_now", wave, cause: "stopped", line: "the program was stopped while the planner ran", resets: null };
     if (r.kind && BLOCKED_KINDS.has(r.kind)) return { kind: "not_now", wave, cause: r.kind as "usage_limit" | "quota_exhausted" | "auth", line: r.limit?.line ?? `the planner session ended: ${r.kind}`, resets: r.limit?.resets ?? null };

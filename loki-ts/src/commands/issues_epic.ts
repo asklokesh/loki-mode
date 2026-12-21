@@ -9,8 +9,8 @@ import type { GhIssue } from "./issues_run.ts";
 import { exitCodeOf, labelCol, partialCostText } from "../engine10/output.ts";
 import { sliceHeadLine } from "../util/run_outputs.ts";
 import { existsSync, readFileSync } from "node:fs";
-import { defaultBudgetsOn, hangSilenceS, type SessionRunner } from "../engine10/types.ts";
-import { rerunOnQuota, sessionKind, usageLimitOf, type WaitClock } from "../runner/retry_class.ts";
+import { defaultBudgetsOn, hangSilenceS, noProgressRounds, type SessionRunner } from "../engine10/types.ts";
+import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait, type WaitClock } from "../runner/retry_class.ts";
 
 export interface Slice {
   id: string;
@@ -298,7 +298,7 @@ export const clearOutcome = (): void => { lastDecompose = null; };
 
 /** A planning session that could not answer for a reason outside the plan: a usage limit, exhausted credit or a failed login. */
 export const BLOCKED_KINDS = new Set(["usage_limit", "quota_exhausted", "auth"]);
-export interface PlanAsk { repoDir: string; lokiDir: string; provider: string; issue: GhIssue; brief: (outPath: string) => string; signal: AbortSignal; untilMs: number; env: NodeJS.ProcessEnv; onCost?: ((usd: number | null) => void) | undefined; sessions?: SessionRunner | undefined; clock?: WaitClock | undefined }
+export interface PlanAsk { repoDir: string; lokiDir: string; provider: string; issue: GhIssue; brief: (outPath: string) => string; signal: AbortSignal; untilMs: number; env: NodeJS.ProcessEnv; onCost?: ((usd: number | null) => void) | undefined; sessions?: SessionRunner | undefined; clock?: WaitClock | undefined; onWait?: ((line: string) => void) | undefined }
 /** One Opus planning session through the engine's own session runner and the engine's own quota wait (rerunOnQuota, the same call machine.ts
  *  makes for every session): exhausted credit is waited out up to `untilMs`, and the session's failure class is kept, so a caller can tell
  *  "the planner could not answer now" from "the planner answered badly". The session has no time limit unless budgets are on
@@ -325,7 +325,12 @@ export async function planSession(a: PlanAsk): Promise<{ text: string; kind: str
     // Opus decides the split (claude only, never over the user's own model override), like the routed plan stage.
     ...(a.provider === "claude" && envOverride(a.env) === null ? { model: "opus" } : {}),
   };
-  const r = await rerunOnQuota(() => runner.run(opts), sessionKind, a.clock ?? { now: () => Date.now() }, a.signal, a.untilMs);
+  // With no deadline a plan usage limit is waited out too, as an uncapped run does (engine10/machine.ts usageWait): the planner asks again after the reset.
+  const usage: UsageWait<Awaited<ReturnType<typeof runner.run>>> = {
+    limitOf: (x) => usageLimitOf(x), resetAtMs: (x, now) => usageResetAtMs(x, now), rerun: () => runner.run(opts), beatMs: 300_000, pastResetLimit: noProgressRounds(a.env),
+    onWait: (w) => a.onWait?.(`the provider's usage limit was reached (${w.line}); planning goes on by itself ${w.resetAtMs === null ? "once it answers again" : `after ${new Date(w.resetAtMs).toISOString()}`}`),
+  };
+  const r = await rerunOnQuota(() => runner.run(opts), sessionKind, a.clock ?? { now: () => Date.now() }, a.signal, a.untilMs, undefined, Number.isFinite(a.untilMs) ? undefined : usage);
   a.onCost?.(usd);
   const kind = r.exit === 0 ? null : sessionKind(r);
   const got = decomposeReply(outPath, join(a.repoDir, ".loki", `iteration-${iterationId}.log`), r.summary); // session.ts writes the log under its cwd's .loki/
