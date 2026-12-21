@@ -239,7 +239,7 @@ export interface ExtraAttemptsOutcome { winner: number; launched: number; summar
 // ---- the tie review --------------------------------------------------------
 /** Sonnet by default (cost is secondary to picking the mergeable attempt); LOKI_E10_SELECT_REVIEW_MODEL overrides (`opus` gives a reviewer independent of a Sonnet
  *  judge), LOKI_E10_ATTEMPTS_REVIEW_MODEL is its older name, LOKI_E10_ATTEMPTS_REVIEW=0 turns the review off (lowest index wins a tie). Aliases go through the model catalog. */
-export const attemptsReviewModel = (env: NodeJS.ProcessEnv = process.env): string => { const m = (env.LOKI_E10_SELECT_REVIEW_MODEL || env.LOKI_E10_ATTEMPTS_REVIEW_MODEL || "").trim(); return m ? resolveClaudeModel(m) : roleModel("review", env) ?? resolveLabelModel("sonnet"); }; // ROLE-MODELS: the review role after the two older names
+export const attemptsReviewModel = (env: NodeJS.ProcessEnv = process.env): string => { const m = (env.LOKI_E10_SELECT_REVIEW_MODEL || env.LOKI_E10_ATTEMPTS_REVIEW_MODEL || "").trim(); return m ? resolveLabelModel(m) : roleModel("review", env) ?? resolveLabelModel("sonnet"); }; // ROLE-MODELS: the review role after the two older names
 /** ROLE-MODELS: an explicit LOKI_E10_ATTEMPT_MODELS list is narrower than the dev role, so under a dev pin its entries still name each attempt. */
 export const attemptListPinned = (env: NodeJS.ProcessEnv = process.env): boolean => (env.LOKI_E10_ATTEMPT_MODELS ?? "").trim() !== "" && roleModel("dev", env) !== undefined;
 export const attemptsReviewOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.LOKI_E10_ATTEMPTS_REVIEW !== "0";
