@@ -965,9 +965,9 @@ JSON
 printf 'CUSTODY_HELDOUT_CANARY_91c2\n' > "$CU/half/case1.txt"; printf 'second held-out case\n' > "$CU/half/case2.txt"
 head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$CK/key.txt"
 git -C "$CU" init -q -b main; git -C "$CU" config user.name cu; git -C "$CU" config user.email cu@example.invalid
-cu() { (cd "$CU" && python3 -I benchmarks/sets/custody.py "$@"); }
+cu() { (cd "$CU" && TMPDIR="$T" python3 -I benchmarks/sets/custody.py "$@"); }
 cu_err() { cu "$@" 2>&1 >/dev/null | tail -1; }
-cu_seal() { (cd "$CU" && python3 -I benchmarks/sets/custody.py seal --set made-up --heldout-dir "$CU/half" --key-file "$1" 2>&1); }
+cu_seal() { (cd "$CU" && TMPDIR="$T" python3 -I benchmarks/sets/custody.py seal --set made-up --heldout-dir "$CU/half" --key-file "$1" 2>&1); }
 # seal: a key inside the repository is refused; outside it, the half is stored as ciphertext only
 cp "$CK/key.txt" "$CU/in-repo.key"
 check "custody seal: a key file inside the repository is refused" test "$(cu_seal "$CU/in-repo.key" | tail -1)" = "custody: refused: the key file is inside the repository"
@@ -980,7 +980,7 @@ git -C "$CU" add -A; git -C "$CU" commit -q -m sealed
 check "custody check: a clean sealed set passes offline" cu check
 # run: refusals, one line each
 RUNCMD=(bash -c 'ls "$HELDOUT_DIR" | tr "\n" " " > "'"$T"'/custody-listing"; printf "{\"false_verified\": 0, \"correct_verified\": 2}" > "$HELDOUT_COUNTS"; echo "$HELDOUT_DIR" > "'"$T"'/custody-heldout-path"')
-cu_run() { (cd "$CU" && LOKI_HELDOUT_KEY_FILE="${KEYF-$CK/key.txt}" python3 -I benchmarks/sets/custody.py run --set made-up --decision "${DEC:-d1}" -- "${RUNCMD[@]}" 2>&1 | tail -"${TAILN:-1}"); }
+cu_run() { (cd "$CU" && LOKI_HELDOUT_KEY_FILE="${KEYF-$CK/key.txt}" TMPDIR="$T" python3 -I benchmarks/sets/custody.py run --set made-up --decision "${DEC:-d1}" -- "${RUNCMD[@]}" 2>&1 | tail -"${TAILN:-1}"); }
 check "custody run: refused outside a release tag" test "$(cu_run)" = "custody: refused: not started from a release tag (HEAD has no vX.Y.Z tag)"
 git -C "$CU" tag v9.9.9
 printf 'dirt\n' >> "$CU/benchmarks/sets/PREDICTIONS.json"
@@ -1005,7 +1005,7 @@ check "custody run: from a release tag the command sees both held-out files" tes
 check "custody run: the decrypted half is in a run-owned directory that is gone afterwards" test ! -e "$CT_PATH"
 check "custody run: the spent-sets list names the set, the decision and the release tag" grep -qE '^made-up	d1	[0-9-]+	v9.9.9	' "$CU/benchmarks/sets/SPENT.tsv"
 git -C "$CU" checkout -q -- benchmarks/sets/SPENT.tsv
-OUT30="$(cu_run_full() { (cd "$CU" && LOKI_HELDOUT_KEY_FILE="$CK/key.txt" python3 -I benchmarks/sets/custody.py run --set made-up --decision d1 -- "${RUNCMD[@]}" 2>&1); }; cu_run_full)"
+OUT30="$(cu_run_full() { (cd "$CU" && LOKI_HELDOUT_KEY_FILE="$CK/key.txt" TMPDIR="$T" python3 -I benchmarks/sets/custody.py run --set made-up --decision d1 -- "${RUNCMD[@]}" 2>&1); }; cu_run_full)"
 has "custody run: the report prints each bar beside the result" "$OUT30" "false_verified: bar <= 0 of 4, result 0 -> within the bar"
 has "custody run: a bar outside its limit is said so" "$OUT30" "correct_verified: bar >= 3 of 4, result 2 -> OUTSIDE the bar"
 git -C "$CU" checkout -q -- benchmarks/sets/SPENT.tsv
@@ -1066,7 +1066,7 @@ json.dump(q, open(g, "w"))
 MANPY
 check "custody check: a bar larger than the held-out half built is refused until the gate is resized" grep -q "gate T1: bar false_verified is of 999 but the held-out half holds [0-9]*; resize the gate before the run" <<< "$(cu_err check)"
 git -C "$CU" checkout -q -- benchmarks/sets
-check "custody check: the committed sets directory of this repository passes" bash -c "cd '$ROOT' && python3 -I benchmarks/sets/custody.py check"
+check "custody check: the committed sets directory of this repository passes" bash -c "cd '$ROOT' && TMPDIR="$T" python3 -I benchmarks/sets/custody.py check"
 
 leftover="$(find "$T" -maxdepth 1 -name 'loki-h2h.*' | head -1)"
 check "runner removed its own temp dir" test -z "$leftover"
