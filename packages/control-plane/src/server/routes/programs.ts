@@ -287,7 +287,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     const live = liveRuns(join(f.dir, ".loki", "runs")), drives = live.some((r) => r.id === `prog-${id}`);
     let rev: number | null = null, same = false;
     if (drives && live.length === 1) {
-      const r = tellGoal(f.dir, id, clean, actorLabel("local"), hubSource(clean.sha256.slice(0, 16), `prog-${id}`));
+      const r = tellGoal(f.dir, id, clean, actorLabel(), hubSource(clean.sha256.slice(0, 16), `prog-${id}`));
       if (!r.ok) return done(r.status, r.status === 500 ? "error" : "refused", { error: r.error, code: r.code });
       rev = r.rev; same = rev === null;
     } else {

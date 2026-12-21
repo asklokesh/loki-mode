@@ -1,17 +1,17 @@
 // Tenancy store (lane A4): organisations, teams, users, memberships with a role, project repositories, and API tokens with scopes.
 // New file: no existing db module owns these tables (prune.ts owns run removal, migrate.ts opening the store).
-// Dark: the server reads these tables only when LOKI_TENANCY=1 (tenancyOn below), and only `loki control tenancy` and `loki enterprise
-// token|org|user|member|team` write them, both only with the same switch on. A token is stored only as the sha256 of its secret: the secret is printed once by
+// On by default (#991; LOKI_TENANCY=0 turns it off, tenancyOn below). Every record belongs to one tenant (org_id): the organisation whose project holds its
+// repository, else the owner's tenant (ownerOrg), which the person who runs this Hub gets on the first start. A token is stored only as the sha256 of its secret: the secret is printed once by
 // createToken's caller and is never stored, logged, returned by a list or written to an audit row.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
 import { userInfo } from "node:os";
-import { actions, apiTokens, memberships, orgs, projectRepos, projects, teamMembers, teamRepos, teams, users } from "./schema.ts";
+import { actions, apiTokens, askThreads, audit, campaigns, changes, memberships, orgs, projectRepos, projects, queueItems, runs, teamMembers, teamRepos, teams, users } from "./schema.ts";
 
-/** The switch that turns tenancy on (server and CLI). Off (unset): the server answers as before and `loki control tenancy` refuses to write. */
-// Exactly the values autonomy/loki _loki_tenancy_on accepts, so the two never disagree (LOKI_TENANCY=tRuE is off in both).
-export const tenancyOn = (env: Record<string, string | undefined>): boolean => ["1", "true", "TRUE", "True"].includes(env.LOKI_TENANCY ?? "");
+/** Tenancy is on unless LOKI_TENANCY turns it off (server and CLI). Off: only the owner token is answered and `loki control tenancy` refuses to write. */
+// Exactly the values autonomy/loki _loki_tenancy_on reads as off, so the two never disagree.
+export const tenancyOn = (env: Record<string, string | undefined>): boolean => !["0", "false", "FALSE", "False", "off"].includes(env.LOKI_TENANCY ?? "");
 
 export const ROLES = ["owner", "admin", "member", "viewer", "worker", "intake"] as const;
 export type Role = (typeof ROLES)[number];
@@ -115,6 +115,7 @@ export function addProjectRepos(db: Db, o: { orgId: string; projectId?: string; 
   db.transaction((tx) => {
     tx.insert(projects).values({ orgId: o.orgId, id: pid, name: (o.projectName ?? pid).slice(0, 120), createdAt: now(o.at) }).onConflictDoNothing().run();
     for (const r of o.repos) tx.insert(projectRepos).values({ orgId: o.orgId, projectId: pid, repo: r }).onConflictDoNothing().run();
+    restampTenants(tx as unknown as Db);
   });
 }
 /** The repositories (owner/repo, lower case) whose runs belong to an organisation. Entries without an owner are grouping only and grant nothing:
@@ -122,6 +123,69 @@ export function addProjectRepos(db: Db, o: { orgId: string; projectId?: string; 
 export function orgRepos(db: Db, orgId: string): string[] {
   const rows = db.select({ r: projectRepos.repo }).from(projectRepos).where(eq(projectRepos.orgId, orgId)).all();
   return [...new Set(rows.map((x) => x.r.toLowerCase()).filter((r) => REPO.test(r)))].sort();
+}
+
+// ---- The tenant of a record (#991) ----
+/** The owner's tenant: the one organisation marked owner, or null in a store that never had tenancy on. */
+export const ownerOrg = (db: Db): string | null => db.select({ id: orgs.id }).from(orgs).where(eq(orgs.owner, 1)).get()?.id ?? null;
+/** The tenant a record of this repository belongs to: the organisation whose project lists the full owner/repo, else the owner's tenant. Tables that
+ *  cannot be read give null: the record is still written, only the owner sees it, and the next start puts it in a tenant. */
+export function tenantOf(db: Db, repo: string | null | undefined): string | null {
+  try {
+    const held = repo && REPO.test(repo) ? db.select({ o: sql<string | null>`min(${projectRepos.orgId})` }).from(projectRepos).where(sql`lower(${projectRepos.repo}) = ${repo.toLowerCase()}`).get()?.o : null;
+    return held ?? ownerOrg(db);
+  } catch { return null; }
+}
+/** Puts every run, change and queue item in the tenant of its repository again, after a repository moved into or out of an organisation. */
+export function restampTenants(db: Db): void {
+  const owner = ownerOrg(db);
+  const of = (repo: unknown) => sql`coalesce((select min(p.org_id) from project_repos p where lower(p.repo) = lower(${repo}) and p.repo like '%/%'), ${owner})`;
+  db.update(runs).set({ orgId: of(sql`runs.origin_repo`) }).run();
+  db.update(changes).set({ orgId: of(sql`changes.repo`) }).run();
+  db.update(queueItems).set({ orgId: of(sql`queue_items.repo`) }).run();
+}
+/** The tenant named in a scoped actor's label (user:<id>@<org>, service:<name>@<org>), or null. */
+const labelOrg = (label: string): string | null => /^(?:user|service):.+@([a-z0-9][a-z0-9-]{0,39})$/.exec(label)?.[1] ?? null;
+export interface TenantMove { org: string; created: boolean; runs: number; changes: number; actions: number; audit: number; other: number }
+/** Gives the owner their tenant and puts every record that has none in one. Runs at every start; after the first it finds nothing to move. A store
+ *  of an older Loki keeps every row: only org_id is written. */
+export function ensureOwnerTenant(db: Db, owner: string, at?: Date): TenantMove {
+  return db.transaction((t) => {
+    const tx = t as unknown as Db, had = ownerOrg(tx);
+    let org = had;
+    if (!org) {
+      const taken = new Set(tx.select({ id: orgs.id }).from(orgs).all().map((o) => o.id));
+      org = ["main", "owner"].find((id) => !taken.has(id)) ?? `owner-${randomBytes(4).toString("hex")}`;
+      tx.insert(orgs).values({ id: org, name: `${owner} (this Hub)`.slice(0, 120), createdAt: now(at), owner: 1 }).run();
+    }
+    if (USER_ID.test(owner)) {
+      tx.insert(users).values({ id: owner, email: null, name: null, createdAt: now(at) }).onConflictDoNothing().run();
+      tx.insert(memberships).values({ orgId: org, userId: owner, role: "owner", createdAt: now(at) }).onConflictDoNothing().run();
+    }
+    const none = (table: typeof runs | typeof changes | typeof actions | typeof audit | typeof queueItems | typeof campaigns | typeof askThreads): number =>
+      Number(tx.select({ n: sql<number>`count(*)` }).from(table).where(isNull(table.orgId)).get()?.n ?? 0);
+    const move: TenantMove = { org, created: !had, runs: none(runs), changes: none(changes), actions: none(actions), audit: none(audit), other: none(queueItems) + none(campaigns) + none(askThreads) };
+    if (move.runs + move.changes + move.other > 0) restampTenants(tx);
+    if (move.actions > 0) {
+      const known = new Set(tx.select({ id: orgs.id }).from(orgs).all().map((o) => o.id));
+      for (const { a } of tx.selectDistinct({ a: actions.actor }).from(actions).where(isNull(actions.orgId)).all()) {
+        const named = labelOrg(a);
+        if (named && known.has(named)) tx.update(actions).set({ orgId: named }).where(and(isNull(actions.orgId), eq(actions.actor, a))).run();
+      }
+      // an action on one run ("source/run") belongs to that run's tenant
+      tx.update(actions).set({ orgId: sql`coalesce((select r.org_id from runs r where r.source_id || '/' || r.run_id = actions.target), ${org})` }).where(isNull(actions.orgId)).run();
+    }
+    tx.update(audit).set({ orgId: org }).where(isNull(audit.orgId)).run();
+    tx.update(campaigns).set({ orgId: org }).where(isNull(campaigns.orgId)).run();
+    tx.update(askThreads).set({ orgId: org }).where(isNull(askThreads.orgId)).run();
+    return move;
+  });
+}
+/** What a start says after it moved records, or null when there was nothing to move. */
+export function tenantMoveLine(m: TenantMove): string | null {
+  if (m.runs + m.changes + m.actions + m.audit + m.other === 0) return null;
+  const part = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+  return `organisations are on: ${part(m.runs, "run")}, ${part(m.changes, "change")}, ${part(m.actions, "action")}, ${part(m.audit, "audit row")} and ${part(m.other, "other record")} now belong to an organisation; those of no other are in yours, "${m.org}". Nothing was removed`;
 }
 
 /** B3: puts repositories into a team. Each must already be one of the organisation's repositories (project_repos); a repository may be in
@@ -244,9 +308,10 @@ export function tokenScopesNow(db: Db, tokenId: string, at: Date = new Date()): 
   return stored.filter((s): s is Scope => isScope(s) && ROLE_SCOPES[role].includes(s));
 }
 
-/** Organisations and projects from the store, in the workspace.json shape, or null when the store holds no organisation. */
+/** Organisations and projects from the store, in the workspace.json shape, or null when the store holds none. The owner's tenant is not listed: it
+ *  has no repositories of its own, it holds what no other organisation does. */
 export function storeWorkspaceOrgs(db: Db): { id: string; name: string; projects: { id: string; name: string; repos: string[] }[] }[] | null {
-  const os = db.select().from(orgs).orderBy(orgs.id).all();
+  const os = db.select().from(orgs).where(eq(orgs.owner, 0)).orderBy(orgs.id).all();
   if (os.length === 0) return null;
   const ps = db.select().from(projects).orderBy(projects.orgId, projects.id).all(), rs = db.select().from(projectRepos).orderBy(projectRepos.repo).all();
   return os.map((o) => ({ id: o.id, name: o.name, projects: ps.filter((p) => p.orgId === o.id).map((p) => ({ id: p.id, name: p.name, repos: rs.filter((r) => r.orgId === o.id && r.projectId === p.id).map((r) => r.repo) })) }));
@@ -290,11 +355,12 @@ export function saveWorkspaceOrgs(db: Db, list: { id: string; name: string; proj
         for (const r of new Set(p.repos)) tx.insert(projectRepos).values({ orgId: o.id, projectId: p.id, repo: r }).run();
       }
     }
+    restampTenants(tx as unknown as Db);
   });
 }
 
-// ---- `loki control tenancy ...` (and `loki enterprise ...` behind LOKI_TENANCY=1) ----
-export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH]   (needs LOKI_TENANCY=1, here and on the Control Plane)
+// ---- `loki control tenancy ...` (and `loki enterprise ...`) ----
+export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH]   (off when LOKI_TENANCY=0)
 
   org create <id> [--name NAME]                 Create an organisation
   org list                                      List organisations
@@ -343,7 +409,8 @@ export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string)
   if (CHANGING.has(key) && (code === 0 || code === 1)) {
     const target = args.slice(2).filter((a, i, all) => !a.startsWith("--") && !all[i - 1]?.startsWith("--")).join("/").slice(0, 500);
     try {
-      db.insert(actions).values({ ts: (at ?? new Date()).toISOString(), actor: `cli:${osUser()}`, kind: `tenancy.${key.replace(/ (generate|new)$/, " create").replace(" ", ".")}`, target, result: code === 0 ? "ok" : "refused",
+      const named = ["org", "team", "member"].includes(args[0]!) ? args[2] : opt(args, "--org"), org = named && db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, named)).get()?.id;
+      db.insert(actions).values({ orgId: org || ownerOrg(db), ts: (at ?? new Date()).toISOString(), actor: `cli:${osUser()}`, kind: `tenancy.${key.replace(/ (generate|new)$/, " create").replace(" ", ".")}`, target, result: code === 0 ? "ok" : "refused",
         detail: (code === 0 ? args.join(" ") : errText.trim()).slice(0, 2000) }).run();
     } catch { /* an audit failure never changes the command's result */ }
   }
@@ -359,7 +426,12 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
   try {
     switch (`${group ?? ""} ${verb ?? ""}`) {
       case "org create": if (!pos[0]) break; createOrg(db, { id: pos[0], name: opt(rest, "--name"), at }); io.out(`Created organisation ${pos[0]}\n`); return 0;
-      case "org list": { const ws = storeWorkspaceOrgs(db) ?? []; io.out(ws.length ? ws.map((o) => `${o.id}  ${o.name}  ${o.projects.length} project(s)\n`).join("") : "(no organisations)\n"); return 0; }
+      case "org list": {
+        const ws = storeWorkspaceOrgs(db) ?? [], own = db.select().from(orgs).where(eq(orgs.owner, 1)).get();
+        if (own) io.out(`${own.id}  ${own.name}  yours: every record no other organisation holds\n`);
+        io.out(ws.length ? ws.map((o) => `${o.id}  ${o.name}  ${o.projects.length} project(s)\n`).join("") : own ? "" : "(no organisations)\n");
+        return 0;
+      }
       case "org repos": {
         const add = opt(rest, "--add"), del = opt(rest, "--remove"); if (!pos[0] || (!add && !del)) break;
         const list = (v: string) => v.split(",").map((r) => r.trim()).filter(Boolean);
@@ -370,6 +442,7 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
           const want = new Set(list(del).map((r) => r.toLowerCase()));
           const hit = db.select().from(projectRepos).where(eq(projectRepos.orgId, pos[0])).all().filter((x) => want.has(x.repo.toLowerCase()));
           for (const x of hit) db.delete(projectRepos).where(and(eq(projectRepos.orgId, x.orgId), eq(projectRepos.projectId, x.projectId), eq(projectRepos.repo, x.repo))).run();
+          if (hit.length) restampTenants(db);
           try { const still = new Set(orgRepos(db, pos[0])); for (const x of hit) if (!still.has(x.repo.toLowerCase())) db.delete(teamRepos).where(and(eq(teamRepos.orgId, pos[0]), eq(teamRepos.repo, x.repo.toLowerCase()))).run(); } catch (e) { io.err(`loki tenancy: team repositories not updated (${(e as Error).message.split("\n")[0]})\n`); } // B3: a repository that left the organisation leaves its teams too; a team_repos failure never fails org repos
           if (!hit.length) { io.err(`loki tenancy: none of ${[...want].join(", ")} is a repository of ${pos[0]}\n`); return 1; }
           io.out(`Removed ${hit.length} repository entry(s) from ${pos[0]}\n`);

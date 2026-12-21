@@ -4,7 +4,7 @@
 import { and, gte, lt, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { projectRepos, runs, teamRepos } from "../../db/schema.ts";
-import { orgRepos, teamRepoList } from "../../db/tenancy.ts";
+import { orgRepos, ownerOrg, teamRepoList } from "../../db/tenancy.ts";
 import type { RouteCtx } from "./index.ts";
 import { costPerVerified } from "./stats.ts";
 
@@ -33,7 +33,7 @@ type UsageAgg = { runs: number; unpriced: number; pricedMicros: number; partialM
 const ZERO: UsageAgg = { runs: 0, unpriced: 0, pricedMicros: 0, partialMicros: 0, input: 0, output: 0, cacheRead: 0, cacheCreation: 0, sessions: 0, measured: 0, unmetered: 0 };
 const addAgg = (a: UsageAgg, b: UsageAgg): UsageAgg => Object.fromEntries(Object.keys(ZERO).map((k) => [k, a[k as keyof UsageAgg] + Number(b[k as keyof UsageAgg] ?? 0)])) as UsageAgg;
 const inPeriod = (since: string, until: string): SQL => and(gte(runs.startedAt, since), lt(runs.startedAt, until))!;
-const repoIn = (list: readonly string[]): SQL => (list.length ? sql`lower(${runs.originRepo}) in (${sql.join(list.map((r) => sql`${r}`), sql`, `)})` : sql`0`);
+const repoIn = (list: readonly string[]): SQL => (list.length ? sql`lower(${runs.originRepo}) in (${sql.join(list.map((r) => sql`${r}`), sql`, `)})` : sql`1 = 0`);
 
 /** The UTC calendar period (day, week from Monday, month) holding `at`; the same windows src/policies/engine.js periodWindow uses. */
 export function meterPeriod(period: string, at: number): { since: string; until: string } | null {

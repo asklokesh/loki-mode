@@ -8,7 +8,7 @@ import type { Db } from "../db/migrate.ts";
 import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
 import { apiTokens, runs } from "../db/schema.ts";
-import { orgRepos, ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
+import { ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
 
 const LOOPBACK_BINDS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -90,9 +90,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/import", "machine"],
   ["POST", "/v1/start", "machine"],
   ["POST", "/v1/start/check", "machine"],
-  ["GET", "/v1/stream", "machine"],
-  ["GET", "/v1/changes", "machine"], // lane A1: owner only until the change list is filtered by organisation
-  ["GET", "/v1/changes/:id", "machine"],
+  ["GET", "/v1/stream", "runs:read"], // #991: the organisation's runs only
+  ["GET", "/v1/changes", "runs:read"], // #991: the organisation's Changes only
+  ["GET", "/v1/changes/:id", "runs:read"],
   ["GET", "/v1/pr-state", "machine"],
   ["GET", "/v1/repos", "machine"],
   ["GET", "/v1/repos/issues", "machine"],
@@ -104,8 +104,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/ask/messages/:id/stream", "machine"],
   ["POST", "/v1/ask", "machine"],
   ["POST", "/v1/ask/messages/:id/cancel", "machine"],
-  ["GET", "/v1/audit", "machine"],
-  ["GET", "/v1/audit/summary", "machine"],
+  ["GET", "/v1/audit", "org:admin"], // #991: the organisation's own rows
+  ["GET", "/v1/audit/summary", "org:admin"],
   ["GET", "/v1/checkpoints", "machine"],
   ["GET", "/v1/checkpoints/:id", "machine"],
   ["POST", "/v1/checkpoints", "machine"],
@@ -225,10 +225,9 @@ export function runOfPath(path: string): { source: string; run: string } | null 
   const id = dec(one[1]!), i = id.indexOf(":");
   return i > 0 ? { source: id.slice(0, i), run: id.slice(i + 1) } : null;
 }
-/** True when the run exists and its origin_repo is one of the organisation's repositories. A run with no origin_repo belongs to no organisation. */
+/** True when the run exists and is the organisation's (#991: runs.org_id). */
 export function runInOrg(db: Db, source: string, run: string, orgId: string): boolean {
-  const r = db.select({ repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
-  return !!r?.repo && orgRepos(db, orgId).includes(r.repo.toLowerCase());
+  return !!orgId && !!db.select({ r: runs.runId }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run), eq(runs.orgId, orgId))).get();
 }
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */

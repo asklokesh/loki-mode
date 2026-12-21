@@ -265,7 +265,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt", code: "no_receipt" });
     const r = resolveItem(v.items, want);
     if ("error" in r) return done(r.error === "item_ambiguous" ? 409 : 422, "refused", { error: r.error === "item_ambiguous" ? "more than one holding item matches; send its id" : "no item that holds this run's label matches", code: r.error, ...(r.candidates ? { candidates: r.candidates } : {}), items: v.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file })) });
-    const who = actorLabel("local"), at = now().toISOString(), it = r.item;
+    const who = actorLabel(), at = now().toISOString(), it = r.item;
     // Idempotent: the same person sending the same decision and note on the same receipt again changes nothing and is answered as before.
     const last = sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? order by id desc limit 1").get(k.source, k.run, v.receipt, it.id) as DecisionRow | null;
     let row: DecisionRow, existing = false;
@@ -383,7 +383,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
         if (!r.ok) return done(502, "error", { error: `the pull request was not marked ready: ${clean(r.reason, 300)}`, code: "github_failed" });
       }
       // The owner's name on this Hub is the computer's account name, which is nobody's business on GitHub; the comment is posted with the owner's own GitHub login anyway.
-      const who = actorLabel("owner"), a = currentActor(), shown = !a || a.kind === "owner" ? "the owner of this Loki Control Plane" : who, at = now().toISOString();
+      const who = actorLabel(), a = currentActor(), shown = !a || a.kind === "owner" ? "the owner of this Loki Control Plane" : who, at = now().toISOString();
       // A retry redoes only what failed before: a comment already posted is never posted twice.
       let commented = prev?.comment_posted === 1;
       if (!commented) {

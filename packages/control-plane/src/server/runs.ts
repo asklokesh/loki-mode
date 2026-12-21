@@ -11,6 +11,7 @@ import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
 import { namedChangeIds, refoldSafely } from "./changes.ts";
+import { tenantOf } from "../db/tenancy.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
 import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts";
 
@@ -76,7 +77,8 @@ export function runnerColumns(sd: Record<string, unknown>): { runnerId: string |
 function upsertRun(db: Db, sourceId: string, runId: string, evs: EventEnvelope[] = loadEvents(db, sourceId, runId)): string[] | null {
   if (evs.length === 0) return null;
   const prior = db.select({ c: runs.changeId }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get()?.c;
-  const row = projectRun(evs, sourceId, runId);
+  const projected = projectRun(evs, sourceId, runId);
+  const row = { ...projected, orgId: tenantOf(db, projected.originRepo) };
   // conflict is owned by ingest, so it is left out of the update set and survives a rebuild
   db.insert(runs).values(row).onConflictDoUpdate({ target: [runs.sourceId, runs.runId], set: row }).run();
   return [...new Set([row.changeId, ...(prior && prior !== row.changeId ? [prior] : []), ...namedChangeIds(evs)])];
@@ -252,8 +254,8 @@ export function recomputeLegacy(db: Db): number {
 }
 
 export interface ListQuery extends Omit<RunFilter, "since"> { verdict?: string; repo?: string; since?: string; until?: string; group_id?: string; limit?: number; cursor?: string;
-  /** Tenancy (A4): only runs whose origin_repo, lower-cased, is in this list; an empty list matches nothing. Absent: no filter (today's behaviour). */
-  repos?: string[] }
+  /** Tenancy: only runs of this organisation. Absent: no filter (the owner). */
+  org?: string }
 
 export function listRuns(db: Db, q: ListQuery) {
   const limit = Math.min(Math.max(q.limit ?? 50, 1), 200);
@@ -264,7 +266,7 @@ export function listRuns(db: Db, q: ListQuery) {
     q.group_id ? eq(runs.groupId, q.group_id) : undefined,
     q.since ? gte(runs.startedAt, q.since) : undefined,
     q.until ? lt(runs.startedAt, q.until) : undefined,
-    q.repos ? (q.repos.length ? inArray(sql`lower(${runs.originRepo})`, q.repos) : sql`0`) : undefined,
+    q.org !== undefined ? eq(runs.orgId, q.org) : undefined,
     runFilterSql({ runner: q.runner, actor: q.actor, model: q.model, localId: q.localId }),
   );
   const total = db.select({ n: sql<number>`count(*)` }).from(runs).where(where).get()?.n ?? 0;

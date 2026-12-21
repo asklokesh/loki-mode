@@ -269,7 +269,7 @@ export function registerSteer(ctx: RouteCtx): void {
       const item = steerFeed(db, r).find((f) => f.id === same.id);
       return c.json({ ok: true, deduped: true, id: same.id, rev: same.rev, status: item?.status ?? "received", feed: `/v1/runs/${r.source}/${r.run}/steer` }, 200);
     }
-    const d = deliverDirection(db, r, clean, actorLabel("local"), typeof reqId === "string" ? reqId : undefined);
+    const d = deliverDirection(db, r, clean, actorLabel(), typeof reqId === "string" ? reqId : undefined);
     if (!d.ok) return d.code === "audit_failed" ? c.json({ error: d.error, code: d.code }, 500) : done(d.status, d.status === 500 ? "error" : "refused", { error: d.error, code: d.code });
     return c.json({ ok: true, id: d.id, rev: d.rev, status: "received", chars: clean.chars, applies: "before the run's next plan or implement session", feed: `/v1/runs/${r.source}/${r.run}/steer` }, 202);
   });

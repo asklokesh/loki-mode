@@ -69,6 +69,7 @@ export const runs = sqliteTable("runs", {
   lokiVersion: text("loki_version"),
   actor: text("actor"),
   startedBy: text("started_by"),
+  orgId: text("org_id"), // #991: the tenant the run belongs to (tenancy.ts tenantOf): the organisation holding its repository, else the owner's
 }, (t) => [
   primaryKey({ columns: [t.sourceId, t.runId] }),
   index("runs_started").on(t.startedAt),
@@ -76,6 +77,7 @@ export const runs = sqliteTable("runs", {
   index("runs_group").on(t.groupId),
   index("runs_change").on(t.changeId),
   index("runs_runner").on(t.runnerId),
+  index("runs_org").on(t.orgId),
 ]);
 
 // A1 CHANGE GRAPH: one row per Change, a projection folded from the runs rows of the change plus its change events (policy.decided,
@@ -107,9 +109,11 @@ export const changes = sqliteTable("changes", {
   deployAt: text("deploy_at"),
   firstSeen: text("first_seen"),
   lastSeen: text("last_seen"),
+  orgId: text("org_id"), // #991: the tenant of its latest run
 }, (t) => [
   index("changes_last_seen").on(t.lastSeen),
   index("changes_repo").on(t.repo),
+  index("changes_org").on(t.orgId),
 ]);
 
 // Append-only record of destructive operator actions (run removal, prune). Written before the delete runs.
@@ -119,6 +123,7 @@ export const audit = sqliteTable("audit", {
   action: text("action").notNull(),
   actor: text("actor").notNull(),
   detail: text("detail", { mode: "json" }).notNull(),
+  orgId: text("org_id"), // #991: the tenant whose record was touched
 });
 
 // LOCAL-ONLY: written by local discovery (shipper/discover.ts), never by /v1/ingest. realpath is never returned over the API.
@@ -138,7 +143,8 @@ export const actions = sqliteTable("actions", {
   target: text("target"),
   result: text("result").notNull(),
   detail: text("detail"),
-}, (t) => [index("actions_ts").on(t.ts)]);
+  orgId: text("org_id"), // #991: the tenant whose record was touched, else the actor's
+}, (t) => [index("actions_ts").on(t.ts), index("actions_org_ts").on(t.orgId, t.ts)]);
 
 // Ask Loki: async read-only Q&A jobs over runs, receipts, repos and issues (CP-ASK).
 export const askThreads = sqliteTable("ask_threads", {
@@ -149,6 +155,7 @@ export const askThreads = sqliteTable("ask_threads", {
   provider: text("provider").notNull(),
   model: text("model"),
   title: text("title"),
+  orgId: text("org_id"), // #991
 });
 
 // role: user | assistant. status: queued | running | done | failed | timeout | over_budget | interrupted
@@ -230,14 +237,15 @@ export const prOutcomes = sqliteTable("pr_outcomes", {
   checkedAt: text("checked_at").notNull(), // the last refresh that wrote this row
 }, (t) => [index("pr_outcomes_repo").on(t.repo)]);
 
-// ---- Tenancy (lane A4, migration 0010). With LOKI_TENANCY unset the server never reads these tables and the commands that write them
-// (`loki control tenancy`, `loki enterprise org|user|member|team|token`) refuse, so nothing writes them either. ----
+// ---- Tenancy (lane A4, migration 0010; on by default since #991). Every run, change, action, audit row, queue item, campaign and Ask thread carries
+// the tenant it belongs to in org_id. The rest (events, decisions, claims, messages, campaign items) belong through the row they hang on. ----
 // Organisations, teams, users, memberships with a role, projects and their repositories, and API tokens. A token is stored only as the sha256 of its
 // secret; the secret is shown once at creation and never stored, logged or returned again.
 export const orgs = sqliteTable("orgs", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   createdAt: text("created_at").notNull(),
+  owner: integer("owner").notNull().default(0), // #991: 1 on the one tenant of the person who runs this Hub, which holds every record no other organisation does
 });
 
 export const teams = sqliteTable("teams", {
@@ -254,7 +262,7 @@ export const users = sqliteTable("users", {
   createdAt: text("created_at").notNull(),
 });
 
-// role: owner | admin | member | viewer | worker (tenancy.ts ROLE_SCOPES; worker is a queue worker's service token)
+// role: owner | admin | operator | member | viewer | worker (tenancy.ts ROLE_SCOPES; worker is a queue worker's service token)
 export const memberships = sqliteTable("memberships", {
   orgId: text("org_id").notNull().references(() => orgs.id),
   userId: text("user_id").notNull().references(() => users.id),
@@ -335,6 +343,7 @@ export const queueItems = sqliteTable("queue_items", {
   finishedAt: text("finished_at"),
   lastError: text("last_error"),
   result: text("result"),
+  orgId: text("org_id"), // #991: the tenant of its repository
 }, (t) => [
   index("queue_items_pick").on(t.state, sql`${t.priority} desc`, t.createdAt),
   index("queue_items_lease").on(t.state, t.leaseExpiresAt),
@@ -370,6 +379,7 @@ export const campaigns = sqliteTable("campaigns", {
   updatedAt: text("updated_at").notNull(),
   startedAt: text("started_at"),
   finishedAt: text("finished_at"),
+  orgId: text("org_id"), // #991
 }, (t) => [
   uniqueIndex("campaigns_name").on(t.name),
   index("campaigns_state").on(t.state),

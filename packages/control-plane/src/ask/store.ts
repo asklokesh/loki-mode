@@ -5,6 +5,7 @@ import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/migrate.ts";
 import { askEvents, askMessages, askThreads } from "../db/schema.ts";
 import type { AskEventKind } from "./parse.ts";
+import { ownerOrg } from "../db/tenancy.ts";
 import { clipWords } from "../../../../loki-ts/src/util/term_width.ts";
 
 export type AskStatus = "queued" | "running" | "done" | "failed" | "timeout" | "over_budget" | "interrupted";
@@ -15,7 +16,7 @@ const now = () => new Date().toISOString();
 export function createThread(db: Db, o: { provider: string; model?: string | null; repo?: string | null; title?: string | null }): string {
   const id = randomUUID();
   const t = now();
-  db.insert(askThreads).values({ id, createdAt: t, updatedAt: t, repo: o.repo ?? null, provider: o.provider, model: o.model ?? null, title: o.title ?? null }).run();
+  db.insert(askThreads).values({ id, createdAt: t, updatedAt: t, repo: o.repo ?? null, provider: o.provider, model: o.model ?? null, title: o.title ?? null, orgId: ownerOrg(db) }).run();
   return id;
 }
 

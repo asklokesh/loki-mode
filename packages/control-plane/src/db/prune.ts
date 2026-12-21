@@ -46,8 +46,8 @@ function countFor(sqlite: Database, keys: Key[]): PruneCounts {
   return { runs: keys.length, events, sources };
 }
 
-export function audit(sqlite: Database, action: string, actor: string, detail: unknown): void {
-  sqlite.query("insert into audit (ts, action, actor, detail) values (?, ?, ?, ?)").run(new Date().toISOString(), action, actor, JSON.stringify(detail));
+export function audit(sqlite: Database, action: string, actor: string, detail: unknown, org?: string | null): void {
+  sqlite.query("insert into audit (ts, action, actor, detail, org_id) values (?, ?, ?, ?, coalesce(?, (select id from orgs where owner = 1)))").run(new Date().toISOString(), action, actor, JSON.stringify(detail), org ?? null);
 }
 
 /** Drops only the given sources, and only when they now hold neither runs nor events (matches what countFor reported). */
@@ -88,7 +88,7 @@ export function pruneRuns(sqlite: Database, f: PruneFilter, opts: { dryRun?: boo
     const keys = select();
     if (keys.length === 0) return;
     out = countFor(sqlite, keys);
-    audit(sqlite, "prune", opts.actor ?? "cli", { filter: f, counts: out });
+    audit(sqlite, "prune", opts.actor ?? "service:prune", { filter: f, counts: out });
     const ids = changeIdsOf(sqlite, keys);
     for (const k of keys) {
       sqlite.query("delete from events where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
@@ -102,12 +102,13 @@ export function pruneRuns(sqlite: Database, f: PruneFilter, opts: { dryRun?: boo
 }
 
 /** Removes one run. Null when it does not exist (nothing audited, nothing deleted). Otherwise the counts removed. */
-export function removeRun(sqlite: Database, source: string, run: string, actor = "http"): PruneCounts | null {
+export function removeRun(sqlite: Database, source: string, run: string, actor = "service:loki-hub"): PruneCounts | null {
   let out: PruneCounts | null = null;
   sqlite.transaction(() => {
-    if (!sqlite.query("select 1 x from runs where source_id = ? and run_id = ?").get(source, run)) return;
+    const row = sqlite.query("select org_id from runs where source_id = ? and run_id = ?").get(source, run) as { org_id: string | null } | null;
+    if (!row) return;
     out = countFor(sqlite, [{ source_id: source, run_id: run }]);
-    audit(sqlite, "run.remove", actor, { source_id: source, run_id: run, counts: out });
+    audit(sqlite, "run.remove", actor, { source_id: source, run_id: run, counts: out }, row.org_id);
     const ids = changeIdsOf(sqlite, [{ source_id: source, run_id: run }]);
     sqlite.query("delete from events where source_id = ? and run_id = ?").run(source, run);
     sqlite.query("delete from runs where source_id = ? and run_id = ?").run(source, run);

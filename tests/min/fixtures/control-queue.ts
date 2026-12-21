@@ -70,7 +70,7 @@ const Q = await import(join(CP, "server/routes/queue.ts"));
 const { createApp } = await import(join(CP, "server/app.ts"));
 const auth = await import(join(CP, "server/auth.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
-const { openDb } = await import(join(CP, "db/migrate.ts"));
+const { dbOf, openDb } = await import(join(CP, "db/migrate.ts"));
 
 const out: string[] = [];
 // A leg that never finishes (a planted defect can leave a worker polling forever) fails by name: after 240 s the legs so far are printed with one
@@ -1362,12 +1362,11 @@ await leg("F4b caps: the global stored cap and, with tenancy on, an organisation
   eq(add(db, "acme/api#3").status, 201, "queued once the cap is removed");
   eq(Q.setQueueSettings(db, { org: "acme", max_open: 1 }).status, 404, "an unknown organisation is refused");
   db.query("insert into orgs (id, name, created_at) values ('acme', 'Acme', ?)").run(at(0).toISOString());
-  db.query("insert into projects (org_id, id, name, created_at) values ('acme', 'p', 'P', ?)").run(at(0).toISOString());
-  db.query("insert into project_repos (org_id, project_id, repo) values ('acme', 'p', 'acme/api')").run();
+  ten.addProjectRepos(dbOf(db), { orgId: "acme", projectId: "p", repos: ["acme/api"] });
   eq(Q.setQueueSettings(db, { org: "acme", max_open: 3 }).status, 200, "organisation cap set");
   const was = process.env.LOKI_TENANCY;
   try {
-    delete process.env.LOKI_TENANCY;
+    process.env.LOKI_TENANCY = "0";
     eq(add(db, "acme/api#4").status, 201, "tenancy off: the organisation cap is not read");
     process.env.LOKI_TENANCY = "1";
     const o = add(db, "acme/api#5");

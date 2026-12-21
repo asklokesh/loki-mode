@@ -12,7 +12,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { instructionProblem, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { actorLabel } from "../actor.ts";
+import { recordAction } from "../audit.ts";
+import { dbOf } from "../../db/migrate.ts";
+import { ownerOrg } from "../../db/tenancy.ts";
 import type { RouteCtx } from "./index.ts";
 import { cancel, enqueue, normRepo, queueGuard, queueLimits, startRefOk, type QueueLimits, type QueueResult } from "./queue.ts";
 
@@ -39,8 +41,7 @@ const campOut = (c: Camp) => ({
 });
 const getCamp = (sqlite: Database, id: string): Camp | null => sqlite.query("select * from campaigns where id = ?").get(id) as Camp | null;
 function record(sqlite: Database, at: string, kind: string, id: string, result: string, detail: Record<string, unknown>): void {
-  sqlite.query("insert into actions (ts, actor, kind, target, result, detail) values (?, ?, ?, ?, ?, ?)")
-    .run(at, actorLabel("local"), `campaign.${kind}`, id, result, clip(redactSecrets(JSON.stringify(detail)), 2000));
+  recordAction(sqlite, { ts: at, kind: `campaign.${kind}`, target: id, result, detail: redactSecrets(JSON.stringify(detail)) });
 }
 const optInt = (v: unknown, lo: number, hi: number): number | null | undefined => (v === undefined || v === null ? null : Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi ? (v as number) : undefined);
 
@@ -95,8 +96,8 @@ export function createCampaign(sqlite: Database, b: CreateIn, o: { now?: Date } 
     const n = (sqlite.query("select count(*) n from campaigns").get() as { n: number }).n;
     if (n >= CAMPAIGN_CAPS.maxCampaigns) { out = { status: 429, body: { error: `the store holds ${n} campaigns (limit ${CAMPAIGN_CAPS.maxCampaigns})`, code: "campaigns_full" } }; return; }
     const id = `cmp-${randomUUID()}`;
-    sqlite.query(`insert into campaigns (id, name, kind, instruction, spec_sha256, state, sealed, items_expected, concurrency, stop_after_failures, max_runs, pr, generation, created_at, updated_at)
-      values (?, ?, ?, ?, ?, 'draft', 0, ?, ?, ?, ?, ?, 0, ?, ?)`).run(id, name, kind, instruction, spec, expected, conc, saf, maxRuns, b.pr === undefined || b.pr === null ? null : b.pr ? 1 : 0, now, now);
+    sqlite.query(`insert into campaigns (id, name, kind, instruction, spec_sha256, state, sealed, items_expected, concurrency, stop_after_failures, max_runs, pr, generation, created_at, updated_at, org_id)
+      values (?, ?, ?, ?, ?, 'draft', 0, ?, ?, ?, ?, ?, 0, ?, ?, ?)`).run(id, name, kind, instruction, spec, expected, conc, saf, maxRuns, b.pr === undefined || b.pr === null ? null : b.pr ? 1 : 0, now, now, ownerOrg(dbOf(sqlite)));
     record(sqlite, now, "create", id, "ok", { name, kind, items_expected: expected, concurrency: conc, stop_after_failures: saf, max_runs: maxRuns });
     out = { status: 201, body: { campaign: campOut(getCamp(sqlite, id)!), existing: false } };
   }).immediate();

@@ -34,9 +34,10 @@ function githubLogin(env: NodeJS.ProcessEnv): string | null {
   return /^github\.com:\n(?:[ \t]+.*\n)*?[ \t]{1,4}user:[ \t]*([A-Za-z0-9-]{1,39})[ \t]*$/m.exec(readFileSync(join(dir, "hosts.yml"), "utf8"))?.[1] ?? null;
 }
 /** The name the Hub records for whoever holds its owner token: LOKI_ACTOR, else the account whose token file it is. A token set by LOKI_CONTROL_TOKEN can be
- *  in several hands, so without LOKI_ACTOR its holder is called owner, not a person. */
+ *  in several hands, so without LOKI_ACTOR its holder is the named service HUB_TOKEN_HOLDER, not a person. */
+export const HUB_TOKEN_HOLDER = "service:hub-token";
 export function hubOwner(env: NodeJS.ProcessEnv): string {
-  return redactSecrets((env["LOKI_ACTOR"] ?? "").trim() || (env["LOKI_CONTROL_TOKEN"] ? "" : accountName())).slice(0, 80) || "owner";
+  return redactSecrets((env["LOKI_ACTOR"] ?? "").trim() || (env["LOKI_CONTROL_TOKEN"] ? "" : accountName())).slice(0, 80) || HUB_TOKEN_HOLDER;
 }
 
 export interface RunIdentity { cli_version: string | null; endpoint: string | null; config_digest: string | null; requested_model: string; run_kind: "user" | "eval" | "test" }

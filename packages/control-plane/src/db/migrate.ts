@@ -6,6 +6,8 @@ import { join } from "node:path";
 import * as schema from "./schema.ts";
 
 export type Db = ReturnType<typeof openDb>["db"];
+/** The typed handle over an open connection, inside its transaction when it has one. */
+export const dbOf = (sqlite: Database): Db => drizzle(sqlite, { schema }) as Db;
 
 /** The Hub stores its data in one SQLite file. A value with a URL scheme (postgres://, mysql://, ...) is refused, never turned into a file
  *  path: resolve() would make "postgres://u:p@h/db" a local file and the Hub would quietly run on SQLite. The message never echoes the value. */

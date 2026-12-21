@@ -13,7 +13,7 @@ import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watc
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
 import { openDb, SERVER_DB_REFUSAL, serverDbRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
 import { openReadOnly, parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
-import { runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
+import { ensureOwnerTenant, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { registeredCheckouts } from "../util/repo_record.ts";
@@ -48,8 +48,8 @@ Commands:
                                  down until the next \`loki start\` or \`loki dashboard\` (also: loki dashboard stop)
   status [--json]                Show whether the control plane is reachable, how many runs it holds, a stop or a give-up, and recent
                                  restarts (--json: one JSON object)
-  tenancy <command> [--db PATH]  Organisations, users, roles and API tokens in the control plane store (needs
-                                 LOKI_TENANCY=1; \`loki control tenancy help\` lists the commands)
+  tenancy <command> [--db PATH]  Organisations, users, roles and API tokens in the control plane store
+                                 (\`loki control tenancy help\` lists the commands; LOKI_TENANCY=0 turns them off)
   unattended <install|uninstall|status|resume>
                                  Opt-in login helper: open programs that should be running continue after a reboot, logout or
                                  closed terminal (\`loki control unattended help\`). Works with LOKI_CONTROL=0 too
@@ -783,7 +783,7 @@ export function serviceSummary(st: ServiceState, now: number = Date.now()): { re
   return { recent: recent.length, last, down, up };
 }
 
-/** The tenancy part of `loki control status`: "tenancy on (N tokens, M active)" when the server runs with LOKI_TENANCY=1, else null (the route
+/** The tenancy part of `loki control status`: "tenancy on (N tokens, M active)" once a token exists, else null (the route
  *  is not mounted, so a server with tenancy off is reported exactly as before). Sends the owner token when this shell has one. */
 export type TenancyState = { on: true; tokens: number | null; active: number | null };
 /** The status line part: counts, or "tokens unreadable" when the server could not read its tenancy tables. */
@@ -830,7 +830,7 @@ async function status(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       process.stdout.write(`${JSON.stringify({ running: true, pid: h.pid ?? null, port, url, runs: total, ...extra, stopped: null, ...(ten ? { tenancy: ten } : {}) })}\n`);
       return 0;
     }
-    process.stdout.write(`loki control: up at ${url} (pid ${h.pid}), ${runs}${ten ? `; ${tenancyLine(ten)}` : ""}${sum.up ? `; ${sum.up}` : ""}\n`);
+    process.stdout.write(`loki control: up at ${url} (pid ${h.pid}), ${runs}${ten && ten.tokens !== 0 ? `; ${tenancyLine(ten)}` : ""}${sum.up ? `; ${sum.up}` : ""}\n`);
     return 0;
   } catch (e) {
     if (json) {
@@ -1291,8 +1291,7 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
 function tenancy(args: string[], env: NodeJS.ProcessEnv): number {
   if (args.length === 0) { process.stderr.write(TENANCY_USAGE); return 2; } // no command is a usage error, never a quiet success
   if (["help", "--help", "-h"].includes(args[0]!)) { process.stdout.write(TENANCY_USAGE); return 0; }
-  // dark by default: without the switch nothing writes the tenancy tables (the server would not read them either)
-  if (!tenancyOn(env)) { process.stderr.write("loki control tenancy: tenancy is off. Set LOKI_TENANCY=1 (on this command and on the Control Plane) to manage organisations, users and tokens.\n"); return 2; }
+  if (!tenancyOn(env)) { process.stderr.write("loki control tenancy: organisations are turned off (LOKI_TENANCY=0). Unset it, here and where the Hub starts, to manage organisations, users and tokens.\n"); return 2; }
   if (missingValue(args, "--db")) { process.stderr.write("loki control tenancy: --db needs a value\n"); return 2; }
   const db = dbPathOrRefuse(args, env, "tenancy");
   if (db === null) return 2;
@@ -1300,6 +1299,7 @@ function tenancy(args: string[], env: NodeJS.ProcessEnv): number {
   let opened: ReturnType<typeof openDb> | undefined;
   try {
     opened = openDb(db);
+    ensureOwnerTenant(opened.db, hubOwner(env)); // a store no Hub has opened yet gets the owner's tenant here, so nothing is written without one
     return runTenancyCommand(opened.db, args, { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) });
   } catch (e) {
     process.stderr.write(`loki control tenancy: ${(e as Error).message}\n`);

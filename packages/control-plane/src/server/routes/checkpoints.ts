@@ -5,9 +5,10 @@
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { appendFileSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
-import { gte, sql } from "drizzle-orm";
+import { and, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { audit as auditTable } from "../../db/schema.ts";
+import { currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { NOT_MEASURED } from "./cost_ledger.ts";
@@ -126,9 +127,9 @@ export function rollbackCheckpoint(repoDir: string, id: string, now = new Date()
 }
 
 /** Read-only summary of the operator audit table over the last `days`. Fields the table does not record (success, resource type) are null. */
-export function auditSummary(db: Db, days: number, now = Date.now()) {
+export function auditSummary(db: Db, days: number, now = Date.now(), org?: string) {
   const since = new Date(now - days * 86_400_000).toISOString();
-  const where = gte(auditTable.ts, since);
+  const where = and(gte(auditTable.ts, since), org !== undefined ? eq(auditTable.orgId, org) : undefined);
   const total = db.select({ n: sql<number>`count(*)` }).from(auditTable).where(where).get()?.n ?? 0;
   const by = (col: typeof auditTable.action | typeof auditTable.actor) => Object.fromEntries(
     db.select({ k: col, n: sql<number>`count(*)` }).from(auditTable).where(where).groupBy(col).all().map((r) => [r.k, r.n]));
@@ -152,7 +153,7 @@ export function mount(ctx: RouteCtx): void {
     const m = getCheckpoint(repoDir, id);
     return m ? c.json(m) : c.json({ error: "checkpoint not found" }, 404);
   });
-  app.get("/v1/audit/summary", (c) => (probeAllowed(ctx, c) ? c.json(auditSummary(db, parseDays(c.req.query("days")))) : c.json(deny, 403)));
+  app.get("/v1/audit/summary", (c) => { const a = currentActor(); return probeAllowed(ctx, c) ? c.json(auditSummary(db, parseDays(c.req.query("days")), Date.now(), a && a.kind !== "owner" ? a.orgId : undefined)) : c.json(deny, 403); });
 
   act.post("/v1/checkpoints", async (c) => {
     if (!ctx.local(c)) return c.json({ error: "loopback JSON requests only" }, 403);
