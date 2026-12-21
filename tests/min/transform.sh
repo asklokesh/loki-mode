@@ -192,11 +192,11 @@ for leg in $(sed -n '/^## What it did before/,/^## /p' "$G" | grep -o 'TF[0-9]*'
 [ -z "$gone" ] && ok "TF13 every leg the list names is in this suite" || bad "TF13 legs named but not here:$gone"
 open_rows="$(sed -n '/^## What it did before/,/^## /p' "$G" | grep '^| [A-Z]' | grep -v '^| Before' | grep -vc 'TF[0-9]\|Dropped')"
 [ "$open_rows" = 0 ] && ok "TF13 each capability is covered by a leg or says it was dropped" || bad "TF13 $open_rows rows say neither"
-old_dir="loki-ts/src/engine10/modernize"
-[ ! -e "$ROOT/$old_dir" ] && [ ! -e "$ROOT/autonomy/lib/modernize" ] && ! ls "$ROOT"/loki-ts/src/util/modernize_* > /dev/null 2>&1 && ok "TF13 the old code is gone" || bad "TF13 old code is still in the tree"
+old_dir="engine10/modernize"
+[ ! -e "$ROOT/loki-ts/src/$old_dir" ] && [ ! -e "$ROOT/autonomy/lib/modernize" ] && ! ls "$ROOT"/loki-ts/src/util/modernize_* > /dev/null 2>&1 && ok "TF13 the old code is gone" || bad "TF13 old code is still in the tree"
 tag="$(sed -n 's/.*git worktree add [^ ]* \(v[0-9.]*\).*/\1/p' "$G" | head -1)"
 if [ -n "$tag" ] && git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag" > /dev/null 2>&1; then
-    git -C "$ROOT" cat-file -e "$tag:$old_dir/cli.ts" 2>/dev/null && ok "TF13 the guide's tag $tag still holds the old code" || bad "TF13 $tag does not hold the old code"
+    git -C "$ROOT" cat-file -e "$tag:loki-ts/src/$old_dir/cli.ts" 2>/dev/null && ok "TF13 the guide's tag $tag still holds the old code" || bad "TF13 $tag does not hold the old code"
 else
     [ -n "$tag" ] && ok "TF13 the guide names $tag for the old code (no tags in this checkout to look at)" || bad "TF13 the guide names no tag for the old code"
 fi
