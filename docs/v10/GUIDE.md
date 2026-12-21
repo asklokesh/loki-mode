@@ -318,7 +318,8 @@ Each repository keeps its own proof. A caller's lines are checked with the other
 repositories beside it, once with the old interface still there and once without
 it. One signed statement covers every pull request: the order to merge and
 deploy in, the order to roll back in, each step's label and receipts, and what
-holds it. It is printed at the end, is in every pull request, and is checked
+holds it. The goal is never labelled higher than this statement: a call between
+two changed repositories that no check ran both sides of keeps it at NOT PROVEN. It is printed at the end, is in every pull request, and is checked
 with `loki verify .loki/milestones/<id>.composite/composite.json`. Loki does not
 deploy the set for you: run `loki deploy` in each repository, in that order.
 
@@ -361,15 +362,15 @@ question is refused while a snapshot is older than that; `loki knowledge sync`
 takes a new one and `loki knowledge report` lists what changed. Nothing syncs by
 itself: until you sync, a run goes on without this block and its record says why.
 A later GitHub sync reads only what changed there; `--full` also drops what was
-deleted. When a source
-will not say who else can read something, only your own account can. Every
-question is in the Hub's audit log. `--as github:someone` shows what that
-account would be told.
+deleted. When a source will not say who else can read something, only your own
+account can. Every question is in the Hub's audit log. `--as github:someone`
+shows what that account would be told.
 
 **In a run.** An implement brief on a connected repository gets at most 1,500
 bytes: who calls this repository, who owns the files the task names, and the
 current facts that match, each with its source, marked as data.
-`LOKI_KNOWLEDGE=0` turns it off. Any agent on this machine can ask the same
+`LOKI_KNOWLEDGE=0` turns it off, and leaves the service below out of the run's
+sessions. Any agent on this machine can ask the same
 questions over MCP while the Hub runs:
 
 ```
